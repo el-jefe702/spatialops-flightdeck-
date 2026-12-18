@@ -94,14 +94,12 @@ def main() -> int:
         if not ok:
             failures.append(f"{label}{suffix}")
 
-    # 1. Root redirect (must not leak internal container :8080 when mapped to another host port)
-    code, _, headers = fetch("/", follow_redirects=False)
-    loc = headers.get("Location", headers.get("location", ""))
-    leaks_8080 = ":8080" in loc and not BASE_URL.endswith(":8080")
+    # 1. Root landing page
+    code, body, _ = fetch("/", follow_redirects=False)
     record(
-        code in (301, 302) and "/spatialops_flight_deck/code.html" in loc and not leaks_8080,
-        "GET / redirects cleanly without port 8080 leak",
-        f"status={code}, location={loc}",
+        code == 200 and b"SpatialOps" in body,
+        "GET / serves SpatialOps Flightdeck landing page",
+        f"status={code}, bytes={len(body)}",
     )
 
     # 2. Required static assets & healthz

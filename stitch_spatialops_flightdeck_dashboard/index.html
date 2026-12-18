@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html class="dark" lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SpatialOps, LLC — Flightdeck</title>
+  <link rel="icon" href="/favicon.ico" sizes="any" />
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+  <link rel="manifest" href="/site.webmanifest" />
+  <link rel="stylesheet" href="/assets/fonts/fonts.css" />
+  <link rel="stylesheet" href="/assets/flightdeck-polish.css" />
+  <script src="/assets/vendor/tailwindcss.js"></script>
+  <style>
+    body {
+      background: radial-gradient(circle at 50% 35%, rgba(0, 242, 255, 0.08) 0%, rgba(168, 85, 247, 0.05) 35%, #0B0A10 75%);
+      font-family: 'Inter', sans-serif;
+    }
+    .font-display { font-family: 'Space Grotesk', sans-serif; }
+    .font-mono { font-family: 'JetBrains Mono', monospace; }
+    @keyframes fd-landing-float {
+      0%, 100% { transform: translateY(0px); }
+      50% { transform: translateY(-6px); }
+    }
+    @keyframes fd-ring-pulse {
+      0%, 100% { opacity: 0.35; transform: scale(0.98); }
+      50% { opacity: 0.75; transform: scale(1.03); }
+    }
+    .fd-landing-compass {
+      animation: fd-compass-spin 36s linear infinite, fd-hud-pulse 3.5s ease-in-out infinite;
+    }
+    .fd-landing-wordmark {
+      animation: fd-landing-float 5s ease-in-out infinite;
+    }
+    .fd-ring-aura {
+      animation: fd-ring-pulse 4s ease-in-out infinite;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .fd-landing-compass, .fd-landing-wordmark, .fd-ring-aura { animation: none; }
+    }
+  </style>
+</head>
+<body class="min-h-screen bg-[#0B0A10] text-slate-100 flex flex-col items-center justify-center p-6 selection:bg-[#00F2FF]/30">
+  <main class="w-full max-w-2xl flex flex-col items-center text-center gap-8">
+    <!-- Animated Emblem + Wordmark -->
+    <div class="relative flex flex-col items-center gap-4">
+      <div class="relative flex items-center justify-center">
+        <div class="fd-ring-aura absolute w-36 h-36 rounded-full border border-[#00F2FF]/30 shadow-[0_0_40px_rgba(0,242,255,0.18)]"></div>
+        <img
+          src="/assets/brand/spatialops-compass-icon.png"
+          alt="SpatialOps, LLC Compass"
+          class="fd-landing-compass w-28 h-28 object-contain relative z-10"
+        />
+      </div>
+      <img
+        src="/assets/brand/spatialops-flightdeck-wordmark.png"
+        alt="SpatialOps FLIGHTDECK"
+        class="fd-landing-wordmark w-72 sm:w-80 object-contain drop-shadow-[0_8px_24px_rgba(0,0,0,0.75)]"
+      />
+      <p class="font-mono text-xs uppercase tracking-[0.22em] text-slate-400">
+        726 Operations Hub · Deterministic Pipeline Control
+      </p>
+    </div>
+
+    <!-- Primary Entry Actions: New Matter / Open Matter -->
+    <div class="w-full grid grid-cols-1 sm:grid-cols-2 gap-4">
+      <button
+        id="btn-new-matter"
+        type="button"
+        class="stage-card panel-elevation group flex flex-col items-start gap-2 rounded-xl border border-[#00F2FF]/40 bg-[#12111A]/90 p-5 text-left hover:border-[#00F2FF] hover:bg-[#161522]"
+      >
+        <div class="flex items-center justify-between w-full">
+          <span class="font-display text-lg font-semibold text-[#00F2FF]">New Matter</span>
+          <span class="font-mono text-xs px-2 py-0.5 rounded bg-[#00F2FF]/15 text-[#00F2FF]">STAGE 00</span>
+        </div>
+        <p class="text-sm text-slate-400">
+          Start a fresh matter intake in Stage 00 (Canonical JSON Router).
+        </p>
+      </button>
+
+      <button
+        id="btn-open-matter"
+        type="button"
+        class="stage-card panel-elevation group flex flex-col items-start gap-2 rounded-xl border border-purple-400/40 bg-[#12111A]/90 p-5 text-left hover:border-purple-400 hover:bg-[#161522]"
+      >
+        <div class="flex items-center justify-between w-full">
+          <span class="font-display text-lg font-semibold text-purple-300">Open Matter</span>
+          <span id="resume-badge" class="font-mono text-xs px-2 py-0.5 rounded bg-purple-500/15 text-purple-300">RESUME</span>
+        </div>
+        <p id="resume-desc" class="text-sm text-slate-400">
+          Resume from the exact stage you left off on.
+        </p>
+      </button>
+    </div>
+
+    <!-- Direct Rail Link & Live Health Pill -->
+    <div class="flex flex-wrap items-center justify-center gap-4 text-xs font-mono text-slate-400">
+      <a href="/spatialops_flight_deck/code.html" class="hover:text-[#00F2FF] transition-colors underline underline-offset-4">
+        Enter Pipeline Rail →
+      </a>
+      <span class="text-slate-600">|</span>
+      <span id="health-pill" class="tabular-nums text-slate-400">Checking system health…</span>
+    </div>
+  </main>
+
+  <script>
+    (function () {
+      const STORAGE_KEY = 'spatialops_flightdeck_state_v1';
+      const STAGE_00 = '/stage_00_intake_router_canonical_json/code.html';
+      const RAIL = '/spatialops_flight_deck/code.html';
+
+      function getResumeTarget() {
+        try {
+          const raw = localStorage.getItem(STORAGE_KEY);
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            if (parsed && parsed.lastRoute && parsed.lastRoute !== '/' && parsed.lastRoute !== '/index.html') {
+              return parsed.lastRoute;
+            }
+          }
+        } catch (e) {}
+        return RAIL;
+      }
+
+      const resumeTarget = getResumeTarget();
+      const badge = document.getElementById('resume-badge');
+      const desc = document.getElementById('resume-desc');
+      const match = resumeTarget.match(/stage_(\d+[a-z]?)/i);
+      if (match) {
+        badge.textContent = 'STAGE ' + match[1].toUpperCase();
+        desc.textContent = 'Resume where you left off (Stage ' + match[1].toUpperCase() + ').';
+      } else if (resumeTarget.includes('spatialops_flight_deck')) {
+        badge.textContent = 'RAIL';
+        desc.textContent = 'Open the Pipeline Rail overview.';
+      }
+
+      document.getElementById('btn-new-matter').addEventListener('click', function () {
+        try {
+          const raw = localStorage.getItem(STORAGE_KEY);
+          const state = raw ? JSON.parse(raw) : {};
+          state.lastRoute = STAGE_00;
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+        } catch (e) {}
+        window.location.href = STAGE_00;
+      });
+
+      document.getElementById('btn-open-matter').addEventListener('click', function () {
+        window.location.href = resumeTarget;
+      });
+
+      fetch('/api/health')
+        .then(function (r) { return r.json(); })
+        .then(function (d) {
+          const pill = document.getElementById('health-pill');
+          if (d && d.status === 'ok') {
+            pill.textContent = 'ONLINE · RSI GEN ' + d.rsi_generation + ' · FITNESS ' + d.fitness_score;
+            pill.classList.add('text-emerald-400');
+          }
+        })
+        .catch(function () {});
+    })();
+  </script>
+</body>
+</html>

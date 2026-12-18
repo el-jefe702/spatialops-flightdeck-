@@ -198,6 +198,13 @@
 
   function wireHeaderShell() {
     const state = loadState();
+    try {
+      const p = window.location.pathname;
+      if (p && p !== '/' && p !== '/index.html') {
+        state.lastRoute = p;
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      }
+    } catch (e) {}
 
     const brandIcon = document.querySelector('header .material-symbols-outlined');
     if (brandIcon && (brandIcon.textContent || '').trim() === 'flight_takeoff') {
