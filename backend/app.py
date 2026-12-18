@@ -167,6 +167,44 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
             self._send_json(200, result)
             return
 
+        if path == "/api/stage01/voice":
+            transcript = str(body.get("transcript") or "Keep CAD tolerance at ±0.15mm and route quote through Partner -25% tier.").strip()
+            with STATE_LOCK:
+                state = db.update_state(
+                    {
+                        "matter_id": body.get("matter_id"),
+                        "gates": {"01": "FACTS_EXTRACTED"},
+                        "event": f"Stage 01 Voice Interview extracted facts from transcript: {transcript[:100]}",
+                    }
+                )
+            self._send_json(
+                200,
+                {
+                    "status": "extracted",
+                    "facts_locked": ["FACT-015", "FACT-016"],
+                    "transcript": transcript,
+                    "state": state,
+                },
+            )
+            return
+
+        if path == "/api/stage01b/score":
+            margin = float(body.get("margin", 82))
+            repeatability = float(body.get("repeatability", 78))
+            speed = float(body.get("speed", 60))
+            score = round((margin * 0.4) + (repeatability * 0.35) + (speed * 0.25), 1)
+            verdict = "PILOT_PASS" if score >= 70.0 else "HOLD_REVIEW"
+            with STATE_LOCK:
+                state = db.update_state(
+                    {
+                        "matter_id": body.get("matter_id"),
+                        "gates": {"01b": verdict},
+                        "event": f"Stage 01b Million-O-Meter scored {score}/100 ({verdict})",
+                    }
+                )
+            self._send_json(200, {"score": score, "verdict": verdict, "state": state})
+            return
+
         self._send_json(404, {"error": "not_found", "path": path})
 
 

@@ -533,6 +533,33 @@
     }
 
     if (path.includes('stage_01_build_solution_planner_01b')) {
+      const voiceBtn = document.getElementById('voice-interview-btn');
+      if (voiceBtn) {
+        voiceBtn.addEventListener('click', function () {
+          // If it just stopped recording, persist extracted facts to /api/stage01/voice
+          if (voiceBtn.dataset.recording === 'false') {
+            fetch('/api/stage01/voice', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ matter_id: loadState().matter_id })
+            })
+              .then(function (r) { return r.ok ? r.json() : null; })
+              .then(function (res) {
+                if (!res) return;
+                document.querySelectorAll('.fact-row[data-status="OPEN"]').forEach(function (row) {
+                  row.dataset.status = 'LOCKED';
+                  const badge = row.querySelector('span:last-child');
+                  if (badge) {
+                    badge.textContent = 'LOCKED';
+                    badge.className = 'font-mono text-mono-sm px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary';
+                  }
+                });
+                showToast('Voice Interview extracted & locked FACT-015, FACT-016', 'ok');
+              })
+              .catch(function () {});
+          }
+        });
+      }
       bindButtonByText('Lock Pre-Work & Advance to 03-M1', function () {
         const lockSwitch = document.getElementById('planner-lock-switch');
         if (lockSwitch && lockSwitch.getAttribute('aria-checked') !== 'true') {
