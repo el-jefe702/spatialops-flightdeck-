@@ -534,14 +534,70 @@
 
     if (path.includes('stage_01_build_solution_planner_01b')) {
       const voiceBtn = document.getElementById('voice-interview-btn');
+      const transcriptBox = document.getElementById('voice-transcript-box');
+      let recognition = null;
+      let liveTranscript = '';
+
+      if (transcriptBox && !document.getElementById('fd-voice-form')) {
+        const formWrap = document.createElement('div');
+        formWrap.id = 'fd-voice-form';
+        formWrap.className = 'mt-sm flex flex-col gap-xs';
+        formWrap.innerHTML =
+          '<div class="flex flex-wrap items-center gap-xs">' +
+            '<span class="font-mono text-mono-sm text-on-surface-variant">PROMPTS:</span>' +
+            '<button type="button" class="fd-prompt-chip px-xs py-0.5 rounded bg-surface border border-outline-variant font-mono text-mono-sm text-tertiary hover:border-primary cursor-pointer">+ CAD Tolerance (±0.15mm)</button>' +
+            '<button type="button" class="fd-prompt-chip px-xs py-0.5 rounded bg-surface border border-outline-variant font-mono text-mono-sm text-tertiary hover:border-primary cursor-pointer">+ Partner -25% Tier</button>' +
+            '<button type="button" class="fd-prompt-chip px-xs py-0.5 rounded bg-surface border border-outline-variant font-mono text-mono-sm text-tertiary hover:border-primary cursor-pointer">+ Typst PDF + STL</button>' +
+          '</div>' +
+          '<textarea id="fd-voice-textarea" rows="3" placeholder="Speak into mic or type/edit interview notes here..." class="w-full p-sm rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface focus:border-primary focus:outline-none"></textarea>';
+        transcriptBox.parentElement.appendChild(formWrap);
+
+        const ta = document.getElementById('fd-voice-textarea');
+        formWrap.querySelectorAll('.fd-prompt-chip').forEach(function (chip) {
+          chip.addEventListener('click', function () {
+            const snippet = chip.textContent.replace(/^\+\s*/, '').trim();
+            ta.value = (ta.value ? ta.value.trim() + ' | ' : '') + snippet;
+            ta.focus();
+          });
+        });
+      }
+
       if (voiceBtn) {
         voiceBtn.addEventListener('click', function () {
-          // If it just stopped recording, persist extracted facts to /api/stage01/voice
-          if (voiceBtn.dataset.recording === 'false') {
+          const ta = document.getElementById('fd-voice-textarea');
+          const isRecording = voiceBtn.dataset.recording === 'true';
+          const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+          if (isRecording) {
+            if (SpeechRec && !recognition) {
+              try {
+                recognition = new SpeechRec();
+                recognition.continuous = true;
+                recognition.interimResults = true;
+                recognition.lang = 'en-US';
+                recognition.onresult = function (event) {
+                  let text = '';
+                  for (let i = 0; i < event.results.length; i++) {
+                    text += event.results[i][0].transcript + ' ';
+                  }
+                  liveTranscript = text.trim();
+                  if (ta) ta.value = liveTranscript;
+                };
+                recognition.onerror = function () {};
+                recognition.start();
+              } catch (_) {}
+            }
+          } else {
+            if (recognition) {
+              try { recognition.stop(); } catch (_) {}
+              recognition = null;
+            }
+            const finalTranscript = (ta && ta.value.trim()) || liveTranscript || 'Keep CAD tolerance at ±0.15mm and route quote through Partner -25% tier.';
+            if (ta && !ta.value.trim()) ta.value = finalTranscript;
             fetch('/api/stage01/voice', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ matter_id: loadState().matter_id })
+              body: JSON.stringify({ matter_id: loadState().matter_id, transcript: finalTranscript })
             })
               .then(function (r) { return r.ok ? r.json() : null; })
               .then(function (res) {
@@ -554,7 +610,7 @@
                     badge.className = 'font-mono text-mono-sm px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary';
                   }
                 });
-                showToast('Voice Interview extracted & locked FACT-015, FACT-016', 'ok');
+                showToast('Interview extracted & locked FACT-015, FACT-016', 'ok');
               })
               .catch(function () {});
           }
