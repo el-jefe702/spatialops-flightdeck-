@@ -9,7 +9,7 @@ COPY stitch_spatialops_flightdeck_dashboard/ /usr/share/nginx/html/
 COPY backend/ /app/backend/
 COPY scripts/ /app/scripts/
 
-RUN chmod +x /app/scripts/*.sh /app/scripts/*.py /app/backend/app.py && mkdir -p /app/data
+RUN sed -i 's/\r$//' /app/scripts/*.sh /app/scripts/*.py /app/backend/*.py && chmod +x /app/scripts/*.sh /app/scripts/*.py /app/backend/app.py && mkdir -p /app/data
 
 EXPOSE 8080
 
