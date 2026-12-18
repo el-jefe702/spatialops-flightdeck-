@@ -1,0 +1,310 @@
+#!/usr/bin/env python3
+"""
+SpatialOps Flight Deck — SQLite WAL Matter & Telemetry Store (data/flightdeck.db)
+Replaces single-matter JSON state with persistent multi-matter tables and durable webhook idempotency.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import os
+import sqlite3
+from typing import Any, Dict, List, Optional
+
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+PROJECT_DIR = os.environ.get("FLIGHTDECK_ROOT", os.path.dirname(SCRIPT_DIR))
+DATA_DIR = os.environ.get("FLIGHTDECK_DATA_DIR", os.path.join(PROJECT_DIR, "data"))
+DB_PATH = os.environ.get("FLIGHTDECK_DB_PATH", os.path.join(DATA_DIR, "flightdeck.db"))
+LEGACY_STATE_PATH = os.path.join(DATA_DIR, "pipeline_state.json")
+
+DEFAULT_GATES = {
+    "00": "CLEARED",
+    "01": "LOCKED",
+    "01b": "PILOT_PASS",
+    "03-m1": "UNAPPROVED",
+    "02": "ACTIVE",
+    "02c": "PASS",
+    "03-m2": "DRAFT_READY",
+    "04": "DRAFT_V1_1",
+    "05": "TRIAGE_OPEN",
+}
+
+DEFAULT_TRIAGE = [
+    ("TRIAGE-P1-001", "P1", "Lock 03-M1 webhook retry idempotency on server726", "Prevents duplicate quote-brake triggers on n8n replay", "HARDENED"),
+    ("TRIAGE-P2-001", "P2", "Cache Typst 0.15.1 font-subsetting in Colab worker", "Cuts 02c compile latency from 1.42s to ~0.65s", "HARDENED"),
+    ("TRIAGE-P2-002", "P2", "Auto-tag 02b Client Dossier checksums in 04 Catalog", "Eliminates manual SHA-256 verification step", "HARDENED"),
+    ("TRIAGE-P3-001", "P3", "Compress 04 Drive Catalog manifest snapshots", "Archive older v1.0 drafts after 30 days", "LOGGED"),
+]
+
+
+def utc_now() -> str:
+    return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def get_conn() -> sqlite3.Connection:
+    os.makedirs(DATA_DIR, exist_ok=True)
+    conn = sqlite3.connect(DB_PATH, timeout=10.0)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL;")
+    conn.execute("PRAGMA foreign_keys=ON;")
+    return conn
+
+
+def init_db() -> None:
+    with get_conn() as conn:
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS matters (
+                matter_id TEXT PRIMARY KEY,
+                revision TEXT NOT NULL DEFAULT 'v1.1',
+                entity TEXT NOT NULL DEFAULT 'SpatialOps',
+                isolated INTEGER NOT NULL DEFAULT 1,
+                selected_stage TEXT NOT NULL DEFAULT '03-m1',
+                frozen_release INTEGER NOT NULL DEFAULT 0,
+                pricing_tier TEXT NOT NULL DEFAULT 'PARTNER_25',
+                quote_usd REAL NOT NULL DEFAULT 3600.0,
+                webhook_queue_count INTEGER NOT NULL DEFAULT 4,
+                idempotency_locked INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS stage_gates (
+                matter_id TEXT NOT NULL,
+                stage_code TEXT NOT NULL,
+                verdict TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (matter_id, stage_code),
+                FOREIGN KEY (matter_id) REFERENCES matters(matter_id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS triage_items (
+                id TEXT PRIMARY KEY,
+                matter_id TEXT NOT NULL,
+                priority TEXT NOT NULL,
+                title TEXT NOT NULL,
+                detail TEXT NOT NULL,
+                status TEXT NOT NULL,
+                resolved_at TEXT,
+                FOREIGN KEY (matter_id) REFERENCES matters(matter_id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS webhook_idempotency (
+                idempotency_key TEXT PRIMARY KEY,
+                matter_id TEXT NOT NULL,
+                payload_sha256 TEXT NOT NULL,
+                source TEXT NOT NULL DEFAULT 'n8n',
+                received_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                matter_id TEXT NOT NULL,
+                ts TEXT NOT NULL,
+                actor TEXT NOT NULL,
+                msg TEXT NOT NULL,
+                FOREIGN KEY (matter_id) REFERENCES matters(matter_id) ON DELETE CASCADE
+            );
+            """
+        )
+        row = conn.execute("SELECT COUNT(*) AS c FROM matters").fetchone()
+        if row["c"] == 0:
+            now = utc_now()
+            seed_matter(conn, "MAT-20261216-001", "SpatialOps", True, now)
+
+
+def seed_matter(conn: sqlite3.Connection, matter_id: str, entity: str, isolated: bool, now: str) -> None:
+    conn.execute(
+        """
+        INSERT OR IGNORE INTO matters (
+            matter_id, revision, entity, isolated, selected_stage, frozen_release,
+            pricing_tier, quote_usd, webhook_queue_count, idempotency_locked, created_at, updated_at
+        ) VALUES (?, 'v1.1', ?, ?, '03-m1', 0, 'PARTNER_25', 3600.0, 4, 1, ?, ?)
+        """,
+        (matter_id, entity, 1 if isolated else 0, now, now),
+    )
+    for stage_code, verdict in DEFAULT_GATES.items():
+        conn.execute(
+            "INSERT OR IGNORE INTO stage_gates (matter_id, stage_code, verdict, updated_at) VALUES (?, ?, ?, ?)",
+            (matter_id, stage_code, verdict, now),
+        )
+    for tid, prio, title, detail, status in DEFAULT_TRIAGE:
+        scoped_id = tid if matter_id == "MAT-20261216-001" else f"{matter_id}-{tid}"
+        conn.execute(
+            "INSERT OR IGNORE INTO triage_items (id, matter_id, priority, title, detail, status, resolved_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (scoped_id, matter_id, prio, title, detail, status, now if status == "HARDENED" else None),
+        )
+    conn.execute(
+        "INSERT INTO events (matter_id, ts, actor, msg) VALUES (?, ?, 'system', ?)",
+        (matter_id, now, f"Matter {matter_id} initialized in SQLite WAL store."),
+    )
+
+
+def list_matters() -> List[Dict[str, Any]]:
+    init_db()
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT matter_id, revision, entity, isolated, selected_stage, frozen_release, updated_at FROM matters ORDER BY updated_at DESC"
+        ).fetchall()
+        return [
+            {
+                "matter_id": r["matter_id"],
+                "revision": r["revision"],
+                "entity": r["entity"],
+                "isolated": bool(r["isolated"]),
+                "selectedStage": r["selected_stage"],
+                "frozenRelease": bool(r["frozen_release"]),
+                "updated_at": r["updated_at"],
+            }
+            for r in rows
+        ]
+
+
+def create_matter(matter_id: str, entity: str = "SpatialOps", isolated: bool = True) -> Dict[str, Any]:
+    init_db()
+    now = utc_now()
+    with get_conn() as conn:
+        seed_matter(conn, matter_id, entity, isolated, now)
+    return get_state(matter_id)
+
+
+def get_state(matter_id: Optional[str] = None) -> Dict[str, Any]:
+    init_db()
+    with get_conn() as conn:
+        if matter_id:
+            m = conn.execute("SELECT * FROM matters WHERE matter_id = ?", (matter_id,)).fetchone()
+        else:
+            m = conn.execute("SELECT * FROM matters ORDER BY updated_at DESC LIMIT 1").fetchone()
+        if not m:
+            m = conn.execute("SELECT * FROM matters ORDER BY updated_at DESC LIMIT 1").fetchone()
+        mid = m["matter_id"]
+
+        gates = {
+            r["stage_code"]: r["verdict"]
+            for r in conn.execute("SELECT stage_code, verdict FROM stage_gates WHERE matter_id = ?", (mid,)).fetchall()
+        }
+        triage = [
+            {
+                "id": r["id"],
+                "priority": r["priority"],
+                "title": r["title"],
+                "detail": r["detail"],
+                "status": r["status"],
+            }
+            for r in conn.execute("SELECT id, priority, title, detail, status FROM triage_items WHERE matter_id = ?", (mid,)).fetchall()
+        ]
+        events = [
+            {"ts": r["ts"], "actor": r["actor"], "msg": r["msg"]}
+            for r in conn.execute(
+                "SELECT ts, actor, msg FROM events WHERE matter_id = ? ORDER BY id DESC LIMIT 25", (mid,)
+            ).fetchall()
+        ][::-1]
+
+        return {
+            "matter_id": mid,
+            "revision": m["revision"],
+            "entity": m["entity"],
+            "isolated": bool(m["isolated"]),
+            "selectedStage": m["selected_stage"],
+            "frozenRelease": bool(m["frozen_release"]),
+            "pricing_tier": m["pricing_tier"],
+            "quote_usd": m["quote_usd"],
+            "webhookQueueCount": m["webhook_queue_count"],
+            "idempotencyLocked": bool(m["idempotency_locked"]),
+            "gates": gates,
+            "triage": triage,
+            "events": events,
+            "updated_at": m["updated_at"],
+            "storage": "sqlite-wal",
+        }
+
+
+def update_state(body: Dict[str, Any]) -> Dict[str, Any]:
+    init_db()
+    now = utc_now()
+    mid = body.get("matter_id")
+    with get_conn() as conn:
+        if mid:
+            m = conn.execute("SELECT matter_id FROM matters WHERE matter_id = ?", (mid,)).fetchone()
+            if not m:
+                seed_matter(conn, mid, body.get("entity", "SpatialOps"), bool(body.get("isolated", True)), now)
+        else:
+            m = conn.execute("SELECT matter_id FROM matters ORDER BY updated_at DESC LIMIT 1").fetchone()
+            mid = m["matter_id"]
+
+        updates = []
+        params: List[Any] = []
+        mapping = {
+            "entity": ("entity", str),
+            "revision": ("revision", str),
+            "isolated": ("isolated", lambda v: 1 if v else 0),
+            "selectedStage": ("selected_stage", str),
+            "frozenRelease": ("frozen_release", lambda v: 1 if v else 0),
+            "pricing_tier": ("pricing_tier", str),
+            "quote_usd": ("quote_usd", float),
+        }
+        for key, (col, cast) in mapping.items():
+            if key in body:
+                updates.append(f"{col} = ?")
+                params.append(cast(body[key]))
+        updates.append("updated_at = ?")
+        params.append(now)
+        params.append(mid)
+        conn.execute(f"UPDATE matters SET {', '.join(updates)} WHERE matter_id = ?", params)
+
+        if isinstance(body.get("gates"), dict):
+            for stage_code, verdict in body["gates"].items():
+                conn.execute(
+                    """
+                    INSERT INTO stage_gates (matter_id, stage_code, verdict, updated_at)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT(matter_id, stage_code) DO UPDATE SET verdict = excluded.verdict, updated_at = excluded.updated_at
+                    """,
+                    (mid, str(stage_code), str(verdict), now),
+                )
+
+        if isinstance(body.get("event"), str) and body["event"].strip():
+            conn.execute(
+                "INSERT INTO events (matter_id, ts, actor, msg) VALUES (?, ?, 'operator', ?)",
+                (mid, now, body["event"].strip()[:240]),
+            )
+
+    return get_state(mid)
+
+
+def record_webhook(idem_key: str, payload_sha256: str, source: str, matter_id: Optional[str] = None) -> Dict[str, Any]:
+    init_db()
+    now = utc_now()
+    with get_conn() as conn:
+        existing = conn.execute(
+            "SELECT received_at FROM webhook_idempotency WHERE idempotency_key = ?", (idem_key,)
+        ).fetchone()
+        if existing:
+            return {
+                "status": "deduplicated",
+                "idempotency_key": idem_key,
+                "first_seen_at": existing["received_at"],
+            }
+        mid = matter_id
+        if not mid:
+            m = conn.execute("SELECT matter_id FROM matters ORDER BY updated_at DESC LIMIT 1").fetchone()
+            mid = m["matter_id"]
+        conn.execute(
+            "INSERT INTO webhook_idempotency (idempotency_key, matter_id, payload_sha256, source, received_at) VALUES (?, ?, ?, ?, ?)",
+            (idem_key, mid, payload_sha256, source, now),
+        )
+        conn.execute(
+            "UPDATE matters SET webhook_queue_count = webhook_queue_count + 1, updated_at = ? WHERE matter_id = ?",
+            (now, mid),
+        )
+        conn.execute(
+            "INSERT INTO events (matter_id, ts, actor, msg) VALUES (?, ?, 'webhook', ?)",
+            (mid, now, f"Ingested idempotent payload ({idem_key[:10]}...) from {source}"),
+        )
+        q = conn.execute("SELECT webhook_queue_count FROM matters WHERE matter_id = ?", (mid,)).fetchone()
+        return {
+            "status": "accepted",
+            "idempotency_key": idem_key,
+            "matter_id": mid,
+            "queue_depth": q["webhook_queue_count"] if q else 1,
+        }
