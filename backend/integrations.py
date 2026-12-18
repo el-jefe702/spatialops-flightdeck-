@@ -22,7 +22,10 @@ def _post_n8n_webhook(payload: Dict[str, Any]) -> Dict[str, Any]:
     req = urllib.request.Request(
         url,
         data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
+        headers={
+            "Content-Type": "application/json",
+            "User-Agent": "SpatialOpsFlightDeck/1.2",
+        },
         method="POST",
     )
     try:
