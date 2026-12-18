@@ -158,10 +158,29 @@ def main() -> int:
                 t_code, t_body, _ = fetch(resolved)
                 record(t_code == 200 and len(t_body) > 0, f"Link target {resolved} (from {page})", f"status={t_code}")
 
-    # 6. Live Telemetry API, Webhook Idempotency & Recursive Self-Improvement (RSI) checks
-    for api_path in ("/api/health", "/api/state", "/api/rsi/status"):
+    # 6. Brand assets, Live Telemetry API, ESP32-P4 HUD, Ollama Nickname, Webhook Idempotency & RSI checks
+    for brand_asset in ("/assets/brand/spatialops-compass-icon.png", "/assets/brand/spatialops-flightdeck-wordmark.png"):
+        b_code, b_body, _ = fetch(brand_asset)
+        record(b_code == 200 and b_body[:4] == b"\x89PNG", f"GET {brand_asset} (PNG magic verified)", f"status={b_code}, bytes={len(b_body)}")
+
+    for api_path in ("/api/health", "/api/state", "/api/matters", "/api/esp32/hud", "/api/rsi/status"):
         a_code, a_body, _ = fetch(api_path)
         record(a_code == 200 and len(a_body) > 10, f"GET {api_path}", f"status={a_code}, bytes={len(a_body)}")
+
+    # Test POST /api/matter/nickname with SQLite persistence
+    try:
+        nick_req = urllib.request.Request(
+            f"{BASE_URL}/api/matter/nickname",
+            data=b'{"matter_id":"MAT-20261216-001","content":"CNC 6061 aluminum enclosure for ESP32-P4 MIPI-DSI telemetry node"}',
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(nick_req, timeout=25) as nr:
+            nj = json.loads(nr.read().decode("utf-8"))
+        nick_ok = bool(nj.get("nickname")) and nj.get("state", {}).get("nickname") == nj.get("nickname")
+        record(nick_ok, "POST /api/matter/nickname generates & persists callsign to SQLite", f"nickname='{nj.get('nickname')}', source={nj.get('source')}")
+    except Exception as e:
+        record(False, "POST /api/matter/nickname generates & persists callsign to SQLite", str(e))
 
     # Test webhook replay idempotency (POST twice with same Idempotency-Key -> accepted then deduplicated)
     try:

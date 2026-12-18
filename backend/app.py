@@ -81,6 +81,32 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
             )
             return
 
+        if path == "/api/esp32/hud":
+            with STATE_LOCK:
+                state = db.get_state(matter_id)
+                status = rsi.get_rsi_status()
+            gates = state.get("gates") or {}
+            self._send_json(
+                200,
+                {
+                    "mid": state["matter_id"],
+                    "nick": state.get("nickname") or state["matter_id"],
+                    "ent": state.get("entity", "SpatialOps"),
+                    "stg": state.get("selectedStage", "00"),
+                    "iso": bool(state.get("isolated", True)),
+                    "usd": state.get("quote_usd", 3600.0),
+                    "m1": gates.get("03-m1", "UNAPPROVED"),
+                    "qa": gates.get("02c", "PASS"),
+                    "frz": bool(state.get("frozenRelease", False)),
+                    "q": state.get("webhookQueueCount", 0),
+                    "gen": status.get("generation", 0),
+                    "fit": status.get("current_score", 100.0),
+                    "ts": db.utc_now(),
+                },
+                send_body=send_body,
+            )
+            return
+
         if path == "/api/matters":
             with STATE_LOCK:
                 matters = db.list_matters()
@@ -143,57 +169,117 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
 
         self._send_json(404, {"error": "not_found", "path": path}, send_body=send_body)
 
+    @staticmethod
+    def _generate_nickname(content: str) -> tuple[str, str]:
+        import re
+        base_env = os.environ.get("OLLAMA_URL", "http://host.docker.internal:11434").strip().rstrip("/")
+        if base_env.endswith("/api/generate"):
+            base_url = base_env[: -len("/api/generate")]
+        else:
+            base_url = base_env
+        gen_url = f"{base_url}/api/generate"
+        preferred = os.environ.get("OLLAMA_MODEL", "qwen2.5:3b-instruct").strip()
+
+        model_to_use = preferred
+        try:
+            tags_req = urllib.request.Request(f"{base_url}/api/tags", method="GET")
+            with urllib.request.urlopen(tags_req, timeout=2.5) as tr:
+                tdata = json.loads(tr.read().decode("utf-8"))
+                names = [m.get("name", "") for m in (tdata.get("models") or []) if m.get("name")]
+                if names and preferred not in names:
+                    instruct = [n for n in names if "instruct" in n.lower()]
+                    model_to_use = instruct[0] if instruct else names[0]
+        except Exception:
+            pass
+
+        banned = {"argon", "gemini", "claude", "cascade", "jetski", "antigravity", "omni", "nexus", "synergy", "aether"}
+        nickname = ""
+        source = "ollama"
+        if content:
+            try:
+                prompt = (
+                    "Write a short 2 or 3 word tactical engineering project title separated by spaces "
+                    "(for example: P4 Telemetry Enclosure, Zero Drift Fixture, Fiber Rack Cutover). "
+                    "Reply with ONLY the 2 or 3 words separated by spaces, no punctuation:\n\n"
+                    + content[:1000]
+                )
+                req = urllib.request.Request(
+                    gen_url,
+                    data=json.dumps(
+                        {
+                            "model": model_to_use,
+                            "prompt": prompt,
+                            "stream": False,
+                            "options": {"temperature": 0.3, "num_predict": 20},
+                        }
+                    ).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=20) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                    raw = str(data.get("response") or "")
+                    raw = re.sub(r"<think>[\s\S]*?</think>", "", raw, flags=re.IGNORECASE).strip()
+                    raw = raw.strip("\"'`*_.:;- \n\t").splitlines()[0] if raw else ""
+                    words = [w for w in re.split(r"\s+", raw) if w and w.lower().strip(".,") not in banned][:4]
+                    nickname = " ".join(words)[:44].strip()
+            except Exception:
+                source = "fallback"
+
+        if not nickname:
+            stop = {"the", "and", "for", "with", "that", "this", "from", "into", "build", "need", "want"}
+            words = [
+                w for w in re.findall(r"[A-Za-z0-9][A-Za-z0-9\-]*", content)
+                if w.lower() not in stop and w.lower() not in banned
+            ][:3]
+            nickname = " ".join(w if any(c.isdigit() or c.isupper() for c in w[1:]) else w.capitalize() for w in words) or "726 Ops Build"
+            source = "fallback"
+        return nickname, source
+
     def do_POST(self) -> None:
         path = self.path.split("?", 1)[0]
         body = self._read_json_body()
 
         if path == "/api/matter/nickname":
-            content = str(body.get("content") or body.get("summary") or "").strip()
+            content = str(body.get("content") or body.get("summary") or body.get("intake_summary") or "").strip()
             matter_id = body.get("matter_id")
             if not content:
                 self._send_json(400, {"error": "content is required"})
                 return
-            ollama_url = os.environ.get("OLLAMA_URL", "http://host.docker.internal:11434/api/generate")
-            ollama_model = os.environ.get("OLLAMA_MODEL", "llama3.2")
-            nickname = ""
-            source = "ollama"
-            try:
-                prompt = (
-                    "Generate a concise 2 to 4 word tactical/industrial project nickname "
-                    "for the following matter. Return ONLY the nickname, no quotes or punctuation:\n\n"
-                    + content[:1200]
-                )
-                req = urllib.request.Request(
-                    ollama_url,
-                    data=json.dumps({"model": ollama_model, "prompt": prompt, "stream": False}).encode("utf-8"),
-                    headers={"Content-Type": "application/json"},
-                    method="POST",
-                )
-                with urllib.request.urlopen(req, timeout=4) as resp:
-                    data = json.loads(resp.read().decode("utf-8"))
-                    nickname = str(data.get("response") or "").strip().strip('"\'').splitlines()[0][:48]
-            except Exception:
-                source = "fallback"
-            if not nickname:
-                words = [w for w in content.replace("\n", " ").split() if w.isalnum()][:3]
-                nickname = " ".join(words).title() or "726 Matter"
-                source = "fallback"
+            nickname, source = self._generate_nickname(content)
+            state = None
             if matter_id:
                 with STATE_LOCK:
-                    db.update_state({"nickname": nickname}, matter_id=matter_id)
-            self._send_json(200, {"nickname": nickname, "source": source})
+                    state = db.update_state(
+                        {
+                            "matter_id": str(matter_id),
+                            "nickname": nickname,
+                            "intake_summary": content,
+                            "event": f"Matter nicknamed '{nickname}' via {source}",
+                        }
+                    )
+            self._send_json(200, {"nickname": nickname, "source": source, "state": state})
             return
 
         if path == "/api/matters":
             mid = str(body.get("matter_id") or "").strip()
             if not mid:
                 mid = f"MAT-{db.utc_now()[:10].replace('-', '')}-{len(db.list_matters()) + 1:03d}"
+            intake_summary = str(body.get("intake_summary") or body.get("content") or "").strip()
+            nickname = str(body.get("nickname") or "").strip()
+            nick_source = "manual" if nickname else "none"
+            if not nickname and intake_summary:
+                nickname, nick_source = self._generate_nickname(intake_summary)
             with STATE_LOCK:
                 state = db.create_matter(
                     mid,
                     entity=str(body.get("entity", "SpatialOps")),
                     isolated=bool(body.get("isolated", True)),
+                    selected_stage=str(body.get("selectedStage", "00")),
+                    nickname=nickname,
+                    intake_summary=intake_summary,
                 )
+            state["nickname_source"] = nick_source
             self._send_json(201, state)
             return
 

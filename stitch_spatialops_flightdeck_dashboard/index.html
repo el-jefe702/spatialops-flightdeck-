@@ -1,160 +1,504 @@
 <!DOCTYPE html>
 <html class="dark" lang="en">
 <head>
-  <meta charset="utf-8" />
+  <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>SpatialOps, LLC — Flightdeck</title>
+  <meta name="color-scheme" content="dark" />
+  <meta name="theme-color" content="#0B0A10" />
+  <title>SpatialOps, LLC — Flightdeck Command</title>
   <link rel="icon" href="/favicon.ico" sizes="any" />
   <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-  <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
   <link rel="manifest" href="/site.webmanifest" />
-  <link rel="stylesheet" href="/assets/fonts/fonts.css" />
+  <link rel="preload" href="/assets/fonts/font_fd19e771c0.woff2" as="font" type="font/woff2" crossorigin />
+  <link rel="stylesheet" href="/assets/fonts/fonts.css?v=2" />
   <link rel="stylesheet" href="/assets/flightdeck-polish.css" />
   <script src="/assets/vendor/tailwindcss.js"></script>
   <style>
     body {
-      background: radial-gradient(circle at 50% 35%, rgba(0, 242, 255, 0.08) 0%, rgba(168, 85, 247, 0.05) 35%, #0B0A10 75%);
+      background-color: #0B0A10;
       font-family: 'Inter', sans-serif;
     }
     .font-display { font-family: 'Space Grotesk', sans-serif; }
     .font-mono { font-family: 'JetBrains Mono', monospace; }
-    @keyframes fd-landing-float {
-      0%, 100% { transform: translateY(0px); }
-      50% { transform: translateY(-6px); }
+    .material-symbols-outlined {
+      display: inline-block;
+      width: 1em;
+      height: 1em;
+      line-height: 1 !important;
+      vertical-align: middle;
+      overflow: hidden;
     }
-    @keyframes fd-ring-pulse {
-      0%, 100% { opacity: 0.35; transform: scale(0.98); }
-      50% { opacity: 0.75; transform: scale(1.03); }
+    .schematic-grid {
+      background-image:
+        radial-gradient(circle at 50% 24%, rgba(0, 242, 255, 0.10) 0%, rgba(208, 48, 240, 0.06) 32%, rgba(11, 10, 16, 0.96) 70%),
+        linear-gradient(to right, rgba(51, 65, 85, 0.24) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(51, 65, 85, 0.24) 1px, transparent 1px);
+      background-size: 100% 100%, 32px 32px, 32px 32px;
+    }
+    @keyframes fd-reticle-cw {
+      from { transform: rotate(0deg); }
+      to { transform: rotate(360deg); }
+    }
+    @keyframes fd-reticle-ccw {
+      from { transform: rotate(360deg); }
+      to { transform: rotate(0deg); }
+    }
+    @keyframes fd-scan-sweep {
+      0% { transform: translateY(-100%); opacity: 0; }
+      15% { opacity: 0.45; }
+      85% { opacity: 0.45; }
+      100% { transform: translateY(100vh); opacity: 0; }
+    }
+    .fd-reticle-outer {
+      animation: fd-reticle-ccw 44s linear infinite;
+    }
+    .fd-reticle-inner {
+      animation: fd-reticle-cw 26s linear infinite;
     }
     .fd-landing-compass {
-      animation: fd-compass-spin 36s linear infinite, fd-hud-pulse 3.5s ease-in-out infinite;
+      animation: fd-compass-spin 36s linear infinite, fd-hud-pulse 3.6s ease-in-out infinite;
     }
-    .fd-landing-wordmark {
-      animation: fd-landing-float 5s ease-in-out infinite;
+    .fd-scanline-bar {
+      position: fixed;
+      inset: 0 0 auto 0;
+      height: 2px;
+      background: linear-gradient(90deg, transparent 0%, rgba(0, 242, 255, 0.55) 35%, rgba(208, 48, 240, 0.55) 65%, transparent 100%);
+      box-shadow: 0 0 16px rgba(0, 242, 255, 0.45);
+      pointer-events: none;
+      z-index: 5;
+      animation: fd-scan-sweep 9s linear infinite;
     }
-    .fd-ring-aura {
-      animation: fd-ring-pulse 4s ease-in-out infinite;
+    .hud-bracket-card {
+      position: relative;
+      background: linear-gradient(180deg, rgba(17, 28, 51, 0.92) 0%, rgba(15, 23, 42, 0.95) 100%);
+    }
+    .hud-bracket-card::before,
+    .hud-bracket-card::after {
+      content: '';
+      position: absolute;
+      width: 10px;
+      height: 10px;
+      pointer-events: none;
+    }
+    .hud-bracket-cyan::before {
+      top: -1px; left: -1px;
+      border-top: 2px solid #00F2FF; border-left: 2px solid #00F2FF;
+    }
+    .hud-bracket-cyan::after {
+      bottom: -1px; right: -1px;
+      border-bottom: 2px solid #00F2FF; border-right: 2px solid #00F2FF;
+    }
+    .hud-bracket-purple::before {
+      top: -1px; left: -1px;
+      border-top: 2px solid #D030F0; border-left: 2px solid #D030F0;
+    }
+    .hud-bracket-purple::after {
+      bottom: -1px; right: -1px;
+      border-bottom: 2px solid #D030F0; border-right: 2px solid #D030F0;
     }
     @media (prefers-reduced-motion: reduce) {
-      .fd-landing-compass, .fd-landing-wordmark, .fd-ring-aura { animation: none; }
+      .fd-reticle-outer, .fd-reticle-inner, .fd-landing-compass, .fd-scanline-bar { animation: none; }
     }
   </style>
 </head>
-<body class="min-h-screen bg-[#0B0A10] text-slate-100 flex flex-col items-center justify-center p-6 selection:bg-[#00F2FF]/30">
-  <main class="w-full max-w-2xl flex flex-col items-center text-center gap-8">
-    <!-- Animated Emblem + Wordmark -->
-    <div class="relative flex flex-col items-center gap-4">
-      <div class="relative flex items-center justify-center">
-        <div class="fd-ring-aura absolute w-36 h-36 rounded-full border border-[#00F2FF]/30 shadow-[0_0_40px_rgba(0,242,255,0.18)]"></div>
+<body class="min-h-screen schematic-grid text-[#F8FAFC] flex flex-col justify-between p-5 sm:p-8 selection:bg-[#00F2FF] selection:text-[#002022]">
+  <div class="fd-scanline-bar" aria-hidden="true"></div>
+
+  <!-- Top Telemetry Strip -->
+  <header class="w-full max-w-5xl mx-auto flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[#334155]/70 font-mono text-[11px] text-[#CBD5E1]">
+    <div class="flex items-center gap-2">
+      <span class="inline-block w-2 h-2 rounded-full bg-[#22C55E] shadow-[0_0_8px_#22C55E]"></span>
+      <span>726 OPERATIONS HUB</span>
+      <span class="text-[#334155]">//</span>
+      <span class="text-[#00F2FF]">SPATIALOPS, LLC</span>
+    </div>
+    <div class="flex flex-wrap items-center gap-3">
+      <span id="health-pill" class="tabular-nums text-[#CBD5E1]">PROBING /API/HEALTH…</span>
+      <a href="/api/esp32/hud" target="_blank" rel="noopener" class="px-2 py-0.5 rounded bg-[#0F172A] border border-[#334155] text-[#7DD3FC] hover:border-[#00F2FF] transition-colors" title="Compact JSON telemetry feed for ESP32-P4 LVGL HUD">
+        ESP32-P4 HUD JSON
+      </a>
+    </div>
+  </header>
+
+  <!-- Center Hero & Dual Command Deck -->
+  <main class="w-full max-w-5xl mx-auto my-auto py-6 flex flex-col items-center gap-8">
+    <!-- Animated HUD Compass + Trimmed Wordmark Lockup -->
+    <section aria-label="SpatialOps Flightdeck Identity" class="flex flex-col items-center text-center gap-4">
+      <div class="relative w-40 h-40 flex items-center justify-center">
+        <!-- Counter-rotating SVG HUD Reticle Rings -->
+        <svg class="fd-reticle-outer absolute inset-0 w-full h-full" viewBox="0 0 160 160" aria-hidden="true">
+          <circle cx="80" cy="80" r="76" fill="none" stroke="#00F2FF" stroke-width="1" stroke-dasharray="14 8 3 8" opacity="0.5" />
+          <circle cx="80" cy="80" r="68" fill="none" stroke="#D030F0" stroke-width="1" stroke-dasharray="4 12" opacity="0.45" />
+        </svg>
+        <svg class="fd-reticle-inner absolute inset-3 w-[136px] h-[136px]" viewBox="0 0 136 136" aria-hidden="true">
+          <circle cx="68" cy="68" r="60" fill="none" stroke="#7DD3FC" stroke-width="1" stroke-dasharray="24 16" opacity="0.35" />
+        </svg>
         <img
           src="/assets/brand/spatialops-compass-icon.png"
-          alt="SpatialOps, LLC Compass"
+          alt="SpatialOps, LLC Compass Emblem"
+          width="116"
+          height="116"
           class="fd-landing-compass w-28 h-28 object-contain relative z-10"
         />
       </div>
+
       <img
         src="/assets/brand/spatialops-flightdeck-wordmark.png"
         alt="SpatialOps FLIGHTDECK"
-        class="fd-landing-wordmark w-72 sm:w-80 object-contain drop-shadow-[0_8px_24px_rgba(0,0,0,0.75)]"
+        width="420"
+        height="123"
+        class="w-72 sm:w-96 h-auto object-contain drop-shadow-[0_10px_28px_rgba(0,242,255,0.16)]"
       />
-      <p class="font-mono text-xs uppercase tracking-[0.22em] text-slate-400">
-        726 Operations Hub · Deterministic Pipeline Control
+
+      <p class="font-mono text-xs uppercase tracking-[0.22em] text-[#CBD5E1]">
+        Deterministic 6-Stage Pipeline · Typst 0.15.1 · SQLite WAL · Local Ollama Callsigns
       </p>
-    </div>
+    </section>
 
-    <!-- Primary Entry Actions: New Matter / Open Matter -->
-    <div class="w-full grid grid-cols-1 sm:grid-cols-2 gap-4">
-      <button
-        id="btn-new-matter"
-        type="button"
-        class="stage-card panel-elevation group flex flex-col items-start gap-2 rounded-xl border border-[#00F2FF]/40 bg-[#12111A]/90 p-5 text-left hover:border-[#00F2FF] hover:bg-[#161522]"
-      >
-        <div class="flex items-center justify-between w-full">
-          <span class="font-display text-lg font-semibold text-[#00F2FF]">New Matter</span>
-          <span class="font-mono text-xs px-2 py-0.5 rounded bg-[#00F2FF]/15 text-[#00F2FF]">STAGE 00</span>
+    <!-- Dual Entry Panels: New Matter (Stage 00) vs Open Matter (Exact Resume) -->
+    <section aria-label="Matter Launchpad" class="w-full grid grid-cols-1 lg:grid-cols-2 gap-6 items-stretch">
+
+      <!-- LEFT: NEW MATTER -> STAGE 00 -->
+      <div class="hud-bracket-card hud-bracket-cyan panel-elevation rounded-[6px] border border-[#00F2FF]/50 p-6 flex flex-col justify-between gap-5">
+        <div class="flex flex-col gap-4">
+          <div class="flex items-center justify-between gap-2 pb-3 border-b border-[#334155]">
+            <div class="flex items-center gap-2">
+              <span class="material-symbols-outlined text-[#00F2FF]">add_circle</span>
+              <h2 class="font-display text-lg font-bold tracking-tight text-[#F8FAFC]">New Matter Intake</h2>
+            </div>
+            <span class="font-mono text-[11px] px-2 py-0.5 rounded bg-[#00363A] text-[#C4FAFF] border border-[#00F2FF]">ROUTES → STAGE 00</span>
+          </div>
+
+          <label class="flex flex-col gap-1.5 text-left">
+            <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Matter Scope / Brief (Ollama Auto-Nicknames)</span>
+            <textarea
+              id="new-matter-brief"
+              rows="2"
+              placeholder="e.g., CNC 6061 aluminum enclosure & PoE carrier for ESP32-P4 MIPI-DSI desk HUD..."
+              class="w-full px-3 py-2 rounded-[4px] bg-[#0B0A10] border border-[#334155] font-mono text-xs text-[#F8FAFC] placeholder-[#64748B] focus:border-[#00F2FF] focus:outline-none"
+            ></textarea>
+          </label>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-left">
+            <label class="flex flex-col gap-1">
+              <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Operating Entity</span>
+              <select
+                id="new-matter-entity"
+                class="px-3 py-1.5 rounded-[4px] bg-[#0B0A10] border border-[#334155] font-mono text-xs text-[#F8FAFC] focus:border-[#00F2FF] focus:outline-none"
+              >
+                <option value="SpatialOps">SpatialOps, LLC</option>
+                <option value="SLCreations">SLCreations</option>
+                <option value="Defiant Fungi">Defiant Fungi (DBA)</option>
+                <option value="FieldIT">FieldIT</option>
+              </select>
+            </label>
+
+            <label class="flex flex-col gap-1">
+              <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">RAG Firewall</span>
+              <button
+                id="new-matter-iso-btn"
+                type="button"
+                data-isolated="true"
+                class="px-3 py-1.5 rounded-[4px] bg-[#570067] text-[#FFD6FF] border border-[#D030F0] font-mono text-xs text-left flex items-center justify-between cursor-pointer transition-colors"
+              >
+                <span id="new-matter-iso-label">[CLIENT-ISOLATED]</span>
+                <span class="material-symbols-outlined text-sm">shield_lock</span>
+              </button>
+            </label>
+          </div>
         </div>
-        <p class="text-sm text-slate-400">
-          Start a fresh matter intake in Stage 00 (Canonical JSON Router).
-        </p>
-      </button>
 
-      <button
-        id="btn-open-matter"
-        type="button"
-        class="stage-card panel-elevation group flex flex-col items-start gap-2 rounded-xl border border-purple-400/40 bg-[#12111A]/90 p-5 text-left hover:border-purple-400 hover:bg-[#161522]"
-      >
-        <div class="flex items-center justify-between w-full">
-          <span class="font-display text-lg font-semibold text-purple-300">Open Matter</span>
-          <span id="resume-badge" class="font-mono text-xs px-2 py-0.5 rounded bg-purple-500/15 text-purple-300">RESUME</span>
+        <button
+          id="btn-new-matter"
+          type="button"
+          class="w-full py-2.5 px-4 rounded-[4px] bg-[#00F2FF] text-[#002022] font-display font-bold text-sm tracking-wide hover:bg-[#C4FAFF] flex items-center justify-center gap-2 cursor-pointer transition-colors"
+        >
+          <span class="material-symbols-outlined text-base">rocket_launch</span>
+          <span id="btn-new-matter-label">Initialize Matter &amp; Enter Stage 00</span>
+        </button>
+      </div>
+
+      <!-- RIGHT: OPEN MATTER -> RESUME EXACT STAGE -->
+      <div class="hud-bracket-card hud-bracket-purple panel-elevation rounded-[6px] border border-[#D030F0]/50 p-6 flex flex-col justify-between gap-5">
+        <div class="flex flex-col gap-4">
+          <div class="flex items-center justify-between gap-2 pb-3 border-b border-[#334155]">
+            <div class="flex items-center gap-2">
+              <span class="material-symbols-outlined text-[#FFD6FF]">folder_open</span>
+              <h2 class="font-display text-lg font-bold tracking-tight text-[#F8FAFC]">Open &amp; Resume Matter</h2>
+            </div>
+            <span id="resume-badge" class="font-mono text-[11px] px-2 py-0.5 rounded bg-[#570067] text-[#FFD6FF] border border-[#D030F0]">STAGE --</span>
+          </div>
+
+          <!-- Active Resume Target Card -->
+          <div id="active-resume-card" class="p-3.5 rounded-[4px] bg-[#0B0A10] border border-[#334155] flex flex-col gap-1 text-left">
+            <div class="flex items-center justify-between gap-2">
+              <span id="resume-nickname" class="font-display font-bold text-base text-[#00F2FF]">Loading active matter…</span>
+              <span id="resume-matter-id" class="font-mono text-xs text-[#7DD3FC] tabular-nums">MAT-…</span>
+            </div>
+            <p id="resume-desc" class="font-mono text-xs text-[#CBD5E1]">
+              Synchronizing saved checkpoint from SQLite WAL store…
+            </p>
+          </div>
+
+          <!-- Recent Matters Quick-Select List -->
+          <div class="flex flex-col gap-1.5 text-left">
+            <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Recent Matters in SQLite WAL</span>
+            <div id="recent-matters-list" class="max-h-28 overflow-y-auto flex flex-col gap-1.5 pr-1">
+              <div class="font-mono text-xs text-[#64748B] py-1">Fetching /api/matters…</div>
+            </div>
+          </div>
         </div>
-        <p id="resume-desc" class="text-sm text-slate-400">
-          Resume from the exact stage you left off on.
-        </p>
-      </button>
-    </div>
 
-    <!-- Direct Rail Link & Live Health Pill -->
-    <div class="flex flex-wrap items-center justify-center gap-4 text-xs font-mono text-slate-400">
-      <a href="/spatialops_flight_deck/code.html" class="hover:text-[#00F2FF] transition-colors underline underline-offset-4">
-        Enter Pipeline Rail →
-      </a>
-      <span class="text-slate-600">|</span>
-      <span id="health-pill" class="tabular-nums text-slate-400">Checking system health…</span>
-    </div>
+        <button
+          id="btn-open-matter"
+          type="button"
+          class="w-full py-2.5 px-4 rounded-[4px] bg-[#570067] text-[#FFD6FF] border border-[#D030F0] font-display font-bold text-sm tracking-wide hover:bg-[#D030F0] hover:text-[#30003B] flex items-center justify-center gap-2 cursor-pointer transition-colors"
+        >
+          <span class="material-symbols-outlined text-base">play_arrow</span>
+          <span id="btn-open-matter-label">Resume Active Matter</span>
+        </button>
+      </div>
+    </section>
   </main>
+
+  <!-- Footer Command Links -->
+  <footer class="w-full max-w-5xl mx-auto pt-3 border-t border-[#334155]/70 flex flex-wrap items-center justify-between gap-4 font-mono text-xs text-[#CBD5E1]">
+    <div class="flex items-center gap-4">
+      <a href="/spatialops_flight_deck/code.html" class="text-[#00F2FF] hover:underline underline-offset-4 flex items-center gap-1">
+        <span>Enter Full 6-Stage Pipeline Rail</span>
+        <span class="material-symbols-outlined text-sm">arrow_forward</span>
+      </a>
+    </div>
+    <span class="text-[11px] text-[#64748B]">KEYBOARD: [N] Focus New Brief · [ENTER] Launch</span>
+  </footer>
 
   <script>
     (function () {
+      'use strict';
       const STORAGE_KEY = 'spatialops_flightdeck_state_v1';
-      const STAGE_00 = '/stage_00_intake_router_canonical_json/code.html';
-      const RAIL = '/spatialops_flight_deck/code.html';
+      const STAGE_ROUTES = {
+        'rail': '/spatialops_flight_deck/code.html',
+        '00': '/stage_00_intake_router_canonical_json/code.html',
+        '01': '/stage_01_build_solution_planner_01b/code.html',
+        '01b': '/stage_01_build_solution_planner_01b/code.html#01b',
+        '02': '/stage_02_build_doc_executor_02b/code.html',
+        '02b': '/stage_02_build_doc_executor_02b/code.html#dossier-panel-02b',
+        '02c': '/stage_02c_pre_compile_qa_colab_status/code.html',
+        '03-m1': '/stage_03_rev_invoicer_mode_1_mode_2/code.html#mode-1',
+        '03-m2': '/stage_03_rev_invoicer_mode_1_mode_2/code.html#mode-2',
+        '04': '/stage_04_drive_catalog_architect/code.html',
+        '05': '/stage_05_self_improvement_architect/code.html'
+      };
+      const STAGE_NAMES = {
+        '00': 'Stage 00 · Intake Router',
+        '01': 'Stage 01 · Build & Solution Planner',
+        '01b': 'Stage 01b · Million-O-Meter',
+        '03-m1': 'Stage 03-M1 · Commercial Quote Gate',
+        '02': 'Stage 02 · Build & Doc Executor',
+        '02b': 'Stage 02b · Client Dossier',
+        '02c': 'Stage 02c · Pre-Compile Typst QA',
+        '03-m2': 'Stage 03-M2 · Post-Audit Invoicer',
+        '04': 'Stage 04 · Drive Catalog Architect',
+        '05': 'Stage 05 · Self-Improvement & Ship',
+        'rail': '6-Stage Pipeline Rail'
+      };
 
-      function getResumeTarget() {
+      function loadLocal() {
         try {
           const raw = localStorage.getItem(STORAGE_KEY);
-          if (raw) {
-            const parsed = JSON.parse(raw);
-            if (parsed && parsed.lastRoute && parsed.lastRoute !== '/' && parsed.lastRoute !== '/index.html') {
-              return parsed.lastRoute;
-            }
+          return raw ? JSON.parse(raw) : {};
+        } catch (_) {
+          return {};
+        }
+      }
+
+      function saveLocal(patch) {
+        const next = Object.assign(loadLocal(), patch);
+        try {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+        } catch (_) {}
+        return next;
+      }
+
+      function routeForMatter(m, local) {
+        if (local && local.matter_id === m.matter_id && local.lastRoute && local.lastRoute !== '/' && local.lastRoute !== '/index.html') {
+          return local.lastRoute;
+        }
+        const stg = (m && m.selectedStage) || '00';
+        return STAGE_ROUTES[stg] || STAGE_ROUTES.rail;
+      }
+
+      // Isolation Toggle for New Matter
+      const isoBtn = document.getElementById('new-matter-iso-btn');
+      const isoLabel = document.getElementById('new-matter-iso-label');
+      isoBtn.addEventListener('click', function () {
+        const next = isoBtn.dataset.isolated !== 'true';
+        isoBtn.dataset.isolated = String(next);
+        if (next) {
+          isoBtn.className = 'px-3 py-1.5 rounded-[4px] bg-[#570067] text-[#FFD6FF] border border-[#D030F0] font-mono text-xs text-left flex items-center justify-between cursor-pointer transition-colors';
+          isoLabel.textContent = '[CLIENT-ISOLATED]';
+          isoBtn.querySelector('.material-symbols-outlined').textContent = 'shield_lock';
+        } else {
+          isoBtn.className = 'px-3 py-1.5 rounded-[4px] bg-[#00363A] text-[#C4FAFF] border border-[#00F2FF] font-mono text-xs text-left flex items-center justify-between cursor-pointer transition-colors';
+          isoLabel.textContent = 'INTERNAL · 768-D RAG';
+          isoBtn.querySelector('.material-symbols-outlined').textContent = 'hub';
+        }
+      });
+
+      // Hydrate Open Matter & Recent Matters List
+      let selectedMatter = null;
+      const badgeEl = document.getElementById('resume-badge');
+      const nickEl = document.getElementById('resume-nickname');
+      const midEl = document.getElementById('resume-matter-id');
+      const descEl = document.getElementById('resume-desc');
+      const openBtnLabel = document.getElementById('btn-open-matter-label');
+      const listEl = document.getElementById('recent-matters-list');
+
+      function selectMatterForResume(m) {
+        selectedMatter = m;
+        const local = loadLocal();
+        const stg = m.selectedStage || '00';
+        const displayNick = m.nickname || 'Untitled Matter';
+        badgeEl.textContent = 'STAGE ' + stg.toUpperCase();
+        nickEl.textContent = displayNick;
+        midEl.textContent = m.matter_id;
+        descEl.textContent = m.entity + ' · ' + (STAGE_NAMES[stg] || ('Stage ' + stg)) + (m.isolated ? ' · [CLIENT-ISOLATED]' : ' · INTERNAL');
+        openBtnLabel.textContent = 'Resume "' + displayNick + '" → Stage ' + stg.toUpperCase();
+
+        Array.from(listEl.querySelectorAll('button[data-mid]')).forEach(function (btn) {
+          const active = btn.dataset.mid === m.matter_id;
+          btn.className = 'w-full px-2.5 py-1.5 rounded-[4px] border font-mono text-xs flex items-center justify-between gap-2 cursor-pointer transition-colors ' +
+            (active ? 'bg-[#570067]/60 border-[#D030F0] text-[#FFD6FF]' : 'bg-[#0B0A10] border-[#334155] text-[#CBD5E1] hover:border-[#7DD3FC]');
+        });
+      }
+
+      fetch('/api/matters')
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (data) {
+          const matters = (data && data.matters) || [];
+          const local = loadLocal();
+          if (!matters.length) {
+            nickEl.textContent = 'No matters yet';
+            descEl.textContent = 'Initialize your first matter on the left.';
+            listEl.innerHTML = '<div class="font-mono text-xs text-[#64748B]">Database empty.</div>';
+            return;
           }
-        } catch (e) {}
-        return RAIL;
-      }
+          const active = matters.find(function (m) { return m.matter_id === local.matter_id; }) || matters[0];
+          listEl.innerHTML = '';
+          matters.slice(0, 6).forEach(function (m) {
+            const row = document.createElement('button');
+            row.type = 'button';
+            row.dataset.mid = m.matter_id;
+            const label = m.nickname ? (m.nickname + ' (' + m.matter_id + ')') : m.matter_id;
+            row.innerHTML =
+              '<span class="truncate">' + label + '</span>' +
+              '<span class="shrink-0 text-[10px] px-1.5 py-0.5 rounded bg-[#0F172A] border border-[#334155]">' + (m.selectedStage || '00').toUpperCase() + '</span>';
+            row.addEventListener('click', function () {
+              selectMatterForResume(m);
+            });
+            listEl.appendChild(row);
+          });
+          selectMatterForResume(active);
+        })
+        .catch(function () {
+          const local = loadLocal();
+          nickEl.textContent = local.nickname || local.matter_id || 'Pipeline Rail';
+          midEl.textContent = local.matter_id || 'LOCAL';
+          descEl.textContent = 'Offline fallback — will resume from last browser route.';
+        });
 
-      const resumeTarget = getResumeTarget();
-      const badge = document.getElementById('resume-badge');
-      const desc = document.getElementById('resume-desc');
-      const match = resumeTarget.match(/stage_(\d+[a-z]?)/i);
-      if (match) {
-        badge.textContent = 'STAGE ' + match[1].toUpperCase();
-        desc.textContent = 'Resume where you left off (Stage ' + match[1].toUpperCase() + ').';
-      } else if (resumeTarget.includes('spatialops_flight_deck')) {
-        badge.textContent = 'RAIL';
-        desc.textContent = 'Open the Pipeline Rail overview.';
-      }
-
-      document.getElementById('btn-new-matter').addEventListener('click', function () {
-        try {
-          const raw = localStorage.getItem(STORAGE_KEY);
-          const state = raw ? JSON.parse(raw) : {};
-          state.lastRoute = STAGE_00;
-          localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-        } catch (e) {}
-        window.location.href = STAGE_00;
-      });
-
+      // Open Matter click -> save selection & navigate to exact stage
       document.getElementById('btn-open-matter').addEventListener('click', function () {
-        window.location.href = resumeTarget;
+        const local = loadLocal();
+        if (selectedMatter) {
+          const target = routeForMatter(selectedMatter, local);
+          saveLocal({
+            matter_id: selectedMatter.matter_id,
+            nickname: selectedMatter.nickname || '',
+            intake_summary: selectedMatter.intake_summary || '',
+            entity: selectedMatter.entity || 'SpatialOps',
+            isolated: Boolean(selectedMatter.isolated),
+            selectedStage: selectedMatter.selectedStage || '00',
+            frozenRelease: Boolean(selectedMatter.frozenRelease),
+            lastRoute: target
+          });
+          window.location.href = target;
+        } else {
+          window.location.href = (local && local.lastRoute) || STAGE_ROUTES.rail;
+        }
       });
 
+      // New Matter click -> POST /api/matters (auto-nicknames via Ollama) -> jump to Stage 00
+      const newBtn = document.getElementById('btn-new-matter');
+      const newBtnLabel = document.getElementById('btn-new-matter-label');
+      const briefInput = document.getElementById('new-matter-brief');
+
+      function launchNewMatter() {
+        const brief = (briefInput.value || '').trim();
+        const entity = document.getElementById('new-matter-entity').value;
+        const isolated = isoBtn.dataset.isolated === 'true';
+
+        newBtn.disabled = true;
+        newBtnLabel.textContent = brief ? 'Minting Matter & Calling Local Ollama…' : 'Initializing Matter…';
+
+        fetch('/api/matters', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            entity: entity,
+            isolated: isolated,
+            selectedStage: '00',
+            intake_summary: brief
+          })
+        })
+          .then(function (r) { return r.ok ? r.json() : null; })
+          .then(function (created) {
+            if (created && created.matter_id) {
+              saveLocal({
+                matter_id: created.matter_id,
+                nickname: created.nickname || '',
+                intake_summary: created.intake_summary || brief,
+                entity: created.entity || entity,
+                isolated: Boolean(created.isolated),
+                selectedStage: '00',
+                frozenRelease: false,
+                gates: created.gates || {},
+                lastRoute: STAGE_ROUTES['00']
+              });
+            }
+            window.location.href = STAGE_ROUTES['00'];
+          })
+          .catch(function () {
+            saveLocal({ selectedStage: '00', lastRoute: STAGE_ROUTES['00'] });
+            window.location.href = STAGE_ROUTES['00'];
+          });
+      }
+
+      newBtn.addEventListener('click', launchNewMatter);
+      briefInput.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+          e.preventDefault();
+          launchNewMatter();
+        }
+      });
+
+      document.addEventListener('keydown', function (e) {
+        if (e.target && (e.target.tagName === 'TEXTAREA' || e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT')) return;
+        if (e.key === 'n' || e.key === 'N') {
+          e.preventDefault();
+          briefInput.focus();
+        }
+      });
+
+      // Live Health Probe
       fetch('/api/health')
         .then(function (r) { return r.json(); })
         .then(function (d) {
           const pill = document.getElementById('health-pill');
           if (d && d.status === 'ok') {
-            pill.textContent = 'ONLINE · RSI GEN ' + d.rsi_generation + ' · FITNESS ' + d.fitness_score;
-            pill.classList.add('text-emerald-400');
+            pill.textContent = 'ONLINE · SQLITE-WAL · RSI GEN ' + d.rsi_generation + ' · FITNESS ' + d.fitness_score;
+            pill.className = 'tabular-nums text-[#22C55E]';
           }
         })
         .catch(function () {});

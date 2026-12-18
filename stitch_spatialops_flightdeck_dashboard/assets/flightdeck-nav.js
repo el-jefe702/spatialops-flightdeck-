@@ -1,7 +1,8 @@
 /**
- * SpatialOps Flight Deck — Shared Shell, Cross-Stage Routing, Live Telemetry API & RSI Controller
- * Wires header entity switcher, [CLIENT-ISOLATED] firewall toggle, rail drill-downs, stage CTAs,
- * server-backed /api/state synchronization, and Stage 05 Recursive Self-Improvement (RSI) controls.
+ * SpatialOps, LLC — Flight Deck Shared Shell, Cross-Stage Routing, Multi-Matter Ollama Sync & RSI Controller
+ * Wires header brand compass, Pipeline Stepper bar, dynamic Matter ID + Nickname callsign hydration,
+ * Stage 00 live intake + Ollama auto-nickname, [CLIENT-ISOLATED] firewall toggle, rail drill-downs,
+ * stage CTAs, server-backed /api/state synchronization, and Stage 05 Recursive Self-Improvement (RSI) controls.
  */
 (function () {
   'use strict';
@@ -9,6 +10,7 @@
   const STORAGE_KEY = 'spatialops_flightdeck_state_v1';
 
   const STAGE_ROUTES = {
+    'landing': '/',
     'rail': '/spatialops_flight_deck/code.html',
     '00': '/stage_00_intake_router_canonical_json/code.html',
     '01': '/stage_01_build_solution_planner_01b/code.html',
@@ -21,6 +23,17 @@
     '04': '/stage_04_drive_catalog_architect/code.html',
     '05': '/stage_05_self_improvement_architect/code.html'
   };
+
+  const PIPELINE_STEPS = [
+    { key: '00', label: '00 Intake' },
+    { key: '01', label: '01 Planner' },
+    { key: '03-m1', label: '03-M1 Quote' },
+    { key: '02', label: '02 Build' },
+    { key: '02c', label: '02c QA' },
+    { key: '03-m2', label: '03-M2 Invoice' },
+    { key: '04', label: '04 Catalog' },
+    { key: '05', label: '05 Ship' }
+  ];
 
   const NEXT_STAGE_MAP = {
     '00': '01',
@@ -42,12 +55,30 @@
     'FieldIT': 'FieldIT'
   };
 
+  function detectCurrentViewKey() {
+    const p = window.location.pathname || '';
+    const h = window.location.hash || '';
+    if (p.includes('spatialops_flight_deck')) return 'rail';
+    if (p.includes('stage_00_')) return '00';
+    if (p.includes('stage_01_')) return '01';
+    if (p.includes('stage_02_build_doc')) return '02';
+    if (p.includes('stage_02c_')) return '02c';
+    if (p.includes('stage_03_')) return h === '#mode-2' ? '03-m2' : '03-m1';
+    if (p.includes('stage_04_')) return '04';
+    if (p.includes('stage_05_')) return '05';
+    return 'rail';
+  }
+
   function loadState() {
     const defaults = {
+      matter_id: 'MAT-20261216-001',
+      nickname: '',
+      intake_summary: '',
       entity: 'SpatialOps',
       isolated: true,
       selectedStage: '03-m1',
       frozenRelease: false,
+      webhookQueueCount: 4,
       gates: {}
     };
     try {
@@ -60,7 +91,11 @@
   }
 
   function saveLocalOnly(patch) {
-    const next = Object.assign(loadState(), patch);
+    const current = loadState();
+    const mergedGates = patch.gates
+      ? Object.assign({}, current.gates || {}, patch.gates)
+      : (current.gates || {});
+    const next = Object.assign({}, current, patch, { gates: mergedGates });
     try {
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
     } catch (_) {}
@@ -68,7 +103,8 @@
   }
 
   function syncRemoteState(patch, eventMessage) {
-    const payload = Object.assign({}, patch);
+    const current = loadState();
+    const payload = Object.assign({ matter_id: current.matter_id }, patch);
     if (eventMessage) payload.event = eventMessage;
     fetch('/api/state', {
       method: 'POST',
@@ -81,6 +117,7 @@
   function saveState(patch, eventMessage) {
     const next = saveLocalOnly(patch);
     syncRemoteState(patch, eventMessage);
+    refreshStepperVisuals(next);
     return next;
   }
 
@@ -102,7 +139,7 @@
     clearTimeout(host._timer);
     host._timer = setTimeout(function () {
       host.hidden = true;
-    }, 2600);
+    }, 2800);
   }
 
   function navigateTo(route, toastMessage) {
@@ -115,6 +152,10 @@
     } else {
       window.location.href = route;
     }
+  }
+
+  function activeMatterId() {
+    return loadState().matter_id || 'MAT-20261216-001';
   }
 
   function applyEntityVisuals(entity) {
@@ -153,6 +194,7 @@
 
   function applyClassificationVisuals(btn, isIsolated) {
     if (!btn) return;
+    const mid = activeMatterId();
     btn.dataset.isolated = String(isIsolated);
     const spans = btn.querySelectorAll('span');
     const icon = document.getElementById('classification-icon') || spans[0];
@@ -178,7 +220,7 @@
     if (banner) banner.hidden = !isIsolated;
     const driveRoute = document.getElementById('drive-route-preview');
     if (driveRoute) {
-      driveRoute.textContent = isIsolated ? '/[CLIENT-ISOLATED]/MAT-20261216-001/' : '/INTERNAL/MAT-20261216-001/';
+      driveRoute.textContent = (isIsolated ? '/[CLIENT-ISOLATED]/' : '/INTERNAL/') + mid + '/';
     }
     const qdrant04 = document.getElementById('qdrant-status-04');
     if (qdrant04) {
@@ -196,33 +238,222 @@
     if (qdrantCol) qdrantCol.textContent = isIsolated ? 'drive_knowledge_768d: 0' : 'drive_knowledge_768d: 42';
   }
 
+  function hydrateDynamicMatterDOM(state) {
+    if (!state) return;
+    const mid = state.matter_id || 'MAT-20261216-001';
+    const nick = state.nickname || '';
+
+    const matterEl = document.getElementById('active-matter-id');
+    if (matterEl) matterEl.textContent = mid;
+
+    const nickPill = document.getElementById('active-matter-nickname');
+    if (nickPill) {
+      nickPill.textContent = nick ? ('“' + nick + '”') : '+ Nickname';
+      nickPill.title = nick
+        ? ('Callsign: ' + nick + ' (click to edit or re-roll via Ollama)')
+        : 'Click to set or auto-generate callsign via local Ollama';
+    }
+
+    // Update live server726 / n8n queue pill + live beacon dot
+    const header = document.querySelector('header');
+    if (header) {
+      header.querySelectorAll('span').forEach(function (sp) {
+        const txt = (sp.textContent || '').trim();
+        if (/^\d+\s+QUEUED$/.test(txt) && state.webhookQueueCount != null) {
+          sp.textContent = state.webhookQueueCount + ' QUEUED';
+        }
+        if (txt === 'server726 / n8n' && !sp.parentElement.querySelector('.fd-live-dot')) {
+          const dot = document.createElement('span');
+          dot.className = 'fd-live-dot bg-success mr-1';
+          dot.setAttribute('aria-hidden', 'true');
+          sp.parentElement.insertBefore(dot, sp);
+        }
+      });
+    }
+
+    // Replace hardcoded MAT-20261216-001 occurrences in subheaders & Drive previews
+    document.querySelectorAll('main span, aside span, main p, aside p, #drive-route-preview').forEach(function (el) {
+      if (el.id === 'active-matter-id' || el.children.length > 0) return;
+      const t = el.textContent || '';
+      if (t.includes('MAT-20261216-001') && mid !== 'MAT-20261216-001') {
+        el.textContent = t.replace(/MAT-20261216-001/g, mid);
+      }
+    });
+
+    // Update Pipeline Rail Stage 00 JSON preview
+    const railJson00 = document.getElementById('json-preview-00');
+    if (railJson00) {
+      railJson00.textContent = JSON.stringify({
+        matter_id: mid,
+        nickname: nick || undefined,
+        entity: state.entity || 'SpatialOps',
+        isolated: Boolean(state.isolated)
+      }, null, 2);
+    }
+
+    // Update Stage 00 Canonical JSON & Scope inputs if on Stage 00
+    renderStage00Payloads(state);
+    refreshStepperVisuals(state);
+    refreshRailGateBadges(state);
+  }
+
+  function mountPipelineStepper() {
+    const header = document.querySelector('header');
+    if (!header || document.getElementById('fd-pipeline-stepper')) return;
+
+    const nav = document.createElement('nav');
+    nav.id = 'fd-pipeline-stepper';
+    nav.setAttribute('aria-label', 'Global Pipeline Stepper');
+    nav.className = 'bg-surface-container-low border-b border-outline-variant px-2xl py-xs flex flex-wrap items-center justify-between gap-sm z-20';
+
+    const left = document.createElement('div');
+    left.className = 'flex items-center gap-xs overflow-x-auto py-0.5';
+
+    // Launchpad (/) link
+    const homeLink = document.createElement('a');
+    homeLink.href = STAGE_ROUTES.landing;
+    homeLink.className = 'inline-flex items-center gap-1 px-sm py-0.5 rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface-variant hover:border-primary hover:text-primary transition-colors shrink-0';
+    homeLink.title = 'Return to Animated Flightdeck Launchpad (Alt+H)';
+    homeLink.innerHTML = '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">home</span><span>Launchpad</span>';
+    left.appendChild(homeLink);
+
+    // Rail link
+    const currentView = detectCurrentViewKey();
+    const railLink = document.createElement('a');
+    railLink.href = STAGE_ROUTES.rail;
+    railLink.dataset.stepKey = 'rail';
+    railLink.title = '6-Stage Pipeline Command Rail (Alt+R)';
+    railLink.className = 'inline-flex items-center gap-1 px-sm py-0.5 rounded border font-mono text-mono-sm transition-colors shrink-0 ' +
+      (currentView === 'rail'
+        ? 'bg-primary-container border-primary text-on-primary-container font-semibold'
+        : 'bg-surface border-outline-variant text-on-surface-variant hover:border-primary hover:text-primary');
+    railLink.innerHTML = '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">view_kanban</span><span>Rail</span>';
+    left.appendChild(railLink);
+
+    const sep = document.createElement('span');
+    sep.className = 'text-outline-variant px-1 font-mono text-mono-sm select-none';
+    sep.textContent = '//';
+    left.appendChild(sep);
+
+    PIPELINE_STEPS.forEach(function (step, idx) {
+      if (idx > 0) {
+        const conn = document.createElement('span');
+        conn.className = 'fd-stepper-connector hidden sm:inline-block';
+        conn.setAttribute('aria-hidden', 'true');
+        left.appendChild(conn);
+      }
+      const a = document.createElement('a');
+      a.href = STAGE_ROUTES[step.key];
+      a.dataset.stepKey = step.key;
+      a.className = 'fd-step-pill inline-flex items-center gap-1.5 px-sm py-0.5 rounded border font-mono text-mono-sm transition-colors shrink-0';
+      a.innerHTML = '<span class="fd-step-dot w-1.5 h-1.5 rounded-full bg-outline-variant"></span><span>' + step.label + '</span>';
+      left.appendChild(a);
+    });
+
+    const right = document.createElement('div');
+    right.className = 'hidden xl:flex items-center gap-sm font-mono text-mono-sm text-on-surface-variant';
+    right.innerHTML =
+      '<a href="/api/esp32/hud" target="_blank" rel="noopener" class="inline-flex items-center gap-1 px-sm py-0.5 rounded bg-surface border border-outline-variant text-tertiary hover:border-primary transition-colors" title="Compact JSON telemetry endpoint for ESP32-P4 MIPI-DSI HUD">' +
+        '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">developer_board</span>' +
+        '<span>ESP32-P4 HUD</span>' +
+      '</a>';
+
+    nav.appendChild(left);
+    nav.appendChild(right);
+    header.insertAdjacentElement('afterend', nav);
+
+    refreshStepperVisuals(loadState());
+
+    window.addEventListener('hashchange', function () {
+      refreshStepperVisuals(loadState());
+    });
+  }
+
+  function refreshStepperVisuals(state) {
+    const stepper = document.getElementById('fd-pipeline-stepper');
+    if (!stepper) return;
+    const currentView = detectCurrentViewKey();
+    const gates = (state && state.gates) || {};
+
+    stepper.querySelectorAll('.fd-step-pill').forEach(function (pill) {
+      const key = pill.dataset.stepKey;
+      const isCurrent = currentView === key || (currentView === 'rail' && state && state.selectedStage === key);
+      const verdict = (gates[key] || '').toUpperCase();
+      const dot = pill.querySelector('.fd-step-dot');
+
+      let dotColor = 'bg-outline-variant';
+      if (verdict.includes('HOLD') || verdict.includes('HELD') || verdict.includes('QUARANTINE') || verdict === 'UNAPPROVED') {
+        dotColor = 'bg-secondary';
+      } else if (verdict) {
+        dotColor = 'bg-success';
+      }
+
+      if (dot) {
+        dot.className = 'fd-step-dot w-1.5 h-1.5 rounded-full ' + (isCurrent ? 'bg-primary fd-live-dot' : dotColor);
+      }
+
+      pill.className = 'fd-step-pill inline-flex items-center gap-1.5 px-sm py-0.5 rounded border font-mono text-mono-sm transition-colors shrink-0 ' +
+        (isCurrent
+          ? 'bg-primary-container border-primary text-on-primary-container font-semibold'
+          : 'bg-surface border-outline-variant text-on-surface-variant hover:border-primary hover:text-on-surface');
+      if (verdict) {
+        pill.title = stepTitle(key, verdict);
+      }
+    });
+  }
+
+  function stepTitle(key, verdict) {
+    return 'Stage ' + key.toUpperCase() + ' · Gate: ' + verdict;
+  }
+
+  function refreshRailGateBadges(state) {
+    if (!window.location.pathname.includes('spatialops_flight_deck') || !state) return;
+    const gates = state.gates || {};
+    document.querySelectorAll('.stage-card[data-stage]').forEach(function (card) {
+      const stg = card.dataset.stage;
+      const verdict = (gates[stg] || '').toUpperCase();
+      card.classList.remove('fd-stage-active', 'fd-stage-brake');
+      if (state.selectedStage === stg) {
+        card.classList.add('fd-stage-active');
+      } else if (stg === '03-m1' && verdict !== 'APPROVED') {
+        card.classList.add('fd-stage-brake');
+      }
+    });
+  }
+
   function wireHeaderShell() {
     const state = loadState();
     try {
-      const p = window.location.pathname;
+      const p = window.location.pathname + (window.location.hash || '');
       if (p && p !== '/' && p !== '/index.html') {
-        state.lastRoute = p;
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+        saveLocalOnly({ lastRoute: p });
       }
-    } catch (e) {}
+    } catch (_) {}
 
     const brandIcon = document.querySelector('header .material-symbols-outlined');
     if (brandIcon && (brandIcon.textContent || '').trim() === 'flight_takeoff') {
       const brandContainer = brandIcon.closest('div.flex.items-center.gap-sm');
+      const iconBox = brandIcon.parentElement;
       if (brandContainer && !brandContainer.dataset.wiredBrand) {
         brandContainer.dataset.wiredBrand = 'true';
         brandContainer.classList.add('cursor-pointer', 'fd-brand-lockup');
-        brandContainer.title = 'Return to SpatialOps Pipeline Rail';
+        brandContainer.title = 'Click for Pipeline Rail · Double-click for Flightdeck Launchpad (/)';
         const emblem = document.createElement('img');
         emblem.src = '/assets/brand/spatialops-compass-icon.png';
         emblem.alt = 'SpatialOps, LLC';
         emblem.className = 'fd-brand-compass';
-        emblem.width = 28;
-        emblem.height = 28;
-        brandIcon.replaceWith(emblem);
+        emblem.width = 32;
+        emblem.height = 32;
+        if (iconBox && iconBox !== brandContainer) {
+          iconBox.replaceWith(emblem);
+        } else {
+          brandIcon.replaceWith(emblem);
+        }
         brandContainer.addEventListener('click', function () {
           if (!window.location.pathname.includes('spatialops_flight_deck')) {
             navigateTo(STAGE_ROUTES.rail);
+          } else {
+            navigateTo(STAGE_ROUTES.landing);
           }
         });
       }
@@ -233,8 +464,9 @@
     chips.forEach(function (chip) {
       chip.addEventListener('click', function () {
         const entity = chip.dataset.entity;
-        saveState({ entity: entity }, 'Entity switched to ' + entity);
+        const next = saveState({ entity: entity }, 'Entity switched to ' + entity);
         applyEntityVisuals(entity);
+        hydrateDynamicMatterDOM(next);
         showToast('Entity switched to ' + (ENTITY_DISPLAY[entity] || entity), 'ok');
       });
     });
@@ -249,43 +481,181 @@
       if (!hadInlineHandler) {
         classBtn.addEventListener('click', function () {
           const current = classBtn.dataset.isolated === 'true';
-          const next = !current;
-          saveState({ isolated: next }, 'Classification set to ' + (next ? 'CLIENT-ISOLATED' : 'INTERNAL'));
-          applyClassificationVisuals(classBtn, next);
-          showToast(next ? 'Firewall: [CLIENT-ISOLATED] · RAG BLOCKED' : 'Classification: INTERNAL · 768-D RAG enabled', next ? 'hold' : 'ok');
+          const nextIso = !current;
+          const next = saveState({ isolated: nextIso }, 'Classification set to ' + (nextIso ? 'CLIENT-ISOLATED' : 'INTERNAL'));
+          applyClassificationVisuals(classBtn, nextIso);
+          hydrateDynamicMatterDOM(next);
+          showToast(nextIso ? 'Firewall: [CLIENT-ISOLATED] · RAG BLOCKED' : 'Classification: INTERNAL · 768-D RAG enabled', nextIso ? 'hold' : 'ok');
         });
       } else {
         classBtn.addEventListener('click', function () {
           setTimeout(function () {
             const nowIsolated = classBtn.dataset.isolated === 'true';
-            saveState({ isolated: nowIsolated }, 'Classification set to ' + (nowIsolated ? 'CLIENT-ISOLATED' : 'INTERNAL'));
+            const next = saveState({ isolated: nowIsolated }, 'Classification set to ' + (nowIsolated ? 'CLIENT-ISOLATED' : 'INTERNAL'));
+            applyClassificationVisuals(classBtn, nowIsolated);
+            hydrateDynamicMatterDOM(next);
           }, 0);
         });
       }
     }
 
-    // Hydrate from server-side /api/state if no explicit local override exists yet
-    const hadLocal = Boolean(window.localStorage.getItem(STORAGE_KEY));
-    fetch('/api/state')
+    hydrateDynamicMatterDOM(state);
+
+    // Fetch authoritative state for the active matter from SQLite WAL
+    const queryMid = state.matter_id ? ('?matter_id=' + encodeURIComponent(state.matter_id)) : '';
+    fetch('/api/state' + queryMid)
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (remote) {
         if (!remote) return;
-        if (!hadLocal) {
-          saveLocalOnly({
-            entity: remote.entity || state.entity,
-            isolated: typeof remote.isolated === 'boolean' ? remote.isolated : state.isolated,
-            selectedStage: remote.selectedStage || state.selectedStage,
-            frozenRelease: Boolean(remote.frozenRelease),
-            gates: remote.gates || {}
-          });
-          applyEntityVisuals(remote.entity || state.entity);
-          if (classBtn && typeof remote.isolated === 'boolean') {
-            applyClassificationVisuals(classBtn, remote.isolated);
-          }
-        }
+        const merged = saveLocalOnly({
+          matter_id: remote.matter_id,
+          nickname: remote.nickname || '',
+          intake_summary: remote.intake_summary || '',
+          entity: remote.entity || state.entity,
+          isolated: typeof remote.isolated === 'boolean' ? remote.isolated : state.isolated,
+          selectedStage: remote.selectedStage || state.selectedStage,
+          frozenRelease: Boolean(remote.frozenRelease),
+          webhookQueueCount: remote.webhookQueueCount != null ? remote.webhookQueueCount : state.webhookQueueCount,
+          gates: remote.gates || {}
+        });
+        applyEntityVisuals(merged.entity);
+        if (classBtn) applyClassificationVisuals(classBtn, merged.isolated);
+        hydrateDynamicMatterDOM(merged);
         renderTriageStatusFromRemote(remote);
       })
       .catch(function () {});
+  }
+
+  function renderStage00Payloads(state) {
+    if (!window.location.pathname.includes('stage_00_intake_router_canonical_json')) return;
+    const s = state || loadState();
+    const mid = s.matter_id || 'MAT-20261216-001';
+    const activeSrcBtn = document.querySelector('.intake-source-btn[aria-pressed="true"]');
+    const src = (activeSrcBtn && activeSrcBtn.dataset.source) || 'Webhook';
+
+    const scopeInput = document.getElementById('fd-stage00-scope');
+    if (scopeInput && document.activeElement !== scopeInput && s.intake_summary && !scopeInput.value) {
+      scopeInput.value = s.intake_summary;
+    }
+    const nickReadout = document.getElementById('fd-stage00-nick-badge');
+    if (nickReadout) {
+      nickReadout.textContent = s.nickname ? ('CALLSIGN: ' + s.nickname) : 'NO CALLSIGN YET';
+    }
+
+    const firewallBanner = document.querySelector('#intake-panel-canonical > div:first-child span:first-child');
+    if (firewallBanner) {
+      firewallBanner.textContent = s.isolated
+        ? 'FIREWALL: [CLIENT-ISOLATED] · QDRANT 768-D BLOCKED'
+        : 'CLASSIFICATION: INTERNAL · QDRANT 768-D INDEXING ENABLED';
+    }
+
+    const canonicalEl = document.getElementById('intake-canonical-json');
+    if (canonicalEl) {
+      canonicalEl.textContent = JSON.stringify({
+        matter_id: mid,
+        nickname: s.nickname || null,
+        intake_summary: (scopeInput && scopeInput.value.trim()) || s.intake_summary || null,
+        revision: 'v1.1',
+        entity: ENTITY_DISPLAY[s.entity] || s.entity || 'SpatialOps, LLC',
+        trigger_source: src,
+        classification: s.isolated ? 'CLIENT-ISOLATED' : 'INTERNAL',
+        qdrant_768d_indexing: !s.isolated,
+        standing_constants_locked: 4,
+        next_stage: '01_BUILD_SOLUTION_PLANNER'
+      }, null, 2);
+    }
+
+    const rawEl = document.getElementById('intake-raw-json');
+    if (rawEl) {
+      rawEl.textContent = JSON.stringify({
+        source: src,
+        matter_id: mid,
+        nickname: s.nickname || undefined,
+        brief: (scopeInput && scopeInput.value.trim()) || s.intake_summary || undefined,
+        sender: 'server726-n8n-worker',
+        client_flag: s.isolated ? 'CLIENT-ISOLATED' : 'INTERNAL',
+        requested_entity: s.entity || 'SpatialOps'
+      }, null, 2);
+    }
+  }
+
+  function mountStage00LiveIntake() {
+    if (!window.location.pathname.includes('stage_00_intake_router_canonical_json')) return;
+    const panel = document.getElementById('intake-panel-canonical');
+    const pre = document.getElementById('intake-canonical-json');
+    if (!panel || !pre || document.getElementById('fd-stage00-intake-box')) return;
+
+    const s = loadState();
+    const box = document.createElement('div');
+    box.id = 'fd-stage00-intake-box';
+    box.className = 'p-md rounded bg-surface border border-primary/60 flex flex-col gap-sm';
+    box.innerHTML =
+      '<div class="flex flex-wrap items-center justify-between gap-xs">' +
+        '<span class="font-label text-label-sm text-primary">MATTER SCOPE &amp; LOCAL OLLAMA CALLSIGN</span>' +
+        '<span id="fd-stage00-nick-badge" class="font-mono text-mono-sm px-sm py-0.5 rounded bg-primary-container text-on-primary-container border border-primary">' +
+          (s.nickname ? ('CALLSIGN: ' + s.nickname) : 'NO CALLSIGN YET') +
+        '</span>' +
+      '</div>' +
+      '<textarea id="fd-stage00-scope" rows="2" placeholder="Describe matter scope, hardware/CAD tolerances, or deliverables to auto-nickname via Ollama..." class="w-full p-sm rounded bg-surface-container border border-outline-variant font-mono text-mono-sm text-on-surface focus:border-primary focus:outline-none"></textarea>' +
+      '<div class="flex flex-wrap items-center justify-end gap-xs">' +
+        '<button type="button" id="fd-stage00-nick-btn" class="inline-flex items-center gap-xs px-md py-xs rounded bg-primary text-on-primary border border-primary font-mono text-mono-sm font-semibold hover:bg-on-primary-container cursor-pointer transition-colors">' +
+          '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">auto_awesome</span>' +
+          '<span>Auto-Nickname (Ollama)</span>' +
+        '</button>' +
+      '</div>';
+
+    panel.insertBefore(box, pre);
+
+    const ta = document.getElementById('fd-stage00-scope');
+    if (s.intake_summary) ta.value = s.intake_summary;
+
+    ta.addEventListener('input', function () {
+      const next = saveLocalOnly({ intake_summary: ta.value });
+      renderStage00Payloads(next);
+    });
+
+    ta.addEventListener('blur', function () {
+      if (ta.value.trim()) {
+        saveState({ intake_summary: ta.value.trim() });
+      }
+    });
+
+    const btn = document.getElementById('fd-stage00-nick-btn');
+    btn.addEventListener('click', function () {
+      const content = ta.value.trim();
+      if (!content) {
+        showToast('Enter a brief matter scope first so Ollama can nickname it', 'hold');
+        ta.focus();
+        return;
+      }
+      btn.disabled = true;
+      showToast('Querying local Ollama for matter callsign…', 'ok');
+      fetch('/api/matter/nickname', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ matter_id: activeMatterId(), content: content })
+      })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (res) {
+          btn.disabled = false;
+          if (!res || !res.nickname) return;
+          const next = saveLocalOnly({ nickname: res.nickname, intake_summary: content });
+          hydrateDynamicMatterDOM(next);
+          showToast('Callsign locked: “' + res.nickname + '” (' + res.source + ')', 'ok');
+        })
+        .catch(function () {
+          btn.disabled = false;
+          showToast('Nickname service unreachable', 'hold');
+        });
+    });
+
+    document.querySelectorAll('.intake-source-btn').forEach(function (srcBtn) {
+      srcBtn.addEventListener('click', function () {
+        setTimeout(function () { renderStage00Payloads(loadState()); }, 0);
+      });
+    });
+
+    renderStage00Payloads(s);
   }
 
   function renderTriageStatusFromRemote(remote) {
@@ -338,7 +708,8 @@
     function syncActiveStage(stageKey) {
       if (!stageKey || !STAGE_ROUTES[stageKey]) return;
       activeStage = stageKey;
-      saveState({ selectedStage: stageKey });
+      const next = saveState({ selectedStage: stageKey });
+      refreshRailGateBadges(next);
       if (openStageLink) {
         openStageLink.href = STAGE_ROUTES[stageKey];
       }
@@ -383,6 +754,7 @@
     if (typeof window.selectStage === 'function' && activeStage) {
       window.selectStage(activeStage);
     }
+    refreshRailGateBadges(loadState());
 
     const approveBtn = document.querySelector('aside[aria-label="Stage Inspector Drawer"] [data-component-id="button-primary"]');
     const holdBtn = document.querySelector('aside[aria-label="Stage Inspector Drawer"] [data-component-id="button-secondary"]');
@@ -407,7 +779,8 @@
       holdBtn.addEventListener('click', function () {
         const gates = loadState().gates || {};
         gates[activeStage] = 'HELD';
-        saveState({ gates: gates }, 'Held stage ' + activeStage);
+        const next = saveState({ gates: gates }, 'Held stage ' + activeStage);
+        refreshRailGateBadges(next);
         if (statusPill) {
           statusPill.textContent = 'HELD · FLAGGED';
           statusPill.className = 'font-mono text-mono-sm px-sm py-xs rounded bg-secondary-container text-on-secondary-container border border-secondary';
@@ -504,7 +877,7 @@
         fetch('/api/rsi/run', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ cycles: 3, max_mutations: 2 })
+          body: JSON.stringify({ matter_id: activeMatterId(), cycles: 3, max_mutations: 2 })
         })
           .then(function (r) { return r.ok ? r.json() : null; })
           .then(function (res) {
@@ -536,13 +909,19 @@
     }
 
     if (path.includes('stage_00_intake_router_canonical_json')) {
+      mountStage00LiveIntake();
       bindButtonByText('Lock Constants & Route to 01', function () {
-        saveState({ selectedStage: '01', gates: { '00': 'LOCKED' } }, 'Stage 00 locked 4 constants');
+        const scopeTa = document.getElementById('fd-stage00-scope');
+        const patch = { selectedStage: '01', gates: { '00': 'LOCKED' } };
+        if (scopeTa && scopeTa.value.trim()) {
+          patch.intake_summary = scopeTa.value.trim();
+        }
+        saveState(patch, 'Stage 00 locked 4 constants');
         navigateTo(STAGE_ROUTES['01'], '4 standing constants locked · routing to Stage 01');
       });
       bindButtonByText('Quarantine / Hold Intake', function () {
         saveState({ gates: { '00': 'QUARANTINED' } }, 'Stage 00 quarantined intake');
-        showToast('Intake MAT-20261216-001 quarantined for manual review', 'hold');
+        showToast('Intake ' + activeMatterId() + ' quarantined for manual review', 'hold');
       });
     }
 
@@ -561,12 +940,15 @@
             '<span class="font-mono text-mono-sm text-on-surface-variant">PROMPTS:</span>' +
             '<button type="button" class="fd-prompt-chip px-xs py-0.5 rounded bg-surface border border-outline-variant font-mono text-mono-sm text-tertiary hover:border-primary cursor-pointer">+ CAD Tolerance (±0.15mm)</button>' +
             '<button type="button" class="fd-prompt-chip px-xs py-0.5 rounded bg-surface border border-outline-variant font-mono text-mono-sm text-tertiary hover:border-primary cursor-pointer">+ Partner -25% Tier</button>' +
-            '<button type="button" class="fd-prompt-chip px-xs py-0.5 rounded bg-surface border border-outline-variant font-mono text-mono-sm text-tertiary hover:border-primary cursor-pointer">+ Typst PDF + STL</button>' +
+            '<button type="button" class="fd-prompt-chip px-xs py-0.5 rounded bg-surface border border-outline-variant font-mono text-mono-sm text-tertiary hover:border-primary cursor-pointer">+ ESP32-P4 MIPI-DSI</button>' +
           '</div>' +
           '<textarea id="fd-voice-textarea" rows="3" placeholder="Speak into mic or type/edit interview notes here..." class="w-full p-sm rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface focus:border-primary focus:outline-none"></textarea>';
         transcriptBox.parentElement.appendChild(formWrap);
 
         const ta = document.getElementById('fd-voice-textarea');
+        const savedSummary = loadState().intake_summary;
+        if (savedSummary && !ta.value) ta.value = savedSummary;
+
         formWrap.querySelectorAll('.fd-prompt-chip').forEach(function (chip) {
           chip.addEventListener('click', function () {
             const snippet = chip.textContent.replace(/^\+\s*/, '').trim();
@@ -611,7 +993,7 @@
             fetch('/api/stage01/voice', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ matter_id: loadState().matter_id, transcript: finalTranscript })
+              body: JSON.stringify({ matter_id: activeMatterId(), transcript: finalTranscript })
             })
               .then(function (r) { return r.ok ? r.json() : null; })
               .then(function (res) {
@@ -683,7 +1065,7 @@
         fetch('/api/stage03m2/invoice', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ matter_id: loadState().matter_id, quote_usd: amount })
+          body: JSON.stringify({ matter_id: activeMatterId(), quote_usd: amount })
         })
           .then(function (r) { return r.ok ? r.json() : null; })
           .then(function (res) {
@@ -713,7 +1095,7 @@
         fetch('/api/stage04/commit', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ matter_id: loadState().matter_id })
+          body: JSON.stringify({ matter_id: activeMatterId() })
         })
           .then(function (r) { return r.ok ? r.json() : null; })
           .then(function (res) {
@@ -769,8 +1151,7 @@
       if (shipFooter && !document.getElementById('fd-download-bundle-btn')) {
         const dlBtn = document.createElement('a');
         dlBtn.id = 'fd-download-bundle-btn';
-        const mid = loadState().matter_id || 'MAT-20261216-001';
-        dlBtn.href = '/api/stage05/bundle?matter_id=' + encodeURIComponent(mid);
+        dlBtn.href = '/api/stage05/bundle?matter_id=' + encodeURIComponent(activeMatterId());
         dlBtn.className = 'inline-flex items-center justify-center gap-xs px-md py-sm rounded bg-surface-container text-tertiary border border-tertiary font-label text-label-lg hover:bg-tertiary-container cursor-pointer transition-colors duration-state-change ease-state-change';
         dlBtn.innerHTML = '<span class="material-symbols-outlined text-body-md" aria-hidden="true">download</span><span>Release .zip</span>';
         shipFooter.appendChild(dlBtn);
@@ -782,7 +1163,6 @@
     const header = document.querySelector('header');
     if (!header || document.getElementById('fd-matter-controls')) return;
 
-    // Find the MATTER pill in the header
     let matterTextEl = document.getElementById('active-matter-id');
     if (!matterTextEl) {
       const spans = header.querySelectorAll('span');
@@ -804,6 +1184,47 @@
     const pillBox = matterTextEl.closest('div');
     if (!pillBox || !pillBox.parentElement) return;
 
+    // Nickname Callsign Pill right next to Matter ID
+    const nickBtn = document.createElement('button');
+    nickBtn.type = 'button';
+    nickBtn.id = 'active-matter-nickname';
+    nickBtn.className = 'inline-flex items-center px-sm py-xs rounded bg-primary-container/70 text-primary border border-primary/60 font-mono text-mono-sm hover:border-primary cursor-pointer transition-colors';
+    nickBtn.textContent = saved.nickname ? ('“' + saved.nickname + '”') : '+ Nickname';
+    nickBtn.addEventListener('click', function () {
+      const current = loadState();
+      const input = window.prompt(
+        'Enter a custom callsign — OR paste a matter description (>3 words) to auto-nickname via local Ollama:',
+        current.nickname || current.intake_summary || ''
+      );
+      if (input == null) return;
+      const trimmed = input.trim();
+      if (!trimmed) return;
+      const wordCount = trimmed.split(/\s+/).length;
+      if (wordCount <= 3) {
+        const next = saveState({ nickname: trimmed }, 'Callsign set to ' + trimmed);
+        hydrateDynamicMatterDOM(next);
+        showToast('Callsign updated: “' + trimmed + '”', 'ok');
+      } else {
+        showToast('Generating callsign via local Ollama…', 'ok');
+        fetch('/api/matter/nickname', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ matter_id: activeMatterId(), content: trimmed })
+        })
+          .then(function (r) { return r.ok ? r.json() : null; })
+          .then(function (res) {
+            if (!res || !res.nickname) return;
+            const next = saveLocalOnly({ nickname: res.nickname, intake_summary: trimmed });
+            hydrateDynamicMatterDOM(next);
+            showToast('Ollama callsign: “' + res.nickname + '” (' + res.source + ')', 'ok');
+          })
+          .catch(function () {
+            showToast('Ollama nickname endpoint unreachable', 'hold');
+          });
+      }
+    });
+    pillBox.insertAdjacentElement('afterend', nickBtn);
+
     const wrap = document.createElement('div');
     wrap.id = 'fd-matter-controls';
     wrap.className = 'relative inline-flex items-center gap-xs';
@@ -818,30 +1239,34 @@
     newBtn.type = 'button';
     newBtn.id = 'fd-new-matter-btn';
     newBtn.className = 'inline-flex items-center gap-xs px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary font-mono text-mono-sm hover:bg-primary hover:text-on-primary cursor-pointer transition-colors duration-state-change ease-state-change';
-    newBtn.innerHTML = '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">add</span><span>New Matter</span>';
+    newBtn.innerHTML = '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">add</span><span>New</span>';
 
     const dropdown = document.createElement('div');
     dropdown.id = 'fd-matter-dropdown';
     dropdown.hidden = true;
-    dropdown.className = 'absolute left-0 top-full mt-xs w-80 rounded-md bg-surface-container border-2 border-primary shadow-xl z-50 p-sm flex flex-col gap-xs';
+    dropdown.className = 'absolute left-0 top-full mt-xs w-80 max-h-96 overflow-y-auto rounded-md bg-surface-container border-2 border-primary shadow-xl z-50 p-sm flex flex-col gap-xs';
 
     wrap.appendChild(listBtn);
     wrap.appendChild(newBtn);
     wrap.appendChild(dropdown);
     pillBox.parentElement.appendChild(wrap);
 
-    function switchMatter(matter) {
+    function switchMatter(matter, forceStage00) {
+      const targetStage = forceStage00 ? '00' : (matter.selectedStage || '00');
+      const targetRoute = STAGE_ROUTES[targetStage] || STAGE_ROUTES.rail;
       saveLocalOnly({
         matter_id: matter.matter_id,
-        entity: matter.entity,
-        isolated: matter.isolated,
-        selectedStage: matter.selectedStage || '00',
-        frozenRelease: Boolean(matter.frozenRelease)
+        nickname: matter.nickname || '',
+        intake_summary: matter.intake_summary || '',
+        entity: matter.entity || 'SpatialOps',
+        isolated: Boolean(matter.isolated),
+        selectedStage: targetStage,
+        frozenRelease: Boolean(matter.frozenRelease),
+        gates: matter.gates || {},
+        lastRoute: targetRoute
       });
-      showToast('Opened matter ' + matter.matter_id, 'ok');
-      setTimeout(function () {
-        window.location.reload();
-      }, 150);
+      const label = matter.nickname ? (matter.nickname + ' (' + matter.matter_id + ')') : matter.matter_id;
+      navigateTo(targetRoute, 'Opened ' + label + ' → Stage ' + targetStage.toUpperCase());
     }
 
     listBtn.addEventListener('click', function (e) {
@@ -860,24 +1285,26 @@
             return;
           }
           dropdown.innerHTML = '';
-          const activeId = (loadState().matter_id) || matterTextEl.textContent.trim();
+          const activeId = activeMatterId();
           matters.forEach(function (m) {
             const row = document.createElement('button');
             row.type = 'button';
             const isActive = m.matter_id === activeId;
             row.className = 'w-full text-left p-sm rounded border flex items-center justify-between gap-sm cursor-pointer transition-colors ' +
               (isActive ? 'bg-primary-container border-primary text-on-primary-container' : 'bg-surface border-outline-variant text-on-surface hover:border-primary');
+            const title = m.nickname ? m.nickname : m.matter_id;
+            const sub = (m.nickname ? (m.matter_id + ' · ') : '') + m.entity + ' · Stage ' + (m.selectedStage || '00').toUpperCase();
             row.innerHTML =
-              '<div class="flex flex-col">' +
-                '<span class="font-mono text-mono-sm font-semibold">' + m.matter_id + '</span>' +
-                '<span class="font-body text-body-sm text-on-surface-variant">' + m.entity + ' · Stage ' + (m.selectedStage || '00') + '</span>' +
+              '<div class="flex flex-col min-w-0">' +
+                '<span class="font-mono text-mono-sm font-semibold truncate">' + title + '</span>' +
+                '<span class="font-body text-body-sm text-on-surface-variant truncate">' + sub + '</span>' +
               '</div>' +
-              '<span class="font-mono text-mono-sm px-xs py-0.5 rounded ' + (m.isolated ? 'bg-secondary-container text-on-secondary-container border border-secondary' : 'bg-primary-container text-on-primary-container border border-primary') + '">' +
+              '<span class="shrink-0 font-mono text-mono-sm px-xs py-0.5 rounded ' + (m.isolated ? 'bg-secondary-container text-on-secondary-container border border-secondary' : 'bg-primary-container text-on-primary-container border border-primary') + '">' +
                 (m.isolated ? 'ISOLATED' : 'INTERNAL') +
               '</span>';
             row.addEventListener('click', function () {
               dropdown.hidden = true;
-              switchMatter(m);
+              switchMatter(m, false);
             });
             dropdown.appendChild(row);
           });
@@ -891,25 +1318,23 @@
       if (!wrap.contains(e.target)) dropdown.hidden = true;
     });
 
-    // + New Matter Modal
+    // + New Matter Modal (with Ollama Auto-Nickname & Stage 00 routing)
     newBtn.addEventListener('click', function () {
       let modal = document.getElementById('fd-new-matter-modal');
       if (!modal) {
         modal = document.createElement('div');
         modal.id = 'fd-new-matter-modal';
-        modal.className = 'fixed inset-0 z-50 bg-surface/80 flex items-center justify-center p-lg';
-        const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');
-        const rand = String(Math.floor(100 + Math.random() * 900));
+        modal.className = 'fixed inset-0 z-50 bg-surface/85 flex items-center justify-center p-lg';
         modal.innerHTML =
           '<div class="w-full max-w-md rounded-md bg-surface-container border-2 border-primary p-xl flex flex-col gap-lg shadow-2xl">' +
             '<div class="flex items-center justify-between pb-sm border-b border-outline-variant">' +
-              '<h2 class="font-headline text-headline-md text-on-surface">Start New Matter</h2>' +
+              '<h2 class="font-headline text-headline-md text-on-surface">Initialize New Matter → Stage 00</h2>' +
               '<button type="button" id="fd-modal-close" class="text-on-surface-variant hover:text-primary cursor-pointer"><span class="material-symbols-outlined">close</span></button>' +
             '</div>' +
             '<div class="flex flex-col gap-md">' +
               '<label class="flex flex-col gap-xs">' +
-                '<span class="font-label text-label-sm text-on-surface-variant">MATTER ID</span>' +
-                '<input id="fd-new-matter-id" type="text" value="MAT-' + today + '-' + rand + '" class="px-md py-sm rounded bg-surface border border-outline-variant font-mono text-mono-md text-on-surface focus:border-primary focus:outline-none">' +
+                '<span class="font-label text-label-sm text-on-surface-variant">SCOPE BRIEF (LOCAL OLLAMA AUTO-NICKNAMES)</span>' +
+                '<textarea id="fd-new-matter-brief" rows="2" placeholder="e.g., ESP32-P4 PoE enclosure + LVGL telemetry dashboard" class="px-md py-sm rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface focus:border-primary focus:outline-none"></textarea>' +
               '</label>' +
               '<label class="flex flex-col gap-xs">' +
                 '<span class="font-label text-label-sm text-on-surface-variant">ENTITY</span>' +
@@ -927,7 +1352,7 @@
             '</div>' +
             '<div class="flex items-center justify-end gap-sm pt-sm border-t border-outline-variant">' +
               '<button type="button" id="fd-modal-cancel" class="px-md py-sm rounded bg-surface text-on-surface-variant border border-outline-variant font-label text-label-lg hover:border-outline cursor-pointer">Cancel</button>' +
-              '<button type="button" id="fd-modal-create" class="px-lg py-sm rounded bg-primary text-on-primary border border-primary font-label text-label-lg hover:bg-on-primary-container cursor-pointer">Create &amp; Open</button>' +
+              '<button type="button" id="fd-modal-create" class="px-lg py-sm rounded bg-primary text-on-primary border border-primary font-label text-label-lg hover:bg-on-primary-container cursor-pointer">Create &amp; Enter Stage 00</button>' +
             '</div>' +
           '</div>';
         document.body.appendChild(modal);
@@ -935,34 +1360,62 @@
         document.getElementById('fd-modal-close').addEventListener('click', function () { modal.hidden = true; });
         document.getElementById('fd-modal-cancel').addEventListener('click', function () { modal.hidden = true; });
         document.getElementById('fd-modal-create').addEventListener('click', function () {
-          const mid = (document.getElementById('fd-new-matter-id').value || '').trim();
+          const createBtn = document.getElementById('fd-modal-create');
+          const brief = (document.getElementById('fd-new-matter-brief').value || '').trim();
           const entity = document.getElementById('fd-new-matter-entity').value;
           const isolated = document.getElementById('fd-new-matter-isolated').checked;
-          if (!mid) return;
+          createBtn.disabled = true;
+          createBtn.textContent = brief ? 'Nicknaming via Ollama…' : 'Creating…';
           fetch('/api/matters', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ matter_id: mid, entity: entity, isolated: isolated })
+            body: JSON.stringify({ entity: entity, isolated: isolated, selectedStage: '00', intake_summary: brief })
           })
             .then(function (r) { return r.ok ? r.json() : null; })
             .then(function (created) {
+              createBtn.disabled = false;
+              createBtn.textContent = 'Create & Enter Stage 00';
               modal.hidden = true;
-              if (created) switchMatter(created);
+              if (created) switchMatter(created, true);
             })
             .catch(function () {
+              createBtn.disabled = false;
+              createBtn.textContent = 'Create & Enter Stage 00';
               showToast('Failed to create matter', 'hold');
             });
         });
       }
       modal.hidden = false;
+      const briefEl = document.getElementById('fd-new-matter-brief');
+      if (briefEl) {
+        briefEl.value = '';
+        briefEl.focus();
+      }
+    });
+  }
+
+  function wireKeyboardShortcuts() {
+    document.addEventListener('keydown', function (e) {
+      if (!e.altKey || e.ctrlKey || e.metaKey) return;
+      const k = (e.key || '').toLowerCase();
+      if (k === 'h') { e.preventDefault(); navigateTo(STAGE_ROUTES.landing); }
+      else if (k === 'r') { e.preventDefault(); navigateTo(STAGE_ROUTES.rail); }
+      else if (k === '0') { e.preventDefault(); navigateTo(STAGE_ROUTES['00']); }
+      else if (k === '1') { e.preventDefault(); navigateTo(STAGE_ROUTES['01']); }
+      else if (k === '2') { e.preventDefault(); navigateTo(STAGE_ROUTES['02']); }
+      else if (k === '3') { e.preventDefault(); navigateTo(STAGE_ROUTES['03-m1']); }
+      else if (k === '4') { e.preventDefault(); navigateTo(STAGE_ROUTES['04']); }
+      else if (k === '5') { e.preventDefault(); navigateTo(STAGE_ROUTES['05']); }
     });
   }
 
   function init() {
-    wireHeaderShell();
+    mountPipelineStepper();
     wireMatterSwitcher();
+    wireHeaderShell();
     wireMainFlightDeck();
     wireStageFooters();
+    wireKeyboardShortcuts();
   }
 
   if (document.readyState === 'loading') {

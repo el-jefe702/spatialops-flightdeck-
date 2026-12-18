@@ -65,6 +65,8 @@ def init_db() -> None:
                 quote_usd REAL NOT NULL DEFAULT 3600.0,
                 webhook_queue_count INTEGER NOT NULL DEFAULT 4,
                 idempotency_locked INTEGER NOT NULL DEFAULT 1,
+                nickname TEXT NOT NULL DEFAULT '',
+                intake_summary TEXT NOT NULL DEFAULT '',
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
@@ -107,21 +109,40 @@ def init_db() -> None:
             );
             """
         )
+        cols = {r["name"] for r in conn.execute("PRAGMA table_info(matters)").fetchall()}
+        if "nickname" not in cols:
+            conn.execute("ALTER TABLE matters ADD COLUMN nickname TEXT NOT NULL DEFAULT ''")
+        if "intake_summary" not in cols:
+            conn.execute("ALTER TABLE matters ADD COLUMN intake_summary TEXT NOT NULL DEFAULT ''")
+        conn.execute(
+            "UPDATE matters SET nickname = '726 Telemetry Rig' WHERE matter_id = 'MAT-20261216-001' AND (nickname IS NULL OR nickname = '')"
+        )
+
         row = conn.execute("SELECT COUNT(*) AS c FROM matters").fetchone()
         if row["c"] == 0:
             now = utc_now()
-            seed_matter(conn, "MAT-20261216-001", "SpatialOps", True, now)
+            seed_matter(conn, "MAT-20261216-001", "SpatialOps", True, now, selected_stage="03-m1", nickname="726 Telemetry Rig")
 
 
-def seed_matter(conn: sqlite3.Connection, matter_id: str, entity: str, isolated: bool, now: str) -> None:
+def seed_matter(
+    conn: sqlite3.Connection,
+    matter_id: str,
+    entity: str,
+    isolated: bool,
+    now: str,
+    selected_stage: str = "00",
+    nickname: str = "",
+    intake_summary: str = "",
+) -> None:
     conn.execute(
         """
         INSERT OR IGNORE INTO matters (
             matter_id, revision, entity, isolated, selected_stage, frozen_release,
-            pricing_tier, quote_usd, webhook_queue_count, idempotency_locked, created_at, updated_at
-        ) VALUES (?, 'v1.1', ?, ?, '03-m1', 0, 'PARTNER_25', 3600.0, 4, 1, ?, ?)
+            pricing_tier, quote_usd, webhook_queue_count, idempotency_locked,
+            nickname, intake_summary, created_at, updated_at
+        ) VALUES (?, 'v1.1', ?, ?, ?, 0, 'PARTNER_25', 3600.0, 4, 1, ?, ?, ?, ?)
         """,
-        (matter_id, entity, 1 if isolated else 0, now, now),
+        (matter_id, entity, 1 if isolated else 0, selected_stage, nickname, intake_summary, now, now),
     )
     for stage_code, verdict in DEFAULT_GATES.items():
         conn.execute(
@@ -144,11 +165,13 @@ def list_matters() -> List[Dict[str, Any]]:
     init_db()
     with get_conn() as conn:
         rows = conn.execute(
-            "SELECT matter_id, revision, entity, isolated, selected_stage, frozen_release, updated_at FROM matters ORDER BY updated_at DESC"
+            "SELECT matter_id, nickname, intake_summary, revision, entity, isolated, selected_stage, frozen_release, updated_at FROM matters ORDER BY updated_at DESC"
         ).fetchall()
         return [
             {
                 "matter_id": r["matter_id"],
+                "nickname": r["nickname"] or "",
+                "intake_summary": r["intake_summary"] or "",
                 "revision": r["revision"],
                 "entity": r["entity"],
                 "isolated": bool(r["isolated"]),
@@ -160,11 +183,27 @@ def list_matters() -> List[Dict[str, Any]]:
         ]
 
 
-def create_matter(matter_id: str, entity: str = "SpatialOps", isolated: bool = True) -> Dict[str, Any]:
+def create_matter(
+    matter_id: str,
+    entity: str = "SpatialOps",
+    isolated: bool = True,
+    selected_stage: str = "00",
+    nickname: str = "",
+    intake_summary: str = "",
+) -> Dict[str, Any]:
     init_db()
     now = utc_now()
     with get_conn() as conn:
-        seed_matter(conn, matter_id, entity, isolated, now)
+        seed_matter(
+            conn,
+            matter_id,
+            entity,
+            isolated,
+            now,
+            selected_stage=selected_stage,
+            nickname=nickname,
+            intake_summary=intake_summary,
+        )
     return get_state(matter_id)
 
 
@@ -202,6 +241,8 @@ def get_state(matter_id: Optional[str] = None) -> Dict[str, Any]:
 
         return {
             "matter_id": mid,
+            "nickname": m["nickname"] or "",
+            "intake_summary": m["intake_summary"] or "",
             "revision": m["revision"],
             "entity": m["entity"],
             "isolated": bool(m["isolated"]),
@@ -235,6 +276,8 @@ def update_state(body: Dict[str, Any]) -> Dict[str, Any]:
         updates = []
         params: List[Any] = []
         mapping = {
+            "nickname": ("nickname", str),
+            "intake_summary": ("intake_summary", str),
             "entity": ("entity", str),
             "revision": ("revision", str),
             "isolated": ("isolated", lambda v: 1 if v else 0),
