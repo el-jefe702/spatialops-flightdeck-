@@ -147,6 +147,43 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
         path = self.path.split("?", 1)[0]
         body = self._read_json_body()
 
+        if path == "/api/matter/nickname":
+            content = str(body.get("content") or body.get("summary") or "").strip()
+            matter_id = body.get("matter_id")
+            if not content:
+                self._send_json(400, {"error": "content is required"})
+                return
+            ollama_url = os.environ.get("OLLAMA_URL", "http://host.docker.internal:11434/api/generate")
+            ollama_model = os.environ.get("OLLAMA_MODEL", "llama3.2")
+            nickname = ""
+            source = "ollama"
+            try:
+                prompt = (
+                    "Generate a concise 2 to 4 word tactical/industrial project nickname "
+                    "for the following matter. Return ONLY the nickname, no quotes or punctuation:\n\n"
+                    + content[:1200]
+                )
+                req = urllib.request.Request(
+                    ollama_url,
+                    data=json.dumps({"model": ollama_model, "prompt": prompt, "stream": False}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=4) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                    nickname = str(data.get("response") or "").strip().strip('"\'').splitlines()[0][:48]
+            except Exception:
+                source = "fallback"
+            if not nickname:
+                words = [w for w in content.replace("\n", " ").split() if w.isalnum()][:3]
+                nickname = " ".join(words).title() or "726 Matter"
+                source = "fallback"
+            if matter_id:
+                with STATE_LOCK:
+                    db.update_state({"nickname": nickname}, matter_id=matter_id)
+            self._send_json(200, {"nickname": nickname, "source": source})
+            return
+
         if path == "/api/matters":
             mid = str(body.get("matter_id") or "").strip()
             if not mid:
