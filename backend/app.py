@@ -205,6 +205,72 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
             self._send_json(200, {"score": score, "verdict": verdict, "state": state})
             return
 
+        if path == "/api/stage02c/compile":
+            import subprocess
+            with STATE_LOCK:
+                state = db.get_state(body.get("matter_id"))
+            mid = state["matter_id"]
+            rev = state.get("revision", "v1.1")
+            entity = state.get("entity", "SpatialOps")
+            typ_path = os.path.join(db.DATA_DIR, f"{mid}_Deliverable_{rev}.typ")
+            pdf_path = os.path.join(db.DATA_DIR, f"{mid}_Deliverable_{rev}.pdf")
+
+            typ_source = (
+                f'#set page(paper: "us-letter", margin: 0.75in)\n'
+                f'#set text(size: 11pt)\n'
+                f'= SpatialOps Deliverable — {mid} ({rev})\n'
+                f'*Entity:* {entity} | *Classification:* {"CLIENT-ISOLATED" if state.get("isolated") else "INTERNAL"}\n\n'
+                f'== Locked Quote & Parity\n'
+                f'- Pricing Tier: {state.get("pricing_tier", "PARTNER_25")}\n'
+                f'- Quote Total: \\${state.get("quote_usd", 3600.0):,.2f}\n'
+            )
+            with open(typ_path, "w", encoding="utf-8") as f:
+                f.write(typ_source)
+
+            # Pre-compile QA scan
+            qa_issues = []
+            for marker in ("TODO", "PLACEHOLDER", "/content/drive/"):
+                if marker in typ_source:
+                    qa_issues.append(f"Detected forbidden marker: {marker}")
+
+            if qa_issues:
+                self._send_json(422, {"status": "HOLD", "exit_code": 1, "issues": qa_issues})
+                return
+
+            try:
+                ver = subprocess.check_output(["typst", "--version"], text=True).strip()
+                subprocess.check_call(["typst", "compile", typ_path, pdf_path])
+                pdf_bytes = os.path.getsize(pdf_path)
+                stdout = (
+                    f"$ typst --version -> {ver}\n"
+                    f"[QA] scanning {os.path.basename(typ_path)} for TODOs & raw Drive path leaks... PASS\n"
+                    f"$ typst compile {os.path.basename(typ_path)} {os.path.basename(pdf_path)}\n"
+                    f"[OK] compiled {os.path.basename(pdf_path)} ({pdf_bytes} bytes) · EXIT CODE: 0 (PASS)"
+                )
+                with STATE_LOCK:
+                    state = db.update_state(
+                        {
+                            "matter_id": mid,
+                            "gates": {"02c": "PASS"},
+                            "event": f"Stage 02c compiled {os.path.basename(pdf_path)} ({pdf_bytes} bytes)",
+                        }
+                    )
+                self._send_json(
+                    200,
+                    {
+                        "status": "PASS",
+                        "exit_code": 0,
+                        "typst_version": ver,
+                        "pdf_file": os.path.basename(pdf_path),
+                        "pdf_bytes": pdf_bytes,
+                        "stdout": stdout,
+                        "state": state,
+                    },
+                )
+            except Exception as e:
+                self._send_json(500, {"status": "ERROR", "exit_code": 1, "error": str(e)})
+            return
+
         self._send_json(404, {"error": "not_found", "path": path})
 
 

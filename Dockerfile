@@ -1,6 +1,11 @@
 FROM nginx:alpine
 
-RUN apk add --no-cache python3
+RUN apk add --no-cache python3 curl xz ca-certificates \
+  && curl -kfsSL https://github.com/typst/typst/releases/latest/download/typst-x86_64-unknown-linux-musl.tar.xz -o /tmp/typst.tar.xz \
+  && tar -xf /tmp/typst.tar.xz -C /tmp \
+  && mv /tmp/typst-x86_64-unknown-linux-musl/typst /usr/local/bin/typst \
+  && chmod +x /usr/local/bin/typst \
+  && rm -rf /tmp/typst*
 
 WORKDIR /app
 
