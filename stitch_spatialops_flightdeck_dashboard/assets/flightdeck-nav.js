@@ -640,8 +640,189 @@
     }
   }
 
+  function wireMatterSwitcher() {
+    const header = document.querySelector('header');
+    if (!header || document.getElementById('fd-matter-controls')) return;
+
+    // Find the MATTER pill in the header
+    let matterTextEl = document.getElementById('active-matter-id');
+    if (!matterTextEl) {
+      const spans = header.querySelectorAll('span');
+      for (let i = 0; i < spans.length; i++) {
+        if ((spans[i].textContent || '').trim().startsWith('MAT-')) {
+          matterTextEl = spans[i];
+          matterTextEl.id = 'active-matter-id';
+          break;
+        }
+      }
+    }
+    if (!matterTextEl) return;
+
+    const saved = loadState();
+    if (saved.matter_id) {
+      matterTextEl.textContent = saved.matter_id;
+    }
+
+    const pillBox = matterTextEl.closest('div');
+    if (!pillBox || !pillBox.parentElement) return;
+
+    const wrap = document.createElement('div');
+    wrap.id = 'fd-matter-controls';
+    wrap.className = 'relative inline-flex items-center gap-xs';
+
+    const listBtn = document.createElement('button');
+    listBtn.type = 'button';
+    listBtn.id = 'fd-matter-list-btn';
+    listBtn.className = 'inline-flex items-center gap-xs px-sm py-xs rounded bg-surface text-on-surface-variant border border-outline-variant font-mono text-mono-sm hover:border-primary hover:text-primary cursor-pointer transition-colors duration-state-change ease-state-change';
+    listBtn.innerHTML = '<span>Matters</span><span class="material-symbols-outlined text-body-sm" aria-hidden="true">expand_more</span>';
+
+    const newBtn = document.createElement('button');
+    newBtn.type = 'button';
+    newBtn.id = 'fd-new-matter-btn';
+    newBtn.className = 'inline-flex items-center gap-xs px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary font-mono text-mono-sm hover:bg-primary hover:text-on-primary cursor-pointer transition-colors duration-state-change ease-state-change';
+    newBtn.innerHTML = '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">add</span><span>New Matter</span>';
+
+    const dropdown = document.createElement('div');
+    dropdown.id = 'fd-matter-dropdown';
+    dropdown.hidden = true;
+    dropdown.className = 'absolute left-0 top-full mt-xs w-80 rounded-md bg-surface-container border-2 border-primary shadow-xl z-50 p-sm flex flex-col gap-xs';
+
+    wrap.appendChild(listBtn);
+    wrap.appendChild(newBtn);
+    wrap.appendChild(dropdown);
+    pillBox.parentElement.appendChild(wrap);
+
+    function switchMatter(matter) {
+      saveLocalOnly({
+        matter_id: matter.matter_id,
+        entity: matter.entity,
+        isolated: matter.isolated,
+        selectedStage: matter.selectedStage || '00',
+        frozenRelease: Boolean(matter.frozenRelease)
+      });
+      showToast('Opened matter ' + matter.matter_id, 'ok');
+      setTimeout(function () {
+        window.location.reload();
+      }, 150);
+    }
+
+    listBtn.addEventListener('click', function (e) {
+      e.stopPropagation();
+      const willOpen = dropdown.hidden;
+      dropdown.hidden = !willOpen;
+      if (!willOpen) return;
+
+      dropdown.innerHTML = '<div class="p-sm font-mono text-mono-sm text-on-surface-variant">Loading matters...</div>';
+      fetch('/api/matters')
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (data) {
+          const matters = (data && data.matters) || [];
+          if (!matters.length) {
+            dropdown.innerHTML = '<div class="p-sm font-mono text-mono-sm text-on-surface-variant">No matters found.</div>';
+            return;
+          }
+          dropdown.innerHTML = '';
+          const activeId = (loadState().matter_id) || matterTextEl.textContent.trim();
+          matters.forEach(function (m) {
+            const row = document.createElement('button');
+            row.type = 'button';
+            const isActive = m.matter_id === activeId;
+            row.className = 'w-full text-left p-sm rounded border flex items-center justify-between gap-sm cursor-pointer transition-colors ' +
+              (isActive ? 'bg-primary-container border-primary text-on-primary-container' : 'bg-surface border-outline-variant text-on-surface hover:border-primary');
+            row.innerHTML =
+              '<div class="flex flex-col">' +
+                '<span class="font-mono text-mono-sm font-semibold">' + m.matter_id + '</span>' +
+                '<span class="font-body text-body-sm text-on-surface-variant">' + m.entity + ' · Stage ' + (m.selectedStage || '00') + '</span>' +
+              '</div>' +
+              '<span class="font-mono text-mono-sm px-xs py-0.5 rounded ' + (m.isolated ? 'bg-secondary-container text-on-secondary-container border border-secondary' : 'bg-primary-container text-on-primary-container border border-primary') + '">' +
+                (m.isolated ? 'ISOLATED' : 'INTERNAL') +
+              '</span>';
+            row.addEventListener('click', function () {
+              dropdown.hidden = true;
+              switchMatter(m);
+            });
+            dropdown.appendChild(row);
+          });
+        })
+        .catch(function () {
+          dropdown.innerHTML = '<div class="p-sm font-mono text-mono-sm text-error">Failed to load /api/matters</div>';
+        });
+    });
+
+    document.addEventListener('click', function (e) {
+      if (!wrap.contains(e.target)) dropdown.hidden = true;
+    });
+
+    // + New Matter Modal
+    newBtn.addEventListener('click', function () {
+      let modal = document.getElementById('fd-new-matter-modal');
+      if (!modal) {
+        modal = document.createElement('div');
+        modal.id = 'fd-new-matter-modal';
+        modal.className = 'fixed inset-0 z-50 bg-surface/80 flex items-center justify-center p-lg';
+        const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+        const rand = String(Math.floor(100 + Math.random() * 900));
+        modal.innerHTML =
+          '<div class="w-full max-w-md rounded-md bg-surface-container border-2 border-primary p-xl flex flex-col gap-lg shadow-2xl">' +
+            '<div class="flex items-center justify-between pb-sm border-b border-outline-variant">' +
+              '<h2 class="font-headline text-headline-md text-on-surface">Start New Matter</h2>' +
+              '<button type="button" id="fd-modal-close" class="text-on-surface-variant hover:text-primary cursor-pointer"><span class="material-symbols-outlined">close</span></button>' +
+            '</div>' +
+            '<div class="flex flex-col gap-md">' +
+              '<label class="flex flex-col gap-xs">' +
+                '<span class="font-label text-label-sm text-on-surface-variant">MATTER ID</span>' +
+                '<input id="fd-new-matter-id" type="text" value="MAT-' + today + '-' + rand + '" class="px-md py-sm rounded bg-surface border border-outline-variant font-mono text-mono-md text-on-surface focus:border-primary focus:outline-none">' +
+              '</label>' +
+              '<label class="flex flex-col gap-xs">' +
+                '<span class="font-label text-label-sm text-on-surface-variant">ENTITY</span>' +
+                '<select id="fd-new-matter-entity" class="px-md py-sm rounded bg-surface border border-outline-variant font-body text-body-md text-on-surface focus:border-primary focus:outline-none">' +
+                  '<option value="SpatialOps">SpatialOps, LLC</option>' +
+                  '<option value="SLCreations">SLCreations</option>' +
+                  '<option value="Defiant Fungi">Defiant Fungi (DBA)</option>' +
+                  '<option value="FieldIT">FieldIT</option>' +
+                '</select>' +
+              '</label>' +
+              '<label class="flex items-center gap-sm cursor-pointer">' +
+                '<input id="fd-new-matter-isolated" type="checkbox" checked class="rounded border-outline-variant bg-surface text-secondary focus:ring-secondary">' +
+                '<span class="font-mono text-mono-sm text-on-secondary-container">[CLIENT-ISOLATED] · Block 768-D Qdrant RAG</span>' +
+              '</label>' +
+            '</div>' +
+            '<div class="flex items-center justify-end gap-sm pt-sm border-t border-outline-variant">' +
+              '<button type="button" id="fd-modal-cancel" class="px-md py-sm rounded bg-surface text-on-surface-variant border border-outline-variant font-label text-label-lg hover:border-outline cursor-pointer">Cancel</button>' +
+              '<button type="button" id="fd-modal-create" class="px-lg py-sm rounded bg-primary text-on-primary border border-primary font-label text-label-lg hover:bg-on-primary-container cursor-pointer">Create &amp; Open</button>' +
+            '</div>' +
+          '</div>';
+        document.body.appendChild(modal);
+
+        document.getElementById('fd-modal-close').addEventListener('click', function () { modal.hidden = true; });
+        document.getElementById('fd-modal-cancel').addEventListener('click', function () { modal.hidden = true; });
+        document.getElementById('fd-modal-create').addEventListener('click', function () {
+          const mid = (document.getElementById('fd-new-matter-id').value || '').trim();
+          const entity = document.getElementById('fd-new-matter-entity').value;
+          const isolated = document.getElementById('fd-new-matter-isolated').checked;
+          if (!mid) return;
+          fetch('/api/matters', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ matter_id: mid, entity: entity, isolated: isolated })
+          })
+            .then(function (r) { return r.ok ? r.json() : null; })
+            .then(function (created) {
+              modal.hidden = true;
+              if (created) switchMatter(created);
+            })
+            .catch(function () {
+              showToast('Failed to create matter', 'hold');
+            });
+        });
+      }
+      modal.hidden = false;
+    });
+  }
+
   function init() {
     wireHeaderShell();
+    wireMatterSwitcher();
     wireMainFlightDeck();
     wireStageFooters();
   }
