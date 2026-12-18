@@ -1,0 +1,49 @@
+/* SpatialOps Flight Deck — Visual & Accessibility Polish Layer */
+:root {
+  color-scheme: dark;
+}
+
+html,
+body {
+  overflow-x: hidden;
+  scrollbar-color: #334155 #0B0A10;
+  scrollbar-width: thin;
+}
+
+/* Uniform WCAG AA keyboard focus-visible ring across all 8 views */
+a:focus-visible,
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+[role="button"]:focus-visible,
+[role="switch"]:focus-visible,
+[role="tab"]:focus-visible {
+  outline: 2px solid #00F2FF !important;
+  outline-offset: 2px !important;
+}
+
+/* Subtle elevation & border crispness on command panels */
+.panel-elevation {
+  box-shadow: 0 1px 0 0 rgba(255, 255, 255, 0.04) inset, 0 8px 24px -12px rgba(0, 0, 0, 0.65);
+}
+
+.stage-card {
+  transition: border-color 120ms ease-out, background-color 120ms ease-out, transform 120ms ease-out;
+}
+
+.stage-card:hover {
+  transform: translateY(-1px);
+}
+
+/* Prevent wide JSON/stdout <pre> blocks from breaking mobile/tablet grids */
+pre {
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-color: #334155 #0B0A10;
+  scrollbar-width: thin;
+}
+
+/* Ensure tabular numerals on all telemetry pills and badges */
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
