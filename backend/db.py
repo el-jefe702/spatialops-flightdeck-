@@ -29,6 +29,17 @@ DEFAULT_GATES = {
     "05": "TRIAGE_OPEN",
 }
 
+ENTITY_PRICING_DEFAULTS: Dict[str, Dict[str, float]] = {
+    "SpatialOps": {"full": 4800.0, "partner": 3600.0, "overhead": 1420.0},
+    "SLCreations": {"full": 220.0, "partner": 165.0, "overhead": 65.0},
+    "FieldIT": {"full": 520.0, "partner": 390.0, "overhead": 170.0},
+    "Defiant Fungi": {"full": 180.0, "partner": 135.0, "overhead": 60.0},
+}
+
+
+def entity_defaults(entity: str) -> Dict[str, float]:
+    return ENTITY_PRICING_DEFAULTS.get(entity, ENTITY_PRICING_DEFAULTS["SpatialOps"])
+
 DEFAULT_TRIAGE = [
     ("TRIAGE-P1-001", "P1", "Lock 03-M1 webhook retry idempotency on server726", "Prevents duplicate quote-brake triggers on n8n replay", "HARDENED"),
     ("TRIAGE-P2-001", "P2", "Cache Typst 0.15.1 font-subsetting in Colab worker", "Cuts 02c compile latency from 1.42s to ~0.65s", "HARDENED"),
@@ -62,7 +73,10 @@ def init_db() -> None:
                 selected_stage TEXT NOT NULL DEFAULT '03-m1',
                 frozen_release INTEGER NOT NULL DEFAULT 0,
                 pricing_tier TEXT NOT NULL DEFAULT 'PARTNER_25',
+                full_value_usd REAL NOT NULL DEFAULT 4800.0,
+                overhead_floor_usd REAL NOT NULL DEFAULT 1420.0,
                 quote_usd REAL NOT NULL DEFAULT 3600.0,
+                quote_breakdown TEXT NOT NULL DEFAULT '',
                 webhook_queue_count INTEGER NOT NULL DEFAULT 4,
                 idempotency_locked INTEGER NOT NULL DEFAULT 1,
                 nickname TEXT NOT NULL DEFAULT '',
@@ -114,9 +128,26 @@ def init_db() -> None:
             conn.execute("ALTER TABLE matters ADD COLUMN nickname TEXT NOT NULL DEFAULT ''")
         if "intake_summary" not in cols:
             conn.execute("ALTER TABLE matters ADD COLUMN intake_summary TEXT NOT NULL DEFAULT ''")
+        if "full_value_usd" not in cols:
+            conn.execute("ALTER TABLE matters ADD COLUMN full_value_usd REAL NOT NULL DEFAULT 4800.0")
+        if "overhead_floor_usd" not in cols:
+            conn.execute("ALTER TABLE matters ADD COLUMN overhead_floor_usd REAL NOT NULL DEFAULT 1420.0")
+        if "quote_breakdown" not in cols:
+            conn.execute("ALTER TABLE matters ADD COLUMN quote_breakdown TEXT NOT NULL DEFAULT ''")
         conn.execute(
             "UPDATE matters SET nickname = '726 Telemetry Rig' WHERE matter_id = 'MAT-20261216-001' AND (nickname IS NULL OR nickname = '')"
         )
+        # Migrate any non-SpatialOps matter still sitting on untouched legacy $3600/$4800 placeholder
+        for ent_name, defs in ENTITY_PRICING_DEFAULTS.items():
+            if ent_name != "SpatialOps":
+                conn.execute(
+                    """
+                    UPDATE matters
+                    SET full_value_usd = ?, quote_usd = ?, overhead_floor_usd = ?
+                    WHERE entity = ? AND quote_usd = 3600.0 AND (quote_breakdown IS NULL OR quote_breakdown = '')
+                    """,
+                    (defs["full"], defs["partner"], defs["overhead"], ent_name),
+                )
 
         row = conn.execute("SELECT COUNT(*) AS c FROM matters").fetchone()
         if row["c"] == 0:
@@ -134,15 +165,29 @@ def seed_matter(
     nickname: str = "",
     intake_summary: str = "",
 ) -> None:
+    defs = entity_defaults(entity)
     conn.execute(
         """
         INSERT OR IGNORE INTO matters (
             matter_id, revision, entity, isolated, selected_stage, frozen_release,
-            pricing_tier, quote_usd, webhook_queue_count, idempotency_locked,
+            pricing_tier, full_value_usd, overhead_floor_usd, quote_usd, quote_breakdown,
+            webhook_queue_count, idempotency_locked,
             nickname, intake_summary, created_at, updated_at
-        ) VALUES (?, 'v1.1', ?, ?, ?, 0, 'PARTNER_25', 3600.0, 4, 1, ?, ?, ?, ?)
+        ) VALUES (?, 'v1.1', ?, ?, ?, 0, 'PARTNER_25', ?, ?, ?, '', 4, 1, ?, ?, ?, ?)
         """,
-        (matter_id, entity, 1 if isolated else 0, selected_stage, nickname, intake_summary, now, now),
+        (
+            matter_id,
+            entity,
+            1 if isolated else 0,
+            selected_stage,
+            defs["full"],
+            defs["overhead"],
+            defs["partner"],
+            nickname,
+            intake_summary,
+            now,
+            now,
+        ),
     )
     for stage_code, verdict in DEFAULT_GATES.items():
         conn.execute(
@@ -165,7 +210,7 @@ def list_matters() -> List[Dict[str, Any]]:
     init_db()
     with get_conn() as conn:
         rows = conn.execute(
-            "SELECT matter_id, nickname, intake_summary, revision, entity, isolated, selected_stage, frozen_release, updated_at FROM matters ORDER BY updated_at DESC"
+            "SELECT matter_id, nickname, intake_summary, revision, entity, isolated, selected_stage, frozen_release, pricing_tier, full_value_usd, overhead_floor_usd, quote_usd, updated_at FROM matters ORDER BY updated_at DESC"
         ).fetchall()
         return [
             {
@@ -177,6 +222,10 @@ def list_matters() -> List[Dict[str, Any]]:
                 "isolated": bool(r["isolated"]),
                 "selectedStage": r["selected_stage"],
                 "frozenRelease": bool(r["frozen_release"]),
+                "pricing_tier": r["pricing_tier"],
+                "full_value_usd": r["full_value_usd"],
+                "overhead_floor_usd": r["overhead_floor_usd"],
+                "quote_usd": r["quote_usd"],
                 "updated_at": r["updated_at"],
             }
             for r in rows
@@ -249,7 +298,10 @@ def get_state(matter_id: Optional[str] = None) -> Dict[str, Any]:
             "selectedStage": m["selected_stage"],
             "frozenRelease": bool(m["frozen_release"]),
             "pricing_tier": m["pricing_tier"],
+            "full_value_usd": m["full_value_usd"],
+            "overhead_floor_usd": m["overhead_floor_usd"],
             "quote_usd": m["quote_usd"],
+            "quote_breakdown": m["quote_breakdown"] or "",
             "webhookQueueCount": m["webhook_queue_count"],
             "idempotencyLocked": bool(m["idempotency_locked"]),
             "gates": gates,
@@ -273,6 +325,30 @@ def update_state(body: Dict[str, Any]) -> Dict[str, Any]:
             m = conn.execute("SELECT matter_id FROM matters ORDER BY updated_at DESC LIMIT 1").fetchone()
             mid = m["matter_id"]
 
+        # When switching entity on a matter without a custom quote override, adopt the new entity's baseline pricing
+        if "entity" in body and "quote_usd" not in body and "full_value_usd" not in body:
+            cur_row = conn.execute(
+                "SELECT entity, pricing_tier, full_value_usd, quote_breakdown FROM matters WHERE matter_id = ?", (mid,)
+            ).fetchone()
+            if cur_row and not (cur_row["quote_breakdown"] or "").strip():
+                old_defs = entity_defaults(cur_row["entity"])
+                if abs(float(cur_row["full_value_usd"] or 0) - old_defs["full"]) < 1.0:
+                    new_defs = entity_defaults(str(body["entity"]))
+                    tier = cur_row["pricing_tier"] or "PARTNER_25"
+                    body = dict(body)
+                    body["full_value_usd"] = new_defs["full"]
+                    body["overhead_floor_usd"] = new_defs["overhead"]
+                    if tier in ("FULL", "FULL_VALUE"):
+                        body["quote_usd"] = new_defs["full"]
+                    elif tier in ("FF", "FF_50"):
+                        body["quote_usd"] = round(new_defs["full"] * 0.5, 2)
+                    elif tier in ("OVERHEAD", "OVERHEAD_FLOOR"):
+                        body["quote_usd"] = new_defs["overhead"]
+                    elif tier == "PILOT_ZERO":
+                        body["quote_usd"] = 0.0
+                    else:
+                        body["quote_usd"] = new_defs["partner"]
+
         updates = []
         params: List[Any] = []
         mapping = {
@@ -284,7 +360,10 @@ def update_state(body: Dict[str, Any]) -> Dict[str, Any]:
             "selectedStage": ("selected_stage", str),
             "frozenRelease": ("frozen_release", lambda v: 1 if v else 0),
             "pricing_tier": ("pricing_tier", str),
+            "full_value_usd": ("full_value_usd", float),
+            "overhead_floor_usd": ("overhead_floor_usd", float),
             "quote_usd": ("quote_usd", float),
+            "quote_breakdown": ("quote_breakdown", lambda v: json.dumps(v) if isinstance(v, dict) else str(v)),
         }
         for key, (col, cast) in mapping.items():
             if key in body:

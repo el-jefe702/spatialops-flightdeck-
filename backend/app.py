@@ -236,6 +236,127 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
             source = "fallback"
         return nickname, source
 
+    @staticmethod
+    def _estimate_entity_quote(entity: str, content: str) -> Dict[str, Any]:
+        import re
+        profiles: Dict[str, Dict[str, Any]] = {
+            "SLCreations": {
+                "design_rate": 75.0,
+                "machine_rate": 40.0,
+                "finish_rate": 50.0,
+                "bom_mult": 1.40,
+                "base_fee": 0.0,
+                "defaults": {"design_hrs": 1.6, "machine_hrs": 0.75, "finish_hrs": 0.70, "bom_usd": 25.0},
+                "hint": "physical studio craft (laser cutting, CNC routing, 3D printing, bespoke gifts/wood/acrylic). Typical single bespoke item: design_hrs 1.0-2.5, machine_hrs 0.4-1.5, finish_hrs 0.5-1.2, bom_usd 15-50.",
+            },
+            "FieldIT": {
+                "design_rate": 140.0,
+                "machine_rate": 0.0,
+                "finish_rate": 0.0,
+                "bom_mult": 1.20,
+                "base_fee": 95.0,
+                "defaults": {"design_hrs": 2.5, "machine_hrs": 0.0, "finish_hrs": 0.0, "bom_usd": 62.5},
+                "hint": "on-site IT/network/rack field work order. design_hrs = on-site tech hours (1.0-8.0), machine_hrs = 0, finish_hrs = 0, bom_usd = cables/hardware parts (0-400).",
+            },
+            "Defiant Fungi": {
+                "design_rate": 40.0,
+                "machine_rate": 0.0,
+                "finish_rate": 0.0,
+                "bom_mult": 2.50,
+                "base_fee": 0.0,
+                "defaults": {"design_hrs": 1.5, "machine_hrs": 0.0, "finish_hrs": 0.0, "bom_usd": 48.0},
+                "hint": "mycology cultivation kit or batch run. design_hrs = lab/prep hours (0.5-6.0), machine_hrs = 0, finish_hrs = 0, bom_usd = raw substrate/spawn/packaging COGS (15-200).",
+            },
+            "SpatialOps": {
+                "design_rate": 150.0,
+                "machine_rate": 0.0,
+                "finish_rate": 0.0,
+                "bom_mult": 1.15,
+                "base_fee": 0.0,
+                "defaults": {"design_hrs": 30.0, "machine_hrs": 0.0, "finish_hrs": 0.0, "bom_usd": 260.87},
+                "hint": "systems architecture, CAD automation, XR, or software pipeline build. design_hrs = engineering hours (8-60), machine_hrs = 0, finish_hrs = 0, bom_usd = cloud/compute/hardware pass-through (50-800).",
+            },
+        }
+        prof = profiles.get(entity, profiles["SpatialOps"])
+        vals = dict(prof["defaults"])
+        source = "preset"
+
+        if content.strip():
+            base_env = os.environ.get("OLLAMA_URL", "http://host.docker.internal:11434").strip().rstrip("/")
+            base_url = base_env[: -len("/api/generate")] if base_env.endswith("/api/generate") else base_env
+            preferred = os.environ.get("OLLAMA_MODEL", "qwen2.5:3b-instruct").strip()
+            model_to_use = preferred
+            try:
+                with urllib.request.urlopen(urllib.request.Request(f"{base_url}/api/tags"), timeout=2.5) as tr:
+                    names = [m.get("name", "") for m in (json.loads(tr.read().decode("utf-8")).get("models") or []) if m.get("name")]
+                    if names and preferred not in names:
+                        instruct = [n for n in names if "instruct" in n.lower()]
+                        model_to_use = instruct[0] if instruct else names[0]
+            except Exception:
+                pass
+
+            prompt = (
+                f"Estimate realistic effort and raw material cost for entity '{entity}' ({prof['hint']}).\n"
+                f"Project brief: {content[:800]}\n"
+                "Return ONLY valid JSON with numeric keys: "
+                '{"design_hrs": number, "machine_hrs": number, "finish_hrs": number, "bom_usd": number}'
+            )
+            try:
+                req = urllib.request.Request(
+                    f"{base_url}/api/generate",
+                    data=json.dumps(
+                        {
+                            "model": model_to_use,
+                            "prompt": prompt,
+                            "stream": False,
+                            "format": "json",
+                            "options": {"temperature": 0.2, "num_predict": 90},
+                        }
+                    ).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=18) as resp:
+                    raw = str(json.loads(resp.read().decode("utf-8")).get("response") or "")
+                    raw = re.sub(r"<think>[\s\S]*?</think>", "", raw, flags=re.IGNORECASE).strip()
+                    m_json = re.search(r"\{[\s\S]*\}", raw)
+                    if m_json:
+                        parsed = json.loads(m_json.group(0))
+                        for k in ("design_hrs", "machine_hrs", "finish_hrs", "bom_usd"):
+                            if isinstance(parsed.get(k), (int, float)) and parsed[k] >= 0:
+                                vals[k] = round(float(parsed[k]), 2)
+                        source = "ollama"
+            except Exception:
+                source = "preset"
+
+        full_val = round(
+            prof["base_fee"]
+            + (vals["design_hrs"] * prof["design_rate"])
+            + (vals["machine_hrs"] * prof["machine_rate"])
+            + (vals["finish_hrs"] * prof["finish_rate"])
+            + (vals["bom_usd"] * prof["bom_mult"]),
+            2,
+        )
+        if entity == "SLCreations":
+            floor_val = round((vals["bom_usd"] * prof["bom_mult"]) + (vals["machine_hrs"] * prof["machine_rate"]), 2)
+        elif entity == "FieldIT":
+            floor_val = round(prof["base_fee"] + (vals["bom_usd"] * prof["bom_mult"]), 2)
+        elif entity == "Defiant Fungi":
+            floor_val = round(vals["bom_usd"] * 1.25, 2)
+        else:
+            floor_val = round(max(vals["bom_usd"] * prof["bom_mult"], full_val * 0.2958), 2)
+
+        floor_val = max(15.0, min(floor_val, full_val))
+        return {
+            "entity": entity,
+            "source": source,
+            "inputs": vals,
+            "full_value_usd": full_val,
+            "partner_usd": round(full_val * 0.75, 2),
+            "ff_usd": round(full_val * 0.50, 2),
+            "overhead_floor_usd": floor_val,
+        }
+
     def do_POST(self) -> None:
         path = self.path.split("?", 1)[0]
         body = self._read_json_body()
@@ -371,24 +492,66 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
             self._send_json(200, {"score": score, "verdict": verdict, "state": state})
             return
 
+        if path == "/api/stage03m1/estimate":
+            with STATE_LOCK:
+                cur = db.get_state(body.get("matter_id"))
+            ent = str(body.get("entity") or cur.get("entity") or "SpatialOps")
+            content = str(body.get("content") or cur.get("intake_summary") or cur.get("nickname") or "").strip()
+            est = self._estimate_entity_quote(ent, content)
+            tier = str(body.get("pricing_tier") or cur.get("pricing_tier") or "PARTNER_25")
+            if tier in ("FULL", "FULL_VALUE"):
+                chosen = est["full_value_usd"]
+            elif tier in ("FF", "FF_50"):
+                chosen = est["ff_usd"]
+            elif tier in ("OVERHEAD", "OVERHEAD_FLOOR"):
+                chosen = est["overhead_floor_usd"]
+            elif tier == "PILOT_ZERO":
+                chosen = 0.0
+            else:
+                chosen = est["partner_usd"]
+            with STATE_LOCK:
+                state = db.update_state(
+                    {
+                        "matter_id": cur["matter_id"],
+                        "entity": ent,
+                        "pricing_tier": tier,
+                        "full_value_usd": est["full_value_usd"],
+                        "overhead_floor_usd": est["overhead_floor_usd"],
+                        "quote_usd": chosen,
+                        "quote_breakdown": est["inputs"],
+                        "event": f"03-M1 estimated {ent} Full Value ${est['full_value_usd']:,.2f} ({est['source']})",
+                    }
+                )
+            est["quote_usd"] = chosen
+            est["state"] = state
+            self._send_json(200, est)
+            return
+
         if path == "/api/stage02c/compile":
             import subprocess
             with STATE_LOCK:
                 state = db.get_state(body.get("matter_id"))
             mid = state["matter_id"]
+            nick = state.get("nickname") or ""
             rev = state.get("revision", "v1.1")
             entity = state.get("entity", "SpatialOps")
+            full_val = float(state.get("full_value_usd") or state.get("quote_usd") or 220.0)
+            quote_val = float(state["quote_usd"]) if state.get("quote_usd") is not None else full_val
+            credit_val = max(0.0, round(full_val - quote_val, 2))
             typ_path = os.path.join(db.DATA_DIR, f"{mid}_Deliverable_{rev}.typ")
             pdf_path = os.path.join(db.DATA_DIR, f"{mid}_Deliverable_{rev}.pdf")
 
+            title_suffix = f" — {nick}" if nick else ""
             typ_source = (
                 f'#set page(paper: "us-letter", margin: 0.75in)\n'
                 f'#set text(size: 11pt)\n'
-                f'= SpatialOps Deliverable — {mid} ({rev})\n'
+                f'= {entity} Deliverable — {mid}{title_suffix} ({rev})\n'
                 f'*Entity:* {entity} | *Classification:* {"CLIENT-ISOLATED" if state.get("isolated") else "INTERNAL"}\n\n'
-                f'== Locked Quote & Parity\n'
-                f'- Pricing Tier: {state.get("pricing_tier", "PARTNER_25")}\n'
-                f'- Quote Total: \\${state.get("quote_usd", 3600.0):,.2f}\n'
+                f'== Locked Commercial Value & Parity\n'
+                f'- Full Custom Value: \\${full_val:,.2f}\n'
+                f'- Pricing Tier: {state.get("pricing_tier", "PARTNER_25")}'
+                + (f' (Courtesy / Tier Credit: -\\${credit_val:,.2f})\n' if credit_val > 0 else '\n')
+                + f'- Locked Quote Total: \\${quote_val:,.2f}\n'
             )
             with open(typ_path, "w", encoding="utf-8") as f:
                 f.write(typ_source)
@@ -442,25 +605,36 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
             with STATE_LOCK:
                 state = db.get_state(body.get("matter_id"))
             mid = state["matter_id"]
+            nick = state.get("nickname") or ""
+            summary = state.get("intake_summary") or ""
             rev = state.get("revision", "v1.1")
             entity = state.get("entity", "SpatialOps")
-            tier = body.get("pricing_tier") or state.get("pricing_tier", "PARTNER_25")
-            amount = float(body.get("quote_usd") or state.get("quote_usd", 3600.0))
+            tier = str(body.get("pricing_tier") or state.get("pricing_tier", "PARTNER_25"))
+            amount = float(body["quote_usd"]) if body.get("quote_usd") is not None else float(state.get("quote_usd", 165.0))
+            full_val = float(body["full_value_usd"]) if body.get("full_value_usd") is not None else float(state.get("full_value_usd") or max(amount, 220.0))
+            credit_val = max(0.0, round(full_val - amount, 2))
 
             inv_name = f"INV-{mid}_{rev}"
             typ_path = os.path.join(db.DATA_DIR, f"{inv_name}.typ")
             pdf_path = os.path.join(db.DATA_DIR, f"{inv_name}.pdf")
             draft_path = os.path.join(db.DATA_DIR, f"{inv_name}_gmail_draft.json")
 
+            issuer = "SLCreations (Studio Division · SpatialOps, LLC)" if entity == "SLCreations" else f"{entity} · SpatialOps, LLC"
+            project_line = f"{nick} ({mid})" if nick else mid
+            credit_typ = f"- Courtesy / Tier Credit ({tier}): -\\${credit_val:,.2f}\n" if credit_val > 0 else ""
+            scope_typ = f"\n== Scope Summary\n{summary}\n" if summary else ""
+
             inv_typ = (
                 f'#set page(paper: "us-letter", margin: 0.75in)\n'
                 f'#set text(size: 11pt)\n'
                 f'= INVOICE {inv_name}\n'
-                f'*From:* SpatialOps, LLC · Orem / Salt Lake City, UT\n\n'
-                f'*Matter:* {mid} ({rev}) | *Entity:* {entity}\n\n'
-                f'== Commercial Summary\n'
-                f'- Pricing Tier: {tier}\n'
-                f'- Amount Due: \\${amount:,.2f}\n'
+                f'*From:* {issuer} · Orem / Salt Lake City, UT\n\n'
+                f'*Project:* {project_line} | *Revision:* {rev}\n'
+                f'{scope_typ}\n'
+                f'== Value & Commercial Summary\n'
+                f'- Full Custom Value: \\${full_val:,.2f}\n'
+                f'{credit_typ}'
+                f'- *Net Amount Due: \\${amount:,.2f}*\n'
                 f'- Delivery: PLAIN_TEXT Gmail Draft (Manual Send Only)\n'
             )
             with open(typ_path, "w", encoding="utf-8") as f:
@@ -473,16 +647,19 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
                 self._send_json(500, {"status": "ERROR", "error": str(e)})
                 return
 
+            credit_line = f"Courtesy / Tier Credit ({tier}): -${credit_val:,.2f}\n" if credit_val > 0 else f"Tier: {tier}\n"
             draft_payload = {
                 "mode": "PLAIN_TEXT",
                 "auto_send": False,
                 "messages_send_disabled": True,
-                "subject": f"[{entity}] Invoice {inv_name} — {mid} ({rev})",
+                "subject": f"[{entity}] Invoice {inv_name} — {project_line}",
                 "body": (
                     f"Hello,\n\n"
-                    f"Attached is invoice {inv_name}.pdf for matter {mid} ({rev}).\n"
-                    f"Tier: {tier} | Amount Due: ${amount:,.2f}\n\n"
-                    f"Thank you,\nSpatialOps, LLC"
+                    f"Attached is invoice {inv_name}.pdf for {project_line} ({rev}).\n\n"
+                    f"Full Custom Value: ${full_val:,.2f}\n"
+                    f"{credit_line}"
+                    f"Net Amount Due: ${amount:,.2f}\n\n"
+                    f"Thank you,\n{issuer}"
                 ),
                 "attachment": f"{inv_name}.pdf",
                 "attachment_bytes": pdf_bytes,
@@ -495,8 +672,11 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
                 state = db.update_state(
                     {
                         "matter_id": mid,
+                        "pricing_tier": tier,
+                        "full_value_usd": full_val,
+                        "quote_usd": amount,
                         "gates": {"03-m2": "DRAFT_STAGED"},
-                        "event": f"Stage 03-M2 compiled {inv_name}.pdf ({pdf_bytes}B) & staged PLAIN_TEXT Gmail draft (no auto-send).",
+                        "event": f"Stage 03-M2 compiled {inv_name}.pdf (Full ${full_val:,.2f}, Due ${amount:,.2f}) & staged PLAIN_TEXT draft.",
                     }
                 )
 

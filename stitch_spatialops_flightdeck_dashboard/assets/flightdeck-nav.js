@@ -55,6 +55,79 @@
     'FieldIT': 'FieldIT'
   };
 
+  const ENTITY_PRICING_PROFILES = {
+    'SLCreations': {
+      badge: 'STUDIO FABRICATION · $75/hr CAD · $40/hr Laser/CNC · $50/hr Finish · BOM ×1.4',
+      baseFee: 0,
+      designLabel: 'CAD / Design Hrs ($75/h)',
+      designRate: 75,
+      machineLabel: 'Laser / CNC Hrs ($40/h)',
+      machineRate: 40,
+      finishLabel: 'Finish / Assy Hrs ($50/h)',
+      finishRate: 50,
+      bomLabel: 'Raw Materials $ (×1.40)',
+      bomMult: 1.40,
+      defaults: { design_hrs: 1.6, machine_hrs: 0.75, finish_hrs: 0.70, bom_usd: 25.0 },
+      fullDefault: 220.0,
+      floorDefault: 65.0
+    },
+    'FieldIT': {
+      badge: 'FIELD DISPATCH · $95 Roll + $140/hr Tech · Parts ×1.2',
+      baseFee: 95,
+      designLabel: 'On-Site Tech Hrs ($140/h)',
+      designRate: 140,
+      machineLabel: ' Lab / Bench Hrs ($0)',
+      machineRate: 0,
+      finishLabel: 'Extra Hrs ($0)',
+      finishRate: 0,
+      bomLabel: 'Hardware / Parts $ (×1.20)',
+      bomMult: 1.20,
+      defaults: { design_hrs: 2.5, machine_hrs: 0, finish_hrs: 0, bom_usd: 62.5 },
+      fullDefault: 520.0,
+      floorDefault: 170.0
+    },
+    'Defiant Fungi': {
+      badge: 'BATCH & CULTIVATION · COGS ×2.5 Retail · $40/hr Prep',
+      baseFee: 0,
+      designLabel: 'Lab / Prep Hrs ($40/h)',
+      designRate: 40,
+      machineLabel: 'Autoclave Hrs ($0)',
+      machineRate: 0,
+      finishLabel: 'Pack Hrs ($0)',
+      finishRate: 0,
+      bomLabel: 'Substrate / Spawn COGS $ (×2.5)',
+      bomMult: 2.50,
+      defaults: { design_hrs: 1.5, machine_hrs: 0, finish_hrs: 0, bom_usd: 48.0 },
+      fullDefault: 180.0,
+      floorDefault: 60.0
+    },
+    'SpatialOps': {
+      badge: 'SYSTEMS & PIPELINES · $150/hr Principal Eng · Infra ×1.15',
+      baseFee: 0,
+      designLabel: 'Engineering Hrs ($150/h)',
+      designRate: 150,
+      machineLabel: 'GPU / Sim Hrs ($0)',
+      machineRate: 0,
+      finishLabel: 'QA Hrs ($0)',
+      finishRate: 0,
+      bomLabel: 'Cloud / Hardware $ (×1.15)',
+      bomMult: 1.15,
+      defaults: { design_hrs: 30.0, machine_hrs: 0, finish_hrs: 0, bom_usd: 260.87 },
+      fullDefault: 4800.0,
+      floorDefault: 1420.0
+    }
+  };
+
+  function fmtUsd(val, decimals) {
+    const n = Number(val) || 0;
+    const d = decimals != null ? decimals : 2;
+    return '$' + n.toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
+  }
+
+  function profileForEntity(ent) {
+    return ENTITY_PRICING_PROFILES[ent] || ENTITY_PRICING_PROFILES['SpatialOps'];
+  }
+
   function detectCurrentViewKey() {
     const p = window.location.pathname || '';
     const h = window.location.hash || '';
@@ -291,10 +364,148 @@
       }, null, 2);
     }
 
-    // Update Stage 00 Canonical JSON & Scope inputs if on Stage 00
+    // Update Stage 00 Canonical JSON, Pipeline Rail 03-M1 summary, & Stage 03 Calculator
+    refreshRailQuotePills(state);
+    refreshStage03PricingUI(state);
     renderStage00Payloads(state);
     refreshStepperVisuals(state);
     refreshRailGateBadges(state);
+  }
+
+  function resolveMatterPricing(state) {
+    const s = state || loadState();
+    const prof = profileForEntity(s.entity || 'SpatialOps');
+    let full = Number(s.full_value_usd);
+    let floor = Number(s.overhead_floor_usd);
+    // If non-SpatialOps matter still holds untouched $4800/$3600 local cache, use entity profile defaults
+    if (!full || (s.entity && s.entity !== 'SpatialOps' && full === 4800 && !s.quote_breakdown)) {
+      full = prof.fullDefault;
+      floor = prof.floorDefault;
+    }
+    if (!floor || floor > full) {
+      floor = Math.min(prof.floorDefault, full);
+    }
+    const partner = Math.round(full * 0.75 * 100) / 100;
+    const ff = Math.round(full * 0.50 * 100) / 100;
+    const tier = s.pricing_tier || 'PARTNER_25';
+    let due = partner;
+    let tierLabel = 'Partner (-25%)';
+    if (tier === 'FULL' || tier === 'FULL_VALUE') { due = full; tierLabel = 'Full Value'; }
+    else if (tier === 'FF' || tier === 'FF_50') { due = ff; tierLabel = 'F&F Floor (-50%)'; }
+    else if (tier === 'OVERHEAD' || tier === 'OVERHEAD_FLOOR') { due = floor; tierLabel = '100% Overhead Recovery'; }
+    else if (tier === 'PILOT_ZERO') { due = 0; tierLabel = 'PILOT-ZERO'; }
+    return { full: full, partner: partner, ff: ff, floor: floor, due: due, tier: tier, tierLabel: tierLabel, prof: prof };
+  }
+
+  function refreshRailQuotePills(state) {
+    const p = resolveMatterPricing(state);
+    const cardM1 = document.querySelector('.stage-card[data-stage="03-m1"]');
+    if (cardM1) {
+      const spans = cardM1.querySelectorAll('div.grid.grid-cols-2 span');
+      if (spans.length >= 4) {
+        spans[0].textContent = 'Full: ' + fmtUsd(p.full, 0);
+        spans[1].textContent = 'Partner -25%: ' + fmtUsd(p.partner, 0);
+        spans[2].textContent = 'F&F -50%: ' + fmtUsd(p.ff, 0);
+        spans[3].textContent = 'Floor: ' + fmtUsd(p.floor, 0);
+      }
+    }
+  }
+
+  function refreshStage03PricingUI(state) {
+    if (!window.location.pathname.includes('stage_03_rev_invoicer_mode_1_mode_2')) return;
+    const s = state || loadState();
+    const p = resolveMatterPricing(s);
+    const mid = s.matter_id || 'MAT-20261216-001';
+    const nick = s.nickname || '';
+    const ent = s.entity || 'SpatialOps';
+
+    const badge = document.getElementById('fd-calc-entity-badge');
+    if (badge) badge.textContent = p.prof.badge;
+
+    const lblDesign = document.getElementById('fd-lbl-design');
+    const lblMachine = document.getElementById('fd-lbl-machine');
+    const lblFinish = document.getElementById('fd-lbl-finish');
+    const lblBom = document.getElementById('fd-lbl-bom');
+    if (lblDesign) lblDesign.textContent = p.prof.designLabel;
+    if (lblMachine) lblMachine.textContent = p.prof.machineLabel;
+    if (lblFinish) lblFinish.textContent = p.prof.finishLabel;
+    if (lblBom) lblBom.textContent = p.prof.bomLabel;
+
+    const wrapMachine = document.getElementById('fd-wrap-machine');
+    const wrapFinish = document.getElementById('fd-wrap-finish');
+    if (wrapMachine) wrapMachine.hidden = p.prof.machineRate === 0;
+    if (wrapFinish) wrapFinish.hidden = p.prof.finishRate === 0;
+
+    let bd = p.prof.defaults;
+    if (s.quote_breakdown) {
+      try {
+        bd = typeof s.quote_breakdown === 'string' ? JSON.parse(s.quote_breakdown) : s.quote_breakdown;
+      } catch (_) {}
+    }
+    const inDesign = document.getElementById('fd-in-design');
+    const inMachine = document.getElementById('fd-in-machine');
+    const inFinish = document.getElementById('fd-in-finish');
+    const inBom = document.getElementById('fd-in-bom');
+    const inFullOverride = document.getElementById('fd-in-full-override');
+    if (inDesign && document.activeElement !== inDesign && bd.design_hrs != null) inDesign.value = bd.design_hrs;
+    if (inMachine && document.activeElement !== inMachine && bd.machine_hrs != null) inMachine.value = bd.machine_hrs;
+    if (inFinish && document.activeElement !== inFinish && bd.finish_hrs != null) inFinish.value = bd.finish_hrs;
+    if (inBom && document.activeElement !== inBom && bd.bom_usd != null) inBom.value = bd.bom_usd;
+    if (inFullOverride && document.activeElement !== inFullOverride) inFullOverride.value = p.full.toFixed(2);
+
+    const tierMap = {
+      'FULL': { val: p.full, code: 'FULL', label: 'Full Value' },
+      'PARTNER': { val: p.partner, code: 'PARTNER_25', label: 'Partner (-25%)' },
+      'FF': { val: p.ff, code: 'FF_50', label: 'F&F Floor (-50%)' },
+      'OVERHEAD': { val: p.floor, code: 'OVERHEAD_FLOOR', label: '100% Overhead Recovery' }
+    };
+
+    document.querySelectorAll('.tier-btn').forEach(function (btn) {
+      const t = btn.dataset.tier;
+      const cfg = tierMap[t];
+      if (!cfg) return;
+      const formatted = fmtUsd(cfg.val, 2);
+      btn.dataset.amount = formatted;
+      const valSpan = btn.querySelector('span:last-child');
+      if (valSpan) valSpan.textContent = formatted;
+
+      const isActive = (p.tier !== 'PILOT_ZERO') && (
+        (t === 'FULL' && (p.tier === 'FULL' || p.tier === 'FULL_VALUE')) ||
+        (t === 'PARTNER' && (p.tier === 'PARTNER_25' || p.tier === 'PARTNER')) ||
+        (t === 'FF' && (p.tier === 'FF_50' || p.tier === 'FF')) ||
+        (t === 'OVERHEAD' && (p.tier === 'OVERHEAD_FLOOR' || p.tier === 'OVERHEAD'))
+      );
+      btn.setAttribute('aria-pressed', String(isActive));
+      btn.className = isActive
+        ? 'tier-btn p-md rounded bg-primary-container border-2 border-primary text-left flex flex-col gap-xs transition-colors duration-state-change ease-state-change cursor-pointer'
+        : 'tier-btn p-md rounded bg-surface border border-outline-variant text-left flex flex-col gap-xs hover:border-outline transition-colors duration-state-change ease-state-change cursor-pointer';
+    });
+
+    const totalEl = document.getElementById('active-quote-total');
+    if (totalEl) totalEl.textContent = fmtUsd(p.due, 2);
+
+    const credit = Math.max(0, Math.round((p.full - p.due) * 100) / 100);
+    const creditReadout = document.getElementById('fd-courtesy-credit-readout');
+    if (creditReadout) {
+      creditReadout.textContent = credit > 0
+        ? ('Full Custom Value: ' + fmtUsd(p.full, 2) + '  |  Courtesy / Tier Credit: -' + fmtUsd(credit, 2))
+        : ('Full Custom Value: ' + fmtUsd(p.full, 2) + ' (No discount applied)');
+    }
+
+    const draftEl = document.getElementById('gmail-draft-preview');
+    if (draftEl) {
+      const proj = nick ? (nick + ' (' + mid + ')') : mid;
+      const creditLine = credit > 0
+        ? ('Courtesy / Tier Credit (' + p.tierLabel + '): -' + fmtUsd(credit, 2) + '\n')
+        : ('Tier: ' + p.tierLabel + '\n');
+      draftEl.textContent =
+        'Subject: [' + ent + '] Invoice INV-' + mid + '_v1.1 — ' + proj + '\n' +
+        'Format: PLAIN_TEXT | Auto-Send: DISABLED\n\n' +
+        'Attached: INV-' + mid + '_v1.1.pdf\n' +
+        'Full Custom Value: ' + fmtUsd(p.full, 2) + '\n' +
+        creditLine +
+        'Net Amount Due: ' + fmtUsd(p.due, 2);
+    }
   }
 
   function mountPipelineStepper() {
@@ -464,7 +675,21 @@
     chips.forEach(function (chip) {
       chip.addEventListener('click', function () {
         const entity = chip.dataset.entity;
-        const next = saveState({ entity: entity }, 'Entity switched to ' + entity);
+        const cur = loadState();
+        const patch = { entity: entity };
+        // If no custom breakdown locked yet, switch quote baseline to the selected entity's rate card
+        if (!cur.quote_breakdown) {
+          const prof = profileForEntity(entity);
+          patch.full_value_usd = prof.fullDefault;
+          patch.overhead_floor_usd = prof.floorDefault;
+          const tier = cur.pricing_tier || 'PARTNER_25';
+          if (tier === 'FULL' || tier === 'FULL_VALUE') patch.quote_usd = prof.fullDefault;
+          else if (tier === 'FF' || tier === 'FF_50') patch.quote_usd = Math.round(prof.fullDefault * 0.5 * 100) / 100;
+          else if (tier === 'OVERHEAD' || tier === 'OVERHEAD_FLOOR') patch.quote_usd = prof.floorDefault;
+          else if (tier === 'PILOT_ZERO') patch.quote_usd = 0;
+          else patch.quote_usd = Math.round(prof.fullDefault * 0.75 * 100) / 100;
+        }
+        const next = saveState(patch, 'Entity switched to ' + entity);
         applyEntityVisuals(entity);
         hydrateDynamicMatterDOM(next);
         showToast('Entity switched to ' + (ENTITY_DISPLAY[entity] || entity), 'ok');
@@ -515,6 +740,11 @@
           isolated: typeof remote.isolated === 'boolean' ? remote.isolated : state.isolated,
           selectedStage: remote.selectedStage || state.selectedStage,
           frozenRelease: Boolean(remote.frozenRelease),
+          pricing_tier: remote.pricing_tier || state.pricing_tier || 'PARTNER_25',
+          full_value_usd: remote.full_value_usd != null ? remote.full_value_usd : state.full_value_usd,
+          overhead_floor_usd: remote.overhead_floor_usd != null ? remote.overhead_floor_usd : state.overhead_floor_usd,
+          quote_usd: remote.quote_usd != null ? remote.quote_usd : state.quote_usd,
+          quote_breakdown: remote.quote_breakdown || '',
           webhookQueueCount: remote.webhookQueueCount != null ? remote.webhookQueueCount : state.webhookQueueCount,
           gates: remote.gates || {}
         });
@@ -895,6 +1125,171 @@
     }
   }
 
+  function mountStage03QuoteCalculator() {
+    const mode1 = document.getElementById('mode-1');
+    const tierGrid = mode1 ? mode1.querySelector('div.grid.grid-cols-2') : null;
+    if (!mode1 || !tierGrid || document.getElementById('fd-quote-calculator')) return;
+
+    const calc = document.createElement('div');
+    calc.id = 'fd-quote-calculator';
+    calc.className = 'p-md rounded bg-surface border border-primary/60 flex flex-col gap-sm';
+    calc.innerHTML =
+      '<div class="flex flex-wrap items-center justify-between gap-xs pb-xs border-b border-outline-variant">' +
+        '<span class="font-label text-label-sm text-primary">ENTITY RATE CALCULATOR</span>' +
+        '<button type="button" id="fd-ollama-estimate-btn" class="inline-flex items-center gap-1 px-sm py-0.5 rounded bg-primary-container text-on-primary-container border border-primary font-mono text-mono-sm hover:bg-primary hover:text-on-primary cursor-pointer transition-colors">' +
+          '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">auto_awesome</span>' +
+          '<span>Estimate from Scope (Ollama)</span>' +
+        '</button>' +
+      '</div>' +
+      '<span id="fd-calc-entity-badge" class="font-mono text-mono-sm text-tertiary"></span>' +
+      '<div class="grid grid-cols-2 sm:grid-cols-4 gap-xs font-mono text-mono-sm">' +
+        '<label class="flex flex-col gap-0.5">' +
+          '<span id="fd-lbl-design" class="text-on-surface-variant text-[10px]">CAD Hrs</span>' +
+          '<input id="fd-in-design" type="number" step="0.25" min="0" class="px-sm py-1 rounded bg-surface-container border border-outline-variant text-on-surface tabular-nums focus:border-primary focus:outline-none">' +
+        '</label>' +
+        '<label id="fd-wrap-machine" class="flex flex-col gap-0.5">' +
+          '<span id="fd-lbl-machine" class="text-on-surface-variant text-[10px]">Laser/CNC Hrs</span>' +
+          '<input id="fd-in-machine" type="number" step="0.25" min="0" class="px-sm py-1 rounded bg-surface-container border border-outline-variant text-on-surface tabular-nums focus:border-primary focus:outline-none">' +
+        '</label>' +
+        '<label id="fd-wrap-finish" class="flex flex-col gap-0.5">' +
+          '<span id="fd-lbl-finish" class="text-on-surface-variant text-[10px]">Finish Hrs</span>' +
+          '<input id="fd-in-finish" type="number" step="0.25" min="0" class="px-sm py-1 rounded bg-surface-container border border-outline-variant text-on-surface tabular-nums focus:border-primary focus:outline-none">' +
+        '</label>' +
+        '<label class="flex flex-col gap-0.5">' +
+          '<span id="fd-lbl-bom" class="text-on-surface-variant text-[10px]">Materials $</span>' +
+          '<input id="fd-in-bom" type="number" step="1" min="0" class="px-sm py-1 rounded bg-surface-container border border-outline-variant text-on-surface tabular-nums focus:border-primary focus:outline-none">' +
+        '</label>' +
+      '</div>' +
+      '<div class="flex flex-wrap items-center justify-between gap-sm pt-xs border-t border-outline-variant font-mono text-mono-sm">' +
+        '<span id="fd-courtesy-credit-readout" class="text-tertiary tabular-nums"></span>' +
+        '<label class="inline-flex items-center gap-xs">' +
+          '<span class="text-on-surface-variant">Direct Full $:</span>' +
+          '<input id="fd-in-full-override" type="number" step="5" min="0" class="w-24 px-sm py-0.5 rounded bg-surface-container border border-outline-variant text-primary font-semibold tabular-nums focus:border-primary focus:outline-none">' +
+        '</label>' +
+      '</div>';
+
+    tierGrid.parentElement.insertBefore(calc, tierGrid);
+
+    function applyCalculatedValues(fullVal, floorVal, breakdownObj) {
+      const s = loadState();
+      const tier = s.pricing_tier || 'PARTNER_25';
+      let due = Math.round(fullVal * 0.75 * 100) / 100;
+      if (tier === 'FULL' || tier === 'FULL_VALUE') due = fullVal;
+      else if (tier === 'FF' || tier === 'FF_50') due = Math.round(fullVal * 0.50 * 100) / 100;
+      else if (tier === 'OVERHEAD' || tier === 'OVERHEAD_FLOOR') due = floorVal;
+      else if (tier === 'PILOT_ZERO') due = 0;
+
+      const patch = {
+        full_value_usd: fullVal,
+        overhead_floor_usd: floorVal,
+        quote_usd: due
+      };
+      if (breakdownObj) patch.quote_breakdown = JSON.stringify(breakdownObj);
+      const next = saveState(patch);
+      refreshStage03PricingUI(next);
+    }
+
+    function recomputeFromInputs() {
+      const s = loadState();
+      const prof = profileForEntity(s.entity || 'SpatialOps');
+      const d = Math.max(0, parseFloat(document.getElementById('fd-in-design').value) || 0);
+      const m = Math.max(0, parseFloat(document.getElementById('fd-in-machine').value) || 0);
+      const f = Math.max(0, parseFloat(document.getElementById('fd-in-finish').value) || 0);
+      const b = Math.max(0, parseFloat(document.getElementById('fd-in-bom').value) || 0);
+
+      const fullVal = Math.round((prof.baseFee + (d * prof.designRate) + (m * prof.machineRate) + (f * prof.finishRate) + (b * prof.bomMult)) * 100) / 100;
+      let floorVal = prof.floorDefault;
+      if ((s.entity || 'SpatialOps') === 'SLCreations') floorVal = Math.round(((b * prof.bomMult) + (m * prof.machineRate)) * 100) / 100;
+      else if (s.entity === 'FieldIT') floorVal = Math.round((prof.baseFee + (b * prof.bomMult)) * 100) / 100;
+      else if (s.entity === 'Defiant Fungi') floorVal = Math.round((b * 1.25) * 100) / 100;
+      else floorVal = Math.round(Math.max(b * prof.bomMult, fullVal * 0.2958) * 100) / 100;
+      floorVal = Math.max(10, Math.min(floorVal, fullVal || 10));
+
+      applyCalculatedValues(fullVal, floorVal, { design_hrs: d, machine_hrs: m, finish_hrs: f, bom_usd: b });
+    }
+
+    ['fd-in-design', 'fd-in-machine', 'fd-in-finish', 'fd-in-bom'].forEach(function (id) {
+      const el = document.getElementById(id);
+      if (el) el.addEventListener('input', recomputeFromInputs);
+    });
+
+    const fullOverride = document.getElementById('fd-in-full-override');
+    if (fullOverride) {
+      fullOverride.addEventListener('change', function () {
+        const customFull = Math.max(0, parseFloat(fullOverride.value) || 0);
+        const cur = resolveMatterPricing(loadState());
+        const scaledFloor = Math.min(customFull, Math.max(15, Math.round(customFull * 0.30 * 100) / 100));
+        applyCalculatedValues(customFull, cur.floor <= customFull ? cur.floor : scaledFloor, null);
+      });
+    }
+
+    // Wire tier buttons to persist selected tier & quote_usd to SQLite
+    const tierCodeMap = { 'FULL': 'FULL', 'PARTNER': 'PARTNER_25', 'FF': 'FF_50', 'OVERHEAD': 'OVERHEAD_FLOOR' };
+    document.querySelectorAll('.tier-btn').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        const code = tierCodeMap[btn.dataset.tier] || 'PARTNER_25';
+        setTimeout(function () {
+          const cur = loadState();
+          const p = resolveMatterPricing(Object.assign({}, cur, { pricing_tier: code }));
+          const next = saveState({ pricing_tier: code, full_value_usd: p.full, overhead_floor_usd: p.floor, quote_usd: p.due }, '03-M1 tier set to ' + code + ' (' + fmtUsd(p.due, 2) + ')');
+          refreshStage03PricingUI(next);
+        }, 0);
+      });
+    });
+
+    const pilotSwitch = document.getElementById('m1-pilot-zero');
+    if (pilotSwitch) {
+      pilotSwitch.addEventListener('click', function () {
+        setTimeout(function () {
+          const active = pilotSwitch.getAttribute('aria-checked') === 'true';
+          const code = active ? 'PILOT_ZERO' : 'PARTNER_25';
+          const cur = loadState();
+          const p = resolveMatterPricing(Object.assign({}, cur, { pricing_tier: code }));
+          const next = saveState({ pricing_tier: code, quote_usd: p.due }, active ? '03-M1 PILOT-ZERO ($0.00) engaged' : '03-M1 PILOT-ZERO disengaged');
+          refreshStage03PricingUI(next);
+        }, 0);
+      });
+    }
+
+    const estBtn = document.getElementById('fd-ollama-estimate-btn');
+    if (estBtn) {
+      estBtn.addEventListener('click', function () {
+        const s = loadState();
+        estBtn.disabled = true;
+        showToast('Estimating hours & materials from brief via local Ollama…', 'ok');
+        fetch('/api/stage03m1/estimate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            matter_id: activeMatterId(),
+            entity: s.entity || 'SLCreations',
+            pricing_tier: s.pricing_tier || 'PARTNER_25',
+            content: s.intake_summary || s.nickname || ''
+          })
+        })
+          .then(function (r) { return r.ok ? r.json() : null; })
+          .then(function (res) {
+            estBtn.disabled = false;
+            if (!res) return;
+            const next = saveLocalOnly({
+              full_value_usd: res.full_value_usd,
+              overhead_floor_usd: res.overhead_floor_usd,
+              quote_usd: res.quote_usd,
+              quote_breakdown: JSON.stringify(res.inputs)
+            });
+            refreshStage03PricingUI(next);
+            showToast('Estimated Full Value: ' + fmtUsd(res.full_value_usd, 2) + ' (' + res.source + ')', 'ok');
+          })
+          .catch(function () {
+            estBtn.disabled = false;
+            showToast('Estimator unreachable', 'hold');
+          });
+      });
+    }
+
+    refreshStage03PricingUI(loadState());
+  }
+
   function wireStageFooters() {
     const path = window.location.pathname;
 
@@ -1051,27 +1446,41 @@
     }
 
     if (path.includes('stage_03_rev_invoicer_mode_1_mode_2')) {
+      mountStage03QuoteCalculator();
+
       bindButtonByText('Hold / Flag Risk', function () {
         saveState({ gates: { '03-m1': 'HELD' } }, '03-M1 Commercial Gate held');
         showToast('03-M1 Commercial Quote Gate held · Stage 02 remains locked', 'hold');
       });
       bindButtonByText('Approve Quote & Unlock 02', function () {
-        saveState({ selectedStage: '02', gates: { '03-m1': 'APPROVED' } }, '03-M1 Quote approved');
-        navigateTo(STAGE_ROUTES['02'], '03-M1 Quote approved · unlocking Stage 02 Build Executor');
+        const p = resolveMatterPricing(loadState());
+        saveState({
+          selectedStage: '02',
+          pricing_tier: p.tier,
+          full_value_usd: p.full,
+          overhead_floor_usd: p.floor,
+          quote_usd: p.due,
+          gates: { '03-m1': 'APPROVED' }
+        }, '03-M1 Quote approved at ' + fmtUsd(p.due, 2));
+        navigateTo(STAGE_ROUTES['02'], '03-M1 Quote approved (' + fmtUsd(p.due, 2) + ') · unlocking Stage 02');
       });
       bindButtonByText('Stage Draft & Advance to 04', function () {
-        const totalEl = document.getElementById('active-quote-total');
-        const amount = totalEl ? parseFloat((totalEl.textContent || '3600').replace(/[^0-9.]/g, '')) : 3600;
+        const p = resolveMatterPricing(loadState());
         fetch('/api/stage03m2/invoice', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ matter_id: activeMatterId(), quote_usd: amount })
+          body: JSON.stringify({
+            matter_id: activeMatterId(),
+            pricing_tier: p.tier,
+            full_value_usd: p.full,
+            quote_usd: p.due
+          })
         })
           .then(function (r) { return r.ok ? r.json() : null; })
           .then(function (res) {
             if (res && res.invoice_pdf) {
               saveState({ selectedStage: '04', gates: { '03-m2': 'DRAFT_STAGED' } }, '03-M2 compiled ' + res.invoice_pdf + ' & staged PLAIN_TEXT draft');
-              navigateTo(STAGE_ROUTES['04'], res.invoice_pdf + ' compiled & PLAIN_TEXT draft staged (no auto-send)');
+              navigateTo(STAGE_ROUTES['04'], res.invoice_pdf + ' (' + fmtUsd(p.due, 2) + ') compiled & draft staged');
             } else {
               saveState({ selectedStage: '04', gates: { '03-m2': 'DRAFT_STAGED' } }, '03-M2 Gmail PLAIN_TEXT draft staged');
               navigateTo(STAGE_ROUTES['04'], 'PLAIN_TEXT Gmail draft staged (no auto-send) · advancing to Stage 04');
