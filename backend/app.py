@@ -271,6 +271,81 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
                 self._send_json(500, {"status": "ERROR", "exit_code": 1, "error": str(e)})
             return
 
+        if path == "/api/stage03m2/invoice":
+            import subprocess
+            with STATE_LOCK:
+                state = db.get_state(body.get("matter_id"))
+            mid = state["matter_id"]
+            rev = state.get("revision", "v1.1")
+            entity = state.get("entity", "SpatialOps")
+            tier = body.get("pricing_tier") or state.get("pricing_tier", "PARTNER_25")
+            amount = float(body.get("quote_usd") or state.get("quote_usd", 3600.0))
+
+            inv_name = f"INV-{mid}_{rev}"
+            typ_path = os.path.join(db.DATA_DIR, f"{inv_name}.typ")
+            pdf_path = os.path.join(db.DATA_DIR, f"{inv_name}.pdf")
+            draft_path = os.path.join(db.DATA_DIR, f"{inv_name}_gmail_draft.json")
+
+            inv_typ = (
+                f'#set page(paper: "us-letter", margin: 0.75in)\n'
+                f'#set text(size: 11pt)\n'
+                f'= INVOICE {inv_name}\n'
+                f'*From:* SpatialOps, LLC · Orem / Salt Lake City, UT\n\n'
+                f'*Matter:* {mid} ({rev}) | *Entity:* {entity}\n\n'
+                f'== Commercial Summary\n'
+                f'- Pricing Tier: {tier}\n'
+                f'- Amount Due: \\${amount:,.2f}\n'
+                f'- Delivery: PLAIN_TEXT Gmail Draft (Manual Send Only)\n'
+            )
+            with open(typ_path, "w", encoding="utf-8") as f:
+                f.write(inv_typ)
+
+            try:
+                subprocess.check_call(["typst", "compile", typ_path, pdf_path])
+                pdf_bytes = os.path.getsize(pdf_path)
+            except Exception as e:
+                self._send_json(500, {"status": "ERROR", "error": str(e)})
+                return
+
+            draft_payload = {
+                "mode": "PLAIN_TEXT",
+                "auto_send": False,
+                "messages_send_disabled": True,
+                "subject": f"[{entity}] Invoice {inv_name} — {mid} ({rev})",
+                "body": (
+                    f"Hello,\n\n"
+                    f"Attached is invoice {inv_name}.pdf for matter {mid} ({rev}).\n"
+                    f"Tier: {tier} | Amount Due: ${amount:,.2f}\n\n"
+                    f"Thank you,\nSpatialOps, LLC"
+                ),
+                "attachment": f"{inv_name}.pdf",
+                "attachment_bytes": pdf_bytes,
+                "staged_at": db.utc_now(),
+            }
+            with open(draft_path, "w", encoding="utf-8") as f:
+                json.dump(draft_payload, f, indent=2)
+
+            with STATE_LOCK:
+                state = db.update_state(
+                    {
+                        "matter_id": mid,
+                        "gates": {"03-m2": "DRAFT_STAGED"},
+                        "event": f"Stage 03-M2 compiled {inv_name}.pdf ({pdf_bytes}B) & staged PLAIN_TEXT Gmail draft (no auto-send).",
+                    }
+                )
+
+            self._send_json(
+                200,
+                {
+                    "status": "DRAFT_STAGED",
+                    "invoice_pdf": f"{inv_name}.pdf",
+                    "pdf_bytes": pdf_bytes,
+                    "draft": draft_payload,
+                    "state": state,
+                },
+            )
+            return
+
         self._send_json(404, {"error": "not_found", "path": path})
 
 

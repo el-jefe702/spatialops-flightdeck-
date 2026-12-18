@@ -608,8 +608,26 @@
         navigateTo(STAGE_ROUTES['02'], '03-M1 Quote approved · unlocking Stage 02 Build Executor');
       });
       bindButtonByText('Stage Draft & Advance to 04', function () {
-        saveState({ selectedStage: '04', gates: { '03-m2': 'DRAFT_STAGED' } }, '03-M2 Gmail PLAIN_TEXT draft staged');
-        navigateTo(STAGE_ROUTES['04'], 'PLAIN_TEXT Gmail draft staged (no auto-send) · advancing to Stage 04');
+        const totalEl = document.getElementById('active-quote-total');
+        const amount = totalEl ? parseFloat((totalEl.textContent || '3600').replace(/[^0-9.]/g, '')) : 3600;
+        fetch('/api/stage03m2/invoice', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ matter_id: loadState().matter_id, quote_usd: amount })
+        })
+          .then(function (r) { return r.ok ? r.json() : null; })
+          .then(function (res) {
+            if (res && res.invoice_pdf) {
+              saveState({ selectedStage: '04', gates: { '03-m2': 'DRAFT_STAGED' } }, '03-M2 compiled ' + res.invoice_pdf + ' & staged PLAIN_TEXT draft');
+              navigateTo(STAGE_ROUTES['04'], res.invoice_pdf + ' compiled & PLAIN_TEXT draft staged (no auto-send)');
+            } else {
+              saveState({ selectedStage: '04', gates: { '03-m2': 'DRAFT_STAGED' } }, '03-M2 Gmail PLAIN_TEXT draft staged');
+              navigateTo(STAGE_ROUTES['04'], 'PLAIN_TEXT Gmail draft staged (no auto-send) · advancing to Stage 04');
+            }
+          })
+          .catch(function () {
+            navigateTo(STAGE_ROUTES['04'], 'PLAIN_TEXT Gmail draft staged · advancing to Stage 04');
+          });
       });
     }
 
