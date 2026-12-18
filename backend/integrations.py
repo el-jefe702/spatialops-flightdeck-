@@ -15,10 +15,33 @@ from email.message import EmailMessage
 from typing import Any, Dict
 
 
+def _post_n8n_webhook(payload: Dict[str, Any]) -> Dict[str, Any]:
+    url = os.environ.get("N8N_PUSH_WEBHOOK_URL", "").strip()
+    if not url:
+        return {}
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=12) as resp:
+            return {"mode": "n8n_webhook", "status": resp.status, "response": resp.read().decode("utf-8", errors="replace")[:300]}
+    except Exception as e:
+        return {"mode": "local_staged", "n8n_error": str(e)}
+
+
 def create_gmail_draft(draft_payload: Dict[str, Any], pdf_path: str) -> Dict[str, Any]:
     token = os.environ.get("GMAIL_ACCESS_TOKEN", "").strip()
     if not token:
-        return {"mode": "local_staged", "note": "Set GMAIL_ACCESS_TOKEN in .env to push live Gmail drafts"}
+        if os.environ.get("N8N_PUSH_WEBHOOK_URL", "").strip():
+            pdf_b64 = ""
+            if os.path.exists(pdf_path):
+                with open(pdf_path, "rb") as f:
+                    pdf_b64 = base64.b64encode(f.read()).decode("ascii")
+            return _post_n8n_webhook({"action": "gmail_draft", "draft": draft_payload, "pdf_filename": os.path.basename(pdf_path), "pdf_base64": pdf_b64})
+        return {"mode": "local_staged", "note": "Set N8N_PUSH_WEBHOOK_URL or GMAIL_ACCESS_TOKEN in .env to push live Gmail drafts"}
 
     msg = EmailMessage()
     msg["Subject"] = draft_payload["subject"]
@@ -55,7 +78,9 @@ def create_gmail_draft(draft_payload: Dict[str, Any], pdf_path: str) -> Dict[str
 def sync_drive_catalog(manifest: Dict[str, Any], manifest_path: str) -> Dict[str, Any]:
     token = os.environ.get("GDRIVE_ACCESS_TOKEN", "").strip()
     if not token:
-        return {"mode": "local_staged", "note": "Set GDRIVE_ACCESS_TOKEN in .env to sync to Google Drive"}
+        if os.environ.get("N8N_PUSH_WEBHOOK_URL", "").strip():
+            return _post_n8n_webhook({"action": "drive_catalog", "manifest": manifest, "manifest_filename": os.path.basename(manifest_path)})
+        return {"mode": "local_staged", "note": "Set N8N_PUSH_WEBHOOK_URL or GDRIVE_ACCESS_TOKEN in .env to sync to Google Drive"}
 
     meta: Dict[str, Any] = {
         "name": os.path.basename(manifest_path),
