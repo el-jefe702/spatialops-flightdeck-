@@ -1,0 +1,395 @@
+<!DOCTYPE html><html lang="en" class="dark"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#0B0A10">
+  <title>Stage 02 — Build &amp; Doc Executor — SpatialOps Flight Deck</title>
+  <script src="/assets/vendor/tailwindcss.js"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'surface': '#0B0A10',
+        'on-surface': '#F8FAFC',
+        'surface-container': '#0F172A',
+        'surface-container-low': '#111C33',
+        'surface-container-high': '#16223D',
+        'on-surface-variant': '#CBD5E1',
+        'primary': '#00F2FF',
+        'on-primary': '#002022',
+        'primary-container': '#00363A',
+        'on-primary-container': '#C4FAFF',
+        'secondary': '#D030F0',
+        'on-secondary': '#30003B',
+        'secondary-container': '#570067',
+        'on-secondary-container': '#FFD6FF',
+        'tertiary': '#7DD3FC',
+        'on-tertiary': '#001E2B',
+        'tertiary-container': '#003547',
+        'on-tertiary-container': '#E1F3FF',
+        'outline': '#CBD5E1',
+        'outline-variant': '#334155',
+        'success': '#22C55E',
+        'on-success': '#052E16',
+        'warning': '#F59E0B',
+        'on-warning': '#271500',
+        'error': '#FF5449',
+        'on-error': '#410002',
+      },
+      borderRadius: {
+        'sm': '4px',
+        'DEFAULT': '4px',
+        'md': '6px',
+        'lg': '6px',
+        'full': '9999px',
+      },
+      spacing: {
+        'xs': '4px',
+        'sm': '8px',
+        'md': '12px',
+        'lg': '16px',
+        'xl': '20px',
+        '2xl': '24px',
+        '3xl': '32px',
+      },
+      fontFamily: {
+        'display': ['"Space Grotesk"', 'sans-serif'],
+        'headline': ['"Space Grotesk"', 'sans-serif'],
+        'title': ['"Inter"', 'sans-serif'],
+        'body': ['"Inter"', 'sans-serif'],
+        'label': ['"Inter"', 'sans-serif'],
+        'mono': ['"JetBrains Mono"', 'monospace'],
+      },
+      fontSize: {
+        'display-lg': ['24px', { lineHeight: '30px', letterSpacing: '-0.02em', fontWeight: '700' }],
+        'headline-lg': ['18px', { lineHeight: '24px', letterSpacing: '-0.01em', fontWeight: '700' }],
+        'headline-md': ['15px', { lineHeight: '20px', letterSpacing: '0em', fontWeight: '700' }],
+        'title-md': ['14px', { lineHeight: '20px', letterSpacing: '0em', fontWeight: '600' }],
+        'body-md': ['13px', { lineHeight: '18px', letterSpacing: '0em', fontWeight: '400' }],
+        'body-sm': ['12px', { lineHeight: '16px', letterSpacing: '0em', fontWeight: '400' }],
+        'label-lg': ['12px', { lineHeight: '16px', letterSpacing: '0.02em', fontWeight: '600' }],
+        'label-sm': ['11px', { lineHeight: '14px', letterSpacing: '0.03em', fontWeight: '500' }],
+        'mono-md': ['12px', { lineHeight: '18px', letterSpacing: '0em', fontWeight: '400' }],
+        'mono-sm': ['11px', { lineHeight: '16px', letterSpacing: '0em', fontWeight: '400' }],
+      },
+      transitionDuration: {
+        'state-change': '100ms',
+        'drawer-switch': '150ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'drawer-switch': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'drawer-switch': 'cubic-bezier(0.2, 0, 0, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="preload" href="/assets/fonts/font_fd19e771c0.woff2" as="font" type="font/woff2" crossorigin>
+  <link href="/assets/fonts/fonts.css?v=2" rel="stylesheet">
+  <style>
+    .material-symbols-outlined, .material-symbols-rounded, .material-symbols-sharp, .material-icons {
+      display: inline-block;
+      width: 1em;
+      height: 1em;
+      line-height: 1 !important;
+      box-sizing: content-box;
+      overflow: hidden;
+      white-space: nowrap;
+      direction: ltr;
+      vertical-align: middle;
+    }
+    [hidden] { display: none !important; }
+    .schematic-grid {
+      background-image:
+        linear-gradient(to right, rgba(51, 65, 85, 0.22) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(51, 65, 85, 0.22) 1px, transparent 1px);
+      background-size: 32px 32px;
+    }
+    .panel-elevation {
+      background: linear-gradient(180deg, #111C33 0%, #0F172A 100%);
+    }
+  </style>
+</head>
+<body class="bg-surface text-on-surface font-body antialiased selection:bg-primary selection:text-on-primary">
+  <div class="min-h-[1024px] flex flex-col bg-surface schematic-grid" data-stitch-vh="min-h-[1024px]===min-h-screen">
+
+    <!-- TOP COMMAND BAR (Shared Shell Verbatim) -->
+    <header class="sticky top-0 z-30 bg-surface-container border-b border-outline-variant px-2xl py-md flex flex-wrap items-center justify-between gap-lg">
+      <div class="flex items-center gap-lg">
+        <div class="flex items-center gap-sm pr-lg border-r border-outline-variant">
+          <div class="w-8 h-8 rounded bg-primary-container border border-primary flex items-center justify-center">
+            <span class="material-symbols-outlined text-primary text-headline-md" aria-hidden="true">flight_takeoff</span>
+          </div>
+          <div class="flex flex-col">
+            <span class="font-headline text-headline-md text-on-surface tracking-tight" data-design-text-token="headline-md">SPATIALOPS // FLIGHT DECK</span>
+            <span class="font-mono text-mono-sm text-on-surface-variant" data-design-text-token="mono-sm">6-STAGE PIPELINE COMMAND</span>
+          </div>
+        </div>
+
+        <div class="flex items-center gap-sm">
+          <div class="inline-flex items-center gap-xs px-md py-xs rounded bg-surface border border-outline-variant">
+            <span class="font-label text-label-sm text-on-surface-variant" data-design-text-token="label-sm">MATTER</span>
+            <span class="font-mono text-mono-md text-tertiary tabular-nums" data-design-text-token="mono-md">MAT-20261216-001</span>
+          </div>
+          <span class="inline-flex items-center px-sm py-xs rounded bg-tertiary-container text-on-tertiary-container border border-tertiary font-mono text-mono-sm tabular-nums" data-design-text-token="mono-sm">v1.1</span>
+        </div>
+      </div>
+
+      <nav aria-label="Entity switcher" class="flex items-center gap-xs">
+        <button type="button" data-entity="SpatialOps" aria-pressed="true" class="inline-flex items-center gap-xs px-md py-xs rounded bg-primary-container text-on-primary-container border border-primary font-label text-label-lg">
+          <span data-design-text-token="label-lg">SpatialOps</span>
+        </button>
+        <button type="button" data-entity="SLCreations" aria-pressed="false" class="inline-flex items-center gap-xs px-md py-xs rounded bg-surface text-on-surface-variant border border-outline-variant font-label text-label-lg">
+          <span data-design-text-token="label-lg">SLCreations</span>
+        </button>
+        <button type="button" data-entity="Defiant Fungi" aria-pressed="false" class="inline-flex items-center gap-xs px-md py-xs rounded bg-surface text-on-surface-variant border border-outline-variant font-label text-label-lg">
+          <span class="material-symbols-outlined text-body-md text-tertiary" aria-hidden="true">biotech</span>
+          <span data-design-text-token="label-lg">Defiant Fungi</span>
+        </button>
+        <button type="button" data-entity="FieldIT" aria-pressed="false" class="inline-flex items-center gap-xs px-md py-xs rounded bg-surface text-on-surface-variant border border-outline-variant font-label text-label-lg">
+          <span data-design-text-token="label-lg">FieldIT</span>
+        </button>
+      </nav>
+
+      <div class="flex items-center gap-md">
+        <button id="classification-toggle" type="button" data-isolated="true" class="inline-flex items-center gap-xs px-md py-xs rounded bg-secondary-container text-on-secondary-container border-2 border-secondary font-mono text-mono-sm cursor-pointer transition-colors duration-state-change ease-state-change">
+          <span id="classification-icon" class="material-symbols-outlined text-body-md text-on-secondary-container" aria-hidden="true">shield_lock</span>
+          <span id="classification-label" data-design-text-token="mono-sm">[CLIENT-ISOLATED] · RAG BLOCKED</span>
+        </button>
+
+        <div class="inline-flex items-center gap-sm px-md py-xs rounded bg-surface border border-outline-variant">
+          <span class="material-symbols-outlined text-body-md text-success" aria-hidden="true">dns</span>
+          <div class="flex items-center gap-xs">
+            <span class="font-mono text-mono-sm text-on-surface" data-design-text-token="mono-sm">server726 / n8n</span>
+            <span class="font-mono text-mono-sm text-tertiary tabular-nums" data-design-text-token="mono-sm">4 QUEUED</span>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <!-- MAIN CONTENT: STAGE 02 BUILD & DOC EXECUTOR -->
+    <main class="flex-1 p-2xl max-w-7xl w-full mx-auto flex flex-col gap-2xl">
+
+      <!-- Contextual Breadcrumb & Stage Header -->
+      <div class="flex flex-wrap items-center justify-between gap-lg pb-lg border-b border-outline-variant">
+        <div class="flex items-center gap-lg">
+          <a href="/spatialops_flight_deck/code.html" class="inline-flex items-center gap-xs px-md py-xs rounded bg-surface-container text-on-surface-variant border border-outline-variant font-label text-label-lg hover:border-primary hover:text-primary transition-colors duration-state-change ease-state-change">
+            <span class="material-symbols-outlined text-body-md" aria-hidden="true">arrow_back</span>
+            <span data-design-text-token="label-lg">Pipeline Rail</span>
+          </a>
+          <div class="flex items-center gap-sm">
+            <span class="font-headline text-headline-lg text-primary tabular-nums" data-design-text-token="headline-lg">02</span>
+            <h1 class="font-headline text-headline-lg text-on-surface" data-design-text-token="headline-lg">Build &amp; Doc Executor</h1>
+          </div>
+        </div>
+
+        <div class="flex items-center gap-md">
+          <span class="font-mono text-mono-sm px-md py-xs rounded bg-primary-container text-on-primary-container border border-primary" data-design-text-token="mono-sm">PARITY: 100.0%</span>
+          <a href="/stage_02c_pre_compile_qa_colab_status/code.html" class="inline-flex items-center gap-xs px-md py-xs rounded bg-surface-container text-success border border-outline-variant font-mono text-mono-sm hover:border-primary transition-colors duration-state-change ease-state-change">
+            <span>02c COLAB QA: PASS</span>
+            <span class="material-symbols-outlined text-body-md" aria-hidden="true">open_in_new</span>
+          </a>
+        </div>
+      </div>
+
+      <!-- TELEMETRY STRIP (4 Metric Cards) -->
+      <section aria-label="Build Executor Telemetry" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-lg items-stretch">
+        <article class="panel-elevation border border-primary rounded-md p-lg flex flex-col justify-between gap-sm">
+          <div class="flex items-center justify-between">
+            <span class="font-label text-label-sm text-on-surface-variant">DELIVERABLES</span>
+            <span class="material-symbols-outlined text-primary text-title-md" aria-hidden="true">build_circle</span>
+          </div>
+          <span id="deliverable-count" class="font-headline text-headline-md text-on-surface tabular-nums">4 / 5 Complete</span>
+          <span class="font-mono text-mono-sm text-tertiary">CAD/STL OPTIONAL</span>
+        </article>
+
+        <article class="panel-elevation border border-outline-variant rounded-md p-lg flex flex-col justify-between gap-sm">
+          <div class="flex items-center justify-between">
+            <span class="font-label text-label-sm text-on-surface-variant">MATH &amp; CLAUSE PARITY</span>
+            <span class="material-symbols-outlined text-success text-title-md" aria-hidden="true">fact_check</span>
+          </div>
+          <span class="font-headline text-headline-md text-on-surface tabular-nums">100.0% Match</span>
+          <span class="font-mono text-mono-sm text-tertiary tabular-nums">03-M1 LOCK: $3,600.00</span>
+        </article>
+
+        <article id="card-02b-metric" class="panel-elevation border border-secondary rounded-md p-lg flex flex-col justify-between gap-sm">
+          <div class="flex items-center justify-between">
+            <span class="font-label text-label-sm text-on-surface-variant">02b CLIENT DOSSIER</span>
+            <span class="material-symbols-outlined text-on-secondary-container text-title-md" aria-hidden="true">shield_lock</span>
+          </div>
+          <span class="font-headline text-headline-md text-on-surface">Active · Isolated</span>
+          <span class="font-mono text-mono-sm px-xs py-0.5 rounded bg-secondary-container text-on-secondary-container border border-secondary self-start">[CLIENT-ISOLATED] ONLY</span>
+        </article>
+
+        <article class="panel-elevation border border-outline-variant rounded-md p-lg flex flex-col justify-between gap-sm">
+          <div class="flex items-center justify-between">
+            <span class="font-label text-label-sm text-on-surface-variant">02c PRE-COMPILE QA</span>
+            <span class="material-symbols-outlined text-success text-title-md" aria-hidden="true">verified</span>
+          </div>
+          <span class="font-headline text-headline-md text-on-surface">Typst 0.15.1 Ready</span>
+          <span class="font-mono text-mono-sm text-success">COLAB T4: PASS</span>
+        </article>
+      </section>
+
+      <!-- TWO-COLUMN WORKSPACE: DELIVERABLE CHECKLIST + 02b CLIENT DOSSIER -->
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-2xl items-stretch">
+
+        <!-- LEFT: ACTIVE BUILD DELIVERABLE CHECKLIST -->
+        <section aria-label="Deliverable Checklist" class="panel-elevation border border-outline-variant rounded-md p-xl flex flex-col gap-lg">
+          <header class="flex items-center justify-between pb-md border-b border-outline-variant">
+            <h2 class="font-headline text-headline-md text-on-surface" data-design-text-token="headline-md">Active Build Deliverables</h2>
+            <span class="font-mono text-mono-sm text-tertiary" data-design-text-token="mono-sm">CLICK TO TOGGLE STATE</span>
+          </header>
+
+          <div class="flex flex-col gap-sm">
+            <button type="button" data-done="true" class="deliv-row p-md rounded bg-surface border border-primary text-left flex items-center justify-between gap-md transition-colors duration-state-change ease-state-change">
+              <div class="flex flex-col">
+                <span class="font-label text-label-lg text-on-surface">Docs — Solution Architecture &amp; Scope Spec</span>
+                <span class="font-mono text-mono-sm text-tertiary">MAT-20261216-001_Spec_v1.1.md</span>
+              </div>
+              <span class="deliv-badge font-mono text-mono-sm px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary">COMPLETE</span>
+            </button>
+
+            <button type="button" data-done="true" class="deliv-row p-md rounded bg-surface border border-primary text-left flex items-center justify-between gap-md transition-colors duration-state-change ease-state-change">
+              <div class="flex flex-col">
+                <span class="font-label text-label-lg text-on-surface">Sheets — BOM &amp; Partner (-25%) Pricing Matrix</span>
+                <span class="font-mono text-mono-sm text-tertiary tabular-nums">MAT-20261216-001_Pricing_v1.1.csv · $3,600.00</span>
+              </div>
+              <span class="deliv-badge font-mono text-mono-sm px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary">COMPLETE</span>
+            </button>
+
+            <button type="button" data-done="true" class="deliv-row p-md rounded bg-surface border border-primary text-left flex items-center justify-between gap-md transition-colors duration-state-change ease-state-change">
+              <div class="flex flex-col">
+                <span class="font-label text-label-lg text-on-surface">Typst 0.15.1 PDF — Client Deliverable Bundle</span>
+                <span class="font-mono text-mono-sm text-tertiary">MAT-20261216-001_Deliverable_v1.1.pdf</span>
+              </div>
+              <span class="deliv-badge font-mono text-mono-sm px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary">COMPLETE</span>
+            </button>
+
+            <button type="button" data-done="false" class="deliv-row p-md rounded bg-surface border border-outline-variant text-left flex items-center justify-between gap-md transition-colors duration-state-change ease-state-change">
+              <div class="flex flex-col">
+                <span class="font-label text-label-lg text-on-surface">CAD / STL — Enclosure Tolerance Export (±0.15mm)</span>
+                <span class="font-mono text-mono-sm text-on-surface-variant">housing_rev1.stl · Pending FACT-015</span>
+              </div>
+              <span class="deliv-badge font-mono text-mono-sm px-sm py-xs rounded bg-surface-container text-warning border border-warning">QUEUED</span>
+            </button>
+
+            <button type="button" data-done="true" class="deliv-row p-md rounded bg-surface border border-primary text-left flex items-center justify-between gap-md transition-colors duration-state-change ease-state-change">
+              <div class="flex flex-col">
+                <span class="font-label text-label-lg text-on-surface">Code — n8n Webhook &amp; Pipeline Scripts</span>
+                <span class="font-mono text-mono-sm text-tertiary">server726/workflows/mat_001_v1.1.json</span>
+              </div>
+              <span class="deliv-badge font-mono text-mono-sm px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary">COMPLETE</span>
+            </button>
+          </div>
+        </section>
+
+        <!-- RIGHT: 02b CLIENT DOSSIER & PARITY GUARD -->
+        <section aria-label="02b Client Dossier and Parity Guard" class="panel-elevation border border-outline-variant rounded-md p-xl flex flex-col justify-between gap-lg">
+          <div class="flex flex-col gap-lg">
+            <div id="dossier-panel-02b" class="p-lg rounded bg-secondary-container border-2 border-secondary flex flex-col gap-md">
+              <div class="flex items-center justify-between gap-sm">
+                <div class="flex items-center gap-sm">
+                  <span class="material-symbols-outlined text-on-secondary-container text-title-md" aria-hidden="true">shield_lock</span>
+                  <h2 class="font-headline text-headline-md text-on-secondary-container" data-design-text-token="headline-md">02b Client Dossier</h2>
+                </div>
+                <span class="font-mono text-mono-sm text-on-secondary-container">ISOLATED · ACTIVE</span>
+              </div>
+              <p class="font-body text-body-sm text-on-secondary-container">
+                Visible only on <strong>[CLIENT-ISOLATED]</strong> matters. Stores client credentials, NDA boundaries, and isolated context excluded from <span class="font-mono">drive_knowledge_768d</span>.
+              </p>
+              <div class="p-md rounded bg-surface border border-secondary font-mono text-mono-sm text-tertiary">
+                02b_Client_Dossier_ISOLATED.md · SHA-256: 9f4e...c21a
+              </div>
+            </div>
+
+            <div class="p-lg rounded bg-surface border border-outline-variant flex flex-col gap-sm">
+              <div class="flex items-center justify-between">
+                <span class="font-label text-label-lg text-on-surface">Math &amp; Clause Parity Guard</span>
+                <span class="font-mono text-mono-sm text-success">100.0% MATCH</span>
+              </div>
+              <p class="font-body text-body-sm text-on-surface-variant">
+                Every line item in Sheets, Typst 0.15.1 PDF, and Docs matches the locked 03-M1 Partner (-25%) quote ($3,600.00).
+              </p>
+            </div>
+          </div>
+
+          <footer class="pt-lg border-t border-outline-variant flex flex-wrap items-center justify-between gap-md">
+            <button type="button" data-component-id="button-secondary" data-component-type="button" data-component-variant="secondary" class="inline-flex items-center justify-center gap-sm px-lg py-sm rounded bg-surface-container text-on-secondary-container border border-secondary font-label text-label-lg hover:bg-secondary-container transition-colors duration-state-change ease-state-change">
+              <span data-design-text-token="label-lg">Flag Parity Drift / Hold</span>
+            </button>
+            <a href="/stage_02c_pre_compile_qa_colab_status/code.html" data-component-id="button-primary" data-component-type="button" data-component-variant="primary" class="flex-1 inline-flex items-center justify-center gap-sm px-lg py-sm rounded bg-primary text-on-primary border border-primary font-label text-label-lg hover:bg-on-primary-container transition-colors duration-state-change ease-state-change">
+              <span data-design-text-token="label-lg">Send to 02c Pre-Compile QA</span>
+            </a>
+          </footer>
+        </section>
+
+      </div>
+    </main>
+  </div>
+
+  <script>
+    function updateDeliverableCount() {
+      const rows = document.querySelectorAll('.deliv-row');
+      const done = Array.from(rows).filter(r => r.dataset.done === 'true').length;
+      document.getElementById('deliverable-count').textContent = `${done} / ${rows.length} Complete`;
+    }
+
+    document.querySelectorAll('.deliv-row').forEach(row => {
+      row.addEventListener('click', () => {
+        const isDone = row.dataset.done === 'true';
+        const next = !isDone;
+        row.dataset.done = String(next);
+        const badge = row.querySelector('.deliv-badge');
+        if (next) {
+          row.classList.remove('border-outline-variant');
+          row.classList.add('border-primary');
+          badge.textContent = 'COMPLETE';
+          badge.className = 'deliv-badge font-mono text-mono-sm px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary';
+        } else {
+          row.classList.add('border-outline-variant');
+          row.classList.remove('border-primary');
+          badge.textContent = 'QUEUED';
+          badge.className = 'deliv-badge font-mono text-mono-sm px-sm py-xs rounded bg-surface-container text-warning border border-warning';
+        }
+        updateDeliverableCount();
+      });
+    });
+
+    document.getElementById('classification-toggle').addEventListener('click', function () {
+      const isIsolated = this.dataset.isolated === 'true';
+      const next = !isIsolated;
+      this.dataset.isolated = String(next);
+      const label = document.getElementById('classification-label');
+      const icon = document.getElementById('classification-icon');
+      const card02b = document.getElementById('card-02b-metric');
+      const panel02b = document.getElementById('dossier-panel-02b');
+
+      if (next) {
+        this.className = 'inline-flex items-center gap-xs px-md py-xs rounded bg-secondary-container text-on-secondary-container border-2 border-secondary font-mono text-mono-sm cursor-pointer transition-colors duration-state-change ease-state-change';
+        icon.textContent = 'shield_lock';
+        label.textContent = '[CLIENT-ISOLATED] · RAG BLOCKED';
+        card02b.hidden = false;
+        panel02b.hidden = false;
+      } else {
+        this.className = 'inline-flex items-center gap-xs px-md py-xs rounded bg-primary-container text-on-primary-container border border-primary font-mono text-mono-sm cursor-pointer transition-colors duration-state-change ease-state-change';
+        icon.textContent = 'hub';
+        label.textContent = 'INTERNAL · 768-D RAG';
+        card02b.hidden = true;
+        panel02b.hidden = true;
+      }
+    });
+  </script>
+
+
+  <script src="/assets/flightdeck-nav.js?v=2"></script>
+</body></html>

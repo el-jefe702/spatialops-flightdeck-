@@ -1,0 +1,415 @@
+<!DOCTYPE html><html lang="en" class="dark"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#0B0A10">
+  <title>Stage 01 — Build &amp; Solution Planner — SpatialOps Flight Deck</title>
+  <script src="/assets/vendor/tailwindcss.js"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'surface': '#0B0A10',
+        'on-surface': '#F8FAFC',
+        'surface-container': '#0F172A',
+        'surface-container-low': '#111C33',
+        'surface-container-high': '#16223D',
+        'on-surface-variant': '#CBD5E1',
+        'primary': '#00F2FF',
+        'on-primary': '#002022',
+        'primary-container': '#00363A',
+        'on-primary-container': '#C4FAFF',
+        'secondary': '#D030F0',
+        'on-secondary': '#30003B',
+        'secondary-container': '#570067',
+        'on-secondary-container': '#FFD6FF',
+        'tertiary': '#7DD3FC',
+        'on-tertiary': '#001E2B',
+        'tertiary-container': '#003547',
+        'on-tertiary-container': '#E1F3FF',
+        'outline': '#CBD5E1',
+        'outline-variant': '#334155',
+        'success': '#22C55E',
+        'on-success': '#052E16',
+        'warning': '#F59E0B',
+        'on-warning': '#271500',
+        'error': '#FF5449',
+        'on-error': '#410002',
+      },
+      borderRadius: {
+        'sm': '4px',
+        'DEFAULT': '4px',
+        'md': '6px',
+        'lg': '6px',
+        'full': '9999px',
+      },
+      spacing: {
+        'xs': '4px',
+        'sm': '8px',
+        'md': '12px',
+        'lg': '16px',
+        'xl': '20px',
+        '2xl': '24px',
+        '3xl': '32px',
+      },
+      fontFamily: {
+        'display': ['"Space Grotesk"', 'sans-serif'],
+        'headline': ['"Space Grotesk"', 'sans-serif'],
+        'title': ['"Inter"', 'sans-serif'],
+        'body': ['"Inter"', 'sans-serif'],
+        'label': ['"Inter"', 'sans-serif'],
+        'mono': ['"JetBrains Mono"', 'monospace'],
+      },
+      fontSize: {
+        'display-lg': ['24px', { lineHeight: '30px', letterSpacing: '-0.02em', fontWeight: '700' }],
+        'headline-lg': ['18px', { lineHeight: '24px', letterSpacing: '-0.01em', fontWeight: '700' }],
+        'headline-md': ['15px', { lineHeight: '20px', letterSpacing: '0em', fontWeight: '700' }],
+        'title-md': ['14px', { lineHeight: '20px', letterSpacing: '0em', fontWeight: '600' }],
+        'body-md': ['13px', { lineHeight: '18px', letterSpacing: '0em', fontWeight: '400' }],
+        'body-sm': ['12px', { lineHeight: '16px', letterSpacing: '0em', fontWeight: '400' }],
+        'label-lg': ['12px', { lineHeight: '16px', letterSpacing: '0.02em', fontWeight: '600' }],
+        'label-sm': ['11px', { lineHeight: '14px', letterSpacing: '0.03em', fontWeight: '500' }],
+        'mono-md': ['12px', { lineHeight: '18px', letterSpacing: '0em', fontWeight: '400' }],
+        'mono-sm': ['11px', { lineHeight: '16px', letterSpacing: '0em', fontWeight: '400' }],
+      },
+      transitionDuration: {
+        'state-change': '100ms',
+        'drawer-switch': '150ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'drawer-switch': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'drawer-switch': 'cubic-bezier(0.2, 0, 0, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="preload" href="/assets/fonts/font_fd19e771c0.woff2" as="font" type="font/woff2" crossorigin>
+  <link href="/assets/fonts/fonts.css?v=2" rel="stylesheet">
+  <style>
+    .material-symbols-outlined, .material-symbols-rounded, .material-symbols-sharp, .material-icons {
+      display: inline-block;
+      width: 1em;
+      height: 1em;
+      line-height: 1 !important;
+      box-sizing: content-box;
+      overflow: hidden;
+      white-space: nowrap;
+      direction: ltr;
+      vertical-align: middle;
+    }
+    [hidden] { display: none !important; }
+    .schematic-grid {
+      background-image:
+        linear-gradient(to right, rgba(51, 65, 85, 0.22) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(51, 65, 85, 0.22) 1px, transparent 1px);
+      background-size: 32px 32px;
+    }
+    .panel-elevation {
+      background: linear-gradient(180deg, #111C33 0%, #0F172A 100%);
+    }
+  </style>
+</head>
+<body class="bg-surface text-on-surface font-body antialiased selection:bg-primary selection:text-on-primary">
+  <div class="min-h-[1024px] flex flex-col bg-surface schematic-grid" data-stitch-vh="min-h-[1024px]===min-h-screen">
+
+    <!-- TOP COMMAND BAR (Shared Shell Verbatim) -->
+    <header class="sticky top-0 z-30 bg-surface-container border-b border-outline-variant px-2xl py-md flex flex-wrap items-center justify-between gap-lg">
+      <div class="flex items-center gap-lg">
+        <div class="flex items-center gap-sm pr-lg border-r border-outline-variant">
+          <div class="w-8 h-8 rounded bg-primary-container border border-primary flex items-center justify-center">
+            <span class="material-symbols-outlined text-primary text-headline-md" aria-hidden="true">flight_takeoff</span>
+          </div>
+          <div class="flex flex-col">
+            <span class="font-headline text-headline-md text-on-surface tracking-tight" data-design-text-token="headline-md">SPATIALOPS // FLIGHT DECK</span>
+            <span class="font-mono text-mono-sm text-on-surface-variant" data-design-text-token="mono-sm">6-STAGE PIPELINE COMMAND</span>
+          </div>
+        </div>
+
+        <div class="flex items-center gap-sm">
+          <div class="inline-flex items-center gap-xs px-md py-xs rounded bg-surface border border-outline-variant">
+            <span class="font-label text-label-sm text-on-surface-variant" data-design-text-token="label-sm">MATTER</span>
+            <span class="font-mono text-mono-md text-tertiary tabular-nums" data-design-text-token="mono-md">MAT-20261216-001</span>
+          </div>
+          <span class="inline-flex items-center px-sm py-xs rounded bg-tertiary-container text-on-tertiary-container border border-tertiary font-mono text-mono-sm tabular-nums" data-design-text-token="mono-sm">v1.1</span>
+        </div>
+      </div>
+
+      <nav aria-label="Entity switcher" class="flex items-center gap-xs">
+        <button type="button" data-entity="SpatialOps" aria-pressed="true" class="inline-flex items-center gap-xs px-md py-xs rounded bg-primary-container text-on-primary-container border border-primary font-label text-label-lg">
+          <span data-design-text-token="label-lg">SpatialOps</span>
+        </button>
+        <button type="button" data-entity="SLCreations" aria-pressed="false" class="inline-flex items-center gap-xs px-md py-xs rounded bg-surface text-on-surface-variant border border-outline-variant font-label text-label-lg">
+          <span data-design-text-token="label-lg">SLCreations</span>
+        </button>
+        <button type="button" data-entity="Defiant Fungi" aria-pressed="false" class="inline-flex items-center gap-xs px-md py-xs rounded bg-surface text-on-surface-variant border border-outline-variant font-label text-label-lg">
+          <span class="material-symbols-outlined text-body-md text-tertiary" aria-hidden="true">biotech</span>
+          <span data-design-text-token="label-lg">Defiant Fungi</span>
+        </button>
+        <button type="button" data-entity="FieldIT" aria-pressed="false" class="inline-flex items-center gap-xs px-md py-xs rounded bg-surface text-on-surface-variant border border-outline-variant font-label text-label-lg">
+          <span data-design-text-token="label-lg">FieldIT</span>
+        </button>
+      </nav>
+
+      <div class="flex items-center gap-md">
+        <button type="button" class="inline-flex items-center gap-xs px-md py-xs rounded bg-secondary-container text-on-secondary-container border-2 border-secondary font-mono text-mono-sm">
+          <span class="material-symbols-outlined text-body-md text-on-secondary-container" aria-hidden="true">shield_lock</span>
+          <span data-design-text-token="mono-sm">[CLIENT-ISOLATED] · RAG BLOCKED</span>
+        </button>
+
+        <div class="inline-flex items-center gap-sm px-md py-xs rounded bg-surface border border-outline-variant">
+          <span class="material-symbols-outlined text-body-md text-success" aria-hidden="true">dns</span>
+          <div class="flex items-center gap-xs">
+            <span class="font-mono text-mono-sm text-on-surface" data-design-text-token="mono-sm">server726 / n8n</span>
+            <span class="font-mono text-mono-sm text-tertiary tabular-nums" data-design-text-token="mono-sm">4 QUEUED</span>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <!-- MAIN CONTENT: STAGE 01 BUILD & SOLUTION PLANNER + 01b -->
+    <main class="flex-1 p-2xl max-w-7xl w-full mx-auto flex flex-col gap-2xl">
+
+      <!-- Contextual Breadcrumb & Stage Header -->
+      <div class="flex flex-wrap items-center justify-between gap-lg pb-lg border-b border-outline-variant">
+        <div class="flex items-center gap-lg">
+          <a href="/spatialops_flight_deck/code.html" class="inline-flex items-center gap-xs px-md py-xs rounded bg-surface-container text-on-surface-variant border border-outline-variant font-label text-label-lg hover:border-primary hover:text-primary transition-colors duration-state-change ease-state-change">
+            <span class="material-symbols-outlined text-body-md" aria-hidden="true">arrow_back</span>
+            <span data-design-text-token="label-lg">Pipeline Rail</span>
+          </a>
+          <div class="flex items-center gap-sm">
+            <span class="font-headline text-headline-lg text-primary tabular-nums" data-design-text-token="headline-lg">01</span>
+            <h1 class="font-headline text-headline-lg text-on-surface" data-design-text-token="headline-lg">Build &amp; Solution Planner</h1>
+          </div>
+        </div>
+
+        <div class="flex items-center gap-md">
+          <span class="font-label text-label-sm text-on-surface-variant">Pre-Work Lock Gate</span>
+          <button id="planner-lock-switch" type="button" role="switch" aria-checked="true" aria-label="Pre-Work Lock Gate" class="relative inline-flex items-center w-10 h-5 rounded-full bg-primary-container border border-primary transition-colors duration-state-change ease-state-change">
+            <span class="switch-thumb inline-block w-3.5 h-3.5 rounded-full bg-primary translate-x-5 transition-transform duration-state-change ease-state-change"></span>
+          </button>
+        </div>
+      </div>
+
+      <!-- TELEMETRY STRIP (4 Metric Cards) -->
+      <section aria-label="Solution Planner Telemetry" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-lg items-stretch">
+        <article class="panel-elevation border border-primary rounded-md p-lg flex flex-col justify-between gap-sm">
+          <div class="flex items-center justify-between">
+            <span class="font-label text-label-sm text-on-surface-variant">LOCKED FACTS</span>
+            <span class="material-symbols-outlined text-primary text-title-md" aria-hidden="true">lock</span>
+          </div>
+          <span class="font-headline text-headline-md text-on-surface tabular-nums">14 Locked</span>
+          <span class="font-mono text-mono-sm text-success">SCOPE BASELINE SET</span>
+        </article>
+
+        <article class="panel-elevation border border-outline-variant rounded-md p-lg flex flex-col justify-between gap-sm">
+          <div class="flex items-center justify-between">
+            <span class="font-label text-label-sm text-on-surface-variant">OPEN ITEMS</span>
+            <span class="material-symbols-outlined text-warning text-title-md" aria-hidden="true">pending_actions</span>
+          </div>
+          <span class="font-headline text-headline-md text-on-surface tabular-nums">2 Open</span>
+          <span class="font-mono text-mono-sm text-warning">RESOLVE OR WAIVE</span>
+        </article>
+
+        <article class="panel-elevation border border-outline-variant rounded-md p-lg flex flex-col justify-between gap-sm">
+          <div class="flex items-center justify-between">
+            <span class="font-label text-label-sm text-on-surface-variant">VOICE INTERVIEW</span>
+            <span class="material-symbols-outlined text-tertiary text-title-md" aria-hidden="true">mic</span>
+          </div>
+          <span id="voice-metric-state" class="font-headline text-headline-md text-on-surface">Optional · Standby</span>
+          <span class="font-mono text-mono-sm text-tertiary">WHISPER-726 READY</span>
+        </article>
+
+        <article class="panel-elevation border border-tertiary rounded-md p-lg flex flex-col justify-between gap-sm">
+          <div class="flex items-center justify-between">
+            <span class="font-label text-label-sm text-on-surface-variant">01b MILLION-O-METER</span>
+            <span class="material-symbols-outlined text-tertiary text-title-md" aria-hidden="true">speed</span>
+          </div>
+          <span class="font-headline text-headline-md text-on-surface tabular-nums">73.5 / 100</span>
+          <span class="font-mono text-mono-sm text-success">PILOT PASS</span>
+        </article>
+      </section>
+
+      <!-- TWO-COLUMN WORKSPACE: LOCKED vs OPEN LEDGER + VOICE INTERVIEW & 01b MILLION-O-METER -->
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-2xl items-stretch">
+
+        <!-- LEFT: LOCKED vs OPEN ITEM LEDGER -->
+        <section aria-label="Locked and Open Fact Ledger" class="panel-elevation border border-outline-variant rounded-md p-xl flex flex-col gap-lg">
+          <header class="flex flex-wrap items-center justify-between gap-sm pb-md border-b border-outline-variant">
+            <h2 class="font-headline text-headline-md text-on-surface" data-design-text-token="headline-md">Scope &amp; Fact Ledger</h2>
+            <div class="flex items-center gap-xs">
+              <button type="button" data-filter="ALL" aria-pressed="true" class="fact-filter px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary font-mono text-mono-sm">ALL</button>
+              <button type="button" data-filter="OPEN" aria-pressed="false" class="fact-filter px-sm py-xs rounded bg-surface text-on-surface-variant border border-outline-variant font-mono text-mono-sm">OPEN (2)</button>
+              <button type="button" data-filter="LOCKED" aria-pressed="false" class="fact-filter px-sm py-xs rounded bg-surface text-on-surface-variant border border-outline-variant font-mono text-mono-sm">LOCKED (14)</button>
+            </div>
+          </header>
+
+          <div class="flex flex-col gap-sm">
+            <div data-status="OPEN" class="fact-row p-md rounded bg-surface border border-warning flex items-center justify-between gap-md">
+              <div class="flex flex-col gap-xs">
+                <span class="font-label text-label-lg text-on-surface">Confirm CAD/STL tolerance spec (±0.15mm vs ±0.25mm)</span>
+                <span class="font-mono text-mono-sm text-on-surface-variant">FACT-015 · Optional Voice Interview target</span>
+              </div>
+              <span class="font-mono text-mono-sm px-sm py-xs rounded bg-surface-container text-warning border border-warning shrink-0">OPEN</span>
+            </div>
+
+            <div data-status="OPEN" class="fact-row p-md rounded bg-surface border border-warning flex items-center justify-between gap-md">
+              <div class="flex flex-col gap-xs">
+                <span class="font-label text-label-lg text-on-surface">Verify Partner (-25%) vs PILOT-ZERO commercial path</span>
+                <span class="font-mono text-mono-sm text-on-surface-variant">FACT-016 · Handed off to 03-M1 Quote Gate</span>
+              </div>
+              <span class="font-mono text-mono-sm px-sm py-xs rounded bg-surface-container text-warning border border-warning shrink-0">OPEN</span>
+            </div>
+
+            <div data-status="LOCKED" class="fact-row p-md rounded bg-surface border border-outline-variant flex items-center justify-between gap-md">
+              <div class="flex flex-col gap-xs">
+                <span class="font-label text-label-lg text-on-surface">Entity &amp; Firewall: SpatialOps, LLC · [CLIENT-ISOLATED]</span>
+                <span class="font-mono text-mono-sm text-tertiary">FACT-001 · Inherited from Stage 00</span>
+              </div>
+              <span class="font-mono text-mono-sm px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary shrink-0">LOCKED</span>
+            </div>
+
+            <div data-status="LOCKED" class="fact-row p-md rounded bg-surface border border-outline-variant flex items-center justify-between gap-md">
+              <div class="flex flex-col gap-xs">
+                <span class="font-label text-label-lg text-on-surface">Deliverables: Docs, Sheets, Typst 0.15.1 PDF, Code</span>
+                <span class="font-mono text-mono-sm text-tertiary">FACT-008 · Parity check required in 02c</span>
+              </div>
+              <span class="font-mono text-mono-sm px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary shrink-0">LOCKED</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- RIGHT: OPTIONAL VOICE INTERVIEW + 01b MILLION-O-METER -->
+        <section aria-label="Optional Voice Interview and Million-O-Meter" class="panel-elevation border border-outline-variant rounded-md p-xl flex flex-col justify-between gap-lg">
+          <div class="flex flex-col gap-lg">
+            <!-- Optional Voice Interview Box -->
+            <div class="p-lg rounded bg-surface border border-outline-variant flex flex-col gap-md">
+              <div class="flex items-center justify-between gap-md">
+                <div class="flex items-center gap-sm">
+                  <span class="material-symbols-outlined text-primary text-title-md" aria-hidden="true">mic</span>
+                  <h2 class="font-headline text-headline-md text-on-surface" data-design-text-token="headline-md">Optional Voice Interview</h2>
+                </div>
+                <button id="voice-interview-btn" type="button" data-recording="false" data-component-id="button-with-icon" data-component-type="button" data-component-variant="with-icon" class="inline-flex items-center gap-xs px-md py-xs rounded bg-primary-container text-on-primary-container border border-primary font-label text-label-sm transition-colors duration-state-change ease-state-change cursor-pointer">
+                  <span id="voice-btn-icon" class="material-symbols-outlined text-body-md" aria-hidden="true">mic</span>
+                  <span id="voice-btn-label" data-design-text-token="label-sm">Start Voice Interview</span>
+                </button>
+              </div>
+              <p id="voice-transcript-box" class="font-mono text-mono-sm text-on-surface-variant leading-relaxed">
+                Optional: capture founder voice notes to resolve OPEN items (FACT-015, FACT-016) directly into locked JSON.
+              </p>
+            </div>
+
+            <!-- 01b Million-O-Meter Branch Card -->
+            <div class="p-lg rounded bg-surface border border-tertiary flex flex-col gap-md">
+              <div class="flex items-center justify-between">
+                <span class="font-mono text-mono-sm text-tertiary">01b BRANCH // MILLION-O-METER</span>
+                <span class="font-mono text-mono-sm px-sm py-xs rounded bg-tertiary-container text-on-tertiary-container border border-tertiary tabular-nums">73.5 / 100 · PILOT PASS</span>
+              </div>
+
+              <div class="grid grid-cols-2 gap-sm font-mono text-mono-sm tabular-nums">
+                <div class="p-sm rounded bg-surface-container border border-outline-variant flex items-center justify-between">
+                  <span class="text-on-surface-variant">Demand Signal</span>
+                  <span class="text-tertiary">82 / 100</span>
+                </div>
+                <div class="p-sm rounded bg-surface-container border border-outline-variant flex items-center justify-between">
+                  <span class="text-on-surface-variant">Margin Floor</span>
+                  <span class="text-tertiary">74 / 100</span>
+                </div>
+                <div class="p-sm rounded bg-surface-container border border-outline-variant flex items-center justify-between">
+                  <span class="text-on-surface-variant">Entity Fit</span>
+                  <span class="text-tertiary">78 / 100</span>
+                </div>
+                <div class="p-sm rounded bg-surface-container border border-outline-variant flex items-center justify-between">
+                  <span class="text-on-surface-variant">Delivery Speed</span>
+                  <span class="text-tertiary">60 / 100</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <footer class="pt-lg border-t border-outline-variant flex flex-wrap items-center justify-between gap-md">
+            <button type="button" data-component-id="button-secondary" data-component-type="button" data-component-variant="secondary" class="inline-flex items-center justify-center gap-sm px-lg py-sm rounded bg-surface-container text-on-secondary-container border border-secondary font-label text-label-lg hover:bg-secondary-container transition-colors duration-state-change ease-state-change">
+              <span data-design-text-token="label-lg">Hold / Clarify Open Items</span>
+            </button>
+            <button type="button" data-component-id="button-primary" data-component-type="button" data-component-variant="primary" class="flex-1 inline-flex items-center justify-center gap-sm px-lg py-sm rounded bg-primary text-on-primary border border-primary font-label text-label-lg hover:bg-on-primary-container transition-colors duration-state-change ease-state-change">
+              <span data-design-text-token="label-lg">Lock Pre-Work &amp; Advance to 03-M1</span>
+            </button>
+          </footer>
+        </section>
+
+      </div>
+    </main>
+  </div>
+
+  <script>
+    document.querySelectorAll('.fact-filter').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('.fact-filter').forEach(b => {
+          b.setAttribute('aria-pressed', 'false');
+          b.className = 'fact-filter px-sm py-xs rounded bg-surface text-on-surface-variant border border-outline-variant font-mono text-mono-sm';
+        });
+        btn.setAttribute('aria-pressed', 'true');
+        btn.className = 'fact-filter px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary font-mono text-mono-sm';
+
+        const filter = btn.dataset.filter;
+        document.querySelectorAll('.fact-row').forEach(row => {
+          row.hidden = filter !== 'ALL' && row.dataset.status !== filter;
+        });
+      });
+    });
+
+    document.getElementById('voice-interview-btn').addEventListener('click', function () {
+      const recording = this.dataset.recording === 'true';
+      const next = !recording;
+      this.dataset.recording = String(next);
+      const label = document.getElementById('voice-btn-label');
+      const icon = document.getElementById('voice-btn-icon');
+      const metric = document.getElementById('voice-metric-state');
+      const box = document.getElementById('voice-transcript-box');
+
+      if (next) {
+        this.className = 'inline-flex items-center gap-xs px-md py-xs rounded bg-secondary-container text-on-secondary-container border border-secondary font-label text-label-sm transition-colors duration-state-change ease-state-change cursor-pointer';
+        icon.textContent = 'stop_circle';
+        label.textContent = 'Stop & Extract Facts';
+        metric.textContent = 'Recording · Live';
+        box.textContent = '[whisper-726] Listening... "Keep CAD tolerance at ±0.15mm and route quote through Partner -25% tier..."';
+      } else {
+        this.className = 'inline-flex items-center gap-xs px-md py-xs rounded bg-primary-container text-on-primary-container border border-primary font-label text-label-sm transition-colors duration-state-change ease-state-change cursor-pointer';
+        icon.textContent = 'mic';
+        label.textContent = 'Start Voice Interview';
+        metric.textContent = 'Optional · Standby';
+        box.textContent = 'Optional: capture founder voice notes to resolve OPEN items (FACT-015, FACT-016) directly into locked JSON.';
+      }
+    });
+
+    document.getElementById('planner-lock-switch').addEventListener('click', function () {
+      const checked = this.getAttribute('aria-checked') === 'true';
+      const next = !checked;
+      this.setAttribute('aria-checked', String(next));
+      const thumb = this.querySelector('.switch-thumb');
+      if (next) {
+        this.classList.remove('bg-surface-container', 'border-outline-variant');
+        this.classList.add('bg-primary-container', 'border-primary');
+        thumb.classList.remove('bg-outline', 'translate-x-0.5');
+        thumb.classList.add('bg-primary', 'translate-x-5');
+      } else {
+        this.classList.add('bg-surface-container', 'border-outline-variant');
+        this.classList.remove('bg-primary-container', 'border-primary');
+        thumb.classList.add('bg-outline', 'translate-x-0.5');
+        thumb.classList.remove('bg-primary', 'translate-x-5');
+      }
+    });
+  </script>
+
+
+  <script src="/assets/flightdeck-nav.js?v=2"></script>
+</body></html>

@@ -1,0 +1,199 @@
+#!/usr/bin/env python3
+"""
+SpatialOps Flight Deck — End-to-End Smoke Test Suite
+Checks:
+  1. Container / HTTP health endpoint (/healthz) and root redirect (/)
+  2. All 8 FlightDeck HTML pages return 200 OK
+  3. Favicon (/favicon.svg & /favicon.ico), shared nav controller (/assets/flightdeck-nav.js),
+     vendored Tailwind (/assets/vendor/tailwindcss.js), and fonts.css + every referenced .woff2 file return 200 OK
+  4. fonts.css is pure CSS (no embedded <!DOCTYPE html> / HTTP 400 error pages) and declares all 4 required font families:
+     Space Grotesk, Inter, JetBrains Mono, and Material Symbols Outlined, with valid WOFF2 magic bytes ('wOF2')
+  5. Zero external CDN/font dependencies in HTML and every internal href/src resolves to HTTP 200 OK
+"""
+import json
+import os
+import re
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+
+def _resolve_base_url() -> str:
+    if os.environ.get("FLIGHTDECK_URL"):
+        return os.environ["FLIGHTDECK_URL"].rstrip("/")
+    port = os.environ.get("FLIGHTDECK_PORT")
+    if not port:
+        env_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env")
+        if os.path.exists(env_path):
+            with open(env_path) as f:
+                for line in f:
+                    line = line.strip()
+                    if line.startswith("FLIGHTDECK_PORT="):
+                        port = line.split("=", 1)[1].strip().strip("\"'")
+                        break
+    return f"http://127.0.0.1:{port or '8726'}"
+
+
+BASE_URL = _resolve_base_url()
+
+PAGES = [
+    "/spatialops_flight_deck/code.html",
+    "/stage_00_intake_router_canonical_json/code.html",
+    "/stage_01_build_solution_planner_01b/code.html",
+    "/stage_02_build_doc_executor_02b/code.html",
+    "/stage_02c_pre_compile_qa_colab_status/code.html",
+    "/stage_03_rev_invoicer_mode_1_mode_2/code.html",
+    "/stage_04_drive_catalog_architect/code.html",
+    "/stage_05_self_improvement_architect/code.html",
+]
+
+REQUIRED_ASSETS = [
+    "/healthz",
+    "/favicon.svg",
+    "/favicon.ico",
+    "/assets/fonts/fonts.css",
+    "/assets/vendor/tailwindcss.js",
+    "/assets/flightdeck-nav.js",
+]
+
+REQUIRED_FONT_FAMILIES = [
+    "Space Grotesk",
+    "Inter",
+    "JetBrains Mono",
+    "Material Symbols Outlined",
+]
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def fetch(path: str, follow_redirects: bool = True):
+    url = f"{BASE_URL}{path}"
+    opener = urllib.request.build_opener() if follow_redirects else urllib.request.build_opener(NoRedirect)
+    try:
+        with opener.open(url, timeout=5) as resp:
+            return resp.status, resp.read(), dict(resp.headers)
+    except urllib.error.HTTPError as e:
+        return e.code, b"", dict(e.headers)
+    except Exception as e:
+        return 0, str(e).encode(), {}
+
+
+def main() -> int:
+    failures = []
+    checks = 0
+
+    def record(ok: bool, label: str, detail: str = ""):
+        nonlocal checks
+        checks += 1
+        status_str = "PASS" if ok else "FAIL"
+        suffix = f" ({detail})" if detail else ""
+        print(f"[{status_str}] {label}{suffix}")
+        if not ok:
+            failures.append(f"{label}{suffix}")
+
+    # 1. Root redirect (must not leak internal container :8080 when mapped to another host port)
+    code, _, headers = fetch("/", follow_redirects=False)
+    loc = headers.get("Location", headers.get("location", ""))
+    leaks_8080 = ":8080" in loc and not BASE_URL.endswith(":8080")
+    record(
+        code in (301, 302) and "/spatialops_flight_deck/code.html" in loc and not leaks_8080,
+        "GET / redirects cleanly without port 8080 leak",
+        f"status={code}, location={loc}",
+    )
+
+    # 2. Required static assets & healthz
+    fonts_css_text = ""
+    for asset in REQUIRED_ASSETS:
+        code, body, _ = fetch(asset)
+        ok = code == 200 and len(body) > 0
+        if asset == "/healthz":
+            ok = ok and b'"status":"ok"' in body
+        if asset == "/assets/fonts/fonts.css" and ok:
+            fonts_css_text = body.decode("utf-8", errors="replace")
+        record(ok, f"GET {asset}", f"status={code}, bytes={len(body)}")
+
+    # 3. Validate fonts.css syntax purity & required @font-face families
+    has_html_pollution = "<!DOCTYPE" in fonts_css_text or "<html" in fonts_css_text.lower()
+    record(not has_html_pollution, "fonts.css is pure CSS (no embedded HTML error responses)")
+    for fam in REQUIRED_FONT_FAMILIES:
+        record(f"font-family: '{fam}'" in fonts_css_text, f"fonts.css defines @font-face '{fam}'")
+    record(".material-symbols-outlined" in fonts_css_text, "fonts.css defines .material-symbols-outlined rule")
+
+    # 4. Every font binary referenced inside fonts.css has valid WOFF2 header ('wOF2')
+    font_urls = sorted(set(re.findall(r"url\((/assets/fonts/[^)]+)\)", fonts_css_text)))
+    record(len(font_urls) >= 8, "fonts.css declares >= 8 local font binaries", f"found={len(font_urls)}")
+    for furl in font_urls:
+        code, body, _ = fetch(furl)
+        valid_woff2 = code == 200 and len(body) > 1000 and body[:4] == b"wOF2"
+        record(valid_woff2, f"GET {furl} (WOFF2 magic verified)", f"status={code}, bytes={len(body)}")
+
+    # 5. Every page + link & offline-dependency audit
+    checked_targets = set()
+    for page in PAGES:
+        code, body, _ = fetch(page)
+        html = body.decode("utf-8", errors="replace")
+        record(code == 200 and len(body) > 5000, f"GET {page}", f"status={code}, bytes={len(body)}")
+        if code != 200:
+            continue
+
+        record("/assets/flightdeck-nav.js" in html, f"{page} loads flightdeck-nav.js")
+        record("/assets/vendor/tailwindcss.js" in html, f"{page} loads local tailwindcss.js")
+        record("/assets/fonts/fonts.css" in html, f"{page} loads local fonts.css")
+
+        ext_hits = re.findall(r"https?://(?:cdn\.tailwindcss\.com|fonts\.googleapis\.com|fonts\.gstatic\.com)[^\s\"'<>]*", html)
+        record(len(ext_hits) == 0, f"{page} has zero external CDN/font URLs", f"external={ext_hits}" if ext_hits else "offline-ready")
+
+        refs = re.findall(r'(?:href|src)=["\']([^"\']+)["\']', html)
+        for ref in refs:
+            if ref.startswith(("#", "data:", "mailto:", "javascript:")):
+                continue
+            parsed = urllib.parse.urlsplit(ref)
+            if parsed.scheme in ("http", "https"):
+                record(False, f"{page} unexpected external link", ref)
+                continue
+            resolved = urllib.parse.urljoin(page, parsed.path)
+            if resolved not in checked_targets:
+                checked_targets.add(resolved)
+                t_code, t_body, _ = fetch(resolved)
+                record(t_code == 200 and len(t_body) > 0, f"Link target {resolved} (from {page})", f"status={t_code}")
+
+    # 6. Live Telemetry API, Webhook Idempotency & Recursive Self-Improvement (RSI) checks
+    for api_path in ("/api/health", "/api/state", "/api/rsi/status"):
+        a_code, a_body, _ = fetch(api_path)
+        record(a_code == 200 and len(a_body) > 10, f"GET {api_path}", f"status={a_code}, bytes={len(a_body)}")
+
+    # Test webhook replay idempotency (POST twice with same Idempotency-Key -> accepted then deduplicated)
+    try:
+        idem_key = "smoke-idem-check-v1"
+        req1 = urllib.request.Request(
+            f"{BASE_URL}/api/webhook/intake",
+            data=b'{"source":"smoke_test","probe":true}',
+            headers={
+                "Content-Type": "application/json",
+                "Idempotency-Key": idem_key,
+                "User-Agent": "SpatialOpsFlightDeck-SmokeTest/1.1 (curl/8.5)",
+            },
+            method="POST",
+        )
+        with urllib.request.urlopen(req1, timeout=5) as r1:
+            j1 = json.loads(r1.read().decode("utf-8"))
+        with urllib.request.urlopen(req1, timeout=5) as r2:
+            j2 = json.loads(r2.read().decode("utf-8"))
+        idem_ok = j1.get("status") in ("accepted", "deduplicated") and j2.get("status") == "deduplicated"
+        record(idem_ok, "POST /api/webhook/intake enforces SHA-256 replay idempotency", f"run1={j1.get('status')}, run2={j2.get('status')}")
+    except Exception as e:
+        record(False, "POST /api/webhook/intake enforces SHA-256 replay idempotency", str(e))
+
+    print("-" * 64)
+    if failures:
+        print(f"SMOKE TEST FAILED: {len(failures)} / {checks} checks failed.")
+        return 1
+    print(f"SMOKE TEST PASSED: all {checks} checks succeeded against {BASE_URL}.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

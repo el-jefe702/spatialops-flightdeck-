@@ -1,0 +1,367 @@
+<!DOCTYPE html><html lang="en" class="dark"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#0B0A10">
+  <title>Stage 05 — Self-Improvement Architect — SpatialOps Flight Deck</title>
+  <script src="/assets/vendor/tailwindcss.js"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'surface': '#0B0A10',
+        'on-surface': '#F8FAFC',
+        'surface-container': '#0F172A',
+        'surface-container-low': '#111C33',
+        'surface-container-high': '#16223D',
+        'on-surface-variant': '#CBD5E1',
+        'primary': '#00F2FF',
+        'on-primary': '#002022',
+        'primary-container': '#00363A',
+        'on-primary-container': '#C4FAFF',
+        'secondary': '#D030F0',
+        'on-secondary': '#30003B',
+        'secondary-container': '#570067',
+        'on-secondary-container': '#FFD6FF',
+        'tertiary': '#7DD3FC',
+        'on-tertiary': '#001E2B',
+        'tertiary-container': '#003547',
+        'on-tertiary-container': '#E1F3FF',
+        'outline': '#CBD5E1',
+        'outline-variant': '#334155',
+        'success': '#22C55E',
+        'on-success': '#052E16',
+        'warning': '#F59E0B',
+        'on-warning': '#271500',
+        'error': '#FF5449',
+        'on-error': '#410002',
+      },
+      borderRadius: {
+        'sm': '4px',
+        'DEFAULT': '4px',
+        'md': '6px',
+        'lg': '6px',
+        'full': '9999px',
+      },
+      spacing: {
+        'xs': '4px',
+        'sm': '8px',
+        'md': '12px',
+        'lg': '16px',
+        'xl': '20px',
+        '2xl': '24px',
+        '3xl': '32px',
+      },
+      fontFamily: {
+        'display': ['"Space Grotesk"', 'sans-serif'],
+        'headline': ['"Space Grotesk"', 'sans-serif'],
+        'title': ['"Inter"', 'sans-serif'],
+        'body': ['"Inter"', 'sans-serif'],
+        'label': ['"Inter"', 'sans-serif'],
+        'mono': ['"JetBrains Mono"', 'monospace'],
+      },
+      fontSize: {
+        'display-lg': ['24px', { lineHeight: '30px', letterSpacing: '-0.02em', fontWeight: '700' }],
+        'headline-lg': ['18px', { lineHeight: '24px', letterSpacing: '-0.01em', fontWeight: '700' }],
+        'headline-md': ['15px', { lineHeight: '20px', letterSpacing: '0em', fontWeight: '700' }],
+        'title-md': ['14px', { lineHeight: '20px', letterSpacing: '0em', fontWeight: '600' }],
+        'body-md': ['13px', { lineHeight: '18px', letterSpacing: '0em', fontWeight: '400' }],
+        'body-sm': ['12px', { lineHeight: '16px', letterSpacing: '0em', fontWeight: '400' }],
+        'label-lg': ['12px', { lineHeight: '16px', letterSpacing: '0.02em', fontWeight: '600' }],
+        'label-sm': ['11px', { lineHeight: '14px', letterSpacing: '0.03em', fontWeight: '500' }],
+        'mono-md': ['12px', { lineHeight: '18px', letterSpacing: '0em', fontWeight: '400' }],
+        'mono-sm': ['11px', { lineHeight: '16px', letterSpacing: '0em', fontWeight: '400' }],
+      },
+      transitionDuration: {
+        'state-change': '100ms',
+        'drawer-switch': '150ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'drawer-switch': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'drawer-switch': 'cubic-bezier(0.2, 0, 0, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="preload" href="/assets/fonts/font_fd19e771c0.woff2" as="font" type="font/woff2" crossorigin>
+  <link href="/assets/fonts/fonts.css?v=2" rel="stylesheet">
+  <style>
+    .material-symbols-outlined, .material-symbols-rounded, .material-symbols-sharp, .material-icons {
+      display: inline-block;
+      width: 1em;
+      height: 1em;
+      line-height: 1 !important;
+      box-sizing: content-box;
+      overflow: hidden;
+      white-space: nowrap;
+      direction: ltr;
+      vertical-align: middle;
+    }
+    [hidden] { display: none !important; }
+    .schematic-grid {
+      background-image:
+        linear-gradient(to right, rgba(51, 65, 85, 0.22) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(51, 65, 85, 0.22) 1px, transparent 1px);
+      background-size: 32px 32px;
+    }
+    .panel-elevation {
+      background: linear-gradient(180deg, #111C33 0%, #0F172A 100%);
+    }
+  </style>
+</head>
+<body class="bg-surface text-on-surface font-body antialiased selection:bg-primary selection:text-on-primary">
+  <div class="min-h-[1024px] flex flex-col bg-surface schematic-grid" data-stitch-vh="min-h-[1024px]===min-h-screen">
+
+    <!-- TOP COMMAND BAR (Shared Shell Verbatim) -->
+    <header class="sticky top-0 z-30 bg-surface-container border-b border-outline-variant px-2xl py-md flex flex-wrap items-center justify-between gap-lg">
+      <div class="flex items-center gap-lg">
+        <div class="flex items-center gap-sm pr-lg border-r border-outline-variant">
+          <div class="w-8 h-8 rounded bg-primary-container border border-primary flex items-center justify-center">
+            <span class="material-symbols-outlined text-primary text-headline-md" aria-hidden="true">flight_takeoff</span>
+          </div>
+          <div class="flex flex-col">
+            <span class="font-headline text-headline-md text-on-surface tracking-tight" data-design-text-token="headline-md">SPATIALOPS // FLIGHT DECK</span>
+            <span class="font-mono text-mono-sm text-on-surface-variant" data-design-text-token="mono-sm">6-STAGE PIPELINE COMMAND</span>
+          </div>
+        </div>
+
+        <div class="flex items-center gap-sm">
+          <div class="inline-flex items-center gap-xs px-md py-xs rounded bg-surface border border-outline-variant">
+            <span class="font-label text-label-sm text-on-surface-variant" data-design-text-token="label-sm">MATTER</span>
+            <span class="font-mono text-mono-md text-tertiary tabular-nums" data-design-text-token="mono-md">MAT-20261216-001</span>
+          </div>
+          <span class="inline-flex items-center px-sm py-xs rounded bg-tertiary-container text-on-tertiary-container border border-tertiary font-mono text-mono-sm tabular-nums" data-design-text-token="mono-sm">v1.1</span>
+        </div>
+      </div>
+
+      <nav aria-label="Entity switcher" class="flex items-center gap-xs">
+        <button type="button" data-entity="SpatialOps" aria-pressed="true" class="inline-flex items-center gap-xs px-md py-xs rounded bg-primary-container text-on-primary-container border border-primary font-label text-label-lg">
+          <span data-design-text-token="label-lg">SpatialOps</span>
+        </button>
+        <button type="button" data-entity="SLCreations" aria-pressed="false" class="inline-flex items-center gap-xs px-md py-xs rounded bg-surface text-on-surface-variant border border-outline-variant font-label text-label-lg">
+          <span data-design-text-token="label-lg">SLCreations</span>
+        </button>
+        <button type="button" data-entity="Defiant Fungi" aria-pressed="false" class="inline-flex items-center gap-xs px-md py-xs rounded bg-surface text-on-surface-variant border border-outline-variant font-label text-label-lg">
+          <span class="material-symbols-outlined text-body-md text-tertiary" aria-hidden="true">biotech</span>
+          <span data-design-text-token="label-lg">Defiant Fungi</span>
+        </button>
+        <button type="button" data-entity="FieldIT" aria-pressed="false" class="inline-flex items-center gap-xs px-md py-xs rounded bg-surface text-on-surface-variant border border-outline-variant font-label text-label-lg">
+          <span data-design-text-token="label-lg">FieldIT</span>
+        </button>
+      </nav>
+
+      <div class="flex items-center gap-md">
+        <button type="button" class="inline-flex items-center gap-xs px-md py-xs rounded bg-secondary-container text-on-secondary-container border-2 border-secondary font-mono text-mono-sm">
+          <span class="material-symbols-outlined text-body-md text-on-secondary-container" aria-hidden="true">shield_lock</span>
+          <span data-design-text-token="mono-sm">[CLIENT-ISOLATED] · RAG BLOCKED</span>
+        </button>
+
+        <div class="inline-flex items-center gap-sm px-md py-xs rounded bg-surface border border-outline-variant">
+          <span class="material-symbols-outlined text-body-md text-success" aria-hidden="true">dns</span>
+          <div class="flex items-center gap-xs">
+            <span class="font-mono text-mono-sm text-on-surface" data-design-text-token="mono-sm">server726 / n8n</span>
+            <span class="font-mono text-mono-sm text-tertiary tabular-nums" data-design-text-token="mono-sm">4 QUEUED</span>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <!-- MAIN CONTENT: STAGE 05 SELF-IMPROVEMENT ARCHITECT -->
+    <main class="flex-1 p-2xl max-w-7xl w-full mx-auto flex flex-col gap-2xl">
+
+      <!-- Contextual Breadcrumb & Stage Header -->
+      <div class="flex flex-wrap items-center justify-between gap-lg pb-lg border-b border-outline-variant">
+        <div class="flex items-center gap-lg">
+          <a href="/spatialops_flight_deck/code.html" class="inline-flex items-center gap-xs px-md py-xs rounded bg-surface-container text-on-surface-variant border border-outline-variant font-label text-label-lg hover:border-primary hover:text-primary transition-colors duration-state-change ease-state-change">
+            <span class="material-symbols-outlined text-body-md" aria-hidden="true">arrow_back</span>
+            <span data-design-text-token="label-lg">Pipeline Rail</span>
+          </a>
+          <div class="flex items-center gap-sm">
+            <span class="font-headline text-headline-lg text-tertiary tabular-nums" data-design-text-token="headline-lg">05</span>
+            <h1 class="font-headline text-headline-lg text-on-surface" data-design-text-token="headline-lg">Self-Improvement Architect</h1>
+          </div>
+        </div>
+
+        <div class="flex items-center gap-md">
+          <span id="ship-status-badge" class="font-mono text-mono-sm px-md py-xs rounded bg-surface-container border border-outline-variant text-warning" data-design-text-token="mono-sm">RELEASE: UNFROZEN</span>
+        </div>
+      </div>
+
+      <!-- PRIORITY TRIAGE SUMMARY STRIP -->
+      <section aria-label="Priority Triage Summary" class="grid grid-cols-1 md:grid-cols-3 gap-lg items-stretch">
+        <article class="panel-elevation border border-secondary rounded-md p-lg flex flex-col justify-between gap-sm">
+          <div class="flex items-center justify-between">
+            <span class="font-mono text-mono-sm px-xs py-0.5 rounded bg-secondary-container text-on-secondary-container border border-secondary">PRIORITY 1</span>
+            <span class="font-mono text-mono-sm text-on-secondary-container tabular-nums">1 OPEN</span>
+          </div>
+          <span class="font-headline text-headline-md text-on-surface">Critical Gate Hardening</span>
+          <span class="font-body text-body-sm text-on-surface-variant">Must resolve or explicitly waive before Freeze v1.1.</span>
+        </article>
+
+        <article class="panel-elevation border border-outline-variant rounded-md p-lg flex flex-col justify-between gap-sm">
+          <div class="flex items-center justify-between">
+            <span class="font-mono text-mono-sm text-warning">PRIORITY 2</span>
+            <span class="font-mono text-mono-sm text-warning tabular-nums">2 QUEUED</span>
+          </div>
+          <span class="font-headline text-headline-md text-on-surface">Pipeline Efficiency</span>
+          <span class="font-body text-body-sm text-on-surface-variant">Scheduled for next n8n / Colab sprint cycle.</span>
+        </article>
+
+        <article class="panel-elevation border border-outline-variant rounded-md p-lg flex flex-col justify-between gap-sm">
+          <div class="flex items-center justify-between">
+            <span class="font-mono text-mono-sm text-tertiary">PRIORITY 3</span>
+            <span class="font-mono text-mono-sm text-tertiary tabular-nums">4 LOGGED</span>
+          </div>
+          <span class="font-headline text-headline-md text-on-surface">Telemetry &amp; Hygiene</span>
+          <span class="font-body text-body-sm text-on-surface-variant">Low-risk refinements archived to backlog.</span>
+        </article>
+      </section>
+
+      <!-- TWO-COLUMN WORKSPACE: TRIAGE QUEUE + FREEZE v1.x & SHIP -->
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-2xl items-stretch">
+
+        <!-- LEFT: PRIORITY 1 / 2 / 3 TRIAGE QUEUE -->
+        <section aria-label="Triage Queue" class="panel-elevation border border-outline-variant rounded-md p-xl flex flex-col gap-lg">
+          <header class="flex flex-wrap items-center justify-between gap-sm pb-md border-b border-outline-variant">
+            <h2 class="font-headline text-headline-md text-on-surface" data-design-text-token="headline-md">Triage Queue</h2>
+            <div class="flex items-center gap-xs">
+              <button type="button" data-filter="ALL" aria-pressed="true" class="triage-filter px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary font-mono text-mono-sm">ALL</button>
+              <button type="button" data-filter="P1" aria-pressed="false" class="triage-filter px-sm py-xs rounded bg-surface text-on-surface-variant border border-outline-variant font-mono text-mono-sm">P1</button>
+              <button type="button" data-filter="P2" aria-pressed="false" class="triage-filter px-sm py-xs rounded bg-surface text-on-surface-variant border border-outline-variant font-mono text-mono-sm">P2</button>
+              <button type="button" data-filter="P3" aria-pressed="false" class="triage-filter px-sm py-xs rounded bg-surface text-on-surface-variant border border-outline-variant font-mono text-mono-sm">P3</button>
+            </div>
+          </header>
+
+          <div class="flex flex-col gap-sm">
+            <div data-priority="P1" class="triage-item p-md rounded bg-surface border border-secondary flex items-center justify-between gap-md">
+              <div class="flex flex-col gap-xs">
+                <span class="font-label text-label-lg text-on-surface">Lock 03-M1 webhook retry idempotency on server726</span>
+                <span class="font-mono text-mono-sm text-on-surface-variant">Prevents duplicate quote-brake triggers on n8n replay</span>
+              </div>
+              <span class="font-mono text-mono-sm px-sm py-xs rounded bg-secondary-container text-on-secondary-container border border-secondary shrink-0">P1</span>
+            </div>
+
+            <div data-priority="P2" class="triage-item p-md rounded bg-surface border border-outline-variant flex items-center justify-between gap-md">
+              <div class="flex flex-col gap-xs">
+                <span class="font-label text-label-lg text-on-surface">Cache Typst 0.15.1 font-subsetting in Colab worker</span>
+                <span class="font-mono text-mono-sm text-on-surface-variant">Cuts 02c compile latency from 1.42s to ~0.65s</span>
+              </div>
+              <span class="font-mono text-mono-sm px-sm py-xs rounded bg-surface-container text-warning border border-warning shrink-0">P2</span>
+            </div>
+
+            <div data-priority="P2" class="triage-item p-md rounded bg-surface border border-outline-variant flex items-center justify-between gap-md">
+              <div class="flex flex-col gap-xs">
+                <span class="font-label text-label-lg text-on-surface">Auto-tag 02b Client Dossier checksums in 04 Catalog</span>
+                <span class="font-mono text-mono-sm text-on-surface-variant">Eliminates manual SHA-256 verification step</span>
+              </div>
+              <span class="font-mono text-mono-sm px-sm py-xs rounded bg-surface-container text-warning border border-warning shrink-0">P2</span>
+            </div>
+
+            <div data-priority="P3" class="triage-item p-md rounded bg-surface border border-outline-variant flex items-center justify-between gap-md">
+              <div class="flex flex-col gap-xs">
+                <span class="font-label text-label-lg text-on-surface">Compress 04 Drive Catalog manifest snapshots</span>
+                <span class="font-mono text-mono-sm text-on-surface-variant">Archive older v1.0 drafts after 30 days</span>
+              </div>
+              <span class="font-mono text-mono-sm px-sm py-xs rounded bg-surface-container text-tertiary border border-outline-variant shrink-0">P3</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- RIGHT: FREEZE v1.x & SHIP GATE -->
+        <section aria-label="Freeze and Ship Gate" class="panel-elevation border border-outline-variant rounded-md p-xl flex flex-col justify-between gap-lg">
+          <div class="flex flex-col gap-lg">
+            <header class="flex items-center justify-between pb-md border-b border-outline-variant">
+              <h2 class="font-headline text-headline-md text-on-surface" data-design-text-token="headline-md">Freeze v1.x &amp; Ship</h2>
+              <span class="font-mono text-mono-sm text-tertiary tabular-nums" data-design-text-token="mono-sm">RELEASE: v1.1</span>
+            </header>
+
+            <!-- Freeze Switch Row -->
+            <div class="p-lg rounded bg-surface border border-outline-variant flex items-center justify-between gap-md">
+              <div class="flex flex-col gap-xs">
+                <span class="font-label text-label-lg text-on-surface">Freeze v1.1 &amp; Ship Immutable Bundle</span>
+                <span class="font-body text-body-sm text-on-surface-variant">Locks all 6 stages, archives telemetry, and seals Drive Catalog v1.1.</span>
+              </div>
+              <button id="freeze-toggle" type="button" role="switch" aria-checked="false" aria-label="Freeze v1.1 and Ship" class="relative inline-flex items-center w-10 h-5 rounded-full bg-surface-container border border-outline-variant transition-colors duration-state-change ease-state-change shrink-0">
+                <span class="switch-thumb inline-block w-3.5 h-3.5 rounded-full bg-outline translate-x-0.5 transition-transform duration-state-change ease-state-change"></span>
+              </button>
+            </div>
+
+            <!-- Release Manifest -->
+            <pre class="p-md rounded bg-surface border border-outline-variant font-mono text-mono-sm text-tertiary overflow-x-auto leading-relaxed">{
+  &#34;matter_id&#34;: &#34;MAT-20261216-001&#34;,
+  &#34;release_tag&#34;: &#34;v1.1&#34;,
+  &#34;classification&#34;: &#34;CLIENT-ISOLATED&#34;,
+  &#34;qdrant_768d_leakage&#34;: 0,
+  &#34;triage_counts&#34;: { &#34;P1&#34;: 1, &#34;P2&#34;: 2, &#34;P3&#34;: 4 },
+  &#34;gmail_auto_send&#34;: false
+}</pre>
+          </div>
+
+          <footer class="pt-lg border-t border-outline-variant flex flex-wrap items-center justify-between gap-md">
+            <button type="button" data-component-id="button-secondary" data-component-type="button" data-component-variant="secondary" class="inline-flex items-center justify-center gap-sm px-lg py-sm rounded bg-surface-container text-on-secondary-container border border-secondary font-label text-label-lg hover:bg-secondary-container transition-colors duration-state-change ease-state-change">
+              <span data-design-text-token="label-lg">Hold Release / Resolve P1</span>
+            </button>
+            <button type="button" data-component-id="button-primary" data-component-type="button" data-component-variant="primary" class="flex-1 inline-flex items-center justify-center gap-sm px-lg py-sm rounded bg-primary text-on-primary border border-primary font-label text-label-lg hover:bg-on-primary-container transition-colors duration-state-change ease-state-change">
+              <span data-design-text-token="label-lg">Freeze v1.1 &amp; Ship</span>
+            </button>
+          </footer>
+        </section>
+
+      </div>
+    </main>
+  </div>
+
+  <script>
+    document.querySelectorAll('.triage-filter').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('.triage-filter').forEach(b => {
+          b.setAttribute('aria-pressed', 'false');
+          b.className = 'triage-filter px-sm py-xs rounded bg-surface text-on-surface-variant border border-outline-variant font-mono text-mono-sm';
+        });
+        btn.setAttribute('aria-pressed', 'true');
+        btn.className = 'triage-filter px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary font-mono text-mono-sm';
+
+        const filter = btn.dataset.filter;
+        document.querySelectorAll('.triage-item').forEach(item => {
+          item.hidden = filter !== 'ALL' && item.dataset.priority !== filter;
+        });
+      });
+    });
+
+    document.getElementById('freeze-toggle').addEventListener('click', function () {
+      const checked = this.getAttribute('aria-checked') === 'true';
+      const next = !checked;
+      this.setAttribute('aria-checked', String(next));
+      const thumb = this.querySelector('.switch-thumb');
+      const badge = document.getElementById('ship-status-badge');
+      if (next) {
+        this.classList.remove('bg-surface-container', 'border-outline-variant');
+        this.classList.add('bg-primary-container', 'border-primary');
+        thumb.classList.remove('bg-outline', 'translate-x-0.5');
+        thumb.classList.add('bg-primary', 'translate-x-5');
+        badge.textContent = 'RELEASE: FROZEN v1.1 · READY TO SHIP';
+        badge.className = 'font-mono text-mono-sm px-md py-xs rounded bg-primary-container border border-primary text-on-primary-container';
+      } else {
+        this.classList.add('bg-surface-container', 'border-outline-variant');
+        this.classList.remove('bg-primary-container', 'border-primary');
+        thumb.classList.add('bg-outline', 'translate-x-0.5');
+        thumb.classList.remove('bg-primary', 'translate-x-5');
+        badge.textContent = 'RELEASE: UNFROZEN';
+        badge.className = 'font-mono text-mono-sm px-md py-xs rounded bg-surface-container border border-outline-variant text-warning';
+      }
+    });
+  </script>
+
+
+  <script src="/assets/flightdeck-nav.js?v=2"></script>
+</body></html>
