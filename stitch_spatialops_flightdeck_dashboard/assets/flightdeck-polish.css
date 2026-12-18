@@ -47,3 +47,34 @@ pre {
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }
+
+/* SpatialOps, LLC Brand Compass & HUD Animations */
+@keyframes fd-compass-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@keyframes fd-hud-pulse {
+  0%, 100% { filter: drop-shadow(0 0 4px rgba(0, 242, 255, 0.35)); }
+  50% { filter: drop-shadow(0 0 10px rgba(0, 242, 255, 0.75)); }
+}
+
+.fd-brand-compass {
+  width: 28px;
+  height: 28px;
+  object-fit: contain;
+  border-radius: 9999px;
+  animation: fd-compass-spin 48s linear infinite, fd-hud-pulse 4s ease-in-out infinite;
+  transition: transform 200ms ease-out, filter 200ms ease-out;
+}
+
+.fd-brand-lockup:hover .fd-brand-compass {
+  animation-duration: 8s, 2s;
+  filter: drop-shadow(0 0 12px rgba(0, 242, 255, 0.95));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fd-brand-compass {
+    animation: none;
+  }
+}

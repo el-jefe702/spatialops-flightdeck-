@@ -204,8 +204,15 @@
       const brandContainer = brandIcon.closest('div.flex.items-center.gap-sm');
       if (brandContainer && !brandContainer.dataset.wiredBrand) {
         brandContainer.dataset.wiredBrand = 'true';
-        brandContainer.classList.add('cursor-pointer');
+        brandContainer.classList.add('cursor-pointer', 'fd-brand-lockup');
         brandContainer.title = 'Return to SpatialOps Pipeline Rail';
+        const emblem = document.createElement('img');
+        emblem.src = '/assets/brand/spatialops-compass-icon.png';
+        emblem.alt = 'SpatialOps, LLC';
+        emblem.className = 'fd-brand-compass';
+        emblem.width = 28;
+        emblem.height = 28;
+        brandIcon.replaceWith(emblem);
         brandContainer.addEventListener('click', function () {
           if (!window.location.pathname.includes('spatialops_flight_deck')) {
             navigateTo(STAGE_ROUTES.rail);
