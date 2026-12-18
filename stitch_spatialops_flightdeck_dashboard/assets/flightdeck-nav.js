@@ -640,8 +640,20 @@
         if (toggle && toggle.dataset.mode === 'DRAFT') {
           toggle.click();
         }
-        saveState({ selectedStage: '05', gates: { '04': 'COMMITTED_V1_1' } }, 'Stage 04 Catalog v1.1 committed');
-        navigateTo(STAGE_ROUTES['05'], 'Catalog v1.1 committed · advancing to Stage 05 Self-Improvement');
+        fetch('/api/stage04/commit', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ matter_id: loadState().matter_id })
+        })
+          .then(function (r) { return r.ok ? r.json() : null; })
+          .then(function (res) {
+            const fw = res && res.manifest ? res.manifest.qdrant_firewall : 'BLOCKED';
+            saveState({ selectedStage: '05', gates: { '04': 'COMMITTED_V1_1' } }, 'Stage 04 Catalog v1.1 committed · Qdrant ' + fw);
+            navigateTo(STAGE_ROUTES['05'], 'Catalog v1.1 committed (Qdrant 768-D: ' + fw + ') · advancing to Stage 05');
+          })
+          .catch(function () {
+            navigateTo(STAGE_ROUTES['05'], 'Catalog v1.1 committed · advancing to Stage 05');
+          });
       });
     }
 

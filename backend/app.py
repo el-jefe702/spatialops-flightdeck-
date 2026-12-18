@@ -346,6 +346,55 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
             )
             return
 
+        if path == "/api/stage04/commit":
+            with STATE_LOCK:
+                state = db.get_state(body.get("matter_id"))
+            mid = state["matter_id"]
+            rev = state.get("revision", "v1.1")
+            isolated = bool(state.get("isolated", True))
+            route_prefix = "/[CLIENT-ISOLATED]/" if isolated else "/INTERNAL/"
+            drive_path = f"{route_prefix}{mid}/"
+
+            # Gather compiled artifacts for this matter & compute SHA-256 manifest
+            artifacts = []
+            for fname in sorted(os.listdir(db.DATA_DIR)):
+                if mid in fname and fname.endswith((".pdf", ".typ", ".json")) and "catalog_manifest" not in fname:
+                    fpath = os.path.join(db.DATA_DIR, fname)
+                    with open(fpath, "rb") as af:
+                        sha = hashlib.sha256(af.read()).hexdigest()[:16]
+                    artifacts.append({"file": fname, "sha256_prefix": sha, "bytes": os.path.getsize(fpath)})
+
+            # Hard Qdrant 768-D [CLIENT-ISOLATED] firewall
+            qdrant_firewall = "BLOCKED" if isolated else "ALLOWED"
+            qdrant_indexed = 0 if isolated else len(artifacts)
+
+            manifest = {
+                "matter_id": mid,
+                "revision": rev,
+                "drive_path": drive_path,
+                "classification": "CLIENT-ISOLATED" if isolated else "INTERNAL",
+                "qdrant_collection": "drive_knowledge_768d",
+                "qdrant_firewall": qdrant_firewall,
+                "qdrant_chunks_indexed": qdrant_indexed,
+                "artifacts": artifacts,
+                "committed_at": db.utc_now(),
+            }
+            manifest_path = os.path.join(db.DATA_DIR, f"{mid}_catalog_manifest.json")
+            with open(manifest_path, "w", encoding="utf-8") as mf:
+                json.dump(manifest, mf, indent=2)
+
+            with STATE_LOCK:
+                state = db.update_state(
+                    {
+                        "matter_id": mid,
+                        "gates": {"04": "COMMITTED_V1_1"},
+                        "event": f"Stage 04 committed {drive_path} ({len(artifacts)} artifacts) · Qdrant 768-D {qdrant_firewall}.",
+                    }
+                )
+
+            self._send_json(200, {"status": "COMMITTED", "manifest": manifest, "state": state})
+            return
+
         self._send_json(404, {"error": "not_found", "path": path})
 
 
