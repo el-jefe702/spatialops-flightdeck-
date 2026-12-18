@@ -20,6 +20,7 @@ sys.path.insert(0, SCRIPT_DIR)
 sys.path.insert(0, os.path.join(PROJECT_DIR, "scripts"))
 
 import db  # noqa: E402
+import integrations  # noqa: E402
 import recursive_self_improve as rsi  # noqa: E402
 
 STATE_LOCK = threading.Lock()
@@ -334,6 +335,8 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
                     }
                 )
 
+            gmail_result = integrations.create_gmail_draft(draft_payload, pdf_path)
+
             self._send_json(
                 200,
                 {
@@ -341,6 +344,7 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
                     "invoice_pdf": f"{inv_name}.pdf",
                     "pdf_bytes": pdf_bytes,
                     "draft": draft_payload,
+                    "gmail": gmail_result,
                     "state": state,
                 },
             )
@@ -392,7 +396,10 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
                     }
                 )
 
-            self._send_json(200, {"status": "COMMITTED", "manifest": manifest, "state": state})
+            drive_result = integrations.sync_drive_catalog(manifest, manifest_path)
+            qdrant_result = integrations.push_qdrant_768d(manifest)
+
+            self._send_json(200, {"status": "COMMITTED", "manifest": manifest, "drive": drive_result, "qdrant": qdrant_result, "state": state})
             return
 
         self._send_json(404, {"error": "not_found", "path": path})
