@@ -99,6 +99,48 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
             self._send_json(200, status, send_body=send_body)
             return
 
+        if path == "/api/stage05/bundle":
+            import io
+            import zipfile
+            with STATE_LOCK:
+                state = db.get_state(matter_id)
+            mid = state["matter_id"]
+            rev = state.get("revision", "v1.1")
+            buf = io.BytesIO()
+            included = []
+            with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+                if os.path.exists(db.DATA_DIR):
+                    for fname in sorted(os.listdir(db.DATA_DIR)):
+                        if mid in fname and fname.endswith((".pdf", ".typ", ".json")):
+                            fpath = os.path.join(db.DATA_DIR, fname)
+                            zf.write(fpath, arcname=fname)
+                            included.append(fname)
+                zf.writestr(
+                    "release_bundle_manifest.json",
+                    json.dumps(
+                        {
+                            "matter_id": mid,
+                            "revision": rev,
+                            "entity": state.get("entity"),
+                            "classification": "CLIENT-ISOLATED" if state.get("isolated") else "INTERNAL",
+                            "frozen_release": bool(state.get("frozenRelease")),
+                            "files": included,
+                            "generated_at": db.utc_now(),
+                        },
+                        indent=2,
+                    ),
+                )
+            raw = buf.getvalue()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/zip")
+            self.send_header("Content-Disposition", f'attachment; filename="{mid}_release_bundle_{rev}.zip"')
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            if send_body:
+                self.wfile.write(raw)
+            return
+
         self._send_json(404, {"error": "not_found", "path": path}, send_body=send_body)
 
     def do_POST(self) -> None:

@@ -694,6 +694,17 @@
           window.location.href = STAGE_ROUTES.rail;
         }, 900);
       });
+
+      const shipFooter = document.querySelector('section[aria-label="Freeze and Ship Gate"] footer');
+      if (shipFooter && !document.getElementById('fd-download-bundle-btn')) {
+        const dlBtn = document.createElement('a');
+        dlBtn.id = 'fd-download-bundle-btn';
+        const mid = loadState().matter_id || 'MAT-20261216-001';
+        dlBtn.href = '/api/stage05/bundle?matter_id=' + encodeURIComponent(mid);
+        dlBtn.className = 'inline-flex items-center justify-center gap-xs px-md py-sm rounded bg-surface-container text-tertiary border border-tertiary font-label text-label-lg hover:bg-tertiary-container cursor-pointer transition-colors duration-state-change ease-state-change';
+        dlBtn.innerHTML = '<span class="material-symbols-outlined text-body-md" aria-hidden="true">download</span><span>Release .zip</span>';
+        shipFooter.appendChild(dlBtn);
+      }
     }
   }
 
