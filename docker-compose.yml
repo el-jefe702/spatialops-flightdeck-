@@ -9,6 +9,7 @@ services:
     environment:
       - RSI_DAEMON_ENABLED=${RSI_DAEMON_ENABLED:-true}
       - RSI_INTERVAL_SECONDS=${RSI_INTERVAL_SECONDS:-120}
+      - N8N_PUSH_WEBHOOK_URL=${N8N_PUSH_WEBHOOK_URL:-}
     volumes:
       - ./data:/app/data
     restart: unless-stopped
@@ -27,3 +28,4 @@ services:
       spatialops-flightdeck:
         condition: service_healthy
     restart: unless-stopped
+
