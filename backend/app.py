@@ -119,6 +119,21 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
 
         if path == "/api/state":
             with STATE_LOCK:
+                current = db.get_state(body.get("matter_id"))
+                target_stage = body.get("selectedStage")
+                incoming_gates = body.get("gates") if isinstance(body.get("gates"), dict) else {}
+                m1_verdict = incoming_gates.get("03-m1", current.get("gates", {}).get("03-m1"))
+                pilot_zero = bool(body.get("pilot_zero", False))
+                if target_stage == "02" and m1_verdict != "APPROVED" and not pilot_zero:
+                    self._send_json(
+                        409,
+                        {
+                            "error": "QUOTE_BRAKE_ENGAGED",
+                            "message": "03-M1 Commercial Quote Gate must be APPROVED (or PILOT-ZERO signed off) before Stage 02 execution.",
+                            "current_03_m1": m1_verdict,
+                        },
+                    )
+                    return
                 state = db.update_state(body)
             self._send_json(200, state)
             return
