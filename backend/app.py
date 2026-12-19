@@ -1611,9 +1611,9 @@ if (render_mode == "3d_assembly") {{
 
             kpi_block = (
                 "#kpi_grid((\n"
-                f'  (label: "FULL CUSTOM VALUE", value: "\\${full_val:,.2f}", note: "Baseline scope valuation"),\n'
-                f'  (label: "TIER / CREDIT", value: "-\\${credit_val:,.2f}", note: {typst_str(tier)}),\n'
-                f'  (label: "NET LOCKED QUOTE", value: "\\${quote_val:,.2f}", note: "Commercial parity locked"),\n'
+                f'  (label: "FULL CUSTOM VALUE", value: "${full_val:,.2f}", note: "Baseline scope valuation"),\n'
+                f'  (label: "TIER / CREDIT", value: "-${credit_val:,.2f}", note: {typst_str(tier)}),\n'
+                f'  (label: "NET LOCKED QUOTE", value: "${quote_val:,.2f}", note: "Commercial parity locked"),\n'
                 f'  (label: "QA & FIREWALL", value: "PASS", note: {typst_str(classification)}),\n'
                 "))\n"
             )
@@ -1649,11 +1649,11 @@ if (render_mode == "3d_assembly") {{
                 bom_block += bom_table_markup
             else:
                 fallback_rows = [
-                    f'("Full Custom Value", "Subtotal", "-", "-", "\\${full_val:,.2f}",)',
+                    f'("Full Custom Value", "Subtotal", "-", "-", "${full_val:,.2f}",)',
                 ]
                 if credit_val > 0:
-                    fallback_rows.append(f'({typst_str(f"Courtesy / Tier Credit ({tier})")}, "Credit", "-", "-", "-\\${credit_val:,.2f}",)')
-                fallback_rows.append(f'("Net Locked Quote Total", "TOTAL", "-", "-", "\\${quote_val:,.2f}",)')
+                    fallback_rows.append(f'({typst_str(f"Courtesy / Tier Credit ({tier})")}, "Credit", "-", "-", "-${credit_val:,.2f}",)')
+                fallback_rows.append(f'("Net Locked Quote Total", "TOTAL", "-", "-", "${quote_val:,.2f}",)')
                 bom_block += (
                     "#brand_table(\n"
                     "  columns: (1fr, 74pt, 56pt, 68pt, 74pt),\n"
@@ -1800,11 +1800,11 @@ if (render_mode == "3d_assembly") {{
                     bom_table_markup = csv_bom_to_typst_table(strip_forbidden_markers(bf.read()))
             if not bom_table_markup:
                 inv_rows = [
-                    f'({typst_str(f"Project Execution — {project_line}")}, "Services", "1 lot", "\\${full_val:,.2f}", "\\${full_val:,.2f}",)',
+                    f'({typst_str(f"Project Execution — {project_line}")}, "Services", "1 lot", "${full_val:,.2f}", "${full_val:,.2f}",)',
                 ]
                 if credit_val > 0:
-                    inv_rows.append(f'({typst_str(f"Courtesy / Tier Credit ({tier})")}, "Credit", "-", "-", "-\\${credit_val:,.2f}",)')
-                inv_rows.append(f'("Net Amount Due", "TOTAL", "-", "-", "\\${amount:,.2f}",)')
+                    inv_rows.append(f'({typst_str(f"Courtesy / Tier Credit ({tier})")}, "Credit", "-", "-", "-${credit_val:,.2f}",)')
+                inv_rows.append(f'("Net Amount Due", "TOTAL", "-", "-", "${amount:,.2f}",)')
                 bom_table_markup = (
                     "#brand_table(\n"
                     "  columns: (1fr, 74pt, 56pt, 68pt, 74pt),\n"
@@ -1833,9 +1833,9 @@ if (render_mode == "3d_assembly") {{
                 f'  callout_box("PROJECT & SCOPE", {typst_str(project_line + (f" — {summary[:220]}" if summary else ""))}),\n'
                 ')\n\n'
                 "#kpi_grid((\n"
-                f'  (label: "FULL CUSTOM VALUE", value: "\\${full_val:,.2f}", note: "Pre-credit baseline"),\n'
-                f'  (label: "TIER / COURTESY CREDIT", value: "-\\${credit_val:,.2f}", note: {typst_str(tier)}),\n'
-                f'  (label: "NET AMOUNT DUE", value: "\\${amount:,.2f}", note: "Draft staged — manual send"),\n'
+                f'  (label: "FULL CUSTOM VALUE", value: "${full_val:,.2f}", note: "Pre-credit baseline"),\n'
+                f'  (label: "TIER / COURTESY CREDIT", value: "-${credit_val:,.2f}", note: {typst_str(tier)}),\n'
+                f'  (label: "NET AMOUNT DUE", value: "${amount:,.2f}", note: "Draft staged — manual send"),\n'
                 "))\n\n"
                 '#section_bar("01", "Itemized Value & Commercial Summary")\n'
                 f'{bom_table_markup}\n'

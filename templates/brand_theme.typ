@@ -33,7 +33,7 @@
 #let brand_page_setup(doc_code: "", classification: "CLIENT-ISOLATED", rev: "v1.1", body) = {
   set page(
     paper: "us-letter",
-    margin: (top: 0.72in, bottom: 0.78in, left: 0.65in, right: 0.65in),
+    margin: (top: 0.56in, bottom: 0.64in, left: 0.62in, right: 0.62in),
     header-ascent: 28%,
     footer-descent: 28%,
     header: context {
@@ -114,7 +114,7 @@
     width: 100%,
     fill: brand_bg,
     radius: 6pt,
-    inset: 16pt,
+    inset: 13pt,
     stroke: (bottom: 3pt + brand_rule, rest: 0.75pt + brand_panel),
     breakable: false,
   )[
@@ -155,9 +155,9 @@
         ]
       ],
     )
-    #v(10pt)
-    #line(length: 100%, stroke: 0.5pt + brand_panel)
     #v(7pt)
+    #line(length: 100%, stroke: 0.5pt + brand_panel)
+    #v(5pt)
     #stack(
       dir: ltr,
       spacing: 6pt,
@@ -167,13 +167,13 @@
       meta_pill("ISSUER", upper(brand_entity.replace("_", "-"))),
     )
   ]
-  v(10pt)
+  v(7pt)
 }
 
 #let doc_header(title, subtitle: "") = doc_masthead("DOCUMENT", title, subtitle: subtitle)
 
 #let section_bar(num, heading_text) = {
-  v(10pt)
+  v(7pt)
   block(width: 100%, breakable: false, sticky: true)[
     #grid(
       columns: (3.5pt, 1fr),
@@ -186,10 +186,10 @@
         #text(font: heading_stack, size: 12pt, weight: "bold", fill: brand_panel)[#heading_text]
       ],
     )
-    #v(3pt)
+    #v(2.5pt)
     #line(length: 100%, stroke: 0.6pt + border_subtle)
   ]
-  v(5pt)
+  v(3.5pt)
 }
 
 #let kpi_grid(cards) = {
@@ -210,7 +210,7 @@
       )[
         #text(font: mono_stack, size: 6.4pt, weight: "bold", fill: text_secondary, tracking: 0.05em)[#c.label]
         #v(3pt)
-        #text(font: heading_stack, size: 13pt, weight: "bold", fill: val_color)[#c.value]
+        #text(font: body_stack, size: 13pt, weight: "bold", fill: val_color)[#c.value]
         #if note != "" [
           #v(1.5pt)
           #text(font: body_stack, size: 7pt, fill: text_secondary)[#note]
@@ -232,7 +232,7 @@
       left: none,
       right: none,
     ),
-    inset: (x: 7pt, y: 5.5pt),
+    inset: (x: 7pt, y: 4.4pt),
     fill: (x, y) => {
       if y == 0 { brand_panel }
       else if total_row_idx >= 0 and y == total_row_idx + 1 { surface_tint }
@@ -260,7 +260,7 @@
     fill: surface_light,
     stroke: (left: 3pt + brand_accent, rest: 0.5pt + border_subtle),
     radius: (right: 4pt, left: 1pt),
-    inset: (x: 10pt, y: 8pt),
+    inset: (x: 9pt, y: 6.5pt),
     breakable: true,
   )[
     #if title != "" [
@@ -269,5 +269,5 @@
     ]
     #text(font: body_stack, size: 9pt, fill: brand_text)[#body_content]
   ]
-  v(4pt)
+  v(3pt)
 }
