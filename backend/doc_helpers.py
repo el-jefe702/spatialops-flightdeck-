@@ -1,0 +1,231 @@
+"""Pure file-path, Typst escaping, Markdown/CSV rendering & discovery helpers."""
+from __future__ import annotations
+import csv, datetime as dt, io, json, os, re
+from typing import Any, Dict, List
+import db
+
+EDITABLE_EXTS = {".md", ".csv", ".scad", ".svg", ".txt", ".json", ".typ", ".py", ".xml", ".yaml", ".yml"}
+
+def safe_slug(val: str) -> str:
+    return re.sub(r"[^A-Za-z0-9._\-]", "_", (val or "").strip()).strip("._") or "MATTER"
+
+
+def safe_slug_filename(name: str) -> str:
+    base = os.path.basename((name or "").strip())
+    if not base or base in (".", ".."):
+        return ""
+    stem, ext = os.path.splitext(base)
+    clean_stem = re.sub(r"[^A-Za-z0-9._\-]", "_", stem).strip("._") or "file"
+    clean_ext = re.sub(r"[^A-Za-z0-9.]", "", ext.lower())[:12]
+    return f"{clean_stem}{clean_ext}"
+
+
+def matter_dir(matter_id: str) -> str:
+    d = os.path.join(db.DATA_DIR, safe_slug(matter_id))
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def list_matter_files(matter_id: str) -> List[Dict[str, Any]]:
+    slug = safe_slug(matter_id)
+    results: List[Dict[str, Any]] = []
+    seen = set()
+
+    mdir = os.path.join(db.DATA_DIR, slug)
+    if os.path.isdir(mdir):
+        for fname in sorted(os.listdir(mdir)):
+            fpath = os.path.join(mdir, fname)
+            if not os.path.isfile(fpath):
+                continue
+            ext = os.path.splitext(fname)[1].lower()
+            if ext in (".db", ".db-wal", ".db-shm"):
+                continue
+            st = os.stat(fpath)
+            mtime = dt.datetime.fromtimestamp(st.st_mtime, tz=dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            results.append(
+                {
+                    "name": fname,
+                    "scope": "workspace",
+                    "bytes": st.st_size,
+                    "updated_at": mtime,
+                    "editable": ext in EDITABLE_EXTS,
+                }
+            )
+            seen.add(fname)
+
+    if os.path.isdir(db.DATA_DIR):
+        for fname in sorted(os.listdir(db.DATA_DIR)):
+            if fname in seen:
+                continue
+            fpath = os.path.join(db.DATA_DIR, fname)
+            if not os.path.isfile(fpath):
+                continue
+            ext = os.path.splitext(fname)[1].lower()
+            if ext in (".db", ".db-wal", ".db-shm"):
+                continue
+            if matter_id in fname or slug in fname:
+                st = os.stat(fpath)
+                mtime = dt.datetime.fromtimestamp(st.st_mtime, tz=dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                results.append(
+                    {
+                        "name": fname,
+                        "scope": "root",
+                        "bytes": st.st_size,
+                        "updated_at": mtime,
+                        "editable": ext in EDITABLE_EXTS,
+                    }
+                )
+    return results
+
+
+def typst_escape(text: str) -> str:
+    s = str(text or "")
+    s = s.replace("\\", "\\\\")
+    for ch in ("#", "$", "@", "<", ">", "*", "_", "[", "]", "`"):
+        s = s.replace(ch, f"\\{ch}")
+    return s
+
+
+def typst_str(text: str) -> str:
+    """Return a safely quoted Typst string literal."""
+    s = str(text or "").replace("\\", "\\\\").replace('"', '\\"').replace("\r", " ").replace("\n", " ")
+    return f'"{s}"'
+
+
+def _inline_md_to_typst(line: str) -> str:
+    """Convert basic inline Markdown (**bold**, `code`) to Typst while escaping literals."""
+    parts = re.split(r"(\*\*[^*]+\*\*|`[^`]+`)", line)
+    out: List[str] = []
+    for part in parts:
+        if part.startswith("**") and part.endswith("**") and len(part) > 4:
+            out.append(f"*{typst_escape(part[2:-2])}*")
+        elif part.startswith("`") and part.endswith("`") and len(part) > 2:
+            inner = part[1:-1].replace("\\", "\\\\").replace('"', '\\"')
+            out.append(f'#raw("{inner}")')
+        else:
+            out.append(typst_escape(part))
+    return "".join(out)
+
+
+def md_to_typst(md_text: str, drop_h1: bool = True) -> str:
+    """Convert Markdown spec text into clean, styled Typst markup without raw fences."""
+    lines = str(md_text or "").splitlines()
+    out: List[str] = []
+    skipped_h1 = False
+    for raw_line in lines:
+        s = raw_line.strip()
+        if not s:
+            out.append("")
+            continue
+        if drop_h1 and not skipped_h1 and s.startswith("# ") and not s.startswith("## "):
+            skipped_h1 = True
+            continue
+        if s.startswith("### "):
+            out.append(f"#v(4pt)\n#text(font: heading_stack, size: 9.5pt, weight: \"bold\", fill: brand_panel)[{_inline_md_to_typst(s[4:].strip())}]\n")
+        elif s.startswith("## "):
+            out.append(f"#v(6pt)\n#text(font: heading_stack, size: 10.5pt, weight: \"bold\", fill: brand_panel)[{_inline_md_to_typst(s[3:].strip())}]\n#line(length: 100%, stroke: 0.4pt + border_subtle)\n")
+        elif s.startswith("# "):
+            out.append(f"#v(6pt)\n#text(font: heading_stack, size: 11pt, weight: \"bold\", fill: brand_panel)[{_inline_md_to_typst(s[2:].strip())}]\n")
+        elif re.match(r"^[-*]\s+", s):
+            indent = "  " if raw_line.startswith(("  ", "\t")) else ""
+            out.append(f"{indent}- {_inline_md_to_typst(re.sub(r'^[-*]\\s+', '', s))}")
+        elif re.match(r"^\d+\.\s+", s):
+            m_num = re.match(r"^(\d+)\.\s+(.*)$", s)
+            if m_num:
+                out.append(f"+ {_inline_md_to_typst(m_num.group(2))}")
+        else:
+            out.append(_inline_md_to_typst(s))
+    return "\n".join(out).strip()
+
+
+def csv_bom_to_typst_table(csv_text: str) -> str:
+    """Parse BOM CSV text into a styled 5-column Typst brand_table."""
+    parsed = [r for r in csv.reader(io.StringIO(str(csv_text or ""))) if any(c.strip() for c in r)]
+    if len(parsed) < 2:
+        return ""
+    headers = [c.strip() for c in parsed[0]]
+    col_count = len(headers)
+    if col_count == 5:
+        cols = "(1fr, 74pt, 56pt, 68pt, 74pt)"
+        aligns = "(left, left, right, right, right)"
+    else:
+        cols = f"({', '.join(['1fr'] * col_count)})"
+        aligns = f"({', '.join(['left'] * col_count)})"
+    header_items = ", ".join(typst_str(h) for h in headers)
+    row_items: List[str] = []
+    total_idx = -1
+    for idx, row in enumerate(parsed[1:]):
+        padded = [c.strip() for c in row[:col_count]] + [""] * max(0, col_count - len(row))
+        if col_count >= 2 and padded[1].upper() == "TOTAL":
+            total_idx = idx
+        row_items.append("(" + ", ".join(typst_str(c) for c in padded) + ",)")
+    return (
+        f"#brand_table(\n"
+        f"  columns: {cols},\n"
+        f"  aligns: {aligns},\n"
+        f"  headers: ({header_items},),\n"
+        f"  total_row_idx: {total_idx},\n"
+        f"  rows: (\n    " + ",\n    ".join(row_items) + ",\n  ),\n"
+        f")\n"
+    )
+
+
+def strip_forbidden_markers(text: str) -> str:
+    out = str(text or "")
+    for marker in ("TODO", "PLACEHOLDER", "/content/drive/"):
+        out = out.replace(marker, "")
+    return out
+
+
+def parse_discovery(state: Dict[str, Any]) -> Dict[str, Any]:
+    raw = state.get("discovery_json") or ""
+    if isinstance(raw, dict):
+        return raw
+    if isinstance(raw, str) and raw.strip():
+        try:
+            obj = json.loads(raw)
+            if isinstance(obj, dict):
+                return obj
+        except Exception as _exc:
+            print(f"[flightdeck-api] non-fatal: {_exc}", flush=True)
+    return {"questions": [], "voice_prompt": "", "notes": ""}
+
+
+def fallback_discovery_questions(entity: str, brief: str) -> List[Dict[str, str]]:
+    bl = (brief or "").lower()
+    if entity == "SLCreations":
+        if "tree" in bl or "jewelry" in bl or "stand" in bl:
+            return [
+                {"id": "SPEC-01", "question": "Fabrication method, primary stock material & thickness?", "answer": "Laser-cut 1/8\" (3.175mm) walnut plywood + clear acrylic accents (kerf 0.12mm)"},
+                {"id": "SPEC-02", "question": "Overall height, base dish diameter & footprint?", "answer": "240mm tall, 130mm diameter ring-dish base, 3-tier interlocking slot-fit trunk"},
+                {"id": "SPEC-03", "question": "Jewelry capacity & functional features (hooks, earring holes, tray)?", "answer": "12 necklace/bracelet branch tips, 16 earring holes, recessed ring/stud base tray"},
+                {"id": "SPEC-04", "question": "Surface finish, hardware & custom engraving text?", "answer": "220-grit sanded + matte beeswax oil, felt bottom pads, custom script engraving on base rim"},
+            ]
+        return [
+            {"id": "SPEC-01", "question": "Fabrication method, primary material & nominal thickness?", "answer": "Laser-cut or CNC hardwood / acrylic (3.175mm or 6.35mm stock)"},
+            {"id": "SPEC-02", "question": "Overall outer dimensions (W x D x H in mm) & fit tolerances?", "answer": "150mm x 150mm x 120mm, slot-fit tolerance +0.00 / -0.12mm kerf comp"},
+            {"id": "SPEC-03", "question": "Key functional features, mounting points & hardware?", "answer": "Interlocking tabs, non-slip felt pads, removable assembly for flat-pack"},
+            {"id": "SPEC-04", "question": "Surface finish, edge treatment & personalization?", "answer": "Lightly chamfered edges, matte clear coat, optional engraved monogram"},
+        ]
+    if entity in ("FieldIT", "FieldIT-WhiteLabel"):
+        return [
+            {"id": "SPEC-01", "question": "Site location, rack/closet access & maintenance window?", "answer": "On-site telecom closet; off-hours cutover window with rollback plan"},
+            {"id": "SPEC-02", "question": "Exact hardware inventory, cabling length & VLAN/IP plan?", "answer": "Cat6A patch cables, PoE+ switch verification, labeled drops"},
+            {"id": "SPEC-03", "question": "Power, UPS backup & thermal/airflow constraints?", "answer": "Confirm UPS load headroom and rear exhaust clearance"},
+            {"id": "SPEC-04", "question": "Acceptance test criteria & handoff documentation?", "answer": "Link/throughput test, labeled port map, sign-off photo log"},
+        ]
+    if entity == "Defiant Fungi":
+        return [
+            {"id": "SPEC-01", "question": "Species/strain, batch size & target vessel format?", "answer": "Gourmet culinary batch; standardized filter-patch fruiting blocks"},
+            {"id": "SPEC-02", "question": "Substrate mix, hydration target & sterilization cycle?", "answer": "Hardwood pellet/bran blend, 60-62% hydration, validated cycle log"},
+            {"id": "SPEC-03", "question": "Incubation & fruiting environment setpoints?", "answer": "Clean flow-hood inoculation, logged temp/RH/CO2 window"},
+            {"id": "SPEC-04", "question": "Packaging, labeling & lot traceability fields?", "answer": "Batch date, lot code, storage/handling care card"},
+        ]
+    return [
+        {"id": "SPEC-01", "question": "Core system inputs, outputs & runtime environment?", "answer": "Containerized service with SQLite WAL persistence and REST JSON API"},
+        {"id": "SPEC-02", "question": "Key tolerances, latency targets & failure/retry guardrails?", "answer": "Deterministic idempotent retries, graceful offline fallback"},
+        {"id": "SPEC-03", "question": "Data isolation & security boundary requirements?", "answer": "[CLIENT-ISOLATED] firewall enforced; zero shared vector leakage"},
+        {"id": "SPEC-04", "question": "Final deliverables & verification gate criteria?", "answer": "Spec doc, BOM/cost matrix, parametric CAD/code artifacts, smoke-tested PDF"},
+    ]
+
+
