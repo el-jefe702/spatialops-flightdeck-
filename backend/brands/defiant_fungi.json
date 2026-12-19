@@ -1,9 +1,11 @@
 {
-  "entity": "defiant_fungi",
-  "display_name": "Defiant Fungi",
-  "logo_path": "",
-  "primary": "#22C55E",
-  "background": "#0B0A10",
-  "accent": "#1F2937",
-  "text": "#0F172A"
+    "entity":  "defiant_fungi",
+    "display_name":  "Defiant Fungi",
+    "logo_path":  "/usr/share/nginx/html/assets/brand/defiant-fungi-logo.png",
+    "primary":  "#1C3A2A",
+    "background":  "#0B0B0B",
+    "accent":  "#E06A26",
+    "text":  "#EDE5CF",
+    "secondary":  "#10241A",
+    "muted":  "#B7A88E"
 }
