@@ -193,6 +193,15 @@ def parse_discovery(state: Dict[str, Any]) -> Dict[str, Any]:
 
 def fallback_discovery_questions(entity: str, brief: str) -> List[Dict[str, str]]:
     bl = (brief or "").lower()
+    if any(k in bl for k in ("esp32", "touchscreen", "7\"", "7-inch", "7in", "intercom", "display", "mipi", "enclosure", "hud")):
+        is_7in = any(k in bl for k in ("7\"", "7-inch", "7in", "7 inch"))
+        env = "210mm x 145mm x 52mm angled desk console (7\" panel opening ~165 x 100mm)" if is_7in else "180mm x 125mm x 48mm electronics enclosure (verify PCB + screen datasheet)"
+        return [
+            {"id": "SPEC-01", "question": "Core electronics, display size & mounting hardware?", "answer": "ESP32-P4 mainboard, MIPI-DSI touchscreen, M3 brass heat-set inserts, rear service plate" if is_7in else "Main PCB + display module, M3 brass heat-set inserts, removable rear access plate"},
+            {"id": "SPEC-02", "question": "Outer enclosure envelope (W x D x H in mm) & bezel clearance?", "answer": env},
+            {"id": "SPEC-03", "question": "I/O cutouts, audio/intercom ports & thermal venting?", "answer": "Front speaker grille + mic pinhole, rear USB-C power/data, GPIO/expansion slot, passive cooling louvers"},
+            {"id": "SPEC-04", "question": "Material, fabrication method & surface finish?", "answer": "3D-printed PETG/ASA (3.0mm wall) or CNC aluminum; matte bead-blasted/textured finish, chamfered bezel"},
+        ]
     if entity == "SLCreations":
         if "tree" in bl or "jewelry" in bl or "stand" in bl:
             return [

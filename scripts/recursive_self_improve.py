@@ -374,7 +374,24 @@ def audit_inner_quality() -> Dict[str, Any]:
             })
 
     # Index post-mortem lessons & catch generic CAD box fallbacks on non-enclosure matters
-    lessons_files = sorted(glob.glob(os.path.join(DATA_DIR, "*", "*_Lessons_*.md")))
+    lessons_files = sorted(
+        glob.glob(os.path.join(DATA_DIR, "*", "*_Lessons_*.md"))
+        + glob.glob(os.path.join(DATA_DIR, "lessons", "Lessons_*.md"))
+    )
+    failed_hard_count = 0
+    for lf in lessons_files:
+        try:
+            with open(lf, "r", encoding="utf-8", errors="replace") as lfh:
+                ltxt = lfh.read(2000)
+        except Exception:
+            continue
+        if "FAILED_HARD" in ltxt:
+            failed_hard_count += 1
+            flares.append({
+                "kind": "FAILED_HARD_LESSON",
+                "file": os.path.relpath(lf, PROJECT_DIR).replace("\\", "/"),
+                "msg": f"{os.path.basename(lf)} flagged FAILED_HARD — review post-mortem before re-running matter",
+            })
     cad_mismatches = 0
     for scad_path in sorted(glob.glob(os.path.join(DATA_DIR, "*", "*_Parametric_*.scad"))):
         try:
