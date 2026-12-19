@@ -321,8 +321,59 @@ def evaluate_fitness() -> Dict[str, Any]:
         "max_score": 100.0,
         "breakdown": breakdown,
         "findings": findings,
+        "inner_quality": audit_inner_quality(),
         "manifest_digest": compute_manifest_digest(),
         "evaluated_at": utc_now(),
+    }
+
+
+def audit_inner_quality() -> Dict[str, Any]:
+    """
+    Smarr 'Chief of Staff' Inner-Quality Audit & Entropy Pump.
+    Complements outer-quality checks by surfacing quiet failures, bloat, and review hotspots.
+    """
+    flares: List[Dict[str, str]] = []
+    targets = [
+        os.path.join(PROJECT_DIR, "backend", "app.py"),
+        os.path.join(PROJECT_DIR, "backend", "db.py"),
+        os.path.join(PROJECT_DIR, "backend", "integrations.py"),
+        os.path.join(DASHBOARD_DIR, "assets", "flightdeck-nav.js"),
+    ]
+    file_metrics: List[Dict[str, Any]] = []
+    silent_swallows_total = 0
+
+    for path in targets:
+        if not os.path.exists(path):
+            continue
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            text = f.read()
+        lines = text.count("\n") + 1
+        swallows = len(re.findall(r"except\s+Exception[^:]*:\s*\n\s*pass\b", text))
+        empty_catches = len(re.findall(r"catch\s*\([^)]*\)\s*\{\s*\}", text))
+        swallow_count = swallows + empty_catches
+        silent_swallows_total += swallow_count
+        name = os.path.relpath(path, PROJECT_DIR).replace("\\", "/")
+        file_metrics.append({"file": name, "lines": lines, "silent_swallows": swallow_count})
+
+        if lines > 1000:
+            flares.append({
+                "kind": "ENTROPY_BLOAT",
+                "file": name,
+                "msg": f"{name} is {lines} lines — consider splitting modules to reduce review fatigue",
+            })
+        if swallow_count >= 3:
+            flares.append({
+                "kind": "QUIET_FAILURE",
+                "file": name,
+                "msg": f"{name} has {swallow_count} silent catch/except-pass block(s) — add structured logging or surface flares",
+            })
+
+    return {
+        "framework": "smarr-chief-of-staff-v1",
+        "silent_swallows_total": silent_swallows_total,
+        "files": file_metrics,
+        "flares": flares[:6],
+        "review_focus": [f["msg"] for f in flares[:3]],
     }
 
 
