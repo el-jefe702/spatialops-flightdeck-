@@ -47,6 +47,7 @@ def test_push_two_tier_isolated_firewall_skips_shared_collection(
         return {"status": "ok"}
 
     monkeypatch.setattr(integ, "_qdrant_put", fake_qdrant_put)
+    monkeypatch.setattr(integ, "embed_768", lambda text: ([0.0] * 768, "mock"))
 
     state: dict[str, Any] = {}
     docs = [{"id": "d1", "text": "Client Acme Corp, john@acme.com, NDA privileged, kerf 0.15mm."}]
@@ -86,6 +87,7 @@ def test_push_two_tier_allowed_firewall_writes_sanitized_shared_only(
         return {"status": "ok"}
 
     monkeypatch.setattr(integ, "_qdrant_put", fake_qdrant_put)
+    monkeypatch.setattr(integ, "embed_768", lambda text: ([0.0] * 768, "mock"))
 
     state: dict[str, Any] = {}
     raw_text = "Client Acme Corp, john@acme.com, 801-555-0199, NDA privileged, kerf 0.15mm."
@@ -133,6 +135,7 @@ def test_cleanup_qdrant_stage_removes_pushed_and_keeps_failed(monkeypatch: pytes
             raise RuntimeError("offline")
         return {"status": "ok"}
     monkeypatch.setattr(integ, "_qdrant_put", fake_put)
+    monkeypatch.setattr(integ, "embed_768", lambda text: ([0.0] * 768, "mock"))
     integ.push_two_tier({"matter_slug": "acme_01", "entity": "slcreations", "qdrant_firewall": "ISOLATED"}, [{"id": "1", "text": "ok"}], {})
     assert not (stage_root / "acme_01").exists()
     assert (stage_root / "failed_02").exists()
