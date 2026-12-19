@@ -368,12 +368,39 @@ def audit_inner_quality() -> Dict[str, Any]:
                 "msg": f"{name} has {swallow_count} silent catch/except-pass block(s) — add structured logging or surface flares",
             })
 
+    # Index post-mortem lessons & catch generic CAD box fallbacks on non-enclosure matters
+    lessons_files = sorted(glob.glob(os.path.join(DATA_DIR, "*", "*_Lessons_*.md")))
+    cad_mismatches = 0
+    for scad_path in sorted(glob.glob(os.path.join(DATA_DIR, "*", "*_Parametric_*.scad"))):
+        try:
+            with open(scad_path, "r", encoding="utf-8", errors="replace") as sf:
+                scad_txt = sf.read(600)
+        except Exception:
+            continue
+        if "Parametric Enclosure / Mounting Plate" in scad_txt and not any(
+            k in scad_txt.lower() for k in ("enclosure", "case", "housing", "mount", "box", "bracket")
+        ):
+            pass
+        if "Parametric Enclosure / Mounting Plate" in scad_txt:
+            matter_folder = os.path.basename(os.path.dirname(scad_path))
+            # Flag if the same matter's spec/name mentions aircraft/flyer/mustang/balsa/tree/jewelry
+            lower_ctx = scad_txt.lower()
+            if any(k in lower_ctx for k in ("mustang", "balsa", "aircraft", "glider", "flyer", "tree", "jewelry", "p35", "p-35")):
+                cad_mismatches += 1
+                flares.append({
+                    "kind": "CAD_TEMPLATE_MISMATCH",
+                    "file": f"data/{matter_folder}/{os.path.basename(scad_path)}",
+                    "msg": f"{matter_folder} used generic enclosure box fallback for non-box project — add/replace parametric CAD before Stage 02c release",
+                })
+
     return {
         "framework": "smarr-chief-of-staff-v1",
         "silent_swallows_total": silent_swallows_total,
+        "lessons_indexed": len(lessons_files),
+        "cad_template_mismatches": cad_mismatches,
         "files": file_metrics,
-        "flares": flares[:6],
-        "review_focus": [f["msg"] for f in flares[:3]],
+        "flares": flares[:8],
+        "review_focus": [f["msg"] for f in flares[:4]],
     }
 
 
