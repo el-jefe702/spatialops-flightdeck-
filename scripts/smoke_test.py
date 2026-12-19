@@ -204,6 +204,74 @@ def main() -> int:
     except Exception as e:
         record(False, "POST /api/webhook/intake enforces SHA-256 replay idempotency", str(e))
 
+    # 7. Stage 01 -> 02 -> 02c -> 05 Deliverable Production Workbench end-to-end checks
+    def post_json(path: str, payload: dict, timeout: int = 30) -> dict:
+        req = urllib.request.Request(
+            f"{BASE_URL}{path}",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+
+    test_mid = "MAT-20261216-001"
+    try:
+        dj = post_json("/api/stage01/discover", {"matter_id": test_mid})
+        d_ok = len(dj.get("questions") or []) >= 3 and bool((dj.get("voice_prompt") or "").strip())
+        record(d_ok, "POST /api/stage01/discover returns >=3 questions & voice_prompt", f"count={len(dj.get('questions') or [])}, source={dj.get('source')}")
+    except Exception as e:
+        record(False, "POST /api/stage01/discover returns >=3 questions & voice_prompt", str(e))
+
+    try:
+        gj = post_json("/api/stage02/generate", {"matter_id": test_mid, "kind": "all"})
+        gen_names = gj.get("generated") or []
+        has_all = (
+            any(n.endswith(".md") for n in gen_names)
+            and any(n.endswith(".csv") for n in gen_names)
+            and any(n.endswith(".scad") for n in gen_names)
+            and any(n.endswith(".svg") for n in gen_names)
+        )
+        record(has_all, "POST /api/stage02/generate creates .md, .csv, .scad & .svg files", f"generated={gen_names}")
+    except Exception as e:
+        record(False, "POST /api/stage02/generate creates .md, .csv, .scad & .svg files", str(e))
+
+    try:
+        sj = post_json("/api/stage02/save", {"matter_id": test_mid, "name": "smoke_note.md", "content": "# Smoke Note\nVerified workbench edit.\n"})
+        fc, fb, _ = fetch(f"/api/stage02/files?matter_id={test_mid}")
+        flist = json.loads(fb.decode("utf-8")).get("files") if fc == 200 else []
+        record(sj.get("saved") == "smoke_note.md" and len(flist) >= 4, "POST /api/stage02/save & GET /api/stage02/files persist workspace files", f"saved={sj.get('saved')}, total_files={len(flist)}")
+    except Exception as e:
+        record(False, "POST /api/stage02/save & GET /api/stage02/files persist workspace files", str(e))
+
+    try:
+        cj = post_json("/api/stage02c/compile", {"matter_id": test_mid}, timeout=25)
+        pdf_url = cj.get("pdf_url") or ""
+        pc, pb, _ = fetch(pdf_url) if pdf_url else (0, b"", {})
+        c_ok = cj.get("status") == "PASS" and int(cj.get("pdf_bytes") or 0) > 500 and pc == 200 and pb[:4] == b"%PDF"
+        record(c_ok, "POST /api/stage02c/compile builds real Deliverable PDF (%PDF magic)", f"file={cj.get('pdf_file')}, bytes={cj.get('pdf_bytes')}, http={pc}")
+    except Exception as e:
+        record(False, "POST /api/stage02c/compile builds real Deliverable PDF (%PDF magic)", str(e))
+
+    try:
+        import io as _io
+        import zipfile as _zipfile
+        zc, zb, _ = fetch(f"/api/stage05/bundle?matter_id={test_mid}")
+        z_ok = zc == 200 and zb[:4] == b"PK\x03\x04"
+        names = []
+        if z_ok:
+            with _zipfile.ZipFile(_io.BytesIO(zb), "r") as zf:
+                names = zf.namelist()
+            z_ok = (
+                any(n.endswith(".md") for n in names)
+                and any(n.endswith(".csv") for n in names)
+                and any(n.endswith(".scad") for n in names)
+                and any(n.endswith(".pdf") for n in names)
+            )
+        record(z_ok, "GET /api/stage05/bundle zips .md, .csv, .scad & .pdf deliverables", f"http={zc}, entries={len(names)}")
+    except Exception as e:
+        record(False, "GET /api/stage05/bundle zips .md, .csv, .scad & .pdf deliverables", str(e))
+
     print("-" * 64)
     if failures:
         print(f"SMOKE TEST FAILED: {len(failures)} / {checks} checks failed.")

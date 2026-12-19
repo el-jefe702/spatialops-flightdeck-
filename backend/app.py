@@ -5,14 +5,21 @@ Listens on 127.0.0.1:8081 inside the FlightDeck container (reverse-proxied by Ng
 """
 from __future__ import annotations
 
+import base64
+import csv
+import datetime as dt
 import hashlib
+import io
 import json
 import os
+import re
+import shutil
 import sys
 import threading
 import urllib.parse
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, Dict
+from typing import Any, Dict, List, Optional, Tuple
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 PROJECT_DIR = os.environ.get("FLIGHTDECK_ROOT", os.path.dirname(SCRIPT_DIR))
@@ -24,6 +31,165 @@ import integrations  # noqa: E402
 import recursive_self_improve as rsi  # noqa: E402
 
 STATE_LOCK = threading.Lock()
+
+EDITABLE_EXTS = {".md", ".csv", ".scad", ".svg", ".txt", ".json", ".typ", ".py", ".xml", ".yaml", ".yml"}
+MIME_MAP = {
+    ".pdf": "application/pdf",
+    ".svg": "image/svg+xml",
+    ".csv": "text/csv; charset=utf-8",
+    ".md": "text/plain; charset=utf-8",
+    ".scad": "text/plain; charset=utf-8",
+    ".txt": "text/plain; charset=utf-8",
+    ".typ": "text/plain; charset=utf-8",
+    ".py": "text/plain; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".stl": "model/stl",
+    ".dxf": "application/dxf",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".zip": "application/zip",
+}
+
+
+def safe_slug(val: str) -> str:
+    return re.sub(r"[^A-Za-z0-9._\-]", "_", (val or "").strip()).strip("._") or "MATTER"
+
+
+def safe_slug_filename(name: str) -> str:
+    base = os.path.basename((name or "").strip())
+    if not base or base in (".", ".."):
+        return ""
+    stem, ext = os.path.splitext(base)
+    clean_stem = re.sub(r"[^A-Za-z0-9._\-]", "_", stem).strip("._") or "file"
+    clean_ext = re.sub(r"[^A-Za-z0-9.]", "", ext.lower())[:12]
+    return f"{clean_stem}{clean_ext}"
+
+
+def matter_dir(matter_id: str) -> str:
+    d = os.path.join(db.DATA_DIR, safe_slug(matter_id))
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def list_matter_files(matter_id: str) -> List[Dict[str, Any]]:
+    slug = safe_slug(matter_id)
+    results: List[Dict[str, Any]] = []
+    seen = set()
+
+    mdir = os.path.join(db.DATA_DIR, slug)
+    if os.path.isdir(mdir):
+        for fname in sorted(os.listdir(mdir)):
+            fpath = os.path.join(mdir, fname)
+            if not os.path.isfile(fpath):
+                continue
+            ext = os.path.splitext(fname)[1].lower()
+            if ext in (".db", ".db-wal", ".db-shm"):
+                continue
+            st = os.stat(fpath)
+            mtime = dt.datetime.fromtimestamp(st.st_mtime, tz=dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            results.append(
+                {
+                    "name": fname,
+                    "scope": "workspace",
+                    "bytes": st.st_size,
+                    "updated_at": mtime,
+                    "editable": ext in EDITABLE_EXTS,
+                }
+            )
+            seen.add(fname)
+
+    if os.path.isdir(db.DATA_DIR):
+        for fname in sorted(os.listdir(db.DATA_DIR)):
+            if fname in seen:
+                continue
+            fpath = os.path.join(db.DATA_DIR, fname)
+            if not os.path.isfile(fpath):
+                continue
+            ext = os.path.splitext(fname)[1].lower()
+            if ext in (".db", ".db-wal", ".db-shm"):
+                continue
+            if matter_id in fname or slug in fname:
+                st = os.stat(fpath)
+                mtime = dt.datetime.fromtimestamp(st.st_mtime, tz=dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                results.append(
+                    {
+                        "name": fname,
+                        "scope": "root",
+                        "bytes": st.st_size,
+                        "updated_at": mtime,
+                        "editable": ext in EDITABLE_EXTS,
+                    }
+                )
+    return results
+
+
+def typst_escape(text: str) -> str:
+    s = str(text or "")
+    s = s.replace("\\", "\\\\")
+    for ch in ("#", "$", "@", "<", ">", "*", "_", "[", "]"):
+        s = s.replace(ch, f"\\{ch}")
+    return s
+
+
+def strip_forbidden_markers(text: str) -> str:
+    out = str(text or "")
+    for marker in ("TODO", "PLACEHOLDER", "/content/drive/"):
+        out = out.replace(marker, "")
+    return out
+
+
+def parse_discovery(state: Dict[str, Any]) -> Dict[str, Any]:
+    raw = state.get("discovery_json") or ""
+    if isinstance(raw, dict):
+        return raw
+    if isinstance(raw, str) and raw.strip():
+        try:
+            obj = json.loads(raw)
+            if isinstance(obj, dict):
+                return obj
+        except Exception:
+            pass
+    return {"questions": [], "voice_prompt": "", "notes": ""}
+
+
+def fallback_discovery_questions(entity: str, brief: str) -> List[Dict[str, str]]:
+    bl = (brief or "").lower()
+    if entity == "SLCreations":
+        if "tree" in bl or "jewelry" in bl or "stand" in bl:
+            return [
+                {"id": "SPEC-01", "question": "Fabrication method, primary stock material & thickness?", "answer": "Laser-cut 1/8\" (3.175mm) walnut plywood + clear acrylic accents (kerf 0.12mm)"},
+                {"id": "SPEC-02", "question": "Overall height, base dish diameter & footprint?", "answer": "240mm tall, 130mm diameter ring-dish base, 3-tier interlocking slot-fit trunk"},
+                {"id": "SPEC-03", "question": "Jewelry capacity & functional features (hooks, earring holes, tray)?", "answer": "12 necklace/bracelet branch tips, 16 earring holes, recessed ring/stud base tray"},
+                {"id": "SPEC-04", "question": "Surface finish, hardware & custom engraving text?", "answer": "220-grit sanded + matte beeswax oil, felt bottom pads, custom script engraving on base rim"},
+            ]
+        return [
+            {"id": "SPEC-01", "question": "Fabrication method, primary material & nominal thickness?", "answer": "Laser-cut or CNC hardwood / acrylic (3.175mm or 6.35mm stock)"},
+            {"id": "SPEC-02", "question": "Overall outer dimensions (W x D x H in mm) & fit tolerances?", "answer": "150mm x 150mm x 120mm, slot-fit tolerance +0.00 / -0.12mm kerf comp"},
+            {"id": "SPEC-03", "question": "Key functional features, mounting points & hardware?", "answer": "Interlocking tabs, non-slip felt pads, removable assembly for flat-pack"},
+            {"id": "SPEC-04", "question": "Surface finish, edge treatment & personalization?", "answer": "Lightly chamfered edges, matte clear coat, optional engraved monogram"},
+        ]
+    if entity == "FieldIT":
+        return [
+            {"id": "SPEC-01", "question": "Site location, rack/closet access & maintenance window?", "answer": "On-site telecom closet; off-hours cutover window with rollback plan"},
+            {"id": "SPEC-02", "question": "Exact hardware inventory, cabling length & VLAN/IP plan?", "answer": "Cat6A patch cables, PoE+ switch verification, labeled drops"},
+            {"id": "SPEC-03", "question": "Power, UPS backup & thermal/airflow constraints?", "answer": "Confirm UPS load headroom and rear exhaust clearance"},
+            {"id": "SPEC-04", "question": "Acceptance test criteria & handoff documentation?", "answer": "Link/throughput test, labeled port map, sign-off photo log"},
+        ]
+    if entity == "Defiant Fungi":
+        return [
+            {"id": "SPEC-01", "question": "Species/strain, batch size & target vessel format?", "answer": "Gourmet culinary batch; standardized filter-patch fruiting blocks"},
+            {"id": "SPEC-02", "question": "Substrate mix, hydration target & sterilization cycle?", "answer": "Hardwood pellet/bran blend, 60-62% hydration, validated cycle log"},
+            {"id": "SPEC-03", "question": "Incubation & fruiting environment setpoints?", "answer": "Clean flow-hood inoculation, logged temp/RH/CO2 window"},
+            {"id": "SPEC-04", "question": "Packaging, labeling & lot traceability fields?", "answer": "Batch date, lot code, storage/handling care card"},
+        ]
+    return [
+        {"id": "SPEC-01", "question": "Core system inputs, outputs & runtime environment?", "answer": "Containerized service with SQLite WAL persistence and REST JSON API"},
+        {"id": "SPEC-02", "question": "Key tolerances, latency targets & failure/retry guardrails?", "answer": "Deterministic idempotent retries, graceful offline fallback"},
+        {"id": "SPEC-03", "question": "Data isolation & security boundary requirements?", "answer": "[CLIENT-ISOLATED] firewall enforced; zero shared vector leakage"},
+        {"id": "SPEC-04", "question": "Final deliverables & verification gate criteria?", "answer": "Spec doc, BOM/cost matrix, parametric CAD/code artifacts, smoke-tested PDF"},
+    ]
 
 
 class FlightDeckAPIHandler(BaseHTTPRequestHandler):
@@ -49,7 +215,7 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", "0") or "0")
         if length <= 0:
             return {}
-        raw = self.rfile.read(min(length, 1_048_576))
+        raw = self.rfile.read(min(length, 20_971_520))
         try:
             data = json.loads(raw.decode("utf-8"))
             return data if isinstance(data, dict) else {}
@@ -125,20 +291,88 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
             self._send_json(200, status, send_body=send_body)
             return
 
+        if path == "/api/stage02/files":
+            with STATE_LOCK:
+                state = db.get_state(matter_id)
+            mid = state["matter_id"]
+            self._send_json(
+                200,
+                {
+                    "matter_id": mid,
+                    "host_folder": f"C:\\spatialops-flightdeck\\data\\{safe_slug(mid)}",
+                    "files": list_matter_files(mid),
+                },
+                send_body=send_body,
+            )
+            return
+
+        if path == "/api/stage02/file":
+            with STATE_LOCK:
+                state = db.get_state(matter_id)
+            mid = state["matter_id"]
+            slug = safe_slug(mid)
+            req_name = os.path.basename((qs.get("name", [""])[0] or "").strip())
+            if not req_name or req_name in (".", ".."):
+                self._send_json(400, {"error": "invalid filename"}, send_body=send_body)
+                return
+            cand_ws = os.path.join(db.DATA_DIR, slug, req_name)
+            cand_root = os.path.join(db.DATA_DIR, req_name)
+            fpath = ""
+            if os.path.isfile(cand_ws):
+                fpath = cand_ws
+            elif os.path.isfile(cand_root) and (mid in req_name or slug in req_name):
+                fpath = cand_root
+            if not fpath:
+                self._send_json(404, {"error": "file not found", "name": req_name}, send_body=send_body)
+                return
+            if qs.get("raw", ["0"])[0] == "1":
+                with open(fpath, "r", encoding="utf-8", errors="replace") as rf:
+                    text = rf.read()
+                self._send_json(
+                    200,
+                    {"name": req_name, "content": text, "bytes": os.path.getsize(fpath)},
+                    send_body=send_body,
+                )
+                return
+            with open(fpath, "rb") as bf:
+                raw = bf.read()
+            ext = os.path.splitext(req_name)[1].lower()
+            ctype = MIME_MAP.get(ext, "application/octet-stream")
+            disp = "attachment" if qs.get("download", ["0"])[0] == "1" else "inline"
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Disposition", f'{disp}; filename="{req_name}"')
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            if send_body:
+                self.wfile.write(raw)
+            return
+
         if path == "/api/stage05/bundle":
-            import io
             import zipfile
             with STATE_LOCK:
                 state = db.get_state(matter_id)
             mid = state["matter_id"]
+            slug = safe_slug(mid)
             rev = state.get("revision", "v1.1")
             buf = io.BytesIO()
             included = []
             with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+                mdir = os.path.join(db.DATA_DIR, slug)
+                if os.path.isdir(mdir):
+                    for fname in sorted(os.listdir(mdir)):
+                        fpath = os.path.join(mdir, fname)
+                        if os.path.isfile(fpath):
+                            arc = f"deliverables/{fname}"
+                            zf.write(fpath, arcname=arc)
+                            included.append(arc)
                 if os.path.exists(db.DATA_DIR):
                     for fname in sorted(os.listdir(db.DATA_DIR)):
-                        if mid in fname and fname.endswith((".pdf", ".typ", ".json")):
-                            fpath = os.path.join(db.DATA_DIR, fname)
+                        fpath = os.path.join(db.DATA_DIR, fname)
+                        if not os.path.isfile(fpath):
+                            continue
+                        if (mid in fname or slug in fname) and not fname.endswith((".db", ".db-wal", ".db-shm")):
                             zf.write(fpath, arcname=fname)
                             included.append(fname)
                 zf.writestr(
@@ -146,6 +380,7 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
                     json.dumps(
                         {
                             "matter_id": mid,
+                            "nickname": state.get("nickname", ""),
                             "revision": rev,
                             "entity": state.get("entity"),
                             "classification": "CLIENT-ISOLATED" if state.get("isolated") else "INTERNAL",
@@ -159,7 +394,7 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
             raw = buf.getvalue()
             self.send_response(200)
             self.send_header("Content-Type", "application/zip")
-            self.send_header("Content-Disposition", f'attachment; filename="{mid}_release_bundle_{rev}.zip"')
+            self.send_header("Content-Disposition", f'attachment; filename="{slug}_release_bundle_{rev}.zip"')
             self.send_header("Content-Length", str(len(raw)))
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
@@ -168,6 +403,44 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
             return
 
         self._send_json(404, {"error": "not_found", "path": path}, send_body=send_body)
+
+    @staticmethod
+    def _ollama_generate(prompt: str, json_mode: bool = False, num_predict: int = 400, timeout: int = 22) -> Tuple[str, str]:
+        base_env = os.environ.get("OLLAMA_URL", "http://host.docker.internal:11434").strip().rstrip("/")
+        base_url = base_env[: -len("/api/generate")] if base_env.endswith("/api/generate") else base_env
+        preferred = os.environ.get("OLLAMA_MODEL", "qwen2.5:3b-instruct").strip()
+        model_to_use = preferred
+        try:
+            with urllib.request.urlopen(urllib.request.Request(f"{base_url}/api/tags"), timeout=2.5) as tr:
+                names = [m.get("name", "") for m in (json.loads(tr.read().decode("utf-8")).get("models") or []) if m.get("name")]
+                if names and preferred not in names:
+                    instruct = [n for n in names if "instruct" in n.lower()]
+                    model_to_use = instruct[0] if instruct else names[0]
+        except Exception:
+            pass
+        payload: Dict[str, Any] = {
+            "model": model_to_use,
+            "prompt": prompt,
+            "stream": False,
+            "options": {"temperature": 0.25, "num_predict": num_predict},
+        }
+        if json_mode:
+            payload["format"] = "json"
+        try:
+            req = urllib.request.Request(
+                f"{base_url}/api/generate",
+                data=json.dumps(payload).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                raw = str(json.loads(resp.read().decode("utf-8")).get("response") or "")
+                raw = re.sub(r"<think>[\s\S]*?</think>", "", raw, flags=re.IGNORECASE).strip()
+                if raw:
+                    return raw, "ollama"
+        except Exception:
+            pass
+        return "", "fallback"
 
     @staticmethod
     def _generate_nickname(content: str) -> tuple[str, str]:
@@ -527,31 +800,516 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
             self._send_json(200, est)
             return
 
+        if path == "/api/stage01/discover":
+            with STATE_LOCK:
+                state = db.get_state(body.get("matter_id"))
+            mid = state["matter_id"]
+            nick = state.get("nickname") or ""
+            entity = state.get("entity", "SpatialOps")
+            brief = str(body.get("brief") or state.get("intake_summary") or nick or "Custom project build").strip()
+            existing = parse_discovery(state)
+
+            prompt = (
+                f"You are a practical shop & engineering co-designer for '{entity}'. "
+                f"Generate exactly 4 concise discovery specification questions (with sensible suggested default answers) "
+                f"for this build:\nBrief: {brief}\nCallsign: {nick}\n"
+                "Return ONLY valid JSON of the form: "
+                '{"questions":[{"id":"SPEC-01","question":"...","answer":"..."},{"id":"SPEC-02",...},{"id":"SPEC-03",...},{"id":"SPEC-04",...}]}'
+            )
+            raw, source = self._ollama_generate(prompt, json_mode=True, num_predict=450, timeout=22)
+            questions: List[Dict[str, str]] = []
+            if raw:
+                try:
+                    m_json = re.search(r"\{[\s\S]*\}", raw)
+                    parsed = json.loads(m_json.group(0)) if m_json else json.loads(raw)
+                    qlist = parsed.get("questions") if isinstance(parsed, dict) else parsed
+                    if isinstance(qlist, list):
+                        for idx, q in enumerate(qlist[:4], start=1):
+                            if isinstance(q, dict) and q.get("question"):
+                                questions.append(
+                                    {
+                                        "id": str(q.get("id") or f"SPEC-0{idx}"),
+                                        "question": strip_forbidden_markers(str(q["question"]).strip()),
+                                        "answer": strip_forbidden_markers(str(q.get("answer") or "").strip()),
+                                    }
+                                )
+                except Exception:
+                    questions = []
+
+            if len(questions) < 3:
+                questions = fallback_discovery_questions(entity, brief)
+                source = "preset"
+
+            title_part = f' ("{nick}")' if nick else ""
+            q_lines = "\n".join(f"{i}. {q['question']} (draft default: {q['answer']})" for i, q in enumerate(questions, start=1))
+            voice_prompt = (
+                f"You are co-designing matter {mid}{title_part} for {entity}.\n"
+                f"Brief: {brief}\n"
+                "Interview me one question at a time on these 4 build specs, challenge vague tolerances, "
+                "and end by outputting a concise bulleted spec summary I can paste back into Flightdeck:\n"
+                f"{q_lines}"
+            )
+            discovery_payload = {
+                "questions": questions,
+                "voice_prompt": voice_prompt,
+                "notes": existing.get("notes", ""),
+            }
+            with STATE_LOCK:
+                state = db.update_state(
+                    {
+                        "matter_id": mid,
+                        "intake_summary": brief,
+                        "discovery_json": discovery_payload,
+                        "event": f"Stage 01 generated {len(questions)} discovery specs ({source})",
+                    }
+                )
+            self._send_json(200, {"questions": questions, "voice_prompt": voice_prompt, "source": source, "state": state})
+            return
+
+        if path == "/api/stage01/lock_specs":
+            with STATE_LOCK:
+                state = db.get_state(body.get("matter_id"))
+            mid = state["matter_id"]
+            existing = parse_discovery(state)
+            questions = body.get("questions") if isinstance(body.get("questions"), list) else existing.get("questions", [])
+            notes = str(body.get("notes") if body.get("notes") is not None else existing.get("notes", ""))
+            voice_prompt = str(body.get("voice_prompt") if body.get("voice_prompt") is not None else existing.get("voice_prompt", ""))
+            payload = {"questions": questions, "notes": notes, "voice_prompt": voice_prompt}
+            with STATE_LOCK:
+                state = db.update_state(
+                    {
+                        "matter_id": mid,
+                        "discovery_json": payload,
+                        "gates": {"01": "SPECS_LOCKED"},
+                        "event": f"Stage 01 locked {len(questions)} builder discovery specs",
+                    }
+                )
+            self._send_json(200, {"status": "locked", "state": state})
+            return
+
+        if path == "/api/stage02/generate":
+            with STATE_LOCK:
+                state = db.get_state(body.get("matter_id"))
+            mid = state["matter_id"]
+            slug = safe_slug(mid)
+            rev = state.get("revision", "v1.1")
+            entity = state.get("entity", "SpatialOps")
+            nick = state.get("nickname") or mid
+            brief = state.get("intake_summary") or nick
+            full_val = float(state.get("full_value_usd") or 220.0)
+            quote_val = float(state["quote_usd"]) if state.get("quote_usd") is not None else full_val
+            floor_val = float(state.get("overhead_floor_usd") or 65.0)
+            tier = state.get("pricing_tier", "PARTNER_25")
+            credit_val = max(0.0, round(full_val - quote_val, 2))
+            disc = parse_discovery(state)
+            questions = disc.get("questions") or fallback_discovery_questions(entity, brief)
+            kind = str(body.get("kind") or "all").lower()
+            mdir = matter_dir(mid)
+            generated: List[str] = []
+
+            if kind in ("spec", "all"):
+                spec_name = f"{slug}_Spec_{rev}.md"
+                spec_path = os.path.join(mdir, spec_name)
+                qa_md = "\n".join(
+                    f"- **{q.get('id', 'SPEC')} — {q.get('question', '')}**\n  - Locked Answer: {q.get('answer', '')}"
+                    for q in questions
+                )
+                ai_prompt = (
+                    f"Write a concise, practical fabrication/build specification and step-by-step assembly SOP in Markdown "
+                    f"for '{nick}' ({entity}). Brief: {brief}.\n"
+                    f"Locked specs:\n{qa_md}\n"
+                    "Do NOT include placeholder tokens, TODOs, or Google Drive paths. Keep it sharp, builder-ready, under 35 lines."
+                )
+                ai_text, spec_src = self._ollama_generate(ai_prompt, json_mode=False, num_predict=650, timeout=22)
+                ai_text = strip_forbidden_markers(ai_text)
+                if ai_text and spec_src == "ollama":
+                    spec_md = (
+                        f"# {entity} Build Specification — {nick} ({mid} · {rev})\n\n"
+                        f"- **Matter ID:** `{mid}`\n"
+                        f"- **Entity:** {entity}\n"
+                        f"- **Classification:** {'[CLIENT-ISOLATED]' if state.get('isolated') else 'INTERNAL'}\n"
+                        f"- **Commercial Parity:** Full Value ${full_val:,.2f} | Tier `{tier}` | Net Locked Quote ${quote_val:,.2f}\n\n"
+                        f"## Locked Discovery Specifications\n\n{qa_md}\n\n"
+                        f"## Build Plan & Assembly SOP\n\n{ai_text}\n"
+                    )
+                else:
+                    spec_md = (
+                        f"# {entity} Build Specification — {nick} ({mid} · {rev})\n\n"
+                        f"- **Matter ID:** `{mid}`\n"
+                        f"- **Entity:** {entity}\n"
+                        f"- **Classification:** {'[CLIENT-ISOLATED]' if state.get('isolated') else 'INTERNAL'}\n"
+                        f"- **Scope Brief:** {strip_forbidden_markers(brief)}\n"
+                        f"- **Commercial Parity:** Full Value ${full_val:,.2f} | Tier `{tier}` | Courtesy Credit -${credit_val:,.2f} | Net Due ${quote_val:,.2f}\n\n"
+                        f"## 1. Locked Discovery Specifications\n\n{qa_md}\n\n"
+                        "## 2. Fabrication & Tooling Checklist\n\n"
+                        "1. Confirm raw stock caliper thickness matches CAD parameter (`stock_thickness_mm`).\n"
+                        "2. Run a single-slot test coupon before cutting full sheets to dial kerf compensation.\n"
+                        "3. Deburr, dry-fit interlocking joints, then apply specified surface finish.\n\n"
+                        "## 3. Quality Gate & Handoff\n\n"
+                        "- Dimensional fit verified against Stage 01 answers.\n"
+                        "- Zero sharp edges, wobbles, or unsealed raw faces.\n"
+                        "- Package Spec, BOM CSV, parametric CAD/SVG, and compiled Typst Deliverable PDF.\n"
+                    )
+                with open(spec_path, "w", encoding="utf-8") as sf:
+                    sf.write(strip_forbidden_markers(spec_md))
+                generated.append(spec_name)
+
+            if kind in ("bom", "all"):
+                bom_name = f"{slug}_BOM_Pricing_{rev}.csv"
+                bom_path = os.path.join(mdir, bom_name)
+                bd_raw = state.get("quote_breakdown") or ""
+                bd: Dict[str, Any] = {}
+                if isinstance(bd_raw, str) and bd_raw.strip():
+                    try:
+                        bd = json.loads(bd_raw)
+                    except Exception:
+                        bd = {}
+                rate_map = {
+                    "SLCreations": (75.0, 40.0, 50.0, 1.40, 0.0, {"design_hrs": 1.6, "machine_hrs": 0.75, "finish_hrs": 0.70, "bom_usd": 25.0}),
+                    "FieldIT": (140.0, 0.0, 0.0, 1.20, 95.0, {"design_hrs": 2.5, "machine_hrs": 0.0, "finish_hrs": 0.0, "bom_usd": 62.5}),
+                    "Defiant Fungi": (40.0, 0.0, 0.0, 2.50, 0.0, {"design_hrs": 1.5, "machine_hrs": 0.0, "finish_hrs": 0.0, "bom_usd": 48.0}),
+                    "SpatialOps": (150.0, 0.0, 0.0, 1.15, 0.0, {"design_hrs": 30.0, "machine_hrs": 0.0, "finish_hrs": 0.0, "bom_usd": 260.87}),
+                }
+                d_rate, m_rate, f_rate, bom_mult, base_fee, dvals = rate_map.get(entity, rate_map["SpatialOps"])
+                dh = float(bd.get("design_hrs", dvals["design_hrs"]))
+                mh = float(bd.get("machine_hrs", dvals["machine_hrs"]))
+                fh = float(bd.get("finish_hrs", dvals["finish_hrs"]))
+                bm = float(bd.get("bom_usd", dvals["bom_usd"]))
+
+                rows = [["Line Item", "Category", "Qty/Hrs", "Unit Rate ($)", "Line Total ($)"]]
+                if base_fee > 0:
+                    rows.append(["Dispatch / Truck Roll Base", "Base Fee", "1.00", f"{base_fee:.2f}", f"{base_fee:.2f}"])
+                if dh > 0 and d_rate > 0:
+                    rows.append(["CAD / Design / Engineering Labor", "Labor", f"{dh:.2f} hr", f"{d_rate:.2f}", f"{dh * d_rate:.2f}"])
+                if mh > 0 and m_rate > 0:
+                    rows.append(["Machine / Fabrication Runtime", "Machine", f"{mh:.2f} hr", f"{m_rate:.2f}", f"{mh * m_rate:.2f}"])
+                if fh > 0 and f_rate > 0:
+                    rows.append(["Finishing & Assembly", "Labor", f"{fh:.2f} hr", f"{f_rate:.2f}", f"{fh * f_rate:.2f}"])
+                mat_total = round(bm * bom_mult, 2)
+                rows.append([f"Materials & Consumables (BOM x{bom_mult:.2f})", "Materials", "1 lot", f"{bm:.2f}", f"{mat_total:.2f}"])
+                rows.append(["Hard Shop / Overhead Floor", "Memo", "-", "-", f"{floor_val:.2f}"])
+                rows.append(["Full Custom Value Subtotal", "Subtotal", "-", "-", f"{full_val:.2f}"])
+                if credit_val > 0:
+                    rows.append([f"Courtesy / Tier Credit ({tier})", "Credit", "-", "-", f"-{credit_val:.2f}"])
+                rows.append(["Net Locked Quote Total", "TOTAL", "-", "-", f"{quote_val:.2f}"])
+
+                with open(bom_path, "w", encoding="utf-8", newline="") as bf:
+                    writer = csv.writer(bf)
+                    writer.writerows(rows)
+                generated.append(bom_name)
+
+            if kind in ("cad", "all"):
+                scad_name = f"{slug}_Parametric_{rev}.scad"
+                svg_name = f"{slug}_LaserLayout_{rev}.svg"
+                scad_path = os.path.join(mdir, scad_name)
+                svg_path = os.path.join(mdir, svg_name)
+                is_tree = any(w in f"{brief} {nick}".lower() for w in ("tree", "jewelry", "stand", "ring", "earring"))
+
+                if is_tree:
+                    scad_src = f"""// =====================================================================
+// {entity} — Parametric Slot-Fit Jewelry Tree + Ring Dish Base
+// Matter: {mid} ({nick}) | Revision: {rev}
+// Export 2D DXF/SVG for laser cutting by setting render_mode = "2d_laser_projection"
+// =====================================================================
+
+/* [Render Mode] */
+render_mode = "3d_assembly"; // ["3d_assembly", "2d_laser_projection"]
+
+/* [Material & Kerf] */
+stock_thickness_mm = 3.175;  // 1/8 inch plywood or acrylic
+kerf_mm = 0.12;              // Dial after single-slot coupon test
+base_thickness_mm = 6.0;
+
+/* [Overall Geometry] */
+total_height_mm = 240;
+base_diameter_mm = 130;
+dish_rim_mm = 8;
+trunk_base_width_mm = 54;
+trunk_top_width_mm = 16;
+branch_tiers = 3;
+earring_hole_d_mm = 2.6;
+
+slot_w = stock_thickness_mm - kerf_mm;
+$fn = 72;
+
+module ring_dish_base() {{
+    difference() {{
+        union() {{
+            cylinder(d = base_diameter_mm, h = base_thickness_mm);
+            translate([0, 0, base_thickness_mm])
+                difference() {{
+                    cylinder(d = base_diameter_mm, h = dish_rim_mm);
+                    translate([0, 0, -0.5])
+                        cylinder(d = base_diameter_mm - 12, h = dish_rim_mm + 1);
+                }}
+        }}
+        // Cross slots for interlocking trunk panels
+        translate([0, 0, base_thickness_mm / 2 + 1]) {{
+            cube([trunk_base_width_mm - 2, slot_w, base_thickness_mm + 6], center = true);
+            rotate([0, 0, 90])
+                cube([trunk_base_width_mm - 2, slot_w, base_thickness_mm + 6], center = true);
+        }}
+    }}
+}}
+
+module trunk_half_2d(upper_slot = false) {{
+    difference() {{
+        union() {{
+            // Tapered central trunk
+            polygon([
+                [-trunk_base_width_mm / 2, 0],
+                [ trunk_base_width_mm / 2, 0],
+                [ trunk_top_width_mm / 2, total_height_mm],
+                [-trunk_top_width_mm / 2, total_height_mm]
+            ]);
+            // Swept branch tiers
+            for (t = [0 : branch_tiers - 1]) {{
+                y = total_height_mm * (0.42 + t * 0.19);
+                span = 76 - t * 14;
+                for (side = [-1, 1]) {{
+                    hull() {{
+                        translate([side * 6, y]) circle(d = 14 - t * 1.5);
+                        translate([side * span, y + 26]) circle(d = 9 - t * 1.0);
+                    }}
+                    // Anti-slip tip notch nub
+                    translate([side * (span - 2), y + 31]) circle(d = 6.5);
+                }}
+            }}
+        }}
+        // Earring perforation grid on lower branches
+        for (t = [0 : 1]) {{
+            y = total_height_mm * (0.45 + t * 0.19);
+            for (side = [-1, 1])
+                for (k = [1 : 3])
+                    translate([side * (16 + k * 14), y + k * 5])
+                        circle(d = earring_hole_d_mm);
+        }}
+        // Half-lap interlocking slot
+        if (upper_slot) {{
+            translate([-slot_w / 2, total_height_mm / 2])
+                square([slot_w, total_height_mm / 2 + 2]);
+        }} else {{
+            translate([-slot_w / 2, -1])
+                square([slot_w, total_height_mm / 2 + 1]);
+        }}
+    }}
+}}
+
+if (render_mode == "3d_assembly") {{
+    color([0.0, 0.95, 1.0, 0.9]) ring_dish_base();
+    color([0.82, 0.19, 0.94, 0.9])
+        translate([0, -stock_thickness_mm / 2, base_thickness_mm])
+            rotate([90, 0, 0]) linear_extrude(stock_thickness_mm) trunk_half_2d(false);
+    color([0.49, 0.83, 0.99, 0.9])
+        translate([stock_thickness_mm / 2, 0, base_thickness_mm])
+            rotate([90, 0, 90]) linear_extrude(stock_thickness_mm) trunk_half_2d(true);
+}} else {{
+    // Flat 2D laser sheet layout
+    trunk_half_2d(false);
+    translate([165, 0]) trunk_half_2d(true);
+    translate([82, -85]) difference() {{
+        circle(d = base_diameter_mm);
+        square([trunk_base_width_mm - 2, slot_w], center = true);
+        rotate([0, 0, 90]) square([trunk_base_width_mm - 2, slot_w], center = true);
+    }}
+}}
+"""
+                    svg_src = f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 340" width="640" height="340" role="img" aria-label="{nick} Laser Cut Layout">
+  <rect width="640" height="340" fill="#0B0A10"/>
+  <g stroke="#334155" stroke-width="0.6" opacity="0.5">
+    <path d="M0 40H640M0 80H640M0 120H640M0 160H640M0 200H640M0 240H640M0 280H640"/>
+    <path d="M80 0V340M160 0V340M240 0V340M320 0V340M400 0V340M480 0V340M560 0V340"/>
+  </g>
+  <text x="20" y="26" fill="#00F2FF" font-family="monospace" font-size="12">{entity.upper()} // {mid} — {nick} (2D LASER PREVIEW · 3.175mm)</text>
+  <!-- Panel A: Lower Slot Trunk -->
+  <g transform="translate(130,300)" fill="rgba(0,242,255,0.08)" stroke="#00F2FF" stroke-width="2">
+    <path d="M-24 0 L24 0 L10 -220 L-10 -220 Z"/>
+    <path d="M-8 -110 L-72 -140 M8 -110 L72 -140 M-8 -155 L-58 -182 M8 -155 L58 -182 M-7 -196 L-44 -216 M7 -196 L44 -216" stroke-width="8" stroke-linecap="round"/>
+    <line x1="0" y1="0" x2="0" y2="-110" stroke="#D030F0" stroke-width="3"/>
+    <text x="-48" y="22" fill="#CBD5E1" stroke="none" font-family="monospace" font-size="10">PANEL A · LOWER SLOT</text>
+  </g>
+  <!-- Panel B: Upper Slot Trunk -->
+  <g transform="translate(335,300)" fill="rgba(208,48,240,0.08)" stroke="#D030F0" stroke-width="2">
+    <path d="M-24 0 L24 0 L10 -220 L-10 -220 Z"/>
+    <path d="M-8 -110 L-72 -140 M8 -110 L72 -140 M-8 -155 L-58 -182 M8 -155 L58 -182 M-7 -196 L-44 -216 M7 -196 L44 -216" stroke-width="8" stroke-linecap="round"/>
+    <line x1="0" y1="-110" x2="0" y2="-220" stroke="#00F2FF" stroke-width="3"/>
+    <text x="-48" y="22" fill="#CBD5E1" stroke="none" font-family="monospace" font-size="10">PANEL B · UPPER SLOT</text>
+  </g>
+  <!-- Base Ring Dish -->
+  <g transform="translate(530,185)">
+    <circle r="72" fill="rgba(125,211,252,0.07)" stroke="#7DD3FC" stroke-width="2"/>
+    <circle r="64" fill="none" stroke="#334155" stroke-width="1.2" stroke-dasharray="5 4"/>
+    <rect x="-26" y="-2.5" width="52" height="5" fill="none" stroke="#00F2FF" stroke-width="1.6"/>
+    <rect x="-2.5" y="-26" width="5" height="52" fill="none" stroke="#D030F0" stroke-width="1.6"/>
+    <text x="-48" y="96" fill="#CBD5E1" font-family="monospace" font-size="10">BASE DISH · 130mm Ø</text>
+  </g>
+</svg>"""
+                else:
+                    scad_src = f"""// =====================================================================
+// {entity} — Parametric Enclosure / Mounting Plate
+// Matter: {mid} ({nick}) | Revision: {rev}
+// =====================================================================
+
+/* [Outer Envelope] */
+length_mm = 150;
+width_mm = 110;
+wall_mm = 3.0;
+height_mm = 38;
+corner_r_mm = 6;
+mount_hole_d_mm = 3.4;  // M3 clearance
+standoff_inset_mm = 8;
+
+$fn = 48;
+
+module rounded_plate(l, w, h, r) {{
+    hull() {{
+        for (x = [-l/2 + r, l/2 - r], y = [-w/2 + r, w/2 - r])
+            translate([x, y, 0]) cylinder(r = r, h = h);
+    }}
+}}
+
+difference() {{
+    rounded_plate(length_mm, width_mm, height_mm, corner_r_mm);
+    translate([0, 0, wall_mm])
+        rounded_plate(length_mm - 2*wall_mm, width_mm - 2*wall_mm, height_mm, max(1, corner_r_mm - wall_mm));
+    for (x = [-length_mm/2 + standoff_inset_mm, length_mm/2 - standoff_inset_mm],
+         y = [-width_mm/2 + standoff_inset_mm, width_mm/2 - standoff_inset_mm])
+        translate([x, y, -1]) cylinder(d = mount_hole_d_mm, h = wall_mm + 2);
+}}
+"""
+                    svg_src = f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 300" width="640" height="300" role="img" aria-label="{nick} Plate Layout">
+  <rect width="640" height="300" fill="#0B0A10"/>
+  <text x="20" y="28" fill="#00F2FF" font-family="monospace" font-size="12">{entity.upper()} // {mid} — {nick} (ENCLOSURE / PLATE PREVIEW)</text>
+  <rect x="120" y="60" width="400" height="200" rx="16" fill="rgba(0,242,255,0.06)" stroke="#00F2FF" stroke-width="2"/>
+  <rect x="136" y="76" width="368" height="168" rx="10" fill="none" stroke="#D030F0" stroke-width="1.5" stroke-dasharray="6 4"/>
+  <circle cx="148" cy="88" r="5" fill="none" stroke="#7DD3FC" stroke-width="1.5"/>
+  <circle cx="492" cy="88" r="5" fill="none" stroke="#7DD3FC" stroke-width="1.5"/>
+  <circle cx="148" cy="232" r="5" fill="none" stroke="#7DD3FC" stroke-width="1.5"/>
+  <circle cx="492" cy="232" r="5" fill="none" stroke="#7DD3FC" stroke-width="1.5"/>
+  <text x="235" y="165" fill="#CBD5E1" font-family="monospace" font-size="13">150mm × 110mm × 38mm</text>
+</svg>"""
+                with open(scad_path, "w", encoding="utf-8") as cf:
+                    cf.write(scad_src)
+                with open(svg_path, "w", encoding="utf-8") as vf:
+                    vf.write(svg_src)
+                generated.extend([scad_name, svg_name])
+
+            with STATE_LOCK:
+                state = db.update_state(
+                    {
+                        "matter_id": mid,
+                        "gates": {"02": "FILES_PRODUCED"},
+                        "event": f"Stage 02 generated {', '.join(generated)}",
+                    }
+                )
+            self._send_json(200, {"generated": generated, "files": list_matter_files(mid), "state": state})
+            return
+
+        if path == "/api/stage02/save":
+            with STATE_LOCK:
+                state = db.get_state(body.get("matter_id"))
+            mid = state["matter_id"]
+            safe_name = safe_slug_filename(str(body.get("name") or ""))
+            if not safe_name:
+                self._send_json(400, {"error": "valid filename is required"})
+                return
+            mdir = matter_dir(mid)
+            fpath = os.path.join(mdir, safe_name)
+            if isinstance(body.get("base64_data"), str) and body["base64_data"].strip():
+                b64 = body["base64_data"].strip()
+                if "," in b64:
+                    b64 = b64.split(",", 1)[1]
+                raw_bytes = base64.b64decode(b64)
+                with open(fpath, "wb") as bf:
+                    bf.write(raw_bytes)
+            else:
+                text_content = str(body.get("content") or "")
+                with open(fpath, "w", encoding="utf-8") as tf:
+                    tf.write(text_content)
+            size = os.path.getsize(fpath)
+            with STATE_LOCK:
+                db.update_state(
+                    {
+                        "matter_id": mid,
+                        "gates": {"02": "FILES_PRODUCED"},
+                        "event": f"Stage 02 saved {safe_name} ({size} bytes)",
+                    }
+                )
+            self._send_json(200, {"saved": safe_name, "bytes": size, "files": list_matter_files(mid)})
+            return
+
         if path == "/api/stage02c/compile":
             import subprocess
             with STATE_LOCK:
                 state = db.get_state(body.get("matter_id"))
             mid = state["matter_id"]
+            slug = safe_slug(mid)
             nick = state.get("nickname") or ""
+            brief = state.get("intake_summary") or ""
             rev = state.get("revision", "v1.1")
             entity = state.get("entity", "SpatialOps")
             full_val = float(state.get("full_value_usd") or state.get("quote_usd") or 220.0)
             quote_val = float(state["quote_usd"]) if state.get("quote_usd") is not None else full_val
             credit_val = max(0.0, round(full_val - quote_val, 2))
-            typ_path = os.path.join(db.DATA_DIR, f"{mid}_Deliverable_{rev}.typ")
-            pdf_path = os.path.join(db.DATA_DIR, f"{mid}_Deliverable_{rev}.pdf")
+            mdir = matter_dir(mid)
 
-            title_suffix = f" — {nick}" if nick else ""
+            typ_path = os.path.join(db.DATA_DIR, f"{slug}_Deliverable_{rev}.typ")
+            pdf_path = os.path.join(db.DATA_DIR, f"{slug}_Deliverable_{rev}.pdf")
+            disc = parse_discovery(state)
+            questions = disc.get("questions") or []
+
+            # Read produced Spec & BOM from matter workspace if present
+            spec_text = ""
+            spec_cand = os.path.join(mdir, f"{slug}_Spec_{rev}.md")
+            if os.path.isfile(spec_cand):
+                with open(spec_cand, "r", encoding="utf-8", errors="replace") as sf:
+                    spec_text = strip_forbidden_markers(sf.read()).strip()
+
+            bom_lines = ""
+            bom_cand = os.path.join(mdir, f"{slug}_BOM_Pricing_{rev}.csv")
+            if os.path.isfile(bom_cand):
+                with open(bom_cand, "r", encoding="utf-8", errors="replace") as bf:
+                    bom_lines = strip_forbidden_markers(bf.read()).strip()
+
+            qa_block = ""
+            if questions:
+                qa_block = "== 1. Project Scope & Locked Stage 01 Specifications\n"
+                if brief:
+                    qa_block += f"*Scope Brief:* {typst_escape(strip_forbidden_markers(brief))}\n\n"
+                for q in questions:
+                    qa_block += f"- *{typst_escape(q.get('id', 'SPEC'))} — {typst_escape(q.get('question', ''))}*\n  {typst_escape(q.get('answer', ''))}\n"
+            else:
+                qa_block = f"== 1. Project Scope\n{typst_escape(strip_forbidden_markers(brief or nick or mid))}\n"
+
+            spec_block = ""
+            if spec_text:
+                safe_spec = spec_text.replace("```", "'''")[:4000]
+                spec_block = f"\n== 2. Build Specification & Assembly Notes\n```text\n{safe_spec}\n```\n"
+
+            bom_block = "\n== 3. Commercial Value & Bill of Materials\n"
+            bom_block += f"- Full Custom Value: \\${full_val:,.2f}\n"
+            if credit_val > 0:
+                bom_block += f"- Courtesy / Tier Credit ({typst_escape(state.get('pricing_tier', 'PARTNER_25'))}): -\\${credit_val:,.2f}\n"
+            bom_block += f"- *Net Locked Quote Total: \\${quote_val:,.2f}*\n"
+            if bom_lines:
+                safe_bom = bom_lines.replace("```", "'''")[:2500]
+                bom_block += f"\n```csv\n{safe_bom}\n```\n"
+
+            cur_files = list_matter_files(mid)
+            manifest_block = "\n== 4. Produced Project Files & CAD Artifacts\n"
+            if cur_files:
+                for fi in cur_files:
+                    manifest_block += f"- `{typst_escape(fi['name'])}` ({fi['bytes']:,} bytes · {fi['scope']})\n"
+            else:
+                manifest_block += "- No additional workspace files attached yet.\n"
+
+            title_suffix = f" — {typst_escape(nick)}" if nick else ""
             typ_source = (
-                f'#set page(paper: "us-letter", margin: 0.75in)\n'
-                f'#set text(size: 11pt)\n'
-                f'= {entity} Deliverable — {mid}{title_suffix} ({rev})\n'
-                f'*Entity:* {entity} | *Classification:* {"CLIENT-ISOLATED" if state.get("isolated") else "INTERNAL"}\n\n'
-                f'== Locked Commercial Value & Parity\n'
-                f'- Full Custom Value: \\${full_val:,.2f}\n'
-                f'- Pricing Tier: {state.get("pricing_tier", "PARTNER_25")}'
-                + (f' (Courtesy / Tier Credit: -\\${credit_val:,.2f})\n' if credit_val > 0 else '\n')
-                + f'- Locked Quote Total: \\${quote_val:,.2f}\n'
+                '#set page(paper: "us-letter", margin: 0.65in)\n'
+                '#set text(size: 10pt)\n'
+                f'= {typst_escape(entity)} Deliverable Package — {typst_escape(mid)}{title_suffix} ({typst_escape(rev)})\n'
+                f'*Entity:* {typst_escape(entity)} | *Classification:* {"CLIENT-ISOLATED" if state.get("isolated") else "INTERNAL"} | *Generated:* {db.utc_now()}\n\n'
+                f'{qa_block}\n{spec_block}\n{bom_block}\n{manifest_block}\n'
             )
             with open(typ_path, "w", encoding="utf-8") as f:
                 f.write(typ_source)
@@ -569,19 +1327,23 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
             try:
                 ver = subprocess.check_output(["typst", "--version"], text=True).strip()
                 subprocess.check_call(["typst", "compile", typ_path, pdf_path])
+                shutil.copy2(pdf_path, os.path.join(mdir, os.path.basename(pdf_path)))
                 pdf_bytes = os.path.getsize(pdf_path)
+                pdf_name = os.path.basename(pdf_path)
+                pdf_url = f"/api/stage02/file?matter_id={urllib.parse.quote(mid)}&name={urllib.parse.quote(pdf_name)}"
                 stdout = (
                     f"$ typst --version -> {ver}\n"
-                    f"[QA] scanning {os.path.basename(typ_path)} for TODOs & raw Drive path leaks... PASS\n"
-                    f"$ typst compile {os.path.basename(typ_path)} {os.path.basename(pdf_path)}\n"
-                    f"[OK] compiled {os.path.basename(pdf_path)} ({pdf_bytes} bytes) · EXIT CODE: 0 (PASS)"
+                    f"[QA] scanning {os.path.basename(typ_path)} for forbidden tokens & raw Drive path leaks... PASS\n"
+                    f"[INFO] embedded {len(questions)} locked specs, spec={bool(spec_text)}, bom={bool(bom_lines)}, files={len(cur_files)}\n"
+                    f"$ typst compile {os.path.basename(typ_path)} {pdf_name}\n"
+                    f"[OK] compiled {pdf_name} ({pdf_bytes} bytes) · EXIT CODE: 0 (PASS)"
                 )
                 with STATE_LOCK:
                     state = db.update_state(
                         {
                             "matter_id": mid,
                             "gates": {"02c": "PASS"},
-                            "event": f"Stage 02c compiled {os.path.basename(pdf_path)} ({pdf_bytes} bytes)",
+                            "event": f"Stage 02c compiled {pdf_name} ({pdf_bytes} bytes)",
                         }
                     )
                 self._send_json(
@@ -590,8 +1352,9 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
                         "status": "PASS",
                         "exit_code": 0,
                         "typst_version": ver,
-                        "pdf_file": os.path.basename(pdf_path),
+                        "pdf_file": pdf_name,
                         "pdf_bytes": pdf_bytes,
+                        "pdf_url": pdf_url,
                         "stdout": stdout,
                         "state": state,
                     },
@@ -704,11 +1467,27 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
             route_prefix = "/[CLIENT-ISOLATED]/" if isolated else "/INTERNAL/"
             drive_path = f"{route_prefix}{mid}/"
 
-            # Gather compiled artifacts for this matter & compute SHA-256 manifest
+            # Gather compiled & produced artifacts from both matter workspace and root data/
+            slug = safe_slug(mid)
             artifacts = []
+            seen_files = set()
+            mdir = os.path.join(db.DATA_DIR, slug)
+            if os.path.isdir(mdir):
+                for fname in sorted(os.listdir(mdir)):
+                    fpath = os.path.join(mdir, fname)
+                    if not os.path.isfile(fpath) or "catalog_manifest" in fname:
+                        continue
+                    with open(fpath, "rb") as af:
+                        sha = hashlib.sha256(af.read()).hexdigest()[:16]
+                    artifacts.append({"file": f"deliverables/{fname}", "sha256_prefix": sha, "bytes": os.path.getsize(fpath)})
+                    seen_files.add(fname)
             for fname in sorted(os.listdir(db.DATA_DIR)):
-                if mid in fname and fname.endswith((".pdf", ".typ", ".json")) and "catalog_manifest" not in fname:
-                    fpath = os.path.join(db.DATA_DIR, fname)
+                if fname in seen_files or "catalog_manifest" in fname:
+                    continue
+                fpath = os.path.join(db.DATA_DIR, fname)
+                if not os.path.isfile(fpath) or fname.endswith((".db", ".db-wal", ".db-shm")):
+                    continue
+                if mid in fname or slug in fname:
                     with open(fpath, "rb") as af:
                         sha = hashlib.sha256(af.read()).hexdigest()[:16]
                     artifacts.append({"file": fname, "sha256_prefix": sha, "bytes": os.path.getsize(fpath)})

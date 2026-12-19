@@ -81,6 +81,7 @@ def init_db() -> None:
                 idempotency_locked INTEGER NOT NULL DEFAULT 1,
                 nickname TEXT NOT NULL DEFAULT '',
                 intake_summary TEXT NOT NULL DEFAULT '',
+                discovery_json TEXT NOT NULL DEFAULT '',
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
@@ -134,6 +135,8 @@ def init_db() -> None:
             conn.execute("ALTER TABLE matters ADD COLUMN overhead_floor_usd REAL NOT NULL DEFAULT 1420.0")
         if "quote_breakdown" not in cols:
             conn.execute("ALTER TABLE matters ADD COLUMN quote_breakdown TEXT NOT NULL DEFAULT ''")
+        if "discovery_json" not in cols:
+            conn.execute("ALTER TABLE matters ADD COLUMN discovery_json TEXT NOT NULL DEFAULT ''")
         conn.execute(
             "UPDATE matters SET nickname = '726 Telemetry Rig' WHERE matter_id = 'MAT-20261216-001' AND (nickname IS NULL OR nickname = '')"
         )
@@ -292,6 +295,7 @@ def get_state(matter_id: Optional[str] = None) -> Dict[str, Any]:
             "matter_id": mid,
             "nickname": m["nickname"] or "",
             "intake_summary": m["intake_summary"] or "",
+            "discovery_json": m["discovery_json"] or "",
             "revision": m["revision"],
             "entity": m["entity"],
             "isolated": bool(m["isolated"]),
@@ -354,6 +358,7 @@ def update_state(body: Dict[str, Any]) -> Dict[str, Any]:
         mapping = {
             "nickname": ("nickname", str),
             "intake_summary": ("intake_summary", str),
+            "discovery_json": ("discovery_json", lambda v: json.dumps(v) if isinstance(v, (dict, list)) else str(v)),
             "entity": ("entity", str),
             "revision": ("revision", str),
             "isolated": ("isolated", lambda v: 1 if v else 0),

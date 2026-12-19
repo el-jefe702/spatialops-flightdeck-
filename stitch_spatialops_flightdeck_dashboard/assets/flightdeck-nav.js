@@ -784,6 +784,7 @@
           overhead_floor_usd: remote.overhead_floor_usd != null ? remote.overhead_floor_usd : state.overhead_floor_usd,
           quote_usd: remote.quote_usd != null ? remote.quote_usd : state.quote_usd,
           quote_breakdown: remote.quote_breakdown || '',
+          discovery_json: remote.discovery_json || state.discovery_json || '',
           webhookQueueCount: remote.webhookQueueCount != null ? remote.webhookQueueCount : state.webhookQueueCount,
           gates: remote.gates || {}
         });
@@ -1330,6 +1331,593 @@
     refreshStage03PricingUI(loadState());
   }
 
+  function parseLocalDiscovery(state) {
+    const raw = (state || loadState()).discovery_json || '';
+    if (raw && typeof raw === 'object') return raw;
+    if (typeof raw === 'string' && raw.trim()) {
+      try {
+        const obj = JSON.parse(raw);
+        if (obj && typeof obj === 'object') return obj;
+      } catch (_) {}
+    }
+    return { questions: [], voice_prompt: '', notes: '' };
+  }
+
+  function escapeHtml(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function copyTextWithToast(text, label) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () {
+        showToast(label + ' copied to clipboard', 'ok');
+      }).catch(function () {
+        window.prompt('Copy ' + label + ':', text);
+      });
+    } else {
+      window.prompt('Copy ' + label + ':', text);
+    }
+  }
+
+  function mountStage01DiscoveryWorkbench() {
+    if (!window.location.pathname.includes('stage_01_build_solution_planner_01b')) return;
+    const ledger = document.querySelector('section[aria-label="Locked and Open Fact Ledger"]');
+    if (!ledger || document.getElementById('fd-stage01-workbench')) return;
+
+    const wrap = document.createElement('div');
+    wrap.id = 'fd-stage01-workbench';
+    wrap.className = 'p-md rounded bg-surface border border-primary/60 flex flex-col gap-sm';
+    wrap.innerHTML =
+      '<div class="flex flex-wrap items-center justify-between gap-xs pb-xs border-b border-outline-variant">' +
+        '<span class="font-label text-label-sm text-primary">CO-DESIGN DISCOVERY &amp; VOICE PROMPT</span>' +
+        '<div class="flex flex-wrap items-center gap-xs">' +
+          '<button type="button" id="fd-s01-gen-btn" class="inline-flex items-center gap-1 px-sm py-0.5 rounded bg-primary-container text-on-primary-container border border-primary font-mono text-mono-sm hover:bg-primary hover:text-on-primary cursor-pointer transition-colors">' +
+            '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">auto_awesome</span>' +
+            '<span>Generate Discovery Questions (Ollama)</span>' +
+          '</button>' +
+          '<button type="button" id="fd-s01-copy-voice-btn" class="inline-flex items-center gap-1 px-sm py-0.5 rounded bg-surface-container text-tertiary border border-outline-variant font-mono text-mono-sm hover:border-primary cursor-pointer transition-colors">' +
+            '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">content_copy</span>' +
+            '<span>Copy Voice Chat Prompt</span>' +
+          '</button>' +
+        '</div>' +
+      '</div>' +
+      '<div id="fd-discovery-list" class="flex flex-col gap-xs"></div>' +
+      '<details id="fd-voice-prompt-details" class="rounded bg-surface-container border border-outline-variant p-sm">' +
+        '<summary class="font-mono text-mono-sm text-tertiary cursor-pointer select-none">Live Voice Chat Prompt Snippet (click to expand)</summary>' +
+        '<textarea id="fd-voice-prompt-box" rows="5" readonly class="mt-xs w-full p-sm rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface-variant focus:border-primary focus:outline-none"></textarea>' +
+      '</details>' +
+      '<div class="flex items-center justify-end gap-xs pt-xs border-t border-outline-variant">' +
+        '<button type="button" id="fd-s01-lock-btn" class="inline-flex items-center gap-1 px-md py-xs rounded bg-primary text-on-primary border border-primary font-mono text-mono-sm font-semibold hover:bg-on-primary-container cursor-pointer transition-colors">' +
+          '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">lock</span>' +
+          '<span>Save &amp; Lock Specs</span>' +
+        '</button>' +
+      '</div>';
+
+    const headerEl = ledger.querySelector('header');
+    if (headerEl) {
+      headerEl.insertAdjacentElement('afterend', wrap);
+    } else {
+      ledger.insertBefore(wrap, ledger.firstChild);
+    }
+
+    function collectDiscoveryQuestions() {
+      const inputs = wrap.querySelectorAll('.fd-disc-answer');
+      const items = [];
+      inputs.forEach(function (inp) {
+        items.push({
+          id: inp.dataset.qid || 'SPEC',
+          question: inp.dataset.question || '',
+          answer: inp.value.trim()
+        });
+      });
+      return items;
+    }
+
+    function renderDiscovery(disc) {
+      const list = document.getElementById('fd-discovery-list');
+      const vBox = document.getElementById('fd-voice-prompt-box');
+      const d = disc || parseLocalDiscovery(loadState());
+      const qs = Array.isArray(d.questions) ? d.questions : [];
+      if (vBox) vBox.value = d.voice_prompt || 'Click "Generate Discovery Questions (Ollama)" to build a tailored Voice Chat Prompt for this matter.';
+      if (!list) return;
+      if (!qs.length) {
+        list.innerHTML = '<div class="p-sm rounded bg-surface-container border border-dashed border-outline-variant font-mono text-mono-sm text-on-surface-variant">No discovery specs generated yet. Click <strong>Generate Discovery Questions (Ollama)</strong> above to tailor material, dimensions, and feature specs for this matter.</div>';
+        return;
+      }
+      list.innerHTML = qs.map(function (q, idx) {
+        return '<label class="p-sm rounded bg-surface-container border border-outline-variant flex flex-col gap-1">' +
+          '<span class="font-mono text-mono-sm text-tertiary">' + escapeHtml(q.id || ('SPEC-0' + (idx + 1))) + ' · ' + escapeHtml(q.question || '') + '</span>' +
+          '<input type="text" class="fd-disc-answer px-sm py-1 rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface focus:border-primary focus:outline-none" ' +
+            'data-qid="' + escapeHtml(q.id || ('SPEC-0' + (idx + 1))) + '" ' +
+            'data-question="' + escapeHtml(q.question || '') + '" ' +
+            'value="' + escapeHtml(q.answer || '') + '">' +
+        '</label>';
+      }).join('');
+    }
+
+    function markStage01FactsLocked() {
+      document.querySelectorAll('.fact-row[data-status="OPEN"]').forEach(function (row) {
+        row.dataset.status = 'LOCKED';
+        const badge = row.querySelector('span:last-child');
+        if (badge) {
+          badge.textContent = 'LOCKED';
+          badge.className = 'font-mono text-mono-sm px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary shrink-0';
+        }
+      });
+      const cards = document.querySelectorAll('section[aria-label="Solution Planner Telemetry"] article');
+      if (cards[0]) {
+        const sp = cards[0].querySelector('span.font-headline');
+        if (sp) sp.textContent = '16 Locked';
+      }
+      if (cards[1]) {
+        const sp = cards[1].querySelector('span.font-headline');
+        if (sp) sp.textContent = '0 Open';
+      }
+    }
+
+    renderDiscovery();
+
+    // Hydrate again after /api/state finishes
+    const mid = activeMatterId();
+    fetch('/api/state?matter_id=' + encodeURIComponent(mid))
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (remote) {
+        if (!remote) return;
+        const disc = parseLocalDiscovery(remote);
+        if (disc.questions && disc.questions.length) {
+          saveLocalOnly({ discovery_json: remote.discovery_json });
+          renderDiscovery(disc);
+        }
+        if (remote.gates && remote.gates['01'] === 'SPECS_LOCKED') {
+          markStage01FactsLocked();
+        }
+      })
+      .catch(function () {});
+
+    document.getElementById('fd-s01-gen-btn').addEventListener('click', function () {
+      const btn = this;
+      btn.disabled = true;
+      showToast('Generating tailored discovery questions via local Ollama…', 'ok');
+      const s = loadState();
+      fetch('/api/stage01/discover', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ matter_id: activeMatterId(), brief: s.intake_summary || s.nickname || '' })
+      })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (res) {
+          btn.disabled = false;
+          if (!res || !res.questions) {
+            showToast('Discovery generation failed', 'hold');
+            return;
+          }
+          const payload = { questions: res.questions, voice_prompt: res.voice_prompt || '', notes: '' };
+          saveLocalOnly({ discovery_json: JSON.stringify(payload) });
+          renderDiscovery(payload);
+          const details = document.getElementById('fd-voice-prompt-details');
+          if (details) details.open = true;
+          showToast('Generated ' + res.questions.length + ' discovery specs (' + res.source + ')', 'ok');
+        })
+        .catch(function () {
+          btn.disabled = false;
+          showToast('Discovery endpoint unreachable', 'hold');
+        });
+    });
+
+    document.getElementById('fd-s01-copy-voice-btn').addEventListener('click', function () {
+      const vBox = document.getElementById('fd-voice-prompt-box');
+      const txt = (vBox && vBox.value) || '';
+      if (!txt || txt.startsWith('Click "Generate')) {
+        showToast('Generate discovery questions first', 'hold');
+        return;
+      }
+      copyTextWithToast(txt, 'Voice Chat Prompt');
+    });
+
+    document.getElementById('fd-s01-lock-btn').addEventListener('click', function () {
+      const qs = collectDiscoveryQuestions();
+      const vBox = document.getElementById('fd-voice-prompt-box');
+      const vp = (vBox && !vBox.value.startsWith('Click "Generate')) ? vBox.value : '';
+      fetch('/api/stage01/lock_specs', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ matter_id: activeMatterId(), questions: qs, voice_prompt: vp })
+      })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (res) {
+          if (!res) return;
+          saveLocalOnly({
+            discovery_json: JSON.stringify({ questions: qs, voice_prompt: vp, notes: '' }),
+            gates: { '01': 'SPECS_LOCKED' }
+          });
+          markStage01FactsLocked();
+          showToast('Locked ' + qs.length + ' discovery specs into SQLite', 'ok');
+        })
+        .catch(function () {
+          showToast('Failed to lock specs', 'hold');
+        });
+    });
+
+    window.__fdCollectStage01Specs = function () {
+      const qs = collectDiscoveryQuestions();
+      const vBox = document.getElementById('fd-voice-prompt-box');
+      const vp = (vBox && !vBox.value.startsWith('Click "Generate')) ? vBox.value : '';
+      return { questions: qs, voice_prompt: vp };
+    };
+  }
+
+  function mountStage02DeliverableWorkbench() {
+    if (!window.location.pathname.includes('stage_02_build_doc_executor_02b')) return;
+    const main = document.querySelector('main');
+    const telemetry = document.querySelector('section[aria-label="Build Executor Telemetry"]');
+    if (!main || !telemetry || document.getElementById('fd-stage02-workbench')) return;
+
+    const section = document.createElement('section');
+    section.id = 'fd-stage02-workbench';
+    section.setAttribute('aria-label', 'Interactive Deliverable & CAD Workbench');
+    section.className = 'panel-elevation border-2 border-primary rounded-md p-xl flex flex-col gap-lg';
+    section.innerHTML =
+      '<header class="flex flex-wrap items-center justify-between gap-md pb-md border-b border-outline-variant">' +
+        '<div class="flex flex-col gap-xs">' +
+          '<div class="flex items-center gap-sm">' +
+            '<span class="material-symbols-outlined text-primary text-title-md" aria-hidden="true">handyman</span>' +
+            '<h2 class="font-headline text-headline-md text-on-surface">Real Deliverable &amp; CAD Workbench</h2>' +
+          '</div>' +
+          '<span id="fd-s02-host-path" class="font-mono text-mono-sm text-tertiary">C:\\spatialops-flightdeck\\data\\…</span>' +
+        '</div>' +
+        '<div class="flex flex-wrap items-center gap-xs">' +
+          '<button type="button" id="fd-s02-gen-all" class="inline-flex items-center gap-1 px-md py-xs rounded bg-primary text-on-primary border border-primary font-mono text-mono-sm font-semibold hover:bg-on-primary-container cursor-pointer transition-colors">' +
+            '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">auto_awesome</span>' +
+            '<span>Draft All Starter Files (Spec + BOM + .SCAD/.SVG)</span>' +
+          '</button>' +
+          '<button type="button" data-gen-kind="spec" class="fd-s02-gen-btn px-sm py-xs rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface hover:border-primary cursor-pointer">Draft Spec (.md)</button>' +
+          '<button type="button" data-gen-kind="bom" class="fd-s02-gen-btn px-sm py-xs rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface hover:border-primary cursor-pointer">Build BOM (.csv)</button>' +
+          '<button type="button" data-gen-kind="cad" class="fd-s02-gen-btn px-sm py-xs rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface hover:border-primary cursor-pointer">CAD (.scad + .svg)</button>' +
+          '<label class="inline-flex items-center gap-1 px-sm py-xs rounded bg-surface-container border border-tertiary font-mono text-mono-sm text-tertiary hover:bg-tertiary-container cursor-pointer">' +
+            '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">upload_file</span>' +
+            '<span>Upload CAD / Asset</span>' +
+            '<input id="fd-s02-upload-input" type="file" multiple class="hidden">' +
+          '</label>' +
+          '<button type="button" id="fd-s02-new-file" class="px-sm py-xs rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface hover:border-primary cursor-pointer">+ New File</button>' +
+          '<button type="button" id="fd-s02-copy-brief" class="inline-flex items-center gap-1 px-sm py-xs rounded bg-secondary-container text-on-secondary-container border border-secondary font-mono text-mono-sm hover:opacity-90 cursor-pointer">' +
+            '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">content_copy</span>' +
+            '<span>Copy Antigravity IDE Build Brief</span>' +
+          '</button>' +
+        '</div>' +
+      '</header>' +
+      '<div class="grid grid-cols-1 lg:grid-cols-[360px_1fr] gap-lg items-start">' +
+        '<div class="flex flex-col gap-sm">' +
+          '<span class="font-label text-label-sm text-on-surface-variant">PRODUCED MATTER FILES ON DISK</span>' +
+          '<div id="fd-s02-file-list" class="flex flex-col gap-xs max-h-96 overflow-y-auto pr-xs">' +
+            '<div class="p-md rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface-variant">Loading workspace files…</div>' +
+          '</div>' +
+        '</div>' +
+        '<div class="flex flex-col gap-sm">' +
+          '<div class="flex flex-wrap items-center justify-between gap-sm">' +
+            '<span id="fd-s02-editor-name" class="font-mono text-mono-sm text-primary">Select a file or click "Draft All Starter Files"</span>' +
+            '<div class="flex items-center gap-xs">' +
+              '<a id="fd-s02-editor-download" href="#" hidden class="px-sm py-xs rounded bg-surface border border-outline-variant font-mono text-mono-sm text-tertiary hover:border-primary">Download</a>' +
+              '<button type="button" id="fd-s02-save-btn" disabled class="inline-flex items-center gap-1 px-md py-xs rounded bg-primary text-on-primary border border-primary font-mono text-mono-sm font-semibold hover:bg-on-primary-container disabled:opacity-40 cursor-pointer transition-colors">' +
+                '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">save</span>' +
+                '<span>Save Changes to Disk</span>' +
+              '</button>' +
+            '</div>' +
+          '</div>' +
+          '<textarea id="fd-stage02-editor" rows="13" placeholder="Inline co-editor for .md, .csv, .scad, .svg, .json, .txt deliverables…" class="w-full p-md rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface leading-relaxed focus:border-primary focus:outline-none"></textarea>' +
+          '<div id="fd-stage02-svg-wrap" hidden class="p-md rounded bg-surface border border-outline-variant flex flex-col gap-xs">' +
+            '<span class="font-label text-label-sm text-tertiary">LIVE 2D VECTOR / LASER LAYOUT PREVIEW</span>' +
+            '<img id="fd-stage02-svg-preview" alt="SVG Laser Layout Preview" class="w-full max-h-72 object-contain rounded border border-outline-variant bg-[#0B0A10]">' +
+          '</div>' +
+        '</div>' +
+      '</div>';
+
+    telemetry.insertAdjacentElement('afterend', section);
+
+    let activeFileName = '';
+    const fileListEl = document.getElementById('fd-s02-file-list');
+    const editorEl = document.getElementById('fd-stage02-editor');
+    const editorNameEl = document.getElementById('fd-s02-editor-name');
+    const saveBtn = document.getElementById('fd-s02-save-btn');
+    const dlLink = document.getElementById('fd-s02-editor-download');
+    const svgWrap = document.getElementById('fd-stage02-svg-wrap');
+    const svgImg = document.getElementById('fd-stage02-svg-preview');
+    const hostPathEl = document.getElementById('fd-s02-host-path');
+
+    function syncChecklistFromFiles(files) {
+      const countEl = document.getElementById('deliverable-count');
+      if (countEl) {
+        countEl.textContent = files.length + ' File' + (files.length === 1 ? '' : 's') + ' on Disk';
+      }
+      const names = files.map(function (f) { return f.name.toLowerCase(); });
+      const hasSpec = names.some(function (n) { return n.endsWith('.md'); });
+      const hasBom = names.some(function (n) { return n.endsWith('.csv'); });
+      const hasPdf = names.some(function (n) { return n.includes('deliverable') && n.endsWith('.pdf'); });
+      const hasCad = names.some(function (n) { return n.endsWith('.scad') || n.endsWith('.stl') || n.endsWith('.svg') || n.endsWith('.dxf'); });
+      const flags = [hasSpec, hasBom, hasPdf, hasCad, files.length > 0];
+      document.querySelectorAll('.deliv-row').forEach(function (row, idx) {
+        if (idx >= flags.length) return;
+        const done = Boolean(flags[idx]);
+        row.dataset.done = String(done);
+        const badge = row.querySelector('.deliv-badge');
+        if (badge) {
+          badge.textContent = done ? 'ON DISK' : 'PENDING';
+          badge.className = done
+            ? 'deliv-badge font-mono text-mono-sm px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary'
+            : 'deliv-badge font-mono text-mono-sm px-sm py-xs rounded bg-surface-container text-warning border border-warning';
+        }
+      });
+    }
+
+    function openFile(fileObj) {
+      const mid = activeMatterId();
+      const name = fileObj.name;
+      activeFileName = name;
+      editorNameEl.textContent = name + ' (' + (fileObj.bytes / 1024).toFixed(1) + ' KB)';
+      dlLink.href = '/api/stage02/file?matter_id=' + encodeURIComponent(mid) + '&name=' + encodeURIComponent(name) + '&download=1';
+      dlLink.hidden = false;
+
+      if (name.toLowerCase().endsWith('.svg')) {
+        svgImg.src = '/api/stage02/file?matter_id=' + encodeURIComponent(mid) + '&name=' + encodeURIComponent(name) + '&t=' + Date.now();
+        svgWrap.hidden = false;
+      }
+
+      if (!fileObj.editable) {
+        editorEl.value = 'Binary asset (' + name + ', ' + fileObj.bytes + ' bytes). Use Download to inspect locally.';
+        saveBtn.disabled = true;
+        return;
+      }
+      fetch('/api/stage02/file?matter_id=' + encodeURIComponent(mid) + '&name=' + encodeURIComponent(name) + '&raw=1')
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (res) {
+          if (!res) return;
+          editorEl.value = res.content || '';
+          saveBtn.disabled = false;
+        })
+        .catch(function () {});
+    }
+
+    function renderFileList(files) {
+      syncChecklistFromFiles(files);
+      if (!files.length) {
+        fileListEl.innerHTML = '<div class="p-md rounded bg-surface border border-dashed border-outline-variant font-mono text-mono-sm text-on-surface-variant">No deliverables written yet for this matter. Click <strong>Draft All Starter Files</strong> above to generate your Spec, BOM CSV, parametric OpenSCAD &amp; SVG layout.</div>';
+        return;
+      }
+      const mid = activeMatterId();
+      fileListEl.innerHTML = '';
+      files.forEach(function (f) {
+        const row = document.createElement('div');
+        row.className = 'p-sm rounded bg-surface border ' + (f.name === activeFileName ? 'border-primary' : 'border-outline-variant') + ' flex items-center justify-between gap-xs';
+        const kb = (f.bytes / 1024).toFixed(1) + ' KB';
+        row.innerHTML =
+          '<div class="flex flex-col min-w-0">' +
+            '<span class="font-mono text-mono-sm text-on-surface truncate" title="' + escapeHtml(f.name) + '">' + escapeHtml(f.name) + '</span>' +
+            '<span class="font-mono text-[10px] text-on-surface-variant">' + kb + ' · ' + escapeHtml(f.scope) + '</span>' +
+          '</div>' +
+          '<div class="flex items-center gap-1 shrink-0">' +
+            '<button type="button" class="fd-open-file px-xs py-0.5 rounded bg-primary-container text-on-primary-container border border-primary font-mono text-[10px] cursor-pointer">' + (f.editable ? 'Edit' : 'View') + '</button>' +
+            '<a href="/api/stage02/file?matter_id=' + encodeURIComponent(mid) + '&name=' + encodeURIComponent(f.name) + '&download=1" class="px-xs py-0.5 rounded bg-surface-container text-tertiary border border-outline-variant font-mono text-[10px] hover:border-primary">DL</a>' +
+          '</div>';
+        row.querySelector('.fd-open-file').addEventListener('click', function () {
+          openFile(f);
+          renderFileList(files);
+        });
+        fileListEl.appendChild(row);
+      });
+
+      const firstSvg = files.find(function (f) { return f.name.toLowerCase().endsWith('.svg'); });
+      if (firstSvg) {
+        svgImg.src = '/api/stage02/file?matter_id=' + encodeURIComponent(mid) + '&name=' + encodeURIComponent(firstSvg.name) + '&t=' + Date.now();
+        svgWrap.hidden = false;
+      }
+    }
+
+    function refreshFiles(autoOpenName) {
+      fetch('/api/stage02/files?matter_id=' + encodeURIComponent(activeMatterId()))
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (res) {
+          if (!res) return;
+          if (hostPathEl && res.host_folder) hostPathEl.textContent = res.host_folder;
+          const files = res.files || [];
+          renderFileList(files);
+          if (autoOpenName) {
+            const target = files.find(function (f) { return f.name === autoOpenName; });
+            if (target) openFile(target);
+          } else if (!activeFileName && files.length) {
+            const pref = files.find(function (f) { return f.name.endsWith('_Spec_v1.1.md'); }) || files.find(function (f) { return f.editable; }) || files[0];
+            if (pref) openFile(pref);
+          }
+        })
+        .catch(function () {});
+    }
+
+    function runGenerate(kind, triggerBtn) {
+      if (triggerBtn) triggerBtn.disabled = true;
+      showToast('Drafting ' + kind.toUpperCase() + ' deliverables into matter folder…', 'ok');
+      fetch('/api/stage02/generate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ matter_id: activeMatterId(), kind: kind })
+      })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (res) {
+          if (triggerBtn) triggerBtn.disabled = false;
+          if (!res) {
+            showToast('Generation failed', 'hold');
+            return;
+          }
+          const gen = res.generated || [];
+          renderFileList(res.files || []);
+          if (gen.length) {
+            const found = (res.files || []).find(function (f) { return f.name === gen[0]; });
+            if (found) openFile(found);
+          }
+          showToast('Generated ' + gen.length + ' file(s): ' + gen.join(', '), 'ok');
+        })
+        .catch(function () {
+          if (triggerBtn) triggerBtn.disabled = false;
+          showToast('Generator unreachable', 'hold');
+        });
+    }
+
+    document.getElementById('fd-s02-gen-all').addEventListener('click', function () { runGenerate('all', this); });
+    section.querySelectorAll('.fd-s02-gen-btn').forEach(function (b) {
+      b.addEventListener('click', function () { runGenerate(b.dataset.genKind, b); });
+    });
+
+    saveBtn.addEventListener('click', function () {
+      if (!activeFileName) return;
+      saveBtn.disabled = true;
+      fetch('/api/stage02/save', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ matter_id: activeMatterId(), name: activeFileName, content: editorEl.value })
+      })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (res) {
+          saveBtn.disabled = false;
+          if (!res) return;
+          renderFileList(res.files || []);
+          showToast('Saved ' + res.saved + ' (' + res.bytes + ' bytes)', 'ok');
+        })
+        .catch(function () {
+          saveBtn.disabled = false;
+          showToast('Save failed', 'hold');
+        });
+    });
+
+    document.getElementById('fd-s02-new-file').addEventListener('click', function () {
+      const name = window.prompt('Enter new filename (e.g. notes.md, bracket.scad, cutlist.csv):', 'build_notes.md');
+      if (!name || !name.trim()) return;
+      const trimmed = name.trim();
+      fetch('/api/stage02/save', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ matter_id: activeMatterId(), name: trimmed, content: '# ' + trimmed + '\n\n' })
+      })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (res) {
+          if (!res) return;
+          renderFileList(res.files || []);
+          const created = (res.files || []).find(function (f) { return f.name === res.saved; });
+          if (created) openFile(created);
+          showToast('Created ' + res.saved, 'ok');
+        })
+        .catch(function () {});
+    });
+
+    document.getElementById('fd-s02-upload-input').addEventListener('change', function () {
+      const files = Array.from(this.files || []);
+      if (!files.length) return;
+      files.forEach(function (file) {
+        const reader = new FileReader();
+        reader.onload = function () {
+          fetch('/api/stage02/save', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ matter_id: activeMatterId(), name: file.name, base64_data: reader.result })
+          })
+            .then(function (r) { return r.ok ? r.json() : null; })
+            .then(function (res) {
+              if (!res) return;
+              renderFileList(res.files || []);
+              showToast('Uploaded ' + res.saved + ' (' + (res.bytes / 1024).toFixed(1) + ' KB)', 'ok');
+            })
+            .catch(function () {
+              showToast('Upload failed for ' + file.name, 'hold');
+            });
+        };
+        reader.readAsDataURL(file);
+      });
+      this.value = '';
+    });
+
+    document.getElementById('fd-s02-copy-brief').addEventListener('click', function () {
+      const s = loadState();
+      const disc = parseLocalDiscovery(s);
+      const qLines = (disc.questions || []).map(function (q) { return '- ' + q.id + ' ' + q.question + ': ' + q.answer; }).join('\n');
+      const briefText =
+        'Co-build deliverables for SpatialOps Flightdeck matter ' + activeMatterId() +
+        (s.nickname ? (' ("' + s.nickname + '")') : '') +
+        ' [' + (s.entity || 'SpatialOps') + '].\n' +
+        'Drop final files directly into: ' + (hostPathEl ? hostPathEl.textContent : 'C:\\spatialops-flightdeck\\data\\') + '\n' +
+        'Scope Brief: ' + (s.intake_summary || 'See Stage 00/01') + '\n' +
+        (qLines ? ('Locked Specs:\n' + qLines + '\n') : '') +
+        'Targets: Spec (.md), BOM (.csv), parametric OpenSCAD (.scad) / laser SVG/DXF / STL.';
+      copyTextWithToast(briefText, 'Antigravity IDE Build Brief');
+    });
+
+    refreshFiles();
+  }
+
+  function wireStage02cCompiler() {
+    if (!window.location.pathname.includes('stage_02c_pre_compile_qa_colab_status')) return;
+    const outSec = document.querySelector('section[aria-label="Colab Compiler Output"]');
+    const hdr = outSec ? outSec.querySelector('header') : null;
+    if (!hdr || document.getElementById('fd-s02c-compile-btn')) return;
+
+    const actions = document.createElement('div');
+    actions.className = 'flex flex-wrap items-center gap-xs';
+    actions.innerHTML =
+      '<button type="button" id="fd-s02c-compile-btn" class="inline-flex items-center gap-1 px-md py-xs rounded bg-primary text-on-primary border border-primary font-mono text-mono-sm font-semibold hover:bg-on-primary-container cursor-pointer transition-colors">' +
+        '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">play_arrow</span>' +
+        '<span>Compile Deliverable PDF Now (Typst 0.15.1)</span>' +
+      '</button>' +
+      '<a id="fd-s02c-open-pdf" href="#" target="_blank" rel="noopener" hidden class="inline-flex items-center gap-1 px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary font-mono text-mono-sm hover:bg-primary hover:text-on-primary">' +
+        '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">picture_as_pdf</span>' +
+        '<span>Open Compiled PDF</span>' +
+      '</a>';
+    hdr.insertAdjacentElement('afterend', actions);
+
+    const compileBtn = document.getElementById('fd-s02c-compile-btn');
+    const openPdfLink = document.getElementById('fd-s02c-open-pdf');
+    const stdoutLog = document.getElementById('qa-stdout-log');
+    const exitBadge = document.getElementById('qa-exit-code-badge');
+
+    window.__fdCompile02c = function (onDone) {
+      compileBtn.disabled = true;
+      showToast('Compiling multi-section Deliverable PDF with Typst…', 'ok');
+      fetch('/api/stage02c/compile', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ matter_id: activeMatterId() })
+      })
+        .then(function (r) { return r.json().then(function (j) { return { ok: r.ok, data: j }; }); })
+        .then(function (res) {
+          compileBtn.disabled = false;
+          if (!res.ok || res.data.status !== 'PASS') {
+            if (exitBadge) {
+              exitBadge.textContent = 'EXIT CODE: 1 (HOLD)';
+              exitBadge.className = 'font-mono text-mono-sm px-sm py-xs rounded bg-secondary-container text-on-secondary-container border border-secondary';
+            }
+            if (stdoutLog) stdoutLog.textContent = JSON.stringify(res.data, null, 2);
+            showToast('Typst compile returned HOLD/ERROR', 'hold');
+            return;
+          }
+          if (stdoutLog) stdoutLog.textContent = res.data.stdout || 'Compiled successfully.';
+          if (exitBadge) {
+            exitBadge.textContent = 'EXIT CODE: 0 (PASS)';
+            exitBadge.className = 'font-mono text-mono-sm px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary';
+          }
+          if (openPdfLink && res.data.pdf_url) {
+            openPdfLink.href = res.data.pdf_url;
+            openPdfLink.hidden = false;
+          }
+          showToast('Compiled ' + res.data.pdf_file + ' (' + res.data.pdf_bytes + ' bytes)', 'ok');
+          if (typeof onDone === 'function') onDone(res.data);
+        })
+        .catch(function () {
+          compileBtn.disabled = false;
+          showToast('Compile endpoint unreachable', 'hold');
+        });
+    };
+
+    compileBtn.addEventListener('click', function () { window.__fdCompile02c(); });
+  }
+
   function wireStageFooters() {
     const path = window.location.pathname;
 
@@ -1361,6 +1949,7 @@
     }
 
     if (path.includes('stage_01_build_solution_planner_01b')) {
+      mountStage01DiscoveryWorkbench();
       const voiceBtn = document.getElementById('voice-interview-btn');
       const transcriptBox = document.getElementById('voice-transcript-box');
       let recognition = null;
@@ -1452,6 +2041,16 @@
         if (lockSwitch && lockSwitch.getAttribute('aria-checked') !== 'true') {
           lockSwitch.click();
         }
+        const collected = typeof window.__fdCollectStage01Specs === 'function' ? window.__fdCollectStage01Specs() : null;
+        if (collected && collected.questions && collected.questions.length) {
+          fetch('/api/stage01/lock_specs', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ matter_id: activeMatterId(), questions: collected.questions, voice_prompt: collected.voice_prompt }),
+            keepalive: true
+          }).catch(function () {});
+          saveLocalOnly({ discovery_json: JSON.stringify({ questions: collected.questions, voice_prompt: collected.voice_prompt, notes: '' }) });
+        }
         saveState({ selectedStage: '03-m1', gates: { '01': 'PREWORK_LOCKED' } }, 'Stage 01 locked Pre-Work');
         navigateTo(STAGE_ROUTES['03-m1'], 'Pre-Work locked · advancing to 03-M1 Commercial Gate');
       });
@@ -1463,6 +2062,7 @@
     }
 
     if (path.includes('stage_02_build_doc_executor_02b')) {
+      mountStage02DeliverableWorkbench();
       bindButtonByText('Flag Parity Drift / Hold', function () {
         saveState({ gates: { '02': 'PARITY_HOLD' } }, 'Stage 02 flagged parity drift');
         showToast('Parity drift flagged · build held prior to 02c QA', 'hold');
@@ -1470,6 +2070,7 @@
     }
 
     if (path.includes('stage_02c_pre_compile_qa_colab_status')) {
+      wireStage02cCompiler();
       bindButtonByText('Hold Build / Return to 02', function () {
         saveState({ selectedStage: '02' }, 'Stage 02c returned build to Stage 02');
         navigateTo(STAGE_ROUTES['02'], 'Returning to Stage 02 Build & Doc Executor');
@@ -1480,8 +2081,15 @@
           showToast('Cannot release while COLAB QA is on HOLD', 'hold');
           return;
         }
-        saveState({ selectedStage: '03-m2', gates: { '02c': 'APPROVED' } }, 'Stage 02c QA approved');
-        navigateTo(STAGE_ROUTES['03-m2'], '02c Pre-Compile QA approved · releasing to 03-M2 Post-Audit');
+        const proceed = function () {
+          saveState({ selectedStage: '03-m2', gates: { '02c': 'APPROVED' } }, 'Stage 02c QA approved');
+          navigateTo(STAGE_ROUTES['03-m2'], '02c Deliverable PDF compiled & QA approved · releasing to 03-M2');
+        };
+        if (typeof window.__fdCompile02c === 'function') {
+          window.__fdCompile02c(proceed);
+        } else {
+          proceed();
+        }
       });
     }
 
