@@ -1,0 +1,44 @@
+{
+  "id": "angled_console",
+  "entity_tags": [
+    "spatialops"
+  ],
+  "output_types": [
+    "stl",
+    "3mf",
+    "step"
+  ],
+  "bounds": {
+    "dim_width": [
+      60,
+      400
+    ],
+    "dim_depth": [
+      50,
+      300
+    ],
+    "dim_front_h": [
+      15,
+      120
+    ],
+    "dim_rear_h": [
+      30,
+      260
+    ],
+    "dim_wall": [
+      1.5,
+      10
+    ],
+    "tol_fit": [
+      0.05,
+      0.5
+    ]
+  },
+  "required_params": [
+    "dim_width",
+    "dim_depth",
+    "dim_front_h",
+    "dim_rear_h",
+    "tol_fit"
+  ]
+}

@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""Deterministic OpenSCAD archetype selector & -D flag builder (zero external deps)."""
+"""Manifest-gated OpenSCAD archetype router (zero silent fallback, strict schema validation)."""
 from __future__ import annotations
 
+import json
 import os
-from typing import Dict, List
+from typing import Any, Dict, List
 
 _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 _PROJECT_ROOT = os.environ.get("FLIGHTDECK_ROOT", os.path.dirname(_SCRIPT_DIR))
 TEMPLATES_DIR = os.path.join(_PROJECT_ROOT, "cad", "templates")
+REGISTRY_PATH = os.path.join(TEMPLATES_DIR, "registry.json")
 
 ARCHETYPES: Dict[str, tuple[str, ...]] = {
     "angled_console": ("console", "soac", "trapezoid", "wedge", "sloped", "kiosk", "desk"),
@@ -19,6 +21,26 @@ ARCHETYPES: Dict[str, tuple[str, ...]] = {
 }
 
 
+def load_registry() -> Dict[str, Any]:
+    with open(REGISTRY_PATH, "r", encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def load_schema(archetype_id: str) -> Dict[str, Any]:
+    reg = load_registry()["archetypes"]
+    if archetype_id not in reg:
+        raise ValueError(f"Unknown cad_archetype '{archetype_id}'")
+    schema_path = os.path.join(TEMPLATES_DIR, reg[archetype_id]["schema"])
+    with open(schema_path, "r", encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def list_archetypes_for_entity(entity: str) -> List[str]:
+    ent = str(entity or "").strip().lower()
+    reg = load_registry()["archetypes"]
+    return [aid for aid, meta in reg.items() if ent in meta.get("entity_tags", [])]
+
+
 def select_template(brief: str) -> str:
     """Pick the closest parametric .scad archetype from project brief text."""
     text = str(brief or "").lower()
@@ -28,22 +50,75 @@ def select_template(brief: str) -> str:
     return "enclosure_box"
 
 
-def render_template_scad(template: str, params: Dict[str, float] | None = None, header_comment: str = "") -> str:
-    """Load an archetype .scad and prepend header + optional parameter overrides."""
-    key = template if template in ARCHETYPES else "enclosure_box"
-    path = os.path.join(TEMPLATES_DIR, f"{key}.scad")
-    with open(path, "r", encoding="utf-8") as fh:
+def validate_and_resolve(
+    archetype_id: str,
+    entity: str,
+    params: Dict[str, Any] | None = None,
+) -> Dict[str, Any]:
+    """Strict 3-step router gate:
+    1) Require explicit archetype_id (no silent fallback to enclosure_box).
+    2) Match entity_tags against active brand avenue.
+    3) Reject unknown keys or out-of-bounds parameter values against schema.json.
+    """
+    aid = str(archetype_id or "").strip()
+    if not aid:
+        raise ValueError("Missing explicit cad_archetype lock (use 'none' for doc/laser-only runs)")
+    if aid == "none":
+        return {"id": "none", "entity": entity, "params": {}, "template_path": ""}
+
+    schema = load_schema(aid)
+    ent = str(entity or "").strip().lower()
+    allowed_entities = [e.lower() for e in schema.get("entity_tags", [])]
+    if ent not in allowed_entities:
+        raise ValueError(
+            f"Archetype '{aid}' not allowed for entity '{entity}' (allowed: {allowed_entities})"
+        )
+
+    bounds = schema.get("bounds", {})
+    clean_params: Dict[str, float] = {}
+    for k, v in (params or {}).items():
+        if k not in bounds:
+            raise ValueError(f"Unknown parameter '{k}' for archetype '{aid}'")
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            raise ValueError(f"Parameter '{k}' must be numeric, got {type(v).__name__}")
+        lo, hi = bounds[k]
+        if v < lo or v > hi:
+            raise ValueError(f"Parameter '{k}={v}' out of bounds [{lo}, {hi}] for '{aid}'")
+        clean_params[k] = float(v)
+
+    reg = load_registry()["archetypes"]
+    return {
+        "id": aid,
+        "entity": ent,
+        "params": clean_params,
+        "template_path": os.path.join(TEMPLATES_DIR, reg[aid]["template"]),
+        "output_types": schema.get("output_types", []),
+    }
+
+
+def render_sandboxed_scad(
+    archetype_id: str,
+    entity: str,
+    params: Dict[str, Any] | None,
+    job_dir: str,
+    header_comment: str = "",
+) -> str:
+    """Validate strictly and write a sandboxed per-job .scad file with zero cross-run leakage."""
+    resolved = validate_and_resolve(archetype_id, entity, params)
+    if resolved["id"] == "none":
+        raise ValueError("Cannot render OpenSCAD for cad_archetype='none'")
+    with open(resolved["template_path"], "r", encoding="utf-8") as fh:
         src = fh.read()
     lines: List[str] = []
     if header_comment:
         lines.append(f"// {header_comment}")
-    if params:
-        for k, v in params.items():
-            if k.startswith(("dim_", "tol_", "hole_", "mount_")) and isinstance(v, (int, float)):
-                lines.append(f"{k} = {v};")
-    if lines:
-        return "\n".join(lines) + "\n\n" + src
-    return src
+    for k, v in resolved["params"].items():
+        lines.append(f"{k} = {v};")
+    os.makedirs(job_dir, exist_ok=True)
+    out_path = os.path.join(job_dir, f"{resolved['id']}.scad")
+    with open(out_path, "w", encoding="utf-8") as out:
+        out.write(("\n".join(lines) + "\n\n" + src) if lines else src)
+    return out_path
 
 
 def openscad_d_flags(params: Dict[str, float] | None = None) -> List[str]:

@@ -1,0 +1,49 @@
+{
+  "id": "enclosure_box",
+  "entity_tags": [
+    "spatialops",
+    "it_whitelabel"
+  ],
+  "output_types": [
+    "stl",
+    "3mf",
+    "step"
+  ],
+  "bounds": {
+    "dim_length": [
+      40,
+      400
+    ],
+    "dim_width": [
+      40,
+      400
+    ],
+    "dim_height": [
+      15,
+      250
+    ],
+    "dim_wall": [
+      1.5,
+      10
+    ],
+    "dim_corner_r": [
+      1,
+      30
+    ],
+    "tol_fit": [
+      0.05,
+      0.5
+    ],
+    "mount_d": [
+      2.0,
+      10.0
+    ]
+  },
+  "required_params": [
+    "dim_length",
+    "dim_width",
+    "dim_height",
+    "dim_wall",
+    "tol_fit"
+  ]
+}

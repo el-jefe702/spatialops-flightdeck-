@@ -1,0 +1,83 @@
+{
+  "version": 1,
+  "archetypes": {
+    "enclosure_box": {
+      "template": "enclosure_box/template.scad",
+      "schema": "enclosure_box/schema.json",
+      "entity_tags": [
+        "spatialops",
+        "it_whitelabel"
+      ],
+      "output_types": [
+        "stl",
+        "3mf",
+        "step"
+      ]
+    },
+    "angled_console": {
+      "template": "angled_console/template.scad",
+      "schema": "angled_console/schema.json",
+      "entity_tags": [
+        "spatialops"
+      ],
+      "output_types": [
+        "stl",
+        "3mf",
+        "step"
+      ]
+    },
+    "l_bracket": {
+      "template": "l_bracket/template.scad",
+      "schema": "l_bracket/schema.json",
+      "entity_tags": [
+        "spatialops",
+        "defiant_fungi",
+        "it_whitelabel"
+      ],
+      "output_types": [
+        "stl",
+        "3mf",
+        "step"
+      ]
+    },
+    "flat_panel": {
+      "template": "flat_panel/template.scad",
+      "schema": "flat_panel/schema.json",
+      "entity_tags": [
+        "spatialops",
+        "slcreations",
+        "it_whitelabel"
+      ],
+      "output_types": [
+        "dxf",
+        "svg",
+        "stl"
+      ]
+    },
+    "vertical_stand": {
+      "template": "vertical_stand/template.scad",
+      "schema": "vertical_stand/schema.json",
+      "entity_tags": [
+        "slcreations",
+        "spatialops"
+      ],
+      "output_types": [
+        "dxf",
+        "svg",
+        "stl"
+      ]
+    },
+    "bas_relief_frame": {
+      "template": "bas_relief_frame/template.scad",
+      "schema": "bas_relief_frame/schema.json",
+      "entity_tags": [
+        "slcreations"
+      ],
+      "output_types": [
+        "stl",
+        "dxf",
+        "svg"
+      ]
+    }
+  }
+}

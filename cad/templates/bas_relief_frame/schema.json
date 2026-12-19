@@ -1,0 +1,44 @@
+{
+  "id": "bas_relief_frame",
+  "entity_tags": [
+    "slcreations"
+  ],
+  "output_types": [
+    "stl",
+    "dxf",
+    "svg"
+  ],
+  "bounds": {
+    "dim_width": [
+      50,
+      600
+    ],
+    "dim_height": [
+      50,
+      600
+    ],
+    "dim_depth": [
+      6,
+      50
+    ],
+    "dim_border": [
+      5,
+      60
+    ],
+    "dim_recess": [
+      2,
+      30
+    ],
+    "tol_fit": [
+      0.05,
+      0.5
+    ]
+  },
+  "required_params": [
+    "dim_width",
+    "dim_height",
+    "dim_depth",
+    "dim_border",
+    "tol_fit"
+  ]
+}

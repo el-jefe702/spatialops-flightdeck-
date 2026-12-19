@@ -1,0 +1,46 @@
+{
+  "id": "l_bracket",
+  "entity_tags": [
+    "spatialops",
+    "defiant_fungi",
+    "it_whitelabel"
+  ],
+  "output_types": [
+    "stl",
+    "3mf",
+    "step"
+  ],
+  "bounds": {
+    "dim_width": [
+      20,
+      200
+    ],
+    "dim_leg_x": [
+      20,
+      200
+    ],
+    "dim_leg_z": [
+      20,
+      200
+    ],
+    "dim_thick": [
+      2.0,
+      12.0
+    ],
+    "tol_fit": [
+      0.05,
+      0.5
+    ],
+    "hole_d": [
+      2.5,
+      12.0
+    ]
+  },
+  "required_params": [
+    "dim_width",
+    "dim_leg_x",
+    "dim_leg_z",
+    "dim_thick",
+    "tol_fit"
+  ]
+}

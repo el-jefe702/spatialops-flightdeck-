@@ -1,0 +1,45 @@
+{
+  "id": "flat_panel",
+  "entity_tags": [
+    "spatialops",
+    "slcreations",
+    "it_whitelabel"
+  ],
+  "output_types": [
+    "dxf",
+    "svg",
+    "stl"
+  ],
+  "bounds": {
+    "dim_width": [
+      30,
+      600
+    ],
+    "dim_height": [
+      30,
+      600
+    ],
+    "dim_thick": [
+      1.0,
+      25.0
+    ],
+    "dim_kerf": [
+      0.0,
+      0.5
+    ],
+    "tol_fit": [
+      0.0,
+      0.5
+    ],
+    "hole_d": [
+      1.5,
+      16.0
+    ]
+  },
+  "required_params": [
+    "dim_width",
+    "dim_height",
+    "dim_thick",
+    "tol_fit"
+  ]
+}

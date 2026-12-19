@@ -1,0 +1,44 @@
+{
+  "id": "vertical_stand",
+  "entity_tags": [
+    "slcreations",
+    "spatialops"
+  ],
+  "output_types": [
+    "dxf",
+    "svg",
+    "stl"
+  ],
+  "bounds": {
+    "dim_height": [
+      80,
+      450
+    ],
+    "dim_base_d": [
+      50,
+      280
+    ],
+    "dim_stock_t": [
+      2.0,
+      12.0
+    ],
+    "dim_base_t": [
+      3.0,
+      20.0
+    ],
+    "dim_kerf": [
+      0.0,
+      0.5
+    ],
+    "tol_fit": [
+      0.0,
+      0.5
+    ]
+  },
+  "required_params": [
+    "dim_height",
+    "dim_base_d",
+    "dim_stock_t",
+    "tol_fit"
+  ]
+}
