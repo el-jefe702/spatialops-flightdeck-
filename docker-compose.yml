@@ -8,7 +8,7 @@ services:
       - "${FLIGHTDECK_PORT:-8726}:8080"
     environment:
       - RSI_DAEMON_ENABLED=${RSI_DAEMON_ENABLED:-true}
-      - RSI_INTERVAL_SECONDS=${RSI_INTERVAL_SECONDS:-120}
+      - RSI_INTERVAL_SECONDS=${RSI_INTERVAL_SECONDS:-7200}
       - N8N_PUSH_WEBHOOK_URL=${N8N_PUSH_WEBHOOK_URL:-}
       - OLLAMA_URL=${OLLAMA_URL:-http://host.docker.internal:11434}
       - OLLAMA_MODEL=${OLLAMA_MODEL:-qwen2.5:3b-instruct}
