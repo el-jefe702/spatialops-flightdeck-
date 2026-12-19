@@ -117,10 +117,16 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
     if path == "/api/rsi/run":
         cycles = max(1, min(int(body.get("cycles", 1) or 1), 5))
         max_mut = max(1, min(int(body.get("max_mutations", 2) or 2), 5))
+        approve_mut = bool(body.get("approve_mutations", False))
+        stage_branch = str(body.get("stage_branch") or "").strip()
         runs = []
         with STATE_LOCK:
             for _ in range(cycles):
-                entry = rsi.run_single_generation(max_mutations_per_gen=max_mut)
+                entry = rsi.run_single_generation(
+                    max_mutations_per_gen=max_mut,
+                    allow_mutations=approve_mut,
+                    stage_branch=stage_branch,
+                )
                 runs.append(entry)
                 if not entry["applied_mutations"] and cycles > 1:
                     break

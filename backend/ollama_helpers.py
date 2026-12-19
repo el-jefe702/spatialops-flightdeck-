@@ -1,21 +1,76 @@
-"""Local Ollama generation, callsign nicknaming & entity quote estimation."""
+"""Local Ollama generation, callsign nicknaming & entity quote estimation.
+Hardened with cached /api/tags, strict max timeout (default 8.0s), and 15s cooldown circuit breaker.
+"""
 from __future__ import annotations
-import json, os, re, urllib.request
-from typing import Any, Dict, Tuple
+
+import json
+import os
+import re
+import time
+import urllib.request
+from typing import Any, Dict, List, Optional, Tuple
+
+_TAGS_CACHE: Tuple[float, List[str]] = (0.0, [])
+_OLLAMA_GEN_TRIP_UNTIL = 0.0
+
+
+def reset_ollama_circuit_breaker() -> None:
+    """Reset cached tags and circuit breaker state (used by unit tests)."""
+    global _TAGS_CACHE, _OLLAMA_GEN_TRIP_UNTIL
+    _TAGS_CACHE = (0.0, [])
+    _OLLAMA_GEN_TRIP_UNTIL = 0.0
+
+
+def _ollama_base_url() -> str:
+    base_env = os.environ.get("OLLAMA_URL", "http://host.docker.internal:11434").strip().rstrip("/")
+    return base_env[: -len("/api/generate")] if base_env.endswith("/api/generate") else base_env
+
+
+def _resolve_ollama_model(base_url: str, preferred: str) -> Optional[str]:
+    global _TAGS_CACHE, _OLLAMA_GEN_TRIP_UNTIL
+    now = time.monotonic()
+    if now < _OLLAMA_GEN_TRIP_UNTIL:
+        return None
+
+    cached_at, cached_names = _TAGS_CACHE
+    names: List[str] = cached_names if (cached_names and (now - cached_at) < 60.0) else []
+    if not names:
+        tags_timeout = float(os.environ.get("OLLAMA_TAGS_TIMEOUT", "1.5"))
+        cooldown = float(os.environ.get("OLLAMA_CIRCUIT_COOLDOWN", "15.0"))
+        try:
+            with urllib.request.urlopen(urllib.request.Request(f"{base_url}/api/tags"), timeout=tags_timeout) as tr:
+                names = [m.get("name", "") for m in (json.loads(tr.read().decode("utf-8")).get("models") or []) if m.get("name")]
+                _TAGS_CACHE = (now, names)
+        except Exception as _exc:
+            _OLLAMA_GEN_TRIP_UNTIL = time.monotonic() + cooldown
+            print(f"[flightdeck-api] ollama tags tripped circuit breaker ({cooldown:.0f}s): {_exc}", flush=True)
+            return None
+
+    if names and preferred not in names:
+        instruct = [n for n in names if "instruct" in n.lower()]
+        return instruct[0] if instruct else names[0]
+    return preferred
+
+
+def _clamp_timeout(requested: float) -> float:
+    max_timeout = float(os.environ.get("OLLAMA_MAX_TIMEOUT", "8.0"))
+    return max(0.5, min(float(requested), max_timeout))
+
+
+def _trip_breaker(exc: Exception) -> None:
+    global _OLLAMA_GEN_TRIP_UNTIL
+    cooldown = float(os.environ.get("OLLAMA_CIRCUIT_COOLDOWN", "15.0"))
+    _OLLAMA_GEN_TRIP_UNTIL = time.monotonic() + cooldown
+    print(f"[flightdeck-api] ollama generate tripped circuit breaker ({cooldown:.0f}s): {exc}", flush=True)
+
 
 def _ollama_generate(prompt: str, json_mode: bool = False, num_predict: int = 400, timeout: int = 22) -> Tuple[str, str]:
-    base_env = os.environ.get("OLLAMA_URL", "http://host.docker.internal:11434").strip().rstrip("/")
-    base_url = base_env[: -len("/api/generate")] if base_env.endswith("/api/generate") else base_env
+    base_url = _ollama_base_url()
     preferred = os.environ.get("OLLAMA_MODEL", "qwen2.5:3b-instruct").strip()
-    model_to_use = preferred
-    try:
-        with urllib.request.urlopen(urllib.request.Request(f"{base_url}/api/tags"), timeout=2.5) as tr:
-            names = [m.get("name", "") for m in (json.loads(tr.read().decode("utf-8")).get("models") or []) if m.get("name")]
-            if names and preferred not in names:
-                instruct = [n for n in names if "instruct" in n.lower()]
-                model_to_use = instruct[0] if instruct else names[0]
-    except Exception as _exc:
-        print(f"[flightdeck-api] non-fatal: {_exc}", flush=True)
+    model_to_use = _resolve_ollama_model(base_url, preferred)
+    if not model_to_use:
+        return "", "fallback"
+
     payload: Dict[str, Any] = {
         "model": model_to_use,
         "prompt": prompt,
@@ -31,70 +86,34 @@ def _ollama_generate(prompt: str, json_mode: bool = False, num_predict: int = 40
             headers={"Content-Type": "application/json"},
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with urllib.request.urlopen(req, timeout=_clamp_timeout(timeout)) as resp:
             raw = str(json.loads(resp.read().decode("utf-8")).get("response") or "")
             raw = re.sub(r"<think>[\s\S]*?</think>", "", raw, flags=re.IGNORECASE).strip()
             if raw:
                 return raw, "ollama"
     except Exception as _exc:
-        print(f"[flightdeck-api] non-fatal: {_exc}", flush=True)
+        _trip_breaker(_exc)
     return "", "fallback"
 
+
 def _generate_nickname(content: str) -> tuple[str, str]:
-    import re
-    base_env = os.environ.get("OLLAMA_URL", "http://host.docker.internal:11434").strip().rstrip("/")
-    if base_env.endswith("/api/generate"):
-        base_url = base_env[: -len("/api/generate")]
-    else:
-        base_url = base_env
-    gen_url = f"{base_url}/api/generate"
-    preferred = os.environ.get("OLLAMA_MODEL", "qwen2.5:3b-instruct").strip()
-
-    model_to_use = preferred
-    try:
-        tags_req = urllib.request.Request(f"{base_url}/api/tags", method="GET")
-        with urllib.request.urlopen(tags_req, timeout=2.5) as tr:
-            tdata = json.loads(tr.read().decode("utf-8"))
-            names = [m.get("name", "") for m in (tdata.get("models") or []) if m.get("name")]
-            if names and preferred not in names:
-                instruct = [n for n in names if "instruct" in n.lower()]
-                model_to_use = instruct[0] if instruct else names[0]
-    except Exception as _exc:
-        print(f"[flightdeck-api] non-fatal: {_exc}", flush=True)
-
     banned = {"argon", "gemini", "claude", "cascade", "jetski", "antigravity", "omni", "nexus", "synergy", "aether"}
     nickname = ""
-    source = "ollama"
+    source = "fallback"
     if content:
-        try:
-            prompt = (
-                "Write a short 2 or 3 word tactical engineering project title separated by spaces "
-                "(for example: P4 Telemetry Enclosure, Zero Drift Fixture, Fiber Rack Cutover). "
-                "Reply with ONLY the 2 or 3 words separated by spaces, no punctuation:\n\n"
-                + content[:1000]
-            )
-            req = urllib.request.Request(
-                gen_url,
-                data=json.dumps(
-                    {
-                        "model": model_to_use,
-                        "prompt": prompt,
-                        "stream": False,
-                        "options": {"temperature": 0.3, "num_predict": 20},
-                    }
-                ).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-                method="POST",
-            )
-            with urllib.request.urlopen(req, timeout=20) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-                raw = str(data.get("response") or "")
-                raw = re.sub(r"<think>[\s\S]*?</think>", "", raw, flags=re.IGNORECASE).strip()
-                raw = raw.strip("\"'`*_.:;- \n\t").splitlines()[0] if raw else ""
-                words = [w for w in re.split(r"\s+", raw) if w and w.lower().strip(".,") not in banned][:4]
-                nickname = " ".join(words)[:44].strip()
-        except Exception:
-            source = "fallback"
+        prompt = (
+            "Write a short 2 or 3 word tactical engineering project title separated by spaces "
+            "(for example: P4 Telemetry Enclosure, Zero Drift Fixture, Fiber Rack Cutover). "
+            "Reply with ONLY the 2 or 3 words separated by spaces, no punctuation:\n\n"
+            + content[:1000]
+        )
+        raw, gen_src = _ollama_generate(prompt, json_mode=False, num_predict=20, timeout=8)
+        if raw and gen_src == "ollama":
+            cleaned = raw.strip("\"'`*_.:;- \n\t").splitlines()[0]
+            words = [w for w in re.split(r"\s+", cleaned) if w and w.lower().strip(".,") not in banned][:4]
+            nickname = " ".join(words)[:44].strip()
+            if nickname:
+                source = "ollama"
 
     if not nickname:
         stop = {"the", "and", "for", "with", "that", "this", "from", "into", "build", "need", "want"}
@@ -106,8 +125,8 @@ def _generate_nickname(content: str) -> tuple[str, str]:
         source = "fallback"
     return nickname, source
 
+
 def _estimate_entity_quote(entity: str, content: str) -> Dict[str, Any]:
-    import re
     profiles: Dict[str, Dict[str, Any]] = {
         "SLCreations": {
             "design_rate": 75.0,
@@ -151,43 +170,15 @@ def _estimate_entity_quote(entity: str, content: str) -> Dict[str, Any]:
     source = "preset"
 
     if content.strip():
-        base_env = os.environ.get("OLLAMA_URL", "http://host.docker.internal:11434").strip().rstrip("/")
-        base_url = base_env[: -len("/api/generate")] if base_env.endswith("/api/generate") else base_env
-        preferred = os.environ.get("OLLAMA_MODEL", "qwen2.5:3b-instruct").strip()
-        model_to_use = preferred
-        try:
-            with urllib.request.urlopen(urllib.request.Request(f"{base_url}/api/tags"), timeout=2.5) as tr:
-                names = [m.get("name", "") for m in (json.loads(tr.read().decode("utf-8")).get("models") or []) if m.get("name")]
-                if names and preferred not in names:
-                    instruct = [n for n in names if "instruct" in n.lower()]
-                    model_to_use = instruct[0] if instruct else names[0]
-        except Exception as _exc:
-            print(f"[flightdeck-api] non-fatal: {_exc}", flush=True)
-
         prompt = (
             f"Estimate realistic effort and raw material cost for entity '{entity}' ({prof['hint']}).\n"
             f"Project brief: {content[:800]}\n"
             "Return ONLY valid JSON with numeric keys: "
             '{"design_hrs": number, "machine_hrs": number, "finish_hrs": number, "bom_usd": number}'
         )
-        try:
-            req = urllib.request.Request(
-                f"{base_url}/api/generate",
-                data=json.dumps(
-                    {
-                        "model": model_to_use,
-                        "prompt": prompt,
-                        "stream": False,
-                        "format": "json",
-                        "options": {"temperature": 0.2, "num_predict": 90},
-                    }
-                ).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-                method="POST",
-            )
-            with urllib.request.urlopen(req, timeout=18) as resp:
-                raw = str(json.loads(resp.read().decode("utf-8")).get("response") or "")
-                raw = re.sub(r"<think>[\s\S]*?</think>", "", raw, flags=re.IGNORECASE).strip()
+        raw, gen_src = _ollama_generate(prompt, json_mode=True, num_predict=90, timeout=8)
+        if raw and gen_src == "ollama":
+            try:
                 m_json = re.search(r"\{[\s\S]*\}", raw)
                 if m_json:
                     parsed = json.loads(m_json.group(0))
@@ -195,8 +186,8 @@ def _estimate_entity_quote(entity: str, content: str) -> Dict[str, Any]:
                         if isinstance(parsed.get(k), (int, float)) and parsed[k] >= 0:
                             vals[k] = round(float(parsed[k]), 2)
                     source = "ollama"
-        except Exception:
-            source = "preset"
+            except Exception as _exc:
+                print(f"[flightdeck-api] quote parse fallback: {_exc}", flush=True)
 
     full_val = round(
         prof["base_fee"]
@@ -225,4 +216,3 @@ def _estimate_entity_quote(entity: str, content: str) -> Dict[str, Any]:
         "ff_usd": round(full_val * 0.50, 2),
         "overhead_floor_usd": floor_val,
     }
-

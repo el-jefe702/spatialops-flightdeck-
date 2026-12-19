@@ -617,8 +617,34 @@ def load_ledger() -> Dict[str, Any]:
     return load_json(LEDGER_PATH, default)
 
 
-def run_single_generation(max_mutations_per_gen: int = 2) -> Dict[str, Any]:
-    """Runs one recursive self-improvement generation with snapshot & automatic rollback protection."""
+def _build_proposals(findings: List[Dict[str, str]]) -> List[Dict[str, str]]:
+    """Map evaluation findings to read-only mutation proposals awaiting operator approval."""
+    mapping = {
+        "META_THEME_MISSING": "MUT-01-META-DARK",
+        "FONT_PRELOAD_MISSING": "MUT-02-FONT-PRELOAD",
+        "NGINX_GZIP_OFF": "MUT-03-NGINX-HARDEN",
+        "NGINX_SEC_HEADERS": "MUT-03-NGINX-HARDEN",
+        "TRIAGE_P1_OPEN": "MUT-04-P1-IDEMPOTENCY",
+        "TRIAGE_P2_OPEN": "MUT-05-P2-EFFICIENCY",
+    }
+    proposals: List[Dict[str, str]] = []
+    seen = set()
+    for f in findings:
+        fid = f.get("id", "")
+        mut_id = mapping.get(fid)
+        if mut_id and mut_id not in seen:
+            seen.add(mut_id)
+            proposals.append({"mutation_id": mut_id, "finding_id": fid, "reason": f.get("msg", "")})
+    return proposals
+
+
+def run_single_generation(
+    max_mutations_per_gen: int = 2,
+    allow_mutations: bool = False,
+    stage_branch: str = "",
+) -> Dict[str, Any]:
+    """Runs one RSI audit cycle. Defaults to read-only audit/proposal mode; mutations require explicit approval or a git branch."""
+    import subprocess
     ensure_data_dir()
     ledger = load_ledger()
     before = evaluate_fitness()
@@ -626,27 +652,50 @@ def run_single_generation(max_mutations_per_gen: int = 2) -> Dict[str, Any]:
         ledger["baseline_score"] = before["score"]
 
     applied: List[Dict[str, str]] = []
+    pending_proposals: List[Dict[str, str]] = []
     rolled_back = False
-    verify_note = ""
+    verify_note = "Read-only audit mode (no live file mutations applied)"
+    mode = "audit_only"
+    after = before
 
-    with tempfile.TemporaryDirectory(prefix="flightdeck_rsi_") as backup_dir:
-        snapshot_targets(backup_dir)
-        for mut_id, fn in MUTATION_PIPELINE:
-            if len(applied) >= max_mutations_per_gen:
-                break
-            did_apply, summary = fn()
-            if did_apply:
-                applied.append({"id": mut_id, "summary": summary})
+    if not allow_mutations:
+        pending_proposals = _build_proposals(before.get("findings") or [])
+        if pending_proposals:
+            proposals_dir = os.path.join(DATA_DIR, "rsi_proposals")
+            os.makedirs(proposals_dir, exist_ok=True)
+            save_json_atomic(
+                os.path.join(proposals_dir, "latest_pending.json"),
+                {
+                    "status": "PENDING_APPROVAL",
+                    "generated_at": utc_now(),
+                    "score": before["score"],
+                    "proposals": pending_proposals,
+                },
+            )
+    else:
+        if stage_branch and os.path.isdir(os.path.join(PROJECT_DIR, ".git")):
+            subprocess.check_call(["git", "checkout", "-B", stage_branch], cwd=PROJECT_DIR)
+            mode = f"branch:{stage_branch}"
+        else:
+            mode = "approved_mutate"
+        with tempfile.TemporaryDirectory(prefix="flightdeck_rsi_") as backup_dir:
+            snapshot_targets(backup_dir)
+            for mut_id, fn in MUTATION_PIPELINE:
+                if len(applied) >= max_mutations_per_gen:
+                    break
+                did_apply, summary = fn()
+                if did_apply:
+                    applied.append({"id": mut_id, "summary": summary})
 
-        ok, verify_note = verify_invariants()
-        after = evaluate_fitness()
-
-        # Monotonic fitness ratchet: rollback if verification failed or score regressed
-        if not ok or after["score"] < before["score"]:
-            rollback_targets(backup_dir)
-            rolled_back = True
-            applied = []
+            ok, verify_note = verify_invariants()
             after = evaluate_fitness()
+
+            # Monotonic fitness ratchet: rollback if verification failed or score regressed
+            if not ok or after["score"] < before["score"]:
+                rollback_targets(backup_dir)
+                rolled_back = True
+                applied = []
+                after = evaluate_fitness()
 
     # Split heartbeat audit_cycle (always increments) from generation (only increments on real mutation)
     audit_num = int(ledger.get("audit_cycle", ledger.get("generation", 0))) + 1
@@ -655,11 +704,13 @@ def run_single_generation(max_mutations_per_gen: int = 2) -> Dict[str, Any]:
     entry = {
         "generation": gen_num,
         "audit_cycle": audit_num,
+        "mode": mode,
         "timestamp": utc_now(),
         "score_before": before["score"],
         "score_after": after["score"],
         "delta": delta,
         "applied_mutations": applied,
+        "pending_proposals": pending_proposals,
         "rolled_back": rolled_back,
         "verification": verify_note,
         "remaining_findings": len(after["findings"]),
@@ -695,29 +746,47 @@ def main() -> int:
     parser.add_argument("--daemon", type=int, default=0, help="Run continuously every N seconds")
     parser.add_argument("--status", action="store_true", help="Print current fitness evaluation & ledger JSON")
     parser.add_argument("--max-mutations", type=int, default=2, help="Max mutations per generation (default: 2)")
+    parser.add_argument("--audit-only", action="store_true", help="Run read-only audit and emit pending proposals (default)")
+    parser.add_argument("--approve-mutations", action="store_true", help="Explicitly allow in-place mutations")
+    parser.add_argument("--stage-branch", type=str, default="", help="Checkout this git branch before applying mutations")
     args = parser.parse_args()
 
     if args.status:
         print(json.dumps(get_rsi_status(), indent=2))
         return 0
 
+    allow_mut = (
+        bool(args.approve_mutations or args.stage_branch or os.environ.get("RSI_MODE", "audit").lower() == "mutate")
+        and not args.audit_only
+    )
+
     if args.daemon > 0:
-        print(f"[rsi-daemon] Starting continuous recursive self-improvement loop (interval={args.daemon}s)...", flush=True)
+        print(f"[rsi-daemon] Starting continuous audit loop (interval={args.daemon}s, allow_mutations={allow_mut})...", flush=True)
         while True:
-            entry = run_single_generation(max_mutations_per_gen=args.max_mutations)
+            entry = run_single_generation(
+                max_mutations_per_gen=args.max_mutations,
+                allow_mutations=allow_mut,
+                stage_branch=args.stage_branch,
+            )
             print(
-                f"[rsi-daemon] Gen {entry['generation']}: score {entry['score_before']} -> {entry['score_after']} "
-                f"(delta={entry['delta']:+0.2f}, mutations={len(entry['applied_mutations'])}, findings={entry['remaining_findings']})",
+                f"[rsi-daemon] Audit {entry['audit_cycle']} Gen {entry['generation']} [{entry['mode']}]: "
+                f"score {entry['score_before']} -> {entry['score_after']} "
+                f"(delta={entry['delta']:+0.2f}, mutations={len(entry['applied_mutations'])}, "
+                f"proposals={len(entry['pending_proposals'])}, findings={entry['remaining_findings']})",
                 flush=True,
             )
             time.sleep(max(15, args.daemon))
 
     cycles = args.cycles if args.cycles > 0 else (1 if args.once else 3)
     for _ in range(cycles):
-        entry = run_single_generation(max_mutations_per_gen=args.max_mutations)
-        mut_names = ", ".join(m["id"] for m in entry["applied_mutations"]) or "converged (no-op audit)"
+        entry = run_single_generation(
+            max_mutations_per_gen=args.max_mutations,
+            allow_mutations=allow_mut,
+            stage_branch=args.stage_branch,
+        )
+        mut_names = ", ".join(m["id"] for m in entry["applied_mutations"]) or f"{entry['mode']} ({len(entry['pending_proposals'])} proposals)"
         print(
-            f"[RSI Gen {entry['generation']:02d}] Fitness {entry['score_before']:0.2f} -> {entry['score_after']:0.2f} "
+            f"[RSI Audit {entry['audit_cycle']:02d} / Gen {entry['generation']:02d}] Fitness {entry['score_before']:0.2f} -> {entry['score_after']:0.2f} "
             f"({entry['delta']:+0.2f}) | {mut_names} | digest={entry['manifest_digest']}"
         )
         if not entry["applied_mutations"] and args.cycles == 0 and not args.once:

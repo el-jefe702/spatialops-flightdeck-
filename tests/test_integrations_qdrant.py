@@ -1,4 +1,3 @@
-﻿
 import sys
 from pathlib import Path
 from typing import Any
@@ -38,8 +37,7 @@ def test_push_two_tier_isolated_firewall_skips_shared_collection(
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("FLIGHTDECK_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("QDRANT_URL", "http://127.0.0.1:6333")
-    monkeypatch.setenv("QDRANT_ENABLE_PUSH", "1")
-    monkeypatch.delenv("QDRANT_API_KEY", raising=False)
+    monkeypatch.setenv("QDRANT_API_KEY", "test-qdrant-key")
 
     puts: list[tuple[str, list[dict[str, Any]]]] = []
 
@@ -48,7 +46,7 @@ def test_push_two_tier_isolated_firewall_skips_shared_collection(
         return {"status": "ok"}
 
     monkeypatch.setattr(integ, "_qdrant_put", fake_qdrant_put)
-    monkeypatch.setattr(integ, "embed_768", lambda text: ([0.0] * 768, "mock"))
+    monkeypatch.setattr(integ, "embed_768", lambda text: ([0.0] * 768, "ollama"))
 
     state: dict[str, Any] = {}
     docs = [{"id": "d1", "text": "Client Acme Corp, john@acme.com, NDA privileged, kerf 0.15mm."}]
@@ -69,6 +67,7 @@ def test_push_two_tier_isolated_firewall_skips_shared_collection(
 
     vault_pts = dict(puts)["client_acme_01_768d"]
     assert vault_pts[0]["payload"]["text"] == docs[0]["text"]
+    assert vault_pts[0]["payload"]["embedding_model"] == "nomic-embed-text"
     assert len(vault_pts[0]["vector"]) == 768
 
 
@@ -79,8 +78,7 @@ def test_push_two_tier_allowed_firewall_writes_sanitized_shared_only(
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("FLIGHTDECK_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("QDRANT_URL", "http://127.0.0.1:6333")
-    monkeypatch.setenv("QDRANT_ENABLE_PUSH", "1")
-    monkeypatch.delenv("QDRANT_API_KEY", raising=False)
+    monkeypatch.setenv("QDRANT_API_KEY", "test-qdrant-key")
 
     puts: list[tuple[str, list[dict[str, Any]]]] = []
 
@@ -89,7 +87,12 @@ def test_push_two_tier_allowed_firewall_writes_sanitized_shared_only(
         return {"status": "ok"}
 
     monkeypatch.setattr(integ, "_qdrant_put", fake_qdrant_put)
-    monkeypatch.setattr(integ, "embed_768", lambda text: ([0.0] * 768, "mock"))
+    monkeypatch.setattr(integ, "embed_768", lambda text: ([0.0] * 768, "ollama"))
+    monkeypatch.setattr(
+        integ,
+        "embed_gemini_768",
+        lambda text: ([0.1] * 768, integ.SHARED_REQUIRED_EMBED_MODEL),
+    )
 
     state: dict[str, Any] = {}
     raw_text = "Client Acme Corp, john@acme.com, 801-555-0199, NDA privileged, kerf 0.15mm."
@@ -112,17 +115,19 @@ def test_push_two_tier_allowed_firewall_writes_sanitized_shared_only(
     }
 
     assert put_map["client_acme_01_768d"][0]["payload"]["text"] == raw_text
+    assert put_map["drive_knowledge_768d"][0]["payload"]["embedding_model"] == "models/gemini-embedding-001"
     for col in ("flightdeck_slcreations_768d", "drive_knowledge_768d"):
         shared_text = put_map[col][0]["payload"]["text"]
         assert "john@acme.com" not in shared_text
         assert "801-555-0199" not in shared_text
         assert "Acme Corp" not in shared_text
         assert "kerf 0.15mm" in shared_text
-from pathlib import Path
-import pytest
-from backend import integrations as integ
 
-def test_cleanup_qdrant_stage_removes_pushed_and_keeps_failed(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+
+def test_cleanup_qdrant_stage_removes_pushed_and_keeps_failed(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
     stage_root = tmp_path / "data" / "qdrant_stage"
     (stage_root / "acme_01").mkdir(parents=True)
     (stage_root / "acme_01" / "bundle.json").write_text("{}", encoding="utf-8")
@@ -131,15 +136,19 @@ def test_cleanup_qdrant_stage_removes_pushed_and_keeps_failed(monkeypatch: pytes
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("FLIGHTDECK_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("QDRANT_URL", "http://127.0.0.1:6333")
-    monkeypatch.setenv("QDRANT_ENABLE_PUSH", "1")
-    monkeypatch.delenv("QDRANT_API_KEY", raising=False)
-    def fake_put(url: str, api_key: str, collection: str, points: list[dict]) -> dict:
+    monkeypatch.setenv("QDRANT_API_KEY", "test-qdrant-key")
+
+    def fake_put(url: str, api_key: str, collection: str, points: list[dict[str, Any]]) -> dict[str, Any]:
         if collection.startswith("client_failed_02"):
             raise RuntimeError("offline")
         return {"status": "ok"}
+
     monkeypatch.setattr(integ, "_qdrant_put", fake_put)
-    monkeypatch.setattr(integ, "embed_768", lambda text: ([0.0] * 768, "mock"))
-    integ.push_two_tier({"matter_slug": "acme_01", "entity": "slcreations", "qdrant_firewall": "ISOLATED"}, [{"id": "1", "text": "ok"}], {})
+    monkeypatch.setattr(integ, "embed_768", lambda text: ([0.0] * 768, "ollama"))
+    integ.push_two_tier(
+        {"matter_slug": "acme_01", "entity": "slcreations", "qdrant_firewall": "ISOLATED"},
+        [{"id": "1", "text": "ok"}],
+        {},
+    )
     assert not (stage_root / "acme_01").exists()
     assert (stage_root / "failed_02").exists()
-

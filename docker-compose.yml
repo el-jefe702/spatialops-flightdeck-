@@ -9,11 +9,16 @@ services:
     environment:
       - RSI_DAEMON_ENABLED=${RSI_DAEMON_ENABLED:-true}
       - RSI_INTERVAL_SECONDS=${RSI_INTERVAL_SECONDS:-7200}
+      - RSI_MODE=${RSI_MODE:-audit}
       - N8N_PUSH_WEBHOOK_URL=${N8N_PUSH_WEBHOOK_URL:-}
       - OLLAMA_URL=${OLLAMA_URL:-http://host.docker.internal:11434}
       - OLLAMA_MODEL=${OLLAMA_MODEL:-qwen2.5:3b-instruct}
+      - OLLAMA_MAX_TIMEOUT=${OLLAMA_MAX_TIMEOUT:-8.0}
+      - OLLAMA_EMBED_TIMEOUT=${OLLAMA_EMBED_TIMEOUT:-3.5}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
       - QDRANT_URL=${QDRANT_URL:-http://host.docker.internal:6333}
-      - QDRANT_API_KEY=${QDRANT_API_KEY:-}
+      - QDRANT_API_KEY=${QDRANT_API_KEY:?QDRANT_API_KEY must be set in .env}
+      - REQUIRE_CF_ACCESS_JWT=${REQUIRE_CF_ACCESS_JWT:-true}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
@@ -34,4 +39,3 @@ services:
       spatialops-flightdeck:
         condition: service_healthy
     restart: unless-stopped
-
