@@ -1589,6 +1589,14 @@
           '</button>' +
         '</div>' +
       '</header>' +
+      '<div id="fd-s02-revision-bar" class="p-md rounded bg-surface-container border border-secondary/60 flex flex-wrap items-center gap-sm">' +
+        '<span class="font-mono text-mono-sm text-on-secondary-container font-semibold shrink-0">CLIENT REVISION LOOP</span>' +
+        '<input id="fd-s02-revise-input" type="text" placeholder="Paste client feedback (e.g. Kim wants it branchier, taller crown, wider base)..." class="flex-1 min-w-[240px] px-sm py-xs rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface focus:border-secondary focus:outline-none">' +
+        '<button type="button" id="fd-s02-revise-btn" class="inline-flex items-center gap-1 px-md py-xs rounded bg-secondary-container text-on-secondary-container border border-secondary font-mono text-mono-sm font-semibold hover:opacity-90 cursor-pointer transition-colors shrink-0">' +
+          '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">published_with_changes</span>' +
+          '<span>Revise CAD + SVG (Next Rev)</span>' +
+        '</button>' +
+      '</div>' +
       '<div class="grid grid-cols-1 lg:grid-cols-[360px_1fr] gap-lg items-start">' +
         '<div class="flex flex-col gap-sm">' +
           '<span class="font-label text-label-sm text-on-surface-variant">PRODUCED MATTER FILES ON DISK</span>' +
@@ -1849,6 +1857,45 @@
         'Targets: Spec (.md), BOM (.csv), parametric OpenSCAD (.scad) / laser SVG/DXF / STL.';
       copyTextWithToast(briefText, 'Antigravity IDE Build Brief');
     });
+
+    const reviseBtn = document.getElementById('fd-s02-revise-btn');
+    const reviseInput = document.getElementById('fd-s02-revise-input');
+    if (reviseBtn && reviseInput) {
+      reviseBtn.addEventListener('click', function () {
+        const fb = reviseInput.value.trim();
+        if (!fb) {
+          showToast('Enter client feedback first (e.g. "Wants it branchier")', 'hold');
+          reviseInput.focus();
+          return;
+        }
+        reviseBtn.disabled = true;
+        showToast('Revising parametric OpenSCAD & 2D SVG laser layout…', 'ok');
+        fetch('/api/stage02/revise', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ matter_id: activeMatterId(), feedback: fb })
+        })
+          .then(function (r) { return r.ok ? r.json() : null; })
+          .then(function (res) {
+            reviseBtn.disabled = false;
+            if (!res) {
+              showToast('Revision failed', 'hold');
+              return;
+            }
+            saveLocalOnly({ revision: res.revision });
+            renderFileList(res.files || []);
+            const svgName = (res.generated || []).find(function (n) { return n.endsWith('.svg'); });
+            const target = (res.files || []).find(function (f) { return f.name === svgName; });
+            if (target) openFile(target);
+            reviseInput.value = '';
+            showToast('Generated ' + res.revision + ' (' + res.params.branch_tiers + ' tiers' + (res.params.secondary_forks ? ' + forks' : '') + ') — previous rev preserved', 'ok');
+          })
+          .catch(function () {
+            reviseBtn.disabled = false;
+            showToast('Revision endpoint unreachable', 'hold');
+          });
+      });
+    }
 
     refreshFiles();
   }

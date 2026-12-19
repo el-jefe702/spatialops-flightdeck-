@@ -1205,6 +1205,229 @@ difference() {{
             self._send_json(200, {"generated": generated, "files": list_matter_files(mid), "state": state})
             return
 
+        if path == "/api/stage02/revise":
+            with STATE_LOCK:
+                state = db.get_state(body.get("matter_id"))
+            mid = state["matter_id"]
+            slug = safe_slug(mid)
+            entity = state.get("entity", "SpatialOps")
+            nick = state.get("nickname") or mid
+            brief = state.get("intake_summary") or nick
+            feedback = str(body.get("feedback") or "").strip()
+            if not feedback:
+                self._send_json(400, {"error": "feedback is required"})
+                return
+
+            cur_rev = str(state.get("revision") or "v1.1")
+            m_rev = re.match(r"^v?(\d+)\.(\d+)$", cur_rev.strip(), flags=re.IGNORECASE)
+            if m_rev:
+                new_rev = f"v{int(m_rev.group(1))}.{int(m_rev.group(2)) + 1}"
+            else:
+                new_rev = "v1.2"
+
+            fb = feedback.lower()
+            branchier = any(k in fb for k in ("branch", "twig", "fork", "fuller", "more hook", "organic", "dense", "tree"))
+            taller = any(k in fb for k in ("tall", "high", "height", "crown", "longer"))
+            wider = any(k in fb for k in ("wide", "span", "big", "larger", "broad"))
+            thicker = any(k in fb for k in ("thick", "heavy", "sturd", "strong"))
+
+            branch_tiers = 5 if branchier else 3
+            total_height = 275 if taller else (255 if branchier else 240)
+            base_diameter = 148 if wider else (138 if branchier else 130)
+            stock_mm = 4.5 if thicker else 3.175
+            sub_forks = branchier
+
+            mdir = matter_dir(mid)
+            scad_name = f"{slug}_Parametric_{new_rev}.scad"
+            svg_name = f"{slug}_LaserLayout_{new_rev}.svg"
+            scad_path = os.path.join(mdir, scad_name)
+            svg_path = os.path.join(mdir, svg_name)
+
+            scad_src = f"""// =====================================================================
+// {entity} — Parametric Jewelry Tree ({new_rev} · Client Revision)
+// Matter: {mid} ({nick}) | Previous: {cur_rev}
+// Feedback: {strip_forbidden_markers(feedback)}
+// Export 2D DXF/SVG for laser cutting by setting render_mode = "2d_laser_projection"
+// =====================================================================
+
+/* [Render Mode] */
+render_mode = "3d_assembly"; // ["3d_assembly", "2d_laser_projection"]
+
+/* [Material & Kerf] */
+stock_thickness_mm = {stock_mm};
+kerf_mm = 0.12;
+base_thickness_mm = 6.0;
+
+/* [Revised Geometry Parameters] */
+total_height_mm = {total_height};
+base_diameter_mm = {base_diameter};
+dish_rim_mm = 8;
+trunk_base_width_mm = 56;
+trunk_top_width_mm = 14;
+branch_tiers = {branch_tiers};
+enable_secondary_forks = {"true" if sub_forks else "false"};
+earring_hole_d_mm = 2.6;
+
+slot_w = stock_thickness_mm - kerf_mm;
+$fn = 72;
+
+module ring_dish_base() {{
+    difference() {{
+        union() {{
+            cylinder(d = base_diameter_mm, h = base_thickness_mm);
+            translate([0, 0, base_thickness_mm])
+                difference() {{
+                    cylinder(d = base_diameter_mm, h = dish_rim_mm);
+                    translate([0, 0, -0.5])
+                        cylinder(d = base_diameter_mm - 12, h = dish_rim_mm + 1);
+                }}
+        }}
+        translate([0, 0, base_thickness_mm / 2 + 1]) {{
+            cube([trunk_base_width_mm - 2, slot_w, base_thickness_mm + 6], center = true);
+            rotate([0, 0, 90])
+                cube([trunk_base_width_mm - 2, slot_w, base_thickness_mm + 6], center = true);
+        }}
+    }}
+}}
+
+module trunk_half_2d(upper_slot = false) {{
+    difference() {{
+        union() {{
+            polygon([
+                [-trunk_base_width_mm / 2, 0],
+                [ trunk_base_width_mm / 2, 0],
+                [ trunk_top_width_mm / 2, total_height_mm],
+                [-trunk_top_width_mm / 2, total_height_mm]
+            ]);
+            for (t = [0 : branch_tiers - 1]) {{
+                y = total_height_mm * (0.32 + t * (0.58 / max(1, branch_tiers - 1)));
+                span = 88 - t * 11;
+                for (side = [-1, 1]) {{
+                    hull() {{
+                        translate([side * 6, y]) circle(d = 12 - t * 0.9);
+                        translate([side * span, y + 26 + (t % 2) * 8]) circle(d = 7.5 - t * 0.5);
+                    }}
+                    translate([side * (span - 2), y + 32 + (t % 2) * 8]) circle(d = 6.0);
+                    if (enable_secondary_forks) {{
+                        hull() {{
+                            translate([side * (span * 0.52), y + 14]) circle(d = 6.5);
+                            translate([side * (span * 0.72), y + 42]) circle(d = 4.5);
+                        }}
+                        hull() {{
+                            translate([side * (span * 0.68), y + 18]) circle(d = 5.5);
+                            translate([side * (span + 12), y + 6]) circle(d = 4.2);
+                        }}
+                    }}
+                }}
+            }}
+        }}
+        if (upper_slot) {{
+            translate([-slot_w / 2, total_height_mm / 2])
+                square([slot_w, total_height_mm / 2 + 2]);
+        }} else {{
+            translate([-slot_w / 2, -1])
+                square([slot_w, total_height_mm / 2 + 1]);
+        }}
+    }}
+}}
+
+if (render_mode == "3d_assembly") {{
+    color([0.0, 0.95, 1.0, 0.9]) ring_dish_base();
+    color([0.82, 0.19, 0.94, 0.9])
+        translate([0, -stock_thickness_mm / 2, base_thickness_mm])
+            rotate([90, 0, 0]) linear_extrude(stock_thickness_mm) trunk_half_2d(false);
+    color([0.49, 0.83, 0.99, 0.9])
+        translate([stock_thickness_mm / 2, 0, base_thickness_mm])
+            rotate([90, 0, 90]) linear_extrude(stock_thickness_mm) trunk_half_2d(true);
+}} else {{
+    trunk_half_2d(false);
+    translate([180, 0]) trunk_half_2d(true);
+}}
+"""
+
+            def build_tree_paths(stroke_col: str, slot_col: str, slot_y1: int, slot_y2: int) -> str:
+                parts = ['<path d="M-24 0 L24 0 L8 -230 L-8 -230 Z"/>']
+                for t in range(branch_tiers):
+                    y = -int(78 + t * (135 / max(1, branch_tiers - 1)))
+                    span = 84 - t * 10
+                    lift = 24 + (t % 2) * 8
+                    for sgn in (-1, 1):
+                        parts.append(
+                            f'<path d="M{sgn*6} {y} L{sgn*span} {y-lift}" stroke="{stroke_col}" stroke-width="6.5" stroke-linecap="round"/>'
+                        )
+                        parts.append(f'<circle cx="{sgn*(span-1)}" cy="{y-lift-5}" r="3.2" fill="{stroke_col}" stroke="none"/>')
+                        if sub_forks:
+                            fx = int(sgn * span * 0.56)
+                            fy = y - int(lift * 0.52)
+                            parts.append(
+                                f'<path d="M{fx} {fy} L{int(sgn*span*0.76)} {fy-24}" stroke="{stroke_col}" stroke-width="3.6" stroke-linecap="round"/>'
+                            )
+                            parts.append(
+                                f'<path d="M{int(sgn*span*0.66)} {y-int(lift*0.66)} L{sgn*(span+10)} {y-6}" stroke="{stroke_col}" stroke-width="3.2" stroke-linecap="round"/>'
+                            )
+                parts.append(f'<line x1="0" y1="{slot_y1}" x2="0" y2="{slot_y2}" stroke="{slot_col}" stroke-width="3"/>')
+                return "\n    ".join(parts)
+
+            pa = build_tree_paths("#00F2FF", "#D030F0", 0, -115)
+            pb = build_tree_paths("#D030F0", "#00F2FF", -115, -230)
+            svg_src = f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 350" width="640" height="350" role="img" aria-label="{nick} {new_rev} Laser Cut Layout">
+  <rect width="640" height="350" fill="#0B0A10"/>
+  <g stroke="#334155" stroke-width="0.6" opacity="0.45">
+    <path d="M0 40H640M0 80H640M0 120H640M0 160H640M0 200H640M0 240H640M0 280H640M0 320H640"/>
+    <path d="M80 0V350M160 0V350M240 0V350M320 0V350M400 0V350M480 0V350M560 0V350"/>
+  </g>
+  <text x="20" y="24" fill="#00F2FF" font-family="monospace" font-size="11.5">{entity.upper()} // {mid} — {nick} ({new_rev.upper()} · {branch_tiers} TIERS{" + FORKS" if sub_forks else ""})</text>
+  <text x="20" y="40" fill="#CBD5E1" font-family="monospace" font-size="10">FEEDBACK: {strip_forbidden_markers(feedback)[:76].replace("<","").replace(">","")}</text>
+  <g transform="translate(135,305)" fill="rgba(0,242,255,0.08)" stroke="#00F2FF" stroke-width="2">
+    {pa}
+    <text x="-52" y="24" fill="#CBD5E1" stroke="none" font-family="monospace" font-size="10">PANEL A · LOWER SLOT</text>
+  </g>
+  <g transform="translate(345,305)" fill="rgba(208,48,240,0.08)" stroke="#D030F0" stroke-width="2">
+    {pb}
+    <text x="-52" y="24" fill="#CBD5E1" stroke="none" font-family="monospace" font-size="10">PANEL B · UPPER SLOT</text>
+  </g>
+  <g transform="translate(538,195)">
+    <circle r="72" fill="rgba(125,211,252,0.07)" stroke="#7DD3FC" stroke-width="2"/>
+    <circle r="64" fill="none" stroke="#334155" stroke-width="1.2" stroke-dasharray="5 4"/>
+    <rect x="-26" y="-2.5" width="52" height="5" fill="none" stroke="#00F2FF" stroke-width="1.6"/>
+    <rect x="-2.5" y="-26" width="5" height="52" fill="none" stroke="#D030F0" stroke-width="1.6"/>
+    <text x="-52" y="96" fill="#CBD5E1" font-family="monospace" font-size="10">BASE DISH · {base_diameter}mm Ø</text>
+  </g>
+</svg>"""
+            with open(scad_path, "w", encoding="utf-8") as cf:
+                cf.write(scad_src)
+            with open(svg_path, "w", encoding="utf-8") as vf:
+                vf.write(svg_src)
+
+            with STATE_LOCK:
+                state = db.update_state(
+                    {
+                        "matter_id": mid,
+                        "revision": new_rev,
+                        "gates": {"02": "REVISED_" + new_rev.upper().replace(".", "_")},
+                        "event": f"Stage 02 revised {cur_rev} -> {new_rev} ({feedback[:80]})",
+                    }
+                )
+            self._send_json(
+                200,
+                {
+                    "revision": new_rev,
+                    "previous_revision": cur_rev,
+                    "feedback": feedback,
+                    "params": {
+                        "branch_tiers": branch_tiers,
+                        "secondary_forks": sub_forks,
+                        "total_height_mm": total_height,
+                        "base_diameter_mm": base_diameter,
+                        "stock_thickness_mm": stock_mm,
+                    },
+                    "generated": [scad_name, svg_name],
+                    "files": list_matter_files(mid),
+                    "state": state,
+                },
+            )
+            return
+
         if path == "/api/stage02/save":
             with STATE_LOCK:
                 state = db.get_state(body.get("matter_id"))
