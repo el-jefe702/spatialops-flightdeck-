@@ -1591,7 +1591,9 @@
       '</header>' +
       '<div id="fd-s02-revision-bar" class="p-md rounded bg-surface-container border border-secondary/60 flex flex-wrap items-center gap-sm">' +
         '<span class="font-mono text-mono-sm text-on-secondary-container font-semibold shrink-0">CLIENT REVISION LOOP</span>' +
-        '<input id="fd-s02-revise-input" type="text" placeholder="Paste client feedback (e.g. Kim wants it branchier, taller crown, wider base)..." class="flex-1 min-w-[240px] px-sm py-xs rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface focus:border-secondary focus:outline-none">' +
+        '<span id="fd-s02-rev-badge" class="font-mono text-[10px] px-xs py-0.5 rounded bg-primary-container text-on-primary-container border border-primary shrink-0">REV 0/1 INCLUDED</span>' +
+        '<span id="fd-s02-ref-badge" class="font-mono text-[10px] px-xs py-0.5 rounded bg-surface text-warning border border-warning shrink-0">NO REF PHOTO</span>' +
+        '<input id="fd-s02-revise-input" type="text" placeholder="Paste client feedback (require reference photo before round 2+)..." class="flex-1 min-w-[240px] px-sm py-xs rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface focus:border-secondary focus:outline-none">' +
         '<button type="button" id="fd-s02-revise-btn" class="inline-flex items-center gap-1 px-md py-xs rounded bg-secondary-container text-on-secondary-container border border-secondary font-mono text-mono-sm font-semibold hover:opacity-90 cursor-pointer transition-colors shrink-0">' +
           '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">published_with_changes</span>' +
           '<span>Revise CAD + SVG (Next Rev)</span>' +
@@ -1688,7 +1690,37 @@
         .catch(function () {});
     }
 
+    function updateRevisionBadges(files) {
+      const revBadge = document.getElementById('fd-s02-rev-badge');
+      const refBadge = document.getElementById('fd-s02-ref-badge');
+      const svgRevs = files.filter(function (f) { return /_LaserLayout_v\d+\.\d+\.svg$/i.test(f.name); }).length;
+      const revCount = Math.max(0, svgRevs - 1);
+      const included = 1;
+      const overage = Math.max(0, revCount - included);
+      const hasRef = files.some(function (f) { return /\.(png|jpg|jpeg|webp)$/i.test(f.name); });
+      if (revBadge) {
+        if (overage > 0) {
+          revBadge.textContent = 'REV ' + revCount + '/' + included + ' · +$' + (overage * 40) + ' OVERAGE';
+          revBadge.className = 'font-mono text-[10px] px-xs py-0.5 rounded bg-secondary-container text-on-secondary-container border border-secondary shrink-0 font-semibold';
+        } else if (revCount === included) {
+          revBadge.textContent = 'REV ' + revCount + '/' + included + ' INCLUDED (CAP HIT)';
+          revBadge.className = 'font-mono text-[10px] px-xs py-0.5 rounded bg-surface-container text-warning border border-warning shrink-0';
+        } else {
+          revBadge.textContent = 'REV ' + revCount + '/' + included + ' INCLUDED';
+          revBadge.className = 'font-mono text-[10px] px-xs py-0.5 rounded bg-primary-container text-on-primary-container border border-primary shrink-0';
+        }
+      }
+      if (refBadge) {
+        refBadge.textContent = hasRef ? 'REF PHOTO ATTACHED' : 'NO REF PHOTO';
+        refBadge.className = hasRef
+          ? 'font-mono text-[10px] px-xs py-0.5 rounded bg-primary-container text-success border border-success shrink-0'
+          : 'font-mono text-[10px] px-xs py-0.5 rounded bg-surface text-warning border border-warning shrink-0';
+      }
+      return { revCount: revCount, overage: overage, hasRef: hasRef };
+    }
+
     function renderFileList(files) {
+      updateRevisionBadges(files);
       syncChecklistFromFiles(files);
       if (!files.length) {
         fileListEl.innerHTML = '<div class="p-md rounded bg-surface border border-dashed border-outline-variant font-mono text-mono-sm text-on-surface-variant">No deliverables written yet for this matter. Click <strong>Draft All Starter Files</strong> above to generate your Spec, BOM CSV, parametric OpenSCAD &amp; SVG layout.</div>';
@@ -1867,6 +1899,14 @@
           showToast('Enter client feedback first (e.g. "Wants it branchier")', 'hold');
           reviseInput.focus();
           return;
+        }
+        const revBadge = document.getElementById('fd-s02-rev-badge');
+        const refBadge = document.getElementById('fd-s02-ref-badge');
+        const noRef = refBadge && refBadge.textContent.includes('NO REF PHOTO');
+        const atCap = revBadge && (revBadge.textContent.includes('CAP HIT') || revBadge.textContent.includes('OVERAGE'));
+        if (atCap && noRef) {
+          const ok = window.confirm('No reference photo is attached and you are past the 1 included revision (+$40/round). Continue generating another blind rendition anyway?');
+          if (!ok) return;
         }
         reviseBtn.disabled = true;
         showToast('Revising parametric OpenSCAD & 2D SVG laser layout…', 'ok');

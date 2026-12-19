@@ -1399,13 +1399,22 @@ if (render_mode == "3d_assembly") {{
             with open(svg_path, "w", encoding="utf-8") as vf:
                 vf.write(svg_src)
 
+            # Compute revision cap / overage & check for reference photo
+            cur_files = list_matter_files(mid)
+            rev_count = max(0, int(m_rev.group(2)) - 1) if m_rev else 1
+            included_revs = 1
+            overage_count = max(0, rev_count - included_revs)
+            extra_fee_usd = round(overage_count * 40.0, 2)
+            has_ref = any(f["name"].lower().endswith((".png", ".jpg", ".jpeg", ".webp")) for f in cur_files)
+            fee_note = f" | OVERAGE +${extra_fee_usd:.2f}" if overage_count > 0 else ""
+
             with STATE_LOCK:
                 state = db.update_state(
                     {
                         "matter_id": mid,
                         "revision": new_rev,
                         "gates": {"02": "REVISED_" + new_rev.upper().replace(".", "_")},
-                        "event": f"Stage 02 revised {cur_rev} -> {new_rev} ({feedback[:80]})",
+                        "event": f"Stage 02 revised {cur_rev} -> {new_rev} ({feedback[:70]}){fee_note}",
                     }
                 )
             self._send_json(
@@ -1414,6 +1423,13 @@ if (render_mode == "3d_assembly") {{
                     "revision": new_rev,
                     "previous_revision": cur_rev,
                     "feedback": feedback,
+                    "revision_stats": {
+                        "rev_count": rev_count,
+                        "included_revs": included_revs,
+                        "overage_count": overage_count,
+                        "extra_fee_usd": extra_fee_usd,
+                        "has_reference_photo": has_ref,
+                    },
                     "params": {
                         "branch_tiers": branch_tiers,
                         "secondary_forks": sub_forks,
@@ -1422,7 +1438,7 @@ if (render_mode == "3d_assembly") {{
                         "stock_thickness_mm": stock_mm,
                     },
                     "generated": [scad_name, svg_name],
-                    "files": list_matter_files(mid),
+                    "files": cur_files,
                     "state": state,
                 },
             )
