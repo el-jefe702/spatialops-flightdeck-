@@ -1,0 +1,644 @@
+"""Auto-split route handler module for SpatialOps Flightdeck API."""
+from __future__ import annotations
+
+import base64
+import csv
+import datetime as dt
+import hashlib
+import io
+import json
+import os
+import re
+import shutil
+import threading
+import urllib.parse
+import urllib.request
+from typing import Any, Dict, List, Optional, Tuple
+
+import branding
+import db
+import integrations
+import ollama_helpers
+import recursive_self_improve as rsi
+from doc_helpers import (
+    safe_slug, safe_slug_filename, matter_dir, list_matter_files,
+    typst_escape, typst_str, _inline_md_to_typst, md_to_typst,
+    csv_bom_to_typst_table, strip_forbidden_markers, parse_discovery,
+    fallback_discovery_questions,
+)
+
+STATE_LOCK = threading.Lock()
+EDITABLE_EXTS = {".md", ".csv", ".scad", ".svg", ".txt", ".json", ".typ", ".py", ".xml", ".yaml", ".yml"}
+MIME_MAP = {
+    ".pdf": "application/pdf",
+    ".svg": "image/svg+xml",
+    ".csv": "text/csv; charset=utf-8",
+    ".md": "text/plain; charset=utf-8",
+    ".scad": "text/plain; charset=utf-8",
+    ".txt": "text/plain; charset=utf-8",
+    ".typ": "text/plain; charset=utf-8",
+    ".py": "text/plain; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".stl": "model/stl",
+    ".dxf": "application/dxf",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".zip": "application/zip",
+}
+
+
+def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
+    if path == "/api/stage02/generate":
+        with STATE_LOCK:
+            state = db.get_state(body.get("matter_id"))
+        mid = state["matter_id"]
+        slug = safe_slug(mid)
+        rev = state.get("revision", "v1.1")
+        entity = state.get("entity", "SpatialOps")
+        nick = state.get("nickname") or mid
+        brief = state.get("intake_summary") or nick
+        full_val = float(state.get("full_value_usd") or 220.0)
+        quote_val = float(state["quote_usd"]) if state.get("quote_usd") is not None else full_val
+        floor_val = float(state.get("overhead_floor_usd") or 65.0)
+        tier = state.get("pricing_tier", "PARTNER_25")
+        credit_val = max(0.0, round(full_val - quote_val, 2))
+        disc = parse_discovery(state)
+        questions = disc.get("questions") or fallback_discovery_questions(entity, brief)
+        kind = str(body.get("kind") or "all").lower()
+        mdir = matter_dir(mid)
+        generated: List[str] = []
+
+        if kind in ("spec", "all"):
+            spec_name = f"{slug}_Spec_{rev}.md"
+            spec_path = os.path.join(mdir, spec_name)
+            qa_md = "\n".join(
+                f"- **{q.get('id', 'SPEC')} — {q.get('question', '')}**\n  - Locked Answer: {q.get('answer', '')}"
+                for q in questions
+            )
+            ai_prompt = (
+                f"Write a concise, practical fabrication/build specification and step-by-step assembly SOP in Markdown "
+                f"for '{nick}' ({entity}). Brief: {brief}.\n"
+                f"Locked specs:\n{qa_md}\n"
+                "Do NOT include placeholder tokens, TODOs, or Google Drive paths. Keep it sharp, builder-ready, under 35 lines."
+            )
+            ai_text, spec_src = self._ollama_generate(ai_prompt, json_mode=False, num_predict=650, timeout=22)
+            ai_text = strip_forbidden_markers(ai_text)
+            if ai_text and spec_src == "ollama":
+                spec_md = (
+                    f"# {entity} Build Specification — {nick} ({mid} · {rev})\n\n"
+                    f"- **Matter ID:** `{mid}`\n"
+                    f"- **Entity:** {entity}\n"
+                    f"- **Classification:** {'[CLIENT-ISOLATED]' if state.get('isolated') else 'INTERNAL'}\n"
+                    f"- **Commercial Parity:** Full Value ${full_val:,.2f} | Tier `{tier}` | Net Locked Quote ${quote_val:,.2f}\n\n"
+                    f"## Locked Discovery Specifications\n\n{qa_md}\n\n"
+                    f"## Build Plan & Assembly SOP\n\n{ai_text}\n"
+                )
+            else:
+                spec_md = (
+                    f"# {entity} Build Specification — {nick} ({mid} · {rev})\n\n"
+                    f"- **Matter ID:** `{mid}`\n"
+                    f"- **Entity:** {entity}\n"
+                    f"- **Classification:** {'[CLIENT-ISOLATED]' if state.get('isolated') else 'INTERNAL'}\n"
+                    f"- **Scope Brief:** {strip_forbidden_markers(brief)}\n"
+                    f"- **Commercial Parity:** Full Value ${full_val:,.2f} | Tier `{tier}` | Courtesy Credit -${credit_val:,.2f} | Net Due ${quote_val:,.2f}\n\n"
+                    f"## 1. Locked Discovery Specifications\n\n{qa_md}\n\n"
+                    "## 2. Fabrication & Tooling Checklist\n\n"
+                    "1. Confirm raw stock caliper thickness matches CAD parameter (`stock_thickness_mm`).\n"
+                    "2. Run a single-slot test coupon before cutting full sheets to dial kerf compensation.\n"
+                    "3. Deburr, dry-fit interlocking joints, then apply specified surface finish.\n\n"
+                    "## 3. Quality Gate & Handoff\n\n"
+                    "- Dimensional fit verified against Stage 01 answers.\n"
+                    "- Zero sharp edges, wobbles, or unsealed raw faces.\n"
+                    "- Package Spec, BOM CSV, parametric CAD/SVG, and compiled Typst Deliverable PDF.\n"
+                )
+            with open(spec_path, "w", encoding="utf-8") as sf:
+                sf.write(strip_forbidden_markers(spec_md))
+            generated.append(spec_name)
+
+        if kind in ("bom", "all"):
+            bom_name = f"{slug}_BOM_Pricing_{rev}.csv"
+            bom_path = os.path.join(mdir, bom_name)
+            bd_raw = state.get("quote_breakdown") or ""
+            bd: Dict[str, Any] = {}
+            if isinstance(bd_raw, str) and bd_raw.strip():
+                try:
+                    bd = json.loads(bd_raw)
+                except Exception:
+                    bd = {}
+            rate_map = {
+                "SLCreations": (75.0, 40.0, 50.0, 1.40, 0.0, {"design_hrs": 1.6, "machine_hrs": 0.75, "finish_hrs": 0.70, "bom_usd": 25.0}),
+                "FieldIT": (140.0, 0.0, 0.0, 1.20, 95.0, {"design_hrs": 2.5, "machine_hrs": 0.0, "finish_hrs": 0.0, "bom_usd": 62.5}),
+                "FieldIT-WhiteLabel": (140.0, 0.0, 0.0, 1.20, 95.0, {"design_hrs": 2.5, "machine_hrs": 0.0, "finish_hrs": 0.0, "bom_usd": 62.5}),
+                "Defiant Fungi": (40.0, 0.0, 0.0, 2.50, 0.0, {"design_hrs": 1.5, "machine_hrs": 0.0, "finish_hrs": 0.0, "bom_usd": 48.0}),
+                "SpatialOps": (150.0, 0.0, 0.0, 1.15, 0.0, {"design_hrs": 30.0, "machine_hrs": 0.0, "finish_hrs": 0.0, "bom_usd": 260.87}),
+            }
+            d_rate, m_rate, f_rate, bom_mult, base_fee, dvals = rate_map.get(entity, rate_map["SpatialOps"])
+            dh = float(bd.get("design_hrs", dvals["design_hrs"]))
+            mh = float(bd.get("machine_hrs", dvals["machine_hrs"]))
+            fh = float(bd.get("finish_hrs", dvals["finish_hrs"]))
+            bm = float(bd.get("bom_usd", dvals["bom_usd"]))
+
+            rows = [["Line Item", "Category", "Qty/Hrs", "Unit Rate ($)", "Line Total ($)"]]
+            if base_fee > 0:
+                rows.append(["Dispatch / Truck Roll Base", "Base Fee", "1.00", f"{base_fee:.2f}", f"{base_fee:.2f}"])
+            if dh > 0 and d_rate > 0:
+                rows.append(["CAD / Design / Engineering Labor", "Labor", f"{dh:.2f} hr", f"{d_rate:.2f}", f"{dh * d_rate:.2f}"])
+            if mh > 0 and m_rate > 0:
+                rows.append(["Machine / Fabrication Runtime", "Machine", f"{mh:.2f} hr", f"{m_rate:.2f}", f"{mh * m_rate:.2f}"])
+            if fh > 0 and f_rate > 0:
+                rows.append(["Finishing & Assembly", "Labor", f"{fh:.2f} hr", f"{f_rate:.2f}", f"{fh * f_rate:.2f}"])
+            mat_total = round(bm * bom_mult, 2)
+            rows.append([f"Materials & Consumables (BOM x{bom_mult:.2f})", "Materials", "1 lot", f"{bm:.2f}", f"{mat_total:.2f}"])
+            rows.append(["Hard Shop / Overhead Floor", "Memo", "-", "-", f"{floor_val:.2f}"])
+            rows.append(["Full Custom Value Subtotal", "Subtotal", "-", "-", f"{full_val:.2f}"])
+            if credit_val > 0:
+                rows.append([f"Courtesy / Tier Credit ({tier})", "Credit", "-", "-", f"-{credit_val:.2f}"])
+            rows.append(["Net Locked Quote Total", "TOTAL", "-", "-", f"{quote_val:.2f}"])
+
+            with open(bom_path, "w", encoding="utf-8", newline="") as bf:
+                writer = csv.writer(bf)
+                writer.writerows(rows)
+            generated.append(bom_name)
+
+        if kind in ("cad", "all"):
+            scad_name = f"{slug}_Parametric_{rev}.scad"
+            svg_name = f"{slug}_LaserLayout_{rev}.svg"
+            scad_path = os.path.join(mdir, scad_name)
+            svg_path = os.path.join(mdir, svg_name)
+            is_tree = any(w in f"{brief} {nick}".lower() for w in ("tree", "jewelry", "stand", "ring", "earring"))
+
+            if is_tree:
+                scad_src = f"""// =====================================================================
+// {entity} — Parametric Slot-Fit Jewelry Tree + Ring Dish Base
+// Matter: {mid} ({nick}) | Revision: {rev}
+// Export 2D DXF/SVG for laser cutting by setting render_mode = "2d_laser_projection"
+// =====================================================================
+
+/* [Render Mode] */
+render_mode = "3d_assembly"; // ["3d_assembly", "2d_laser_projection"]
+
+/* [Material & Kerf] */
+stock_thickness_mm = 3.175;  // 1/8 inch plywood or acrylic
+kerf_mm = 0.12;              // Dial after single-slot coupon test
+base_thickness_mm = 6.0;
+
+/* [Overall Geometry] */
+total_height_mm = 240;
+base_diameter_mm = 130;
+dish_rim_mm = 8;
+trunk_base_width_mm = 54;
+trunk_top_width_mm = 16;
+branch_tiers = 3;
+earring_hole_d_mm = 2.6;
+
+slot_w = stock_thickness_mm - kerf_mm;
+$fn = 72;
+
+module ring_dish_base() {{
+difference() {{
+    union() {{
+        cylinder(d = base_diameter_mm, h = base_thickness_mm);
+        translate([0, 0, base_thickness_mm])
+            difference() {{
+                cylinder(d = base_diameter_mm, h = dish_rim_mm);
+                translate([0, 0, -0.5])
+                    cylinder(d = base_diameter_mm - 12, h = dish_rim_mm + 1);
+            }}
+    }}
+    // Cross slots for interlocking trunk panels
+    translate([0, 0, base_thickness_mm / 2 + 1]) {{
+        cube([trunk_base_width_mm - 2, slot_w, base_thickness_mm + 6], center = true);
+        rotate([0, 0, 90])
+            cube([trunk_base_width_mm - 2, slot_w, base_thickness_mm + 6], center = true);
+    }}
+}}
+}}
+
+module trunk_half_2d(upper_slot = false) {{
+difference() {{
+    union() {{
+        // Tapered central trunk
+        polygon([
+            [-trunk_base_width_mm / 2, 0],
+            [ trunk_base_width_mm / 2, 0],
+            [ trunk_top_width_mm / 2, total_height_mm],
+            [-trunk_top_width_mm / 2, total_height_mm]
+        ]);
+        // Swept branch tiers
+        for (t = [0 : branch_tiers - 1]) {{
+            y = total_height_mm * (0.42 + t * 0.19);
+            span = 76 - t * 14;
+            for (side = [-1, 1]) {{
+                hull() {{
+                    translate([side * 6, y]) circle(d = 14 - t * 1.5);
+                    translate([side * span, y + 26]) circle(d = 9 - t * 1.0);
+                }}
+                // Anti-slip tip notch nub
+                translate([side * (span - 2), y + 31]) circle(d = 6.5);
+            }}
+        }}
+    }}
+    // Earring perforation grid on lower branches
+    for (t = [0 : 1]) {{
+        y = total_height_mm * (0.45 + t * 0.19);
+        for (side = [-1, 1])
+            for (k = [1 : 3])
+                translate([side * (16 + k * 14), y + k * 5])
+                    circle(d = earring_hole_d_mm);
+    }}
+    // Half-lap interlocking slot
+    if (upper_slot) {{
+        translate([-slot_w / 2, total_height_mm / 2])
+            square([slot_w, total_height_mm / 2 + 2]);
+    }} else {{
+        translate([-slot_w / 2, -1])
+            square([slot_w, total_height_mm / 2 + 1]);
+    }}
+}}
+}}
+
+if (render_mode == "3d_assembly") {{
+color([0.0, 0.95, 1.0, 0.9]) ring_dish_base();
+color([0.82, 0.19, 0.94, 0.9])
+    translate([0, -stock_thickness_mm / 2, base_thickness_mm])
+        rotate([90, 0, 0]) linear_extrude(stock_thickness_mm) trunk_half_2d(false);
+color([0.49, 0.83, 0.99, 0.9])
+    translate([stock_thickness_mm / 2, 0, base_thickness_mm])
+        rotate([90, 0, 90]) linear_extrude(stock_thickness_mm) trunk_half_2d(true);
+}} else {{
+// Flat 2D laser sheet layout
+trunk_half_2d(false);
+translate([165, 0]) trunk_half_2d(true);
+translate([82, -85]) difference() {{
+    circle(d = base_diameter_mm);
+    square([trunk_base_width_mm - 2, slot_w], center = true);
+    rotate([0, 0, 90]) square([trunk_base_width_mm - 2, slot_w], center = true);
+}}
+}}
+"""
+                svg_src = f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 340" width="640" height="340" role="img" aria-label="{nick} Laser Cut Layout">
+  <rect width="640" height="340" fill="#0B0A10"/>
+  <g stroke="#334155" stroke-width="0.6" opacity="0.5">
+<path d="M0 40H640M0 80H640M0 120H640M0 160H640M0 200H640M0 240H640M0 280H640"/>
+<path d="M80 0V340M160 0V340M240 0V340M320 0V340M400 0V340M480 0V340M560 0V340"/>
+  </g>
+  <text x="20" y="26" fill="#00F2FF" font-family="monospace" font-size="12">{entity.upper()} // {mid} — {nick} (2D LASER PREVIEW · 3.175mm)</text>
+  <!-- Panel A: Lower Slot Trunk -->
+  <g transform="translate(130,300)" fill="rgba(0,242,255,0.08)" stroke="#00F2FF" stroke-width="2">
+<path d="M-24 0 L24 0 L10 -220 L-10 -220 Z"/>
+<path d="M-8 -110 L-72 -140 M8 -110 L72 -140 M-8 -155 L-58 -182 M8 -155 L58 -182 M-7 -196 L-44 -216 M7 -196 L44 -216" stroke-width="8" stroke-linecap="round"/>
+<line x1="0" y1="0" x2="0" y2="-110" stroke="#D030F0" stroke-width="3"/>
+<text x="-48" y="22" fill="#CBD5E1" stroke="none" font-family="monospace" font-size="10">PANEL A · LOWER SLOT</text>
+  </g>
+  <!-- Panel B: Upper Slot Trunk -->
+  <g transform="translate(335,300)" fill="rgba(208,48,240,0.08)" stroke="#D030F0" stroke-width="2">
+<path d="M-24 0 L24 0 L10 -220 L-10 -220 Z"/>
+<path d="M-8 -110 L-72 -140 M8 -110 L72 -140 M-8 -155 L-58 -182 M8 -155 L58 -182 M-7 -196 L-44 -216 M7 -196 L44 -216" stroke-width="8" stroke-linecap="round"/>
+<line x1="0" y1="-110" x2="0" y2="-220" stroke="#00F2FF" stroke-width="3"/>
+<text x="-48" y="22" fill="#CBD5E1" stroke="none" font-family="monospace" font-size="10">PANEL B · UPPER SLOT</text>
+  </g>
+  <!-- Base Ring Dish -->
+  <g transform="translate(530,185)">
+<circle r="72" fill="rgba(125,211,252,0.07)" stroke="#7DD3FC" stroke-width="2"/>
+<circle r="64" fill="none" stroke="#334155" stroke-width="1.2" stroke-dasharray="5 4"/>
+<rect x="-26" y="-2.5" width="52" height="5" fill="none" stroke="#00F2FF" stroke-width="1.6"/>
+<rect x="-2.5" y="-26" width="5" height="52" fill="none" stroke="#D030F0" stroke-width="1.6"/>
+<text x="-48" y="96" fill="#CBD5E1" font-family="monospace" font-size="10">BASE DISH · 130mm Ø</text>
+  </g>
+</svg>"""
+            else:
+                scad_src = f"""// =====================================================================
+// {entity} — Parametric Enclosure / Mounting Plate
+// Matter: {mid} ({nick}) | Revision: {rev}
+// =====================================================================
+
+/* [Outer Envelope] */
+length_mm = 150;
+width_mm = 110;
+wall_mm = 3.0;
+height_mm = 38;
+corner_r_mm = 6;
+mount_hole_d_mm = 3.4;  // M3 clearance
+standoff_inset_mm = 8;
+
+$fn = 48;
+
+module rounded_plate(l, w, h, r) {{
+hull() {{
+    for (x = [-l/2 + r, l/2 - r], y = [-w/2 + r, w/2 - r])
+        translate([x, y, 0]) cylinder(r = r, h = h);
+}}
+}}
+
+difference() {{
+rounded_plate(length_mm, width_mm, height_mm, corner_r_mm);
+translate([0, 0, wall_mm])
+    rounded_plate(length_mm - 2*wall_mm, width_mm - 2*wall_mm, height_mm, max(1, corner_r_mm - wall_mm));
+for (x = [-length_mm/2 + standoff_inset_mm, length_mm/2 - standoff_inset_mm],
+     y = [-width_mm/2 + standoff_inset_mm, width_mm/2 - standoff_inset_mm])
+    translate([x, y, -1]) cylinder(d = mount_hole_d_mm, h = wall_mm + 2);
+}}
+"""
+                svg_src = f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 300" width="640" height="300" role="img" aria-label="{nick} Plate Layout">
+  <rect width="640" height="300" fill="#0B0A10"/>
+  <text x="20" y="28" fill="#00F2FF" font-family="monospace" font-size="12">{entity.upper()} // {mid} — {nick} (ENCLOSURE / PLATE PREVIEW)</text>
+  <rect x="120" y="60" width="400" height="200" rx="16" fill="rgba(0,242,255,0.06)" stroke="#00F2FF" stroke-width="2"/>
+  <rect x="136" y="76" width="368" height="168" rx="10" fill="none" stroke="#D030F0" stroke-width="1.5" stroke-dasharray="6 4"/>
+  <circle cx="148" cy="88" r="5" fill="none" stroke="#7DD3FC" stroke-width="1.5"/>
+  <circle cx="492" cy="88" r="5" fill="none" stroke="#7DD3FC" stroke-width="1.5"/>
+  <circle cx="148" cy="232" r="5" fill="none" stroke="#7DD3FC" stroke-width="1.5"/>
+  <circle cx="492" cy="232" r="5" fill="none" stroke="#7DD3FC" stroke-width="1.5"/>
+  <text x="235" y="165" fill="#CBD5E1" font-family="monospace" font-size="13">150mm × 110mm × 38mm</text>
+</svg>"""
+            with open(scad_path, "w", encoding="utf-8") as cf:
+                cf.write(scad_src)
+            with open(svg_path, "w", encoding="utf-8") as vf:
+                vf.write(svg_src)
+            generated.extend([scad_name, svg_name])
+
+        with STATE_LOCK:
+            state = db.update_state(
+                {
+                    "matter_id": mid,
+                    "gates": {"02": "FILES_PRODUCED"},
+                    "event": f"Stage 02 generated {', '.join(generated)}",
+                }
+            )
+        self._send_json(200, {"generated": generated, "files": list_matter_files(mid), "state": state})
+        return
+
+    if path == "/api/stage02/revise":
+        with STATE_LOCK:
+            state = db.get_state(body.get("matter_id"))
+        mid = state["matter_id"]
+        slug = safe_slug(mid)
+        entity = state.get("entity", "SpatialOps")
+        nick = state.get("nickname") or mid
+        brief = state.get("intake_summary") or nick
+        feedback = str(body.get("feedback") or "").strip()
+        if not feedback:
+            self._send_json(400, {"error": "feedback is required"})
+            return
+
+        cur_rev = str(state.get("revision") or "v1.1")
+        m_rev = re.match(r"^v?(\d+)\.(\d+)$", cur_rev.strip(), flags=re.IGNORECASE)
+        if m_rev:
+            new_rev = f"v{int(m_rev.group(1))}.{int(m_rev.group(2)) + 1}"
+        else:
+            new_rev = "v1.2"
+
+        fb = feedback.lower()
+        branchier = any(k in fb for k in ("branch", "twig", "fork", "fuller", "more hook", "organic", "dense", "tree"))
+        taller = any(k in fb for k in ("tall", "high", "height", "crown", "longer"))
+        wider = any(k in fb for k in ("wide", "span", "big", "larger", "broad"))
+        thicker = any(k in fb for k in ("thick", "heavy", "sturd", "strong"))
+
+        branch_tiers = 5 if branchier else 3
+        total_height = 275 if taller else (255 if branchier else 240)
+        base_diameter = 148 if wider else (138 if branchier else 130)
+        stock_mm = 4.5 if thicker else 3.175
+        sub_forks = branchier
+
+        mdir = matter_dir(mid)
+        scad_name = f"{slug}_Parametric_{new_rev}.scad"
+        svg_name = f"{slug}_LaserLayout_{new_rev}.svg"
+        scad_path = os.path.join(mdir, scad_name)
+        svg_path = os.path.join(mdir, svg_name)
+
+        scad_src = f"""// =====================================================================
+// {entity} — Parametric Jewelry Tree ({new_rev} · Client Revision)
+// Matter: {mid} ({nick}) | Previous: {cur_rev}
+// Feedback: {strip_forbidden_markers(feedback)}
+// Export 2D DXF/SVG for laser cutting by setting render_mode = "2d_laser_projection"
+// =====================================================================
+
+/* [Render Mode] */
+render_mode = "3d_assembly"; // ["3d_assembly", "2d_laser_projection"]
+
+/* [Material & Kerf] */
+stock_thickness_mm = {stock_mm};
+kerf_mm = 0.12;
+base_thickness_mm = 6.0;
+
+/* [Revised Geometry Parameters] */
+total_height_mm = {total_height};
+base_diameter_mm = {base_diameter};
+dish_rim_mm = 8;
+trunk_base_width_mm = 56;
+trunk_top_width_mm = 14;
+branch_tiers = {branch_tiers};
+enable_secondary_forks = {"true" if sub_forks else "false"};
+earring_hole_d_mm = 2.6;
+
+slot_w = stock_thickness_mm - kerf_mm;
+$fn = 72;
+
+module ring_dish_base() {{
+difference() {{
+    union() {{
+        cylinder(d = base_diameter_mm, h = base_thickness_mm);
+        translate([0, 0, base_thickness_mm])
+            difference() {{
+                cylinder(d = base_diameter_mm, h = dish_rim_mm);
+                translate([0, 0, -0.5])
+                    cylinder(d = base_diameter_mm - 12, h = dish_rim_mm + 1);
+            }}
+    }}
+    translate([0, 0, base_thickness_mm / 2 + 1]) {{
+        cube([trunk_base_width_mm - 2, slot_w, base_thickness_mm + 6], center = true);
+        rotate([0, 0, 90])
+            cube([trunk_base_width_mm - 2, slot_w, base_thickness_mm + 6], center = true);
+    }}
+}}
+}}
+
+module trunk_half_2d(upper_slot = false) {{
+difference() {{
+    union() {{
+        polygon([
+            [-trunk_base_width_mm / 2, 0],
+            [ trunk_base_width_mm / 2, 0],
+            [ trunk_top_width_mm / 2, total_height_mm],
+            [-trunk_top_width_mm / 2, total_height_mm]
+        ]);
+        for (t = [0 : branch_tiers - 1]) {{
+            y = total_height_mm * (0.32 + t * (0.58 / max(1, branch_tiers - 1)));
+            span = 88 - t * 11;
+            for (side = [-1, 1]) {{
+                hull() {{
+                    translate([side * 6, y]) circle(d = 12 - t * 0.9);
+                    translate([side * span, y + 26 + (t % 2) * 8]) circle(d = 7.5 - t * 0.5);
+                }}
+                translate([side * (span - 2), y + 32 + (t % 2) * 8]) circle(d = 6.0);
+                if (enable_secondary_forks) {{
+                    hull() {{
+                        translate([side * (span * 0.52), y + 14]) circle(d = 6.5);
+                        translate([side * (span * 0.72), y + 42]) circle(d = 4.5);
+                    }}
+                    hull() {{
+                        translate([side * (span * 0.68), y + 18]) circle(d = 5.5);
+                        translate([side * (span + 12), y + 6]) circle(d = 4.2);
+                    }}
+                }}
+            }}
+        }}
+    }}
+    if (upper_slot) {{
+        translate([-slot_w / 2, total_height_mm / 2])
+            square([slot_w, total_height_mm / 2 + 2]);
+    }} else {{
+        translate([-slot_w / 2, -1])
+            square([slot_w, total_height_mm / 2 + 1]);
+    }}
+}}
+}}
+
+if (render_mode == "3d_assembly") {{
+color([0.0, 0.95, 1.0, 0.9]) ring_dish_base();
+color([0.82, 0.19, 0.94, 0.9])
+    translate([0, -stock_thickness_mm / 2, base_thickness_mm])
+        rotate([90, 0, 0]) linear_extrude(stock_thickness_mm) trunk_half_2d(false);
+color([0.49, 0.83, 0.99, 0.9])
+    translate([stock_thickness_mm / 2, 0, base_thickness_mm])
+        rotate([90, 0, 90]) linear_extrude(stock_thickness_mm) trunk_half_2d(true);
+}} else {{
+trunk_half_2d(false);
+translate([180, 0]) trunk_half_2d(true);
+}}
+"""
+
+        def build_tree_paths(stroke_col: str, slot_col: str, slot_y1: int, slot_y2: int) -> str:
+            parts = ['<path d="M-24 0 L24 0 L8 -230 L-8 -230 Z"/>']
+            for t in range(branch_tiers):
+                y = -int(78 + t * (135 / max(1, branch_tiers - 1)))
+                span = 84 - t * 10
+                lift = 24 + (t % 2) * 8
+                for sgn in (-1, 1):
+                    parts.append(
+                        f'<path d="M{sgn*6} {y} L{sgn*span} {y-lift}" stroke="{stroke_col}" stroke-width="6.5" stroke-linecap="round"/>'
+                    )
+                    parts.append(f'<circle cx="{sgn*(span-1)}" cy="{y-lift-5}" r="3.2" fill="{stroke_col}" stroke="none"/>')
+                    if sub_forks:
+                        fx = int(sgn * span * 0.56)
+                        fy = y - int(lift * 0.52)
+                        parts.append(
+                            f'<path d="M{fx} {fy} L{int(sgn*span*0.76)} {fy-24}" stroke="{stroke_col}" stroke-width="3.6" stroke-linecap="round"/>'
+                        )
+                        parts.append(
+                            f'<path d="M{int(sgn*span*0.66)} {y-int(lift*0.66)} L{sgn*(span+10)} {y-6}" stroke="{stroke_col}" stroke-width="3.2" stroke-linecap="round"/>'
+                        )
+            parts.append(f'<line x1="0" y1="{slot_y1}" x2="0" y2="{slot_y2}" stroke="{slot_col}" stroke-width="3"/>')
+            return "\n    ".join(parts)
+
+        pa = build_tree_paths("#00F2FF", "#D030F0", 0, -115)
+        pb = build_tree_paths("#D030F0", "#00F2FF", -115, -230)
+        svg_src = f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 350" width="640" height="350" role="img" aria-label="{nick} {new_rev} Laser Cut Layout">
+  <rect width="640" height="350" fill="#0B0A10"/>
+  <g stroke="#334155" stroke-width="0.6" opacity="0.45">
+<path d="M0 40H640M0 80H640M0 120H640M0 160H640M0 200H640M0 240H640M0 280H640M0 320H640"/>
+<path d="M80 0V350M160 0V350M240 0V350M320 0V350M400 0V350M480 0V350M560 0V350"/>
+  </g>
+  <text x="20" y="24" fill="#00F2FF" font-family="monospace" font-size="11.5">{entity.upper()} // {mid} — {nick} ({new_rev.upper()} · {branch_tiers} TIERS{" + FORKS" if sub_forks else ""})</text>
+  <text x="20" y="40" fill="#CBD5E1" font-family="monospace" font-size="10">FEEDBACK: {strip_forbidden_markers(feedback)[:76].replace("<","").replace(">","")}</text>
+  <g transform="translate(135,305)" fill="rgba(0,242,255,0.08)" stroke="#00F2FF" stroke-width="2">
+{pa}
+<text x="-52" y="24" fill="#CBD5E1" stroke="none" font-family="monospace" font-size="10">PANEL A · LOWER SLOT</text>
+  </g>
+  <g transform="translate(345,305)" fill="rgba(208,48,240,0.08)" stroke="#D030F0" stroke-width="2">
+{pb}
+<text x="-52" y="24" fill="#CBD5E1" stroke="none" font-family="monospace" font-size="10">PANEL B · UPPER SLOT</text>
+  </g>
+  <g transform="translate(538,195)">
+<circle r="72" fill="rgba(125,211,252,0.07)" stroke="#7DD3FC" stroke-width="2"/>
+<circle r="64" fill="none" stroke="#334155" stroke-width="1.2" stroke-dasharray="5 4"/>
+<rect x="-26" y="-2.5" width="52" height="5" fill="none" stroke="#00F2FF" stroke-width="1.6"/>
+<rect x="-2.5" y="-26" width="5" height="52" fill="none" stroke="#D030F0" stroke-width="1.6"/>
+<text x="-52" y="96" fill="#CBD5E1" font-family="monospace" font-size="10">BASE DISH · {base_diameter}mm Ø</text>
+  </g>
+</svg>"""
+        with open(scad_path, "w", encoding="utf-8") as cf:
+            cf.write(scad_src)
+        with open(svg_path, "w", encoding="utf-8") as vf:
+            vf.write(svg_src)
+
+        # Compute revision cap / overage & check for reference photo
+        cur_files = list_matter_files(mid)
+        rev_count = max(0, int(m_rev.group(2)) - 1) if m_rev else 1
+        included_revs = 1
+        overage_count = max(0, rev_count - included_revs)
+        extra_fee_usd = round(overage_count * 40.0, 2)
+        has_ref = any(f["name"].lower().endswith((".png", ".jpg", ".jpeg", ".webp")) for f in cur_files)
+        fee_note = f" | OVERAGE +${extra_fee_usd:.2f}" if overage_count > 0 else ""
+
+        with STATE_LOCK:
+            state = db.update_state(
+                {
+                    "matter_id": mid,
+                    "revision": new_rev,
+                    "gates": {"02": "REVISED_" + new_rev.upper().replace(".", "_")},
+                    "event": f"Stage 02 revised {cur_rev} -> {new_rev} ({feedback[:70]}){fee_note}",
+                }
+            )
+        self._send_json(
+            200,
+            {
+                "revision": new_rev,
+                "previous_revision": cur_rev,
+                "feedback": feedback,
+                "revision_stats": {
+                    "rev_count": rev_count,
+                    "included_revs": included_revs,
+                    "overage_count": overage_count,
+                    "extra_fee_usd": extra_fee_usd,
+                    "has_reference_photo": has_ref,
+                },
+                "params": {
+                    "branch_tiers": branch_tiers,
+                    "secondary_forks": sub_forks,
+                    "total_height_mm": total_height,
+                    "base_diameter_mm": base_diameter,
+                    "stock_thickness_mm": stock_mm,
+                },
+                "generated": [scad_name, svg_name],
+                "files": cur_files,
+                "state": state,
+            },
+        )
+        return
+
+    if path == "/api/stage02/save":
+        with STATE_LOCK:
+            state = db.get_state(body.get("matter_id"))
+        mid = state["matter_id"]
+        safe_name = safe_slug_filename(str(body.get("name") or ""))
+        if not safe_name:
+            self._send_json(400, {"error": "valid filename is required"})
+            return
+        mdir = matter_dir(mid)
+        fpath = os.path.join(mdir, safe_name)
+        if isinstance(body.get("base64_data"), str) and body["base64_data"].strip():
+            b64 = body["base64_data"].strip()
+            if "," in b64:
+                b64 = b64.split(",", 1)[1]
+            raw_bytes = base64.b64decode(b64)
+            with open(fpath, "wb") as bf:
+                bf.write(raw_bytes)
+        else:
+            text_content = str(body.get("content") or "")
+            with open(fpath, "w", encoding="utf-8") as tf:
+                tf.write(text_content)
+        size = os.path.getsize(fpath)
+        with STATE_LOCK:
+            db.update_state(
+                {
+                    "matter_id": mid,
+                    "gates": {"02": "FILES_PRODUCED"},
+                    "event": f"Stage 02 saved {safe_name} ({size} bytes)",
+                }
+            )
+        self._send_json(200, {"saved": safe_name, "bytes": size, "files": list_matter_files(mid)})
+        return
+
+    return False

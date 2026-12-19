@@ -1,0 +1,517 @@
+/* Auto-split from flightdeck-nav.js — SpatialOps, LLC Flightdeck */
+'use strict';
+
+function mountPipelineStepper() {
+  const header = document.querySelector('header');
+  if (!header || document.getElementById('fd-pipeline-stepper')) return;
+
+  const nav = document.createElement('nav');
+  nav.id = 'fd-pipeline-stepper';
+  nav.setAttribute('aria-label', 'Global Pipeline Stepper');
+  nav.className = 'bg-surface-container-low border-b border-outline-variant px-2xl py-xs flex flex-wrap items-center justify-between gap-sm z-20';
+
+  const left = document.createElement('div');
+  left.className = 'flex items-center gap-xs overflow-x-auto py-0.5';
+
+  // Launchpad (/) link
+  const homeLink = document.createElement('a');
+  homeLink.href = STAGE_ROUTES.landing;
+  homeLink.className = 'inline-flex items-center gap-1 px-sm py-0.5 rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface-variant hover:border-primary hover:text-primary transition-colors shrink-0';
+  homeLink.title = 'Return to Animated Flightdeck Launchpad (Alt+H)';
+  homeLink.innerHTML = '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">home</span><span>Launchpad</span>';
+  left.appendChild(homeLink);
+
+  // Rail link
+  const currentView = detectCurrentViewKey();
+  const railLink = document.createElement('a');
+  railLink.href = STAGE_ROUTES.rail;
+  railLink.dataset.stepKey = 'rail';
+  railLink.title = '6-Stage Pipeline Command Rail (Alt+R)';
+  railLink.className = 'inline-flex items-center gap-1 px-sm py-0.5 rounded border font-mono text-mono-sm transition-colors shrink-0 ' +
+    (currentView === 'rail'
+      ? 'bg-primary-container border-primary text-on-primary-container font-semibold'
+      : 'bg-surface border-outline-variant text-on-surface-variant hover:border-primary hover:text-primary');
+  railLink.innerHTML = '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">view_kanban</span><span>Rail</span>';
+  left.appendChild(railLink);
+
+  const sep = document.createElement('span');
+  sep.className = 'text-outline-variant px-1 font-mono text-mono-sm select-none';
+  sep.textContent = '//';
+  left.appendChild(sep);
+
+  PIPELINE_STEPS.forEach(function (step, idx) {
+    if (idx > 0) {
+      const conn = document.createElement('span');
+      conn.className = 'fd-stepper-connector hidden sm:inline-block';
+      conn.setAttribute('aria-hidden', 'true');
+      left.appendChild(conn);
+    }
+    const a = document.createElement('a');
+    a.href = STAGE_ROUTES[step.key];
+    a.dataset.stepKey = step.key;
+    a.className = 'fd-step-pill inline-flex items-center gap-1.5 px-sm py-0.5 rounded border font-mono text-mono-sm transition-colors shrink-0';
+    a.innerHTML = '<span class="fd-step-dot w-1.5 h-1.5 rounded-full bg-outline-variant"></span><span>' + step.label + '</span>';
+    left.appendChild(a);
+  });
+
+  const right = document.createElement('div');
+  right.className = 'hidden xl:flex items-center gap-sm font-mono text-mono-sm text-on-surface-variant';
+  right.innerHTML =
+    '<a href="/api/esp32/hud" target="_blank" rel="noopener" class="inline-flex items-center gap-1 px-sm py-0.5 rounded bg-surface border border-outline-variant text-tertiary hover:border-primary transition-colors" title="Compact JSON telemetry endpoint for ESP32-P4 MIPI-DSI HUD">' +
+      '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">developer_board</span>' +
+      '<span>ESP32-P4 HUD</span>' +
+    '</a>';
+
+  nav.appendChild(left);
+  nav.appendChild(right);
+  header.insertAdjacentElement('afterend', nav);
+
+  refreshStepperVisuals(loadState());
+
+  window.addEventListener('hashchange', function () {
+    refreshStepperVisuals(loadState());
+  });
+}
+
+function refreshStepperVisuals(state) {
+  const stepper = document.getElementById('fd-pipeline-stepper');
+  if (!stepper) return;
+  const currentView = detectCurrentViewKey();
+  const gates = (state && state.gates) || {};
+
+  stepper.querySelectorAll('.fd-step-pill').forEach(function (pill) {
+    const key = pill.dataset.stepKey;
+    const isCurrent = currentView === key || (currentView === 'rail' && state && state.selectedStage === key);
+    const verdict = (gates[key] || '').toUpperCase();
+    const dot = pill.querySelector('.fd-step-dot');
+
+    let dotColor = 'bg-outline-variant';
+    if (verdict.includes('HOLD') || verdict.includes('HELD') || verdict.includes('QUARANTINE') || verdict === 'UNAPPROVED') {
+      dotColor = 'bg-secondary';
+    } else if (verdict) {
+      dotColor = 'bg-success';
+    }
+
+    if (dot) {
+      dot.className = 'fd-step-dot w-1.5 h-1.5 rounded-full ' + (isCurrent ? 'bg-primary fd-live-dot' : dotColor);
+    }
+
+    pill.className = 'fd-step-pill inline-flex items-center gap-1.5 px-sm py-0.5 rounded border font-mono text-mono-sm transition-colors shrink-0 ' +
+      (isCurrent
+        ? 'bg-primary-container border-primary text-on-primary-container font-semibold'
+        : 'bg-surface border-outline-variant text-on-surface-variant hover:border-primary hover:text-on-surface');
+    if (verdict) {
+      pill.title = stepTitle(key, verdict);
+    }
+  });
+}
+
+function stepTitle(key, verdict) {
+  return 'Stage ' + key.toUpperCase() + ' · Gate: ' + verdict;
+}
+
+function refreshRailGateBadges(state) {
+  if (!window.location.pathname.includes('spatialops_flight_deck') || !state) return;
+  const gates = state.gates || {};
+  document.querySelectorAll('.stage-card[data-stage]').forEach(function (card) {
+    const stg = card.dataset.stage;
+    const verdict = (gates[stg] || '').toUpperCase();
+    card.classList.remove('fd-stage-active', 'fd-stage-brake');
+    if (state.selectedStage === stg) {
+      card.classList.add('fd-stage-active');
+    } else if (stg === '03-m1' && verdict !== 'APPROVED') {
+      card.classList.add('fd-stage-brake');
+    }
+  });
+}
+
+function wireHeaderShell() {
+  const state = loadState();
+  try {
+    const p = window.location.pathname + (window.location.hash || '');
+    if (p && p !== '/' && p !== '/index.html') {
+      saveLocalOnly({ lastRoute: p });
+    }
+  } catch (_) { console.warn("[flightdeck]", _); }
+
+  const brandIcon = document.querySelector('header .material-symbols-outlined');
+  if (brandIcon && (brandIcon.textContent || '').trim() === 'flight_takeoff') {
+    const brandContainer = brandIcon.closest('div.flex.items-center.gap-sm');
+    const iconBox = brandIcon.parentElement;
+    if (brandContainer && !brandContainer.dataset.wiredBrand) {
+      brandContainer.dataset.wiredBrand = 'true';
+      brandContainer.classList.add('cursor-pointer', 'fd-brand-lockup');
+      brandContainer.title = 'Click for Pipeline Rail · Double-click for Flightdeck Launchpad (/)';
+      const emblem = document.createElement('img');
+      emblem.src = '/assets/brand/spatialops-compass-icon.png';
+      emblem.alt = 'SpatialOps, LLC';
+      emblem.className = 'fd-brand-compass';
+      emblem.width = 32;
+      emblem.height = 32;
+      if (iconBox && iconBox !== brandContainer) {
+        iconBox.replaceWith(emblem);
+      } else {
+        brandIcon.replaceWith(emblem);
+      }
+      brandContainer.addEventListener('click', function () {
+        if (!window.location.pathname.includes('spatialops_flight_deck')) {
+          navigateTo(STAGE_ROUTES.rail);
+        } else {
+          navigateTo(STAGE_ROUTES.landing);
+        }
+      });
+    }
+  }
+
+  applyEntityVisuals(state.entity);
+  const chips = document.querySelectorAll('nav[aria-label="Entity switcher"] button[data-entity]');
+  chips.forEach(function (chip) {
+    chip.addEventListener('click', function () {
+      const entity = chip.dataset.entity;
+      const cur = loadState();
+      const patch = { entity: entity };
+      // If no custom breakdown locked yet, switch quote baseline to the selected entity's rate card
+      if (!cur.quote_breakdown) {
+        const prof = profileForEntity(entity);
+        patch.full_value_usd = prof.fullDefault;
+        patch.overhead_floor_usd = prof.floorDefault;
+        const tier = cur.pricing_tier || 'PARTNER_25';
+        if (tier === 'FULL' || tier === 'FULL_VALUE') patch.quote_usd = prof.fullDefault;
+        else if (tier === 'FF' || tier === 'FF_50') patch.quote_usd = Math.round(prof.fullDefault * 0.5 * 100) / 100;
+        else if (tier === 'OVERHEAD' || tier === 'OVERHEAD_FLOOR') patch.quote_usd = prof.floorDefault;
+        else if (tier === 'PILOT_ZERO') patch.quote_usd = 0;
+        else patch.quote_usd = Math.round(prof.fullDefault * 0.75 * 100) / 100;
+      }
+      const next = saveState(patch, 'Entity switched to ' + entity);
+      applyEntityVisuals(entity);
+      hydrateDynamicMatterDOM(next);
+      showToast('Entity switched to ' + (ENTITY_DISPLAY[entity] || entity), 'ok');
+    });
+  });
+
+  const classBtn = findClassificationButton();
+  if (classBtn) {
+    const hadInlineHandler = ['spatialops_flight_deck', 'stage_02_build_doc_executor_02b', 'stage_04_drive_catalog_architect']
+      .some(function (slug) { return window.location.pathname.includes(slug); });
+
+    applyClassificationVisuals(classBtn, state.isolated);
+
+    if (!hadInlineHandler) {
+      classBtn.addEventListener('click', function () {
+        const current = classBtn.dataset.isolated === 'true';
+        const nextIso = !current;
+        const next = saveState({ isolated: nextIso }, 'Classification set to ' + (nextIso ? 'CLIENT-ISOLATED' : 'INTERNAL'));
+        applyClassificationVisuals(classBtn, nextIso);
+        hydrateDynamicMatterDOM(next);
+        showToast(nextIso ? 'Firewall: [CLIENT-ISOLATED] · RAG BLOCKED' : 'Classification: INTERNAL · 768-D RAG enabled', nextIso ? 'hold' : 'ok');
+      });
+    } else {
+      classBtn.addEventListener('click', function () {
+        setTimeout(function () {
+          const nowIsolated = classBtn.dataset.isolated === 'true';
+          const next = saveState({ isolated: nowIsolated }, 'Classification set to ' + (nowIsolated ? 'CLIENT-ISOLATED' : 'INTERNAL'));
+          applyClassificationVisuals(classBtn, nowIsolated);
+          hydrateDynamicMatterDOM(next);
+        }, 0);
+      });
+    }
+  }
+
+  hydrateDynamicMatterDOM(state);
+
+  // Fetch authoritative state for the active matter from SQLite WAL
+  const queryMid = state.matter_id ? ('?matter_id=' + encodeURIComponent(state.matter_id)) : '';
+  fetch('/api/state' + queryMid)
+    .then(function (r) { return r.ok ? r.json() : null; })
+    .then(function (remote) {
+      if (!remote) return;
+      const merged = saveLocalOnly({
+        matter_id: remote.matter_id,
+        nickname: remote.nickname || '',
+        intake_summary: remote.intake_summary || '',
+        entity: remote.entity || state.entity,
+        isolated: typeof remote.isolated === 'boolean' ? remote.isolated : state.isolated,
+        selectedStage: remote.selectedStage || state.selectedStage,
+        frozenRelease: Boolean(remote.frozenRelease),
+        pricing_tier: remote.pricing_tier || state.pricing_tier || 'PARTNER_25',
+        full_value_usd: remote.full_value_usd != null ? remote.full_value_usd : state.full_value_usd,
+        overhead_floor_usd: remote.overhead_floor_usd != null ? remote.overhead_floor_usd : state.overhead_floor_usd,
+        quote_usd: remote.quote_usd != null ? remote.quote_usd : state.quote_usd,
+        quote_breakdown: remote.quote_breakdown || '',
+        discovery_json: remote.discovery_json || state.discovery_json || '',
+        webhookQueueCount: remote.webhookQueueCount != null ? remote.webhookQueueCount : state.webhookQueueCount,
+        gates: remote.gates || {}
+      });
+      applyEntityVisuals(merged.entity);
+      if (classBtn) applyClassificationVisuals(classBtn, merged.isolated);
+      hydrateDynamicMatterDOM(merged);
+      renderTriageStatusFromRemote(remote);
+    })
+    .catch(function (err) { console.warn("[flightdeck]", err); });
+}
+
+function renderStage00Payloads(state) {
+  if (!window.location.pathname.includes('stage_00_intake_router_canonical_json')) return;
+  const s = state || loadState();
+  const mid = s.matter_id || 'MAT-20261216-001';
+  const activeSrcBtn = document.querySelector('.intake-source-btn[aria-pressed="true"]');
+  const src = (activeSrcBtn && activeSrcBtn.dataset.source) || 'Webhook';
+
+  const scopeInput = document.getElementById('fd-stage00-scope');
+  if (scopeInput && document.activeElement !== scopeInput && s.intake_summary && !scopeInput.value) {
+    scopeInput.value = s.intake_summary;
+  }
+  const nickReadout = document.getElementById('fd-stage00-nick-badge');
+  if (nickReadout) {
+    nickReadout.textContent = s.nickname ? ('CALLSIGN: ' + s.nickname) : 'NO CALLSIGN YET';
+  }
+
+  const firewallBanner = document.querySelector('#intake-panel-canonical > div:first-child span:first-child');
+  if (firewallBanner) {
+    firewallBanner.textContent = s.isolated
+      ? 'FIREWALL: [CLIENT-ISOLATED] · QDRANT 768-D BLOCKED'
+      : 'CLASSIFICATION: INTERNAL · QDRANT 768-D INDEXING ENABLED';
+  }
+
+  const canonicalEl = document.getElementById('intake-canonical-json');
+  if (canonicalEl) {
+    canonicalEl.textContent = JSON.stringify({
+      matter_id: mid,
+      nickname: s.nickname || null,
+      intake_summary: (scopeInput && scopeInput.value.trim()) || s.intake_summary || null,
+      revision: 'v1.1',
+      entity: ENTITY_DISPLAY[s.entity] || s.entity || 'SpatialOps, LLC',
+      trigger_source: src,
+      classification: s.isolated ? 'CLIENT-ISOLATED' : 'INTERNAL',
+      qdrant_768d_indexing: !s.isolated,
+      standing_constants_locked: 4,
+      next_stage: '01_BUILD_SOLUTION_PLANNER'
+    }, null, 2);
+  }
+
+  const rawEl = document.getElementById('intake-raw-json');
+  if (rawEl) {
+    rawEl.textContent = JSON.stringify({
+      source: src,
+      matter_id: mid,
+      nickname: s.nickname || undefined,
+      brief: (scopeInput && scopeInput.value.trim()) || s.intake_summary || undefined,
+      sender: 'server726-n8n-worker',
+      client_flag: s.isolated ? 'CLIENT-ISOLATED' : 'INTERNAL',
+      requested_entity: s.entity || 'SpatialOps'
+    }, null, 2);
+  }
+}
+
+function mountStage00LiveIntake() {
+  if (!window.location.pathname.includes('stage_00_intake_router_canonical_json')) return;
+  const panel = document.getElementById('intake-panel-canonical');
+  const pre = document.getElementById('intake-canonical-json');
+  if (!panel || !pre || document.getElementById('fd-stage00-intake-box')) return;
+
+  const s = loadState();
+  const box = document.createElement('div');
+  box.id = 'fd-stage00-intake-box';
+  box.className = 'p-md rounded bg-surface border border-primary/60 flex flex-col gap-sm';
+  box.innerHTML =
+    '<div class="flex flex-wrap items-center justify-between gap-xs">' +
+      '<span class="font-label text-label-sm text-primary">MATTER SCOPE &amp; LOCAL OLLAMA CALLSIGN</span>' +
+      '<span id="fd-stage00-nick-badge" class="font-mono text-mono-sm px-sm py-0.5 rounded bg-primary-container text-on-primary-container border border-primary">' +
+        (s.nickname ? ('CALLSIGN: ' + s.nickname) : 'NO CALLSIGN YET') +
+      '</span>' +
+    '</div>' +
+    '<textarea id="fd-stage00-scope" rows="2" placeholder="Describe matter scope, hardware/CAD tolerances, or deliverables to auto-nickname via Ollama..." class="w-full p-sm rounded bg-surface-container border border-outline-variant font-mono text-mono-sm text-on-surface focus:border-primary focus:outline-none"></textarea>' +
+    '<div class="flex flex-wrap items-center justify-end gap-xs">' +
+      '<button type="button" id="fd-stage00-nick-btn" class="inline-flex items-center gap-xs px-md py-xs rounded bg-primary text-on-primary border border-primary font-mono text-mono-sm font-semibold hover:bg-on-primary-container cursor-pointer transition-colors">' +
+        '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">auto_awesome</span>' +
+        '<span>Auto-Nickname (Ollama)</span>' +
+      '</button>' +
+    '</div>';
+
+  panel.insertBefore(box, pre);
+
+  const ta = document.getElementById('fd-stage00-scope');
+  if (s.intake_summary) ta.value = s.intake_summary;
+
+  ta.addEventListener('input', function () {
+    const next = saveLocalOnly({ intake_summary: ta.value });
+    renderStage00Payloads(next);
+  });
+
+  ta.addEventListener('blur', function () {
+    if (ta.value.trim()) {
+      saveState({ intake_summary: ta.value.trim() });
+    }
+  });
+
+  const btn = document.getElementById('fd-stage00-nick-btn');
+  btn.addEventListener('click', function () {
+    const content = ta.value.trim();
+    if (!content) {
+      showToast('Enter a brief matter scope first so Ollama can nickname it', 'hold');
+      ta.focus();
+      return;
+    }
+    btn.disabled = true;
+    showToast('Querying local Ollama for matter callsign…', 'ok');
+    fetch('/api/matter/nickname', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ matter_id: activeMatterId(), content: content })
+    })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (res) {
+        btn.disabled = false;
+        if (!res || !res.nickname) return;
+        const next = saveLocalOnly({ nickname: res.nickname, intake_summary: content });
+        hydrateDynamicMatterDOM(next);
+        showToast('Callsign locked: “' + res.nickname + '” (' + res.source + ')', 'ok');
+      })
+      .catch(function () {
+        btn.disabled = false;
+        showToast('Nickname service unreachable', 'hold');
+      });
+  });
+
+  document.querySelectorAll('.intake-source-btn').forEach(function (srcBtn) {
+    srcBtn.addEventListener('click', function () {
+      setTimeout(function () { renderStage00Payloads(loadState()); }, 0);
+    });
+  });
+
+  renderStage00Payloads(s);
+}
+
+function renderTriageStatusFromRemote(remote) {
+  if (!remote || !Array.isArray(remote.triage)) return;
+  if (!window.location.pathname.includes('stage_05_self_improvement_architect')) return;
+
+  const p1Open = remote.triage.filter(function (t) { return t.priority === 'P1' && t.status !== 'HARDENED' && t.status !== 'RESOLVED'; }).length;
+  const p2Open = remote.triage.filter(function (t) { return t.priority === 'P2' && t.status !== 'HARDENED' && t.status !== 'RESOLVED'; }).length;
+
+  const summaryCards = document.querySelectorAll('section[aria-label="Priority Triage Summary"] article');
+  if (summaryCards[0]) {
+    const badge = summaryCards[0].querySelector('span.tabular-nums');
+    if (badge) badge.textContent = p1Open === 0 ? '0 OPEN · HARDENED' : (p1Open + ' OPEN');
+  }
+  if (summaryCards[1]) {
+    const badge = summaryCards[1].querySelector('span.tabular-nums');
+    if (badge) badge.textContent = p2Open === 0 ? '0 QUEUED · OPTIMIZED' : (p2Open + ' QUEUED');
+  }
+
+  const items = document.querySelectorAll('.triage-item');
+  remote.triage.forEach(function (t, idx) {
+    const el = items[idx];
+    if (!el) return;
+    const pill = el.querySelector('span:last-child');
+    if (pill && (t.status === 'HARDENED' || t.status === 'RESOLVED')) {
+      pill.textContent = t.priority + ' · ' + t.status;
+      pill.className = 'font-mono text-mono-sm px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary shrink-0';
+      el.classList.remove('border-secondary');
+      el.classList.add('border-primary');
+    }
+  });
+}
+
+function wireMainFlightDeck() {
+  if (!window.location.pathname.includes('spatialops_flight_deck')) return;
+
+  let activeStage = loadState().selectedStage || '03-m1';
+
+  const drawerHeader = document.querySelector('aside[aria-label="Stage Inspector Drawer"] > div > div');
+  let openStageLink = document.getElementById('drawer-open-stage-link');
+  if (drawerHeader && !openStageLink) {
+    openStageLink = document.createElement('a');
+    openStageLink.id = 'drawer-open-stage-link';
+    openStageLink.href = STAGE_ROUTES[activeStage] || STAGE_ROUTES['03-m1'];
+    openStageLink.className = 'inline-flex items-center gap-xs px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary font-mono text-mono-sm hover:bg-primary hover:text-on-primary transition-colors duration-state-change ease-state-change';
+    openStageLink.innerHTML = '<span>OPEN VIEW</span><span class="material-symbols-outlined text-body-sm" aria-hidden="true">open_in_new</span>';
+    drawerHeader.appendChild(openStageLink);
+  }
+
+  function syncActiveStage(stageKey) {
+    if (!stageKey || !STAGE_ROUTES[stageKey]) return;
+    activeStage = stageKey;
+    const next = saveState({ selectedStage: stageKey });
+    refreshRailGateBadges(next);
+    setTimeout(function () { refreshRailDrawerJson(next); }, 0);
+    if (openStageLink) {
+      openStageLink.href = STAGE_ROUTES[stageKey];
+    }
+  }
+
+  document.querySelectorAll('.stage-card[data-stage]').forEach(function (card) {
+    const stageKey = card.dataset.stage;
+    const route = STAGE_ROUTES[stageKey];
+    if (!route) return;
+
+    card.addEventListener('click', function () {
+      syncActiveStage(stageKey);
+    });
+    card.addEventListener('dblclick', function () {
+      navigateTo(route);
+    });
+
+    const header = card.querySelector('header');
+    if (header && !card.querySelector('.stage-open-link')) {
+      const link = document.createElement('a');
+      link.href = route;
+      link.className = 'stage-open-link inline-flex items-center gap-0.5 px-xs py-0.5 rounded bg-surface border border-outline-variant font-mono text-mono-sm text-primary hover:border-primary';
+      link.title = 'Open dedicated stage workspace';
+      link.innerHTML = '<span>OPEN</span><span class="material-symbols-outlined text-body-sm" aria-hidden="true">arrow_outward</span>';
+      link.addEventListener('click', function (e) {
+        e.stopPropagation();
+      });
+      header.appendChild(link);
+    } else if (!header && !card.querySelector('.stage-open-link')) {
+      const link = document.createElement('a');
+      link.href = route;
+      link.className = 'stage-open-link inline-flex items-center gap-0.5 px-xs py-0.5 rounded bg-surface border border-outline-variant font-mono text-mono-sm text-primary hover:border-primary shrink-0';
+      link.title = 'Open dedicated stage workspace';
+      link.innerHTML = '<span>OPEN</span>';
+      link.addEventListener('click', function (e) {
+        e.stopPropagation();
+      });
+      card.appendChild(link);
+    }
+  });
+
+  if (typeof window.selectStage === 'function' && activeStage) {
+    window.selectStage(activeStage);
+  }
+  refreshRailGateBadges(loadState());
+
+  const approveBtn = document.querySelector('aside[aria-label="Stage Inspector Drawer"] [data-component-id="button-primary"]');
+  const holdBtn = document.querySelector('aside[aria-label="Stage Inspector Drawer"] [data-component-id="button-secondary"]');
+  const statusPill = document.getElementById('drawer-status-pill');
+
+  if (approveBtn) {
+    approveBtn.addEventListener('click', function () {
+      const gates = loadState().gates || {};
+      gates[activeStage] = 'APPROVED';
+      const nextStage = NEXT_STAGE_MAP[activeStage] || 'rail';
+      saveState({ gates: gates, selectedStage: nextStage === 'rail' ? '05' : nextStage }, 'Approved gate ' + activeStage);
+      if (statusPill) {
+        statusPill.textContent = 'GATE APPROVED';
+        statusPill.className = 'font-mono text-mono-sm px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary';
+      }
+      const targetRoute = STAGE_ROUTES[activeStage] || STAGE_ROUTES[nextStage];
+      navigateTo(targetRoute, 'Gate ' + activeStage.toUpperCase() + ' approved · opening workspace');
+    });
+  }
+
+  if (holdBtn) {
+    holdBtn.addEventListener('click', function () {
+      const gates = loadState().gates || {};
+      gates[activeStage] = 'HELD';
+      const next = saveState({ gates: gates }, 'Held stage ' + activeStage);
+      refreshRailGateBadges(next);
+      if (statusPill) {
+        statusPill.textContent = 'HELD · FLAGGED';
+        statusPill.className = 'font-mono text-mono-sm px-sm py-xs rounded bg-secondary-container text-on-secondary-container border border-secondary';
+      }
+      showToast('Stage ' + activeStage.toUpperCase() + ' placed on HOLD / Risk Flagged', 'hold');
+    });
+  }
+}
+

@@ -1,0 +1,498 @@
+/* Auto-split from flightdeck-nav.js — SpatialOps, LLC Flightdeck */
+'use strict';
+
+function mountStage05RSIPanel() {
+  if (!window.location.pathname.includes('stage_05_self_improvement_architect')) return;
+  const main = document.querySelector('main');
+  if (!main || document.getElementById('rsi-engine-panel')) return;
+
+  const section = document.createElement('section');
+  section.id = 'rsi-engine-panel';
+  section.setAttribute('aria-label', 'Recursive Self-Improvement Engine');
+  section.className = 'panel-elevation border-2 border-primary rounded-md p-xl flex flex-col gap-lg';
+  section.innerHTML = [
+    '<header class="flex flex-wrap items-center justify-between gap-md pb-md border-b border-outline-variant">',
+    '  <div class="flex items-center gap-sm">',
+    '    <span class="material-symbols-outlined text-primary text-title-md" aria-hidden="true">autorenew</span>',
+    '    <h2 class="font-headline text-headline-md text-on-surface">Recursive Self-Improvement (RSI) Loop</h2>',
+    '    <span id="rsi-gen-pill" class="font-mono text-mono-sm px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary tabular-nums">GEN 0</span>',
+    '  </div>',
+    '  <div class="flex items-center gap-sm">',
+    '    <span id="rsi-score-pill" class="font-mono text-mono-md text-primary tabular-nums">FITNESS: -- / 100</span>',
+    '    <button id="rsi-run-btn" type="button" class="inline-flex items-center gap-xs px-md py-xs rounded bg-primary text-on-primary border border-primary font-label text-label-lg hover:bg-on-primary-container cursor-pointer transition-colors duration-state-change ease-state-change">',
+    '      <span class="material-symbols-outlined text-body-md" aria-hidden="true">bolt</span>',
+    '      <span>Run RSI Cycle</span>',
+    '    </button>',
+    '  </div>',
+    '</header>',
+    '<div class="grid grid-cols-1 lg:grid-cols-2 gap-lg items-start">',
+    '  <div class="flex flex-col gap-xs">',
+    '    <span class="font-label text-label-sm text-on-surface-variant">6-AXIS FITNESS BREAKDOWN</span>',
+    '    <div id="rsi-breakdown-grid" class="grid grid-cols-2 sm:grid-cols-3 gap-xs font-mono text-mono-sm tabular-nums"></div>',
+    '  </div>',
+    '  <div class="flex flex-col gap-xs">',
+    '    <span class="font-label text-label-sm text-on-surface-variant">LATEST RECURSIVE MUTATIONS &amp; LEDGER</span>',
+    '    <pre id="rsi-ledger-log" class="p-md rounded bg-surface border border-outline-variant font-mono text-mono-sm text-tertiary overflow-x-auto leading-relaxed">Loading /api/rsi/status...</pre>',
+    '  </div>',
+    '</div>'
+  ].join('\n');
+  main.appendChild(section);
+
+  function renderRSI(data) {
+    if (!data) return;
+    const genPill = document.getElementById('rsi-gen-pill');
+    const scorePill = document.getElementById('rsi-score-pill');
+    const grid = document.getElementById('rsi-breakdown-grid');
+    const logEl = document.getElementById('rsi-ledger-log');
+
+    if (genPill) genPill.textContent = 'GEN ' + (data.generation || 0);
+    if (scorePill) {
+      const base = data.baseline_score != null ? data.baseline_score : data.current_score;
+      scorePill.textContent = 'FITNESS: ' + data.current_score + ' / 100 (BASE ' + base + ')';
+    }
+    if (grid && data.last_evaluation && data.last_evaluation.breakdown) {
+      const bd = data.last_evaluation.breakdown;
+      grid.innerHTML = Object.keys(bd).map(function (k) {
+        return '<div class="p-sm rounded bg-surface border border-outline-variant flex flex-col">' +
+          '<span class="text-on-surface-variant">' + k.replace(/_/g, ' ') + '</span>' +
+          '<span class="text-primary font-semibold">' + bd[k] + ' pts</span>' +
+          '</div>';
+      }).join('');
+    }
+    if (logEl) {
+      const hist = (data.history || []).slice(-4).reverse();
+      const iq = (data.last_evaluation && data.last_evaluation.inner_quality) || {};
+      const flares = iq.flares || [];
+      const flareBlock = flares.length
+        ? '\n\n--- CHIEF-OF-STAFF FLARES (' + flares.length + ' · lessons=' + (iq.lessons_indexed || 0) + ' · silent_swallows=' + (iq.silent_swallows_total || 0) + ') ---\n' +
+          flares.map(function (fl) { return '▲ [' + fl.kind + '] ' + fl.msg; }).join('\n')
+        : '\n\n--- CHIEF-OF-STAFF FLARES: 0 (clean) ---';
+      if (hist.length === 0) {
+        const findings = (data.last_evaluation && data.last_evaluation.findings) || [];
+        logEl.textContent = (findings.length
+          ? 'Pending optimization targets (' + findings.length + '):\n' + findings.map(function (f) { return '• [' + f.id + '] ' + f.msg; }).join('\n')
+          : 'All fitness invariants converged at 100 / 100.') + flareBlock;
+      } else {
+        logEl.textContent = hist.map(function (h) {
+          const muts = (h.applied_mutations || []).map(function (m) { return m.id + ': ' + m.summary; }).join(' | ') || 'Converged audit (no-op)';
+          return '[Gen ' + h.generation + ' · ' + h.timestamp + '] ' + h.score_before + ' -> ' + h.score_after + ' (' + (h.delta >= 0 ? '+' : '') + h.delta + ') :: ' + muts;
+        }).join('\n') + flareBlock;
+      }
+    }
+  }
+
+  fetch('/api/rsi/status')
+    .then(function (r) { return r.ok ? r.json() : null; })
+    .then(renderRSI)
+    .catch(function (err) { console.warn("[flightdeck]", err); });
+
+  const runBtn = document.getElementById('rsi-run-btn');
+  if (runBtn) {
+    runBtn.addEventListener('click', function () {
+      runBtn.disabled = true;
+      showToast('Running Recursive Self-Improvement generation...', 'ok');
+      fetch('/api/rsi/run', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ matter_id: activeMatterId(), cycles: 3, max_mutations: 2 })
+      })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (res) {
+          runBtn.disabled = false;
+          if (!res) return;
+          renderRSI(res.rsi);
+          renderTriageStatusFromRemote(res.state);
+          showToast('RSI converged at Fitness ' + res.rsi.current_score + ' / 100 (Gen ' + res.rsi.generation + ')', 'ok');
+        })
+        .catch(function () {
+          runBtn.disabled = false;
+          showToast('RSI endpoint unreachable', 'hold');
+        });
+    });
+  }
+}
+
+function mountStage03QuoteCalculator() {
+  const mode1 = document.getElementById('mode-1');
+  const tierGrid = mode1 ? mode1.querySelector('div.grid.grid-cols-2') : null;
+  if (!mode1 || !tierGrid || document.getElementById('fd-quote-calculator')) return;
+
+  const calc = document.createElement('div');
+  calc.id = 'fd-quote-calculator';
+  calc.className = 'p-md rounded bg-surface border border-primary/60 flex flex-col gap-sm';
+  calc.innerHTML =
+    '<div class="flex flex-wrap items-center justify-between gap-xs pb-xs border-b border-outline-variant">' +
+      '<span class="font-label text-label-sm text-primary">ENTITY RATE CALCULATOR</span>' +
+      '<button type="button" id="fd-ollama-estimate-btn" class="inline-flex items-center gap-1 px-sm py-0.5 rounded bg-primary-container text-on-primary-container border border-primary font-mono text-mono-sm hover:bg-primary hover:text-on-primary cursor-pointer transition-colors">' +
+        '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">auto_awesome</span>' +
+        '<span>Estimate from Scope (Ollama)</span>' +
+      '</button>' +
+    '</div>' +
+    '<span id="fd-calc-entity-badge" class="font-mono text-mono-sm text-tertiary"></span>' +
+    '<div class="grid grid-cols-2 sm:grid-cols-4 gap-xs font-mono text-mono-sm">' +
+      '<label class="flex flex-col gap-0.5">' +
+        '<span id="fd-lbl-design" class="text-on-surface-variant text-[10px]">CAD Hrs</span>' +
+        '<input id="fd-in-design" type="number" step="0.25" min="0" class="px-sm py-1 rounded bg-surface-container border border-outline-variant text-on-surface tabular-nums focus:border-primary focus:outline-none">' +
+      '</label>' +
+      '<label id="fd-wrap-machine" class="flex flex-col gap-0.5">' +
+        '<span id="fd-lbl-machine" class="text-on-surface-variant text-[10px]">Laser/CNC Hrs</span>' +
+        '<input id="fd-in-machine" type="number" step="0.25" min="0" class="px-sm py-1 rounded bg-surface-container border border-outline-variant text-on-surface tabular-nums focus:border-primary focus:outline-none">' +
+      '</label>' +
+      '<label id="fd-wrap-finish" class="flex flex-col gap-0.5">' +
+        '<span id="fd-lbl-finish" class="text-on-surface-variant text-[10px]">Finish Hrs</span>' +
+        '<input id="fd-in-finish" type="number" step="0.25" min="0" class="px-sm py-1 rounded bg-surface-container border border-outline-variant text-on-surface tabular-nums focus:border-primary focus:outline-none">' +
+      '</label>' +
+      '<label class="flex flex-col gap-0.5">' +
+        '<span id="fd-lbl-bom" class="text-on-surface-variant text-[10px]">Materials $</span>' +
+        '<input id="fd-in-bom" type="number" step="1" min="0" class="px-sm py-1 rounded bg-surface-container border border-outline-variant text-on-surface tabular-nums focus:border-primary focus:outline-none">' +
+      '</label>' +
+    '</div>' +
+    '<div class="flex flex-wrap items-center justify-between gap-sm pt-xs border-t border-outline-variant font-mono text-mono-sm">' +
+      '<span id="fd-courtesy-credit-readout" class="text-tertiary tabular-nums"></span>' +
+      '<label class="inline-flex items-center gap-xs">' +
+        '<span class="text-on-surface-variant">Direct Full $:</span>' +
+        '<input id="fd-in-full-override" type="number" step="5" min="0" class="w-24 px-sm py-0.5 rounded bg-surface-container border border-outline-variant text-primary font-semibold tabular-nums focus:border-primary focus:outline-none">' +
+      '</label>' +
+    '</div>';
+
+  tierGrid.parentElement.insertBefore(calc, tierGrid);
+
+  function applyCalculatedValues(fullVal, floorVal, breakdownObj) {
+    const s = loadState();
+    const tier = s.pricing_tier || 'PARTNER_25';
+    let due = Math.round(fullVal * 0.75 * 100) / 100;
+    if (tier === 'FULL' || tier === 'FULL_VALUE') due = fullVal;
+    else if (tier === 'FF' || tier === 'FF_50') due = Math.round(fullVal * 0.50 * 100) / 100;
+    else if (tier === 'OVERHEAD' || tier === 'OVERHEAD_FLOOR') due = floorVal;
+    else if (tier === 'PILOT_ZERO') due = 0;
+
+    const patch = {
+      full_value_usd: fullVal,
+      overhead_floor_usd: floorVal,
+      quote_usd: due
+    };
+    if (breakdownObj) patch.quote_breakdown = JSON.stringify(breakdownObj);
+    const next = saveState(patch);
+    refreshStage03PricingUI(next);
+  }
+
+  function recomputeFromInputs() {
+    const s = loadState();
+    const prof = profileForEntity(s.entity || 'SpatialOps');
+    const d = Math.max(0, parseFloat(document.getElementById('fd-in-design').value) || 0);
+    const m = Math.max(0, parseFloat(document.getElementById('fd-in-machine').value) || 0);
+    const f = Math.max(0, parseFloat(document.getElementById('fd-in-finish').value) || 0);
+    const b = Math.max(0, parseFloat(document.getElementById('fd-in-bom').value) || 0);
+
+    const fullVal = Math.round((prof.baseFee + (d * prof.designRate) + (m * prof.machineRate) + (f * prof.finishRate) + (b * prof.bomMult)) * 100) / 100;
+    let floorVal = prof.floorDefault;
+    if ((s.entity || 'SpatialOps') === 'SLCreations') floorVal = Math.round(((b * prof.bomMult) + (m * prof.machineRate)) * 100) / 100;
+    else if (s.entity === 'FieldIT' || s.entity === 'FieldIT-WhiteLabel') floorVal = Math.round((prof.baseFee + (b * prof.bomMult)) * 100) / 100;
+    else if (s.entity === 'Defiant Fungi') floorVal = Math.round((b * 1.25) * 100) / 100;
+    else floorVal = Math.round(Math.max(b * prof.bomMult, fullVal * 0.2958) * 100) / 100;
+    floorVal = Math.max(10, Math.min(floorVal, fullVal || 10));
+
+    applyCalculatedValues(fullVal, floorVal, { design_hrs: d, machine_hrs: m, finish_hrs: f, bom_usd: b });
+  }
+
+  ['fd-in-design', 'fd-in-machine', 'fd-in-finish', 'fd-in-bom'].forEach(function (id) {
+    const el = document.getElementById(id);
+    if (el) el.addEventListener('input', recomputeFromInputs);
+  });
+
+  const fullOverride = document.getElementById('fd-in-full-override');
+  if (fullOverride) {
+    fullOverride.addEventListener('change', function () {
+      const customFull = Math.max(0, parseFloat(fullOverride.value) || 0);
+      const cur = resolveMatterPricing(loadState());
+      const scaledFloor = Math.min(customFull, Math.max(15, Math.round(customFull * 0.30 * 100) / 100));
+      applyCalculatedValues(customFull, cur.floor <= customFull ? cur.floor : scaledFloor, null);
+    });
+  }
+
+  // Wire tier buttons to persist selected tier & quote_usd to SQLite
+  const tierCodeMap = { 'FULL': 'FULL', 'PARTNER': 'PARTNER_25', 'FF': 'FF_50', 'OVERHEAD': 'OVERHEAD_FLOOR' };
+  document.querySelectorAll('.tier-btn').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      const code = tierCodeMap[btn.dataset.tier] || 'PARTNER_25';
+      setTimeout(function () {
+        const cur = loadState();
+        const p = resolveMatterPricing(Object.assign({}, cur, { pricing_tier: code }));
+        const next = saveState({ pricing_tier: code, full_value_usd: p.full, overhead_floor_usd: p.floor, quote_usd: p.due }, '03-M1 tier set to ' + code + ' (' + fmtUsd(p.due, 2) + ')');
+        refreshStage03PricingUI(next);
+      }, 0);
+    });
+  });
+
+  const pilotSwitch = document.getElementById('m1-pilot-zero');
+  if (pilotSwitch) {
+    pilotSwitch.addEventListener('click', function () {
+      setTimeout(function () {
+        const active = pilotSwitch.getAttribute('aria-checked') === 'true';
+        const code = active ? 'PILOT_ZERO' : 'PARTNER_25';
+        const cur = loadState();
+        const p = resolveMatterPricing(Object.assign({}, cur, { pricing_tier: code }));
+        const next = saveState({ pricing_tier: code, quote_usd: p.due }, active ? '03-M1 PILOT-ZERO ($0.00) engaged' : '03-M1 PILOT-ZERO disengaged');
+        refreshStage03PricingUI(next);
+      }, 0);
+    });
+  }
+
+  const estBtn = document.getElementById('fd-ollama-estimate-btn');
+  if (estBtn) {
+    estBtn.addEventListener('click', function () {
+      const s = loadState();
+      estBtn.disabled = true;
+      showToast('Estimating hours & materials from brief via local Ollama…', 'ok');
+      fetch('/api/stage03m1/estimate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          matter_id: activeMatterId(),
+          entity: s.entity || 'SLCreations',
+          pricing_tier: s.pricing_tier || 'PARTNER_25',
+          content: s.intake_summary || s.nickname || ''
+        })
+      })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (res) {
+          estBtn.disabled = false;
+          if (!res) return;
+          const next = saveLocalOnly({
+            full_value_usd: res.full_value_usd,
+            overhead_floor_usd: res.overhead_floor_usd,
+            quote_usd: res.quote_usd,
+            quote_breakdown: JSON.stringify(res.inputs)
+          });
+          refreshStage03PricingUI(next);
+          showToast('Estimated Full Value: ' + fmtUsd(res.full_value_usd, 2) + ' (' + res.source + ')', 'ok');
+        })
+        .catch(function () {
+          estBtn.disabled = false;
+          showToast('Estimator unreachable', 'hold');
+        });
+    });
+  }
+
+  refreshStage03PricingUI(loadState());
+}
+
+function parseLocalDiscovery(state) {
+  const raw = (state || loadState()).discovery_json || '';
+  if (raw && typeof raw === 'object') return raw;
+  if (typeof raw === 'string' && raw.trim()) {
+    try {
+      const obj = JSON.parse(raw);
+      if (obj && typeof obj === 'object') return obj;
+    } catch (_) { console.warn("[flightdeck]", _); }
+  }
+  return { questions: [], voice_prompt: '', notes: '' };
+}
+
+function escapeHtml(s) {
+  return String(s == null ? '' : s)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function copyTextWithToast(text, label) {
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(function () {
+      showToast(label + ' copied to clipboard', 'ok');
+    }).catch(function () {
+      window.prompt('Copy ' + label + ':', text);
+    });
+  } else {
+    window.prompt('Copy ' + label + ':', text);
+  }
+}
+
+function mountStage01DiscoveryWorkbench() {
+  if (!window.location.pathname.includes('stage_01_build_solution_planner_01b')) return;
+  const ledger = document.querySelector('section[aria-label="Locked and Open Fact Ledger"]');
+  if (!ledger || document.getElementById('fd-stage01-workbench')) return;
+
+  const wrap = document.createElement('div');
+  wrap.id = 'fd-stage01-workbench';
+  wrap.className = 'p-md rounded bg-surface border border-primary/60 flex flex-col gap-sm';
+  wrap.innerHTML =
+    '<div class="flex flex-wrap items-center justify-between gap-xs pb-xs border-b border-outline-variant">' +
+      '<span class="font-label text-label-sm text-primary">CO-DESIGN DISCOVERY &amp; VOICE PROMPT</span>' +
+      '<div class="flex flex-wrap items-center gap-xs">' +
+        '<button type="button" id="fd-s01-gen-btn" class="inline-flex items-center gap-1 px-sm py-0.5 rounded bg-primary-container text-on-primary-container border border-primary font-mono text-mono-sm hover:bg-primary hover:text-on-primary cursor-pointer transition-colors">' +
+          '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">auto_awesome</span>' +
+          '<span>Generate Discovery Questions (Ollama)</span>' +
+        '</button>' +
+        '<button type="button" id="fd-s01-copy-voice-btn" class="inline-flex items-center gap-1 px-sm py-0.5 rounded bg-surface-container text-tertiary border border-outline-variant font-mono text-mono-sm hover:border-primary cursor-pointer transition-colors">' +
+          '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">content_copy</span>' +
+          '<span>Copy Voice Chat Prompt</span>' +
+        '</button>' +
+      '</div>' +
+    '</div>' +
+    '<div id="fd-discovery-list" class="flex flex-col gap-xs"></div>' +
+    '<details id="fd-voice-prompt-details" class="rounded bg-surface-container border border-outline-variant p-sm">' +
+      '<summary class="font-mono text-mono-sm text-tertiary cursor-pointer select-none">Live Voice Chat Prompt Snippet (click to expand)</summary>' +
+      '<textarea id="fd-voice-prompt-box" rows="5" readonly class="mt-xs w-full p-sm rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface-variant focus:border-primary focus:outline-none"></textarea>' +
+    '</details>' +
+    '<div class="flex items-center justify-end gap-xs pt-xs border-t border-outline-variant">' +
+      '<button type="button" id="fd-s01-lock-btn" class="inline-flex items-center gap-1 px-md py-xs rounded bg-primary text-on-primary border border-primary font-mono text-mono-sm font-semibold hover:bg-on-primary-container cursor-pointer transition-colors">' +
+        '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">lock</span>' +
+        '<span>Save &amp; Lock Specs</span>' +
+      '</button>' +
+    '</div>';
+
+  const headerEl = ledger.querySelector('header');
+  if (headerEl) {
+    headerEl.insertAdjacentElement('afterend', wrap);
+  } else {
+    ledger.insertBefore(wrap, ledger.firstChild);
+  }
+
+  function collectDiscoveryQuestions() {
+    const inputs = wrap.querySelectorAll('.fd-disc-answer');
+    const items = [];
+    inputs.forEach(function (inp) {
+      items.push({
+        id: inp.dataset.qid || 'SPEC',
+        question: inp.dataset.question || '',
+        answer: inp.value.trim()
+      });
+    });
+    return items;
+  }
+
+  function renderDiscovery(disc) {
+    const list = document.getElementById('fd-discovery-list');
+    const vBox = document.getElementById('fd-voice-prompt-box');
+    const d = disc || parseLocalDiscovery(loadState());
+    const qs = Array.isArray(d.questions) ? d.questions : [];
+    if (vBox) vBox.value = d.voice_prompt || 'Click "Generate Discovery Questions (Ollama)" to build a tailored Voice Chat Prompt for this matter.';
+    if (!list) return;
+    if (!qs.length) {
+      list.innerHTML = '<div class="p-sm rounded bg-surface-container border border-dashed border-outline-variant font-mono text-mono-sm text-on-surface-variant">No discovery specs generated yet. Click <strong>Generate Discovery Questions (Ollama)</strong> above to tailor material, dimensions, and feature specs for this matter.</div>';
+      return;
+    }
+    list.innerHTML = qs.map(function (q, idx) {
+      return '<label class="p-sm rounded bg-surface-container border border-outline-variant flex flex-col gap-1">' +
+        '<span class="font-mono text-mono-sm text-tertiary">' + escapeHtml(q.id || ('SPEC-0' + (idx + 1))) + ' · ' + escapeHtml(q.question || '') + '</span>' +
+        '<input type="text" class="fd-disc-answer px-sm py-1 rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface focus:border-primary focus:outline-none" ' +
+          'data-qid="' + escapeHtml(q.id || ('SPEC-0' + (idx + 1))) + '" ' +
+          'data-question="' + escapeHtml(q.question || '') + '" ' +
+          'value="' + escapeHtml(q.answer || '') + '">' +
+      '</label>';
+    }).join('');
+  }
+
+  function markStage01FactsLocked() {
+    document.querySelectorAll('.fact-row[data-status="OPEN"]').forEach(function (row) {
+      row.dataset.status = 'LOCKED';
+      const badge = row.querySelector('span:last-child');
+      if (badge) {
+        badge.textContent = 'LOCKED';
+        badge.className = 'font-mono text-mono-sm px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary shrink-0';
+      }
+    });
+    const cards = document.querySelectorAll('section[aria-label="Solution Planner Telemetry"] article');
+    if (cards[0]) {
+      const sp = cards[0].querySelector('span.font-headline');
+      if (sp) sp.textContent = '16 Locked';
+    }
+    if (cards[1]) {
+      const sp = cards[1].querySelector('span.font-headline');
+      if (sp) sp.textContent = '0 Open';
+    }
+  }
+
+  renderDiscovery();
+
+  // Hydrate again after /api/state finishes
+  const mid = activeMatterId();
+  fetch('/api/state?matter_id=' + encodeURIComponent(mid))
+    .then(function (r) { return r.ok ? r.json() : null; })
+    .then(function (remote) {
+      if (!remote) return;
+      const disc = parseLocalDiscovery(remote);
+      if (disc.questions && disc.questions.length) {
+        saveLocalOnly({ discovery_json: remote.discovery_json });
+        renderDiscovery(disc);
+      }
+      if (remote.gates && remote.gates['01'] === 'SPECS_LOCKED') {
+        markStage01FactsLocked();
+      }
+    })
+    .catch(function (err) { console.warn("[flightdeck]", err); });
+
+  document.getElementById('fd-s01-gen-btn').addEventListener('click', function () {
+    const btn = this;
+    btn.disabled = true;
+    showToast('Generating tailored discovery questions via local Ollama…', 'ok');
+    const s = loadState();
+    fetch('/api/stage01/discover', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ matter_id: activeMatterId(), brief: s.intake_summary || s.nickname || '' })
+    })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (res) {
+        btn.disabled = false;
+        if (!res || !res.questions) {
+          showToast('Discovery generation failed', 'hold');
+          return;
+        }
+        const payload = { questions: res.questions, voice_prompt: res.voice_prompt || '', notes: '' };
+        saveLocalOnly({ discovery_json: JSON.stringify(payload) });
+        renderDiscovery(payload);
+        const details = document.getElementById('fd-voice-prompt-details');
+        if (details) details.open = true;
+        showToast('Generated ' + res.questions.length + ' discovery specs (' + res.source + ')', 'ok');
+      })
+      .catch(function () {
+        btn.disabled = false;
+        showToast('Discovery endpoint unreachable', 'hold');
+      });
+  });
+
+  document.getElementById('fd-s01-copy-voice-btn').addEventListener('click', function () {
+    const vBox = document.getElementById('fd-voice-prompt-box');
+    const txt = (vBox && vBox.value) || '';
+    if (!txt || txt.startsWith('Click "Generate')) {
+      showToast('Generate discovery questions first', 'hold');
+      return;
+    }
+    copyTextWithToast(txt, 'Voice Chat Prompt');
+  });
+
+  document.getElementById('fd-s01-lock-btn').addEventListener('click', function () {
+    const qs = collectDiscoveryQuestions();
+    const vBox = document.getElementById('fd-voice-prompt-box');
+    const vp = (vBox && !vBox.value.startsWith('Click "Generate')) ? vBox.value : '';
+    fetch('/api/stage01/lock_specs', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ matter_id: activeMatterId(), questions: qs, voice_prompt: vp })
+    })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (res) {
+        if (!res) return;
+        saveLocalOnly({
+          discovery_json: JSON.stringify({ questions: qs, voice_prompt: vp, notes: '' }),
+          gates: { '01': 'SPECS_LOCKED' }
+        });
+        markStage01FactsLocked();
+        showToast('Locked ' + qs.length + ' discovery specs into SQLite', 'ok');
+      })
+      .catch(function () {
+        showToast('Failed to lock specs', 'hold');
+      });
+  });
+
+  window.__fdCollectStage01Specs = function () {
+    const qs = collectDiscoveryQuestions();
+    const vBox = document.getElementById('fd-voice-prompt-box');
+    const vp = (vBox && !vBox.value.startsWith('Click "Generate')) ? vBox.value : '';
+    return { questions: qs, voice_prompt: vp };
+  };
+}
+
