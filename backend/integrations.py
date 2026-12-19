@@ -9,6 +9,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import urllib.error
 import urllib.request
 from email.message import EmailMessage
@@ -120,6 +121,199 @@ def sync_drive_catalog(manifest: Dict[str, Any], manifest_path: str) -> Dict[str
             return {"mode": "gdrive_api", "file_id": res.get("id")}
     except Exception as e:
         return {"mode": "local_staged", "error": str(e)}
+
+
+import re as _re
+
+_PII_PATTERNS = [
+    (_re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+"), "[EMAIL]"),
+    (_re.compile(r"\+?\d[\d\s().-]{7,}\d"), "[PHONE]"),
+    (_re.compile(r"\b\d{1,5}\s+\w+(\s\w+)*\s(St|Street|Ave|Avenue|Rd|Road|Blvd|Dr|Drive|Ln|Lane|Way|Ct)\b", _re.I), "[ADDRESS]"),
+    (_re.compile(r"\bMAT-[\w-]+\b"), "[MATTER]"),
+    (_re.compile(r"\$\s?[\d,]+(\.\d{2})?"), "[AMOUNT]"),
+    (_re.compile(r"(engrav\w*[^.\n]*?[\"'][^\"'\n]+[\"'])", _re.I), "engraving [CUSTOM_TEXT]"),
+]
+
+
+_WL_EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
+_WL_PHONE_RE = re.compile(r"(?<!\w)(?:\+?1[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}(?!\w)")
+_WL_URL_RE = re.compile(r"\bhttps?://[^\s<>'\"]+|\bwww\.[^\s<>'\"]+", re.IGNORECASE)
+_WL_ADDR_RE = re.compile(
+    r"\b\d{1,6}\s+[A-Za-z0-9.\-]+(?:\s+[A-Za-z0-9.\-]+){0,4}\s+"
+    r"(?:St|Street|Ave|Avenue|Rd|Road|Blvd|Boulevard|Dr|Drive|Ln|Lane|Ct|Court|Way|Pl|Place|Ste|Suite)\b\.?",
+    re.IGNORECASE,
+)
+_WL_MATTER_ID_RE = re.compile(r"\b(?:MAT|CASE|INV|PO|JOB|NDA|WO)[-_:#]?\s*[A-Z0-9]{3,}\b", re.IGNORECASE)
+_WL_ENGRAVING_RE = re.compile(r"(?i)(?:engraving|inscription|text)\s*[:=]\s*[\"“][^\"”]+[\"”]")
+_WL_NDA_RE = re.compile(r"(?i)\b(?:nda|non-disclosure|confidentiality\s+agreement|privileged)\b[^\n.]*\.?")
+
+
+def white_label(text: str, extra_terms: list | None = None) -> str:
+    cleaned = str(text or "")
+    for term in extra_terms or []:
+        t = str(term).strip()
+        if len(t) >= 2:
+            cleaned = re.sub(re.escape(t), "[CLIENT]", cleaned, flags=re.IGNORECASE)
+    cleaned = _WL_EMAIL_RE.sub("[EMAIL]", cleaned)
+    cleaned = _WL_PHONE_RE.sub("[PHONE]", cleaned)
+    cleaned = _WL_URL_RE.sub("[URL]", cleaned)
+    cleaned = _WL_ADDR_RE.sub("[ADDRESS]", cleaned)
+    cleaned = _WL_MATTER_ID_RE.sub("[MATTER_ID]", cleaned)
+    cleaned = _WL_ENGRAVING_RE.sub("engraving: [REDACTED]", cleaned)
+    cleaned = _WL_NDA_RE.sub("[NDA_TERM]", cleaned)
+    return re.sub(r"[ \t]{2,}", " ", cleaned).strip()
+
+
+def embed_768(text: str) -> tuple[list, str]:
+    """Local Ollama embedding (768-D) with deterministic hashed fallback. One call per chunk, no external API."""
+    base = os.environ.get("OLLAMA_URL", "http://host.docker.internal:11434").rstrip("/")
+    if base.endswith("/api/generate"):
+        base = base[: -len("/api/generate")]
+    model = os.environ.get("OLLAMA_EMBED_MODEL", "nomic-embed-text")
+    try:
+        req = urllib.request.Request(
+            f"{base}/api/embeddings",
+            data=json.dumps({"model": model, "prompt": text[:4000]}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            vec = json.loads(resp.read().decode("utf-8")).get("embedding") or []
+            if len(vec) == 768:
+                return vec, "ollama"
+    except Exception:
+        pass
+    # Deterministic hashed bag-of-words fallback (offline, stable, 768-D, L2-normalized)
+    v = [0.0] * 768
+    for tok in _re.findall(r"[a-z0-9]+", text.lower()):
+        h = int(hashlib.md5(tok.encode()).hexdigest(), 16)
+        v[h % 768] += 1.0 if (h >> 10) & 1 else -1.0
+    n = sum(x * x for x in v) ** 0.5 or 1.0
+    return [x / n for x in v], "hashed"
+
+
+def chunk_text(text: str, size: int = 900) -> list:
+    paras, chunks, cur = [p.strip() for p in text.split("\n\n") if p.strip()], [], ""
+    for p in paras:
+        if len(cur) + len(p) > size and cur:
+            chunks.append(cur)
+            cur = ""
+        cur = (cur + "\n\n" + p).strip()
+    if cur:
+        chunks.append(cur)
+    return chunks[:24]  # hard cap per commit to bound embedding calls
+
+
+def _qdrant_put(url: str, api_key: str, collection: str, points: list) -> Dict[str, Any]:
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["api-key"] = api_key
+    # ensure collection exists (idempotent)
+    try:
+        urllib.request.urlopen(urllib.request.Request(
+            f"{url}/collections/{collection}",
+            data=json.dumps({"vectors": {"size": 768, "distance": "Cosine"}}).encode(),
+            headers=headers, method="PUT"), timeout=8).read()
+    except Exception:
+        pass
+    req = urllib.request.Request(
+        f"{url}/collections/{collection}/points?wait=true",
+        data=json.dumps({"points": points}).encode("utf-8"),
+        headers=headers, method="PUT",
+    )
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def push_two_tier(manifest: Dict[str, Any], docs: list, state: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Tier 1 (private vault): full text -> client_<slug>_768d (always, scoped to this matter only).
+    Tier 2 (internal KB): white-labeled text -> flightdeck_<entity>_768d.
+    Sanitized text is mirrored to drive_knowledge_768d only when the firewall explicitly allows it.
+    """
+    slug = re.sub(r"[^a-z0-9]+", "_", str(manifest.get("matter_slug") or manifest.get("slug") or "matter").lower()).strip("_") or "matter"
+    entity = str(manifest.get("entity") or state.get("entity") or "spatialops").strip().lower()
+    if entity not in {"spatialops", "slcreations", "defiant_fungi"}:
+        entity = "spatialops"
+
+    client_terms = [
+        manifest.get("client_name", ""),
+        manifest.get("matter_slug", ""),
+        manifest.get("matter_id", ""),
+        *(manifest.get("client_denylist") or []),
+        state.get("nickname", ""),
+    ]
+    vault_col = f"client_{slug}_768d"
+    kb_col = f"flightdeck_{entity}_768d"
+    shared_col = os.environ.get("QDRANT_SHARED_COLLECTION", "drive_knowledge_768d").strip() or "drive_knowledge_768d"
+
+    vault_pts, kb_pts, shared_pts = [], [], []
+    embed_srcs = set()
+
+    for idx, doc in enumerate(docs or []):
+        if isinstance(doc, dict):
+            raw_text = doc.get("text", "")
+            doc_id = doc.get("id") or doc.get("name") or f"{slug}_{idx}"
+        elif isinstance(doc, (tuple, list)) and len(doc) >= 2:
+            doc_id, raw_text = doc[0], doc[1]
+        else:
+            raw_text, doc_id = str(doc), f"{slug}_{idx}"
+        for c_idx, ch in enumerate(chunk_text(str(raw_text))):
+            vector, src = embed_768(ch)
+            embed_srcs.add(src)
+            vault_id = str(__import__("uuid").UUID(hashlib.md5(f"{vault_col}:{doc_id}:{c_idx}:{ch}".encode()).hexdigest()))
+            vault_pts.append({
+                "id": vault_id,
+                "vector": vector,
+                "payload": {"tier": "client_isolated", "matter_slug": slug, "entity": entity, "doc_id": str(doc_id), "text": ch},
+            })
+
+            clean = white_label(ch, extra_terms=client_terms)
+            clean_vector, clean_src = embed_768(clean)
+            embed_srcs.add(clean_src)
+            kb_id = str(__import__("uuid").UUID(hashlib.md5(f"{kb_col}:{doc_id}:{c_idx}:{clean}".encode()).hexdigest()))
+            kb_payload = {"tier": "internal_sanitized", "entity": entity, "doc_id": str(doc_id), "text": clean}
+            kb_pts.append({"id": kb_id, "vector": clean_vector, "payload": kb_payload})
+            if manifest.get("qdrant_firewall") == "ALLOWED":
+                shared_pts.append({
+                    "id": str(__import__("uuid").UUID(hashlib.md5(f"{shared_col}:{doc_id}:{c_idx}:{clean}".encode()).hexdigest())),
+                    "vector": clean_vector,
+                    "payload": {**kb_payload, "source_scope": "two_tier_kb"},
+                })
+
+    stage_dir = os.path.join(os.environ.get("FLIGHTDECK_DATA_DIR", "/app/data"), "_vector_stage", slug)
+    os.makedirs(stage_dir, exist_ok=True)
+    with open(os.path.join(stage_dir, "two_tier_bundle.json"), "w", encoding="utf-8") as fh:
+        json.dump({"vault_collection": vault_col, "kb_collection": kb_col, "vault_count": len(vault_pts), "kb_count": len(kb_pts)}, fh)
+
+    result: Dict[str, Any] = {
+        "mode": "local_staged",
+        "vault_collection": vault_col,
+        "kb_collection": kb_col,
+        "shared_collection": shared_col if shared_pts else None,
+        "vault_chunks": len(vault_pts),
+        "kb_chunks": len(kb_pts),
+        "embed_sources": sorted(embed_srcs),
+    }
+
+    url = os.environ.get("QDRANT_URL", "").rstrip("/")
+    key = os.environ.get("QDRANT_API_KEY", "").strip()
+    if not url or not (key or os.environ.get("QDRANT_ENABLE_PUSH")):
+        result["note"] = "Staged locally. Set QDRANT_URL + QDRANT_API_KEY (or QDRANT_ENABLE_PUSH=1) to push."
+        return result
+
+    try:
+        if vault_pts:
+            _qdrant_put(url, key, vault_col, vault_pts)
+        if kb_pts:
+            _qdrant_put(url, key, kb_col, kb_pts)
+        if shared_pts:
+            _qdrant_put(url, key, shared_col, shared_pts)
+        state["two_tier_last_slug"] = slug
+        result["mode"] = "qdrant_pushed"
+    except Exception as e:
+        result["error"] = str(e)[:200]
+    return result
 
 
 def push_qdrant_768d(manifest: Dict[str, Any]) -> Dict[str, Any]:
