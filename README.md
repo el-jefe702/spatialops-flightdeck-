@@ -5,7 +5,7 @@ Self-hosted operations dashboard, executive Typst document compiler, and two-tie
 ## Architecture
 
 - **Frontend:** Static offline-sovereign dashboard (`stitch_spatialops_flightdeck_dashboard/`) served by Nginx (`8726->8080/tcp`).
-- **Backend:** Python stdlib HTTP/API (`backend/app.py`, `backend/db.py`, `backend/integrations.py`, `backend/branding.py`) with zero heavy framework dependencies.
+- **Backend:** Python stdlib HTTP/API (`backend/app.py`, `backend/db.py`, `backend/doc_helpers.py`, `backend/ollama_helpers.py`, `backend/integrations.py`, `backend/branding.py`) with zero heavy framework dependencies.
 - **Database:** Local SQLite WAL (`data/flightdeck.db`, git-ignored).
 - **Document Compiler:** Typst 0.15.1 (`/usr/local/bin/typst`) with installed brand fonts (`Space Grotesk`, `Inter`, `JetBrains Mono`, `UnifrakturMaguntia`, `UnifrakturCook`, `Barlow`, `Lora`).
 - **Embeddings:** Local Ollama (`http://host.docker.internal:11434`, `nomic-embed-text` 768-D) with deterministic hashed fallback.
@@ -37,6 +37,13 @@ Single source of truth in `backend/brands/*.json` wired through `backend/brandin
 | **Shared Mirror** | `drive_knowledge_768d` | White-labeled (PII/NDA stripped) | Only when `qdrant_firewall == "ALLOWED"` |
 
 Staged bundles live in `<FLIGHTDECK_DATA_DIR>/qdrant_stage/<slug>/two_tier_bundle.json` and are automatically purged on successful push by `cleanup_qdrant_stage`.
+
+## Logging, RSI & Quality Gates
+
+- **Persistent Event Log:** Every operator and webhook event is saved in SQLite and appended to `data/logs/flightdeck_events.jsonl` (survives container rebuilds). Query or download via `GET /api/events?limit=200` (optional `&matter_id=<ID>&format=jsonl`).
+- **RSI Cadence & Counters:** `RSI_INTERVAL_SECONDS` defaults to **`7200` (12×/day)** in `docker-compose.yml` (on-demand trigger via Stage 05 `Run RSI Cycle`). `audit_cycle` counts every heartbeat; `generation` only increments when a mutation lands.
+- **Chief-of-Staff Inner-Quality Audit:** `scripts/recursive_self_improve.py` scans for silent error swallows (`silent_swallows_total: 0`), oversized modules (`ENTROPY_BLOAT`), post-mortem lessons (`data/*/*_Lessons_*.md`), and `CAD_TEMPLATE_MISMATCH` flares — surfaced live on **Stage 05**.
+- **Stage 02c CAD Gate & Stage 02 Revision Loop:** `POST /api/stage02c/compile` returns `422 HOLD` if a non-box project only has the generic enclosure `.scad` (`waive_cad_check=true` to override). Stage 02 tracks a **`1/1` included revision cap** (`+$40` overage logging) and a **Reference Photo gate**.
 
 ## Quick Start
 
