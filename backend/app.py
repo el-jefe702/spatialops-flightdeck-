@@ -1299,6 +1299,22 @@ if (render_mode == "3d_assembly") {{
                 if marker in typ_source:
                     qa_issues.append(f"Detected forbidden marker: {marker}")
 
+            # Hard CAD template mismatch gate (can be waived explicitly with waive_cad_check=true)
+            waive_cad = bool(body.get("waive_cad_check", False))
+            non_box_ctx = f"{brief} {nick}".lower()
+            is_non_box = any(k in non_box_ctx for k in ("mustang", "balsa", "aircraft", "glider", "flyer", "tree", "jewelry", "p35", "p-35"))
+            if is_non_box and not waive_cad and os.path.isdir(mdir):
+                scads = [f for f in os.listdir(mdir) if f.lower().endswith(".scad")]
+                if scads:
+                    has_real_cad = False
+                    for sf_name in scads:
+                        with open(os.path.join(mdir, sf_name), "r", encoding="utf-8", errors="replace") as sf:
+                            if "Parametric Enclosure / Mounting Plate" not in sf.read(400):
+                                has_real_cad = True
+                                break
+                    if not has_real_cad:
+                        qa_issues.append("CAD_TEMPLATE_MISMATCH: only generic enclosure box .scad found for non-box project (pass waive_cad_check=true to override)")
+
             if qa_issues:
                 self._send_json(422, {"status": "HOLD", "exit_code": 1, "issues": qa_issues})
                 return

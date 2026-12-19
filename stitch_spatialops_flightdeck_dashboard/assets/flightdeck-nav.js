@@ -1123,16 +1123,22 @@
       }
       if (logEl) {
         const hist = (data.history || []).slice(-4).reverse();
+        const iq = (data.last_evaluation && data.last_evaluation.inner_quality) || {};
+        const flares = iq.flares || [];
+        const flareBlock = flares.length
+          ? '\n\n--- CHIEF-OF-STAFF FLARES (' + flares.length + ' · lessons=' + (iq.lessons_indexed || 0) + ' · silent_swallows=' + (iq.silent_swallows_total || 0) + ') ---\n' +
+            flares.map(function (fl) { return '▲ [' + fl.kind + '] ' + fl.msg; }).join('\n')
+          : '\n\n--- CHIEF-OF-STAFF FLARES: 0 (clean) ---';
         if (hist.length === 0) {
           const findings = (data.last_evaluation && data.last_evaluation.findings) || [];
-          logEl.textContent = findings.length
+          logEl.textContent = (findings.length
             ? 'Pending optimization targets (' + findings.length + '):\n' + findings.map(function (f) { return '• [' + f.id + '] ' + f.msg; }).join('\n')
-            : 'All fitness invariants converged at 100 / 100.';
+            : 'All fitness invariants converged at 100 / 100.') + flareBlock;
         } else {
           logEl.textContent = hist.map(function (h) {
             const muts = (h.applied_mutations || []).map(function (m) { return m.id + ': ' + m.summary; }).join(' | ') || 'Converged audit (no-op)';
             return '[Gen ' + h.generation + ' · ' + h.timestamp + '] ' + h.score_before + ' -> ' + h.score_after + ' (' + (h.delta >= 0 ? '+' : '') + h.delta + ') :: ' + muts;
-          }).join('\n');
+          }).join('\n') + flareBlock;
         }
       }
     }
