@@ -50,6 +50,48 @@ MIME_MAP = {
 
 
 def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
+    if path == "/api/matter/fail_hard":
+        matter_id = str(body.get("matter_id") or "").strip()
+        if not matter_id:
+            self._send_json(400, {"error": "matter_id is required"})
+            return
+        reason = str(body.get("reason") or body.get("notes") or "Flagged FAILED_HARD by operator from Flightdeck UI").strip()
+        ts = db.utc_now()
+        lessons_dir = os.path.join(db.DATA_DIR, "lessons")
+        os.makedirs(lessons_dir, exist_ok=True)
+        lesson_file = os.path.join(lessons_dir, f"Lessons_{safe_slug(matter_id)}.md")
+        entry = (
+            f"\n## FAILED_HARD Entry — {ts}\n\n"
+            f"- **Matter ID:** `{matter_id}`\n"
+            f"- **Reason:** {reason}\n"
+            f"- **Source:** Flightdeck Stage 02 `FAILED HARD` button\n"
+        )
+        mode = "a" if os.path.exists(lesson_file) else "w"
+        with open(lesson_file, mode, encoding="utf-8") as fh:
+            if mode == "w":
+                fh.write(f"# Post-Mortem Lessons — {matter_id}\n")
+            fh.write(entry)
+        with STATE_LOCK:
+            state = db.update_state(
+                {
+                    "matter_id": matter_id,
+                    "event": f"FAILED_HARD flagged on {matter_id}: {reason[:160]}",
+                }
+            )
+        self._send_json(
+            200,
+            {
+                "status": "flagged",
+                "matter_id": matter_id,
+                "flag": "FAILED_HARD",
+                "reason": reason,
+                "lesson_path": lesson_file,
+                "timestamp": ts,
+                "state": state,
+            },
+        )
+        return
+
     if path == "/api/matter/nickname":
         content = str(body.get("content") or body.get("summary") or body.get("intake_summary") or "").strip()
         matter_id = body.get("matter_id")

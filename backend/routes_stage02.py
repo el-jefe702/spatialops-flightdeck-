@@ -315,13 +315,15 @@ translate([82, -85]) difference() {{
 // =====================================================================
 
 /* [Outer Envelope] */
-length_mm = 150;
-width_mm = 110;
+length_mm = {210 if any(k in brief_l for k in ('7"', '7-inch', '7in', '7 inch', 'touchscreen')) else 150};
+width_mm = {145 if any(k in brief_l for k in ('7"', '7-inch', '7in', '7 inch', 'touchscreen')) else 110};
 wall_mm = 3.0;
-height_mm = 38;
+height_mm = {52 if any(k in brief_l for k in ('7"', '7-inch', '7in', '7 inch', 'touchscreen')) else 38};
 corner_r_mm = 6;
 mount_hole_d_mm = 3.4;  // M3 clearance
 standoff_inset_mm = 8;
+display_cutout_w_mm = {165 if any(k in brief_l for k in ('7"', '7-inch', '7in', '7 inch', 'touchscreen')) else 0};
+display_cutout_h_mm = {100 if any(k in brief_l for k in ('7"', '7-inch', '7in', '7 inch', 'touchscreen')) else 0};
 
 $fn = 48;
 
@@ -343,14 +345,14 @@ for (x = [-length_mm/2 + standoff_inset_mm, length_mm/2 - standoff_inset_mm],
 """
                 svg_src = f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 300" width="640" height="300" role="img" aria-label="{nick} Plate Layout">
   <rect width="640" height="300" fill="#0B0A10"/>
-  <text x="20" y="28" fill="#00F2FF" font-family="monospace" font-size="12">{entity.upper()} // {mid} — {nick} (ENCLOSURE / PLATE PREVIEW)</text>
+  <text x="20" y="28" fill="#00F2FF" font-family="monospace" font-size="12">{entity.upper()} // {mid} - {nick} (ENCLOSURE / PLATE PREVIEW)</text>
   <rect x="120" y="60" width="400" height="200" rx="16" fill="rgba(0,242,255,0.06)" stroke="#00F2FF" stroke-width="2"/>
   <rect x="136" y="76" width="368" height="168" rx="10" fill="none" stroke="#D030F0" stroke-width="1.5" stroke-dasharray="6 4"/>
   <circle cx="148" cy="88" r="5" fill="none" stroke="#7DD3FC" stroke-width="1.5"/>
   <circle cx="492" cy="88" r="5" fill="none" stroke="#7DD3FC" stroke-width="1.5"/>
   <circle cx="148" cy="232" r="5" fill="none" stroke="#7DD3FC" stroke-width="1.5"/>
   <circle cx="492" cy="232" r="5" fill="none" stroke="#7DD3FC" stroke-width="1.5"/>
-  <text x="235" y="165" fill="#CBD5E1" font-family="monospace" font-size="13">150mm × 110mm × 38mm</text>
+  <text x="235" y="165" fill="#CBD5E1" font-family="monospace" font-size="13">{'210mm x 145mm x 52mm (7in cutout 165x100)' if any(k in brief_l for k in ('7"', '7-inch', '7in', '7 inch', 'touchscreen')) else '150mm x 110mm x 38mm'}</text>
 </svg>"""
             with open(scad_path, "w", encoding="utf-8") as cf:
                 cf.write(scad_src)

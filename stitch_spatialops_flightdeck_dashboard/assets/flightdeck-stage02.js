@@ -49,6 +49,10 @@ function mountStage02DeliverableWorkbench() {
         '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">published_with_changes</span>' +
         '<span>Revise CAD + SVG (Next Rev)</span>' +
       '</button>' +
+      '<button type="button" id="fd-s02-fail-hard-btn" class="inline-flex items-center gap-1 px-md py-xs rounded bg-error text-on-error border border-error font-mono text-mono-sm font-semibold hover:opacity-90 cursor-pointer transition-colors shrink-0" title="Flag this matter as FAILED_HARD and log a post-mortem lesson">' +
+        '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">dangerous</span>' +
+        '<span>FAILED HARD</span>' +
+      '</button>' +
     '</div>' +
     '<div class="grid grid-cols-1 lg:grid-cols-[360px_1fr] gap-lg items-start">' +
       '<div class="flex flex-col gap-sm">' +
@@ -87,6 +91,34 @@ function mountStage02DeliverableWorkbench() {
   const svgWrap = document.getElementById('fd-stage02-svg-wrap');
   const svgImg = document.getElementById('fd-stage02-svg-preview');
   const hostPathEl = document.getElementById('fd-s02-host-path');
+  const failHardBtn = document.getElementById('fd-s02-fail-hard-btn');
+  if (failHardBtn) {
+    failHardBtn.addEventListener('click', function () {
+      const mid = activeMatterId();
+      const inputEl = document.getElementById('fd-s02-revise-input');
+      const reason = (inputEl && inputEl.value.trim()) || window.prompt('Why did ' + mid + ' fail hard?', '') || '';
+      if (!reason.trim()) return;
+      failHardBtn.disabled = true;
+      fetch('/api/matter/fail_hard', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ matter_id: mid, reason: reason.trim() })
+      })
+        .then(function (r) { return r.json(); })
+        .then(function (d) {
+          if (d && d.status === 'flagged') {
+            showToast('FAILED_HARD logged for ' + mid + ' → lessons saved', 'error');
+            if (inputEl) inputEl.value = '';
+          } else {
+            showToast('Failed to log FAILED_HARD: ' + ((d && d.error) || 'unknown'), 'error');
+          }
+        })
+        .catch(function (err) {
+          showToast('FAILED_HARD error: ' + err.message, 'error');
+        })
+        .finally(function () { failHardBtn.disabled = false; });
+    });
+  }
 
   function syncChecklistFromFiles(files) {
     const countEl = document.getElementById('deliverable-count');
