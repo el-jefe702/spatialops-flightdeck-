@@ -181,8 +181,8 @@ def embed_768(text: str) -> tuple[list, str]:
             vec = json.loads(resp.read().decode("utf-8")).get("embedding") or []
             if len(vec) == 768:
                 return vec, "ollama"
-    except Exception:
-        pass
+    except Exception as _exc:
+        print(f"[flightdeck-integrations] non-fatal: {_exc}", flush=True)
     # Deterministic hashed bag-of-words fallback (offline, stable, 768-D, L2-normalized)
     v = [0.0] * 768
     for tok in _re.findall(r"[a-z0-9]+", text.lower()):
@@ -214,8 +214,8 @@ def _qdrant_put(url: str, api_key: str, collection: str, points: list) -> Dict[s
             f"{url}/collections/{collection}",
             data=json.dumps({"vectors": {"size": 768, "distance": "Cosine"}}).encode(),
             headers=headers, method="PUT"), timeout=8).read()
-    except Exception:
-        pass
+    except Exception as _exc:
+        print(f"[flightdeck-integrations] non-fatal: {_exc}", flush=True)
     req = urllib.request.Request(
         f"{url}/collections/{collection}/points?wait=true",
         data=json.dumps({"points": points}).encode("utf-8"),

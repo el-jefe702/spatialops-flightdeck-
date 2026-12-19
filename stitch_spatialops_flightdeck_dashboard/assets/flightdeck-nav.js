@@ -173,7 +173,7 @@
     const next = Object.assign({}, current, patch, { gates: mergedGates });
     try {
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-    } catch (_) {}
+    } catch (_) { console.warn("[flightdeck]", _); }
     return next;
   }
 
@@ -186,7 +186,7 @@
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
       keepalive: true
-    }).catch(function () {});
+    }).catch(function (err) { console.warn("[flightdeck]", err); });
   }
 
   function saveState(patch, eventMessage) {
@@ -435,7 +435,7 @@
         obj.shared_rag = s.isolated ? 'BLOCKED' : 'INDEXED_768D';
       }
       pre.textContent = JSON.stringify(obj, null, 2);
-    } catch (_) {}
+    } catch (_) { console.warn("[flightdeck]", _); }
   }
 
   function refreshRailQuotePills(state) {
@@ -481,7 +481,7 @@
     if (s.quote_breakdown) {
       try {
         bd = typeof s.quote_breakdown === 'string' ? JSON.parse(s.quote_breakdown) : s.quote_breakdown;
-      } catch (_) {}
+      } catch (_) { console.warn("[flightdeck]", _); }
     }
     const inDesign = document.getElementById('fd-in-design');
     const inMachine = document.getElementById('fd-in-machine');
@@ -680,7 +680,7 @@
       if (p && p !== '/' && p !== '/index.html') {
         saveLocalOnly({ lastRoute: p });
       }
-    } catch (_) {}
+    } catch (_) { console.warn("[flightdeck]", _); }
 
     const brandIcon = document.querySelector('header .material-symbols-outlined');
     if (brandIcon && (brandIcon.textContent || '').trim() === 'flight_takeoff') {
@@ -795,7 +795,7 @@
         hydrateDynamicMatterDOM(merged);
         renderTriageStatusFromRemote(remote);
       })
-      .catch(function () {});
+      .catch(function (err) { console.warn("[flightdeck]", err); });
   }
 
   function renderStage00Payloads(state) {
@@ -1140,7 +1140,7 @@
     fetch('/api/rsi/status')
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(renderRSI)
-      .catch(function () {});
+      .catch(function (err) { console.warn("[flightdeck]", err); });
 
     const runBtn = document.getElementById('rsi-run-btn');
     if (runBtn) {
@@ -1340,7 +1340,7 @@
       try {
         const obj = JSON.parse(raw);
         if (obj && typeof obj === 'object') return obj;
-      } catch (_) {}
+      } catch (_) { console.warn("[flightdeck]", _); }
     }
     return { questions: [], voice_prompt: '', notes: '' };
   }
@@ -1478,7 +1478,7 @@
           markStage01FactsLocked();
         }
       })
-      .catch(function () {});
+      .catch(function (err) { console.warn("[flightdeck]", err); });
 
     document.getElementById('fd-s01-gen-btn').addEventListener('click', function () {
       const btn = this;
@@ -1689,7 +1689,7 @@
           editorEl.value = res.content || '';
           saveBtn.disabled = false;
         })
-        .catch(function () {});
+        .catch(function (err) { console.warn("[flightdeck]", err); });
     }
 
     function updateRevisionBadges(files) {
@@ -1773,7 +1773,7 @@
             if (pref) openFile(pref);
           }
         })
-        .catch(function () {});
+        .catch(function (err) { console.warn("[flightdeck]", err); });
     }
 
     function runGenerate(kind, triggerBtn) {
@@ -1848,7 +1848,7 @@
           if (created) openFile(created);
           showToast('Created ' + res.saved, 'ok');
         })
-        .catch(function () {});
+        .catch(function (err) { console.warn("[flightdeck]", err); });
     });
 
     document.getElementById('fd-s02-upload-input').addEventListener('change', function () {
@@ -2094,11 +2094,11 @@
                 };
                 recognition.onerror = function () {};
                 recognition.start();
-              } catch (_) {}
+              } catch (_) { console.warn("[flightdeck]", _); }
             }
           } else {
             if (recognition) {
-              try { recognition.stop(); } catch (_) {}
+              try { recognition.stop(); } catch (_) { console.warn("[flightdeck]", _); }
               recognition = null;
             }
             const finalTranscript = (ta && ta.value.trim()) || liveTranscript || 'Keep CAD tolerance at ±0.15mm and route quote through Partner -25% tier.';
@@ -2121,7 +2121,7 @@
                 });
                 showToast('Interview extracted & locked FACT-015, FACT-016', 'ok');
               })
-              .catch(function () {});
+              .catch(function (err) { console.warn("[flightdeck]", err); });
           }
         });
       }
@@ -2137,7 +2137,7 @@
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ matter_id: activeMatterId(), questions: collected.questions, voice_prompt: collected.voice_prompt }),
             keepalive: true
-          }).catch(function () {});
+          }).catch(function (err) { console.warn("[flightdeck]", err); });
           saveLocalOnly({ discovery_json: JSON.stringify({ questions: collected.questions, voice_prompt: collected.voice_prompt, notes: '' }) });
         }
         saveState({ selectedStage: '03-m1', gates: { '01': 'PREWORK_LOCKED' } }, 'Stage 01 locked Pre-Work');

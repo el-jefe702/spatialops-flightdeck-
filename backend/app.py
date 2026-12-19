@@ -234,8 +234,8 @@ def parse_discovery(state: Dict[str, Any]) -> Dict[str, Any]:
             obj = json.loads(raw)
             if isinstance(obj, dict):
                 return obj
-        except Exception:
-            pass
+        except Exception as _exc:
+            print(f"[flightdeck-api] non-fatal: {_exc}", flush=True)
     return {"questions": [], "voice_prompt": "", "notes": ""}
 
 
@@ -501,8 +501,8 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
                 if names and preferred not in names:
                     instruct = [n for n in names if "instruct" in n.lower()]
                     model_to_use = instruct[0] if instruct else names[0]
-        except Exception:
-            pass
+        except Exception as _exc:
+            print(f"[flightdeck-api] non-fatal: {_exc}", flush=True)
         payload: Dict[str, Any] = {
             "model": model_to_use,
             "prompt": prompt,
@@ -523,8 +523,8 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
                 raw = re.sub(r"<think>[\s\S]*?</think>", "", raw, flags=re.IGNORECASE).strip()
                 if raw:
                     return raw, "ollama"
-        except Exception:
-            pass
+        except Exception as _exc:
+            print(f"[flightdeck-api] non-fatal: {_exc}", flush=True)
         return "", "fallback"
 
     @staticmethod
@@ -547,8 +547,8 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
                 if names and preferred not in names:
                     instruct = [n for n in names if "instruct" in n.lower()]
                     model_to_use = instruct[0] if instruct else names[0]
-        except Exception:
-            pass
+        except Exception as _exc:
+            print(f"[flightdeck-api] non-fatal: {_exc}", flush=True)
 
         banned = {"argon", "gemini", "claude", "cascade", "jetski", "antigravity", "omni", "nexus", "synergy", "aether"}
         nickname = ""
@@ -650,8 +650,8 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
                     if names and preferred not in names:
                         instruct = [n for n in names if "instruct" in n.lower()]
                         model_to_use = instruct[0] if instruct else names[0]
-            except Exception:
-                pass
+            except Exception as _exc:
+                print(f"[flightdeck-api] non-fatal: {_exc}", flush=True)
 
             prompt = (
                 f"Estimate realistic effort and raw material cost for entity '{entity}' ({prof['hint']}).\n"
