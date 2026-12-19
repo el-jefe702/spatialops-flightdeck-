@@ -29,7 +29,7 @@ def test_allowed_push_blocks_non_gemini_from_shared_collection(
 
     puts: list[str] = []
     monkeypatch.setattr(integ, "_qdrant_put", lambda u, k, c, p: puts.append(c) or {"status": "ok"})
-    monkeypatch.setattr(integ, "embed_768", lambda text: ([0.01] * 768, "hashed"))
+    monkeypatch.setattr(integ, "embed_768", lambda text: ([], "ollama_unavailable"))
 
     res = integ.push_two_tier(
         {"matter_slug": "guard_01", "entity": "spatialops", "qdrant_firewall": "ALLOWED"},
@@ -39,12 +39,17 @@ def test_allowed_push_blocks_non_gemini_from_shared_collection(
 
     assert "drive_knowledge_768d" not in puts
     assert "flightdeck_spatialops_768d" not in puts
-    assert "client_guard_01_768d" in puts
+    assert "client_guard_01_nomic_768d" not in puts
     assert res["shared_collection"] is None
+    assert res["pending_vault_chunks"] == 1
+    assert res["pending_shared_chunks"] == 1
     assert "models/gemini-embedding-001" in res["shared_vector_guard"]
     pending = tmp_path / "data" / "qdrant_stage" / "guard_01" / "shared_gemini_pending.json"
+    pending_vault = tmp_path / "data" / "qdrant_stage" / "guard_01" / "vault_nomic_pending.json"
     assert pending.is_file()
+    assert pending_vault.is_file()
     assert len(json.loads(pending.read_text(encoding="utf-8"))) == 1
+    assert len(json.loads(pending_vault.read_text(encoding="utf-8"))) == 1
 
 
 def test_push_qdrant_768d_never_writes_fake_vector_or_blank_key(
@@ -98,11 +103,13 @@ def test_ollama_embed_circuit_breaker_skips_repeat_timeouts(
         raise TimeoutError("ollama stalled")
 
     monkeypatch.setattr(urllib.request, "urlopen", fail_urlopen)
-    _, s1 = integ.embed_768("first chunk")
-    _, s2 = integ.embed_768("second chunk")
-    _, s3 = integ.embed_768("third chunk")
+    v1, s1 = integ.embed_768("first chunk")
+    v2, s2 = integ.embed_768("second chunk")
+    v3, s3 = integ.embed_768("third chunk")
 
-    assert (s1, s2, s3) == ("hashed", "hashed", "hashed")
+    assert (v1, v2, v3) == ([], [], [])
+    assert s1 == "ollama_unavailable"
+    assert (s2, s3) == ("ollama_circuit_open", "ollama_circuit_open")
     assert calls["n"] == 1
     integ.reset_embed_circuit_breaker()
 

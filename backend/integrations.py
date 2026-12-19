@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """
 SpatialOps Flight Deck -- External Integrations (Gmail Drafts, Google Drive, Qdrant 768-D)
-Uses Python stdlib urllib only. Enforces strict vector-space isolation:
-  - drive_knowledge_768d accepts ONLY models/gemini-embedding-001 (768-D).
-  - Never writes fake [0.01]*768 or deterministic hashed fallback vectors into shared KB.
+Uses Python stdlib urllib only. Enforces strict one-model-per-collection isolation:
+  - drive_knowledge_768d & flightdeck_<entity>_768d: ONLY models/gemini-embedding-001 (768-D).
+  - client_<slug>_nomic_768d: zero-egress private NDA vault using local Ollama nomic-embed-text.
+  - Never writes dummy hashed or [0.01]*768 fallback vectors into Qdrant; failed chunks stage for retry.
   - Fails fast on blank QDRANT_API_KEY for Qdrant writes.
 """
 from __future__ import annotations
@@ -174,21 +175,14 @@ def white_label(text: str, extra_terms: list | None = None) -> str:
     return re.sub(r"[ \t]{2,}", " ", cleaned).strip()
 
 
-def _hashed_embed_768(text: str) -> list:
-    v = [0.0] * 768
-    for tok in re.findall(r"[a-z0-9]+", text.lower()):
-        h = int(hashlib.md5(tok.encode()).hexdigest(), 16)
-        v[h % 768] += 1.0 if (h >> 10) & 1 else -1.0
-    n = sum(x * x for x in v) ** 0.5 or 1.0
-    return [x / n for x in v]
-
-
 def embed_768(text: str) -> tuple[list, str]:
-    """Local Ollama nomic-embed-text (768-D) with strict timeout, cooldown circuit breaker, and hashed fallback (Tier 1 only)."""
+    """Local Ollama nomic-embed-text (768-D) for zero-egress client_<slug>_nomic_768d vaults.
+    No hashed fallback: on failure/timeout returns ([], reason) so caller stages for retry.
+    """
     global _OLLAMA_EMBED_TRIP_UNTIL
     now = time.monotonic()
     if now < _OLLAMA_EMBED_TRIP_UNTIL:
-        return _hashed_embed_768(text), "hashed"
+        return [], "ollama_circuit_open"
 
     base = os.environ.get("OLLAMA_URL", "http://host.docker.internal:11434").rstrip("/")
     if base.endswith("/api/generate"):
@@ -210,11 +204,11 @@ def embed_768(text: str) -> tuple[list, str]:
     except Exception as _exc:
         _OLLAMA_EMBED_TRIP_UNTIL = time.monotonic() + cooldown
         print(f"[flightdeck-integrations] ollama embed tripped circuit breaker ({cooldown:.0f}s): {_exc}", flush=True)
-    return _hashed_embed_768(text), "hashed"
+    return [], "ollama_unavailable"
 
 
 def embed_gemini_768(text: str) -> tuple[list, str]:
-    """Embed text using models/gemini-embedding-001 (768-D) for shared drive_knowledge_768d."""
+    """Embed text using models/gemini-embedding-001 (768-D) for shared collections."""
     api_key = (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or "").strip()
     if not api_key:
         return [], "gemini_key_unset"
@@ -274,9 +268,12 @@ def _qdrant_put(url: str, api_key: str, collection: str, points: list) -> Dict[s
 
 def push_two_tier(manifest: Dict[str, Any], docs: list, state: Dict[str, Any]) -> Dict[str, Any]:
     """
-    Tier 1 (private vault): full text -> client_<slug>_768d (Ollama nomic-embed-text, hashed fallback allowed).
-    Tier 2 (internal KB): white-labeled text -> flightdeck_<entity>_768d (refuses hashed fallback unless opted in).
-    Shared Mirror: drive_knowledge_768d ONLY when ALLOWED AND embedded with models/gemini-embedding-001.
+    One embedding model per collection:
+      - Tier 1 (private zero-egress NDA vault): full text -> client_<slug>_nomic_768d (local Ollama nomic-embed-text).
+        If Ollama fails, chunk is queued in vault_nomic_pending.json (never dummy hashed vectors).
+      - Tier 2 (internal KB): white-labeled text -> flightdeck_<entity>_768d (models/gemini-embedding-001 ONLY).
+      - Shared Mirror: drive_knowledge_768d ONLY when ALLOWED (models/gemini-embedding-001 ONLY).
+        If Gemini fails/unset, sanitized chunks stage in shared_gemini_pending.json for retry.
     """
     slug = re.sub(r"[^a-z0-9]+", "_", str(manifest.get("matter_slug") or manifest.get("slug") or "matter").lower()).strip("_") or "matter"
     entity = str(manifest.get("entity") or state.get("entity") or "spatialops").strip().lower()
@@ -290,14 +287,14 @@ def push_two_tier(manifest: Dict[str, Any], docs: list, state: Dict[str, Any]) -
         *(manifest.get("client_denylist") or []),
         state.get("nickname", ""),
     ]
-    vault_col = f"client_{slug}_768d"
+    vault_col = f"client_{slug}_nomic_768d"
     kb_col = f"flightdeck_{entity}_768d"
     shared_col = os.environ.get("QDRANT_SHARED_COLLECTION", "drive_knowledge_768d").strip() or "drive_knowledge_768d"
-    allow_hashed_kb = os.environ.get("QDRANT_ALLOW_HASHED_KB", "").strip() == "1"
 
     vault_pts: List[Dict[str, Any]] = []
     kb_pts: List[Dict[str, Any]] = []
     shared_pts: List[Dict[str, Any]] = []
+    pending_vault: List[Dict[str, Any]] = []
     pending_shared: List[Dict[str, Any]] = []
     embed_srcs = set()
     shared_guard_note = ""
@@ -311,67 +308,67 @@ def push_two_tier(manifest: Dict[str, Any], docs: list, state: Dict[str, Any]) -
         else:
             raw_text, doc_id = str(doc), f"{slug}_{idx}"
         for c_idx, ch in enumerate(chunk_text(str(raw_text))):
+            # Tier 1: zero-egress private vault (nomic-embed-text only; stage on failure)
             vector, src = embed_768(ch)
             embed_srcs.add(src)
-            vault_model = "nomic-embed-text" if src == "ollama" else src
-            vault_id = str(uuid.UUID(hashlib.md5(f"{vault_col}:{doc_id}:{c_idx}:{ch}".encode()).hexdigest()))
-            vault_pts.append({
-                "id": vault_id,
-                "vector": vector,
-                "payload": {
-                    "tier": "client_isolated",
+            if src == "ollama" and len(vector) == 768:
+                vault_id = str(uuid.UUID(hashlib.md5(f"{vault_col}:{doc_id}:{c_idx}:{ch}".encode()).hexdigest()))
+                vault_pts.append({
+                    "id": vault_id,
+                    "vector": vector,
+                    "payload": {
+                        "tier": "client_isolated",
+                        "matter_slug": slug,
+                        "entity": entity,
+                        "doc_id": str(doc_id),
+                        "embedding_model": "nomic-embed-text",
+                        "dimensions": 768,
+                        "text": ch,
+                    },
+                })
+            else:
+                pending_vault.append({
                     "matter_slug": slug,
                     "entity": entity,
                     "doc_id": str(doc_id),
-                    "embedding_model": vault_model,
-                    "dimensions": len(vector),
+                    "chunk_index": c_idx,
+                    "required_model": "nomic-embed-text",
+                    "reason": src,
                     "text": ch,
-                },
-            })
+                })
 
+            # Tier 2 & Shared: white-labeled text embedded strictly with models/gemini-embedding-001
             clean = white_label(ch, extra_terms=client_terms)
-            clean_vector, clean_src = embed_768(clean)
-            embed_srcs.add(clean_src)
-            kb_model = "nomic-embed-text" if clean_src == "ollama" else clean_src
-            kb_payload = {
-                "tier": "internal_sanitized",
-                "entity": entity,
-                "doc_id": str(doc_id),
-                "embedding_model": kb_model,
-                "dimensions": len(clean_vector),
-                "text": clean,
-            }
-            if clean_src != "hashed" or allow_hashed_kb:
+            shared_vec, shared_src = embed_gemini_768(clean)
+            embed_srcs.add(shared_src)
+            if shared_src == SHARED_REQUIRED_EMBED_MODEL and len(shared_vec) == 768:
                 kb_id = str(uuid.UUID(hashlib.md5(f"{kb_col}:{doc_id}:{c_idx}:{clean}".encode()).hexdigest()))
-                kb_pts.append({"id": kb_id, "vector": clean_vector, "payload": kb_payload})
-
-            if manifest.get("qdrant_firewall") == "ALLOWED":
-                shared_vec, shared_src = embed_gemini_768(clean)
-                embed_srcs.add(shared_src)
-                if shared_src == SHARED_REQUIRED_EMBED_MODEL and len(shared_vec) == 768:
+                kb_payload = {
+                    "tier": "internal_sanitized",
+                    "entity": entity,
+                    "doc_id": str(doc_id),
+                    "embedding_model": SHARED_REQUIRED_EMBED_MODEL,
+                    "dimensions": 768,
+                    "text": clean,
+                }
+                kb_pts.append({"id": kb_id, "vector": shared_vec, "payload": kb_payload})
+                if manifest.get("qdrant_firewall") == "ALLOWED":
                     shared_pts.append({
                         "id": str(uuid.UUID(hashlib.md5(f"{shared_col}:{doc_id}:{c_idx}:{clean}".encode()).hexdigest())),
                         "vector": shared_vec,
-                        "payload": {
-                            "tier": "internal_sanitized",
-                            "entity": entity,
-                            "doc_id": str(doc_id),
-                            "source_scope": "two_tier_kb",
-                            "embedding_model": SHARED_REQUIRED_EMBED_MODEL,
-                            "dimensions": 768,
-                            "text": clean,
-                        },
+                        "payload": {**kb_payload, "source_scope": "two_tier_kb"},
                     })
-                else:
-                    pending_shared.append({
-                        "entity": entity,
-                        "doc_id": str(doc_id),
-                        "chunk_index": c_idx,
-                        "required_model": SHARED_REQUIRED_EMBED_MODEL,
-                        "reason": shared_src,
-                        "text": clean,
-                    })
-                    shared_guard_note = f"staged_requires_{SHARED_REQUIRED_EMBED_MODEL} ({shared_src})"
+            else:
+                pending_shared.append({
+                    "entity": entity,
+                    "doc_id": str(doc_id),
+                    "chunk_index": c_idx,
+                    "mirror_shared": manifest.get("qdrant_firewall") == "ALLOWED",
+                    "required_model": SHARED_REQUIRED_EMBED_MODEL,
+                    "reason": shared_src,
+                    "text": clean,
+                })
+                shared_guard_note = f"staged_requires_{SHARED_REQUIRED_EMBED_MODEL} ({shared_src})"
 
     stage_root = os.path.join(os.environ.get("FLIGHTDECK_DATA_DIR", "/app/data"), "qdrant_stage")
     stage_dir = os.path.join(stage_root, slug)
@@ -384,10 +381,14 @@ def push_two_tier(manifest: Dict[str, Any], docs: list, state: Dict[str, Any]) -
                 "vault_count": len(vault_pts),
                 "kb_count": len(kb_pts),
                 "shared_count": len(shared_pts),
+                "pending_vault_count": len(pending_vault),
                 "pending_shared_count": len(pending_shared),
             },
             fh,
         )
+    if pending_vault:
+        with open(os.path.join(stage_dir, "vault_nomic_pending.json"), "w", encoding="utf-8") as fh:
+            json.dump(pending_vault, fh, indent=2)
     if pending_shared:
         with open(os.path.join(stage_dir, "shared_gemini_pending.json"), "w", encoding="utf-8") as fh:
             json.dump(pending_shared, fh, indent=2)
@@ -400,6 +401,8 @@ def push_two_tier(manifest: Dict[str, Any], docs: list, state: Dict[str, Any]) -
         "vault_chunks": len(vault_pts),
         "kb_chunks": len(kb_pts),
         "shared_chunks": len(shared_pts),
+        "pending_vault_chunks": len(pending_vault),
+        "pending_shared_chunks": len(pending_shared),
         "embed_sources": sorted(embed_srcs),
     }
     if shared_guard_note:
@@ -424,7 +427,7 @@ def push_two_tier(manifest: Dict[str, Any], docs: list, state: Dict[str, Any]) -
         result["mode"] = "qdrant_pushed"
         _purge = os.environ.get("QDRANT_PURGE_STAGED_ON_PUSH", "1").strip().lower() not in {"0", "false", "no"}
         _ttl = float(os.environ.get("QDRANT_STAGE_TTL_HOURS", "24"))
-        if not pending_shared:
+        if not pending_shared and not pending_vault:
             result["staged_purged"] = cleanup_qdrant_stage(stage_root=stage_root, slug=slug, ttl_hours=_ttl, purge_slug=_purge)["removed"]
         else:
             result["staged_purged"] = []

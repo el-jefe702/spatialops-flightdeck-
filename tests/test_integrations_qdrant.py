@@ -47,6 +47,11 @@ def test_push_two_tier_isolated_firewall_skips_shared_collection(
 
     monkeypatch.setattr(integ, "_qdrant_put", fake_qdrant_put)
     monkeypatch.setattr(integ, "embed_768", lambda text: ([0.0] * 768, "ollama"))
+    monkeypatch.setattr(
+        integ,
+        "embed_gemini_768",
+        lambda text: ([0.1] * 768, integ.SHARED_REQUIRED_EMBED_MODEL),
+    )
 
     state: dict[str, Any] = {}
     docs = [{"id": "d1", "text": "Client Acme Corp, john@acme.com, NDA privileged, kerf 0.15mm."}]
@@ -61,14 +66,16 @@ def test_push_two_tier_isolated_firewall_skips_shared_collection(
 
     assert res["shared_collection"] is None
     collections = [col for col, _ in puts]
-    assert "client_acme_01_768d" in collections
+    assert "client_acme_01_nomic_768d" in collections
     assert "flightdeck_slcreations_768d" in collections
     assert "drive_knowledge_768d" not in collections
 
-    vault_pts = dict(puts)["client_acme_01_768d"]
+    vault_pts = dict(puts)["client_acme_01_nomic_768d"]
     assert vault_pts[0]["payload"]["text"] == docs[0]["text"]
     assert vault_pts[0]["payload"]["embedding_model"] == "nomic-embed-text"
     assert len(vault_pts[0]["vector"]) == 768
+    kb_pts = dict(puts)["flightdeck_slcreations_768d"]
+    assert kb_pts[0]["payload"]["embedding_model"] == "models/gemini-embedding-001"
 
 
 def test_push_two_tier_allowed_firewall_writes_sanitized_shared_only(
@@ -109,12 +116,13 @@ def test_push_two_tier_allowed_firewall_writes_sanitized_shared_only(
     assert res["shared_collection"] == "drive_knowledge_768d"
     put_map = dict(puts)
     assert set(put_map.keys()) == {
-        "client_acme_01_768d",
+        "client_acme_01_nomic_768d",
         "flightdeck_slcreations_768d",
         "drive_knowledge_768d",
     }
 
-    assert put_map["client_acme_01_768d"][0]["payload"]["text"] == raw_text
+    assert put_map["client_acme_01_nomic_768d"][0]["payload"]["text"] == raw_text
+    assert put_map["flightdeck_slcreations_768d"][0]["payload"]["embedding_model"] == "models/gemini-embedding-001"
     assert put_map["drive_knowledge_768d"][0]["payload"]["embedding_model"] == "models/gemini-embedding-001"
     for col in ("flightdeck_slcreations_768d", "drive_knowledge_768d"):
         shared_text = put_map[col][0]["payload"]["text"]
@@ -145,6 +153,11 @@ def test_cleanup_qdrant_stage_removes_pushed_and_keeps_failed(
 
     monkeypatch.setattr(integ, "_qdrant_put", fake_put)
     monkeypatch.setattr(integ, "embed_768", lambda text: ([0.0] * 768, "ollama"))
+    monkeypatch.setattr(
+        integ,
+        "embed_gemini_768",
+        lambda text: ([0.1] * 768, integ.SHARED_REQUIRED_EMBED_MODEL),
+    )
     integ.push_two_tier(
         {"matter_slug": "acme_01", "entity": "slcreations", "qdrant_firewall": "ISOLATED"},
         [{"id": "1", "text": "ok"}],
