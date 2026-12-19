@@ -43,3 +43,18 @@ def test_generate_cad_falls_back_to_ollama_when_colab_down(monkeypatch: pytest.M
     out = client.generate_cad("test cylinder")
     assert out["backend"] == "ollama-fallback"
     assert "cylinder" in out["content"]
+
+
+def test_generate_cad_uses_gemini_when_colab_unset(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("FLIGHTDECK_COLAB_URL", raising=False)
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-gemini-key")
+
+    def fake_post(url: str, payload: dict[str, Any], headers: Any = None, timeout: float = 0) -> dict[str, Any]:
+        assert "generativelanguage.googleapis.com" in url
+        assert headers["x-goog-api-key"] == "fake-gemini-key"
+        return {"candidates": [{"content": {"parts": [{"text": "difference() { cube(10); }"}]}}]}
+
+    monkeypatch.setattr(client, "_post_json", fake_post)
+    out = client.generate_cad("test bracket")
+    assert out["backend"] == "gemini"
+    assert "difference" in out["content"]

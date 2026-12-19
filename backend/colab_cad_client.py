@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Optional Colab GPU CAD worker client with local Ollama fallback (stdlib urllib only)."""
+"""CAD generation client: Gemini primary -> optional Colab GPU override -> local Ollama fallback."""
 from __future__ import annotations
 
 import json
@@ -18,7 +18,7 @@ def _post_json(
     url: str,
     payload: Dict[str, Any],
     headers: Optional[Dict[str, str]] = None,
-    timeout: float = 180.0,
+    timeout: float = 30.0,
 ) -> Dict[str, Any]:
     data = json.dumps(payload).encode("utf-8")
     req_headers = {"Content-Type": "application/json"}
@@ -38,6 +38,8 @@ def generate_cad(
 ) -> Dict[str, str]:
     colab_url = os.getenv("FLIGHTDECK_COLAB_URL", "").strip().rstrip("/")
     colab_key = os.getenv("FLIGHTDECK_COLAB_KEY", "").strip()
+    gemini_key = (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip()
+    gemini_model = os.getenv("GEMINI_CAD_MODEL", "gemini-2.5-flash").strip()
     ollama_base = os.getenv("OLLAMA_URL", os.getenv("OLLAMA_BASE_URL", "http://host.docker.internal:11434")).strip().rstrip("/")
     if ollama_base.endswith("/api/generate"):
         ollama_base = ollama_base[: -len("/api/generate")]
@@ -49,7 +51,7 @@ def generate_cad(
         {"role": "user", "content": prompt},
     ]
 
-    # Primary: Colab Multi-Model GPU Worker
+    # 1. Optional Colab Multi-Model GPU Worker (only when explicitly configured)
     if colab_url:
         try:
             headers = {"Authorization": f"Bearer {colab_key}"} if colab_key else {}
@@ -72,9 +74,35 @@ def generate_cad(
                 "content": str(resp["choices"][0]["message"]["content"]),
             }
         except Exception as exc:
-            print(f"[FlightDeck-CAD] Colab unreachable ({exc}); falling back to local Ollama.", flush=True)
+            print(f"[FlightDeck-CAD] Colab unreachable ({exc}); trying Gemini/Ollama.", flush=True)
 
-    # Fallback: Local Ollama (strict timeout so server726 never stalls)
+    # 2. Primary cloud path: Gemini API (zero tunnels, zero VRAM limits)
+    if gemini_key:
+        try:
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{gemini_model}:generateContent"
+            resp = _post_json(
+                url,
+                payload={
+                    "systemInstruction": {"parts": [{"text": system_prompt}]},
+                    "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+                    "generationConfig": {
+                        "temperature": temperature,
+                        "maxOutputTokens": max_tokens,
+                    },
+                },
+                headers={"x-goog-api-key": gemini_key},
+                timeout=float(os.getenv("GEMINI_CAD_TIMEOUT", "30.0")),
+            )
+            text = resp["candidates"][0]["content"]["parts"][0]["text"]
+            return {
+                "backend": "gemini",
+                "model": gemini_model,
+                "content": str(text),
+            }
+        except Exception as exc:
+            print(f"[FlightDeck-CAD] Gemini unavailable ({exc}); falling back to local Ollama.", flush=True)
+
+    # 3. Fallback: Local Ollama qwen2.5:3b-instruct (strict timeout so server726 never stalls)
     resp = _post_json(
         f"{ollama_base}/api/chat",
         payload={
