@@ -604,6 +604,7 @@ def load_ledger() -> Dict[str, Any]:
     default = {
         "engine": "SpatialOps Recursive Self-Improvement Architect v1.1",
         "generation": 0,
+        "audit_cycle": 0,
         "baseline_score": None,
         "current_score": None,
         "history": [],
@@ -642,10 +643,13 @@ def run_single_generation(max_mutations_per_gen: int = 2) -> Dict[str, Any]:
             applied = []
             after = evaluate_fitness()
 
-    gen_num = int(ledger.get("generation", 0)) + 1
+    # Split heartbeat audit_cycle (always increments) from generation (only increments on real mutation)
+    audit_num = int(ledger.get("audit_cycle", ledger.get("generation", 0))) + 1
+    gen_num = int(ledger.get("generation", 0)) + (1 if applied else 0)
     delta = round(after["score"] - before["score"], 2)
     entry = {
         "generation": gen_num,
+        "audit_cycle": audit_num,
         "timestamp": utc_now(),
         "score_before": before["score"],
         "score_after": after["score"],
@@ -659,6 +663,7 @@ def run_single_generation(max_mutations_per_gen: int = 2) -> Dict[str, Any]:
     }
 
     ledger["generation"] = gen_num
+    ledger["audit_cycle"] = audit_num
     ledger["current_score"] = after["score"]
     ledger["last_evaluation"] = after
     ledger.setdefault("history", []).append(entry)
