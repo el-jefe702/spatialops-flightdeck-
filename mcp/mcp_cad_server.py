@@ -1,43 +1,94 @@
-#!/usr/bin/env python3
-"""
-Local MCP stdio bridge for SpatialOps Flight Deck CAD worker.
-Wraps backend/colab_cad_client.py (zero-config Colab GPU primary + 8.0s Ollama fallback).
-"""
-from __future__ import annotations
-
+﻿import json
 import os
-import sys
-from pathlib import Path
-from typing import Any, Dict, Optional
-
-REPO_ROOT = Path(__file__).resolve().parents[1]
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
-
-from mcp.server.fastmcp import FastMCP  # noqa: E402
-from backend import colab_cad_client as cad_client  # noqa: E402
+import urllib.error
+import urllib.request
+from typing import Optional
+from mcp.server.fastmcp import FastMCP
+import backend.colab_cad_client as cad_client
 
 mcp = FastMCP("flightdeck-cad")
 
 
+def _resolve_n8n_get_url() -> str:
+    explicit = os.getenv("FLIGHTDECK_N8N_GET_URL", "").strip().rstrip("/")
+    if explicit:
+        return explicit
+    post_url = os.getenv("FLIGHTDECK_N8N_WEBHOOK_URL", "").strip().rstrip("/")
+    if not post_url:
+        return ""
+    if post_url.endswith("/flightdeck-colab-url"):
+        return f"{post_url}-get"
+    return post_url
+
+
 @mcp.tool()
-def cad_health() -> Dict[str, Any]:
+def cad_health() -> dict:
     """Return current Colab CAD endpoint configuration and Ollama fallback settings."""
     return {
-        "colab_url_configured": bool(os.getenv("FLIGHTDECK_COLAB_URL", "").strip()),
-        "colab_url": os.getenv("FLIGHTDECK_COLAB_URL", "").strip(),
-        "ollama_url": os.getenv("OLLAMA_URL", os.getenv("OLLAMA_BASE_URL", "http://host.docker.internal:11434")),
-        "ollama_model": os.getenv("OLLAMA_FALLBACK_MODEL", os.getenv("OLLAMA_MODEL", "qwen2.5:3b-instruct")),
-        "ollama_max_timeout": float(os.getenv("OLLAMA_MAX_TIMEOUT", "8.0")),
+        "colab_url_configured": bool(getattr(cad_client, "COLAB_URL", "")),
+        "colab_url": getattr(cad_client, "COLAB_URL", ""),
+        "n8n_get_url_configured": bool(_resolve_n8n_get_url()),
+        "ollama_url": getattr(cad_client, "OLLAMA_URL", os.getenv("OLLAMA_URL", "")),
+        "ollama_model": getattr(cad_client, "OLLAMA_MODEL", os.getenv("OLLAMA_MODEL", "")),
+        "ollama_max_timeout": getattr(cad_client, "OLLAMA_MAX_TIMEOUT", 8.0),
     }
 
 
 @mcp.tool()
-def set_colab_url(url: str) -> Dict[str, str]:
+def set_colab_url(url: str) -> dict:
     """Update the in-process Colab tunnel URL after a runtime restart."""
-    cleaned = str(url or "").strip().rstrip("/")
+    cleaned = url.strip().rstrip("/")
+    cad_client.COLAB_URL = cleaned
     os.environ["FLIGHTDECK_COLAB_URL"] = cleaned
     return {"status": "updated", "colab_url": cleaned}
+
+
+@mcp.tool()
+def sync_colab_url(
+    get_url: Optional[str] = None,
+    token: Optional[str] = None,
+    timeout: float = 10.0,
+) -> dict:
+    """Fetch the latest stored Colab trycloudflare.com URL from n8n and sync in-process."""
+    endpoint = (get_url or _resolve_n8n_get_url()).strip().rstrip("/")
+    auth_token = (token if token is not None else os.getenv("FLIGHTDECK_N8N_WEBHOOK_TOKEN", "")).strip()
+
+    if not endpoint:
+        return {"status": "error", "error": "FLIGHTDECK_N8N_GET_URL or FLIGHTDECK_N8N_WEBHOOK_URL is not set"}
+    if not auth_token:
+        return {"status": "error", "error": "FLIGHTDECK_N8N_WEBHOOK_TOKEN is not set"}
+
+    req = urllib.request.Request(
+        endpoint,
+        headers={
+            "Authorization": f"Bearer {auth_token}",
+            "X-FlightDeck-Webhook-Token": auth_token,
+            "Accept": "application/json",
+        },
+        method="GET",
+    )
+
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8")
+            data = json.loads(raw) if raw else {}
+    except urllib.error.HTTPError as exc:
+        return {"status": "error", "http_status": exc.code, "error": f"n8n GET failed: HTTP {exc.code}"}
+    except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
+        return {"status": "error", "error": f"n8n GET failed: {exc}"}
+
+    remote_url = str(data.get("url", "")).strip().rstrip("/")
+    if not remote_url.startswith("https://"):
+        return {"status": "error", "error": "n8n response missing valid https:// url", "payload": data}
+
+    updated = set_colab_url(remote_url)
+    return {
+        "status": "synced",
+        "colab_url": updated["colab_url"],
+        "health_url": data.get("health_url", f"{remote_url}/health"),
+        "models": data.get("models", []),
+        "updated_at": data.get("updated_at"),
+    }
 
 
 @mcp.tool()
@@ -47,9 +98,9 @@ def cad_generate(
     max_tokens: int = 2048,
     temperature: float = 0.25,
     system_prompt: Optional[str] = None,
-) -> Dict[str, str]:
+) -> dict:
     """Generate CAD code via Colab multi-model worker with automatic Ollama fallback."""
-    kwargs: Dict[str, Any] = {
+    kwargs = {
         "model_alias": model_alias,
         "max_tokens": max_tokens,
         "temperature": temperature,
