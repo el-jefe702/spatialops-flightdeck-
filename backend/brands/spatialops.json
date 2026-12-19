@@ -1,0 +1,9 @@
+{
+  "entity": "spatialops",
+  "display_name": "SpatialOps, LLC",
+  "logo_path": "/usr/share/nginx/html/assets/brand/spatialops-compass-emblem.png",
+  "primary": "#00F2FF",
+  "background": "#0B0A10",
+  "accent": "#1E293B",
+  "text": "#0F172A"
+}
