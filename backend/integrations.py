@@ -281,7 +281,8 @@ def push_two_tier(manifest: Dict[str, Any], docs: list, state: Dict[str, Any]) -
                     "payload": {**kb_payload, "source_scope": "two_tier_kb"},
                 })
 
-    stage_dir = os.path.join(os.environ.get("FLIGHTDECK_DATA_DIR", "/app/data"), "_vector_stage", slug)
+    stage_root = os.path.join(os.environ.get("FLIGHTDECK_DATA_DIR", "/app/data"), "qdrant_stage")
+    stage_dir = os.path.join(stage_root, slug)
     os.makedirs(stage_dir, exist_ok=True)
     with open(os.path.join(stage_dir, "two_tier_bundle.json"), "w", encoding="utf-8") as fh:
         json.dump({"vault_collection": vault_col, "kb_collection": kb_col, "vault_count": len(vault_pts), "kb_count": len(kb_pts)}, fh)
@@ -313,7 +314,7 @@ def push_two_tier(manifest: Dict[str, Any], docs: list, state: Dict[str, Any]) -
         result["mode"] = "qdrant_pushed"
         _purge = os.environ.get("QDRANT_PURGE_STAGED_ON_PUSH", "1").strip().lower() not in {"0", "false", "no"}
         _ttl = float(os.environ.get("QDRANT_STAGE_TTL_HOURS", "24"))
-        result["staged_purged"] = cleanup_qdrant_stage(slug=slug, ttl_hours=_ttl, purge_slug=_purge)["removed"]
+        result["staged_purged"] = cleanup_qdrant_stage(stage_root=stage_root, slug=slug, ttl_hours=_ttl, purge_slug=_purge)["removed"]
     except Exception as e:
         result["error"] = str(e)[:200]
     return result

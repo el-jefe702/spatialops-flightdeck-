@@ -36,6 +36,7 @@ def test_push_two_tier_isolated_firewall_skips_shared_collection(
     tmp_path: Path,
 ) -> None:
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("FLIGHTDECK_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("QDRANT_URL", "http://127.0.0.1:6333")
     monkeypatch.setenv("QDRANT_ENABLE_PUSH", "1")
     monkeypatch.delenv("QDRANT_API_KEY", raising=False)
@@ -76,6 +77,7 @@ def test_push_two_tier_allowed_firewall_writes_sanitized_shared_only(
     tmp_path: Path,
 ) -> None:
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("FLIGHTDECK_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("QDRANT_URL", "http://127.0.0.1:6333")
     monkeypatch.setenv("QDRANT_ENABLE_PUSH", "1")
     monkeypatch.delenv("QDRANT_API_KEY", raising=False)
@@ -127,6 +129,7 @@ def test_cleanup_qdrant_stage_removes_pushed_and_keeps_failed(monkeypatch: pytes
     (stage_root / "failed_02").mkdir(parents=True)
     (stage_root / "failed_02" / "bundle.json").write_text("{}", encoding="utf-8")
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("FLIGHTDECK_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("QDRANT_URL", "http://127.0.0.1:6333")
     monkeypatch.setenv("QDRANT_ENABLE_PUSH", "1")
     monkeypatch.delenv("QDRANT_API_KEY", raising=False)
