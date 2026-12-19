@@ -33,6 +33,7 @@ ENTITY_PRICING_DEFAULTS: Dict[str, Dict[str, float]] = {
     "SpatialOps": {"full": 4800.0, "partner": 3600.0, "overhead": 1420.0},
     "SLCreations": {"full": 220.0, "partner": 165.0, "overhead": 65.0},
     "FieldIT": {"full": 520.0, "partner": 390.0, "overhead": 170.0},
+    "FieldIT-WhiteLabel": {"full": 520.0, "partner": 390.0, "overhead": 170.0},
     "Defiant Fungi": {"full": 180.0, "partner": 135.0, "overhead": 60.0},
 }
 

@@ -1,0 +1,18 @@
+{
+  "entity": "it_whitelabel",
+  "display_name": "IT Field Services",
+  "tagline": "ON-SITE INFRASTRUCTURE \u00b7 NETWORK & RACK DISPATCH",
+  "issuer_line": "IT Field Services \u00b7 Technical Dispatch Operations",
+  "logo_path": "",
+  "primary": "#38BDF8",
+  "background": "#0F172A",
+  "accent": "#64748B",
+  "panel": "#1E293B",
+  "masthead_text": "#F8FAFC",
+  "rule": "#38BDF8",
+  "muted": "#94A3B8",
+  "text": "#0F172A",
+  "font_heading": "Inter",
+  "font_body": "Inter",
+  "font_mono": "JetBrains Mono"
+}

@@ -52,7 +52,8 @@
     'SpatialOps': 'SpatialOps, LLC',
     'SLCreations': 'SLCreations',
     'Defiant Fungi': 'Defiant Fungi (DBA)',
-    'FieldIT': 'FieldIT'
+    'FieldIT': 'FieldIT',
+    'FieldIT-WhiteLabel': 'FieldIT (White-Label)'
   };
 
   const ENTITY_PRICING_PROFILES = {
@@ -117,6 +118,7 @@
       floorDefault: 1420.0
     }
   };
+  ENTITY_PRICING_PROFILES['FieldIT-WhiteLabel'] = ENTITY_PRICING_PROFILES['FieldIT'];
 
   function fmtUsd(val, decimals) {
     const n = Number(val) || 0;
@@ -1241,7 +1243,7 @@
       const fullVal = Math.round((prof.baseFee + (d * prof.designRate) + (m * prof.machineRate) + (f * prof.finishRate) + (b * prof.bomMult)) * 100) / 100;
       let floorVal = prof.floorDefault;
       if ((s.entity || 'SpatialOps') === 'SLCreations') floorVal = Math.round(((b * prof.bomMult) + (m * prof.machineRate)) * 100) / 100;
-      else if (s.entity === 'FieldIT') floorVal = Math.round((prof.baseFee + (b * prof.bomMult)) * 100) / 100;
+      else if (s.entity === 'FieldIT' || s.entity === 'FieldIT-WhiteLabel') floorVal = Math.round((prof.baseFee + (b * prof.bomMult)) * 100) / 100;
       else if (s.entity === 'Defiant Fungi') floorVal = Math.round((b * 1.25) * 100) / 100;
       else floorVal = Math.round(Math.max(b * prof.bomMult, fullVal * 0.2958) * 100) / 100;
       floorVal = Math.max(10, Math.min(floorVal, fullVal || 10));
@@ -2486,7 +2488,8 @@
                   '<option value="SpatialOps">SpatialOps, LLC</option>' +
                   '<option value="SLCreations">SLCreations</option>' +
                   '<option value="Defiant Fungi">Defiant Fungi (DBA)</option>' +
-                  '<option value="FieldIT">FieldIT</option>' +
+                  '<option value="FieldIT">FieldIT (SpatialOps, LLC)</option>' +
+                  '<option value="FieldIT-WhiteLabel">FieldIT (White-Label · No Marks)</option>' +
                 '</select>' +
               '</label>' +
               '<label class="flex items-center gap-sm cursor-pointer">' +

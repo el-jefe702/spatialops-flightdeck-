@@ -26,6 +26,7 @@ PROJECT_DIR = os.environ.get("FLIGHTDECK_ROOT", os.path.dirname(SCRIPT_DIR))
 sys.path.insert(0, SCRIPT_DIR)
 sys.path.insert(0, os.path.join(PROJECT_DIR, "scripts"))
 
+import branding  # noqa: E402
 import db  # noqa: E402
 import integrations  # noqa: E402
 import recursive_self_improve as rsi  # noqa: E402
@@ -128,9 +129,93 @@ def list_matter_files(matter_id: str) -> List[Dict[str, Any]]:
 def typst_escape(text: str) -> str:
     s = str(text or "")
     s = s.replace("\\", "\\\\")
-    for ch in ("#", "$", "@", "<", ">", "*", "_", "[", "]"):
+    for ch in ("#", "$", "@", "<", ">", "*", "_", "[", "]", "`"):
         s = s.replace(ch, f"\\{ch}")
     return s
+
+
+def typst_str(text: str) -> str:
+    """Return a safely quoted Typst string literal."""
+    s = str(text or "").replace("\\", "\\\\").replace('"', '\\"').replace("\r", " ").replace("\n", " ")
+    return f'"{s}"'
+
+
+def _inline_md_to_typst(line: str) -> str:
+    """Convert basic inline Markdown (**bold**, `code`) to Typst while escaping literals."""
+    parts = re.split(r"(\*\*[^*]+\*\*|`[^`]+`)", line)
+    out: List[str] = []
+    for part in parts:
+        if part.startswith("**") and part.endswith("**") and len(part) > 4:
+            out.append(f"*{typst_escape(part[2:-2])}*")
+        elif part.startswith("`") and part.endswith("`") and len(part) > 2:
+            inner = part[1:-1].replace("\\", "\\\\").replace('"', '\\"')
+            out.append(f'#raw("{inner}")')
+        else:
+            out.append(typst_escape(part))
+    return "".join(out)
+
+
+def md_to_typst(md_text: str, drop_h1: bool = True) -> str:
+    """Convert Markdown spec text into clean, styled Typst markup without raw fences."""
+    lines = str(md_text or "").splitlines()
+    out: List[str] = []
+    skipped_h1 = False
+    for raw_line in lines:
+        s = raw_line.strip()
+        if not s:
+            out.append("")
+            continue
+        if drop_h1 and not skipped_h1 and s.startswith("# ") and not s.startswith("## "):
+            skipped_h1 = True
+            continue
+        if s.startswith("### "):
+            out.append(f"#v(4pt)\n#text(font: heading_stack, size: 9.5pt, weight: \"bold\", fill: brand_panel)[{_inline_md_to_typst(s[4:].strip())}]\n")
+        elif s.startswith("## "):
+            out.append(f"#v(6pt)\n#text(font: heading_stack, size: 10.5pt, weight: \"bold\", fill: brand_panel)[{_inline_md_to_typst(s[3:].strip())}]\n#line(length: 100%, stroke: 0.4pt + border_subtle)\n")
+        elif s.startswith("# "):
+            out.append(f"#v(6pt)\n#text(font: heading_stack, size: 11pt, weight: \"bold\", fill: brand_panel)[{_inline_md_to_typst(s[2:].strip())}]\n")
+        elif re.match(r"^[-*]\s+", s):
+            indent = "  " if raw_line.startswith(("  ", "\t")) else ""
+            out.append(f"{indent}- {_inline_md_to_typst(re.sub(r'^[-*]\\s+', '', s))}")
+        elif re.match(r"^\d+\.\s+", s):
+            m_num = re.match(r"^(\d+)\.\s+(.*)$", s)
+            if m_num:
+                out.append(f"+ {_inline_md_to_typst(m_num.group(2))}")
+        else:
+            out.append(_inline_md_to_typst(s))
+    return "\n".join(out).strip()
+
+
+def csv_bom_to_typst_table(csv_text: str) -> str:
+    """Parse BOM CSV text into a styled 5-column Typst brand_table."""
+    parsed = [r for r in csv.reader(io.StringIO(str(csv_text or ""))) if any(c.strip() for c in r)]
+    if len(parsed) < 2:
+        return ""
+    headers = [c.strip() for c in parsed[0]]
+    col_count = len(headers)
+    if col_count == 5:
+        cols = "(1fr, 74pt, 56pt, 68pt, 74pt)"
+        aligns = "(left, left, right, right, right)"
+    else:
+        cols = f"({', '.join(['1fr'] * col_count)})"
+        aligns = f"({', '.join(['left'] * col_count)})"
+    header_items = ", ".join(typst_str(h) for h in headers)
+    row_items: List[str] = []
+    total_idx = -1
+    for idx, row in enumerate(parsed[1:]):
+        padded = [c.strip() for c in row[:col_count]] + [""] * max(0, col_count - len(row))
+        if col_count >= 2 and padded[1].upper() == "TOTAL":
+            total_idx = idx
+        row_items.append("(" + ", ".join(typst_str(c) for c in padded) + ",)")
+    return (
+        f"#brand_table(\n"
+        f"  columns: {cols},\n"
+        f"  aligns: {aligns},\n"
+        f"  headers: ({header_items},),\n"
+        f"  total_row_idx: {total_idx},\n"
+        f"  rows: (\n    " + ",\n    ".join(row_items) + ",\n  ),\n"
+        f")\n"
+    )
 
 
 def strip_forbidden_markers(text: str) -> str:
@@ -170,7 +255,7 @@ def fallback_discovery_questions(entity: str, brief: str) -> List[Dict[str, str]
             {"id": "SPEC-03", "question": "Key functional features, mounting points & hardware?", "answer": "Interlocking tabs, non-slip felt pads, removable assembly for flat-pack"},
             {"id": "SPEC-04", "question": "Surface finish, edge treatment & personalization?", "answer": "Lightly chamfered edges, matte clear coat, optional engraved monogram"},
         ]
-    if entity == "FieldIT":
+    if entity in ("FieldIT", "FieldIT-WhiteLabel"):
         return [
             {"id": "SPEC-01", "question": "Site location, rack/closet access & maintenance window?", "answer": "On-site telecom closet; off-hours cutover window with rollback plan"},
             {"id": "SPEC-02", "question": "Exact hardware inventory, cabling length & VLAN/IP plan?", "answer": "Cat6A patch cables, PoE+ switch verification, labeled drops"},
@@ -550,7 +635,7 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
                 "hint": "systems architecture, CAD automation, XR, or software pipeline build. design_hrs = engineering hours (8-60), machine_hrs = 0, finish_hrs = 0, bom_usd = cloud/compute/hardware pass-through (50-800).",
             },
         }
-        prof = profiles.get(entity, profiles["SpatialOps"])
+        prof = profiles.get("FieldIT" if entity == "FieldIT-WhiteLabel" else entity, profiles["SpatialOps"])
         vals = dict(prof["defaults"])
         source = "preset"
 
@@ -612,7 +697,7 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
         )
         if entity == "SLCreations":
             floor_val = round((vals["bom_usd"] * prof["bom_mult"]) + (vals["machine_hrs"] * prof["machine_rate"]), 2)
-        elif entity == "FieldIT":
+        elif entity in ("FieldIT", "FieldIT-WhiteLabel"):
             floor_val = round(prof["base_fee"] + (vals["bom_usd"] * prof["bom_mult"]), 2)
         elif entity == "Defiant Fungi":
             floor_val = round(vals["bom_usd"] * 1.25, 2)
@@ -967,6 +1052,7 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
                 rate_map = {
                     "SLCreations": (75.0, 40.0, 50.0, 1.40, 0.0, {"design_hrs": 1.6, "machine_hrs": 0.75, "finish_hrs": 0.70, "bom_usd": 25.0}),
                     "FieldIT": (140.0, 0.0, 0.0, 1.20, 95.0, {"design_hrs": 2.5, "machine_hrs": 0.0, "finish_hrs": 0.0, "bom_usd": 62.5}),
+                    "FieldIT-WhiteLabel": (140.0, 0.0, 0.0, 1.20, 95.0, {"design_hrs": 2.5, "machine_hrs": 0.0, "finish_hrs": 0.0, "bom_usd": 62.5}),
                     "Defiant Fungi": (40.0, 0.0, 0.0, 2.50, 0.0, {"design_hrs": 1.5, "machine_hrs": 0.0, "finish_hrs": 0.0, "bom_usd": 48.0}),
                     "SpatialOps": (150.0, 0.0, 0.0, 1.15, 0.0, {"design_hrs": 30.0, "machine_hrs": 0.0, "finish_hrs": 0.0, "bom_usd": 260.87}),
                 }
@@ -1487,9 +1573,14 @@ if (render_mode == "3d_assembly") {{
             brief = state.get("intake_summary") or ""
             rev = state.get("revision", "v1.1")
             entity = state.get("entity", "SpatialOps")
+            white_label = bool(body.get("white_label", False)) or entity == "FieldIT-WhiteLabel"
+            brand_key_in = str(body.get("brand_override") or entity)
+            brand = branding.load_brand(brand_key_in, white_label=white_label)
+            classification = "CLIENT-ISOLATED" if state.get("isolated") else "INTERNAL"
             full_val = float(state.get("full_value_usd") or state.get("quote_usd") or 220.0)
             quote_val = float(state["quote_usd"]) if state.get("quote_usd") is not None else full_val
             credit_val = max(0.0, round(full_val - quote_val, 2))
+            tier = str(state.get("pricing_tier", "PARTNER_25"))
             mdir = matter_dir(mid)
 
             typ_path = os.path.join(db.DATA_DIR, f"{slug}_Deliverable_{rev}.typ")
@@ -1510,45 +1601,112 @@ if (render_mode == "3d_assembly") {{
                 with open(bom_cand, "r", encoding="utf-8", errors="replace") as bf:
                     bom_lines = strip_forbidden_markers(bf.read()).strip()
 
-            qa_block = ""
+            # Check for latest schematic SVG (exact rev first, else newest)
+            svg_rel_typst = ""
+            svg_name_found = ""
+            svg_cand = os.path.join(mdir, f"{slug}_LaserLayout_{rev}.svg")
+            if os.path.isfile(svg_cand):
+                svg_rel_typst = branding.typst_asset_path(svg_cand)
+                svg_name_found = os.path.basename(svg_cand)
+
+            kpi_block = (
+                "#kpi_grid((\n"
+                f'  (label: "FULL CUSTOM VALUE", value: "\\${full_val:,.2f}", note: "Baseline scope valuation"),\n'
+                f'  (label: "TIER / CREDIT", value: "-\\${credit_val:,.2f}", note: {typst_str(tier)}),\n'
+                f'  (label: "NET LOCKED QUOTE", value: "\\${quote_val:,.2f}", note: "Commercial parity locked"),\n'
+                f'  (label: "QA & FIREWALL", value: "PASS", note: {typst_str(classification)}),\n'
+                "))\n"
+            )
+
+            qa_block = '#section_bar("01", "Project Scope & Locked Discovery Specifications")\n'
+            if brief:
+                qa_block += f'#callout_box("SCOPE BRIEF", {typst_str(strip_forbidden_markers(brief))})\n#v(4pt)\n'
             if questions:
-                qa_block = "== 1. Project Scope & Locked Stage 01 Specifications\n"
-                if brief:
-                    qa_block += f"*Scope Brief:* {typst_escape(strip_forbidden_markers(brief))}\n\n"
-                for q in questions:
-                    qa_block += f"- *{typst_escape(q.get('id', 'SPEC'))} — {typst_escape(q.get('question', ''))}*\n  {typst_escape(q.get('answer', ''))}\n"
-            else:
-                qa_block = f"== 1. Project Scope\n{typst_escape(strip_forbidden_markers(brief or nick or mid))}\n"
+                q_rows = ",\n    ".join(
+                    f"({typst_str(q.get('id', 'SPEC'))}, {typst_str(strip_forbidden_markers(q.get('question', '')))}, {typst_str(strip_forbidden_markers(q.get('answer', '')))},)"
+                    for q in questions
+                )
+                qa_block += (
+                    "#brand_table(\n"
+                    "  columns: (68pt, 1fr, 1.2fr),\n"
+                    "  headers: (\"SPEC ID\", \"SPECIFICATION QUESTION\", \"LOCKED ENGINEERING ANSWER\"),\n"
+                    f"  rows: (\n    {q_rows},\n  ),\n"
+                    ")\n"
+                )
+            elif not brief:
+                qa_block += f"{typst_escape(nick or mid)}\n"
 
             spec_block = ""
             if spec_text:
-                safe_spec = spec_text.replace("```", "'''")[:4000]
-                spec_block = f"\n== 2. Build Specification & Assembly Notes\n```text\n{safe_spec}\n```\n"
+                spec_block = (
+                    '\n#section_bar("02", "Build Specification & Assembly SOP")\n'
+                    f"{md_to_typst(spec_text, drop_h1=True)}\n"
+                )
 
-            bom_block = "\n== 3. Commercial Value & Bill of Materials\n"
-            bom_block += f"- Full Custom Value: \\${full_val:,.2f}\n"
-            if credit_val > 0:
-                bom_block += f"- Courtesy / Tier Credit ({typst_escape(state.get('pricing_tier', 'PARTNER_25'))}): -\\${credit_val:,.2f}\n"
-            bom_block += f"- *Net Locked Quote Total: \\${quote_val:,.2f}*\n"
-            if bom_lines:
-                safe_bom = bom_lines.replace("```", "'''")[:2500]
-                bom_block += f"\n```csv\n{safe_bom}\n```\n"
+            bom_block = '\n#section_bar("03", "Commercial Value & Bill of Materials")\n'
+            bom_table_markup = csv_bom_to_typst_table(bom_lines)
+            if bom_table_markup:
+                bom_block += bom_table_markup
+            else:
+                fallback_rows = [
+                    f'("Full Custom Value", "Subtotal", "-", "-", "\\${full_val:,.2f}",)',
+                ]
+                if credit_val > 0:
+                    fallback_rows.append(f'({typst_str(f"Courtesy / Tier Credit ({tier})")}, "Credit", "-", "-", "-\\${credit_val:,.2f}",)')
+                fallback_rows.append(f'("Net Locked Quote Total", "TOTAL", "-", "-", "\\${quote_val:,.2f}",)')
+                bom_block += (
+                    "#brand_table(\n"
+                    "  columns: (1fr, 74pt, 56pt, 68pt, 74pt),\n"
+                    "  aligns: (left, left, right, right, right),\n"
+                    "  headers: (\"Line Item\", \"Category\", \"Qty/Hrs\", \"Unit Rate ($)\", \"Line Total ($)\"),\n"
+                    f"  total_row_idx: {len(fallback_rows) - 1},\n"
+                    "  rows: (\n    " + ",\n    ".join(fallback_rows) + ",\n  ),\n"
+                    ")\n"
+                )
+
+            if svg_rel_typst:
+                bom_block += (
+                    "\n#v(8pt)\n"
+                    "#block(width: 100%, fill: rgb(\"#0B0A10\"), radius: 5pt, inset: 8pt, stroke: 0.75pt + brand_rule, breakable: false)[\n"
+                    f'  #text(font: mono_stack, size: 6.8pt, weight: "bold", fill: brand_rule)[SCHEMATIC PREVIEW · {typst_escape(svg_name_found)}]\n'
+                    "  #v(4pt)\n"
+                    f'  #image({typst_str(svg_rel_typst)}, width: 100%, fit: "contain")\n'
+                    "]\n"
+                )
 
             cur_files = list_matter_files(mid)
-            manifest_block = "\n== 4. Produced Project Files & CAD Artifacts\n"
+            manifest_block = '\n#section_bar("04", "Produced Project Files & CAD Artifacts")\n'
             if cur_files:
-                for fi in cur_files:
-                    manifest_block += f"- `{typst_escape(fi['name'])}` ({fi['bytes']:,} bytes · {fi['scope']})\n"
+                f_rows = ",\n    ".join(
+                    f"({typst_str(fi['name'])}, {typst_str(fi['scope'].upper())}, {typst_str(format(fi['bytes'], ',') + ' B')},)"
+                    for fi in cur_files
+                )
+                manifest_block += (
+                    "#brand_table(\n"
+                    "  columns: (1fr, 80pt, 72pt),\n"
+                    "  aligns: (left, center, right),\n"
+                    "  headers: (\"ARTIFACT FILENAME\", \"SCOPE\", \"SIZE\"),\n"
+                    f"  rows: (\n    {f_rows},\n  ),\n"
+                    ")\n"
+                )
             else:
-                manifest_block += "- No additional workspace files attached yet.\n"
+                manifest_block += "#callout_box(\"ARTIFACTS\", \"No additional workspace files attached yet.\")\n"
 
-            title_suffix = f" — {typst_escape(nick)}" if nick else ""
+            theme_import = branding.typst_template_import_path()
+            ts_now = db.utc_now()
             typ_source = (
-                '#set page(paper: "us-letter", margin: 0.65in)\n'
-                '#set text(size: 10pt)\n'
-                f'= {typst_escape(entity)} Deliverable Package — {typst_escape(mid)}{title_suffix} ({typst_escape(rev)})\n'
-                f'*Entity:* {typst_escape(entity)} | *Classification:* {"CLIENT-ISOLATED" if state.get("isolated") else "INTERNAL"} | *Generated:* {db.utc_now()}\n\n'
-                f'{qa_block}\n{spec_block}\n{bom_block}\n{manifest_block}\n'
+                f'#import "{theme_import}": *\n'
+                f'#show: brand_page_setup.with(doc_code: {typst_str(f"{mid} DELIVERABLE")}, classification: {typst_str(classification)}, rev: {typst_str(rev)})\n\n'
+                f'#doc_masthead(\n'
+                f'  "STAGE 02C · DELIVERABLE PACKAGE",\n'
+                f'  {typst_str(nick or mid)},\n'
+                f'  subtitle: {typst_str(f"Matter {mid}")},\n'
+                f'  matter_id: {typst_str(mid)},\n'
+                f'  rev: {typst_str(rev)},\n'
+                f'  classification: {typst_str(classification)},\n'
+                f'  timestamp: {typst_str(ts_now)},\n'
+                f')\n\n'
+                f'{kpi_block}\n{qa_block}\n{spec_block}\n{bom_block}\n{manifest_block}\n'
             )
             with open(typ_path, "w", encoding="utf-8") as f:
                 f.write(typ_source)
@@ -1565,15 +1723,17 @@ if (render_mode == "3d_assembly") {{
 
             try:
                 ver = subprocess.check_output(["typst", "--version"], text=True).strip()
-                subprocess.check_call(["typst", "compile", typ_path, pdf_path])
+                cmd = branding.typst_compile_cmd(typ_path, pdf_path, brand_key_in, white_label=white_label)
+                subprocess.check_call(cmd)
                 shutil.copy2(pdf_path, os.path.join(mdir, os.path.basename(pdf_path)))
                 pdf_bytes = os.path.getsize(pdf_path)
                 pdf_name = os.path.basename(pdf_path)
                 pdf_url = f"/api/stage02/file?matter_id={urllib.parse.quote(mid)}&name={urllib.parse.quote(pdf_name)}"
                 stdout = (
                     f"$ typst --version -> {ver}\n"
+                    f"[BRAND] entity={brand['entity']} display='{brand['display_name']}' logo={'yes' if brand['logo_path'] else 'none'}\n"
                     f"[QA] scanning {os.path.basename(typ_path)} for forbidden tokens & raw Drive path leaks... PASS\n"
-                    f"[INFO] embedded {len(questions)} locked specs, spec={bool(spec_text)}, bom={bool(bom_lines)}, files={len(cur_files)}\n"
+                    f"[INFO] embedded {len(questions)} locked specs, spec={bool(spec_text)}, bom={bool(bom_lines)}, svg={bool(svg_rel_typst)}, files={len(cur_files)}\n"
                     f"$ typst compile {os.path.basename(typ_path)} {pdf_name}\n"
                     f"[OK] compiled {pdf_name} ({pdf_bytes} bytes) · EXIT CODE: 0 (PASS)"
                 )
@@ -1582,7 +1742,7 @@ if (render_mode == "3d_assembly") {{
                         {
                             "matter_id": mid,
                             "gates": {"02c": "PASS"},
-                            "event": f"Stage 02c compiled {pdf_name} ({pdf_bytes} bytes)",
+                            "event": f"Stage 02c compiled {pdf_name} ({pdf_bytes} bytes · brand={brand['entity']})",
                         }
                     )
                 self._send_json(
@@ -1591,6 +1751,7 @@ if (render_mode == "3d_assembly") {{
                         "status": "PASS",
                         "exit_code": 0,
                         "typst_version": ver,
+                        "brand": brand["entity"],
                         "pdf_file": pdf_name,
                         "pdf_bytes": pdf_bytes,
                         "pdf_url": pdf_url,
@@ -1607,10 +1768,15 @@ if (render_mode == "3d_assembly") {{
             with STATE_LOCK:
                 state = db.get_state(body.get("matter_id"))
             mid = state["matter_id"]
+            slug = safe_slug(mid)
             nick = state.get("nickname") or ""
-            summary = state.get("intake_summary") or ""
+            summary = strip_forbidden_markers(state.get("intake_summary") or "")
             rev = state.get("revision", "v1.1")
             entity = state.get("entity", "SpatialOps")
+            white_label = bool(body.get("white_label", False)) or entity == "FieldIT-WhiteLabel"
+            brand_key_in = str(body.get("brand_override") or entity)
+            brand = branding.load_brand(brand_key_in, white_label=white_label)
+            classification = "CLIENT-ISOLATED" if state.get("isolated") else "INTERNAL"
             tier = str(body.get("pricing_tier") or state.get("pricing_tier", "PARTNER_25"))
             amount = float(body["quote_usd"]) if body.get("quote_usd") is not None else float(state.get("quote_usd", 165.0))
             full_val = float(body["full_value_usd"]) if body.get("full_value_usd") is not None else float(state.get("full_value_usd") or max(amount, 220.0))
@@ -1621,29 +1787,67 @@ if (render_mode == "3d_assembly") {{
             pdf_path = os.path.join(db.DATA_DIR, f"{inv_name}.pdf")
             draft_path = os.path.join(db.DATA_DIR, f"{inv_name}_gmail_draft.json")
 
-            issuer = "SLCreations (Studio Division · SpatialOps, LLC)" if entity == "SLCreations" else f"{entity} · SpatialOps, LLC"
+            issuer = brand["issuer_line"]
+            display_name = brand["display_name"]
             project_line = f"{nick} ({mid})" if nick else mid
-            credit_typ = f"- Courtesy / Tier Credit ({tier}): -\\${credit_val:,.2f}\n" if credit_val > 0 else ""
-            scope_typ = f"\n== Scope Summary\n{summary}\n" if summary else ""
+            ts_now = db.utc_now()
 
+            # Read BOM CSV if produced so invoice itemizes actual line items
+            bom_cand = os.path.join(matter_dir(mid), f"{slug}_BOM_Pricing_{rev}.csv")
+            bom_table_markup = ""
+            if os.path.isfile(bom_cand):
+                with open(bom_cand, "r", encoding="utf-8", errors="replace") as bf:
+                    bom_table_markup = csv_bom_to_typst_table(strip_forbidden_markers(bf.read()))
+            if not bom_table_markup:
+                inv_rows = [
+                    f'({typst_str(f"Project Execution — {project_line}")}, "Services", "1 lot", "\\${full_val:,.2f}", "\\${full_val:,.2f}",)',
+                ]
+                if credit_val > 0:
+                    inv_rows.append(f'({typst_str(f"Courtesy / Tier Credit ({tier})")}, "Credit", "-", "-", "-\\${credit_val:,.2f}",)')
+                inv_rows.append(f'("Net Amount Due", "TOTAL", "-", "-", "\\${amount:,.2f}",)')
+                bom_table_markup = (
+                    "#brand_table(\n"
+                    "  columns: (1fr, 74pt, 56pt, 68pt, 74pt),\n"
+                    "  aligns: (left, left, right, right, right),\n"
+                    "  headers: (\"Line Item\", \"Category\", \"Qty/Hrs\", \"Unit Rate ($)\", \"Line Total ($)\"),\n"
+                    f"  total_row_idx: {len(inv_rows) - 1},\n"
+                    "  rows: (\n    " + ",\n    ".join(inv_rows) + ",\n  ),\n"
+                    ")\n"
+                )
+
+            theme_import = branding.typst_template_import_path()
             inv_typ = (
-                f'#set page(paper: "us-letter", margin: 0.75in)\n'
-                f'#set text(size: 11pt)\n'
-                f'= INVOICE {inv_name}\n'
-                f'*From:* {issuer} · Orem / Salt Lake City, UT\n\n'
-                f'*Project:* {project_line} | *Revision:* {rev}\n'
-                f'{scope_typ}\n'
-                f'== Value & Commercial Summary\n'
-                f'- Full Custom Value: \\${full_val:,.2f}\n'
-                f'{credit_typ}'
-                f'- *Net Amount Due: \\${amount:,.2f}*\n'
-                f'- Delivery: PLAIN_TEXT Gmail Draft (Manual Send Only)\n'
+                f'#import "{theme_import}": *\n'
+                f'#show: brand_page_setup.with(doc_code: {typst_str(inv_name)}, classification: {typst_str(classification)}, rev: {typst_str(rev)})\n\n'
+                f'#doc_masthead(\n'
+                f'  "STAGE 03-M2 · COMMERCIAL INVOICE",\n'
+                f'  {typst_str(f"Invoice {inv_name}")},\n'
+                f'  subtitle: {typst_str(project_line)},\n'
+                f'  matter_id: {typst_str(mid)},\n'
+                f'  rev: {typst_str(rev)},\n'
+                f'  classification: {typst_str(classification)},\n'
+                f'  timestamp: {typst_str(ts_now)},\n'
+                f')\n\n'
+                '#grid(columns: (1fr, 1fr), gutter: 10pt,\n'
+                f'  callout_box("ISSUED BY", {typst_str(issuer)}),\n'
+                f'  callout_box("PROJECT & SCOPE", {typst_str(project_line + (f" — {summary[:220]}" if summary else ""))}),\n'
+                ')\n\n'
+                "#kpi_grid((\n"
+                f'  (label: "FULL CUSTOM VALUE", value: "\\${full_val:,.2f}", note: "Pre-credit baseline"),\n'
+                f'  (label: "TIER / COURTESY CREDIT", value: "-\\${credit_val:,.2f}", note: {typst_str(tier)}),\n'
+                f'  (label: "NET AMOUNT DUE", value: "\\${amount:,.2f}", note: "Draft staged — manual send"),\n'
+                "))\n\n"
+                '#section_bar("01", "Itemized Value & Commercial Summary")\n'
+                f'{bom_table_markup}\n'
+                '#v(10pt)\n'
+                '#callout_box("DISPATCH & REMITTANCE POLICY", "Delivered as a PLAIN_TEXT Gmail draft only (automated send disabled). Reference invoice number on remittance.")\n'
             )
             with open(typ_path, "w", encoding="utf-8") as f:
                 f.write(inv_typ)
 
             try:
-                subprocess.check_call(["typst", "compile", typ_path, pdf_path])
+                cmd = branding.typst_compile_cmd(typ_path, pdf_path, brand_key_in, white_label=white_label)
+                subprocess.check_call(cmd)
                 pdf_bytes = os.path.getsize(pdf_path)
             except Exception as e:
                 self._send_json(500, {"status": "ERROR", "error": str(e)})
@@ -1654,7 +1858,8 @@ if (render_mode == "3d_assembly") {{
                 "mode": "PLAIN_TEXT",
                 "auto_send": False,
                 "messages_send_disabled": True,
-                "subject": f"[{entity}] Invoice {inv_name} — {project_line}",
+                "brand": brand["entity"],
+                "subject": f"[{display_name}] Invoice {inv_name} — {project_line}",
                 "body": (
                     f"Hello,\n\n"
                     f"Attached is invoice {inv_name}.pdf for {project_line} ({rev}).\n\n"
@@ -1665,7 +1870,7 @@ if (render_mode == "3d_assembly") {{
                 ),
                 "attachment": f"{inv_name}.pdf",
                 "attachment_bytes": pdf_bytes,
-                "staged_at": db.utc_now(),
+                "staged_at": ts_now,
             }
             with open(draft_path, "w", encoding="utf-8") as f:
                 json.dump(draft_payload, f, indent=2)
@@ -1678,7 +1883,7 @@ if (render_mode == "3d_assembly") {{
                         "full_value_usd": full_val,
                         "quote_usd": amount,
                         "gates": {"03-m2": "DRAFT_STAGED"},
-                        "event": f"Stage 03-M2 compiled {inv_name}.pdf (Full ${full_val:,.2f}, Due ${amount:,.2f}) & staged PLAIN_TEXT draft.",
+                        "event": f"Stage 03-M2 compiled {inv_name}.pdf (Full ${full_val:,.2f}, Due ${amount:,.2f}, brand={brand['entity']}) & staged PLAIN_TEXT draft.",
                     }
                 )
 
@@ -1688,6 +1893,7 @@ if (render_mode == "3d_assembly") {{
                 200,
                 {
                     "status": "DRAFT_STAGED",
+                    "brand": brand["entity"],
                     "invoice_pdf": f"{inv_name}.pdf",
                     "pdf_bytes": pdf_bytes,
                     "draft": draft_payload,
@@ -1762,7 +1968,42 @@ if (render_mode == "3d_assembly") {{
             drive_result = integrations.sync_drive_catalog(manifest, manifest_path)
             qdrant_result = integrations.push_qdrant_768d(manifest)
 
-            self._send_json(200, {"status": "COMMITTED", "manifest": manifest, "drive": drive_result, "qdrant": qdrant_result, "state": state})
+            # Two-tier Qdrant routing (private vault + sanitized entity KB + optional shared mirror)
+            two_tier_docs: List[Dict[str, str]] = []
+            if state.get("intake_summary"):
+                two_tier_docs.append({"id": f"{slug}_intake", "text": str(state["intake_summary"])})
+            spec_cand = os.path.join(mdir, f"{slug}_Spec_{rev}.md")
+            if os.path.isfile(spec_cand):
+                with open(spec_cand, "r", encoding="utf-8", errors="replace") as sf:
+                    spec_txt = sf.read().strip()
+                if spec_txt:
+                    two_tier_docs.append({"id": f"{slug}_spec_{rev}", "text": spec_txt})
+            two_tier_res = (
+                integrations.push_two_tier(
+                    {
+                        **manifest,
+                        "matter_slug": slug,
+                        "entity": branding.resolve_entity_key(str(state.get("entity", "SpatialOps"))),
+                        "qdrant_firewall": "ISOLATED" if isolated else "ALLOWED",
+                    },
+                    two_tier_docs,
+                    state,
+                )
+                if two_tier_docs
+                else {"mode": "skipped", "note": "No text docs to embed."}
+            )
+
+            self._send_json(
+                200,
+                {
+                    "status": "COMMITTED",
+                    "manifest": manifest,
+                    "drive": drive_result,
+                    "qdrant": qdrant_result,
+                    "qdrant_two_tier": two_tier_res,
+                    "state": state,
+                },
+            )
             return
 
         self._send_json(404, {"error": "not_found", "path": path})

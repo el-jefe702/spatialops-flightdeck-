@@ -1,9 +1,18 @@
 {
   "entity": "spatialops",
   "display_name": "SpatialOps, LLC",
+  "tagline": "DETERMINISTIC SYSTEMS \u00b7 DIGITAL FABRICATION \u00b7 726 OPS",
+  "issuer_line": "SpatialOps, LLC \u00b7 Salt Lake City / Orem, UT",
   "logo_path": "/usr/share/nginx/html/assets/brand/spatialops-compass-emblem.png",
   "primary": "#00F2FF",
   "background": "#0B0A10",
-  "accent": "#1E293B",
-  "text": "#0F172A"
+  "accent": "#D030F0",
+  "panel": "#0F172A",
+  "masthead_text": "#F8FAFC",
+  "rule": "#00F2FF",
+  "muted": "#94A3B8",
+  "text": "#0F172A",
+  "font_heading": "Space Grotesk",
+  "font_body": "Inter",
+  "font_mono": "JetBrains Mono"
 }

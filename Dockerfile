@@ -1,11 +1,19 @@
 FROM nginx:alpine
 
-RUN apk add --no-cache python3 curl xz ca-certificates \
+RUN apk add --no-cache python3 curl xz ca-certificates fontconfig font-inter font-jetbrains-mono font-dejavu \
   && curl -kfsSL https://github.com/typst/typst/releases/latest/download/typst-x86_64-unknown-linux-musl.tar.xz -o /tmp/typst.tar.xz \
   && tar -xf /tmp/typst.tar.xz -C /tmp \
   && mv /tmp/typst-x86_64-unknown-linux-musl/typst /usr/local/bin/typst \
   && chmod +x /usr/local/bin/typst \
-  && rm -rf /tmp/typst*
+  && rm -rf /tmp/typst* \
+  && mkdir -p /usr/share/fonts/truetype/flightdeck \
+  && (curl -fsSL "https://raw.githubusercontent.com/google/fonts/main/ofl/spacegrotesk/SpaceGrotesk%5Bwght%5D.ttf" -o /usr/share/fonts/truetype/flightdeck/SpaceGrotesk.ttf || true) \
+  && (curl -fsSL "https://raw.githubusercontent.com/google/fonts/main/ofl/unifrakturmaguntia/UnifrakturMaguntia-Book.ttf" -o /usr/share/fonts/truetype/flightdeck/UnifrakturMaguntia-Book.ttf || true) \
+  && (curl -fsSL "https://raw.githubusercontent.com/google/fonts/main/ofl/unifrakturcook/UnifrakturCook-Bold.ttf" -o /usr/share/fonts/truetype/flightdeck/UnifrakturCook-Bold.ttf || true) \
+  && (curl -fsSL "https://raw.githubusercontent.com/google/fonts/main/ofl/barlow/Barlow-Regular.ttf" -o /usr/share/fonts/truetype/flightdeck/Barlow-Regular.ttf || true) \
+  && (curl -fsSL "https://raw.githubusercontent.com/google/fonts/main/ofl/barlow/Barlow-Bold.ttf" -o /usr/share/fonts/truetype/flightdeck/Barlow-Bold.ttf || true) \
+  && (curl -fsSL "https://raw.githubusercontent.com/google/fonts/main/ofl/lora/Lora-Italic%5Bwght%5D.ttf" -o /usr/share/fonts/truetype/flightdeck/Lora-Italic.ttf || true) \
+  && (fc-cache -f || true)
 
 WORKDIR /app
 

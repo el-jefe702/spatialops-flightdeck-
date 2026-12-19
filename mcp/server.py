@@ -35,7 +35,7 @@ TOOLS: List[Dict[str, Any]] = [
             "type": "object",
             "properties": {
                 "matter_id": {"type": "string", "description": "Optional custom ID (e.g. MAT-20261218-002)"},
-                "entity": {"type": "string", "enum": ["SpatialOps", "SLCreations", "Defiant Fungi", "FieldIT"]},
+                "entity": {"type": "string", "enum": ["SpatialOps", "SLCreations", "Defiant Fungi", "FieldIT", "FieldIT-WhiteLabel"]},
                 "isolated": {"type": "boolean", "description": "True for [CLIENT-ISOLATED] (blocks 768-D Qdrant RAG)"},
             },
         },

@@ -1,11 +1,19 @@
 {
-    "entity":  "slcreations",
-    "display_name":  "SLCreations, LLC",
-    "logo_path":  "/usr/share/nginx/html/assets/brand/slcreations-emblem.png",
-    "primary":  "#D4AF37",
-    "background":  "#121212",
-    "accent":  "#D97736",
-    "text":  "#EDEAE0",
-    "secondary":  "#2D4F3C",
-    "muted":  "#B7A88E"
+  "entity": "slcreations",
+  "display_name": "SLCreations, LLC",
+  "tagline": "BESPOKE STUDIO FABRICATION \u00b7 EST. 2023 \u00b7 SLCREATIONS.LLC",
+  "issuer_line": "SLCreations, LLC \u00b7 663 W 100 S, STE A1, SLC, UT 84104 \u00b7 https://SLCreations.llc",
+  "logo_path": "/usr/share/nginx/html/assets/brand/slcreations-emblem.png",
+  "primary": "#D4AF37",
+  "background": "#121212",
+  "accent": "#D97736",
+  "secondary": "#2D4F3C",
+  "panel": "#2D4F3C",
+  "masthead_text": "#EDEAE0",
+  "rule": "#D4AF37",
+  "muted": "#B7A88E",
+  "text": "#1C1917",
+  "font_heading": "UnifrakturMaguntia",
+  "font_body": "Inter",
+  "font_mono": "JetBrains Mono"
 }
