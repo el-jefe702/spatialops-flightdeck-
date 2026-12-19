@@ -344,14 +344,29 @@
       });
     }
 
-    // Replace hardcoded MAT-20261216-001 occurrences in subheaders & Drive previews
+    const p = resolveMatterPricing(state);
+
+    // Replace hardcoded MAT-20261216-001 & $3,600.00 quote placeholders across all stage subheaders, parity cards & drawers
     document.querySelectorAll('main span, aside span, main p, aside p, #drive-route-preview').forEach(function (el) {
-      if (el.id === 'active-matter-id' || el.children.length > 0) return;
-      const t = el.textContent || '';
-      if (t.includes('MAT-20261216-001') && mid !== 'MAT-20261216-001') {
-        el.textContent = t.replace(/MAT-20261216-001/g, mid);
+      if (el.id === 'active-matter-id' || el.id === 'active-quote-total' || el.closest('.tier-btn') || el.children.length > 0) return;
+      if (!el.dataset.fdTpl) {
+        const rawTxt = el.textContent || '';
+        if (rawTxt.includes('MAT-20261216-001') || rawTxt.includes('$3,600') || rawTxt.includes('3600.00')) {
+          el.dataset.fdTpl = rawTxt;
+        }
+      }
+      if (el.dataset.fdTpl) {
+        el.textContent = el.dataset.fdTpl
+          .replace(/MAT-20261216-001/g, mid)
+          .replace(/QUOTE:\s*\$3,600\.00\s*\(-25%\)/g, 'QUOTE: ' + fmtUsd(p.due, 2) + ' (' + p.tierLabel + ')')
+          .replace(/Partner \(-25%\)/g, p.tierLabel)
+          .replace(/Partner -25%/g, p.tierLabel)
+          .replace(/\$3,600\.00/g, fmtUsd(p.due, 2))
+          .replace(/\$3,600/g, fmtUsd(p.due, 0));
       }
     });
+
+    refreshRailDrawerJson(state);
 
     // Update Pipeline Rail Stage 00 JSON preview
     const railJson00 = document.getElementById('json-preview-00');
@@ -395,6 +410,30 @@
     else if (tier === 'OVERHEAD' || tier === 'OVERHEAD_FLOOR') { due = floor; tierLabel = '100% Overhead Recovery'; }
     else if (tier === 'PILOT_ZERO') { due = 0; tierLabel = 'PILOT-ZERO'; }
     return { full: full, partner: partner, ff: ff, floor: floor, due: due, tier: tier, tierLabel: tierLabel, prof: prof };
+  }
+
+  function refreshRailDrawerJson(state) {
+    const pre = document.getElementById('drawer-json-content');
+    if (!pre) return;
+    const s = state || loadState();
+    const p = resolveMatterPricing(s);
+    try {
+      const obj = JSON.parse(pre.textContent || '{}');
+      obj.matter_id = s.matter_id || 'MAT-20261216-001';
+      if (s.nickname) obj.nickname = s.nickname;
+      obj.entity = s.entity || 'SpatialOps';
+      if ('quote_usd' in obj || obj.stage === '03-M1') {
+        obj.pricing_tier = p.tier;
+        obj.full_value_usd = p.full;
+        obj.quote_usd = p.due;
+        obj.pilot_zero = (p.tier === 'PILOT_ZERO');
+      }
+      if ('isolated' in obj) {
+        obj.isolated = Boolean(s.isolated);
+        obj.shared_rag = s.isolated ? 'BLOCKED' : 'INDEXED_768D';
+      }
+      pre.textContent = JSON.stringify(obj, null, 2);
+    } catch (_) {}
   }
 
   function refreshRailQuotePills(state) {
@@ -940,6 +979,7 @@
       activeStage = stageKey;
       const next = saveState({ selectedStage: stageKey });
       refreshRailGateBadges(next);
+      setTimeout(function () { refreshRailDrawerJson(next); }, 0);
       if (openStageLink) {
         openStageLink.href = STAGE_ROUTES[stageKey];
       }
