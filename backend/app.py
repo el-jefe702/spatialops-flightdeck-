@@ -20,6 +20,7 @@ sys.path.insert(0, SCRIPT_DIR)
 sys.path.insert(0, os.path.join(PROJECT_DIR, "scripts"))
 
 import db  # noqa: E402
+import ollama_helpers  # noqa: E402
 import routes_get  # noqa: E402
 import routes_stage01  # noqa: E402
 import routes_stage02  # noqa: E402
@@ -73,6 +74,9 @@ def check_request_auth(headers: Any, path: str) -> Tuple[bool, int, Dict[str, st
 
 class FlightDeckAPIHandler(BaseHTTPRequestHandler):
     server_version = "SpatialOpsFlightDeckAPI/1.2"
+    _ollama_generate = staticmethod(ollama_helpers._ollama_generate)
+    _generate_nickname = staticmethod(ollama_helpers._generate_nickname)
+    _estimate_entity_quote = staticmethod(ollama_helpers._estimate_entity_quote)
 
     def log_message(self, fmt: str, *args: Any) -> None:
         pass
