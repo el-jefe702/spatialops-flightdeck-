@@ -311,6 +311,9 @@ def push_two_tier(manifest: Dict[str, Any], docs: list, state: Dict[str, Any]) -
             _qdrant_put(url, key, shared_col, shared_pts)
         state["two_tier_last_slug"] = slug
         result["mode"] = "qdrant_pushed"
+        _purge = os.environ.get("QDRANT_PURGE_STAGED_ON_PUSH", "1").strip().lower() not in {"0", "false", "no"}
+        _ttl = float(os.environ.get("QDRANT_STAGE_TTL_HOURS", "24"))
+        result["staged_purged"] = cleanup_qdrant_stage(slug=slug, ttl_hours=_ttl, purge_slug=_purge)["removed"]
     except Exception as e:
         result["error"] = str(e)[:200]
     return result
@@ -358,3 +361,28 @@ def push_qdrant_768d(manifest: Dict[str, Any]) -> Dict[str, Any]:
             return {"status": "INDEXED", "qdrant_status": res.get("status"), "point_id": point_id}
     except Exception as e:
         return {"status": "ALLOWED_LOCAL_FALLBACK", "error": str(e)}
+
+
+import shutil as _shutil, time as _time
+
+def cleanup_qdrant_stage(stage_root="data/qdrant_stage", slug=None, ttl_hours=24.0, purge_slug=False):
+    removed = []
+    if not os.path.isdir(stage_root):
+        return {"removed": removed, "stage_root": stage_root}
+    if slug and purge_slug:
+        target = os.path.join(stage_root, slug)
+        if os.path.isdir(target):
+            _shutil.rmtree(target, ignore_errors=True)
+            removed.append(target)
+    cutoff = _time.time() - max(0.0, float(ttl_hours)) * 3600.0
+    for entry in os.listdir(stage_root):
+        full_path = os.path.join(stage_root, entry)
+        if full_path in removed or not os.path.isdir(full_path):
+            continue
+        try:
+            if os.path.getmtime(full_path) < cutoff:
+                _shutil.rmtree(full_path, ignore_errors=True)
+                removed.append(full_path)
+        except OSError:
+            continue
+    return {"removed": removed, "stage_root": stage_root}

@@ -1,5 +1,4 @@
-﻿from __future__ import annotations
-
+﻿
 import sys
 from pathlib import Path
 from typing import Any
@@ -115,3 +114,26 @@ def test_push_two_tier_allowed_firewall_writes_sanitized_shared_only(
         assert "801-555-0199" not in shared_text
         assert "Acme Corp" not in shared_text
         assert "kerf 0.15mm" in shared_text
+from pathlib import Path
+import pytest
+from backend import integrations as integ
+
+def test_cleanup_qdrant_stage_removes_pushed_and_keeps_failed(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    stage_root = tmp_path / "data" / "qdrant_stage"
+    (stage_root / "acme_01").mkdir(parents=True)
+    (stage_root / "acme_01" / "bundle.json").write_text("{}", encoding="utf-8")
+    (stage_root / "failed_02").mkdir(parents=True)
+    (stage_root / "failed_02" / "bundle.json").write_text("{}", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("QDRANT_URL", "http://127.0.0.1:6333")
+    monkeypatch.setenv("QDRANT_ENABLE_PUSH", "1")
+    monkeypatch.delenv("QDRANT_API_KEY", raising=False)
+    def fake_put(url: str, api_key: str, collection: str, points: list[dict]) -> dict:
+        if collection.startswith("client_failed_02"):
+            raise RuntimeError("offline")
+        return {"status": "ok"}
+    monkeypatch.setattr(integ, "_qdrant_put", fake_put)
+    integ.push_two_tier({"matter_slug": "acme_01", "entity": "slcreations", "qdrant_firewall": "ISOLATED"}, [{"id": "1", "text": "ok"}], {})
+    assert not (stage_root / "acme_01").exists()
+    assert (stage_root / "failed_02").exists()
+
