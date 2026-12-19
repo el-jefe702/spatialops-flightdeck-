@@ -204,8 +204,8 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             if marker in typ_source:
                 qa_issues.append(f"Detected forbidden marker: {marker}")
 
-        # Hard CAD template mismatch gate (can be waived explicitly with waive_cad_check=true)
-        waive_cad = bool(body.get("waive_cad_check", False))
+        # Hard CAD template mismatch gate (bypassed when waive_cad_check=true or cad_required=false)
+        waive_cad = bool(body.get("waive_cad_check", False)) or (body.get("cad_required") is False)
         non_box_ctx = f"{brief} {nick}".lower()
         is_non_box = any(k in non_box_ctx for k in ("mustang", "balsa", "aircraft", "glider", "flyer", "tree", "jewelry", "p35", "p-35"))
         if is_non_box and not waive_cad and os.path.isdir(mdir):

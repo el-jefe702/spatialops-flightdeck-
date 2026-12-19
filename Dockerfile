@@ -20,6 +20,7 @@ WORKDIR /app
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 COPY stitch_spatialops_flightdeck_dashboard/ /usr/share/nginx/html/
 COPY backend/ /app/backend/
+COPY cad/ /app/cad/
 COPY templates/ /app/templates/
 COPY scripts/ /app/scripts/
 
