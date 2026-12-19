@@ -92,10 +92,12 @@ def compute_manifest_digest() -> str:
     for p in html_files():
         with open(p, "rb") as f:
             h.update(f.read())
-    nav_js = os.path.join(DASHBOARD_DIR, "assets", "flightdeck-nav.js")
-    if os.path.exists(nav_js):
-        with open(nav_js, "rb") as f:
-            h.update(f.read())
+    assets_dir = os.path.join(DASHBOARD_DIR, "assets")
+    for fname in ("flightdeck-nav.js", "flightdeck-core.js", "flightdeck-shell.js", "flightdeck-stages.js", "flightdeck-stage02.js", "flightdeck-actions.js"):
+        nav_js = os.path.join(assets_dir, fname)
+        if os.path.exists(nav_js):
+            with open(nav_js, "rb") as f:
+                h.update(f.read())
     if os.path.exists(NGINX_CONF):
         with open(NGINX_CONF, "rb") as f:
             h.update(f.read())
@@ -224,7 +226,7 @@ def evaluate_fitness() -> Dict[str, Any]:
         ids = re.findall(r'(?<=\s)id="([^"]+)"', html)
         if len(ids) != len(set(ids)):
             dup_id_pages += 1
-        if "/assets/flightdeck-nav.js" in html:
+        if "/assets/flightdeck-nav.js" in html or "/assets/flightdeck-core.js" in html:
             nav_js_pages += 1
         if "/favicon.svg" in html:
             favicon_pages += 1
@@ -289,14 +291,17 @@ def evaluate_fitness() -> Dict[str, Any]:
     cont_pts = 0.0
     if nav_js_pages == len(pages):
         cont_pts += 8.0
-    nav_js_path = os.path.join(DASHBOARD_DIR, "assets", "flightdeck-nav.js")
-    if os.path.exists(nav_js_path):
-        with open(nav_js_path, "r", encoding="utf-8") as f:
-            njs = f.read()
-        if "/api/state" in njs and "/api/rsi" in njs:
+    combined_nav_js = ""
+    for fname in ("flightdeck-nav.js", "flightdeck-core.js", "flightdeck-shell.js", "flightdeck-stages.js", "flightdeck-stage02.js", "flightdeck-actions.js"):
+        p_js = os.path.join(DASHBOARD_DIR, "assets", fname)
+        if os.path.exists(p_js):
+            with open(p_js, "r", encoding="utf-8") as f:
+                combined_nav_js += f.read() + "\n"
+    if combined_nav_js:
+        if "/api/state" in combined_nav_js and "/api/rsi" in combined_nav_js:
             cont_pts += 7.0
         else:
-            findings.append({"id": "LIVE_API_UNBOUND", "msg": "flightdeck-nav.js not yet bound to live /api/state & /api/rsi telemetry"})
+            findings.append({"id": "LIVE_API_UNBOUND", "msg": "flightdeck nav modules not yet bound to live /api/state & /api/rsi telemetry"})
     breakdown["stage_continuity"] = round(cont_pts, 2)
 
     # 6. Telemetry & Triage Closure (max 15)
