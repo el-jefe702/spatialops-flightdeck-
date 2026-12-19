@@ -392,12 +392,52 @@ def update_state(body: Dict[str, Any]) -> Dict[str, Any]:
                 )
 
         if isinstance(body.get("event"), str) and body["event"].strip():
+            msg = body["event"].strip()[:240]
             conn.execute(
                 "INSERT INTO events (matter_id, ts, actor, msg) VALUES (?, ?, 'operator', ?)",
-                (mid, now, body["event"].strip()[:240]),
+                (mid, now, msg),
             )
+            append_event_jsonl(mid, now, "operator", msg)
 
     return get_state(mid)
+
+
+def append_event_jsonl(matter_id: str, ts: str, actor: str, msg: str) -> None:
+    """Append event to persistent data/logs/flightdeck_events.jsonl for debugging & inference."""
+    try:
+        log_dir = os.path.join(DATA_DIR, "logs")
+        os.makedirs(log_dir, exist_ok=True)
+        log_path = os.path.join(log_dir, "flightdeck_events.jsonl")
+        with open(log_path, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"ts": ts, "matter_id": matter_id, "actor": actor, "msg": msg}) + "\n")
+    except Exception as _exc:
+        print(f"[flightdeck-db] jsonl log write failed: {_exc}", flush=True)
+
+
+def list_events(matter_id: Optional[str] = None, limit: int = 200) -> List[Dict[str, Any]]:
+    init_db()
+    lim = max(1, min(int(limit or 200), 2000))
+    with get_conn() as conn:
+        if matter_id:
+            rows = conn.execute(
+                "SELECT id, matter_id, ts, actor, msg FROM events WHERE matter_id = ? ORDER BY id DESC LIMIT ?",
+                (matter_id, lim),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT id, matter_id, ts, actor, msg FROM events ORDER BY id DESC LIMIT ?",
+                (lim,),
+            ).fetchall()
+        return [
+            {
+                "id": r["id"],
+                "matter_id": r["matter_id"],
+                "ts": r["ts"],
+                "actor": r["actor"],
+                "msg": r["msg"],
+            }
+            for r in rows
+        ]
 
 
 def record_webhook(idem_key: str, payload_sha256: str, source: str, matter_id: Optional[str] = None) -> Dict[str, Any]:
@@ -425,10 +465,12 @@ def record_webhook(idem_key: str, payload_sha256: str, source: str, matter_id: O
             "UPDATE matters SET webhook_queue_count = webhook_queue_count + 1, updated_at = ? WHERE matter_id = ?",
             (now, mid),
         )
+        msg = f"Ingested idempotent payload ({idem_key[:10]}...) from {source}"
         conn.execute(
             "INSERT INTO events (matter_id, ts, actor, msg) VALUES (?, ?, 'webhook', ?)",
-            (mid, now, f"Ingested idempotent payload ({idem_key[:10]}...) from {source}"),
+            (mid, now, msg),
         )
+        append_event_jsonl(mid, now, "webhook", msg)
         q = conn.execute("SELECT webhook_queue_count FROM matters WHERE matter_id = ?", (mid,)).fetchone()
         return {
             "status": "accepted",

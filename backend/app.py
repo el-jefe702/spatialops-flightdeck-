@@ -143,6 +143,25 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
             )
             return
 
+        if path == "/api/events":
+            lim = int(qs.get("limit", ["200"])[0] or "200")
+            fmt = (qs.get("format", ["json"])[0] or "json").lower()
+            with STATE_LOCK:
+                events = db.list_events(matter_id=matter_id, limit=lim)
+            if fmt == "jsonl":
+                raw = "\n".join(json.dumps(e) for e in events).encode("utf-8") + (b"\n" if events else b"")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
+                self.send_header("Content-Disposition", 'attachment; filename="flightdeck_events.jsonl"')
+                self.send_header("Content-Length", str(len(raw)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                if send_body:
+                    self.wfile.write(raw)
+                return
+            self._send_json(200, {"count": len(events), "events": events}, send_body=send_body)
+            return
+
         if path == "/api/matters":
             with STATE_LOCK:
                 matters = db.list_matters()
