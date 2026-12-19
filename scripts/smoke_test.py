@@ -137,7 +137,7 @@ def main() -> int:
         if code != 200:
             continue
 
-        record("/assets/flightdeck-nav.js" in html, f"{page} loads flightdeck-nav.js")
+        record("/assets/flightdeck-nav.js" in html or "/assets/flightdeck-core.js" in html, f"{page} loads flightdeck shell JS")
         record("/assets/vendor/tailwindcss.js" in html, f"{page} loads local tailwindcss.js")
         record("/assets/fonts/fonts.css" in html, f"{page} loads local fonts.css")
 
