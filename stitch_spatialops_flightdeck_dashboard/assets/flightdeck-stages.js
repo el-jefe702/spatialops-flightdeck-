@@ -34,9 +34,29 @@ function mountStage05RSIPanel() {
     '    <span class="font-label text-label-sm text-on-surface-variant">LATEST RECURSIVE MUTATIONS &amp; LEDGER</span>',
     '    <pre id="rsi-ledger-log" class="p-md rounded bg-surface border border-outline-variant font-mono text-mono-sm text-tertiary overflow-x-auto leading-relaxed">Loading /api/rsi/status...</pre>',
     '  </div>',
+    '  <div class="grid grid-cols-1 lg:grid-cols-2 gap-lg">',
+    '    <section class="p-md rounded bg-surface border border-outline-variant flex flex-col gap-sm">',
+    '      <header class="flex items-center justify-between gap-sm"><h3 class="font-headline text-headline-md text-on-surface">Audit Report</h3><button type="button" id="rsi-audit-download" disabled class="px-sm py-xs rounded bg-surface-container border border-outline-variant font-mono text-mono-sm text-on-surface disabled:opacity-40">Download</button></header>',
+    '      <pre id="rsi-audit-report" class="min-h-24 whitespace-pre-wrap font-mono text-mono-sm text-tertiary">Run RSI to generate an audit report.</pre>',
+    '    </section>',
+    '    <section class="p-md rounded bg-surface border border-outline-variant flex flex-col gap-sm">',
+    '      <header class="flex items-center justify-between gap-sm"><h3 class="font-headline text-headline-md text-on-surface">RSI Actions Report</h3><button type="button" id="rsi-actions-download" disabled class="px-sm py-xs rounded bg-surface-container border border-outline-variant font-mono text-mono-sm text-on-surface disabled:opacity-40">Download</button></header>',
+    '      <pre id="rsi-actions-report" class="min-h-24 whitespace-pre-wrap font-mono text-mono-sm text-tertiary">Run RSI to generate an actions report.</pre>',
+    '    </section>',
+    '  </div>',
     '</div>'
   ].join('\n');
   main.appendChild(section);
+
+  function downloadRSIReport(filename, contents) {
+    const blob = new Blob([contents], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    link.click();
+    URL.revokeObjectURL(url);
+  }
 
   function renderRSI(data) {
     if (!data) return;
@@ -44,6 +64,10 @@ function mountStage05RSIPanel() {
     const scorePill = document.getElementById('rsi-score-pill');
     const grid = document.getElementById('rsi-breakdown-grid');
     const logEl = document.getElementById('rsi-ledger-log');
+    const auditReport = document.getElementById('rsi-audit-report');
+    const actionsReport = document.getElementById('rsi-actions-report');
+    const auditDownload = document.getElementById('rsi-audit-download');
+    const actionsDownload = document.getElementById('rsi-actions-download');
 
     if (genPill) genPill.textContent = 'GEN ' + (data.generation || 0);
     if (scorePill) {
@@ -59,6 +83,43 @@ function mountStage05RSIPanel() {
           '</div>';
       }).join('');
     }
+    const latest = (data.history || []).slice(-1)[0] || {};
+    const evaluation = data.last_evaluation || {};
+    const findings = evaluation.findings || [];
+    const auditText = [
+      'RSI AUDIT REPORT',
+      'Generated: ' + (latest.timestamp || new Date().toISOString()),
+      'Audit cycle: ' + (latest.audit_cycle != null ? latest.audit_cycle : 'not recorded'),
+      'Generation: ' + (data.generation != null ? data.generation : 'not recorded'),
+      'Fitness: ' + (data.current_score != null ? data.current_score : 'unknown') + ' / 100',
+      'Baseline: ' + (data.baseline_score != null ? data.baseline_score : 'unknown'),
+      'Findings: ' + findings.length,
+      findings.length ? findings.map(function (f) { return '- [' + (f.id || 'finding') + '] ' + (f.msg || ''); }).join('\\n') : '- No findings reported.',
+      'Verification: ' + (latest.verification || 'See evaluation details.')
+    ].join('\\n');
+    const pending = latest.pending_proposals || [];
+    const applied = latest.applied_mutations || [];
+    const actionsText = [
+      'RSI ACTIONS REPORT',
+      'Mode: ' + (latest.mode || 'audit_only'),
+      'Mutations applied: ' + applied.length,
+      applied.length ? applied.map(function (m) { return '- APPLIED ' + m.id + ': ' + m.summary; }).join('\\n') : '- No mutations applied.',
+      'Pending proposals: ' + pending.length,
+      pending.length ? pending.map(function (p) { return '- PENDING ' + p.mutation_id + ' (' + p.finding_id + '): ' + p.reason; }).join('\\n') : '- No pending proposals.',
+      'Rolled back: ' + Boolean(latest.rolled_back),
+      'Verification: ' + (latest.verification || 'Not reported.')
+    ].join('\\n');
+    if (auditReport) auditReport.textContent = auditText;
+    if (actionsReport) actionsReport.textContent = actionsText;
+    if (auditDownload) {
+      auditDownload.disabled = false;
+      auditDownload.onclick = function () { downloadRSIReport('flightdeck-rsi-audit.txt', auditText); };
+    }
+    if (actionsDownload) {
+      actionsDownload.disabled = false;
+      actionsDownload.onclick = function () { downloadRSIReport('flightdeck-rsi-actions.txt', actionsText); };
+    }
+
     if (logEl) {
       const hist = (data.history || []).slice(-4).reverse();
       const iq = (data.last_evaluation && data.last_evaluation.inner_quality) || {};

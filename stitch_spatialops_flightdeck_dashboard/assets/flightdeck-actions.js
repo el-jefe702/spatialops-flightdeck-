@@ -438,13 +438,19 @@ function wireMatterSwitcher() {
   listBtn.type = 'button';
   listBtn.id = 'fd-matter-list-btn';
   listBtn.className = 'inline-flex items-center gap-xs px-sm py-xs rounded bg-surface text-on-surface-variant border border-outline-variant font-mono text-mono-sm hover:border-primary hover:text-primary cursor-pointer transition-colors duration-state-change ease-state-change';
-  listBtn.innerHTML = '<span>Matters</span><span class="material-symbols-outlined text-body-sm" aria-hidden="true">expand_more</span>';
+  listBtn.innerHTML = '<span>Open</span><span class="material-symbols-outlined text-body-sm" aria-hidden="true">folder_open</span>';
 
   const newBtn = document.createElement('button');
   newBtn.type = 'button';
   newBtn.id = 'fd-new-matter-btn';
   newBtn.className = 'inline-flex items-center gap-xs px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary font-mono text-mono-sm hover:bg-primary hover:text-on-primary cursor-pointer transition-colors duration-state-change ease-state-change';
   newBtn.innerHTML = '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">add</span><span>New</span>';
+
+  const removeBtn = document.createElement('button');
+  removeBtn.type = 'button';
+  removeBtn.id = 'fd-remove-matter-btn';
+  removeBtn.className = 'inline-flex items-center gap-xs px-sm py-xs rounded bg-surface text-error border border-outline-variant font-mono text-mono-sm hover:border-error cursor-pointer transition-colors duration-state-change ease-state-change';
+  removeBtn.innerHTML = '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">delete</span><span>Remove</span>';
 
   const dropdown = document.createElement('div');
   dropdown.id = 'fd-matter-dropdown';
@@ -453,6 +459,7 @@ function wireMatterSwitcher() {
 
   wrap.appendChild(listBtn);
   wrap.appendChild(newBtn);
+  wrap.appendChild(removeBtn);
   wrap.appendChild(dropdown);
   pillBox.parentElement.appendChild(wrap);
 
@@ -473,6 +480,42 @@ function wireMatterSwitcher() {
     const label = matter.nickname ? (matter.nickname + ' (' + matter.matter_id + ')') : matter.matter_id;
     navigateTo(targetRoute, 'Opened ' + label + ' → Stage ' + targetStage.toUpperCase());
   }
+
+  removeBtn.addEventListener('click', function () {
+    const currentId = activeMatterId();
+    const currentName = (loadState().nickname || currentId);
+    if (!window.confirm('Remove matter "' + currentName + '" (' + currentId + ')? Its database record and linked records will be deleted; generated files will remain.')) return;
+    removeBtn.disabled = true;
+    fetch('/api/matter/remove', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ matter_id: currentId })
+    })
+      .then(function (r) { return r.json().then(function (data) { return { ok: r.ok, data: data }; }); })
+      .then(function (res) {
+        removeBtn.disabled = false;
+        if (!res.ok) {
+          showToast(res.data.error === 'cannot_delete_last_matter' ? 'Cannot remove the last remaining matter' : (res.data.error || 'Failed to remove matter'), 'hold');
+          return;
+        }
+        saveLocalOnly({
+          matter_id: res.data.active_matter.matter_id,
+          nickname: res.data.active_matter.nickname || '',
+          intake_summary: res.data.active_matter.intake_summary || '',
+          entity: res.data.active_matter.entity || 'SpatialOps',
+          isolated: Boolean(res.data.active_matter.isolated),
+          selectedStage: res.data.active_matter.selectedStage || '00',
+          frozenRelease: Boolean(res.data.active_matter.frozenRelease),
+          gates: res.data.active_matter.gates || {},
+          lastRoute: STAGE_ROUTES.landing
+        });
+        navigateTo(STAGE_ROUTES.landing, 'Removed ' + currentId + ' · opened ' + res.data.active_matter.matter_id);
+      })
+      .catch(function () {
+        removeBtn.disabled = false;
+        showToast('Failed to remove matter · API unreachable', 'hold');
+      });
+  });
 
   listBtn.addEventListener('click', function (e) {
     e.stopPropagation();

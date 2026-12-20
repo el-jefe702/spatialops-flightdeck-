@@ -131,7 +131,45 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
         if routes_stage02c_04.handle_post_stage02c_04(self, path, body) is not False:
             return
 
+        if path.startswith("/api/matters/") and path.endswith("/reinject"):
+            parts = path.strip("/").split("/")
+            if len(parts) == 4:
+                matter_id = parts[2]
+                payload = body if isinstance(body, dict) else {}
+                status_code, result = handle_reinject(matter_id, payload)
+                self._send_json(status_code, result)
+                return
         self._send_json(404, {"error": "not_found", "path": path})
+
+
+def handle_reinject(matter_id: str, payload: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+    """Upsert a Stage 01 inference payload into a matter and advance it to the next stage."""
+    import re
+    mid = str(matter_id or "").strip()
+    if not re.fullmatch(r"MAT-\d{8}-\d{3}", mid):
+        return 400, {"error": "invalid_matter_id", "matter_id": mid}
+    body_mid = str(payload.get("matter_id") or mid).strip()
+    if body_mid != mid:
+        return 409, {"error": "matter_id_mismatch", "path": mid, "body": body_mid}
+    m = re.match(r"(\d{2}[a-z]?)", str(payload.get("next_stage") or "02"))
+    next_code = m.group(1) if m else "02"
+    specs = payload.get("locked_specs") or []
+    summary = str(payload.get("inference_summary") or "")
+    if specs:
+        summary = summary + "\n\nLocked specs:\n" + "\n".join(f"- {s}" for s in specs)
+    update: Dict[str, Any] = {
+        "matter_id": mid,
+        "entity": str(payload.get("entity") or "SpatialOps"),
+        "nickname": str(payload.get("nickname") or ""),
+        "intake_summary": summary.strip(),
+        "revision": str(payload.get("revision") or "v1.1"),
+        "selectedStage": next_code,
+        "discovery_json": payload,
+        "gates": {"01": "LOCKED", next_code: "ACTIVE"},
+        "event": f"Re-injected Stage {payload.get('source_stage', '01')} inference -> {payload.get('next_stage', next_code)}.",
+    }
+    state = db.update_state(update)
+    return 200, {"ok": True, "matter_id": mid, "selectedStage": next_code, "state": state}
 
 
 def main() -> None:
@@ -146,3 +184,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+

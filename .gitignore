@@ -8,3 +8,5 @@ __pycache__/
 /assets/
 /audio/
 /flightdeck_review_snapshot.txt
+
+out/

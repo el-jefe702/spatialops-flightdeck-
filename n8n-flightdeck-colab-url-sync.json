@@ -1,0 +1,174 @@
+﻿{
+    "name":  "FlightDeck Colab URL Sync",
+    "nodes":  [
+                  {
+                      "parameters":  {
+                                         "httpMethod":  "POST",
+                                         "path":  "flightdeck-colab-url",
+                                         "authentication":  "headerAuth",
+                                         "responseMode":  "responseNode",
+                                         "options":  {
+
+                                                     }
+                                     },
+                      "credentials":  {
+                                          "httpHeaderAuth":  {
+                                                                 "id":  "aU4jDp80s2oqIVR3",
+                                                                 "name":  "FlightDeck Colab URL Sync Webhook Token"
+                                                             }
+                                      },
+                      "id":  "5a8e62ec-6f1c-4c97-b7fb-8274860bff11",
+                      "name":  "Receive Colab URL",
+                      "type":  "n8n-nodes-base.webhook",
+                      "typeVersion":  2.1,
+                      "position":  [
+                                       240,
+                                       220
+                                   ],
+                      "webhookId":  "flightdeck-colab-url"
+                  },
+                  {
+                      "parameters":  {
+                                         "jsCode":  "const input = $input.first().json;\nconst payload = input.body ?? {};\nif (payload.service !== \u0027flightdeck-cad\u0027) {\n  return [{ json: { statusCode: 400, body: { error: \u0027service must be flightdeck-cad\u0027 } } }];\n}\nconst url = String(payload.url ?? \u0027\u0027).trim().replace(/\\/$/, \u0027\u0027);\nif (!/^https:\\/\\/[a-z0-9-]+\\.trycloudflare\\.com$/i.test(url)) {\n  return [{ json: { statusCode: 400, body: { error: \u0027A valid https://*.trycloudflare.com url is required\u0027 } } }];\n}\nconst data = $getWorkflowStaticData(\u0027global\u0027);\ndata.colabUrl = url;\ndata.updatedAt = new Date().toISOString();\nreturn [{ json: { statusCode: 200, body: { status: \u0027stored\u0027, url, updated_at: data.updatedAt } } }];"
+                                     },
+                      "id":  "20369277-2d67-4bc0-a094-93ee3348915f",
+                      "name":  "Authorize and Store URL",
+                      "type":  "n8n-nodes-base.code",
+                      "typeVersion":  2,
+                      "position":  [
+                                       480,
+                                       220
+                                   ]
+                  },
+                  {
+                      "parameters":  {
+                                         "respondWith":  "json",
+                                         "responseBody":  "={{ JSON.stringify($json.body) }}",
+                                         "options":  {
+                                                         "responseCode":  "={{ $json.statusCode }}"
+                                                     }
+                                     },
+                      "id":  "409a404b-ec96-4a8c-bef4-8f721f7455eb",
+                      "name":  "POST Response",
+                      "type":  "n8n-nodes-base.respondToWebhook",
+                      "typeVersion":  1.4,
+                      "position":  [
+                                       720,
+                                       220
+                                   ]
+                  },
+                  {
+                      "parameters":  {
+                                         "httpMethod":  "GET",
+                                         "path":  "flightdeck-colab-url-get",
+                                         "authentication":  "headerAuth",
+                                         "responseMode":  "responseNode",
+                                         "options":  {
+
+                                                     }
+                                     },
+                      "credentials":  {
+                                          "httpHeaderAuth":  {
+                                                                 "id":  "aU4jDp80s2oqIVR3",
+                                                                 "name":  "FlightDeck Colab URL Sync Webhook Token"
+                                                             }
+                                      },
+                      "id":  "b305456d-98dd-4bb5-9da9-4f096e08350f",
+                      "name":  "Fetch Colab URL",
+                      "type":  "n8n-nodes-base.webhook",
+                      "typeVersion":  2.1,
+                      "position":  [
+                                       240,
+                                       500
+                                   ],
+                      "webhookId":  "flightdeck-colab-url-get"
+                  },
+                  {
+                      "parameters":  {
+                                         "jsCode":  "const data = $getWorkflowStaticData(\u0027global\u0027);\nreturn [{ json: { statusCode: 200, body: { url: data.colabUrl ?? \u0027\u0027 } } }];"
+                                     },
+                      "id":  "e82cac00-9f20-46ef-9a60-e27b2a923b3e",
+                      "name":  "Authorize and Read URL",
+                      "type":  "n8n-nodes-base.code",
+                      "typeVersion":  2,
+                      "position":  [
+                                       480,
+                                       500
+                                   ]
+                  },
+                  {
+                      "parameters":  {
+                                         "respondWith":  "json",
+                                         "responseBody":  "={{ JSON.stringify($json.body) }}",
+                                         "options":  {
+                                                         "responseCode":  "={{ $json.statusCode }}"
+                                                     }
+                                     },
+                      "id":  "795af716-75f4-4a7a-90a4-73f8ff9c9d20",
+                      "name":  "GET Response",
+                      "type":  "n8n-nodes-base.respondToWebhook",
+                      "typeVersion":  1.4,
+                      "position":  [
+                                       720,
+                                       500
+                                   ]
+                  }
+              ],
+    "connections":  {
+                        "Receive Colab URL":  {
+                                                  "main":  [
+                                                               [
+                                                                   {
+                                                                       "node":  "Authorize and Store URL",
+                                                                       "type":  "main",
+                                                                       "index":  0
+                                                                   }
+                                                               ]
+                                                           ]
+                                              },
+                        "Authorize and Store URL":  {
+                                                        "main":  [
+                                                                     [
+                                                                         {
+                                                                             "node":  "POST Response",
+                                                                             "type":  "main",
+                                                                             "index":  0
+                                                                         }
+                                                                     ]
+                                                                 ]
+                                                    },
+                        "Fetch Colab URL":  {
+                                                "main":  [
+                                                             [
+                                                                 {
+                                                                     "node":  "Authorize and Read URL",
+                                                                     "type":  "main",
+                                                                     "index":  0
+                                                                 }
+                                                             ]
+                                                         ]
+                                            },
+                        "Authorize and Read URL":  {
+                                                       "main":  [
+                                                                    [
+                                                                        {
+                                                                            "node":  "GET Response",
+                                                                            "type":  "main",
+                                                                            "index":  0
+                                                                        }
+                                                                    ]
+                                                                ]
+                                                   }
+                    },
+    "active":  false,
+    "settings":  {
+                     "executionOrder":  "v1"
+                 },
+    "versionId":  "71863574-d241-49fb-83c5-4ddd2a0d0a6d",
+    "meta":  {
+                 "templateCredsSetupCompleted":  true
+             },
+    "tags":  [
+
+             ]
+}

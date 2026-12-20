@@ -1,7 +1,25 @@
-﻿# @title SpatialOps FlightDeck — Multi-Model Abliterated CAD Server (Colab Include)
-import datetime, gc, json, os, re, subprocess, threading, time, urllib.error, urllib.request
+# @title SpatialOps FlightDeck — Multi-Model Abliterated CAD Server (Colab Include)
+import datetime, gc, json, os, re, socket, subprocess, threading, time, urllib.error, urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+
+DEFAULT_N8N_WEBHOOK_URL = "https://n8n.defiantfungi.com/webhook/flightdeck-colab-url"
+
+
+def _colab_secret(name: str, default: str = "") -> str:
+    """Read an optional Colab Secret, returning its default when it is not configured."""
+    try:
+        from google.colab import userdata
+    except ImportError:
+        return default
+    try:
+        value = userdata.get(name)
+    except Exception as exc:
+        if type(exc).__name__ == "SecretNotFoundError":
+            return default
+        raise
+    return str(value).strip() if value else default
+
 
 if os.getenv("FLIGHTDECK_SKIP_BOOTSTRAP") != "1":
     subprocess.run(["pip", "install", "-q", "--upgrade", "fastapi", "uvicorn", "pydantic", "huggingface_hub", "llama-cpp-python"], check=True)
@@ -23,10 +41,16 @@ from llama_cpp import Llama
 from pydantic import BaseModel
 import uvicorn
 
-API_KEY = os.environ.get("FLIGHTDECK_COLAB_KEY", "").strip()
-HF_TOKEN = os.environ.get("HF_TOKEN")
-N8N_WEBHOOK_URL = os.environ.get("FLIGHTDECK_N8N_WEBHOOK_URL", "").strip()
-N8N_WEBHOOK_TOKEN = os.environ.get("FLIGHTDECK_N8N_WEBHOOK_TOKEN", "").strip()
+API_KEY = os.environ.get("FLIGHTDECK_COLAB_KEY", "").strip() or _colab_secret("FLIGHTDECK_COLAB_KEY")
+HF_TOKEN = os.environ.get("HF_TOKEN") or _colab_secret("HF_TOKEN")
+N8N_WEBHOOK_URL = (
+    os.environ.get("FLIGHTDECK_N8N_WEBHOOK_URL", "").strip()
+    or _colab_secret("FLIGHTDECK_N8N_WEBHOOK_URL", DEFAULT_N8N_WEBHOOK_URL)
+)
+N8N_WEBHOOK_TOKEN = (
+    os.environ.get("FLIGHTDECK_N8N_WEBHOOK_TOKEN", "").strip()
+    or _colab_secret("FLIGHTDECK_N8N_WEBHOOK_TOKEN")
+)
 
 MODEL_REGISTRY: Dict[str, Dict[str, Any]] = {
     "cad-fast": {"repo_id": "richardyoung/Qwen2.5-7B-Instruct-abliterated-GGUF", "filename": "Qwen2.5-7B-Instruct-abliterated-Q4_K_M.gguf", "n_ctx": 8192, "temperature": 0.25},
@@ -93,12 +117,12 @@ def chat_completions(req: ChatCompletionRequest):
     return result
 
 def notify_n8n_webhook(public_url: str) -> None:
-    webhook_url = os.environ.get("FLIGHTDECK_N8N_WEBHOOK_URL", "").strip()
-    webhook_token = os.environ.get("FLIGHTDECK_N8N_WEBHOOK_TOKEN", "").strip()
+    webhook_url = os.environ.get("FLIGHTDECK_N8N_WEBHOOK_URL", "").strip() or N8N_WEBHOOK_URL
+    webhook_token = os.environ.get("FLIGHTDECK_N8N_WEBHOOK_TOKEN", "").strip() or N8N_WEBHOOK_TOKEN
     if not webhook_url:
         return
     payload = {"service": "flightdeck-cad", "url": public_url, "health_url": f"{public_url}/health", "models": list(MODEL_REGISTRY.keys()), "default_model": DEFAULT_MODEL, "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat()}
-    headers = {"Content-Type": "application/json"}
+    headers = {"Content-Type": "application/json", "User-Agent": "flightdeck/1.0"}
     if webhook_token:
         headers["Authorization"] = f"Bearer {webhook_token}"
         headers["X-FlightDeck-Webhook-Token"] = webhook_token
@@ -108,14 +132,73 @@ def notify_n8n_webhook(public_url: str) -> None:
             with urllib.request.urlopen(req, timeout=10) as resp:
                 print(f"[FlightDeck-Colab] n8n webhook notified (HTTP {resp.status}).")
                 return
+        except urllib.error.HTTPError as exc:
+            body = exc.read(4096).decode("utf-8", errors="replace")
+            try:
+                error_data = json.loads(body)
+            except json.JSONDecodeError:
+                error_data = {}
+            cloudflare_code = error_data.get("error_code")
+            cloudflare_name = error_data.get("error_name")
+            detail = error_data.get("detail") or error_data.get("message")
+            if cloudflare_code or cloudflare_name:
+                print(
+                    f"[FlightDeck-Colab] n8n webhook rejected by Cloudflare "
+                    f"(HTTP {exc.code}, error {cloudflare_code or cloudflare_name}): "
+                    f"{detail or 'request blocked by the site security policy'}. "
+                    "Check Cloudflare security rules/browser-signature blocking for the webhook host."
+                )
+            else:
+                hint = "Check the webhook URL and n8n header-auth credential."
+                if exc.code == 403:
+                    hint += " If Cloudflare returned this response, review its access/security rules."
+                print(f"[FlightDeck-Colab] n8n webhook rejected (HTTP {exc.code}). {hint}")
+            return
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             print(f"[FlightDeck-Colab] n8n webhook attempt {attempt}/3 failed: {exc}")
-            time.sleep(2 * attempt)
+            if attempt < 3:
+                time.sleep(2 * attempt)
+
+def _find_available_port(host: str = "127.0.0.1", preferred_port: int = 8000) -> int:
+    """Use the preferred worker port when free, otherwise ask the OS for an ephemeral port."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        try:
+            probe.bind((host, preferred_port))
+            return preferred_port
+        except OSError:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as fallback:
+                fallback.bind((host, 0))
+                return int(fallback.getsockname()[1])
+
+
+def _wait_for_worker_health(url: str, server_thread: threading.Thread, timeout: float = 30.0) -> bool:
+    """Wait until the local worker responds before starting or publishing its tunnel."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline and server_thread.is_alive():
+        try:
+            with urllib.request.urlopen(url, timeout=2) as response:
+                data = json.loads(response.read().decode("utf-8"))
+            if data.get("status") == "ok":
+                return True
+        except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError):
+            pass
+        time.sleep(0.25)
+    return False
+
 
 if __name__ == "__main__":
-    threading.Thread(target=lambda: uvicorn.run(app, host="127.0.0.1", port=8000, log_level="warning"), daemon=True).start()
-    time.sleep(2)
-    tunnel_proc = subprocess.Popen(["/usr/local/bin/cloudflared", "tunnel", "--url", "http://127.0.0.1:8000", "--no-autoupdate"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    worker_host = "127.0.0.1"
+    worker_port = _find_available_port(worker_host)
+    server_thread = threading.Thread(
+        target=lambda: uvicorn.run(app, host=worker_host, port=worker_port, log_level="warning"),
+        daemon=True,
+    )
+    server_thread.start()
+    local_health_url = f"http://{worker_host}:{worker_port}/health"
+    if not _wait_for_worker_health(local_health_url, server_thread):
+        raise RuntimeError(f"FlightDeck worker failed to become healthy at {local_health_url}; no tunnel was started.")
+    print(f"[FlightDeck-Colab] Worker is healthy on port {worker_port}.")
+    tunnel_proc = subprocess.Popen(["/usr/local/bin/cloudflared", "tunnel", "--url", f"http://{worker_host}:{worker_port}", "--no-autoupdate"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     public_url = None
     for _ in range(40):
         line = tunnel_proc.stdout.readline()

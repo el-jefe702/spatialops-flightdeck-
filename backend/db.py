@@ -6,6 +6,7 @@ Replaces single-matter JSON state with persistent multi-matter tables and durabl
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import json
 import os
 import sqlite3
@@ -258,6 +259,63 @@ def create_matter(
             intake_summary=intake_summary,
         )
     return get_state(matter_id)
+
+
+def delete_matter(matter_id: str) -> Dict[str, Any]:
+    """Delete a matter record and its dependent database rows, preserving generated files."""
+    init_db()
+    mid = str(matter_id or "").strip()
+    if not mid:
+        raise ValueError("matter_id is required")
+    with get_conn() as conn:
+        count = conn.execute("SELECT COUNT(*) AS c FROM matters").fetchone()["c"]
+        if count <= 1:
+            raise ValueError("cannot_delete_last_matter")
+        exists = conn.execute("SELECT 1 FROM matters WHERE matter_id = ?", (mid,)).fetchone()
+        if not exists:
+            raise LookupError("matter_not_found")
+        conn.execute("DELETE FROM webhook_idempotency WHERE matter_id = ?", (mid,))
+        conn.execute("DELETE FROM matters WHERE matter_id = ?", (mid,))
+        fallback = conn.execute("SELECT matter_id FROM matters ORDER BY updated_at DESC LIMIT 1").fetchone()
+    return get_state(fallback["matter_id"])
+
+
+def record_hard_failure(matter_id: str, reason: str) -> Dict[str, Any]:
+    """Freeze a failed matter and enqueue its failure reason for Stage 05 triage."""
+    init_db()
+    mid = str(matter_id or "").strip()
+    failure_reason = str(reason or "").strip()
+    if not mid or not failure_reason:
+        raise ValueError("matter_id and reason are required")
+    now = utc_now()
+    item_id = "FAILED-HARD-" + hashlib.sha256(mid.encode("utf-8")).hexdigest()[:16]
+    event = f"FAILED_HARD: project ended and routed to Stage 05. Reason: {failure_reason[:160]}"
+    with get_conn() as conn:
+        exists = conn.execute("SELECT 1 FROM matters WHERE matter_id = ?", (mid,)).fetchone()
+        if not exists:
+            raise LookupError("matter_not_found")
+        conn.execute(
+            "UPDATE matters SET selected_stage = '05', frozen_release = 1, updated_at = ? WHERE matter_id = ?",
+            (now, mid),
+        )
+        for stage_code, verdict in (("02", "FAILED_HARD"), ("05", "TRIAGE_OPEN")):
+            conn.execute(
+                "INSERT INTO stage_gates (matter_id, stage_code, verdict, updated_at) VALUES (?, ?, ?, ?) "
+                "ON CONFLICT(matter_id, stage_code) DO UPDATE SET verdict = excluded.verdict, updated_at = excluded.updated_at",
+                (mid, stage_code, verdict, now),
+            )
+        conn.execute(
+            "INSERT INTO triage_items (id, matter_id, priority, title, detail, status, resolved_at) "
+            "VALUES (?, ?, 'P1', ?, ?, 'OPEN', NULL) "
+            "ON CONFLICT(id) DO UPDATE SET title = excluded.title, detail = excluded.detail, status = 'OPEN', resolved_at = NULL",
+            (item_id, mid, "FAILED HARD: " + failure_reason[:120], f"Matter {mid} ended after design hard failure. Reason: {failure_reason}"),
+        )
+        conn.execute(
+            "INSERT INTO events (matter_id, ts, actor, msg) VALUES (?, ?, 'operator', ?)",
+            (mid, now, event[:240]),
+        )
+    append_event_jsonl(mid, now, "operator", event[:240])
+    return get_state(mid)
 
 
 def get_state(matter_id: Optional[str] = None) -> Dict[str, Any]:

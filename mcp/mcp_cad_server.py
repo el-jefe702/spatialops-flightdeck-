@@ -2,8 +2,37 @@
 import os
 import urllib.error
 import urllib.request
+from pathlib import Path
 from typing import Optional
 from mcp.server.fastmcp import FastMCP
+
+PROJECT_ENV_FILE = Path(__file__).resolve().parents[1] / ".env"
+
+
+def _load_project_env(env_file: Path = PROJECT_ENV_FILE) -> None:
+    """Load simple KEY=VALUE settings without replacing the parent process environment."""
+    try:
+        lines = env_file.read_text(encoding="utf-8-sig").splitlines()
+    except OSError:
+        return
+    for line in lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if stripped.startswith("export "):
+            stripped = stripped[7:].lstrip()
+        key, separator, value = stripped.partition("=")
+        key = key.strip()
+        if not separator or not key or key in os.environ:
+            continue
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+            value = value[1:-1]
+        os.environ[key] = value
+
+
+_load_project_env()
+
 import backend.colab_cad_client as cad_client
 
 mcp = FastMCP("flightdeck-cad")
@@ -14,6 +43,10 @@ def _resolve_n8n_get_url() -> str:
     if explicit:
         return explicit
     post_url = os.getenv("FLIGHTDECK_N8N_WEBHOOK_URL", "").strip().rstrip("/")
+    if not post_url:
+        n8n_base_url = os.getenv("N8N_URL", "").strip().rstrip("/")
+        if n8n_base_url:
+            post_url = f"{n8n_base_url}/webhook/flightdeck-colab-url"
     if not post_url:
         return ""
     if post_url.endswith("/flightdeck-colab-url"):
@@ -64,6 +97,7 @@ def sync_colab_url(
             "Authorization": f"Bearer {auth_token}",
             "X-FlightDeck-Webhook-Token": auth_token,
             "Accept": "application/json",
+            "User-Agent": "flightdeck/1.0",
         },
         method="GET",
     )

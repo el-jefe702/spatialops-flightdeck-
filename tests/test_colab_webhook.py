@@ -34,12 +34,12 @@ def test_notify_n8n_webhook_headers_and_payload(monkeypatch):
     mod = _load_colab_module_with_stubs(monkeypatch, {"FLIGHTDECK_N8N_WEBHOOK_URL": "https://n8n.defiantfungi.com/webhook/flightdeck-colab-url", "FLIGHTDECK_N8N_WEBHOOK_TOKEN": "tok-123"})
     calls = []
     def _fake_urlopen(req, timeout=10):
-        calls.append({"url": req.full_url, "auth": req.get_header("Authorization"), "body": json.loads(req.data.decode("utf-8"))})
+        calls.append({"url": req.full_url, "auth": req.get_header("Authorization"), "user_agent": req.get_header("User-agent"), "body": json.loads(req.data.decode("utf-8"))})
         return _DummyResp(status=200)
     monkeypatch.setattr(urllib.request, "urlopen", _fake_urlopen)
     monkeypatch.setattr(mod.time, "sleep", lambda _s: None)
     mod.notify_n8n_webhook("https://demo-tunnel.trycloudflare.com")
-    assert len(calls) == 1 and calls[0]["auth"] == "Bearer tok-123" and calls[0]["body"]["service"] == "flightdeck-cad"
+    assert len(calls) == 1 and calls[0]["auth"] == "Bearer tok-123" and calls[0]["user_agent"] == "flightdeck/1.0" and calls[0]["body"]["service"] == "flightdeck-cad"
 def test_notify_n8n_webhook_retries_on_failure(monkeypatch):
     mod = _load_colab_module_with_stubs(monkeypatch, {"FLIGHTDECK_N8N_WEBHOOK_URL": "https://n8n.defiantfungi.com/webhook/flightdeck-colab-url", "FLIGHTDECK_N8N_WEBHOOK_TOKEN": "tok-123"})
     attempts, sleeps = {"count": 0}, []
@@ -51,10 +51,55 @@ def test_notify_n8n_webhook_retries_on_failure(monkeypatch):
     monkeypatch.setattr(mod.time, "sleep", lambda s: sleeps.append(s))
     mod.notify_n8n_webhook("https://retry-tunnel.trycloudflare.com")
     assert attempts["count"] == 3 and sleeps == [2, 4]
-def test_notify_n8n_webhook_skips_when_unset(monkeypatch):
+def test_notify_n8n_webhook_does_not_retry_http_403(monkeypatch, capsys):
+    mod = _load_colab_module_with_stubs(monkeypatch, {"FLIGHTDECK_N8N_WEBHOOK_URL": "https://n8n.defiantfungi.com/webhook/flightdeck-colab-url", "FLIGHTDECK_N8N_WEBHOOK_TOKEN": "tok-123"})
+    attempts = {"count": 0}
+    def _forbidden(req, timeout=10):
+        attempts["count"] += 1
+        raise urllib.error.HTTPError(req.full_url, 403, "Forbidden", {}, __import__("io").BytesIO(b'{"error_code":1010,"error_name":"browser_signature_banned","detail":"blocked"}'))
+    monkeypatch.setattr(urllib.request, "urlopen", _forbidden)
+    mod.notify_n8n_webhook("https://blocked-tunnel.trycloudflare.com")
+    assert attempts["count"] == 1
+    assert "1010" in capsys.readouterr().out
+
+def test_worker_uses_fallback_port_when_preferred_port_is_busy(monkeypatch):
+    import socket
     mod = _load_colab_module_with_stubs(monkeypatch, {"FLIGHTDECK_N8N_WEBHOOK_URL": "", "FLIGHTDECK_N8N_WEBHOOK_TOKEN": ""})
-    called = {"count": 0}
-    monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout=10: (called.__setitem__("count", called["count"] + 1) or _DummyResp(status=200)))
-    mod.notify_n8n_webhook("https://skip-tunnel.trycloudflare.com")
-    assert called["count"] == 0
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as occupied:
+        occupied.bind(("127.0.0.1", 0))
+        occupied.listen(1)
+        busy_port = occupied.getsockname()[1]
+        selected_port = mod._find_available_port(preferred_port=busy_port)
+        assert selected_port != busy_port
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as verification:
+            verification.bind(("127.0.0.1", selected_port))
+
+def test_worker_health_gate_waits_for_healthy_response(monkeypatch):
+    mod = _load_colab_module_with_stubs(monkeypatch, {"FLIGHTDECK_N8N_WEBHOOK_URL": "", "FLIGHTDECK_N8N_WEBHOOK_TOKEN": ""})
+    class _HealthResponse(_DummyResp):
+        def read(self): return b'{"status":"ok"}'
+    class _AliveThread:
+        @staticmethod
+        def is_alive(): return True
+    monkeypatch.setattr(urllib.request, "urlopen", lambda url, timeout=2: _HealthResponse(status=200))
+    assert mod._wait_for_worker_health("http://127.0.0.1:8000/health", _AliveThread(), timeout=0.1)
+
+def test_notify_n8n_webhook_uses_default_url_when_unset(monkeypatch):
+    mod = _load_colab_module_with_stubs(monkeypatch, {"FLIGHTDECK_N8N_WEBHOOK_URL": "", "FLIGHTDECK_N8N_WEBHOOK_TOKEN": ""})
+    calls = []
+    monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout=10: (calls.append(req.full_url) or _DummyResp(status=200)))
+    mod.notify_n8n_webhook("https://fallback-tunnel.trycloudflare.com")
+    assert calls == [mod.DEFAULT_N8N_WEBHOOK_URL]
+
+def test_colab_secret_not_found_returns_default(monkeypatch):
+    mod = _load_colab_module_with_stubs(monkeypatch, {"FLIGHTDECK_N8N_WEBHOOK_URL": "", "FLIGHTDECK_N8N_WEBHOOK_TOKEN": ""})
+    google_pkg, colab_pkg = types.ModuleType("google"), types.ModuleType("google.colab")
+    class SecretNotFoundError(Exception): pass
+    class _UserData:
+        @staticmethod
+        def get(name): raise SecretNotFoundError(name)
+    colab_pkg.userdata = _UserData
+    monkeypatch.setitem(sys.modules, "google", google_pkg)
+    monkeypatch.setitem(sys.modules, "google.colab", colab_pkg)
+    assert mod._colab_secret("MISSING_SECRET", "fallback") == "fallback"
 

@@ -399,16 +399,30 @@ function renderTriageStatusFromRemote(remote) {
     if (badge) badge.textContent = p2Open === 0 ? '0 QUEUED · OPTIMIZED' : (p2Open + ' QUEUED');
   }
 
-  const items = document.querySelectorAll('.triage-item');
-  remote.triage.forEach(function (t, idx) {
-    const el = items[idx];
-    if (!el) return;
+  const queue = document.querySelector('section[aria-label="Triage Queue"] > div.flex.flex-col');
+  if (!queue) return;
+  remote.triage.forEach(function (t) {
+    let el = Array.from(queue.querySelectorAll('.triage-item')).find(function (item) {
+      return item.dataset.triageId === t.id;
+    });
+    if (!el) {
+      el = document.createElement('div');
+      el.className = 'triage-item p-md rounded bg-surface border border-outline-variant flex items-center justify-between gap-md';
+      el.innerHTML = '<div class="flex flex-col gap-xs"><span class="font-label text-label-lg text-on-surface"></span><span class="font-mono text-mono-sm text-on-surface-variant"></span></div><span class="font-mono text-mono-sm px-sm py-xs rounded bg-secondary-container text-on-secondary-container border border-secondary shrink-0"></span>';
+      queue.appendChild(el);
+    }
+    el.dataset.triageId = t.id;
+    el.dataset.priority = t.priority;
+    const text = el.querySelectorAll('div span');
+    if (text[0]) text[0].textContent = t.title;
+    if (text[1]) text[1].textContent = t.detail;
     const pill = el.querySelector('span:last-child');
-    if (pill && (t.status === 'HARDENED' || t.status === 'RESOLVED')) {
-      pill.textContent = t.priority + ' · ' + t.status;
-      pill.className = 'font-mono text-mono-sm px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary shrink-0';
-      el.classList.remove('border-secondary');
-      el.classList.add('border-primary');
+    if (pill) {
+      pill.textContent = t.priority + (t.status && t.status !== t.priority ? ' · ' + t.status : '');
+      const resolved = t.status === 'HARDENED' || t.status === 'RESOLVED';
+      pill.className = 'font-mono text-mono-sm px-sm py-xs rounded shrink-0 ' + (resolved
+        ? 'bg-primary-container text-on-primary-container border border-primary'
+        : 'bg-secondary-container text-on-secondary-container border border-secondary');
     }
   });
 }

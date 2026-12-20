@@ -106,9 +106,21 @@ function mountStage02DeliverableWorkbench() {
       })
         .then(function (r) { return r.json(); })
         .then(function (d) {
-          if (d && d.status === 'flagged') {
-            showToast('FAILED_HARD logged for ' + mid + ' → lessons saved', 'error');
+          if (d && d.status === 'failed_hard' && d.project_ended && d.selectedStage === '05') {
+            saveLocalOnly({
+              matter_id: d.state.matter_id,
+              nickname: d.state.nickname || '',
+              intake_summary: d.state.intake_summary || '',
+              entity: d.state.entity || 'SpatialOps',
+              isolated: Boolean(d.state.isolated),
+              selectedStage: '05',
+              frozenRelease: true,
+              gates: d.state.gates || {},
+              lastRoute: STAGE_ROUTES['05']
+            });
             if (inputEl) inputEl.value = '';
+            showToast('Project ended · failure reason queued in Stage 05', 'hold');
+            navigateTo(STAGE_ROUTES['05'], 'FAILED_HARD · Stage 05 triage');
           } else {
             showToast('Failed to log FAILED_HARD: ' + ((d && d.error) || 'unknown'), 'error');
           }

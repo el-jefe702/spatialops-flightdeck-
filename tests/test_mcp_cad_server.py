@@ -26,13 +26,13 @@ def test_set_colab_url_and_health(monkeypatch):
 def test_sync_colab_url_derives_get_endpoint_and_syncs(monkeypatch):
     captured = {}
     def _fake_urlopen(req, timeout=10.0):
-        captured.update({"url": req.full_url, "auth": req.get_header("Authorization"), "custom": req.get_header("X-flightdeck-webhook-token")})
+        captured.update({"url": req.full_url, "auth": req.get_header("Authorization"), "custom": req.get_header("X-flightdeck-webhook-token"), "user_agent": req.get_header("User-agent")})
         return _FakeResponse({"status": "ok", "url": "https://new-tunnel.trycloudflare.com", "models": ["cad-fast", "cad-14b"]})
     monkeypatch.setenv("FLIGHTDECK_N8N_WEBHOOK_URL", "https://n8n.defiantfungi.com/webhook/flightdeck-colab-url")
     monkeypatch.delenv("FLIGHTDECK_N8N_GET_URL", raising=False); monkeypatch.setenv("FLIGHTDECK_N8N_WEBHOOK_TOKEN", "secret-token")
     monkeypatch.setattr(urllib.request, "urlopen", _fake_urlopen)
     out = mcp_server.sync_colab_url()
-    assert out["status"] == "synced" and captured["url"].endswith("-get") and captured["auth"] == "Bearer secret-token"
+    assert out["status"] == "synced" and captured["url"].endswith("-get") and captured["auth"] == "Bearer secret-token" and captured["user_agent"] == "flightdeck/1.0"
 def test_sync_colab_url_missing_token_fails_closed(monkeypatch):
     monkeypatch.setenv("FLIGHTDECK_N8N_GET_URL", "https://n8n.defiantfungi.com/webhook/flightdeck-colab-url-get")
     monkeypatch.delenv("FLIGHTDECK_N8N_WEBHOOK_TOKEN", raising=False)

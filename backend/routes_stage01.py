@@ -55,7 +55,10 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
         if not matter_id:
             self._send_json(400, {"error": "matter_id is required"})
             return
-        reason = str(body.get("reason") or body.get("notes") or "Flagged FAILED_HARD by operator from Flightdeck UI").strip()
+        reason = str(body.get("reason") or body.get("notes") or "").strip()
+        if not reason:
+            self._send_json(400, {"error": "failure reason is required"})
+            return
         ts = db.utc_now()
         lessons_dir = os.path.join(db.DATA_DIR, "lessons")
         os.makedirs(lessons_dir, exist_ok=True)
@@ -71,18 +74,19 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
             if mode == "w":
                 fh.write(f"# Post-Mortem Lessons — {matter_id}\n")
             fh.write(entry)
-        with STATE_LOCK:
-            state = db.update_state(
-                {
-                    "matter_id": matter_id,
-                    "event": f"FAILED_HARD flagged on {matter_id}: {reason[:160]}",
-                }
-            )
+        try:
+            with STATE_LOCK:
+                state = db.record_hard_failure(matter_id, reason)
+        except LookupError:
+            self._send_json(404, {"error": "matter_not_found", "matter_id": matter_id})
+            return
         self._send_json(
             200,
             {
-                "status": "flagged",
+                "status": "failed_hard",
                 "matter_id": matter_id,
+                "selectedStage": "05",
+                "project_ended": True,
                 "flag": "FAILED_HARD",
                 "reason": reason,
                 "lesson_path": lesson_file,
@@ -111,6 +115,23 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
                     }
                 )
         self._send_json(200, {"nickname": nickname, "source": source, "state": state})
+        return
+
+    if path == "/api/matter/remove":
+        mid = str(body.get("matter_id") or "").strip()
+        if not mid:
+            self._send_json(400, {"error": "matter_id is required"})
+            return
+        try:
+            with STATE_LOCK:
+                state = db.delete_matter(mid)
+        except LookupError:
+            self._send_json(404, {"error": "matter_not_found", "matter_id": mid})
+            return
+        except ValueError as exc:
+            self._send_json(409, {"error": str(exc)})
+            return
+        self._send_json(200, {"status": "removed", "removed_matter_id": mid, "active_matter": state})
         return
 
     if path == "/api/matters":

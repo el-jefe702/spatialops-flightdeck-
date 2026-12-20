@@ -167,6 +167,7 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
             svg_name = f"{slug}_LaserLayout_{rev}.svg"
             scad_path = os.path.join(mdir, scad_name)
             svg_path = os.path.join(mdir, svg_name)
+            brief_l = f"{brief} {nick}".lower()
             is_tree = any(w in f"{brief} {nick}".lower() for w in ("tree", "jewelry", "stand", "ring", "earring"))
 
             if is_tree:
