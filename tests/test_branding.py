@@ -47,22 +47,38 @@ def test_all_brand_configs_load_with_contrast_tokens() -> None:
 
 def test_entity_alias_and_white_label_resolution() -> None:
     assert branding.resolve_entity_key("SpatialOps") == "spatialops"
+    assert branding.resolve_entity_key("SpatialOps, LLC") == "spatialops"
     assert branding.resolve_entity_key("SLCreations") == "slcreations"
+    assert branding.resolve_entity_key("SLCreations, LLC") == "slcreations"
     assert branding.resolve_entity_key("Defiant Fungi") == "defiant_fungi"
+    assert branding.resolve_entity_key("defiant-fungi") == "defiant_fungi"
+    assert branding.resolve_entity_key("Defiant   Fungi") == "defiant_fungi"
     assert branding.resolve_entity_key("Defiant Fungi (DBA)") == "defiant_fungi"
     assert branding.resolve_entity_key("FieldIT") == "it_whitelabel"
     assert branding.resolve_entity_key("FieldIT-WhiteLabel") == "it_whitelabel"
+    assert branding.resolve_entity_key("FieldIT WhiteLabel") == "it_whitelabel"
+    assert branding.resolve_entity_key("FieldIT   White-Label") == "it_whitelabel"
+    assert branding.resolve_entity_key("fieldit_whitelabel") == "it_whitelabel"
     assert branding.resolve_entity_key("IT Field Services") == "it_whitelabel"
     assert branding.resolve_entity_key("IT-Field-Services") == "it_whitelabel"
     assert branding.resolve_entity_key("FieldIT", white_label=True) == "it_whitelabel"
+    assert branding.resolve_entity_key("SLCreations", white_label=True) == "it_whitelabel"
 
 
-def test_unknown_entity_fails_closed() -> None:
-    for bad in ("Unknown-Avenue-Typo", "nonexistent_brand", "Field-IT", "", "   "):
-        with pytest.raises(ValueError):
-            branding.resolve_entity_key(bad)
-        with pytest.raises(ValueError):
-            branding.load_brand(bad)
+@pytest.mark.parametrize(
+    "bad_entity",
+    ["Unknown-Avenue-Typo", "nonexistent_brand", "Field-IT", "UnknownEntity", "", "   ", None],
+)
+def test_unknown_or_empty_entity_fails_closed(bad_entity: str | None) -> None:
+    with pytest.raises(ValueError, match="Unrecognized"):
+        branding.resolve_entity_key(bad_entity)
+    with pytest.raises(ValueError, match="Unrecognized"):
+        branding.load_brand(bad_entity)  # type: ignore[arg-type]
+
+
+def test_unknown_entity_fails_closed_even_with_white_label_true() -> None:
+    with pytest.raises(ValueError, match="Unrecognized"):
+        branding.resolve_entity_key("UnknownEntity", white_label=True)
 
 
 def test_scrub_parent_brands_strips_parent_marks_case_insensitively() -> None:

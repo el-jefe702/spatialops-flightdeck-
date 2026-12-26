@@ -8,6 +8,7 @@ import html
 import json
 import os
 import re
+import sys
 import tempfile
 import xml.etree.ElementTree as ET
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -533,8 +534,21 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
             bd: Dict[str, Any] = {}
             if isinstance(bd_raw, str) and bd_raw.strip():
                 try:
-                    bd = json.loads(bd_raw)
-                except Exception:
+                    parsed_bd = json.loads(bd_raw)
+                    if isinstance(parsed_bd, dict):
+                        bd = parsed_bd
+                    else:
+                        print(
+                            f"[flightdeck-stage02] Quote breakdown JSON for {mid} is not an object ({type(parsed_bd).__name__}); using default rates.",
+                            file=sys.stderr,
+                            flush=True,
+                        )
+                except (json.JSONDecodeError, TypeError, ValueError) as exc:
+                    print(
+                        f"[flightdeck-stage02] Quote breakdown JSON parse fallback for {mid}: {type(exc).__name__}: {exc}",
+                        file=sys.stderr,
+                        flush=True,
+                    )
                     bd = {}
             prof = ollama_helpers.get_entity_pricing_profile(entity)
             d_rate = prof["design_rate"]
