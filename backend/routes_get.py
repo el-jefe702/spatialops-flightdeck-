@@ -16,6 +16,8 @@ from typing import Any, Dict, List, Optional, Tuple
 import branding
 import db
 import doc_helpers
+import health_diagnostics
+import job_runner
 import ollama_helpers
 import recursive_self_improve as rsi
 import stage_guards
@@ -86,6 +88,9 @@ def handle_get(self: Any, send_body: bool = True) -> None:
 
     if path == "/api/health":
         status = rsi.get_rsi_summary()
+        refresh_flag = str(qs.get("refresh", ["0"])[0] or "0").strip().lower() in {"1", "true", "yes"}
+        telemetry = health_diagnostics.get_health_telemetry(refresh_sync=refresh_flag)
+
         db_ok = False
         db_detail = "ok"
         try:
@@ -108,6 +113,7 @@ def handle_get(self: Any, send_body: bool = True) -> None:
             db_detail = str(exc)
 
         payload: Dict[str, Any] = {
+            **telemetry,
             "status": "ok" if db_ok else "degraded",
             "service": "spatialops-flightdeck-api",
             "storage": db.storage_backend_name(),
@@ -121,6 +127,37 @@ def handle_get(self: Any, send_body: bool = True) -> None:
             payload["error"] = "database_unhealthy"
             payload["db_error"] = db_detail
         self._send_json(200 if db_ok else 503, payload, send_body=send_body)
+        return
+
+    if path == "/api/jobs":
+        stage_filter = (qs.get("stage", [""])[0] or "").strip() or None
+        lim = int(qs.get("limit", ["50"])[0] or "50")
+        jobs = job_runner.list_jobs(matter_id=matter_id, stage=stage_filter, limit=lim)
+        self._send_json(200, {"count": len(jobs), "jobs": jobs}, send_body=send_body)
+        return
+
+    if path.startswith("/api/jobs/"):
+        parts = path.strip("/").split("/")
+        if len(parts) == 3 and parts[0] == "api" and parts[1] == "jobs":
+            job = job_runner.get_job(parts[2])
+            if job is None:
+                self._send_json(404, {"error": "job_not_found", "job_id": parts[2]}, send_body=send_body)
+                return
+            self._send_json(200, job, send_body=send_body)
+            return
+
+    if path == "/api/diagnostics/export":
+        lim = int(qs.get("limit", ["200"])[0] or "200")
+        bundle = health_diagnostics.build_diagnostics_export(matter_id=matter_id, event_limit=lim)
+        raw = json.dumps(bundle, indent=2).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Disposition", 'attachment; filename="flightdeck_diagnostics.json"')
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        if send_body:
+            self.wfile.write(raw)
         return
 
     if path == "/api/esp32/hud":
@@ -177,7 +214,8 @@ def handle_get(self: Any, send_body: bool = True) -> None:
             with STATE_LOCK:
                 events = db.list_events(matter_id=None, limit=lim)
         if fmt == "jsonl":
-            raw = "\n".join(json.dumps(e) for e in events).encode("utf-8") + (b"\n" if events else b"")
+            redacted_events = health_diagnostics.redact_diagnostics_payload(events)
+            raw = "\n".join(json.dumps(e) for e in redacted_events).encode("utf-8") + (b"\n" if redacted_events else b"")
             self.send_response(200)
             self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
             self.send_header("Content-Disposition", _format_content_disposition("attachment", "flightdeck_events.jsonl"))

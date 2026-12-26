@@ -18,6 +18,7 @@ import branding
 import cad_router
 import db
 import doc_helpers
+import job_runner
 import ollama_helpers
 import stage_guards
 from doc_helpers import (
@@ -575,8 +576,16 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
             except ValueError:
                 self._send_json(400, {"error": "invalid_revision", "revision": str(state.get("revision"))})
                 return True
+            unseeded_req = req_mid is not None and state.get("matter_id") != req_mid
+            guard_state = (
+                {"matter_id": req_mid, "pricing_tier": "PARTNER_25", "gates": {"03-m1": "UNAPPROVED"}}
+                if unseeded_req
+                else state
+            )
             ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
-                "POST /api/stage02/generate", state, matter_id=mid
+                "POST /api/stage02/generate",
+                guard_state,
+                matter_id=str(req_mid if unseeded_req else mid),
             )
             if not ok_guard:
                 self._send_json(guard_code, guard_err)
@@ -608,10 +617,28 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
         disc = parse_discovery(state)
         questions = disc.get("questions") or fallback_discovery_questions(entity, brief)
         kind = str(body.get("kind") or "all").lower()
-        generated: List[str] = []
+        is_async = bool(body.get("async", False))
+        ollama_gen_fn = getattr(self, "_ollama_generate", ollama_helpers._ollama_generate)
+        explicit_arch = str(body.get("cad_archetype") or disc.get("cad_archetype") or "").strip()
+        cad_params = body.get("cad_params") if isinstance(body.get("cad_params"), dict) else {}
 
-        if kind in ("spec", "all"):
-            spec_name = f"{slug}_Spec_{rev}.md"
+        # Pre-validate output object keys upfront
+        spec_name = f"{slug}_Spec_{rev}.md"
+        bom_name = f"{slug}_BOM_Pricing_{rev}.csv"
+        scad_name = f"{slug}_Parametric_{rev}.scad"
+        svg_name = f"{slug}_LaserLayout_{rev}.svg"
+        try:
+            local_mdir = None if doc_helpers.is_s3_enabled() else doc_helpers.matter_dir(mid)
+            for _out_name in (spec_name, bom_name, scad_name, svg_name):
+                doc_helpers.matter_object_key(mid, _out_name)
+                if local_mdir is not None:
+                    doc_helpers.safe_join(local_mdir, _out_name)
+        except ValueError:
+            self._send_json(400, {"error": "invalid_path"})
+            return True
+
+        def _step_spec(ctx: job_runner.JobContext) -> str:
+            ctx.check_canceled()
             qa_md = "\n".join(
                 f"- **{q.get('id', 'SPEC')} — {branding.scrub_parent_brands(q.get('question', '')) if is_whitelabel else q.get('question', '')}**\n"
                 f"  - Locked Answer: {branding.scrub_parent_brands(q.get('answer', '')) if is_whitelabel else q.get('answer', '')}"
@@ -623,7 +650,8 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 f"Locked specs:\n{qa_md}\n"
                 "Do NOT include placeholder tokens, TODOs, or Google Drive paths. Keep it sharp, builder-ready, under 35 lines."
             )
-            ai_text, spec_src = self._ollama_generate(ai_prompt, json_mode=False, num_predict=650, timeout=22)
+            ai_text, spec_src = ollama_gen_fn(ai_prompt, json_mode=False, num_predict=650, timeout=22)
+            ctx.check_canceled()
             ai_text = strip_forbidden_markers(ai_text)
             if is_whitelabel:
                 ai_text = branding.scrub_parent_brands(ai_text)
@@ -658,15 +686,14 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
             final_spec_md = strip_forbidden_markers(spec_md)
             if is_whitelabel:
                 final_spec_md = branding.scrub_parent_brands(final_spec_md)
-            try:
-                doc_helpers.put_matter_text(mid, spec_name, final_spec_md, content_type="text/markdown; charset=utf-8")
-            except ValueError:
-                self._send_json(400, {"error": "invalid_path"})
-                return True
-            generated.append(spec_name)
+            doc_helpers.put_matter_text(mid, spec_name, final_spec_md, content_type="text/markdown; charset=utf-8")
+            gen = ctx.data.setdefault("generated", [])
+            if spec_name not in gen:
+                gen.append(spec_name)
+            return f"Wrote {spec_name} ({spec_src})"
 
-        if kind in ("bom", "all"):
-            bom_name = f"{slug}_BOM_Pricing_{rev}.csv"
+        def _step_bom(ctx: job_runner.JobContext) -> str:
+            ctx.check_canceled()
             bd_raw = state.get("quote_breakdown") or ""
             bd: Dict[str, Any] = {}
             if isinstance(bd_raw, str) and bd_raw.strip():
@@ -719,37 +746,27 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
             csv_buf = io.StringIO()
             writer = csv.writer(csv_buf)
             writer.writerows(rows)
-            try:
-                doc_helpers.put_matter_text(mid, bom_name, csv_buf.getvalue(), content_type="text/csv; charset=utf-8")
-            except ValueError:
-                self._send_json(400, {"error": "invalid_path"})
-                return True
-            generated.append(bom_name)
+            doc_helpers.put_matter_text(mid, bom_name, csv_buf.getvalue(), content_type="text/csv; charset=utf-8")
+            gen = ctx.data.setdefault("generated", [])
+            if bom_name not in gen:
+                gen.append(bom_name)
+            return f"Wrote {bom_name}"
 
-        cad_archetype_used: Optional[str] = None
-        if kind in ("cad", "all"):
-            scad_name = f"{slug}_Parametric_{rev}.scad"
-            svg_name = f"{slug}_LaserLayout_{rev}.svg"
+        def _step_cad(ctx: job_runner.JobContext) -> str:
+            ctx.check_canceled()
             brief_l = f"{brief} {nick}".lower()
             pal = _svg_brand_palette(entity_key, tenant_slug=tenant_slug)
             esc_nick = _svg_esc(display_nick)
             esc_mid = _svg_esc(mid)
             esc_brand = _svg_esc(pal["label"])
-            explicit_arch = str(body.get("cad_archetype") or disc.get("cad_archetype") or "").strip()
-            cad_params = body.get("cad_params") if isinstance(body.get("cad_params"), dict) else {}
 
             if explicit_arch:
                 archetype_id = explicit_arch
             else:
                 archetype_id = cad_router.select_template(f"{brief} {nick}", entity=entity_key) or ""
 
-            try:
-                resolved_cad = cad_router.validate_and_resolve(archetype_id, entity_key, cad_params)
-            except ValueError as exc:
-                self._send_json(400, {"error": "CAD_ROUTER_REJECTED", "detail": str(exc)})
-                return True
-
-            cad_archetype_used = resolved_cad["id"]
+            resolved_cad = cad_router.validate_and_resolve(archetype_id, entity_key, cad_params)
+            ctx.data["cad_archetype_used"] = resolved_cad["id"]
             if resolved_cad["id"] != "none":
                 header_comment = (
                     f"{display_name} — Parametric CAD ({resolved_cad['id']}) | "
@@ -801,27 +818,73 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
   <circle cx="492" cy="232" r="5" fill="none" stroke="{pal['muted']}" stroke-width="1.5"/>
   <text x="210" y="165" fill="{pal['text']}" font-family="monospace" font-size="13">ARCHETYPE: {esc_arch} ({esc_rev})</text>
 </svg>"""
-                try:
-                    doc_helpers.put_matter_text(mid, scad_name, scad_src, content_type="text/plain; charset=utf-8")
-                    doc_helpers.put_matter_text(mid, svg_name, svg_src, content_type="image/svg+xml")
-                except ValueError:
-                    self._send_json(400, {"error": "invalid_path"})
-                    return True
-                generated.extend([scad_name, svg_name])
+                doc_helpers.put_matter_text(mid, scad_name, scad_src, content_type="text/plain; charset=utf-8")
+                doc_helpers.put_matter_text(mid, svg_name, svg_src, content_type="image/svg+xml")
+                gen = ctx.data.setdefault("generated", [])
+                for nm in (scad_name, svg_name):
+                    if nm not in gen:
+                        gen.append(nm)
+                return f"Wrote {scad_name}, {svg_name} ({resolved_cad['id']})"
+            return f"Archetype {resolved_cad['id']} (no CAD files)"
 
-        state_update: Dict[str, Any] = {
-            "matter_id": mid,
-            "gates": {"02": "FILES_PRODUCED"},
-            "event": f"Stage 02 generated {', '.join(generated)}" + (f" [archetype={cad_archetype_used}]" if cad_archetype_used else ""),
-        }
-        if cad_archetype_used:
-            state_update["cad_archetype"] = cad_archetype_used
-        with STATE_LOCK:
-            state = db.update_state(state_update)
-        resp_payload: Dict[str, Any] = {"generated": generated, "files": list_matter_files(mid), "state": state}
-        if cad_archetype_used:
-            resp_payload["cad_archetype"] = cad_archetype_used
-        self._send_json(200, resp_payload)
+        def _step_state_update(ctx: job_runner.JobContext) -> str:
+            ctx.check_canceled()
+            gen = ctx.data.get("generated", [])
+            cad_used = ctx.data.get("cad_archetype_used")
+            state_update: Dict[str, Any] = {
+                "matter_id": mid,
+                "gates": {"02": "FILES_PRODUCED"},
+                "event": f"Stage 02 generated {', '.join(gen)}" + (f" [archetype={cad_used}]" if cad_used else ""),
+            }
+            if cad_used:
+                state_update["cad_archetype"] = cad_used
+            with STATE_LOCK:
+                updated_state = db.update_state(state_update)
+            ctx.data["state"] = updated_state
+            return f"Gate 02 -> FILES_PRODUCED ({len(gen)} file(s))"
+
+        def _finalize_stage02(ctx: job_runner.JobContext) -> Dict[str, Any]:
+            resp_payload: Dict[str, Any] = {
+                "generated": list(ctx.data.get("generated", [])),
+                "files": list_matter_files(mid),
+                "state": ctx.data.get("state"),
+            }
+            if ctx.data.get("cad_archetype_used"):
+                resp_payload["cad_archetype"] = ctx.data["cad_archetype_used"]
+            return resp_payload
+
+        steps: List[Tuple[str, str, Any]] = []
+        if kind in ("spec", "all"):
+            steps.append(("spec", "Generate Build Specification (.md)", _step_spec))
+        if kind in ("bom", "all"):
+            steps.append(("bom", "Generate Commercial BOM (.csv)", _step_bom))
+        if kind in ("cad", "all"):
+            steps.append(("cad", "Generate Parametric CAD & Laser SVG", _step_cad))
+        steps.append(("state_update", "Update Matter State & Gate 02", _step_state_update))
+
+        if is_async:
+            job = job_runner.start_job(
+                matter_id=mid,
+                stage="02",
+                steps=steps,
+                finalize_fn=_finalize_stage02,
+                initial_data={"generated": [], "cad_archetype_used": None},
+            )
+            self._send_json(202, job)
+            return True
+
+        # Synchronous execution path (backward-compatible)
+        sync_ctx = job_runner.JobContext(job_runner.RUNNER, "sync", mid, {"generated": [], "cad_archetype_used": None})
+        for step_id, _label, step_fn in steps:
+            try:
+                step_fn(sync_ctx)
+            except ValueError as exc:
+                if step_id == "cad":
+                    self._send_json(400, {"error": "CAD_ROUTER_REJECTED", "detail": str(exc)})
+                    return True
+                self._send_json(400, {"error": "stage02_validation_error", "detail": str(exc)})
+                return True
+        self._send_json(200, _finalize_stage02(sync_ctx))
         return True
 
     if path == "/api/stage02/revise":

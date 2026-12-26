@@ -218,6 +218,7 @@ def compile_typst(
     assets: Optional[Dict[str, str]] = None,
     tenant_slug: Optional[str] = None,
     tenant_id: Optional[str] = None,
+    run_cmd: Optional[Any] = None,
 ) -> TypstCompileResult:
     """
     Verify Typst version, compile `typ_path` to `pdf_path` with captured stdout/stderr,
@@ -265,12 +266,16 @@ def compile_typst(
     ) as cmd:
         if binary and binary != "typst":
             cmd = [binary, *cmd[1:]]
-        proc = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        if run_cmd is not None:
+            rc, out_txt, err_txt = run_cmd(cmd)
+            proc = subprocess.CompletedProcess(cmd, int(rc), out_txt or "", err_txt or "")
+        else:
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
     stdout_text = proc.stdout or ""
     stderr_text = proc.stderr or ""
     warnings = parse_typst_warnings(stderr_text)
