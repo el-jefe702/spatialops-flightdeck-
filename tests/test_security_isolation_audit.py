@@ -456,7 +456,9 @@ def test_infra_configs_hardened() -> None:
     assert "sha256sum -c" in dockerfile
 
     nginx = (REPO_ROOT / "nginx.conf").read_text(encoding="utf-8")
-    location_blocks = re.findall(r"location\s+[^{]+\{([^}]*)\}", nginx, flags=re.DOTALL)
+    sec_snippet = (REPO_ROOT / "nginx-security-headers.conf").read_text(encoding="utf-8")
+    nginx_expanded = nginx.replace("include /etc/nginx/snippets/security-headers.conf;", sec_snippet)
+    location_blocks = re.findall(r"location\s+[^{]+\{([^}]*)\}", nginx_expanded, flags=re.DOTALL)
     assert len(location_blocks) >= 7
     for block in location_blocks:
         assert "X-Content-Type-Options" in block

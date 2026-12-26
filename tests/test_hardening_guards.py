@@ -474,7 +474,9 @@ def test_rsi_audit_only_does_not_mutate_and_splits_counters(
 def test_nginx_static_asset_caching_and_js_gzip() -> None:
     import re
 
-    nginx = (REPO_ROOT / "nginx.conf").read_text(encoding="utf-8")
+    nginx_raw = (REPO_ROOT / "nginx.conf").read_text(encoding="utf-8")
+    sec_snippet = (REPO_ROOT / "nginx-security-headers.conf").read_text(encoding="utf-8")
+    nginx = nginx_raw.replace("include /etc/nginx/snippets/security-headers.conf;", sec_snippet)
 
     # 1. text/javascript included alongside application/javascript in gzip_types
     gzip_match = re.search(r"gzip_types\s+([^;]+);", nginx)
