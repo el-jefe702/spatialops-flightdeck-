@@ -65,6 +65,7 @@ function mountStage02DeliverableWorkbench() {
         '<div class="flex flex-wrap items-center justify-between gap-sm">' +
           '<span id="fd-s02-editor-name" class="font-mono text-mono-sm text-primary">Select a file or click "Draft All Starter Files"</span>' +
           '<div class="flex items-center gap-xs">' +
+            '<span id="fd-s02-save-status" class="fd-save-badge fd-save-badge--saved" role="status" aria-live="polite">Saved</span>' +
             '<a id="fd-s02-editor-download" href="#" hidden class="px-sm py-xs rounded bg-surface border border-outline-variant font-mono text-mono-sm text-tertiary hover:border-primary">Download</a>' +
             '<button type="button" id="fd-s02-save-btn" disabled class="inline-flex items-center gap-1 px-md py-xs rounded bg-primary text-on-primary border border-primary font-mono text-mono-sm font-semibold hover:bg-on-primary-container disabled:opacity-40 cursor-pointer transition-colors">' +
               '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">save</span>' +
@@ -72,7 +73,9 @@ function mountStage02DeliverableWorkbench() {
             '</button>' +
           '</div>' +
         '</div>' +
-        '<textarea id="fd-stage02-editor" rows="13" placeholder="Inline co-editor for .md, .csv, .scad, .svg, .json, .txt deliverables…" class="w-full p-md rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface leading-relaxed focus:border-primary focus:outline-none"></textarea>' +
+        '<div id="fd-stage02-draft-host" class="flex flex-col gap-xs">' +
+          '<textarea id="fd-stage02-editor" rows="13" placeholder="Inline co-editor for .md, .csv, .scad, .svg, .json, .txt deliverables…" class="w-full p-md rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface leading-relaxed focus:border-primary focus:outline-none"></textarea>' +
+        '</div>' +
         '<div id="fd-stage02-svg-wrap" hidden class="p-md rounded bg-surface border border-outline-variant flex flex-col gap-xs">' +
           '<span class="font-label text-label-sm text-tertiary">LIVE 2D VECTOR / LASER LAYOUT PREVIEW</span>' +
           '<img id="fd-stage02-svg-preview" alt="SVG Laser Layout Preview" class="w-full max-h-72 object-contain rounded border border-outline-variant bg-[#0B0A10]">' +
@@ -82,14 +85,29 @@ function mountStage02DeliverableWorkbench() {
 
   telemetry.insertAdjacentElement('afterend', section);
 
+  const STAGE02_AUTOSAVE_EXTS = {
+    '.md': true,
+    '.csv': true,
+    '.scad': true,
+    '.svg': true,
+    '.txt': true,
+    '.json': true,
+    '.typ': true,
+    '.yaml': true,
+    '.yml': true
+  };
+
   let activeFileName = '';
+  let activeFileObj = null;
   let activeFileEditable = false;
   let isEditorDirty = false;
+  let serverFileContent = '';
   let openFileSeq = 0;
   let activeSvgName = '';
   let latestFiles = [];
   const fileListEl = document.getElementById('fd-s02-file-list');
   const editorEl = document.getElementById('fd-stage02-editor');
+  const draftHostEl = document.getElementById('fd-stage02-draft-host') || (editorEl ? editorEl.parentElement : null);
   const editorNameEl = document.getElementById('fd-s02-editor-name');
   const saveBtn = document.getElementById('fd-s02-save-btn');
   const dlLink = document.getElementById('fd-s02-editor-download');
@@ -97,9 +115,88 @@ function mountStage02DeliverableWorkbench() {
   const svgImg = document.getElementById('fd-stage02-svg-preview');
   const hostPathEl = document.getElementById('fd-s02-host-path');
 
+  function getFileExt(name) {
+    const idx = String(name || '').lastIndexOf('.');
+    return idx >= 0 ? String(name).slice(idx).toLowerCase() : '';
+  }
+
+  function canAutosaveStage02File(fileObj) {
+    if (!fileObj || !fileObj.editable || !fileObj.name) return false;
+    if (typeof isValidMatterId === 'function' && !isValidMatterId(activeMatterId())) return false;
+    return Boolean(STAGE02_AUTOSAVE_EXTS[getFileExt(fileObj.name)]);
+  }
+
+  function saveActiveFile(opts) {
+    const isAutosave = Boolean(opts && opts.isAutosave);
+    if (!activeFileName) return Promise.resolve(false);
+    if (isAutosave && !canAutosaveStage02File(activeFileObj)) {
+      return Promise.resolve(false);
+    }
+    const savingMid = activeMatterId();
+    const savingFile = activeFileName;
+    const savedContent = editorEl.value;
+    if (s02Tracker) {
+      s02Tracker.cancelTimers();
+      s02Tracker.setStatus('saving');
+    }
+    if (!isAutosave) {
+      saveBtn.disabled = true;
+    }
+    return apiFetch('/api/stage02/save', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ matter_id: savingMid, name: savingFile, content: savedContent })
+    }).then(function (res) {
+      if (!isAutosave) {
+        saveBtn.disabled = false;
+      }
+      if (!res.ok) {
+        if (s02Tracker) s02Tracker.setStatus('offline');
+        if (!isAutosave) {
+          showToast(formatStage02SaveError(res, 'Save failed'), 'error');
+        }
+        return false;
+      }
+      const data = res.data || {};
+      serverFileContent = savedContent;
+      if (activeMatterId() === savingMid && activeFileName === savingFile && editorEl.value === savedContent) {
+        isEditorDirty = false;
+        if (s02Tracker) s02Tracker.markClean({ matterId: savingMid, target: savingFile });
+        if (draftHostEl) fdClearDraftRecoveryBanner(draftHostEl);
+      }
+      if (savingFile === activeSvgName) {
+        svgImg.src = '/api/stage02/file?matter_id=' + encodeURIComponent(savingMid) + '&name=' + encodeURIComponent(activeSvgName) + '&t=' + Date.now();
+      }
+      renderFileList(data.files || []);
+      if (!isAutosave) {
+        showToast('Saved ' + data.saved + ' (' + data.bytes + ' bytes)', 'ok');
+      }
+      return true;
+    });
+  }
+
+  const s02Tracker = window.fdDirtyRegistry
+    ? window.fdDirtyRegistry.register({
+        id: 'stage02:editor',
+        label: 'Stage 02 Deliverable Editor',
+        stage: '02',
+        getTarget: function () { return activeFileName; },
+        getBadgeEl: function () { return document.getElementById('fd-s02-save-status'); },
+        saveNow: function () { return saveActiveFile({ isAutosave: true }); },
+        onDiscard: function () {
+          isEditorDirty = false;
+          editorEl.value = serverFileContent;
+          if (draftHostEl) fdClearDraftRecoveryBanner(draftHostEl);
+        }
+      })
+    : null;
+
   editorEl.addEventListener('input', function () {
     if (activeFileName && activeFileEditable) {
       isEditorDirty = true;
+      if (s02Tracker) {
+        s02Tracker.markDirty(editorEl.value, { skipRemote: !canAutosaveStage02File(activeFileObj) });
+      }
     }
   });
   const failHardBtn = document.getElementById('fd-s02-fail-hard-btn');
@@ -172,14 +269,43 @@ function mountStage02DeliverableWorkbench() {
     if (!fileObj) return false;
     const mid = activeMatterId();
     const name = fileObj.name;
-    if (isEditorDirty && !(options && options.force)) {
-      const discard = window.confirm('You have unsaved edits in "' + activeFileName + '". Discard unsaved changes and open "' + name + '"?');
-      if (!discard) return false;
+    if ((isEditorDirty || (s02Tracker && s02Tracker.isDirty())) && !(options && options.force) && name !== activeFileName) {
+      fdOpenUnsavedModal({
+        title: 'Unsaved edits in ' + activeFileName,
+        message: 'You have unsynced edits in "' + activeFileName + '". Save or discard them before opening "' + name + '"?',
+        onSaveAndSwitch: function () {
+          return saveActiveFile({ isAutosave: false }).then(function (ok) {
+            if (!ok) return false;
+            if (openFile(fileObj, { force: true })) {
+              renderFileList(latestFiles);
+            }
+            return true;
+          });
+        },
+        onDiscardAndSwitch: function () {
+          if (s02Tracker) {
+            s02Tracker.discard();
+          } else {
+            isEditorDirty = false;
+          }
+          if (openFile(fileObj, { force: true })) {
+            renderFileList(latestFiles);
+          }
+        },
+        onCancel: function () {}
+      });
+      return false;
+    }
+    if (s02Tracker) {
+      s02Tracker.cancelTimers();
     }
     const reqId = ++openFileSeq;
     activeFileName = name;
+    activeFileObj = fileObj;
     activeFileEditable = Boolean(fileObj.editable);
     isEditorDirty = false;
+    serverFileContent = '';
+    if (draftHostEl) fdClearDraftRecoveryBanner(draftHostEl);
     editorNameEl.textContent = name + ' (' + (fileObj.bytes / 1024).toFixed(1) + ' KB)';
     dlLink.href = '/api/stage02/file?matter_id=' + encodeURIComponent(mid) + '&name=' + encodeURIComponent(name) + '&download=1';
     dlLink.hidden = false;
@@ -193,6 +319,7 @@ function mountStage02DeliverableWorkbench() {
     if (!fileObj.editable) {
       editorEl.value = 'Binary asset (' + name + ', ' + fileObj.bytes + ' bytes). Use Download to inspect locally.';
       saveBtn.disabled = true;
+      if (s02Tracker) s02Tracker.markClean({ keepDraft: true });
       return true;
     }
     saveBtn.disabled = true;
@@ -201,8 +328,36 @@ function mountStage02DeliverableWorkbench() {
       .then(function (res) {
         if (reqId !== openFileSeq || activeFileName !== name) return;
         if (!res) return;
-        editorEl.value = res.content || '';
-        isEditorDirty = false;
+        const remoteContent = res.content || '';
+        serverFileContent = remoteContent;
+        const draft = typeof readLocalDraft === 'function' ? readLocalDraft(mid, '02', name) : null;
+        if (draft && typeof draft.value === 'string' && isDraftNewerThanServer(draft, fileObj.updated_at) && draft.value !== remoteContent) {
+          editorEl.value = draft.value;
+          isEditorDirty = true;
+          if (s02Tracker) s02Tracker.markDirty(draft.value, { skipRemote: true });
+          if (draftHostEl && typeof fdShowDraftRecoveryBanner === 'function') {
+            fdShowDraftRecoveryBanner(draftHostEl, {
+              updatedAt: draft.updated_at,
+              insertBefore: editorEl,
+              onDiscard: function () {
+                if (s02Tracker) {
+                  s02Tracker.discard();
+                } else {
+                  clearLocalDraft(mid, '02', name);
+                  editorEl.value = remoteContent;
+                  isEditorDirty = false;
+                }
+              }
+            });
+          }
+        } else {
+          if (draft && !isDraftNewerThanServer(draft, fileObj.updated_at)) {
+            clearLocalDraft(mid, '02', name);
+          }
+          editorEl.value = remoteContent;
+          isEditorDirty = false;
+          if (s02Tracker) s02Tracker.markClean({ matterId: mid, target: name });
+        }
         saveBtn.disabled = false;
       })
       .catch(function (err) { console.warn("[flightdeck]", err); });
@@ -418,30 +573,7 @@ function mountStage02DeliverableWorkbench() {
   });
 
   saveBtn.addEventListener('click', function () {
-    if (!activeFileName) return;
-    const savingFile = activeFileName;
-    const savedContent = editorEl.value;
-    saveBtn.disabled = true;
-    apiFetch('/api/stage02/save', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ matter_id: activeMatterId(), name: savingFile, content: savedContent })
-    }).then(function (res) {
-      saveBtn.disabled = false;
-      if (!res.ok) {
-        showToast(formatStage02SaveError(res, 'Save failed'), 'error');
-        return;
-      }
-      const data = res.data || {};
-      if (activeFileName === savingFile && editorEl.value === savedContent) {
-        isEditorDirty = false;
-      }
-      if (savingFile === activeSvgName) {
-        svgImg.src = '/api/stage02/file?matter_id=' + encodeURIComponent(activeMatterId()) + '&name=' + encodeURIComponent(activeSvgName) + '&t=' + Date.now();
-      }
-      renderFileList(data.files || []);
-      showToast('Saved ' + data.saved + ' (' + data.bytes + ' bytes)', 'ok');
-    });
+    saveActiveFile({ isAutosave: false });
   });
 
   const newFileBtn = document.getElementById('fd-s02-new-file');

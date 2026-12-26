@@ -441,7 +441,8 @@ function mountStage01DiscoveryWorkbench() {
       '<summary class="font-mono text-mono-sm text-tertiary cursor-pointer select-none">Live Voice Chat Prompt Snippet (click to expand)</summary>' +
       '<textarea id="fd-voice-prompt-box" rows="5" readonly class="mt-xs w-full p-sm rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface-variant focus:border-primary focus:outline-none"></textarea>' +
     '</details>' +
-    '<div class="flex items-center justify-end gap-xs pt-xs border-t border-outline-variant">' +
+    '<div class="flex items-center justify-between gap-xs pt-xs border-t border-outline-variant">' +
+      '<span id="fd-s01-disc-status" class="fd-save-badge fd-save-badge--saved" role="status" aria-live="polite">Saved</span>' +
       '<button type="button" id="fd-s01-lock-btn" class="inline-flex items-center gap-1 px-md py-xs rounded bg-primary text-on-primary border border-primary font-mono text-mono-sm font-semibold hover:bg-on-primary-container cursor-pointer transition-colors">' +
         '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">lock</span>' +
         '<span>Save &amp; Lock Specs</span>' +
@@ -456,11 +457,69 @@ function mountStage01DiscoveryWorkbench() {
   }
 
   let discoveryDirty = false;
+  let lastServerDiscovery = parseLocalDiscovery(loadState());
+
+  function currentVoicePromptValue() {
+    const vBox = document.getElementById('fd-voice-prompt-box');
+    return (vBox && vBox.value && !vBox.value.startsWith('Click "Generate')) ? vBox.value : (lastServerDiscovery.voice_prompt || '');
+  }
+
+  function currentVoiceNotesValue() {
+    const voiceTa = document.getElementById('fd-voice-textarea');
+    if (voiceTa && typeof voiceTa.value === 'string') return voiceTa.value;
+    return parseLocalDiscovery(loadState()).notes || '';
+  }
+
+  function buildDiscoverySnapshot() {
+    return {
+      questions: collectDiscoveryQuestions(),
+      voice_prompt: currentVoicePromptValue(),
+      notes: currentVoiceNotesValue()
+    };
+  }
+
+  const discTracker = window.fdDirtyRegistry
+    ? window.fdDirtyRegistry.register({
+        id: 'stage01:discovery',
+        label: 'Stage 01 Discovery Answers',
+        stage: '01',
+        target: 'discovery',
+        getBadgeEl: function () { return document.getElementById('fd-s01-disc-status'); },
+        saveNow: function () {
+          const savingMid = activeMatterId();
+          const snapshot = buildDiscoverySnapshot();
+          const snapshotJson = JSON.stringify(snapshot);
+          // Persist draft fields via /api/state without flipping gate 01 to SPECS_LOCKED
+          return syncRemoteState({ discovery_json: snapshot }).then(function (res) {
+            if (!res || !res.ok) return false;
+            lastServerDiscovery = snapshot;
+            const currentJson = JSON.stringify(buildDiscoverySnapshot());
+            if (activeMatterId() === savingMid && currentJson === snapshotJson) {
+              saveLocalOnly({ discovery_json: snapshotJson });
+              clearDiscoveryDirty();
+              discTracker.markClean({ matterId: savingMid, target: 'discovery' });
+              fdClearDraftRecoveryBanner(wrap);
+            }
+            return true;
+          });
+        },
+        onDiscard: function () {
+          clearDiscoveryDirty();
+          fdClearDraftRecoveryBanner(wrap);
+          renderDiscovery(lastServerDiscovery);
+        }
+      })
+    : null;
+
+  window.__fdStage01DiscTracker = discTracker;
 
   wrap.addEventListener('input', function (e) {
     if (e.target && e.target.classList && e.target.classList.contains('fd-disc-answer')) {
       discoveryDirty = true;
       e.target.dataset.dirty = 'true';
+      if (discTracker) {
+        discTracker.markDirty(buildDiscoverySnapshot());
+      }
     }
   });
 
@@ -540,7 +599,20 @@ function mountStage01DiscoveryWorkbench() {
     }
   }
 
-  renderDiscovery();
+  function questionsSignature(qs) {
+    return JSON.stringify((Array.isArray(qs) ? qs : []).map(function (q) {
+      return { id: q.id || '', question: q.question || '', answer: String(q.answer || '').trim() };
+    }));
+  }
+
+  const initialDraft = typeof readLocalDraft === 'function' ? readLocalDraft(activeMatterId(), '01', 'discovery') : null;
+  if (initialDraft && initialDraft.value && Array.isArray(initialDraft.value.questions) && initialDraft.value.questions.length) {
+    renderDiscovery(initialDraft.value);
+    discoveryDirty = true;
+    if (discTracker) discTracker.markDirty(initialDraft.value, { skipRemote: true });
+  } else {
+    renderDiscovery();
+  }
 
   // Hydrate again after /api/state finishes
   const mid = activeMatterId();
@@ -548,10 +620,47 @@ function mountStage01DiscoveryWorkbench() {
     .then(function (r) { return r.ok ? r.json() : null; })
     .then(function (remote) {
       if (!remote || (remote.matter_id && remote.matter_id !== activeMatterId())) return;
+      const curMid = activeMatterId();
       const disc = parseLocalDiscovery(remote);
-      if (disc.questions && disc.questions.length && !hasActiveOrDirtyDiscoveryInput()) {
-        saveLocalOnly({ discovery_json: remote.discovery_json });
-        renderDiscovery(disc);
+      lastServerDiscovery = disc;
+      const draft = typeof readLocalDraft === 'function' ? readLocalDraft(curMid, '01', 'discovery') : null;
+      const hasNewerDraft = Boolean(
+        draft &&
+        draft.value &&
+        Array.isArray(draft.value.questions) &&
+        draft.value.questions.length &&
+        isDraftNewerThanServer(draft, remote.updated_at) &&
+        questionsSignature(draft.value.questions) !== questionsSignature(disc.questions)
+      );
+      if (hasNewerDraft) {
+        renderDiscovery(draft.value);
+        discoveryDirty = true;
+        if (discTracker) discTracker.markDirty(draft.value, { skipRemote: true });
+        if (typeof fdShowDraftRecoveryBanner === 'function') {
+          const listEl = document.getElementById('fd-discovery-list');
+          fdShowDraftRecoveryBanner(wrap, {
+            updatedAt: draft.updated_at,
+            insertBefore: listEl,
+            onDiscard: function () {
+              if (discTracker) {
+                discTracker.discard();
+              } else {
+                clearLocalDraft(curMid, '01', 'discovery');
+                clearDiscoveryDirty();
+                renderDiscovery(disc);
+              }
+            }
+          });
+        }
+      } else {
+        if (draft && !isDraftNewerThanServer(draft, remote.updated_at)) {
+          clearLocalDraft(curMid, '01', 'discovery');
+        }
+        if (disc.questions && disc.questions.length && !hasActiveOrDirtyDiscoveryInput()) {
+          saveLocalOnly({ discovery_json: remote.discovery_json });
+          renderDiscovery(disc);
+          fdClearDraftRecoveryBanner(wrap);
+        }
       }
       if (remote.gates && remote.gates['01'] === 'SPECS_LOCKED') {
         markStage01FactsLocked();
@@ -576,8 +685,11 @@ function mountStage01DiscoveryWorkbench() {
           showToast('Discovery generation failed', 'hold');
           return;
         }
-        const payload = { questions: res.questions, voice_prompt: res.voice_prompt || '', notes: '' };
+        const payload = { questions: res.questions, voice_prompt: res.voice_prompt || '', notes: currentVoiceNotesValue() };
+        lastServerDiscovery = payload;
         clearDiscoveryDirty();
+        if (discTracker) discTracker.markClean();
+        fdClearDraftRecoveryBanner(wrap);
         saveLocalOnly({ discovery_json: JSON.stringify(payload) });
         renderDiscovery(payload);
         const details = document.getElementById('fd-voice-prompt-details');
@@ -602,25 +714,37 @@ function mountStage01DiscoveryWorkbench() {
 
   document.getElementById('fd-s01-lock-btn').addEventListener('click', function () {
     const qs = collectDiscoveryQuestions();
-    const vBox = document.getElementById('fd-voice-prompt-box');
-    const vp = (vBox && !vBox.value.startsWith('Click "Generate')) ? vBox.value : '';
+    const vp = currentVoicePromptValue();
+    const notes = currentVoiceNotesValue();
+    if (discTracker) {
+      discTracker.cancelTimers();
+      discTracker.setStatus('saving');
+    }
     fetch('/api/stage01/lock_specs', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ matter_id: activeMatterId(), questions: qs, voice_prompt: vp })
+      body: JSON.stringify({ matter_id: activeMatterId(), questions: qs, voice_prompt: vp, notes: notes })
     })
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (res) {
-        if (!res) return;
+        if (!res) {
+          if (discTracker) discTracker.setStatus('offline');
+          return;
+        }
+        const lockedPayload = { questions: qs, voice_prompt: vp, notes: notes };
+        lastServerDiscovery = lockedPayload;
         clearDiscoveryDirty();
+        if (discTracker) discTracker.markClean();
+        fdClearDraftRecoveryBanner(wrap);
         saveLocalOnly({
-          discovery_json: JSON.stringify({ questions: qs, voice_prompt: vp, notes: '' }),
+          discovery_json: JSON.stringify(lockedPayload),
           gates: { '01': 'SPECS_LOCKED' }
         });
         markStage01FactsLocked();
         showToast('Locked ' + qs.length + ' discovery specs into SQLite', 'ok');
       })
       .catch(function () {
+        if (discTracker) discTracker.setStatus('offline');
         showToast('Failed to lock specs', 'hold');
       });
   });
