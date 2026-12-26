@@ -8,10 +8,10 @@ function mountPipelineStepper() {
   const nav = document.createElement('nav');
   nav.id = 'fd-pipeline-stepper';
   nav.setAttribute('aria-label', 'Global Pipeline Stepper');
-  nav.className = 'bg-surface-container-low border-b border-outline-variant px-2xl py-xs flex flex-wrap items-center justify-between gap-sm z-20';
+  nav.className = 'bg-surface-container-low border-b border-outline-variant px-3 md:px-2xl py-1 md:py-xs flex flex-nowrap md:flex-wrap items-center justify-between gap-sm z-20';
 
   const left = document.createElement('div');
-  left.className = 'flex items-center gap-xs overflow-x-auto py-0.5';
+  left.className = 'flex items-center gap-xs overflow-x-auto no-scrollbar py-0.5 min-w-0 w-full xl:w-auto';
 
   // Launchpad (/) link
   const homeLink = document.createElement('a');
@@ -174,28 +174,23 @@ function wireHeaderShell() {
   }
 
   applyEntityVisuals(state.entity);
+  const entityNav = document.querySelector('nav[aria-label="Entity switcher"]');
+  if (entityNav && !entityNav.querySelector('.fd-entity-filter-cue')) {
+    const cue = document.createElement('span');
+    cue.className = 'fd-entity-filter-cue hidden xl:inline-flex';
+    cue.innerHTML = '<span class="material-symbols-outlined" style="font-size:14px;" aria-hidden="true">filter_list</span><span>Filter portfolio</span>';
+    entityNav.appendChild(cue);
+  }
   const chips = document.querySelectorAll('nav[aria-label="Entity switcher"] button[data-entity]');
   chips.forEach(function (chip) {
-    chip.addEventListener('click', function () {
-      const entity = chip.dataset.entity;
-      const cur = loadState();
-      const patch = { entity: entity };
-      // If no custom breakdown locked yet, switch quote baseline to the selected entity's rate card
-      if (!cur.quote_breakdown) {
-        const prof = profileForEntity(entity);
-        patch.full_value_usd = prof.fullDefault;
-        patch.overhead_floor_usd = prof.floorDefault;
-        const tier = cur.pricing_tier || 'PARTNER_25';
-        if (tier === 'FULL' || tier === 'FULL_VALUE') patch.quote_usd = prof.fullDefault;
-        else if (tier === 'FF' || tier === 'FF_50') patch.quote_usd = Math.round(prof.fullDefault * 0.5 * 100) / 100;
-        else if (tier === 'OVERHEAD' || tier === 'OVERHEAD_FLOOR') patch.quote_usd = prof.floorDefault;
-        else if (tier === 'PILOT_ZERO') patch.quote_usd = 0;
-        else patch.quote_usd = Math.round(prof.fullDefault * 0.75 * 100) / 100;
+    const entity = chip.dataset.entity;
+    chip.title = 'Filter Matter Portfolio by ' + (ENTITY_DISPLAY[entity] || entity) + ' (does not modify active matter)';
+    chip.addEventListener('click', function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (typeof window.openMatterPortfolioDrawer === 'function') {
+        window.openMatterPortfolioDrawer({ entity: entity, triggerEl: chip });
       }
-      const next = saveState(patch, 'Entity switched to ' + entity);
-      applyEntityVisuals(entity);
-      hydrateDynamicMatterDOM(next);
-      showToast('Entity switched to ' + (ENTITY_DISPLAY[entity] || entity), 'ok');
     });
   });
 
@@ -228,13 +223,14 @@ function wireHeaderShell() {
   }
 
   hydrateDynamicMatterDOM(state);
+  wireResponsiveHeader();
 
   // Fetch authoritative state for the active matter from SQLite WAL
   const queryMid = state.matter_id ? ('?matter_id=' + encodeURIComponent(state.matter_id)) : '';
   fetch('/api/state' + queryMid)
     .then(function (r) { return r.ok ? r.json() : null; })
     .then(function (remote) {
-      if (!remote) return;
+      if (!remote || remote.matter_id !== activeMatterId()) return;
       const merged = saveLocalOnly({
         matter_id: remote.matter_id,
         nickname: remote.nickname || '',
@@ -243,21 +239,198 @@ function wireHeaderShell() {
         isolated: typeof remote.isolated === 'boolean' ? remote.isolated : state.isolated,
         selectedStage: remote.selectedStage || state.selectedStage,
         frozenRelease: Boolean(remote.frozenRelease),
-        pricing_tier: remote.pricing_tier || state.pricing_tier || 'PARTNER_25',
-        full_value_usd: remote.full_value_usd != null ? remote.full_value_usd : state.full_value_usd,
-        overhead_floor_usd: remote.overhead_floor_usd != null ? remote.overhead_floor_usd : state.overhead_floor_usd,
-        quote_usd: remote.quote_usd != null ? remote.quote_usd : state.quote_usd,
+        archived: Boolean(remote.archived),
+        pricing_tier: remote.pricing_tier || undefined,
+        full_value_usd: remote.full_value_usd != null ? remote.full_value_usd : undefined,
+        overhead_floor_usd: remote.overhead_floor_usd != null ? remote.overhead_floor_usd : undefined,
+        quote_usd: remote.quote_usd != null ? remote.quote_usd : undefined,
         quote_breakdown: remote.quote_breakdown || '',
-        discovery_json: remote.discovery_json || state.discovery_json || '',
+        discovery_json: remote.discovery_json || '',
         webhookQueueCount: remote.webhookQueueCount != null ? remote.webhookQueueCount : state.webhookQueueCount,
         gates: remote.gates || {}
       });
       applyEntityVisuals(merged.entity);
       if (classBtn) applyClassificationVisuals(classBtn, merged.isolated);
       hydrateDynamicMatterDOM(merged);
+      if (typeof window.__fdSyncInspectorMeta === 'function') {
+        window.__fdSyncInspectorMeta(merged);
+      }
       renderTriageStatusFromRemote(remote);
     })
     .catch(function (err) { console.warn("[flightdeck]", err); });
+}
+
+function wireResponsiveHeader() {
+  const header = document.querySelector('header');
+  if (!header || header.dataset.fdResponsiveWired) return;
+  header.dataset.fdResponsiveWired = 'true';
+  header.classList.add('fd-responsive-header', 'z-40');
+  header.classList.remove('z-20', 'z-30');
+
+  const directChildren = Array.prototype.slice.call(header.children);
+  const leftGroup = directChildren[0] || null;
+  const entityNav = header.querySelector('nav[aria-label="Entity switcher"]');
+  const rightGroup = directChildren.find(function (el) {
+    return el !== leftGroup && el !== entityNav;
+  }) || null;
+
+  if (!leftGroup) return;
+
+  // Keep desktop groups wrapping cleanly without squashing icons
+  leftGroup.classList.add('min-w-0', 'flex-1', 'md:flex-initial', 'md:flex-wrap');
+  if (entityNav) entityNav.classList.add('flex-wrap');
+  if (rightGroup) rightGroup.classList.add('flex-wrap');
+
+  // Hide verbose brand text & divider below md so mobile shows compact compass mark
+  const brandLockup = leftGroup.querySelector('.fd-brand-lockup') || leftGroup.firstElementChild;
+  if (brandLockup) {
+    brandLockup.classList.add('shrink-0');
+    if (brandLockup.classList.contains('pr-lg')) {
+      brandLockup.classList.remove('pr-lg');
+      brandLockup.classList.add('md:pr-lg');
+    }
+    if (brandLockup.classList.contains('border-r')) {
+      brandLockup.classList.remove('border-r');
+      brandLockup.classList.add('md:border-r');
+    }
+    const brandTextWrap = brandLockup.querySelector('div.flex.flex-col');
+    if (brandTextWrap) {
+      brandTextWrap.classList.add('hidden', 'md:flex');
+    }
+  }
+
+  // Style active matter ID + callsign pill for compact single-row mobile header
+  const matterIdEl = document.getElementById('active-matter-id');
+  const matterPillBox = matterIdEl ? matterIdEl.closest('div') : null;
+  const matterRow = matterPillBox ? matterPillBox.parentElement : null;
+  const matterControls = document.getElementById('fd-matter-controls');
+
+  if (matterPillBox) {
+    const matterLabel = matterPillBox.querySelector('span:first-child');
+    if (matterLabel && matterLabel !== matterIdEl && (matterLabel.textContent || '').trim() === 'MATTER') {
+      matterLabel.classList.add('hidden', 'md:inline');
+    }
+  }
+
+  if (matterRow) {
+    matterRow.classList.add('fd-mobile-matter-pill', 'md:flex-wrap');
+    Array.prototype.slice.call(matterRow.children).forEach(function (child) {
+      if (child.tagName === 'SPAN' && /^v\d+/i.test((child.textContent || '').trim())) {
+        child.classList.add('hidden', 'md:inline-flex');
+      }
+    });
+    const nickBtn = document.getElementById('active-matter-nickname');
+    if (nickBtn && !matterRow.querySelector('.fd-mobile-matter-sep')) {
+      const sepDot = document.createElement('span');
+      sepDot.className = 'fd-mobile-matter-sep md:hidden text-outline-variant text-xs shrink-0';
+      sepDot.setAttribute('aria-hidden', 'true');
+      sepDot.textContent = '·';
+      matterRow.insertBefore(sepDot, nickBtn);
+    }
+  }
+
+  // Create mobile Actions overflow toggle button
+  const actionsBtn = document.createElement('button');
+  actionsBtn.type = 'button';
+  actionsBtn.id = 'fd-header-actions-btn';
+  actionsBtn.className = 'md:hidden inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-surface border border-outline-variant font-label text-label-sm text-on-surface hover:border-primary hover:text-primary transition-colors shrink-0 cursor-pointer';
+  actionsBtn.setAttribute('aria-expanded', 'false');
+  actionsBtn.setAttribute('aria-controls', 'fd-header-actions-popover');
+  actionsBtn.setAttribute('aria-haspopup', 'true');
+  actionsBtn.innerHTML =
+    '<span>Actions</span>' +
+    '<svg class="fd-actions-chevron w-3.5 h-3.5 text-on-surface-variant shrink-0 transition-transform" fill="currentColor" viewBox="0 0 20 20" aria-hidden="true">' +
+      '<path fill-rule="evenodd" clip-rule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z"/>' +
+    '</svg>';
+  header.appendChild(actionsBtn);
+
+  // Create accessible mobile popover panel inside <header>
+  const popover = document.createElement('div');
+  popover.id = 'fd-header-actions-popover';
+  popover.setAttribute('role', 'region');
+  popover.setAttribute('aria-label', 'Header actions and status');
+  popover.hidden = true;
+  popover.className = 'md:hidden rounded-md bg-surface-container border-2 border-primary shadow-xl p-md flex flex-col gap-md';
+
+  const matterSection = document.createElement('div');
+  matterSection.className = 'flex flex-col gap-xs';
+  const matterHeading = document.createElement('span');
+  matterHeading.className = 'font-mono text-mono-sm text-on-surface-variant uppercase tracking-wider';
+  matterHeading.textContent = 'Matter Actions';
+  matterSection.appendChild(matterHeading);
+
+  const entitySection = document.createElement('div');
+  entitySection.className = 'flex flex-col gap-xs pt-sm border-t border-outline-variant';
+  const entityHeading = document.createElement('span');
+  entityHeading.className = 'font-mono text-mono-sm text-on-surface-variant uppercase tracking-wider';
+  entityHeading.textContent = 'Entity Switcher';
+  entitySection.appendChild(entityHeading);
+
+  const statusSection = document.createElement('div');
+  statusSection.className = 'flex flex-col gap-xs pt-sm border-t border-outline-variant';
+  const statusHeading = document.createElement('span');
+  statusHeading.className = 'font-mono text-mono-sm text-on-surface-variant uppercase tracking-wider';
+  statusHeading.textContent = 'Firewall & Queue Status';
+  statusSection.appendChild(statusHeading);
+
+  popover.appendChild(matterSection);
+  popover.appendChild(entitySection);
+  popover.appendChild(statusSection);
+  header.appendChild(popover);
+
+  function setPopoverOpen(open, restoreFocus) {
+    popover.hidden = !open;
+    actionsBtn.setAttribute('aria-expanded', String(open));
+    const chevron = actionsBtn.querySelector('.fd-actions-chevron');
+    if (chevron) chevron.classList.toggle('rotate-180', open);
+    if (!open && restoreFocus) {
+      actionsBtn.focus();
+    }
+  }
+
+  const mobileMq = window.matchMedia('(max-width: 767px)');
+
+  function syncHeaderSlotPlacement(isMobile) {
+    if (isMobile) {
+      if (matterControls) matterSection.appendChild(matterControls);
+      if (entityNav) entitySection.appendChild(entityNav);
+      if (rightGroup) statusSection.appendChild(rightGroup);
+      setPopoverOpen(false, false);
+    } else {
+      setPopoverOpen(false, false);
+      if (matterControls && matterRow) matterRow.appendChild(matterControls);
+      if (entityNav) header.insertBefore(entityNav, actionsBtn);
+      if (rightGroup) header.insertBefore(rightGroup, actionsBtn);
+    }
+  }
+
+  syncHeaderSlotPlacement(mobileMq.matches);
+  if (typeof mobileMq.addEventListener === 'function') {
+    mobileMq.addEventListener('change', function (e) { syncHeaderSlotPlacement(e.matches); });
+  } else if (typeof mobileMq.addListener === 'function') {
+    mobileMq.addListener(function (e) { syncHeaderSlotPlacement(e.matches); });
+  }
+
+  actionsBtn.addEventListener('click', function (e) {
+    e.stopPropagation();
+    setPopoverOpen(popover.hidden, false);
+  });
+
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && !popover.hidden) {
+      e.preventDefault();
+      setPopoverOpen(false, true);
+    }
+  });
+
+  document.addEventListener('click', function (e) {
+    if (popover.hidden) return;
+    const modal = document.getElementById('fd-new-matter-modal');
+    if (popover.contains(e.target) || actionsBtn.contains(e.target) || (modal && modal.contains(e.target))) {
+      return;
+    }
+    setPopoverOpen(false, false);
+  });
 }
 
 function renderStage00Payloads(state) {
@@ -456,6 +629,8 @@ function wireMainFlightDeck() {
     drawerHeader.appendChild(openStageLink);
   }
 
+  mountInspectorEntityMetadata();
+
   function syncActiveStage(stageKey) {
     if (!stageKey || !STAGE_ROUTES[stageKey]) return;
     activeStage = stageKey;
@@ -551,5 +726,172 @@ function wireMainFlightDeck() {
       showToast('Stage ' + activeStage.toUpperCase() + ' placed on HOLD / Risk Flagged', 'hold');
     });
   }
+}
+
+function mountInspectorEntityMetadata() {
+  const inspectorAside = document.querySelector('aside[aria-label="Stage Inspector Drawer"]');
+  if (!inspectorAside || document.getElementById('fd-inspector-entity-meta')) return;
+  const warningBanner = document.getElementById('drawer-warning-banner');
+  const anchor = warningBanner || inspectorAside.querySelector('div > div');
+  if (!anchor) return;
+
+  const box = document.createElement('section');
+  box.id = 'fd-inspector-entity-meta';
+  box.setAttribute('aria-label', 'Active Matter Metadata and Entity Reassignment');
+  box.className = 'fd-inspector-meta';
+
+  const topRow = document.createElement('div');
+  topRow.className = 'flex items-center justify-between gap-xs';
+  const heading = document.createElement('span');
+  heading.className = 'font-mono text-mono-sm text-tertiary';
+  heading.textContent = 'MATTER METADATA // ENTITY REASSIGNMENT';
+  const archiveBtn = document.createElement('button');
+  archiveBtn.type = 'button';
+  archiveBtn.id = 'fd-inspector-archive-btn';
+  archiveBtn.className = 'px-xs py-0.5 rounded border border-outline-variant bg-surface-container font-mono text-mono-sm text-on-surface-variant hover:border-primary hover:text-primary cursor-pointer';
+  topRow.appendChild(heading);
+  topRow.appendChild(archiveBtn);
+
+  const controlsRow = document.createElement('div');
+  controlsRow.className = 'flex items-center gap-xs';
+  const select = document.createElement('select');
+  select.id = 'fd-inspector-entity-select';
+  select.setAttribute('aria-label', 'Reassign matter operating entity');
+  select.className = 'flex-1 px-sm py-xs rounded bg-surface-container border border-outline-variant font-mono text-mono-sm text-on-surface focus:border-primary focus:outline-none';
+  [
+    ['SpatialOps', 'SpatialOps, LLC'],
+    ['SLCreations', 'SLCreations'],
+    ['Defiant Fungi', 'Defiant Fungi (DBA)'],
+    ['FieldIT', 'FieldIT'],
+    ['FieldIT-WhiteLabel', 'FieldIT (White-Label)']
+  ].forEach(function (pair) {
+    const opt = document.createElement('option');
+    opt.value = pair[0];
+    opt.textContent = pair[1];
+    select.appendChild(opt);
+  });
+
+  const applyBtn = document.createElement('button');
+  applyBtn.type = 'button';
+  applyBtn.id = 'fd-inspector-entity-apply';
+  applyBtn.className = 'px-sm py-xs rounded bg-surface-container border border-outline-variant font-mono text-mono-sm text-primary hover:border-primary cursor-pointer shrink-0';
+  applyBtn.textContent = 'Reassign';
+
+  controlsRow.appendChild(select);
+  controlsRow.appendChild(applyBtn);
+
+  const confirmBox = document.createElement('div');
+  confirmBox.id = 'fd-inspector-entity-confirm';
+  confirmBox.hidden = true;
+  confirmBox.className = 'fd-inspector-meta-confirm';
+
+  const confirmMsg = document.createElement('div');
+  confirmMsg.id = 'fd-inspector-entity-confirm-msg';
+  const confirmActions = document.createElement('div');
+  confirmActions.className = 'flex items-center justify-end gap-xs';
+
+  const cancelConfirmBtn = document.createElement('button');
+  cancelConfirmBtn.type = 'button';
+  cancelConfirmBtn.id = 'fd-inspector-entity-cancel';
+  cancelConfirmBtn.className = 'px-sm py-xs rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface-variant hover:border-outline cursor-pointer';
+  cancelConfirmBtn.textContent = 'Cancel';
+
+  const okConfirmBtn = document.createElement('button');
+  okConfirmBtn.type = 'button';
+  okConfirmBtn.id = 'fd-inspector-entity-confirm-btn';
+  okConfirmBtn.className = 'px-sm py-xs rounded bg-secondary text-on-secondary border border-secondary font-mono text-mono-sm font-semibold cursor-pointer';
+  okConfirmBtn.textContent = 'Confirm Reassignment';
+
+  confirmActions.appendChild(cancelConfirmBtn);
+  confirmActions.appendChild(okConfirmBtn);
+  confirmBox.appendChild(confirmMsg);
+  confirmBox.appendChild(confirmActions);
+
+  box.appendChild(topRow);
+  box.appendChild(controlsRow);
+  box.appendChild(confirmBox);
+  anchor.insertAdjacentElement('afterend', box);
+
+  let pendingEntity = null;
+
+  function computeEntityPatch(cur, newEntity) {
+    const patch = { entity: newEntity };
+    let rateCardChanges = false;
+    let oldQuote = Number(cur.quote_usd || 0);
+    let newQuote = oldQuote;
+    if (!cur.quote_breakdown) {
+      const oldProf = profileForEntity(cur.entity || 'SpatialOps');
+      const newProf = profileForEntity(newEntity);
+      patch.full_value_usd = newProf.fullDefault;
+      patch.overhead_floor_usd = newProf.floorDefault;
+      const tier = cur.pricing_tier || 'PARTNER_25';
+      if (tier === 'FULL' || tier === 'FULL_VALUE') newQuote = newProf.fullDefault;
+      else if (tier === 'FF' || tier === 'FF_50') newQuote = Math.round(newProf.fullDefault * 0.5 * 100) / 100;
+      else if (tier === 'OVERHEAD' || tier === 'OVERHEAD_FLOOR') newQuote = newProf.floorDefault;
+      else if (tier === 'PILOT_ZERO') newQuote = 0;
+      else newQuote = Math.round(newProf.fullDefault * 0.75 * 100) / 100;
+      patch.quote_usd = newQuote;
+      rateCardChanges = (oldProf.fullDefault !== newProf.fullDefault || oldProf.floorDefault !== newProf.floorDefault);
+    }
+    return { patch: patch, rateCardChanges: rateCardChanges, oldQuote: oldQuote, newQuote: newQuote };
+  }
+
+  function syncMeta(state) {
+    const s = state || loadState();
+    select.value = s.entity || 'SpatialOps';
+    archiveBtn.textContent = s.archived ? 'Unarchive' : 'Archive';
+    archiveBtn.title = s.archived ? 'Restore archived matter to active portfolio' : 'Archive this matter (hidden by default in portfolio)';
+    confirmBox.hidden = true;
+    pendingEntity = null;
+  }
+
+  window.__fdSyncInspectorMeta = syncMeta;
+  syncMeta(loadState());
+
+  applyBtn.addEventListener('click', function () {
+    const cur = loadState();
+    const targetEntity = select.value;
+    if (!targetEntity || targetEntity === (cur.entity || 'SpatialOps')) {
+      showToast('Matter is already assigned to ' + (ENTITY_DISPLAY[targetEntity] || targetEntity), 'ok');
+      return;
+    }
+    const plan = computeEntityPatch(cur, targetEntity);
+    pendingEntity = targetEntity;
+    if (plan.rateCardChanges) {
+      confirmMsg.textContent =
+        'Reassign ' + cur.matter_id + ' from ' + (cur.entity || 'SpatialOps') + ' to ' + targetEntity +
+        '? Rate-card defaults will update quote from ' + fmtUsd(plan.oldQuote, 2) + ' to ' + fmtUsd(plan.newQuote, 2) + '.';
+    } else {
+      confirmMsg.textContent =
+        'Reassign ' + cur.matter_id + ' from ' + (cur.entity || 'SpatialOps') + ' to ' + targetEntity + '?';
+    }
+    confirmBox.hidden = false;
+  });
+
+  cancelConfirmBtn.addEventListener('click', function () {
+    syncMeta(loadState());
+  });
+
+  okConfirmBtn.addEventListener('click', function () {
+    if (!pendingEntity) return;
+    const cur = loadState();
+    const plan = computeEntityPatch(cur, pendingEntity);
+    const next = saveState(plan.patch, 'Entity reassigned to ' + pendingEntity);
+    applyEntityVisuals(pendingEntity);
+    hydrateDynamicMatterDOM(next);
+    syncMeta(next);
+    showToast('Matter reassigned to ' + (ENTITY_DISPLAY[pendingEntity] || pendingEntity), 'ok');
+  });
+
+  archiveBtn.addEventListener('click', function () {
+    const cur = loadState();
+    const nextArchived = !Boolean(cur.archived);
+    const next = saveState(
+      { archived: nextArchived },
+      nextArchived ? 'Matter archived' : 'Matter restored from archive'
+    );
+    syncMeta(next);
+    showToast(nextArchived ? 'Matter archived (use Show Archived to view)' : 'Matter restored to active portfolio', nextArchived ? 'hold' : 'ok');
+  });
 }
 

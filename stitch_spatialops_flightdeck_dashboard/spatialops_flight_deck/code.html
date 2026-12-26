@@ -97,7 +97,7 @@
     </header>
 
     <!-- MAIN WORKSPACE: PIPELINE RAIL + RIGHT INSPECTOR DRAWER -->
-    <div class="flex-1 grid grid-cols-1 xl:grid-cols-[1fr_400px] items-stretch">
+    <div class="flex-1 grid grid-cols-1 xl:grid-cols-[1fr_440px] items-stretch">
 
       <!-- LEFT: MAIN PIPELINE RAIL -->
       <main id="main-content" tabindex="-1" class="p-2xl flex flex-col gap-2xl overflow-x-auto">
@@ -378,18 +378,18 @@
           </div>
 
           <!-- Tabbed Body -->
-          <div data-component-id="tabs-horizontal" data-component-type="tabs" data-component-variant="horizontal" class="p-xl flex flex-col gap-lg">
-            <div role="tablist" aria-label="Inspector sections" class="flex items-center border-b border-outline-variant gap-xs overflow-x-auto">
-              <button type="button" role="tab" data-tab="checklist" aria-selected="true" class="drawer-tab px-sm py-sm border-b-2 border-primary text-primary font-label text-label-sm whitespace-nowrap transition-colors duration-state-change ease-state-change">
+          <div data-component-id="tabs-horizontal" data-component-type="tabs" data-component-variant="horizontal" class="p-lg flex flex-col gap-lg">
+            <div role="tablist" aria-label="Inspector sections" class="flex items-center border-b border-outline-variant gap-xs overflow-x-auto no-scrollbar">
+              <button type="button" role="tab" data-tab="checklist" aria-selected="true" class="drawer-tab px-xs py-sm border-b-2 border-primary text-primary font-label text-label-sm whitespace-nowrap shrink-0 transition-colors duration-state-change ease-state-change">
                 <span data-design-text-token="label-sm">Checklist</span>
               </button>
-              <button type="button" role="tab" data-tab="json" aria-selected="false" class="drawer-tab px-sm py-sm border-b-2 border-transparent text-on-surface-variant hover:text-on-surface font-label text-label-sm whitespace-nowrap transition-colors duration-state-change ease-state-change">
+              <button type="button" role="tab" data-tab="json" aria-selected="false" class="drawer-tab px-xs py-sm border-b-2 border-transparent text-on-surface-variant hover:text-on-surface font-label text-label-sm whitespace-nowrap shrink-0 transition-colors duration-state-change ease-state-change">
                 <span data-design-text-token="label-sm">Locked Facts / JSON</span>
               </button>
-              <button type="button" role="tab" data-tab="artifacts" aria-selected="false" class="drawer-tab px-sm py-sm border-b-2 border-transparent text-on-surface-variant hover:text-on-surface font-label text-label-sm whitespace-nowrap transition-colors duration-state-change ease-state-change">
+              <button type="button" role="tab" data-tab="artifacts" aria-selected="false" class="drawer-tab px-xs py-sm border-b-2 border-transparent text-on-surface-variant hover:text-on-surface font-label text-label-sm whitespace-nowrap shrink-0 transition-colors duration-state-change ease-state-change">
                 <span data-design-text-token="label-sm">Artifacts &amp; Parity</span>
               </button>
-              <button type="button" role="tab" data-tab="logs" aria-selected="false" class="drawer-tab px-sm py-sm border-b-2 border-transparent text-on-surface-variant hover:text-on-surface font-label text-label-sm whitespace-nowrap transition-colors duration-state-change ease-state-change">
+              <button type="button" role="tab" data-tab="logs" aria-selected="false" class="drawer-tab px-xs py-sm border-b-2 border-transparent text-on-surface-variant hover:text-on-surface font-label text-label-sm whitespace-nowrap shrink-0 transition-colors duration-state-change ease-state-change">
                 <span data-design-text-token="label-sm">Gate Logs</span>
               </button>
             </div>
@@ -515,19 +515,7 @@
       });
     });
 
-    document.querySelectorAll('.entity-chip').forEach(chip => {
-      chip.addEventListener('click', () => {
-        document.querySelectorAll('.entity-chip').forEach(c => {
-          c.setAttribute('aria-pressed', 'false');
-          c.classList.remove('bg-primary-container', 'text-on-primary-container', 'border-primary');
-          c.classList.add('bg-surface', 'text-on-surface-variant', 'border-outline-variant');
-        });
-        chip.setAttribute('aria-pressed', 'true');
-        chip.classList.add('bg-primary-container', 'text-on-primary-container', 'border-primary');
-        chip.classList.remove('bg-surface', 'text-on-surface-variant', 'border-outline-variant');
-        document.getElementById('active-entity-readout').textContent = chip.dataset.entity;
-      });
-    });
+    // Top entity switcher clicks are handled by flightdeck-shell.js to filter the Matter Portfolio Drawer without mutating active matter state.
 
     document.getElementById('classification-toggle').addEventListener('click', function () {
       const isIsolated = this.dataset.isolated === 'true';

@@ -20,10 +20,13 @@
 #let brand_font_heading = sys.inputs.at("brand_font_heading", default: "Space Grotesk")
 #let brand_font_body = sys.inputs.at("brand_font_body", default: "Inter")
 #let brand_font_mono = sys.inputs.at("brand_font_mono", default: "JetBrains Mono")
+#let brand_font_caption = sys.inputs.at("brand_font_caption", default: "Inter")
 
 #let heading_stack = (brand_font_heading, "Space Grotesk", "Inter", "DejaVu Sans", "Libertinus Serif")
 #let body_stack = (brand_font_body, "Inter", "DejaVu Sans", "Libertinus Serif")
 #let mono_stack = (brand_font_mono, "JetBrains Mono", "DejaVu Sans Mono")
+#let caption_stack = (brand_font_caption, "Inter", "DejaVu Sans", "Libertinus Serif")
+#let caption_style = if brand_font_caption == "Lora" { "italic" } else { "normal" }
 
 #let border_subtle = rgb("#CBD5E1")
 #let surface_light = rgb("#F8FAFC")
@@ -151,7 +154,7 @@
         #v(5pt)
         #text(font: body_stack, size: 11.5pt, weight: "semibold", fill: brand_masthead_text)[#title]
         #if subtitle != "" [
-          #text(font: body_stack, size: 9.5pt, fill: brand_muted)[ — #subtitle]
+          #text(font: caption_stack, style: caption_style, size: 9.5pt, fill: brand_muted)[ — #subtitle]
         ]
       ],
     )
@@ -213,7 +216,7 @@
         #text(font: body_stack, size: 13pt, weight: "bold", fill: val_color)[#c.value]
         #if note != "" [
           #v(1.5pt)
-          #text(font: body_stack, size: 7pt, fill: text_secondary)[#note]
+          #text(font: caption_stack, style: caption_style, size: 7pt, fill: text_secondary)[#note]
         ]
       ]
     }),

@@ -140,13 +140,13 @@ def test_index_html_has_h1_and_safe_recent_matters_dom_rendering() -> None:
 def test_matter_switcher_dropdown_uses_responsive_viewport_width() -> None:
     js = ACTIONS_JS.read_text(encoding="utf-8")
     match = re.search(
-        r"dropdown\.id\s*=\s*['\"]fd-matter-dropdown['\"].*?dropdown\.className\s*=\s*['\"]([^'\"]+)['\"]",
+        r"drawer\.id\s*=\s*['\"]fd-matter-portfolio-drawer['\"].*?drawer\.className\s*=\s*['\"]([^'\"]+)['\"]",
         js,
         re.DOTALL,
     )
-    assert match is not None, "Could not locate fd-matter-dropdown className assignment"
+    assert match is not None, "Could not locate fd-matter-portfolio-drawer className assignment"
     class_list = match.group(1).split()
-    assert "w-[min(20rem,calc(100vw-2rem))]" in class_list
+    assert "w-[min(760px,100vw)]" in class_list
     assert "w-80" not in class_list
 
 
@@ -281,5 +281,7 @@ def test_flight_deck_stage_cards_use_native_title_buttons() -> None:
     shell_js = (DASHBOARD_DIR / "assets" / "flightdeck-shell.js").read_text(encoding="utf-8")
     assert "trigger.setAttribute('aria-pressed'" in shell_js
     assert "link.setAttribute('aria-labelledby'" in shell_js
-    assert "e.stopPropagation()" not in shell_js
+    wire_fn_match = re.search(r"function wireMainFlightDeck\(\)\s*\{.*?\n\}", shell_js, re.DOTALL)
+    assert wire_fn_match is not None, "Could not locate wireMainFlightDeck() in flightdeck-shell.js"
+    assert "e.stopPropagation()" not in wire_fn_match.group(0)
 
