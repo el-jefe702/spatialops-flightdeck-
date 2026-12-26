@@ -452,15 +452,76 @@ function wireMatterSwitcher() {
   newBtn.className = 'inline-flex items-center gap-xs px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary font-mono text-mono-sm hover:bg-primary hover:text-on-primary cursor-pointer transition-colors duration-state-change ease-state-change';
   newBtn.innerHTML = '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">add</span><span>New</span>';
 
+  const moreWrap = document.createElement('div');
+  moreWrap.id = 'fd-more-menu-wrap';
+  moreWrap.className = 'fd-overflow-wrap';
+
+  const moreBtn = document.createElement('button');
+  moreBtn.type = 'button';
+  moreBtn.id = 'fd-more-menu-btn';
+  moreBtn.className = 'fd-overflow-trigger';
+  moreBtn.setAttribute('aria-haspopup', 'menu');
+  moreBtn.setAttribute('aria-expanded', 'false');
+  moreBtn.setAttribute('aria-controls', 'fd-more-menu');
+  moreBtn.innerHTML = '<span>More</span><span aria-hidden="true">▾</span>';
+
+  const moreMenu = document.createElement('div');
+  moreMenu.id = 'fd-more-menu';
+  moreMenu.className = 'fd-overflow-menu';
+  moreMenu.setAttribute('role', 'menu');
+  moreMenu.hidden = true;
+
+  const hudLink = document.createElement('a');
+  hudLink.href = '/api/esp32/hud';
+  hudLink.target = '_blank';
+  hudLink.rel = 'noopener';
+  hudLink.className = 'fd-overflow-item';
+  hudLink.setAttribute('role', 'menuitem');
+  hudLink.title = 'Compact JSON telemetry endpoint for ESP32-P4 HUD';
+  hudLink.innerHTML = '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">developer_board</span><span>ESP32-P4 HUD</span>';
+
   const removeBtn = document.createElement('button');
   removeBtn.type = 'button';
   removeBtn.id = 'fd-remove-matter-btn';
-  removeBtn.className = 'inline-flex items-center gap-xs px-sm py-xs rounded bg-surface text-error border border-outline-variant font-mono text-mono-sm hover:border-error cursor-pointer transition-colors duration-state-change ease-state-change';
-  removeBtn.innerHTML = '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">delete</span><span>Remove</span>';
+  removeBtn.className = 'fd-overflow-item fd-overflow-item-danger';
+  removeBtn.setAttribute('role', 'menuitem');
+  removeBtn.innerHTML = '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">delete</span><span>Remove Matter</span>';
+
+  moreMenu.appendChild(hudLink);
+  moreMenu.appendChild(removeBtn);
+  moreWrap.appendChild(moreBtn);
+  moreWrap.appendChild(moreMenu);
+
+  function setMoreMenuOpen(open) {
+    moreMenu.hidden = !open;
+    moreBtn.setAttribute('aria-expanded', String(open));
+  }
+
+  moreBtn.addEventListener('click', function (e) {
+    e.stopPropagation();
+    setMoreMenuOpen(moreMenu.hidden);
+  });
+
+  hudLink.addEventListener('click', function () {
+    setMoreMenuOpen(false);
+  });
+
+  document.addEventListener('click', function (e) {
+    if (!moreMenu.hidden && !moreWrap.contains(e.target)) {
+      setMoreMenuOpen(false);
+    }
+  });
+
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && !moreMenu.hidden) {
+      setMoreMenuOpen(false);
+      moreBtn.focus();
+    }
+  });
 
   wrap.appendChild(listBtn);
   wrap.appendChild(newBtn);
-  wrap.appendChild(removeBtn);
+  wrap.appendChild(moreWrap);
   pillBox.parentElement.appendChild(wrap);
 
   function switchMatter(matter, forceStage00) {
@@ -827,6 +888,7 @@ function wireMatterSwitcher() {
   window.closeMatterPortfolioDrawer = closePortfolioDrawer;
 
   removeBtn.addEventListener('click', function () {
+    setMoreMenuOpen(false);
     const currentId = activeMatterId();
     const currentName = (loadState().nickname || currentId);
     if (!window.confirm('Remove matter "' + currentName + '" (' + currentId + ')? Its database record and linked records will be deleted; generated files will remain.')) return;
@@ -971,7 +1033,7 @@ function wireMatterSwitcher() {
       modal.id = 'fd-new-matter-modal';
       modal.className = 'fixed inset-0 z-50 bg-surface/85 flex items-center justify-center p-lg';
       modal.innerHTML =
-        '<div class="w-full max-w-md rounded-md bg-surface-container border-2 border-primary p-xl flex flex-col gap-lg shadow-2xl">' +
+        '<div class="w-full max-w-md rounded-md bg-surface-container border-2 border-primary p-xl flex flex-col gap-lg">' +
           '<div class="flex items-center justify-between pb-sm border-b border-outline-variant">' +
             '<h2 class="font-headline text-headline-md text-on-surface">Initialize New Matter → Stage 00</h2>' +
             '<button type="button" id="fd-modal-close" class="text-on-surface-variant hover:text-primary cursor-pointer"><span class="material-symbols-outlined">close</span></button>' +

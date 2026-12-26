@@ -18,7 +18,7 @@ function mountStage02DeliverableWorkbench() {
           '<span class="material-symbols-outlined text-primary text-title-md" aria-hidden="true">handyman</span>' +
           '<h2 class="font-headline text-headline-md text-on-surface">Real Deliverable &amp; CAD Workbench</h2>' +
         '</div>' +
-        '<span id="fd-s02-host-path" class="font-mono text-mono-sm text-tertiary">C:\\spatialops-flightdeck\\data\\…</span>' +
+        '<span id="fd-s02-host-path" class="font-mono text-mono-sm text-tertiary">Matter workspace folder</span>' +
       '</div>' +
       '<div class="flex flex-wrap items-center gap-xs">' +
         '<button type="button" id="fd-s02-gen-all" class="inline-flex items-center gap-1 px-md py-xs rounded bg-primary text-on-primary border border-primary font-mono text-mono-sm font-semibold hover:bg-on-primary-container cursor-pointer transition-colors">' +
@@ -370,7 +370,7 @@ function mountStage02DeliverableWorkbench() {
           return;
         }
         const data = res.data || {};
-        if (hostPathEl && data.host_folder) hostPathEl.textContent = data.host_folder;
+        if (hostPathEl) hostPathEl.textContent = 'Matter workspace: ' + (data.matter_id || activeMatterId());
         const files = data.files || [];
         renderFileList(files);
         if (autoOpenName) {
@@ -501,7 +501,7 @@ function mountStage02DeliverableWorkbench() {
       'Co-build deliverables for SpatialOps Flightdeck matter ' + activeMatterId() +
       (s.nickname ? (' ("' + s.nickname + '")') : '') +
       ' [' + (s.entity || 'SpatialOps') + '].\n' +
-      'Drop final files directly into: ' + (hostPathEl ? hostPathEl.textContent : 'C:\\spatialops-flightdeck\\data\\') + '\n' +
+      'Drop final files directly into: ' + (hostPathEl ? hostPathEl.textContent : 'Matter workspace folder') + '\n' +
       'Scope Brief: ' + (s.intake_summary || 'See Stage 00/01') + '\n' +
       (qLines ? ('Locked Specs:\n' + qLines + '\n') : '') +
       'Targets: Spec (.md), BOM (.csv), parametric OpenSCAD (.scad) / laser SVG/DXF / STL.';

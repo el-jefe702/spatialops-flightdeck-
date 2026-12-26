@@ -320,7 +320,7 @@ function showToast(message, tone) {
   } else if (tone === 'hold') {
     borderClass = 'border-secondary bg-secondary-container text-on-secondary-container';
   }
-  host.className = 'fixed bottom-5 right-5 z-50 px-md py-sm rounded border-2 font-mono text-mono-sm shadow-lg transition-opacity duration-150 max-w-md ' + borderClass;
+  host.className = 'fixed bottom-5 right-5 z-50 px-md py-sm rounded border-2 font-mono text-mono-sm transition-opacity duration-150 max-w-md ' + borderClass;
   host.textContent = message;
   host.hidden = false;
   clearTimeout(host._timer);

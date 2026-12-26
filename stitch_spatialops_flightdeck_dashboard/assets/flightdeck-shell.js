@@ -17,7 +17,7 @@ function mountPipelineStepper() {
   const homeLink = document.createElement('a');
   homeLink.href = STAGE_ROUTES.landing;
   homeLink.className = 'inline-flex items-center gap-1 px-sm py-0.5 rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface-variant hover:border-primary hover:text-primary transition-colors shrink-0';
-  homeLink.title = 'Return to Animated Flightdeck Launchpad (Alt+H)';
+  homeLink.title = 'Return to Flightdeck Launchpad (Alt+H)';
   homeLink.innerHTML = '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">home</span><span>Launchpad</span>';
   left.appendChild(homeLink);
 
@@ -59,16 +59,7 @@ function mountPipelineStepper() {
     left.appendChild(a);
   });
 
-  const right = document.createElement('div');
-  right.className = 'hidden xl:flex items-center gap-sm font-mono text-mono-sm text-on-surface-variant';
-  right.innerHTML =
-    '<a href="/api/esp32/hud" target="_blank" rel="noopener" class="inline-flex items-center gap-1 px-sm py-0.5 rounded bg-surface border border-outline-variant text-tertiary hover:border-primary transition-colors" title="Compact JSON telemetry endpoint for ESP32-P4 MIPI-DSI HUD">' +
-      '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">developer_board</span>' +
-      '<span>ESP32-P4 HUD</span>' +
-    '</a>';
-
   nav.appendChild(left);
-  nav.appendChild(right);
   header.insertAdjacentElement('afterend', nav);
 
   refreshStepperVisuals(loadState());
@@ -84,9 +75,17 @@ function refreshStepperVisuals(state) {
   const currentView = detectCurrentViewKey();
   const gates = (state && state.gates) || {};
 
+  const railPill = stepper.querySelector('[data-step-key="rail"]');
+  if (railPill) {
+    railPill.className = 'inline-flex items-center gap-1 px-sm py-0.5 rounded border font-mono text-mono-sm transition-colors shrink-0 ' +
+      (currentView === 'rail'
+        ? 'bg-primary-container border-primary text-on-primary-container font-semibold'
+        : 'bg-surface border-outline-variant text-on-surface-variant hover:border-primary hover:text-primary');
+  }
+
   stepper.querySelectorAll('.fd-step-pill').forEach(function (pill) {
     const key = pill.dataset.stepKey;
-    const isCurrent = currentView === key || (currentView === 'rail' && state && state.selectedStage === key);
+    const isCurrent = currentView === key;
     const verdict = (gates[key] || '').toUpperCase();
     const dot = pill.querySelector('.fd-step-dot');
 
@@ -151,7 +150,10 @@ function wireHeaderShell() {
     if (brandContainer && !brandContainer.dataset.wiredBrand) {
       brandContainer.dataset.wiredBrand = 'true';
       brandContainer.classList.add('cursor-pointer', 'fd-brand-lockup');
-      brandContainer.title = 'Click for Pipeline Rail · Double-click for Flightdeck Launchpad (/)';
+      const isOnRail = window.location.pathname.includes('spatialops_flight_deck');
+      brandContainer.title = isOnRail
+        ? 'Return to Flightdeck Launchpad'
+        : 'Open 6-Stage Pipeline Rail';
       const emblem = document.createElement('img');
       emblem.src = '/assets/brand/spatialops-compass-icon.png';
       emblem.alt = 'SpatialOps, LLC';
@@ -350,7 +352,7 @@ function wireResponsiveHeader() {
   popover.setAttribute('role', 'region');
   popover.setAttribute('aria-label', 'Header actions and status');
   popover.hidden = true;
-  popover.className = 'md:hidden rounded-md bg-surface-container border-2 border-primary shadow-xl p-md flex flex-col gap-md';
+  popover.className = 'md:hidden rounded-md bg-surface-container border-2 border-primary p-md flex flex-col gap-md';
 
   const matterSection = document.createElement('div');
   matterSection.className = 'flex flex-col gap-xs';
