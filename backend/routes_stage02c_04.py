@@ -198,7 +198,8 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 "]\n"
             )
 
-        cur_files = list_matter_files(mid)
+        self_generated = {os.path.basename(typ_path), os.path.basename(pdf_path)}
+        cur_files = [fi for fi in list_matter_files(mid) if fi.get("name") not in self_generated]
         manifest_block = '\n#section_bar("04", "Produced Project Files & CAD Artifacts")\n'
         if cur_files:
             f_rows = ",\n    ".join(
@@ -217,7 +218,12 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             manifest_block += "#callout_box(\"ARTIFACTS\", \"No additional workspace files attached yet.\")\n"
 
         theme_import = branding.typst_template_import_path()
-        ts_now = db.utc_now()
+        ts_override = body.get("creation_timestamp")
+        if ts_override is None or (isinstance(ts_override, str) and not ts_override.strip()):
+            ts_override = body.get("build_timestamp")
+        build_ts_iso, build_ts_epoch = branding.resolve_build_timestamp(
+            state.get("created_at"), override=ts_override
+        )
         typ_source = (
             f'#import "{theme_import}": *\n'
             f'#show: brand_page_setup.with(doc_code: {typst_str(f"{mid} DELIVERABLE")}, classification: {typst_str(classification)}, rev: {typst_str(rev)})\n\n'
@@ -228,7 +234,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             f'  matter_id: {typst_str(mid)},\n'
             f'  rev: {typst_str(rev)},\n'
             f'  classification: {typst_str(classification)},\n'
-            f'  timestamp: {typst_str(ts_now)},\n'
+            f'  timestamp: {typst_str(build_ts_iso)},\n'
             f')\n\n'
             f'{kpi_block}\n{qa_block}\n{spec_block}\n{bom_block}\n{manifest_block}\n'
         )
@@ -289,7 +295,13 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
 
         try:
             ver = subprocess.check_output(["typst", "--version"], text=True).strip()
-            cmd = branding.typst_compile_cmd(typ_path, pdf_path, brand_key_in, white_label=white_label)
+            cmd = branding.typst_compile_cmd(
+                typ_path,
+                pdf_path,
+                brand_key_in,
+                white_label=white_label,
+                creation_timestamp=build_ts_epoch,
+            )
             subprocess.check_call(cmd)
             copied_pdf = safe_join(mdir, os.path.basename(pdf_path))
             shutil.copy2(pdf_path, copied_pdf)
@@ -372,7 +384,13 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         issuer = brand["issuer_line"]
         display_name = brand["display_name"]
         project_line = f"{nick} ({mid})" if nick else mid
-        ts_now = db.utc_now()
+        ts_override = body.get("creation_timestamp")
+        if ts_override is None or (isinstance(ts_override, str) and not ts_override.strip()):
+            ts_override = body.get("build_timestamp")
+        build_ts_iso, build_ts_epoch = branding.resolve_build_timestamp(
+            state.get("created_at"), override=ts_override
+        )
+        staged_at_now = db.utc_now()
 
         # Read BOM CSV if produced so invoice itemizes actual line items
         mdir = matter_dir(mid)
@@ -412,7 +430,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             f'  matter_id: {typst_str(mid)},\n'
             f'  rev: {typst_str(rev)},\n'
             f'  classification: {typst_str(classification)},\n'
-            f'  timestamp: {typst_str(ts_now)},\n'
+            f'  timestamp: {typst_str(build_ts_iso)},\n'
             f')\n\n'
             '#grid(columns: (1fr, 1fr), gutter: 10pt,\n'
             f'  callout_box("ISSUED BY", {typst_str(issuer)}),\n'
@@ -432,7 +450,13 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             f.write(inv_typ)
 
         try:
-            cmd = branding.typst_compile_cmd(typ_path, pdf_path, brand_key_in, white_label=white_label)
+            cmd = branding.typst_compile_cmd(
+                typ_path,
+                pdf_path,
+                brand_key_in,
+                white_label=white_label,
+                creation_timestamp=build_ts_epoch,
+            )
             subprocess.check_call(cmd)
             pdf_bytes = os.path.getsize(pdf_path)
         except Exception as e:
@@ -456,7 +480,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             ),
             "attachment": f"{inv_name}.pdf",
             "attachment_bytes": pdf_bytes,
-            "staged_at": ts_now,
+            "staged_at": staged_at_now,
         }
         with open(draft_path, "w", encoding="utf-8") as f:
             json.dump(draft_payload, f, indent=2)

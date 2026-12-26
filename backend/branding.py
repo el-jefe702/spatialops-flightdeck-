@@ -6,10 +6,15 @@ FieldIT-WhiteLabel) to locked brand JSON specs and Typst CLI arguments.
 """
 from __future__ import annotations
 
+import datetime as dt
 import json
+import logging
 import os
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
+
+_LOGGER = logging.getLogger(__name__)
+_EPOCH_ZERO_ISO = "1970-01-01T00:00:00Z"
 
 _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 _PROJECT_ROOT = os.environ.get("FLIGHTDECK_ROOT", os.path.dirname(_SCRIPT_DIR))
@@ -200,15 +205,75 @@ def typst_brand_args(entity: str, white_label: bool = False) -> List[str]:
     ]
 
 
+def resolve_build_timestamp(
+    created_at: Optional[Any], override: Optional[Any] = None
+) -> Tuple[str, int]:
+    """Resolve a deterministic (ISO-8601 UTC string, Unix epoch seconds) build timestamp.
+
+    Uses ``override`` when provided and non-empty, otherwise ``created_at``.
+    Falls back to Unix epoch 0 (``1970-01-01T00:00:00Z``) with a logged warning
+    only when the timestamp is missing or malformed.
+    """
+    raw: Any = override
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        raw = created_at
+
+    if raw is None or isinstance(raw, bool):
+        _LOGGER.warning(
+            "Missing or invalid matter creation timestamp (%r); falling back to epoch 0 (%s).",
+            raw,
+            _EPOCH_ZERO_ISO,
+        )
+        return _EPOCH_ZERO_ISO, 0
+
+    try:
+        if isinstance(raw, (int, float)):
+            epoch = int(raw)
+            iso_utc = dt.datetime.fromtimestamp(epoch, tz=dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            return iso_utc, epoch
+
+        text = str(raw).strip()
+        if not text:
+            raise ValueError("empty timestamp")
+
+        if text.isdigit():
+            epoch = int(text)
+            iso_utc = dt.datetime.fromtimestamp(epoch, tz=dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            return iso_utc, epoch
+
+        normalized = text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text
+        parsed = dt.datetime.fromisoformat(normalized)
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=dt.timezone.utc)
+        parsed_utc = parsed.astimezone(dt.timezone.utc)
+        epoch = int(parsed_utc.timestamp())
+        iso_utc = parsed_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+        return iso_utc, epoch
+    except (ValueError, TypeError, OverflowError, OSError) as exc:
+        _LOGGER.warning(
+            "Malformed matter creation timestamp (%r: %s); falling back to epoch 0 (%s).",
+            raw,
+            exc,
+            _EPOCH_ZERO_ISO,
+        )
+        return _EPOCH_ZERO_ISO, 0
+
+
 def typst_compile_cmd(
-    typ_path: str, pdf_path: str, entity: str, white_label: bool = False
+    typ_path: str,
+    pdf_path: str,
+    entity: str,
+    white_label: bool = False,
+    creation_timestamp: int = 0,
 ) -> List[str]:
-    """Build the full `typst compile` command with --root and brand --input flags."""
+    """Build the full `typst compile` command with --root, --creation-timestamp, and brand --input flags."""
     return [
         "typst",
         "compile",
         "--root",
         _typst_root_dir(typ_path),
+        "--creation-timestamp",
+        str(int(creation_timestamp)),
         *typst_brand_args(entity, white_label=white_label),
         typ_path,
         pdf_path,
