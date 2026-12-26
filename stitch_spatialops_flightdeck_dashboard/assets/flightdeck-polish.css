@@ -832,3 +832,214 @@ pre {
     animation: none !important;
   }
 }
+
+/* Split-Pane Inline PDF Preview & Brand / White-Label Controls (Stage 02c & Stage 03 Mode 2) */
+.fd-brand-selector-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  padding: 10px 12px;
+  border-radius: 6px;
+  background: #0B0A10;
+  border: 1px solid #334155;
+}
+
+.fd-brand-selector-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  min-width: 0;
+}
+
+.fd-brand-select-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 11px;
+  color: #94A3B8;
+}
+
+.fd-brand-select {
+  appearance: auto;
+  padding: 5px 10px;
+  border-radius: 4px;
+  background: #111C33;
+  color: #F8FAFC;
+  border: 1px solid #475569;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.fd-brand-select:hover {
+  border-color: #00F2FF;
+}
+
+.fd-whitelabel-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 10px;
+  border-radius: 4px;
+  background: #111C33;
+  border: 1px solid #334155;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 11px;
+  color: #CBD5E1;
+  cursor: pointer;
+  user-select: none;
+}
+
+.fd-whitelabel-toggle input[type="checkbox"] {
+  accent-color: #00F2FF;
+  width: 14px;
+  height: 14px;
+  cursor: pointer;
+}
+
+.fd-whitelabel-toggle:has(input:checked) {
+  border-color: #D030F0;
+  background: rgba(87, 0, 103, 0.35);
+  color: #FFD6FF;
+}
+
+.fd-pdf-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  align-items: stretch;
+}
+
+@media (min-width: 1024px) {
+  .fd-pdf-split {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+  }
+}
+
+.fd-pdf-preview-pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border-radius: 6px;
+  background: #0B0A10;
+  border: 1px solid #334155;
+  overflow: hidden;
+}
+
+.fd-pdf-preview-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  background: #111C33;
+  border-bottom: 1px solid #334155;
+}
+
+.fd-pdf-preview-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.fd-pdf-brand-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 4px;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 11px;
+  font-weight: 600;
+  background: rgba(0, 242, 255, 0.12);
+  color: #00F2FF;
+  border: 1px solid rgba(0, 242, 255, 0.45);
+  white-space: nowrap;
+}
+
+.fd-pdf-brand-badge.is-whitelabel {
+  background: rgba(87, 0, 103, 0.45);
+  color: #FFD6FF;
+  border-color: #D030F0;
+}
+
+.fd-pdf-filename {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 11px;
+  color: #CBD5E1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 260px;
+}
+
+.fd-pdf-preview-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.fd-pdf-action-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border-radius: 4px;
+  background: #0B0A10;
+  color: #E2E8F0;
+  border: 1px solid #475569;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 11px;
+  text-decoration: none;
+  transition: border-color 140ms ease-out, color 140ms ease-out;
+}
+
+.fd-pdf-action-link:hover {
+  border-color: #00F2FF;
+  color: #00F2FF;
+}
+
+.fd-pdf-preview-body {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 460px;
+  display: flex;
+  flex-direction: column;
+  background: #070A12;
+}
+
+.fd-pdf-preview-frame {
+  width: 100%;
+  height: 480px;
+  min-height: 460px;
+  border: 0;
+  background: #0F172A;
+  display: block;
+}
+
+.fd-pdf-preview-empty {
+  flex: 1 1 auto;
+  min-height: 460px;
+  padding: 28px 20px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 8px;
+  color: #94A3B8;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 12px;
+}
+
+.fd-btn-disabled-aware:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
