@@ -162,43 +162,52 @@
           </div>
         </div>
 
-        <!-- Dismissible First-Run Getting Started Checklist -->
-        <section id="launchpad-onboarding-card" aria-label="Getting Started Checklist" class="fd-onboarding-card panel-elevation">
+        <!-- Live FieldIT Plan Selection & Billing Status (SQLite-backed) -->
+        <section id="launchpad-onboarding-card" aria-label="FieldIT Plan Selection & Billing Status" class="fd-onboarding-card panel-elevation w-full">
           <div class="flex flex-wrap items-center justify-between gap-2">
-            <div class="flex items-center gap-2">
+            <div class="flex flex-wrap items-center gap-2">
               <svg width="16" height="16" class="text-[#00F2FF] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M9 11l3 3L22 4" />
-                <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" />
+                <rect x="2" y="5" width="20" height="14" rx="2" />
+                <line x1="2" y1="10" x2="22" y2="10" />
               </svg>
-              <h2 class="font-display text-sm font-bold tracking-tight text-[#F8FAFC]">Getting Started · First-Run Checklist</h2>
-              <span id="onboarding-progress-pill" class="font-mono text-[10px] px-2 py-0.5 rounded bg-[#00363A] text-[#C4FAFF] border border-[#00F2FF]/60 tabular-nums">0 / 4 complete</span>
+              <h2 class="font-display text-sm font-bold tracking-tight text-[#F8FAFC]">FieldIT Plan Selection &amp; Billing Status</h2>
+              <span id="billing-status-pill" class="font-mono text-[10px] px-2 py-0.5 rounded bg-[#00363A] text-[#C4FAFF] border border-[#00F2FF]/60 tabular-nums">LOADING /API/BILLING/STATUS…</span>
             </div>
-            <button
-              id="onboarding-dismiss-btn"
-              type="button"
-              class="font-mono text-[11px] px-2.5 py-1 rounded bg-[#0B0A10] border border-[#1E293B] text-[#CBD5E1] hover:border-[#00F2FF] hover:text-[#00F2FF] cursor-pointer transition-colors"
-            >
-              Dismiss
-            </button>
+            <div class="flex flex-wrap items-center gap-2">
+              <button
+                id="billing-portal-btn"
+                type="button"
+                disabled
+                class="font-mono text-[11px] px-2.5 py-0.5 rounded bg-[#0F172A] border border-[#334155] text-[#CBD5E1] hover:border-[#D030F0] hover:text-[#FFD6FF] disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer transition-colors"
+                title="Open Stripe Customer Portal via WF_Billing_Checkout_Portal"
+              >
+                Manage Billing Portal
+              </button>
+              <button
+                id="billing-refresh-btn"
+                type="button"
+                class="font-mono text-[11px] px-2 py-0.5 rounded bg-[#0F172A] border border-[#334155] text-[#CBD5E1] hover:border-[#00F2FF] hover:text-[#00F2FF] cursor-pointer transition-colors"
+              >
+                Refresh
+              </button>
+              <button
+                id="onboarding-dismiss-btn"
+                type="button"
+                class="font-mono text-[11px] px-2 py-0.5 rounded bg-[#0F172A] border border-[#334155] text-[#CBD5E1] hover:border-[#00F2FF] hover:text-[#00F2FF] cursor-pointer transition-colors"
+              >
+                Hide
+              </button>
+            </div>
           </div>
-          <div id="onboarding-steps-list" class="fd-onboarding-steps">
-            <div class="fd-onboarding-step" data-onboarding-step="entitySelected">
-              <span class="fd-onboarding-check" aria-hidden="true">1</span>
-              <span>Choose an operating entity (including FieldIT White-Label)</span>
-            </div>
-            <div class="fd-onboarding-step" data-onboarding-step="templateUsed">
-              <span class="fd-onboarding-check" aria-hidden="true">2</span>
-              <span>Pick a starter brief template chip to pre-fill scope</span>
-            </div>
-            <div class="fd-onboarding-step" data-onboarding-step="firstRealMatterCreated">
-              <span class="fd-onboarding-check" aria-hidden="true">3</span>
-              <span>Initialize your first real matter into Stage 00</span>
-            </div>
-            <div class="fd-onboarding-step" data-onboarding-step="demoRemoved">
-              <span class="fd-onboarding-check" aria-hidden="true">4</span>
-              <span>Optional: remove sample MAT-20261216-001 once a real matter exists</span>
-            </div>
+
+          <div id="billing-status-summary" class="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-[#CBD5E1] pt-1">
+            <span id="billing-plan-meta">Checking local SQLite entitlement cache…</span>
+            <span id="billing-usage-meta" class="tabular-nums text-[#7DD3FC]">SQLite WAL · Offline-Ready</span>
           </div>
+
+          <p id="billing-action-msg" role="status" aria-live="polite" hidden class="font-mono text-[11px] px-2.5 py-1.5 rounded bg-[#0F172A] border border-[#00F2FF]/50 text-[#C4FAFF]"></p>
+
+          <div id="billing-plans-grid" class="grid grid-cols-1 md:grid-cols-3 gap-3 pt-1" role="region" aria-label="FieldIT Subscription Plans"></div>
         </section>
 
         <!-- Dual Entry Panels: New Matter (Stage 00) vs Open Matter (Exact Resume) -->
@@ -782,7 +791,7 @@
           <span class="material-symbols-outlined text-sm fd-arrow-icon" aria-hidden="true">arrow_forward</span>
         </a>
         <button type="button" id="onboarding-restore-btn" hidden class="text-[#7DD3FC] hover:text-[#00F2FF] underline underline-offset-4 cursor-pointer">
-          Show Setup Checklist
+          Show Billing &amp; Plans
         </button>
         <span data-brand-slot="footer-brand" hidden class="text-[#94A3B8]"></span>
       </div>
@@ -947,7 +956,7 @@
 
       // --- LAUNCHPAD COMMAND DECK STATE & PORTFOLIO ---
       const STORAGE_KEY_PREFIX = 'flightdeck_state_v2:';
-      const ONBOARDING_KEY = 'spatialops_flightdeck_onboarding_v1';
+      const BILLING_PANEL_HIDDEN_KEY = 'spatialops_flightdeck_billing_panel_hidden_v1';
       const DEMO_MATTER_ID = 'MAT-20261216-001';
       let inMemoryLocalState = {};
 
@@ -1029,68 +1038,246 @@
         return LP_STAGE_ROUTES[stg] || LP_STAGE_ROUTES.rail;
       }
 
-      // Onboarding Checklist State (localStorage-backed)
+      // Live FieldIT Plan Selection & Billing Status backed by GET /api/billing/status
       const onboardingCard = document.getElementById('launchpad-onboarding-card');
       const onboardingDismissBtn = document.getElementById('onboarding-dismiss-btn');
       const onboardingRestoreBtn = document.getElementById('onboarding-restore-btn');
-      const onboardingProgressPill = document.getElementById('onboarding-progress-pill');
-      const onboardingStepKeys = ['entitySelected', 'templateUsed', 'firstRealMatterCreated', 'demoRemoved'];
+      const billingStatusPill = document.getElementById('billing-status-pill');
+      const billingPlanMeta = document.getElementById('billing-plan-meta');
+      const billingUsageMeta = document.getElementById('billing-usage-meta');
+      const billingActionMsg = document.getElementById('billing-action-msg');
+      const billingPlansGrid = document.getElementById('billing-plans-grid');
+      const billingPortalBtn = document.getElementById('billing-portal-btn');
+      const billingRefreshBtn = document.getElementById('billing-refresh-btn');
+      let latestBillingStatus = null;
 
-      function loadOnboarding() {
-        const defaults = {
-          dismissed: false,
-          entitySelected: false,
-          templateUsed: false,
-          firstRealMatterCreated: false,
-          demoRemoved: false
-        };
+      function setBillingPanelHidden(hidden) {
+        const isHidden = Boolean(hidden);
+        if (onboardingCard) onboardingCard.hidden = isHidden;
+        if (onboardingRestoreBtn) onboardingRestoreBtn.hidden = !isHidden;
         try {
-          const raw = localStorage.getItem(ONBOARDING_KEY);
-          return raw ? Object.assign(defaults, JSON.parse(raw)) : defaults;
-        } catch (_) {
-          return defaults;
-        }
-      }
-
-      function saveOnboarding(patch) {
-        const next = Object.assign(loadOnboarding(), patch || {});
-        try {
-          localStorage.setItem(ONBOARDING_KEY, JSON.stringify(next));
+          localStorage.setItem(BILLING_PANEL_HIDDEN_KEY, isHidden ? '1' : '0');
         } catch (_) {}
-        renderOnboarding(next);
-        return next;
       }
 
-      function renderOnboarding(state) {
-        const s = state || loadOnboarding();
-        if (onboardingCard) onboardingCard.hidden = Boolean(s.dismissed);
-        if (onboardingRestoreBtn) onboardingRestoreBtn.hidden = !s.dismissed;
-        let doneCount = 0;
-        onboardingStepKeys.forEach(function (key, idx) {
-          const done = Boolean(s[key]);
-          if (done) doneCount += 1;
-          const row = onboardingCard ? onboardingCard.querySelector('[data-onboarding-step="' + key + '"]') : null;
-          if (!row) return;
-          row.classList.toggle('is-done', done);
-          const checkEl = row.querySelector('.fd-onboarding-check');
-          if (checkEl) checkEl.textContent = done ? '✓' : String(idx + 1);
-        });
-        if (onboardingProgressPill) {
-          onboardingProgressPill.textContent = doneCount + ' / ' + onboardingStepKeys.length + ' complete';
+      function showBillingNotice(message, isError) {
+        if (!billingActionMsg) return;
+        billingActionMsg.textContent = String(message || '');
+        billingActionMsg.hidden = !message;
+        billingActionMsg.className = isError
+          ? 'font-mono text-[11px] px-2.5 py-1.5 rounded bg-[#2A0A14] border border-[#F43F5E]/70 text-[#FECDD3]'
+          : 'font-mono text-[11px] px-2.5 py-1.5 rounded bg-[#0F172A] border border-[#00F2FF]/50 text-[#C4FAFF]';
+      }
+
+      function startBillingSession(action, planCode, triggerBtn) {
+        const endpoint = action === 'portal' ? '/api/billing/portal' : '/api/billing/checkout';
+        const prevText = triggerBtn ? triggerBtn.textContent : '';
+        if (triggerBtn) {
+          triggerBtn.disabled = true;
+          triggerBtn.textContent = action === 'portal' ? 'Opening Portal…' : 'Starting Checkout…';
+        }
+        showBillingNotice('Routing ' + action + ' request through n8n WF_Billing_Checkout_Portal…', false);
+
+        const body = {
+          tenant_id: (latestBillingStatus && latestBillingStatus.tenant_id) || 'fieldit-default',
+          entity: 'FieldIT',
+          success_url: window.location.origin + '/?billing=success',
+          cancel_url: window.location.origin + '/?billing=canceled',
+          return_url: window.location.origin + '/?billing=portal_return'
+        };
+        if (planCode) body.plan_code = planCode;
+
+        fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body)
+        })
+          .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, status: r.status, data: d }; }); })
+          .then(function (res) {
+            if (res.ok && res.data && res.data.url) {
+              showBillingNotice('Redirecting to Stripe ' + (action === 'portal' ? 'Customer Portal' : 'Checkout') + '…', false);
+              window.location.assign(res.data.url);
+              return;
+            }
+            const errMsg = (res.data && res.data.message) || ('Billing workflow returned HTTP ' + res.status);
+            showBillingNotice(errMsg, true);
+            if (triggerBtn) {
+              triggerBtn.disabled = false;
+              triggerBtn.textContent = prevText;
+            }
+          })
+          .catch(function () {
+            showBillingNotice('Unable to reach FlightDeck billing proxy. Local SQLite entitlements remain active.', true);
+            if (triggerBtn) {
+              triggerBtn.disabled = false;
+              triggerBtn.textContent = prevText;
+            }
+          });
+      }
+
+      function renderBillingStatus(data) {
+        latestBillingStatus = data;
+        if (!data) return;
+
+        const status = String(data.status || 'unsubscribed').toLowerCase();
+        const plan = data.plan || null;
+        const sub = data.subscription || null;
+        const usage = data.usage || {};
+        const sync = data.sync || {};
+        const isExempt = Boolean(data.exempt);
+
+        if (billingStatusPill) {
+          if (isExempt) {
+            billingStatusPill.textContent = 'INTERNAL EXEMPT · ' + String(data.entity || 'SpatialOps').toUpperCase();
+            billingStatusPill.className = 'font-mono text-[10px] px-2 py-0.5 rounded bg-[#0F291E] text-[#86EFAC] border border-[#22C55E]/60 tabular-nums';
+          } else if (status === 'active' || status === 'trialing') {
+            billingStatusPill.textContent = status.toUpperCase() + (plan ? (' · ' + plan.display_name.toUpperCase()) : '');
+            billingStatusPill.className = 'font-mono text-[10px] px-2 py-0.5 rounded bg-[#0F291E] text-[#86EFAC] border border-[#22C55E]/60 tabular-nums';
+          } else if (status === 'past_due') {
+            billingStatusPill.textContent = 'PAST DUE · GRACE WINDOW';
+            billingStatusPill.className = 'font-mono text-[10px] px-2 py-0.5 rounded bg-[#3B1F0B] text-[#FDE68A] border border-[#F59E0B]/70 tabular-nums';
+          } else {
+            billingStatusPill.textContent = status.toUpperCase() + ' · SELECT PLAN';
+            billingStatusPill.className = 'font-mono text-[10px] px-2 py-0.5 rounded bg-[#2A0A14] text-[#FECDD3] border border-[#F43F5E]/70 tabular-nums';
+          }
+        }
+
+        if (billingPlanMeta) {
+          if (isExempt) {
+            billingPlanMeta.textContent = String(data.entity || 'Internal') + ' is an internal avenue (exempt from FieldIT SaaS billing gates).';
+          } else if (sub && plan) {
+            const parts = ['Plan: ' + plan.display_name + ' ($' + Number(plan.monthly_price_usd || 0).toFixed(0) + '/mo)'];
+            if (sub.grace_until) parts.push('Grace until ' + sub.grace_until);
+            else if (sub.current_period_end) parts.push('Renews ' + sub.current_period_end);
+            if (sync.last_synced_at) parts.push('Synced ' + sync.last_synced_at);
+            billingPlanMeta.textContent = parts.join(' · ');
+          } else {
+            billingPlanMeta.textContent = 'No active FieldIT subscription in local SQLite. Choose a tier below to launch Stripe Checkout via n8n.';
+          }
+        }
+
+        if (billingUsageMeta) {
+          const mCount = Number(usage.active_fieldit_matters || 0);
+          const mMax = Number(usage.max_matters || 0);
+          const cCount = Number(usage.compiles_this_month || 0);
+          const cMax = Number(usage.max_compiles_per_month || 0);
+          billingUsageMeta.textContent = mMax > 0
+            ? ('Matters ' + mCount + '/' + mMax + ' · Compiles ' + cCount + '/' + cMax + ' · SQLite WAL')
+            : ('FieldIT Matters: ' + mCount + ' · Compiles: ' + cCount + ' · SQLite WAL');
+        }
+
+        if (billingPortalBtn) {
+          const hasCustomer = Boolean(sub && sub.stripe_customer_id);
+          billingPortalBtn.disabled = !hasCustomer;
+          billingPortalBtn.title = hasCustomer
+            ? 'Manage subscription and payment method in Stripe Customer Portal'
+            : 'Subscribe to a FieldIT plan first to unlock the Stripe Customer Portal';
+        }
+
+        if (billingPlansGrid) {
+          billingPlansGrid.textContent = '';
+          const plans = Array.isArray(data.plans) ? data.plans : [];
+          plans.forEach(function (p) {
+            const isCurrent = Boolean(sub && sub.plan_code === p.plan_code && (status === 'active' || status === 'trialing'));
+            const card = document.createElement('div');
+            card.dataset.planCode = p.plan_code;
+            card.className = 'rounded border p-3 flex flex-col justify-between gap-2 text-left ' +
+              (isCurrent
+                ? 'bg-[#0F291E]/50 border-[#22C55E]/70'
+                : 'bg-[#0B0A10]/90 border-[#334155] hover:border-[#00F2FF]/60');
+
+            const top = document.createElement('div');
+            top.className = 'flex flex-col gap-1.5';
+
+            const head = document.createElement('div');
+            head.className = 'flex items-baseline justify-between gap-2';
+            const titleEl = document.createElement('span');
+            titleEl.className = 'font-display text-xs font-bold text-[#F8FAFC]';
+            titleEl.textContent = p.display_name;
+            const priceEl = document.createElement('span');
+            priceEl.className = 'font-mono text-xs font-semibold text-[#00F2FF] tabular-nums';
+            priceEl.textContent = '$' + Number(p.monthly_price_usd || 0).toFixed(0) + '/mo';
+            head.appendChild(titleEl);
+            head.appendChild(priceEl);
+            top.appendChild(head);
+
+            const quotaEl = document.createElement('div');
+            quotaEl.className = 'font-mono text-[10px] text-[#94A3B8] tabular-nums';
+            quotaEl.textContent = p.max_matters + ' matters · ' + p.max_compiles_per_month + ' compiles/mo';
+            top.appendChild(quotaEl);
+
+            const featList = document.createElement('ul');
+            featList.className = 'font-mono text-[10px] text-[#CBD5E1] space-y-0.5 pt-0.5';
+            (Array.isArray(p.features) ? p.features.slice(0, 2) : []).forEach(function (f) {
+              const li = document.createElement('li');
+              li.textContent = '• ' + String(f);
+              featList.appendChild(li);
+            });
+            top.appendChild(featList);
+
+            const ctaBtn = document.createElement('button');
+            ctaBtn.type = 'button';
+            ctaBtn.dataset.checkoutPlan = p.plan_code;
+            ctaBtn.className = isCurrent
+              ? 'w-full font-mono text-[11px] py-1 px-2 rounded bg-[#0F291E] border border-[#22C55E]/70 text-[#86EFAC] cursor-default'
+              : 'w-full font-mono text-[11px] py-1 px-2 rounded bg-[#00363A] border border-[#00F2FF]/70 text-[#C4FAFF] hover:bg-[#00F2FF] hover:text-[#0B0A10] cursor-pointer transition-colors';
+            ctaBtn.textContent = isCurrent ? 'Current Active Plan' : ('Select ' + p.display_name);
+            ctaBtn.disabled = isCurrent;
+            if (!isCurrent) {
+              ctaBtn.addEventListener('click', function () {
+                startBillingSession('checkout', p.plan_code, ctaBtn);
+              });
+            }
+
+            card.appendChild(top);
+            card.appendChild(ctaBtn);
+            billingPlansGrid.appendChild(card);
+          });
         }
       }
 
+      function refreshBillingStatus(entityOverride) {
+        const entityParam = entityOverride || (document.getElementById('new-matter-entity') && document.getElementById('new-matter-entity').value) || 'FieldIT';
+        const qs = new URLSearchParams({ tenant_id: 'fieldit-default', entity: entityParam });
+        fetch('/api/billing/status?' + qs.toString())
+          .then(function (r) { return r.ok ? r.json() : null; })
+          .then(function (data) {
+            if (data && data.ok) {
+              renderBillingStatus(data);
+            }
+          })
+          .catch(function () {
+            if (billingStatusPill) billingStatusPill.textContent = 'OFFLINE · LOCAL CACHE';
+          });
+      }
+
+      if (billingPortalBtn) {
+        billingPortalBtn.addEventListener('click', function () {
+          startBillingSession('portal', '', billingPortalBtn);
+        });
+      }
+      if (billingRefreshBtn) {
+        billingRefreshBtn.addEventListener('click', function () {
+          showBillingNotice('', false);
+          refreshBillingStatus();
+        });
+      }
       if (onboardingDismissBtn) {
         onboardingDismissBtn.addEventListener('click', function () {
-          saveOnboarding({ dismissed: true });
+          setBillingPanelHidden(true);
         });
       }
       if (onboardingRestoreBtn) {
         onboardingRestoreBtn.addEventListener('click', function () {
-          saveOnboarding({ dismissed: false });
+          setBillingPanelHidden(false);
         });
       }
-      renderOnboarding();
+      try {
+        setBillingPanelHidden(localStorage.getItem(BILLING_PANEL_HIDDEN_KEY) === '1');
+      } catch (_) {
+        setBillingPanelHidden(false);
+      }
+      refreshBillingStatus('FieldIT');
 
       // Isolation Toggle for New Matter
       const isoBtn = document.getElementById('new-matter-iso-btn');
@@ -1130,7 +1317,6 @@
                 briefTa.focus();
               }
               setIsolationState(tpl.isolated);
-              saveOnboarding({ templateUsed: true });
             }
           });
         }
@@ -1139,7 +1325,7 @@
       if (entitySelect) {
         entitySelect.addEventListener('change', function () {
           syncLaunchpadTemplates();
-          saveOnboarding({ entitySelected: true });
+          refreshBillingStatus(entitySelect.value);
         });
       }
       syncLaunchpadTemplates();
@@ -1226,7 +1412,6 @@
               }
               return;
             }
-            saveOnboarding({ demoRemoved: true });
             if (res.data && res.data.active_matter) {
               selectedMatter = res.data.active_matter;
               saveLocal({
@@ -1296,17 +1481,6 @@
             const filteredCount = data && typeof data.filtered_count === 'number' ? data.filtered_count : matters.length;
             latestTotalCount = totalCount;
             countBadgeEl.textContent = filteredCount + ' of ' + totalCount + ' matters';
-
-            const isUnfiltered = !lpState.q && !lpState.entity && !lpState.stage && lpState.isolated === 'all';
-            const hasRealMatter = totalCount > 1 || matters.some(function (m) { return m.matter_id !== DEMO_MATTER_ID; });
-            const obPatch = {};
-            if (hasRealMatter) obPatch.firstRealMatterCreated = true;
-            if (isUnfiltered && totalCount > 0 && filteredCount <= matters.length && !matters.some(function (m) { return m.matter_id === DEMO_MATTER_ID; })) {
-              obPatch.demoRemoved = true;
-            }
-            if (Object.keys(obPatch).length) {
-              saveOnboarding(obPatch);
-            }
 
             const local = loadLocal();
             listEl.textContent = '';
@@ -1559,10 +1733,22 @@
             intake_summary: brief
           })
         })
-          .then(function (r) { return r.ok ? r.json() : null; })
-          .then(function (created) {
+          .then(function (r) {
+            return r.json().catch(function () { return null; }).then(function (data) {
+              return { ok: r.ok, status: r.status, data: data };
+            });
+          })
+          .then(function (res) {
+            if (!res.ok && res.status === 402) {
+              setBillingPanelHidden(false);
+              showBillingNotice((res.data && res.data.message) || 'Active FieldIT subscription required.', true);
+              newBtn.disabled = false;
+              newBtnLabel.textContent = 'Initialize Matter & Enter Stage 00';
+              refreshBillingStatus(entity);
+              return;
+            }
+            const created = res.ok ? res.data : null;
             if (created && created.matter_id) {
-              saveOnboarding({ entitySelected: true, firstRealMatterCreated: true });
               saveLocal({
                 matter_id: created.matter_id,
                 nickname: created.nickname || '',
