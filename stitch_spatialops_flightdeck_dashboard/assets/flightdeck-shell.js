@@ -239,6 +239,161 @@ function refreshRailGateBadges(state) {
   }
 }
 
+function mountHeaderSyncPill(classBtn) {
+  const header = document.querySelector('header');
+  if (!header || document.getElementById('fd-sync-status-pill')) return;
+
+  const directChildren = Array.prototype.slice.call(header.children || []);
+  const leftGroup = directChildren[0] || null;
+  const entityNav = header.querySelector('nav[aria-label="Entity switcher"]');
+  const rightGroup = directChildren.find(function (el) {
+    return el !== leftGroup && el !== entityNav;
+  }) || null;
+
+  const pill = document.createElement('div');
+  pill.id = 'fd-sync-status-pill';
+  pill.setAttribute('role', 'status');
+  pill.setAttribute('aria-live', 'polite');
+  pill.dataset.syncState = 'synced';
+  pill.className = 'fd-sync-pill inline-flex items-center gap-xs px-sm py-xs rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface shrink-0';
+
+  const dot = document.createElement('span');
+  dot.id = 'fd-sync-status-dot';
+  dot.className = 'w-2 h-2 rounded-full bg-success shrink-0';
+  dot.setAttribute('aria-hidden', 'true');
+
+  const label = document.createElement('span');
+  label.id = 'fd-sync-status-label';
+  label.className = 'tabular-nums whitespace-nowrap';
+  label.textContent = 'Synced';
+
+  const retryBtn = document.createElement('button');
+  retryBtn.type = 'button';
+  retryBtn.id = 'fd-sync-retry-btn';
+  retryBtn.hidden = true;
+  retryBtn.textContent = 'Retry';
+  retryBtn.className = 'px-xs py-0.5 rounded bg-primary-container text-on-primary-container border border-primary font-mono text-mono-sm hover:bg-primary hover:text-on-primary transition-colors cursor-pointer shrink-0';
+
+  const reloadBtn = document.createElement('button');
+  reloadBtn.type = 'button';
+  reloadBtn.id = 'fd-sync-reload-btn';
+  reloadBtn.hidden = true;
+  reloadBtn.textContent = 'Reload';
+  reloadBtn.className = 'px-xs py-0.5 rounded bg-surface-container text-on-surface border border-outline-variant font-mono text-mono-sm hover:border-primary hover:text-primary transition-colors cursor-pointer shrink-0';
+
+  pill.appendChild(dot);
+  pill.appendChild(label);
+  pill.appendChild(retryBtn);
+  pill.appendChild(reloadBtn);
+
+  (rightGroup || header).appendChild(pill);
+
+  function renderSyncStatus(status) {
+    if (!status) return;
+    pill.dataset.syncState = status.state;
+    const count = Number(status.pendingCount) || 0;
+    let borderClass = 'border-outline-variant text-on-surface';
+    let dotClass = 'bg-success';
+    let text = 'Synced';
+    let showRetry = false;
+    let showReload = false;
+
+    if (status.state === 'conflict') {
+      borderClass = 'border-error text-error';
+      dotClass = 'bg-error';
+      text = count > 0 ? ('Conflict (' + count + ')') : 'Conflict';
+      showRetry = true;
+      showReload = true;
+      retryBtn.title = 'Force retry local edits over newer server state';
+      reloadBtn.title = 'Discard local outbox edits and reload server snapshot';
+    } else if (status.state === 'syncing') {
+      borderClass = 'border-primary text-primary';
+      dotClass = 'bg-primary fd-live-dot';
+      text = 'Syncing';
+    } else if (status.state === 'offline') {
+      borderClass = 'border-secondary text-on-secondary-container bg-secondary-container';
+      dotClass = 'bg-secondary';
+      text = count > 0 ? ('Offline (' + count + ' pending)') : 'Offline';
+      showRetry = count > 0;
+      retryBtn.title = 'Retry syncing queued offline edits';
+    } else if (status.state === 'pending') {
+      borderClass = 'border-secondary text-secondary';
+      dotClass = 'bg-secondary';
+      text = 'Offline (' + count + ' pending)';
+      showRetry = true;
+      retryBtn.title = 'Retry syncing queued edits now';
+    }
+
+    pill.className = 'fd-sync-pill inline-flex items-center gap-xs px-sm py-xs rounded bg-surface border font-mono text-mono-sm shrink-0 ' + borderClass;
+    dot.className = 'w-2 h-2 rounded-full shrink-0 ' + dotClass;
+    label.textContent = text;
+    retryBtn.hidden = !showRetry;
+    reloadBtn.hidden = !showReload;
+  }
+
+  retryBtn.addEventListener('click', function () {
+    const mid = activeMatterId();
+    const curStatus = typeof getSyncStatus === 'function' ? getSyncStatus(mid) : null;
+    const isConflict = Boolean(curStatus && curStatus.state === 'conflict');
+    if (typeof flushOutbox === 'function') {
+      flushOutbox(mid, { force: isConflict, bypassBackoff: true }).then(function (res) {
+        if (res && res.status === 'synced') {
+          showToast(isConflict ? 'Local edits force-synced to server' : 'Queued edits synced to server', 'ok');
+        }
+      });
+    }
+  });
+
+  reloadBtn.addEventListener('click', function () {
+    const mid = activeMatterId();
+    const conflict = typeof getMatterConflict === 'function' ? getMatterConflict(mid) : null;
+    if (typeof clearMatterOutbox === 'function') {
+      clearMatterOutbox(mid);
+    }
+    function applyReloadedSnapshot(remote) {
+      if (!remote || remote.matter_id !== activeMatterId()) return;
+      const merged = applyRemoteHydration({
+        matter_id: remote.matter_id,
+        nickname: remote.nickname || '',
+        intake_summary: remote.intake_summary || '',
+        entity: remote.entity || 'SpatialOps',
+        isolated: typeof remote.isolated === 'boolean' ? remote.isolated : true,
+        selectedStage: remote.selectedStage || '00',
+        frozenRelease: Boolean(remote.frozenRelease),
+        archived: Boolean(remote.archived),
+        pricing_tier: remote.pricing_tier || undefined,
+        full_value_usd: remote.full_value_usd != null ? remote.full_value_usd : undefined,
+        overhead_floor_usd: remote.overhead_floor_usd != null ? remote.overhead_floor_usd : undefined,
+        quote_usd: remote.quote_usd != null ? remote.quote_usd : undefined,
+        quote_breakdown: remote.quote_breakdown || '',
+        discovery_json: remote.discovery_json || '',
+        webhookQueueCount: remote.webhookQueueCount != null ? remote.webhookQueueCount : undefined,
+        updated_at: remote.updated_at || undefined,
+        gates: remote.gates || {}
+      });
+      const scopeInput = document.getElementById('fd-stage00-scope');
+      if (scopeInput) scopeInput.value = merged.intake_summary || '';
+      applyEntityVisuals(merged.entity);
+      if (classBtn) applyClassificationVisuals(classBtn, merged.isolated);
+      hydrateDynamicMatterDOM(merged);
+      showToast('Reloaded authoritative server state', 'ok');
+    }
+    if (conflict && conflict.serverState) {
+      applyReloadedSnapshot(conflict.serverState);
+      return;
+    }
+    const fetcher = typeof authFetch === 'function' ? authFetch : fetch;
+    fetcher('/api/state?matter_id=' + encodeURIComponent(mid))
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(applyReloadedSnapshot)
+      .catch(function (err) { console.warn('[flightdeck]', err); });
+  });
+
+  if (typeof subscribeSyncStatus === 'function') {
+    subscribeSyncStatus(renderSyncStatus);
+  }
+}
+
 function _fdIsTenantSubdomain() {
   const docEl = document.documentElement;
   if (docEl && docEl.dataset && docEl.dataset.tenantSlug) {
@@ -416,6 +571,7 @@ function wireHeaderShell() {
 
   hydrateDynamicMatterDOM(state);
   mountSyncStatusBadge();
+  mountHeaderSyncPill(classBtn);
   wireResponsiveHeader();
   startLiveHealthPolling();
 
@@ -446,40 +602,76 @@ function wireHeaderShell() {
     const syncedTs = typeof parseIsoTimestamp === 'function' ? parseIsoTimestamp(syncMeta.lastSyncedAt) : NaN;
     const localEditTs = typeof parseIsoTimestamp === 'function' ? parseIsoTimestamp(syncMeta.lastLocalEditAt) : NaN;
     const hasUnsyncedLocalEdit = !isNaN(localEditTs) && (isNaN(syncedTs) || localEditTs > syncedTs);
+    const trackedInOutbox = typeof applyRemoteHydration === 'function'
+      && typeof hasPendingOutbox === 'function'
+      && hasPendingOutbox(remote.matter_id);
 
     if (hasUnsyncedLocalEdit) {
       if (!isNaN(remoteTs) && !isNaN(syncedTs) && remoteTs > syncedTs) {
         if (typeof showToast === 'function' && typeof document !== 'undefined' && document.body) {
           showToast('Sync conflict: server updated while offline — local edits preserved', 'hold');
         }
+        return;
       }
-      return;
+      if (!trackedInOutbox) {
+        return;
+      }
     }
 
-    const merged = saveLocalOnly(buildMatterStatePatch(remote, {
-      revision: remote.revision || 'v1.1',
-      pricing_tier: remote.pricing_tier || undefined,
-      full_value_usd: remote.full_value_usd != null ? remote.full_value_usd : undefined,
-      overhead_floor_usd: remote.overhead_floor_usd != null ? remote.overhead_floor_usd : undefined,
-      quote_usd: remote.quote_usd != null ? remote.quote_usd : undefined,
-      quote_breakdown: remote.quote_breakdown || '',
-      quote_line_items: Array.isArray(remote.quote_line_items) ? remote.quote_line_items : [],
-      tax_rate_pct: remote.tax_rate_pct != null ? remote.tax_rate_pct : 0,
-      tax_exempt: Boolean(remote.tax_exempt),
-      deposit_type: remote.deposit_type || 'percent',
-      deposit_value: remote.deposit_value != null ? remote.deposit_value : 0,
-      payment_terms: remote.payment_terms || 'Net 15',
-      issue_date: remote.issue_date || '',
-      due_date: remote.due_date || '',
-      client_name: remote.client_name || '',
-      client_company: remote.client_company || '',
-      client_email: remote.client_email || '',
-      client_address: remote.client_address || '',
-      quote_totals: remote.quote_totals || null,
-      discovery_json: remote.discovery_json || '',
-      webhookQueueCount: remote.webhookQueueCount != null ? remote.webhookQueueCount : state.webhookQueueCount
-    }, state));
-    if (typeof recordMatterSyncedAt === 'function') {
+    const hydrateFn = typeof applyRemoteHydration === 'function' ? applyRemoteHydration : saveLocalOnly;
+    const remotePatch = typeof buildMatterStatePatch === 'function'
+      ? buildMatterStatePatch(remote, {
+        revision: remote.revision || 'v1.1',
+        pricing_tier: remote.pricing_tier || undefined,
+        full_value_usd: remote.full_value_usd != null ? remote.full_value_usd : undefined,
+        overhead_floor_usd: remote.overhead_floor_usd != null ? remote.overhead_floor_usd : undefined,
+        quote_usd: remote.quote_usd != null ? remote.quote_usd : undefined,
+        quote_breakdown: remote.quote_breakdown || '',
+        quote_line_items: Array.isArray(remote.quote_line_items) ? remote.quote_line_items : [],
+        tax_rate_pct: remote.tax_rate_pct != null ? remote.tax_rate_pct : 0,
+        tax_exempt: Boolean(remote.tax_exempt),
+        deposit_type: remote.deposit_type || 'percent',
+        deposit_value: remote.deposit_value != null ? remote.deposit_value : 0,
+        payment_terms: remote.payment_terms || 'Net 15',
+        issue_date: remote.issue_date || '',
+        due_date: remote.due_date || '',
+        client_name: remote.client_name || '',
+        client_company: remote.client_company || '',
+        client_email: remote.client_email || '',
+        client_address: remote.client_address || '',
+        quote_totals: remote.quote_totals || null,
+        discovery_json: remote.discovery_json || '',
+        webhookQueueCount: remote.webhookQueueCount != null ? remote.webhookQueueCount : state.webhookQueueCount,
+        updated_at: remote.updated_at || undefined
+      }, state)
+      : {
+        matter_id: remote.matter_id,
+        revision: remote.revision || 'v1.1',
+        pricing_tier: remote.pricing_tier || undefined,
+        full_value_usd: remote.full_value_usd != null ? remote.full_value_usd : undefined,
+        overhead_floor_usd: remote.overhead_floor_usd != null ? remote.overhead_floor_usd : undefined,
+        quote_usd: remote.quote_usd != null ? remote.quote_usd : undefined,
+        quote_breakdown: remote.quote_breakdown || '',
+        quote_line_items: Array.isArray(remote.quote_line_items) ? remote.quote_line_items : [],
+        tax_rate_pct: remote.tax_rate_pct != null ? remote.tax_rate_pct : 0,
+        tax_exempt: Boolean(remote.tax_exempt),
+        deposit_type: remote.deposit_type || 'percent',
+        deposit_value: remote.deposit_value != null ? remote.deposit_value : 0,
+        payment_terms: remote.payment_terms || 'Net 15',
+        issue_date: remote.issue_date || '',
+        due_date: remote.due_date || '',
+        client_name: remote.client_name || '',
+        client_company: remote.client_company || '',
+        client_email: remote.client_email || '',
+        client_address: remote.client_address || '',
+        quote_totals: remote.quote_totals || null,
+        discovery_json: remote.discovery_json || '',
+        webhookQueueCount: remote.webhookQueueCount != null ? remote.webhookQueueCount : state.webhookQueueCount,
+        updated_at: remote.updated_at || undefined,
+        gates: remote.gates || {}
+      };
+    const merged = hydrateFn(remotePatch);
+    if (!trackedInOutbox && typeof recordMatterSyncedAt === 'function') {
       recordMatterSyncedAt(remote.matter_id, remote.updated_at || new Date().toISOString());
     }
     applyEntityVisuals(merged.entity);
@@ -500,8 +692,9 @@ function wireHeaderShell() {
     renderTriageStatusFromRemote(remote);
   }
 
-  function hydrateRemoteState() {
-    return authFetch('/api/state' + queryMid)
+  function hydrateFromRemote() {
+    const fetcher = typeof authFetch === 'function' ? authFetch : fetch;
+    return fetcher('/api/state' + queryMid)
       .then(parseRemoteStateResponse)
       .then(function (remote) {
         if (!remote) return;
@@ -534,72 +727,60 @@ function wireHeaderShell() {
           applyRemoteStateIfSafe(remote, true);
           return;
         }
-        if (typeof hasIndexedDB === 'function' && !hasIndexedDB()) {
-          if (typeof hasSynchronousPendingQueue === 'function' && hasSynchronousPendingQueue(remote.matter_id)) {
+        const trackedInOutbox = typeof applyRemoteHydration === 'function'
+          && typeof hasPendingOutbox === 'function'
+          && hasPendingOutbox(remote.matter_id);
+        if (!trackedInOutbox) {
+          if (typeof hasIndexedDB === 'function' && !hasIndexedDB()) {
+            if (typeof hasSynchronousPendingQueue === 'function' && hasSynchronousPendingQueue(remote.matter_id)) {
+              return;
+            }
+            applyRemoteStateIfSafe(remote);
             return;
           }
-          applyRemoteStateIfSafe(remote);
-          return;
-        }
-        if (typeof getOfflineQueueCount === 'function') {
-          return getOfflineQueueCount(remote.matter_id).then(function (pendingCount) {
-            if (pendingCount > 0) return;
-            applyRemoteStateIfSafe(remote);
-          });
+          if (typeof getOfflineQueueCount === 'function') {
+            return getOfflineQueueCount(remote.matter_id).then(function (pendingCount) {
+              if (pendingCount > 0) return;
+              applyRemoteStateIfSafe(remote);
+            });
+          }
         }
         applyRemoteStateIfSafe(remote);
       })
       .catch(function (err) { console.warn('[flightdeck]', err); });
   }
 
-  const canFastPathHydrate =
-    typeof hasIndexedDB === 'function' &&
-    !hasIndexedDB() &&
-    typeof hasSynchronousPendingQueue === 'function' &&
-    !hasSynchronousPendingQueue();
-
-  if (canFastPathHydrate || typeof getOfflineQueueCount !== 'function') {
-    hydrateRemoteState();
+  const hasPending = typeof hasPendingOutbox === 'function' && hasPendingOutbox(state.matter_id);
+  if (hasPending && typeof isBrowserOnline === 'function' && !isBrowserOnline()) {
     return;
   }
 
-  getOfflineQueueCount(state.matter_id)
-    .then(function (pendingForMatter) {
-      if (pendingForMatter > 0 && typeof isBrowserOnline === 'function' && !isBrowserOnline()) {
-        return;
-      }
-      if (pendingForMatter > 0 && typeof getMatterSyncMeta === 'function') {
-        const meta = getMatterSyncMeta(state.matter_id);
-        const syncedTs = typeof parseIsoTimestamp === 'function' ? parseIsoTimestamp(meta.lastSyncedAt) : NaN;
-        if (!isNaN(syncedTs)) {
-          return authFetch('/api/state' + queryMid)
-            .then(parseRemoteStateResponse)
-            .then(function (remote) {
-              const remoteTs = remote && typeof parseIsoTimestamp === 'function'
-                ? parseIsoTimestamp(remote.updated_at)
-                : NaN;
-              if (!isNaN(remoteTs) && remoteTs > syncedTs) {
-                if (typeof showToast === 'function' && typeof document !== 'undefined' && document.body) {
-                  showToast('Sync conflict: server updated while offline — local queued changes preserved', 'hold');
-                }
-                return;
-              }
-              return flushOfflineQueue().then(function () {
-                return getOfflineQueueCount(activeMatterId()).then(function (remaining) {
-                  if (remaining === 0) return hydrateRemoteState();
-                });
-              });
-            })
-            .catch(function (err) { console.warn('[flightdeck]', err); });
-        }
-      }
-      return flushOfflineQueue().then(function () {
-        return getOfflineQueueCount(activeMatterId()).then(function (remaining) {
-          if (remaining === 0) return hydrateRemoteState();
-        });
-      });
-    })
-    .catch(function (err) { console.warn('[flightdeck]', err); });
+  if (hasPending && typeof flushOutbox === 'function') {
+    const meta = typeof getMatterSyncMeta === 'function' ? getMatterSyncMeta(state.matter_id) : null;
+    const syncedTs = meta && typeof parseIsoTimestamp === 'function' ? parseIsoTimestamp(meta.lastSyncedAt) : NaN;
+    if (!isNaN(syncedTs)) {
+      const fetcher = typeof authFetch === 'function' ? authFetch : fetch;
+      fetcher('/api/state' + queryMid)
+        .then(parseRemoteStateResponse)
+        .then(function (remote) {
+          const remoteTs = remote && typeof parseIsoTimestamp === 'function'
+            ? parseIsoTimestamp(remote.updated_at)
+            : NaN;
+          if (!isNaN(remoteTs) && remoteTs > syncedTs) {
+            if (typeof showToast === 'function' && typeof document !== 'undefined' && document.body) {
+              showToast('Sync conflict: server updated while offline — local queued changes preserved', 'hold');
+            }
+            return;
+          }
+          return flushOutbox(state.matter_id).then(hydrateFromRemote, hydrateFromRemote);
+        })
+        .catch(function (err) { console.warn('[flightdeck]', err); });
+    } else {
+      flushOutbox(state.matter_id).then(hydrateFromRemote, hydrateFromRemote);
+    }
+  } else {
+    hydrateFromRemote();
+  }
 }
 
 function mountSyncStatusBadge() {
@@ -1020,7 +1201,7 @@ function mountStage00LiveIntake() {
     if (draft && !isDraftNewerThanServer(draft, remote.updated_at)) {
       clearLocalDraft(mid, '00', 'scope');
     }
-    if (document.activeElement !== ta && (!scopeTracker || !scopeTracker.isDirty())) {
+    if (document.activeElement !== ta && (!scopeTracker || !scopeTracker.isDirty()) && !(typeof hasPendingOutboxField === 'function' && hasPendingOutboxField(mid, 'intake_summary'))) {
       ta.value = remoteVal;
       delete ta.dataset.fdUserTouched;
       fdClearDraftRecoveryBanner(box);
@@ -1033,6 +1214,9 @@ function mountStage00LiveIntake() {
   ta.addEventListener('input', function () {
     ta.dataset.fdUserTouched = 'true';
     const next = saveLocalOnly({ intake_summary: ta.value });
+    if (typeof isBrowserOffline === 'function' && isBrowserOffline() && typeof enqueueOutboxMutation === 'function') {
+      enqueueOutboxMutation(activeMatterId(), { intake_summary: ta.value });
+    }
     renderStage00Payloads(next);
     if (scopeTracker) {
       scopeTracker.markDirty(ta.value);
@@ -1044,6 +1228,8 @@ function mountStage00LiveIntake() {
       scopeTracker.flushSave();
     } else if (!scopeTracker && ta.value !== serverScopeValue) {
       saveState({ intake_summary: ta.value });
+    } else if (typeof hasPendingOutbox === 'function' && hasPendingOutbox(activeMatterId()) && typeof flushOutbox === 'function') {
+      flushOutbox(activeMatterId());
     }
   });
 

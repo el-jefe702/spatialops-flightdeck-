@@ -645,6 +645,22 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
                     self._send_json(guard_code, guard_err)
                     return True
                 state = db.update_state(sanitized_body, tenant_id=tid)
+        except db.StateConflictError as exc:
+            self._send_json(
+                409,
+                {
+                    "error": "STATE_CONFLICT",
+                    "message": (
+                        "Matter state was updated by another session since your last sync. "
+                        "Retry to overwrite with your local edits or reload the server snapshot."
+                    ),
+                    "matter_id": exc.server_state.get("matter_id"),
+                    "base_updated_at": exc.base_updated_at,
+                    "server_updated_at": exc.server_updated_at,
+                    "server_state": exc.server_state,
+                },
+            )
+            return True
         except PermissionError:
             self._send_json(403, {"error": "TENANT_FORBIDDEN", "message": "Access to another tenant's matter is forbidden."})
             return True

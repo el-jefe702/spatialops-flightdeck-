@@ -953,7 +953,13 @@ function openCopyFallbackModal(text, label) {
     initialFocus: ta,
     onOpen: function () {
       if (typeof ta.select === 'function') {
-        try { ta.select(); } catch (err) { console.warn('[FlightDeck] Fallback textarea select failed:', err); }
+        try {
+          ta.select();
+        } catch (err) {
+          if (typeof console !== 'undefined' && console.warn) {
+            console.warn('[flightdeck-stages] Unable to select copy fallback text:', err);
+          }
+        }
       }
     }
   });
@@ -1137,7 +1143,7 @@ function mountStage01DiscoveryWorkbench() {
       if (draftBanner) draftBanner.hidden = false;
     } else {
       hideDiscoveryDraftBanner();
-      if (typeof clearDraft === 'function') {
+      if (currentDisc && typeof clearDraft === 'function') {
         clearDraft(midNow, 'stage01_discovery');
       }
     }
@@ -1181,6 +1187,15 @@ function mountStage01DiscoveryWorkbench() {
       }
       hideDiscoveryDraftBanner();
       saveStage01Draft();
+      const vBox = document.getElementById('fd-voice-prompt-box');
+      const vp = (vBox && !vBox.value.startsWith('Click "Generate')) ? vBox.value : '';
+      saveState({
+        discovery_json: JSON.stringify({
+          questions: collectDiscoveryQuestions(),
+          voice_prompt: vp,
+          notes: ''
+        })
+      });
     }
   });
 
@@ -1276,62 +1291,72 @@ function mountStage01DiscoveryWorkbench() {
     maybeShowStage01DraftBanner();
   }
 
-  // Hydrate again after /api/state finishes
+  // Flush pending outbox entries before hydrating Stage 01 discovery from /api/state
   const mid = activeMatterId();
-  authFetch('/api/state?matter_id=' + encodeURIComponent(mid))
-    .then(function (r) { return r.ok ? r.json() : null; })
-    .then(function (remote) {
-      if (!remote || (remote.matter_id && remote.matter_id !== activeMatterId())) return;
-      const curMid = activeMatterId();
-      const disc = parseLocalDiscovery(remote);
-      lastServerDiscovery = disc;
-      const draft = typeof readLocalDraft === 'function' ? readLocalDraft(curMid, '01', 'discovery') : null;
-      const hasNewerDraft = Boolean(
-        draft &&
-        draft.value &&
-        Array.isArray(draft.value.questions) &&
-        draft.value.questions.length &&
-        isDraftNewerThanServer(draft, remote.updated_at) &&
-        questionsSignature(draft.value.questions) !== questionsSignature(disc.questions)
-      );
-      if (hasNewerDraft) {
-        renderDiscovery(draft.value);
-        discoveryDirty = true;
-        if (discTracker) discTracker.markDirty(draft.value, { skipRemote: true });
-        if (typeof fdShowDraftRecoveryBanner === 'function') {
-          const listEl = document.getElementById('fd-discovery-list');
-          fdShowDraftRecoveryBanner(wrap, {
-            updatedAt: draft.updated_at,
-            insertBefore: listEl,
-            onDiscard: function () {
-              if (discTracker) {
-                discTracker.discard();
-              } else {
-                clearLocalDraft(curMid, '01', 'discovery');
-                clearDiscoveryDirty();
-                renderDiscovery(disc);
+  function hydrateStage01Discovery() {
+    const fetcher = typeof authFetch === 'function' ? authFetch : fetch;
+    return fetcher('/api/state?matter_id=' + encodeURIComponent(mid))
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (remote) {
+        if (!remote || (remote.matter_id && remote.matter_id !== activeMatterId())) return;
+        const curMid = activeMatterId();
+        const disc = parseLocalDiscovery(remote);
+        lastServerDiscovery = disc;
+        const pendingDisc = typeof hasPendingOutboxField === 'function' && hasPendingOutboxField(curMid, 'discovery_json');
+        const draft = typeof readLocalDraft === 'function' ? readLocalDraft(curMid, '01', 'discovery') : null;
+        const hasNewerDraft = Boolean(
+          draft &&
+          draft.value &&
+          Array.isArray(draft.value.questions) &&
+          draft.value.questions.length &&
+          isDraftNewerThanServer(draft, remote.updated_at) &&
+          questionsSignature(draft.value.questions) !== questionsSignature(disc.questions)
+        );
+        if (hasNewerDraft) {
+          renderDiscovery(draft.value);
+          discoveryDirty = true;
+          if (discTracker) discTracker.markDirty(draft.value, { skipRemote: true });
+          if (typeof fdShowDraftRecoveryBanner === 'function') {
+            const listEl = document.getElementById('fd-discovery-list');
+            fdShowDraftRecoveryBanner(wrap, {
+              updatedAt: draft.updated_at,
+              insertBefore: listEl,
+              onDiscard: function () {
+                if (discTracker) {
+                  discTracker.discard();
+                } else {
+                  clearLocalDraft(curMid, '01', 'discovery');
+                  clearDiscoveryDirty();
+                  renderDiscovery(disc);
+                }
               }
-            }
-          });
+            });
+          }
+        } else {
+          if (draft && !isDraftNewerThanServer(draft, remote.updated_at)) {
+            clearLocalDraft(curMid, '01', 'discovery');
+          }
+          if (disc.questions && disc.questions.length && !hasActiveOrDirtyDiscoveryInput() && !pendingDisc) {
+            saveLocalOnly({ discovery_json: remote.discovery_json });
+            renderDiscovery(disc);
+            fdClearDraftRecoveryBanner(wrap);
+            maybeShowStage01DraftBanner(disc);
+          } else if (!hasActiveOrDirtyDiscoveryInput() && !pendingDisc) {
+            maybeShowStage01DraftBanner(disc);
+          }
         }
-      } else {
-        if (draft && !isDraftNewerThanServer(draft, remote.updated_at)) {
-          clearLocalDraft(curMid, '01', 'discovery');
+        if (remote.gates && remote.gates['01'] === 'SPECS_LOCKED') {
+          markStage01FactsLocked();
         }
-        if (disc.questions && disc.questions.length && !hasActiveOrDirtyDiscoveryInput()) {
-          saveLocalOnly({ discovery_json: remote.discovery_json });
-          renderDiscovery(disc);
-          fdClearDraftRecoveryBanner(wrap);
-          maybeShowStage01DraftBanner(disc);
-        } else if (!hasActiveOrDirtyDiscoveryInput()) {
-          maybeShowStage01DraftBanner(disc);
-        }
-      }
-      if (remote.gates && remote.gates['01'] === 'SPECS_LOCKED') {
-        markStage01FactsLocked();
-      }
-    })
-    .catch(function (err) { console.warn("[flightdeck]", err); });
+      })
+      .catch(function (err) { console.warn("[flightdeck]", err); });
+  }
+
+  if (typeof hasPendingOutbox === 'function' && hasPendingOutbox(mid) && typeof flushOutbox === 'function') {
+    flushOutbox(mid).then(hydrateStage01Discovery, hydrateStage01Discovery);
+  } else {
+    hydrateStage01Discovery();
+  }
 
   document.getElementById('fd-s01-gen-btn').addEventListener('click', function () {
     const btn = this;
