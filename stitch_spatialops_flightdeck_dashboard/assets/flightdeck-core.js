@@ -4,6 +4,7 @@
 
 const LEGACY_STORAGE_KEY = 'spatialops_flightdeck_state_v1';
 const STORAGE_KEY_PREFIX = 'flightdeck_state_v2:';
+const DRAFT_STORAGE_PREFIX = 'spatialops_flightdeck_draft_v1:';
 const OFFLINE_DB_PREFIX = 'flightdeck_offline_v1:';
 const OFFLINE_STORE_NAME = 'mutations';
 const OFFLINE_DB_VERSION = 1;
@@ -423,7 +424,7 @@ function replayOfflineQueue(tenantId) {
           if (item.body !== undefined) {
             reqOpts.body = item.body;
           }
-          return fetch(item.url, reqOpts)
+          return authFetch(item.url, reqOpts)
             .then(function (r) {
               const status = Number(r && r.status) || 0;
               if (r && r.ok) {
@@ -863,6 +864,101 @@ function saveLocalOnly(patch) {
   return next;
 }
 
+function draftStorageKey(matterId, scope) {
+  const mid = String(matterId || '').trim();
+  const sc = String(scope || '').trim();
+  if (!mid || !sc) return '';
+  return DRAFT_STORAGE_PREFIX + encodeURIComponent(mid) + ':' + sc;
+}
+
+function saveDraft(matterId, scope, payload) {
+  const key = draftStorageKey(matterId, scope);
+  if (!key || typeof window === 'undefined' || !window.localStorage) return false;
+  try {
+    window.localStorage.setItem(key, JSON.stringify({
+      data: payload,
+      updatedAt: Date.now()
+    }));
+    return true;
+  } catch (err) {
+    console.warn('[flightdeck] saveDraft failed:', err);
+    return false;
+  }
+}
+
+function loadDraft(matterId, scope) {
+  const key = draftStorageKey(matterId, scope);
+  if (!key || typeof window === 'undefined' || !window.localStorage) return null;
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && Object.prototype.hasOwnProperty.call(parsed, 'data')) {
+      return parsed.data;
+    }
+    return parsed;
+  } catch (err) {
+    console.warn('[flightdeck] loadDraft failed:', err);
+    return null;
+  }
+}
+
+function clearDraft(matterId, scope) {
+  const key = draftStorageKey(matterId, scope);
+  if (!key || typeof window === 'undefined' || !window.localStorage) return false;
+  try {
+    window.localStorage.removeItem(key);
+    return true;
+  } catch (err) {
+    console.warn('[flightdeck] clearDraft failed:', err);
+    return false;
+  }
+}
+
+const _dirtyGuards = [];
+
+function hasUnsavedChanges() {
+  for (let i = 0; i < _dirtyGuards.length; i++) {
+    try {
+      if (_dirtyGuards[i]()) return true;
+    } catch (err) {
+      console.warn('[flightdeck] dirty guard error:', err);
+    }
+  }
+  return false;
+}
+
+function registerDirtyGuard(checkFn) {
+  if (typeof checkFn !== 'function') return function () {};
+  if (_dirtyGuards.indexOf(checkFn) === -1) {
+    _dirtyGuards.push(checkFn);
+  }
+  return function unregisterDirtyGuard() {
+    const idx = _dirtyGuards.indexOf(checkFn);
+    if (idx !== -1) _dirtyGuards.splice(idx, 1);
+  };
+}
+
+if (typeof window !== 'undefined') {
+  window.saveDraft = saveDraft;
+  window.loadDraft = loadDraft;
+  window.clearDraft = clearDraft;
+  window.registerDirtyGuard = registerDirtyGuard;
+  window.hasUnsavedChanges = hasUnsavedChanges;
+  if (typeof window.addEventListener === 'function') {
+    window.addEventListener('beforeunload', function (e) {
+      if (!hasUnsavedChanges()) return;
+      if (e && typeof e.preventDefault === 'function') {
+        e.preventDefault();
+      }
+      if (e) {
+        e.returnValue = '';
+      }
+      return '';
+    });
+  }
+}
+
 function extractApiErrorMessage(data, status, fallback) {
   if (data && typeof data === 'object') {
     if (typeof data.message === 'string' && data.message.trim()) {
@@ -1224,7 +1320,7 @@ function initOidcAuth() {
   }
   return Promise.resolve()
     .then(function () {
-      return fetch('/api/auth/config', { method: 'GET', headers: { 'Accept': 'application/json' } });
+      return authFetch('/api/auth/config', { method: 'GET', headers: { 'Accept': 'application/json' } });
     })
     .then(function (r) {
       if (!r || !r.ok) return null;
@@ -1317,13 +1413,59 @@ function _parseFetchResponse(r) {
     }
     const ok = Boolean(r.ok);
     const status = Number(r.status) || 0;
+    const fallbackMsg = isTelegramAuthError(status, data)
+      ? 'Telegram session expired or unauthorized. Reopen the Mini App from Telegram.'
+      : 'Request failed';
     return {
       ok: ok,
       status: status,
       data: data,
-      errorMessage: ok ? '' : extractApiErrorMessage(data, status, 'Request failed')
+      errorMessage: ok ? '' : extractApiErrorMessage(data, status, fallbackMsg)
     };
   });
+}
+
+function getTelegramInitData() {
+  try {
+    const raw = window && window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initData;
+    return typeof raw === 'string' && raw.trim() ? raw.trim() : '';
+  } catch (_) {
+    return '';
+  }
+}
+
+function withApiAuthHeaders(options) {
+  const opts = options ? Object.assign({}, options) : {};
+  const initData = getTelegramInitData();
+  if (!initData) {
+    return opts;
+  }
+  if (typeof Headers !== 'undefined' && opts.headers instanceof Headers) {
+    const hdrs = new Headers(opts.headers);
+    if (!hdrs.has('X-Telegram-Init-Data')) {
+      hdrs.set('X-Telegram-Init-Data', initData);
+    }
+    opts.headers = hdrs;
+  } else {
+    const hdrs = Object.assign({}, opts.headers || {});
+    const hasExisting = Object.keys(hdrs).some(function (k) {
+      return k.toLowerCase() === 'x-telegram-init-data';
+    });
+    if (!hasExisting) {
+      hdrs['X-Telegram-Init-Data'] = initData;
+    }
+    opts.headers = hdrs;
+  }
+  return opts;
+}
+
+function authFetch(url, options) {
+  return fetch(url, withApiAuthHeaders(options));
+}
+
+function isTelegramAuthError(status, data) {
+  return (status === 401 || status === 403) &&
+    Boolean(data && typeof data.error === 'string' && data.error.indexOf('TELEGRAM_') === 0);
 }
 
 function apiFetch(url, options) {
@@ -1372,7 +1514,7 @@ function apiFetch(url, options) {
       return tryQueueOffline('browser offline').then(function (queuedRes) {
         if (queuedRes) return queuedRes;
         return Promise.resolve()
-          .then(function () { return fetch(url, fetchOpts); })
+          .then(function () { return authFetch(url, fetchOpts); })
           .then(_parseFetchResponse)
           .catch(function (err) {
             console.warn('[flightdeck] apiFetch offline direct fetch failed:', url, err);
@@ -1383,7 +1525,7 @@ function apiFetch(url, options) {
     }
     return Promise.resolve()
       .then(function () {
-        return fetch(url, fetchOpts);
+        return authFetch(url, fetchOpts);
       })
       .then(_parseFetchResponse)
       .catch(function (err) {
@@ -1504,6 +1646,10 @@ function syncRemoteState(patch, eventMessage, previousSelectedStage) {
           refreshStepperVisuals(reverted);
         }
         showToast((res.data && res.data.message) || res.errorMessage, 'error');
+        return res;
+      }
+      if (isTelegramAuthError(res.status, res.data)) {
+        showToast(res.errorMessage || 'Telegram session expired or unauthorized. Reopen the Mini App from Telegram.', 'error');
         return res;
       }
       console.warn('[flightdeck] /api/state sync failed:', res.status, res.errorMessage);
@@ -2090,6 +2236,9 @@ function hydrateDynamicMatterDOM(state) {
       if (/^\d+\s+QUEUED$/.test(txt) && state.webhookQueueCount != null) {
         sp.textContent = state.webhookQueueCount + ' QUEUED';
       }
+      if (/^v\d+\.\d+$/i.test(txt) && state.revision) {
+        sp.textContent = state.revision;
+      }
       if (txt === 'server726 / n8n' && !sp.parentElement.querySelector('.fd-live-dot')) {
         const dot = document.createElement('span');
         dot.className = 'fd-live-dot bg-success mr-1';
@@ -2213,6 +2362,7 @@ function refreshStage03PricingUI(state) {
   const s = state || loadState();
   const p = resolveMatterPricing(s);
   const mid = s.matter_id || 'MAT-20261216-001';
+  const rev = s.revision || 'v1.1';
   const nick = s.nickname || '';
   const ent = s.entity || 'SpatialOps';
 
@@ -2278,10 +2428,15 @@ function refreshStage03PricingUI(state) {
       : 'tier-btn p-md rounded bg-surface border border-outline-variant text-left flex flex-col gap-xs hover:border-outline transition-colors duration-state-change ease-state-change cursor-pointer';
   });
 
-  const totalEl = document.getElementById('active-quote-total');
-  if (totalEl) totalEl.textContent = fmtUsd(p.due, 2);
+  const isLegacyUntouched = Boolean(s.entity && s.entity !== 'SpatialOps' && Number(s.full_value_usd) === 4800 && !s.quote_breakdown);
+  const dueVal = (s.quote_usd != null && Number.isFinite(Number(s.quote_usd)) && !isLegacyUntouched)
+    ? Number(s.quote_usd)
+    : p.due;
 
-  const credit = Math.max(0, Math.round((p.full - p.due) * 100) / 100);
+  const totalEl = document.getElementById('active-quote-total');
+  if (totalEl) totalEl.textContent = fmtUsd(dueVal, 2);
+
+  const credit = Math.max(0, Math.round((p.full - dueVal) * 100) / 100);
   const creditReadout = document.getElementById('fd-courtesy-credit-readout');
   if (creditReadout) {
     creditReadout.textContent = credit > 0
@@ -2289,19 +2444,31 @@ function refreshStage03PricingUI(state) {
       : ('Full Custom Value: ' + fmtUsd(p.full, 2) + ' (No discount applied)');
   }
 
+  const draftStatusEl = document.getElementById('fd-s03m2-draft-status') || document.getElementById('stage03-draft-rev-label');
+  if (draftStatusEl) {
+    const isStaged = Boolean(s.gates && s.gates['03-m2'] === 'DRAFT_STAGED');
+    if (draftStatusEl.id === 'fd-s03m2-draft-status') {
+      if (!isStaged) {
+        draftStatusEl.textContent = 'AWAITING PREVIEW & STAGE · ' + rev;
+      }
+    } else {
+      draftStatusEl.textContent = 'DRAFT SAVED · ' + rev;
+    }
+  }
+
   const draftEl = document.getElementById('gmail-draft-preview');
-  if (draftEl && draftEl.dataset.fdStagedDraft !== 'true') {
+  if (draftEl && !(draftEl.dataset && draftEl.dataset.fdStagedDraft === 'true')) {
     const proj = nick ? (nick + ' (' + mid + ')') : mid;
     const creditLine = credit > 0
       ? ('Courtesy / Tier Credit (' + p.tierLabel + '): -' + fmtUsd(credit, 2) + '\n')
       : ('Tier: ' + p.tierLabel + '\n');
     draftEl.textContent =
-      'Subject: [' + ent + '] Invoice INV-' + mid + '_v1.1 — ' + proj + '\n' +
+      'Subject: [' + ent + '] Invoice INV-' + mid + '_' + rev + ' — ' + proj + '\n' +
       'Format: PLAIN_TEXT | Auto-Send: DISABLED\n\n' +
-      'Attached: INV-' + mid + '_v1.1.pdf\n' +
+      'Attached: INV-' + mid + '_' + rev + '.pdf\n' +
       'Full Custom Value: ' + fmtUsd(p.full, 2) + '\n' +
       creditLine +
-      'Net Amount Due: ' + fmtUsd(p.due, 2);
+      'Net Amount Due: ' + fmtUsd(dueVal, 2);
   }
 }
 

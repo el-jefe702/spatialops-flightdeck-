@@ -398,7 +398,7 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
                     tenant_id=auth.scoped_tenant_id(self),
                 )
         except LookupError:
-            self._send_json(404, {"error": "matter_not_found", "matter_id": valid_mid or ""})
+            self._send_json(404, {"error": "matter_not_found", "matter_id": valid_mid})
             return True
         self._send_json(200, result)
         return True
