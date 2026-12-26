@@ -1,0 +1,125 @@
+{
+  "matter_id": "MAT-20261225-101",
+  "title": "Industrial Rack Telemetry Console & Mount",
+  "subtitle": "Stage 01 Discovery & Solution Architecture Brief",
+  "rev": "v1.1",
+  "classification": "CLIENT-ISOLATED",
+  "timestamp": "2026-12-25T16:00:00Z",
+  "client_name": "Wasatch Industrial Automation",
+  "client_contact": "Director of Plant Systems",
+  "provider_rep": "Principal Systems Architect",
+  "scope_brief": "Engineer and fabricate a ruggedized 7-inch telemetry console housing for rack-adjacent plant floor deployment with passive convection cooling, sealed front bezel, and rear serviceability.",
+  "discovery_notes": "All four discovery gates (SPEC-01..SPEC-04) locked during Stage 01 technical interview. Client-isolated artifact boundary enforced.",
+  "kpis": [
+    {
+      "label": "DISCOVERY SPECS",
+      "value": "4 Locked",
+      "note": "SPEC-01 through SPEC-04"
+    },
+    {
+      "label": "ISOLATION BOUNDARY",
+      "value": "CLIENT-ISOLATED",
+      "note": "Zero shared vector egress"
+    },
+    {
+      "label": "TARGET DELIVERABLES",
+      "value": "4 Artifacts",
+      "note": "Spec, CAD, BOM, Handoff Pack"
+    },
+    {
+      "label": "STAGE GATE",
+      "value": "SPECS LOCKED",
+      "note": "Cleared for Stage 03-M1 quote"
+    }
+  ],
+  "discovery_qa": [
+    {
+      "id": "SPEC-01",
+      "question": "Core electronics, display size & mounting hardware?",
+      "answer": "ESP32-P4 mainboard, 7-inch MIPI-DSI touchscreen, M3 brass heat-set inserts, removable rear service plate."
+    },
+    {
+      "id": "SPEC-02",
+      "question": "Outer enclosure envelope (W x D x H in mm) & bezel clearance?",
+      "answer": "210mm x 145mm x 52mm angled desk/rack console; 165mm x 100mm display aperture with 1.5mm perimeter clearance."
+    },
+    {
+      "id": "SPEC-03",
+      "question": "I/O cutouts, audio/intercom ports & thermal venting?",
+      "answer": "Front speaker grille + mic pinhole, rear USB-C PD power/data, RJ45 pass-through, passive top/bottom louvers."
+    },
+    {
+      "id": "SPEC-04",
+      "question": "Material, fabrication method & surface finish?",
+      "answer": "3D-printed matte ASA (3.0mm wall) with bead-blasted 6061 aluminum rear service plate and chamfered front bezel."
+    }
+  ],
+  "environment_constraints": [
+    {
+      "category": "Site & Mounting",
+      "constraint": "Control-room console & 19-inch rack shelf",
+      "requirement": "18-degree viewing tilt, VESA 75x75 rear boss pattern, silicone isolation pads."
+    },
+    {
+      "category": "Power & Thermal",
+      "constraint": "5V/3A USB-C PD continuous 24/7 duty",
+      "requirement": "Passive convection vents maintaining internal temperature rise below 12C."
+    },
+    {
+      "category": "Security & Isolation",
+      "constraint": "Strict [CLIENT-ISOLATED] matter boundary",
+      "requirement": "Local-only workspace storage; zero external telemetry or shared vector indexing."
+    }
+  ],
+  "architecture_overview": "Two-piece parametric enclosure architecture separating the display bezel shell from the structural aluminum rear service plate. All mounting bosses, I/O cutouts, and thermal louvers are derived from a single source-of-truth OpenSCAD model.",
+  "deliverables": [
+    {
+      "id": "DEL-01",
+      "name": "Locked Build Specification & SOP",
+      "format": "Markdown + PDF",
+      "gate": "Stage 02a"
+    },
+    {
+      "id": "DEL-02",
+      "name": "Parametric Enclosure CAD & Laser Layout",
+      "format": "SCAD / STL / SVG",
+      "gate": "Stage 02b"
+    },
+    {
+      "id": "DEL-03",
+      "name": "Commercial Quote, SOW & BOM Schedule",
+      "format": "CSV + PDF",
+      "gate": "Stage 03-M1"
+    },
+    {
+      "id": "DEL-04",
+      "name": "Client Handoff & SHA-256 Sign-Off Pack",
+      "format": "PDF + .meta.json",
+      "gate": "Stage 04"
+    }
+  ],
+  "risks_dependencies": [
+    {
+      "id": "RSK-01",
+      "severity": "MEDIUM",
+      "item": "MIPI-DSI ribbon cable bend radius clearance",
+      "mitigation": "Verify bend clearance on Stage 02b fit-check print before final ASA run."
+    },
+    {
+      "id": "DEP-01",
+      "severity": "HIGH",
+      "item": "Client freeze of final ESP32-P4 carrier board revision",
+      "mitigation": "Lock carrier PCB STEP/DXF outline prior to cutting rear aluminum plate."
+    }
+  ],
+  "in_scope": [
+    "Stage 01 discovery lock (SPEC-01..SPEC-04) and solution architecture baseline.",
+    "Parametric enclosure CAD, fit-check drawings, and itemized BOM/labor quote.",
+    "Deterministic PDF deliverables with SHA-256 verification sidecars."
+  ],
+  "out_of_scope": [
+    "Custom PCB layout, firmware development, or UL/FCC lab certification.",
+    "Plant-floor electrical wiring or rack PDU installation."
+  ],
+  "signoff_statement": "Both parties confirm that the discovery specifications, constraints, proposed architecture, and scope boundaries documented above form the locked Stage 01 baseline for commercial quoting."
+}
