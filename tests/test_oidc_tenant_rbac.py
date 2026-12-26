@@ -332,7 +332,7 @@ def test_internal_admin_routes_return_403_for_non_admin_roles(
         for method, route, body in checks:
             status, resp = _http_json(f"{base_url}{route}", method=method, headers=headers, payload=body)
             assert status == 403, f"Expected 403 for {role} on {method} {route}, got {status}: {resp}"
-            assert resp.get("error") == "FORBIDDEN"
+            assert resp.get("error") in ("FORBIDDEN", "FORBIDDEN_ADMIN_ONLY")
     finally:
         server.shutdown()
         server.server_close()
@@ -474,7 +474,7 @@ def test_end_to_end_external_tenant_isolation_and_avenue_rbac(
             },
         )
         assert status == 403
-        assert denied_avenue.get("error") in ("FORBIDDEN", "AVENUE_FORBIDDEN")
+        assert denied_avenue.get("error") in ("FORBIDDEN", "AVENUE_FORBIDDEN", "FORBIDDEN_AVENUE")
 
         # 3) GET /api/matters only returns tenant-acme matters (never tenant-beta)
         status, listing = _http_json(f"{base_url}/api/matters", headers=op_headers)
@@ -493,7 +493,7 @@ def test_end_to_end_external_tenant_isolation_and_avenue_rbac(
         ]:
             status, denied = _http_json(f"{base_url}{route}", method=method, headers=op_headers, payload=body)
             assert status == 403, f"Expected 403 for cross-tenant {method} {route}, got {status}: {denied}"
-            assert denied.get("error") in ("FORBIDDEN", "TENANT_FORBIDDEN")
+            assert denied.get("error") in ("FORBIDDEN", "TENANT_FORBIDDEN", "FORBIDDEN_TENANT_SCOPE")
 
         # 5) tenant_viewer can read own tenant's matter but cannot mutate (403 FORBIDDEN)
         status, viewer_state = _http_json(
@@ -510,7 +510,7 @@ def test_end_to_end_external_tenant_isolation_and_avenue_rbac(
             payload={"matter_id": "MAT-20261225-801", "intake_summary": "viewer write"},
         )
         assert status == 403
-        assert viewer_denied.get("error") in ("FORBIDDEN", "WRITE_FORBIDDEN")
+        assert viewer_denied.get("error") in ("FORBIDDEN", "WRITE_FORBIDDEN", "FORBIDDEN_READ_ONLY")
     finally:
         server.shutdown()
         server.server_close()

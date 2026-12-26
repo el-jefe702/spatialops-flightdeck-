@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import branding
+import db
 
 logger = logging.getLogger(__name__)
 
@@ -105,61 +106,7 @@ def _extract_claim(payload: Dict[str, Any], name: str, namespace: str = "") -> A
     return None
 
 
-@dataclass(frozen=True)
-class AuthPrincipal:
-    """Verified caller identity and authorization scope extracted from a JWT or token."""
-
-    user_id: str
-    tenant_id: str
-    role: str
-    allowed_avenues: Tuple[str, ...]
-    auth_source: str = "oidc"
-    claims: Dict[str, Any] = field(default_factory=dict)
-
-    def is_internal_admin(self) -> bool:
-        return self.role == "internal_admin"
-
-    def can_write(self) -> bool:
-        return self.role in WRITE_ROLES
-
-    def can_access_avenue(self, entity: Optional[str]) -> bool:
-        if self.is_internal_admin():
-            return True
-        if "*" in self.allowed_avenues:
-            return True
-        if not self.allowed_avenues:
-            return False
-        try:
-            entity_key = branding.resolve_entity_key(entity, white_label=False)
-        except ValueError:
-            return False
-        return entity_key in self.allowed_avenues
-
-    def can_access_tenant(self, tenant_id: Optional[str]) -> bool:
-        if self.is_internal_admin():
-            return True
-        if not self.tenant_id or not tenant_id:
-            return False
-        return str(tenant_id).strip() == self.tenant_id
-
-    def allowed_entity_names(self, all_entities: Iterable[str]) -> Tuple[str, ...]:
-        """Expand allowed_avenues canonical keys into matching UI/DB entity names."""
-        if self.is_internal_admin() or "*" in self.allowed_avenues:
-            return tuple(all_entities)
-        matched: List[str] = []
-        for ent in all_entities:
-            if self.can_access_avenue(ent):
-                matched.append(ent)
-        return tuple(matched)
-
-    def to_public_dict(self) -> Dict[str, Any]:
-        return {
-            "user_id": self.user_id,
-            "tenant_id": self.tenant_id,
-            "role": self.role,
-            "allowed_avenues": list(self.allowed_avenues),
-            "auth_source": self.auth_source,
-        }
+AuthPrincipal = db.AuthPrincipal
 
 
 def is_oidc_configured() -> bool:
@@ -345,7 +292,8 @@ def extract_oidc_principal(payload: Dict[str, Any]) -> Tuple[Optional[AuthPrinci
             tenant_id=tenant_id,
             role=role,
             allowed_avenues=avenues,
-            auth_source="oidc",
+            auth_method="oidc",
+            email=str(payload.get("email") or "").strip().lower(),
             claims=dict(payload),
         ),
         "",
@@ -368,14 +316,17 @@ def extract_cf_access_principal(payload: Dict[str, Any]) -> AuthPrincipal:
         tenant_id=tenant_id,
         role=role,
         allowed_avenues=avenues,
-        auth_source="cf_access",
+        auth_method="cf_access",
+        email=str(payload.get("email") or "").strip().lower(),
         claims=dict(payload),
     )
 
 
 def get_handler_principal(handler: Any) -> Optional[AuthPrincipal]:
     """Safely read AuthPrincipal attached to an HTTP handler instance."""
-    principal = getattr(handler, "auth_principal", None)
+    principal = getattr(handler, "principal", None)
+    if principal is None:
+        principal = getattr(handler, "auth_principal", None)
     return principal if isinstance(principal, AuthPrincipal) else None
 
 

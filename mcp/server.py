@@ -10,6 +10,7 @@ Environment variables:
   OIDC_CLIENT_SECRET        Optional OAuth2 M2M client secret
   OIDC_AUDIENCE             Optional OAuth2 audience (resource/API identifier)
   OIDC_SCOPE                Optional OAuth2 space-delimited scopes
+  FLIGHTDECK_TENANT_API_KEY Optional tenant-scoped bearer API key (fallback: FLIGHTDECK_BEARER_TOKEN)
   CF_ACCESS_CLIENT_ID       Optional Cloudflare Access Service Token Client ID (for https://fd.defiantfungi.com)
   CF_ACCESS_CLIENT_SECRET   Optional Cloudflare Access Service Token Client Secret
 """
@@ -26,6 +27,10 @@ import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
 
 BASE_URL = os.environ.get("FLIGHTDECK_URL", "http://127.0.0.1:8726").rstrip("/")
+TENANT_API_KEY = (
+    os.environ.get("FLIGHTDECK_TENANT_API_KEY", "").strip()
+    or os.environ.get("FLIGHTDECK_BEARER_TOKEN", "").strip()
+)
 CF_ID = os.environ.get("CF_ACCESS_CLIENT_ID", "").strip()
 CF_SECRET = os.environ.get("CF_ACCESS_CLIENT_SECRET", "").strip()
 OIDC_TOKEN_URL = os.environ.get("OIDC_TOKEN_URL", "").strip()
@@ -113,6 +118,11 @@ def _get_oidc_access_token(force_refresh: bool = False) -> Optional[str]:
     return access_token
 
 TOOLS: List[Dict[str, Any]] = [
+    {
+        "name": "flightdeck_whoami",
+        "description": "Inspect the resolved tenant_id, role, and allowed_avenues for the configured bearer key.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
     {
         "name": "flightdeck_list_matters",
         "description": "List all matters in SpatialOps Flight Deck (SQLite WAL).",
@@ -207,6 +217,14 @@ TOOLS: List[Dict[str, Any]] = [
 ]
 
 
+def _resolve_bearer_token() -> str:
+    return (
+        os.environ.get("FLIGHTDECK_TENANT_API_KEY", "").strip()
+        or os.environ.get("FLIGHTDECK_BEARER_TOKEN", "").strip()
+        or TENANT_API_KEY
+    )
+
+
 def _http(
     method: str,
     path: str,
@@ -227,9 +245,10 @@ def _http(
             headers["CF-Access-Client-Id"] = cf_id
             headers["CF-Access-Client-Secret"] = cf_secret
         try:
-            bearer = _get_oidc_access_token(force_refresh=(attempt > 0))
+            oidc_bearer = _get_oidc_access_token(force_refresh=(attempt > 0))
         except Exception as exc:
             return {"http_status": 401, "error": "oidc_token_error", "message": str(exc)}
+        bearer = oidc_bearer or _resolve_bearer_token()
         if bearer:
             headers["Authorization"] = f"Bearer {bearer}"
         if extra_headers:
@@ -239,7 +258,7 @@ def _http(
             with urllib.request.urlopen(req, timeout=15) as resp:
                 return json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as e:
-            if e.code == 401 and attempt == 0 and bearer:
+            if e.code == 401 and attempt == 0 and oidc_bearer:
                 reset_oidc_token_cache()
                 continue
             raw = e.read().decode("utf-8", errors="replace")
@@ -251,6 +270,8 @@ def _http(
 
 
 def call_tool(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
+    if name == "flightdeck_whoami":
+        return _http("GET", "/api/auth/whoami")
     if name == "flightdeck_list_matters":
         return _http("GET", "/api/matters")
     if name == "flightdeck_create_matter":

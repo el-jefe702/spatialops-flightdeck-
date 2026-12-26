@@ -152,6 +152,8 @@ def handle_post_branding(handler: Any, path: str, body: Dict[str, Any]) -> bool:
     resource = parts[3]
 
     if resource == "brand":
+        if not db.require_write(handler):
+            return True
         try:
             with STATE_LOCK:
                 kit = tb.save_tenant_brand(slug, body)
@@ -162,6 +164,8 @@ def handle_post_branding(handler: Any, path: str, body: Dict[str, Any]) -> bool:
         return True
 
     if resource == "assets":
+        if not db.require_write(handler):
+            return True
         slot = str(body.get("slot") or "").strip().lower()
         filename = str(body.get("filename") or f"{slot}.svg").strip()
         content_type = str(body.get("content_type") or "").strip()
