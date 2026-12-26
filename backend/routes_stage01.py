@@ -30,6 +30,7 @@ from doc_helpers import (
 )
 
 STATE_LOCK = db.STATE_LOCK
+RSI_LOCK = threading.Lock()
 PRE_QUOTE_STAGES = {"00", "01", "01b", "03-m1"}
 _UNTRUSTED_BYPASS_KEYS = {"pilot_zero", "bypass_quote_brake", "skip_quote_brake", "force"}
 EDITABLE_EXTS = {".md", ".csv", ".scad", ".svg", ".txt", ".json", ".typ", ".py", ".xml", ".yaml", ".yml"}
@@ -320,7 +321,7 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
             self._send_json(400, {"error": "invalid_stage_branch", "message": str(exc)})
             return True
         runs = []
-        with STATE_LOCK:
+        with RSI_LOCK:
             for cycle_idx in range(cycles):
                 try:
                     entry = rsi.run_single_generation(
@@ -339,6 +340,7 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 if not entry["applied_mutations"] and cycles > 1:
                     break
             status = rsi.get_rsi_status()
+        with STATE_LOCK:
             state = db.get_state(valid_mid)
         self._send_json(200, {"runs": runs, "rsi": status, "state": state})
         return True
