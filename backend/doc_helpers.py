@@ -385,6 +385,36 @@ TEMPLATE_REGISTRY: Dict[str, Dict[str, Any]] = {
         "header_styles": ["dark", "light"],
         "compile_endpoint": "/api/templates/letterhead/compile",
     },
+    "discovery_brief": {
+        "name": "discovery_brief",
+        "filename": "discovery_brief.typ",
+        "stage": "01",
+        "description": "Stage 01 Discovery & Solution Architecture Brief with executive scope, SPEC-01..SPEC-04 Q&A, site constraints, architecture deliverables, risks, scope boundaries, and sign-off.",
+        "example_payload": "templates/examples/discovery_brief.sample.json",
+        "supports_payload_file": True,
+        "supports_inline_payload": True,
+        "compile_endpoint": "/api/stage01/discovery_brief",
+    },
+    "quote_sow": {
+        "name": "quote_sow",
+        "filename": "quote_sow.typ",
+        "stage": "03-m1",
+        "description": "Stage 03-M1 Commercial Quote / SOW & Acceptance Proposal with scope tiers, itemized BOM + labor table, courtesy credits, totals, payment terms, acceptance sign-off, and verified status stamp.",
+        "example_payload": "templates/examples/quote_sow.sample.json",
+        "supports_payload_file": True,
+        "supports_inline_payload": True,
+        "compile_endpoint": "/api/stage03m1/quote_sow",
+    },
+    "handoff_signoff": {
+        "name": "handoff_signoff",
+        "filename": "handoff_signoff.typ",
+        "stage": "04",
+        "description": "Stage 04 Client Handoff & Acceptance Sign-Off Pack with KPI summary, SHA-256 deliverable manifest, acceptance test verification, warranty/support window, and final acceptance sign-off.",
+        "example_payload": "templates/examples/handoff_signoff.sample.json",
+        "supports_payload_file": True,
+        "supports_inline_payload": True,
+        "compile_endpoint": "/api/stage04/handoff_signoff",
+    },
 }
 
 

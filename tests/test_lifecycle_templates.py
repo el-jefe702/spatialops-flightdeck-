@@ -24,6 +24,7 @@ for _p in (str(REPO_ROOT), str(BACKEND_DIR), str(SCRIPTS_DIR)):
 import branding  # noqa: E402
 import db  # noqa: E402
 import doc_helpers as lifecycle_templates  # noqa: E402
+import routes_get  # noqa: E402
 import routes_stage02c_04  # noqa: E402
 
 TEMPLATES = ("discovery_brief", "quote_sow", "handoff_signoff")
@@ -41,11 +42,12 @@ _HAS_TYPST = shutil.which("typst") is not None
 
 
 class FakeHandler:
-    def __init__(self) -> None:
+    def __init__(self, path: str = "") -> None:
+        self.path = path
         self.status_code: int | None = None
         self.payload: Dict[str, Any] = {}
 
-    def _send_json(self, code: int, payload: Dict[str, Any]) -> None:
+    def _send_json(self, code: int, payload: Dict[str, Any], send_body: bool = True) -> None:
         self.status_code = code
         self.payload = payload
 
@@ -262,22 +264,44 @@ def test_mocked_backend_compile_sidecar_determinism_and_endpoints(
         assert h2.status_code == 200
         assert h2.payload["pdf_sha256"] == h1.payload["pdf_sha256"]
 
-    # Generic /api/templates/compile rejects invalid template and path traversal payload_file
-    h_bad_tpl = FakeHandler()
-    routes_stage02c_04.handle_post_stage02c_04(
-        h_bad_tpl, "/api/templates/compile", {"matter_id": mid, "template": "letterhead"}
-    )
-    assert h_bad_tpl.status_code == 400
-    assert h_bad_tpl.payload["error"] == "invalid_template"
-
+    # Stage-specific endpoint rejects path traversal payload_file
     h_bad_pf = FakeHandler()
     routes_stage02c_04.handle_post_stage02c_04(
         h_bad_pf,
-        "/api/templates/compile",
-        {"matter_id": mid, "template": "discovery_brief", "payload_file": "/etc/passwd"},
+        "/api/stage01/discovery_brief",
+        {"matter_id": mid, "payload_file": "/etc/passwd"},
     )
     assert h_bad_pf.status_code == 400
     assert h_bad_pf.payload["error"] == "invalid_payload_file"
+
+    # Generic /api/templates/compile is not claimed by lifecycle routes
+    h_unhandled = FakeHandler()
+    handled = routes_stage02c_04.handle_post_stage02c_04(
+        h_unhandled,
+        "/api/templates/compile",
+        {"matter_id": mid, "template": "discovery_brief"},
+    )
+    assert handled is False
+
+    # GET /api/templates exposes the 3 lifecycle templates alongside letterhead
+    h_list = FakeHandler("/api/templates")
+    routes_get.handle_get(h_list)
+    assert h_list.status_code == 200
+    tpl_by_name = {t["name"]: t for t in h_list.payload["templates"]}
+    assert set(TEMPLATES).issubset(tpl_by_name.keys())
+    expected_endpoints = {
+        "discovery_brief": "/api/stage01/discovery_brief",
+        "quote_sow": "/api/stage03m1/quote_sow",
+        "handoff_signoff": "/api/stage04/handoff_signoff",
+    }
+    for name, endpoint in expected_endpoints.items():
+        entry = tpl_by_name[name]
+        assert entry["filename"] == f"{name}.typ"
+        assert entry["path"] == f"templates/{name}.typ"
+        assert entry["compile_endpoint"] == endpoint
+        assert entry["example_payload"] == f"templates/examples/{name}.sample.json"
+        assert entry["supports_payload_file"] is True
+        assert entry["supports_inline_payload"] is True
 
     # White-label brand conflict over HTTP returns 422
     wl_mid = "MAT-20261225-321"

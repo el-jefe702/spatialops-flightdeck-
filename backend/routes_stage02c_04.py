@@ -1167,18 +1167,8 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         "/api/stage03m1/quote_sow": "quote_sow",
         "/api/stage04/handoff_signoff": "handoff_signoff",
     }
-    if path in _lifecycle_route_map or path == "/api/templates/compile":
-        template_name = _lifecycle_route_map.get(path) or str(body.get("template") or "").strip()
-        if template_name not in doc_helpers.LIFECYCLE_TEMPLATES:
-            self._send_json(
-                400,
-                {
-                    "error": "invalid_template",
-                    "template": template_name,
-                    "allowed": sorted(doc_helpers.LIFECYCLE_TEMPLATES.keys()),
-                },
-            )
-            return True
+    if path in _lifecycle_route_map:
+        template_name = _lifecycle_route_map[path]
 
         ok_mid, req_mid = _validate_optional_matter_id(self, body)
         if not ok_mid:
