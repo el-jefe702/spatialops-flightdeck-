@@ -259,11 +259,8 @@ function wireHeaderShell() {
     const brandContainer = brandIcon.closest('div.flex.items-center.gap-sm');
     const iconBox = brandIcon.parentElement;
     if (brandContainer && !brandContainer.dataset.wiredBrand) {
-      brandContainer.dataset.wiredBrand = 'true';
-      brandContainer.classList.add('cursor-pointer', 'fd-brand-lockup');
-      brandContainer.title = isMainFlightDeckPath()
-        ? 'Scroll to top of Flightdeck Launchpad'
-        : 'Return to Flightdeck Launchpad';
+      const onMainPath = isMainFlightDeckPath();
+      const targetHref = onMainPath ? '#top' : STAGE_ROUTES.landing;
       const emblemInfo = _fdResolveTenantEmblem();
       const emblem = document.createElement('img');
       emblem.src = emblemInfo.src;
@@ -276,13 +273,24 @@ function wireHeaderShell() {
       } else {
         brandIcon.replaceWith(emblem);
       }
-      brandContainer.addEventListener('click', function () {
-        if (!isMainFlightDeckPath()) {
-          navigateTo(STAGE_ROUTES.landing);
-        } else {
+
+      const brandLink = document.createElement('a');
+      brandLink.href = targetHref;
+      brandLink.dataset.wiredBrand = 'true';
+      brandLink.className = (brandContainer.className ? brandContainer.className + ' ' : '') + 'fd-brand-lockup no-underline';
+      brandLink.title = onMainPath
+        ? 'Scroll to top of Flightdeck Launchpad'
+        : 'Return to Flightdeck Launchpad';
+      while (brandContainer.firstChild) {
+        brandLink.appendChild(brandContainer.firstChild);
+      }
+      if (onMainPath) {
+        brandLink.addEventListener('click', function (e) {
+          e.preventDefault();
           window.scrollTo({ top: 0, behavior: 'smooth' });
-        }
-      });
+        });
+      }
+      brandContainer.replaceWith(brandLink);
     }
   }
 
@@ -713,8 +721,7 @@ function wireResponsiveHeader() {
     mobileMq.addListener(function (e) { syncHeaderSlotPlacement(e.matches); });
   }
 
-  actionsBtn.addEventListener('click', function (e) {
-    e.stopPropagation();
+  actionsBtn.addEventListener('click', function () {
     setPopoverOpen(popover.hidden, false);
   });
 
