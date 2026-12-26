@@ -463,6 +463,15 @@ function mountStage01DiscoveryWorkbench() {
     if (e.target && e.target.classList && e.target.classList.contains('fd-disc-answer')) {
       discoveryDirty = true;
       e.target.dataset.dirty = 'true';
+      const vBox = document.getElementById('fd-voice-prompt-box');
+      const vp = (vBox && !vBox.value.startsWith('Click "Generate')) ? vBox.value : '';
+      saveState({
+        discovery_json: JSON.stringify({
+          questions: collectDiscoveryQuestions(),
+          voice_prompt: vp,
+          notes: ''
+        })
+      });
     }
   });
 
@@ -544,22 +553,31 @@ function mountStage01DiscoveryWorkbench() {
 
   renderDiscovery();
 
-  // Hydrate again after /api/state finishes
+  // Flush pending outbox entries before hydrating Stage 01 discovery from /api/state
   const mid = activeMatterId();
-  fetch('/api/state?matter_id=' + encodeURIComponent(mid))
-    .then(function (r) { return r.ok ? r.json() : null; })
-    .then(function (remote) {
-      if (!remote || (remote.matter_id && remote.matter_id !== activeMatterId())) return;
-      const disc = parseLocalDiscovery(remote);
-      if (disc.questions && disc.questions.length && !hasActiveOrDirtyDiscoveryInput()) {
-        saveLocalOnly({ discovery_json: remote.discovery_json });
-        renderDiscovery(disc);
-      }
-      if (remote.gates && remote.gates['01'] === 'SPECS_LOCKED') {
-        markStage01FactsLocked();
-      }
-    })
-    .catch(function (err) { console.warn("[flightdeck]", err); });
+  function hydrateStage01Discovery() {
+    return fetch('/api/state?matter_id=' + encodeURIComponent(mid))
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (remote) {
+        if (!remote || (remote.matter_id && remote.matter_id !== activeMatterId())) return;
+        const disc = parseLocalDiscovery(remote);
+        const pendingDisc = typeof hasPendingOutboxField === 'function' && hasPendingOutboxField(activeMatterId(), 'discovery_json');
+        if (disc.questions && disc.questions.length && !hasActiveOrDirtyDiscoveryInput() && !pendingDisc) {
+          saveLocalOnly({ discovery_json: remote.discovery_json });
+          renderDiscovery(disc);
+        }
+        if (remote.gates && remote.gates['01'] === 'SPECS_LOCKED') {
+          markStage01FactsLocked();
+        }
+      })
+      .catch(function (err) { console.warn("[flightdeck]", err); });
+  }
+
+  if (typeof hasPendingOutbox === 'function' && hasPendingOutbox(mid) && typeof flushOutbox === 'function') {
+    flushOutbox(mid).then(hydrateStage01Discovery, hydrateStage01Discovery);
+  } else {
+    hydrateStage01Discovery();
+  }
 
   document.getElementById('fd-s01-gen-btn').addEventListener('click', function () {
     const btn = this;

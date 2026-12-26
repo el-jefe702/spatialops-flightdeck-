@@ -3,6 +3,18 @@
 
 
 const STORAGE_KEY = 'spatialops_flightdeck_state_v1';
+const OUTBOX_STORAGE_KEY = 'spatialops_flightdeck_outbox_v1';
+const SYNC_META_STORAGE_KEY = 'spatialops_flightdeck_sync_meta_v1';
+const OUTBOX_BASE_BACKOFF_MS = 1000;
+const OUTBOX_MAX_BACKOFF_MS = 30000;
+const OUTBOX_MAX_AUTO_RETRIES = 5;
+
+let _outboxSeq = 0;
+const _inFlightFlush = {};
+const _inFlightEntryId = {};
+const _activeSyncing = {};
+const _retryTimers = {};
+const _syncStatusListeners = [];
 
 const STAGE_ROUTES = {
   'landing': '/',
@@ -336,6 +348,7 @@ function resetMatterState(patch) {
   try {
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
   } catch (_) { console.warn("[flightdeck]", _); }
+  emitSyncStatusChange();
   return next;
 }
 
@@ -411,29 +424,515 @@ function apiFetch(url, options) {
     });
 }
 
+function isBrowserOffline() {
+  if (typeof window !== 'undefined' && window.navigator && window.navigator.onLine === false) {
+    return true;
+  }
+  if (typeof navigator !== 'undefined' && navigator && navigator.onLine === false) {
+    return true;
+  }
+  return false;
+}
+
+function readOutboxMap() {
+  try {
+    const raw = window.localStorage.getItem(OUTBOX_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch (_) {
+    return {};
+  }
+}
+
+function writeOutboxMap(map) {
+  try {
+    window.localStorage.setItem(OUTBOX_STORAGE_KEY, JSON.stringify(map || {}));
+  } catch (_) {
+    console.warn('[flightdeck] failed to persist outbox:', _);
+  }
+}
+
+function readSyncMetaMap() {
+  try {
+    const raw = window.localStorage.getItem(SYNC_META_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch (_) {
+    return {};
+  }
+}
+
+function writeSyncMetaMap(map) {
+  try {
+    window.localStorage.setItem(SYNC_META_STORAGE_KEY, JSON.stringify(map || {}));
+  } catch (_) {
+    console.warn('[flightdeck] failed to persist sync meta:', _);
+  }
+}
+
+function getMatterSyncMeta(matterId) {
+  const mid = matterId || activeMatterId();
+  const map = readSyncMetaMap();
+  const entry = map[mid];
+  return entry && typeof entry === 'object' ? entry : { updated_at: '', conflict: null };
+}
+
+function setMatterUpdatedAt(matterId, updatedAt) {
+  if (!matterId || !updatedAt) return;
+  const map = readSyncMetaMap();
+  const prev = map[matterId] && typeof map[matterId] === 'object' ? map[matterId] : {};
+  map[matterId] = Object.assign({}, prev, { updated_at: String(updatedAt) });
+  writeSyncMetaMap(map);
+}
+
+function getMatterConflict(matterId) {
+  const meta = getMatterSyncMeta(matterId);
+  return meta.conflict || null;
+}
+
+function setMatterConflict(matterId, conflict) {
+  const mid = matterId || activeMatterId();
+  const map = readSyncMetaMap();
+  const prev = map[mid] && typeof map[mid] === 'object' ? map[mid] : {};
+  map[mid] = Object.assign({}, prev, { conflict: conflict || null });
+  writeSyncMetaMap(map);
+}
+
+function getOutboxForMatter(matterId) {
+  const mid = matterId || activeMatterId();
+  const map = readOutboxMap();
+  const list = map[mid];
+  return Array.isArray(list) ? list : [];
+}
+
+function getPendingOutboxCount(matterId) {
+  return getOutboxForMatter(matterId).length;
+}
+
+function hasPendingOutbox(matterId) {
+  return getPendingOutboxCount(matterId) > 0;
+}
+
+function getPendingOutboxFields(matterId) {
+  const list = getOutboxForMatter(matterId);
+  const fields = {};
+  const gates = {};
+  let hasAny = false;
+  let hasGates = false;
+  list.forEach(function (entry) {
+    if (!entry || !entry.patch || typeof entry.patch !== 'object') return;
+    Object.keys(entry.patch).forEach(function (k) {
+      if (k === 'matter_id') return;
+      hasAny = true;
+      if (k === 'gates' && entry.patch.gates && typeof entry.patch.gates === 'object') {
+        Object.keys(entry.patch.gates).forEach(function (gk) {
+          gates[gk] = true;
+          hasGates = true;
+        });
+      } else {
+        fields[k] = true;
+      }
+    });
+  });
+  return { fields: fields, gates: gates, hasAny: hasAny, hasGates: hasGates };
+}
+
+function hasPendingOutboxField(matterId, fieldName) {
+  const pending = getPendingOutboxFields(matterId);
+  return Boolean(pending.fields[fieldName]);
+}
+
+function stripPendingOutboxFields(matterId, remotePatch) {
+  if (!remotePatch || typeof remotePatch !== 'object') return remotePatch;
+  const pending = getPendingOutboxFields(matterId);
+  if (!pending.hasAny) return remotePatch;
+  const clone = Object.assign({}, remotePatch);
+  Object.keys(pending.fields).forEach(function (k) {
+    delete clone[k];
+  });
+  if (pending.hasGates && clone.gates && typeof clone.gates === 'object') {
+    const filteredGates = Object.assign({}, clone.gates);
+    Object.keys(pending.gates).forEach(function (gk) {
+      delete filteredGates[gk];
+    });
+    clone.gates = filteredGates;
+  }
+  delete clone.updated_at;
+  return clone;
+}
+
+function applyRemoteHydration(remotePatch) {
+  if (!remotePatch || typeof remotePatch !== 'object') return loadState();
+  const mid = remotePatch.matter_id || activeMatterId();
+  if (!hasPendingOutbox(mid) && remotePatch.updated_at) {
+    setMatterUpdatedAt(mid, remotePatch.updated_at);
+  }
+  const safePatch = stripPendingOutboxFields(mid, remotePatch);
+  return saveLocalOnly(safePatch);
+}
+
+function clearMatterOutbox(matterId) {
+  const mid = matterId || activeMatterId();
+  const map = readOutboxMap();
+  delete map[mid];
+  writeOutboxMap(map);
+  if (_retryTimers[mid]) {
+    clearTimeout(_retryTimers[mid]);
+    delete _retryTimers[mid];
+  }
+  setMatterConflict(mid, null);
+  emitSyncStatusChange();
+}
+
+function getSyncStatus(matterId) {
+  const mid = matterId || activeMatterId();
+  const pendingCount = getPendingOutboxCount(mid);
+  const conflict = getMatterConflict(mid);
+  const offline = isBrowserOffline();
+  let state = 'synced';
+  if (conflict) {
+    state = 'conflict';
+  } else if (_activeSyncing[mid]) {
+    state = 'syncing';
+  } else if (offline) {
+    state = 'offline';
+  } else if (pendingCount > 0) {
+    state = 'pending';
+  }
+  return {
+    matter_id: mid,
+    state: state,
+    pendingCount: pendingCount,
+    offline: offline,
+    conflict: conflict
+  };
+}
+
+function subscribeSyncStatus(listener) {
+  if (typeof listener !== 'function') return function () {};
+  _syncStatusListeners.push(listener);
+  try {
+    listener(getSyncStatus(activeMatterId()));
+  } catch (_) {
+    console.warn('[flightdeck] sync status listener error:', _);
+  }
+  return function () {
+    const idx = _syncStatusListeners.indexOf(listener);
+    if (idx >= 0) _syncStatusListeners.splice(idx, 1);
+  };
+}
+
+function emitSyncStatusChange() {
+  if (!_syncStatusListeners.length) return;
+  const status = getSyncStatus(activeMatterId());
+  _syncStatusListeners.slice().forEach(function (fn) {
+    try {
+      fn(status);
+    } catch (_) {
+      console.warn('[flightdeck] sync status listener error:', _);
+    }
+  });
+}
+
+function enqueueOutboxMutation(matterId, patch, eventMessage, previousSelectedStage) {
+  const mid = matterId || activeMatterId();
+  const cleanPatch = {};
+  if (patch && typeof patch === 'object') {
+    Object.keys(patch).forEach(function (k) {
+      if (k === 'matter_id') return;
+      if (k === 'gates' && patch.gates && typeof patch.gates === 'object') {
+        cleanPatch.gates = Object.assign({}, patch.gates);
+      } else {
+        cleanPatch[k] = patch[k];
+      }
+    });
+  }
+  const trimmedEvent = (typeof eventMessage === 'string' && eventMessage.trim()) ? eventMessage.trim() : '';
+  const map = readOutboxMap();
+  const list = Array.isArray(map[mid]) ? map[mid] : [];
+  const tail = list.length ? list[list.length - 1] : null;
+  const tailInFlight = Boolean(tail && _inFlightEntryId[mid] && tail.id === _inFlightEntryId[mid]);
+  const patchHasStage = Object.prototype.hasOwnProperty.call(cleanPatch, 'selectedStage');
+  const tailHasStage = Boolean(tail && tail.patch && Object.prototype.hasOwnProperty.call(tail.patch, 'selectedStage'));
+  const canCoalesce = Boolean(
+    tail &&
+    !tailInFlight &&
+    !trimmedEvent &&
+    !tail.event &&
+    ((!patchHasStage && !tailHasStage) || (patchHasStage && tailHasStage && tail.patch.selectedStage === cleanPatch.selectedStage))
+  );
+
+  if (canCoalesce) {
+    const mergedPatch = Object.assign({}, tail.patch, cleanPatch);
+    if (cleanPatch.gates) {
+      mergedPatch.gates = Object.assign({}, tail.patch.gates || {}, cleanPatch.gates);
+    }
+    tail.patch = mergedPatch;
+    tail.queued_at = Date.now();
+  } else {
+    const entry = {
+      id: 'ob_' + Date.now() + '_' + (++_outboxSeq),
+      matter_id: mid,
+      patch: cleanPatch,
+      queued_at: Date.now(),
+      attempts: 0
+    };
+    if (trimmedEvent) entry.event = trimmedEvent;
+    if (previousSelectedStage !== undefined) entry.previousSelectedStage = previousSelectedStage;
+    list.push(entry);
+  }
+
+  map[mid] = list;
+  writeOutboxMap(map);
+  emitSyncStatusChange();
+  return list[list.length - 1];
+}
+
+function _removeOutboxEntryById(matterId, entryId) {
+  const map = readOutboxMap();
+  const list = Array.isArray(map[matterId]) ? map[matterId] : [];
+  const filtered = list.filter(function (item) { return item && item.id !== entryId; });
+  if (filtered.length) {
+    map[matterId] = filtered;
+  } else {
+    delete map[matterId];
+  }
+  writeOutboxMap(map);
+}
+
+function _incrementOutboxEntryAttempts(matterId, entryId) {
+  const map = readOutboxMap();
+  const list = Array.isArray(map[matterId]) ? map[matterId] : [];
+  let attempts = 1;
+  for (let i = 0; i < list.length; i++) {
+    if (list[i] && list[i].id === entryId) {
+      list[i].attempts = (Number(list[i].attempts) || 0) + 1;
+      attempts = list[i].attempts;
+      break;
+    }
+  }
+  map[matterId] = list;
+  writeOutboxMap(map);
+  return attempts;
+}
+
+function _scheduleOutboxBackoff(matterId, attempts) {
+  if (isBrowserOffline()) return;
+  if (attempts > OUTBOX_MAX_AUTO_RETRIES) return;
+  if (_retryTimers[matterId]) {
+    clearTimeout(_retryTimers[matterId]);
+  }
+  const delay = Math.min(OUTBOX_MAX_BACKOFF_MS, OUTBOX_BASE_BACKOFF_MS * Math.pow(2, Math.max(0, attempts - 1)));
+  _retryTimers[matterId] = setTimeout(function () {
+    delete _retryTimers[matterId];
+    flushOutbox(matterId);
+  }, delay);
+}
+
+function _patchMatchesServerState(patch, serverState) {
+  if (!patch || typeof patch !== 'object' || !serverState || typeof serverState !== 'object') return false;
+  const keys = Object.keys(patch).filter(function (k) { return k !== 'matter_id'; });
+  if (!keys.length) return false;
+  return keys.every(function (k) {
+    if (k === 'gates' && patch.gates && typeof patch.gates === 'object') {
+      const srvGates = (serverState.gates && typeof serverState.gates === 'object') ? serverState.gates : {};
+      return Object.keys(patch.gates).every(function (gk) {
+        return String(srvGates[gk] == null ? '' : srvGates[gk]) === String(patch.gates[gk] == null ? '' : patch.gates[gk]);
+      });
+    }
+    const localVal = patch[k];
+    const srvVal = serverState[k];
+    if (typeof localVal === 'number' && typeof srvVal === 'number') {
+      return Math.abs(localVal - srvVal) < 1e-6;
+    }
+    if (typeof localVal === 'boolean' && typeof srvVal === 'boolean') {
+      return localVal === srvVal;
+    }
+    return String(srvVal == null ? '' : srvVal) === String(localVal == null ? '' : localVal);
+  });
+}
+
+function flushOutbox(matterId, options) {
+  const mid = matterId || activeMatterId();
+  const opts = options || {};
+  if (_inFlightFlush[mid]) {
+    if (opts.force || opts.bypassBackoff) {
+      return _inFlightFlush[mid].then(function () {
+        return flushOutbox(mid, opts);
+      });
+    }
+    return _inFlightFlush[mid];
+  }
+
+  if (opts.bypassBackoff || opts.force) {
+    if (_retryTimers[mid]) {
+      clearTimeout(_retryTimers[mid]);
+      delete _retryTimers[mid];
+    }
+  }
+
+  if (getPendingOutboxCount(mid) === 0) {
+    emitSyncStatusChange();
+    return Promise.resolve({ status: 'synced', remaining: 0, lastResponse: null });
+  }
+
+  if (getMatterConflict(mid) && !opts.force) {
+    emitSyncStatusChange();
+    return Promise.resolve({ status: 'conflict', remaining: getPendingOutboxCount(mid), lastResponse: null });
+  }
+
+  if (isBrowserOffline() && !opts.force) {
+    emitSyncStatusChange();
+    return Promise.resolve({ status: 'offline', remaining: getPendingOutboxCount(mid), lastResponse: null });
+  }
+
+  _activeSyncing[mid] = true;
+  emitSyncStatusChange();
+
+  let lastResponse = null;
+  let finalStatus = 'synced';
+
+  function step() {
+    const queue = getOutboxForMatter(mid);
+    if (!queue.length) {
+      finalStatus = 'synced';
+      return Promise.resolve();
+    }
+    const head = queue[0];
+    if (!head || head.matter_id !== mid) {
+      if (head) _removeOutboxEntryById(mid, head.id);
+      return step();
+    }
+    _inFlightEntryId[mid] = head.id;
+    const payload = Object.assign({}, head.patch || {}, { matter_id: mid });
+    if (head.event) payload.event = head.event;
+    if (!opts.force) {
+      const meta = getMatterSyncMeta(mid);
+      if (meta.updated_at) {
+        payload.base_updated_at = meta.updated_at;
+      }
+    }
+
+    return apiFetch('/api/state', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      keepalive: true
+    }).then(function (res) {
+      lastResponse = res;
+      delete _inFlightEntryId[mid];
+
+      if (res.ok) {
+        _removeOutboxEntryById(mid, head.id);
+        setMatterConflict(mid, null);
+        if (res.data && res.data.updated_at) {
+          setMatterUpdatedAt(mid, res.data.updated_at);
+          if (mid === activeMatterId()) {
+            saveLocalOnly({ updated_at: res.data.updated_at });
+          }
+        }
+        emitSyncStatusChange();
+        return step();
+      }
+
+      if (res.status === 409 && res.data && res.data.error === 'QUOTE_BRAKE_ENGAGED') {
+        _removeOutboxEntryById(mid, head.id);
+        if (mid === activeMatterId()) {
+          const reverted = head.previousSelectedStage !== undefined
+            ? saveLocalOnly({ selectedStage: head.previousSelectedStage })
+            : loadState();
+          if (typeof refreshStepperVisuals === 'function') {
+            refreshStepperVisuals(reverted);
+          }
+        }
+        if (typeof document !== 'undefined') {
+          showToast((res.data && res.data.message) || res.errorMessage, 'error');
+        }
+        emitSyncStatusChange();
+        return step();
+      }
+
+      if (res.status === 409 && res.data && res.data.error === 'STATE_CONFLICT') {
+        const serverState = res.data.server_state || null;
+        if (serverState && !head.event && _patchMatchesServerState(head.patch, serverState)) {
+          _removeOutboxEntryById(mid, head.id);
+          setMatterConflict(mid, null);
+          const srvTs = res.data.server_updated_at || serverState.updated_at;
+          if (srvTs) {
+            setMatterUpdatedAt(mid, srvTs);
+            if (mid === activeMatterId()) {
+              saveLocalOnly({ updated_at: srvTs });
+            }
+          }
+          emitSyncStatusChange();
+          return step();
+        }
+        setMatterConflict(mid, {
+          message: (res.data && res.data.message) || res.errorMessage,
+          serverState: serverState,
+          serverUpdatedAt: (res.data && res.data.server_updated_at) || null
+        });
+        if (typeof document !== 'undefined') {
+          showToast('Sync conflict · use Retry or Reload in the header sync pill', 'error');
+        }
+        finalStatus = 'conflict';
+        return Promise.resolve();
+      }
+
+      if (res.status === 0 || res.status >= 500) {
+        const attempts = _incrementOutboxEntryAttempts(mid, head.id);
+        console.warn('[flightdeck] /api/state sync failed (queued for retry):', res.status, res.errorMessage);
+        _scheduleOutboxBackoff(mid, attempts);
+        finalStatus = (isBrowserOffline() || res.status === 0) ? 'offline' : 'pending';
+        return Promise.resolve();
+      }
+
+      // Permanent 4xx error: remove blocked entry so queue cannot wedge
+      _removeOutboxEntryById(mid, head.id);
+      console.warn('[flightdeck] /api/state rejected mutation:', res.status, res.errorMessage);
+      emitSyncStatusChange();
+      return step();
+    });
+  }
+
+  const promise = Promise.resolve()
+    .then(step)
+    .then(function () {
+      delete _activeSyncing[mid];
+      delete _inFlightEntryId[mid];
+      delete _inFlightFlush[mid];
+      emitSyncStatusChange();
+      return {
+        status: finalStatus,
+        remaining: getPendingOutboxCount(mid),
+        lastResponse: lastResponse
+      };
+    }, function (err) {
+      delete _activeSyncing[mid];
+      delete _inFlightEntryId[mid];
+      delete _inFlightFlush[mid];
+      emitSyncStatusChange();
+      throw err;
+    });
+
+  _inFlightFlush[mid] = promise;
+  return promise;
+}
+
 function syncRemoteState(patch, eventMessage, previousSelectedStage) {
   const current = loadState();
+  const mid = (patch && patch.matter_id) || current.matter_id;
   const prevStage = previousSelectedStage !== undefined ? previousSelectedStage : current.selectedStage;
-  const payload = Object.assign({ matter_id: current.matter_id }, patch);
-  if (eventMessage) payload.event = eventMessage;
-  return apiFetch('/api/state', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-    keepalive: true
-  }).then(function (res) {
-    if (!res.ok) {
-      if (res.status === 409 && res.data && res.data.error === 'QUOTE_BRAKE_ENGAGED') {
-        const reverted = prevStage !== undefined ? saveLocalOnly({ selectedStage: prevStage }) : loadState();
-        if (typeof refreshStepperVisuals === 'function') {
-          refreshStepperVisuals(reverted);
-        }
-        showToast((res.data && res.data.message) || res.errorMessage, 'error');
-        return res;
-      }
-      console.warn('[flightdeck] /api/state sync failed:', res.status, res.errorMessage);
-    }
-    return res;
+  enqueueOutboxMutation(mid, patch, eventMessage, prevStage);
+  return flushOutbox(mid).then(function (result) {
+    return result.lastResponse || {
+      ok: result.status === 'synced',
+      status: result.status === 'synced' ? 200 : 0,
+      data: null,
+      errorMessage: ''
+    };
   });
 }
 
@@ -444,6 +943,39 @@ function saveState(patch, eventMessage) {
   refreshStepperVisuals(next);
   return next;
 }
+
+function wireOutboxWindowListeners() {
+  if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+  if (window.__fdOutboxListenersWired) return;
+  window.__fdOutboxListenersWired = true;
+
+  window.addEventListener('online', function () {
+    emitSyncStatusChange();
+    flushOutbox(activeMatterId(), { bypassBackoff: true });
+  });
+
+  window.addEventListener('offline', function () {
+    Object.keys(_retryTimers).forEach(function (mid) {
+      clearTimeout(_retryTimers[mid]);
+      delete _retryTimers[mid];
+    });
+    emitSyncStatusChange();
+  });
+
+  window.addEventListener('beforeunload', function (e) {
+    if (hasPendingOutbox(activeMatterId())) {
+      if (e && typeof e.preventDefault === 'function') {
+        e.preventDefault();
+      }
+      if (e) {
+        e.returnValue = '';
+      }
+      return '';
+    }
+  });
+}
+
+wireOutboxWindowListeners();
 
 function showToast(message, tone) {
   let host = document.getElementById('flightdeck-toast');

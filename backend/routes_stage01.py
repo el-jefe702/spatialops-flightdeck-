@@ -238,7 +238,24 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
                         },
                     )
                     return True
-            state = db.update_state(sanitized_body)
+            try:
+                state = db.update_state(sanitized_body)
+            except db.StateConflictError as exc:
+                self._send_json(
+                    409,
+                    {
+                        "error": "STATE_CONFLICT",
+                        "message": (
+                            "Matter state was updated by another session since your last sync. "
+                            "Retry to overwrite with your local edits or reload the server snapshot."
+                        ),
+                        "matter_id": exc.server_state.get("matter_id"),
+                        "base_updated_at": exc.base_updated_at,
+                        "server_updated_at": exc.server_updated_at,
+                        "server_state": exc.server_state,
+                    },
+                )
+                return True
         self._send_json(200, state)
         return True
 

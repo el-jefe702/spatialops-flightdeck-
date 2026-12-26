@@ -74,6 +74,38 @@ def utc_now() -> str:
     return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+class StateConflictError(Exception):
+    """Raised when POST /api/state supplies a stale base_updated_at timestamp."""
+
+    def __init__(
+        self,
+        server_state: Dict[str, Any],
+        base_updated_at: str,
+        server_updated_at: str,
+    ) -> None:
+        super().__init__("STATE_CONFLICT")
+        self.server_state = server_state
+        self.base_updated_at = base_updated_at
+        self.server_updated_at = server_updated_at
+
+
+def _parse_iso_utc(raw: Any) -> Optional[dt.datetime]:
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip()
+    if not text:
+        return None
+    try:
+        if text.endswith("Z"):
+            text = text[:-1] + "+00:00"
+        parsed = dt.datetime.fromisoformat(text)
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=dt.timezone.utc)
+        return parsed.astimezone(dt.timezone.utc)
+    except ValueError:
+        return None
+
+
 def reset_init_state() -> None:
     """Clear the cached initialized DB paths (used by tests recreating a DB at the same path)."""
     with _INIT_LOCK:
@@ -628,12 +660,30 @@ def update_state(body: Dict[str, Any]) -> Dict[str, Any]:
     mid = body.get("matter_id")
     with get_conn() as conn:
         if mid:
-            m = conn.execute("SELECT matter_id FROM matters WHERE matter_id = ?", (mid,)).fetchone()
+            m = conn.execute("SELECT matter_id, updated_at FROM matters WHERE matter_id = ?", (mid,)).fetchone()
             if not m:
                 seed_matter(conn, mid, body.get("entity", "SpatialOps"), bool(body.get("isolated", True)), now)
+                m = conn.execute("SELECT matter_id, updated_at FROM matters WHERE matter_id = ?", (mid,)).fetchone()
         else:
-            m = conn.execute("SELECT matter_id FROM matters ORDER BY updated_at DESC LIMIT 1").fetchone()
+            m = conn.execute("SELECT matter_id, updated_at FROM matters ORDER BY updated_at DESC LIMIT 1").fetchone()
             mid = m["matter_id"]
+
+        raw_base_ts = body.get("base_updated_at")
+        if isinstance(raw_base_ts, str) and raw_base_ts.strip():
+            stored_ts = str(m["updated_at"] or "").strip() if m else ""
+            base_dt = _parse_iso_utc(raw_base_ts)
+            stored_dt = _parse_iso_utc(stored_ts)
+            is_newer = False
+            if base_dt is not None and stored_dt is not None:
+                is_newer = stored_dt > base_dt
+            elif stored_ts and stored_ts > raw_base_ts.strip():
+                is_newer = True
+            if is_newer:
+                raise StateConflictError(
+                    server_state=_read_state(conn, mid),
+                    base_updated_at=raw_base_ts.strip(),
+                    server_updated_at=stored_ts,
+                )
 
         # When switching entity on a matter without a custom quote override, adopt the new entity's baseline pricing
         if "entity" in body and "quote_usd" not in body and "full_value_usd" not in body:

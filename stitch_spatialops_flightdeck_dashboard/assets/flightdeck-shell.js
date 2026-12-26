@@ -135,6 +135,160 @@ function refreshRailGateBadges(state) {
   });
 }
 
+function mountHeaderSyncPill(classBtn) {
+  const header = document.querySelector('header');
+  if (!header || document.getElementById('fd-sync-status-pill')) return;
+
+  const directChildren = Array.prototype.slice.call(header.children || []);
+  const leftGroup = directChildren[0] || null;
+  const entityNav = header.querySelector('nav[aria-label="Entity switcher"]');
+  const rightGroup = directChildren.find(function (el) {
+    return el !== leftGroup && el !== entityNav;
+  }) || null;
+
+  const pill = document.createElement('div');
+  pill.id = 'fd-sync-status-pill';
+  pill.setAttribute('role', 'status');
+  pill.setAttribute('aria-live', 'polite');
+  pill.dataset.syncState = 'synced';
+  pill.className = 'fd-sync-pill inline-flex items-center gap-xs px-sm py-xs rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface shrink-0';
+
+  const dot = document.createElement('span');
+  dot.id = 'fd-sync-status-dot';
+  dot.className = 'w-2 h-2 rounded-full bg-success shrink-0';
+  dot.setAttribute('aria-hidden', 'true');
+
+  const label = document.createElement('span');
+  label.id = 'fd-sync-status-label';
+  label.className = 'tabular-nums whitespace-nowrap';
+  label.textContent = 'Synced';
+
+  const retryBtn = document.createElement('button');
+  retryBtn.type = 'button';
+  retryBtn.id = 'fd-sync-retry-btn';
+  retryBtn.hidden = true;
+  retryBtn.textContent = 'Retry';
+  retryBtn.className = 'px-xs py-0.5 rounded bg-primary-container text-on-primary-container border border-primary font-mono text-mono-sm hover:bg-primary hover:text-on-primary transition-colors cursor-pointer shrink-0';
+
+  const reloadBtn = document.createElement('button');
+  reloadBtn.type = 'button';
+  reloadBtn.id = 'fd-sync-reload-btn';
+  reloadBtn.hidden = true;
+  reloadBtn.textContent = 'Reload';
+  reloadBtn.className = 'px-xs py-0.5 rounded bg-surface-container text-on-surface border border-outline-variant font-mono text-mono-sm hover:border-primary hover:text-primary transition-colors cursor-pointer shrink-0';
+
+  pill.appendChild(dot);
+  pill.appendChild(label);
+  pill.appendChild(retryBtn);
+  pill.appendChild(reloadBtn);
+
+  (rightGroup || header).appendChild(pill);
+
+  function renderSyncStatus(status) {
+    if (!status) return;
+    pill.dataset.syncState = status.state;
+    const count = Number(status.pendingCount) || 0;
+    let borderClass = 'border-outline-variant text-on-surface';
+    let dotClass = 'bg-success';
+    let text = 'Synced';
+    let showRetry = false;
+    let showReload = false;
+
+    if (status.state === 'conflict') {
+      borderClass = 'border-error text-error';
+      dotClass = 'bg-error';
+      text = count > 0 ? ('Conflict (' + count + ')') : 'Conflict';
+      showRetry = true;
+      showReload = true;
+      retryBtn.title = 'Force retry local edits over newer server state';
+      reloadBtn.title = 'Discard local outbox edits and reload server snapshot';
+    } else if (status.state === 'syncing') {
+      borderClass = 'border-primary text-primary';
+      dotClass = 'bg-primary fd-live-dot';
+      text = 'Syncing';
+    } else if (status.state === 'offline') {
+      borderClass = 'border-secondary text-on-secondary-container bg-secondary-container';
+      dotClass = 'bg-secondary';
+      text = count > 0 ? ('Offline (' + count + ' pending)') : 'Offline';
+      showRetry = count > 0;
+      retryBtn.title = 'Retry syncing queued offline edits';
+    } else if (status.state === 'pending') {
+      borderClass = 'border-secondary text-secondary';
+      dotClass = 'bg-secondary';
+      text = 'Offline (' + count + ' pending)';
+      showRetry = true;
+      retryBtn.title = 'Retry syncing queued edits now';
+    }
+
+    pill.className = 'fd-sync-pill inline-flex items-center gap-xs px-sm py-xs rounded bg-surface border font-mono text-mono-sm shrink-0 ' + borderClass;
+    dot.className = 'w-2 h-2 rounded-full shrink-0 ' + dotClass;
+    label.textContent = text;
+    retryBtn.hidden = !showRetry;
+    reloadBtn.hidden = !showReload;
+  }
+
+  retryBtn.addEventListener('click', function () {
+    const mid = activeMatterId();
+    const curStatus = typeof getSyncStatus === 'function' ? getSyncStatus(mid) : null;
+    const isConflict = Boolean(curStatus && curStatus.state === 'conflict');
+    if (typeof flushOutbox === 'function') {
+      flushOutbox(mid, { force: isConflict, bypassBackoff: true }).then(function (res) {
+        if (res && res.status === 'synced') {
+          showToast(isConflict ? 'Local edits force-synced to server' : 'Queued edits synced to server', 'ok');
+        }
+      });
+    }
+  });
+
+  reloadBtn.addEventListener('click', function () {
+    const mid = activeMatterId();
+    const conflict = typeof getMatterConflict === 'function' ? getMatterConflict(mid) : null;
+    if (typeof clearMatterOutbox === 'function') {
+      clearMatterOutbox(mid);
+    }
+    function applyReloadedSnapshot(remote) {
+      if (!remote || remote.matter_id !== activeMatterId()) return;
+      const merged = applyRemoteHydration({
+        matter_id: remote.matter_id,
+        nickname: remote.nickname || '',
+        intake_summary: remote.intake_summary || '',
+        entity: remote.entity || 'SpatialOps',
+        isolated: typeof remote.isolated === 'boolean' ? remote.isolated : true,
+        selectedStage: remote.selectedStage || '00',
+        frozenRelease: Boolean(remote.frozenRelease),
+        archived: Boolean(remote.archived),
+        pricing_tier: remote.pricing_tier || undefined,
+        full_value_usd: remote.full_value_usd != null ? remote.full_value_usd : undefined,
+        overhead_floor_usd: remote.overhead_floor_usd != null ? remote.overhead_floor_usd : undefined,
+        quote_usd: remote.quote_usd != null ? remote.quote_usd : undefined,
+        quote_breakdown: remote.quote_breakdown || '',
+        discovery_json: remote.discovery_json || '',
+        webhookQueueCount: remote.webhookQueueCount != null ? remote.webhookQueueCount : undefined,
+        updated_at: remote.updated_at || undefined,
+        gates: remote.gates || {}
+      });
+      const scopeInput = document.getElementById('fd-stage00-scope');
+      if (scopeInput) scopeInput.value = merged.intake_summary || '';
+      applyEntityVisuals(merged.entity);
+      if (classBtn) applyClassificationVisuals(classBtn, merged.isolated);
+      hydrateDynamicMatterDOM(merged);
+      showToast('Reloaded authoritative server state', 'ok');
+    }
+    if (conflict && conflict.serverState) {
+      applyReloadedSnapshot(conflict.serverState);
+      return;
+    }
+    fetch('/api/state?matter_id=' + encodeURIComponent(mid))
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(applyReloadedSnapshot)
+      .catch(function (err) { console.warn('[flightdeck]', err); });
+  });
+
+  if (typeof subscribeSyncStatus === 'function') {
+    subscribeSyncStatus(renderSyncStatus);
+  }
+}
+
 function wireHeaderShell() {
   const state = loadState();
   try {
@@ -223,41 +377,51 @@ function wireHeaderShell() {
   }
 
   hydrateDynamicMatterDOM(state);
+  mountHeaderSyncPill(classBtn);
   wireResponsiveHeader();
 
-  // Fetch authoritative state for the active matter from SQLite WAL
+  // Flush pending outbox entries before hydrating authoritative state from SQLite WAL
   const queryMid = state.matter_id ? ('?matter_id=' + encodeURIComponent(state.matter_id)) : '';
-  fetch('/api/state' + queryMid)
-    .then(function (r) { return r.ok ? r.json() : null; })
-    .then(function (remote) {
-      if (!remote || remote.matter_id !== activeMatterId()) return;
-      const merged = saveLocalOnly({
-        matter_id: remote.matter_id,
-        nickname: remote.nickname || '',
-        intake_summary: remote.intake_summary || '',
-        entity: remote.entity || state.entity,
-        isolated: typeof remote.isolated === 'boolean' ? remote.isolated : state.isolated,
-        selectedStage: remote.selectedStage || state.selectedStage,
-        frozenRelease: Boolean(remote.frozenRelease),
-        archived: Boolean(remote.archived),
-        pricing_tier: remote.pricing_tier || undefined,
-        full_value_usd: remote.full_value_usd != null ? remote.full_value_usd : undefined,
-        overhead_floor_usd: remote.overhead_floor_usd != null ? remote.overhead_floor_usd : undefined,
-        quote_usd: remote.quote_usd != null ? remote.quote_usd : undefined,
-        quote_breakdown: remote.quote_breakdown || '',
-        discovery_json: remote.discovery_json || '',
-        webhookQueueCount: remote.webhookQueueCount != null ? remote.webhookQueueCount : state.webhookQueueCount,
-        gates: remote.gates || {}
-      });
-      applyEntityVisuals(merged.entity);
-      if (classBtn) applyClassificationVisuals(classBtn, merged.isolated);
-      hydrateDynamicMatterDOM(merged);
-      if (typeof window.__fdSyncInspectorMeta === 'function') {
-        window.__fdSyncInspectorMeta(merged);
-      }
-      renderTriageStatusFromRemote(remote);
-    })
-    .catch(function (err) { console.warn("[flightdeck]", err); });
+  function hydrateFromRemote() {
+    return fetch('/api/state' + queryMid)
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (remote) {
+        if (!remote || remote.matter_id !== activeMatterId()) return;
+        const merged = applyRemoteHydration({
+          matter_id: remote.matter_id,
+          nickname: remote.nickname || '',
+          intake_summary: remote.intake_summary || '',
+          entity: remote.entity || state.entity,
+          isolated: typeof remote.isolated === 'boolean' ? remote.isolated : state.isolated,
+          selectedStage: remote.selectedStage || state.selectedStage,
+          frozenRelease: Boolean(remote.frozenRelease),
+          archived: Boolean(remote.archived),
+          pricing_tier: remote.pricing_tier || undefined,
+          full_value_usd: remote.full_value_usd != null ? remote.full_value_usd : undefined,
+          overhead_floor_usd: remote.overhead_floor_usd != null ? remote.overhead_floor_usd : undefined,
+          quote_usd: remote.quote_usd != null ? remote.quote_usd : undefined,
+          quote_breakdown: remote.quote_breakdown || '',
+          discovery_json: remote.discovery_json || '',
+          webhookQueueCount: remote.webhookQueueCount != null ? remote.webhookQueueCount : state.webhookQueueCount,
+          updated_at: remote.updated_at || undefined,
+          gates: remote.gates || {}
+        });
+        applyEntityVisuals(merged.entity);
+        if (classBtn) applyClassificationVisuals(classBtn, merged.isolated);
+        hydrateDynamicMatterDOM(merged);
+        if (typeof window.__fdSyncInspectorMeta === 'function') {
+          window.__fdSyncInspectorMeta(merged);
+        }
+        renderTriageStatusFromRemote(remote);
+      })
+      .catch(function (err) { console.warn("[flightdeck]", err); });
+  }
+
+  if (typeof hasPendingOutbox === 'function' && hasPendingOutbox(state.matter_id) && typeof flushOutbox === 'function') {
+    flushOutbox(state.matter_id).then(hydrateFromRemote, hydrateFromRemote);
+  } else {
+    hydrateFromRemote();
+  }
 }
 
 function wireResponsiveHeader() {
@@ -520,13 +684,16 @@ function mountStage00LiveIntake() {
   if (s.intake_summary) ta.value = s.intake_summary;
 
   ta.addEventListener('input', function () {
-    const next = saveLocalOnly({ intake_summary: ta.value });
+    const next = saveState({ intake_summary: ta.value });
     renderStage00Payloads(next);
   });
 
   ta.addEventListener('blur', function () {
-    if (ta.value.trim()) {
-      saveState({ intake_summary: ta.value.trim() });
+    const trimmed = ta.value.trim();
+    if (trimmed !== (loadState().intake_summary || '')) {
+      saveState({ intake_summary: trimmed });
+    } else if (trimmed && typeof hasPendingOutbox === 'function' && hasPendingOutbox(activeMatterId()) && typeof flushOutbox === 'function') {
+      flushOutbox(activeMatterId());
     }
   });
 
