@@ -233,6 +233,54 @@ def verify_cf_access_jwt(token: str, now: Optional[float] = None) -> Tuple[bool,
     return False, "Cloudflare Access JWT signature verification failed."
 
 
+def _extract_jwt_tenant_id(token: str) -> Optional[str]:
+    """Read optional tenant_id claim from an already-verified Cloudflare Access JWT."""
+    parts = str(token or "").strip().split(".")
+    if len(parts) != 3:
+        return None
+    try:
+        payload = json.loads(_b64url_decode(parts[1]).decode("utf-8"))
+    except Exception as exc:
+        print(f"[flightdeck-api] JWT tenant claim decode warning: {type(exc).__name__}", file=sys.stderr, flush=True)
+        return None
+    if not isinstance(payload, dict):
+        return None
+    custom = payload.get("custom") if isinstance(payload.get("custom"), dict) else {}
+    for candidate in (
+        payload.get("tenant_id"),
+        custom.get("tenant_id"),
+        payload.get("org_id"),
+        custom.get("org_id"),
+    ):
+        if isinstance(candidate, str) and candidate.strip():
+            return candidate.strip().lower()
+    return None
+
+
+def resolve_request_tenant_id(headers: Any) -> Tuple[bool, str, Dict[str, str]]:
+    """Resolve and validate the caller's tenant_id from authenticated request context."""
+    cf_jwt = _get_header(headers, "Cf-Access-Jwt-Assertion")
+    raw_tenant = _get_header(headers, "X-Tenant-Id") or _get_header(headers, "X-FlightDeck-Tenant-Id")
+    if cf_jwt and not raw_tenant:
+        jwt_tenant = _extract_jwt_tenant_id(cf_jwt)
+        if jwt_tenant:
+            raw_tenant = jwt_tenant
+    if not raw_tenant:
+        return True, db.DEFAULT_TENANT_ID, {}
+    try:
+        return True, db.validate_tenant_id(raw_tenant), {}
+    except ValueError:
+        return (
+            False,
+            "",
+            {
+                "error": "invalid_tenant_id",
+                "message": "Tenant ID must match ^[a-z0-9][a-z0-9_-]{0,62}$.",
+                "tenant_id": raw_tenant,
+            },
+        )
+
+
 def check_request_auth(headers: Any, path: str) -> Tuple[bool, int, Dict[str, str]]:
     """Fail-closed authentication guard for /api/* routes.
 
@@ -406,14 +454,19 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
         if not ok:
             self._send_json(code, err, send_body=send_body)
             return
-        parsed = urllib.parse.urlsplit(self.path)
-        if parsed.path == "/api/ollama/tags":
-            qs = urllib.parse.parse_qs(parsed.query)
-            force_refresh = (qs.get("refresh", ["0"])[0] or "0").strip() in {"1", "true", "yes"}
-            status_code, result = handle_ollama_tags(force_refresh=force_refresh)
-            self._send_json(status_code, result, send_body=send_body)
+        ok_tenant, tenant_id, tenant_err = resolve_request_tenant_id(self.headers)
+        if not ok_tenant:
+            self._send_json(400, tenant_err, send_body=send_body)
             return
-        routes_get.handle_get(self, send_body=send_body)
+        with db.tenant_scope(tenant_id):
+            parsed = urllib.parse.urlsplit(self.path)
+            if parsed.path == "/api/ollama/tags":
+                qs = urllib.parse.parse_qs(parsed.query)
+                force_refresh = (qs.get("refresh", ["0"])[0] or "0").strip() in {"1", "true", "yes"}
+                status_code, result = handle_ollama_tags(force_refresh=force_refresh)
+                self._send_json(status_code, result, send_body=send_body)
+                return
+            routes_get.handle_get(self, send_body=send_body)
 
     def do_POST(self) -> None:
         parsed = urllib.parse.urlsplit(self.path)
@@ -422,35 +475,40 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
         if not ok:
             self._send_json(code, err)
             return
+        ok_tenant, tenant_id, tenant_err = resolve_request_tenant_id(self.headers)
+        if not ok_tenant:
+            self._send_json(400, tenant_err)
+            return
         body = self._read_json_body()
         if body is None:
             return
 
-        if path == "/api/ollama/embeddings":
-            status_code, result = handle_ollama_embeddings(body)
-            self._send_json(status_code, result)
-            return
-        if path == "/api/ollama/chat":
-            status_code, result = handle_ollama_chat(body)
-            self._send_json(status_code, result)
-            return
-
-        if routes_stage01.handle_post_stage01(self, path, body) is not False:
-            return
-        if routes_stage02.handle_post_stage02(self, path, body) is not False:
-            return
-        if routes_stage02c_04.handle_post_stage02c_04(self, path, body) is not False:
-            return
-
-        if path.startswith("/api/matters/") and path.endswith("/reinject"):
-            parts = path.strip("/").split("/")
-            if len(parts) == 4:
-                matter_id = parts[2]
-                payload = body if isinstance(body, dict) else {}
-                status_code, result = handle_reinject(matter_id, payload)
+        with db.tenant_scope(tenant_id):
+            if path == "/api/ollama/embeddings":
+                status_code, result = handle_ollama_embeddings(body)
                 self._send_json(status_code, result)
                 return
-        self._send_json(404, {"error": "not_found", "path": path})
+            if path == "/api/ollama/chat":
+                status_code, result = handle_ollama_chat(body)
+                self._send_json(status_code, result)
+                return
+
+            if routes_stage01.handle_post_stage01(self, path, body) is not False:
+                return
+            if routes_stage02.handle_post_stage02(self, path, body) is not False:
+                return
+            if routes_stage02c_04.handle_post_stage02c_04(self, path, body) is not False:
+                return
+
+            if path.startswith("/api/matters/") and path.endswith("/reinject"):
+                parts = path.strip("/").split("/")
+                if len(parts) == 4:
+                    matter_id = parts[2]
+                    payload = body if isinstance(body, dict) else {}
+                    status_code, result = handle_reinject(matter_id, payload)
+                    self._send_json(status_code, result)
+                    return
+            self._send_json(404, {"error": "not_found", "path": path})
 
 
 def handle_reinject(matter_id: str, payload: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
@@ -600,7 +658,7 @@ def main() -> None:
     with STATE_LOCK:
         db.init_db()
     server = ThreadingHTTPServer((host, port), FlightDeckAPIHandler)
-    print(f"[flightdeck-api] Listening on http://{host}:{port} (SQLite WAL)", flush=True)
+    print(f"[flightdeck-api] Listening on http://{host}:{port} ({db.storage_backend_name()})", flush=True)
     server.serve_forever()
 
 

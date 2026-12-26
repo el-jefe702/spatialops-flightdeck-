@@ -18,9 +18,11 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import branding
 import db
+import doc_helpers
 import integrations
 import ollama_helpers
 import recursive_self_improve as rsi
+import tempfile
 from doc_helpers import (
     safe_slug, safe_slug_filename, safe_join, safe_revision, matter_dir, list_matter_files,
     typst_escape, typst_str, _inline_md_to_typst, md_to_typst,
@@ -189,54 +191,30 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         quote_val = float(state["quote_usd"]) if state.get("quote_usd") is not None else full_val
         credit_val = max(0.0, round(full_val - quote_val, 2))
         tier = str(state.get("pricing_tier", "PARTNER_25"))
-        mdir = matter_dir(mid)
-
-        try:
-            typ_path = safe_join(db.DATA_DIR, f"{slug}_Deliverable_{rev}.typ")
-            pdf_path = safe_join(db.DATA_DIR, f"{slug}_Deliverable_{rev}.pdf")
-            meta_path = safe_join(db.DATA_DIR, f"{slug}_Deliverable_{rev}.meta.json")
-        except ValueError:
-            self._send_json(400, {"error": "invalid_path"})
-            return True
+        typ_name = f"{slug}_Deliverable_{rev}.typ"
+        pdf_name = f"{slug}_Deliverable_{rev}.pdf"
+        meta_name = f"{slug}_Deliverable_{rev}.meta.json"
         disc = parse_discovery(state)
         questions = disc.get("questions") or []
 
-        # Read produced Spec & BOM from matter workspace if present
-        spec_text = ""
-        try:
-            spec_cand = safe_join(mdir, f"{slug}_Spec_{rev}.md")
-        except ValueError:
-            spec_cand = ""
-        if spec_cand and os.path.isfile(spec_cand):
-            with open(spec_cand, "r", encoding="utf-8", errors="replace") as sf:
-                spec_text = strip_forbidden_markers(sf.read()).strip()
-                if white_label:
-                    spec_text = branding.scrub_parent_brands(spec_text).strip()
+        # Read produced Spec & BOM from tenant-scoped object storage if present
+        spec_raw = doc_helpers.get_matter_text(mid, f"{slug}_Spec_{rev}.md") or ""
+        spec_text = strip_forbidden_markers(spec_raw).strip()
+        if white_label and spec_text:
+            spec_text = branding.scrub_parent_brands(spec_text).strip()
 
-        bom_lines = ""
-        try:
-            bom_cand = safe_join(mdir, f"{slug}_BOM_Pricing_{rev}.csv")
-        except ValueError:
-            bom_cand = ""
-        if bom_cand and os.path.isfile(bom_cand):
-            with open(bom_cand, "r", encoding="utf-8", errors="replace") as bf:
-                bom_lines = strip_forbidden_markers(bf.read()).strip()
-                if white_label:
-                    bom_lines = branding.scrub_parent_brands(bom_lines).strip()
+        bom_raw_text = doc_helpers.get_matter_text(mid, f"{slug}_BOM_Pricing_{rev}.csv") or ""
+        bom_lines = strip_forbidden_markers(bom_raw_text).strip()
+        if white_label and bom_lines:
+            bom_lines = branding.scrub_parent_brands(bom_lines).strip()
 
-        # Check for latest schematic SVG (exact rev first, else newest)
-        svg_rel_typst = ""
+        # Check for schematic SVG in tenant-scoped object storage
         svg_name_found = ""
-        try:
-            svg_cand = safe_join(mdir, f"{slug}_LaserLayout_{rev}.svg")
-        except ValueError:
-            svg_cand = ""
-        if svg_cand and os.path.isfile(svg_cand):
-            svg_name_found = os.path.basename(svg_cand)
-            if branding.is_within_typst_root(typ_path) and branding.is_within_typst_root(svg_cand):
-                svg_rel_typst = branding.typst_asset_path(svg_cand)
-            else:
-                svg_rel_typst = f"/assets/{svg_name_found}"
+        svg_rel_typst = ""
+        svg_bytes = doc_helpers.get_matter_bytes(mid, f"{slug}_LaserLayout_{rev}.svg")
+        if svg_bytes:
+            svg_name_found = f"{slug}_LaserLayout_{rev}.svg"
+            svg_rel_typst = f"/assets/{svg_name_found}"
 
         kpi_block = (
             "#kpi_grid((\n"
@@ -305,11 +283,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 "]\n"
             )
 
-        self_generated_names = {
-            os.path.basename(typ_path),
-            os.path.basename(pdf_path),
-            os.path.basename(meta_path),
-        }
+        self_generated_names = {typ_name, pdf_name, meta_name}
         cur_files = [
             fi for fi in list_matter_files(mid)
             if fi.get("name") not in self_generated_names
@@ -352,8 +326,13 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             f')\n\n'
             f'{kpi_block}\n{qa_block}\n{spec_block}\n{bom_block}\n{manifest_block}\n'
         )
-        with open(typ_path, "w", encoding="utf-8") as f:
-            f.write(typ_source)
+        try:
+            doc_helpers.put_matter_text(
+                mid, typ_name, typ_source, content_type="text/plain; charset=utf-8", scope="root"
+            )
+        except ValueError:
+            self._send_json(400, {"error": "invalid_path"})
+            return True
 
         # Pre-compile QA scan
         qa_issues = []
@@ -365,21 +344,26 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         waive_cad = bool(body.get("waive_cad_check", False)) or (body.get("cad_required") is False)
         non_box_ctx = f"{brief} {nick}".lower()
         is_non_box = any(k in non_box_ctx for k in ("mustang", "balsa", "aircraft", "glider", "flyer", "tree", "jewelry", "p35", "p-35"))
-        if is_non_box and not waive_cad and os.path.isdir(mdir):
-            scads = [f for f in os.listdir(mdir) if f.lower().endswith(".scad")]
+        if is_non_box and not waive_cad:
+            scads = [f["name"] for f in cur_files if str(f.get("name", "")).lower().endswith(".scad")]
+            if not doc_helpers.is_s3_enabled():
+                try:
+                    local_mdir = matter_dir(mid)
+                    if os.path.isdir(local_mdir):
+                        for fn in os.listdir(local_mdir):
+                            if fn.lower().endswith(".scad") and fn not in scads:
+                                scads.append(fn)
+                except ValueError:
+                    pass
             if scads:
                 has_real_cad = False
                 for sf_name in scads:
-                    try:
-                        sf_path = safe_join(mdir, sf_name)
-                    except ValueError:
+                    scad_text = doc_helpers.get_matter_text(mid, sf_name)
+                    if scad_text is None:
                         continue
-                    if not os.path.isfile(sf_path):
-                        continue
-                    with open(sf_path, "r", encoding="utf-8", errors="replace") as sf:
-                        if "Parametric Enclosure / Mounting Plate" not in sf.read(400):
-                            has_real_cad = True
-                            break
+                    if "Parametric Enclosure / Mounting Plate" not in scad_text[:400]:
+                        has_real_cad = True
+                        break
                 if not has_real_cad:
                     qa_issues.append("CAD_TEMPLATE_MISMATCH: only generic enclosure box .scad found for non-box project (pass waive_cad_check=true to override)")
 
@@ -409,27 +393,36 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
 
         try:
             ver = subprocess.check_output(["typst", "--version"], text=True).strip()
-            compile_assets = (
-                {svg_rel_typst: svg_cand}
-                if (svg_rel_typst and svg_cand and os.path.isfile(svg_cand))
-                else None
-            )
-            with branding.prepare_typst_compile(
-                typ_path,
-                pdf_path,
-                brand["entity"],
-                white_label=white_label,
-                creation_timestamp=build_ts_epoch,
-                assets=compile_assets,
-            ) as cmd:
-                subprocess.check_call(cmd)
-            copied_pdf = safe_join(mdir, os.path.basename(pdf_path))
-            shutil.copy2(pdf_path, copied_pdf)
-            pdf_bytes = os.path.getsize(pdf_path)
-            pdf_sha256 = _sha256_file(pdf_path)
+            with tempfile.TemporaryDirectory(prefix="flightdeck_typst_02c_") as tmp_dir:
+                tmp_typ = os.path.join(tmp_dir, typ_name)
+                tmp_pdf = os.path.join(tmp_dir, pdf_name)
+                with open(tmp_typ, "w", encoding="utf-8") as tf:
+                    tf.write(typ_source)
+                compile_assets: Optional[Dict[str, str]] = None
+                if svg_rel_typst and svg_bytes:
+                    tmp_svg = os.path.join(tmp_dir, svg_name_found)
+                    with open(tmp_svg, "wb") as sf:
+                        sf.write(svg_bytes)
+                    compile_assets = {svg_rel_typst: tmp_svg}
+                with branding.prepare_typst_compile(
+                    tmp_typ,
+                    tmp_pdf,
+                    brand["entity"],
+                    white_label=white_label,
+                    creation_timestamp=build_ts_epoch,
+                    assets=compile_assets,
+                ) as cmd:
+                    subprocess.check_call(cmd)
+                with open(tmp_pdf, "rb") as pf:
+                    pdf_raw = pf.read()
+            pdf_bytes = len(pdf_raw)
+            pdf_sha256 = hashlib.sha256(pdf_raw).hexdigest()
+            doc_helpers.put_matter_bytes(mid, pdf_name, pdf_raw, content_type="application/pdf", scope="root")
+            if not doc_helpers.is_s3_enabled():
+                doc_helpers.put_matter_bytes(mid, pdf_name, pdf_raw, content_type="application/pdf", scope="workspace")
             compiled_at = db.utc_now()
-            pdf_name = os.path.basename(pdf_path)
             meta_payload = {
+                "tenant_id": db.get_current_tenant_id(),
                 "matter_id": mid,
                 "revision": rev,
                 "stage": "02c",
@@ -442,17 +435,21 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 "typst_version": ver,
                 "creation_timestamp": build_ts_epoch,
             }
-            with open(meta_path, "w", encoding="utf-8") as mf:
-                json.dump(meta_payload, mf, indent=2)
-            copied_meta = safe_join(mdir, os.path.basename(meta_path))
-            shutil.copy2(meta_path, copied_meta)
+            meta_json = json.dumps(meta_payload, indent=2)
+            doc_helpers.put_matter_text(
+                mid, meta_name, meta_json, content_type="application/json; charset=utf-8", scope="root"
+            )
+            if not doc_helpers.is_s3_enabled():
+                doc_helpers.put_matter_text(
+                    mid, meta_name, meta_json, content_type="application/json; charset=utf-8", scope="workspace"
+                )
             pdf_url = f"/api/stage02/file?matter_id={urllib.parse.quote(mid)}&name={urllib.parse.quote(pdf_name)}"
             stdout = (
                 f"$ typst --version -> {ver}\n"
                 f"[BRAND] entity={brand['entity']} display='{brand['display_name']}' logo={'yes' if brand['logo_path'] else 'none'}\n"
-                f"[QA] scanning {os.path.basename(typ_path)} for forbidden tokens & raw Drive path leaks... PASS\n"
+                f"[QA] scanning {typ_name} for forbidden tokens & raw Drive path leaks... PASS\n"
                 f"[INFO] embedded {len(questions)} locked specs, spec={bool(spec_text)}, bom={bool(bom_lines)}, svg={bool(svg_rel_typst)}, files={len(cur_files)}\n"
-                f"$ typst compile --creation-timestamp {build_ts_epoch} {os.path.basename(typ_path)} {pdf_name}\n"
+                f"$ typst compile --creation-timestamp {build_ts_epoch} {typ_name} {pdf_name}\n"
                 f"[OK] compiled {pdf_name} ({pdf_bytes} bytes · sha256={pdf_sha256[:16]}) · EXIT CODE: 0 (PASS)"
             )
             with STATE_LOCK:
@@ -517,14 +514,10 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         credit_val = max(0.0, round(full_val - amount, 2))
 
         inv_name = f"INV-{mid}_{rev}"
-        try:
-            typ_path = safe_join(db.DATA_DIR, f"{inv_name}.typ")
-            pdf_path = safe_join(db.DATA_DIR, f"{inv_name}.pdf")
-            meta_path = safe_join(db.DATA_DIR, f"{inv_name}.meta.json")
-            draft_path = safe_join(db.DATA_DIR, f"{inv_name}_gmail_draft.json")
-        except ValueError:
-            self._send_json(400, {"error": "invalid_path"})
-            return True
+        inv_typ_name = f"{inv_name}.typ"
+        inv_pdf_name = f"{inv_name}.pdf"
+        inv_meta_name = f"{inv_name}.meta.json"
+        inv_draft_name = f"{inv_name}_gmail_draft.json"
 
         issuer = brand["issuer_line"]
         display_name = brand["display_name"]
@@ -537,19 +530,14 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         )
         staged_at_now = db.utc_now()
 
-        # Read BOM CSV if produced so invoice itemizes actual line items
-        mdir = matter_dir(mid)
-        try:
-            bom_cand = safe_join(mdir, f"{slug}_BOM_Pricing_{rev}.csv")
-        except ValueError:
-            bom_cand = ""
+        # Read BOM CSV from tenant-scoped storage if produced so invoice itemizes actual line items
         bom_table_markup = ""
-        if bom_cand and os.path.isfile(bom_cand):
-            with open(bom_cand, "r", encoding="utf-8", errors="replace") as bf:
-                bom_raw = strip_forbidden_markers(bf.read())
-                if white_label:
-                    bom_raw = branding.scrub_parent_brands(bom_raw)
-                bom_table_markup = csv_bom_to_typst_table(bom_raw)
+        bom_raw = doc_helpers.get_matter_text(mid, f"{slug}_BOM_Pricing_{rev}.csv")
+        if bom_raw:
+            bom_raw = strip_forbidden_markers(bom_raw)
+            if white_label:
+                bom_raw = branding.scrub_parent_brands(bom_raw)
+            bom_table_markup = csv_bom_to_typst_table(bom_raw)
         if not bom_table_markup:
             inv_rows = [
                 f'({typst_str(f"Project Execution — {project_line}")}, "Services", "1 lot", "${full_val:,.2f}", "${full_val:,.2f}",)',
@@ -594,31 +582,43 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             '#v(10pt)\n'
             '#callout_box("DISPATCH & REMITTANCE POLICY", "Delivered as a PLAIN_TEXT Gmail draft only (automated send disabled). Reference invoice number on remittance.")\n'
         )
-        with open(typ_path, "w", encoding="utf-8") as f:
-            f.write(inv_typ)
+        doc_helpers.put_matter_text(
+            mid, inv_typ_name, inv_typ, content_type="text/plain; charset=utf-8", scope="root"
+        )
 
         try:
-            with branding.prepare_typst_compile(
-                typ_path,
-                pdf_path,
-                brand["entity"],
-                white_label=white_label,
-                creation_timestamp=build_ts_epoch,
-            ) as cmd:
-                subprocess.check_call(cmd)
-            pdf_bytes = os.path.getsize(pdf_path)
-            pdf_sha256 = _sha256_file(pdf_path)
+            with tempfile.TemporaryDirectory(prefix="flightdeck_typst_03m2_") as tmp_dir:
+                tmp_typ = os.path.join(tmp_dir, inv_typ_name)
+                tmp_pdf = os.path.join(tmp_dir, inv_pdf_name)
+                with open(tmp_typ, "w", encoding="utf-8") as f:
+                    f.write(inv_typ)
+                with branding.prepare_typst_compile(
+                    tmp_typ,
+                    tmp_pdf,
+                    brand["entity"],
+                    white_label=white_label,
+                    creation_timestamp=build_ts_epoch,
+                ) as cmd:
+                    subprocess.check_call(cmd)
+                with open(tmp_pdf, "rb") as pf:
+                    inv_pdf_raw = pf.read()
+            pdf_bytes = len(inv_pdf_raw)
+            pdf_sha256 = hashlib.sha256(inv_pdf_raw).hexdigest()
+            inv_put = doc_helpers.put_matter_bytes(
+                mid, inv_pdf_name, inv_pdf_raw, content_type="application/pdf", scope="root"
+            )
         except Exception as e:
             self._send_json(500, {"status": "ERROR", "error": str(e)})
             return
 
         compiled_at = staged_at_now
         meta_payload = {
+            "tenant_id": db.get_current_tenant_id(),
             "matter_id": mid,
             "revision": rev,
             "stage": "03-m2",
             "brand": brand["entity"],
-            "pdf_file": f"{inv_name}.pdf",
+            "pdf_file": inv_pdf_name,
             "pdf_bytes": pdf_bytes,
             "pdf_sha256": pdf_sha256,
             "compiled_at": compiled_at,
@@ -626,8 +626,9 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             "staged_at": staged_at_now,
             "creation_timestamp": build_ts_epoch,
         }
-        with open(meta_path, "w", encoding="utf-8") as mf:
-            json.dump(meta_payload, mf, indent=2)
+        doc_helpers.put_matter_text(
+            mid, inv_meta_name, json.dumps(meta_payload, indent=2), content_type="application/json; charset=utf-8", scope="root"
+        )
 
         credit_line = f"Courtesy / Tier Credit ({tier}): -${credit_val:,.2f}\n" if credit_val > 0 else f"Tier: {tier}\n"
         draft_subject = f"[{display_name}] Invoice {inv_name} — {project_line}"
@@ -651,12 +652,13 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             "classification": classification,
             "subject": draft_subject,
             "body": draft_body,
-            "attachment": f"{inv_name}.pdf",
+            "attachment": inv_pdf_name,
             "attachment_bytes": pdf_bytes,
             "staged_at": staged_at_now,
         }
-        with open(draft_path, "w", encoding="utf-8") as f:
-            json.dump(draft_payload, f, indent=2)
+        doc_helpers.put_matter_text(
+            mid, inv_draft_name, json.dumps(draft_payload, indent=2), content_type="application/json; charset=utf-8", scope="root"
+        )
 
         with STATE_LOCK:
             state = db.update_state(
@@ -666,12 +668,12 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
                     "full_value_usd": full_val,
                     "quote_usd": amount,
                     "gates": {"03-m2": "DRAFT_STAGED"},
-                    "event": f"Stage 03-M2 compiled {inv_name}.pdf (Full ${full_val:,.2f}, Due ${amount:,.2f}, brand={brand['entity']}) & staged PLAIN_TEXT draft.",
+                    "event": f"Stage 03-M2 compiled {inv_pdf_name} (Full ${full_val:,.2f}, Due ${amount:,.2f}, brand={brand['entity']}) & staged PLAIN_TEXT draft.",
                 }
             )
 
         if not isolated:
-            gmail_result = integrations.create_gmail_draft(draft_payload, pdf_path)
+            gmail_result = integrations.create_gmail_draft(draft_payload, inv_put["uri"])
         else:
             gmail_result = {
                 "mode": "blocked_client_isolated",
@@ -718,43 +720,19 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         route_prefix = "/[CLIENT-ISOLATED]/" if isolated else "/INTERNAL/"
         drive_path = f"{route_prefix}{mid}/"
 
-        # Gather compiled & produced artifacts from both matter workspace and root data/
+        # Gather compiled & produced artifacts from tenant-scoped object storage
         slug = safe_slug(mid)
         artifacts = []
-        seen_files = set()
-        try:
-            mdir = safe_join(db.DATA_DIR, slug)
-        except ValueError:
-            self._send_json(400, {"error": "invalid_path"})
-            return True
-        if os.path.isdir(mdir):
-            for fname in sorted(os.listdir(mdir)):
-                if is_blocked_db_file(fname) or "catalog_manifest" in fname:
-                    continue
-                try:
-                    fpath = safe_join(mdir, fname)
-                except ValueError:
-                    continue
-                if not os.path.isfile(fpath):
-                    continue
-                with open(fpath, "rb") as af:
-                    sha = hashlib.sha256(af.read()).hexdigest()[:16]
-                artifacts.append({"file": f"deliverables/{fname}", "sha256_prefix": sha, "bytes": os.path.getsize(fpath)})
-                seen_files.add(fname)
-        for fname in sorted(os.listdir(db.DATA_DIR)):
-            if fname in seen_files or "catalog_manifest" in fname:
+        for item in doc_helpers.list_matter_objects(mid):
+            fname = str(item.get("name") or "")
+            if not fname or is_blocked_db_file(fname) or "catalog_manifest" in fname:
                 continue
-            if not matches_matter_root_file(fname, mid):
+            raw_art = doc_helpers.get_matter_bytes(mid, fname)
+            if raw_art is None:
                 continue
-            try:
-                fpath = safe_join(db.DATA_DIR, fname)
-            except ValueError:
-                continue
-            if not os.path.isfile(fpath):
-                continue
-            with open(fpath, "rb") as af:
-                sha = hashlib.sha256(af.read()).hexdigest()[:16]
-            artifacts.append({"file": fname, "sha256_prefix": sha, "bytes": os.path.getsize(fpath)})
+            sha = hashlib.sha256(raw_art).hexdigest()[:16]
+            rel_name = fname if item.get("scope") == "root" else f"deliverables/{fname}"
+            artifacts.append({"file": rel_name, "sha256_prefix": sha, "bytes": len(raw_art)})
 
         # Hard Qdrant 768-D fail-closed isolation firewall
         raw_entity = str(state.get("entity", "SpatialOps"))
@@ -797,13 +775,15 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         qdrant_indexed = 0 if qdrant_blocked else len(artifacts)
         manifest["qdrant_firewall"] = qdrant_firewall
         manifest["qdrant_chunks_indexed"] = qdrant_indexed
+        manifest_name = f"{mid}_catalog_manifest.json"
         try:
-            manifest_path = safe_join(db.DATA_DIR, f"{mid}_catalog_manifest.json")
+            manifest_put = doc_helpers.put_matter_text(
+                mid, manifest_name, json.dumps(manifest, indent=2), content_type="application/json; charset=utf-8", scope="root"
+            )
         except ValueError:
-            self._send_json(400, {"error": "invalid_path"})
+            self._send_json(400, {"ok": False, "error": "invalid_path"})
             return True
-        with open(manifest_path, "w", encoding="utf-8") as mf:
-            json.dump(manifest, mf, indent=2)
+        manifest_path = manifest_put["uri"]
 
         with STATE_LOCK:
             state = db.update_state(
@@ -820,15 +800,9 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         if not qdrant_blocked:
             if state.get("intake_summary"):
                 two_tier_docs.append({"id": f"{slug}_intake", "text": str(state["intake_summary"])})
-            try:
-                spec_cand = safe_join(mdir, f"{slug}_Spec_{rev}.md")
-            except ValueError:
-                spec_cand = ""
-            if spec_cand and os.path.isfile(spec_cand):
-                with open(spec_cand, "r", encoding="utf-8", errors="replace") as sf:
-                    spec_txt = sf.read().strip()
-                if spec_txt:
-                    two_tier_docs.append({"id": f"{slug}_spec_{rev}", "text": spec_txt})
+            spec_txt = (doc_helpers.get_matter_text(mid, f"{slug}_Spec_{rev}.md") or "").strip()
+            if spec_txt:
+                two_tier_docs.append({"id": f"{slug}_spec_{rev}", "text": spec_txt})
 
         client_name = str(
             (body.get("client_name") if isinstance(body, dict) else None)

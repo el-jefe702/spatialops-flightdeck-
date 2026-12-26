@@ -18,6 +18,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import branding
 import db
+import doc_helpers
 import integrations
 import ollama_helpers
 import recursive_self_improve as rsi
@@ -80,29 +81,22 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
             self._send_json(400, {"error": "failure reason is required"})
             return True
         ts = db.utc_now()
-        try:
-            lessons_dir = safe_join(db.DATA_DIR, "lessons")
-            os.makedirs(lessons_dir, exist_ok=True)
-            lesson_file = safe_join(lessons_dir, f"Lessons_{safe_slug(matter_id)}.md")
-        except ValueError:
-            self._send_json(400, {"error": "invalid_path"})
-            return True
         entry = (
             f"\n## FAILED_HARD Entry — {ts}\n\n"
             f"- **Matter ID:** `{matter_id}`\n"
             f"- **Reason:** {reason}\n"
             f"- **Source:** Flightdeck Stage 02 `FAILED HARD` button\n"
         )
-        mode = "a" if os.path.exists(lesson_file) else "w"
-        with open(lesson_file, mode, encoding="utf-8") as fh:
-            if mode == "w":
-                fh.write(f"# Post-Mortem Lessons — {matter_id}\n")
-            fh.write(entry)
         try:
             with STATE_LOCK:
                 state = db.record_hard_failure(matter_id, reason)
         except LookupError:
             self._send_json(404, {"error": "matter_not_found", "matter_id": matter_id})
+            return True
+        try:
+            lesson_info = doc_helpers.append_lesson(matter_id, entry)
+        except ValueError:
+            self._send_json(400, {"error": "invalid_path"})
             return True
         self._send_json(
             200,
@@ -113,7 +107,8 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 "project_ended": True,
                 "flag": "FAILED_HARD",
                 "reason": reason,
-                "lesson_path": lesson_file,
+                "lesson_path": lesson_info["uri"],
+                "lesson_key": lesson_info["key"],
                 "timestamp": ts,
                 "state": state,
             },
@@ -168,7 +163,8 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
     if path == "/api/matters":
         raw_mid = body.get("matter_id")
         if raw_mid is None or (isinstance(raw_mid, str) and not raw_mid.strip()):
-            mid = f"MAT-{db.utc_now()[:10].replace('-', '')}-{len(db.list_matters(archived='all')) + 1:03d}"
+            with STATE_LOCK:
+                mid = db.next_matter_id()
         else:
             try:
                 mid = validate_matter_id(raw_mid)
@@ -231,7 +227,10 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
             sanitized_body["revision"] = valid_rev
 
         with STATE_LOCK:
-            current = db.get_state(valid_mid)
+            try:
+                current = db.get_state(valid_mid)
+            except LookupError:
+                current = {"gates": {"03-m1": "UNAPPROVED"}}
             raw_target_stage = sanitized_body.get("selectedStage")
             target_stage = str(raw_target_stage).strip() if raw_target_stage is not None else None
             incoming_gates = sanitized_body.get("gates") if isinstance(sanitized_body.get("gates"), dict) else {}
@@ -301,13 +300,17 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
         canonical = json.dumps(body, sort_keys=True)
         payload_sha = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
         idem_key = self.headers.get("Idempotency-Key") or payload_sha[:24]
-        with STATE_LOCK:
-            result = db.record_webhook(
-                idem_key=idem_key,
-                payload_sha256=payload_sha,
-                source=str(body.get("source", "n8n")),
-                matter_id=valid_mid,
-            )
+        try:
+            with STATE_LOCK:
+                result = db.record_webhook(
+                    idem_key=idem_key,
+                    payload_sha256=payload_sha,
+                    source=str(body.get("source", "n8n")),
+                    matter_id=valid_mid,
+                )
+        except LookupError:
+            self._send_json(404, {"error": "matter_not_found", "matter_id": valid_mid})
+            return True
         self._send_json(200, result)
         return True
 

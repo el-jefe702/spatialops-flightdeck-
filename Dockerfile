@@ -33,7 +33,7 @@ ARG FONT_BARLOW_REGULAR_SHA256=95aa02c7c43096e0dd44d787ba6216864a67157e402adab59
 ARG FONT_BARLOW_BOLD_SHA256=84e6a4d61e7c3e21f3c50ea6a4f7e5303a3467864c038be6ea3759bab8d547f9
 ARG FONT_LORA_ITALIC_SHA256=22d8d8854b53807aa664ca34f2031a9ed57a1d0dea296b8b96cdd3aad937a2b3
 
-RUN apk add --no-cache python3 curl xz ca-certificates fontconfig font-inter font-jetbrains-mono font-dejavu \
+RUN apk add --no-cache python3 py3-pip curl xz ca-certificates fontconfig font-inter font-jetbrains-mono font-dejavu \
   && curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors "https://github.com/typst/typst/releases/download/v${TYPST_VERSION}/typst-x86_64-unknown-linux-musl.tar.xz" -o /tmp/typst.tar.xz \
   && echo "${TYPST_SHA256}  /tmp/typst.tar.xz" | sha256sum -c - \
   && tar -xf /tmp/typst.tar.xz -C /tmp \
@@ -56,6 +56,9 @@ RUN apk add --no-cache python3 curl xz ca-certificates fontconfig font-inter fon
   && fc-cache -f
 
 WORKDIR /app
+
+COPY requirements.txt /app/requirements.txt
+RUN pip3 install --no-cache-dir --break-system-packages -r /app/requirements.txt
 
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 COPY nginx-security-headers.conf /etc/nginx/snippets/security-headers.conf

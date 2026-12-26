@@ -23,6 +23,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 import branding
 import cad_router
 import db
+import doc_helpers
 import integrations
 import ollama_helpers
 import recursive_self_improve as rsi
@@ -493,16 +494,10 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
         disc = parse_discovery(state)
         questions = disc.get("questions") or fallback_discovery_questions(entity, brief)
         kind = str(body.get("kind") or "all").lower()
-        mdir = matter_dir(mid)
         generated: List[str] = []
 
         if kind in ("spec", "all"):
             spec_name = f"{slug}_Spec_{rev}.md"
-            try:
-                spec_path = safe_join(mdir, spec_name)
-            except ValueError:
-                self._send_json(400, {"error": "invalid_path"})
-                return True
             qa_md = "\n".join(
                 f"- **{q.get('id', 'SPEC')} — {branding.scrub_parent_brands(q.get('question', '')) if is_whitelabel else q.get('question', '')}**\n"
                 f"  - Locked Answer: {branding.scrub_parent_brands(q.get('answer', '')) if is_whitelabel else q.get('answer', '')}"
@@ -549,17 +544,15 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
             final_spec_md = strip_forbidden_markers(spec_md)
             if is_whitelabel:
                 final_spec_md = branding.scrub_parent_brands(final_spec_md)
-            with open(spec_path, "w", encoding="utf-8") as sf:
-                sf.write(final_spec_md)
+            try:
+                doc_helpers.put_matter_text(mid, spec_name, final_spec_md, content_type="text/markdown; charset=utf-8")
+            except ValueError:
+                self._send_json(400, {"error": "invalid_path"})
+                return True
             generated.append(spec_name)
 
         if kind in ("bom", "all"):
             bom_name = f"{slug}_BOM_Pricing_{rev}.csv"
-            try:
-                bom_path = safe_join(mdir, bom_name)
-            except ValueError:
-                self._send_json(400, {"error": "invalid_path"})
-                return True
             bd_raw = state.get("quote_breakdown") or ""
             bd: Dict[str, Any] = {}
             if isinstance(bd_raw, str) and bd_raw.strip():
@@ -609,21 +602,20 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 rows.append([f"Courtesy / Tier Credit ({tier})", "Credit", "-", "-", f"-{credit_val:.2f}"])
             rows.append(["Net Locked Quote Total", "TOTAL", "-", "-", f"{quote_val:.2f}"])
 
-            with open(bom_path, "w", encoding="utf-8", newline="") as bf:
-                writer = csv.writer(bf)
-                writer.writerows(rows)
+            csv_buf = io.StringIO()
+            writer = csv.writer(csv_buf)
+            writer.writerows(rows)
+            try:
+                doc_helpers.put_matter_text(mid, bom_name, csv_buf.getvalue(), content_type="text/csv; charset=utf-8")
+            except ValueError:
+                self._send_json(400, {"error": "invalid_path"})
+                return True
             generated.append(bom_name)
 
         cad_archetype_used: Optional[str] = None
         if kind in ("cad", "all"):
             scad_name = f"{slug}_Parametric_{rev}.scad"
             svg_name = f"{slug}_LaserLayout_{rev}.svg"
-            try:
-                scad_path = safe_join(mdir, scad_name)
-                svg_path = safe_join(mdir, svg_name)
-            except ValueError:
-                self._send_json(400, {"error": "invalid_path"})
-                return True
             brief_l = f"{brief} {nick}".lower()
             pal = _svg_brand_palette(entity_key)
             esc_nick = _svg_esc(display_nick)
@@ -698,10 +690,12 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
   <circle cx="492" cy="232" r="5" fill="none" stroke="{pal['muted']}" stroke-width="1.5"/>
   <text x="210" y="165" fill="{pal['text']}" font-family="monospace" font-size="13">ARCHETYPE: {esc_arch} ({esc_rev})</text>
 </svg>"""
-                with open(scad_path, "w", encoding="utf-8") as cf:
-                    cf.write(scad_src)
-                with open(svg_path, "w", encoding="utf-8") as vf:
-                    vf.write(svg_src)
+                try:
+                    doc_helpers.put_matter_text(mid, scad_name, scad_src, content_type="text/plain; charset=utf-8")
+                    doc_helpers.put_matter_text(mid, svg_name, svg_src, content_type="image/svg+xml")
+                except ValueError:
+                    self._send_json(400, {"error": "invalid_path"})
+                    return True
                 generated.extend([scad_name, svg_name])
 
         with STATE_LOCK:
@@ -762,40 +756,19 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
             new_rev = "v1.2"
         new_rev = validate_revision(new_rev)
 
-        mdir = matter_dir(mid)
         scad_name = f"{slug}_Parametric_{new_rev}.scad"
         svg_name = f"{slug}_LaserLayout_{new_rev}.svg"
-        try:
-            scad_path = safe_join(mdir, scad_name)
-            svg_path = safe_join(mdir, svg_name)
-        except ValueError:
-            self._send_json(400, {"error": "invalid_path"})
-            return True
 
         # Locate prior .scad artifact (current revision first, else latest .scad in matter workspace)
-        prev_scad_src = ""
-        try:
-            prev_scad_cand = safe_join(mdir, f"{slug}_Parametric_{cur_rev}.scad")
-        except ValueError:
-            prev_scad_cand = ""
-        if prev_scad_cand and os.path.isfile(prev_scad_cand):
-            with open(prev_scad_cand, "r", encoding="utf-8", errors="replace") as pf:
-                prev_scad_src = pf.read()
-        elif os.path.isdir(mdir):
-            safe_scad_paths: List[str] = []
-            for fn in os.listdir(mdir):
-                if not fn.lower().endswith(".scad"):
-                    continue
-                try:
-                    cand = safe_join(mdir, fn)
-                except ValueError:
-                    continue
-                if os.path.isfile(cand):
-                    safe_scad_paths.append(cand)
-            safe_scad_paths.sort(key=lambda p: os.path.getmtime(p), reverse=True)
-            if safe_scad_paths:
-                with open(safe_scad_paths[0], "r", encoding="utf-8", errors="replace") as pf:
-                    prev_scad_src = pf.read()
+        prev_scad_src = doc_helpers.get_matter_text(mid, f"{slug}_Parametric_{cur_rev}.scad") or ""
+        if not prev_scad_src:
+            scad_items = [
+                it for it in doc_helpers.list_matter_objects(mid)
+                if str(it.get("name") or "").lower().endswith(".scad")
+            ]
+            scad_items.sort(key=lambda it: str(it.get("updated_at") or ""), reverse=True)
+            if scad_items:
+                prev_scad_src = doc_helpers.get_matter_text(mid, str(scad_items[0]["name"])) or ""
 
         brief_l = f"{brief} {nick}".lower()
         tree_markers = ("ring_dish_base", "trunk_half_2d", "jewelry tree")
@@ -911,10 +884,12 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
   <text x="195" y="166" fill="{pal['text']}" font-family="monospace" font-size="12">NON-TREE CAD REVISION · {_svg_esc(new_rev.upper())}</text>
 </svg>"""
 
-        with open(scad_path, "w", encoding="utf-8") as cf:
-            cf.write(scad_src)
-        with open(svg_path, "w", encoding="utf-8") as vf:
-            vf.write(svg_src)
+        try:
+            doc_helpers.put_matter_text(mid, scad_name, scad_src, content_type="text/plain; charset=utf-8")
+            doc_helpers.put_matter_text(mid, svg_name, svg_src, content_type="image/svg+xml")
+        except ValueError:
+            self._send_json(400, {"error": "invalid_path"})
+            return True
 
         # Compute revision cap / overage & check for reference photo
         cur_files = list_matter_files(mid)
@@ -982,12 +957,6 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 },
             )
             return True
-        mdir = matter_dir(mid)
-        try:
-            fpath = safe_join(mdir, safe_name)
-        except ValueError:
-            self._send_json(400, {"error": "invalid_path"})
-            return True
         if isinstance(body.get("base64_data"), str) and body["base64_data"].strip():
             b64 = body["base64_data"].strip()
             if "," in b64:
@@ -1010,17 +979,21 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
                     {"error": "file_too_large", "max_bytes": MAX_STAGE02_UPLOAD_BYTES},
                 )
                 return True
-            if ext == ".svg":
-                try:
-                    sanitized_svg = sanitize_svg(raw_bytes.decode("utf-8"))
-                except (UnicodeDecodeError, ValueError) as exc:
-                    self._send_json(400, {"error": "invalid_svg", "detail": str(exc)})
-                    return True
-                with open(fpath, "w", encoding="utf-8") as tf:
-                    tf.write(sanitized_svg)
-            else:
-                with open(fpath, "wb") as bf:
-                    bf.write(raw_bytes)
+            try:
+                if ext == ".svg":
+                    try:
+                        sanitized_svg = sanitize_svg(raw_bytes.decode("utf-8"))
+                    except (UnicodeDecodeError, ValueError) as exc:
+                        self._send_json(400, {"error": "invalid_svg", "detail": str(exc)})
+                        return True
+                    put_info = doc_helpers.put_matter_text(mid, safe_name, sanitized_svg, content_type="image/svg+xml")
+                else:
+                    put_info = doc_helpers.put_matter_bytes(
+                        mid, safe_name, raw_bytes, content_type=MIME_MAP.get(ext, "application/octet-stream")
+                    )
+            except ValueError:
+                self._send_json(400, {"error": "invalid_path"})
+                return True
         else:
             text_content = str(body.get("content") or "")
             if len(text_content.encode("utf-8")) > MAX_STAGE02_UPLOAD_BYTES:
@@ -1035,9 +1008,14 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 except ValueError as exc:
                     self._send_json(400, {"error": "invalid_svg", "detail": str(exc)})
                     return True
-            with open(fpath, "w", encoding="utf-8") as tf:
-                tf.write(text_content)
-        size = os.path.getsize(fpath)
+            try:
+                put_info = doc_helpers.put_matter_text(
+                    mid, safe_name, text_content, content_type=MIME_MAP.get(ext, "text/plain; charset=utf-8")
+                )
+            except ValueError:
+                self._send_json(400, {"error": "invalid_path"})
+                return True
+        size = int(put_info["bytes"])
         with STATE_LOCK:
             db.update_state(
                 {
@@ -1046,7 +1024,10 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
                     "event": f"Stage 02 saved {safe_name} ({size} bytes)",
                 }
             )
-        self._send_json(200, {"saved": safe_name, "bytes": size, "files": list_matter_files(mid)})
+        self._send_json(
+            200,
+            {"saved": safe_name, "bytes": size, "key": put_info["key"], "files": list_matter_files(mid)},
+        )
         return
 
     return False
