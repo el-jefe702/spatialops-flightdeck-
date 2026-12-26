@@ -75,9 +75,29 @@
       }
     });
     if (kit.tokens && kit.tokens.bg_canvas) {
+      root.style.setProperty('--fd-brand-bg', kit.tokens.bg_canvas);
       document.body.style.backgroundColor = kit.tokens.bg_canvas;
       const metaTheme = document.querySelector('meta[name="theme-color"]');
       if (metaTheme) metaTheme.setAttribute('content', kit.tokens.bg_canvas);
+    }
+    if (kit.tokens && kit.tokens.bg_panel) {
+      root.style.setProperty('--fd-brand-panel', kit.tokens.bg_panel);
+    }
+    if (kit.tokens && kit.tokens.accent_primary) {
+      root.style.setProperty('--fd-brand-primary', kit.tokens.accent_primary);
+    }
+    if (kit.tokens && kit.tokens.accent_secondary) {
+      root.style.setProperty('--fd-brand-accent', kit.tokens.accent_secondary);
+    }
+    if (kit.tokens && kit.tokens.border_hairline) {
+      root.style.setProperty('--fd-brand-border', kit.tokens.border_hairline);
+    }
+    if (kit.tokens && kit.tokens.text_primary) {
+      root.style.setProperty('--fd-brand-masthead-text', kit.tokens.text_primary);
+      root.style.setProperty('--fd-brand-text', kit.tokens.text_primary);
+    }
+    if (kit.tokens && kit.tokens.text_muted) {
+      root.style.setProperty('--fd-brand-muted', kit.tokens.text_muted);
     }
     if (kit.tokens && kit.tokens.font_body) {
       document.body.style.fontFamily = "'" + kit.tokens.font_body + "', sans-serif";
@@ -86,6 +106,11 @@
     document.querySelectorAll('[data-internal-only="true"]').forEach(function (el) {
       el.hidden = true;
     });
+    if (window.FlightDeckTMA && typeof window.FlightDeckTMA.syncBrandColors === 'function') {
+      try {
+        window.FlightDeckTMA.syncBrandColors();
+      } catch (_) {}
+    }
   }
 
   function applyFavicon(svgText) {
@@ -127,19 +152,22 @@
       topbarSubtitle.textContent = tagline;
     }
 
+    const topSrc = assetUrls.mark || assetUrls.logo || svgToDataUri(svgs.emblem || '');
     const topbarEmblem = document.querySelector('[data-brand-slot="topbar-emblem"]');
-    if (topbarEmblem) {
-      const topSrc = assetUrls.mark || assetUrls.logo || svgToDataUri(svgs.emblem || '');
-      if (topSrc) {
-        topbarEmblem.textContent = '';
-        const topImg = document.createElement('img');
-        topImg.alt = brandName + ' emblem';
-        topImg.style.width = '24px';
-        topImg.style.height = '24px';
-        topImg.style.objectFit = 'contain';
-        topImg.src = topSrc;
-        topbarEmblem.appendChild(topImg);
-      }
+    if (topbarEmblem && topSrc) {
+      topbarEmblem.textContent = '';
+      const topImg = document.createElement('img');
+      topImg.alt = brandName + ' emblem';
+      topImg.style.width = '24px';
+      topImg.style.height = '24px';
+      topImg.style.objectFit = 'contain';
+      topImg.src = topSrc;
+      topbarEmblem.appendChild(topImg);
+    }
+    const shellCompass = document.querySelector('header .fd-brand-compass');
+    if (shellCompass && topSrc) {
+      shellCompass.src = topSrc;
+      shellCompass.alt = brandName + ' emblem';
     }
 
     const hubEl = document.querySelector('[data-brand-slot="hub_label"], [data-brand-slot="header-hub"]');
@@ -300,6 +328,8 @@
       }
 
       [
+        document.querySelector('header'),
+        document.querySelector('main'),
         document.getElementById('active-resume-card'),
         document.getElementById('recent-matters-list'),
         document.getElementById('active-entity-readout'),
@@ -330,6 +360,15 @@
       const params = new URLSearchParams(window.location.search);
       const fromUrl = (params.get('tenant') || '').trim().toLowerCase();
       if (fromUrl) return fromUrl;
+    } catch (_) {}
+    try {
+      const dsSlug = (document.documentElement && document.documentElement.dataset && document.documentElement.dataset.tenantSlug) || '';
+      if (dsSlug.trim()) return dsSlug.trim().toLowerCase();
+    } catch (_) {}
+    try {
+      const host = (window.location && window.location.hostname ? window.location.hostname : '').toLowerCase();
+      const hostMatch = host.match(/^([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.fieldit\.app$/);
+      if (hostMatch && hostMatch[1]) return hostMatch[1];
     } catch (_) {}
     try {
       return (localStorage.getItem(ACTIVE_TENANT_KEY) || '').trim().toLowerCase();
@@ -363,20 +402,63 @@
     } catch (_) {}
   }
 
+  function normalizePublicBrandJson(meta, fallbackSlug) {
+    if (!meta || typeof meta !== 'object') return null;
+    const brandName = meta.display_name || meta.brand_name || 'Operations Partner';
+    const slug = meta.subdomain_slug || meta.slug || fallbackSlug || '';
+    return {
+      slug: slug,
+      white_label: meta.white_label !== false,
+      identity: {
+        brand_name: brandName,
+        workspace_title: meta.workspace_title || 'OPERATIONS COMMAND',
+        tagline: meta.tagline || 'Deterministic Engineering Pipeline',
+        footer_label: meta.issuer_line || (brandName + ' · Private Workspace'),
+        support_label: meta.support_label || ''
+      },
+      tokens: {
+        bg_canvas: meta.background || '#0B0A10',
+        bg_panel: meta.panel || '#0F172A',
+        accent_primary: meta.primary || '#00F2FF',
+        accent_secondary: meta.accent || '#D030F0',
+        border_hairline: meta.border || '#1E293B',
+        text_primary: meta.masthead_text || meta.text || '#F8FAFC',
+        text_muted: meta.muted || '#94A3B8',
+        font_body: meta.font_body || 'Inter'
+      },
+      visuals: {
+        asset_urls: meta.logo_url ? { mark: meta.logo_url, logo: meta.logo_url } : {}
+      },
+      generated_svgs: {}
+    };
+  }
+
   function hydrateActiveTenantIfPresent() {
     const slug = getActiveTenantSlug();
     if (!slug) return Promise.resolve(null);
-    return fetch('/api/tenants/' + encodeURIComponent(slug) + '/brand')
-      .then(function (r) {
-        if (!r.ok) return null;
-        return r.json();
-      })
+    const requestKit = typeof window.apiFetch === 'function'
+      ? window.apiFetch('/api/tenants/' + encodeURIComponent(slug) + '/brand')
+          .then(function (res) { return res && res.ok ? res.data : null; })
+      : fetch('/api/tenants/' + encodeURIComponent(slug) + '/brand')
+          .then(function (r) { return r.ok ? r.json() : null; });
+
+    return requestKit
       .then(function (kit) {
         if (kit && kit.white_label) {
           hydrateWhiteLabelLaunchpad(kit);
           return kit;
         }
-        return null;
+        return fetch('/brand.json')
+          .then(function (r) { return r.ok ? r.json() : null; })
+          .then(function (meta) {
+            const normalized = normalizePublicBrandJson(meta, slug);
+            if (normalized && normalized.white_label) {
+              hydrateWhiteLabelLaunchpad(normalized);
+              return normalized;
+            }
+            return null;
+          })
+          .catch(function () { return null; });
       })
       .catch(function () {
         const draft = loadLocalDraft();

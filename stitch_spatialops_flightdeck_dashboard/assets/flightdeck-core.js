@@ -2865,6 +2865,9 @@ function saveState(patch, eventMessage) {
   if (typeof refreshStepperVisuals === 'function') {
     refreshStepperVisuals(next);
   }
+  if (typeof window !== 'undefined' && typeof window.__fdRefreshLifecycleBar === 'function') {
+    window.__fdRefreshLifecycleBar(next);
+  }
   return next;
 }
 

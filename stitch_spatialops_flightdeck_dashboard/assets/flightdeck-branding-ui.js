@@ -41,20 +41,6 @@
     return document.getElementById(id);
   }
 
-  function brandingFetch(url, options) {
-    if (typeof window.authFetch === 'function') {
-      return window.authFetch(url, options);
-    }
-    const opts = Object.assign({}, options || {});
-    const headers = Object.assign({}, opts.headers || {});
-    const tg = window.Telegram && window.Telegram.WebApp;
-    if (tg && typeof tg.initData === 'string' && tg.initData.length > 0) {
-      headers['X-Telegram-Init-Data'] = tg.initData;
-    }
-    opts.headers = headers;
-    return fetch(url, opts);
-  }
-
   function getActiveMatterParam() {
     try {
       const params = new URLSearchParams(window.location.search || '');
@@ -342,17 +328,18 @@
     }
     hideStatus();
 
-    brandingFetch('/api/tenants/preview', {
+    apiFetch('/api/tenants/preview', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
     })
-      .then(function (r) {
-        return r.json().then(function (data) { return { ok: r.ok, data: data }; });
-      })
       .then(function (res) {
-        if (!res.ok) {
-          showStatus((res.data && res.data.message) || 'Preview validation failed.', true);
+        if (!res || !res.ok) {
+          if (res && res.status === 0) {
+            showStatus('Backend preview unreachable — working in local draft mode.', false);
+            return;
+          }
+          showStatus((res && res.data && res.data.message) || (res && res.errorMessage) || 'Preview validation failed.', true);
           return;
         }
         if (res.data && res.data.brand_kit) {
@@ -375,20 +362,26 @@
       showStatus('Tenant slug is required before saving.', true);
       return Promise.resolve(null);
     }
-    return brandingFetch('/api/tenants/' + encodeURIComponent(payload.slug) + '/brand', {
+    return apiFetch('/api/tenants/' + encodeURIComponent(payload.slug) + '/brand', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
     })
-      .then(function (r) {
-        return r.json().then(function (data) { return { ok: r.ok, data: data }; });
-      })
       .then(function (res) {
-        if (!res.ok) {
-          showStatus((res.data && res.data.message) || 'Failed to save brand kit.', true);
+        if (!res || !res.ok) {
+          if (res && res.status === 0) {
+            showStatus('Unable to reach backend API; saved locally as draft instead.', true);
+            if (state.latestKit) FB.saveLocalDraft(state.latestKit);
+            return null;
+          }
+          showStatus((res && res.data && res.data.message) || (res && res.errorMessage) || 'Failed to save brand kit.', true);
           return null;
         }
-        const kit = res.data.brand_kit;
+        const kit = res.data && res.data.brand_kit;
+        if (!kit) {
+          showStatus('Failed to save brand kit.', true);
+          return null;
+        }
         renderLivePreview(kit);
         FB.saveLocalDraft(kit);
         showStatus('Saved white-label brand kit for "' + kit.slug + '".', false);
@@ -412,7 +405,7 @@
     const reader = new FileReader();
     reader.onload = function () {
       const dataUrl = String(reader.result || '');
-      brandingFetch('/api/tenants/' + encodeURIComponent(state.slug) + '/assets', {
+      apiFetch('/api/tenants/' + encodeURIComponent(state.slug) + '/assets', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -422,20 +415,21 @@
           content_base64: dataUrl
         })
       })
-        .then(function (r) {
-          return r.json().then(function (data) { return { ok: r.ok, data: data }; });
-        })
         .then(function (res) {
-          if (!res.ok) {
-            showStatus((res.data && res.data.message) || ('Asset upload rejected for ' + slot), true);
+          if (!res || !res.ok) {
+            if (res && res.status === 0) {
+              showStatus('Asset upload failed due to network error.', true);
+              return;
+            }
+            showStatus((res && res.data && res.data.message) || (res && res.errorMessage) || ('Asset upload rejected for ' + slot), true);
             return;
           }
           const stEl = $('asset-status-' + slot);
-          if (stEl) {
+          if (stEl && res.data && res.data.asset) {
             stEl.textContent = 'Uploaded & sanitized: ' + res.data.asset.filename + ' (' + res.data.asset.bytes + ' B)';
           }
           showStatus('Uploaded and sanitized custom "' + slot + '" asset for "' + state.slug + '".', false);
-          if (state.latestKit && state.latestKit.visuals) {
+          if (state.latestKit && state.latestKit.visuals && res.data && res.data.asset) {
             state.latestKit.visuals.asset_urls = state.latestKit.visuals.asset_urls || {};
             state.latestKit.visuals.asset_urls[slot] = res.data.asset.url + '?t=' + Date.now();
             renderLivePreview(state.latestKit);
@@ -451,10 +445,11 @@
   function exportBrandKit() {
     readFormIntoState();
     if (state.slug) {
-      brandingFetch('/api/tenants/' + encodeURIComponent(state.slug) + '/brand/export')
-        .then(function (r) {
-          if (!r.ok) throw new Error('not_saved');
-          return r.blob();
+      apiFetch('/api/tenants/' + encodeURIComponent(state.slug) + '/brand/export')
+        .then(function (res) {
+          if (!res || !res.ok || !res.data) throw new Error('not_saved');
+          const serialized = typeof res.data === 'string' ? res.data : JSON.stringify(res.data, null, 2);
+          return new Blob([serialized], { type: 'application/json' });
         })
         .then(function (blob) {
           triggerDownload(blob, state.slug + '-brand-kit.json');
@@ -484,8 +479,8 @@
   function loadSavedTenantsList(selectedSlug) {
     const sel = $('saved-tenants-select');
     if (!sel) return;
-    brandingFetch('/api/tenants')
-      .then(function (r) { return r.ok ? r.json() : null; })
+    apiFetch('/api/tenants')
+      .then(function (res) { return res && res.ok ? res.data : null; })
       .then(function (data) {
         if (!data || !Array.isArray(data.tenants)) return;
         sel.textContent = '';
@@ -507,8 +502,8 @@
 
   function loadTenantBySlug(slug) {
     if (!slug) return;
-    brandingFetch('/api/tenants/' + encodeURIComponent(slug) + '/brand')
-      .then(function (r) { return r.ok ? r.json() : null; })
+    apiFetch('/api/tenants/' + encodeURIComponent(slug) + '/brand')
+      .then(function (res) { return res && res.ok ? res.data : null; })
       .then(function (kit) {
         if (!kit) return;
         state.slug = kit.slug;
@@ -606,8 +601,8 @@
     renderStyleChips();
     syncMatterNavLinks();
 
-    brandingFetch('/api/branding/presets')
-      .then(function (r) { return r.ok ? r.json() : null; })
+    apiFetch('/api/branding/presets')
+      .then(function (res) { return res && res.ok ? res.data : null; })
       .then(function (data) {
         if (data) {
           state.presets = data.presets || [];
@@ -620,7 +615,7 @@
       .catch(function () {})
       .finally(function () {
         const params = new URLSearchParams(window.location.search);
-        const slugParam = (params.get('tenant') || '').trim().toLowerCase();
+        const slugParam = (params.get('tenant') || FB.getActiveTenantSlug() || '').trim().toLowerCase();
         loadSavedTenantsList(slugParam);
         if (slugParam) {
           loadTenantBySlug(slugParam);
