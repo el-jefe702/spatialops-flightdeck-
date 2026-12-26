@@ -207,6 +207,7 @@ _POSTGRES_SCHEMA_STATEMENTS: List[str] = [
         nickname TEXT NOT NULL DEFAULT '',
         intake_summary TEXT NOT NULL DEFAULT '',
         discovery_json TEXT NOT NULL DEFAULT '',
+        cad_archetype TEXT NOT NULL DEFAULT '',
         archived INTEGER NOT NULL DEFAULT 0,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
@@ -498,6 +499,7 @@ def _init_sqlite_db() -> None:
                 nickname TEXT NOT NULL DEFAULT '',
                 intake_summary TEXT NOT NULL DEFAULT '',
                 discovery_json TEXT NOT NULL DEFAULT '',
+                cad_archetype TEXT NOT NULL DEFAULT '',
                 archived INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
@@ -592,6 +594,8 @@ def _init_sqlite_db() -> None:
             conn.execute("ALTER TABLE matters ADD COLUMN quote_breakdown TEXT NOT NULL DEFAULT ''")
         if "discovery_json" not in cols:
             conn.execute("ALTER TABLE matters ADD COLUMN discovery_json TEXT NOT NULL DEFAULT ''")
+        if "cad_archetype" not in cols:
+            conn.execute("ALTER TABLE matters ADD COLUMN cad_archetype TEXT NOT NULL DEFAULT ''")
         if "archived" not in cols:
             conn.execute("ALTER TABLE matters ADD COLUMN archived INTEGER NOT NULL DEFAULT 0")
         now = utc_now()
@@ -1277,6 +1281,7 @@ def _read_state(
         "nickname": m["nickname"] or "",
         "intake_summary": m["intake_summary"] or "",
         "discovery_json": m["discovery_json"] or "",
+        "cad_archetype": m["cad_archetype"] or "",
         "revision": m["revision"],
         "entity": m["entity"],
         "isolated": bool(m["isolated"]),
@@ -1308,7 +1313,7 @@ def get_matter(matter_id: Optional[str], tenant_id: Optional[str] = None) -> Opt
     if is_postgres_enabled():
         with pg_transaction(tid) as conn:
             row = conn.execute(
-                "SELECT tenant_id, matter_id, nickname, intake_summary, revision, entity, isolated, "
+                "SELECT tenant_id, matter_id, nickname, intake_summary, cad_archetype, revision, entity, isolated, "
                 "selected_stage, frozen_release, archived, pricing_tier, full_value_usd, "
                 "overhead_floor_usd, quote_usd, created_at, updated_at "
                 "FROM matters WHERE tenant_id = %s AND matter_id = %s",
@@ -1321,6 +1326,7 @@ def get_matter(matter_id: Optional[str], tenant_id: Optional[str] = None) -> Opt
                 "matter_id": row["matter_id"],
                 "nickname": row["nickname"] or "",
                 "intake_summary": row["intake_summary"] or "",
+                "cad_archetype": row["cad_archetype"] or "",
                 "revision": row["revision"],
                 "entity": row["entity"],
                 "isolated": bool(row["isolated"]),
@@ -1341,9 +1347,10 @@ def get_matter(matter_id: Optional[str], tenant_id: Optional[str] = None) -> Opt
     try:
         conn.row_factory = sqlite3.Row
         cols = {r["name"] for r in conn.execute("PRAGMA table_info(matters)").fetchall()}
+        cad_col = "cad_archetype" if "cad_archetype" in cols else "'' AS cad_archetype"
         if "tenant_id" in cols:
             row = conn.execute(
-                "SELECT matter_id, nickname, intake_summary, revision, entity, isolated, "
+                f"SELECT matter_id, nickname, intake_summary, {cad_col}, revision, entity, isolated, "
                 "selected_stage, frozen_release, archived, pricing_tier, full_value_usd, "
                 "overhead_floor_usd, quote_usd, created_at, updated_at "
                 "FROM matters WHERE tenant_id = ? AND matter_id = ?",
@@ -1351,7 +1358,7 @@ def get_matter(matter_id: Optional[str], tenant_id: Optional[str] = None) -> Opt
             ).fetchone()
         else:
             row = conn.execute(
-                "SELECT matter_id, nickname, intake_summary, revision, entity, isolated, "
+                f"SELECT matter_id, nickname, intake_summary, {cad_col}, revision, entity, isolated, "
                 "selected_stage, frozen_release, archived, pricing_tier, full_value_usd, "
                 "overhead_floor_usd, quote_usd, created_at, updated_at "
                 "FROM matters WHERE matter_id = ?",
@@ -1364,6 +1371,7 @@ def get_matter(matter_id: Optional[str], tenant_id: Optional[str] = None) -> Opt
             "matter_id": row["matter_id"],
             "nickname": row["nickname"] or "",
             "intake_summary": row["intake_summary"] or "",
+            "cad_archetype": row["cad_archetype"] or "",
             "revision": row["revision"],
             "entity": row["entity"],
             "isolated": bool(row["isolated"]),
@@ -1458,6 +1466,7 @@ def update_state(body: Dict[str, Any], tenant_id: Optional[str] = None) -> Dict[
             "nickname": ("nickname", str),
             "intake_summary": ("intake_summary", str),
             "discovery_json": ("discovery_json", lambda v: json.dumps(v) if isinstance(v, (dict, list)) else str(v)),
+            "cad_archetype": ("cad_archetype", str),
             "entity": ("entity", str),
             "revision": ("revision", lambda v: re.sub(r"[\x00-\x1f\x7f]", "", str(v or "")).strip() or "v1.1"),
             "isolated": ("isolated", lambda v: 1 if v else 0),

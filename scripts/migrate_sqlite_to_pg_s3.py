@@ -166,12 +166,12 @@ def migrate_sqlite_to_postgres(
                         tenant_id, matter_id, revision, entity, isolated, selected_stage,
                         frozen_release, pricing_tier, full_value_usd, overhead_floor_usd,
                         quote_usd, quote_breakdown, webhook_queue_count, idempotency_locked,
-                        nickname, intake_summary, discovery_json, archived, created_at, updated_at
+                        nickname, intake_summary, discovery_json, cad_archetype, archived, created_at, updated_at
                     ) VALUES (
                         %s, %s, %s, %s, %s, %s,
                         %s, %s, %s, %s,
                         %s, %s, %s, %s,
-                        %s, %s, %s, %s, %s, %s
+                        %s, %s, %s, %s, %s, %s, %s
                     )
                     ON CONFLICT (tenant_id, matter_id) DO UPDATE SET
                         revision = EXCLUDED.revision,
@@ -189,6 +189,7 @@ def migrate_sqlite_to_postgres(
                         nickname = EXCLUDED.nickname,
                         intake_summary = EXCLUDED.intake_summary,
                         discovery_json = EXCLUDED.discovery_json,
+                        cad_archetype = EXCLUDED.cad_archetype,
                         archived = EXCLUDED.archived,
                         updated_at = EXCLUDED.updated_at
                     """,
@@ -210,6 +211,7 @@ def migrate_sqlite_to_postgres(
                         str(r.get("nickname") or ""),
                         str(r.get("intake_summary") or ""),
                         str(r.get("discovery_json") or ""),
+                        str(r.get("cad_archetype") or ""),
                         int(r.get("archived") or 0),
                         str(r.get("created_at") or r.get("updated_at") or db.utc_now()),
                         str(r.get("updated_at") or db.utc_now()),
