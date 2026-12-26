@@ -196,30 +196,16 @@ function wireHeaderShell() {
 
   const classBtn = findClassificationButton();
   if (classBtn) {
-    const hadInlineHandler = ['spatialops_flight_deck', 'stage_02_build_doc_executor_02b', 'stage_04_drive_catalog_architect']
-      .some(function (slug) { return window.location.pathname.includes(slug); });
-
     applyClassificationVisuals(classBtn, state.isolated);
 
-    if (!hadInlineHandler) {
-      classBtn.addEventListener('click', function () {
-        const current = classBtn.dataset.isolated === 'true';
-        const nextIso = !current;
-        const next = saveState({ isolated: nextIso }, 'Classification set to ' + (nextIso ? 'CLIENT-ISOLATED' : 'INTERNAL'));
-        applyClassificationVisuals(classBtn, nextIso);
-        hydrateDynamicMatterDOM(next);
-        showToast(nextIso ? 'Firewall: [CLIENT-ISOLATED] · RAG BLOCKED' : 'Classification: INTERNAL · 768-D RAG enabled', nextIso ? 'hold' : 'ok');
-      });
-    } else {
-      classBtn.addEventListener('click', function () {
-        setTimeout(function () {
-          const nowIsolated = classBtn.dataset.isolated === 'true';
-          const next = saveState({ isolated: nowIsolated }, 'Classification set to ' + (nowIsolated ? 'CLIENT-ISOLATED' : 'INTERNAL'));
-          applyClassificationVisuals(classBtn, nowIsolated);
-          hydrateDynamicMatterDOM(next);
-        }, 0);
-      });
-    }
+    classBtn.addEventListener('click', function () {
+      const current = classBtn.dataset.isolated === 'true';
+      const nextIso = !current;
+      const next = saveState({ isolated: nextIso }, 'Classification set to ' + (nextIso ? 'CLIENT-ISOLATED' : 'INTERNAL'));
+      applyClassificationVisuals(classBtn, nextIso);
+      hydrateDynamicMatterDOM(next);
+      showToast(nextIso ? 'Firewall: [CLIENT-ISOLATED] · RAG BLOCKED' : 'Classification: INTERNAL · 768-D RAG enabled', nextIso ? 'hold' : 'ok');
+    });
   }
 
   hydrateDynamicMatterDOM(state);

@@ -512,56 +512,6 @@
       });
     });
 
-    document.querySelectorAll('.entity-chip').forEach(chip => {
-      chip.addEventListener('click', () => {
-        document.querySelectorAll('.entity-chip').forEach(c => {
-          c.setAttribute('aria-pressed', 'false');
-          c.classList.remove('bg-primary-container', 'text-on-primary-container', 'border-primary');
-          c.classList.add('bg-surface', 'text-on-surface-variant', 'border-outline-variant');
-        });
-        chip.setAttribute('aria-pressed', 'true');
-        chip.classList.add('bg-primary-container', 'text-on-primary-container', 'border-primary');
-        chip.classList.remove('bg-surface', 'text-on-surface-variant', 'border-outline-variant');
-        document.getElementById('active-entity-readout').textContent = chip.dataset.entity;
-      });
-    });
-
-    document.getElementById('classification-toggle').addEventListener('click', function () {
-      const isIsolated = this.dataset.isolated === 'true';
-      const next = !isIsolated;
-      this.dataset.isolated = String(next);
-      const label = document.getElementById('classification-label');
-      const icon = document.getElementById('classification-icon');
-      const badge02b = document.getElementById('badge-02b');
-      const driveRoute = document.getElementById('drive-route-preview');
-      const qdrant04 = document.getElementById('qdrant-status-04');
-      const banner = document.getElementById('drawer-warning-banner');
-
-      if (next) {
-        this.className = 'inline-flex items-center gap-xs px-md py-xs rounded bg-secondary-container text-on-secondary-container border-2 border-secondary font-mono text-mono-sm transition-colors duration-state-change ease-state-change cursor-pointer';
-        icon.textContent = 'shield_lock';
-        icon.className = 'material-symbols-outlined text-body-md text-secondary';
-        label.textContent = '[CLIENT-ISOLATED] · RAG BLOCKED';
-        badge02b.hidden = false;
-        driveRoute.textContent = '/[CLIENT-ISOLATED]/MAT-20261216-001/';
-        driveRoute.className = 'font-mono text-mono-sm text-secondary';
-        qdrant04.textContent = 'BLOCKED';
-        qdrant04.className = 'text-secondary';
-        banner.hidden = false;
-      } else {
-        this.className = 'inline-flex items-center gap-xs px-md py-xs rounded bg-primary-container text-on-primary-container border border-primary font-mono text-mono-sm transition-colors duration-state-change ease-state-change cursor-pointer';
-        icon.textContent = 'hub';
-        icon.className = 'material-symbols-outlined text-body-md text-primary';
-        label.textContent = 'INTERNAL · 768-D RAG';
-        badge02b.hidden = true;
-        driveRoute.textContent = '/INTERNAL/MAT-20261216-001/';
-        driveRoute.className = 'font-mono text-mono-sm text-tertiary';
-        qdrant04.textContent = 'INDEXED · 768-D';
-        qdrant04.className = 'text-success';
-        banner.hidden = true;
-      }
-    });
-
     function toggleSwitch(btn) {
       const checked = btn.getAttribute('aria-checked') === 'true';
       const next = !checked;

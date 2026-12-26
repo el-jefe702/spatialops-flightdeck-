@@ -272,11 +272,17 @@ function applyClassificationVisuals(btn, isIsolated) {
 
   if (isIsolated) {
     btn.className = 'inline-flex items-center gap-xs px-md py-xs rounded bg-secondary-container text-on-secondary-container border-2 border-secondary font-mono text-mono-sm transition-colors duration-state-change ease-state-change cursor-pointer';
-    if (icon) icon.textContent = 'shield_lock';
+    if (icon) {
+      icon.textContent = 'shield_lock';
+      icon.className = 'material-symbols-outlined text-body-md text-secondary';
+    }
     if (label) label.textContent = '[CLIENT-ISOLATED] · RAG BLOCKED';
   } else {
     btn.className = 'inline-flex items-center gap-xs px-md py-xs rounded bg-primary-container text-on-primary-container border border-primary font-mono text-mono-sm transition-colors duration-state-change ease-state-change cursor-pointer';
-    if (icon) icon.textContent = 'hub';
+    if (icon) {
+      icon.textContent = 'hub';
+      icon.className = 'material-symbols-outlined text-body-md text-primary';
+    }
     if (label) label.textContent = 'INTERNAL · 768-D RAG';
   }
 
@@ -291,10 +297,14 @@ function applyClassificationVisuals(btn, isIsolated) {
   const driveRoute = document.getElementById('drive-route-preview');
   if (driveRoute) {
     driveRoute.textContent = (isIsolated ? '/[CLIENT-ISOLATED]/' : '/INTERNAL/') + mid + '/';
+    driveRoute.className = isIsolated
+      ? 'font-mono text-mono-sm text-secondary'
+      : 'font-mono text-mono-sm text-tertiary';
   }
   const qdrant04 = document.getElementById('qdrant-status-04');
   if (qdrant04) {
     qdrant04.textContent = isIsolated ? 'BLOCKED' : 'INDEXED · 768-D';
+    qdrant04.className = isIsolated ? 'text-secondary' : 'text-success';
   }
   const routeMetric = document.getElementById('metric-route-tree');
   if (routeMetric) routeMetric.textContent = isIsolated ? '[CLIENT-ISOLATED]' : 'INTERNAL';
@@ -306,6 +316,18 @@ function applyClassificationVisuals(btn, isIsolated) {
   if (qdrantState) qdrantState.textContent = isIsolated ? 'Blocked · Isolated' : 'Indexed · 42 Chunks';
   const qdrantCol = document.getElementById('metric-qdrant-collection');
   if (qdrantCol) qdrantCol.textContent = isIsolated ? 'drive_knowledge_768d: 0' : 'drive_knowledge_768d: 42';
+  const fwBox = document.getElementById('qdrant-firewall-box');
+  if (fwBox) {
+    fwBox.className = isIsolated
+      ? 'p-md rounded bg-secondary-container border border-secondary flex items-start gap-sm'
+      : 'p-md rounded bg-primary-container border border-primary flex items-start gap-sm';
+  }
+  const fwText = document.getElementById('qdrant-firewall-text');
+  if (fwText) {
+    fwText.innerHTML = isIsolated
+      ? '<strong>[CLIENT-ISOLATED]</strong> active: vectors are blocked from <span class="font-mono">drive_knowledge_768d</span> to prevent cross-entity RAG retrieval.'
+      : '<strong>INTERNAL</strong> classification: 42 verified chunks indexed into <span class="font-mono">drive_knowledge_768d</span>.';
+  }
 }
 
 function hydrateDynamicMatterDOM(state) {
@@ -344,8 +366,8 @@ function hydrateDynamicMatterDOM(state) {
   const p = resolveMatterPricing(state);
 
   // Replace hardcoded MAT-20261216-001 & $3,600.00 quote placeholders across all stage subheaders, parity cards & drawers
-  document.querySelectorAll('main span, aside span, main p, aside p, #drive-route-preview').forEach(function (el) {
-    if (el.id === 'active-matter-id' || el.id === 'active-quote-total' || el.closest('.tier-btn') || el.children.length > 0) return;
+  document.querySelectorAll('main span, aside span, main p, aside p').forEach(function (el) {
+    if (el.id === 'active-matter-id' || el.id === 'active-quote-total' || el.id === 'drive-route-preview' || el.closest('.tier-btn') || el.children.length > 0) return;
     if (!el.dataset.fdTpl) {
       const rawTxt = el.textContent || '';
       if (rawTxt.includes('MAT-20261216-001') || rawTxt.includes('$3,600') || rawTxt.includes('3600.00')) {
@@ -362,6 +384,10 @@ function hydrateDynamicMatterDOM(state) {
         .replace(/\$3,600/g, fmtUsd(p.due, 0));
     }
   });
+  const driveRouteEl = document.getElementById('drive-route-preview');
+  if (driveRouteEl) {
+    driveRouteEl.textContent = (state.isolated ? '/[CLIENT-ISOLATED]/' : '/INTERNAL/') + mid + '/';
+  }
 
   refreshRailDrawerJson(state);
 

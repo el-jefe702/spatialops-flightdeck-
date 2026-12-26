@@ -242,46 +242,6 @@
       document.getElementById('catalog-version-label').textContent =
         next === 'MASTER' ? 'CATALOG: MASTER v1.1' : 'CATALOG: DRAFT v1.1';
     });
-
-    document.getElementById('classification-toggle').addEventListener('click', function () {
-      const isIsolated = this.dataset.isolated === 'true';
-      const next = !isIsolated;
-      this.dataset.isolated = String(next);
-
-      const label = document.getElementById('classification-label');
-      const icon = document.getElementById('classification-icon');
-      const routeMetric = document.getElementById('metric-route-tree');
-      const treeRoot = document.getElementById('tree-root-badge');
-      const dossierRow = document.getElementById('dossier-row');
-      const qdrantState = document.getElementById('metric-qdrant-state');
-      const qdrantCol = document.getElementById('metric-qdrant-collection');
-      const fwBox = document.getElementById('qdrant-firewall-box');
-      const fwText = document.getElementById('qdrant-firewall-text');
-
-      if (next) {
-        this.className = 'inline-flex items-center gap-xs px-md py-xs rounded bg-secondary-container text-on-secondary-container border-2 border-secondary font-mono text-mono-sm cursor-pointer transition-colors duration-state-change ease-state-change';
-        icon.textContent = 'shield_lock';
-        label.textContent = '[CLIENT-ISOLATED] · RAG BLOCKED';
-        routeMetric.textContent = '[CLIENT-ISOLATED]';
-        treeRoot.textContent = '/[CLIENT-ISOLATED]/';
-        dossierRow.hidden = false;
-        qdrantState.textContent = 'Blocked · Isolated';
-        qdrantCol.textContent = 'drive_knowledge_768d: 0';
-        fwBox.className = 'p-md rounded bg-secondary-container border border-secondary flex items-start gap-sm';
-        fwText.innerHTML = '<strong>[CLIENT-ISOLATED]</strong> active: vectors are blocked from <span class="font-mono">drive_knowledge_768d</span> to prevent cross-entity RAG retrieval.';
-      } else {
-        this.className = 'inline-flex items-center gap-xs px-md py-xs rounded bg-primary-container text-on-primary-container border border-primary font-mono text-mono-sm cursor-pointer transition-colors duration-state-change ease-state-change';
-        icon.textContent = 'hub';
-        label.textContent = 'INTERNAL · 768-D RAG';
-        routeMetric.textContent = 'INTERNAL';
-        treeRoot.textContent = '/INTERNAL/';
-        dossierRow.hidden = true;
-        qdrantState.textContent = 'Indexed · 42 Chunks';
-        qdrantCol.textContent = 'drive_knowledge_768d: 42';
-        fwBox.className = 'p-md rounded bg-primary-container border border-primary flex items-start gap-sm';
-        fwText.innerHTML = '<strong>INTERNAL</strong> classification: 42 verified chunks indexed into <span class="font-mono">drive_knowledge_768d</span>.';
-      }
-    });
   </script>
 
 
