@@ -21,12 +21,14 @@ const PRECACHE_URLS = [
   '/stage_04_drive_catalog_architect/code.html',
   '/stage_05_self_improvement_architect/code.html',
 
-  /* 5 shared FlightDeck JS modules */
+  /* Shared FlightDeck JS modules & Telegram Mini App SDK */
   '/assets/flightdeck-core.js',
   '/assets/flightdeck-shell.js',
   '/assets/flightdeck-stages.js',
   '/assets/flightdeck-stage02.js',
   '/assets/flightdeck-actions.js',
+  '/assets/flightdeck-tma.js',
+  '/assets/vendor/telegram-web-app.js',
 
   /* Local stylesheets */
   '/assets/vendor/tailwind.min.css',

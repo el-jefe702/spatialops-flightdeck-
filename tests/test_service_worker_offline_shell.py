@@ -147,7 +147,12 @@ def test_sw_registered_in_index_html_and_flightdeck_core_js() -> None:
 def _read_expanded_nginx_conf() -> str:
     nginx_raw = NGINX_PATH.read_text(encoding="utf-8")
     sec_snippet = (REPO_ROOT / "nginx-security-headers.conf").read_text(encoding="utf-8")
-    return nginx_raw.replace("include /etc/nginx/snippets/security-headers.conf;", sec_snippet)
+    html_sec_snippet = (REPO_ROOT / "nginx-security-headers-html.conf").read_text(encoding="utf-8")
+    return nginx_raw.replace(
+        "include /etc/nginx/snippets/security-headers.conf;", sec_snippet
+    ).replace(
+        "include /etc/nginx/snippets/security-headers-html.conf;", html_sec_snippet
+    )
 
 
 def test_nginx_html_etag_revalidation_sw_location_and_api_no_store() -> None:
@@ -158,24 +163,31 @@ def test_nginx_html_etag_revalidation_sw_location_and_api_no_store() -> None:
         "X-Frame-Options",
         "Content-Security-Policy",
     )
+    required_html_sec_headers = (
+        "X-Content-Type-Options",
+        "Referrer-Policy",
+        "Content-Security-Policy",
+    )
 
-    # 1. location = / uses Cache-Control "no-cache" without no-store or expires -1
+    # 1. location = / uses Cache-Control "no-cache" without no-store or expires -1 and HTML security headers
     root_block = _extract_location_block(nginx, r"location\s+=\s+/\s*\{([^}]*)\}")
     assert 'add_header Cache-Control "no-cache";' in root_block
     assert "no-store" not in root_block
     assert "expires -1" not in root_block
-    for hdr in required_sec_headers:
+    for hdr in required_html_sec_headers:
         assert hdr in root_block
+    assert "X-Frame-Options" not in root_block
 
-    # 2. location ~* \.(?:html)$ uses Cache-Control "no-cache" without no-store or expires -1
+    # 2. location ~* \.(?:html)$ uses Cache-Control "no-cache" without no-store or expires -1 and HTML security headers
     html_block = _extract_location_block(nginx, r"location\s+~\*\s+\\\.\(\?:html\)\$\s*\{([^}]*)\}")
     assert 'add_header Cache-Control "no-cache";' in html_block
     assert "no-store" not in html_block
     assert "expires -1" not in html_block
-    for hdr in required_sec_headers:
+    for hdr in required_html_sec_headers:
         assert hdr in html_block
+    assert "X-Frame-Options" not in html_block
 
-    # 3. Explicit location = /sw.js with Cache-Control "no-cache" and security headers
+    # 3. Explicit location = /sw.js with Cache-Control "no-cache" and all 4 security headers
     sw_block = _extract_location_block(nginx, r"location\s+=\s+/sw\.js\s*\{([^}]*)\}")
     assert 'add_header Cache-Control "no-cache";' in sw_block
     assert "no-store" not in sw_block
