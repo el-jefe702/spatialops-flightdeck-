@@ -566,14 +566,13 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
                     bd = json.loads(bd_raw)
                 except Exception:
                     bd = {}
-            rate_map = {
-                "SLCreations": (75.0, 40.0, 50.0, 1.40, 0.0, {"design_hrs": 1.6, "machine_hrs": 0.75, "finish_hrs": 0.70, "bom_usd": 25.0}),
-                "FieldIT": (140.0, 0.0, 0.0, 1.20, 95.0, {"design_hrs": 2.5, "machine_hrs": 0.0, "finish_hrs": 0.0, "bom_usd": 62.5}),
-                "FieldIT-WhiteLabel": (140.0, 0.0, 0.0, 1.20, 95.0, {"design_hrs": 2.5, "machine_hrs": 0.0, "finish_hrs": 0.0, "bom_usd": 62.5}),
-                "Defiant Fungi": (40.0, 0.0, 0.0, 2.50, 0.0, {"design_hrs": 1.5, "machine_hrs": 0.0, "finish_hrs": 0.0, "bom_usd": 48.0}),
-                "SpatialOps": (150.0, 0.0, 0.0, 1.15, 0.0, {"design_hrs": 30.0, "machine_hrs": 0.0, "finish_hrs": 0.0, "bom_usd": 260.87}),
-            }
-            d_rate, m_rate, f_rate, bom_mult, base_fee, dvals = rate_map.get(entity, rate_map["SpatialOps"])
+            prof = ollama_helpers.get_entity_pricing_profile(entity)
+            d_rate = prof["design_rate"]
+            m_rate = prof["machine_rate"]
+            f_rate = prof["finish_rate"]
+            bom_mult = prof["bom_mult"]
+            base_fee = prof["base_fee"]
+            dvals = prof["defaults"]
             dh = float(bd.get("design_hrs", dvals["design_hrs"]))
             mh = float(bd.get("machine_hrs", dvals["machine_hrs"]))
             fh = float(bd.get("finish_hrs", dvals["finish_hrs"]))
