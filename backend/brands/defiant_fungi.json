@@ -3,7 +3,7 @@
   "display_name": "Defiant Fungi",
   "tagline": "STRENGTH GROWS IN THE DARK \u00b7 CULTIVATION & MYCOLOGY",
   "issuer_line": "Defiant Fungi \u00b7 Salt Lake City, UT",
-  "logo_path": "/usr/share/nginx/html/assets/brand/defiant-fungi-logo.png",
+  "logo_path": "templates/assets/brand/defiant-fungi-logo.png",
   "primary": "#1C3A2A",
   "background": "#0B0B0B",
   "accent": "#E06A26",
