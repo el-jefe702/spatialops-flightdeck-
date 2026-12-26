@@ -8,15 +8,23 @@ const DRAFT_STORAGE_PREFIX = 'spatialops_flightdeck_draft_v1:';
 const OFFLINE_DB_PREFIX = 'flightdeck_offline_v1:';
 const OFFLINE_STORE_NAME = 'mutations';
 const OFFLINE_DB_VERSION = 1;
-const STATE_OFFLINE_QUEUE_STORAGE_KEY = 'spatialops_flightdeck_offline_queue_v1';
+const OUTBOX_STORAGE_KEY = 'spatialops_flightdeck_outbox_v1';
 const SYNC_META_STORAGE_KEY = 'spatialops_flightdeck_sync_meta_v1';
-const STATE_OFFLINE_DB_NAME = 'spatialops_flightdeck_offline_v1';
-const STATE_OFFLINE_STORE_NAME = 'mutation_queue';
+const OUTBOX_BASE_BACKOFF_MS = 1000;
+const OUTBOX_MAX_BACKOFF_MS = 30000;
+const OUTBOX_MAX_AUTO_RETRIES = 5;
+const _syncBadgeListeners = [];
 
 let _activeTenantId = '';
 let _inMemoryState = null;
 let _idemSeq = 0;
 let _replayingQueue = false;
+let _outboxSeq = 0;
+const _inFlightFlush = {};
+const _inFlightEntryId = {};
+const _activeSyncing = {};
+const _retryTimers = {};
+const _syncStatusListeners = [];
 
 function normalizeTenantId(tenantId) {
   if (tenantId == null) return '';
@@ -84,6 +92,9 @@ function getIndexedDBRef() {
 
 function isBrowserOffline() {
   try {
+    if (typeof window !== 'undefined' && window && window.navigator && window.navigator.onLine === false) {
+      return true;
+    }
     return typeof navigator !== 'undefined' && navigator !== null && navigator.onLine === false;
   } catch (err) {
     console.warn('[flightdeck] navigator.onLine check failed:', err);
@@ -1084,6 +1095,7 @@ function resetMatterState(patch) {
   const storageKey = getTenantStorageKey();
   if (!storageKey) {
     _inMemoryState = next;
+    emitSyncStatusChange();
     return next;
   }
   try {
@@ -1093,6 +1105,7 @@ function resetMatterState(patch) {
     console.warn('[flightdeck] resetMatterState localStorage unavailable:', err);
     _inMemoryState = next;
   }
+  emitSyncStatusChange();
   return next;
 }
 
@@ -1209,7 +1222,8 @@ if (typeof window !== 'undefined') {
   if (typeof window.addEventListener === 'function' && !window.__fdBeforeUnloadBound) {
     window.__fdBeforeUnloadBound = true;
     window.addEventListener('beforeunload', function (e) {
-      if (!hasUnsavedChanges()) return;
+      const pendingOutbox = typeof hasPendingOutbox === 'function' && hasPendingOutbox(activeMatterId());
+      if (!hasUnsavedChanges() && !pendingOutbox) return;
       if (e && typeof e.preventDefault === 'function') {
         e.preventDefault();
       }
@@ -2144,14 +2158,6 @@ function apiFetch(url, options) {
     });
 }
 
-let _offlineDbPromise = null;
-let _offlineFlushPromise = null;
-let _isFlushingOfflineQueue = false;
-let _pendingOfflineCount = 0;
-let _offlineQueueVersion = 0;
-let _offlineNextFallbackId = 1;
-const _syncStatusListeners = [];
-
 function parseIsoTimestamp(ts) {
   if (!ts || typeof ts !== 'string') return NaN;
   const parsed = Date.parse(ts);
@@ -2159,426 +2165,679 @@ function parseIsoTimestamp(ts) {
 }
 
 function isBrowserOnline() {
-  return typeof navigator === 'undefined' || navigator.onLine !== false;
+  return !isBrowserOffline();
 }
 
 function hasIndexedDB() {
   return typeof indexedDB !== 'undefined' && indexedDB !== null && typeof indexedDB.open === 'function';
 }
 
-function loadSyncMeta() {
+function readOutboxMap() {
   try {
-    const raw = window.localStorage.getItem(SYNC_META_STORAGE_KEY);
+    const raw = window.localStorage.getItem(OUTBOX_STORAGE_KEY);
     if (!raw) return {};
     const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? parsed : {};
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
   } catch (_) {
     return {};
   }
 }
 
-function saveSyncMeta(meta) {
+function writeOutboxMap(map) {
   try {
-    window.localStorage.setItem(SYNC_META_STORAGE_KEY, JSON.stringify(meta || {}));
-  } catch (_) { console.warn('[flightdeck]', _); }
+    window.localStorage.setItem(OUTBOX_STORAGE_KEY, JSON.stringify(map || {}));
+  } catch (_) {
+    console.warn('[flightdeck] failed to persist outbox:', _);
+  }
+}
+
+function readSyncMetaMap() {
+  try {
+    const raw = window.localStorage.getItem(SYNC_META_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch (_) {
+    return {};
+  }
+}
+
+function loadSyncMeta() {
+  return readSyncMetaMap();
+}
+
+function writeSyncMetaMap(map) {
+  try {
+    window.localStorage.setItem(SYNC_META_STORAGE_KEY, JSON.stringify(map || {}));
+  } catch (_) {
+    console.warn('[flightdeck] failed to persist sync meta:', _);
+  }
+}
+
+function saveSyncMeta(meta) {
+  writeSyncMetaMap(meta);
 }
 
 function getMatterSyncMeta(matterId) {
   const mid = matterId || activeMatterId();
-  const all = loadSyncMeta();
-  const entry = all[mid];
+  const map = readSyncMetaMap();
+  const entry = map[mid];
   if (!entry || typeof entry !== 'object') {
-    return { lastSyncedAt: null, lastLocalEditAt: null };
+    return { updated_at: '', conflict: null, lastSyncedAt: null, lastLocalEditAt: null };
   }
   return {
-    lastSyncedAt: entry.lastSyncedAt || null,
+    updated_at: entry.updated_at || entry.lastSyncedAt || '',
+    conflict: entry.conflict || null,
+    lastSyncedAt: entry.lastSyncedAt || entry.updated_at || null,
     lastLocalEditAt: entry.lastLocalEditAt || null
   };
 }
 
+function setMatterUpdatedAt(matterId, updatedAt) {
+  if (!matterId || !updatedAt) return;
+  const ts = String(updatedAt);
+  const map = readSyncMetaMap();
+  const prev = map[matterId] && typeof map[matterId] === 'object' ? map[matterId] : {};
+  map[matterId] = Object.assign({}, prev, { updated_at: ts, lastSyncedAt: ts });
+  writeSyncMetaMap(map);
+}
+
 function recordMatterSyncedAt(matterId, isoTs) {
   if (!matterId) return;
-  const all = loadSyncMeta();
-  const prev = all[matterId] && typeof all[matterId] === 'object' ? all[matterId] : {};
-  all[matterId] = Object.assign({}, prev, {
-    lastSyncedAt: isoTs || new Date().toISOString()
-  });
-  saveSyncMeta(all);
+  setMatterUpdatedAt(matterId, isoTs || new Date().toISOString());
 }
 
 function recordMatterLocalEditAt(matterId, isoTs) {
   if (!matterId) return;
-  const all = loadSyncMeta();
-  const prev = all[matterId] && typeof all[matterId] === 'object' ? all[matterId] : {};
-  all[matterId] = Object.assign({}, prev, {
+  const map = readSyncMetaMap();
+  const prev = map[matterId] && typeof map[matterId] === 'object' ? map[matterId] : {};
+  map[matterId] = Object.assign({}, prev, {
     lastLocalEditAt: isoTs || new Date().toISOString()
   });
-  saveSyncMeta(all);
+  writeSyncMetaMap(map);
 }
 
-function readLocalOfflineQueue() {
-  try {
-    const raw = window.localStorage.getItem(STATE_OFFLINE_QUEUE_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch (_) {
-    return [];
+function getMatterConflict(matterId) {
+  const meta = getMatterSyncMeta(matterId);
+  return meta.conflict || null;
+}
+
+function setMatterConflict(matterId, conflict) {
+  const mid = matterId || activeMatterId();
+  const map = readSyncMetaMap();
+  const prev = map[mid] && typeof map[mid] === 'object' ? map[mid] : {};
+  map[mid] = Object.assign({}, prev, { conflict: conflict || null });
+  writeSyncMetaMap(map);
+}
+
+function getOutboxForMatter(matterId) {
+  const mid = matterId || activeMatterId();
+  const map = readOutboxMap();
+  const list = map[mid];
+  return Array.isArray(list) ? list : [];
+}
+
+function getPendingOutboxCount(matterId) {
+  return getOutboxForMatter(matterId).length;
+}
+
+function hasPendingOutbox(matterId) {
+  return getPendingOutboxCount(matterId) > 0;
+}
+
+function getPendingOutboxFields(matterId) {
+  const list = getOutboxForMatter(matterId);
+  const fields = {};
+  const gates = {};
+  let hasAny = false;
+  let hasGates = false;
+  list.forEach(function (entry) {
+    if (!entry || !entry.patch || typeof entry.patch !== 'object') return;
+    Object.keys(entry.patch).forEach(function (k) {
+      if (k === 'matter_id') return;
+      hasAny = true;
+      if (k === 'gates' && entry.patch.gates && typeof entry.patch.gates === 'object') {
+        Object.keys(entry.patch.gates).forEach(function (gk) {
+          gates[gk] = true;
+          hasGates = true;
+        });
+      } else {
+        fields[k] = true;
+      }
+    });
+  });
+  return { fields: fields, gates: gates, hasAny: hasAny, hasGates: hasGates };
+}
+
+function hasPendingOutboxField(matterId, fieldName) {
+  const pending = getPendingOutboxFields(matterId);
+  return Boolean(pending.fields[fieldName]);
+}
+
+function stripPendingOutboxFields(matterId, remotePatch) {
+  if (!remotePatch || typeof remotePatch !== 'object') return remotePatch;
+  const pending = getPendingOutboxFields(matterId);
+  if (!pending.hasAny) return remotePatch;
+  const clone = Object.assign({}, remotePatch);
+  Object.keys(pending.fields).forEach(function (k) {
+    delete clone[k];
+  });
+  if (pending.hasGates && clone.gates && typeof clone.gates === 'object') {
+    const filteredGates = Object.assign({}, clone.gates);
+    Object.keys(pending.gates).forEach(function (gk) {
+      delete filteredGates[gk];
+    });
+    clone.gates = filteredGates;
   }
+  delete clone.updated_at;
+  return clone;
 }
 
-function writeLocalOfflineQueue(items) {
+function applyRemoteHydration(remotePatch) {
+  if (!remotePatch || typeof remotePatch !== 'object') return loadState();
+  const mid = remotePatch.matter_id || activeMatterId();
+  if (!hasPendingOutbox(mid) && remotePatch.updated_at) {
+    setMatterUpdatedAt(mid, remotePatch.updated_at);
+  }
+  const safePatch = stripPendingOutboxFields(mid, remotePatch);
+  return saveLocalOnly(safePatch);
+}
+
+function clearMatterOutbox(matterId) {
+  const mid = matterId || activeMatterId();
+  const map = readOutboxMap();
+  delete map[mid];
+  writeOutboxMap(map);
+  if (_retryTimers[mid]) {
+    clearTimeout(_retryTimers[mid]);
+    delete _retryTimers[mid];
+  }
+  setMatterConflict(mid, null);
+  emitSyncStatusChange();
+}
+
+function getSyncStatus(matterId) {
+  const mid = matterId || activeMatterId();
+  const pendingCount = getPendingOutboxCount(mid);
+  const conflict = getMatterConflict(mid);
+  const offline = isBrowserOffline();
+  let state = 'synced';
+  if (conflict) {
+    state = 'conflict';
+  } else if (_activeSyncing[mid]) {
+    state = 'syncing';
+  } else if (offline) {
+    state = 'offline';
+  } else if (pendingCount > 0) {
+    state = 'pending';
+  }
+  return {
+    matter_id: mid,
+    state: state,
+    pendingCount: pendingCount,
+    offline: offline,
+    conflict: conflict
+  };
+}
+
+function subscribeSyncStatus(listener) {
+  if (typeof listener !== 'function') return function () {};
+  _syncStatusListeners.push(listener);
   try {
-    window.localStorage.setItem(STATE_OFFLINE_QUEUE_STORAGE_KEY, JSON.stringify(Array.isArray(items) ? items : []));
-  } catch (_) { console.warn('[flightdeck]', _); }
+    listener(getSyncStatus(activeMatterId()));
+  } catch (_) {
+    console.warn('[flightdeck] sync status listener error:', _);
+  }
+  return function () {
+    const idx = _syncStatusListeners.indexOf(listener);
+    if (idx >= 0) _syncStatusListeners.splice(idx, 1);
+  };
+}
+
+function emitSyncStatusChange() {
+  if (_syncStatusListeners.length) {
+    const status = getSyncStatus(activeMatterId());
+    _syncStatusListeners.slice().forEach(function (fn) {
+      try {
+        fn(status);
+      } catch (_) {
+        console.warn('[flightdeck] sync status listener error:', _);
+      }
+    });
+  }
+  notifySyncStatusChange();
+}
+
+function enqueueOutboxMutation(matterId, patch, eventMessage, previousSelectedStage) {
+  const mid = matterId || activeMatterId();
+  const cleanPatch = {};
+  if (patch && typeof patch === 'object') {
+    Object.keys(patch).forEach(function (k) {
+      if (k === 'matter_id') return;
+      if (k === 'gates' && patch.gates && typeof patch.gates === 'object') {
+        cleanPatch.gates = Object.assign({}, patch.gates);
+      } else {
+        cleanPatch[k] = patch[k];
+      }
+    });
+  }
+  const trimmedEvent = (typeof eventMessage === 'string' && eventMessage.trim()) ? eventMessage.trim() : '';
+  const map = readOutboxMap();
+  const list = Array.isArray(map[mid]) ? map[mid] : [];
+  const tail = list.length ? list[list.length - 1] : null;
+  const tailInFlight = Boolean(tail && _inFlightEntryId[mid] && tail.id === _inFlightEntryId[mid]);
+  const patchHasStage = Object.prototype.hasOwnProperty.call(cleanPatch, 'selectedStage');
+  const tailHasStage = Boolean(tail && tail.patch && Object.prototype.hasOwnProperty.call(tail.patch, 'selectedStage'));
+  const canCoalesce = Boolean(
+    tail &&
+    !tailInFlight &&
+    !trimmedEvent &&
+    !tail.event &&
+    ((!patchHasStage && !tailHasStage) || (patchHasStage && tailHasStage && tail.patch.selectedStage === cleanPatch.selectedStage))
+  );
+
+  if (canCoalesce) {
+    const mergedPatch = Object.assign({}, tail.patch, cleanPatch);
+    if (cleanPatch.gates) {
+      mergedPatch.gates = Object.assign({}, tail.patch.gates || {}, cleanPatch.gates);
+    }
+    tail.patch = mergedPatch;
+    tail.queued_at = Date.now();
+  } else {
+    const entry = {
+      id: 'ob_' + Date.now() + '_' + (++_outboxSeq),
+      matter_id: mid,
+      patch: cleanPatch,
+      queued_at: Date.now(),
+      attempts: 0
+    };
+    if (trimmedEvent) entry.event = trimmedEvent;
+    if (previousSelectedStage !== undefined) entry.previousSelectedStage = previousSelectedStage;
+    list.push(entry);
+  }
+
+  map[mid] = list;
+  writeOutboxMap(map);
+  emitSyncStatusChange();
+  return list[list.length - 1];
+}
+
+function _removeOutboxEntryById(matterId, entryId) {
+  const map = readOutboxMap();
+  const list = Array.isArray(map[matterId]) ? map[matterId] : [];
+  const filtered = list.filter(function (item) { return item && item.id !== entryId; });
+  if (filtered.length) {
+    map[matterId] = filtered;
+  } else {
+    delete map[matterId];
+  }
+  writeOutboxMap(map);
+}
+
+function _incrementOutboxEntryAttempts(matterId, entryId) {
+  const map = readOutboxMap();
+  const list = Array.isArray(map[matterId]) ? map[matterId] : [];
+  let attempts = 1;
+  for (let i = 0; i < list.length; i++) {
+    if (list[i] && list[i].id === entryId) {
+      list[i].attempts = (Number(list[i].attempts) || 0) + 1;
+      attempts = list[i].attempts;
+      break;
+    }
+  }
+  map[matterId] = list;
+  writeOutboxMap(map);
+  return attempts;
+}
+
+function _scheduleOutboxBackoff(matterId, attempts) {
+  if (isBrowserOffline()) return;
+  if (attempts > OUTBOX_MAX_AUTO_RETRIES) return;
+  if (_retryTimers[matterId]) {
+    clearTimeout(_retryTimers[matterId]);
+  }
+  const delay = Math.min(OUTBOX_MAX_BACKOFF_MS, OUTBOX_BASE_BACKOFF_MS * Math.pow(2, Math.max(0, attempts - 1)));
+  _retryTimers[matterId] = setTimeout(function () {
+    delete _retryTimers[matterId];
+    flushOutbox(matterId);
+  }, delay);
+}
+
+function _patchMatchesServerState(patch, serverState) {
+  if (!patch || typeof patch !== 'object' || !serverState || typeof serverState !== 'object') return false;
+  const keys = Object.keys(patch).filter(function (k) { return k !== 'matter_id'; });
+  if (!keys.length) return false;
+  return keys.every(function (k) {
+    if (k === 'gates' && patch.gates && typeof patch.gates === 'object') {
+      const srvGates = (serverState.gates && typeof serverState.gates === 'object') ? serverState.gates : {};
+      return Object.keys(patch.gates).every(function (gk) {
+        return String(srvGates[gk] == null ? '' : srvGates[gk]) === String(patch.gates[gk] == null ? '' : patch.gates[gk]);
+      });
+    }
+    const localVal = patch[k];
+    const srvVal = serverState[k];
+    if (typeof localVal === 'number' && typeof srvVal === 'number') {
+      return Math.abs(localVal - srvVal) < 1e-6;
+    }
+    if (typeof localVal === 'boolean' && typeof srvVal === 'boolean') {
+      return localVal === srvVal;
+    }
+    return String(srvVal == null ? '' : srvVal) === String(localVal == null ? '' : localVal);
+  });
+}
+
+function flushOutbox(matterId, options) {
+  const mid = matterId || activeMatterId();
+  const opts = options || {};
+  if (_inFlightFlush[mid]) {
+    if (opts.force || opts.bypassBackoff) {
+      return _inFlightFlush[mid].then(function () {
+        return flushOutbox(mid, opts);
+      });
+    }
+    return _inFlightFlush[mid];
+  }
+
+  if (opts.bypassBackoff || opts.force) {
+    if (_retryTimers[mid]) {
+      clearTimeout(_retryTimers[mid]);
+      delete _retryTimers[mid];
+    }
+  }
+
+  if (getPendingOutboxCount(mid) === 0) {
+    emitSyncStatusChange();
+    return Promise.resolve({ status: 'synced', remaining: 0, lastResponse: null });
+  }
+
+  if (getMatterConflict(mid) && !opts.force) {
+    emitSyncStatusChange();
+    return Promise.resolve({ status: 'conflict', remaining: getPendingOutboxCount(mid), lastResponse: null });
+  }
+
+  if (isBrowserOffline() && !opts.force) {
+    emitSyncStatusChange();
+    return Promise.resolve({ status: 'offline', remaining: getPendingOutboxCount(mid), lastResponse: null });
+  }
+
+  _activeSyncing[mid] = true;
+  emitSyncStatusChange();
+
+  let lastResponse = null;
+  let finalStatus = 'synced';
+
+  function step() {
+    const queue = getOutboxForMatter(mid);
+    if (!queue.length) {
+      finalStatus = 'synced';
+      return Promise.resolve();
+    }
+    const head = queue[0];
+    if (!head || head.matter_id !== mid) {
+      if (head) _removeOutboxEntryById(mid, head.id);
+      return step();
+    }
+    _inFlightEntryId[mid] = head.id;
+    const payload = Object.assign({}, head.patch || {}, { matter_id: mid });
+    if (head.event) payload.event = head.event;
+    if (!opts.force) {
+      const meta = getMatterSyncMeta(mid);
+      if (meta.updated_at) {
+        payload.base_updated_at = meta.updated_at;
+      }
+    }
+
+    return apiFetch('/api/state', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      keepalive: true,
+      skipOfflineQueue: true
+    }).then(function (res) {
+      lastResponse = res;
+      delete _inFlightEntryId[mid];
+
+      if (res.ok) {
+        _removeOutboxEntryById(mid, head.id);
+        setMatterConflict(mid, null);
+        if (res.data && res.data.updated_at) {
+          setMatterUpdatedAt(mid, res.data.updated_at);
+          if (mid === activeMatterId()) {
+            saveLocalOnly({ updated_at: res.data.updated_at });
+          }
+        }
+        emitSyncStatusChange();
+        return step();
+      }
+
+      if (res.status === 409 && res.data && res.data.error === 'QUOTE_BRAKE_ENGAGED') {
+        _removeOutboxEntryById(mid, head.id);
+        if (mid === activeMatterId()) {
+          const reverted = head.previousSelectedStage !== undefined
+            ? saveLocalOnly({ selectedStage: head.previousSelectedStage })
+            : loadState();
+          if (typeof refreshStepperVisuals === 'function') {
+            refreshStepperVisuals(reverted);
+          }
+        }
+        if (typeof document !== 'undefined') {
+          showToast((res.data && res.data.message) || res.errorMessage, 'error');
+        }
+        emitSyncStatusChange();
+        return step();
+      }
+
+      if (res.status === 409 && res.data && res.data.error === 'STATE_CONFLICT') {
+        const serverState = res.data.server_state || null;
+        if (serverState && !head.event && _patchMatchesServerState(head.patch, serverState)) {
+          _removeOutboxEntryById(mid, head.id);
+          setMatterConflict(mid, null);
+          const srvTs = res.data.server_updated_at || serverState.updated_at;
+          if (srvTs) {
+            setMatterUpdatedAt(mid, srvTs);
+            if (mid === activeMatterId()) {
+              saveLocalOnly({ updated_at: srvTs });
+            }
+          }
+          emitSyncStatusChange();
+          return step();
+        }
+        setMatterConflict(mid, {
+          message: (res.data && res.data.message) || res.errorMessage,
+          serverState: serverState,
+          serverUpdatedAt: (res.data && res.data.server_updated_at) || null
+        });
+        if (typeof document !== 'undefined') {
+          showToast('Sync conflict · use Retry or Reload in the header sync pill', 'error');
+        }
+        finalStatus = 'conflict';
+        return Promise.resolve();
+      }
+
+      if (res.status === 0 || res.status >= 500) {
+        const attempts = _incrementOutboxEntryAttempts(mid, head.id);
+        console.warn('[flightdeck] /api/state sync failed (queued for retry):', res.status, res.errorMessage);
+        _scheduleOutboxBackoff(mid, attempts);
+        finalStatus = (isBrowserOffline() || res.status === 0) ? 'offline' : 'pending';
+        return Promise.resolve();
+      }
+
+      if (typeof isTelegramAuthError === 'function' && isTelegramAuthError(res.status, res.data)) {
+        _removeOutboxEntryById(mid, head.id);
+        if (typeof document !== 'undefined') {
+          showToast(res.errorMessage || 'Telegram session expired or unauthorized. Reopen the Mini App from Telegram.', 'error');
+        }
+        emitSyncStatusChange();
+        return step();
+      }
+
+      // Permanent 4xx error: remove blocked entry so queue cannot wedge
+      _removeOutboxEntryById(mid, head.id);
+      console.warn('[flightdeck] /api/state rejected mutation:', res.status, res.errorMessage);
+      emitSyncStatusChange();
+      return step();
+    });
+  }
+
+  const promise = Promise.resolve()
+    .then(step)
+    .then(function () {
+      delete _activeSyncing[mid];
+      delete _inFlightEntryId[mid];
+      delete _inFlightFlush[mid];
+      emitSyncStatusChange();
+      return {
+        status: finalStatus,
+        remaining: getPendingOutboxCount(mid),
+        lastResponse: lastResponse
+      };
+    }, function (err) {
+      delete _activeSyncing[mid];
+      delete _inFlightEntryId[mid];
+      delete _inFlightFlush[mid];
+      emitSyncStatusChange();
+      throw err;
+    });
+
+  _inFlightFlush[mid] = promise;
+  return promise;
+}
+
+function _getAllOutboxEntries() {
+  const map = readOutboxMap();
+  const all = [];
+  Object.keys(map).forEach(function (mid) {
+    const list = map[mid];
+    if (!Array.isArray(list)) return;
+    list.forEach(function (entry) {
+      if (!entry || typeof entry !== 'object') return;
+      const payload = Object.assign({}, entry.patch || {}, { matter_id: entry.matter_id || mid });
+      if (entry.event) payload.event = entry.event;
+      all.push(Object.assign({}, entry, { matter_id: entry.matter_id || mid, payload: payload }));
+    });
+  });
+  all.sort(function (a, b) {
+    return (Number(a.queued_at) || 0) - (Number(b.queued_at) || 0);
+  });
+  return all;
 }
 
 function hasSynchronousPendingQueue(matterId) {
-  const items = readLocalOfflineQueue();
-  if (!matterId) return items.length > 0;
-  return items.some(function (item) { return item && item.matter_id === matterId; });
-}
-
-function openOfflineDb() {
-  if (!hasIndexedDB()) return Promise.resolve(null);
-  if (_offlineDbPromise) return _offlineDbPromise;
-  _offlineDbPromise = new Promise(function (resolve) {
-    try {
-      const req = indexedDB.open(STATE_OFFLINE_DB_NAME, 1);
-      req.onupgradeneeded = function (event) {
-        const db = event.target.result;
-        if (!db.objectStoreNames.contains(STATE_OFFLINE_STORE_NAME)) {
-          db.createObjectStore(STATE_OFFLINE_STORE_NAME, { keyPath: 'id', autoIncrement: true });
-        }
-      };
-      req.onsuccess = function (event) {
-        resolve(event.target.result);
-      };
-      req.onerror = function () {
-        _offlineDbPromise = null;
-        resolve(null);
-      };
-    } catch (_) {
-      _offlineDbPromise = null;
-      resolve(null);
-    }
-  });
-  return _offlineDbPromise;
+  if (matterId) return hasPendingOutbox(matterId);
+  return _getAllOutboxEntries().length > 0;
 }
 
 function getSyncBadgeState() {
   const online = isBrowserOnline();
+  const mid = activeMatterId();
+  const anySyncing = Object.keys(_activeSyncing).some(function (k) { return Boolean(_activeSyncing[k]); });
   let status = 'online';
-  if (_isFlushingOfflineQueue) {
+  if (anySyncing) {
     status = 'syncing';
   } else if (!online) {
     status = 'offline';
   }
   return {
     status: status,
-    pendingCount: _pendingOfflineCount,
+    pendingCount: getPendingOutboxCount(mid),
     online: online
   };
 }
 
 function notifySyncStatusChange() {
+  if (!_syncBadgeListeners.length) return;
   const snapshot = getSyncBadgeState();
-  _syncStatusListeners.forEach(function (fn) {
+  _syncBadgeListeners.slice().forEach(function (fn) {
     try {
       fn(snapshot);
-    } catch (_) { console.warn('[flightdeck]', _); }
+    } catch (_) {
+      console.warn('[flightdeck]', _);
+    }
   });
 }
 
 function onSyncStatusChange(fn) {
   if (typeof fn !== 'function') return;
-  _syncStatusListeners.push(fn);
+  _syncBadgeListeners.push(fn);
   try {
     fn(getSyncBadgeState());
-  } catch (_) { console.warn('[flightdeck]', _); }
+  } catch (_) {
+    console.warn('[flightdeck]', _);
+  }
 }
 
 function getOfflineQueue() {
-  return openOfflineDb().then(function (db) {
-    if (!db) {
-      const localItems = readLocalOfflineQueue();
-      localItems.sort(function (a, b) { return (a.id || 0) - (b.id || 0); });
-      return localItems;
-    }
-    return new Promise(function (resolve) {
-      try {
-        const tx = db.transaction(STATE_OFFLINE_STORE_NAME, 'readonly');
-        const store = tx.objectStore(STATE_OFFLINE_STORE_NAME);
-        const req = store.getAll();
-        req.onsuccess = function () {
-          const items = Array.isArray(req.result) ? req.result : [];
-          items.sort(function (a, b) { return (a.id || 0) - (b.id || 0); });
-          resolve(items);
-        };
-        req.onerror = function () {
-          resolve(readLocalOfflineQueue());
-        };
-      } catch (_) {
-        resolve(readLocalOfflineQueue());
-      }
-    });
-  });
+  return Promise.resolve(_getAllOutboxEntries());
 }
 
 function getOfflineQueueCount(matterId) {
-  const versionAtStart = _offlineQueueVersion;
-  return getOfflineQueue().then(function (items) {
-    if (versionAtStart === _offlineQueueVersion) {
-      _pendingOfflineCount = items.length;
-    }
-    if (!matterId) return items.length;
-    return items.filter(function (item) { return item && item.matter_id === matterId; }).length;
-  });
+  if (matterId) {
+    return Promise.resolve(getPendingOutboxCount(matterId));
+  }
+  return Promise.resolve(_getAllOutboxEntries().length);
 }
 
 function refreshOfflineQueueCount() {
-  const versionAtStart = _offlineQueueVersion;
-  return getOfflineQueueCount().then(function (count) {
-    if (versionAtStart === _offlineQueueVersion) {
-      _pendingOfflineCount = count;
-      notifySyncStatusChange();
-    }
-    return _pendingOfflineCount;
-  });
-}
-
-function enqueueStateOfflineMutation(payload, previousSelectedStage) {
-  _offlineQueueVersion += 1;
-  const record = {
-    matter_id: payload && payload.matter_id ? payload.matter_id : activeMatterId(),
-    payload: payload,
-    previousSelectedStage: previousSelectedStage,
-    enqueuedAt: new Date().toISOString()
-  };
-  return openOfflineDb().then(function (db) {
-    if (!db) {
-      const items = readLocalOfflineQueue();
-      const maxId = items.reduce(function (m, it) { return Math.max(m, Number(it.id) || 0); }, 0);
-      record.id = Math.max(maxId + 1, _offlineNextFallbackId++);
-      items.push(record);
-      writeLocalOfflineQueue(items);
-      _pendingOfflineCount = items.length;
-      notifySyncStatusChange();
-      return record;
-    }
-    return new Promise(function (resolve) {
-      try {
-        const tx = db.transaction(STATE_OFFLINE_STORE_NAME, 'readwrite');
-        const store = tx.objectStore(STATE_OFFLINE_STORE_NAME);
-        const req = store.add(record);
-        req.onsuccess = function (event) {
-          record.id = event.target.result;
-          refreshOfflineQueueCount().then(function () { resolve(record); });
-        };
-        req.onerror = function () {
-          const items = readLocalOfflineQueue();
-          const maxId = items.reduce(function (m, it) { return Math.max(m, Number(it.id) || 0); }, 0);
-          record.id = Math.max(maxId + 1, _offlineNextFallbackId++);
-          items.push(record);
-          writeLocalOfflineQueue(items);
-          _pendingOfflineCount = items.length;
-          notifySyncStatusChange();
-          resolve(record);
-        };
-      } catch (_) {
-        const items = readLocalOfflineQueue();
-        const maxId = items.reduce(function (m, it) { return Math.max(m, Number(it.id) || 0); }, 0);
-        record.id = Math.max(maxId + 1, _offlineNextFallbackId++);
-        items.push(record);
-        writeLocalOfflineQueue(items);
-        _pendingOfflineCount = items.length;
-        notifySyncStatusChange();
-        resolve(record);
-      }
-    });
-  });
-}
-
-function removeOfflineMutation(id) {
-  _offlineQueueVersion += 1;
-  return openOfflineDb().then(function (db) {
-    if (!db) {
-      const items = readLocalOfflineQueue().filter(function (it) { return it && it.id !== id; });
-      writeLocalOfflineQueue(items);
-      _pendingOfflineCount = items.length;
-      return;
-    }
-    return new Promise(function (resolve) {
-      try {
-        const tx = db.transaction(STATE_OFFLINE_STORE_NAME, 'readwrite');
-        const store = tx.objectStore(STATE_OFFLINE_STORE_NAME);
-        const req = store.delete(id);
-        req.onsuccess = function () { resolve(); };
-        req.onerror = function () { resolve(); };
-      } catch (_) {
-        resolve();
-      }
-    });
-  });
+  const count = getPendingOutboxCount(activeMatterId());
+  notifySyncStatusChange();
+  return Promise.resolve(count);
 }
 
 function flushOfflineQueue() {
-  if (_offlineFlushPromise) return _offlineFlushPromise;
   if (!isBrowserOnline()) {
     return refreshOfflineQueueCount().then(function (count) {
       return { flushed: 0, remaining: count, hadError: false, offline: true };
     });
   }
-
-  _offlineFlushPromise = getOfflineQueue()
-    .then(function (items) {
-      _pendingOfflineCount = items.length;
-      if (!items.length) {
-        notifySyncStatusChange();
-        return { flushed: 0, remaining: 0, hadError: false };
-      }
-
-      _isFlushingOfflineQueue = true;
-      notifySyncStatusChange();
-
-      let flushed = 0;
-      let hadError = false;
-      let chain = Promise.resolve();
-
-      items.forEach(function (item) {
-        chain = chain.then(function () {
-          if (hadError || !isBrowserOnline()) {
-            hadError = true;
-            return;
-          }
-          return apiFetch('/api/state', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(item.payload),
-            keepalive: true,
-            skipOfflineQueue: true
-          }).then(function (res) {
-            if (res.ok) {
-              flushed += 1;
-              recordMatterSyncedAt(
-                item.matter_id,
-                (res.data && res.data.updated_at) || new Date().toISOString()
-              );
-              return removeOfflineMutation(item.id).then(function () {
-                _pendingOfflineCount = Math.max(0, _pendingOfflineCount - 1);
-                notifySyncStatusChange();
-              });
-            }
-            if (res.status === 409 && res.data && res.data.error === 'QUOTE_BRAKE_ENGAGED') {
-              return removeOfflineMutation(item.id).then(function () {
-                if (item.matter_id === activeMatterId() && item.previousSelectedStage !== undefined) {
-                  const reverted = saveLocalOnly({ selectedStage: item.previousSelectedStage });
-                  if (typeof refreshStepperVisuals === 'function') {
-                    refreshStepperVisuals(reverted);
-                  }
-                }
-                if (typeof showToast === 'function' && typeof document !== 'undefined' && document.body) {
-                  showToast((res.data && res.data.message) || res.errorMessage, 'error');
-                }
-                _pendingOfflineCount = Math.max(0, _pendingOfflineCount - 1);
-                notifySyncStatusChange();
-              });
-            }
-            hadError = true;
-          });
-        });
+  const map = readOutboxMap();
+  const mids = Object.keys(map).filter(function (k) { return Array.isArray(map[k]) && map[k].length > 0; });
+  const activeMid = activeMatterId();
+  if (mids.indexOf(activeMid) > 0) {
+    mids.splice(mids.indexOf(activeMid), 1);
+    mids.unshift(activeMid);
+  }
+  if (!mids.length) {
+    notifySyncStatusChange();
+    return Promise.resolve({ flushed: 0, remaining: 0, hadError: false });
+  }
+  const beforeCount = _getAllOutboxEntries().length;
+  let hadError = false;
+  let chain = Promise.resolve();
+  mids.forEach(function (mid) {
+    chain = chain.then(function () {
+      return flushOutbox(mid, { bypassBackoff: true }).then(function (res) {
+        if (res && res.status !== 'synced') {
+          hadError = true;
+        }
       });
-
-      return chain.then(function () {
-        _isFlushingOfflineQueue = false;
-        return refreshOfflineQueueCount().then(function (remaining) {
-          if (flushed > 0 && !hadError && typeof showToast === 'function' && typeof document !== 'undefined' && document.body) {
-            showToast('Synced ' + flushed + ' offline update' + (flushed === 1 ? '' : 's'), 'ok');
-          }
-          return { flushed: flushed, remaining: remaining, hadError: hadError };
-        });
-      });
-    })
-    .catch(function (err) {
-      _isFlushingOfflineQueue = false;
-      console.warn('[flightdeck] flushOfflineQueue failed:', err);
-      return refreshOfflineQueueCount().then(function (remaining) {
-        return { flushed: 0, remaining: remaining, hadError: true };
-      });
-    })
-    .then(function (result) {
-      _offlineFlushPromise = null;
-      return result;
     });
-
-  return _offlineFlushPromise;
+  });
+  return chain.then(function () {
+    const remaining = _getAllOutboxEntries().length;
+    const flushed = Math.max(0, beforeCount - remaining);
+    notifySyncStatusChange();
+    return { flushed: flushed, remaining: remaining, hadError: hadError };
+  });
 }
 
 function registerServiceWorker() {
-  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
-  if (typeof navigator.serviceWorker.register !== 'function') return;
-  const doRegister = function () {
-    navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(function (err) {
-      console.warn('[flightdeck] Service Worker registration failed:', err);
-    });
-  };
-  if (typeof document !== 'undefined' && document.readyState === 'complete') {
-    doRegister();
-  } else if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-    window.addEventListener('load', doRegister);
-  }
+  return registerFlightdeckServiceWorker();
 }
 
 function syncRemoteState(patch, eventMessage, previousSelectedStage) {
   const current = loadState();
+  const mid = (patch && patch.matter_id) || current.matter_id;
   const prevStage = previousSelectedStage !== undefined ? previousSelectedStage : current.selectedStage;
-  const payload = Object.assign({ matter_id: current.matter_id }, patch);
-  if (eventMessage) payload.event = eventMessage;
-  recordMatterLocalEditAt(payload.matter_id, new Date().toISOString());
-
-  if (!isBrowserOnline()) {
-    return enqueueStateOfflineMutation(payload, prevStage).then(function () {
-      return {
-        ok: false,
-        status: 0,
-        queued: true,
-        data: null,
-        errorMessage: 'Offline · queued for sync'
-      };
-    });
-  }
-
-  return apiFetch('/api/state', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-    keepalive: true,
-    skipOfflineQueue: true
-  }).then(function (res) {
-    if (res.ok) {
-      recordMatterSyncedAt(
-        payload.matter_id,
-        (res.data && res.data.updated_at) || new Date().toISOString()
-      );
-      notifySyncStatusChange();
-      return res;
-    }
-    if (res.status === 409 && res.data && res.data.error === 'QUOTE_BRAKE_ENGAGED') {
-      const reverted = prevStage !== undefined ? saveLocalOnly({ selectedStage: prevStage }) : loadState();
-      if (typeof refreshStepperVisuals === 'function') {
-        refreshStepperVisuals(reverted);
-      }
-      showToast((res.data && res.data.message) || res.errorMessage, 'error');
-      return res;
-    }
-    if (typeof isTelegramAuthError === 'function' && isTelegramAuthError(res.status, res.data)) {
-      showToast(res.errorMessage || 'Telegram session expired or unauthorized. Reopen the Mini App from Telegram.', 'error');
-      return res;
-    }
-    console.warn('[flightdeck] /api/state sync failed, queueing offline:', res.status, res.errorMessage);
-    return enqueueStateOfflineMutation(payload, prevStage).then(function () {
-      return Object.assign({}, res, { queued: true });
-    });
+  recordMatterLocalEditAt(mid, new Date().toISOString());
+  enqueueOutboxMutation(mid, patch, eventMessage, prevStage);
+  return flushOutbox(mid).then(function (result) {
+    return result.lastResponse || {
+      ok: result.status === 'synced',
+      status: result.status === 'synced' ? 200 : 0,
+      queued: result.remaining > 0,
+      data: null,
+      errorMessage: ''
+    };
   });
 }
 
@@ -2586,9 +2845,35 @@ function saveState(patch, eventMessage) {
   const previous = loadState();
   const next = saveLocalOnly(patch);
   syncRemoteState(patch, eventMessage, previous.selectedStage);
-  refreshStepperVisuals(next);
+  if (typeof refreshStepperVisuals === 'function') {
+    refreshStepperVisuals(next);
+  }
   return next;
 }
+
+function wireOutboxWindowListeners() {
+  if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+  if (window.__fdOutboxListenersWired) return;
+  window.__fdOutboxListenersWired = true;
+
+  window.addEventListener('online', function () {
+    emitSyncStatusChange();
+    flushOutbox(activeMatterId(), { bypassBackoff: true });
+    if (typeof replayOfflineQueue === 'function') {
+      replayOfflineQueue();
+    }
+  });
+
+  window.addEventListener('offline', function () {
+    Object.keys(_retryTimers).forEach(function (mid) {
+      clearTimeout(_retryTimers[mid]);
+      delete _retryTimers[mid];
+    });
+    emitSyncStatusChange();
+  });
+}
+
+wireOutboxWindowListeners();
 
 const PENDING_TOAST_KEY = 'spatialops_flightdeck_pending_toast_v1';
 
@@ -2904,7 +3189,13 @@ function openFlightdeckModal(options) {
         overlay.hidden = true;
       }
       if (previousFocus && typeof previousFocus.focus === 'function') {
-        try { previousFocus.focus(); } catch (err) { console.warn('[FlightDeck] Restore modal focus failed:', err); }
+        try {
+          previousFocus.focus();
+        } catch (err) {
+          if (typeof console !== 'undefined' && console.warn) {
+            console.warn('[flightdeck-core] Unable to restore modal trigger focus:', err);
+          }
+        }
       }
       resolve(value);
     }
@@ -2982,7 +3273,13 @@ function openFlightdeckModal(options) {
     }
     const initialTarget = opts.initialFocus || confirmBtn || cancelBtn || closeBtn;
     if (initialTarget && typeof initialTarget.focus === 'function') {
-      try { initialTarget.focus(); } catch (err) { console.warn('[FlightDeck] Initial modal focus failed:', err); }
+      try {
+        initialTarget.focus();
+      } catch (err) {
+        if (typeof console !== 'undefined' && console.warn) {
+          console.warn('[flightdeck-core] Unable to focus initial modal control:', err);
+        }
+      }
     }
   });
 }
@@ -3051,7 +3348,13 @@ function openPromptModal(options) {
         });
       }
       if (typeof inputEl.select === 'function' && inputEl.value) {
-        try { inputEl.select(); } catch (err) { console.warn('[FlightDeck] Modal input select failed:', err); }
+        try {
+          inputEl.select();
+        } catch (err) {
+          if (typeof console !== 'undefined' && console.warn) {
+            console.warn('[flightdeck-core] Unable to select modal input text:', err);
+          }
+        }
       }
     },
     onConfirm: function () {
@@ -4939,17 +5242,5 @@ if (typeof window !== 'undefined' && window) {
   window.getPendingMutationCount = getPendingMutationCount;
   window.replayOfflineQueue = replayOfflineQueue;
   window.registerFlightdeckServiceWorker = registerFlightdeckServiceWorker;
-
-  if (typeof window.addEventListener === 'function' && !window.__fdOfflineListenersBound) {
-    window.__fdOfflineListenersBound = true;
-    window.addEventListener('online', function () {
-      notifySyncStatusChange();
-      flushOfflineQueue();
-      replayOfflineQueue();
-    });
-    window.addEventListener('offline', function () {
-      notifySyncStatusChange();
-    });
-  }
   registerFlightdeckServiceWorker();
 }

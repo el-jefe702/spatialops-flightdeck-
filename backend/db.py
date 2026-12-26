@@ -817,6 +817,38 @@ def utc_now() -> str:
     return dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+class StateConflictError(Exception):
+    """Raised when POST /api/state supplies a stale base_updated_at timestamp."""
+
+    def __init__(
+        self,
+        server_state: dict[str, Any],
+        base_updated_at: str,
+        server_updated_at: str,
+    ) -> None:
+        super().__init__("STATE_CONFLICT")
+        self.server_state = server_state
+        self.base_updated_at = base_updated_at
+        self.server_updated_at = server_updated_at
+
+
+def _parse_iso_utc(raw: Any) -> dt.datetime | None:
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip()
+    if not text:
+        return None
+    try:
+        if text.endswith("Z"):
+            text = text[:-1] + "+00:00"
+        parsed = dt.datetime.fromisoformat(text)
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=dt.UTC)
+        return parsed.astimezone(dt.UTC)
+    except ValueError:
+        return None
+
+
 def get_database_url() -> str:
     return (os.environ.get("DATABASE_URL") or os.environ.get("FLIGHTDECK_DATABASE_URL") or "").strip()
 
@@ -3300,7 +3332,7 @@ def update_state(
             conn.execute("BEGIN IMMEDIATE")
         if mid:
             m = conn.execute(
-                f"SELECT matter_id FROM matters WHERE tenant_id = {ph} AND matter_id = {ph}",
+                f"SELECT matter_id, updated_at FROM matters WHERE tenant_id = {ph} AND matter_id = {ph}",
                 (tid, mid),
             ).fetchone()
             if not m:
@@ -3316,13 +3348,31 @@ def update_state(
                 )
         else:
             m = conn.execute(
-                f"SELECT matter_id FROM matters WHERE tenant_id = {ph} ORDER BY updated_at DESC LIMIT 1",
+                f"SELECT matter_id, updated_at FROM matters WHERE tenant_id = {ph} ORDER BY updated_at DESC LIMIT 1",
                 (tid,),
             ).fetchone()
             if not m:
                 raise LookupError("no_matters_exist")
             mid = m["matter_id"]
 
+        raw_base_ts = body.get("base_updated_at")
+        if isinstance(raw_base_ts, str) and raw_base_ts.strip():
+            stored_ts = str(m["updated_at"] or "").strip() if m else ""
+            base_dt = _parse_iso_utc(raw_base_ts)
+            stored_dt = _parse_iso_utc(stored_ts)
+            is_newer = False
+            if base_dt is not None and stored_dt is not None:
+                is_newer = stored_dt > base_dt
+            elif stored_ts and stored_ts > raw_base_ts.strip():
+                is_newer = True
+            if is_newer:
+                raise StateConflictError(
+                    server_state=_read_state(conn, tid, mid),
+                    base_updated_at=raw_base_ts.strip(),
+                    server_updated_at=stored_ts,
+                )
+
+        # When switching entity on a matter without a custom quote override, adopt the new entity's baseline pricing
         if "entity" in body and "quote_usd" not in body and "full_value_usd" not in body:
             cur_row = conn.execute(
                 f"SELECT entity, pricing_tier, full_value_usd, quote_breakdown FROM matters WHERE tenant_id = {ph} AND matter_id = {ph}",
