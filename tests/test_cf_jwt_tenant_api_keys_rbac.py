@@ -333,6 +333,15 @@ def test_http_rbac_admin_routes_and_tenant_isolation(
         },
     )
 
+    for tid in ("tenant-fieldit-a", "tenant-fieldit-b"):
+        db.upsert_subscription(
+            tid,
+            plan_id="fieldit_pro",
+            status="active",
+            provisioned=True,
+            current_period_end="2099-12-31T23:59:59+00:00",
+        )
+
     server, port = _start_test_server()
     try:
         # Public health check works with no credentials and leaks no tenant data
@@ -592,6 +601,13 @@ def test_mcp_server_forwards_scoped_bearer_token_end_to_end(
         allowed_avenues=["FieldIT"],
         label="MCP FieldIT key",
     )["api_key"]
+    db.upsert_subscription(
+        "tenant-fieldit-mcp",
+        plan_id="fieldit_pro",
+        status="active",
+        provisioned=True,
+        current_period_end="2099-12-31T23:59:59+00:00",
+    )
 
     spec = importlib.util.spec_from_file_location("flightdeck_mcp_stdio_test", REPO_ROOT / "mcp" / "server.py")
     assert spec and spec.loader

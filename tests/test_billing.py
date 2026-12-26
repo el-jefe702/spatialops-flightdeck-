@@ -1,0 +1,699 @@
+"""Unit, integration, and Playwright E2E tests for stdlib Stripe billing and cached entitlement gates."""
+from __future__ import annotations
+
+import datetime as dt
+import io
+import json
+import mimetypes
+import sqlite3
+import sys
+import threading
+import urllib.error
+import urllib.parse
+import urllib.request
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+DASHBOARD_DIR = REPO_ROOT / "stitch_spatialops_flightdeck_dashboard"
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+if str(REPO_ROOT / "backend") not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT / "backend"))
+if str(REPO_ROOT / "scripts") not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT / "scripts"))
+
+import billing  # noqa: E402
+import db  # noqa: E402
+from backend import app as flightdeck_app  # noqa: E402
+
+
+def _init_temp_db(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    db.reset_init_state()
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(db, "DATA_DIR", str(data_dir))
+    monkeypatch.setattr(db, "DB_PATH", str(data_dir / "flightdeck.db"))
+    monkeypatch.setenv("REQUIRE_CF_ACCESS_JWT", "false")
+    monkeypatch.delenv("FLIGHTDECK_API_TOKEN", raising=False)
+    monkeypatch.delenv("CF_ACCESS_TEAM_DOMAIN", raising=False)
+    monkeypatch.delenv("CF_ACCESS_AUD", raising=False)
+    db.init_db()
+    return data_dir
+
+
+class _MockHTTPResponse:
+    def __init__(self, payload: Dict[str, Any], status: int = 200) -> None:
+        self._raw = json.dumps(payload).encode("utf-8")
+        self.status = status
+
+    def read(self) -> bytes:
+        return self._raw
+
+    def __enter__(self) -> "_MockHTTPResponse":
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> bool:
+        return False
+
+
+class _CapturingHandler(flightdeck_app.FlightDeckAPIHandler):
+    def __init__(self, path: str, headers: Dict[str, str], raw_body: bytes = b"") -> None:
+        self.path = path
+        self.headers = headers  # type: ignore[assignment]
+        self.rfile = io.BytesIO(raw_body)
+        self.wfile = io.BytesIO()
+        self.sent: List[Tuple[int, Any]] = []
+
+    def _send_json(self, code: int, payload: Any, send_body: bool = True) -> None:
+        self._last_status_code = int(code)
+        self._last_json_payload = payload
+        self.sent.append((code, payload))
+
+
+# ---------------------------------------------------------------------------
+# 1. Database Schema Initialization (Fresh & Pre-existing Legacy DB)
+# ---------------------------------------------------------------------------
+
+
+def test_db_init_creates_billing_tables_on_fresh_and_legacy_databases(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # Fresh DB
+    _init_temp_db(monkeypatch, tmp_path / "fresh")
+    with db.get_conn() as conn:
+        tables = {
+            r["name"]
+            for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+        }
+        assert {"plans", "subscriptions", "usage_events", "stripe_webhook_events"}.issubset(tables)
+        cols = {r["name"] for r in conn.execute("PRAGMA table_info(matters)").fetchall()}
+        assert "tenant_id" in cols
+        plans = db.list_plans()
+        assert [p["plan_id"] for p in plans] == [
+            "fieldit_starter",
+            "fieldit_pro",
+            "fieldit_enterprise",
+        ]
+
+    # Pre-existing legacy DB with only the original 5 operational tables
+    legacy_dir = tmp_path / "legacy" / "data"
+    legacy_dir.mkdir(parents=True, exist_ok=True)
+    legacy_db = legacy_dir / "flightdeck.db"
+    with sqlite3.connect(legacy_db) as conn:
+        conn.executescript(
+            """
+            CREATE TABLE matters (
+                matter_id TEXT PRIMARY KEY,
+                revision TEXT NOT NULL DEFAULT 'v1.1',
+                entity TEXT NOT NULL DEFAULT 'SpatialOps',
+                isolated INTEGER NOT NULL DEFAULT 1,
+                selected_stage TEXT NOT NULL DEFAULT '00',
+                frozen_release INTEGER NOT NULL DEFAULT 0,
+                pricing_tier TEXT NOT NULL DEFAULT 'PARTNER_25',
+                quote_usd REAL NOT NULL DEFAULT 3600.0,
+                webhook_queue_count INTEGER NOT NULL DEFAULT 0,
+                idempotency_locked INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            INSERT INTO matters (matter_id, entity, created_at, updated_at)
+            VALUES ('MAT-20261201-001', 'SpatialOps', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z');
+            """
+        )
+
+    db.reset_init_state()
+    monkeypatch.setattr(db, "DATA_DIR", str(legacy_dir))
+    monkeypatch.setattr(db, "DB_PATH", str(legacy_db))
+    db.init_db()
+
+    with db.get_conn() as conn:
+        tables = {
+            r["name"]
+            for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+        }
+        assert {"plans", "subscriptions", "usage_events", "stripe_webhook_events"}.issubset(tables)
+        cols = {r["name"] for r in conn.execute("PRAGMA table_info(matters)").fetchall()}
+        assert "tenant_id" in cols
+        existing = conn.execute(
+            "SELECT matter_id, tenant_id FROM matters WHERE matter_id='MAT-20261201-001'"
+        ).fetchone()
+        assert existing is not None
+        assert existing["tenant_id"] == db.DEFAULT_TENANT_ID
+
+
+# ---------------------------------------------------------------------------
+# 2. HMAC-SHA256 Signature Verification & Replay Rejection
+# ---------------------------------------------------------------------------
+
+
+def test_stripe_signature_verification_and_replay_tolerance(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    secret = "whsec_test_secret_12345"
+    monkeypatch.setenv("STRIPE_WEBHOOK_SECRET", secret)
+    monkeypatch.setenv("STRIPE_WEBHOOK_TOLERANCE_SECONDS", "300")
+
+    raw = b'{"id":"evt_sig_1","type":"checkout.session.completed","data":{"object":{}}}'
+    now = 1_766_000_000.0
+    valid_hdr = billing.build_stripe_signature_header(raw, secret, timestamp=int(now - 30))
+
+    ok, reason = billing.verify_stripe_signature(raw, valid_hdr, now=now)
+    assert ok is True
+    assert reason == ""
+
+    # Multi-v1 header (Stripe key rotation)
+    ts_now = int(now - 10)
+    good_v1 = billing.build_stripe_signature_header(raw, secret, timestamp=ts_now).split("v1=")[1]
+    ok_multi, _ = billing.verify_stripe_signature(raw, f"t={ts_now},v1=deadbeef,v1={good_v1}", now=now)
+    assert ok_multi is True
+
+    # Tampered body fails closed
+    ok_tamper, reason_tamper = billing.verify_stripe_signature(raw + b" ", valid_hdr, now=now)
+    assert ok_tamper is False
+    assert reason_tamper == "signature_mismatch"
+
+    # Expired timestamp fails closed (replay tolerance)
+    old_hdr = billing.build_stripe_signature_header(raw, secret, timestamp=int(now - 600))
+    ok_old, reason_old = billing.verify_stripe_signature(raw, old_hdr, now=now)
+    assert ok_old is False
+    assert reason_old == "timestamp_out_of_tolerance"
+
+    # Missing header fails closed
+    ok_missing, reason_missing = billing.verify_stripe_signature(raw, "", now=now)
+    assert ok_missing is False
+    assert reason_missing == "missing_stripe_signature"
+
+    # Missing secret fails closed
+    monkeypatch.delenv("STRIPE_WEBHOOK_SECRET", raising=False)
+    ok_nosec, reason_nosec = billing.verify_stripe_signature(raw, valid_hdr, now=now)
+    assert ok_nosec is False
+    assert reason_nosec == "stripe_webhook_secret_not_configured"
+
+
+# ---------------------------------------------------------------------------
+# 3. Checkout Session & Customer Portal Creation (Pure Stdlib urllib.request)
+# ---------------------------------------------------------------------------
+
+
+def test_checkout_and_portal_sessions_via_stdlib_urllib(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _init_temp_db(monkeypatch, tmp_path)
+    secret_key = "sk_test_super_secret_do_not_leak"
+    monkeypatch.setenv("STRIPE_SECRET_KEY", secret_key)
+    monkeypatch.setenv("STRIPE_API_BASE", "https://api.stripe.test")
+
+    captured_requests: List[Tuple[str, Dict[str, str], Dict[str, List[str]]]] = []
+
+    def _fake_urlopen(req: urllib.request.Request, timeout: float = 15.0) -> _MockHTTPResponse:
+        body_qs = urllib.parse.parse_qs((req.data or b"").decode("utf-8"))
+        hdrs = {k.lower(): v for k, v in req.header_items()}
+        captured_requests.append((req.full_url, hdrs, body_qs))
+        if req.full_url.endswith("/v1/checkout/sessions"):
+            return _MockHTTPResponse({"id": "cs_test_123", "url": "https://checkout.stripe.com/c/pay/cs_test_123"})
+        if req.full_url.endswith("/v1/billing_portal/sessions"):
+            return _MockHTTPResponse({"id": "bps_test_456", "url": "https://billing.stripe.com/p/session/bps_test_456"})
+        raise AssertionError(f"Unexpected URL: {req.full_url}")
+
+    monkeypatch.setattr(urllib.request, "urlopen", _fake_urlopen)
+
+    code, res = billing.create_checkout_session(
+        tenant_id="tenant_acme",
+        plan_id="fieldit_pro",
+        success_url="https://flightdeck.local/?checkout=success",
+        cancel_url="https://flightdeck.local/?checkout=canceled",
+        seats=3,
+        customer_email="ops@acme.test",
+    )
+    assert code == 200
+    assert res["ok"] is True
+    assert res["session_id"] == "cs_test_123"
+    assert res["url"] == "https://checkout.stripe.com/c/pay/cs_test_123"
+    assert secret_key not in json.dumps(res)
+
+    url, hdrs, form = captured_requests[0]
+    assert url == "https://api.stripe.test/v1/checkout/sessions"
+    assert hdrs["authorization"] == f"Bearer {secret_key}"
+    assert form["mode"] == ["subscription"]
+    assert form["line_items[0][price]"] == ["price_fieldit_pro_monthly"]
+    assert form["line_items[0][quantity]"] == ["3"]
+    assert form["metadata[tenant_id]"] == ["tenant_acme"]
+    assert form["metadata[plan_id]"] == ["fieldit_pro"]
+
+    # Portal fails with 404 before a Stripe customer exists
+    code_no_cust, res_no_cust = billing.create_portal_session(
+        tenant_id="tenant_acme",
+        return_url="https://flightdeck.local/",
+    )
+    assert code_no_cust == 404
+    assert res_no_cust["error"] == "no_stripe_customer"
+
+    # Seed customer and create portal session
+    db.upsert_subscription(
+        "tenant_acme",
+        "fieldit_pro",
+        stripe_customer_id="cus_acme_999",
+        stripe_subscription_id="sub_acme_999",
+        status="active",
+        provisioned=True,
+    )
+    code_p, res_p = billing.create_portal_session(
+        tenant_id="tenant_acme",
+        return_url="https://flightdeck.local/",
+    )
+    assert code_p == 200
+    assert res_p["url"] == "https://billing.stripe.com/p/session/bps_test_456"
+    assert secret_key not in json.dumps(res_p)
+    p_url, _, p_form = captured_requests[1]
+    assert p_url == "https://api.stripe.test/v1/billing_portal/sessions"
+    assert p_form["customer"] == ["cus_acme_999"]
+
+
+# ---------------------------------------------------------------------------
+# 4. Webhook State Transitions & Idempotent Event Replay Rejection
+# ---------------------------------------------------------------------------
+
+
+def test_webhook_state_transitions_and_replay_rejection(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _init_temp_db(monkeypatch, tmp_path)
+    secret = "whsec_lifecycle_test"
+    monkeypatch.setenv("STRIPE_WEBHOOK_SECRET", secret)
+    monkeypatch.setenv("BILLING_OFFLINE_GRACE_HOURS", "48")
+
+    now = 1_766_500_000.0
+
+    def _send(event: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        raw = json.dumps(event, separators=(",", ":")).encode("utf-8")
+        sig = billing.build_stripe_signature_header(raw, secret, timestamp=int(now))
+        return billing.handle_webhook(raw, sig, now=now)
+
+    # 1) checkout.session.completed -> provisions workspace
+    code, res = _send(
+        {
+            "id": "evt_001",
+            "type": "checkout.session.completed",
+            "data": {
+                "object": {
+                    "id": "cs_001",
+                    "customer": "cus_100",
+                    "subscription": "sub_100",
+                    "client_reference_id": "tenant_alpha",
+                    "metadata": {"tenant_id": "tenant_alpha", "plan_id": "fieldit_starter", "seat_count": "2"},
+                }
+            },
+        }
+    )
+    assert code == 200
+    assert res["subscription"]["status"] == "active"
+    assert res["subscription"]["provisioned"] is True
+    assert res["subscription"]["plan_id"] == "fieldit_starter"
+    assert res["subscription"]["seat_count"] == 2
+
+    # Replay of evt_001 MUST be rejected with 409
+    code_rep, res_rep = _send(
+        {
+            "id": "evt_001",
+            "type": "checkout.session.completed",
+            "data": {"object": {"customer": "cus_100", "metadata": {"tenant_id": "tenant_alpha"}}},
+        }
+    )
+    assert code_rep == 409
+    assert res_rep["error"] == "replayed_stripe_event"
+
+    # 2) customer.subscription.created
+    code2, res2 = _send(
+        {
+            "id": "evt_002",
+            "type": "customer.subscription.created",
+            "data": {
+                "object": {
+                    "id": "sub_100",
+                    "object": "subscription",
+                    "customer": "cus_100",
+                    "status": "active",
+                    "current_period_start": int(now),
+                    "current_period_end": int(now + 30 * 86400),
+                    "items": {"data": [{"quantity": 2, "price": {"id": "price_fieldit_starter_monthly"}}]},
+                    "metadata": {"tenant_id": "tenant_alpha"},
+                }
+            },
+        }
+    )
+    assert code2 == 200
+    assert res2["subscription"]["plan_id"] == "fieldit_starter"
+
+    # 3) customer.subscription.updated (upgrade to Pro, 5 seats)
+    code3, res3 = _send(
+        {
+            "id": "evt_003",
+            "type": "customer.subscription.updated",
+            "data": {
+                "object": {
+                    "id": "sub_100",
+                    "object": "subscription",
+                    "customer": "cus_100",
+                    "status": "active",
+                    "current_period_start": int(now),
+                    "current_period_end": int(now + 30 * 86400),
+                    "items": {"data": [{"quantity": 5, "price": {"id": "price_fieldit_pro_monthly"}}]},
+                }
+            },
+        }
+    )
+    assert code3 == 200
+    assert res3["subscription"]["plan_id"] == "fieldit_pro"
+    assert res3["subscription"]["seat_count"] == 5
+
+    # 4) invoice.payment_failed -> past_due with grace window
+    code4, res4 = _send(
+        {
+            "id": "evt_004",
+            "type": "invoice.payment_failed",
+            "data": {
+                "object": {
+                    "id": "in_001",
+                    "customer": "cus_100",
+                    "subscription": "sub_100",
+                    "failure_reason": "card_declined",
+                }
+            },
+        }
+    )
+    assert code4 == 200
+    assert res4["subscription"]["status"] == "past_due"
+    assert res4["subscription"]["grace_until"] is not None
+    assert "card_declined" in res4["subscription"]["last_payment_error"]
+
+    # Within 48h grace window -> still entitled
+    ent_grace = billing.check_entitlement("FieldIT", tenant_id="tenant_alpha", action="matter_create", now=now + 24 * 3600)
+    assert ent_grace["allowed"] is True
+    assert ent_grace["in_grace_period"] is True
+
+    # Past 48h grace window -> denied with 402
+    ent_expired = billing.check_entitlement("FieldIT", tenant_id="tenant_alpha", action="matter_create", now=now + 49 * 3600)
+    assert ent_expired["allowed"] is False
+    assert ent_expired["http_status"] == 402
+    assert ent_expired["error"] == "payment_past_due"
+
+    # 5) customer.subscription.deleted -> canceled (denied immediately)
+    code5, res5 = _send(
+        {
+            "id": "evt_005",
+            "type": "customer.subscription.deleted",
+            "data": {
+                "object": {
+                    "id": "sub_100",
+                    "object": "subscription",
+                    "customer": "cus_100",
+                    "status": "canceled",
+                }
+            },
+        }
+    )
+    assert code5 == 200
+    assert res5["subscription"]["status"] == "canceled"
+    ent_canceled = billing.check_entitlement("FieldIT", tenant_id="tenant_alpha", action="matter_create", now=now)
+    assert ent_canceled["allowed"] is False
+    assert ent_canceled["http_status"] == 402
+
+
+# ---------------------------------------------------------------------------
+# 5. Transport Auth, Raw-Byte Webhook Route & Entitlement Middleware in app.py
+# ---------------------------------------------------------------------------
+
+
+def test_webhook_bypasses_transport_auth_but_fails_closed_on_signature(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _init_temp_db(monkeypatch, tmp_path)
+    # Enable strict API token auth
+    monkeypatch.setenv("FLIGHTDECK_API_TOKEN", "tok_strict_secret")
+    monkeypatch.setenv("STRIPE_WEBHOOK_SECRET", "whsec_http_route_test")
+
+    # /api/billing/status MUST require auth token
+    ok_status, code_status, _ = flightdeck_app.check_request_auth({}, "/api/billing/status")
+    assert ok_status is False
+    assert code_status == 401
+
+    # /api/billing/webhook allows transport access, then fails closed on missing signature
+    ok_wh, _, _ = flightdeck_app.check_request_auth({}, "/api/billing/webhook")
+    assert ok_wh is True
+
+    raw = b'{\n  "id": "evt_raw_bytes_1",\n  "type": "checkout.session.completed",\n  "data": {"object": {"customer": "cus_raw", "subscription": "sub_raw", "metadata": {"tenant_id": "raw_tenant", "plan_id": "fieldit_starter"}}}\n}'
+    h_bad = _CapturingHandler("/api/billing/webhook", {"Content-Length": str(len(raw))}, raw)
+    h_bad.do_POST()
+    assert h_bad.sent[0][0] == 401
+    assert h_bad.sent[0][1]["error"] == "invalid_stripe_signature"
+
+    # Valid signature computed over exact raw bytes (with whitespace/newlines preserved) succeeds
+    sig = billing.build_stripe_signature_header(raw, "whsec_http_route_test")
+    h_good = _CapturingHandler(
+        "/api/billing/webhook",
+        {"Content-Length": str(len(raw)), "Stripe-Signature": sig},
+        raw,
+    )
+    h_good.do_POST()
+    assert h_good.sent[0][0] == 200
+    assert h_good.sent[0][1]["ok"] is True
+    assert db.get_subscription("raw_tenant")["provisioned"] is True
+
+
+def test_entitlement_gates_quotas_offline_grace_and_internal_bypass(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _init_temp_db(monkeypatch, tmp_path)
+    monkeypatch.setenv("BILLING_OFFLINE_GRACE_HOURS", "72")
+
+    # Ensure zero Stripe network calls occur on pipeline hot paths
+    def _forbid_network(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("Stripe network call forbidden on Stage 00-05 pipeline hot paths!")
+
+    monkeypatch.setattr(urllib.request, "urlopen", _forbid_network)
+
+    def _post_json(path: str, payload: Dict[str, Any], headers: Optional[Dict[str, str]] = None) -> Tuple[int, Any]:
+        raw = json.dumps(payload).encode("utf-8")
+        hdrs = {"Content-Length": str(len(raw)), "Content-Type": "application/json"}
+        if "tenant_id" not in payload and (not headers or "X-Tenant-Id" not in headers):
+            hdrs["X-Tenant-Id"] = "internal"
+        if headers:
+            hdrs.update(headers)
+        h = _CapturingHandler(path, hdrs, raw)
+        h.do_POST()
+        return h.sent[-1]
+
+    # 1) Internal avenues ALWAYS succeed without any subscription record
+    for idx, ent in enumerate(("SpatialOps", "SLCreations", "Defiant Fungi"), start=1):
+        code, body = _post_json(
+            "/api/matters",
+            {"matter_id": f"MAT-20261226-10{idx}", "entity": ent, "intake_summary": "Internal build"},
+        )
+        assert code == 201, f"Internal avenue {ent} should bypass billing gates"
+        assert body["entity"] == ent
+
+    # 2) FieldIT without subscription -> HTTP 402
+    code_unsub, body_unsub = _post_json(
+        "/api/matters",
+        {"matter_id": "MAT-20261226-201", "entity": "FieldIT-WhiteLabel", "tenant_id": "t_fieldit"},
+    )
+    assert code_unsub == 402
+    assert body_unsub["error"] == "subscription_required"
+
+    # 3) Active FieldIT subscription -> succeeds and records usage_events locally (zero network)
+    future_end = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=15)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    db.upsert_subscription(
+        "t_fieldit",
+        "fieldit_starter",
+        stripe_customer_id="cus_f1",
+        stripe_subscription_id="sub_f1",
+        status="active",
+        seat_count=2,
+        active_seats=1,
+        current_period_end=future_end,
+        provisioned=True,
+    )
+    code_ok, body_ok = _post_json(
+        "/api/matters",
+        {"matter_id": "MAT-20261226-201", "entity": "FieldIT-WhiteLabel", "tenant_id": "t_fieldit"},
+    )
+    assert code_ok == 201
+    assert body_ok["matter_id"] == "MAT-20261226-201"
+    usage = db.get_monthly_usage("t_fieldit")
+    assert usage["matters_used"] == 1
+
+    # 4) Offline grace period: period ended 12h ago (within 72h grace) -> still allowed offline
+    past_12h = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=12)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    db.upsert_subscription("t_fieldit", "fieldit_starter", status="active", current_period_end=past_12h)
+    code_grace, _ = _post_json(
+        "/api/matters",
+        {"matter_id": "MAT-20261226-202", "entity": "FieldIT", "tenant_id": "t_fieldit"},
+    )
+    assert code_grace == 201
+    assert db.get_monthly_usage("t_fieldit")["matters_used"] == 2
+
+    # 5) Seat limit exceeded -> HTTP 403
+    db.upsert_subscription(
+        "t_fieldit",
+        "fieldit_starter",
+        status="active",
+        seat_count=2,
+        active_seats=3,
+        current_period_end=future_end,
+    )
+    code_seat, body_seat = _post_json(
+        "/api/matters",
+        {"matter_id": "MAT-20261226-203", "entity": "FieldIT", "tenant_id": "t_fieldit"},
+    )
+    assert code_seat == 403
+    assert body_seat["error"] == "seat_limit_exceeded"
+
+    # 6) Monthly matter quota exceeded -> HTTP 402
+    db.upsert_subscription("t_fieldit", "fieldit_starter", active_seats=1)
+    # Starter quota is 15; we already used 2 -> record 13 more
+    for _ in range(13):
+        db.record_usage_event("t_fieldit", "matter_create")
+    code_mq, body_mq = _post_json(
+        "/api/matters",
+        {"matter_id": "MAT-20261226-204", "entity": "FieldIT", "tenant_id": "t_fieldit"},
+    )
+    assert code_mq == 402
+    assert body_mq["error"] == "monthly_matter_quota_exceeded"
+
+    # 7) Monthly compile quota exceeded -> HTTP 402
+    for _ in range(40):
+        db.record_usage_event("t_fieldit", "typst_compile")
+    code_cq, body_cq = _post_json(
+        "/api/stage02c/compile",
+        {"matter_id": "MAT-20261226-201", "tenant_id": "t_fieldit"},
+    )
+    assert code_cq == 402
+    assert body_cq["error"] == "monthly_compile_quota_exceeded"
+
+
+# ---------------------------------------------------------------------------
+# 6. Playwright E2E: FieldIT Onboarding, Checkout, Quota Display & Portal
+# ---------------------------------------------------------------------------
+
+
+def test_fieldit_onboarding_checkout_status_and_portal_e2e(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    playwright_sync = pytest.importorskip("playwright.sync_api")
+    _init_temp_db(monkeypatch, tmp_path)
+    monkeypatch.setenv("STRIPE_SECRET_KEY", "sk_test_e2e_mock")
+    monkeypatch.setenv("STRIPE_WEBHOOK_SECRET", "whsec_e2e_mock")
+
+    def _mock_stripe_urlopen(req: urllib.request.Request, timeout: float = 15.0) -> _MockHTTPResponse:
+        if req.full_url.endswith("/v1/checkout/sessions"):
+            return _MockHTTPResponse({"id": "cs_e2e_001", "url": "https://checkout.stripe.test/session/cs_e2e_001"})
+        if req.full_url.endswith("/v1/billing_portal/sessions"):
+            return _MockHTTPResponse({"id": "bps_e2e_001", "url": "https://billing.stripe.test/portal/bps_e2e_001"})
+        raise AssertionError(f"Unexpected external URL: {req.full_url}")
+
+    monkeypatch.setattr(urllib.request, "urlopen", _mock_stripe_urlopen)
+
+    class _E2EHandler(flightdeck_app.FlightDeckAPIHandler):
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            return
+
+        def do_GET(self) -> None:
+            parsed = urllib.parse.urlsplit(self.path)
+            if parsed.path.startswith("/api/"):
+                super().do_GET()
+                return
+            rel = parsed.path.lstrip("/") or "index.html"
+            candidate = (DASHBOARD_DIR / rel).resolve()
+            if candidate.is_dir():
+                candidate = candidate / "code.html"
+            if not str(candidate).startswith(str(DASHBOARD_DIR.resolve())) or not candidate.is_file():
+                self.send_response(404)
+                self.end_headers()
+                return
+            ctype, _ = mimetypes.guess_type(str(candidate))
+            body = candidate.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", ctype or "application/octet-stream")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _E2EHandler)
+    port = server.server_address[1]
+    base_url = f"http://127.0.0.1:{port}"
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    try:
+        with playwright_sync.sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+            context = browser.new_context(viewport={"width": 1280, "height": 900})
+            page = context.new_page()
+
+            # Intercept external Stripe redirect navigations so we verify target URLs locally
+            intercepted_urls: List[str] = []
+
+            def _intercept_stripe(route: Any) -> None:
+                intercepted_urls.append(route.request.url)
+                route.fulfill(status=200, content_type="text/html", body="<html><body>Stripe Mock Page</body></html>")
+
+            page.route("https://checkout.stripe.test/**", _intercept_stripe)
+            page.route("https://billing.stripe.test/**", _intercept_stripe)
+
+            # 1) Unsubscribed Launchpad shows 3 plans and SUBSCRIPTION REQUIRED
+            page.goto(f"{base_url}/", wait_until="networkidle")
+            page.wait_for_selector("#billing-plans-grid .fd-billing-plan-card")
+            assert page.locator("#billing-plans-grid .fd-billing-plan-card").count() == 3
+            assert "SUBSCRIPTION REQUIRED" in (page.locator("#billing-status-pill").text_content() or "")
+            assert page.locator("#billing-portal-btn").is_hidden()
+
+            # Click Subscribe on FieldIT Pro -> initiates POST /api/billing/checkout and redirects
+            page.locator('button[data-checkout-plan="fieldit_pro"]').click()
+            page.wait_for_url("https://checkout.stripe.test/**")
+            assert any("cs_e2e_001" in u for u in intercepted_urls)
+
+            # 2) Simulate verified Stripe webhook provisioning the tenant workspace
+            evt_raw = json.dumps(
+                {
+                    "id": "evt_e2e_checkout_1",
+                    "type": "checkout.session.completed",
+                    "data": {
+                        "object": {
+                            "id": "cs_e2e_001",
+                            "customer": "cus_e2e_999",
+                            "subscription": "sub_e2e_999",
+                            "client_reference_id": "internal",
+                            "metadata": {"tenant_id": "internal", "plan_id": "fieldit_pro", "seat_count": "4"},
+                        }
+                    },
+                }
+            ).encode("utf-8")
+            sig = billing.build_stripe_signature_header(evt_raw, "whsec_e2e_mock")
+            code_wh, _ = billing.handle_webhook(evt_raw, sig)
+            assert code_wh == 200
+            db.record_usage_event("internal", "matter_create", matter_id="MAT-20261226-301")
+            db.record_usage_event("internal", "typst_compile", matter_id="MAT-20261226-301")
+
+            # 3) Return to Launchpad -> displays active plan, quotas, and Manage Billing Portal button
+            page.goto(f"{base_url}/?checkout=success&plan=fieldit_pro", wait_until="networkidle")
+            page.wait_for_selector("#billing-quota-grid:not([hidden])")
+            assert "ACTIVE" in (page.locator("#billing-status-pill").text_content() or "")
+            assert "FieldIT Pro" in (page.locator("#billing-plan-name").text_content() or "")
+            assert page.locator("#billing-quota-seats").text_content() == "1 / 4"
+            assert page.locator("#billing-quota-matters").text_content() == "1 / 100"
+            assert page.locator("#billing-quota-compiles").text_content() == "1 / 300"
+            assert page.locator("#billing-portal-btn").is_visible()
+
+            # 4) Click Manage Billing Portal -> initiates POST /api/billing/portal and redirects
+            page.locator("#billing-portal-btn").click()
+            page.wait_for_url("https://billing.stripe.test/**")
+            assert any("bps_e2e_001" in u for u in intercepted_urls)
+
+            browser.close()
+    finally:
+        server.shutdown()
+        server.server_close()

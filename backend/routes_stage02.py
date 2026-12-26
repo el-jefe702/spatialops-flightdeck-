@@ -24,13 +24,13 @@ import job_runner
 import ollama_helpers
 from routes_get import MIME_MAP
 import stage_guards
+from routes_get import MIME_MAP
 from doc_helpers import (
     safe_slug_filename, list_matter_files,
     strip_forbidden_markers, parse_discovery,
     fallback_discovery_questions, validate_matter_id, validate_revision,
     is_blocked_db_file,
 )
-from routes_get import MIME_MAP
 
 STATE_LOCK = db.STATE_LOCK
 ALLOWED_SAVE_EXTS = {
@@ -871,6 +871,9 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
         for step_id, _label, step_fn in steps:
             try:
                 step_fn(sync_ctx)
+            except LookupError:
+                self._send_json(404, {"error": "matter_not_found", "matter_id": mid})
+                return True
             except ValueError as exc:
                 if step_id == "cad":
                     self._send_json(400, {"error": "CAD_ROUTER_REJECTED", "detail": str(exc)})
@@ -1203,8 +1206,12 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
             rev_state_update["quote_usd"] = new_quote_val
         if cad_archetype_used:
             rev_state_update["cad_archetype"] = cad_archetype_used
-        with STATE_LOCK:
-            state = db.update_state(tenant_id, rev_state_update)
+        try:
+            with STATE_LOCK:
+                state = db.update_state(tenant_id, rev_state_update)
+        except LookupError:
+            self._send_json(404, {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": mid})
+            return True
         self._send_json(
             200,
             {
@@ -1333,15 +1340,19 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
                 self._send_json(400, {"error": "invalid_path"})
                 return True
         size = int(put_info["bytes"])
-        with STATE_LOCK:
-            db.update_state(
-                tenant_id,
-                {
-                    "matter_id": mid,
-                    "gates": {"02": "FILES_PRODUCED"},
-                    "event": f"Stage 02 saved {safe_name} ({size} bytes)",
-                },
-            )
+        try:
+            with STATE_LOCK:
+                db.update_state(
+                    tenant_id,
+                    {
+                        "matter_id": mid,
+                        "gates": {"02": "FILES_PRODUCED"},
+                        "event": f"Stage 02 saved {safe_name} ({size} bytes)",
+                    },
+                )
+        except LookupError:
+            self._send_json(404, {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": mid})
+            return True
         self._send_json(
             200,
             {"saved": safe_name, "bytes": size, "key": put_info["key"], "files": list_matter_files(tenant_id, mid)},

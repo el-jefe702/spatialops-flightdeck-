@@ -255,7 +255,7 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
         ok_mid, valid_mid = _validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
-        ok_access, scoped_mid = db.check_matter_access(self, valid_mid, allow_missing=True)
+        ok_access, scoped_mid = db.check_matter_access(self, valid_mid)
         if not ok_access:
             return True
         if "revision" in body and body.get("revision") is not None:
@@ -352,6 +352,13 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
                 },
             )
             return True
+        if valid_mid is not None:
+            try:
+                with STATE_LOCK:
+                    db.get_state(tenant_id, valid_mid)
+            except LookupError:
+                self._send_json(404, {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": valid_mid})
+                return True
         is_async = bool(body.get("async", False))
         if not is_async:
             runs = []
@@ -690,25 +697,29 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
         est = self._estimate_entity_quote(ent, content)
         tier = str(body.get("pricing_tier") or cur.get("pricing_tier") or "PARTNER_25")
         est_items = db.default_line_items_for_entity(ent, est.get("inputs"))
-        with STATE_LOCK:
-            db.update_state(
-                tenant_id,
-                {
-                    "matter_id": cur["matter_id"],
-                    "entity": ent,
-                    "quote_breakdown": est["inputs"],
-                },
-            )
-            state = db.save_quote_bundle(
-                tenant_id,
-                cur["matter_id"],
-                {
-                    "pricing_tier": tier,
-                    "overhead_floor_usd": est["overhead_floor_usd"],
-                    "line_items": est_items,
-                    "event": f"03-M1 estimated {ent} Full Value ${est['full_value_usd']:,.2f} ({est['source']}, {len(est_items)} line items)",
-                },
-            )
+        try:
+            with STATE_LOCK:
+                db.update_state(
+                    tenant_id,
+                    {
+                        "matter_id": cur["matter_id"],
+                        "entity": ent,
+                        "quote_breakdown": est["inputs"],
+                    },
+                )
+                state = db.save_quote_bundle(
+                    tenant_id,
+                    cur["matter_id"],
+                    {
+                        "pricing_tier": tier,
+                        "overhead_floor_usd": est["overhead_floor_usd"],
+                        "line_items": est_items,
+                        "event": f"03-M1 estimated {ent} Full Value ${est['full_value_usd']:,.2f} ({est['source']}, {len(est_items)} line items)",
+                    },
+                )
+        except LookupError:
+            self._send_json(404, {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": cur["matter_id"]})
+            return True
         totals = state.get("quote_totals") or {}
         est["quote_usd"] = totals.get("net_total", state.get("quote_usd", est["partner_usd"]))
         est["line_items"] = state.get("quote_line_items") or est_items
@@ -791,16 +802,20 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
             "voice_prompt": voice_prompt,
             "notes": existing.get("notes", ""),
         }
-        with STATE_LOCK:
-            state = db.update_state(
-                tenant_id,
-                {
-                    "matter_id": mid,
-                    "intake_summary": brief,
-                    "discovery_json": discovery_payload,
-                    "event": f"Stage 01 generated {len(questions)} discovery specs ({source})",
-                },
-            )
+        try:
+            with STATE_LOCK:
+                state = db.update_state(
+                    tenant_id,
+                    {
+                        "matter_id": mid,
+                        "intake_summary": brief,
+                        "discovery_json": discovery_payload,
+                        "event": f"Stage 01 generated {len(questions)} discovery specs ({source})",
+                    },
+                )
+        except LookupError:
+            self._send_json(404, {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": mid})
+            return True
         self._send_json(200, {"questions": questions, "voice_prompt": voice_prompt, "source": source, "state": state})
         return True
 
@@ -828,16 +843,20 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
         notes = str(body.get("notes") if body.get("notes") is not None else existing.get("notes", ""))
         voice_prompt = str(body.get("voice_prompt") if body.get("voice_prompt") is not None else existing.get("voice_prompt", ""))
         payload = {"questions": questions, "notes": notes, "voice_prompt": voice_prompt}
-        with STATE_LOCK:
-            state = db.update_state(
-                tenant_id,
-                {
-                    "matter_id": mid,
-                    "discovery_json": payload,
-                    "gates": {"01": "SPECS_LOCKED"},
-                    "event": f"Stage 01 locked {len(questions)} builder discovery specs",
-                },
-            )
+        try:
+            with STATE_LOCK:
+                state = db.update_state(
+                    tenant_id,
+                    {
+                        "matter_id": mid,
+                        "discovery_json": payload,
+                        "gates": {"01": "SPECS_LOCKED"},
+                        "event": f"Stage 01 locked {len(questions)} builder discovery specs",
+                    },
+                )
+        except LookupError:
+            self._send_json(404, {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": mid})
+            return True
         self._send_json(200, {"status": "locked", "state": state})
         return True
 

@@ -408,12 +408,12 @@ def test_cross_tenant_matter_and_file_access_returns_404(
         routes_stage02c_04.handle_post_stage02c_04(h_s4, route, {"matter_id": mid_a})
         assert h_s4.status_code == 404, f"Expected 404 for Tenant B POST {route}"
 
-    # Reinject under Tenant B without its own 03-m1 approval must NOT inherit Tenant A's APPROVED gate
+    # Reinject under Tenant B for a matter that only exists in Tenant A must fail closed with 404
     code_re_blocked, body_re_blocked = flightdeck_app.handle_reinject(
         mid_a, {"matter_id": mid_a, "nickname": "Beta Own", "next_stage": "01b"}, tenant_id="tenant-beta"
     )
-    assert code_re_blocked == 409
-    assert body_re_blocked["error"] == "QUOTE_BRAKE_ENGAGED"
+    assert code_re_blocked == 404
+    assert body_re_blocked["error"] == "matter_not_found"
 
     # Once Tenant B approves 03-m1 on its own matter, reinject updates strictly inside tenant-beta, never touching tenant-alpha
     db.update_state(

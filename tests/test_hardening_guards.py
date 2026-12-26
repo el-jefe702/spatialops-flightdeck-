@@ -802,12 +802,13 @@ def test_quote_brake_enforced_from_persisted_state_across_api_and_stage02(
         assert code_gen_ok == 200
         assert f"{mid}_Spec_v1.1.md" in res_gen_ok["generated"]
 
-        # An unseeded brand-new matter must NOT inherit approval from the approved matter above
+        # An unseeded/unknown matter must fail closed with 404 (must NOT inherit approval or auto-seed)
         code_new_blocked, res_new_blocked = _post(
             "/api/state",
             {"matter_id": "MAT-20261225-999", "selectedStage": "02"},
         )
         assert (code_new_blocked, res_new_blocked["error"]) == (404, "matter_not_found")
+        assert flightdeck_app.db.get_matter("MAT-20261225-999") is None
 
         # 7. Persisted pricing_tier == PILOT_ZERO unlocks Stage 02 and /api/stage02/generate
         code_set_pz, st_pz = _post(
