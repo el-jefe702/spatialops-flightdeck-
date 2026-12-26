@@ -921,6 +921,9 @@ function wireMatterSwitcher() {
   const listBtn = document.createElement('button');
   listBtn.type = 'button';
   listBtn.id = 'fd-matter-list-btn';
+  listBtn.setAttribute('aria-haspopup', 'dialog');
+  listBtn.setAttribute('aria-controls', 'fd-matter-portfolio-drawer');
+  listBtn.setAttribute('aria-expanded', 'false');
   listBtn.className = 'inline-flex items-center gap-xs px-sm py-xs rounded bg-surface text-on-surface-variant border border-outline-variant font-mono text-mono-sm hover:border-primary hover:text-primary cursor-pointer transition-colors duration-state-change ease-state-change';
   listBtn.innerHTML = '<span>Open Portfolio</span><span class="material-symbols-outlined text-body-sm" aria-hidden="true">folder_open</span>';
 
@@ -1286,6 +1289,7 @@ function wireMatterSwitcher() {
     syncIsoBtnVisuals();
     backdrop.hidden = false;
     drawer.hidden = false;
+    listBtn.setAttribute('aria-expanded', 'true');
     fetchPortfolio();
     setTimeout(function () {
       searchInput.focus();
@@ -1296,6 +1300,7 @@ function wireMatterSwitcher() {
     if (drawer.hidden) return;
     drawer.hidden = true;
     backdrop.hidden = true;
+    listBtn.setAttribute('aria-expanded', 'false');
     if (portfolioState.triggerEl && typeof portfolioState.triggerEl.focus === 'function') {
       portfolioState.triggerEl.focus();
     }
@@ -1484,12 +1489,13 @@ function wireMatterSwitcher() {
     if (!modal) {
       modal = document.createElement('div');
       modal.id = 'fd-new-matter-modal';
+      modal.hidden = true;
       modal.className = 'fixed inset-0 z-50 bg-surface/85 flex items-center justify-center p-lg fd-modal-backdrop';
       modal.innerHTML =
         '<div class="w-full max-w-md rounded-md bg-surface-container border-2 border-primary p-xl flex flex-col gap-lg fd-modal-panel">' +
           '<div class="flex items-center justify-between pb-sm border-b border-outline-variant">' +
-            '<h2 class="font-headline text-headline-md text-on-surface">Initialize New Matter → Stage 00</h2>' +
-            '<button type="button" id="fd-modal-close" class="text-on-surface-variant hover:text-primary cursor-pointer"><span class="material-symbols-outlined">close</span></button>' +
+            '<h2 id="fd-new-matter-title" class="font-headline text-headline-md text-on-surface">Initialize New Matter → Stage 00</h2>' +
+            '<button type="button" id="fd-modal-close" aria-label="Close new matter dialog" class="text-on-surface-variant hover:text-primary cursor-pointer"><span class="material-symbols-outlined" aria-hidden="true">close</span></button>' +
           '</div>' +
           '<div class="flex flex-col gap-md">' +
             '<div class="flex flex-col gap-xs">' +
@@ -1525,8 +1531,18 @@ function wireMatterSwitcher() {
         '</div>';
       document.body.appendChild(modal);
 
-      document.getElementById('fd-modal-close').addEventListener('click', function () { modal.hidden = true; });
-      document.getElementById('fd-modal-cancel').addEventListener('click', function () { modal.hidden = true; });
+      const dialog = createAccessibleDialog(modal, {
+        labelledBy: 'fd-new-matter-title',
+        initialFocus: '#fd-new-matter-brief'
+      });
+      modal._fdDialog = dialog;
+
+      document.getElementById('fd-modal-close').addEventListener('click', function () {
+        dialog.close({ restoreFocus: true });
+      });
+      document.getElementById('fd-modal-cancel').addEventListener('click', function () {
+        dialog.close({ restoreFocus: true });
+      });
       document.getElementById('fd-new-matter-entity').addEventListener('change', syncModalTemplates);
       document.getElementById('fd-modal-create').addEventListener('click', function () {
         const createBtn = document.getElementById('fd-modal-create');
@@ -1544,7 +1560,7 @@ function wireMatterSwitcher() {
           .then(function (created) {
             createBtn.disabled = false;
             createBtn.textContent = 'Create & Enter Stage 00';
-            modal.hidden = true;
+            dialog.close({ restoreFocus: !created });
             if (created) {
               try {
                 const obKey = 'spatialops_flightdeck_onboarding_v1';
@@ -1567,13 +1583,12 @@ function wireMatterSwitcher() {
           });
       });
     }
-    modal.hidden = false;
     syncModalTemplates();
     const briefEl = document.getElementById('fd-new-matter-brief');
     if (briefEl) {
       briefEl.value = '';
-      briefEl.focus();
     }
+    modal._fdDialog.open(newBtn);
   });
 }
 
@@ -1598,6 +1613,7 @@ function init() {
   wireHeaderShell();
   wireMainFlightDeck();
   wireStageFooters();
+  initAccessibleTablists();
   wireKeyboardShortcuts();
   if (typeof replayPendingToast === 'function') {
     replayPendingToast();

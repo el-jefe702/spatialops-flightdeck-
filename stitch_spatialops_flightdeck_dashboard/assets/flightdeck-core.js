@@ -1764,6 +1764,7 @@ function showToast(message, tone, options) {
     toneClass = 'fd-toast--hold border-secondary bg-surface-container text-on-secondary-container';
   }
   host.className = 'fd-toast ' + toneClass;
+  if (host.style) host.style.zIndex = '60';
   host.textContent = String(message == null ? '' : message);
   const dismissBtn = document.createElement('button');
   dismissBtn.type = 'button';
@@ -2949,6 +2950,241 @@ window.FlightDeckJobRunner = {
   applyHealthTelemetryToUI: applyHealthTelemetryToUI
 };
 
+const FD_FOCUSABLE_SELECTOR = [
+  'a[href]',
+  'area[href]',
+  'button:not([disabled])',
+  'input:not([disabled]):not([type="hidden"])',
+  'select:not([disabled])',
+  'textarea:not([disabled])',
+  '[tabindex]:not([tabindex="-1"])'
+].join(', ');
+
+function getFocusableElements(container) {
+  if (!container) return [];
+  return Array.from(container.querySelectorAll(FD_FOCUSABLE_SELECTOR)).filter(function (el) {
+    if (el.hidden || el.closest('[hidden]') || el.getAttribute('aria-hidden') === 'true') return false;
+    const style = window.getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden') return false;
+    return true;
+  });
+}
+
+function createAccessibleDialog(modal, options) {
+  const opts = options || {};
+  modal.setAttribute('role', 'dialog');
+  modal.setAttribute('aria-modal', 'true');
+  if (opts.labelledBy) {
+    modal.setAttribute('aria-labelledby', opts.labelledBy);
+  }
+  if (!modal.hasAttribute('tabindex')) {
+    modal.setAttribute('tabindex', '-1');
+  }
+
+  let openerEl = null;
+
+  function resolveInitialFocus() {
+    if (typeof opts.initialFocus === 'function') return opts.initialFocus();
+    if (typeof opts.initialFocus === 'string') return modal.querySelector(opts.initialFocus);
+    if (opts.initialFocus && typeof opts.initialFocus.focus === 'function') return opts.initialFocus;
+    const focusables = getFocusableElements(modal);
+    return focusables[0] || modal;
+  }
+
+  function close(closeOpts) {
+    if (modal.hidden) return;
+    modal.hidden = true;
+    const restore = !closeOpts || closeOpts.restoreFocus !== false;
+    if (typeof opts.onClose === 'function') {
+      opts.onClose();
+    }
+    const targetOpener = openerEl;
+    openerEl = null;
+    if (restore && targetOpener && typeof targetOpener.focus === 'function' && document.contains(targetOpener)) {
+      targetOpener.focus();
+    }
+  }
+
+  function open(triggerEl) {
+    openerEl = triggerEl || document.activeElement;
+    modal.hidden = false;
+    const target = resolveInitialFocus();
+    if (target && typeof target.focus === 'function') {
+      target.focus();
+    }
+  }
+
+  document.addEventListener('keydown', function (e) {
+    if (modal.hidden) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      close({ restoreFocus: true });
+      return;
+    }
+    if (e.key === 'Tab') {
+      const focusables = getFocusableElements(modal);
+      if (!focusables.length) {
+        e.preventDefault();
+        modal.focus();
+        return;
+      }
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      const active = document.activeElement;
+      if (e.shiftKey) {
+        if (active === first || !modal.contains(active)) {
+          e.preventDefault();
+          last.focus();
+        }
+      } else {
+        if (active === last || !modal.contains(active)) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    }
+  });
+
+  return { open: open, close: close };
+}
+
+function wireDisclosureDropdown(trigger, panel, options) {
+  const opts = options || {};
+  trigger.setAttribute('aria-haspopup', 'true');
+  if (panel.id) {
+    trigger.setAttribute('aria-controls', panel.id);
+  }
+  trigger.setAttribute('aria-expanded', String(!panel.hidden));
+
+  function isOpen() {
+    return !panel.hidden;
+  }
+
+  function close(closeOpts) {
+    if (panel.hidden) {
+      trigger.setAttribute('aria-expanded', 'false');
+      return;
+    }
+    panel.hidden = true;
+    trigger.setAttribute('aria-expanded', 'false');
+    if (typeof opts.onClose === 'function') {
+      opts.onClose();
+    }
+    if (closeOpts && closeOpts.restoreFocus && typeof trigger.focus === 'function') {
+      trigger.focus();
+    }
+  }
+
+  function open() {
+    panel.hidden = false;
+    trigger.setAttribute('aria-expanded', 'true');
+    if (typeof opts.onOpen === 'function') {
+      opts.onOpen();
+    }
+  }
+
+  function toggle() {
+    if (isOpen()) {
+      close({ restoreFocus: false });
+    } else {
+      open();
+    }
+  }
+
+  trigger.addEventListener('click', function (e) {
+    e.stopPropagation();
+    toggle();
+  });
+
+  document.addEventListener('click', function (e) {
+    if (panel.hidden) return;
+    if (!trigger.contains(e.target) && !panel.contains(e.target)) {
+      close({ restoreFocus: false });
+    }
+  });
+
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && !panel.hidden) {
+      e.preventDefault();
+      close({ restoreFocus: true });
+    }
+  });
+
+  return { open: open, close: close, toggle: toggle, isOpen: isOpen };
+}
+
+function initAccessibleTablists(root) {
+  const scope = root || document;
+  scope.querySelectorAll('[role="tablist"]').forEach(function (tablist) {
+    if (tablist.dataset.fdTablistInit === 'true') return;
+    tablist.dataset.fdTablistInit = 'true';
+
+    const tabs = Array.from(tablist.querySelectorAll('[role="tab"]'));
+    if (!tabs.length) return;
+
+    function resolvePanelId(tab) {
+      const existing = tab.getAttribute('aria-controls');
+      if (existing) return existing;
+      const key = tab.dataset.tab;
+      if (!key) return '';
+      const candidates = ['panel-' + key, 'intake-panel-' + key];
+      for (let i = 0; i < candidates.length; i++) {
+        if (document.getElementById(candidates[i])) {
+          tab.setAttribute('aria-controls', candidates[i]);
+          return candidates[i];
+        }
+      }
+      return '';
+    }
+
+    tabs.forEach(resolvePanelId);
+
+    function syncTablistState(activeTab, syncPanels) {
+      tabs.forEach(function (t) {
+        const isActive = t === activeTab;
+        t.setAttribute('aria-selected', String(isActive));
+        t.setAttribute('tabindex', isActive ? '0' : '-1');
+        if (syncPanels) {
+          const panelId = t.getAttribute('aria-controls');
+          const panelEl = panelId ? document.getElementById(panelId) : null;
+          if (panelEl) {
+            panelEl.hidden = !isActive;
+          }
+        }
+      });
+    }
+
+    const initialTab = tabs.find(function (t) { return t.getAttribute('aria-selected') === 'true'; }) || tabs[0];
+    syncTablistState(initialTab, false);
+
+    tabs.forEach(function (tab, idx) {
+      tab.addEventListener('click', function () {
+        syncTablistState(tab, true);
+      });
+
+      tab.addEventListener('keydown', function (e) {
+        let nextIdx = -1;
+        if (e.key === 'ArrowRight') {
+          nextIdx = (idx + 1) % tabs.length;
+        } else if (e.key === 'ArrowLeft') {
+          nextIdx = (idx - 1 + tabs.length) % tabs.length;
+        } else if (e.key === 'Home') {
+          nextIdx = 0;
+        } else if (e.key === 'End') {
+          nextIdx = tabs.length - 1;
+        } else {
+          return;
+        }
+
+        e.preventDefault();
+        const targetTab = tabs[nextIdx];
+        syncTablistState(targetTab, false);
+        targetTab.focus();
+        targetTab.click();
+      });
+    });
+  });
+}
 if (typeof window !== 'undefined' && window) {
   window.getActiveTenantId = getActiveTenantId;
   window.setActiveTenantId = setActiveTenantId;
