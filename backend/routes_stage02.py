@@ -124,11 +124,38 @@ MIME_MAP = {
 }
 
 
-def _svg_brand_palette(entity: str) -> Dict[str, str]:
-    """Return SVG colors and display label driven by backend/branding.py per avenue."""
+def _request_tenant_slug(self: Any) -> Optional[str]:
+    headers = getattr(self, "headers", None)
+    if headers is None:
+        return None
+    raw = headers.get("X-Tenant-Slug") or headers.get("x-tenant-slug") or ""
+    slug = str(raw).strip().lower()
+    return slug or None
+
+
+def _hex_to_scad_rgba(hex_color: str, alpha: float = 0.9) -> str:
+    """Convert a #RRGGBB hex string into an OpenSCAD [r, g, b, alpha] vector."""
+    raw = str(hex_color or "").strip().lstrip("#")
+    if len(raw) != 6:
+        raw = "38BDF8"
     try:
-        brand = branding.load_brand(entity)
+        r = round(int(raw[0:2], 16) / 255.0, 2)
+        g = round(int(raw[2:4], 16) / 255.0, 2)
+        b = round(int(raw[4:6], 16) / 255.0, 2)
     except ValueError:
+        r, g, b = 0.22, 0.74, 0.97
+    return f"[{r}, {g}, {b}, {round(float(alpha), 2)}]"
+
+
+def _svg_brand_palette(entity: str, tenant_slug: Optional[str] = None) -> Dict[str, str]:
+    """Return SVG/CAD colors and display label driven by backend/branding.py per avenue or tenant."""
+    try:
+        brand = branding.load_brand(
+            entity,
+            white_label=bool(tenant_slug),
+            tenant_slug=tenant_slug,
+        )
+    except (ValueError, LookupError):
         brand = branding.load_brand("it_whitelabel", white_label=True)
     return {
         "label": brand["display_name"].upper(),
@@ -162,8 +189,13 @@ def _build_jewelry_tree_scad(
     trunk_top_width_mm: float = 14,
     earring_hole_d_mm: float = 2.6,
     geometry_section_label: str = "Geometry Parameters",
+    brand_palette: Optional[Dict[str, str]] = None,
 ) -> str:
     """Build parametric OpenSCAD source for the interlocking jewelry tree stand."""
+    pal = brand_palette or _svg_brand_palette("it_whitelabel")
+    scad_primary = _hex_to_scad_rgba(pal.get("primary", "#38BDF8"), 0.9)
+    scad_accent = _hex_to_scad_rgba(pal.get("accent", "#64748B"), 0.9)
+    scad_muted = _hex_to_scad_rgba(pal.get("muted", "#94A3B8"), 0.9)
     header_block = "\n".join(f"// {line}" for line in header_lines)
     earring_block = ""
     if include_earring_holes:
@@ -267,11 +299,11 @@ difference() {{
 }}
 
 if (render_mode == "3d_assembly") {{
-color([0.0, 0.95, 1.0, 0.9]) ring_dish_base();
-color([0.82, 0.19, 0.94, 0.9])
+color({scad_primary}) ring_dish_base();
+color({scad_accent})
     translate([0, -stock_thickness_mm / 2, base_thickness_mm])
         rotate([90, 0, 0]) linear_extrude(stock_thickness_mm) trunk_half_2d(false);
-color([0.49, 0.83, 0.99, 0.9])
+color({scad_muted})
     translate([stock_thickness_mm / 2, 0, base_thickness_mm])
         rotate([90, 0, 90]) linear_extrude(stock_thickness_mm) trunk_half_2d(true);
 }} else {{
@@ -473,13 +505,18 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
             return True
         slug = mid
         entity = state.get("entity", "SpatialOps")
+        tenant_slug = _request_tenant_slug(self)
         try:
-            entity_key = branding.resolve_entity_key(entity)
-            brand = branding.load_brand(entity_key)
-        except ValueError as exc:
+            if tenant_slug:
+                entity_key = "it_whitelabel"
+                brand = branding.load_brand(entity_key, white_label=True, tenant_slug=tenant_slug)
+            else:
+                entity_key = branding.resolve_entity_key(entity)
+                brand = branding.load_brand(entity_key)
+        except (ValueError, LookupError) as exc:
             self._send_json(422, {"status": "ERROR", "error": "invalid_brand", "detail": str(exc)})
             return True
-        is_whitelabel = entity_key == "it_whitelabel"
+        is_whitelabel = (entity_key == "it_whitelabel") or bool(tenant_slug)
         display_name = brand["display_name"]
         nick = state.get("nickname") or mid
         brief = state.get("intake_summary") or nick
@@ -625,7 +662,7 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 self._send_json(400, {"error": "invalid_path"})
                 return True
             brief_l = f"{brief} {nick}".lower()
-            pal = _svg_brand_palette(entity_key)
+            pal = _svg_brand_palette(entity_key, tenant_slug=tenant_slug)
             esc_nick = _svg_esc(display_nick)
             esc_mid = _svg_esc(mid)
             esc_brand = _svg_esc(pal["label"])
@@ -731,13 +768,18 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
             return True
         slug = mid
         entity = state.get("entity", "SpatialOps")
+        tenant_slug = _request_tenant_slug(self)
         try:
-            entity_key = branding.resolve_entity_key(entity)
-            brand = branding.load_brand(entity_key)
-        except ValueError as exc:
+            if tenant_slug:
+                entity_key = "it_whitelabel"
+                brand = branding.load_brand(entity_key, white_label=True, tenant_slug=tenant_slug)
+            else:
+                entity_key = branding.resolve_entity_key(entity)
+                brand = branding.load_brand(entity_key)
+        except (ValueError, LookupError) as exc:
             self._send_json(422, {"status": "ERROR", "error": "invalid_brand", "detail": str(exc)})
             return True
-        is_whitelabel = entity_key == "it_whitelabel"
+        is_whitelabel = (entity_key == "it_whitelabel") or bool(tenant_slug)
         display_name = brand["display_name"]
         nick = state.get("nickname") or mid
         brief = state.get("intake_summary") or nick
@@ -808,7 +850,7 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
         rev_params: Dict[str, Any] = {}
         preserved_geometry = False
 
-        pal = _svg_brand_palette(entity_key)
+        pal = _svg_brand_palette(entity_key, tenant_slug=tenant_slug)
         esc_nick = _svg_esc(display_nick)
         esc_mid = _svg_esc(mid)
         esc_brand = _svg_esc(pal["label"])
@@ -840,6 +882,7 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 include_earring_holes=False,
                 include_2d_base_cutout=False,
                 geometry_section_label="Revised Geometry Parameters",
+                brand_palette=pal,
             )
             svg_src = _build_jewelry_tree_svg(
                 pal,
