@@ -198,11 +198,13 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
             entity_val = "SpatialOps"
         if not db.require_avenue_access(self, entity_val):
             return True
-        matter_tenant_id = (
-            (str(sanitized_body.get("tenant_id") or "").strip() or None)
-            if principal.is_admin()
-            else principal.tenant_id
-        )
+        if principal.is_admin():
+            matter_tenant_id = str(sanitized_body.get("tenant_id") or "").strip()
+            if not matter_tenant_id and hasattr(self, "headers") and self.headers is not None:
+                matter_tenant_id = str(self.headers.get("X-Tenant-Id") or "").strip()
+            matter_tenant_id = matter_tenant_id or None
+        else:
+            matter_tenant_id = principal.tenant_id
         raw_stage = sanitized_body.get("selectedStage")
         selected_stage = str(raw_stage).strip() if raw_stage is not None and str(raw_stage).strip() else "00"
         ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(

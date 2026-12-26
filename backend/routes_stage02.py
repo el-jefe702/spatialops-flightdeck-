@@ -24,13 +24,13 @@ import job_runner
 import ollama_helpers
 from routes_get import MIME_MAP
 import stage_guards
+from routes_get import MIME_MAP
 from doc_helpers import (
     safe_slug_filename, list_matter_files,
     strip_forbidden_markers, parse_discovery,
     fallback_discovery_questions, validate_matter_id, validate_revision,
     is_blocked_db_file,
 )
-from routes_get import MIME_MAP
 
 STATE_LOCK = db.STATE_LOCK
 ALLOWED_SAVE_EXTS = {

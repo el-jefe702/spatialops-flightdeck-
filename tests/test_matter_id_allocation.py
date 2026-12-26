@@ -75,6 +75,16 @@ def test_concurrent_post_matters_allocate_unique_monotonic_ids(
     monkeypatch.delenv("FLIGHTDECK_API_TOKEN", raising=False)
     fixed_ts = "2026-12-26T12:00:00Z"
     monkeypatch.setattr(db, "utc_now", lambda: fixed_ts)
+    db.upsert_subscription(
+        tenant_id="default",
+        plan_id="fieldit_pro",
+        status="active",
+        seat_count=5,
+        active_seats=1,
+        current_period_start="2026-12-01T00:00:00Z",
+        current_period_end="2027-01-01T00:00:00Z",
+        provisioned=True,
+    )
 
     worker_count = 6
     barrier = threading.Barrier(worker_count, timeout=5.0)
