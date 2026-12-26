@@ -627,6 +627,10 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
                     "entity": branding.resolve_entity_key(str(state.get("entity", "SpatialOps"))),
                     "qdrant_firewall": "ALLOWED",
                 }
+                if state.get("client_name"):
+                    two_tier_manifest["client_name"] = state["client_name"]
+                if state.get("client_denylist"):
+                    two_tier_manifest["client_denylist"] = state["client_denylist"]
                 fut_two_tier = pool.submit(integrations.push_two_tier, two_tier_manifest, two_tier_docs, state)
 
             drive_result = fut_drive.result()
