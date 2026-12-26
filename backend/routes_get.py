@@ -10,21 +10,20 @@ import json
 import os
 import re
 import urllib.parse
-import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
 
 import branding
 import db
+import doc_helpers
 import health_diagnostics
 import job_runner
-import ollama_helpers
 import recursive_self_improve as rsi
 import stage_guards
 from whitelabel import routes as routes_branding
 from doc_helpers import (
-    safe_slug, list_matter_files, list_typst_templates,
+    safe_slug, list_typst_templates,
     validate_matter_id, safe_join,
-    is_blocked_db_file, matches_matter_root_file, sanitize_content_disposition_filename,
+    is_blocked_db_file, sanitize_content_disposition_filename,
 )
 
 STATE_LOCK = db.STATE_LOCK
@@ -41,7 +40,6 @@ _SVG_FORBIDDEN_RE = re.compile(
     r"|(?:javascript|vbscript)\s*:",
     re.IGNORECASE,
 )
-EDITABLE_EXTS = {".md", ".csv", ".scad", ".svg", ".txt", ".json", ".typ", ".py", ".xml", ".yaml", ".yml"}
 MIME_MAP = {
     ".pdf": "application/pdf",
     ".svg": "image/svg+xml",
@@ -93,13 +91,21 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         db_ok = False
         db_detail = "ok"
         try:
-            with db.get_conn() as conn:
-                rows = conn.execute("PRAGMA quick_check;").fetchall()
-            results = [str(r[0]).strip().lower() for r in rows] if rows else []
-            if results == ["ok"]:
-                db_ok = True
+            if db.is_postgres_enabled():
+                with db.pg_transaction() as conn:
+                    row = conn.execute("SELECT 1 AS ok").fetchone()
+                if row and int(row["ok"]) == 1:
+                    db_ok = True
+                else:
+                    db_detail = "empty postgres health check result"
             else:
-                db_detail = "; ".join(str(r[0]) for r in rows) if rows else "empty quick_check result"
+                with db.get_conn() as conn:
+                    rows = conn.execute("PRAGMA quick_check;").fetchall()
+                results = [str(r[0]).strip().lower() for r in rows] if rows else []
+                if results == ["ok"]:
+                    db_ok = True
+                else:
+                    db_detail = "; ".join(str(r[0]) for r in rows) if rows else "empty quick_check result"
         except Exception as exc:
             db_detail = str(exc)
 
@@ -107,7 +113,8 @@ def handle_get(self: Any, send_body: bool = True) -> None:
             **telemetry,
             "status": "ok" if db_ok else "degraded",
             "service": "spatialops-flightdeck-api",
-            "storage": "sqlite-wal",
+            "storage": db.storage_backend_name(),
+            "object_storage": "s3" if doc_helpers.is_s3_enabled() else "local",
             "db_status": "ok" if db_ok else "error",
             "db_ok": db_ok,
             "rsi_generation": status.get("generation", 0),
@@ -153,8 +160,12 @@ def handle_get(self: Any, send_body: bool = True) -> None:
     if path == "/api/esp32/hud":
         if not db.require_admin(self, send_body=send_body):
             return
-        with STATE_LOCK:
-            state = db.get_state(matter_id)
+        try:
+            with STATE_LOCK:
+                state = db.get_state(matter_id)
+        except LookupError:
+            self._send_json(404, {"error": "matter_not_found", "matter_id": matter_id}, send_body=send_body)
+            return
         status = rsi.get_rsi_summary()
         gates = state.get("gates") or {}
         self._send_json(
@@ -265,14 +276,22 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         ok_access, scoped_mid = db.check_matter_access(self, matter_id, send_body=send_body)
         if not ok_access:
             return
-        with STATE_LOCK:
-            state = db.get_state(scoped_mid)
+        try:
+            with STATE_LOCK:
+                state = db.get_state(scoped_mid)
+        except LookupError:
+            self._send_json(404, {"error": "matter_not_found", "matter_id": scoped_mid}, send_body=send_body)
+            return
         self._send_json(200, state, send_body=send_body)
         return
 
     if path == "/api/stage03m1/quote":
-        with STATE_LOCK:
-            state = db.get_state(matter_id)
+        try:
+            with STATE_LOCK:
+                state = db.get_state(matter_id)
+        except LookupError:
+            self._send_json(404, {"error": "matter_not_found", "matter_id": matter_id}, send_body=send_body)
+            return
         self._send_json(
             200,
             {
@@ -348,19 +367,30 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         ok_access, scoped_mid = db.check_matter_access(self, matter_id, send_body=send_body)
         if not ok_access:
             return
-        with STATE_LOCK:
-            state = db.get_state(scoped_mid)
+        try:
+            with STATE_LOCK:
+                state = db.get_state(scoped_mid)
+        except LookupError:
+            self._send_json(404, {"error": "matter_not_found", "matter_id": scoped_mid}, send_body=send_body)
+            return
         try:
             mid = validate_matter_id(state["matter_id"])
         except ValueError:
             self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))}, send_body=send_body)
             return
+        prefix = doc_helpers.matter_prefix(mid)
         self._send_json(
             200,
             {
+                "tenant_id": db.get_current_tenant_id(),
                 "matter_id": mid,
-                "host_folder": f"data/{safe_slug(mid)}",
-                "files": list_matter_files(mid),
+                "host_folder": (
+                    f"s3://{doc_helpers.s3_bucket()}/{prefix}"
+                    if doc_helpers.is_s3_enabled()
+                    else f"data/{safe_slug(mid)}"
+                ),
+                "storage_prefix": prefix,
+                "files": doc_helpers.list_matter_objects(mid),
             },
             send_body=send_body,
         )
@@ -370,8 +400,12 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         ok_access, scoped_mid = db.check_matter_access(self, matter_id, send_body=send_body)
         if not ok_access:
             return
-        with STATE_LOCK:
-            state = db.get_state(scoped_mid)
+        try:
+            with STATE_LOCK:
+                state = db.get_state(scoped_mid)
+        except LookupError:
+            self._send_json(404, {"error": "matter_not_found", "matter_id": scoped_mid}, send_body=send_body)
+            return
         try:
             mid = validate_matter_id(state["matter_id"])
         except ValueError:
@@ -393,35 +427,21 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         if is_blocked_db_file(req_name):
             self._send_json(403, {"error": "forbidden_file_type", "name": req_name}, send_body=send_body)
             return
-        fpath = ""
         try:
-            mdir = safe_join(db.DATA_DIR, safe_slug(mid))
-            cand_ws = safe_join(mdir, req_name)
-            if os.path.isfile(cand_ws):
-                fpath = cand_ws
+            raw = doc_helpers.get_matter_bytes(mid, req_name)
         except ValueError:
-            fpath = ""
-        if not fpath and matches_matter_root_file(req_name, mid):
-            try:
-                cand_root = safe_join(db.DATA_DIR, req_name)
-                if os.path.isfile(cand_root):
-                    fpath = cand_root
-            except ValueError:
-                fpath = ""
-        if not fpath:
+            raw = None
+        if raw is None:
             self._send_json(404, {"error": "file not found", "name": req_name}, send_body=send_body)
             return
         if qs.get("raw", ["0"])[0] == "1":
-            with open(fpath, "r", encoding="utf-8", errors="replace") as rf:
-                text = rf.read()
+            text = raw.decode("utf-8", errors="replace")
             self._send_json(
                 200,
-                {"name": req_name, "content": text, "bytes": os.path.getsize(fpath)},
+                {"name": req_name, "content": text, "bytes": len(raw)},
                 send_body=send_body,
             )
             return
-        with open(fpath, "rb") as bf:
-            raw = bf.read()
         ext = os.path.splitext(req_name)[1].lower()
         ctype = MIME_MAP.get(ext, "application/octet-stream")
         safe_inline_exts = {".pdf", ".png", ".jpg", ".jpeg", ".webp", ".svg", ".txt", ".md", ".csv", ".json"}
@@ -452,56 +472,46 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         ok_access, scoped_mid = db.check_matter_access(self, matter_id, send_body=send_body)
         if not ok_access:
             return
-        with STATE_LOCK:
-            state = db.get_state(scoped_mid)
-            try:
-                mid = validate_matter_id(state["matter_id"])
-            except ValueError:
-                self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))}, send_body=send_body)
-                return
-            ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
-                "GET /api/stage05/bundle", state, matter_id=mid
-            )
-            if not ok_guard:
-                self._send_json(guard_code, guard_err, send_body=send_body)
-                return
+        try:
+            with STATE_LOCK:
+                state = db.get_state(scoped_mid)
+                try:
+                    mid = validate_matter_id(state["matter_id"])
+                except ValueError:
+                    self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))}, send_body=send_body)
+                    return
+                ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
+                    "GET /api/stage05/bundle", state, matter_id=mid
+                )
+                if not ok_guard:
+                    self._send_json(guard_code, guard_err, send_body=send_body)
+                    return
+        except LookupError:
+            self._send_json(404, {"error": "matter_not_found", "matter_id": scoped_mid}, send_body=send_body)
+            return
         slug = safe_slug(mid)
         rev = str(state.get("revision") or "v1.1")
         buf = io.BytesIO()
         included = []
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-            try:
-                mdir = safe_join(db.DATA_DIR, slug)
-            except ValueError:
-                mdir = ""
-            if mdir and os.path.isdir(mdir):
-                for fname in sorted(os.listdir(mdir)):
-                    if is_blocked_db_file(fname):
-                        continue
-                    try:
-                        fpath = safe_join(mdir, fname)
-                    except ValueError:
-                        continue
-                    if os.path.isfile(fpath):
-                        arc = f"deliverables/{fname}"
-                        zf.write(fpath, arcname=arc)
-                        included.append(arc)
-            if os.path.exists(db.DATA_DIR):
-                for fname in sorted(os.listdir(db.DATA_DIR)):
-                    if not matches_matter_root_file(fname, mid):
-                        continue
-                    try:
-                        fpath = safe_join(db.DATA_DIR, fname)
-                    except ValueError:
-                        continue
-                    if not os.path.isfile(fpath):
-                        continue
-                    zf.write(fpath, arcname=fname)
-                    included.append(fname)
+            for item in doc_helpers.list_matter_objects(mid):
+                fname = str(item.get("name") or "")
+                if not fname or is_blocked_db_file(fname):
+                    continue
+                try:
+                    data = doc_helpers.get_matter_bytes(mid, fname)
+                except ValueError:
+                    continue
+                if data is None:
+                    continue
+                arc = fname if item.get("scope") == "root" else f"deliverables/{fname}"
+                zf.writestr(arc, data)
+                included.append(arc)
             zf.writestr(
                 "release_bundle_manifest.json",
                 json.dumps(
                     {
+                        "tenant_id": db.get_current_tenant_id(),
                         "matter_id": mid,
                         "nickname": state.get("nickname", ""),
                         "revision": rev,
@@ -535,11 +545,6 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         return
 
     self._send_json(404, {"error": "not_found", "path": path}, send_body=send_body)
-
-_ollama_generate = staticmethod(ollama_helpers._ollama_generate)
-_generate_nickname = staticmethod(ollama_helpers._generate_nickname)
-_estimate_entity_quote = staticmethod(ollama_helpers._estimate_entity_quote)
-
 
 def _is_whitelabel_env_enabled() -> bool:
     """Return True if global white-label mode is enabled via env."""
