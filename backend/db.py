@@ -268,6 +268,11 @@ def init_db() -> None:
                     FOREIGN KEY (matter_id) REFERENCES matters(matter_id) ON DELETE CASCADE
                 );
 
+                CREATE TABLE IF NOT EXISTS matter_sequences (
+                    date_prefix TEXT PRIMARY KEY,
+                    last_seq INTEGER NOT NULL
+                );
+
                 CREATE TABLE IF NOT EXISTS tenant_api_keys (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     key_hash TEXT NOT NULL UNIQUE,
@@ -465,6 +470,20 @@ def init_db() -> None:
         _INITIALIZED_PATHS.add(db_key)
 
 
+def _advance_matter_sequence(conn: sqlite3.Connection, matter_id: str) -> None:
+    date_prefix = matter_id[4:12]
+    seq_num = int(matter_id[13:16])
+    conn.execute(
+        """
+        INSERT INTO matter_sequences (date_prefix, last_seq)
+        VALUES (?, ?)
+        ON CONFLICT(date_prefix) DO UPDATE SET
+            last_seq = MAX(matter_sequences.last_seq, excluded.last_seq)
+        """,
+        (date_prefix, seq_num),
+    )
+
+
 def seed_matter(
     conn: sqlite3.Connection,
     matter_id: str,
@@ -480,7 +499,7 @@ def seed_matter(
     defs = entity_defaults(entity)
     conn.execute(
         """
-        INSERT OR IGNORE INTO matters (
+        INSERT INTO matters (
             matter_id, revision, entity, tenant_id, isolated, selected_stage, frozen_release,
             pricing_tier, full_value_usd, overhead_floor_usd, quote_usd, quote_breakdown,
             webhook_queue_count, idempotency_locked,
@@ -502,6 +521,7 @@ def seed_matter(
             now,
         ),
     )
+    _advance_matter_sequence(conn, matter_id)
     for stage_code, verdict in DEFAULT_GATES.items():
         conn.execute(
             "INSERT OR IGNORE INTO stage_gates (matter_id, stage_code, verdict, updated_at) VALUES (?, ?, ?, ?)",
@@ -721,7 +741,7 @@ def list_matters(
 
 
 def create_matter(
-    matter_id: str,
+    matter_id: Optional[str] = None,
     entity: str = "SpatialOps",
     isolated: bool = True,
     selected_stage: str = "00",
@@ -729,23 +749,50 @@ def create_matter(
     intake_summary: str = "",
     tenant_id: str = "",
 ) -> Dict[str, Any]:
-    mid = validate_matter_id(matter_id)
+    validated_mid = validate_matter_id(matter_id) if matter_id is not None else None
     _ensure_initialized()
     now = utc_now()
-    with get_conn() as conn:
-        conn.execute("BEGIN IMMEDIATE")
-        seed_matter(
-            conn,
-            mid,
-            entity,
-            isolated,
-            now,
-            selected_stage=selected_stage,
-            nickname=nickname,
-            intake_summary=intake_summary,
-            tenant_id=tenant_id,
-        )
-        return _read_state(conn, mid)
+    try:
+        with get_conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if validated_mid is None:
+                date_prefix = now[:10].replace("-", "")
+                seq_row = conn.execute(
+                    "SELECT last_seq FROM matter_sequences WHERE date_prefix = ?",
+                    (date_prefix,),
+                ).fetchone()
+                last_seq = int(seq_row["last_seq"]) if seq_row else 0
+                max_existing = 0
+                for row in conn.execute(
+                    "SELECT matter_id FROM matters WHERE matter_id LIKE ?",
+                    (f"MAT-{date_prefix}-%",),
+                ).fetchall():
+                    existing_id = row["matter_id"]
+                    if CANONICAL_MATTER_ID_RE.fullmatch(existing_id):
+                        suffix = int(existing_id[13:16])
+                        if suffix > max_existing:
+                            max_existing = suffix
+                next_seq = max(last_seq, max_existing) + 1
+                if next_seq > 999:
+                    raise OverflowError("matter_sequence_exhausted")
+                allocated_mid = f"MAT-{date_prefix}-{next_seq:03d}"
+            else:
+                allocated_mid = validated_mid
+
+            seed_matter(
+                conn,
+                allocated_mid,
+                entity,
+                isolated,
+                now,
+                selected_stage=selected_stage,
+                nickname=nickname,
+                intake_summary=intake_summary,
+                tenant_id=tenant_id,
+            )
+            return _read_state(conn, allocated_mid)
+    except sqlite3.IntegrityError as exc:
+        raise FileExistsError("matter_already_exists") from exc
 
 
 def delete_matter(matter_id: str) -> Dict[str, Any]:
