@@ -24,10 +24,10 @@ def test_cockpit_widens_inspector_drawer_and_tightens_tabs() -> None:
 
 def test_stage03_full_override_width_and_gmail_preview_wrapping() -> None:
     stages_js = (ASSETS_DIR / "flightdeck-stages.js").read_text(encoding="utf-8")
-    assert 'id="fd-in-full-override"' in stages_js
-    assert "w-32 min-w-[8rem]" in stages_js
+    assert "fd-line-items-tbody" in stages_js
 
     stage03_html = (DASHBOARD_DIR / "stage_03_rev_invoicer_mode_1_mode_2" / "code.html").read_text(encoding="utf-8")
+    assert 'id="fd-line-items-table"' in stage03_html
     assert 'id="gmail-draft-preview"' in stage03_html
     assert "whitespace-pre-wrap break-words" in stage03_html
 

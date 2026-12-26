@@ -1,0 +1,296 @@
+"""Centralized declarative stage-gate preconditions for SpatialOps FlightDeck API routes."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, Callable, Dict, Optional, Tuple
+
+PRE_QUOTE_STAGES = frozenset({"00", "01", "01b", "03-m1"})
+APPROVED_QUOTE_VERDICTS = frozenset({"APPROVED", "PILOT_ZERO"})
+UNTRUSTED_BYPASS_KEYS = frozenset({"pilot_zero", "bypass_quote_brake", "skip_quote_brake", "force"})
+STAGE02_OUTPUT_VERDICTS = frozenset({"FILES_PRODUCED", "PASS", "COMPLETE"})
+
+
+def strip_untrusted_bypass_keys(body: Any) -> Dict[str, Any]:
+    """Return a shallow copy of a request body with all client-supplied bypass keys removed."""
+    if not isinstance(body, dict):
+        return {}
+    return {k: v for k, v in body.items() if k not in UNTRUSTED_BYPASS_KEYS}
+
+
+def format_committed_verdict(revision: str) -> str:
+    """Derive the Stage 04 committed gate verdict from a matter revision (e.g. v1.2 -> COMMITTED_V1_2)."""
+    clean = str(revision or "v1.1").strip().upper().replace(".", "_")
+    return f"COMMITTED_{clean}"
+
+
+def _is_stage02_output_ready(verdict: str) -> bool:
+    v = str(verdict or "").strip()
+    return v in STAGE02_OUTPUT_VERDICTS or v.startswith("REVISED_")
+
+
+def _is_stage02c_pass(verdict: str) -> bool:
+    return str(verdict or "").strip() == "PASS"
+
+
+def _is_stage04_committed(verdict: str) -> bool:
+    return str(verdict or "").strip().startswith("COMMITTED_")
+
+
+@dataclass(frozen=True)
+class PredecessorCheck:
+    gate: str
+    required_description: str
+    predicate: Callable[[str], bool]
+
+
+PREDECESSOR_CHECKS: Dict[str, PredecessorCheck] = {
+    "02": PredecessorCheck(
+        gate="02",
+        required_description="Stage 02 output (FILES_PRODUCED or REVISED_*)",
+        predicate=_is_stage02_output_ready,
+    ),
+    "02c": PredecessorCheck(
+        gate="02c",
+        required_description="PASS",
+        predicate=_is_stage02c_pass,
+    ),
+    "04": PredecessorCheck(
+        gate="04",
+        required_description="COMMITTED_*",
+        predicate=_is_stage04_committed,
+    ),
+}
+
+STAGE_TARGET_PREDECESSORS: Dict[str, Tuple[str, ...]] = {
+    "02c": ("02",),
+    "03-m2": ("02c",),
+    "04": ("02c",),
+    "05": ("04",),
+}
+
+
+@dataclass(frozen=True)
+class RoutePrecondition:
+    route_key: str
+    stage_label: str
+    pre_quote_only: bool = False
+    block_frozen: bool = True
+    require_quote: bool = False
+    require_quote_when_post_quote: bool = False
+    required_predecessors: Tuple[str, ...] = ()
+    check_target_stage_predecessors: bool = False
+
+
+# Declarative precondition table covering all ten backend stage routes.
+STAGE_ROUTE_PRECONDITIONS: Dict[str, RoutePrecondition] = {
+    "POST /api/matters": RoutePrecondition(
+        route_key="POST /api/matters",
+        stage_label="00",
+        pre_quote_only=True,
+        block_frozen=False,
+        require_quote=False,
+    ),
+    "POST /api/state": RoutePrecondition(
+        route_key="POST /api/state",
+        stage_label="state",
+        block_frozen=True,
+        require_quote_when_post_quote=True,
+    ),
+    "POST /api/matters/<id>/reinject": RoutePrecondition(
+        route_key="POST /api/matters/<id>/reinject",
+        stage_label="reinject",
+        block_frozen=True,
+        require_quote=True,
+        check_target_stage_predecessors=True,
+    ),
+    "POST /api/stage02/generate": RoutePrecondition(
+        route_key="POST /api/stage02/generate",
+        stage_label="02",
+        block_frozen=True,
+        require_quote=True,
+    ),
+    "POST /api/stage02/revise": RoutePrecondition(
+        route_key="POST /api/stage02/revise",
+        stage_label="02",
+        block_frozen=True,
+        require_quote=True,
+    ),
+    "POST /api/stage02/save": RoutePrecondition(
+        route_key="POST /api/stage02/save",
+        stage_label="02",
+        block_frozen=True,
+        require_quote=True,
+    ),
+    "POST /api/stage02c/compile": RoutePrecondition(
+        route_key="POST /api/stage02c/compile",
+        stage_label="02c",
+        block_frozen=True,
+        require_quote=True,
+        required_predecessors=("02",),
+    ),
+    "POST /api/stage03m2/invoice": RoutePrecondition(
+        route_key="POST /api/stage03m2/invoice",
+        stage_label="03-m2",
+        block_frozen=True,
+        require_quote=True,
+        required_predecessors=("02c",),
+    ),
+    "POST /api/stage04/commit": RoutePrecondition(
+        route_key="POST /api/stage04/commit",
+        stage_label="04",
+        block_frozen=True,
+        require_quote=True,
+        required_predecessors=("02c",),
+    ),
+    "GET /api/stage05/bundle": RoutePrecondition(
+        route_key="GET /api/stage05/bundle",
+        stage_label="05",
+        block_frozen=False,
+        require_quote=True,
+        required_predecessors=("04",),
+    ),
+}
+
+
+def check_route_preconditions(
+    route_key: str,
+    state: Optional[Dict[str, Any]],
+    *,
+    matter_id: str = "",
+    target_stage: Optional[str] = None,
+    incoming_gates: Optional[Dict[str, Any]] = None,
+) -> Tuple[bool, int, Dict[str, Any]]:
+    """Evaluate declarative stage-gate preconditions for a route.
+
+    Returns ``(ok, http_status, error_payload)``. When ``ok`` is True, ``http_status`` is 200
+    and ``error_payload`` is empty. Every rejection includes ``error``, ``message``,
+    ``matter_id``, and blocking gate state.
+    """
+    spec = STAGE_ROUTE_PRECONDITIONS[route_key]
+    current_state = state if isinstance(state, dict) else {}
+    gates = dict(current_state.get("gates") or {})
+    mid = str(matter_id or current_state.get("matter_id") or "").strip()
+
+    # 1. Pre-quote-only check (POST /api/matters)
+    if spec.pre_quote_only:
+        stg = str(target_stage if target_stage is not None else "00").strip() or "00"
+        if stg not in PRE_QUOTE_STAGES:
+            return (
+                False,
+                422,
+                {
+                    "error": "INVALID_INITIAL_STAGE",
+                    "message": (
+                        f"New matters must start in a pre-quote stage ({', '.join(sorted(PRE_QUOTE_STAGES))}); "
+                        f"cannot initialize at Stage {stg}."
+                    ),
+                    "matter_id": mid,
+                    "selectedStage": stg,
+                    "allowed_stages": sorted(PRE_QUOTE_STAGES),
+                    "blocking_gate": {
+                        "stage": "03-m1",
+                        "verdict": "UNAPPROVED",
+                        "required": sorted(APPROVED_QUOTE_VERDICTS),
+                    },
+                },
+            )
+        return True, 200, {}
+
+    # 2. Frozen / FAILED_HARD mutation guard
+    if spec.block_frozen:
+        is_frozen = bool(current_state.get("frozenRelease"))
+        gate_02 = str(gates.get("02") or "").strip()
+        if is_frozen or gate_02 == "FAILED_HARD":
+            reason_parts = []
+            if is_frozen:
+                reason_parts.append("frozenRelease=true")
+            if gate_02 == "FAILED_HARD":
+                reason_parts.append("gate 02=FAILED_HARD")
+            return (
+                False,
+                409,
+                {
+                    "error": "MATTER_FROZEN",
+                    "message": (
+                        f"Matter {mid} is frozen ({', '.join(reason_parts)}) and cannot be modified "
+                        f"via {route_key}."
+                    ),
+                    "matter_id": mid,
+                    "frozenRelease": is_frozen,
+                    "blocking_gate": {
+                        "stage": "02",
+                        "verdict": gate_02 or ("FROZEN" if is_frozen else "UNKNOWN"),
+                        "frozenRelease": is_frozen,
+                    },
+                    "gates": gates,
+                },
+            )
+
+    # 3. 03-M1 Commercial Quote Brake check
+    inc_gates = incoming_gates if isinstance(incoming_gates, dict) else {}
+    effective_m1 = str(inc_gates.get("03-m1", gates.get("03-m1", "UNAPPROVED")) or "UNAPPROVED").strip()
+
+    needs_quote = spec.require_quote
+    effective_target = target_stage
+    if not needs_quote and spec.require_quote_when_post_quote:
+        if target_stage is not None and target_stage not in PRE_QUOTE_STAGES:
+            needs_quote = True
+    elif needs_quote and effective_target is None:
+        effective_target = spec.stage_label
+
+    if needs_quote and effective_m1 not in APPROVED_QUOTE_VERDICTS:
+        stage_desc = effective_target or spec.stage_label
+        return (
+            False,
+            409,
+            {
+                "error": "QUOTE_BRAKE_ENGAGED",
+                "message": (
+                    "03-M1 Commercial Quote Gate must be APPROVED (or PILOT_ZERO signed off) "
+                    f"before transitioning to Stage {stage_desc}."
+                ),
+                "matter_id": mid,
+                "target_stage": stage_desc,
+                "current_03_m1": effective_m1,
+                "blocking_gate": {
+                    "stage": "03-m1",
+                    "verdict": effective_m1,
+                    "required": sorted(APPROVED_QUOTE_VERDICTS),
+                },
+                "gates": gates,
+            },
+        )
+
+    # 4. Strict predecessor gate ordering checks
+    preds_to_check = list(spec.required_predecessors)
+    if spec.check_target_stage_predecessors and target_stage:
+        for extra_pred in STAGE_TARGET_PREDECESSORS.get(target_stage, ()):
+            if extra_pred not in preds_to_check:
+                preds_to_check.append(extra_pred)
+
+    for pred_code in preds_to_check:
+        check = PREDECESSOR_CHECKS[pred_code]
+        actual = str(gates.get(pred_code) or "PENDING").strip() or "PENDING"
+        if not check.predicate(actual):
+            stage_desc = target_stage or spec.stage_label
+            return (
+                False,
+                409,
+                {
+                    "error": "STAGE_PRECONDITION_FAILED",
+                    "message": (
+                        f"Predecessor gate {pred_code} must be {check.required_description} "
+                        f"before executing Stage {stage_desc} (current: {actual})."
+                    ),
+                    "matter_id": mid,
+                    "target_stage": stage_desc,
+                    "blocking_gate": {
+                        "stage": pred_code,
+                        "verdict": actual,
+                        "required": check.required_description,
+                    },
+                    "gates": gates,
+                },
+            )
+
+    return True, 200, {}

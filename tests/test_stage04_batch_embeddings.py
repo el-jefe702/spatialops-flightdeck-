@@ -210,6 +210,7 @@ def test_stage04_commit_runs_drive_qdrant_and_two_tier_concurrently(
     db.init_db()
     mid = "MAT-20261225-077"
     db.create_matter(mid, entity="SpatialOps", isolated=False, intake_summary="Precision sensor housing")
+    db.update_state({"matter_id": mid, "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS"}})
 
     barrier = threading.Barrier(3, timeout=2.0)
     ran: List[str] = []
