@@ -52,6 +52,8 @@ def test_single_source_of_truth_for_constants_storage_and_helpers() -> None:
     assert "const LP_STAGE_ROUTES" not in index_html
     assert "function loadLocal" not in index_html
     assert "function saveLocal" not in index_html
+    assert "function getUrlMatterId" not in index_html
+    assert "function buildMatterUrl" not in index_html
     assert "loadLocal(" not in index_html
     assert "saveLocal(" not in index_html
     assert "readRawState()" in index_html
@@ -70,7 +72,7 @@ def test_single_source_of_truth_for_constants_storage_and_helpers() -> None:
             f"Unexpected OVERHEAD_FLOOR in {name}"
         )
     assert "computeTierQuote(" in shell_js
-    assert "computeTierQuote(" in stages_js
+    assert "computeQuoteTotalsClient(" in stages_js
     assert len(re.findall(r"normalizedTier === 'FULL'", core_js)) == 1
     assert len(re.findall(r"\*\s*0\.75\s*\*\s*100", core_js + shell_js + stages_js)) == 1
     assert len(re.findall(r"\*\s*0\.50?\s*\*\s*100", core_js + shell_js + stages_js)) == 1
