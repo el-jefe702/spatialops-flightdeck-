@@ -93,7 +93,7 @@ def _parse_html(path: Path) -> _LandmarkAuditParser:
 
 
 def test_all_dashboard_views_have_skip_link_and_main_landmark() -> None:
-    assert len(STAGE_HTML_FILES) == 8, f"Expected 8 stage views, found {len(STAGE_HTML_FILES)}"
+    assert len(STAGE_HTML_FILES) == 7, f"Expected 7 stage views, found {len(STAGE_HTML_FILES)}"
 
     for html_path in ALL_DASHBOARD_HTML:
         rel = html_path.relative_to(REPO_ROOT)
@@ -256,7 +256,7 @@ class _StageCardAuditParser(HTMLParser):
 
 
 def test_flight_deck_stage_cards_use_native_title_buttons() -> None:
-    flight_deck_html = DASHBOARD_DIR / "spatialops_flight_deck" / "code.html"
+    flight_deck_html = INDEX_HTML
     content = flight_deck_html.read_text(encoding="utf-8")
     parser = _StageCardAuditParser()
     parser.feed(content)
@@ -352,5 +352,66 @@ def test_pre_viewers_soft_wrap_without_horizontal_scroll() -> None:
         class_m = class_attr_re.search(tag)
         classes = set(class_m.group(1).split()) if class_m else set()
         assert "whitespace-pre-wrap" in classes and "break-words" in classes
+
+
+class _LaunchpadToggleAuditParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self._stack: list[str] = []
+        self.iso_btn_attrs: dict[str, str] | None = None
+        self.iso_btn_ancestors: list[str] = []
+        self.iso_btn_icon_attrs: list[dict[str, str]] = []
+        self._inside_iso_btn = False
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        tag_l = tag.lower()
+        attr_map = {k.lower(): (v or "") for k, v in attrs}
+        if tag_l == "button" and attr_map.get("id") == "new-matter-iso-btn":
+            self.iso_btn_attrs = attr_map
+            self.iso_btn_ancestors = list(self._stack)
+            self._inside_iso_btn = True
+        elif self._inside_iso_btn and "material-symbols-outlined" in attr_map.get("class", "").split():
+            self.iso_btn_icon_attrs.append(attr_map)
+        if tag_l not in VOID_TAGS:
+            self._stack.append(tag_l)
+
+    def handle_endtag(self, tag: str) -> None:
+        tag_l = tag.lower()
+        if tag_l == "button" and self._inside_iso_btn:
+            self._inside_iso_btn = False
+        for i in range(len(self._stack) - 1, -1, -1):
+            if self._stack[i] == tag_l:
+                self._stack.pop(i)
+                break
+
+
+def test_launchpad_contrast_shortcut_modifier_and_toggle_semantics() -> None:
+    content = INDEX_HTML.read_text(encoding="utf-8")
+
+    # SC 1.4.3: muted text and placeholders upgraded from #64748B to #94A3B8
+    assert "#64748B" not in content, "index.html must not use low-contrast #64748B tokens"
+    assert "#64748b" not in content, "index.html must not use low-contrast #64748b tokens"
+    assert "placeholder-[#94A3B8]" in content
+    assert "text-[#94A3B8]" in content
+
+    # SC 2.1.4: brief shortcut requires Alt modifier (without Ctrl/Meta), guards contentEditable, and updates footer hint
+    assert "[ALT+N]" in content
+    assert "[N] Focus New Brief" not in content
+    assert "e.target.isContentEditable" in content
+    assert "e.altKey && !e.ctrlKey && !e.metaKey && (e.key === 'n' || e.key === 'N')" in content
+
+    # SC 4.1.2: #new-matter-iso-btn is not nested inside <label>, exposes aria-pressed and aria-labelledby,
+    # hides its decorative icon, and syncs aria-pressed on click
+    parser = _LaunchpadToggleAuditParser()
+    parser.feed(content)
+    assert parser.iso_btn_attrs is not None, "#new-matter-iso-btn not found in index.html"
+    assert "label" not in parser.iso_btn_ancestors, "#new-matter-iso-btn must not be wrapped in a <label>"
+    assert parser.iso_btn_attrs.get("aria-pressed") == "true"
+    labelledby = parser.iso_btn_attrs.get("aria-labelledby", "").split()
+    assert "new-matter-iso-heading" in labelledby
+    assert 'id="new-matter-iso-heading"' in content
+    assert parser.iso_btn_icon_attrs, "Expected decorative icon inside #new-matter-iso-btn"
+    assert all(icon.get("aria-hidden") == "true" for icon in parser.iso_btn_icon_attrs)
+    assert "isoBtn.setAttribute('aria-pressed', String(next));" in content
 
 

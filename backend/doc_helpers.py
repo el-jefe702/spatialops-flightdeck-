@@ -1,12 +1,13 @@
 """Pure file-path, Typst escaping, Markdown/CSV rendering & discovery helpers."""
 from __future__ import annotations
 import csv, datetime as dt, io, json, os, re
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 import db
 
 EDITABLE_EXTS = {".md", ".csv", ".scad", ".svg", ".txt", ".json", ".typ", ".py", ".xml", ".yaml", ".yml"}
 CANONICAL_MATTER_ID_RE = re.compile(r"^MAT-\d{8}-\d{3}$")
-SAFE_REVISION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$")
+SAFE_REVISION_RE = re.compile(r"^v\d+(?:\.\d+)?$")
 BLOCKED_DB_EXTS = {
     ".db",
     ".sqlite",
@@ -57,27 +58,32 @@ def validate_revision(revision: Any) -> str:
 
 
 def ensure_within_data_dir(target_path: str, base_dir: Optional[str] = None) -> str:
-    """Resolve target_path via os.path.realpath and ensure it stays strictly within base_dir (default: db.DATA_DIR)."""
-    root = os.path.realpath(base_dir or db.DATA_DIR)
-    resolved = os.path.realpath(target_path)
-    try:
-        common = os.path.commonpath([root, resolved])
-    except ValueError as exc:
-        raise ValueError("path_outside_data_dir") from exc
-    if common != root or resolved == root:
+    """Resolve target_path via Path.resolve() and ensure it stays strictly within base_dir (default: db.DATA_DIR)."""
+    root = Path(base_dir or db.DATA_DIR).resolve()
+    resolved = Path(target_path).resolve()
+    if resolved == root or not resolved.is_relative_to(root):
         raise ValueError("path_outside_data_dir")
-    return resolved
+    return str(resolved)
 
 
 def safe_join(base_dir: str, *parts: str) -> str:
-    """Join path parts under base_dir and enforce canonical containment via os.path.realpath."""
+    """Join path parts under base_dir and enforce canonical containment via Path.resolve()."""
     if not base_dir or not parts:
         raise ValueError("path_outside_data_dir")
     for part in parts:
-        if not isinstance(part, str) or not part or "\x00" in part:
+        if (
+            not isinstance(part, str)
+            or not part
+            or "\x00" in part
+            or Path(part).is_absolute()
+            or part.startswith(("/", "\\"))
+        ):
             raise ValueError("path_outside_data_dir")
-    target = os.path.join(base_dir, *parts)
-    return ensure_within_data_dir(target, base_dir=base_dir)
+    root = Path(base_dir).resolve()
+    resolved = root.joinpath(*parts).resolve()
+    if resolved == root or not resolved.is_relative_to(root):
+        raise ValueError("path_outside_data_dir")
+    return str(resolved)
 
 
 def safe_revision(val: str) -> str:
@@ -134,7 +140,7 @@ def safe_slug_filename(name: str) -> str:
 
 def matter_dir(matter_id: str) -> str:
     mid = validate_matter_id(matter_id)
-    d = ensure_within_data_dir(os.path.join(db.DATA_DIR, mid))
+    d = safe_join(db.DATA_DIR, safe_slug(mid))
     os.makedirs(d, exist_ok=True)
     return ensure_within_data_dir(d)
 
@@ -144,7 +150,7 @@ def list_matter_files(matter_id: str) -> List[Dict[str, Any]]:
     results: List[Dict[str, Any]] = []
     seen = set()
 
-    mdir = ensure_within_data_dir(os.path.join(db.DATA_DIR, mid))
+    mdir = safe_join(db.DATA_DIR, safe_slug(mid))
     if os.path.isdir(mdir):
         ws_results: List[Dict[str, Any]] = []
         with os.scandir(mdir) as entries:
@@ -362,6 +368,120 @@ def strip_forbidden_markers(text: str) -> str:
     for marker in ("TODO", "PLACEHOLDER", "/content/drive/"):
         out = out.replace(marker, "")
     return out
+
+
+_TEMPLATE_PARTIALS = {"brand_theme.typ"}
+_LETTERHEAD_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".svg"}
+
+TEMPLATE_REGISTRY: Dict[str, Dict[str, Any]] = {
+    "letterhead": {
+        "name": "letterhead",
+        "filename": "letterhead.typ",
+        "description": "Multi-brand executive business letterhead supporting dark masthead and clean light header styles, structured sections, callouts, tables, and signature blocks.",
+        "example_payload": "templates/examples/letterhead_sample.json",
+        "supports_payload_file": True,
+        "supports_inline_payload": True,
+        "header_styles": ["dark", "light"],
+        "compile_endpoint": "/api/templates/letterhead/compile",
+    },
+}
+
+
+def list_typst_templates(templates_dir: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Discover available dynamic Typst templates under templates/ (excluding shared partials)."""
+    if templates_dir is None:
+        project_root = os.environ.get(
+            "FLIGHTDECK_ROOT", os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        )
+        templates_dir = os.path.join(project_root, "templates")
+
+    discovered: List[Dict[str, Any]] = []
+    if not os.path.isdir(templates_dir):
+        return discovered
+
+    for fname in sorted(os.listdir(templates_dir)):
+        if not fname.endswith(".typ") or fname in _TEMPLATE_PARTIALS:
+            continue
+        full_path = os.path.join(templates_dir, fname)
+        if not os.path.isfile(full_path):
+            continue
+        stem = os.path.splitext(fname)[0]
+        meta = dict(
+            TEMPLATE_REGISTRY.get(
+                stem,
+                {
+                    "name": stem,
+                    "filename": fname,
+                    "description": f"Dynamic Typst template ({fname}).",
+                    "example_payload": "",
+                    "supports_payload_file": True,
+                    "supports_inline_payload": True,
+                },
+            )
+        )
+        meta["path"] = f"templates/{fname}"
+        discovered.append(meta)
+    return discovered
+
+
+def _sanitize_letterhead_value(value: Any, white_label: bool = False) -> Any:
+    """Recursively strip forbidden markers and scrub parent brands on white-label runs."""
+    if isinstance(value, str):
+        cleaned = strip_forbidden_markers(value.replace("\x00", ""))
+        if white_label:
+            import branding
+            cleaned = branding.scrub_parent_brands(cleaned)
+        return cleaned
+    if isinstance(value, list):
+        return [_sanitize_letterhead_value(item, white_label=white_label) for item in value]
+    if isinstance(value, dict):
+        return {
+            str(k): _sanitize_letterhead_value(v, white_label=white_label)
+            for k, v in value.items()
+        }
+    return value
+
+
+def sanitize_letterhead_payload(payload: Any, white_label: bool = False) -> Dict[str, Any]:
+    """Validate and sanitize a letterhead JSON payload for safe Typst compilation."""
+    if not isinstance(payload, dict):
+        raise ValueError("letterhead payload must be a JSON object")
+    sanitized = _sanitize_letterhead_value(payload, white_label=white_label)
+    if white_label:
+        sanitized["white_label"] = True
+    return sanitized
+
+
+def resolve_letterhead_asset_path(raw_path: Any, allowed_roots: List[str]) -> str:
+    """Resolve an optional letterhead image asset strictly within allowed_roots (fail-closed)."""
+    raw = str(raw_path or "").strip()
+    if not raw:
+        return ""
+    if "\x00" in raw or ".." in Path(raw).parts:
+        raise ValueError(f"invalid_asset_path: {raw!r}")
+
+    ext = os.path.splitext(raw)[1].lower()
+    if ext not in _LETTERHEAD_IMAGE_EXTS:
+        raise ValueError(f"invalid_asset_path: unsupported extension {ext!r}")
+
+    roots = [Path(r).resolve() for r in allowed_roots if r]
+    candidates: List[Path] = []
+    p = Path(raw)
+    if p.is_absolute():
+        candidates.append(p)
+    else:
+        rel_clean = raw.lstrip("/\\")
+        for root in roots:
+            candidates.append(root / rel_clean)
+
+    for cand in candidates:
+        resolved = cand.resolve()
+        if resolved.is_file() and any(
+            resolved != root and resolved.is_relative_to(root) for root in roots
+        ):
+            return str(resolved)
+
+    raise ValueError(f"invalid_asset_path: {raw!r}")
 
 
 def parse_discovery(state: Dict[str, Any]) -> Dict[str, Any]:

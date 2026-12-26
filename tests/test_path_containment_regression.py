@@ -20,6 +20,7 @@ if str(REPO_ROOT / "scripts") not in sys.path:
 import db  # noqa: E402
 import doc_helpers  # noqa: E402
 import integrations  # noqa: E402
+from backend import app as flightdeck_app  # noqa: E402
 from backend import routes_stage01  # noqa: E402
 from backend import routes_stage02  # noqa: E402
 from backend import routes_stage02c_04  # noqa: E402
@@ -137,7 +138,7 @@ def test_stage02_revise_ignores_symlinked_scad_outside_mdir(
     routes_stage02.handle_post_stage02(
         h,
         "/api/stage02/revise",
-        {"matter_id": mid, "feedback": "make it taller"},
+        {"matter_id": mid, "feedback": "make it taller", "cad_archetype": "enclosure_box"},
     )
     assert h.status_code == 200
     new_scad = mdir / f"{mid}_Parametric_v1.2.scad"
@@ -171,7 +172,21 @@ def test_stage02c_compile_skips_symlinked_inputs_and_qa_scads(
     assert h.status_code == 422
     assert any("CAD_TEMPLATE_MISMATCH" in issue for issue in h.json_body["issues"])
 
+    # Blocked QA runs must not write a .typ file to disk
     typ_file = data_dir / f"{mid}_Deliverable_v1.1.typ"
+    assert not typ_file.exists()
+
+    # Even when CAD check is waived, symlinked Spec/BOM/SVG inputs must still be skipped
+    import subprocess
+    monkeypatch.setattr(subprocess, "check_output", lambda *a, **kw: "typst 0.15.1\n")
+    monkeypatch.setattr(subprocess, "check_call", lambda cmd, *a, **kw: Path(cmd[-1]).write_bytes(b"%PDF-1.4\n") and 0)
+    h_waived = _DummyHandler("/api/stage02c/compile")
+    routes_stage02c_04.handle_post_stage02c_04(
+        h_waived,
+        "/api/stage02c/compile",
+        {"matter_id": mid, "waive_cad_check": True},
+    )
+    assert h_waived.status_code == 200
     assert typ_file.is_file()
     assert "TOP_SECRET_LEAK_TOKEN" not in typ_file.read_text(encoding="utf-8")
 
@@ -242,7 +257,11 @@ def test_normal_matter_id_and_revision_filenames_preserved(
     monkeypatch.setattr(integrations, "push_qdrant_768d", lambda manifest, state=None: {"status": "ok"})
 
     h_gen = _DummyHandler("/api/stage02/generate")
-    routes_stage02.handle_post_stage02(h_gen, "/api/stage02/generate", {"matter_id": mid, "kind": "all"})
+    routes_stage02.handle_post_stage02(
+        h_gen,
+        "/api/stage02/generate",
+        {"matter_id": mid, "kind": "all", "cad_archetype": "enclosure_box"},
+    )
     assert h_gen.status_code == 200
     assert f"{mid}_Spec_v1.1.md" in h_gen.json_body["generated"]
     assert f"{mid}_BOM_Pricing_v1.1.csv" in h_gen.json_body["generated"]
@@ -253,3 +272,68 @@ def test_normal_matter_id_and_revision_filenames_preserved(
     routes_stage02c_04.handle_post_stage02c_04(h_commit, "/api/stage04/commit", {"matter_id": mid})
     assert h_commit.status_code == 200
     assert (data_dir / f"{mid}_catalog_manifest.json").is_file()
+
+
+def test_safe_join_rejects_absolute_path_even_inside_base(tmp_path: Path) -> None:
+    base = tmp_path / "base"
+    base.mkdir()
+    inside_abs = str(base / "sub" / "file.txt")
+    with pytest.raises(ValueError, match="path_outside_data_dir"):
+        doc_helpers.safe_join(str(base), inside_abs)
+    with pytest.raises(ValueError, match="path_outside_data_dir"):
+        doc_helpers.safe_join(str(base), ".")
+
+
+def test_strict_revision_validation_enforced_across_helpers_and_routes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _init_temp_db(monkeypatch, tmp_path)
+    mid = db.get_state()["matter_id"]
+
+    for good_rev in ("v1", "v1.0", "v1.1", "v2.0", "v12.34"):
+        assert doc_helpers.is_valid_revision(good_rev) is True
+        assert doc_helpers.validate_revision(good_rev) == good_rev
+
+    for bad_rev in ("1.1", "V1.1", "v1.2.3", "v1.2-rc1", "arbitrary", "../v1.1", "v1.1/evil", ""):
+        assert doc_helpers.is_valid_revision(bad_rev) is False
+        with pytest.raises(ValueError):
+            doc_helpers.validate_revision(bad_rev)
+
+        h_state = _DummyHandler("/api/state")
+        routes_stage01.handle_post_stage01(
+            h_state, "/api/state", {"matter_id": mid, "revision": bad_rev}
+        )
+        assert h_state.status_code == 400
+        assert h_state.json_body["error"] == "invalid_revision"
+
+        if bad_rev != "":
+            code, payload = flightdeck_app.handle_reinject(
+                mid, {"matter_id": mid, "revision": bad_rev}
+            )
+            assert code == 400
+            assert payload["error"] == "invalid_revision"
+
+
+def test_all_required_matter_id_endpoints_reject_malformed_ids(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _init_temp_db(monkeypatch, tmp_path)
+    bad_mid = "../canary_escape"
+
+    for route, payload in (
+        ("/api/matters", {"matter_id": bad_mid, "entity": "SpatialOps", "isolated": True}),
+        ("/api/state", {"matter_id": bad_mid, "nickname": "Escape"}),
+        ("/api/webhook/intake", {"matter_id": bad_mid, "source": "n8n"}),
+        ("/api/matter/fail_hard", {"matter_id": bad_mid, "reason": "test"}),
+        ("/api/matter/remove", {"matter_id": bad_mid}),
+        ("/api/matter/nickname", {"matter_id": bad_mid, "content": "Custom build"}),
+    ):
+        h = _DummyHandler(route)
+        routes_stage01.handle_post_stage01(h, route, payload)
+        assert h.status_code == 400, f"Expected 400 for {route}"
+        assert h.json_body["error"] == "invalid_matter_id"
+
+    code, res = flightdeck_app.handle_reinject(bad_mid, {"matter_id": bad_mid})
+    assert code == 400
+    assert res["error"] == "invalid_matter_id"
+

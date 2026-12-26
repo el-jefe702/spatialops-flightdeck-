@@ -6,12 +6,16 @@ FieldIT-WhiteLabel) to locked brand JSON specs and Typst CLI arguments.
 """
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import json
 import logging
 import os
 import re
-from typing import Any, Dict, List, Optional, Tuple
+import shutil
+import sys
+import tempfile
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 _LOGGER = logging.getLogger(__name__)
 _EPOCH_ZERO_ISO = "1970-01-01T00:00:00Z"
@@ -25,6 +29,7 @@ _ASSETS_BRAND_DIR = os.path.join(
     _PROJECT_ROOT, "stitch_spatialops_flightdeck_dashboard", "assets", "brand"
 )
 _TEMPLATES_DIR = os.path.join(_PROJECT_ROOT, "templates")
+_TEMPLATES_BRAND_DIR = os.path.join(_TEMPLATES_DIR, "assets", "brand")
 
 _ENTITY_ALIASES: Dict[str, str] = {
     "spatialops": "spatialops",
@@ -32,28 +37,20 @@ _ENTITY_ALIASES: Dict[str, str] = {
     "fieldit": "it_whitelabel",
     "slcreations": "slcreations",
     "slcreations, llc": "slcreations",
-    "defiant_fungi": "defiant_fungi",
     "defiant fungi": "defiant_fungi",
-    "defiant-fungi": "defiant_fungi",
     "defiant fungi (dba)": "defiant_fungi",
-    "it_whitelabel": "it_whitelabel",
-    "it-whitelabel": "it_whitelabel",
     "it whitelabel": "it_whitelabel",
+    "it white label": "it_whitelabel",
     "it field services": "it_whitelabel",
-    "it-field-services": "it_whitelabel",
-    "it_field_services": "it_whitelabel",
-    "fieldit-whitelabel": "it_whitelabel",
-    "fieldit_whitelabel": "it_whitelabel",
     "fieldit whitelabel": "it_whitelabel",
-    "fieldit white-label": "it_whitelabel",
     "fieldit white label": "it_whitelabel",
-    "fieldit (white-label)": "it_whitelabel",
+    "fieldit (white label)": "it_whitelabel",
+    "fieldit (whitelabel)": "it_whitelabel",
     "whitelabel": "it_whitelabel",
-    "white_label": "it_whitelabel",
-    "white-label": "it_whitelabel",
     "white label": "it_whitelabel",
 }
 
+_ENTITY_SEP_RE = re.compile(r"[-_\s]+")
 
 _PARENT_BRAND_RE = re.compile(
     r"SpatialOps(?:\s*,?\s*LLC)?|SLCreations(?:\s*,?\s*LLC)?|Defiant[\s_-]+Fungi",
@@ -61,17 +58,19 @@ _PARENT_BRAND_RE = re.compile(
 )
 
 
-def resolve_entity_key(entity: str, white_label: bool = False) -> str:
-    """Normalize UI/API entity names to canonical brand config keys.
-
-    Fails closed by raising ValueError for empty or unrecognized entity strings.
-    """
+def resolve_entity_key(entity: Optional[str], white_label: bool = False) -> str:
+    """Normalize UI/API entity names to canonical brand config keys (fail-closed)."""
+    if entity is None or not str(entity).strip():
+        if white_label:
+            return "it_whitelabel"
+        raise ValueError(f"Unrecognized or empty entity: {entity!r}")
+    normalized = _ENTITY_SEP_RE.sub(" ", str(entity).strip().lower())
+    resolved = _ENTITY_ALIASES.get(normalized)
+    if resolved is None:
+        raise ValueError(f"Unrecognized entity: {entity!r}")
     if white_label:
         return "it_whitelabel"
-    raw = " ".join(str(entity or "").strip().lower().split())
-    if not raw or raw not in _ENTITY_ALIASES:
-        raise ValueError(f"Unknown entity key: {entity!r}")
-    return _ENTITY_ALIASES[raw]
+    return resolved
 
 
 def scrub_parent_brands(text: Any) -> str:
@@ -88,20 +87,82 @@ def scrub_parent_brands(text: Any) -> str:
     return cleaned
 
 
+def _get_db_module() -> Any:
+    """Return the active db module (handling both 'db' and 'backend.db' imports)."""
+    mod = sys.modules.get("db") or sys.modules.get("backend.db")
+    if mod is not None:
+        return mod
+    try:
+        import db as _db  # type: ignore[import-not-found]
+        return _db
+    except ImportError:
+        from backend import db as _db
+        return _db
+
+
+def _tenant_logos_dir() -> str:
+    """Return the tenant-scoped uploaded logo storage directory."""
+    override = os.environ.get("FLIGHTDECK_TENANT_LOGOS_DIR", "").strip()
+    if override:
+        return os.path.abspath(override)
+    db_mod = _get_db_module()
+    return os.path.abspath(os.path.join(db_mod.DATA_DIR, "tenant_logos"))
+
+
+def assert_no_parent_brand_marks(data: Dict[str, Any], source: str = "<tenant>") -> None:
+    """Reject any SpatialOps, SLCreations, or Defiant Fungi marks in white-label tenant tokens."""
+    for field in ("display_name", "tagline", "issuer_line", "logo_path"):
+        val = str(data.get(field) or "")
+        if val and _PARENT_BRAND_RE.search(val):
+            raise ValueError(
+                f"Tenant brand field '{field}' in {source} contains forbidden parent brand mark"
+            )
+
+
+def validate_tenant_brand_config(
+    subdomain_slug: str, data: Any, source: str = "<tenant>"
+) -> Dict[str, str]:
+    """Validate a tenant brand record against brand.schema.json and white-label isolation rules."""
+    db_mod = _get_db_module()
+    slug = db_mod.validate_tenant_slug(subdomain_slug)
+    if not isinstance(data, dict):
+        raise ValueError(f"Tenant brand config in {source} must be a JSON object")
+    schema_keys = set(_load_brand_schema().get("properties", {}).keys())
+    candidate = {
+        k: v
+        for k, v in data.items()
+        if k not in ("subdomain_slug", "created_at", "updated_at")
+    }
+    unknown = sorted(set(candidate.keys()) - schema_keys)
+    if unknown:
+        raise ValueError(
+            f"Unknown brand config key(s) in {source}: {', '.join(unknown)}"
+        )
+    validated = validate_brand_config(candidate, source=source)
+    if validated["entity"] != "it_whitelabel":
+        raise ValueError(
+            f"Tenant brand '{slug}' must use entity 'it_whitelabel', got {validated['entity']!r}"
+        )
+    assert_no_parent_brand_marks(validated, source=source)
+    return validated
+
+
 def resolve_matter_brand(
     entity: str,
     brand_override: Optional[str] = None,
     white_label: bool = False,
+    tenant_slug: Optional[str] = None,
 ) -> Tuple[Dict[str, str], bool]:
     """Resolve a matter's brand config and enforce white-label isolation.
 
     Resolves the matter's base entity first (failing closed on unknown entities)
-    and locks white_label=True whenever that base entity resolves to it_whitelabel.
-    Raises ValueError if brand_override is unrecognized or conflicts with the
-    white-label lock.
+    and locks white_label=True whenever that base entity resolves to it_whitelabel
+    or a tenant_slug is present. Raises ValueError if brand_override is unrecognized
+    or conflicts with the white-label lock.
     """
+    clean_slug = str(tenant_slug or "").strip().lower() or None
     base_key = resolve_entity_key(entity, white_label=False)
-    locked_white_label = bool(white_label) or (base_key == "it_whitelabel")
+    locked_white_label = bool(white_label) or (base_key == "it_whitelabel") or (clean_slug is not None)
 
     override_raw = str(brand_override).strip() if brand_override is not None else ""
     if override_raw:
@@ -115,37 +176,121 @@ def resolve_matter_brand(
         effective_key = "it_whitelabel" if locked_white_label else base_key
 
     effective_white_label = locked_white_label or (effective_key == "it_whitelabel")
-    return load_brand(effective_key, white_label=effective_white_label), effective_white_label
+    return (
+        load_brand(effective_key, white_label=effective_white_label, tenant_slug=clean_slug),
+        effective_white_label,
+    )
 
 
-def _to_typst_root_path(path: str) -> str:
-    """Convert an absolute filesystem path into a Typst root-relative POSIX path."""
+def _is_filesystem_root(path: str) -> bool:
+    """Return True if path is '/' (POSIX) or a bare drive/UNC root (Windows)."""
+    norm = os.path.abspath(path)
+    if norm in ("/", "\\"):
+        return True
+    drive, tail = os.path.splitdrive(norm)
+    if drive and tail in ("", "/", "\\"):
+        return True
+    return os.path.dirname(norm) == norm
+
+
+def _is_within_dir(path: str, root: str) -> bool:
+    """Return True if path resolves inside root (following symlinks)."""
+    if not path or not root:
+        return False
+    real_root = os.path.realpath(os.path.abspath(root))
+    real_path = os.path.realpath(os.path.abspath(path))
+    try:
+        return os.path.commonpath([real_root, real_path]) == real_root
+    except ValueError:
+        return False
+
+
+def is_within_typst_root(path: str, root: Optional[str] = None) -> bool:
+    """Return True if path is contained inside the scoped Typst root."""
+    scoped_root = _typst_root_dir(root_override=root)
+    return _is_within_dir(path, scoped_root)
+
+
+def _to_typst_root_path(path: str, root: Optional[str] = None) -> str:
+    """Convert a filesystem path inside the scoped Typst root into a root-relative POSIX path."""
     if not path:
         return ""
-    abs_path = os.path.abspath(path)
-    _, tail = os.path.splitdrive(abs_path)
-    return tail.replace("\\", "/") if tail.startswith(("\\", "/")) else "/" + tail.replace("\\", "/")
+    scoped_root = _typst_root_dir(root_override=root)
+    real_root = os.path.realpath(scoped_root)
+    real_path = os.path.realpath(os.path.abspath(path))
+    try:
+        common = os.path.commonpath([real_root, real_path])
+    except ValueError as exc:
+        raise ValueError(
+            f"Path {path!r} is outside scoped Typst root {scoped_root!r}"
+        ) from exc
+    if common != real_root:
+        raise ValueError(
+            f"Path {path!r} is outside scoped Typst root {scoped_root!r}"
+        )
+    rel = os.path.relpath(real_path, real_root).replace("\\", "/")
+    if rel == "." or rel.startswith(".."):
+        raise ValueError(
+            f"Path {path!r} is not a file inside scoped Typst root {scoped_root!r}"
+        )
+    return "/" + rel.lstrip("/")
 
 
-def _typst_root_dir(typ_path: str) -> str:
-    """Return the Typst --root directory ('/' on POSIX, '<drive>\\' on Windows)."""
-    if os.name == "nt":
-        drive, _ = os.path.splitdrive(os.path.abspath(typ_path))
-        if drive:
-            return drive + os.sep
-    return "/"
+def _typst_root_dir(typ_path: str = "", root_override: Optional[str] = None) -> str:
+    """Return the scoped Typst --root directory (never '/' or a bare drive root)."""
+    candidate = os.path.abspath(root_override or _PROJECT_ROOT)
+    if _is_filesystem_root(candidate):
+        raise ValueError(
+            f"Refusing to use filesystem root {candidate!r} as Typst --root"
+        )
+    if typ_path and not _is_within_dir(typ_path, candidate):
+        raise ValueError(
+            f"Typst source path {typ_path!r} is outside scoped Typst root {candidate!r}"
+        )
+    return candidate
 
 
-def _resolve_logo_path(configured_logo: str) -> str:
-    """Resolve logo path in container or local repo checkout; return '' if absent."""
+def _resolve_logo_path(configured_logo: str, tenant_slug: Optional[str] = None) -> str:
+    """Resolve logo path inside tenant upload store (for tenant_slug) or _PROJECT_ROOT."""
     logo = str(configured_logo or "").strip()
     if not logo:
         return ""
-    if os.path.isfile(logo):
-        return logo
-    local_candidate = os.path.join(_ASSETS_BRAND_DIR, os.path.basename(logo))
-    if os.path.isfile(local_candidate):
-        return local_candidate
+    if tenant_slug:
+        db_mod = _get_db_module()
+        slug = db_mod.validate_tenant_slug(tenant_slug)
+        tenant_store = _tenant_logos_dir()
+        tenant_subdir = os.path.join(tenant_store, slug)
+        candidates: List[str] = []
+        if os.path.isabs(logo):
+            candidates.append(logo)
+        else:
+            candidates.append(os.path.join(tenant_subdir, logo))
+            candidates.append(os.path.join(tenant_store, logo))
+        basename = os.path.basename(logo)
+        if basename and basename not in (".", ".."):
+            candidates.append(os.path.join(tenant_subdir, basename))
+        for cand in candidates:
+            if os.path.isfile(cand) and _is_within_dir(cand, tenant_store):
+                return os.path.realpath(cand)
+        return ""
+
+    root = os.path.abspath(_PROJECT_ROOT)
+    templates_brand_dir = os.path.join(root, "templates", "assets", "brand")
+    assets_brand_dir = os.path.join(
+        root, "stitch_spatialops_flightdeck_dashboard", "assets", "brand"
+    )
+    candidates = []
+    if os.path.isabs(logo):
+        candidates.append(logo)
+    else:
+        candidates.append(os.path.join(root, logo))
+    basename = os.path.basename(logo)
+    if basename:
+        candidates.append(os.path.join(templates_brand_dir, basename))
+        candidates.append(os.path.join(assets_brand_dir, basename))
+    for cand in candidates:
+        if os.path.isfile(cand) and _is_within_dir(cand, root):
+            return os.path.realpath(cand)
     return ""
 
 
@@ -205,7 +350,41 @@ def validate_brand_config(data: Any, source: str = "<brand>") -> Dict[str, str]:
     return validated
 
 
-def load_brand(entity: str, white_label: bool = False) -> Dict[str, str]:
+def load_brand(
+    entity: str,
+    white_label: bool = False,
+    tenant_slug: Optional[str] = None,
+) -> Dict[str, str]:
+    clean_slug = str(tenant_slug or "").strip().lower()
+    if clean_slug:
+        db_mod = _get_db_module()
+        slug = db_mod.validate_tenant_slug(clean_slug)
+        row = db_mod.get_tenant_brand(slug)
+        if row is None:
+            raise LookupError(f"Unknown tenant brand: {slug!r}")
+        validated = validate_tenant_brand_config(slug, row, source=f"tenant_brands:{slug}")
+        logo = _resolve_logo_path(validated["logo_path"], tenant_slug=slug)
+        return {
+            "entity": "it_whitelabel",
+            "tenant_slug": slug,
+            "display_name": validated["display_name"],
+            "tagline": validated["tagline"],
+            "issuer_line": validated["issuer_line"],
+            "logo_path": logo,
+            "primary": validated["primary"],
+            "background": validated["background"],
+            "accent": validated["accent"],
+            "panel": validated["panel"],
+            "masthead_text": validated["masthead_text"],
+            "rule": validated["rule"],
+            "muted": validated["muted"],
+            "text": validated["text"],
+            "font_heading": validated["font_heading"],
+            "font_body": validated["font_body"],
+            "font_mono": validated["font_mono"],
+            "font_caption": validated["font_caption"],
+        }
+
     key = resolve_entity_key(entity, white_label=white_label)
     path = os.path.join(_BRANDS_DIR, f"{key}.json")
     with open(path, "r", encoding="utf-8") as fh:
@@ -233,22 +412,33 @@ def load_brand(entity: str, white_label: bool = False) -> Dict[str, str]:
     }
 
 
-def typst_template_import_path() -> str:
+def typst_template_import_path(root: Optional[str] = None) -> str:
     """Return the root-relative POSIX path to templates/brand_theme.typ for #import."""
-    return _to_typst_root_path(os.path.join(_TEMPLATES_DIR, "brand_theme.typ"))
+    scoped_root = _typst_root_dir(root_override=root)
+    return _to_typst_root_path(
+        os.path.join(scoped_root, "templates", "brand_theme.typ"),
+        root=scoped_root,
+    )
 
 
-def typst_asset_path(abs_path: str) -> str:
+def typst_asset_path(abs_path: str, root: Optional[str] = None) -> str:
     """Return a root-relative POSIX path suitable for Typst image() when using --root."""
     if not abs_path or not os.path.isfile(abs_path):
         return ""
-    return _to_typst_root_path(abs_path)
+    return _to_typst_root_path(abs_path, root=root)
 
 
-def typst_brand_args(entity: str, white_label: bool = False) -> List[str]:
+def typst_brand_args(
+    entity: str,
+    white_label: bool = False,
+    root: Optional[str] = None,
+    logo_path_override: Optional[str] = None,
+    tenant_slug: Optional[str] = None,
+) -> List[str]:
     """Return `--input` CLI flags to pass to `typst compile`."""
-    brand = load_brand(entity, white_label=white_label)
-    logo_input = typst_asset_path(brand["logo_path"]) if brand["logo_path"] else ""
+    brand = load_brand(entity, white_label=white_label, tenant_slug=tenant_slug)
+    effective_logo = brand["logo_path"] if logo_path_override is None else logo_path_override
+    logo_input = typst_asset_path(effective_logo, root=root) if effective_logo else ""
     return [
         "--input", f"brand_entity={brand['entity']}",
         "--input", f"brand_name={brand['display_name']}",
@@ -330,16 +520,122 @@ def typst_compile_cmd(
     entity: str,
     white_label: bool = False,
     creation_timestamp: int = 0,
+    root: Optional[str] = None,
+    logo_path_override: Optional[str] = None,
+    tenant_slug: Optional[str] = None,
+    extra_inputs: Optional[Dict[str, str]] = None,
 ) -> List[str]:
     """Build the full `typst compile` command with --root, --creation-timestamp, and brand --input flags."""
+    scoped_root = _typst_root_dir(typ_path, root_override=root)
+    extra_args: List[str] = []
+    if extra_inputs:
+        for key in sorted(extra_inputs.keys()):
+            extra_args.extend(["--input", f"{key}={extra_inputs[key]}"])
     return [
         "typst",
         "compile",
         "--root",
-        _typst_root_dir(typ_path),
+        scoped_root,
         "--creation-timestamp",
         str(int(creation_timestamp)),
-        *typst_brand_args(entity, white_label=white_label),
+        *typst_brand_args(
+            entity,
+            white_label=white_label,
+            root=scoped_root,
+            logo_path_override=logo_path_override,
+            tenant_slug=tenant_slug,
+        ),
+        *extra_args,
         typ_path,
         pdf_path,
     ]
+
+
+@contextlib.contextmanager
+def prepare_typst_compile(
+    typ_path: str,
+    pdf_path: str,
+    entity: str,
+    white_label: bool = False,
+    creation_timestamp: int = 0,
+    assets: Optional[Dict[str, str]] = None,
+    tenant_slug: Optional[str] = None,
+    extra_inputs: Optional[Dict[str, str]] = None,
+) -> Iterator[List[str]]:
+    """Yield a scoped `typst compile` argv, staging into a temp root if inputs or tenant logos lie outside _PROJECT_ROOT."""
+    project_root = _typst_root_dir()
+    brand = load_brand(entity, white_label=white_label, tenant_slug=tenant_slug)
+    asset_items = [
+        (rel, src)
+        for rel, src in (assets or {}).items()
+        if rel and src and os.path.isfile(src)
+    ]
+    logo_src = brand.get("logo_path", "")
+    logo_inside_project = (not logo_src) or _is_within_dir(logo_src, project_root)
+    all_inside_project = (
+        _is_within_dir(typ_path, project_root)
+        and logo_inside_project
+        and not tenant_slug
+        and all(_is_within_dir(src, project_root) for _, src in asset_items)
+    )
+    if all_inside_project:
+        yield typst_compile_cmd(
+            typ_path,
+            pdf_path,
+            entity,
+            white_label=white_label,
+            creation_timestamp=creation_timestamp,
+            root=project_root,
+            tenant_slug=tenant_slug,
+            extra_inputs=extra_inputs,
+        )
+        return
+
+    with tempfile.TemporaryDirectory(prefix="flightdeck_typst_") as stage_dir:
+        theme_src = os.path.join(project_root, "templates", "brand_theme.typ")
+        theme_dst = os.path.join(stage_dir, "templates", "brand_theme.typ")
+        os.makedirs(os.path.dirname(theme_dst), exist_ok=True)
+        shutil.copy2(theme_src, theme_dst)
+
+        staged_logo = ""
+        if logo_src and os.path.isfile(logo_src):
+            logo_dst = os.path.join(
+                stage_dir,
+                "templates",
+                "assets",
+                "brand",
+                os.path.basename(logo_src),
+            )
+            os.makedirs(os.path.dirname(logo_dst), exist_ok=True)
+            shutil.copy2(logo_src, logo_dst)
+            staged_logo = logo_dst
+
+        for rel_typst_path, src_abs_path in asset_items:
+            rel_clean = rel_typst_path.lstrip("/").replace("\\", "/")
+            dst_abs = os.path.abspath(os.path.join(stage_dir, rel_clean))
+            if not _is_within_dir(dst_abs, stage_dir):
+                raise ValueError(
+                    f"Staged Typst asset path {rel_typst_path!r} escapes staging root"
+                )
+            os.makedirs(os.path.dirname(dst_abs), exist_ok=True)
+            shutil.copy2(src_abs_path, dst_abs)
+
+        templates_dir = os.path.join(project_root, "templates")
+        if _is_within_dir(typ_path, templates_dir):
+            staged_typ = os.path.join(stage_dir, "templates", os.path.basename(typ_path))
+        else:
+            staged_typ = os.path.join(stage_dir, os.path.basename(typ_path))
+        os.makedirs(os.path.dirname(staged_typ), exist_ok=True)
+        shutil.copy2(typ_path, staged_typ)
+
+        yield typst_compile_cmd(
+            staged_typ,
+            pdf_path,
+            entity,
+            white_label=white_label,
+            creation_timestamp=creation_timestamp,
+            root=stage_dir,
+            logo_path_override=staged_logo,
+            tenant_slug=tenant_slug,
+            extra_inputs=extra_inputs,
+        )

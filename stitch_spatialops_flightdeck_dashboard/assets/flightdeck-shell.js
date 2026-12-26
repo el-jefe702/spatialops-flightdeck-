@@ -1,6 +1,11 @@
 /* Auto-split from flightdeck-nav.js — SpatialOps, LLC Flightdeck */
 'use strict';
 
+function isMainFlightDeckPath() {
+  const p = (window.location && window.location.pathname) || '';
+  return p === '/' || p === '/index.html';
+}
+
 function mountPipelineStepper() {
   const header = document.querySelector('header');
   if (!header || document.getElementById('fd-pipeline-stepper')) return;
@@ -16,18 +21,18 @@ function mountPipelineStepper() {
   // Launchpad (/) link
   const homeLink = document.createElement('a');
   homeLink.href = STAGE_ROUTES.landing;
-  homeLink.className = 'inline-flex items-center gap-1 px-sm py-0.5 rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface-variant hover:border-primary hover:text-primary transition-colors shrink-0';
-  homeLink.title = 'Return to Animated Flightdeck Launchpad (Alt+H)';
+  homeLink.className = 'inline-flex items-center gap-1 px-sm py-1 rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface-variant hover:border-primary hover:text-primary transition-colors shrink-0';
+  homeLink.title = 'Return to FlightDeck Launchpad (Alt+H)';
   homeLink.innerHTML = '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">home</span><span>Launchpad</span>';
   left.appendChild(homeLink);
 
-  // Rail link
+  // Rail anchor link (/#pipeline-rail)
   const currentView = detectCurrentViewKey();
   const railLink = document.createElement('a');
   railLink.href = STAGE_ROUTES.rail;
   railLink.dataset.stepKey = 'rail';
   railLink.title = '6-Stage Pipeline Command Rail (Alt+R)';
-  railLink.className = 'inline-flex items-center gap-1 px-sm py-0.5 rounded border font-mono text-mono-sm transition-colors shrink-0 ' +
+  railLink.className = 'inline-flex items-center gap-1 px-sm py-1 rounded border font-mono text-mono-sm transition-colors shrink-0 ' +
     (currentView === 'rail'
       ? 'bg-primary-container border-primary text-on-primary-container font-semibold'
       : 'bg-surface border-outline-variant text-on-surface-variant hover:border-primary hover:text-primary');
@@ -49,7 +54,7 @@ function mountPipelineStepper() {
     const a = document.createElement('a');
     a.href = STAGE_ROUTES[step.key];
     a.dataset.stepKey = step.key;
-    a.className = 'fd-step-pill inline-flex items-center gap-1.5 px-sm py-0.5 rounded border font-mono text-mono-sm transition-colors shrink-0';
+    a.className = 'fd-step-pill inline-flex items-center gap-1.5 px-sm py-1 rounded border font-mono text-mono-sm transition-colors shrink-0';
     const dot = document.createElement('span');
     dot.className = 'fd-step-dot w-1.5 h-1.5 rounded-full bg-outline-variant';
     const labelSpan = document.createElement('span');
@@ -62,7 +67,7 @@ function mountPipelineStepper() {
   const right = document.createElement('div');
   right.className = 'hidden xl:flex items-center gap-sm font-mono text-mono-sm text-on-surface-variant';
   right.innerHTML =
-    '<a href="/api/esp32/hud" target="_blank" rel="noopener" class="inline-flex items-center gap-1 px-sm py-0.5 rounded bg-surface border border-outline-variant text-tertiary hover:border-primary transition-colors" title="Compact JSON telemetry endpoint for ESP32-P4 MIPI-DSI HUD">' +
+    '<a href="/api/esp32/hud" target="_blank" rel="noopener" class="inline-flex items-center gap-1 px-sm py-1 rounded bg-surface border border-outline-variant text-tertiary hover:border-primary transition-colors" title="Compact JSON telemetry endpoint for ESP32-P4 MIPI-DSI HUD">' +
       '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">developer_board</span>' +
       '<span>ESP32-P4 HUD</span>' +
     '</a>';
@@ -101,10 +106,15 @@ function refreshStepperVisuals(state) {
       dot.className = 'fd-step-dot w-1.5 h-1.5 rounded-full ' + (isCurrent ? 'bg-primary fd-live-dot' : dotColor);
     }
 
-    pill.className = 'fd-step-pill inline-flex items-center gap-1.5 px-sm py-0.5 rounded border font-mono text-mono-sm transition-colors shrink-0 ' +
+    pill.className = 'fd-step-pill inline-flex items-center gap-1.5 px-sm py-1 rounded border font-mono text-mono-sm transition-colors shrink-0 ' +
       (isCurrent
-        ? 'bg-primary-container border-primary text-on-primary-container font-semibold'
+        ? 'is-active bg-primary-container border-primary text-on-primary-container font-semibold'
         : 'bg-surface border-outline-variant text-on-surface-variant hover:border-primary hover:text-on-surface');
+    if (isCurrent) {
+      pill.setAttribute('aria-current', 'page');
+    } else {
+      pill.removeAttribute('aria-current');
+    }
     if (verdict) {
       pill.title = stepTitle(key, verdict);
     }
@@ -116,7 +126,7 @@ function stepTitle(key, verdict) {
 }
 
 function refreshRailGateBadges(state) {
-  if (!window.location.pathname.includes('spatialops_flight_deck') || !state) return;
+  if (!isMainFlightDeckPath() || !state) return;
   const gates = state.gates || {};
   document.querySelectorAll('.stage-card[data-stage]').forEach(function (card) {
     const stg = card.dataset.stage;
@@ -133,10 +143,60 @@ function refreshRailGateBadges(state) {
       trigger.setAttribute('aria-pressed', String(isActive));
     }
   });
+
+  const progressFill = document.getElementById('fd-rail-progress-fill');
+  const progressBar = document.getElementById('fd-rail-progress-bar');
+  const progressPct = document.getElementById('fd-rail-progress-pct');
+  if (progressFill && Array.isArray(PIPELINE_STEPS) && PIPELINE_STEPS.length) {
+    const clearedCount = PIPELINE_STEPS.filter(function (step) {
+      const v = (gates[step.key] || '').toUpperCase();
+      return v && !v.includes('HOLD') && !v.includes('HELD') && !v.includes('QUARANTINE') && v !== 'UNAPPROVED';
+    }).length;
+    const activeIdx = PIPELINE_STEPS.findIndex(function (step) { return step.key === state.selectedStage; });
+    const computedPct = clearedCount > 0
+      ? Math.round((clearedCount / PIPELINE_STEPS.length) * 100)
+      : Math.max(12, Math.round(((activeIdx >= 0 ? activeIdx + 1 : 1) / PIPELINE_STEPS.length) * 100));
+    const pct = Math.min(100, Math.max(0, computedPct));
+    progressFill.style.width = pct + '%';
+    if (progressBar) progressBar.setAttribute('aria-valuenow', String(pct));
+    if (progressPct) progressPct.textContent = pct + '%';
+  }
+}
+
+function _fdIsTenantSubdomain() {
+  const docEl = document.documentElement;
+  if (docEl && docEl.dataset && docEl.dataset.tenantSlug) {
+    return true;
+  }
+  const host = (window.location && window.location.hostname ? window.location.hostname : '').toLowerCase();
+  return host.endsWith('.fieldit.app');
+}
+
+function _fdResolveTenantEmblem() {
+  const docEl = document.documentElement;
+  const ds = (docEl && docEl.dataset) || {};
+  const isTenant = _fdIsTenantSubdomain();
+  let cssLogo = '';
+  try {
+    const rawCssLogo = getComputedStyle(docEl).getPropertyValue('--fd-tenant-logo-url').trim();
+    const m = rawCssLogo.match(/^url\(["']?(.+?)["']?\)$/i);
+    if (m && m[1]) cssLogo = m[1];
+  } catch (err) { console.warn('[flightdeck]', err); }
+  if (isTenant) {
+    return {
+      src: ds.tenantLogo || cssLogo || '/favicon.svg',
+      alt: ds.tenantName || 'Operations Portal'
+    };
+  }
+  return {
+    src: ds.tenantLogo || cssLogo || '/assets/brand/spatialops-compass-icon.png',
+    alt: ds.tenantName || 'Operations Portal'
+  };
 }
 
 function wireHeaderShell() {
   const state = loadState();
+  const isTenant = _fdIsTenantSubdomain();
   try {
     const p = window.location.pathname + (window.location.hash || '');
     if (p && p !== '/' && p !== '/index.html') {
@@ -151,10 +211,11 @@ function wireHeaderShell() {
     if (brandContainer && !brandContainer.dataset.wiredBrand) {
       brandContainer.dataset.wiredBrand = 'true';
       brandContainer.classList.add('cursor-pointer', 'fd-brand-lockup');
-      brandContainer.title = 'Click for Pipeline Rail · Double-click for Flightdeck Launchpad (/)';
+      brandContainer.title = 'Return to FlightDeck Command (/)';
+      const emblemInfo = _fdResolveTenantEmblem();
       const emblem = document.createElement('img');
-      emblem.src = '/assets/brand/spatialops-compass-icon.png';
-      emblem.alt = 'SpatialOps, LLC';
+      emblem.src = emblemInfo.src;
+      emblem.alt = emblemInfo.alt;
       emblem.className = 'fd-brand-compass';
       emblem.width = 32;
       emblem.height = 32;
@@ -164,10 +225,10 @@ function wireHeaderShell() {
         brandIcon.replaceWith(emblem);
       }
       brandContainer.addEventListener('click', function () {
-        if (!window.location.pathname.includes('spatialops_flight_deck')) {
-          navigateTo(STAGE_ROUTES.rail);
-        } else {
+        if (!isMainFlightDeckPath()) {
           navigateTo(STAGE_ROUTES.landing);
+        } else {
+          window.scrollTo({ top: 0, behavior: 'smooth' });
         }
       });
     }
@@ -181,9 +242,15 @@ function wireHeaderShell() {
     cue.innerHTML = '<span class="material-symbols-outlined" style="font-size:14px;" aria-hidden="true">filter_list</span><span>Filter portfolio</span>';
     entityNav.appendChild(cue);
   }
+  const internalEntities = new Set(['SpatialOps', 'SLCreations', 'Defiant Fungi']);
   const chips = document.querySelectorAll('nav[aria-label="Entity switcher"] button[data-entity]');
   chips.forEach(function (chip) {
     const entity = chip.dataset.entity;
+    if (isTenant && internalEntities.has(entity)) {
+      chip.hidden = true;
+      chip.setAttribute('data-internal-only', 'true');
+      return;
+    }
     chip.title = 'Filter Matter Portfolio by ' + (ENTITY_DISPLAY[entity] || entity) + ' (does not modify active matter)';
     chip.addEventListener('click', function (e) {
       e.preventDefault();
@@ -196,7 +263,7 @@ function wireHeaderShell() {
 
   const classBtn = findClassificationButton();
   if (classBtn) {
-    const hadInlineHandler = ['spatialops_flight_deck', 'stage_02_build_doc_executor_02b', 'stage_04_drive_catalog_architect']
+    const hadInlineHandler = isMainFlightDeckPath() || ['stage_02_build_doc_executor_02b', 'stage_04_drive_catalog_architect']
       .some(function (slug) { return window.location.pathname.includes(slug); });
 
     applyClassificationVisuals(classBtn, state.isolated);
@@ -350,7 +417,7 @@ function wireResponsiveHeader() {
   popover.setAttribute('role', 'region');
   popover.setAttribute('aria-label', 'Header actions and status');
   popover.hidden = true;
-  popover.className = 'md:hidden rounded-md bg-surface-container border-2 border-primary shadow-xl p-md flex flex-col gap-md';
+  popover.className = 'fd-popover-panel md:hidden rounded-md bg-surface-container border border-primary p-md flex flex-col gap-md';
 
   const matterSection = document.createElement('div');
   matterSection.className = 'flex flex-col gap-xs';
@@ -614,7 +681,7 @@ function renderTriageStatusFromRemote(remote) {
 }
 
 function wireMainFlightDeck() {
-  if (!window.location.pathname.includes('spatialops_flight_deck')) return;
+  if (!isMainFlightDeckPath()) return;
 
   let activeStage = loadState().selectedStage || '03-m1';
 
@@ -642,10 +709,16 @@ function wireMainFlightDeck() {
     }
   }
 
-  document.querySelectorAll('.stage-card[data-stage]').forEach(function (card) {
+  document.querySelectorAll('.stage-card[data-stage]').forEach(function (card, idx) {
     const stageKey = card.dataset.stage;
     const route = STAGE_ROUTES[stageKey];
     if (!route) return;
+
+    if (!card.dataset.fdRevealWired) {
+      card.dataset.fdRevealWired = 'true';
+      card.style.setProperty('--fd-stagger-index', String(idx));
+      card.classList.add('fd-rail-card-reveal');
+    }
 
     const trigger = card.querySelector('.stage-select-trigger');
     if (trigger) {
@@ -667,7 +740,7 @@ function wireMainFlightDeck() {
       link.href = route;
       link.className = 'stage-open-link inline-flex items-center gap-0.5 px-xs py-0.5 rounded bg-surface border border-outline-variant font-mono text-mono-sm text-primary hover:border-primary';
       link.title = 'Open ' + titleText + ' workspace';
-      link.innerHTML = '<span id="' + openSpanId + '">OPEN</span><span class="material-symbols-outlined text-body-sm" aria-hidden="true">arrow_outward</span>';
+      link.innerHTML = '<span id="' + openSpanId + '">OPEN</span><span class="material-symbols-outlined text-body-sm fd-arrow-icon" aria-hidden="true">arrow_outward</span>';
       if (titleId) {
         link.setAttribute('aria-labelledby', openSpanId + ' ' + titleId);
       } else {
@@ -758,13 +831,19 @@ function mountInspectorEntityMetadata() {
   select.id = 'fd-inspector-entity-select';
   select.setAttribute('aria-label', 'Reassign matter operating entity');
   select.className = 'flex-1 px-sm py-xs rounded bg-surface-container border border-outline-variant font-mono text-mono-sm text-on-surface focus:border-primary focus:outline-none';
-  [
-    ['SpatialOps', 'SpatialOps, LLC'],
-    ['SLCreations', 'SLCreations'],
-    ['Defiant Fungi', 'Defiant Fungi (DBA)'],
-    ['FieldIT', 'FieldIT'],
-    ['FieldIT-WhiteLabel', 'FieldIT (White-Label)']
-  ].forEach(function (pair) {
+  const entityOptions = _fdIsTenantSubdomain()
+    ? [
+        ['FieldIT', 'FieldIT'],
+        ['FieldIT-WhiteLabel', 'FieldIT (White-Label)']
+      ]
+    : [
+        ['SpatialOps', 'SpatialOps, LLC'],
+        ['SLCreations', 'SLCreations'],
+        ['Defiant Fungi', 'Defiant Fungi (DBA)'],
+        ['FieldIT', 'FieldIT'],
+        ['FieldIT-WhiteLabel', 'FieldIT (White-Label)']
+      ];
+  entityOptions.forEach(function (pair) {
     const opt = document.createElement('option');
     opt.value = pair[0];
     opt.textContent = pair[1];
