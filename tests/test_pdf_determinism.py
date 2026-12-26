@@ -19,6 +19,7 @@ for _p in (str(REPO_ROOT), str(BACKEND_DIR), str(SCRIPTS_DIR)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
+import branding  # noqa: E402
 import db  # noqa: E402
 import integrations  # noqa: E402
 import routes_stage02c_04  # noqa: E402
@@ -44,12 +45,12 @@ class FakeHandler:
         self.payload = payload
 
 
-def _seed_matter(tmp_path: Path, mid: str, entity: str, rev: str = "v1.1") -> Path:
-    db.create_matter(
+def _seed_matter(tmp_path: Path, mid: str, entity: str, rev: str = "v1.1") -> Dict[str, Any]:
+    created = db.create_matter(
         mid,
         entity=entity,
         nickname=f"{entity} Determinism Check",
-        intake_summary="Deterministic Typst epoch-zero build verification.",
+        intake_summary="Deterministic Typst build metadata verification.",
     )
     db.update_state(
         {
@@ -73,20 +74,22 @@ def _seed_matter(tmp_path: Path, mid: str, entity: str, rev: str = "v1.1") -> Pa
         "Net Locked Quote Total,TOTAL,-,-,180.00\n",
         encoding="utf-8",
     )
-    return mdir
+    return created
 
 
-def test_stage02c_excludes_self_generated_files_omits_masthead_timestamp_and_writes_sidecar(
+def test_stage02c_preserves_created_at_excludes_sidecar_from_manifest_and_writes_metadata(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
     monkeypatch.setattr(db, "DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "data" / "flightdeck.db"))
+    db.reset_init_state()
     db.init_db()
 
     mid = "MAT-20261225-210"
     rev = "v1.1"
-    _seed_matter(tmp_path, mid, "SpatialOps", rev=rev)
+    created = _seed_matter(tmp_path, mid, "SpatialOps", rev=rev)
+    expected_iso, expected_epoch = branding.resolve_build_timestamp(created["created_at"])
 
     current_ts = {"value": "2026-12-25T10:00:00Z"}
     monkeypatch.setattr(db, "utc_now", lambda: current_ts["value"])
@@ -96,9 +99,12 @@ def test_stage02c_excludes_self_generated_files_omits_masthead_timestamp_and_wri
 
     def fake_check_call(cmd: List[str], *a: Any, **kw: Any) -> int:
         recorded_cmds.append(list(cmd))
-        # Deterministically derive mock PDF bytes from the .typ source
+        # Deterministically derive mock PDF bytes from the .typ source + creation timestamp
+        ts_idx = cmd.index("--creation-timestamp")
         typ_src = Path(cmd[-2]).read_bytes()
-        Path(cmd[-1]).write_bytes(b"%PDF-1.4\n" + hashlib.sha256(typ_src).digest())
+        Path(cmd[-1]).write_bytes(
+            b"%PDF-1.4\n" + hashlib.sha256(typ_src + cmd[ts_idx + 1].encode()).digest()
+        )
         return 0
 
     monkeypatch.setattr(subprocess, "check_call", fake_check_call)
@@ -113,17 +119,22 @@ def test_stage02c_excludes_self_generated_files_omits_masthead_timestamp_and_wri
     typ_path = tmp_path / "data" / f"{mid}_Deliverable_{rev}.typ"
     pdf_path = tmp_path / "data" / f"{mid}_Deliverable_{rev}.pdf"
     meta_path = tmp_path / "data" / f"{mid}_Deliverable_{rev}.meta.json"
+    copied_meta_path = tmp_path / "data" / mid / f"{mid}_Deliverable_{rev}.meta.json"
     typ_src_1 = typ_path.read_text(encoding="utf-8")
-    assert "timestamp:" not in typ_src_1
+    assert f'timestamp: "{expected_iso}"' in typ_src_1
     assert f"{mid}_Deliverable_{rev}.typ" not in typ_src_1
     assert f"{mid}_Deliverable_{rev}.pdf" not in typ_src_1
     assert f"{mid}_Deliverable_{rev}.meta.json" not in typ_src_1
 
     assert meta_path.is_file()
+    assert copied_meta_path.is_file()
     meta_1 = json.loads(meta_path.read_text(encoding="utf-8"))
     assert meta_1["pdf_sha256"] == h1.payload["pdf_sha256"]
     assert meta_1["compiled_at"] == "2026-12-25T10:00:00Z"
+    assert meta_1["build_timestamp"] == expected_iso
+    assert meta_1["creation_timestamp"] == expected_epoch
     assert meta_1["pdf_file"] == pdf_path.name
+    assert json.loads(copied_meta_path.read_text(encoding="utf-8")) == meta_1
 
     # Second compile sees previously generated .typ/.pdf/.meta.json on disk and must exclude them
     current_ts["value"] = "2026-12-25T10:00:05Z"
@@ -137,30 +148,40 @@ def test_stage02c_excludes_self_generated_files_omits_masthead_timestamp_and_wri
     meta_2 = json.loads(meta_path.read_text(encoding="utf-8"))
     assert meta_2["pdf_sha256"] == h2.payload["pdf_sha256"]
     assert meta_2["compiled_at"] == "2026-12-25T10:00:05Z"
+    assert meta_2["creation_timestamp"] == expected_epoch
+    assert meta_2["build_timestamp"] == expected_iso
 
     for cmd in recorded_cmds:
         ts_idx = cmd.index("--creation-timestamp")
-        assert cmd[ts_idx + 1] == "0"
+        assert cmd[ts_idx + 1] == str(expected_epoch)
 
 
-def test_stage03m2_omits_masthead_timestamp_writes_sidecar_and_excludes_meta_from_gmail(
+def test_stage03m2_preserves_created_at_writes_sidecar_and_excludes_meta_from_gmail(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
     monkeypatch.setattr(db, "DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "data" / "flightdeck.db"))
+    db.reset_init_state()
     db.init_db()
 
     mid = "MAT-20261225-211"
     rev = "v1.1"
-    _seed_matter(tmp_path, mid, "FieldIT-WhiteLabel", rev=rev)
+    created = _seed_matter(tmp_path, mid, "FieldIT-WhiteLabel", rev=rev)
+    expected_iso, expected_epoch = branding.resolve_build_timestamp(created["created_at"])
 
     current_ts = {"value": "2026-12-25T11:00:00Z"}
     monkeypatch.setattr(db, "utc_now", lambda: current_ts["value"])
 
+    recorded_cmds: List[List[str]] = []
+
     def fake_check_call(cmd: List[str], *a: Any, **kw: Any) -> int:
+        recorded_cmds.append(list(cmd))
+        ts_idx = cmd.index("--creation-timestamp")
         typ_src = Path(cmd[-2]).read_bytes()
-        Path(cmd[-1]).write_bytes(b"%PDF-1.4\n" + hashlib.sha256(typ_src).digest())
+        Path(cmd[-1]).write_bytes(
+            b"%PDF-1.4\n" + hashlib.sha256(typ_src + cmd[ts_idx + 1].encode()).digest()
+        )
         return 0
 
     monkeypatch.setattr(subprocess, "check_call", fake_check_call)
@@ -185,7 +206,7 @@ def test_stage03m2_omits_masthead_timestamp_writes_sidecar_and_excludes_meta_fro
     typ_path = tmp_path / "data" / f"INV-{mid}_{rev}.typ"
     meta_path = tmp_path / "data" / f"INV-{mid}_{rev}.meta.json"
     typ_src_1 = typ_path.read_text(encoding="utf-8")
-    assert "timestamp:" not in typ_src_1
+    assert f'timestamp: "{expected_iso}"' in typ_src_1
     typ_body = "\n".join(typ_src_1.splitlines()[1:])
     assert "spatialops" not in typ_body.lower()
 
@@ -194,6 +215,8 @@ def test_stage03m2_omits_masthead_timestamp_writes_sidecar_and_excludes_meta_fro
     assert meta_1["pdf_sha256"] == h1.payload["pdf_sha256"]
     assert meta_1["compiled_at"] == "2026-12-25T11:00:00Z"
     assert meta_1["staged_at"] == "2026-12-25T11:00:00Z"
+    assert meta_1["build_timestamp"] == expected_iso
+    assert meta_1["creation_timestamp"] == expected_epoch
 
     current_ts["value"] = "2026-12-25T11:00:05Z"
     h2 = FakeHandler()
@@ -203,6 +226,10 @@ def test_stage03m2_omits_masthead_timestamp_writes_sidecar_and_excludes_meta_fro
     assert h2.payload["draft"]["staged_at"] == "2026-12-25T11:00:05Z"
     assert h2.payload["pdf_sha256"] == h1.payload["pdf_sha256"]
     assert typ_path.read_text(encoding="utf-8") == typ_src_1
+
+    for cmd in recorded_cmds:
+        ts_idx = cmd.index("--creation-timestamp")
+        assert cmd[ts_idx + 1] == str(expected_epoch)
 
     assert len(gmail_attachments) == 2
     assert all(p.endswith(".pdf") and not p.endswith(".meta.json") for p in gmail_attachments)
@@ -241,11 +268,14 @@ def test_stage02c_live_typst_deterministic_across_all_avenues(
 ) -> None:
     monkeypatch.setattr(db, "DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "data" / "flightdeck.db"))
+    db.reset_init_state()
     db.init_db()
 
     rev = "v1.1"
+    expected_ts: Dict[str, tuple[str, int]] = {}
     for entity, mid in ALL_AVENUES:
-        _seed_matter(tmp_path, mid, entity, rev=rev)
+        created = _seed_matter(tmp_path, mid, entity, rev=rev)
+        expected_ts[mid] = branding.resolve_build_timestamp(created["created_at"])
 
     first_pass: Dict[str, Dict[str, Any]] = {}
     for entity, mid in ALL_AVENUES:
@@ -254,12 +284,17 @@ def test_stage02c_live_typst_deterministic_across_all_avenues(
         assert h.status_code == 200, f"Stage 02c pass 1 failed for {entity}: {h.payload}"
         assert h.payload["status"] == "PASS"
         pdf_path = tmp_path / "data" / f"{mid}_Deliverable_{rev}.pdf"
+        typ_path = tmp_path / "data" / f"{mid}_Deliverable_{rev}.typ"
         meta_path = tmp_path / "data" / f"{mid}_Deliverable_{rev}.meta.json"
+        expected_iso, expected_epoch = expected_ts[mid]
+        assert f'timestamp: "{expected_iso}"' in typ_path.read_text(encoding="utf-8")
         actual_sha = hashlib.sha256(pdf_path.read_bytes()).hexdigest()
         assert h.payload["pdf_sha256"] == actual_sha
         meta = json.loads(meta_path.read_text(encoding="utf-8"))
         assert meta["pdf_sha256"] == actual_sha
         assert meta["compiled_at"] == h.payload["compiled_at"]
+        assert meta["creation_timestamp"] == expected_epoch
+        assert meta["build_timestamp"] == expected_iso
         first_pass[entity] = {
             "sha": actual_sha,
             "compiled_at": h.payload["compiled_at"],
@@ -274,6 +309,7 @@ def test_stage02c_live_typst_deterministic_across_all_avenues(
         assert h.status_code == 200, f"Stage 02c pass 2 failed for {entity}: {h.payload}"
         pdf_path = tmp_path / "data" / f"{mid}_Deliverable_{rev}.pdf"
         meta_path = tmp_path / "data" / f"{mid}_Deliverable_{rev}.meta.json"
+        expected_iso, expected_epoch = expected_ts[mid]
         actual_sha = hashlib.sha256(pdf_path.read_bytes()).hexdigest()
         assert actual_sha == first_pass[entity]["sha"], f"Non-deterministic Stage 02c PDF for {entity}"
         assert h.payload["pdf_sha256"] == actual_sha
@@ -281,6 +317,8 @@ def test_stage02c_live_typst_deterministic_across_all_avenues(
         meta = json.loads(meta_path.read_text(encoding="utf-8"))
         assert meta["pdf_sha256"] == actual_sha
         assert meta["compiled_at"] == h.payload["compiled_at"]
+        assert meta["creation_timestamp"] == expected_epoch
+        assert meta["build_timestamp"] == expected_iso
 
 
 @pytest.mark.skipif(shutil.which("typst") is None, reason="typst CLI not installed")
@@ -290,12 +328,15 @@ def test_stage03m2_live_typst_deterministic_across_all_avenues(
 ) -> None:
     monkeypatch.setattr(db, "DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "data" / "flightdeck.db"))
+    db.reset_init_state()
     db.init_db()
     monkeypatch.setattr(integrations, "create_gmail_draft", lambda draft, pdf: {"mode": "local_staged"})
 
     rev = "v1.1"
+    expected_ts: Dict[str, tuple[str, int]] = {}
     for entity, mid in ALL_AVENUES:
-        _seed_matter(tmp_path, mid, entity, rev=rev)
+        created = _seed_matter(tmp_path, mid, entity, rev=rev)
+        expected_ts[mid] = branding.resolve_build_timestamp(created["created_at"])
 
     first_pass: Dict[str, Dict[str, Any]] = {}
     for entity, mid in ALL_AVENUES:
@@ -304,13 +345,18 @@ def test_stage03m2_live_typst_deterministic_across_all_avenues(
         assert h.status_code == 200, f"Stage 03-M2 pass 1 failed for {entity}: {h.payload}"
         assert h.payload["status"] == "DRAFT_STAGED"
         pdf_path = tmp_path / "data" / f"INV-{mid}_{rev}.pdf"
+        typ_path = tmp_path / "data" / f"INV-{mid}_{rev}.typ"
         meta_path = tmp_path / "data" / f"INV-{mid}_{rev}.meta.json"
+        expected_iso, expected_epoch = expected_ts[mid]
+        assert f'timestamp: "{expected_iso}"' in typ_path.read_text(encoding="utf-8")
         actual_sha = hashlib.sha256(pdf_path.read_bytes()).hexdigest()
         assert h.payload["pdf_sha256"] == actual_sha
         assert h.payload["draft"]["staged_at"] == h.payload["compiled_at"]
         meta = json.loads(meta_path.read_text(encoding="utf-8"))
         assert meta["pdf_sha256"] == actual_sha
         assert meta["compiled_at"] == h.payload["compiled_at"]
+        assert meta["creation_timestamp"] == expected_epoch
+        assert meta["build_timestamp"] == expected_iso
         first_pass[entity] = {
             "sha": actual_sha,
             "compiled_at": h.payload["compiled_at"],
@@ -325,6 +371,7 @@ def test_stage03m2_live_typst_deterministic_across_all_avenues(
         assert h.status_code == 200, f"Stage 03-M2 pass 2 failed for {entity}: {h.payload}"
         pdf_path = tmp_path / "data" / f"INV-{mid}_{rev}.pdf"
         meta_path = tmp_path / "data" / f"INV-{mid}_{rev}.meta.json"
+        expected_iso, expected_epoch = expected_ts[mid]
         actual_sha = hashlib.sha256(pdf_path.read_bytes()).hexdigest()
         assert actual_sha == first_pass[entity]["sha"], f"Non-deterministic Stage 03-M2 PDF for {entity}"
         assert h.payload["pdf_sha256"] == actual_sha
@@ -333,3 +380,5 @@ def test_stage03m2_live_typst_deterministic_across_all_avenues(
         meta = json.loads(meta_path.read_text(encoding="utf-8"))
         assert meta["pdf_sha256"] == actual_sha
         assert meta["compiled_at"] == h.payload["compiled_at"]
+        assert meta["creation_timestamp"] == expected_epoch
+        assert meta["build_timestamp"] == expected_iso

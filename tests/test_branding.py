@@ -74,19 +74,6 @@ def test_typst_compile_cmd_includes_root_and_brand_inputs() -> None:
     assert "brand_font_caption=Lora" in joined
 
 
-def test_typst_compile_cmd_always_sets_epoch_zero_creation_timestamp() -> None:
-    for entity in ("SpatialOps", "SLCreations", "Defiant Fungi", "FieldIT", "FieldIT-WhiteLabel"):
-        cmd = branding.typst_compile_cmd(
-            str(REPO_ROOT / "data" / "doc.typ"),
-            str(REPO_ROOT / "data" / "doc.pdf"),
-            entity,
-            white_label=(entity == "FieldIT-WhiteLabel"),
-        )
-        assert "--creation-timestamp" in cmd
-        ts_idx = cmd.index("--creation-timestamp")
-        assert cmd[ts_idx + 1] == "0"
-
-
 def test_all_brand_json_files_match_canonical_schema_with_zero_dropped_keys() -> None:
     brands_dir = REPO_ROOT / "backend" / "brands"
     schema_path = brands_dir / "brand.schema.json"

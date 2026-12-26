@@ -235,6 +235,12 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             manifest_block += "#callout_box(\"ARTIFACTS\", \"No additional workspace files attached yet.\")\n"
 
         theme_import = branding.typst_template_import_path()
+        ts_override = body.get("creation_timestamp")
+        if ts_override is None or (isinstance(ts_override, str) and not ts_override.strip()):
+            ts_override = body.get("build_timestamp")
+        build_ts_iso, build_ts_epoch = branding.resolve_build_timestamp(
+            state.get("created_at"), override=ts_override
+        )
         typ_source = (
             f'#import "{theme_import}": *\n'
             f'#show: brand_page_setup.with(doc_code: {typst_str(f"{mid} DELIVERABLE")}, classification: {typst_str(classification)}, rev: {typst_str(rev)})\n\n'
@@ -245,6 +251,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             f'  matter_id: {typst_str(mid)},\n'
             f'  rev: {typst_str(rev)},\n'
             f'  classification: {typst_str(classification)},\n'
+            f'  timestamp: {typst_str(build_ts_iso)},\n'
             f')\n\n'
             f'{kpi_block}\n{qa_block}\n{spec_block}\n{bom_block}\n{manifest_block}\n'
         )
@@ -310,6 +317,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 pdf_path,
                 brand_key_in,
                 white_label=white_label,
+                creation_timestamp=build_ts_epoch,
             )
             subprocess.check_call(cmd)
             copied_pdf = safe_join(mdir, os.path.basename(pdf_path))
@@ -327,8 +335,9 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 "pdf_bytes": pdf_bytes,
                 "pdf_sha256": pdf_sha256,
                 "compiled_at": compiled_at,
+                "build_timestamp": build_ts_iso,
                 "typst_version": ver,
-                "creation_timestamp": 0,
+                "creation_timestamp": build_ts_epoch,
             }
             with open(meta_path, "w", encoding="utf-8") as mf:
                 json.dump(meta_payload, mf, indent=2)
@@ -340,7 +349,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 f"[BRAND] entity={brand['entity']} display='{brand['display_name']}' logo={'yes' if brand['logo_path'] else 'none'}\n"
                 f"[QA] scanning {os.path.basename(typ_path)} for forbidden tokens & raw Drive path leaks... PASS\n"
                 f"[INFO] embedded {len(questions)} locked specs, spec={bool(spec_text)}, bom={bool(bom_lines)}, svg={bool(svg_rel_typst)}, files={len(cur_files)}\n"
-                f"$ typst compile --creation-timestamp 0 {os.path.basename(typ_path)} {pdf_name}\n"
+                f"$ typst compile --creation-timestamp {build_ts_epoch} {os.path.basename(typ_path)} {pdf_name}\n"
                 f"[OK] compiled {pdf_name} ({pdf_bytes} bytes · sha256={pdf_sha256[:16]}) · EXIT CODE: 0 (PASS)"
             )
             with STATE_LOCK:
@@ -414,6 +423,12 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         issuer = brand["issuer_line"]
         display_name = brand["display_name"]
         project_line = f"{nick} ({mid})" if nick else mid
+        ts_override = body.get("creation_timestamp")
+        if ts_override is None or (isinstance(ts_override, str) and not ts_override.strip()):
+            ts_override = body.get("build_timestamp")
+        build_ts_iso, build_ts_epoch = branding.resolve_build_timestamp(
+            state.get("created_at"), override=ts_override
+        )
         staged_at_now = db.utc_now()
 
         # Read BOM CSV if produced so invoice itemizes actual line items
@@ -454,6 +469,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             f'  matter_id: {typst_str(mid)},\n'
             f'  rev: {typst_str(rev)},\n'
             f'  classification: {typst_str(classification)},\n'
+            f'  timestamp: {typst_str(build_ts_iso)},\n'
             f')\n\n'
             '#grid(columns: (1fr, 1fr), gutter: 10pt,\n'
             f'  callout_box("ISSUED BY", {typst_str(issuer)}),\n'
@@ -478,6 +494,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 pdf_path,
                 brand_key_in,
                 white_label=white_label,
+                creation_timestamp=build_ts_epoch,
             )
             subprocess.check_call(cmd)
             pdf_bytes = os.path.getsize(pdf_path)
@@ -496,8 +513,9 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             "pdf_bytes": pdf_bytes,
             "pdf_sha256": pdf_sha256,
             "compiled_at": compiled_at,
+            "build_timestamp": build_ts_iso,
             "staged_at": staged_at_now,
-            "creation_timestamp": 0,
+            "creation_timestamp": build_ts_epoch,
         }
         with open(meta_path, "w", encoding="utf-8") as mf:
             json.dump(meta_payload, mf, indent=2)

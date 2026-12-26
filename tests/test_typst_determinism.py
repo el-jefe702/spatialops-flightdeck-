@@ -108,7 +108,7 @@ def test_stage02c_compile_is_byte_identical_across_all_avenues_with_delay(
         assert typ_path.is_file()
 
         typ_text = typ_path.read_text(encoding="utf-8")
-        assert "timestamp:" not in typ_text
+        assert f'timestamp: "{created_timestamps[mid]}"' in typ_text
         if entity == "FieldIT-WhiteLabel":
             typ_body = "\n".join(
                 line for line in typ_text.splitlines() if not line.startswith("#import ")
@@ -186,7 +186,7 @@ def test_stage03m2_invoice_is_byte_identical_across_all_avenues_with_delay(
         assert typ_path.is_file()
 
         typ_text = typ_path.read_text(encoding="utf-8")
-        assert "timestamp:" not in typ_text
+        assert f'timestamp: "{created_timestamps[mid]}"' in typ_text
         if entity == "FieldIT-WhiteLabel":
             typ_body = "\n".join(
                 line for line in typ_text.splitlines() if not line.startswith("#import ")
