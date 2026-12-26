@@ -226,9 +226,37 @@ def check_route_preconditions(
                 },
             )
 
-    # 3. 03-M1 Commercial Quote Brake check
+    # 3. 03-M1 Commercial Quote Brake check (evaluated strictly from persisted SQLite state)
     inc_gates = incoming_gates if isinstance(incoming_gates, dict) else {}
-    effective_m1 = str(inc_gates.get("03-m1", gates.get("03-m1", "UNAPPROVED")) or "UNAPPROVED").strip()
+    persisted_m1 = str(gates.get("03-m1", "UNAPPROVED") or "UNAPPROVED").strip()
+    persisted_tier = str(current_state.get("pricing_tier") or "PARTNER_25").strip()
+
+    # Block inline 03-M1 self-approval through generic POST /api/state updates.
+    if route_key == "POST /api/state" and "03-m1" in inc_gates:
+        requested_m1 = str(inc_gates.get("03-m1") or "").strip().upper()
+        if requested_m1 in APPROVED_QUOTE_VERDICTS:
+            stage_desc = target_stage or "02"
+            return (
+                False,
+                409,
+                {
+                    "error": "QUOTE_BRAKE_ENGAGED",
+                    "message": (
+                        "03-M1 Commercial Quote Gate cannot be approved inline via POST /api/state; "
+                        "use POST /api/stage03m1/approve."
+                    ),
+                    "matter_id": mid,
+                    "target_stage": stage_desc,
+                    "current_03_m1": persisted_m1,
+                    "pricing_tier": persisted_tier,
+                    "blocking_gate": {
+                        "stage": "03-m1",
+                        "verdict": persisted_m1,
+                        "required": sorted(APPROVED_QUOTE_VERDICTS),
+                    },
+                    "gates": gates,
+                },
+            )
 
     needs_quote = spec.require_quote
     effective_target = target_stage
@@ -238,7 +266,11 @@ def check_route_preconditions(
     elif needs_quote and effective_target is None:
         effective_target = spec.stage_label
 
-    if needs_quote and effective_m1 not in APPROVED_QUOTE_VERDICTS:
+    quote_cleared = (
+        persisted_m1.upper() in APPROVED_QUOTE_VERDICTS
+        or persisted_tier.upper() == "PILOT_ZERO"
+    )
+    if needs_quote and not quote_cleared:
         stage_desc = effective_target or spec.stage_label
         return (
             False,
@@ -246,15 +278,16 @@ def check_route_preconditions(
             {
                 "error": "QUOTE_BRAKE_ENGAGED",
                 "message": (
-                    "03-M1 Commercial Quote Gate must be APPROVED (or PILOT_ZERO signed off) "
+                    "03-M1 Commercial Quote Gate must be APPROVED (or persisted pricing_tier PILOT_ZERO) "
                     f"before transitioning to Stage {stage_desc}."
                 ),
                 "matter_id": mid,
                 "target_stage": stage_desc,
-                "current_03_m1": effective_m1,
+                "current_03_m1": persisted_m1,
+                "pricing_tier": persisted_tier,
                 "blocking_gate": {
                     "stage": "03-m1",
-                    "verdict": effective_m1,
+                    "verdict": persisted_m1,
                     "required": sorted(APPROVED_QUOTE_VERDICTS),
                 },
                 "gates": gates,
