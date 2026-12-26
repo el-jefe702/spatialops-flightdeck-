@@ -191,7 +191,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         if svg_rel_typst:
             bom_block += (
                 "\n#v(8pt)\n"
-                "#block(width: 100%, fill: rgb(\"#0B0A10\"), radius: 5pt, inset: 8pt, stroke: 0.75pt + brand_rule, breakable: false)[\n"
+                "#block(width: 100%, fill: brand_bg, radius: 5pt, inset: 8pt, stroke: 0.75pt + brand_rule, breakable: false)[\n"
                 f'  #text(font: mono_stack, size: 6.8pt, weight: "bold", fill: brand_rule)[SCHEMATIC PREVIEW · {typst_escape(svg_name_found)}]\n'
                 "  #v(4pt)\n"
                 f'  #image({typst_str(svg_rel_typst)}, width: 100%, fit: "contain")\n'

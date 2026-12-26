@@ -8,11 +8,14 @@ from __future__ import annotations
 
 import json
 import os
-from typing import Dict, List
+import re
+from typing import Any, Dict, List, Optional
 
 _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 _PROJECT_ROOT = os.environ.get("FLIGHTDECK_ROOT", os.path.dirname(_SCRIPT_DIR))
 _BRANDS_DIR = os.path.join(_SCRIPT_DIR, "brands")
+_SCHEMA_PATH = os.path.join(_SCRIPT_DIR, "brands", "brand.schema.json")
+_BRAND_SCHEMA_CACHE: Optional[Dict[str, Any]] = None
 _ASSETS_BRAND_DIR = os.path.join(
     _PROJECT_ROOT, "stitch_spatialops_flightdeck_dashboard", "assets", "brand"
 )
@@ -76,29 +79,87 @@ def _resolve_logo_path(configured_logo: str) -> str:
     return ""
 
 
+def _load_brand_schema() -> Dict[str, Any]:
+    """Load and cache the canonical brand JSON schema using Python stdlib only."""
+    global _BRAND_SCHEMA_CACHE
+    if _BRAND_SCHEMA_CACHE is None:
+        with open(_SCHEMA_PATH, "r", encoding="utf-8") as fh:
+            _BRAND_SCHEMA_CACHE = json.load(fh)
+    return _BRAND_SCHEMA_CACHE
+
+
+def validate_brand_config(data: Any, source: str = "<brand>") -> Dict[str, str]:
+    """Validate a brand config dict against backend/brands/brand.schema.json."""
+    if not isinstance(data, dict):
+        raise ValueError(f"Brand config in {source} must be a JSON object")
+
+    schema = _load_brand_schema()
+    properties: Dict[str, Dict[str, Any]] = schema.get("properties", {})
+    required = list(schema.get("required", []))
+    allow_additional = schema.get("additionalProperties", True)
+
+    if allow_additional is False:
+        unknown = sorted(set(data.keys()) - set(properties.keys()))
+        if unknown:
+            raise ValueError(
+                f"Unknown brand config key(s) in {source}: {', '.join(unknown)}"
+            )
+
+    missing = sorted(set(required) - set(data.keys()))
+    if missing:
+        raise ValueError(
+            f"Missing required brand config key(s) in {source}: {', '.join(missing)}"
+        )
+
+    validated: Dict[str, str] = {}
+    for key, spec in properties.items():
+        if key not in data:
+            continue
+        val = data[key]
+        if spec.get("type") == "string" and not isinstance(val, str):
+            raise ValueError(
+                f"Invalid type for brand config key '{key}' in {source}: expected string, got {type(val).__name__}"
+            )
+        min_length = spec.get("minLength")
+        if min_length is not None and len(val.strip()) < int(min_length):
+            raise ValueError(
+                f"Brand config key '{key}' in {source} must be a non-empty string"
+            )
+        pattern = spec.get("pattern")
+        if pattern is not None and re.fullmatch(pattern, val) is None:
+            raise ValueError(
+                f"Invalid value for brand config key '{key}' in {source}: {val!r} does not match {pattern}"
+            )
+        validated[key] = val
+
+    return validated
+
+
 def load_brand(entity: str, white_label: bool = False) -> Dict[str, str]:
     key = resolve_entity_key(entity, white_label=white_label)
     path = os.path.join(_BRANDS_DIR, f"{key}.json")
     with open(path, "r", encoding="utf-8") as fh:
         data = json.load(fh)
-    logo = _resolve_logo_path(data.get("logo_path", ""))
+    validated = validate_brand_config(data, source=path)
+    logo = _resolve_logo_path(validated["logo_path"])
     return {
         "entity": key,
-        "display_name": str(data.get("display_name", "SpatialOps, LLC")),
-        "tagline": str(data.get("tagline", "")),
-        "issuer_line": str(data.get("issuer_line", data.get("display_name", "SpatialOps, LLC"))),
+        "display_name": validated["display_name"],
+        "tagline": validated["tagline"],
+        "issuer_line": validated["issuer_line"],
         "logo_path": logo,
-        "primary": str(data.get("primary", "#00F2FF")),
-        "background": str(data.get("background", "#0B0A10")),
-        "accent": str(data.get("accent", "#D030F0")),
-        "panel": str(data.get("panel", "#0F172A")),
-        "masthead_text": str(data.get("masthead_text", "#F8FAFC")),
-        "rule": str(data.get("rule", data.get("primary", "#00F2FF"))),
-        "muted": str(data.get("muted", "#94A3B8")),
-        "text": str(data.get("text", "#0F172A")),
-        "font_heading": str(data.get("font_heading", "Space Grotesk")),
-        "font_body": str(data.get("font_body", "Inter")),
-        "font_mono": str(data.get("font_mono", "JetBrains Mono")),
+        "primary": validated["primary"],
+        "background": validated["background"],
+        "accent": validated["accent"],
+        "panel": validated["panel"],
+        "masthead_text": validated["masthead_text"],
+        "rule": validated["rule"],
+        "muted": validated["muted"],
+        "text": validated["text"],
+        "font_heading": validated["font_heading"],
+        "font_body": validated["font_body"],
+        "font_mono": validated["font_mono"],
+        "font_caption": validated["font_caption"],
     }
 
 
@@ -135,6 +196,7 @@ def typst_brand_args(entity: str, white_label: bool = False) -> List[str]:
         "--input", f"brand_font_heading={brand['font_heading']}",
         "--input", f"brand_font_body={brand['font_body']}",
         "--input", f"brand_font_mono={brand['font_mono']}",
+        "--input", f"brand_font_caption={brand['font_caption']}",
     ]
 
 

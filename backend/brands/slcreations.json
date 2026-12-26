@@ -7,7 +7,6 @@
   "primary": "#D4AF37",
   "background": "#121212",
   "accent": "#D97736",
-  "secondary": "#2D4F3C",
   "panel": "#2D4F3C",
   "masthead_text": "#EDEAE0",
   "rule": "#D4AF37",
@@ -15,5 +14,6 @@
   "text": "#1C1917",
   "font_heading": "UnifrakturMaguntia",
   "font_body": "Inter",
-  "font_mono": "JetBrains Mono"
+  "font_mono": "JetBrains Mono",
+  "font_caption": "Inter"
 }

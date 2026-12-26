@@ -1,0 +1,95 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SpatialOps Flight Deck Brand Configuration",
+  "description": "Canonical per-avenue brand token schema validated by backend/branding.py and consumed by templates/brand_theme.typ.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "entity",
+    "display_name",
+    "tagline",
+    "issuer_line",
+    "logo_path",
+    "primary",
+    "background",
+    "accent",
+    "panel",
+    "masthead_text",
+    "rule",
+    "muted",
+    "text",
+    "font_heading",
+    "font_body",
+    "font_mono",
+    "font_caption"
+  ],
+  "properties": {
+    "entity": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[a-z0-9_]+$"
+    },
+    "display_name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "tagline": {
+      "type": "string"
+    },
+    "issuer_line": {
+      "type": "string",
+      "minLength": 1
+    },
+    "logo_path": {
+      "type": "string"
+    },
+    "primary": {
+      "type": "string",
+      "pattern": "^#[0-9A-Fa-f]{6}$"
+    },
+    "background": {
+      "type": "string",
+      "pattern": "^#[0-9A-Fa-f]{6}$"
+    },
+    "accent": {
+      "type": "string",
+      "pattern": "^#[0-9A-Fa-f]{6}$"
+    },
+    "panel": {
+      "type": "string",
+      "pattern": "^#[0-9A-Fa-f]{6}$"
+    },
+    "masthead_text": {
+      "type": "string",
+      "pattern": "^#[0-9A-Fa-f]{6}$"
+    },
+    "rule": {
+      "type": "string",
+      "pattern": "^#[0-9A-Fa-f]{6}$"
+    },
+    "muted": {
+      "type": "string",
+      "pattern": "^#[0-9A-Fa-f]{6}$"
+    },
+    "text": {
+      "type": "string",
+      "pattern": "^#[0-9A-Fa-f]{6}$"
+    },
+    "font_heading": {
+      "type": "string",
+      "minLength": 1
+    },
+    "font_body": {
+      "type": "string",
+      "minLength": 1
+    },
+    "font_mono": {
+      "type": "string",
+      "minLength": 1
+    },
+    "font_caption": {
+      "type": "string",
+      "minLength": 1
+    }
+  }
+}
