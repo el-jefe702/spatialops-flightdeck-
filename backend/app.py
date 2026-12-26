@@ -108,6 +108,8 @@ def _verify_rs256_jwk(signing_input: bytes, signature: bytes, jwk: Dict[str, Any
     """Verify an RS256 (RSASSA-PKCS1-v1_5 + SHA-256) signature using a JWK in pure stdlib."""
     if jwk.get("kty") != "RSA" or not jwk.get("n") or not jwk.get("e"):
         return False
+    if jwk.get("use") not in (None, "sig"):
+        return False
     try:
         n_bytes = _b64url_decode(str(jwk["n"]))
         e_bytes = _b64url_decode(str(jwk["e"]))
@@ -290,8 +292,18 @@ def check_request_auth(headers: Any, path: str) -> Tuple[bool, int, Dict[str, st
             },
         )
 
-    # Explicit local/test opt-out (REQUIRE_CF_ACCESS_JWT=false and no FLIGHTDECK_API_TOKEN)
-    return True, 200, {}
+    bind_host = os.environ.get("FLIGHTDECK_API_HOST", "127.0.0.1").strip().lower()
+    if bind_host in {"127.0.0.1", "::1", "localhost"}:
+        # Explicit local/test opt-out (REQUIRE_CF_ACCESS_JWT=false, no FLIGHTDECK_API_TOKEN, loopback-only)
+        return True, 200, {}
+    return (
+        False,
+        403,
+        {
+            "error": "CF_ACCESS_REQUIRED",
+            "message": "Local auth opt-out is only permitted when bound to loopback.",
+        },
+    )
 
 
 class FlightDeckAPIHandler(BaseHTTPRequestHandler):

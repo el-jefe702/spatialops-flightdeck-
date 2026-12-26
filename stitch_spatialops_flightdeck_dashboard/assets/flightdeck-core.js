@@ -121,6 +121,15 @@ function fmtUsd(val, decimals) {
   return '$' + n.toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
 }
 
+function escapeHtml(s) {
+  return String(s == null ? '' : s)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 function profileForEntity(ent) {
   return ENTITY_PRICING_PROFILES[ent] || ENTITY_PRICING_PROFILES['SpatialOps'];
 }
@@ -139,8 +148,8 @@ function detectCurrentViewKey() {
   return 'rail';
 }
 
-function loadState() {
-  const defaults = {
+function defaultState() {
+  return {
     matter_id: 'MAT-20261216-001',
     nickname: '',
     intake_summary: '',
@@ -151,6 +160,10 @@ function loadState() {
     webhookQueueCount: 4,
     gates: {}
   };
+}
+
+function loadState() {
+  const defaults = defaultState();
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) return defaults;
@@ -158,6 +171,28 @@ function loadState() {
   } catch (_) {
     return defaults;
   }
+}
+
+function resetMatterState(patch) {
+  const src = patch && typeof patch === 'object' ? patch : {};
+  const next = Object.assign({}, defaultState(), src, {
+    gates: src.gates && typeof src.gates === 'object' ? Object.assign({}, src.gates) : {}
+  });
+  [
+    'pricing_tier',
+    'full_value_usd',
+    'overhead_floor_usd',
+    'quote_usd',
+    'quote_breakdown',
+    'discovery_json',
+    'revision'
+  ].forEach(function (key) {
+    delete next[key];
+  });
+  try {
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+  } catch (_) { console.warn("[flightdeck]", _); }
+  return next;
 }
 
 function saveLocalOnly(patch) {
@@ -172,21 +207,96 @@ function saveLocalOnly(patch) {
   return next;
 }
 
-function syncRemoteState(patch, eventMessage) {
+function extractApiErrorMessage(data, status, fallback) {
+  if (data && typeof data === 'object') {
+    if (typeof data.message === 'string' && data.message.trim()) {
+      return data.message.trim();
+    }
+    if (typeof data.error === 'string' && data.error.trim()) {
+      return data.error.trim();
+    }
+    if (typeof data.detail === 'string' && data.detail.trim()) {
+      return data.detail.trim();
+    }
+  }
+  if (status) {
+    return (fallback || 'Request failed') + ' (HTTP ' + status + ')';
+  }
+  return fallback || 'Network error · backend unreachable';
+}
+
+function apiFetch(url, options) {
+  return Promise.resolve()
+    .then(function () {
+      return fetch(url, options);
+    })
+    .then(function (r) {
+      const readBody = typeof r.text === 'function'
+        ? r.text().catch(function () { return ''; })
+        : (typeof r.json === 'function'
+          ? r.json().then(function (j) { return JSON.stringify(j); }).catch(function () { return ''; })
+          : Promise.resolve(''));
+      return readBody.then(function (raw) {
+        let data = null;
+        if (raw && typeof raw === 'string' && raw.trim()) {
+          try {
+            data = JSON.parse(raw);
+          } catch (_) {
+            data = null;
+          }
+        }
+        const ok = Boolean(r.ok);
+        const status = Number(r.status) || 0;
+        return {
+          ok: ok,
+          status: status,
+          data: data,
+          errorMessage: ok ? '' : extractApiErrorMessage(data, status, 'Request failed')
+        };
+      });
+    })
+    .catch(function (err) {
+      console.warn('[flightdeck] apiFetch failed:', url, err);
+      const msg = err && err.message ? ('Network error: ' + err.message) : 'Network error · backend unreachable';
+      return {
+        ok: false,
+        status: 0,
+        data: null,
+        errorMessage: msg
+      };
+    });
+}
+
+function syncRemoteState(patch, eventMessage, previousSelectedStage) {
   const current = loadState();
+  const prevStage = previousSelectedStage !== undefined ? previousSelectedStage : current.selectedStage;
   const payload = Object.assign({ matter_id: current.matter_id }, patch);
   if (eventMessage) payload.event = eventMessage;
-  fetch('/api/state', {
+  return apiFetch('/api/state', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
     keepalive: true
-  }).catch(function (err) { console.warn("[flightdeck]", err); });
+  }).then(function (res) {
+    if (!res.ok) {
+      if (res.status === 409 && res.data && res.data.error === 'QUOTE_BRAKE_ENGAGED') {
+        const reverted = prevStage !== undefined ? saveLocalOnly({ selectedStage: prevStage }) : loadState();
+        if (typeof refreshStepperVisuals === 'function') {
+          refreshStepperVisuals(reverted);
+        }
+        showToast((res.data && res.data.message) || res.errorMessage, 'error');
+        return res;
+      }
+      console.warn('[flightdeck] /api/state sync failed:', res.status, res.errorMessage);
+    }
+    return res;
+  });
 }
 
 function saveState(patch, eventMessage) {
+  const previous = loadState();
   const next = saveLocalOnly(patch);
-  syncRemoteState(patch, eventMessage);
+  syncRemoteState(patch, eventMessage, previous.selectedStage);
   refreshStepperVisuals(next);
   return next;
 }
@@ -200,16 +310,23 @@ function showToast(message, tone) {
     host.setAttribute('aria-live', 'polite');
     document.body.appendChild(host);
   }
-  const borderClass = tone === 'hold'
-    ? 'border-secondary bg-secondary-container text-on-secondary-container'
-    : 'border-primary bg-primary-container text-on-primary-container';
-  host.className = 'fixed bottom-5 right-5 z-50 px-md py-sm rounded border-2 font-mono text-mono-sm shadow-lg transition-opacity duration-150 ' + borderClass;
+  const isError = tone === 'error';
+  host.setAttribute('role', isError ? 'alert' : 'status');
+  host.setAttribute('aria-live', isError ? 'assertive' : 'polite');
+  host.dataset.tone = tone || 'ok';
+  let borderClass = 'border-primary bg-primary-container text-on-primary-container';
+  if (isError) {
+    borderClass = 'border-error bg-surface-container text-error';
+  } else if (tone === 'hold') {
+    borderClass = 'border-secondary bg-secondary-container text-on-secondary-container';
+  }
+  host.className = 'fixed bottom-5 right-5 z-50 px-md py-sm rounded border-2 font-mono text-mono-sm shadow-lg transition-opacity duration-150 max-w-md ' + borderClass;
   host.textContent = message;
   host.hidden = false;
   clearTimeout(host._timer);
   host._timer = setTimeout(function () {
     host.hidden = true;
-  }, 2800);
+  }, isError ? 4500 : 2800);
 }
 
 function navigateTo(route, toastMessage) {
