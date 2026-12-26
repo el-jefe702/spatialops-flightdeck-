@@ -794,12 +794,23 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             if isinstance(body, dict) and "qdrant_768d_indexing" in body and body.get("qdrant_768d_indexing") is not None
             else state.get("qdrant_768d_indexing")
         )
-        if raw_indexing is False or (isinstance(raw_indexing, str) and raw_indexing.strip().lower() == "false"):
+        explicit_indexing_opt_out = (
+            raw_indexing is False
+            or (isinstance(raw_indexing, str) and raw_indexing.strip().lower() == "false")
+        )
+        if explicit_indexing_opt_out:
             qdrant_768d_indexing = False
         elif raw_indexing is True or (isinstance(raw_indexing, str) and raw_indexing.strip().lower() == "true"):
             qdrant_768d_indexing = True
         else:
             qdrant_768d_indexing = not isolated
+
+        raw_tenant_id = (
+            body.get("tenant_id")
+            if isinstance(body, dict) and body.get("tenant_id") is not None and str(body.get("tenant_id")).strip()
+            else state.get("tenant_id")
+        )
+        tenant_id = str(raw_tenant_id).strip() if raw_tenant_id is not None and str(raw_tenant_id).strip() else None
 
         manifest = {
             "matter_id": mid,
@@ -815,12 +826,21 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             "artifacts": artifacts,
             "committed_at": db.utc_now(),
         }
+        if tenant_id is not None:
+            manifest["tenant_id"] = tenant_id
         qdrant_block_mode = integrations._shared_qdrant_block_reason(manifest, state)
         qdrant_blocked = qdrant_block_mode is not None or entity_resolve_err is not None
         qdrant_firewall = "BLOCKED" if qdrant_blocked else "ALLOWED"
         qdrant_indexed = 0 if qdrant_blocked else len(artifacts)
         manifest["qdrant_firewall"] = qdrant_firewall
         manifest["qdrant_chunks_indexed"] = qdrant_indexed
+        allow_fieldit_tenant_vault = (
+            resolved_entity_key == "it_whitelabel"
+            and entity_resolve_err is None
+            and qdrant_block_mode != "blocked_unknown_entity"
+            and tenant_id is not None
+            and not explicit_indexing_opt_out
+        )
         try:
             manifest_path = safe_join(db.DATA_DIR, f"{mid}_catalog_manifest.json")
         except ValueError:
@@ -839,9 +859,9 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             )
 
         # Two-tier Qdrant routing (private vault + sanitized entity KB + optional shared mirror)
-        # Hard isolation: when Qdrant guard blocks, short-circuit completely with zero Gemini calls or shared Qdrant upserts.
+        # Hard isolation: when Qdrant guard blocks (except FieldIT tenant-scoped local vault), short-circuit completely.
         two_tier_docs: List[Dict[str, str]] = []
-        if not qdrant_blocked:
+        if (not qdrant_blocked) or allow_fieldit_tenant_vault:
             if state.get("intake_summary"):
                 two_tier_docs.append({"id": f"{slug}_intake", "text": str(state["intake_summary"])})
             try:
@@ -875,17 +895,19 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 fut_drive = pool.submit(integrations.sync_drive_catalog, manifest, manifest_path)
             fut_qdrant = pool.submit(integrations.push_qdrant_768d, manifest, state)
             fut_two_tier = None
-            if not qdrant_blocked and two_tier_docs and resolved_entity_key is not None:
+            if ((not qdrant_blocked) or allow_fieldit_tenant_vault) and two_tier_docs and resolved_entity_key is not None:
                 two_tier_manifest = {
                     **manifest,
                     "matter_slug": slug,
                     "isolated": isolated,
                     "entity": resolved_entity_key,
                     "qdrant_firewall": qdrant_firewall,
-                    "qdrant_768d_indexing": qdrant_768d_indexing,
+                    "qdrant_768d_indexing": (not explicit_indexing_opt_out) if allow_fieldit_tenant_vault else qdrant_768d_indexing,
                     "client_name": client_name,
                     "client_denylist": client_denylist,
                 }
+                if tenant_id is not None:
+                    two_tier_manifest["tenant_id"] = tenant_id
                 fut_two_tier = pool.submit(integrations.push_two_tier, two_tier_manifest, two_tier_docs, state)
 
             if isolated or fut_drive is None:
@@ -897,7 +919,9 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             else:
                 drive_result = fut_drive.result()
             qdrant_result = fut_qdrant.result()
-            if qdrant_block_mode == "blocked_client_isolated":
+            if fut_two_tier is not None:
+                two_tier_res = fut_two_tier.result()
+            elif qdrant_block_mode == "blocked_client_isolated":
                 two_tier_res = {
                     "mode": "blocked_client_isolated",
                     "status": "BLOCKED",
@@ -927,8 +951,6 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
                     "pending_shared_chunks": 0,
                     "embed_sources": [],
                 }
-            elif fut_two_tier is not None:
-                two_tier_res = fut_two_tier.result()
             else:
                 two_tier_res = {"mode": "skipped", "note": "No text docs to embed."}
 
