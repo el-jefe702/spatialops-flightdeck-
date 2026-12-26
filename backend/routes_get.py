@@ -27,7 +27,7 @@ from doc_helpers import (
     fallback_discovery_questions,
 )
 
-STATE_LOCK = threading.Lock()
+STATE_LOCK = db.STATE_LOCK
 EDITABLE_EXTS = {".md", ".csv", ".scad", ".svg", ".txt", ".json", ".typ", ".py", ".xml", ".yaml", ".yml"}
 MIME_MAP = {
     ".pdf": "application/pdf",

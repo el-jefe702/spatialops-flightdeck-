@@ -10,12 +10,14 @@ import json
 import os
 import re
 import shutil
+import tempfile
 import threading
 import urllib.parse
 import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
 
 import branding
+import cad_router
 import db
 import integrations
 import ollama_helpers
@@ -27,7 +29,7 @@ from doc_helpers import (
     fallback_discovery_questions,
 )
 
-STATE_LOCK = threading.Lock()
+STATE_LOCK = db.STATE_LOCK
 EDITABLE_EXTS = {".md", ".csv", ".scad", ".svg", ".txt", ".json", ".typ", ".py", ".xml", ".yaml", ".yml"}
 MIME_MAP = {
     ".pdf": "application/pdf",
@@ -162,130 +164,59 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 writer.writerows(rows)
             generated.append(bom_name)
 
+        cad_archetype_used: Optional[str] = None
         if kind in ("cad", "all"):
             scad_name = f"{slug}_Parametric_{rev}.scad"
             svg_name = f"{slug}_LaserLayout_{rev}.svg"
             scad_path = os.path.join(mdir, scad_name)
             svg_path = os.path.join(mdir, svg_name)
             brief_l = f"{brief} {nick}".lower()
-            is_tree = any(w in f"{brief} {nick}".lower() for w in ("tree", "jewelry", "stand", "ring", "earring"))
+            entity_key = branding.resolve_entity_key(entity)
+            explicit_arch = str(body.get("cad_archetype") or disc.get("cad_archetype") or "").strip()
+            cad_params = body.get("cad_params") if isinstance(body.get("cad_params"), dict) else {}
 
-            if is_tree:
-                scad_src = f"""// =====================================================================
-// {entity} — Parametric Slot-Fit Jewelry Tree + Ring Dish Base
-// Matter: {mid} ({nick}) | Revision: {rev}
-// Export 2D DXF/SVG for laser cutting by setting render_mode = "2d_laser_projection"
-// =====================================================================
+            if explicit_arch:
+                archetype_id = explicit_arch
+            else:
+                archetype_id = cad_router.select_template(f"{brief} {nick}")
+                allowed = cad_router.list_archetypes_for_entity(entity_key)
+                if allowed and archetype_id not in allowed:
+                    archetype_id = allowed[0]
 
-/* [Render Mode] */
-render_mode = "3d_assembly"; // ["3d_assembly", "2d_laser_projection"]
+            try:
+                resolved_cad = cad_router.validate_and_resolve(archetype_id, entity_key, cad_params)
+            except ValueError as exc:
+                self._send_json(400, {"error": "CAD_ROUTER_REJECTED", "detail": str(exc)})
+                return
 
-/* [Material & Kerf] */
-stock_thickness_mm = 3.175;  // 1/8 inch plywood or acrylic
-kerf_mm = 0.12;              // Dial after single-slot coupon test
-base_thickness_mm = 6.0;
+            cad_archetype_used = resolved_cad["id"]
+            if resolved_cad["id"] != "none":
+                header_comment = (
+                    f"{entity} — Parametric CAD ({resolved_cad['id']}) | "
+                    f"Matter: {mid} ({nick}) | Revision: {rev}"
+                )
+                with tempfile.TemporaryDirectory(prefix="flightdeck_cad_") as job_dir:
+                    rendered_path = cad_router.render_sandboxed_scad(
+                        resolved_cad["id"],
+                        entity_key,
+                        resolved_cad["params"],
+                        job_dir=job_dir,
+                        header_comment=header_comment,
+                    )
+                    with open(rendered_path, "r", encoding="utf-8") as rf:
+                        scad_src = rf.read()
 
-/* [Overall Geometry] */
-total_height_mm = 240;
-base_diameter_mm = 130;
-dish_rim_mm = 8;
-trunk_base_width_mm = 54;
-trunk_top_width_mm = 16;
-branch_tiers = 3;
-earring_hole_d_mm = 2.6;
-
-slot_w = stock_thickness_mm - kerf_mm;
-$fn = 72;
-
-module ring_dish_base() {{
-difference() {{
-    union() {{
-        cylinder(d = base_diameter_mm, h = base_thickness_mm);
-        translate([0, 0, base_thickness_mm])
-            difference() {{
-                cylinder(d = base_diameter_mm, h = dish_rim_mm);
-                translate([0, 0, -0.5])
-                    cylinder(d = base_diameter_mm - 12, h = dish_rim_mm + 1);
-            }}
-    }}
-    // Cross slots for interlocking trunk panels
-    translate([0, 0, base_thickness_mm / 2 + 1]) {{
-        cube([trunk_base_width_mm - 2, slot_w, base_thickness_mm + 6], center = true);
-        rotate([0, 0, 90])
-            cube([trunk_base_width_mm - 2, slot_w, base_thickness_mm + 6], center = true);
-    }}
-}}
-}}
-
-module trunk_half_2d(upper_slot = false) {{
-difference() {{
-    union() {{
-        // Tapered central trunk
-        polygon([
-            [-trunk_base_width_mm / 2, 0],
-            [ trunk_base_width_mm / 2, 0],
-            [ trunk_top_width_mm / 2, total_height_mm],
-            [-trunk_top_width_mm / 2, total_height_mm]
-        ]);
-        // Swept branch tiers
-        for (t = [0 : branch_tiers - 1]) {{
-            y = total_height_mm * (0.42 + t * 0.19);
-            span = 76 - t * 14;
-            for (side = [-1, 1]) {{
-                hull() {{
-                    translate([side * 6, y]) circle(d = 14 - t * 1.5);
-                    translate([side * span, y + 26]) circle(d = 9 - t * 1.0);
-                }}
-                // Anti-slip tip notch nub
-                translate([side * (span - 2), y + 31]) circle(d = 6.5);
-            }}
-        }}
-    }}
-    // Earring perforation grid on lower branches
-    for (t = [0 : 1]) {{
-        y = total_height_mm * (0.45 + t * 0.19);
-        for (side = [-1, 1])
-            for (k = [1 : 3])
-                translate([side * (16 + k * 14), y + k * 5])
-                    circle(d = earring_hole_d_mm);
-    }}
-    // Half-lap interlocking slot
-    if (upper_slot) {{
-        translate([-slot_w / 2, total_height_mm / 2])
-            square([slot_w, total_height_mm / 2 + 2]);
-    }} else {{
-        translate([-slot_w / 2, -1])
-            square([slot_w, total_height_mm / 2 + 1]);
-    }}
-}}
-}}
-
-if (render_mode == "3d_assembly") {{
-color([0.0, 0.95, 1.0, 0.9]) ring_dish_base();
-color([0.82, 0.19, 0.94, 0.9])
-    translate([0, -stock_thickness_mm / 2, base_thickness_mm])
-        rotate([90, 0, 0]) linear_extrude(stock_thickness_mm) trunk_half_2d(false);
-color([0.49, 0.83, 0.99, 0.9])
-    translate([stock_thickness_mm / 2, 0, base_thickness_mm])
-        rotate([90, 0, 90]) linear_extrude(stock_thickness_mm) trunk_half_2d(true);
-}} else {{
-// Flat 2D laser sheet layout
-trunk_half_2d(false);
-translate([165, 0]) trunk_half_2d(true);
-translate([82, -85]) difference() {{
-    circle(d = base_diameter_mm);
-    square([trunk_base_width_mm - 2, slot_w], center = true);
-    rotate([0, 0, 90]) square([trunk_base_width_mm - 2, slot_w], center = true);
-}}
-}}
-"""
-                svg_src = f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 340" width="640" height="340" role="img" aria-label="{nick} Laser Cut Layout">
+                is_tree = resolved_cad["id"] == "vertical_stand" and any(
+                    w in brief_l for w in ("tree", "jewelry", "stand", "ring", "earring")
+                )
+                if is_tree:
+                    svg_src = f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 340" width="640" height="340" role="img" aria-label="{nick} Laser Cut Layout">
   <rect width="640" height="340" fill="#0B0A10"/>
   <g stroke="#334155" stroke-width="0.6" opacity="0.5">
 <path d="M0 40H640M0 80H640M0 120H640M0 160H640M0 200H640M0 240H640M0 280H640"/>
 <path d="M80 0V340M160 0V340M240 0V340M320 0V340M400 0V340M480 0V340M560 0V340"/>
   </g>
-  <text x="20" y="26" fill="#00F2FF" font-family="monospace" font-size="12">{entity.upper()} // {mid} — {nick} (2D LASER PREVIEW · 3.175mm)</text>
+  <text x="20" y="26" fill="#00F2FF" font-family="monospace" font-size="12">{entity.upper()} // {mid} — {nick} (2D LASER PREVIEW · VERTICAL_STAND)</text>
   <!-- Panel A: Lower Slot Trunk -->
   <g transform="translate(130,300)" fill="rgba(0,242,255,0.08)" stroke="#00F2FF" stroke-width="2">
 <path d="M-24 0 L24 0 L10 -220 L-10 -220 Z"/>
@@ -309,67 +240,37 @@ translate([82, -85]) difference() {{
 <text x="-48" y="96" fill="#CBD5E1" font-family="monospace" font-size="10">BASE DISH · 130mm Ø</text>
   </g>
 </svg>"""
-            else:
-                scad_src = f"""// =====================================================================
-// {entity} — Parametric Enclosure / Mounting Plate
-// Matter: {mid} ({nick}) | Revision: {rev}
-// =====================================================================
-
-/* [Outer Envelope] */
-length_mm = {210 if any(k in brief_l for k in ('7"', '7-inch', '7in', '7 inch', 'touchscreen')) else 150};
-width_mm = {145 if any(k in brief_l for k in ('7"', '7-inch', '7in', '7 inch', 'touchscreen')) else 110};
-wall_mm = 3.0;
-height_mm = {52 if any(k in brief_l for k in ('7"', '7-inch', '7in', '7 inch', 'touchscreen')) else 38};
-corner_r_mm = 6;
-mount_hole_d_mm = 3.4;  // M3 clearance
-standoff_inset_mm = 8;
-display_cutout_w_mm = {165 if any(k in brief_l for k in ('7"', '7-inch', '7in', '7 inch', 'touchscreen')) else 0};
-display_cutout_h_mm = {100 if any(k in brief_l for k in ('7"', '7-inch', '7in', '7 inch', 'touchscreen')) else 0};
-
-$fn = 48;
-
-module rounded_plate(l, w, h, r) {{
-hull() {{
-    for (x = [-l/2 + r, l/2 - r], y = [-w/2 + r, w/2 - r])
-        translate([x, y, 0]) cylinder(r = r, h = h);
-}}
-}}
-
-difference() {{
-rounded_plate(length_mm, width_mm, height_mm, corner_r_mm);
-translate([0, 0, wall_mm])
-    rounded_plate(length_mm - 2*wall_mm, width_mm - 2*wall_mm, height_mm, max(1, corner_r_mm - wall_mm));
-for (x = [-length_mm/2 + standoff_inset_mm, length_mm/2 - standoff_inset_mm],
-     y = [-width_mm/2 + standoff_inset_mm, width_mm/2 - standoff_inset_mm])
-    translate([x, y, -1]) cylinder(d = mount_hole_d_mm, h = wall_mm + 2);
-}}
-"""
-                svg_src = f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 300" width="640" height="300" role="img" aria-label="{nick} Plate Layout">
+                else:
+                    arch_label = resolved_cad["id"].upper().replace("_", " ")
+                    svg_src = f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 300" width="640" height="300" role="img" aria-label="{nick} {arch_label} Layout">
   <rect width="640" height="300" fill="#0B0A10"/>
-  <text x="20" y="28" fill="#00F2FF" font-family="monospace" font-size="12">{entity.upper()} // {mid} - {nick} (ENCLOSURE / PLATE PREVIEW)</text>
+  <text x="20" y="28" fill="#00F2FF" font-family="monospace" font-size="12">{entity.upper()} // {mid} - {nick} ({arch_label} PREVIEW)</text>
   <rect x="120" y="60" width="400" height="200" rx="16" fill="rgba(0,242,255,0.06)" stroke="#00F2FF" stroke-width="2"/>
   <rect x="136" y="76" width="368" height="168" rx="10" fill="none" stroke="#D030F0" stroke-width="1.5" stroke-dasharray="6 4"/>
   <circle cx="148" cy="88" r="5" fill="none" stroke="#7DD3FC" stroke-width="1.5"/>
   <circle cx="492" cy="88" r="5" fill="none" stroke="#7DD3FC" stroke-width="1.5"/>
   <circle cx="148" cy="232" r="5" fill="none" stroke="#7DD3FC" stroke-width="1.5"/>
   <circle cx="492" cy="232" r="5" fill="none" stroke="#7DD3FC" stroke-width="1.5"/>
-  <text x="235" y="165" fill="#CBD5E1" font-family="monospace" font-size="13">{'210mm x 145mm x 52mm (7in cutout 165x100)' if any(k in brief_l for k in ('7"', '7-inch', '7in', '7 inch', 'touchscreen')) else '150mm x 110mm x 38mm'}</text>
+  <text x="210" y="165" fill="#CBD5E1" font-family="monospace" font-size="13">ARCHETYPE: {resolved_cad['id']} ({rev})</text>
 </svg>"""
-            with open(scad_path, "w", encoding="utf-8") as cf:
-                cf.write(scad_src)
-            with open(svg_path, "w", encoding="utf-8") as vf:
-                vf.write(svg_src)
-            generated.extend([scad_name, svg_name])
+                with open(scad_path, "w", encoding="utf-8") as cf:
+                    cf.write(scad_src)
+                with open(svg_path, "w", encoding="utf-8") as vf:
+                    vf.write(svg_src)
+                generated.extend([scad_name, svg_name])
 
         with STATE_LOCK:
             state = db.update_state(
                 {
                     "matter_id": mid,
                     "gates": {"02": "FILES_PRODUCED"},
-                    "event": f"Stage 02 generated {', '.join(generated)}",
+                    "event": f"Stage 02 generated {', '.join(generated)}" + (f" [archetype={cad_archetype_used}]" if cad_archetype_used else ""),
                 }
             )
-        self._send_json(200, {"generated": generated, "files": list_matter_files(mid), "state": state})
+        resp_payload: Dict[str, Any] = {"generated": generated, "files": list_matter_files(mid), "state": state}
+        if cad_archetype_used:
+            resp_payload["cad_archetype"] = cad_archetype_used
+        self._send_json(200, resp_payload)
         return
 
     if path == "/api/stage02/revise":
@@ -392,25 +293,52 @@ for (x = [-length_mm/2 + standoff_inset_mm, length_mm/2 - standoff_inset_mm],
         else:
             new_rev = "v1.2"
 
-        fb = feedback.lower()
-        branchier = any(k in fb for k in ("branch", "twig", "fork", "fuller", "more hook", "organic", "dense", "tree"))
-        taller = any(k in fb for k in ("tall", "high", "height", "crown", "longer"))
-        wider = any(k in fb for k in ("wide", "span", "big", "larger", "broad"))
-        thicker = any(k in fb for k in ("thick", "heavy", "sturd", "strong"))
-
-        branch_tiers = 5 if branchier else 3
-        total_height = 275 if taller else (255 if branchier else 240)
-        base_diameter = 148 if wider else (138 if branchier else 130)
-        stock_mm = 4.5 if thicker else 3.175
-        sub_forks = branchier
-
         mdir = matter_dir(mid)
         scad_name = f"{slug}_Parametric_{new_rev}.scad"
         svg_name = f"{slug}_LaserLayout_{new_rev}.svg"
         scad_path = os.path.join(mdir, scad_name)
         svg_path = os.path.join(mdir, svg_name)
 
-        scad_src = f"""// =====================================================================
+        # Locate prior .scad artifact (current revision first, else latest .scad in matter workspace)
+        prev_scad_src = ""
+        prev_scad_cand = os.path.join(mdir, f"{slug}_Parametric_{cur_rev}.scad")
+        if os.path.isfile(prev_scad_cand):
+            with open(prev_scad_cand, "r", encoding="utf-8", errors="replace") as pf:
+                prev_scad_src = pf.read()
+        elif os.path.isdir(mdir):
+            existing_scads = sorted(
+                (f for f in os.listdir(mdir) if f.lower().endswith(".scad")),
+                key=lambda fn: os.path.getmtime(os.path.join(mdir, fn)),
+                reverse=True,
+            )
+            if existing_scads:
+                with open(os.path.join(mdir, existing_scads[0]), "r", encoding="utf-8", errors="replace") as pf:
+                    prev_scad_src = pf.read()
+
+        brief_l = f"{brief} {nick}".lower()
+        tree_markers = ("ring_dish_base", "trunk_half_2d", "jewelry tree")
+        if prev_scad_src:
+            is_tree_artifact = any(m in prev_scad_src.lower() for m in tree_markers)
+        else:
+            is_tree_artifact = any(w in brief_l for w in ("tree", "jewelry", "earring"))
+
+        fb = feedback.lower()
+        rev_params: Dict[str, Any] = {}
+        preserved_geometry = False
+
+        if is_tree_artifact:
+            branchier = any(k in fb for k in ("branch", "twig", "fork", "fuller", "more hook", "organic", "dense", "tree"))
+            taller = any(k in fb for k in ("tall", "high", "height", "crown", "longer"))
+            wider = any(k in fb for k in ("wide", "span", "big", "larger", "broad"))
+            thicker = any(k in fb for k in ("thick", "heavy", "sturd", "strong"))
+
+            branch_tiers = 5 if branchier else 3
+            total_height = 275 if taller else (255 if branchier else 240)
+            base_diameter = 148 if wider else (138 if branchier else 130)
+            stock_mm = 4.5 if thicker else 3.175
+            sub_forks = branchier
+
+            scad_src = f"""// =====================================================================
 // {entity} — Parametric Jewelry Tree ({new_rev} · Client Revision)
 // Matter: {mid} ({nick}) | Previous: {cur_rev}
 // Feedback: {strip_forbidden_markers(feedback)}
@@ -512,32 +440,32 @@ translate([180, 0]) trunk_half_2d(true);
 }}
 """
 
-        def build_tree_paths(stroke_col: str, slot_col: str, slot_y1: int, slot_y2: int) -> str:
-            parts = ['<path d="M-24 0 L24 0 L8 -230 L-8 -230 Z"/>']
-            for t in range(branch_tiers):
-                y = -int(78 + t * (135 / max(1, branch_tiers - 1)))
-                span = 84 - t * 10
-                lift = 24 + (t % 2) * 8
-                for sgn in (-1, 1):
-                    parts.append(
-                        f'<path d="M{sgn*6} {y} L{sgn*span} {y-lift}" stroke="{stroke_col}" stroke-width="6.5" stroke-linecap="round"/>'
-                    )
-                    parts.append(f'<circle cx="{sgn*(span-1)}" cy="{y-lift-5}" r="3.2" fill="{stroke_col}" stroke="none"/>')
-                    if sub_forks:
-                        fx = int(sgn * span * 0.56)
-                        fy = y - int(lift * 0.52)
+            def build_tree_paths(stroke_col: str, slot_col: str, slot_y1: int, slot_y2: int) -> str:
+                parts = ['<path d="M-24 0 L24 0 L8 -230 L-8 -230 Z"/>']
+                for t in range(branch_tiers):
+                    y = -int(78 + t * (135 / max(1, branch_tiers - 1)))
+                    span = 84 - t * 10
+                    lift = 24 + (t % 2) * 8
+                    for sgn in (-1, 1):
                         parts.append(
-                            f'<path d="M{fx} {fy} L{int(sgn*span*0.76)} {fy-24}" stroke="{stroke_col}" stroke-width="3.6" stroke-linecap="round"/>'
+                            f'<path d="M{sgn*6} {y} L{sgn*span} {y-lift}" stroke="{stroke_col}" stroke-width="6.5" stroke-linecap="round"/>'
                         )
-                        parts.append(
-                            f'<path d="M{int(sgn*span*0.66)} {y-int(lift*0.66)} L{sgn*(span+10)} {y-6}" stroke="{stroke_col}" stroke-width="3.2" stroke-linecap="round"/>'
-                        )
-            parts.append(f'<line x1="0" y1="{slot_y1}" x2="0" y2="{slot_y2}" stroke="{slot_col}" stroke-width="3"/>')
-            return "\n    ".join(parts)
+                        parts.append(f'<circle cx="{sgn*(span-1)}" cy="{y-lift-5}" r="3.2" fill="{stroke_col}" stroke="none"/>')
+                        if sub_forks:
+                            fx = int(sgn * span * 0.56)
+                            fy = y - int(lift * 0.52)
+                            parts.append(
+                                f'<path d="M{fx} {fy} L{int(sgn*span*0.76)} {fy-24}" stroke="{stroke_col}" stroke-width="3.6" stroke-linecap="round"/>'
+                            )
+                            parts.append(
+                                f'<path d="M{int(sgn*span*0.66)} {y-int(lift*0.66)} L{sgn*(span+10)} {y-6}" stroke="{stroke_col}" stroke-width="3.2" stroke-linecap="round"/>'
+                            )
+                parts.append(f'<line x1="0" y1="{slot_y1}" x2="0" y2="{slot_y2}" stroke="{slot_col}" stroke-width="3"/>')
+                return "\n    ".join(parts)
 
-        pa = build_tree_paths("#00F2FF", "#D030F0", 0, -115)
-        pb = build_tree_paths("#D030F0", "#00F2FF", -115, -230)
-        svg_src = f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 350" width="640" height="350" role="img" aria-label="{nick} {new_rev} Laser Cut Layout">
+            pa = build_tree_paths("#00F2FF", "#D030F0", 0, -115)
+            pb = build_tree_paths("#D030F0", "#00F2FF", -115, -230)
+            svg_src = f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 350" width="640" height="350" role="img" aria-label="{nick} {new_rev} Laser Cut Layout">
   <rect width="640" height="350" fill="#0B0A10"/>
   <g stroke="#334155" stroke-width="0.6" opacity="0.45">
 <path d="M0 40H640M0 80H640M0 120H640M0 160H640M0 200H640M0 240H640M0 280H640M0 320H640"/>
@@ -561,6 +489,60 @@ translate([180, 0]) trunk_half_2d(true);
 <text x="-52" y="96" fill="#CBD5E1" font-family="monospace" font-size="10">BASE DISH · {base_diameter}mm Ø</text>
   </g>
 </svg>"""
+            rev_params = {
+                "branch_tiers": branch_tiers,
+                "secondary_forks": sub_forks,
+                "total_height_mm": total_height,
+                "base_diameter_mm": base_diameter,
+                "stock_thickness_mm": stock_mm,
+            }
+        else:
+            # Non-tree / enclosure / general CAD artifact: preserve existing geometry or route via cad_router
+            preserved_geometry = True
+            rev_header = (
+                f"// Revision: {new_rev} (from {cur_rev}) | Matter: {mid} ({nick})\n"
+                f"// Feedback: {strip_forbidden_markers(feedback)}\n"
+            )
+            cad_params = body.get("cad_params") if isinstance(body.get("cad_params"), dict) else {}
+            if prev_scad_src:
+                updated_scad = prev_scad_src
+                for pk, pv in cad_params.items():
+                    if isinstance(pk, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", pk) and isinstance(pv, (int, float)) and not isinstance(pv, bool):
+                        pat = re.compile(rf"^(\s*{re.escape(pk)}\s*=\s*)[^;]+(;)", re.MULTILINE)
+                        if pat.search(updated_scad):
+                            updated_scad = pat.sub(rf"\g<1>{pv}\g<2>", updated_scad, count=1)
+                        else:
+                            rev_header += f"{pk} = {pv};\n"
+                        rev_params[pk] = pv
+                scad_src = rev_header + "\n" + updated_scad
+            else:
+                entity_key = branding.resolve_entity_key(entity)
+                archetype_id = str(body.get("cad_archetype") or "").strip() or cad_router.select_template(f"{brief} {nick}")
+                allowed = cad_router.list_archetypes_for_entity(entity_key)
+                if allowed and archetype_id not in allowed:
+                    archetype_id = allowed[0]
+                with tempfile.TemporaryDirectory(prefix="flightdeck_cad_rev_") as job_dir:
+                    rendered_path = cad_router.render_sandboxed_scad(
+                        archetype_id,
+                        entity_key,
+                        cad_params,
+                        job_dir=job_dir,
+                        header_comment=f"{entity} — {archetype_id} ({new_rev}) | Feedback: {strip_forbidden_markers(feedback)}",
+                    )
+                    with open(rendered_path, "r", encoding="utf-8") as rf:
+                        scad_src = rf.read()
+                rev_params["cad_archetype"] = archetype_id
+
+            safe_fb = strip_forbidden_markers(feedback)[:76].replace("<", "").replace(">", "")
+            svg_src = f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 300" width="640" height="300" role="img" aria-label="{nick} {new_rev} CAD Revision Layout">
+  <rect width="640" height="300" fill="#0B0A10"/>
+  <text x="20" y="26" fill="#00F2FF" font-family="monospace" font-size="12">{entity.upper()} // {mid} - {nick} ({new_rev.upper()} · PRESERVED CAD GEOMETRY)</text>
+  <text x="20" y="44" fill="#CBD5E1" font-family="monospace" font-size="10">FEEDBACK: {safe_fb}</text>
+  <rect x="120" y="64" width="400" height="196" rx="16" fill="rgba(0,242,255,0.06)" stroke="#00F2FF" stroke-width="2"/>
+  <rect x="136" y="80" width="368" height="164" rx="10" fill="none" stroke="#D030F0" stroke-width="1.5" stroke-dasharray="6 4"/>
+  <text x="195" y="166" fill="#CBD5E1" font-family="monospace" font-size="12">NON-TREE CAD REVISION · {new_rev.upper()}</text>
+</svg>"""
+
         with open(scad_path, "w", encoding="utf-8") as cf:
             cf.write(scad_src)
         with open(svg_path, "w", encoding="utf-8") as vf:
@@ -590,6 +572,7 @@ translate([180, 0]) trunk_half_2d(true);
                 "revision": new_rev,
                 "previous_revision": cur_rev,
                 "feedback": feedback,
+                "preserved_geometry": preserved_geometry,
                 "revision_stats": {
                     "rev_count": rev_count,
                     "included_revs": included_revs,
@@ -597,13 +580,7 @@ translate([180, 0]) trunk_half_2d(true);
                     "extra_fee_usd": extra_fee_usd,
                     "has_reference_photo": has_ref,
                 },
-                "params": {
-                    "branch_tiers": branch_tiers,
-                    "secondary_forks": sub_forks,
-                    "total_height_mm": total_height,
-                    "base_diameter_mm": base_diameter,
-                    "stock_thickness_mm": stock_mm,
-                },
+                "params": rev_params,
                 "generated": [scad_name, svg_name],
                 "files": cur_files,
                 "state": state,

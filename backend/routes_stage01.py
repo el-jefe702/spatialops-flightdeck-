@@ -27,7 +27,7 @@ from doc_helpers import (
     fallback_discovery_questions,
 )
 
-STATE_LOCK = threading.Lock()
+STATE_LOCK = db.STATE_LOCK
 EDITABLE_EXTS = {".md", ".csv", ".scad", ".svg", ".txt", ".json", ".typ", ".py", ".xml", ".yaml", ".yml"}
 MIME_MAP = {
     ".pdf": "application/pdf",
@@ -182,6 +182,11 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
         max_mut = max(1, min(int(body.get("max_mutations", 2) or 2), 5))
         approve_mut = bool(body.get("approve_mutations", False))
         stage_branch = str(body.get("stage_branch") or "").strip()
+        try:
+            stage_branch = rsi.validate_git_branch_name(stage_branch)
+        except ValueError as exc:
+            self._send_json(400, {"error": "invalid_stage_branch", "message": str(exc)})
+            return
         runs = []
         with STATE_LOCK:
             for _ in range(cycles):
