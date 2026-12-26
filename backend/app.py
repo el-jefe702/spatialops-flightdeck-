@@ -466,7 +466,7 @@ def handle_ollama_embeddings(payload: Dict[str, Any]) -> Tuple[int, Dict[str, An
             "dimensions": 768,
             "embedding": vec,
         }
-    circuit_open = src == "ollama_circuit_open"
+    circuit_open = src == "ollama_circuit_open" or ollama_helpers.is_ollama_circuit_open()
     return 503, {
         "ok": False,
         "degraded": True,
@@ -475,7 +475,7 @@ def handle_ollama_embeddings(payload: Dict[str, Any]) -> Tuple[int, Dict[str, An
         "error": src,
         "message": (
             "Ollama embedding circuit breaker open (cooldown active)."
-            if circuit_open
+            if src == "ollama_circuit_open"
             else "Ollama embedding service unavailable."
         ),
         "embedding": [],
