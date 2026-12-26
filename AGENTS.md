@@ -1,6 +1,54 @@
-# SpatialOps FlightDeck — Agent & Local Development Guide
+# AGENTS.md — SpatialOps FlightDeck
 
-This file documents the repository conventions, local verification commands, and CI guardrails for `spatialops-flightdeck-` so contributors and coding agents can reproduce `.github/workflows/ci.yml` and `.github/workflows/encoding-check.yml` locally before pushing changes.
+This file documents the repository conventions, local quality guardrails, verification commands, and CI parity checks for `spatialops-flightdeck-` so human contributors and coding agents can reproduce `.github/workflows/ci.yml` and `.github/workflows/encoding-check.yml` locally before pushing changes.
+
+## Environment Setup
+
+Install the project and development tooling (`pytest`, `ruff`, `mypy`, `pre-commit`) from `pyproject.toml`:
+
+```bash
+pip install -e ".[dev]"
+```
+
+Alternatively, install only the minimal test runner dependency from `requirements-dev.txt`:
+
+```bash
+pip install -r requirements-dev.txt
+```
+
+(Optional) Install Git pre-commit hooks locally so checks run automatically before every commit:
+
+```bash
+pre-commit install
+```
+
+## Verification Commands
+
+Run all checks from the repository root before opening a pull request:
+
+```bash
+# 1. Unit tests
+pytest -v
+
+# 2. Lint (strict Ruff F-rule baseline configured in pyproject.toml)
+ruff check .
+
+# 3. Static type checking (explicit package bases; 4-file legacy ratchet in pyproject.toml)
+mypy backend/ scripts/smoke_test.py
+
+# 4. Standalone BOM, ast.parse(), and json.loads() check (enforced by .github/workflows/encoding-check.yml)
+python3 scripts/check_encoding.py
+
+# 5. Pre-commit hooks across all tracked files
+pre-commit run --all-files
+```
+
+## Guardrails & Conventions
+
+- **Ruff (`pyproject.toml`)**: `[tool.ruff.lint]` enforces strict `F` rules with zero disabled rules. Do not suppress findings with `# noqa` or ignore non-zero exit codes.
+- **Mypy ratchet (`pyproject.toml`)**: Only the 4 legacy modules (`backend.db`, `backend.routes_stage01`, `backend.routes_stage02`, `backend.routes_stage02c_04`) have `ignore_errors = true`. All other modules are checked strictly; do not add new modules to the override list.
+- **Import compatibility**: `backend/app.py` adds `backend/` to `sys.path` at runtime while tests such as `tests/test_branding.py` import `from backend import branding`. Preserve both import paths and keep `backend/__init__.py` intact.
+- **Clean working tree**: Local runs of `pytest`, `ruff check .`, and `mypy backend/` must leave zero untracked cache files in `git status`.
 
 ## File Encoding & Line Ending Conventions
 
@@ -10,18 +58,6 @@ This file documents the repository conventions, local verification commands, and
 - **Local `.env` loading:** Keep `encoding="utf-8-sig"` in `mcp/mcp_cad_server.py` when reading user-created local `.env` files on Windows, as untracked `.env` files may still include a BOM.
 
 ## Test Setup & Execution
-
-Install the test runner dependency before running the test suite:
-
-```bash
-pip install -r requirements-dev.txt
-```
-
-Run the full unit test suite from the repository root:
-
-```bash
-pytest -v
-```
 
 `pyproject.toml` configures `[tool.pytest.ini_options]` with `testpaths = ["tests"]` so `pytest` discovers all test modules consistently.
 
@@ -66,7 +102,7 @@ docker build .
 
 ### 4. Encoding & Pre-commit Checks (`encoding-check` job)
 
-Install and run the configured pre-commit hooks (`fix-byte-order-marker`, `check-json`):
+Install and run the configured pre-commit hooks (`fix-byte-order-marker`, `check-json`, `trailing-whitespace`, `end-of-file-fixer`, `check-yaml`, `check-merge-conflict`, `ruff-check`):
 
 ```bash
 pre-commit run --all-files

@@ -20,7 +20,7 @@ import urllib.request
 import zipfile
 from pathlib import Path
 import sys
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, Tuple
 
 import pytest
 

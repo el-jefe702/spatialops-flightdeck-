@@ -506,5 +506,3 @@ def test_injected_stage_form_controls_have_explicit_persistent_labels() -> None:
         ), f"{filename}: <label for=\"{control_id}\"> must use FlightDeck label typography tokens"
         for cls in classes:
             assert cls in tailwind_css, f"{filename}: class '{cls}' on <label for=\"{control_id}\"> missing from tailwind.min.css"
-
-

@@ -79,4 +79,3 @@ def test_parse_scad_archetype_handles_prepended_comments_and_params() -> None:
     )
     assert cad_router.parse_scad_archetype(scad) == "enclosure_box"
     assert cad_router.parse_scad_archetype("// no archetype header\ncube([1,1,1]);\n") is None
-

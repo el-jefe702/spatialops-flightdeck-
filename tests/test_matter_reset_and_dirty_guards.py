@@ -904,4 +904,3 @@ function tick() {{ return new Promise((r) => setTimeout(r, 15)); }}
     assert out["draftAfterDiscover"] is None
     assert out["bannerBeforeDiscard"] is True
     assert out["draftAfterDiscard"] is None
-

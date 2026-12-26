@@ -3,17 +3,12 @@ from __future__ import annotations
 
 import base64
 import binascii
-import csv
-import datetime as dt
 from email.parser import BytesParser
 from email.policy import default as email_default_policy
-import hashlib
 import io
 import json
 import os
 import re
-import shutil
-import threading
 import urllib.parse
 import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
@@ -21,18 +16,14 @@ from typing import Any, Dict, List, Optional, Tuple
 import branding
 import db
 import doc_helpers
-import integrations
 import ollama_helpers
 import recursive_self_improve as rsi
-import routes_stage02
 import stage_guards
 from whitelabel import routes as routes_branding
 from doc_helpers import (
-    safe_slug, safe_slug_filename, matter_dir, list_matter_files, list_typst_templates,
-    typst_escape, typst_str, _inline_md_to_typst, md_to_typst,
-    csv_bom_to_typst_table, strip_forbidden_markers, parse_discovery,
-    fallback_discovery_questions, validate_matter_id, safe_join,
-    is_blocked_db_file, matches_matter_root_file, sanitize_content_disposition_filename,
+    safe_slug, list_typst_templates,
+    validate_matter_id, safe_join,
+    is_blocked_db_file, sanitize_content_disposition_filename,
 )
 
 STATE_LOCK = db.STATE_LOCK
@@ -895,5 +886,3 @@ def handle_upload_tenant_logo(
     assert filename is not None and media_type is not None and data is not None
     status_code, resp = _validate_and_store_logo(tenant_id, filename, media_type, data)
     self._send_json(status_code, resp)
-
-
