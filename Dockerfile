@@ -1,4 +1,4 @@
-FROM debian:bookworm-slim AS tailwind-builder
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS tailwind-builder
 
 ARG TAILWIND_VERSION=3.4.17
 ARG TAILWIND_SHA256=7d24f7fa191d2193b78cd5f5a42a6093e14409521908529f42d80b11fde1f1d4
@@ -21,7 +21,7 @@ RUN /usr/local/bin/tailwindcss \
   -o /build/tailwind.min.css \
   --minify
 
-FROM nginx:alpine
+FROM nginx:alpine@sha256:25a0ee122bb000ec1286aa01f6dd34c8e01fb1a2c730e723398c513093cdc2c8
 
 ARG TYPST_VERSION=0.15.1
 ARG TYPST_SHA256=a6d077d0a95eed5a2eba715b2dae06be954f624ccbf85758a03f389ded33118c
@@ -41,17 +41,17 @@ RUN apk add --no-cache python3 curl xz ca-certificates fontconfig font-inter fon
   && chmod +x /usr/local/bin/typst \
   && rm -rf /tmp/typst* \
   && mkdir -p /usr/share/fonts/truetype/flightdeck \
-  && curl -fsSL "https://raw.githubusercontent.com/google/fonts/${GOOGLE_FONTS_COMMIT}/ofl/spacegrotesk/SpaceGrotesk%5Bwght%5D.ttf" -o /usr/share/fonts/truetype/flightdeck/SpaceGrotesk.ttf \
+  && curl -fsSL --retry 3 --retry-delay 2 "https://raw.githubusercontent.com/google/fonts/${GOOGLE_FONTS_COMMIT}/ofl/spacegrotesk/SpaceGrotesk%5Bwght%5D.ttf" -o /usr/share/fonts/truetype/flightdeck/SpaceGrotesk.ttf \
   && echo "${FONT_SPACEGROTESK_SHA256}  /usr/share/fonts/truetype/flightdeck/SpaceGrotesk.ttf" | sha256sum -c - \
-  && curl -fsSL "https://raw.githubusercontent.com/google/fonts/${GOOGLE_FONTS_COMMIT}/ofl/unifrakturmaguntia/UnifrakturMaguntia-Book.ttf" -o /usr/share/fonts/truetype/flightdeck/UnifrakturMaguntia-Book.ttf \
+  && curl -fsSL --retry 3 --retry-delay 2 "https://raw.githubusercontent.com/google/fonts/${GOOGLE_FONTS_COMMIT}/ofl/unifrakturmaguntia/UnifrakturMaguntia-Book.ttf" -o /usr/share/fonts/truetype/flightdeck/UnifrakturMaguntia-Book.ttf \
   && echo "${FONT_UNIFRAKTURMAGUNTIA_SHA256}  /usr/share/fonts/truetype/flightdeck/UnifrakturMaguntia-Book.ttf" | sha256sum -c - \
-  && curl -fsSL "https://raw.githubusercontent.com/google/fonts/${GOOGLE_FONTS_COMMIT}/ofl/unifrakturcook/UnifrakturCook-Bold.ttf" -o /usr/share/fonts/truetype/flightdeck/UnifrakturCook-Bold.ttf \
+  && curl -fsSL --retry 3 --retry-delay 2 "https://raw.githubusercontent.com/google/fonts/${GOOGLE_FONTS_COMMIT}/ofl/unifrakturcook/UnifrakturCook-Bold.ttf" -o /usr/share/fonts/truetype/flightdeck/UnifrakturCook-Bold.ttf \
   && echo "${FONT_UNIFRAKTURCOOK_SHA256}  /usr/share/fonts/truetype/flightdeck/UnifrakturCook-Bold.ttf" | sha256sum -c - \
-  && curl -fsSL "https://raw.githubusercontent.com/google/fonts/${GOOGLE_FONTS_COMMIT}/ofl/barlow/Barlow-Regular.ttf" -o /usr/share/fonts/truetype/flightdeck/Barlow-Regular.ttf \
+  && curl -fsSL --retry 3 --retry-delay 2 "https://raw.githubusercontent.com/google/fonts/${GOOGLE_FONTS_COMMIT}/ofl/barlow/Barlow-Regular.ttf" -o /usr/share/fonts/truetype/flightdeck/Barlow-Regular.ttf \
   && echo "${FONT_BARLOW_REGULAR_SHA256}  /usr/share/fonts/truetype/flightdeck/Barlow-Regular.ttf" | sha256sum -c - \
-  && curl -fsSL "https://raw.githubusercontent.com/google/fonts/${GOOGLE_FONTS_COMMIT}/ofl/barlow/Barlow-Bold.ttf" -o /usr/share/fonts/truetype/flightdeck/Barlow-Bold.ttf \
+  && curl -fsSL --retry 3 --retry-delay 2 "https://raw.githubusercontent.com/google/fonts/${GOOGLE_FONTS_COMMIT}/ofl/barlow/Barlow-Bold.ttf" -o /usr/share/fonts/truetype/flightdeck/Barlow-Bold.ttf \
   && echo "${FONT_BARLOW_BOLD_SHA256}  /usr/share/fonts/truetype/flightdeck/Barlow-Bold.ttf" | sha256sum -c - \
-  && curl -fsSL "https://raw.githubusercontent.com/google/fonts/${GOOGLE_FONTS_COMMIT}/ofl/lora/Lora-Italic%5Bwght%5D.ttf" -o /usr/share/fonts/truetype/flightdeck/Lora-Italic.ttf \
+  && curl -fsSL --retry 3 --retry-delay 2 "https://raw.githubusercontent.com/google/fonts/${GOOGLE_FONTS_COMMIT}/ofl/lora/Lora-Italic%5Bwght%5D.ttf" -o /usr/share/fonts/truetype/flightdeck/Lora-Italic.ttf \
   && echo "${FONT_LORA_ITALIC_SHA256}  /usr/share/fonts/truetype/flightdeck/Lora-Italic.ttf" | sha256sum -c - \
   && fc-cache -f
 
