@@ -40,6 +40,9 @@ import routes_stage02c_04  # noqa: E402
 import stage_guards  # noqa: E402
 from whitelabel import routes as routes_branding  # noqa: E402
 
+AuthPrincipal = db.AuthPrincipal
+AuthResult = db.AuthResult
+
 STATE_LOCK = db.STATE_LOCK
 _JWKS_LOCK = threading.Lock()
 _JWKS_CACHE: Dict[str, Any] = {"url": "", "expires_at": 0.0, "keys": []}
@@ -733,15 +736,18 @@ def _verify_rs256_jwk(signing_input: bytes, signature: bytes, jwk: Dict[str, Any
     return hmac.compare_digest(em, expected)
 
 
-def verify_cf_access_jwt(token: str, now: Optional[float] = None) -> Tuple[bool, str]:
+def verify_cf_access_jwt(
+    token: str, now: Optional[float] = None
+) -> Tuple[bool, str, Optional[Dict[str, Any]]]:
     """Cryptographically verify a Cloudflare Access JWT (RS256, exp/nbf, aud, iss).
 
     Requires CF_ACCESS_AUD and either CF_ACCESS_TEAM_DOMAIN or CF_ACCESS_JWKS_URL.
+    Returns (valid, error_reason, verified_claims_dict_or_none).
     """
     raw_tok = str(token or "").strip()
     parts = raw_tok.split(".")
     if len(parts) != 3 or not all(parts):
-        return False, "Malformed Cloudflare Access JWT."
+        return False, "Malformed Cloudflare Access JWT.", None
 
     team_domain = _normalize_cf_team_domain(os.environ.get("CF_ACCESS_TEAM_DOMAIN", ""))
     jwks_url = os.environ.get("CF_ACCESS_JWKS_URL", "").strip()
@@ -754,6 +760,7 @@ def verify_cf_access_jwt(token: str, now: Optional[float] = None) -> Tuple[bool,
         return (
             False,
             "Cloudflare Access JWT verification is not configured (set CF_ACCESS_TEAM_DOMAIN and CF_ACCESS_AUD).",
+            None,
         )
 
     try:
@@ -761,28 +768,28 @@ def verify_cf_access_jwt(token: str, now: Optional[float] = None) -> Tuple[bool,
         payload = json.loads(_b64url_decode(parts[1]).decode("utf-8"))
         sig_bytes = _b64url_decode(parts[2])
     except Exception:
-        return False, "Failed to decode Cloudflare Access JWT."
+        return False, "Failed to decode Cloudflare Access JWT.", None
 
     if not isinstance(header, dict) or not isinstance(payload, dict):
-        return False, "Invalid Cloudflare Access JWT structure."
+        return False, "Invalid Cloudflare Access JWT structure.", None
     if header.get("alg") != "RS256":
-        return False, "Unsupported Cloudflare Access JWT algorithm."
+        return False, "Unsupported Cloudflare Access JWT algorithm.", None
 
     ts = time.time() if now is None else float(now)
     leeway = float(os.environ.get("CF_ACCESS_JWT_LEEWAY", "30"))
 
     exp = payload.get("exp")
     if not isinstance(exp, (int, float)) or isinstance(exp, bool):
-        return False, "Cloudflare Access JWT missing exp claim."
+        return False, "Cloudflare Access JWT missing exp claim.", None
     if ts > float(exp) + leeway:
-        return False, "Cloudflare Access JWT has expired."
+        return False, "Cloudflare Access JWT has expired.", None
 
     nbf = payload.get("nbf")
     if nbf is not None:
         if not isinstance(nbf, (int, float)) or isinstance(nbf, bool):
-            return False, "Cloudflare Access JWT has invalid nbf claim."
+            return False, "Cloudflare Access JWT has invalid nbf claim.", None
         if ts + leeway < float(nbf):
-            return False, "Cloudflare Access JWT is not yet valid."
+            return False, "Cloudflare Access JWT is not yet valid.", None
 
     aud_claim = payload.get("aud")
     if isinstance(aud_claim, str):
@@ -792,19 +799,19 @@ def verify_cf_access_jwt(token: str, now: Optional[float] = None) -> Tuple[bool,
     else:
         aud_list = []
     if not any(a in expected_auds for a in aud_list):
-        return False, "Cloudflare Access JWT audience mismatch."
+        return False, "Cloudflare Access JWT audience mismatch.", None
 
     if team_domain:
         expected_iss = f"https://{team_domain}"
         iss_claim = str(payload.get("iss") or "").rstrip("/")
         if iss_claim != expected_iss:
-            return False, "Cloudflare Access JWT issuer mismatch."
+            return False, "Cloudflare Access JWT issuer mismatch.", None
 
     kid = header.get("kid")
     try:
         keys = _fetch_cf_jwks(jwks_url, force_refresh=False)
     except Exception as exc:
-        return False, f"Unable to fetch Cloudflare Access JWKS: {exc}"
+        return False, f"Unable to fetch Cloudflare Access JWKS: {exc}", None
 
     candidates = [k for k in keys if isinstance(k, dict) and (not kid or k.get("kid") == kid)]
     if not candidates and kid:
@@ -812,13 +819,130 @@ def verify_cf_access_jwt(token: str, now: Optional[float] = None) -> Tuple[bool,
             keys = _fetch_cf_jwks(jwks_url, force_refresh=True)
             candidates = [k for k in keys if isinstance(k, dict) and k.get("kid") == kid]
         except Exception as exc:
-            return False, f"Unable to refresh Cloudflare Access JWKS: {exc}"
+            return False, f"Unable to refresh Cloudflare Access JWKS: {exc}", None
 
     signing_input = f"{parts[0]}.{parts[1]}".encode("ascii")
     for jwk in candidates:
         if _verify_rs256_jwk(signing_input, sig_bytes, jwk):
-            return True, ""
-    return False, "Cloudflare Access JWT signature verification failed."
+            return True, "", dict(payload)
+    return False, "Cloudflare Access JWT signature verification failed.", None
+
+
+def _resolve_cf_jwt_principal(claims: Dict[str, Any]) -> Tuple[Optional[AuthPrincipal], str]:
+    """Map verified Cloudflare Access JWT claims to a structured AuthPrincipal."""
+    sub = str(claims.get("sub") or "").strip()
+    email = str(claims.get("email") or "").strip().lower()
+    user_id = email or sub or "cf-access-user"
+
+    # 1. Server-side explicit identity map (CF_ACCESS_IDENTITY_MAP JSON)
+    raw_map = os.environ.get("CF_ACCESS_IDENTITY_MAP", "").strip()
+    identity_map: Dict[str, Any] = {}
+    if raw_map:
+        try:
+            parsed_map = json.loads(raw_map)
+            if isinstance(parsed_map, dict):
+                identity_map = {str(k).strip().lower(): v for k, v in parsed_map.items()}
+        except json.JSONDecodeError:
+            return None, "Invalid CF_ACCESS_IDENTITY_MAP configuration."
+
+    mapped_entry = None
+    if identity_map:
+        for lookup_key in (email, sub.lower()):
+            if lookup_key and lookup_key in identity_map:
+                mapped_entry = identity_map[lookup_key]
+                break
+        if mapped_entry is None and "@" in email:
+            domain_key = "@" + email.split("@", 1)[1]
+            mapped_entry = identity_map.get(domain_key)
+
+    if isinstance(mapped_entry, dict):
+        role = str(mapped_entry.get("role") or db.ROLE_TENANT_OPERATOR).strip()
+        if role not in db.VALID_ROLES:
+            return None, f"Invalid mapped role '{role}'."
+        tenant_id = str(mapped_entry.get("tenant_id") or "").strip()
+        if not tenant_id:
+            return None, "Mapped Cloudflare Access identity missing tenant_id."
+        avenues = db.normalize_avenues(mapped_entry.get("allowed_avenues"))
+        if role == db.ROLE_INTERNAL_ADMIN and not avenues:
+            avenues = db.ALL_AVENUES
+        return (
+            AuthPrincipal(
+                user_id=user_id,
+                tenant_id=tenant_id,
+                role=role,
+                allowed_avenues=avenues,
+                auth_method="cf_access_jwt",
+                email=email,
+            ),
+            "",
+        )
+
+    # 2. Explicit admin email/subject allowlist (CF_ACCESS_ADMIN_EMAILS)
+    admin_identities = {
+        a.strip().lower()
+        for a in os.environ.get("CF_ACCESS_ADMIN_EMAILS", "").split(",")
+        if a.strip()
+    }
+    if admin_identities and ((email and email in admin_identities) or (sub and sub.lower() in admin_identities)):
+        return (
+            AuthPrincipal(
+                user_id=user_id,
+                tenant_id="spatialops-internal",
+                role=db.ROLE_INTERNAL_ADMIN,
+                allowed_avenues=db.ALL_AVENUES,
+                auth_method="cf_access_jwt",
+                email=email,
+            ),
+            "",
+        )
+
+    # 3. Verified JWT custom claims (top-level or nested under "custom")
+    custom = claims.get("custom") if isinstance(claims.get("custom"), dict) else {}
+    claim_role = str(custom.get("role") or claims.get("role") or "").strip()
+    claim_tenant = str(custom.get("tenant_id") or claims.get("tenant_id") or "").strip()
+    claim_avenues_raw = (
+        custom.get("allowed_avenues")
+        if "allowed_avenues" in custom
+        else claims.get("allowed_avenues", custom.get("avenues", claims.get("avenues")))
+    )
+    if claim_role or claim_tenant or claim_avenues_raw is not None:
+        role = claim_role or db.ROLE_TENANT_OPERATOR
+        if role not in db.VALID_ROLES:
+            return None, f"Unsupported role claim '{role}' in Cloudflare Access JWT."
+        tenant_id = claim_tenant or ("spatialops-internal" if role == db.ROLE_INTERNAL_ADMIN else "")
+        if not tenant_id:
+            return None, "Cloudflare Access JWT missing tenant_id claim."
+        avenues = db.normalize_avenues(claim_avenues_raw)
+        if role == db.ROLE_INTERNAL_ADMIN and not avenues:
+            avenues = db.ALL_AVENUES
+        return (
+            AuthPrincipal(
+                user_id=user_id,
+                tenant_id=tenant_id,
+                role=role,
+                allowed_avenues=avenues,
+                auth_method="cf_access_jwt",
+                email=email,
+            ),
+            "",
+        )
+
+    # 4. If server-side identity mapping or admin allowlist is configured, fail closed for unmapped identities.
+    if identity_map or admin_identities:
+        return None, "Cloudflare Access identity is not mapped to an authorized tenant."
+
+    # Default internal operator/admin principal when CF Access is configured without tenant mapping
+    return (
+        AuthPrincipal(
+            user_id=user_id,
+            tenant_id="spatialops-internal",
+            role=db.ROLE_INTERNAL_ADMIN,
+            allowed_avenues=db.ALL_AVENUES,
+            auth_method="cf_access_jwt",
+            email=email,
+        ),
+        "",
+    )
 
 
 def _parse_telegram_allowed_user_ids(raw: str) -> set[int]:
@@ -1010,73 +1134,131 @@ def verify_telegram_init_data(init_data: str, now: Optional[float] = None) -> Tu
     return True, 200, "", ""
 
 
-def check_request_auth(headers: Any, path: str) -> Tuple[bool, int, Dict[str, str]]:
-    """Fail-closed authentication guard for /api/* routes.
+def check_request_auth(headers: Any, path: str) -> AuthResult:
+    """Fail-closed authentication guard for /api/* routes returning AuthResult (with .principal).
 
     Authentication succeeds when any of the following holds:
       1. Path is /api/health (unauthenticated liveness check).
-      2. FLIGHTDECK_API_TOKEN is configured and matches X-FlightDeck-Token or
+      2. X-FlightDeck-Token or Authorization: Bearer <token> matches an active, unexpired
+         SHA-256 hashed key in SQLite tenant_api_keys (constant-time comparison).
+      3. FLIGHTDECK_API_TOKEN is configured and matches X-FlightDeck-Token or
          Authorization: Bearer <token> (timing-safe comparison).
-      3. Cf-Access-Jwt-Assertion header contains a cryptographically verified
-         Cloudflare Access RS256 JWT matching CF_ACCESS_TEAM_DOMAIN and CF_ACCESS_AUD.
-      4. X-Telegram-Init-Data header contains a cryptographically verified Telegram
+      4. Cf-Access-Jwt-Assertion header contains a cryptographically verified
+         Cloudflare Access RS256 JWT whose claims map to an authorized AuthPrincipal.
+      5. X-Telegram-Init-Data header contains a cryptographically verified Telegram
          Mini App initData payload within the replay window for an allowlisted user ID.
-      5. Explicit local/test opt-out: REQUIRE_CF_ACCESS_JWT is false/0/no AND
-         FLIGHTDECK_API_TOKEN is unset (and no invalid JWT/Telegram header was supplied).
+      6. Explicit local/test opt-out: REQUIRE_CF_ACCESS_JWT is false/0/no AND
+         FLIGHTDECK_API_TOKEN is unset AND bound to loopback (and no invalid JWT/Telegram header was supplied).
 
     Never relies on header-presence-only checks or spoofable Cf-Ray /
     Cf-Connecting-Ip / Cf-Access-Authenticated-User-Email headers.
     """
     clean_path = (path or "").split("?", 1)[0]
     if clean_path == "/api/health":
-        return True, 200, {}
+        return AuthResult(True, 200, {}, None)
 
+    req_tok = _get_header(headers, "X-FlightDeck-Token")
+    auth_hdr = _get_header(headers, "Authorization")
+    bearer_tok = auth_hdr[7:].strip() if auth_hdr.startswith("Bearer ") else ""
+    presented_tokens = [t for t in (req_tok, bearer_tok) if t]
     expected_tok = os.environ.get("FLIGHTDECK_API_TOKEN", "").strip()
-    if expected_tok:
-        req_tok = _get_header(headers, "X-FlightDeck-Token")
-        auth_hdr = _get_header(headers, "Authorization")
-        bearer_tok = auth_hdr[7:].strip() if auth_hdr.startswith("Bearer ") else ""
-        if (req_tok and hmac.compare_digest(req_tok, expected_tok)) or (
-            bearer_tok and hmac.compare_digest(bearer_tok, expected_tok)
-        ):
-            return True, 200, {}
+
+    if presented_tokens:
+        for candidate in presented_tokens:
+            key_row = db.lookup_tenant_api_key(candidate)
+            if key_row is not None:
+                principal = AuthPrincipal(
+                    user_id=f"key:{key_row['key_prefix']}",
+                    tenant_id=key_row["tenant_id"],
+                    role=key_row["role"],
+                    allowed_avenues=tuple(key_row["allowed_avenues"]),
+                    auth_method="tenant_api_key",
+                    key_prefix=key_row["key_prefix"],
+                )
+                return AuthResult(True, 200, {}, principal)
+            if expected_tok and hmac.compare_digest(candidate, expected_tok):
+                principal = AuthPrincipal(
+                    user_id="env:flightdeck_api_token",
+                    tenant_id="spatialops-internal",
+                    role=db.ROLE_INTERNAL_ADMIN,
+                    allowed_avenues=db.ALL_AVENUES,
+                    auth_method="legacy_api_token",
+                )
+                return AuthResult(True, 200, {}, principal)
+        return AuthResult(
+            False,
+            401,
+            {
+                "error": "UNAUTHORIZED",
+                "message": "Invalid, expired, or revoked API key.",
+            },
+            None,
+        )
 
     cf_jwt = _get_header(headers, "Cf-Access-Jwt-Assertion")
     if cf_jwt:
-        valid, reason = verify_cf_access_jwt(cf_jwt)
-        if valid:
-            return True, 200, {}
-        return (
-            False,
-            403,
-            {
-                "error": "CF_ACCESS_INVALID_JWT",
-                "message": reason,
-            },
-        )
+        valid, reason, claims = verify_cf_access_jwt(cf_jwt)
+        if not valid or claims is None:
+            return AuthResult(
+                False,
+                403,
+                {
+                    "error": "CF_ACCESS_INVALID_JWT",
+                    "message": reason,
+                },
+                None,
+            )
+        principal, map_err = _resolve_cf_jwt_principal(claims)
+        if principal is None:
+            return AuthResult(
+                False,
+                403,
+                {
+                    "error": "TENANT_ACCESS_DENIED",
+                    "message": map_err,
+                },
+                None,
+            )
+        return AuthResult(True, 200, {}, principal)
 
     tg_init_data = _get_header(headers, "X-Telegram-Init-Data")
     if tg_init_data:
         valid, status_code, err_code, reason = verify_telegram_init_data(tg_init_data)
         if valid:
-            return True, 200, {}
-        return (
+            tg_pairs = dict(urllib.parse.parse_qsl(tg_init_data, keep_blank_values=True, strict_parsing=False))
+            tg_user = json.loads(tg_pairs.get("user", "{}"))
+            tg_uid = (
+                f"telegram:{tg_user['id']}"
+                if isinstance(tg_user, dict) and tg_user.get("id") is not None
+                else "telegram-user"
+            )
+            principal = AuthPrincipal(
+                user_id=tg_uid,
+                tenant_id="spatialops-internal",
+                role=db.ROLE_INTERNAL_ADMIN,
+                allowed_avenues=db.ALL_AVENUES,
+                auth_method="telegram_init_data",
+            )
+            return AuthResult(True, 200, {}, principal)
+        return AuthResult(
             False,
             status_code,
             {
                 "error": err_code,
                 "message": reason,
             },
+            None,
         )
 
     if expected_tok:
-        return (
+        return AuthResult(
             False,
             401,
             {
                 "error": "UNAUTHORIZED",
                 "message": "Valid X-FlightDeck-Token, Bearer token, Cloudflare Access JWT, or Telegram initData required.",
             },
+            None,
         )
 
     require_cf = os.environ.get("REQUIRE_CF_ACCESS_JWT", "true").strip().lower() not in {
@@ -1085,26 +1267,28 @@ def check_request_auth(headers: Any, path: str) -> Tuple[bool, int, Dict[str, st
         "no",
     }
     if require_cf:
-        return (
+        return AuthResult(
             False,
             403,
             {
                 "error": "CF_ACCESS_REQUIRED",
-                "message": "Verified Cloudflare Access JWT, Telegram initData, or FLIGHTDECK_API_TOKEN required for /api/* requests.",
+                "message": "Verified Cloudflare Access JWT, scoped API key, Telegram initData, or FLIGHTDECK_API_TOKEN required for /api/* requests.",
             },
+            None,
         )
 
     bind_host = os.environ.get("FLIGHTDECK_API_HOST", "127.0.0.1").strip().lower()
     if bind_host in {"127.0.0.1", "::1", "localhost"}:
         # Explicit local/test opt-out (REQUIRE_CF_ACCESS_JWT=false, no FLIGHTDECK_API_TOKEN, loopback-only)
-        return True, 200, {}
-    return (
+        return AuthResult(True, 200, {}, db.LOCAL_ADMIN_PRINCIPAL)
+    return AuthResult(
         False,
         403,
         {
             "error": "CF_ACCESS_REQUIRED",
             "message": "Local auth opt-out is only permitted when bound to loopback.",
         },
+        None,
     )
 
 
@@ -1234,19 +1418,41 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
         self._handle_get(send_body=True)
 
     def _handle_get(self, send_body: bool = True) -> None:
-        ok, code, err = check_request_auth(self.headers, self.path)
+        auth_res = check_request_auth(self.headers, self.path)
+        ok, code, err = auth_res
         if not ok:
             self._send_json(code, err, send_body=send_body)
             return
+        self.principal = auth_res.principal
         parsed = urllib.parse.urlsplit(self.path)
+        if parsed.path == "/api/auth/whoami":
+            principal = db.get_handler_principal(self)
+            self._send_json(200, principal.to_dict(), send_body=send_body)
+            return
+        if parsed.path == "/api/auth/keys":
+            if not db.require_admin(self, send_body=send_body):
+                return
+            qs = urllib.parse.parse_qs(parsed.query)
+            tid = (qs.get("tenant_id", [None])[0] or "").strip() or None
+            with STATE_LOCK:
+                keys = db.list_tenant_api_keys(tenant_id=tid)
+            self._send_json(200, {"count": len(keys), "keys": keys}, send_body=send_body)
+            return
         if parsed.path == "/api/billing/status":
             qs = urllib.parse.parse_qs(parsed.query)
-            tenant_id = (qs.get("tenant_id", [DEFAULT_BILLING_TENANT_ID])[0] or DEFAULT_BILLING_TENANT_ID).strip()
+            principal = db.get_handler_principal(self)
+            default_tid = DEFAULT_BILLING_TENANT_ID if principal.is_admin() else (principal.tenant_id or DEFAULT_BILLING_TENANT_ID)
+            tenant_id = (qs.get("tenant_id", [default_tid])[0] or default_tid).strip()
+            if not principal.is_admin() and tenant_id != principal.tenant_id:
+                self._send_json(403, {"error": "FORBIDDEN_TENANT_SCOPE", "message": "Requested tenant_id does not match authenticated tenant."}, send_body=send_body)
+                return
             entity = (qs.get("entity", ["FieldIT"])[0] or "FieldIT").strip()
             result = get_billing_status(tenant_id=tenant_id, entity=entity)
             self._send_json(200, result, send_body=send_body)
             return
         if parsed.path == "/api/ollama/tags":
+            if not db.require_admin(self, send_body=send_body):
+                return
             qs = urllib.parse.parse_qs(parsed.query)
             force_refresh = (qs.get("refresh", ["0"])[0] or "0").strip() in {"1", "true", "yes"}
             status_code, result = handle_ollama_tags(force_refresh=force_refresh)
@@ -1259,7 +1465,6 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         parsed = urllib.parse.urlsplit(self.path)
         path = parsed.path
-
         # Dedicated HMAC-SHA256 authenticated internal billing sync endpoint
         # (never accepts shared n8n Header Auth credentials).
         if path == "/api/internal/billing/sync":
@@ -1277,33 +1482,132 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
             self._send_json(status_code, result)
             return
 
-        ok, code, err = check_request_auth(self.headers, path)
+        auth_res = check_request_auth(self.headers, path)
+        ok, code, err = auth_res
         if not ok:
             self._send_json(code, err)
             return
+        self.principal = auth_res.principal
         body = self._read_json_body()
         if body is None:
             return
 
+        if path == "/api/auth/keys":
+            if not db.require_admin(self):
+                return
+            try:
+                with STATE_LOCK:
+                    created = db.create_tenant_api_key(
+                        tenant_id=str(body.get("tenant_id") or "").strip(),
+                        role=str(body.get("role") or db.ROLE_TENANT_OPERATOR).strip(),
+                        allowed_avenues=db.normalize_avenues(body.get("allowed_avenues")),
+                        label=str(body.get("label") or "").strip(),
+                        expires_at=body.get("expires_at"),
+                    )
+            except ValueError as exc:
+                self._send_json(400, {"error": "invalid_api_key_request", "message": str(exc)})
+                return
+            self._send_json(201, created)
+            return
+
+        if path == "/api/auth/keys/revoke":
+            if not db.require_admin(self):
+                return
+            raw_id = body.get("id")
+            key_prefix = body.get("key_prefix")
+            try:
+                key_id = int(raw_id) if raw_id is not None and str(raw_id).strip() != "" else None
+                with STATE_LOCK:
+                    revoked = db.revoke_tenant_api_key(key_id=key_id, key_prefix=key_prefix)
+            except ValueError as exc:
+                self._send_json(400, {"error": "invalid_revoke_request", "message": str(exc)})
+                return
+            if not revoked:
+                self._send_json(404, {"error": "api_key_not_found"})
+                return
+            self._send_json(200, {"status": "revoked", "id": key_id, "key_prefix": key_prefix})
+            return
+
+        if path == "/api/n8n/dispatch":
+            if not db.require_write(self):
+                return
+            principal = db.get_handler_principal(self)
+            raw_entity = body.get("entity")
+            if raw_entity is None or not str(raw_entity).strip():
+                if not principal.is_admin() and principal.allowed_avenues:
+                    entity_val = principal.allowed_avenues[0]
+                else:
+                    entity_val = "SpatialOps"
+            else:
+                entity_val = str(raw_entity).strip()
+            if not db.require_avenue_access(self, entity_val):
+                return
+            raw_mid = str(body.get("matter_id") or "").strip() or None
+            if raw_mid is not None:
+                ok_access, _ = db.check_matter_access(self, raw_mid, allow_missing=True)
+                if not ok_access:
+                    return
+            if not principal.is_admin():
+                req_tid = str(body.get("tenant_id") or body.get("tenantId") or _get_header(self.headers, "X-Tenant-Id") or "").strip()
+                if req_tid and req_tid != principal.tenant_id:
+                    self._send_json(403, {"error": "FORBIDDEN_TENANT_SCOPE", "message": "Requested tenant_id does not match authenticated tenant."})
+                    return
+            workflow_slug = str(body.get("workflow") or body.get("workflow_slug") or "").strip()
+            if workflow_slug:
+                scoped_body = dict(body)
+                scoped_body["entity"] = entity_val
+                if not principal.is_admin() or not (scoped_body.get("tenant_id") or scoped_body.get("tenantId") or _get_header(self.headers, "X-Tenant-Id")):
+                    scoped_body["tenant_id"] = principal.tenant_id
+                status_code, result = handle_n8n_dispatch(self.headers, scoped_body)
+                self._send_json(status_code, result)
+                return
+            static_cred = integrations.STATIC_N8N_CREDENTIAL_ID
+            for hdr_name in ("Authorization", "X-N8N-Credential-Id", "X-Webhook-Credential"):
+                if static_cred in _get_header(self.headers, hdr_name):
+                    self._send_json(403, {
+                        "ok": False,
+                        "error": "static_n8n_credential_forbidden",
+                        "message": "Direct static n8n webhook credentials are not permitted; authenticate via FlightDeck API.",
+                    })
+                    return
+            if static_cred in str(body.get("credential_id") or "") or static_cred in str(body.get("webhook_credential") or ""):
+                self._send_json(403, {
+                    "ok": False,
+                    "error": "static_n8n_credential_forbidden",
+                    "message": "Direct static n8n webhook credentials are not permitted; authenticate via FlightDeck API.",
+                })
+                return
+            dispatched_payload = dict(body)
+            dispatched_payload["entity"] = entity_val
+            dispatched_payload["tenant_id"] = principal.tenant_id
+            dispatched_payload["dispatched_by"] = principal.user_id
+            res = integrations._post_n8n_webhook(dispatched_payload, tenant_id=principal.tenant_id)
+            self._send_json(200, {"ok": True, "tenant_id": principal.tenant_id, "entity": entity_val, "n8n": res})
+            return
+
         if path == "/api/billing/checkout":
+            if not db.require_write(self):
+                return
             status_code, result = request_n8n_billing_session("checkout", body)
             self._send_json(status_code, result)
             return
         if path == "/api/billing/portal":
+            if not db.require_write(self):
+                return
             status_code, result = request_n8n_billing_session("portal", body)
             self._send_json(status_code, result)
             return
 
         if path == "/api/ollama/embeddings":
+            if not db.require_admin(self):
+                return
             status_code, result = handle_ollama_embeddings(body)
             self._send_json(status_code, result)
             return
         if path == "/api/ollama/chat":
+            if not db.require_admin(self):
+                return
             status_code, result = handle_ollama_chat(body)
-            self._send_json(status_code, result)
-            return
-        if path == "/api/n8n/dispatch":
-            status_code, result = handle_n8n_dispatch(self.headers, body)
             self._send_json(status_code, result)
             return
 
@@ -1353,8 +1657,24 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
         elif path.startswith("/api/matters/") and path.endswith("/reinject"):
             parts = path.strip("/").split("/")
             if len(parts) == 4:
+                if not db.require_write(self):
+                    return
                 matter_id = parts[2]
-                payload = body if isinstance(body, dict) else {}
+                ok_access, _ = db.check_matter_access(self, matter_id, allow_missing=True)
+                if not ok_access:
+                    return
+                principal = db.get_handler_principal(self)
+                payload = dict(body) if isinstance(body, dict) else {}
+                req_entity = payload.get("entity")
+                if not principal.is_admin():
+                    if req_entity is None or not str(req_entity).strip():
+                        if not principal.allowed_avenues:
+                            self._send_json(403, {"error": "FORBIDDEN_AVENUE", "message": "No allowed avenues configured."})
+                            return
+                        payload["entity"] = principal.allowed_avenues[0]
+                    elif not db.require_avenue_access(self, str(req_entity)):
+                        return
+                    payload["tenant_id"] = principal.tenant_id
                 status_code, result = handle_reinject(matter_id, payload)
                 self._send_json(status_code, result)
                 handled = True
@@ -1416,6 +1736,8 @@ def handle_reinject(matter_id: str, payload: Dict[str, Any]) -> Tuple[int, Dict[
         "gates": {"01": "LOCKED", next_code: "ACTIVE"},
         "event": f"Re-injected Stage {sanitized_payload.get('source_stage', '01')} inference -> {sanitized_payload.get('next_stage', next_code)}.",
     }
+    if payload.get("tenant_id"):
+        update["tenant_id"] = str(payload["tenant_id"]).strip()
     with STATE_LOCK:
         existing_row = db.get_matter(mid)
         if existing_row is not None:
