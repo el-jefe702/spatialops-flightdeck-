@@ -22,6 +22,11 @@ import uuid
 from email.message import EmailMessage
 from typing import Any, Dict, List
 
+try:
+    import branding  # type: ignore
+except ImportError:
+    from backend import branding  # type: ignore
+
 SHARED_REQUIRED_EMBED_MODEL = "models/gemini-embedding-001"
 _OLLAMA_EMBED_TRIP_UNTIL = 0.0
 
@@ -269,16 +274,43 @@ def _qdrant_put(url: str, api_key: str, collection: str, points: list) -> Dict[s
 def push_two_tier(manifest: Dict[str, Any], docs: list, state: Dict[str, Any]) -> Dict[str, Any]:
     """
     One embedding model per collection:
+      - Hard isolation: when isolated=True (in manifest or state), classification is
+        CLIENT-ISOLATED, or qdrant_firewall is BLOCKED, short-circuit immediately with
+        zero Gemini API calls and zero Qdrant upserts.
       - Tier 1 (private zero-egress NDA vault): full text -> client_<slug>_nomic_768d (local Ollama nomic-embed-text).
         If Ollama fails, chunk is queued in vault_nomic_pending.json (never dummy hashed vectors).
       - Tier 2 (internal KB): white-labeled text -> flightdeck_<entity>_768d (models/gemini-embedding-001 ONLY).
-      - Shared Mirror: drive_knowledge_768d ONLY when ALLOWED (models/gemini-embedding-001 ONLY).
+      - Shared Mirror: drive_knowledge_768d ONLY when ALLOWED and not it_whitelabel (models/gemini-embedding-001 ONLY).
         If Gemini fails/unset, sanitized chunks stage in shared_gemini_pending.json for retry.
     """
+    is_isolated = bool(
+        manifest.get("isolated") is True
+        or (isinstance(state, dict) and state.get("isolated") is True)
+        or str(manifest.get("classification") or "").strip().upper() == "CLIENT-ISOLATED"
+        or str(manifest.get("qdrant_firewall") or "").strip().upper() == "BLOCKED"
+    )
+    if is_isolated:
+        return {
+            "mode": "blocked_client_isolated",
+            "status": "BLOCKED",
+            "reason": "[CLIENT-ISOLATED] active; short-circuited with zero Gemini API calls and zero Qdrant upserts.",
+            "vault_collection": None,
+            "kb_collection": None,
+            "shared_collection": None,
+            "vault_chunks": 0,
+            "kb_chunks": 0,
+            "shared_chunks": 0,
+            "pending_vault_chunks": 0,
+            "pending_shared_chunks": 0,
+            "embed_sources": [],
+        }
+
     slug = re.sub(r"[^a-z0-9]+", "_", str(manifest.get("matter_slug") or manifest.get("slug") or "matter").lower()).strip("_") or "matter"
-    entity = str(manifest.get("entity") or state.get("entity") or "spatialops").strip().lower()
-    if entity not in {"spatialops", "slcreations", "defiant_fungi"}:
+    raw_entity = str(manifest.get("entity") or state.get("entity") or "spatialops").strip()
+    entity = branding.resolve_entity_key(raw_entity)
+    if entity not in {"spatialops", "slcreations", "defiant_fungi", "it_whitelabel"}:
         entity = "spatialops"
+    allow_shared_mirror = manifest.get("qdrant_firewall") == "ALLOWED" and entity != "it_whitelabel"
 
     client_terms = [
         manifest.get("client_name", ""),
@@ -352,7 +384,7 @@ def push_two_tier(manifest: Dict[str, Any], docs: list, state: Dict[str, Any]) -
                     "text": clean,
                 }
                 kb_pts.append({"id": kb_id, "vector": shared_vec, "payload": kb_payload})
-                if manifest.get("qdrant_firewall") == "ALLOWED":
+                if allow_shared_mirror:
                     shared_pts.append({
                         "id": str(uuid.UUID(hashlib.md5(f"{shared_col}:{doc_id}:{c_idx}:{clean}".encode()).hexdigest())),
                         "vector": shared_vec,
@@ -363,7 +395,7 @@ def push_two_tier(manifest: Dict[str, Any], docs: list, state: Dict[str, Any]) -
                     "entity": entity,
                     "doc_id": str(doc_id),
                     "chunk_index": c_idx,
-                    "mirror_shared": manifest.get("qdrant_firewall") == "ALLOWED",
+                    "mirror_shared": allow_shared_mirror,
                     "required_model": SHARED_REQUIRED_EMBED_MODEL,
                     "reason": shared_src,
                     "text": clean,

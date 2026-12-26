@@ -558,22 +558,27 @@ function wireMatterSwitcher() {
           row.className = 'w-full text-left p-sm rounded border flex items-center justify-between gap-sm cursor-pointer transition-colors ' +
             (isActive ? 'bg-primary-container border-primary text-on-primary-container' : 'bg-surface border-outline-variant text-on-surface hover:border-primary');
           const title = m.nickname ? m.nickname : m.matter_id;
-          const sub = (m.nickname ? (m.matter_id + ' · ') : '') + m.entity + ' · Stage ' + (m.selectedStage || '00').toUpperCase();
-          const infoCol = document.createElement('div');
-          infoCol.className = 'flex flex-col min-w-0';
-          const titleSpan = document.createElement('span');
-          titleSpan.className = 'font-mono text-mono-sm font-semibold truncate';
-          titleSpan.textContent = title;
-          const subSpan = document.createElement('span');
-          subSpan.className = 'font-body text-body-sm text-on-surface-variant truncate';
-          subSpan.textContent = sub;
-          infoCol.appendChild(titleSpan);
-          infoCol.appendChild(subSpan);
-          const badgeSpan = document.createElement('span');
-          badgeSpan.className = 'shrink-0 font-mono text-mono-sm px-xs py-0.5 rounded ' + (m.isolated ? 'bg-secondary-container text-on-secondary-container border border-secondary' : 'bg-primary-container text-on-primary-container border border-primary');
-          badgeSpan.textContent = m.isolated ? 'ISOLATED' : 'INTERNAL';
-          row.appendChild(infoCol);
-          row.appendChild(badgeSpan);
+          const sub = (m.nickname ? (m.matter_id + ' · ') : '') + (m.entity || '') + ' · Stage ' + (m.selectedStage || '00').toUpperCase();
+          const infoWrap = document.createElement('div');
+          infoWrap.className = 'flex flex-col min-w-0';
+          const titleEl = document.createElement('span');
+          titleEl.className = 'font-mono text-mono-sm font-semibold truncate';
+          titleEl.textContent = String(title || '');
+          const subEl = document.createElement('span');
+          subEl.className = 'font-body text-body-sm text-on-surface-variant truncate';
+          subEl.textContent = String(sub || '');
+          infoWrap.appendChild(titleEl);
+          infoWrap.appendChild(subEl);
+
+          const badgeEl = document.createElement('span');
+          badgeEl.className = 'shrink-0 font-mono text-mono-sm px-xs py-0.5 rounded ' +
+            (m.isolated
+              ? 'bg-secondary-container text-on-secondary-container border border-secondary'
+              : 'bg-primary-container text-on-primary-container border border-primary');
+          badgeEl.textContent = m.isolated ? 'ISOLATED' : 'INTERNAL';
+
+          row.appendChild(infoWrap);
+          row.appendChild(badgeEl);
           row.addEventListener('click', function () {
             dropdown.hidden = true;
             switchMatter(m, false);
