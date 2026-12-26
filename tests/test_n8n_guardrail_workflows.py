@@ -1,6 +1,7 @@
 """Regression tests for patched n8n guardrail nodes, WF_05 audit templates, and Telegram Router keys."""
 from __future__ import annotations
 
+import base64
 import json
 import re
 import shutil
@@ -46,6 +47,26 @@ def _run_code_node(js_code: str, items: List[Dict[str, Any]]) -> List[Dict[str, 
     )
     proc = subprocess.run(
         [node_bin, "-e", harness, json.dumps(items)],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return json.loads(proc.stdout)
+
+
+def _run_each_item_code_node(js_code: str, item: Dict[str, Any]) -> Dict[str, Any]:
+    node_bin = shutil.which("node")
+    if not node_bin:
+        pytest.skip("node binary not available in PATH")
+    harness = (
+        "const inputItem = { json: JSON.parse(process.argv[1]) };\n"
+        "const $input = { item: inputItem };\n"
+        "const fn = new Function('$input', " + json.dumps(js_code) + ");\n"
+        "const out = fn($input);\n"
+        "process.stdout.write(JSON.stringify(out.json));\n"
+    )
+    proc = subprocess.run(
+        [node_bin, "-e", harness, json.dumps(item)],
         capture_output=True,
         text=True,
         check=True,
@@ -247,3 +268,128 @@ def test_telegram_router_sends_snake_case_matter_id_for_lock_and_quote() -> None
         json_body = str(http_node["parameters"]["jsonBody"])
         assert "matter_id:" in json_body, f"{node_name} must send snake_case matter_id"
         assert "matterId:" not in json_body, f"{node_name} must not send camelCase matterId key"
+
+
+def test_print_batch_workflow_structure_and_routing_contract() -> None:
+    wf = _load_workflow("SpatialOps_FlightDeck_Typst_Print_Batch.json")
+    assert wf["id"] == "3wZGtTFQILW268ME"
+    assert wf["settings"]["errorWorkflow"] == "51wm6aCPgbnUSRSC"
+
+    for node in wf["nodes"]:
+        assert "credentials" not in node, f"Credentials must be sanitized in {node.get('name')}"
+
+    encode_node = _get_node(wf, "Encode Payload B")
+    assert encode_node["parameters"].get("mode") == "runOnceForEachItem"
+    assert "process.env" not in str(encode_node["parameters"]["jsCode"])
+
+    if_node = _get_node(wf, "Valid Print Payload?")
+    conds = if_node["parameters"]["conditions"]
+    assert conds["options"]["typeValidation"] == "strict"
+    assert conds["conditions"][0]["leftValue"] == "={{ $json.valid === true }}"
+    assert conds["conditions"][0]["rightValue"] is True
+    assert conds["conditions"][0]["operator"] == {"operation": "equals", "type": "boolean"}
+
+    if_branches = wf["connections"]["Valid Print Payload?"]["main"]
+    assert if_branches[0][0]["node"] == "POST Host Print Runner"
+    assert if_branches[1][0]["node"] == "Respond Invalid Payload (400)"
+
+
+def test_print_batch_encode_payload_b_accepts_valid_payloads_and_enforces_isolation() -> None:
+    wf = _load_workflow("SpatialOps_FlightDeck_Typst_Print_Batch.json")
+    js_code = _get_node(wf, "Encode Payload B")["parameters"]["jsCode"]
+
+    # 1. Valid CLIENT-ISOLATED payload attempting to smuggle qdrant_768d_indexing=true
+    res_iso = _run_each_item_code_node(
+        js_code,
+        {
+            "isolation": "CLIENT-ISOLATED",
+            "isolated": True,
+            "qdrant_768d_indexing": False,
+            "allow_qdrant_768d": False,
+            "payload": {
+                "matter_id": "  MAT-20261225-005  ",
+                "template": "quote",
+                "isolation": "INTERNAL",
+                "isolated": False,
+                "qdrant_768d_indexing": True,
+                "allow_qdrant_768d": True,
+            },
+        },
+    )
+    assert res_iso["valid"] is True
+    assert res_iso["matter_id"] == "MAT-20261225-005"
+    assert res_iso["isolation"] == "CLIENT-ISOLATED"
+    assert res_iso["isolated"] is True
+    assert res_iso["qdrant_768d_indexing"] is False
+    assert res_iso["allow_qdrant_768d"] is False
+
+    decoded_iso = json.loads(base64.b64decode(res_iso["payload_b64"]).decode("utf-8"))
+    assert decoded_iso["matter_id"] == "MAT-20261225-005"
+    assert decoded_iso["template"] == "quote"
+    assert decoded_iso["isolation"] == "CLIENT-ISOLATED"
+    assert decoded_iso["isolated"] is True
+    assert decoded_iso["qdrant_768d_indexing"] is False
+    assert decoded_iso["allow_qdrant_768d"] is False
+
+    # 2. Valid INTERNAL payload encoded as JSON string in `payload`
+    res_int = _run_each_item_code_node(
+        js_code,
+        {
+            "isolation": "INTERNAL",
+            "isolated": False,
+            "qdrant_768d_indexing": True,
+            "allow_qdrant_768d": True,
+            "payload": json.dumps({"matter_id": "MAT-20261225-009", "dry_run": True}),
+        },
+    )
+    assert res_int["valid"] is True
+    assert res_int["matter_id"] == "MAT-20261225-009"
+    assert res_int["isolation"] == "INTERNAL"
+    assert res_int["isolated"] is False
+    assert res_int["qdrant_768d_indexing"] is True
+    assert res_int["allow_qdrant_768d"] is True
+
+    decoded_int = json.loads(base64.b64decode(res_int["payload_b64"]).decode("utf-8"))
+    assert decoded_int["matter_id"] == "MAT-20261225-009"
+    assert decoded_int["dry_run"] is True
+    assert decoded_int["qdrant_768d_indexing"] is True
+    assert decoded_int["allow_qdrant_768d"] is True
+
+
+@pytest.mark.parametrize(
+    "bad_input",
+    [
+        {"payload": "{not-valid-json"},
+        {"body": "{not-valid-json"},
+        {"payload": ""},
+        {"payload": None},
+        {"payload": [1, 2, 3]},
+        {"payload": "[]"},
+        {"payload": "null"},
+        {"payload": "123"},
+        {"payload": 42},
+        {"payload": True},
+        {"body": [1, 2]},
+        {},
+        {"matter_id": ""},
+        {"matter_id": "   "},
+        {"matter_id": "DRAFT"},
+        {"matter_id": "INVALID-PRINT-ID"},
+        {"matter_id": "MAT-2026-1"},
+        {"matter_id": "MAT-20261225-001-EXTRA"},
+        {"matter_id": "mat-20261225-001"},
+        {"matter_id": 12345},
+    ],
+)
+def test_print_batch_encode_payload_b_rejects_malformed_and_non_canonical_inputs(
+    bad_input: Dict[str, Any],
+) -> None:
+    wf = _load_workflow("SpatialOps_FlightDeck_Typst_Print_Batch.json")
+    js_code = _get_node(wf, "Encode Payload B")["parameters"]["jsCode"]
+
+    res = _run_each_item_code_node(js_code, bad_input)
+    assert res["valid"] is False
+    assert isinstance(res.get("error"), str) and res["error"]
+    assert isinstance(res.get("message"), str) and res["message"]
+    assert "payload_b64" not in res
+
