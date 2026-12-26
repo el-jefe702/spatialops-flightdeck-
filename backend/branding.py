@@ -493,7 +493,8 @@ def prepare_typst_compile(
             os.makedirs(os.path.dirname(dst_abs), exist_ok=True)
             shutil.copy2(src_abs_path, dst_abs)
 
-        if os.path.basename(os.path.dirname(os.path.abspath(typ_path))) == "templates":
+        templates_dir = os.path.join(project_root, "templates")
+        if _is_within_dir(typ_path, templates_dir):
             staged_typ = os.path.join(stage_dir, "templates", os.path.basename(typ_path))
         else:
             staged_typ = os.path.join(stage_dir, os.path.basename(typ_path))

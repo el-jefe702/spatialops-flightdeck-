@@ -181,7 +181,8 @@ for path in sorted(glob.glob(f"{root}/*/code.html")):
             '<link rel="icon" type="image/svg+xml" href="/favicon.svg">\n  <link href="/assets/fonts/fonts.css?v=2" rel="stylesheet">',
         )
     # Fix legacy Stitch relative paths
-    html = html.replace("../flight-deck-pipeline/SpatialOpsFlightDeck.html", "/spatialops_flight_deck/code.html")
+    html = html.replace("../flight-deck-pipeline/SpatialOpsFlightDeck.html", "/#pipeline-rail")
+    html = html.replace("/spatialops_flight_deck/code.html", "/#pipeline-rail")
     html = html.replace("../stage-02c-qa/Stage02cPreCompileQA.html", "/stage_02c_pre_compile_qa_colab_status/code.html")
 
     # Ensure section anchors
