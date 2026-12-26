@@ -6,10 +6,9 @@ const CACHE_PREFIX = 'flightdeck-shell-';
 const CACHE_NAME = CACHE_PREFIX + CACHE_VERSION;
 
 const PRECACHE_URLS = [
-  /* 9 HTML app-shell routes */
+  /* 8 HTML app-shell routes */
   '/',
   '/index.html',
-  '/spatialops_flight_deck/code.html',
   '/stage_00_intake_router_canonical_json/code.html',
   '/stage_01_build_solution_planner_01b/code.html',
   '/stage_02_build_doc_executor_02b/code.html',

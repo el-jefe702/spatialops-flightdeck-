@@ -6,7 +6,7 @@ const STORAGE_KEY = 'spatialops_flightdeck_state_v1';
 
 const STAGE_ROUTES = {
   'landing': '/',
-  'rail': '/spatialops_flight_deck/code.html',
+  'rail': '/#pipeline-rail',
   '00': '/stage_00_intake_router_canonical_json/code.html',
   '01': '/stage_01_build_solution_planner_01b/code.html',
   '01b': '/stage_01_build_solution_planner_01b/code.html#01b',
@@ -281,7 +281,7 @@ function profileForEntity(ent) {
 function detectCurrentViewKey() {
   const p = window.location.pathname || '';
   const h = window.location.hash || '';
-  if (p.includes('spatialops_flight_deck')) return 'rail';
+  if (p === '/' || p === '/index.html') return 'rail';
   if (p.includes('stage_00_')) return '00';
   if (p.includes('stage_01_')) return '01';
   if (p.includes('stage_02_build_doc')) return '02';
@@ -451,7 +451,10 @@ function hideToast() {
   const host = document.getElementById('flightdeck-toast');
   if (!host) return;
   clearTimeout(host._timer);
+  clearTimeout(host._leaveTimer);
   host._timer = null;
+  host._leaveTimer = null;
+  host.classList.remove('fd-toast--leaving');
   host.dataset.persist = 'false';
   host.hidden = true;
 }
@@ -475,13 +478,13 @@ function showToast(message, tone, options) {
   host.setAttribute('aria-live', isError ? 'assertive' : 'polite');
   host.dataset.tone = tone || 'ok';
   host.dataset.persist = String(persist);
-  let borderClass = 'border-primary bg-primary-container text-on-primary-container';
+  let toneClass = 'fd-toast--ok border-primary bg-surface-container text-on-surface';
   if (isError) {
-    borderClass = 'border-error bg-surface-container text-error';
+    toneClass = 'fd-toast--error border-error bg-surface-container text-error';
   } else if (tone === 'hold') {
-    borderClass = 'border-secondary bg-secondary-container text-on-secondary-container';
+    toneClass = 'fd-toast--hold border-secondary bg-surface-container text-on-secondary-container';
   }
-  host.className = 'fixed bottom-5 right-5 z-50 px-md py-sm rounded border-2 font-mono text-mono-sm shadow-lg transition-opacity duration-150 max-w-md flex items-center justify-between gap-sm ' + borderClass;
+  host.className = 'fd-toast ' + toneClass;
   host.textContent = String(message == null ? '' : message);
   const dismissBtn = document.createElement('button');
   dismissBtn.type = 'button';
@@ -494,10 +497,16 @@ function showToast(message, tone, options) {
   host.appendChild(dismissBtn);
   host.hidden = false;
   clearTimeout(host._timer);
+  clearTimeout(host._leaveTimer);
   host._timer = null;
+  host._leaveTimer = null;
   if (!persist) {
     host._timer = setTimeout(function () {
-      host.hidden = true;
+      host.classList.add('fd-toast--leaving');
+      host._leaveTimer = setTimeout(function () {
+        host.hidden = true;
+        host.classList.remove('fd-toast--leaving');
+      }, 180);
     }, duration);
   }
 }
@@ -661,7 +670,7 @@ function openFlightdeckModal(options) {
     overlay.setAttribute('aria-labelledby', titleId);
 
     const panel = document.createElement('div');
-    panel.className = 'w-full max-w-md rounded-md bg-surface-container border-2 ' + panelBorderClass + ' p-xl flex flex-col gap-lg shadow-2xl fd-modal-panel';
+    panel.className = 'w-full max-w-md rounded-md bg-surface-container border-2 ' + panelBorderClass + ' p-xl flex flex-col gap-lg fd-modal-panel';
 
     const header = document.createElement('div');
     header.className = 'flex items-center justify-between pb-sm border-b border-outline-variant gap-sm';
@@ -735,7 +744,7 @@ function openFlightdeckModal(options) {
         overlay.hidden = true;
       }
       if (previousFocus && typeof previousFocus.focus === 'function') {
-        try { previousFocus.focus(); } catch (_) {}
+        try { previousFocus.focus(); } catch (err) { console.warn('[flightdeck]', err); }
       }
       resolve(value);
     }
@@ -813,7 +822,7 @@ function openFlightdeckModal(options) {
     }
     const initialTarget = opts.initialFocus || confirmBtn || cancelBtn || closeBtn;
     if (initialTarget && typeof initialTarget.focus === 'function') {
-      try { initialTarget.focus(); } catch (_) {}
+      try { initialTarget.focus(); } catch (err) { console.warn('[flightdeck]', err); }
     }
   });
 }
@@ -882,7 +891,7 @@ function openPromptModal(options) {
         });
       }
       if (typeof inputEl.select === 'function' && inputEl.value) {
-        try { inputEl.select(); } catch (_) {}
+        try { inputEl.select(); } catch (err) { console.warn('[flightdeck]', err); }
       }
     },
     onConfirm: function () {

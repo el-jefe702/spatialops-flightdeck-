@@ -172,7 +172,7 @@ def test_db_update_state_strips_control_chars_from_revision(
 
 
 def test_nginx_api_location_preserves_security_headers() -> None:
-    """nginx.conf location /api/ emits nosniff, Referrer-Policy, and X-Frame-Options alongside Cache-Control."""
+    """nginx.conf location /api/ preserves nosniff, Referrer-Policy, and X-Frame-Options alongside Cache-Control."""
     nginx_conf = (REPO_ROOT / "nginx.conf").read_text(encoding="utf-8")
     sec_snippet = (REPO_ROOT / "nginx-security-headers.conf").read_text(encoding="utf-8")
     expanded_conf = nginx_conf.replace(

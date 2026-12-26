@@ -27,8 +27,10 @@ from typing import Any, Dict, List, Tuple
 
 try:
     import branding  # type: ignore
+    import ollama_helpers  # type: ignore
 except ImportError:
     from backend import branding  # type: ignore
+    from backend import ollama_helpers  # type: ignore
 
 try:
     import colab_cad_client  # type: ignore
@@ -39,23 +41,12 @@ SHARED_REQUIRED_EMBED_MODEL = "models/gemini-embedding-001"
 _OTHER_INT_MOD = sys.modules.get("backend.integrations") if __name__ == "integrations" else sys.modules.get("integrations")
 _CIRCUIT_LOCK: threading.Lock = getattr(_OTHER_INT_MOD, "_CIRCUIT_LOCK", None) or threading.Lock()
 _EMBED_BREAKER_STATE: Dict[str, float] = getattr(_OTHER_INT_MOD, "_EMBED_BREAKER_STATE", None) or {
-    "ollama_trip_until": 0.0,
     "gemini_trip_until": 0.0,
 }
-_OLLAMA_EMBED_TRIP_UNTIL = _EMBED_BREAKER_STATE["ollama_trip_until"]
+_EMBED_BREAKER_STATE.setdefault("gemini_trip_until", 0.0)
 _GEMINI_EMBED_TRIP_UNTIL = _EMBED_BREAKER_STATE["gemini_trip_until"]
 _QDRANT_ENSURED_LOCK = threading.Lock()
 _QDRANT_ENSURED_COLLECTIONS: set[tuple[str, str]] = set()
-
-
-def _get_ollama_embed_trip_until() -> float:
-    return float(_EMBED_BREAKER_STATE["ollama_trip_until"])
-
-
-def _set_ollama_embed_trip_until(val: float) -> None:
-    global _OLLAMA_EMBED_TRIP_UNTIL
-    _EMBED_BREAKER_STATE["ollama_trip_until"] = float(val)
-    _OLLAMA_EMBED_TRIP_UNTIL = float(val)
 
 
 def _get_gemini_embed_trip_until() -> float:
@@ -69,9 +60,9 @@ def _set_gemini_embed_trip_until(val: float) -> None:
 
 
 def reset_embed_circuit_breaker() -> None:
-    """Reset the Ollama and Gemini embedding circuit breakers (used by unit tests)."""
+    """Reset the shared Ollama and Gemini embedding circuit breakers (used by unit tests)."""
+    ollama_helpers.reset_ollama_circuit_breaker()
     with _CIRCUIT_LOCK:
-        _set_ollama_embed_trip_until(0.0)
         _set_gemini_embed_trip_until(0.0)
 
 
@@ -88,6 +79,61 @@ def _require_qdrant_api_key(api_key: str) -> str:
     return cleaned
 
 
+TENANT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+INTERNAL_TENANT_IDS = frozenset({
+    "spatialops",
+    "spatialops-llc",
+    "spatialops_llc",
+    "slcreations",
+    "slcreations-llc",
+    "slcreations_llc",
+    "defiant-fungi",
+    "defiant_fungi",
+    "defiantfungi",
+    "internal",
+})
+TENANT_ALLOWED_N8N_WORKFLOWS = frozenset({
+    "wf-00-intake",
+    "wf-00b-fieldit-wo",
+    "wf-01-lock-gate",
+    "wf-02c-docs",
+    "wf-03-quote",
+    "wf-04-catalog",
+    "wf-05-audit",
+    "flightdeck-doc-autodraft",
+    "spatialops-flightdeck-intake",
+})
+STATIC_N8N_CREDENTIAL_ID = "gXO4TxzGWO2SBo5R"
+
+
+def validate_tenant_id(tenant_id: Any) -> str:
+    """Validate and normalize tenant_id to safe [A-Za-z0-9_-]{1,64} characters."""
+    cleaned = str(tenant_id or "").strip()
+    if not cleaned or not TENANT_ID_RE.fullmatch(cleaned):
+        raise ValueError("tenant_id is required and must match ^[A-Za-z0-9_-]{1,64}$")
+    return cleaned
+
+
+def _is_fieldit_token(value: Any) -> bool:
+    norm = re.sub(r"[^a-z0-9]+", "", str(value or "").strip().lower())
+    return norm in {"fieldit", "fielditwhitelabel", "itwhitelabel", "itfieldservices"}
+
+
+def is_external_tenant(
+    tenant_id: Any = "",
+    entity: Any = "",
+    avenue: Any = "",
+    brand: Any = "",
+) -> bool:
+    """Return True when the workload belongs to FieldIT or a non-allowlisted external tenant."""
+    if _is_fieldit_token(entity) or _is_fieldit_token(avenue) or _is_fieldit_token(brand):
+        return True
+    cleaned = str(tenant_id or "").strip().lower()
+    if cleaned and cleaned not in INTERNAL_TENANT_IDS:
+        return True
+    return False
+
+
 def _n8n_webhook_allowed_hosts() -> List[str]:
     configured = [
         h.strip()
@@ -99,8 +145,13 @@ def _n8n_webhook_allowed_hosts() -> List[str]:
     return list(colab_cad_client.DEFAULT_N8N_ALLOWED_HOSTS)
 
 
-def _post_n8n_webhook(payload: Dict[str, Any]) -> Dict[str, Any]:
-    url = os.environ.get("N8N_PUSH_WEBHOOK_URL", "").strip()
+def _post_n8n_webhook(
+    payload: Dict[str, Any],
+    *,
+    target_url: str | None = None,
+    extra_headers: Dict[str, str] | None = None,
+) -> Dict[str, Any]:
+    url = str(target_url if target_url is not None else os.environ.get("N8N_PUSH_WEBHOOK_URL", "")).strip()
     if not url:
         return {}
     try:
@@ -129,14 +180,21 @@ def _post_n8n_webhook(payload: Dict[str, Any]) -> Dict[str, Any]:
             "n8n_error": "N8N_WEBHOOK_TOKEN or FLIGHTDECK_API_TOKEN is required for outbound n8n webhook requests",
         }
 
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Content-Type": "application/json",
+        "User-Agent": "SpatialOpsFlightDeck/1.2",
+        "X-FlightDeck-Proxy": "authenticated-api",
+    }
+    if extra_headers:
+        for k, v in extra_headers.items():
+            if k.lower() != "authorization":
+                headers[k] = str(v)
+
     req = urllib.request.Request(
         validated_url,
         data=json.dumps(payload).encode("utf-8"),
-        headers={
-            "Authorization": f"Bearer {token}",
-            "Content-Type": "application/json",
-            "User-Agent": "SpatialOpsFlightDeck/1.2",
-        },
+        headers=headers,
         method="POST",
     )
     try:
@@ -149,10 +207,70 @@ def _post_n8n_webhook(payload: Dict[str, Any]) -> Dict[str, Any]:
         }
 
 
+def dispatch_tenant_n8n_workflow(
+    workflow_slug: str,
+    tenant_id: str,
+    payload: Dict[str, Any],
+    *,
+    entity: str = "",
+    avenue: str = "",
+) -> Dict[str, Any]:
+    """API-mediated n8n ingress: validates tenant_id, enforces CLIENT-ISOLATED for external tenants,
+    and dispatches through FlightDeck's server-side n8n webhook allowlist without exposing static
+    n8n credentials to external callers.
+    """
+    validated_tenant = validate_tenant_id(tenant_id)
+    slug = str(workflow_slug or "").strip().lower().lstrip("/")
+    if slug not in TENANT_ALLOWED_N8N_WORKFLOWS:
+        raise ValueError(f"Unsupported n8n workflow slug: {workflow_slug!r}")
+
+    body = dict(payload) if isinstance(payload, dict) else {}
+    resolved_entity = str(entity or body.get("entity") or "").strip()
+    resolved_avenue = str(avenue or body.get("avenue") or "").strip()
+    resolved_brand = str(body.get("brand") or "").strip()
+    external = is_external_tenant(
+        validated_tenant,
+        entity=resolved_entity,
+        avenue=resolved_avenue,
+        brand=resolved_brand,
+    )
+
+    body["tenant_id"] = validated_tenant
+    body["is_external_tenant"] = external
+    body["internal_connectors_allowed"] = not external
+    if external:
+        body["isolation"] = "CLIENT-ISOLATED"
+        body["classification"] = "CLIENT-ISOLATED"
+        body["isolated"] = True
+        body["client_isolated"] = True
+        body["is_client_isolated"] = True
+        body["qdrant_768d_indexing"] = False
+        body["allow_qdrant_768d"] = False
+        body["qdrant_allowed"] = False
+        body["create_gmail_draft"] = False
+
+    base_url = (os.environ.get("N8N_BASE_URL") or "https://n8n.defiantfungi.com").strip().rstrip("/")
+    target_url = f"{base_url}/webhook/{slug}"
+    return _post_n8n_webhook(
+        body,
+        target_url=target_url,
+        extra_headers={
+            "X-Tenant-Id": validated_tenant,
+            "X-Tenant-Scope": "external" if external else "internal",
+        },
+    )
+
+
 def create_gmail_draft(draft_payload: Dict[str, Any], pdf_path: str, isolated: bool = False) -> Dict[str, Any]:
     payload = draft_payload if isinstance(draft_payload, dict) else {}
     classification = str(payload.get("classification") or "").strip().upper()
-    if isolated or bool(payload.get("isolated")) or classification == "CLIENT-ISOLATED":
+    external = bool(payload.get("is_external_tenant")) or is_external_tenant(
+        payload.get("tenant_id"),
+        entity=payload.get("entity"),
+        avenue=payload.get("avenue"),
+        brand=payload.get("brand"),
+    )
+    if isolated or external or bool(payload.get("isolated")) or classification == "CLIENT-ISOLATED":
         return {
             "mode": "blocked_client_isolated",
             "status": "BLOCKED",
@@ -204,8 +322,15 @@ def sync_drive_catalog(manifest: Dict[str, Any], manifest_path: str, isolated: b
     m = manifest if isinstance(manifest, dict) else {}
     classification = str(m.get("classification") or "").strip().upper()
     qdrant_firewall = str(m.get("qdrant_firewall") or "").strip().upper()
+    external = bool(m.get("is_external_tenant")) or is_external_tenant(
+        m.get("tenant_id"),
+        entity=m.get("entity"),
+        avenue=m.get("avenue"),
+        brand=m.get("brand"),
+    )
     if (
         isolated
+        or external
         or bool(m.get("isolated"))
         or classification == "CLIENT-ISOLATED"
         or qdrant_firewall in {"BLOCKED", "ISOLATED"}
@@ -291,16 +416,15 @@ def embed_768(text: str) -> tuple[list, str]:
     """Local Ollama nomic-embed-text (768-D) for zero-egress client_<slug>_nomic_768d vaults.
     No hashed fallback: on failure/timeout returns ([], reason) so caller stages for retry.
     """
-    with _CIRCUIT_LOCK:
-        if time.monotonic() < _get_ollama_embed_trip_until():
-            return [], "ollama_circuit_open"
+    allowed, is_probe = ollama_helpers.acquire_ollama_breaker_slot()
+    if not allowed:
+        return [], "ollama_circuit_open"
 
-    base = os.environ.get("OLLAMA_URL", "http://host.docker.internal:11434").rstrip("/")
-    if base.endswith("/api/generate"):
-        base = base[: -len("/api/generate")]
+    base = ollama_helpers._ollama_base_url()
     model = os.environ.get("OLLAMA_EMBED_MODEL", "nomic-embed-text")
-    timeout = float(os.environ.get("OLLAMA_EMBED_TIMEOUT", "3.5"))
-    cooldown = float(os.environ.get("OLLAMA_CIRCUIT_COOLDOWN", "15.0"))
+    timeout = ollama_helpers._clamp_timeout(ollama_helpers.parse_positive_float_env("OLLAMA_EMBED_TIMEOUT", 3.5))
+    succeeded = False
+    tripped = False
     try:
         req = urllib.request.Request(
             f"{base}/api/embeddings",
@@ -310,13 +434,24 @@ def embed_768(text: str) -> tuple[list, str]:
         )
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             vec = json.loads(resp.read().decode("utf-8")).get("embedding") or []
-            if len(vec) == 768:
-                return vec, "ollama"
+        if isinstance(vec, list) and len(vec) == 768:
+            ollama_helpers.record_ollama_breaker_success(is_probe)
+            succeeded = True
+            return vec, "ollama"
+        vec_len = len(vec) if isinstance(vec, list) else type(vec).__name__
+        ollama_helpers.trip_ollama_circuit_breaker(
+            ValueError(f"invalid Ollama embedding vector length: {vec_len}"),
+            source="ollama embed",
+        )
+        tripped = True
+        return [], "ollama_unavailable"
     except Exception as _exc:
-        with _CIRCUIT_LOCK:
-            _set_ollama_embed_trip_until(time.monotonic() + cooldown)
-        print(f"[flightdeck-integrations] ollama embed tripped circuit breaker ({cooldown:.0f}s): {_exc}", flush=True)
-    return [], "ollama_unavailable"
+        ollama_helpers.trip_ollama_circuit_breaker(_exc, source="ollama embed")
+        tripped = True
+        return [], "ollama_unavailable"
+    finally:
+        if is_probe and not succeeded and not tripped:
+            ollama_helpers.release_ollama_probe_slot(reopen=True, reason="ollama embed probe did not complete")
 
 
 def embed_ollama_batch(texts: List[str]) -> List[Tuple[list, str]]:
@@ -326,16 +461,16 @@ def embed_ollama_batch(texts: List[str]) -> List[Tuple[list, str]]:
     if embed_768 is not _ORIG_EMBED_768:
         return [embed_768(t) for t in texts]
 
-    with _CIRCUIT_LOCK:
-        if time.monotonic() < _get_ollama_embed_trip_until():
-            return [([], "ollama_circuit_open") for _ in texts]
+    allowed, is_probe = ollama_helpers.acquire_ollama_breaker_slot()
+    if not allowed:
+        return [([], "ollama_circuit_open") for _ in texts]
 
-    base = os.environ.get("OLLAMA_URL", "http://host.docker.internal:11434").rstrip("/")
-    if base.endswith("/api/generate"):
-        base = base[: -len("/api/generate")]
+    base = ollama_helpers._ollama_base_url()
     model = os.environ.get("OLLAMA_EMBED_MODEL", "nomic-embed-text")
-    timeout = float(os.environ.get("OLLAMA_EMBED_TIMEOUT", "3.5"))
-    cooldown = float(os.environ.get("OLLAMA_CIRCUIT_COOLDOWN", "15.0"))
+    timeout = ollama_helpers._clamp_timeout(ollama_helpers.parse_positive_float_env("OLLAMA_EMBED_TIMEOUT", 3.5))
+    succeeded = False
+    tripped = False
+    handoff = False
     try:
         req = urllib.request.Request(
             f"{base}/api/embed",
@@ -347,23 +482,42 @@ def embed_ollama_batch(texts: List[str]) -> List[Tuple[list, str]]:
             data = json.loads(resp.read().decode("utf-8"))
         raw_vecs = data.get("embeddings")
         if isinstance(raw_vecs, list) and len(raw_vecs) == len(texts):
-            return [
+            out = [
                 (v, "ollama") if isinstance(v, list) and len(v) == 768 else ([], "ollama_unavailable")
                 for v in raw_vecs
             ]
+            if all(src == "ollama" for _, src in out):
+                ollama_helpers.record_ollama_breaker_success(is_probe)
+                succeeded = True
+                return out
+            ollama_helpers.trip_ollama_circuit_breaker(
+                ValueError("Ollama batch embed returned empty or non-768D vector"),
+                source="ollama batch embed",
+            )
+            tripped = True
+            return out
+        ollama_helpers.trip_ollama_circuit_breaker(
+            ValueError("Ollama batch embed returned missing or mismatched embeddings payload"),
+            source="ollama batch embed",
+        )
+        tripped = True
         return [([], "ollama_unavailable") for _ in texts]
     except urllib.error.HTTPError as http_err:
         if http_err.code in (404, 405):
+            handoff = True
+            if is_probe:
+                ollama_helpers.release_ollama_probe_slot(reopen=False)
             return [embed_768(t) for t in texts]
-        with _CIRCUIT_LOCK:
-            _set_ollama_embed_trip_until(time.monotonic() + cooldown)
-        print(f"[flightdeck-integrations] ollama batch embed tripped circuit breaker ({cooldown:.0f}s): {http_err}", flush=True)
+        ollama_helpers.trip_ollama_circuit_breaker(http_err, source="ollama batch embed")
+        tripped = True
         return [([], "ollama_unavailable") for _ in texts]
     except Exception as _exc:
-        with _CIRCUIT_LOCK:
-            _set_ollama_embed_trip_until(time.monotonic() + cooldown)
-        print(f"[flightdeck-integrations] ollama batch embed tripped circuit breaker ({cooldown:.0f}s): {_exc}", flush=True)
+        ollama_helpers.trip_ollama_circuit_breaker(_exc, source="ollama batch embed")
+        tripped = True
         return [([], "ollama_unavailable") for _ in texts]
+    finally:
+        if is_probe and not succeeded and not tripped and not handoff:
+            ollama_helpers.release_ollama_probe_slot(reopen=True, reason="ollama batch embed probe did not complete")
 
 
 def embed_gemini_768(text: str) -> tuple[list, str]:
@@ -610,7 +764,12 @@ def push_two_tier(
         }
 
     slug = re.sub(r"[^a-z0-9]+", "_", str(manifest.get("matter_slug") or manifest.get("slug") or "matter").lower()).strip("_") or "matter"
-    raw_entity = str(manifest.get("entity") or state_dict.get("entity") or "").strip()
+    if "entity" in manifest and manifest.get("entity") is not None:
+        raw_entity = str(manifest.get("entity")).strip()
+    elif "entity" in state_dict and state_dict.get("entity") is not None:
+        raw_entity = str(state_dict.get("entity")).strip()
+    else:
+        raw_entity = ""
     try:
         entity = branding.resolve_entity_key(raw_entity)
     except ValueError as exc:

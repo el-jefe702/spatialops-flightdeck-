@@ -1470,9 +1470,9 @@ function wireMatterSwitcher() {
     if (!modal) {
       modal = document.createElement('div');
       modal.id = 'fd-new-matter-modal';
-      modal.className = 'fixed inset-0 z-50 bg-surface/85 flex items-center justify-center p-lg';
+      modal.className = 'fixed inset-0 z-50 bg-surface/85 flex items-center justify-center p-lg fd-modal-backdrop';
       modal.innerHTML =
-        '<div class="w-full max-w-md rounded-md bg-surface-container border-2 border-primary p-xl flex flex-col gap-lg shadow-2xl">' +
+        '<div class="w-full max-w-md rounded-md bg-surface-container border-2 border-primary p-xl flex flex-col gap-lg fd-modal-panel">' +
           '<div class="flex items-center justify-between pb-sm border-b border-outline-variant">' +
             '<h2 class="font-headline text-headline-md text-on-surface">Initialize New Matter → Stage 00</h2>' +
             '<button type="button" id="fd-modal-close" class="text-on-surface-variant hover:text-primary cursor-pointer"><span class="material-symbols-outlined">close</span></button>' +
@@ -1538,7 +1538,11 @@ function wireMatterSwitcher() {
                 const ob = obRaw ? JSON.parse(obRaw) : {};
                 ob.firstRealMatterCreated = true;
                 window.localStorage.setItem(obKey, JSON.stringify(ob));
-              } catch (_) {}
+              } catch (err) {
+                if (typeof console !== 'undefined' && console.warn) {
+                  console.warn('[flightdeck-actions] Unable to persist onboarding state:', err);
+                }
+              }
               switchMatter(created, true);
             }
           })

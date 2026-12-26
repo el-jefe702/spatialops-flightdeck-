@@ -4,6 +4,7 @@ Hardened with cached /api/tags, strict max timeout (default 8.0s), and 15s coold
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import sys
@@ -17,7 +18,30 @@ _BREAKER_LOCK: threading.Lock = getattr(_OTHER_OH_MOD, "_BREAKER_LOCK", None) or
 _BREAKER_STATE: Dict[str, Any] = getattr(_OTHER_OH_MOD, "_BREAKER_STATE", None) or {
     "tags_cache": (0.0, []),
     "trip_until": 0.0,
+    "state": "closed",
+    "probe_in_flight": False,
 }
+_BREAKER_STATE.setdefault("tags_cache", (0.0, []))
+_BREAKER_STATE.setdefault("trip_until", 0.0)
+_BREAKER_STATE.setdefault("state", "closed")
+_BREAKER_STATE.setdefault("probe_in_flight", False)
+
+
+def parse_positive_float_env(name: str, default: float) -> float:
+    """Parse a positive finite float from an environment variable, falling back to default."""
+    raw = os.environ.get(name)
+    if raw is None:
+        return float(default)
+    cleaned = str(raw).strip()
+    if not cleaned:
+        return float(default)
+    try:
+        val = float(cleaned)
+    except (TypeError, ValueError):
+        return float(default)
+    if not math.isfinite(val) or val <= 0.0:
+        return float(default)
+    return val
 
 
 def reset_ollama_circuit_breaker() -> None:
@@ -25,38 +49,147 @@ def reset_ollama_circuit_breaker() -> None:
     with _BREAKER_LOCK:
         _BREAKER_STATE["tags_cache"] = (0.0, [])
         _BREAKER_STATE["trip_until"] = 0.0
+        _BREAKER_STATE["state"] = "closed"
+        _BREAKER_STATE["probe_in_flight"] = False
 
 
 def _ollama_base_url() -> str:
     base_env = (
-        os.environ.get("OLLAMA_URL")
-        or os.environ.get("OLLAMA_BASE_URL")
+        (os.environ.get("OLLAMA_URL") or "").strip()
+        or (os.environ.get("OLLAMA_BASE_URL") or "").strip()
         or "http://host.docker.internal:11434"
-    ).strip().rstrip("/")
+    ).rstrip("/")
     return base_env[: -len("/api/generate")] if base_env.endswith("/api/generate") else base_env
 
 
-def _resolve_ollama_model(base_url: str, preferred: str) -> Optional[str]:
+def _clamp_timeout(requested: float) -> float:
+    max_timeout = parse_positive_float_env("OLLAMA_MAX_TIMEOUT", 8.0)
+    try:
+        req = float(requested)
+    except (TypeError, ValueError):
+        req = max_timeout
+    if not math.isfinite(req) or req <= 0.0:
+        req = max_timeout
+    return max(0.5, min(req, max_timeout))
+
+
+def is_ollama_circuit_open() -> bool:
+    """Return True while the shared Ollama circuit breaker is open or a half-open probe is in flight."""
     now = time.monotonic()
     with _BREAKER_LOCK:
-        if now < float(_BREAKER_STATE["trip_until"]):
-            return None
+        trip_until = float(_BREAKER_STATE.get("trip_until", 0.0))
+        if now < trip_until:
+            return True
+        if _BREAKER_STATE.get("state") == "half_open" and _BREAKER_STATE.get("probe_in_flight"):
+            return True
+        return False
+
+
+def acquire_ollama_breaker_slot() -> Tuple[bool, bool]:
+    """Acquire permission to call Ollama under the shared circuit breaker.
+
+    Returns (allowed, is_probe):
+      - (True, False): breaker is closed; proceed normally.
+      - (True, True): cooldown expired; caller acquired the single-flight half-open probe slot.
+      - (False, False): breaker is open or another half-open probe is already in flight.
+    """
+    now = time.monotonic()
+    with _BREAKER_LOCK:
+        trip_until = float(_BREAKER_STATE.get("trip_until", 0.0))
+        state = _BREAKER_STATE.get("state", "closed")
+        if now < trip_until:
+            _BREAKER_STATE["state"] = "open"
+            return False, False
+        if state == "half_open":
+            if _BREAKER_STATE.get("probe_in_flight"):
+                return False, False
+            _BREAKER_STATE["probe_in_flight"] = True
+            return True, True
+        if state == "open" or trip_until > 0.0:
+            _BREAKER_STATE["state"] = "half_open"
+            _BREAKER_STATE["probe_in_flight"] = True
+            return True, True
+        return True, False
+
+
+def record_ollama_breaker_success(is_probe: bool = False) -> None:
+    """Close the shared Ollama circuit breaker and clear any in-flight half-open probe slot."""
+    with _BREAKER_LOCK:
+        if is_probe or _BREAKER_STATE.get("state") == "half_open":
+            _BREAKER_STATE["state"] = "closed"
+            _BREAKER_STATE["trip_until"] = 0.0
+            _BREAKER_STATE["probe_in_flight"] = False
+
+
+def release_ollama_probe_slot(reopen: bool = True, reason: str = "ollama probe did not complete") -> None:
+    """Release an in-flight half-open probe slot, optionally re-opening the breaker for cooldown."""
+    cooldown = parse_positive_float_env("OLLAMA_CIRCUIT_COOLDOWN", 15.0) if reopen else 0.0
+    reopened = False
+    with _BREAKER_LOCK:
+        if not _BREAKER_STATE.get("probe_in_flight"):
+            return
+        _BREAKER_STATE["probe_in_flight"] = False
+        _BREAKER_STATE["state"] = "open"
+        if reopen:
+            _BREAKER_STATE["trip_until"] = time.monotonic() + cooldown
+            reopened = True
+    if reopened:
+        print(f"[flightdeck-api] {reason}; re-opened circuit breaker ({cooldown:.0f}s)", flush=True)
+
+
+def trip_ollama_circuit_breaker(exc: Exception, source: str = "ollama generate") -> None:
+    """Trip the shared Ollama circuit breaker for OLLAMA_CIRCUIT_COOLDOWN seconds (default 15s)."""
+    cooldown = parse_positive_float_env("OLLAMA_CIRCUIT_COOLDOWN", 15.0)
+    with _BREAKER_LOCK:
+        _BREAKER_STATE["trip_until"] = time.monotonic() + cooldown
+        _BREAKER_STATE["state"] = "open"
+        _BREAKER_STATE["probe_in_flight"] = False
+    print(f"[flightdeck-api] {source} tripped circuit breaker ({cooldown:.0f}s): {exc}", flush=True)
+
+
+def _trip_breaker(exc: Exception, source: str = "ollama generate") -> None:
+    trip_ollama_circuit_breaker(exc, source=source)
+
+
+def _resolve_ollama_model(base_url: str, preferred: str, *, _probe_held: bool = False) -> Optional[str]:
+    effective_base = (base_url or "").strip().rstrip("/") or _ollama_base_url()
+    now = time.monotonic()
+    is_probe = False
+    with _BREAKER_LOCK:
+        if not _probe_held:
+            trip_until = float(_BREAKER_STATE.get("trip_until", 0.0))
+            state = _BREAKER_STATE.get("state", "closed")
+            if now < trip_until or (state == "half_open" and _BREAKER_STATE.get("probe_in_flight")):
+                return None
         cached_at, cached_names = _BREAKER_STATE["tags_cache"]
         names: List[str] = list(cached_names) if (cached_names and (now - cached_at) < 60.0) else []
+        if not names and not _probe_held:
+            trip_until = float(_BREAKER_STATE.get("trip_until", 0.0))
+            state = _BREAKER_STATE.get("state", "closed")
+            if state in ("open", "half_open") or trip_until > 0.0:
+                _BREAKER_STATE["state"] = "half_open"
+                _BREAKER_STATE["probe_in_flight"] = True
+                is_probe = True
 
     if not names:
-        tags_timeout = float(os.environ.get("OLLAMA_TAGS_TIMEOUT", "1.5"))
-        cooldown = float(os.environ.get("OLLAMA_CIRCUIT_COOLDOWN", "15.0"))
+        tags_timeout = _clamp_timeout(parse_positive_float_env("OLLAMA_TAGS_TIMEOUT", 1.5))
+        succeeded = False
+        tripped = False
         try:
-            with urllib.request.urlopen(urllib.request.Request(f"{base_url}/api/tags"), timeout=tags_timeout) as tr:
+            with urllib.request.urlopen(urllib.request.Request(f"{effective_base}/api/tags"), timeout=tags_timeout) as tr:
                 names = [m.get("name", "") for m in (json.loads(tr.read().decode("utf-8")).get("models") or []) if m.get("name")]
             with _BREAKER_LOCK:
                 _BREAKER_STATE["tags_cache"] = (time.monotonic(), list(names))
+            if not _probe_held:
+                record_ollama_breaker_success(is_probe)
+            succeeded = True
         except Exception as _exc:
-            with _BREAKER_LOCK:
-                _BREAKER_STATE["trip_until"] = time.monotonic() + cooldown
-            print(f"[flightdeck-api] ollama tags tripped circuit breaker ({cooldown:.0f}s): {_exc}", flush=True)
+            _trip_breaker(_exc, source="ollama tags")
+            tripped = True
             return None
+        finally:
+            if not _probe_held and is_probe and not succeeded and not tripped:
+                release_ollama_probe_slot(reopen=True, reason="ollama tags probe did not complete")
 
     if names and preferred not in names:
         instruct = [n for n in names if "instruct" in n.lower()]
@@ -67,8 +200,11 @@ def _resolve_ollama_model(base_url: str, preferred: str) -> Optional[str]:
 def get_ollama_tags(force_refresh: bool = False) -> Dict[str, Any]:
     """Return cached or live Ollama /api/tags protected by the shared 15s circuit breaker."""
     now = time.monotonic()
+    is_probe = False
     with _BREAKER_LOCK:
-        if now < float(_BREAKER_STATE["trip_until"]):
+        trip_until = float(_BREAKER_STATE.get("trip_until", 0.0))
+        state = _BREAKER_STATE.get("state", "closed")
+        if now < trip_until or (state == "half_open" and _BREAKER_STATE.get("probe_in_flight")):
             return {
                 "ok": False,
                 "degraded": True,
@@ -87,9 +223,15 @@ def get_ollama_tags(force_refresh: bool = False) -> Dict[str, Any]:
                 "cached": True,
                 "models": [{"name": n} for n in cached_names],
             }
+        if state in ("open", "half_open") or trip_until > 0.0:
+            _BREAKER_STATE["state"] = "half_open"
+            _BREAKER_STATE["probe_in_flight"] = True
+            is_probe = True
 
     base_url = _ollama_base_url()
-    tags_timeout = _clamp_timeout(float(os.environ.get("OLLAMA_TAGS_TIMEOUT", "1.5")))
+    tags_timeout = _clamp_timeout(parse_positive_float_env("OLLAMA_TAGS_TIMEOUT", 1.5))
+    succeeded = False
+    tripped = False
     try:
         with urllib.request.urlopen(urllib.request.Request(f"{base_url}/api/tags"), timeout=tags_timeout) as tr:
             data = json.loads(tr.read().decode("utf-8"))
@@ -97,6 +239,8 @@ def get_ollama_tags(force_refresh: bool = False) -> Dict[str, Any]:
         names = [m.get("name", "") for m in raw_models if isinstance(m, dict) and m.get("name")]
         with _BREAKER_LOCK:
             _BREAKER_STATE["tags_cache"] = (time.monotonic(), list(names))
+        record_ollama_breaker_success(is_probe)
+        succeeded = True
         return {
             "ok": True,
             "degraded": False,
@@ -106,6 +250,7 @@ def get_ollama_tags(force_refresh: bool = False) -> Dict[str, Any]:
         }
     except Exception as _exc:
         _trip_breaker(_exc, source="ollama tags")
+        tripped = True
         return {
             "ok": False,
             "degraded": True,
@@ -115,29 +260,9 @@ def get_ollama_tags(force_refresh: bool = False) -> Dict[str, Any]:
             "message": f"Ollama tags unavailable: {_exc}",
             "models": [],
         }
-
-
-def _clamp_timeout(requested: float) -> float:
-    max_timeout = float(os.environ.get("OLLAMA_MAX_TIMEOUT", "8.0"))
-    return max(0.5, min(float(requested), max_timeout))
-
-
-def is_ollama_circuit_open() -> bool:
-    """Return True while the shared 15-second Ollama failure cooldown is active."""
-    with _BREAKER_LOCK:
-        return time.monotonic() < float(_BREAKER_STATE["trip_until"])
-
-
-def trip_ollama_circuit_breaker(exc: Exception, source: str = "ollama generate") -> None:
-    """Trip the shared Ollama circuit breaker for OLLAMA_CIRCUIT_COOLDOWN seconds (default 15s)."""
-    cooldown = float(os.environ.get("OLLAMA_CIRCUIT_COOLDOWN", "15.0"))
-    with _BREAKER_LOCK:
-        _BREAKER_STATE["trip_until"] = time.monotonic() + cooldown
-    print(f"[flightdeck-api] {source} tripped circuit breaker ({cooldown:.0f}s): {exc}", flush=True)
-
-
-def _trip_breaker(exc: Exception, source: str = "ollama generate") -> None:
-    trip_ollama_circuit_breaker(exc, source=source)
+    finally:
+        if is_probe and not succeeded and not tripped:
+            release_ollama_probe_slot(reopen=True, reason="ollama tags probe did not complete")
 
 
 def ollama_chat(
@@ -159,7 +284,8 @@ def ollama_chat(
     base_url = _ollama_base_url()
     preferred = (model or os.environ.get("OLLAMA_MODEL", "qwen2.5:3b-instruct")).strip()
 
-    if is_ollama_circuit_open():
+    allowed, is_probe = acquire_ollama_breaker_slot()
+    if not allowed:
         return {
             "ok": False,
             "degraded": True,
@@ -172,36 +298,39 @@ def ollama_chat(
             "output": "",
         }
 
-    if resolve_model:
-        model_to_use = _resolve_ollama_model(base_url, preferred)
-        if not model_to_use:
-            circuit_open = is_ollama_circuit_open()
-            err_code = "ollama_circuit_open" if circuit_open else "ollama_unavailable"
-            return {
-                "ok": False,
-                "degraded": True,
-                "circuit_open": circuit_open,
-                "error": err_code,
-                "message": "Ollama circuit breaker open (cooldown active)." if circuit_open else "Ollama model resolution failed.",
-                "model": preferred,
-                "content": "",
-                "message_obj": {"role": "assistant", "content": ""},
-                "output": "",
-            }
-    else:
-        model_to_use = preferred
-
-    payload: Dict[str, Any] = {
-        "model": model_to_use,
-        "messages": messages,
-        "stream": False,
-        "options": {"temperature": float(temperature), "num_predict": int(num_predict)},
-    }
-    if format_mode:
-        payload["format"] = format_mode
-
-    clamped_timeout = _clamp_timeout(timeout)
+    succeeded = False
+    tripped = False
+    model_to_use = preferred
     try:
+        if resolve_model:
+            resolved = _resolve_ollama_model(base_url, preferred, _probe_held=True)
+            if not resolved:
+                circuit_open = is_ollama_circuit_open()
+                tripped = circuit_open
+                err_code = "ollama_circuit_open" if circuit_open else "ollama_unavailable"
+                return {
+                    "ok": False,
+                    "degraded": True,
+                    "circuit_open": circuit_open,
+                    "error": err_code,
+                    "message": "Ollama circuit breaker open (cooldown active)." if circuit_open else "Ollama model resolution failed.",
+                    "model": preferred,
+                    "content": "",
+                    "message_obj": {"role": "assistant", "content": ""},
+                    "output": "",
+                }
+            model_to_use = resolved
+
+        payload: Dict[str, Any] = {
+            "model": model_to_use,
+            "messages": messages,
+            "stream": False,
+            "options": {"temperature": float(temperature), "num_predict": int(num_predict)},
+        }
+        if format_mode:
+            payload["format"] = format_mode
+
+        clamped_timeout = _clamp_timeout(timeout)
         if post_json is not None:
             resp = post_json(f"{base_url}/api/chat", payload=payload, timeout=clamped_timeout)
         else:
@@ -213,6 +342,8 @@ def ollama_chat(
             )
             with urllib.request.urlopen(req, timeout=clamped_timeout) as raw_resp:
                 resp = json.loads(raw_resp.read().decode("utf-8"))
+        record_ollama_breaker_success(is_probe)
+        succeeded = True
         msg_obj = resp.get("message") if isinstance(resp, dict) else None
         raw_content = str((msg_obj or {}).get("content") or (resp.get("response") if isinstance(resp, dict) else "") or "")
         content = re.sub(r"<think>[\s\S]*?</think>", "", raw_content, flags=re.IGNORECASE).strip()
@@ -228,6 +359,7 @@ def ollama_chat(
         }
     except Exception as _exc:
         _trip_breaker(_exc, source=source)
+        tripped = True
         return {
             "ok": False,
             "degraded": True,
@@ -238,24 +370,34 @@ def ollama_chat(
             "content": "",
             "output": "",
         }
+    finally:
+        if is_probe and not succeeded and not tripped:
+            release_ollama_probe_slot(reopen=True, reason=f"{source} probe did not complete")
 
 
 def _ollama_generate(prompt: str, json_mode: bool = False, num_predict: int = 400, timeout: int = 22) -> Tuple[str, str]:
     base_url = _ollama_base_url()
     preferred = os.environ.get("OLLAMA_MODEL", "qwen2.5:3b-instruct").strip()
-    model_to_use = _resolve_ollama_model(base_url, preferred)
-    if not model_to_use:
+    allowed, is_probe = acquire_ollama_breaker_slot()
+    if not allowed:
         return "", "fallback"
 
-    payload: Dict[str, Any] = {
-        "model": model_to_use,
-        "prompt": prompt,
-        "stream": False,
-        "options": {"temperature": 0.25, "num_predict": num_predict},
-    }
-    if json_mode:
-        payload["format"] = "json"
+    succeeded = False
+    tripped = False
     try:
+        model_to_use = _resolve_ollama_model(base_url, preferred, _probe_held=True)
+        if not model_to_use:
+            tripped = is_ollama_circuit_open()
+            return "", "fallback"
+
+        payload: Dict[str, Any] = {
+            "model": model_to_use,
+            "prompt": prompt,
+            "stream": False,
+            "options": {"temperature": 0.25, "num_predict": num_predict},
+        }
+        if json_mode:
+            payload["format"] = "json"
         req = urllib.request.Request(
             f"{base_url}/api/generate",
             data=json.dumps(payload).encode("utf-8"),
@@ -264,11 +406,17 @@ def _ollama_generate(prompt: str, json_mode: bool = False, num_predict: int = 40
         )
         with urllib.request.urlopen(req, timeout=_clamp_timeout(timeout)) as resp:
             raw = str(json.loads(resp.read().decode("utf-8")).get("response") or "")
-            raw = re.sub(r"<think>[\s\S]*?</think>", "", raw, flags=re.IGNORECASE).strip()
-            if raw:
-                return raw, "ollama"
+        record_ollama_breaker_success(is_probe)
+        succeeded = True
+        raw = re.sub(r"<think>[\s\S]*?</think>", "", raw, flags=re.IGNORECASE).strip()
+        if raw:
+            return raw, "ollama"
     except Exception as _exc:
         _trip_breaker(_exc)
+        tripped = True
+    finally:
+        if is_probe and not succeeded and not tripped:
+            release_ollama_probe_slot(reopen=True, reason="ollama generate probe did not complete")
     return "", "fallback"
 
 
@@ -302,46 +450,54 @@ def _generate_nickname(content: str) -> tuple[str, str]:
     return nickname, source
 
 
+ENTITY_PRICING_PROFILES: Dict[str, Dict[str, Any]] = {
+    "SLCreations": {
+        "design_rate": 75.0,
+        "machine_rate": 40.0,
+        "finish_rate": 50.0,
+        "bom_mult": 1.40,
+        "base_fee": 0.0,
+        "defaults": {"design_hrs": 1.6, "machine_hrs": 0.75, "finish_hrs": 0.70, "bom_usd": 25.0},
+        "hint": "physical studio craft (laser cutting, CNC routing, 3D printing, bespoke gifts/wood/acrylic). Typical single bespoke item: design_hrs 1.0-2.5, machine_hrs 0.4-1.5, finish_hrs 0.5-1.2, bom_usd 15-50.",
+    },
+    "FieldIT": {
+        "design_rate": 140.0,
+        "machine_rate": 0.0,
+        "finish_rate": 0.0,
+        "bom_mult": 1.20,
+        "base_fee": 95.0,
+        "defaults": {"design_hrs": 2.5, "machine_hrs": 0.0, "finish_hrs": 0.0, "bom_usd": 62.5},
+        "hint": "on-site IT/network/rack field work order. design_hrs = on-site tech hours (1.0-8.0), machine_hrs = 0, finish_hrs = 0, bom_usd = cables/hardware parts (0-400).",
+    },
+    "Defiant Fungi": {
+        "design_rate": 40.0,
+        "machine_rate": 0.0,
+        "finish_rate": 0.0,
+        "bom_mult": 2.50,
+        "base_fee": 0.0,
+        "defaults": {"design_hrs": 1.5, "machine_hrs": 0.0, "finish_hrs": 0.0, "bom_usd": 48.0},
+        "hint": "mycology cultivation kit or batch run. design_hrs = lab/prep hours (0.5-6.0), machine_hrs = 0, finish_hrs = 0, bom_usd = raw substrate/spawn/packaging COGS (15-200).",
+    },
+    "SpatialOps": {
+        "design_rate": 150.0,
+        "machine_rate": 0.0,
+        "finish_rate": 0.0,
+        "bom_mult": 1.15,
+        "base_fee": 0.0,
+        "defaults": {"design_hrs": 30.0, "machine_hrs": 0.0, "finish_hrs": 0.0, "bom_usd": 260.87},
+        "hint": "systems architecture, CAD automation, XR, or software pipeline build. design_hrs = engineering hours (8-60), machine_hrs = 0, finish_hrs = 0, bom_usd = cloud/compute/hardware pass-through (50-800).",
+    },
+}
+
+
+def get_entity_pricing_profile(entity: str) -> Dict[str, Any]:
+    """Return the shared pricing profile for an entity, aliasing FieldIT-WhiteLabel to FieldIT and falling back to SpatialOps."""
+    key = "FieldIT" if entity == "FieldIT-WhiteLabel" else entity
+    return ENTITY_PRICING_PROFILES.get(key, ENTITY_PRICING_PROFILES["SpatialOps"])
+
+
 def _estimate_entity_quote(entity: str, content: str) -> Dict[str, Any]:
-    profiles: Dict[str, Dict[str, Any]] = {
-        "SLCreations": {
-            "design_rate": 75.0,
-            "machine_rate": 40.0,
-            "finish_rate": 50.0,
-            "bom_mult": 1.40,
-            "base_fee": 0.0,
-            "defaults": {"design_hrs": 1.6, "machine_hrs": 0.75, "finish_hrs": 0.70, "bom_usd": 25.0},
-            "hint": "physical studio craft (laser cutting, CNC routing, 3D printing, bespoke gifts/wood/acrylic). Typical single bespoke item: design_hrs 1.0-2.5, machine_hrs 0.4-1.5, finish_hrs 0.5-1.2, bom_usd 15-50.",
-        },
-        "FieldIT": {
-            "design_rate": 140.0,
-            "machine_rate": 0.0,
-            "finish_rate": 0.0,
-            "bom_mult": 1.20,
-            "base_fee": 95.0,
-            "defaults": {"design_hrs": 2.5, "machine_hrs": 0.0, "finish_hrs": 0.0, "bom_usd": 62.5},
-            "hint": "on-site IT/network/rack field work order. design_hrs = on-site tech hours (1.0-8.0), machine_hrs = 0, finish_hrs = 0, bom_usd = cables/hardware parts (0-400).",
-        },
-        "Defiant Fungi": {
-            "design_rate": 40.0,
-            "machine_rate": 0.0,
-            "finish_rate": 0.0,
-            "bom_mult": 2.50,
-            "base_fee": 0.0,
-            "defaults": {"design_hrs": 1.5, "machine_hrs": 0.0, "finish_hrs": 0.0, "bom_usd": 48.0},
-            "hint": "mycology cultivation kit or batch run. design_hrs = lab/prep hours (0.5-6.0), machine_hrs = 0, finish_hrs = 0, bom_usd = raw substrate/spawn/packaging COGS (15-200).",
-        },
-        "SpatialOps": {
-            "design_rate": 150.0,
-            "machine_rate": 0.0,
-            "finish_rate": 0.0,
-            "bom_mult": 1.15,
-            "base_fee": 0.0,
-            "defaults": {"design_hrs": 30.0, "machine_hrs": 0.0, "finish_hrs": 0.0, "bom_usd": 260.87},
-            "hint": "systems architecture, CAD automation, XR, or software pipeline build. design_hrs = engineering hours (8-60), machine_hrs = 0, finish_hrs = 0, bom_usd = cloud/compute/hardware pass-through (50-800).",
-        },
-    }
-    prof = profiles.get("FieldIT" if entity == "FieldIT-WhiteLabel" else entity, profiles["SpatialOps"])
+    prof = get_entity_pricing_profile(entity)
     vals = dict(prof["defaults"])
     source = "preset"
 

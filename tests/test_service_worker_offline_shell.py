@@ -26,9 +26,8 @@ if str(REPO_ROOT) not in sys.path:
 if str(REPO_ROOT / "backend") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "backend"))
 
-ALL_9_HTML_ROUTES: tuple[str, ...] = (
+ALL_8_HTML_ROUTES: tuple[str, ...] = (
     "/",
-    "/spatialops_flight_deck/code.html",
     "/stage_00_intake_router_canonical_json/code.html",
     "/stage_01_build_solution_planner_01b/code.html",
     "/stage_02_build_doc_executor_02b/code.html",
@@ -93,8 +92,8 @@ def test_sw_js_syntax_and_precache_coverage() -> None:
     precache_urls = _extract_precache_urls(sw_src)
     precache_set = set(precache_urls)
 
-    # All 9 HTML routes + /index.html alias
-    for route in ALL_9_HTML_ROUTES:
+    # All 8 HTML routes + /index.html alias
+    for route in ALL_8_HTML_ROUTES:
         assert route in precache_set, f"Missing HTML route in PRECACHE_URLS: {route}"
     assert "/index.html" in precache_set
 
@@ -196,10 +195,10 @@ def _extract_csp_for_location(nginx: str, pattern: str) -> str:
     return match.group(1)
 
 
-def test_playwright_offline_cockpit_reload_and_all_9_stage_navigations(
+def test_playwright_offline_cockpit_reload_and_all_8_stage_navigations(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """End-to-end Playwright test verifying SW registration, offline reload, and all 9 routes offline."""
+    """End-to-end Playwright test verifying SW registration, offline reload, and all 8 routes offline."""
     playwright_sync = pytest.importorskip("playwright.sync_api")
 
     import db
@@ -312,8 +311,8 @@ def test_playwright_offline_cockpit_reload_and_all_9_stage_navigations(
                 else None,
             )
 
-            # 1. Load cockpit online and verify headers + SW registration & activation
-            resp = page.goto(f"{base_url}/spatialops_flight_deck/code.html", wait_until="networkidle")
+            # 1. Load consolidated cockpit (/) online and verify headers + SW registration & activation
+            resp = page.goto(f"{base_url}/", wait_until="networkidle")
             assert resp is not None and resp.status == 200
             html_cc = resp.headers.get("cache-control", "")
             assert "no-cache" in html_cc and "no-store" not in html_cc
@@ -365,7 +364,7 @@ def test_playwright_offline_cockpit_reload_and_all_9_stage_navigations(
             # 3. Reload cockpit while offline -> must succeed with zero network errors
             reload_resp = page.reload(wait_until="domcontentloaded")
             assert reload_resp is not None and reload_resp.status == 200
-            assert "SpatialOps Flight Deck" in page.title()
+            assert "FlightDeck" in page.title()
 
             # 4. Verify /api/health fails offline (not served stale from SW cache)
             api_offline_failed = page.evaluate(
@@ -380,8 +379,8 @@ def test_playwright_offline_cockpit_reload_and_all_9_stage_navigations(
             )
             assert api_offline_failed is True
 
-            # 5. Navigate offline across all 9 HTML routes
-            for route in ALL_9_HTML_ROUTES:
+            # 5. Navigate offline across all 8 HTML routes
+            for route in ALL_8_HTML_ROUTES:
                 nav_resp = page.goto(f"{base_url}{route}", wait_until="domcontentloaded")
                 assert nav_resp is not None, f"Offline navigation returned None for {route}"
                 assert nav_resp.status == 200, f"Offline navigation failed for {route}: HTTP {nav_resp.status}"
