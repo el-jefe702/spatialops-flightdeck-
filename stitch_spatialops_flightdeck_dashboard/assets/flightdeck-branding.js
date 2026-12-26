@@ -4,7 +4,9 @@
 
   const ACTIVE_TENANT_KEY = 'flightdeck_active_tenant_v1';
   const DRAFT_BRAND_KEY = 'flightdeck_brand_draft_v1';
-  const PARENT_BRAND_RE = /SpatialOps(?:\s*,?\s*LLC)?|SLCreations(?:\s*,?\s*LLC)?|Defiant[\s_-]*Fungi/i;
+  const DRAFT_BRAND_PREFIX = 'wl_brand_draft_v2:';
+  const LAST_DRAFT_SLUG_KEY = 'wl_brand_last_draft_slug_v2';
+  const PARENT_BRAND_RE = /SpatialOps(?:\s*,?\s*LLC)?|SLCreations(?:\s*,?\s*LLC)?|Defiant[\s_-]*Fungi|FlightDeck|FieldIT/i;
 
   function containsParentBrand(text) {
     return PARENT_BRAND_RE.test(String(text || ''));
@@ -184,7 +186,7 @@
     // Enforce white-label isolation in unified topbar entity switcher & pipeline rail readouts
     document.querySelectorAll('nav[aria-label="Entity switcher"] button[data-entity]').forEach(function (btn) {
       const val = btn.dataset.entity || '';
-      if (containsParentBrand(val)) {
+      if (val !== 'FieldIT-WhiteLabel' && containsParentBrand(val)) {
         btn.remove();
       } else {
         btn.setAttribute('aria-pressed', 'true');
@@ -275,7 +277,7 @@
     if (entityChips) {
       Array.from(entityChips.querySelectorAll('button[data-lp-entity]')).forEach(function (btn) {
         const val = btn.dataset.lpEntity || '';
-        if (val && containsParentBrand(val)) {
+        if (val && val !== 'FieldIT-WhiteLabel' && containsParentBrand(val)) {
           btn.remove();
         }
       });
@@ -307,13 +309,12 @@
       const inspectorSelect = document.getElementById('fd-inspector-entity-select');
       if (inspectorSelect) {
         Array.from(inspectorSelect.options).forEach(function (opt) {
-          if (containsParentBrand(opt.value) || containsParentBrand(opt.textContent)) {
+          if (opt.value === 'FieldIT-WhiteLabel' || opt.value === 'FieldIT') {
+            if (opt.textContent !== desiredWlLabel) {
+              opt.textContent = desiredWlLabel;
+            }
+          } else if (containsParentBrand(opt.value) || containsParentBrand(opt.textContent)) {
             opt.remove();
-          } else if (
-            (opt.value === 'FieldIT-WhiteLabel' || opt.value === 'FieldIT') &&
-            opt.textContent !== desiredWlLabel
-          ) {
-            opt.textContent = desiredWlLabel;
           }
         });
       }
@@ -321,7 +322,8 @@
       const portfolioChips = document.getElementById('fd-portfolio-entity-chips');
       if (portfolioChips) {
         Array.from(portfolioChips.querySelectorAll('button')).forEach(function (btn) {
-          if (containsParentBrand(btn.textContent) || containsParentBrand(btn.dataset.entity || '')) {
+          const dsEnt = btn.dataset.entity || '';
+          if (dsEnt !== 'FieldIT-WhiteLabel' && (containsParentBrand(btn.textContent) || containsParentBrand(dsEnt))) {
             btn.remove();
           }
         });
@@ -387,18 +389,62 @@
     } catch (_) {}
   }
 
-  function loadLocalDraft() {
+  function draftKeyForTenant(slug) {
+    const clean = String(slug || '').trim().toLowerCase();
+    return DRAFT_BRAND_PREFIX + (clean || '__new__');
+  }
+
+  function loadLocalDraft(slug) {
     try {
-      const raw = localStorage.getItem(DRAFT_BRAND_KEY);
-      return raw ? JSON.parse(raw) : null;
+      const clean = String(slug || '').trim().toLowerCase();
+      const scopedKey = draftKeyForTenant(clean);
+      const rawScoped = localStorage.getItem(scopedKey);
+      if (rawScoped) return JSON.parse(rawScoped);
+      if (!clean) {
+        const lastSlug = (localStorage.getItem(LAST_DRAFT_SLUG_KEY) || '').trim().toLowerCase();
+        if (lastSlug) {
+          const rawLast = localStorage.getItem(draftKeyForTenant(lastSlug));
+          if (rawLast) return JSON.parse(rawLast);
+        }
+      }
+      const rawLegacy = localStorage.getItem(DRAFT_BRAND_KEY);
+      if (!rawLegacy) return null;
+      const parsed = JSON.parse(rawLegacy);
+      if (!clean || (parsed && String(parsed.slug || '').trim().toLowerCase() === clean)) {
+        return parsed;
+      }
+      return null;
     } catch (_) {
       return null;
     }
   }
 
-  function saveLocalDraft(draft) {
+  function saveLocalDraft(draft, slug) {
     try {
-      localStorage.setItem(DRAFT_BRAND_KEY, JSON.stringify(draft));
+      const resolvedSlug = String(slug !== undefined ? slug : (draft && draft.slug) || '').trim().toLowerCase();
+      localStorage.setItem(draftKeyForTenant(resolvedSlug), JSON.stringify(draft));
+      if (resolvedSlug) {
+        localStorage.setItem(LAST_DRAFT_SLUG_KEY, resolvedSlug);
+      }
+    } catch (_) {}
+  }
+
+  function clearLocalDraft(slug) {
+    try {
+      const targetSlug = String(slug || '').trim().toLowerCase();
+      localStorage.removeItem(draftKeyForTenant(targetSlug));
+      const lastSlug = (localStorage.getItem(LAST_DRAFT_SLUG_KEY) || '').trim().toLowerCase();
+      if (!targetSlug || lastSlug === targetSlug) {
+        localStorage.removeItem(LAST_DRAFT_SLUG_KEY);
+      }
+      const rawLegacy = localStorage.getItem(DRAFT_BRAND_KEY);
+      if (rawLegacy) {
+        const parsed = JSON.parse(rawLegacy);
+        const legacySlug = String((parsed && parsed.slug) || '').trim().toLowerCase();
+        if (!targetSlug || legacySlug === targetSlug) {
+          localStorage.removeItem(DRAFT_BRAND_KEY);
+        }
+      }
     } catch (_) {}
   }
 
@@ -470,9 +516,39 @@
       });
   }
 
+  function hydrateStudioChromeIfPresent() {
+    if (containsParentBrand(document.title)) {
+      document.title = 'White-Label Branding Studio';
+    }
+    const slug = getActiveTenantSlug();
+    if (!slug) return Promise.resolve(null);
+    const requestKit = typeof window.apiFetch === 'function'
+      ? window.apiFetch('/api/tenants/' + encodeURIComponent(slug) + '/brand')
+          .then(function (res) { return res && res.ok ? res.data : null; })
+      : fetch('/api/tenants/' + encodeURIComponent(slug) + '/brand')
+          .then(function (r) { return r.ok ? r.json() : null; });
+    return requestKit
+      .then(function (kit) {
+        if (kit && kit.white_label) {
+          applyBrandTokens(kit);
+          if (kit.identity && kit.identity.brand_name && !containsParentBrand(kit.identity.brand_name)) {
+            document.title = kit.identity.brand_name + ' — Brand Studio';
+          }
+          if (kit.generated_svgs && kit.generated_svgs.favicon) {
+            applyFavicon(kit.generated_svgs.favicon);
+          }
+          return kit;
+        }
+        return null;
+      })
+      .catch(function () { return null; });
+  }
+
   window.FlightDeckBranding = {
     ACTIVE_TENANT_KEY: ACTIVE_TENANT_KEY,
     DRAFT_BRAND_KEY: DRAFT_BRAND_KEY,
+    DRAFT_BRAND_PREFIX: DRAFT_BRAND_PREFIX,
+    draftKeyForTenant: draftKeyForTenant,
     containsParentBrand: containsParentBrand,
     svgToDataUri: svgToDataUri,
     contrastRatio: contrastRatio,
@@ -485,16 +561,21 @@
     setActiveTenantSlug: setActiveTenantSlug,
     loadLocalDraft: loadLocalDraft,
     saveLocalDraft: saveLocalDraft,
+    clearLocalDraft: clearLocalDraft,
     hydrateActiveTenantIfPresent: hydrateActiveTenantIfPresent
   };
 
+  function bootHydration() {
+    if (document.body && document.body.dataset && document.body.dataset.brandingStudio) {
+      hydrateStudioChromeIfPresent();
+    } else {
+      hydrateActiveTenantIfPresent();
+    }
+  }
+
   if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', function () {
-      if (!document.body.dataset.brandingStudio) {
-        hydrateActiveTenantIfPresent();
-      }
-    });
-  } else if (!document.body.dataset.brandingStudio) {
-    hydrateActiveTenantIfPresent();
+    document.addEventListener('DOMContentLoaded', bootHydration);
+  } else {
+    bootHydration();
   }
 })();
