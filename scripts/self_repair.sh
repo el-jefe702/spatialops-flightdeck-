@@ -42,6 +42,19 @@ verify_asset_manifest_subset() {
   fi
 }
 
+check_asset_manifest_subset() {
+  local pattern="$1"
+  if [[ ! -f "${ASSET_MANIFEST}" ]]; then
+    return 1
+  fi
+  local entries
+  entries="$(grep -E "${pattern}" "${ASSET_MANIFEST}" || true)"
+  if [[ -z "${entries}" ]]; then
+    return 1
+  fi
+  (cd "${PROJECT_DIR}" && printf '%s\n' "${entries}" | sha256sum -c - >/dev/null 2>&1)
+}
+
 missing_manifest_files() {
   local pattern="$1"
   local rel
@@ -68,10 +81,13 @@ fi
 
 # 2. Verify / rebuild precompiled Tailwind CSS stylesheet
 mkdir -p "${VENDOR_DIR}"
-if [[ ! -s "${VENDOR_DIR}/tailwind.min.css" ]]; then
-  log "Rebuilding missing precompiled Tailwind CSS stylesheet..."
-  bash "${PROJECT_DIR}/scripts/build_tailwind.sh"
-  NEEDS_REBUILD=1
+if [[ ! -s "${VENDOR_DIR}/tailwind.min.css" ]] || ! check_asset_manifest_subset 'assets/vendor/tailwind\.min\.css$'; then
+  log "Rebuilding missing or corrupted precompiled Tailwind CSS stylesheet..."
+  if bash "${PROJECT_DIR}/scripts/build_tailwind.sh"; then
+    NEEDS_REBUILD=1
+  else
+    log "WARNING: Tailwind CSS rebuild failed; continuing to checksum verification." >&2
+  fi
 fi
 verify_asset_manifest_subset 'assets/vendor/tailwind\.min\.css$' "Tailwind CSS stylesheet"
 
@@ -83,15 +99,14 @@ if [[ ! -f "${ASSET_MANIFEST}" ]]; then
 fi
 
 FONTS_MISSING=0
-if missing_manifest_files 'assets/fonts/'; then
+if missing_manifest_files 'assets/fonts/' || ! check_asset_manifest_subset 'assets/fonts/'; then
   FONTS_MISSING=1
 fi
 
 if [[ "${FONTS_MISSING}" -eq 1 ]]; then
-  log "Re-bundling missing Google Fonts & Material Symbols locally..."
-  rm -f "${FONT_DIR}"/*.woff2 "${FONT_DIR}/fonts.css"
-  FONT_DIR="${FONT_DIR}" UA="${UA}" python3 - <<'PY'
-import hashlib, os, re, subprocess
+  log "Re-bundling missing or corrupted Google Fonts & Material Symbols locally..."
+  if FONT_DIR="${FONT_DIR}" UA="${UA}" python3 - <<'PY'
+import glob, hashlib, os, re, shutil, subprocess, tempfile
 
 font_dir = os.environ["FONT_DIR"]
 ua = os.environ["UA"]
@@ -102,37 +117,50 @@ urls = [
     "https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400%3B500&display=swap",
     "https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=swap",
 ]
-combined, downloaded = [], {}
-for u in urls:
-    css = subprocess.check_output(["curl", "-fsSL", "-A", ua, u]).decode("utf-8")
-    if "<!DOCTYPE" in css or "@font-face" not in css:
-        raise RuntimeError(f"Invalid CSS returned for {u}")
-    def repl(m):
-        furl = m.group(1)
-        if furl not in downloaded:
-            h = hashlib.md5(furl.encode()).hexdigest()[:10]
-            ext = ".woff2" if ".woff2" in furl else ".ttf"
-            fname = f"font_{h}{ext}"
-            fpath = os.path.join(font_dir, fname)
-            subprocess.check_call(["curl", "-fsSL", "-A", ua, "-o", fpath, furl])
-            with open(fpath, "rb") as bf:
-                if bf.read(4) != b"wOF2":
-                    raise RuntimeError(f"Downloaded {fname} is not a valid WOFF2 binary")
-            downloaded[furl] = f"/assets/fonts/{fname}"
-        return f"url({downloaded[furl]})"
-    combined.append(re.sub(r"url\((https://[^)]+)\)", repl, css))
+with tempfile.TemporaryDirectory(dir=font_dir, prefix=".font_repair_") as stage_dir:
+    combined, downloaded = [], {}
+    for u in urls:
+        css = subprocess.check_output(["curl", "-fsSL", "-A", ua, u]).decode("utf-8")
+        if "<!DOCTYPE" in css or "@font-face" not in css:
+            raise RuntimeError(f"Invalid CSS returned for {u}")
+        def repl(m):
+            furl = m.group(1)
+            if furl not in downloaded:
+                h = hashlib.md5(furl.encode()).hexdigest()[:10]
+                ext = ".woff2" if ".woff2" in furl else ".ttf"
+                fname = f"font_{h}{ext}"
+                fpath = os.path.join(stage_dir, fname)
+                subprocess.check_call(["curl", "-fsSL", "-A", ua, "-o", fpath, furl])
+                with open(fpath, "rb") as bf:
+                    if bf.read(4) != b"wOF2":
+                        raise RuntimeError(f"Downloaded {fname} is not a valid WOFF2 binary")
+                downloaded[furl] = f"/assets/fonts/{fname}"
+            return f"url({downloaded[furl]})"
+        combined.append(re.sub(r"url\((https://[^)]+)\)", repl, css))
 
-with open(os.path.join(font_dir, "fonts.css"), "w") as f:
-    f.write("\n".join(combined))
+    with open(os.path.join(stage_dir, "fonts.css"), "w") as f:
+        f.write("\n".join(combined))
+
+    for old_path in glob.glob(os.path.join(font_dir, "*.woff2")):
+        os.remove(old_path)
+    old_css = os.path.join(font_dir, "fonts.css")
+    if os.path.exists(old_css):
+        os.remove(old_css)
+    for fname in os.listdir(stage_dir):
+        shutil.move(os.path.join(stage_dir, fname), os.path.join(font_dir, fname))
 print(f"[self-repair] Bundled {len(downloaded)} verified WOFF2 binaries.")
 PY
-  if python3 -c "import fontTools, brotli" >/dev/null 2>&1; then
-    log "Subsetting Material Symbols WOFF2 to used icons..."
-    python3 "${PROJECT_DIR}/scripts/subset_material_symbols.py"
+  then
+    if python3 -c "import fontTools, brotli" >/dev/null 2>&1; then
+      log "Subsetting Material Symbols WOFF2 to used icons..."
+      python3 "${PROJECT_DIR}/scripts/subset_material_symbols.py" || log "WARNING: Material Symbols WOFF2 subsetting failed." >&2
+    else
+      log "Note: fontTools/brotli not installed; skipping Material Symbols WOFF2 subsetting."
+    fi
+    NEEDS_REBUILD=1
   else
-    log "Note: fontTools/brotli not installed; skipping Material Symbols WOFF2 subsetting."
+    log "WARNING: Google Fonts re-bundling failed; continuing to checksum verification." >&2
   fi
-  NEEDS_REBUILD=1
 fi
 
 verify_asset_manifest_subset 'assets/fonts/' "local Google Fonts & Material Symbols bundle"
@@ -181,7 +209,8 @@ for path in sorted(glob.glob(f"{root}/*/code.html")):
             '<link rel="icon" type="image/svg+xml" href="/favicon.svg">\n  <link href="/assets/fonts/fonts.css?v=2" rel="stylesheet">',
         )
     # Fix legacy Stitch relative paths
-    html = html.replace("../flight-deck-pipeline/SpatialOpsFlightDeck.html", "/spatialops_flight_deck/code.html")
+    html = html.replace("../flight-deck-pipeline/SpatialOpsFlightDeck.html", "/#pipeline-rail")
+    html = html.replace("/spatialops_flight_deck/code.html", "/#pipeline-rail")
     html = html.replace("../stage-02c-qa/Stage02cPreCompileQA.html", "/stage_02c_pre_compile_qa_colab_status/code.html")
 
     # Ensure section anchors
@@ -315,9 +344,17 @@ TUNNEL_RUNNING=$(docker inspect -f '{{.State.Running}}' spatialops-flightdeck-tu
 CURRENT_MAPPED=$(docker port spatialops-flightdeck 8080/tcp 2>/dev/null | head -n1 | awk -F: '{print $NF}' || echo "")
 HEALTH_JSON=$(curl -fsS "http://127.0.0.1:${FLIGHTDECK_PORT}/api/health" 2>/dev/null || echo "")
 
+run_docker_compose() {
+  local compose_args=(-f "${PROJECT_DIR}/docker-compose.yml")
+  if [[ -f "${ENV_FILE}" ]]; then
+    compose_args=(--env-file "${ENV_FILE}" "${compose_args[@]}")
+  fi
+  docker compose "${compose_args[@]}" "$@"
+}
+
 if [[ "${NEEDS_REBUILD}" -eq 1 ]] || [[ "${CONTAINER_RUNNING}" != "true" ]] || [[ "${TUNNEL_RUNNING}" != "true" ]] || [[ "${CURRENT_MAPPED}" != "${FLIGHTDECK_PORT}" ]] || [[ "${HEALTH_JSON}" != *'"spatialops-flightdeck-api"'* ]]; then
   log "Rebuilding and starting spatialops-flightdeck + Cloudflare Tunnel on host port ${FLIGHTDECK_PORT} -> 8080..."
-  docker compose --env-file "${ENV_FILE}" -f "${PROJECT_DIR}/docker-compose.yml" up -d --build --force-recreate
+  run_docker_compose up -d --build --force-recreate
 else
   log "Container & Cloudflare Tunnel running and healthy on port ${FLIGHTDECK_PORT} (/api/health=ok)."
 fi
@@ -341,7 +378,7 @@ fi
 log "Running smoke test suite against http://127.0.0.1:${FLIGHTDECK_PORT}..."
 if ! FLIGHTDECK_PORT="${FLIGHTDECK_PORT}" python3 "${PROJECT_DIR}/scripts/smoke_test.py"; then
   log "Smoke test reported a failure; forcing clean Docker rebuild..."
-  docker compose --env-file "${ENV_FILE}" -f "${PROJECT_DIR}/docker-compose.yml" up -d --build --force-recreate
+  run_docker_compose up -d --build --force-recreate
   sleep 2
   FLIGHTDECK_PORT="${FLIGHTDECK_PORT}" python3 "${PROJECT_DIR}/scripts/smoke_test.py"
 fi

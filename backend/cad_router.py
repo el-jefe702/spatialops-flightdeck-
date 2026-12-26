@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from typing import Any
 
 _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -41,13 +42,31 @@ def list_archetypes_for_entity(entity: str) -> list[str]:
     return [aid for aid, meta in reg.items() if ent in meta.get("entity_tags", [])]
 
 
-def select_template(brief: str) -> str:
-    """Pick the closest parametric .scad archetype from project brief text."""
+def select_template(brief: str, entity: str | None = None) -> str | None:
+    """Pick the closest entity-allowed parametric .scad archetype from project brief text.
+    Returns None if no keyword matches (no silent fallback to enclosure_box).
+    """
     text = str(brief or "").lower()
+    allowed = set(list_archetypes_for_entity(entity)) if entity else None
     for name, keywords in ARCHETYPES.items():
+        if allowed is not None and name not in allowed:
+            continue
         if any(k in text for k in keywords):
             return name
-    return "enclosure_box"
+    return None
+
+
+def parse_scad_archetype(scad_text: str, max_chars: int = 16384) -> str | None:
+    """Extract normalized archetype ID from a `// Archetype: <id>` header line."""
+    header_region = str(scad_text or "")[:max_chars]
+    match = re.search(
+        r"^\s*//\s*Archetype:\s*([A-Za-z0-9_.-]+)",
+        header_region,
+        flags=re.MULTILINE | re.IGNORECASE,
+    )
+    if not match:
+        return None
+    return match.group(1).strip().lower()
 
 
 def validate_and_resolve(

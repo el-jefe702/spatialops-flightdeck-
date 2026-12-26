@@ -171,6 +171,7 @@ def test_post_rsi_run_creates_valid_new_rsi_branch_and_supports_multi_cycle(
     repo_dir = tmp_path / "repo"
     main_sha, work_sha = _init_temp_git_repo(repo_dir)
     _patch_isolated_rsi_env(monkeypatch, tmp_path, repo_dir)
+    monkeypatch.setenv("RSI_MODE", "mutate")
 
     # Make mutation pipeline return 1 mutation per cycle so cycles=2 exercises cycle 2 reuse
     call_count = {"n": 0}
@@ -206,6 +207,7 @@ def test_post_rsi_run_rejects_existing_rsi_branch_with_409(
     # Create an existing rsi/existing branch pointing to main_sha
     subprocess.check_call(["git", "branch", "rsi/existing", "main"], cwd=repo_dir)
     _patch_isolated_rsi_env(monkeypatch, tmp_path, repo_dir)
+    monkeypatch.setenv("RSI_MODE", "mutate")
 
     handler = _FakePostHandler()
     routes_stage01.handle_post_stage01(
@@ -229,6 +231,7 @@ def test_post_rsi_run_returns_500_when_git_checkout_fails(
     repo_dir = tmp_path / "repo"
     _init_temp_git_repo(repo_dir)
     _patch_isolated_rsi_env(monkeypatch, tmp_path, repo_dir)
+    monkeypatch.setenv("RSI_MODE", "mutate")
 
     real_run = subprocess.run
 

@@ -20,8 +20,9 @@ import db
 import integrations
 import ollama_helpers
 import recursive_self_improve as rsi
+from whitelabel import routes as routes_branding
 from doc_helpers import (
-    safe_slug, safe_slug_filename, matter_dir, list_matter_files,
+    safe_slug, safe_slug_filename, matter_dir, list_matter_files, list_typst_templates,
     typst_escape, typst_str, _inline_md_to_typst, md_to_typst,
     csv_bom_to_typst_table, strip_forbidden_markers, parse_discovery,
     fallback_discovery_questions, validate_matter_id, safe_join,
@@ -72,20 +73,37 @@ def handle_get(self: Any, send_body: bool = True) -> None:
 
     if path == "/api/health":
         status = rsi.get_rsi_summary()
-        self._send_json(
-            200,
-            {
-                "status": "ok",
-                "service": "spatialops-flightdeck-api",
-                "storage": "sqlite-wal",
-                "rsi_generation": status.get("generation", 0),
-                "fitness_score": status.get("current_score", 0.0),
-            },
-            send_body=send_body,
-        )
+        db_ok = False
+        db_detail = "ok"
+        try:
+            with db.get_conn() as conn:
+                rows = conn.execute("PRAGMA quick_check;").fetchall()
+            results = [str(r[0]).strip().lower() for r in rows] if rows else []
+            if results == ["ok"]:
+                db_ok = True
+            else:
+                db_detail = "; ".join(str(r[0]) for r in rows) if rows else "empty quick_check result"
+        except Exception as exc:
+            db_detail = str(exc)
+
+        payload: dict[str, Any] = {
+            "status": "ok" if db_ok else "degraded",
+            "service": "spatialops-flightdeck-api",
+            "storage": "sqlite-wal",
+            "db_status": "ok" if db_ok else "error",
+            "db_ok": db_ok,
+            "rsi_generation": status.get("generation", 0),
+            "fitness_score": status.get("current_score", 0.0),
+        }
+        if not db_ok:
+            payload["error"] = "database_unhealthy"
+            payload["db_error"] = db_detail
+        self._send_json(200 if db_ok else 503, payload, send_body=send_body)
         return
 
     if path == "/api/esp32/hud":
+        if not db.require_admin(self, send_body=send_body):
+            return
         with STATE_LOCK:
             state = db.get_state(matter_id)
         status = rsi.get_rsi_summary()
@@ -114,8 +132,24 @@ def handle_get(self: Any, send_body: bool = True) -> None:
     if path == "/api/events":
         lim = int(qs.get("limit", ["200"])[0] or "200")
         fmt = (qs.get("format", ["json"])[0] or "json").lower()
-        with STATE_LOCK:
-            events = db.list_events(matter_id=matter_id, limit=lim)
+        principal = db.get_handler_principal(self)
+        if matter_id is not None:
+            ok_access, scoped_mid = db.check_matter_access(self, matter_id, send_body=send_body)
+            if not ok_access:
+                return
+            with STATE_LOCK:
+                events = db.list_events(matter_id=scoped_mid, limit=lim)
+        elif not principal.is_admin():
+            with STATE_LOCK:
+                events = db.list_events(
+                    matter_id=None,
+                    limit=lim,
+                    tenant_id=principal.tenant_id,
+                    allowed_avenues=principal.allowed_avenues,
+                )
+        else:
+            with STATE_LOCK:
+                events = db.list_events(matter_id=None, limit=lim)
         if fmt == "jsonl":
             raw = "\n".join(json.dumps(e) for e in events).encode("utf-8") + (b"\n" if events else b"")
             self.send_response(200)
@@ -136,17 +170,25 @@ def handle_get(self: Any, send_body: bool = True) -> None:
             vals = qs.get(name)
             return vals[0] if vals else None
 
+        principal = db.get_handler_principal(self)
+        req_entity = _qs_first("entity")
+        if not principal.is_admin() and req_entity and req_entity.strip().lower() != "all":
+            if not db.require_avenue_access(self, req_entity, send_body=send_body):
+                return
+
         try:
             with STATE_LOCK:
                 result = db.query_matters(
                     q=_qs_first("q"),
-                    entity=_qs_first("entity"),
+                    entity=req_entity,
                     stage=_qs_first("stage"),
                     isolated=_qs_first("isolated"),
                     archived=_qs_first("archived"),
                     sort=_qs_first("sort"),
                     limit=_qs_first("limit"),
                     offset=_qs_first("offset"),
+                    tenant_id=None if principal.is_admin() else principal.tenant_id,
+                    allowed_avenues=None if principal.is_admin() else principal.allowed_avenues,
                 )
         except ValueError as exc:
             self._send_json(
@@ -158,21 +200,76 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         self._send_json(200, result, send_body=send_body)
         return
 
+    if path == "/api/templates":
+        self._send_json(
+            200,
+            {
+                "templates": list_typst_templates(),
+                "brands": ["spatialops", "slcreations", "defiant_fungi", "it_whitelabel"],
+            },
+            send_body=send_body,
+        )
+        return
+
     if path == "/api/state":
+        ok_access, scoped_mid = db.check_matter_access(self, matter_id, send_body=send_body)
+        if not ok_access:
+            return
         with STATE_LOCK:
-            state = db.get_state(matter_id)
+            state = db.get_state(scoped_mid)
         self._send_json(200, state, send_body=send_body)
         return
 
     if path == "/api/rsi/status":
+        if not db.require_admin(self, send_body=send_body):
+            return
         with STATE_LOCK:
             status = rsi.get_rsi_status()
         self._send_json(200, status, send_body=send_body)
         return
 
+    if path == "/api/brand":
+        headers = getattr(self, "headers", None)
+        raw_slug = ""
+        if headers is not None:
+            raw_slug = str(headers.get("X-Tenant-Slug") or headers.get("x-tenant-slug") or "").strip().lower()
+        if not raw_slug:
+            self._send_json(404, {"error": "tenant_not_configured"}, send_body=send_body)
+            return
+        try:
+            brand = branding.load_brand("it_whitelabel", white_label=True, tenant_slug=raw_slug)
+        except (ValueError, LookupError):
+            self._send_json(404, {"error": "tenant_not_found", "tenant_slug": raw_slug}, send_body=send_body)
+            return
+        safe_payload = {
+            "subdomain_slug": raw_slug,
+            "entity": brand["entity"],
+            "white_label": True,
+            "display_name": brand["display_name"],
+            "tagline": brand["tagline"],
+            "issuer_line": brand["issuer_line"],
+            "primary": brand["primary"],
+            "background": brand["background"],
+            "accent": brand["accent"],
+            "panel": brand["panel"],
+            "masthead_text": brand["masthead_text"],
+            "rule": brand["rule"],
+            "muted": brand["muted"],
+            "text": brand["text"],
+            "font_heading": brand["font_heading"],
+            "font_body": brand["font_body"],
+            "font_mono": brand["font_mono"],
+            "font_caption": brand["font_caption"],
+        }
+        self._send_json(200, safe_payload, send_body=send_body)
+        return
+
     if path == "/api/stage02/files":
+        ok_access, scoped_mid = db.check_matter_access(self, matter_id, send_body=send_body)
+        if not ok_access:
+            return
         with STATE_LOCK:
-            state = db.get_state(matter_id)
+            state = db.get_state(scoped_mid)
         try:
             mid = validate_matter_id(state["matter_id"])
         except ValueError:
@@ -182,7 +279,7 @@ def handle_get(self: Any, send_body: bool = True) -> None:
             200,
             {
                 "matter_id": mid,
-                "host_folder": f"C:\\spatialops-flightdeck\\data\\{safe_slug(mid)}",
+                "host_folder": f"data/{safe_slug(mid)}",
                 "files": list_matter_files(mid),
             },
             send_body=send_body,
@@ -190,8 +287,11 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         return
 
     if path == "/api/stage02/file":
+        ok_access, scoped_mid = db.check_matter_access(self, matter_id, send_body=send_body)
+        if not ok_access:
+            return
         with STATE_LOCK:
-            state = db.get_state(matter_id)
+            state = db.get_state(scoped_mid)
         try:
             mid = validate_matter_id(state["matter_id"])
         except ValueError:
@@ -269,8 +369,11 @@ def handle_get(self: Any, send_body: bool = True) -> None:
 
     if path == "/api/stage05/bundle":
         import zipfile
+        ok_access, scoped_mid = db.check_matter_access(self, matter_id, send_body=send_body)
+        if not ok_access:
+            return
         with STATE_LOCK:
-            state = db.get_state(matter_id)
+            state = db.get_state(scoped_mid)
         try:
             mid = validate_matter_id(state["matter_id"])
         except ValueError:
@@ -340,6 +443,9 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         self.end_headers()
         if send_body:
             self.wfile.write(raw)
+        return
+
+    if routes_branding.handle_get_branding(self, path, qs, send_body=send_body):
         return
 
     self._send_json(404, {"error": "not_found", "path": path}, send_body=send_body)

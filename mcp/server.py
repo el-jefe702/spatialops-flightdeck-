@@ -5,6 +5,7 @@ Implements JSON-RPC 2.0 over stdin/stdout (MCP protocolVersion 2024-11-05).
 
 Environment variables:
   FLIGHTDECK_URL            Base URL (default: http://127.0.0.1:8726)
+  FLIGHTDECK_TENANT_API_KEY Tenant-scoped bearer API key (preferred; fallback: FLIGHTDECK_BEARER_TOKEN)
   CF_ACCESS_CLIENT_ID       Optional Cloudflare Access Service Token Client ID (for https://fd.defiantfungi.com)
   CF_ACCESS_CLIENT_SECRET   Optional Cloudflare Access Service Token Client Secret
 """
@@ -19,10 +20,19 @@ import urllib.request
 from typing import Any
 
 BASE_URL = os.environ.get("FLIGHTDECK_URL", "http://127.0.0.1:8726").rstrip("/")
+TENANT_API_KEY = (
+    os.environ.get("FLIGHTDECK_TENANT_API_KEY", "").strip()
+    or os.environ.get("FLIGHTDECK_BEARER_TOKEN", "").strip()
+)
 CF_ID = os.environ.get("CF_ACCESS_CLIENT_ID", "").strip()
 CF_SECRET = os.environ.get("CF_ACCESS_CLIENT_SECRET", "").strip()
 
 TOOLS: list[dict[str, Any]] = [
+    {
+        "name": "flightdeck_whoami",
+        "description": "Inspect the resolved tenant_id, role, and allowed_avenues for the configured bearer key.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
     {
         "name": "flightdeck_list_matters",
         "description": "List all matters in SpatialOps Flight Deck (SQLite WAL).",
@@ -117,18 +127,32 @@ TOOLS: list[dict[str, Any]] = [
 ]
 
 
+def _resolve_bearer_token() -> str:
+    return (
+        os.environ.get("FLIGHTDECK_TENANT_API_KEY", "").strip()
+        or os.environ.get("FLIGHTDECK_BEARER_TOKEN", "").strip()
+        or TENANT_API_KEY
+    )
+
+
 def _http(method: str, path: str, body: dict[str, Any] | None = None, extra_headers: dict[str, str] | None = None) -> dict[str, Any]:
     headers = {
         "Content-Type": "application/json",
         "User-Agent": "SpatialOpsFlightDeck-MCP/1.0",
     }
-    if CF_ID and CF_SECRET:
-        headers["CF-Access-Client-Id"] = CF_ID
-        headers["CF-Access-Client-Secret"] = CF_SECRET
+    bearer_token = _resolve_bearer_token()
+    if bearer_token:
+        headers["Authorization"] = f"Bearer {bearer_token}"
+    cf_id = os.environ.get("CF_ACCESS_CLIENT_ID", "").strip() or CF_ID
+    cf_secret = os.environ.get("CF_ACCESS_CLIENT_SECRET", "").strip() or CF_SECRET
+    if cf_id and cf_secret:
+        headers["CF-Access-Client-Id"] = cf_id
+        headers["CF-Access-Client-Secret"] = cf_secret
     if extra_headers:
         headers.update(extra_headers)
+    base_url = os.environ.get("FLIGHTDECK_URL", BASE_URL).rstrip("/")
     data = json.dumps(body).encode("utf-8") if body is not None else None
-    req = urllib.request.Request(f"{BASE_URL}{path}", data=data, headers=headers, method=method)
+    req = urllib.request.Request(f"{base_url}{path}", data=data, headers=headers, method=method)
     try:
         with urllib.request.urlopen(req, timeout=15) as resp:
             return json.loads(resp.read().decode("utf-8"))
@@ -141,6 +165,8 @@ def _http(method: str, path: str, body: dict[str, Any] | None = None, extra_head
 
 
 def call_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
+    if name == "flightdeck_whoami":
+        return _http("GET", "/api/auth/whoami")
     if name == "flightdeck_list_matters":
         return _http("GET", "/api/matters")
     if name == "flightdeck_create_matter":

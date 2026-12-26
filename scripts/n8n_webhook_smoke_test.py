@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-SpatialOps FlightDeck — 6-Endpoint n8n Webhook Contract Smoke Test Suite
+SpatialOps FlightDeck — 10-Endpoint n8n Webhook Contract Smoke Test Suite
 
-Zero-dependency Python 3 stdlib smoke-test harness exercising 6 core live/staging
+Zero-dependency Python 3 stdlib smoke-test harness exercising 10 core live/staging
 n8n webhook endpoints using non-destructive dry-run and invalid-input contract probes:
   1. /webhook/wf-00-intake
   2. /webhook/wf-00b-fieldit-wo
@@ -10,6 +10,10 @@ n8n webhook endpoints using non-destructive dry-run and invalid-input contract p
   4. /webhook/flightdeck-doc-autodraft
   5. /webhook/flightdeck-print-batch
   6. /webhook/wf-02c-docs
+  7. /webhook/wf-01-lock-gate
+  8. /webhook/wf-03-quote
+  9. /webhook/wf-04-catalog
+  10. /webhook/wf-05-audit
 
 Environment variables (never commit tokens/secrets):
   N8N_BASE_URL              Base n8n URL (default: https://n8n.defiantfungi.com)
@@ -408,6 +412,26 @@ def run_smoke_suite(
         f"5c. POST {path5} rejects invalid matter_id with HTTP 400",
         f"status={code}",
     )
+
+    code, raw, parsed = send_probe(
+        base_url,
+        path5,
+        body_bytes=_json_bytes(
+            {
+                "matter_id": "MAT-20261225-005",
+                "isolation": "CLIENT-ISOLATED",
+                "dry_run": True,
+            }
+        ),
+        auth_token=auth_token,
+        auth_header=auth_header,
+        timeout=timeout,
+    )
+    ep5_ok &= record(
+        code in (200, 502),
+        f"5d. POST {path5} accepts valid MAT-YYYYMMDD-NNN payload (HTTP 200 or 502 if host runner offline, never 400)",
+        f"status={code}",
+    )
     if ep5_ok:
         passed_endpoints += 1
 
@@ -468,12 +492,134 @@ def run_smoke_suite(
     if ep6_ok:
         passed_endpoints += 1
 
+    # ------------------------------------------------------------------
+    # Endpoint 7: /webhook/wf-01-lock-gate (k4gKKV54CGcuktuG)
+    # ------------------------------------------------------------------
+    ep7_ok = True
+    path7 = "/webhook/wf-01-lock-gate"
+    code, _, _ = send_probe(
+        base_url, path7, body_bytes=_json_bytes({"matter_id": "MAT-20261225-007"}), auth_token=None, timeout=timeout
+    )
+    ep7_ok &= record(
+        code in (401, 403),
+        f"7a. POST {path7} rejects unauthenticated request (401/403)",
+        f"status={code}",
+    )
+
+    code, raw, parsed = send_probe(
+        base_url,
+        path7,
+        body_bytes=_json_bytes({"matter_id": "MAT-20261225-007", "isolation": "CLIENT-ISOLATED"}),
+        auth_token=auth_token,
+        auth_header=auth_header,
+        timeout=timeout,
+    )
+    data = _extract_dict(parsed)
+    ep7_ok &= record(
+        code == 200 and data.get("ok") is True and data.get("qdrant_allowed") is False,
+        f"7b. POST {path7} accepts authenticated request and enforces CLIENT_ISOLATED",
+        f"status={code}, ok={data.get('ok')}, qdrant_allowed={data.get('qdrant_allowed')}",
+    )
+    if ep7_ok:
+        passed_endpoints += 1
+
+    # ------------------------------------------------------------------
+    # Endpoint 8: /webhook/wf-03-quote (OG1VuU1FG25wg9hy)
+    # ------------------------------------------------------------------
+    ep8_ok = True
+    path8 = "/webhook/wf-03-quote"
+    code, _, _ = send_probe(
+        base_url, path8, body_bytes=_json_bytes({"dry_run": True}), auth_token=None, timeout=timeout
+    )
+    ep8_ok &= record(
+        code in (401, 403),
+        f"8a. POST {path8} rejects unauthenticated request (401/403)",
+        f"status={code}",
+    )
+
+    code, raw, parsed = send_probe(
+        base_url,
+        path8,
+        body_bytes=_json_bytes({"matter_id": "BAD-QUOTE-ID", "dry_run": True}),
+        auth_token=auth_token,
+        auth_header=auth_header,
+        timeout=timeout,
+    )
+    ep8_ok &= record(
+        code == 400,
+        f"8b. POST {path8} rejects invalid matter_id with HTTP 400",
+        f"status={code}",
+    )
+    if ep8_ok:
+        passed_endpoints += 1
+
+    # ------------------------------------------------------------------
+    # Endpoint 9: /webhook/wf-04-catalog (f0w1yNOJCJuRaUic)
+    # ------------------------------------------------------------------
+    ep9_ok = True
+    path9 = "/webhook/wf-04-catalog"
+    code, _, _ = send_probe(
+        base_url, path9, body_bytes=_json_bytes({"dry_run": True}), auth_token=None, timeout=timeout
+    )
+    ep9_ok &= record(
+        code in (401, 403),
+        f"9a. POST {path9} rejects unauthenticated request (401/403)",
+        f"status={code}",
+    )
+
+    code, raw, parsed = send_probe(
+        base_url,
+        path9,
+        body_bytes=_json_bytes({"matter_id": "BAD-CATALOG-ID", "dry_run": True}),
+        auth_token=auth_token,
+        auth_header=auth_header,
+        timeout=timeout,
+    )
+    ep9_ok &= record(
+        code == 400,
+        f"9b. POST {path9} rejects invalid matter_id with HTTP 400",
+        f"status={code}",
+    )
+    if ep9_ok:
+        passed_endpoints += 1
+
+    # ------------------------------------------------------------------
+    # Endpoint 10: /webhook/wf-05-audit (ndJSFOaHQ1kRG6JR)
+    # ------------------------------------------------------------------
+    ep10_ok = True
+    path10 = "/webhook/wf-05-audit"
+    code, _, _ = send_probe(
+        base_url, path10, body_bytes=_json_bytes({"matter_id": "MAT-20261225-010"}), auth_token=None, timeout=timeout
+    )
+    ep10_ok &= record(
+        code in (401, 403),
+        f"10a. POST {path10} rejects unauthenticated request (401/403)",
+        f"status={code}",
+    )
+
+    code, raw, parsed = send_probe(
+        base_url,
+        path10,
+        body_bytes=_json_bytes({"matter_id": "MAT-20261225-010", "isolation": "CLIENT-ISOLATED"}),
+        auth_token=auth_token,
+        auth_header=auth_header,
+        timeout=timeout,
+    )
+    data = _extract_dict(parsed)
+    ep10_ok &= record(
+        code == 200 and data.get("ok") is True,
+        f"10b. POST {path10} accepts authenticated request",
+        f"status={code}, ok={data.get('ok')}",
+    )
+    if ep10_ok:
+        passed_endpoints += 1
+
     return total_checks, passed_endpoints, failures
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="SpatialOps FlightDeck 6-endpoint n8n webhook contract smoke test."
+        description="SpatialOps FlightDeck 10-endpoint n8n webhook contract smoke test."
     )
     parser.add_argument(
         "--base-url",
@@ -500,7 +646,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
 
-    print(f"Running 6-endpoint n8n webhook contract smoke test against {base_url} ...")
+    print(f"Running 10-endpoint n8n webhook contract smoke test against {base_url} ...")
     total_checks, passed_endpoints, failures = run_smoke_suite(
         base_url=base_url,
         auth_token=auth_token,
@@ -510,13 +656,13 @@ def main(argv: list[str] | None = None) -> int:
     print("-" * 64)
     if failures:
         print(
-            f"N8N WEBHOOK SMOKE TEST FAILED: {passed_endpoints}/6 endpoints passed "
+            f"N8N WEBHOOK SMOKE TEST FAILED: {passed_endpoints}/10 endpoints passed "
             f"({len(failures)}/{total_checks} checks failed)."
         )
         return 1
 
     print(
-        f"N8N WEBHOOK SMOKE TEST PASSED: 6/6 endpoints passed "
+        f"N8N WEBHOOK SMOKE TEST PASSED: 10/10 endpoints passed "
         f"(all {total_checks} contract checks succeeded against {base_url})."
     )
     return 0
