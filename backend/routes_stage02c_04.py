@@ -204,11 +204,18 @@ def _resolve_matter_brand(
 
 def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
     if path == "/api/stage02c/compile":
+        if not db.require_write(self):
+            return True
         ok_mid, req_mid = _validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
+        ok_access, scoped_mid = db.check_matter_access(self, req_mid)
+        if not ok_access:
+            return True
+        if body.get("entity") is not None and not db.require_avenue_access(self, str(body.get("entity"))):
+            return True
         with STATE_LOCK:
-            state = db.get_state(req_mid)
+            state = db.get_state(scoped_mid)
         try:
             mid = validate_matter_id(state["matter_id"])
         except ValueError:
@@ -606,11 +613,18 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         return
 
     if path == "/api/stage03m2/invoice":
+        if not db.require_write(self):
+            return True
         ok_mid, req_mid = _validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
+        ok_access, scoped_mid = db.check_matter_access(self, req_mid)
+        if not ok_access:
+            return True
+        if body.get("entity") is not None and not db.require_avenue_access(self, str(body.get("entity"))):
+            return True
         with STATE_LOCK:
-            state = db.get_state(req_mid)
+            state = db.get_state(scoped_mid)
         try:
             mid = validate_matter_id(state["matter_id"])
         except ValueError:
@@ -856,11 +870,16 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         return
 
     if path == "/api/stage04/commit":
+        if not db.require_write(self):
+            return True
         ok_mid, req_mid = _validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
+        ok_access, scoped_mid = db.check_matter_access(self, req_mid)
+        if not ok_access:
+            return True
         with STATE_LOCK:
-            state = db.get_state(req_mid)
+            state = db.get_state(scoped_mid)
         try:
             mid = validate_matter_id(state["matter_id"])
         except ValueError:
@@ -1085,6 +1104,8 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
 
     if path == "/api/templates/letterhead/compile":
         import subprocess
+        if not db.require_write(self):
+            return True
         _LETTERHEAD_CONTROL_KEYS = {
             "matter_id",
             "entity",
@@ -1105,8 +1126,11 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         mid = ""
         rev = "v1.0"
         if matter_scoped:
+            ok_access, scoped_mid = db.check_matter_access(self, req_mid)
+            if not ok_access:
+                return True
             with STATE_LOCK:
-                state = db.get_state(req_mid)
+                state = db.get_state(scoped_mid)
             try:
                 mid = validate_matter_id(state["matter_id"])
             except ValueError:
@@ -1132,6 +1156,8 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             raw_entity = body.get("entity")
             if (raw_entity is None or not str(raw_entity).strip()) and explicit_wl:
                 raw_entity = "it_whitelabel"
+            if not db.require_avenue_access(self, str(raw_entity or "SpatialOps")):
+                return True
             try:
                 brand, white_label = branding.resolve_matter_brand(
                     str(raw_entity or ""),
@@ -1323,6 +1349,8 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         return True
 
     if path == "/api/templates/compile":
+        if not db.require_write(self):
+            return True
         template_name = str(body.get("template") or "").strip()
         if template_name not in branding.DYNAMIC_TEMPLATES:
             self._send_json(
@@ -1339,8 +1367,13 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         ok_mid, req_mid = _validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
+        ok_access, scoped_mid = db.check_matter_access(self, req_mid)
+        if not ok_access:
+            return True
+        if body.get("entity") is not None and not db.require_avenue_access(self, str(body.get("entity"))):
+            return True
         with STATE_LOCK:
-            state = db.get_state(req_mid)
+            state = db.get_state(scoped_mid)
         try:
             mid = validate_matter_id(state["matter_id"])
         except ValueError:
@@ -1456,13 +1489,20 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         "/api/stage04/handoff_signoff": "handoff_signoff",
     }
     if path in _lifecycle_route_map:
+        if not db.require_write(self):
+            return True
         template_name = _lifecycle_route_map[path]
 
         ok_mid, req_mid = _validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
+        ok_access, scoped_mid = db.check_matter_access(self, req_mid)
+        if not ok_access:
+            return True
+        if body.get("entity") is not None and not db.require_avenue_access(self, str(body.get("entity"))):
+            return True
         with STATE_LOCK:
-            state = db.get_state(req_mid)
+            state = db.get_state(scoped_mid)
         try:
             mid = validate_matter_id(state["matter_id"])
         except ValueError:

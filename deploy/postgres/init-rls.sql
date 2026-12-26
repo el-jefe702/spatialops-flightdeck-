@@ -176,11 +176,28 @@ CREATE TABLE IF NOT EXISTS tenant_brands (
     updated_at TEXT NOT NULL
 );
 
+-- 8d. Scoped tenant API keys (SHA-256 hashes only)
+CREATE TABLE IF NOT EXISTS tenant_api_keys (
+    id BIGSERIAL PRIMARY KEY,
+    key_hash TEXT NOT NULL UNIQUE,
+    key_prefix TEXT NOT NULL,
+    tenant_id TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'tenant_operator',
+    allowed_avenues TEXT NOT NULL DEFAULT '[]',
+    label TEXT NOT NULL DEFAULT '',
+    expires_at TEXT,
+    revoked INTEGER NOT NULL DEFAULT 0,
+    revoked_at TEXT,
+    created_at TEXT NOT NULL
+);
+
 -- 9. Tenant-prefixed secondary indexes
 CREATE INDEX IF NOT EXISTS idx_events_matter_id ON events (tenant_id, matter_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_triage_items_matter_id ON triage_items (tenant_id, matter_id);
 CREATE INDEX IF NOT EXISTS idx_matters_updated_at ON matters (tenant_id, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_webhook_idempotency_matter_id ON webhook_idempotency (tenant_id, matter_id);
+CREATE INDEX IF NOT EXISTS idx_tenant_api_keys_hash ON tenant_api_keys (key_hash);
+CREATE INDEX IF NOT EXISTS idx_tenant_api_keys_tenant ON tenant_api_keys (tenant_id);
 CREATE INDEX IF NOT EXISTS idx_subscriptions_status ON subscriptions (status);
 CREATE INDEX IF NOT EXISTS idx_usage_events_tenant_created ON usage_events (tenant_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_billing_sync_events_tenant ON billing_sync_events (tenant_id, received_at DESC);
@@ -250,6 +267,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON
     subscriptions,
     usage_events,
     billing_sync_events,
-    tenant_brands
+    tenant_brands,
+    tenant_api_keys
 TO flightdeck_app;
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO flightdeck_app;
