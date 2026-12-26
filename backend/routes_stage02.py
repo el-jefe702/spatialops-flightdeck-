@@ -553,8 +553,16 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
             except ValueError:
                 self._send_json(400, {"error": "invalid_revision", "revision": str(state.get("revision"))})
                 return True
+            unseeded_req = req_mid is not None and state.get("matter_id") != req_mid
+            guard_state = (
+                {"matter_id": req_mid, "pricing_tier": "PARTNER_25", "gates": {"03-m1": "UNAPPROVED"}}
+                if unseeded_req
+                else state
+            )
             ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
-                "POST /api/stage02/generate", state, matter_id=mid
+                "POST /api/stage02/generate",
+                guard_state,
+                matter_id=str(req_mid if unseeded_req else mid),
             )
             if not ok_guard:
                 self._send_json(guard_code, guard_err)

@@ -662,20 +662,57 @@ function wireStageFooters() {
       saveState({ gates: { '03-m1': 'HELD' } }, '03-M1 Commercial Gate held');
       showToast('03-M1 Commercial Quote Gate held · Stage 02 remains locked', 'hold');
     });
-    bindButtonByText('Approve Quote & Unlock 02', function () {
+    bindButtonByText('Approve Quote & Unlock 02', function (e) {
+      const triggerBtn = e && e.currentTarget ? e.currentTarget : null;
+      if (triggerBtn) triggerBtn.disabled = true;
       if (typeof window.__fdFlushStage03Quote === 'function') {
         window.__fdFlushStage03Quote();
       }
       const p = resolveMatterPricing(loadState());
-      saveState({
-        selectedStage: '02',
-        pricing_tier: p.tier,
-        full_value_usd: p.full,
-        overhead_floor_usd: p.floor,
-        quote_usd: p.due,
-        gates: { '03-m1': 'APPROVED' }
-      }, '03-M1 Quote approved at ' + fmtUsd(p.due, 2));
-      navigateTo(STAGE_ROUTES['02'], '03-M1 Quote approved (' + fmtUsd(p.due, 2) + ') · unlocking Stage 02');
+      apiFetch('/api/stage03m1/approve', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          matter_id: activeMatterId(),
+          pricing_tier: p.tier,
+          full_value_usd: p.full,
+          overhead_floor_usd: p.floor,
+          quote_usd: p.due
+        })
+      }).then(function (res) {
+        if (!res.ok) {
+          if (triggerBtn) triggerBtn.disabled = false;
+          showToast(res.errorMessage || 'Failed to approve 03-M1 quote', 'error');
+          return;
+        }
+        const approvedState = (res.data && res.data.state) ? res.data.state : {};
+        saveLocalOnly({
+          pricing_tier: approvedState.pricing_tier || p.tier,
+          full_value_usd: approvedState.full_value_usd != null ? approvedState.full_value_usd : p.full,
+          overhead_floor_usd: approvedState.overhead_floor_usd != null ? approvedState.overhead_floor_usd : p.floor,
+          quote_usd: approvedState.quote_usd != null ? approvedState.quote_usd : p.due,
+          gates: Object.assign({}, approvedState.gates || {}, { '03-m1': 'APPROVED' })
+        });
+        const prevStage = loadState().selectedStage;
+        return syncRemoteState(
+          { selectedStage: '02' },
+          '03-M1 Quote approved at ' + fmtUsd(p.due, 2),
+          prevStage
+        ).then(function (stateRes) {
+          if (triggerBtn) triggerBtn.disabled = false;
+          if (!stateRes || !stateRes.ok) {
+            if (!stateRes || stateRes.status !== 409) {
+              showToast((stateRes && stateRes.errorMessage) || 'Failed to advance to Stage 02', 'error');
+            }
+            return;
+          }
+          const next = saveLocalOnly({ selectedStage: '02' });
+          if (typeof refreshStepperVisuals === 'function') {
+            refreshStepperVisuals(next);
+          }
+          navigateTo(STAGE_ROUTES['02'], '03-M1 Quote approved (' + fmtUsd(p.due, 2) + ') · unlocking Stage 02');
+        });
+      });
     });
     bindButtonByText('Preview & Stage Invoice', function (e) {
       const triggerBtn = e && e.currentTarget ? e.currentTarget : null;

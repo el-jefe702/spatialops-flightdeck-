@@ -285,13 +285,21 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
 
         with STATE_LOCK:
             current = db.get_state(scoped_mid)
+            if scoped_mid is not None and current.get("matter_id") != scoped_mid:
+                persisted_state: Dict[str, Any] = {
+                    "matter_id": scoped_mid,
+                    "pricing_tier": "PARTNER_25",
+                    "gates": {"03-m1": "UNAPPROVED"},
+                }
+            else:
+                persisted_state = current
             raw_target_stage = sanitized_body.get("selectedStage")
             target_stage = str(raw_target_stage).strip() if raw_target_stage is not None else None
             incoming_gates = sanitized_body.get("gates") if isinstance(sanitized_body.get("gates"), dict) else {}
             ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
                 "POST /api/state",
-                current,
-                matter_id=str(current.get("matter_id") or valid_mid or ""),
+                persisted_state,
+                matter_id=str(persisted_state.get("matter_id") or scoped_mid or ""),
                 target_stage=target_stage,
                 incoming_gates=incoming_gates,
             )
@@ -442,6 +450,71 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 }
             )
         self._send_json(200, {"score": score, "verdict": verdict, "state": state})
+        return True
+
+    if path == "/api/stage03m1/approve":
+        if not db.require_write(self):
+            return True
+        ok_mid, valid_mid = _validate_optional_matter_id(self, body)
+        if not ok_mid:
+            return True
+        ok_access, scoped_mid = db.check_matter_access(self, valid_mid)
+        if not ok_access:
+            return True
+        with STATE_LOCK:
+            cur = db.get_state(scoped_mid)
+            if scoped_mid is not None and cur.get("matter_id") != scoped_mid:
+                self._send_json(404, {"error": "matter_not_found", "matter_id": scoped_mid})
+                return True
+            mid = cur["matter_id"]
+            tier = str(body.get("pricing_tier") or cur.get("pricing_tier") or "PARTNER_25").strip()
+            try:
+                full_val = (
+                    float(body["full_value_usd"])
+                    if body.get("full_value_usd") is not None
+                    else float(cur.get("full_value_usd") or 0.0)
+                )
+                floor_val = (
+                    float(body["overhead_floor_usd"])
+                    if body.get("overhead_floor_usd") is not None
+                    else float(cur.get("overhead_floor_usd") or 0.0)
+                )
+                quote_val = (
+                    float(body["quote_usd"])
+                    if body.get("quote_usd") is not None
+                    else float(cur.get("quote_usd") or 0.0)
+                )
+            except (TypeError, ValueError):
+                self._send_json(400, {"error": "invalid_pricing_value"})
+                return True
+            audit_event = str(body.get("event") or "").strip() or (
+                f"03-M1 Commercial Quote Gate APPROVED ({tier}, quote=${quote_val:,.2f}, "
+                f"full=${full_val:,.2f}, floor=${floor_val:,.2f})"
+            )
+            update_payload: Dict[str, Any] = {
+                "matter_id": mid,
+                "pricing_tier": tier,
+                "full_value_usd": full_val,
+                "overhead_floor_usd": floor_val,
+                "quote_usd": quote_val,
+                "gates": {"03-m1": "APPROVED"},
+                "event": audit_event,
+            }
+            if body.get("quote_breakdown") is not None:
+                update_payload["quote_breakdown"] = body["quote_breakdown"]
+            state = db.update_state(update_payload, allow_quote_approval=True)
+        self._send_json(
+            200,
+            {
+                "status": "APPROVED",
+                "matter_id": mid,
+                "pricing_tier": tier,
+                "full_value_usd": full_val,
+                "overhead_floor_usd": floor_val,
+                "quote_usd": quote_val,
+                "state": state,
+            },
+        )
         return True
 
     if path == "/api/stage03m1/quote":
