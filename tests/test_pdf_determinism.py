@@ -231,7 +231,20 @@ def test_stage03m2_preserves_created_at_writes_sidecar_and_excludes_meta_from_gm
         ts_idx = cmd.index("--creation-timestamp")
         assert cmd[ts_idx + 1] == str(expected_epoch)
 
-    assert len(gmail_attachments) == 2
+    assert h1.payload["gmail"]["mode"] == "blocked_client_isolated"
+    assert h2.payload["gmail"]["mode"] == "blocked_client_isolated"
+    assert len(gmail_attachments) == 0
+
+    open_mid = "MAT-20261225-212"
+    _seed_matter(tmp_path, open_mid, "SpatialOps", rev=rev)
+    db.update_state({"matter_id": open_mid, "isolated": False})
+    h_open = FakeHandler()
+    routes_stage02c_04.handle_post_stage02c_04(
+        h_open, "/api/stage03m2/invoice", {"matter_id": open_mid}
+    )
+    assert h_open.status_code == 200
+    assert h_open.payload["gmail"]["mode"] == "local_staged"
+    assert len(gmail_attachments) == 1
     assert all(p.endswith(".pdf") and not p.endswith(".meta.json") for p in gmail_attachments)
 
 
