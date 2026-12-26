@@ -136,7 +136,8 @@ def test_write_helpers_reuse_single_connection_without_second_get_state(
 
     conn_opens["n"] = 0
     s4 = db.delete_matter("MAT-20261225-102")
-    assert s4["matter_id"] == "MAT-20261216-001"
+    assert s4["matter_id"] is None
+    assert s4["empty"] is True
     assert conn_opens["n"] == 1
 
 
@@ -164,7 +165,8 @@ def test_failed_init_db_does_not_cache_path(
     with pytest.raises(RuntimeError, match="transient disk error"):
         db.get_state()
 
-    # Second attempt must retry and succeed
+    # Second attempt must retry and succeed (returning empty state on fresh DB)
     state = db.get_state()
-    assert state["matter_id"] == "MAT-20261216-001"
+    assert state["matter_id"] is None
+    assert state["empty"] is True
     assert attempts["n"] == 2

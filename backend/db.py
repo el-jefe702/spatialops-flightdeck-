@@ -122,6 +122,7 @@ def init_db() -> None:
                     intake_summary TEXT NOT NULL DEFAULT '',
                     discovery_json TEXT NOT NULL DEFAULT '',
                     archived INTEGER NOT NULL DEFAULT 0,
+                    is_demo INTEGER NOT NULL DEFAULT 0,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
@@ -184,6 +185,8 @@ def init_db() -> None:
                 conn.execute("ALTER TABLE matters ADD COLUMN discovery_json TEXT NOT NULL DEFAULT ''")
             if "archived" not in cols:
                 conn.execute("ALTER TABLE matters ADD COLUMN archived INTEGER NOT NULL DEFAULT 0")
+            if "is_demo" not in cols:
+                conn.execute("ALTER TABLE matters ADD COLUMN is_demo INTEGER NOT NULL DEFAULT 0")
             conn.execute(
                 "UPDATE matters SET nickname = '726 Telemetry Rig' WHERE matter_id = 'MAT-20261216-001' AND (nickname IS NULL OR nickname = '')"
             )
@@ -198,12 +201,29 @@ def init_db() -> None:
                         """,
                         (defs["full"], defs["partner"], defs["overhead"], ent_name),
                     )
-
-            row = conn.execute("SELECT COUNT(*) AS c FROM matters").fetchone()
-            if row["c"] == 0:
-                now = utc_now()
-                seed_matter(conn, "MAT-20261216-001", "SpatialOps", True, now, selected_stage="03-m1", nickname="726 Telemetry Rig")
         _INITIALIZED_PATHS.add(db_key)
+
+
+def generate_next_matter_id(conn: sqlite3.Connection, date_str: Optional[str] = None) -> str:
+    """Allocate a non-colliding MAT-YYYYMMDD-NNN matter ID safely even after deletions."""
+    day = (date_str or utc_now()[:10]).replace("-", "")
+    prefix = f"MAT-{day}-"
+    rows = conn.execute(
+        "SELECT matter_id FROM matters WHERE matter_id LIKE ?",
+        (f"{prefix}%",),
+    ).fetchall()
+    existing = {r["matter_id"] for r in rows}
+    max_seq = 0
+    for mid in existing:
+        suffix = mid[len(prefix):]
+        if suffix.isdigit():
+            max_seq = max(max_seq, int(suffix))
+    seq = max_seq + 1
+    while True:
+        cand = f"{prefix}{seq:03d}"
+        if cand not in existing:
+            return cand
+        seq += 1
 
 
 def seed_matter(
@@ -215,6 +235,7 @@ def seed_matter(
     selected_stage: str = "00",
     nickname: str = "",
     intake_summary: str = "",
+    is_demo: bool = False,
 ) -> None:
     defs = entity_defaults(entity)
     conn.execute(
@@ -223,8 +244,8 @@ def seed_matter(
             matter_id, revision, entity, isolated, selected_stage, frozen_release,
             pricing_tier, full_value_usd, overhead_floor_usd, quote_usd, quote_breakdown,
             webhook_queue_count, idempotency_locked,
-            nickname, intake_summary, created_at, updated_at
-        ) VALUES (?, 'v1.1', ?, ?, ?, 0, 'PARTNER_25', ?, ?, ?, '', 4, 1, ?, ?, ?, ?)
+            nickname, intake_summary, is_demo, created_at, updated_at
+        ) VALUES (?, 'v1.1', ?, ?, ?, 0, 'PARTNER_25', ?, ?, ?, '', 4, 1, ?, ?, ?, ?, ?)
         """,
         (
             matter_id,
@@ -236,6 +257,7 @@ def seed_matter(
             defs["partner"],
             nickname,
             intake_summary,
+            1 if is_demo else 0,
             now,
             now,
         ),
@@ -374,7 +396,7 @@ def query_matters(
         )
         sql = (
             "SELECT matter_id, nickname, intake_summary, revision, entity, isolated, "
-            "selected_stage, frozen_release, archived, pricing_tier, full_value_usd, "
+            "selected_stage, frozen_release, archived, is_demo, pricing_tier, full_value_usd, "
             f"overhead_floor_usd, quote_usd, updated_at FROM matters{where_sql} ORDER BY {order_clause}"
         )
         query_params = list(params)
@@ -400,6 +422,7 @@ def query_matters(
                 "selectedStage": r["selected_stage"],
                 "frozenRelease": bool(r["frozen_release"]),
                 "archived": bool(r["archived"]),
+                "is_demo": bool(r["is_demo"]),
                 "pricing_tier": r["pricing_tier"],
                 "full_value_usd": r["full_value_usd"],
                 "overhead_floor_usd": r["overhead_floor_usd"],
@@ -438,27 +461,73 @@ def list_matters(
 
 
 def create_matter(
-    matter_id: str,
+    matter_id: Optional[str] = None,
     entity: str = "SpatialOps",
     isolated: bool = True,
     selected_stage: str = "00",
     nickname: str = "",
     intake_summary: str = "",
+    is_demo: bool = False,
 ) -> Dict[str, Any]:
     _ensure_initialized()
     now = utc_now()
     with get_conn() as conn:
+        mid = str(matter_id or "").strip() or generate_next_matter_id(conn)
         seed_matter(
             conn,
-            matter_id,
+            mid,
             entity,
             isolated,
             now,
             selected_stage=selected_stage,
             nickname=nickname,
             intake_summary=intake_summary,
+            is_demo=is_demo,
         )
-        return _read_state(conn, matter_id)
+        return _read_state(conn, mid)
+
+
+def seed_demo_matter() -> Dict[str, Any]:
+    """Idempotently seed one flagged demo matter (is_demo = 1) on demand."""
+    _ensure_initialized()
+    now = utc_now()
+    with get_conn() as conn:
+        existing = conn.execute(
+            "SELECT matter_id FROM matters WHERE is_demo = 1 ORDER BY updated_at DESC LIMIT 1"
+        ).fetchone()
+        if existing:
+            return _read_state(conn, existing["matter_id"])
+        preferred_id = "MAT-20261216-001"
+        taken = conn.execute("SELECT 1 FROM matters WHERE matter_id = ?", (preferred_id,)).fetchone()
+        mid = generate_next_matter_id(conn) if taken else preferred_id
+        seed_matter(
+            conn,
+            mid,
+            "SpatialOps",
+            True,
+            now,
+            selected_stage="03-m1",
+            nickname="726 Telemetry Rig",
+            intake_summary="Sample SpatialOps telemetry enclosure & ESP32-P4 MIPI-DSI desk HUD build for guided FlightDeck walkthrough.",
+            is_demo=True,
+        )
+        return _read_state(conn, mid)
+
+
+def clear_demo_matters() -> Dict[str, Any]:
+    """Delete all flagged demo matters (is_demo = 1) and return updated active state."""
+    _ensure_initialized()
+    with get_conn() as conn:
+        rows = conn.execute("SELECT matter_id FROM matters WHERE is_demo = 1").fetchall()
+        demo_ids = [r["matter_id"] for r in rows]
+        for mid in demo_ids:
+            conn.execute("DELETE FROM webhook_idempotency WHERE matter_id = ?", (mid,))
+            conn.execute("DELETE FROM matters WHERE matter_id = ?", (mid,))
+        return {
+            "cleared_count": len(demo_ids),
+            "cleared_matter_ids": demo_ids,
+            "active_matter": _read_state(conn, None),
+        }
 
 
 def delete_matter(matter_id: str) -> Dict[str, Any]:
@@ -468,15 +537,14 @@ def delete_matter(matter_id: str) -> Dict[str, Any]:
     if not mid:
         raise ValueError("matter_id is required")
     with get_conn() as conn:
-        count = conn.execute("SELECT COUNT(*) AS c FROM matters").fetchone()["c"]
-        if count <= 1:
-            raise ValueError("cannot_delete_last_matter")
         exists = conn.execute("SELECT 1 FROM matters WHERE matter_id = ?", (mid,)).fetchone()
         if not exists:
             raise LookupError("matter_not_found")
         conn.execute("DELETE FROM webhook_idempotency WHERE matter_id = ?", (mid,))
         conn.execute("DELETE FROM matters WHERE matter_id = ?", (mid,))
         fallback = conn.execute("SELECT matter_id FROM matters ORDER BY updated_at DESC LIMIT 1").fetchone()
+        if not fallback:
+            return empty_state()
         return _read_state(conn, fallback["matter_id"])
 
 
@@ -519,6 +587,38 @@ def record_hard_failure(matter_id: str, reason: str) -> Dict[str, Any]:
     return state
 
 
+def empty_state() -> Dict[str, Any]:
+    """Return a safe empty-state payload when zero matters exist in SQLite."""
+    return {
+        "empty": True,
+        "has_matters": False,
+        "matter_id": None,
+        "nickname": "",
+        "intake_summary": "",
+        "discovery_json": "",
+        "revision": "v1.1",
+        "entity": "SpatialOps",
+        "isolated": True,
+        "selectedStage": "00",
+        "frozenRelease": False,
+        "archived": False,
+        "is_demo": False,
+        "pricing_tier": "PARTNER_25",
+        "full_value_usd": 0.0,
+        "overhead_floor_usd": 0.0,
+        "quote_usd": 0.0,
+        "quote_breakdown": "",
+        "webhookQueueCount": 0,
+        "idempotencyLocked": True,
+        "gates": {},
+        "triage": [],
+        "events": [],
+        "created_at": "",
+        "updated_at": "",
+        "storage": "sqlite-wal",
+    }
+
+
 def _read_state(conn: sqlite3.Connection, matter_id: Optional[str] = None) -> Dict[str, Any]:
     if matter_id:
         m = conn.execute("SELECT * FROM matters WHERE matter_id = ?", (matter_id,)).fetchone()
@@ -526,6 +626,8 @@ def _read_state(conn: sqlite3.Connection, matter_id: Optional[str] = None) -> Di
         m = conn.execute("SELECT * FROM matters ORDER BY updated_at DESC LIMIT 1").fetchone()
     if not m:
         m = conn.execute("SELECT * FROM matters ORDER BY updated_at DESC LIMIT 1").fetchone()
+    if not m:
+        return empty_state()
     mid = m["matter_id"]
 
     gates = {
@@ -550,6 +652,8 @@ def _read_state(conn: sqlite3.Connection, matter_id: Optional[str] = None) -> Di
     ][::-1]
 
     return {
+        "empty": False,
+        "has_matters": True,
         "matter_id": mid,
         "nickname": m["nickname"] or "",
         "intake_summary": m["intake_summary"] or "",
@@ -560,6 +664,7 @@ def _read_state(conn: sqlite3.Connection, matter_id: Optional[str] = None) -> Di
         "selectedStage": m["selected_stage"],
         "frozenRelease": bool(m["frozen_release"]),
         "archived": bool(m["archived"]),
+        "is_demo": bool(m["is_demo"]),
         "pricing_tier": m["pricing_tier"],
         "full_value_usd": m["full_value_usd"],
         "overhead_floor_usd": m["overhead_floor_usd"],
@@ -593,6 +698,8 @@ def update_state(body: Dict[str, Any]) -> Dict[str, Any]:
                 seed_matter(conn, mid, body.get("entity", "SpatialOps"), bool(body.get("isolated", True)), now)
         else:
             m = conn.execute("SELECT matter_id FROM matters ORDER BY updated_at DESC LIMIT 1").fetchone()
+            if not m:
+                raise LookupError("no_matters_exist")
             mid = m["matter_id"]
 
         # When switching entity on a matter without a custom quote override, adopt the new entity's baseline pricing
@@ -722,6 +829,8 @@ def record_webhook(idem_key: str, payload_sha256: str, source: str, matter_id: O
         mid = matter_id
         if not mid:
             m = conn.execute("SELECT matter_id FROM matters ORDER BY updated_at DESC LIMIT 1").fetchone()
+            if not m:
+                raise LookupError("no_matters_exist")
             mid = m["matter_id"]
         conn.execute(
             "INSERT INTO webhook_idempotency (idempotency_key, matter_id, payload_sha256, source, received_at) VALUES (?, ?, ?, ?, ?)",

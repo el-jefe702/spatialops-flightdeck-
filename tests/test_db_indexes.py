@@ -86,7 +86,7 @@ def test_explain_query_plan_uses_secondary_indexes(
 
     # Confirm row shapes and ordering remain unchanged
     matters = db.list_matters()
-    assert len(matters) == 6
+    assert len(matters) == 5
     assert all("matter_id" in m and "updated_at" in m for m in matters)
     state = db.get_state("MAT-20261225-001")
     assert state["matter_id"] == "MAT-20261225-001"

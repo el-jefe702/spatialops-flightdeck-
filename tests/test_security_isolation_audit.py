@@ -244,7 +244,7 @@ def test_stage02_save_enforces_extension_allowlist(monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(db, "DATA_DIR", str(tmp_path))
     monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "flightdeck.db"))
     db.init_db()
-    state = db.get_state()
+    state = db.seed_demo_matter()
     mid = state["matter_id"]
 
     # Disallowed extensions must return 400
@@ -272,7 +272,7 @@ def test_stage02_file_serves_svg_with_csp_sandbox_and_nosniff(
     monkeypatch.setattr(db, "DATA_DIR", str(tmp_path))
     monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "flightdeck.db"))
     db.init_db()
-    state = db.get_state()
+    state = db.seed_demo_matter()
     mid = state["matter_id"]
 
     h_save = _DummyHandler("/api/stage02/save")
@@ -342,6 +342,7 @@ def test_stage04_commit_isolated_matter_makes_zero_gemini_or_qdrant_calls(
     monkeypatch.setattr(db, "DATA_DIR", str(tmp_path))
     monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "flightdeck.db"))
     db.init_db()
+    db.seed_demo_matter()
     state = db.update_state(
         {
             "entity": "SpatialOps",
@@ -404,6 +405,7 @@ def test_stage02_svg_uses_per_avenue_branding(monkeypatch: pytest.MonkeyPatch, t
     monkeypatch.setattr(db, "DATA_DIR", str(tmp_path))
     monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "flightdeck.db"))
     db.init_db()
+    db.seed_demo_matter()
 
     # FieldIT -> it_whitelabel branding (no SpatialOps colors or marks)
     st_fit = db.update_state(

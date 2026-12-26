@@ -696,6 +696,12 @@ function wireMatterSwitcher() {
         archPill.textContent = 'ARCHIVED';
         leftWrap.appendChild(archPill);
       }
+      if (m.is_demo) {
+        const demoPill = document.createElement('span');
+        demoPill.className = 'fd-portfolio-pill-demo';
+        demoPill.textContent = 'DEMO';
+        leftWrap.appendChild(demoPill);
+      }
 
       const rightWrap = document.createElement('div');
       rightWrap.className = 'fd-portfolio-row-right';
@@ -843,6 +849,13 @@ function wireMatterSwitcher() {
           showToast(res.data.error === 'cannot_delete_last_matter' ? 'Cannot remove the last remaining matter' : (res.data.error || 'Failed to remove matter'), 'hold');
           return;
         }
+        if (!res.data.active_matter || !res.data.active_matter.matter_id) {
+          try {
+            window.localStorage.removeItem(STORAGE_KEY);
+          } catch (_) {}
+          navigateTo(STAGE_ROUTES.landing, 'Removed ' + currentId + ' · workspace is now empty');
+          return;
+        }
         resetMatterState({
           matter_id: res.data.active_matter.matter_id,
           nickname: res.data.active_matter.nickname || '',
@@ -963,7 +976,63 @@ function wireMatterSwitcher() {
     }
   });
 
-  // + New Matter Modal (with Ollama Auto-Nickname & Stage 00 routing)
+  // + New Matter Modal (with Entity Starter Templates, Ollama Auto-Nickname & Stage 00 routing)
+  const MODAL_STARTER_TEMPLATES = (typeof window !== 'undefined' && window.FLIGHTDECK_STARTER_TEMPLATES) || {
+    'SpatialOps': [
+      { id: 'spatialops-telemetry-rig', label: 'Telemetry Enclosure & HUD', isolated: true, brief: 'CNC 6061 aluminum enclosure & PoE carrier for ESP32-P4 MIPI-DSI telemetry HUD. Deliver parametric OpenSCAD/STEP files, BOM with +/-0.15mm tolerances, Typst 0.15.1 client dossier, and Stage 03-M1 quote.' },
+      { id: 'spatialops-automation-pipeline', label: 'n8n & RAG Automation Pipeline', isolated: true, brief: 'Deterministic multi-stage webhook and Qdrant 768-D RAG pipeline deployment on server726 with idempotency lock, isolation guardrails, and Typst engineering handoff dossier.' },
+      { id: 'spatialops-internal-rd', label: 'Internal R&D Prototype', isolated: false, brief: 'Internal SpatialOps R&D jig and sensor validation fixture. Include CAD revision tracking, test plan, and 768-D knowledge indexing.' }
+    ],
+    'SLCreations': [
+      { id: 'slc-laser-engrave', label: 'Custom Laser / CNC Fabrication', isolated: true, brief: 'Custom studio fabrication run: walnut & anodized aluminum display piece with precision laser engraving and satin finish. Provide cut-file vectors, material BOM, and studio production quote.' },
+      { id: 'slc-bas-relief', label: 'Bas-Relief Frame & Mounting', isolated: true, brief: 'Bespoke CNC bas-relief frame with concealed wall cleat hardware and protective matte clearcoat. Include CAD dimensions, tooling hours, and packaging spec.' }
+    ],
+    'Defiant Fungi': [
+      { id: 'df-fruiting-sensor', label: 'Fruiting Chamber Sensor Kit', isolated: true, brief: 'Automated humidity, CO2, and fresh-air exchange monitoring package for gourmet mushroom fruiting chamber. Include substrate/spawn batch log, environmental targets, and SOP sheet.' },
+      { id: 'df-cultivation-batch', label: 'Small-Batch Cultivation Run', isolated: false, brief: 'Small-batch gourmet lion\'s mane and oyster cultivation run: sterilized hardwood substrate blocks, inoculation log, autoclave schedule, and retail packaging COGS.' }
+    ],
+    'FieldIT': [
+      { id: 'fieldit-network-dispatch', label: 'On-Site Network & PoE Dispatch', isolated: true, brief: 'On-site FieldIT dispatch for managed PoE switch installation, Cat6A rack termination, AP placement verification, and client network handoff documentation.' },
+      { id: 'fieldit-workstation-refresh', label: 'Workstation & Endpoint Refresh', isolated: true, brief: 'Client office endpoint refresh: hardware staging, encrypted data migration, BitLocker/MDM enrollment, and post-cutover verification checklist.' }
+    ],
+    'FieldIT-WhiteLabel': [
+      { id: 'fieldit-wl-msp-dispatch', label: 'White-Label MSP Smart Hands', isolated: true, brief: 'White-label MSP on-site smart-hands dispatch (zero SpatialOps/FieldIT branding marks). Rack-and-stack firewall/switch replacement, patch verification, and neutral partner sign-off packet.' },
+      { id: 'fieldit-wl-site-survey', label: 'White-Label Wi-Fi / Cabling Survey', isolated: true, brief: 'Neutral white-label wireless heatmap and MDF/IDF cabling audit for partner MSP client. Strict [CLIENT-ISOLATED] containment with unbranded PDF deliverable.' }
+    ]
+  };
+
+  function renderModalStarterTemplates(entity) {
+    const strip = document.getElementById('fd-new-matter-templates');
+    if (!strip) return;
+    strip.textContent = '';
+    const templates = MODAL_STARTER_TEMPLATES[entity] || MODAL_STARTER_TEMPLATES['SpatialOps'] || [];
+    const briefEl = document.getElementById('fd-new-matter-brief');
+    const isoEl = document.getElementById('fd-new-matter-isolated');
+    templates.forEach(function (tpl) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'fd-template-chip';
+      btn.dataset.templateId = tpl.id;
+      btn.textContent = tpl.label;
+      btn.addEventListener('click', function () {
+        if (briefEl) {
+          briefEl.value = tpl.brief;
+          briefEl.focus();
+        }
+        if (isoEl) {
+          isoEl.checked = entity === 'FieldIT-WhiteLabel' ? true : Boolean(tpl.isolated);
+        }
+        strip.querySelectorAll('.fd-template-chip').forEach(function (b) {
+          b.classList.toggle('is-selected', b === btn);
+        });
+      });
+      strip.appendChild(btn);
+    });
+    if (isoEl && entity === 'FieldIT-WhiteLabel') {
+      isoEl.checked = true;
+    }
+  }
+
   newBtn.addEventListener('click', function () {
     let modal = document.getElementById('fd-new-matter-modal');
     if (!modal) {
@@ -978,10 +1047,6 @@ function wireMatterSwitcher() {
           '</div>' +
           '<div class="flex flex-col gap-md">' +
             '<label class="flex flex-col gap-xs">' +
-              '<span class="font-label text-label-sm text-on-surface-variant">SCOPE BRIEF (LOCAL OLLAMA AUTO-NICKNAMES)</span>' +
-              '<textarea id="fd-new-matter-brief" rows="2" placeholder="e.g., ESP32-P4 PoE enclosure + LVGL telemetry dashboard" class="px-md py-sm rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface focus:border-primary focus:outline-none"></textarea>' +
-            '</label>' +
-            '<label class="flex flex-col gap-xs">' +
               '<span class="font-label text-label-sm text-on-surface-variant">ENTITY</span>' +
               '<select id="fd-new-matter-entity" class="px-md py-sm rounded bg-surface border border-outline-variant font-body text-body-md text-on-surface focus:border-primary focus:outline-none">' +
                 '<option value="SpatialOps">SpatialOps, LLC</option>' +
@@ -990,6 +1055,14 @@ function wireMatterSwitcher() {
                 '<option value="FieldIT">FieldIT (SpatialOps, LLC)</option>' +
                 '<option value="FieldIT-WhiteLabel">FieldIT (White-Label · No Marks)</option>' +
               '</select>' +
+            '</label>' +
+            '<div class="flex flex-col gap-xs">' +
+              '<span class="font-label text-label-sm text-on-surface-variant">STARTER BRIEF TEMPLATES</span>' +
+              '<div id="fd-new-matter-templates" class="flex flex-wrap gap-1.5" role="group" aria-label="Entity starter brief templates"></div>' +
+            '</div>' +
+            '<label class="flex flex-col gap-xs">' +
+              '<span class="font-label text-label-sm text-on-surface-variant">SCOPE BRIEF (LOCAL OLLAMA AUTO-NICKNAMES)</span>' +
+              '<textarea id="fd-new-matter-brief" rows="3" placeholder="e.g., ESP32-P4 PoE enclosure + LVGL telemetry dashboard" class="px-md py-sm rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface focus:border-primary focus:outline-none"></textarea>' +
             '</label>' +
             '<label class="flex items-center gap-sm cursor-pointer">' +
               '<input id="fd-new-matter-isolated" type="checkbox" checked class="rounded border-outline-variant bg-surface text-secondary focus:ring-secondary">' +
@@ -1003,13 +1076,16 @@ function wireMatterSwitcher() {
         '</div>';
       document.body.appendChild(modal);
 
+      document.getElementById('fd-new-matter-entity').addEventListener('change', function (e) {
+        renderModalStarterTemplates(e.target.value);
+      });
       document.getElementById('fd-modal-close').addEventListener('click', function () { modal.hidden = true; });
       document.getElementById('fd-modal-cancel').addEventListener('click', function () { modal.hidden = true; });
       document.getElementById('fd-modal-create').addEventListener('click', function () {
         const createBtn = document.getElementById('fd-modal-create');
         const brief = (document.getElementById('fd-new-matter-brief').value || '').trim();
         const entity = document.getElementById('fd-new-matter-entity').value;
-        const isolated = document.getElementById('fd-new-matter-isolated').checked;
+        const isolated = entity === 'FieldIT-WhiteLabel' ? true : document.getElementById('fd-new-matter-isolated').checked;
         createBtn.disabled = true;
         createBtn.textContent = brief ? 'Nicknaming via Ollama…' : 'Creating…';
         fetch('/api/matters', {
@@ -1032,6 +1108,8 @@ function wireMatterSwitcher() {
       });
     }
     modal.hidden = false;
+    const entityEl = document.getElementById('fd-new-matter-entity');
+    renderModalStarterTemplates(entityEl ? entityEl.value : 'SpatialOps');
     const briefEl = document.getElementById('fd-new-matter-brief');
     if (briefEl) {
       briefEl.value = '';
