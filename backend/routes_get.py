@@ -278,14 +278,6 @@ def handle_get(self: Any, send_body: bool = True) -> None:
             self.wfile.write(raw)
         return
 
-    if path == "/api/templates":
-        self._send_json(
-            200,
-            {"templates": branding.list_dynamic_templates()},
-            send_body=send_body,
-        )
-        return
-
     if path == "/api/stage05/bundle":
         import zipfile
         with STATE_LOCK:

@@ -384,6 +384,33 @@ TEMPLATE_REGISTRY: Dict[str, Dict[str, Any]] = {
         "header_styles": ["dark", "light"],
         "compile_endpoint": "/api/templates/letterhead/compile",
     },
+    "whitelabel_brand_kit": {
+        "name": "whitelabel_brand_kit",
+        "filename": "whitelabel_brand_kit.typ",
+        "description": "White-label tenant brand kit & styleguide dossier with WCAG palette swatches, bundled font specimens, logo lockup previews, and zero-parent-mark verification.",
+        "example_payload": "templates/examples/whitelabel_brand_kit.json",
+        "supports_payload_file": True,
+        "supports_inline_payload": True,
+        "compile_endpoint": "/api/templates/compile",
+    },
+    "field_runsheet": {
+        "name": "field_runsheet",
+        "filename": "field_runsheet.typ",
+        "description": "FieldIT / white-label field dispatch and off-hours cutover runsheet with site/rack access, VLAN/IP plan, PoE+ switch port map, cutover checklist, and rollback sign-off.",
+        "example_payload": "templates/examples/field_runsheet.json",
+        "supports_payload_file": True,
+        "supports_inline_payload": True,
+        "compile_endpoint": "/api/templates/compile",
+    },
+    "qa_audit_certificate": {
+        "name": "qa_audit_certificate",
+        "filename": "qa_audit_certificate.typ",
+        "description": "Stage 05 QA, isolation, and SHA-256 deterministic build parity audit certificate with optional verified stamp and auditor sign-off.",
+        "example_payload": "templates/examples/qa_audit_certificate.json",
+        "supports_payload_file": True,
+        "supports_inline_payload": True,
+        "compile_endpoint": "/api/templates/compile",
+    },
 }
 
 

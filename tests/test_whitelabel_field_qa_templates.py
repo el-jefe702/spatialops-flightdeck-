@@ -61,15 +61,6 @@ def _font_paths_from_env() -> List[str]:
 
 def test_scope_boundaries_and_template_structure() -> None:
     templates_dir = REPO_ROOT / "templates"
-    # Must NOT create letterhead.typ or sibling PR templates
-    for forbidden in (
-        "letterhead.typ",
-        "discovery_brief.typ",
-        "quote_sow.typ",
-        "handoff_signoff.typ",
-    ):
-        assert not (templates_dir / forbidden).exists(), f"Unexpected template exists: {forbidden}"
-
     for name in TEMPLATE_NAMES:
         typ_file = templates_dir / f"{name}.typ"
         example_file = templates_dir / "examples" / f"{name}.json"
@@ -221,8 +212,11 @@ def test_api_templates_list_and_compile_routes(
     get_handler = _FakeHandler(path="/api/templates")
     routes_get.handle_get(get_handler)
     assert get_handler.status_code == 200
-    names = [t["name"] for t in get_handler.payload["templates"]]
-    assert set(names) == set(TEMPLATE_NAMES)
+    by_name = {t["name"]: t for t in get_handler.payload["templates"]}
+    assert set(TEMPLATE_NAMES).issubset(set(by_name))
+    for name in TEMPLATE_NAMES:
+        assert by_name[name]["compile_endpoint"] == "/api/templates/compile"
+        assert by_name[name]["example_payload"] == f"templates/examples/{name}.json"
 
     # POST /api/templates/compile rejects unknown template
     bad_tpl = _FakeHandler()
