@@ -62,7 +62,49 @@ def test_typst_compile_cmd_includes_root_and_brand_inputs() -> None:
         "Defiant Fungi",
     )
     assert cmd[:3] == ["typst", "compile", "--root"]
+    ts_idx = cmd.index("--creation-timestamp")
+    assert cmd[ts_idx + 1] == "0"
     joined = " ".join(cmd)
     assert "brand_entity=defiant_fungi" in joined
     assert "brand_rule=#C99A3B" in joined
     assert "brand_font_heading=UnifrakturCook" in joined
+
+
+def test_typst_compile_cmd_passes_explicit_creation_timestamp() -> None:
+    cmd = branding.typst_compile_cmd(
+        str(REPO_ROOT / "data" / "test.typ"),
+        str(REPO_ROOT / "data" / "test.pdf"),
+        "SpatialOps",
+        creation_timestamp=1797379200,
+    )
+    ts_idx = cmd.index("--creation-timestamp")
+    assert cmd[ts_idx + 1] == "1797379200"
+
+
+def test_resolve_build_timestamp_iso_override_and_fallback(caplog) -> None:
+    import logging
+
+    # Standard ISO-8601 UTC string from matters.created_at
+    iso_str, epoch = branding.resolve_build_timestamp("2026-12-16T00:00:00Z")
+    assert iso_str == "2026-12-16T00:00:00Z"
+    assert epoch == 1797379200
+
+    # Explicit request override takes precedence over created_at
+    iso_str, epoch = branding.resolve_build_timestamp(
+        "2026-12-16T00:00:00Z", override="2026-01-02T03:04:05+00:00"
+    )
+    assert iso_str == "2026-01-02T03:04:05Z"
+    assert epoch == 1767323045
+
+    # Explicit integer epoch override (including 0) works cleanly
+    iso_str, epoch = branding.resolve_build_timestamp("2026-12-16T00:00:00Z", override=0)
+    assert iso_str == "1970-01-01T00:00:00Z"
+    assert epoch == 0
+
+    # Missing or malformed created_at falls back to epoch 0 with a warning
+    with caplog.at_level(logging.WARNING, logger="backend.branding"):
+        iso_missing, epoch_missing = branding.resolve_build_timestamp(None)
+        iso_bad, epoch_bad = branding.resolve_build_timestamp("not-a-timestamp")
+    assert (iso_missing, epoch_missing) == ("1970-01-01T00:00:00Z", 0)
+    assert (iso_bad, epoch_bad) == ("1970-01-01T00:00:00Z", 0)
+    assert len(caplog.records) >= 2
