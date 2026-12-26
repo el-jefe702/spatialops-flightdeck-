@@ -507,8 +507,8 @@ const STAGE_ROUTES = {
   '02': '/stage_02_build_doc_executor_02b/code.html',
   '02b': '/stage_02_build_doc_executor_02b/code.html#dossier-panel-02b',
   '02c': '/stage_02c_pre_compile_qa_colab_status/code.html',
-  '03-m1': '/stage_03_rev_invoicer_mode_1_mode_2/code.html#mode-1',
-  '03-m2': '/stage_03_rev_invoicer_mode_1_mode_2/code.html#mode-2',
+  '03-m1': '/stage_03_rev_invoicer_mode_1_mode_2/code.html?mode=1',
+  '03-m2': '/stage_03_rev_invoicer_mode_1_mode_2/code.html?mode=2',
   '04': '/stage_04_drive_catalog_architect/code.html',
   '05': '/stage_05_self_improvement_architect/code.html'
 };
@@ -772,18 +772,173 @@ function profileForEntity(ent) {
   return ENTITY_PRICING_PROFILES[ent] || ENTITY_PRICING_PROFILES['SpatialOps'];
 }
 
+function detectStage03Mode() {
+  try {
+    const search = (window.location && window.location.search) || '';
+    if (search && typeof URLSearchParams === 'function') {
+      const mode = (new URLSearchParams(search).get('mode') || '').trim().toLowerCase();
+      if (mode === '2' || mode === 'm2' || mode === 'mode-2') return '2';
+      if (mode === '1' || mode === 'm1' || mode === 'mode-1') return '1';
+    }
+  } catch (_) { /* fall back to hash */ }
+  const h = ((window.location && window.location.hash) || '').trim().toLowerCase();
+  return h === '#mode-2' ? '2' : '1';
+}
+
 function detectCurrentViewKey() {
   const p = window.location.pathname || '';
-  const h = window.location.hash || '';
   if (p === '/' || p === '/index.html') return 'rail';
   if (p.includes('stage_00_')) return '00';
   if (p.includes('stage_01_')) return '01';
   if (p.includes('stage_02_build_doc')) return '02';
   if (p.includes('stage_02c_')) return '02c';
-  if (p.includes('stage_03_')) return h === '#mode-2' ? '03-m2' : '03-m1';
+  if (p.includes('stage_03_')) return detectStage03Mode() === '2' ? '03-m2' : '03-m1';
   if (p.includes('stage_04_')) return '04';
   if (p.includes('stage_05_')) return '05';
   return 'rail';
+}
+
+function evaluateStage03Mode2Prerequisites(state) {
+  const gates = (state && state.gates) || {};
+  const rawM1 = String(gates['03-m1'] || '').trim().toUpperCase();
+  const raw02 = String(gates['02'] || '').trim().toUpperCase();
+  const raw02c = String(gates['02c'] || '').trim().toUpperCase();
+
+  const m1Passed = rawM1 === 'APPROVED' || rawM1 === 'PILOT_ZERO';
+  const s02Passed = (
+    raw02 === 'APPROVED' ||
+    raw02 === 'FILES_PRODUCED' ||
+    raw02 === 'COMPLETE' ||
+    raw02 === 'COMPLETED' ||
+    raw02 === 'DONE' ||
+    raw02 === 'PASS' ||
+    raw02 === 'VERIFIED' ||
+    raw02.startsWith('REVISED_')
+  );
+  const s02cPassed = raw02c === 'APPROVED';
+
+  const items = [
+    {
+      key: '03-m1',
+      label: '03-M1 Pre-Work Quote Gate',
+      passed: m1Passed,
+      verdict: rawM1 || 'PENDING',
+      statusText: m1Passed ? rawM1 : (rawM1 && rawM1 !== 'UNAPPROVED' ? rawM1 : 'PENDING'),
+      route: STAGE_ROUTES['03-m1'],
+      ctaLabel: 'Go to 03-M1 Quote Gate'
+    },
+    {
+      key: '02',
+      label: 'Stage 02 Build & Deliverables',
+      passed: s02Passed,
+      verdict: raw02 || 'PENDING',
+      statusText: s02Passed ? raw02 : (raw02 && raw02 !== 'ACTIVE' ? raw02 : 'PENDING'),
+      route: STAGE_ROUTES['02'],
+      ctaLabel: 'Go to Stage 02 Build'
+    },
+    {
+      key: '02c',
+      label: 'Stage 02c Pre-Compile QA',
+      passed: s02cPassed,
+      verdict: raw02c || 'PENDING',
+      statusText: s02cPassed ? 'APPROVED' : 'PENDING',
+      route: STAGE_ROUTES['02c'],
+      ctaLabel: 'Go to Stage 02c QA'
+    }
+  ];
+
+  const nextIncomplete = items.find(function (item) { return !item.passed; }) || null;
+  return {
+    allPassed: !nextIncomplete,
+    mode2TabLocked: !s02cPassed,
+    items: items,
+    nextIncomplete: nextIncomplete
+  };
+}
+
+function refreshStage03Mode2GateUI(state) {
+  if (!window.location.pathname.includes('stage_03_rev_invoicer_mode_1_mode_2')) return;
+  const s = state || loadState();
+  const prereq = evaluateStage03Mode2Prerequisites(s);
+
+  const tabM2 = document.getElementById('stage03-tab-m2');
+  const lockIcon = document.getElementById('stage03-tab-m2-lock-icon');
+  const lockHint = document.getElementById('stage03-tab-m2-lock-hint');
+  if (tabM2) {
+    tabM2.dataset.locked = String(prereq.mode2TabLocked);
+    tabM2.classList.toggle('fd-s03-tab-locked', prereq.mode2TabLocked);
+    tabM2.title = prereq.mode2TabLocked
+      ? 'Locked until Stage 02c QA is APPROVED (click to inspect prerequisites)'
+      : 'Stage 02c QA approved · open Post-Completion Audit & Invoice';
+  }
+  if (lockIcon) lockIcon.hidden = !prereq.mode2TabLocked;
+  if (lockHint) lockHint.hidden = !prereq.mode2TabLocked;
+
+  prereq.items.forEach(function (item) {
+    const row = document.getElementById('stage03-prereq-' + item.key);
+    const badge = document.getElementById('stage03-prereq-status-' + item.key);
+    const icon = document.getElementById('stage03-prereq-icon-' + item.key);
+    if (row) {
+      row.dataset.passed = String(item.passed);
+      row.classList.toggle('border-success/50', item.passed);
+      row.classList.toggle('border-outline-variant', !item.passed);
+    }
+    if (icon) {
+      icon.textContent = item.passed ? '✓' : '•';
+      icon.className = 'fd-s03-prereq-glyph ' + (item.passed ? 'is-passed' : 'is-pending');
+    }
+    if (badge) {
+      badge.textContent = item.statusText;
+      badge.className = 'font-mono text-mono-sm px-xs py-0.5 rounded border shrink-0 ' + (
+        item.passed
+          ? 'bg-surface-container text-success border-success/50'
+          : 'bg-surface-container text-warning border-warning/50'
+      );
+    }
+  });
+
+  const lockBanner = document.getElementById('stage03-m2-lock-banner');
+  const lockMsg = document.getElementById('stage03-m2-lock-msg');
+  const nextLink = document.getElementById('stage03-m2-next-stage-link');
+  const auditBadge = document.getElementById('stage03-m2-audit-badge');
+  if (auditBadge) {
+    auditBadge.textContent = prereq.allPassed ? 'READY TO STAGE' : 'GATE LOCKED';
+    auditBadge.className = prereq.allPassed
+      ? 'font-mono text-mono-sm px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary'
+      : 'font-mono text-mono-sm px-sm py-xs rounded bg-secondary-container text-on-secondary-container border border-secondary';
+  }
+  if (lockBanner) {
+    lockBanner.hidden = prereq.allPassed;
+  }
+  if (!prereq.allPassed && prereq.nextIncomplete) {
+    if (lockMsg) {
+      lockMsg.textContent = 'Invoicing locked until 03-M1, Stage 02, and Stage 02c QA pass. Next incomplete: ' + prereq.nextIncomplete.label + '.';
+    }
+    if (nextLink) {
+      nextLink.href = prereq.nextIncomplete.route;
+      nextLink.dataset.targetStage = prereq.nextIncomplete.key;
+      nextLink.textContent = prereq.nextIncomplete.ctaLabel;
+    }
+  }
+
+  const stageBtn = document.getElementById('fd-s03m2-preview-stage-btn')
+    || document.getElementById('stage03-m2-stage-btn')
+    || Array.from(document.querySelectorAll('button')).find(function (b) {
+      const txt = b.textContent || '';
+      return txt.includes('Preview & Stage Invoice') || txt.includes('Stage Draft & Advance to 04');
+    });
+  if (stageBtn) {
+    stageBtn.disabled = !prereq.allPassed;
+    stageBtn.setAttribute('aria-disabled', String(!prereq.allPassed));
+    stageBtn.title = prereq.allPassed
+      ? 'Compile Typst invoice PDF and stage PLAIN_TEXT Gmail draft (manual send only)'
+      : 'Complete 03-M1, Stage 02, and Stage 02c QA before staging invoice';
+  }
+  const advanceBtn = document.getElementById('fd-s03m2-advance-btn');
+  if (advanceBtn && !prereq.allPassed) {
+    advanceBtn.disabled = true;
+    advanceBtn.setAttribute('aria-disabled', 'true');
+  }
 }
 
 function defaultState() {
@@ -845,8 +1000,9 @@ function buildMatterUrl(route, matterId) {
   return pathPart + '?' + pairs.join('&') + hashPart;
 }
 
-function loadState() {
-  const defaults = defaultState();
+function loadState(options) {
+  const includeDefaults = !options || options.includeDefaults !== false;
+  const defaults = includeDefaults ? defaultState() : {};
   const urlMid = getUrlMatterId();
   const key = getTenantStorageKey();
   let stored = null;
@@ -855,13 +1011,18 @@ function loadState() {
   } else {
     try {
       const raw = window.localStorage.getItem(key);
-      if (raw) stored = JSON.parse(raw);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          stored = parsed;
+        }
+      }
     } catch (err) {
       console.warn('[flightdeck] loadState fallback:', err);
       stored = _inMemoryState || null;
     }
   }
-  if (urlMid) {
+  if (urlMid && includeDefaults) {
     if (stored && stored.matter_id === urlMid) {
       return Object.assign({}, defaults, stored, { matter_id: urlMid });
     }
@@ -869,6 +1030,32 @@ function loadState() {
   }
   if (!stored) return defaults;
   return Object.assign({}, defaults, stored);
+}
+
+function readRawState() {
+  return loadState({ includeDefaults: false });
+}
+
+function buildMatterStatePatch(source, overrides, fallbackState) {
+  const src = source && typeof source === 'object' ? source : {};
+  const fb = fallbackState && typeof fallbackState === 'object' ? fallbackState : null;
+  const patch = {
+    matter_id: src.matter_id,
+    nickname: src.nickname || '',
+    intake_summary: src.intake_summary || '',
+    entity: src.entity || (fb && fb.entity) || 'SpatialOps',
+    isolated: typeof src.isolated === 'boolean'
+      ? src.isolated
+      : (fb && typeof fb.isolated === 'boolean' ? fb.isolated : Boolean(src.isolated)),
+    selectedStage: src.selectedStage || (fb && fb.selectedStage) || '00',
+    frozenRelease: Boolean(src.frozenRelease),
+    archived: Boolean(src.archived),
+    gates: src.gates && typeof src.gates === 'object' ? src.gates : {}
+  };
+  if (overrides && typeof overrides === 'object') {
+    Object.assign(patch, overrides);
+  }
+  return patch;
 }
 
 function resetMatterState(patch) {
@@ -2906,7 +3093,7 @@ function hydrateDynamicMatterDOM(state) {
       : 'Click to set or auto-generate callsign via local Ollama';
   }
 
-  // Update live server726 / n8n queue pill + live beacon dot
+  // Update live server726 / n8n queue pill + truthful health beacon dot (driven by /api/health)
   const header = document.querySelector('header');
   if (header) {
     header.querySelectorAll('span').forEach(function (sp) {
@@ -2917,13 +3104,42 @@ function hydrateDynamicMatterDOM(state) {
       if (/^v\d+\.\d+$/i.test(txt) && state.revision) {
         sp.textContent = state.revision;
       }
-      if (txt === 'server726 / n8n' && !sp.parentElement.querySelector('.fd-live-dot')) {
-        const dot = document.createElement('span');
-        dot.className = 'fd-live-dot bg-success mr-1';
-        dot.setAttribute('aria-hidden', 'true');
-        sp.parentElement.insertBefore(dot, sp);
+      if (txt === 'server726 / n8n') {
+        const pill = sp.parentElement && sp.parentElement.parentElement ? sp.parentElement.parentElement : sp.parentElement;
+        if (pill && !pill.dataset.fdHealthWired) {
+          pill.dataset.fdHealthWired = 'true';
+          pill.id = pill.id || 'fd-health-pill-btn';
+          pill.classList.add('fd-health-pill');
+          pill.setAttribute('role', 'button');
+          pill.setAttribute('tabindex', '0');
+          pill.setAttribute('aria-haspopup', 'dialog');
+          pill.setAttribute('aria-label', 'System Diagnostics and Dependency Health');
+          pill.title = 'Click to open System Diagnostics (breakers, pending queues, JSONL export)';
+          const openDiag = function () {
+            if (typeof window.openSystemDiagnosticsDrawer === 'function') {
+              window.openSystemDiagnosticsDrawer(pill);
+            }
+          };
+          pill.addEventListener('click', openDiag);
+          pill.addEventListener('keydown', function (ev) {
+            if (ev.key === 'Enter' || ev.key === ' ') {
+              ev.preventDefault();
+              openDiag();
+            }
+          });
+        }
+        if (!sp.parentElement.querySelector('.fd-live-dot')) {
+          const dot = document.createElement('span');
+          dot.id = 'fd-health-beacon-dot';
+          dot.className = 'fd-live-dot fd-dot-unknown mr-1';
+          dot.setAttribute('aria-hidden', 'true');
+          sp.parentElement.insertBefore(dot, sp);
+        }
       }
     });
+  }
+  if (window.__fdLastHealth) {
+    applyHealthTelemetryToUI(window.__fdLastHealth);
   }
 
   const p = resolveMatterPricing(state);
@@ -3002,6 +3218,32 @@ function hydrateDynamicMatterDOM(state) {
   if (typeof window.__fdSyncBrandSelectors === 'function') {
     window.__fdSyncBrandSelectors(state);
   }
+}
+
+function computeTierQuoteDetails(fullVal, floorVal, tier) {
+  const full = Number(fullVal) || 0;
+  const floor = Number(floorVal) || 0;
+  const partner = Math.round(full * 0.75 * 100) / 100;
+  const ff = Math.round(full * 0.50 * 100) / 100;
+  const normalizedTier = String(tier || 'PARTNER_25').toUpperCase();
+  if (normalizedTier === 'FULL' || normalizedTier === 'FULL_VALUE') {
+    return { due: full, tierLabel: 'Full Value', partner: partner, ff: ff, tier: normalizedTier };
+  }
+  if (normalizedTier === 'FF' || normalizedTier === 'FF_50') {
+    return { due: ff, tierLabel: 'F&F Floor (-50%)', partner: partner, ff: ff, tier: normalizedTier };
+  }
+  if (normalizedTier === 'OVERHEAD' || normalizedTier === 'OVERHEAD_FLOOR') {
+    const overheadDue = full > 0 ? Math.min(full, floor) : 0;
+    return { due: overheadDue, tierLabel: '100% Overhead Recovery', partner: partner, ff: ff, tier: normalizedTier };
+  }
+  if (normalizedTier === 'PILOT_ZERO') {
+    return { due: 0, tierLabel: 'PILOT-ZERO', partner: partner, ff: ff, tier: normalizedTier };
+  }
+  return { due: partner, tierLabel: 'Partner (-25%)', partner: partner, ff: ff, tier: normalizedTier };
+}
+
+function computeTierQuote(fullVal, floorVal, tier) {
+  return computeTierQuoteDetails(fullVal, floorVal, tier).due;
 }
 
 function calculateDueDateClient(issueDate, paymentTerms, customDueDate) {
@@ -3114,11 +3356,7 @@ function computeQuoteTotalsClient(state) {
 
   const tier = String(s.pricing_tier || 'PARTNER_25').toUpperCase();
   const isLegacyUntouched = Boolean(s.entity && s.entity !== 'SpatialOps' && Number(s.full_value_usd) === 4800 && !s.quote_breakdown);
-  let discounted = Math.round(subtotal * 0.75 * 100) / 100;
-  if (tier === 'FULL' || tier === 'FULL_VALUE') discounted = subtotal;
-  else if (tier === 'FF' || tier === 'FF_50') discounted = Math.round(subtotal * 0.50 * 100) / 100;
-  else if (tier === 'OVERHEAD' || tier === 'OVERHEAD_FLOOR') discounted = subtotal > 0 ? Math.min(subtotal, floor) : 0;
-  else if (tier === 'PILOT_ZERO') discounted = 0;
+  let discounted = computeTierQuote(subtotal, floor, tier);
   if (!items.length && tier !== 'PILOT_ZERO' && s.quote_usd != null && Number.isFinite(Number(s.quote_usd)) && !isLegacyUntouched) {
     discounted = Math.round(Math.max(0, Number(s.quote_usd)) * 100) / 100;
   }
@@ -3176,22 +3414,15 @@ function resolveMatterPricing(state) {
   const totals = computeQuoteTotalsClient(s);
   const full = totals.subtotal;
   const floor = totals.floor;
-  const partner = Math.round(full * 0.75 * 100) / 100;
-  const ff = Math.round(full * 0.50 * 100) / 100;
-  const tier = s.pricing_tier || 'PARTNER_25';
-  let tierLabel = 'Partner (-25%)';
-  if (tier === 'FULL' || tier === 'FULL_VALUE') tierLabel = 'Full Value';
-  else if (tier === 'FF' || tier === 'FF_50') tierLabel = 'F&F Floor (-50%)';
-  else if (tier === 'OVERHEAD' || tier === 'OVERHEAD_FLOOR') tierLabel = 'Overhead';
-  else if (tier === 'PILOT_ZERO') tierLabel = 'PILOT-ZERO';
+  const q = computeTierQuoteDetails(full, floor, s.pricing_tier);
   return {
     full: full,
-    partner: partner,
-    ff: ff,
+    partner: q.partner,
+    ff: q.ff,
     floor: floor,
     due: totals.net_total,
-    tier: tier,
-    tierLabel: tierLabel,
+    tier: q.tier,
+    tierLabel: q.tierLabel,
     prof: prof,
     totals: totals
   };
@@ -3387,7 +3618,399 @@ function refreshStage03PricingUI(state) {
   if (typeof window.__fdSyncStage03Builder === 'function') {
     window.__fdSyncStage03Builder(s);
   }
+
+  refreshStage03Mode2GateUI(s);
 }
+
+/* =========================================================================
+   Truthful Health Telemetry Hydration (Header Pill + Stage 02c Colab Card)
+   ========================================================================= */
+
+function normalizeHealthStatus(raw) {
+  const s = String(raw || 'unknown').toLowerCase();
+  if (s === 'ok' || s === 'degraded' || s === 'offline' || s === 'unconfigured') return s;
+  return 'unknown';
+}
+
+function applyHealthTelemetryToUI(health) {
+  if (!health || typeof health !== 'object') return;
+  window.__fdLastHealth = health;
+  const deps = health.dependencies || {};
+  const n8n = deps.n8n || {};
+  const colab = deps.colab || {};
+  const pending = deps.pending_queues || {};
+  const overall = normalizeHealthStatus(health.dependencies_status || health.status || 'unknown');
+  const reasons = Array.isArray(health.degraded_reasons) ? health.degraded_reasons : [];
+
+  // Update header health pill dot, dns icon, and tooltip
+  const pill = document.getElementById('fd-health-pill-btn');
+  const dot = document.getElementById('fd-health-beacon-dot') || (pill ? pill.querySelector('.fd-live-dot') : null);
+  let headerTone = overall;
+  if (n8n.status === 'offline' || overall === 'offline') {
+    headerTone = 'offline';
+  } else if (overall === 'degraded' || n8n.status === 'degraded' || (pending.total_pending || 0) > 0) {
+    headerTone = 'degraded';
+  } else if (n8n.status === 'unconfigured' && overall === 'ok') {
+    headerTone = 'unconfigured';
+  }
+
+  if (dot) {
+    dot.className = 'fd-live-dot fd-dot-' + headerTone + ' mr-1';
+    dot.dataset.healthStatus = headerTone;
+  }
+  if (pill) {
+    pill.dataset.healthStatus = headerTone;
+    pill.classList.remove('fd-card-ok', 'fd-card-degraded', 'fd-card-offline', 'fd-card-unconfigured');
+    if (headerTone === 'degraded') pill.classList.add('fd-card-degraded');
+    else if (headerTone === 'offline') pill.classList.add('fd-card-offline');
+    const dnsIcon = pill.querySelector('.material-symbols-outlined');
+    if (dnsIcon) {
+      dnsIcon.classList.remove('text-success', 'text-on-surface-variant', 'fd-tone-ok', 'fd-tone-degraded', 'fd-tone-offline', 'fd-tone-unconfigured', 'fd-tone-unknown');
+      dnsIcon.classList.add('fd-tone-' + headerTone);
+    }
+    const summaryText = reasons.length
+      ? ('System Diagnostics (' + headerTone.toUpperCase() + ': ' + reasons.join('; ') + ')')
+      : ('System Diagnostics (' + headerTone.toUpperCase() + ')');
+    pill.title = summaryText;
+    pill.setAttribute('aria-label', summaryText);
+  }
+
+  // Update Stage 02c Colab Runtime Card
+  const colabCard = document.getElementById('colab-runtime-card');
+  const colabStatusEl = document.getElementById('colab-runtime-status');
+  const colabHbEl = document.getElementById('colab-runtime-heartbeat');
+  const colabIconEl = document.getElementById('colab-runtime-icon');
+  if (colabCard && colabStatusEl && colabHbEl) {
+    const cStatus = normalizeHealthStatus(colab.status);
+    colabCard.dataset.healthStatus = cStatus;
+    colabCard.classList.remove('border-primary', 'border-outline-variant', 'fd-card-ok', 'fd-card-degraded', 'fd-card-offline', 'fd-card-unconfigured');
+    colabCard.classList.add('fd-card-' + (cStatus === 'unknown' ? 'unconfigured' : cStatus));
+    if (colabIconEl) {
+      colabIconEl.classList.remove('text-primary', 'text-success', 'text-on-surface-variant', 'fd-tone-ok', 'fd-tone-degraded', 'fd-tone-offline', 'fd-tone-unconfigured', 'fd-tone-unknown');
+      colabIconEl.classList.add('fd-tone-' + cStatus);
+    }
+    colabHbEl.classList.remove('text-success', 'text-on-surface-variant', 'fd-tone-ok', 'fd-tone-degraded', 'fd-tone-offline', 'fd-tone-unconfigured', 'fd-tone-unknown');
+    colabHbEl.classList.add('fd-tone-' + cStatus);
+
+    if (cStatus === 'ok') {
+      colabStatusEl.textContent = (colab.gpu || 'GPU Runtime') + ' · Connected';
+      colabHbEl.textContent = colab.latency_ms != null ? ('HEARTBEAT: ' + colab.latency_ms + 'ms') : 'HEARTBEAT: OK';
+    } else if (cStatus === 'degraded') {
+      colabStatusEl.textContent = 'Colab · Degraded';
+      colabHbEl.textContent = colab.error ? ('DEGRADED: ' + String(colab.error).slice(0, 48)) : 'HEARTBEAT: DEGRADED';
+    } else if (cStatus === 'offline') {
+      colabStatusEl.textContent = 'Colab · Offline';
+      colabHbEl.textContent = 'HEARTBEAT: UNREACHABLE';
+    } else if (cStatus === 'unconfigured') {
+      colabStatusEl.textContent = 'Colab · Unconfigured';
+      colabHbEl.textContent = 'LOCAL TYPST FALLBACK';
+    } else {
+      colabStatusEl.textContent = 'Colab · Probing…';
+      colabHbEl.textContent = 'HEARTBEAT: --';
+    }
+  }
+}
+
+/* =========================================================================
+   Shared Live Step Timeline & Async Job Runner (Stages 02, 02c, 04, 05)
+   ========================================================================= */
+
+const _ACTIVE_STAGE_JOBS = {};
+
+function _fmtElapsed(ms) {
+  const secs = Math.max(0, Number(ms || 0)) / 1000;
+  return secs < 10 ? (secs.toFixed(1) + 's') : (Math.round(secs) + 's');
+}
+
+function _stepStatusLabel(status) {
+  const s = String(status || 'pending').toLowerCase();
+  if (s === 'running') return 'RUNNING';
+  if (s === 'succeeded') return 'DONE';
+  if (s === 'failed') return 'FAILED';
+  if (s === 'canceled') return 'CANCELED';
+  return 'PENDING';
+}
+
+function _stepToneClass(status) {
+  const s = String(status || 'pending').toLowerCase();
+  if (s === 'succeeded') return 'fd-tone-ok';
+  if (s === 'failed') return 'fd-tone-offline';
+  if (s === 'canceled') return 'fd-tone-degraded';
+  if (s === 'running') return 'text-primary';
+  return 'text-on-surface-variant';
+}
+
+function _renderJobTimelineDOM(host, job, opts) {
+  if (!host || !job) return;
+  host.hidden = false;
+  host.dataset.jobId = job.job_id || '';
+  host.dataset.jobStatus = job.status || 'pending';
+  host.textContent = '';
+
+  const header = document.createElement('div');
+  header.className = 'flex flex-wrap items-center justify-between gap-xs pb-xs border-b border-outline-variant';
+
+  const left = document.createElement('div');
+  left.className = 'flex items-center gap-xs flex-wrap';
+  const title = document.createElement('span');
+  title.className = 'font-label text-label-sm text-on-surface';
+  title.textContent = (opts.title || ('STAGE ' + String(job.stage || '').toUpperCase() + ' RUN'));
+  const badge = document.createElement('span');
+  badge.className = 'font-mono text-[10px] px-xs py-0.5 rounded border border-outline-variant bg-surface tabular-nums ' + _stepToneClass(job.status);
+  badge.textContent = String(job.status || 'pending').toUpperCase() + ' · ' + _fmtElapsed(job.elapsed_ms);
+  const idSpan = document.createElement('span');
+  idSpan.className = 'font-mono text-[10px] text-on-surface-variant tabular-nums';
+  idSpan.textContent = job.job_id || '';
+  left.appendChild(title);
+  left.appendChild(badge);
+  left.appendChild(idSpan);
+
+  const actions = document.createElement('div');
+  actions.className = 'flex items-center gap-xs';
+  const isRunning = job.status === 'pending' || job.status === 'running';
+  const isRetryable = job.status === 'failed' || job.status === 'canceled';
+
+  if (isRunning) {
+    const cancelBtn = document.createElement('button');
+    cancelBtn.type = 'button';
+    cancelBtn.className = 'fd-job-cancel-btn px-sm py-0.5 rounded bg-surface-container text-on-secondary-container border border-secondary font-mono text-[10px] font-semibold hover:bg-secondary-container cursor-pointer';
+    cancelBtn.textContent = 'Cancel Run';
+    cancelBtn.addEventListener('click', function () {
+      cancelBtn.disabled = true;
+      cancelBtn.textContent = 'Canceling…';
+      if (typeof opts.onCancelClick === 'function') opts.onCancelClick(job.job_id);
+    });
+    actions.appendChild(cancelBtn);
+  }
+  if (isRetryable) {
+    const retryBtn = document.createElement('button');
+    retryBtn.type = 'button';
+    retryBtn.className = 'fd-job-retry-btn px-sm py-0.5 rounded bg-primary text-on-primary border border-primary font-mono text-[10px] font-semibold hover:bg-on-primary-container cursor-pointer';
+    retryBtn.textContent = 'Retry from Failed Step';
+    retryBtn.addEventListener('click', function () {
+      retryBtn.disabled = true;
+      retryBtn.textContent = 'Retrying…';
+      if (typeof opts.onRetryClick === 'function') opts.onRetryClick(job.job_id);
+    });
+    actions.appendChild(retryBtn);
+  }
+
+  header.appendChild(left);
+  header.appendChild(actions);
+  host.appendChild(header);
+
+  const list = document.createElement('div');
+  list.className = 'flex flex-col gap-1';
+  const steps = Array.isArray(job.steps) ? job.steps : [];
+  steps.forEach(function (st, idx) {
+    const row = document.createElement('div');
+    row.className = 'fd-job-step-row';
+    row.dataset.stepId = st.id || String(idx);
+    row.dataset.stepStatus = st.status || 'pending';
+
+    const info = document.createElement('div');
+    info.className = 'flex flex-col gap-0.5 min-w-0';
+    const lbl = document.createElement('span');
+    lbl.className = 'font-mono text-mono-sm text-on-surface';
+    lbl.textContent = (idx + 1) + '. ' + (st.label || st.id || 'Step');
+    info.appendChild(lbl);
+
+    if (st.detail) {
+      const det = document.createElement('span');
+      det.className = 'font-mono text-[10px] text-on-surface-variant break-words';
+      det.textContent = st.detail;
+      info.appendChild(det);
+    }
+    if (st.error) {
+      const errEl = document.createElement('span');
+      errEl.className = 'font-mono text-[10px] fd-tone-offline break-words';
+      errEl.textContent = 'Error: ' + st.error;
+      info.appendChild(errEl);
+    }
+
+    const meta = document.createElement('span');
+    meta.className = 'font-mono text-[10px] tabular-nums shrink-0 ' + _stepToneClass(st.status);
+    meta.textContent = _stepStatusLabel(st.status) + (st.elapsed_ms ? (' · ' + _fmtElapsed(st.elapsed_ms)) : '');
+
+    row.appendChild(info);
+    row.appendChild(meta);
+    list.appendChild(row);
+  });
+  host.appendChild(list);
+
+  if (job.error && job.status === 'failed') {
+    const errBanner = document.createElement('div');
+    errBanner.className = 'font-mono text-[11px] fd-tone-offline pt-xs border-t border-outline-variant break-words';
+    errBanner.textContent = job.error;
+    host.appendChild(errBanner);
+  }
+}
+
+function runAsyncStageJob(options) {
+  const opts = options || {};
+  const stageKey = opts.stageKey || opts.url || 'stage';
+  if (_ACTIVE_STAGE_JOBS[stageKey]) {
+    showToast('A run is already active for this stage.', 'hold');
+    return Promise.resolve(null);
+  }
+
+  const buttons = (Array.isArray(opts.lockButtons) ? opts.lockButtons : [opts.triggerBtn]).filter(Boolean);
+  function setLocked(locked) {
+    _ACTIVE_STAGE_JOBS[stageKey] = Boolean(locked);
+    buttons.forEach(function (b) { b.disabled = Boolean(locked); });
+  }
+
+  function ensureTimelineHost() {
+    if (opts.timelineId) {
+      const existing = document.getElementById(opts.timelineId);
+      if (existing) return existing;
+    }
+    if (!opts.mountAnchor) return null;
+    const host = document.createElement('div');
+    if (opts.timelineId) host.id = opts.timelineId;
+    host.className = 'fd-job-timeline mt-sm';
+    host.setAttribute('role', 'region');
+    host.setAttribute('aria-live', 'polite');
+    host.setAttribute('aria-label', (opts.title || 'Stage Run Progress'));
+    if (opts.mountPosition === 'append' && typeof opts.mountAnchor.appendChild === 'function') {
+      opts.mountAnchor.appendChild(host);
+    } else if (typeof opts.mountAnchor.insertAdjacentElement === 'function') {
+      opts.mountAnchor.insertAdjacentElement('afterend', host);
+    } else if (opts.mountAnchor.parentElement && typeof opts.mountAnchor.parentElement.appendChild === 'function') {
+      opts.mountAnchor.parentElement.appendChild(host);
+    }
+    return host;
+  }
+
+  setLocked(true);
+  if (opts.startToast) {
+    showToast(opts.startToast, 'ok');
+  }
+
+  const payload = Object.assign({}, opts.body || {}, { async: true });
+  return apiFetch(opts.url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  }).then(function (res) {
+    if (!res.ok) {
+      setLocked(false);
+      if (typeof opts.onFailure === 'function') {
+        opts.onFailure(res.errorMessage || 'Request failed', res);
+      } else {
+        showToast(res.errorMessage || 'Stage request failed', 'error');
+      }
+      return null;
+    }
+
+    const data = res.data;
+    // Backward-compatible synchronous fallback when server/mock returns 200 without job_id
+    if (!data || !data.job_id) {
+      setLocked(false);
+      if (typeof opts.onSuccess === 'function') opts.onSuccess(data, null);
+      return data;
+    }
+
+    const host = ensureTimelineHost();
+    let pollTimer = null;
+
+    function stopPolling() {
+      if (pollTimer) {
+        clearTimeout(pollTimer);
+        pollTimer = null;
+      }
+    }
+
+    function handleCancel(jobId) {
+      apiFetch('/api/jobs/' + encodeURIComponent(jobId) + '/cancel', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}'
+      }).then(function (cRes) {
+        if (cRes.ok && cRes.data) {
+          stopPolling();
+          setLocked(false);
+          _renderJobTimelineDOM(host, cRes.data, renderCallbacks);
+          showToast('Run canceled (' + jobId + ')', 'hold');
+          if (typeof opts.onCanceled === 'function') opts.onCanceled(cRes.data);
+        }
+      });
+    }
+
+    function handleRetry(jobId) {
+      setLocked(true);
+      apiFetch('/api/jobs/' + encodeURIComponent(jobId) + '/retry', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}'
+      }).then(function (rRes) {
+        if (!rRes.ok || !rRes.data) {
+          setLocked(false);
+          showToast(rRes.errorMessage || 'Retry failed', 'error');
+          return;
+        }
+        showToast('Retrying from failed step (' + jobId + ')…', 'ok');
+        _renderJobTimelineDOM(host, rRes.data, renderCallbacks);
+        pollJob(rRes.data.job_id);
+      });
+    }
+
+    const renderCallbacks = {
+      title: opts.title,
+      onCancelClick: handleCancel,
+      onRetryClick: handleRetry
+    };
+
+    function pollJob(jobId) {
+      stopPolling();
+      apiFetch('/api/jobs/' + encodeURIComponent(jobId)).then(function (pRes) {
+        if (!pRes.ok || !pRes.data) {
+          setLocked(false);
+          showToast(pRes.errorMessage || 'Lost connection while polling job status', 'error');
+          return;
+        }
+        const job = pRes.data;
+        _renderJobTimelineDOM(host, job, renderCallbacks);
+        if (job.status === 'pending' || job.status === 'running') {
+          pollTimer = setTimeout(function () { pollJob(jobId); }, Number(opts.pollMs || 350));
+          return;
+        }
+        setLocked(false);
+        if (job.status === 'succeeded') {
+          if (typeof opts.onSuccess === 'function') opts.onSuccess(job.result, job);
+        } else if (job.status === 'canceled') {
+          showToast('Run canceled', 'hold');
+          if (typeof opts.onCanceled === 'function') opts.onCanceled(job);
+        } else {
+          const msg = job.error || 'Stage job failed';
+          if (typeof opts.onFailure === 'function') {
+            opts.onFailure(msg, job);
+          } else {
+            showToast(msg, 'error');
+          }
+        }
+      });
+    }
+
+    _renderJobTimelineDOM(host, data, renderCallbacks);
+    if (data.status === 'pending' || data.status === 'running') {
+      pollTimer = setTimeout(function () { pollJob(data.job_id); }, Number(opts.pollMs || 250));
+    } else {
+      setLocked(false);
+      if (data.status === 'succeeded' && typeof opts.onSuccess === 'function') {
+        opts.onSuccess(data.result, data);
+      } else if (data.status === 'failed' && typeof opts.onFailure === 'function') {
+        opts.onFailure(data.error || 'Stage job failed', data);
+      }
+    }
+    return data;
+  });
+}
+
+window.FlightDeckJobRunner = {
+  run: runAsyncStageJob,
+  applyHealthTelemetryToUI: applyHealthTelemetryToUI
+};
 
 /* --- Shared Dirty-State Registry, Debounced Draft Autosave & Switch Guard --- */
 
@@ -4157,7 +4780,6 @@ function initAccessibleTablists(root) {
     });
   });
 }
-
 if (typeof window !== 'undefined' && window) {
   window.getActiveTenantId = getActiveTenantId;
   window.setActiveTenantId = setActiveTenantId;
