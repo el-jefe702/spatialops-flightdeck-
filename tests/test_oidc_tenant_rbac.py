@@ -418,10 +418,10 @@ def test_end_to_end_external_tenant_isolation_and_avenue_rbac(
             )
         # Seed a matter belonging to another tenant (tenant-beta)
         db.create_matter(
+            "tenant-beta",
             "MAT-20261225-901",
             entity="FieldIT",
             intake_summary="Beta secret matter",
-            tenant_id="tenant-beta",
         )
 
         now = int(time.time())

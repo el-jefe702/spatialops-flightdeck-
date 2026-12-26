@@ -1564,16 +1564,16 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
         existing_entity: str | None = None
         if req_mid:
             existing = db.get_matter(req_mid, tenant_id=tenant_id) if tenant_id else None
-            if existing is None:
-                existing = db.get_matter(req_mid)
             if existing:
                 existing_entity = str(existing.get("entity") or "")
-        elif os.path.isfile(db.DB_PATH):
+        elif tenant_id and os.path.isfile(db.DB_PATH):
             try:
                 with STATE_LOCK:
-                    cur_state = db.get_state(None)
+                    cur_state = db.get_state(tenant_id, None)
                 existing_entity = str(cur_state.get("entity") or "")
                 req_mid = cur_state.get("matter_id")
+            except LookupError:
+                existing_entity = None
             except Exception as exc:
                 print(
                     f"[flightdeck-api] Failed to resolve active matter for entitlement check: {type(exc).__name__}",
@@ -1610,16 +1610,20 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
             return str(req_entity).strip(), req_mid
         if path == "/api/matters":
             return "SpatialOps", req_mid
+        try:
+            lookup_tid = db.resolve_request_tenant_id(self, body=body)
+        except ValueError:
+            lookup_tid = db.INTERNAL_TENANT_ID
         if req_mid:
-            row = db.get_matter(req_mid)
+            row = db.get_matter(req_mid, tenant_id=lookup_tid)
             if row:
                 return str(row.get("entity") or "SpatialOps"), req_mid
-        with STATE_LOCK:
-            try:
-                st = db.get_state(None)
-            except LookupError:
-                return "SpatialOps", req_mid
-        return str(st.get("entity") or "SpatialOps"), str(st.get("matter_id") or req_mid)
+        try:
+            with STATE_LOCK:
+                st = db.get_state(lookup_tid, None)
+            return str(st.get("entity") or "SpatialOps"), str(st.get("matter_id") or req_mid)
+        except LookupError:
+            return "SpatialOps", req_mid
 
     def do_GET(self) -> None:
         self._handle_get(send_body=True)
@@ -2138,11 +2142,13 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
                         elif not db.require_avenue_access(self, str(req_entity)):
                             return
                         payload["tenant_id"] = principal.tenant_id
-                    status_code, result = handle_reinject(
-                        matter_id,
-                        payload,
-                        tenant_id=None if principal.is_admin() else principal.tenant_id,
-                    )
+                    try:
+                        tenant_id = db.resolve_request_tenant_id(self, body=payload)
+                    except ValueError as exc:
+                        err_code = str(exc).split(":", 1)[0]
+                        self._send_json(400, {"error": err_code, "message": str(exc)})
+                        return
+                    status_code, result = handle_reinject(matter_id, payload, tenant_id=tenant_id)
                     self._send_json(status_code, result)
                     dispatched = True
 
@@ -2182,7 +2188,6 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
 def handle_reinject(
     matter_id: str,
     payload: dict[str, Any],
-    *,
     tenant_id: str | None = None,
 ) -> tuple[int, dict[str, Any]]:
     """Upsert a Stage 01 inference payload into a matter and advance it to the next stage."""
@@ -2190,6 +2195,12 @@ def handle_reinject(
     from doc_helpers import validate_matter_id, validate_revision
 
     sanitized_payload = stage_guards.strip_untrusted_bypass_keys(payload)
+    raw_tid = tenant_id if tenant_id is not None else sanitized_payload.get("tenant_id")
+    try:
+        tid = db.validate_tenant_id(raw_tid)
+    except ValueError as exc:
+        err_code = str(exc).split(":", 1)[0]
+        return 400, {"error": err_code, "message": str(exc)}
     try:
         mid = validate_matter_id(matter_id)
     except ValueError:
@@ -2230,17 +2241,7 @@ def handle_reinject(
         update["tenant_id"] = str(payload["tenant_id"]).strip()
     try:
         with STATE_LOCK:
-            existing_row = db.get_matter(mid)
-            if (
-                existing_row is not None
-                and tenant_id is not None
-                and str(existing_row.get("tenant_id") or "") != str(tenant_id).strip()
-            ):
-                return 403, {
-                    "error": "TENANT_FORBIDDEN",
-                    "message": "Access to another tenant's matter is forbidden.",
-                }
-            current_state = db.get_state(mid, tenant_id=tenant_id)
+            current_state = db.get_state(tid, mid)
             ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
                 "POST /api/matters/<id>/reinject",
                 current_state,
@@ -2249,10 +2250,10 @@ def handle_reinject(
             )
             if not ok_guard:
                 return guard_code, guard_err
-            state = db.update_state(update, tenant_id=tenant_id)
+            state = db.update_state(tid, update)
     except LookupError:
-        return 404, {"error": "matter_not_found", "matter_id": mid}
-    return 200, {"ok": True, "matter_id": mid, "selectedStage": next_code, "state": state}
+        return 404, {"error": "matter_not_found", "tenant_id": tid, "matter_id": mid}
+    return 200, {"ok": True, "tenant_id": tid, "matter_id": mid, "selectedStage": next_code, "state": state}
 
 
 def handle_ollama_tags(force_refresh: bool = False) -> tuple[int, dict[str, Any]]:

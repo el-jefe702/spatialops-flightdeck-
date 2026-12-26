@@ -28,7 +28,9 @@ STAGE03_HTML = REPO_ROOT / "stitch_spatialops_flightdeck_dashboard" / "stage_03_
 
 
 class FakeHandler:
-    def __init__(self) -> None:
+    def __init__(self, tenant_id: str = "internal") -> None:
+        self.headers: dict[str, str] = {"X-Tenant-Id": tenant_id}
+        self.path: str = ""
         self.payload: Any = None
         self.status_code: int | None = None
 
@@ -68,9 +70,9 @@ def _mock_typst(monkeypatch: pytest.MonkeyPatch) -> None:
         Path(cmd[-1]).write_bytes(b"%PDF-1.4\n%mock\n")
         return 0
 
-    monkeypatch.setattr(subprocess, "check_output", lambda *a, **kw: "typst 0.15.1\n")
-    monkeypatch.setattr(subprocess, "check_call", fake_check_call)
     monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr(subprocess, "check_call", fake_check_call)
+    monkeypatch.setattr(subprocess, "check_output", lambda *a, **kw: "typst 0.15.1\n")
     monkeypatch.setattr(integrations, "create_gmail_draft", lambda payload, pdf_path: {"mode": "mock", "ok": True})
 
 
@@ -107,12 +109,13 @@ def test_stage02_revise_carries_forward_spec_bom_and_syncs_overages_without_doub
     data_dir = _init_temp_db(monkeypatch, tmp_path)
     mid = "MAT-20261225-202"
     db.create_matter(
+        "internal",
         mid,
         entity="SLCreations",
         nickname="Walnut Jewelry Tree",
         intake_summary="Laser-cut walnut jewelry tree stand with ring dish base",
     )
-    db.update_state({"matter_id": mid, "gates": {"03-m1": "APPROVED"}}, allow_quote_approval=True)
+    db.update_state("internal", {"matter_id": mid, "gates": {"03-m1": "APPROVED"}}, allow_quote_approval=True)
 
     # Generate initial v1.1 Spec, BOM, SCAD, SVG
     gen = FakeHandler()
@@ -121,7 +124,7 @@ def test_stage02_revise_carries_forward_spec_bom_and_syncs_overages_without_doub
     assert gen.payload["state"]["full_value_usd"] == 220.0
     assert gen.payload["state"]["quote_usd"] == 165.0
 
-    mdir = data_dir / mid
+    mdir = data_dir / "tenants" / "internal" / mid
     assert (mdir / f"{mid}_Spec_v1.1.md").is_file()
     assert (mdir / f"{mid}_BOM_Pricing_v1.1.csv").is_file()
 
@@ -207,14 +210,18 @@ def test_stage02_revise_pilot_zero_keeps_quote_zero_and_updates_full_value(
 ) -> None:
     data_dir = _init_temp_db(monkeypatch, tmp_path)
     mid = "MAT-20261225-203"
-    db.create_matter(mid, entity="SLCreations", nickname="Pilot Zero Tree", intake_summary="Pilot jewelry tree")
-    db.update_state({
-        "matter_id": mid,
-        "pricing_tier": "PILOT_ZERO",
-        "full_value_usd": 220.0,
-        "quote_usd": 0.0,
-        "gates": {"03-m1": "PILOT_ZERO"},
-    }, allow_quote_approval=True)
+    db.create_matter("internal", mid, entity="SLCreations", nickname="Pilot Zero Tree", intake_summary="Pilot jewelry tree")
+    db.update_state(
+        "internal",
+        {
+            "matter_id": mid,
+            "pricing_tier": "PILOT_ZERO",
+            "full_value_usd": 220.0,
+            "quote_usd": 0.0,
+            "gates": {"03-m1": "PILOT_ZERO"},
+        },
+        allow_quote_approval=True,
+    )
 
     gen = FakeHandler()
     routes_stage02.handle_post_stage02(gen, "/api/stage02/generate", {"matter_id": mid, "kind": "all"})
@@ -234,7 +241,7 @@ def test_stage02_revise_pilot_zero_keeps_quote_zero_and_updates_full_value(
     assert r2.payload["state"]["full_value_usd"] == 260.0
     assert r2.payload["state"]["quote_usd"] == 0.0
 
-    bom_v13 = _read_csv(data_dir / mid / f"{mid}_BOM_Pricing_v1.3.csv")
+    bom_v13 = _read_csv(data_dir / "tenants" / "internal" / mid / f"{mid}_BOM_Pricing_v1.3.csv")
     assert ["Client Revision Overage", "Revision", "1 rev", "40.00", "40.00"] in bom_v13
     assert ["Full Custom Value Subtotal", "Subtotal", "-", "-", "260.00"] in bom_v13
     assert ["Courtesy / Tier Credit (PILOT_ZERO)", "Credit", "-", "-", "-260.00"] in bom_v13
@@ -247,8 +254,8 @@ def test_stage02_revise_skips_spec_and_bom_cleanly_when_missing(
 ) -> None:
     _init_temp_db(monkeypatch, tmp_path)
     mid = "MAT-20261225-204"
-    db.create_matter(mid, entity="SpatialOps", nickname="Fresh Enclosure", intake_summary="Enclosure box")
-    db.update_state({"matter_id": mid, "gates": {"03-m1": "APPROVED"}}, allow_quote_approval=True)
+    db.create_matter("internal", mid, entity="SpatialOps", nickname="Fresh Enclosure", intake_summary="Enclosure box")
+    db.update_state("internal", {"matter_id": mid, "gates": {"03-m1": "APPROVED"}}, allow_quote_approval=True)
 
     rev = FakeHandler()
     routes_stage02.handle_post_stage02(
@@ -268,10 +275,12 @@ def test_stage02c_and_stage03m2_compile_with_carried_forward_and_fallback_files(
     data_dir = _init_temp_db(monkeypatch, tmp_path)
     _mock_typst(monkeypatch)
 
+    tdir = data_dir / "tenants" / "internal"
+
     # Case A: Carried-forward v1.3 matter with +$40 overage
     mid_a = "MAT-20261225-205"
-    db.create_matter(mid_a, entity="SLCreations", nickname="Synced Tree", intake_summary="Walnut jewelry tree")
-    db.update_state({"matter_id": mid_a, "gates": {"03-m1": "APPROVED"}}, allow_quote_approval=True)
+    db.create_matter("internal", mid_a, entity="SLCreations", nickname="Synced Tree", intake_summary="Walnut jewelry tree")
+    db.update_state("internal", {"matter_id": mid_a, "gates": {"03-m1": "APPROVED"}}, allow_quote_approval=True)
     routes_stage02.handle_post_stage02(FakeHandler(), "/api/stage02/generate", {"matter_id": mid_a, "kind": "all"})
     routes_stage02.handle_post_stage02(FakeHandler(), "/api/stage02/revise", {"matter_id": mid_a, "feedback": "Round 1"})
     routes_stage02.handle_post_stage02(FakeHandler(), "/api/stage02/revise", {"matter_id": mid_a, "feedback": "Round 2 overage"})
@@ -283,7 +292,7 @@ def test_stage02c_and_stage03m2_compile_with_carried_forward_and_fallback_files(
         {"matter_id": mid_a, "waive_reference_photo": True},
     )
     assert c_a.status_code == 200
-    typ_02c_a = (data_dir / f"{mid_a}_Deliverable_v1.3.typ").read_text(encoding="utf-8")
+    typ_02c_a = (tdir / f"{mid_a}_Deliverable_v1.3.typ").read_text(encoding="utf-8")
     assert '#section_bar("02", "Build Specification & Assembly SOP")' in typ_02c_a
     assert "Round 2 overage" in typ_02c_a
     assert "Client Revision Overage" in typ_02c_a
@@ -294,16 +303,16 @@ def test_stage02c_and_stage03m2_compile_with_carried_forward_and_fallback_files(
     assert inv_a.status_code == 200
     assert inv_a.payload["invoice_pdf"] == f"INV-{mid_a}_v1.3.pdf"
     assert f"INV-{mid_a}_v1.3" in inv_a.payload["draft"]["subject"]
-    typ_inv_a = (data_dir / f"INV-{mid_a}_v1.3.typ").read_text(encoding="utf-8")
+    typ_inv_a = (tdir / f"INV-{mid_a}_v1.3.typ").read_text(encoding="utf-8")
     assert "Client Revision Overage" in typ_inv_a
     assert "$205.00" in typ_inv_a
 
     # Case B: Legacy revised matter at v1.3 where ONLY v1.1 Spec/BOM/SVG exist on disk
     mid_b = "MAT-20261225-206"
-    db.create_matter(mid_b, entity="SLCreations", nickname="Legacy Revised Tree", intake_summary="Walnut jewelry tree")
-    db.update_state({"matter_id": mid_b, "gates": {"03-m1": "APPROVED"}}, allow_quote_approval=True)
+    db.create_matter("internal", mid_b, entity="SLCreations", nickname="Legacy Revised Tree", intake_summary="Walnut jewelry tree")
+    db.update_state("internal", {"matter_id": mid_b, "gates": {"03-m1": "APPROVED"}}, allow_quote_approval=True)
     routes_stage02.handle_post_stage02(FakeHandler(), "/api/stage02/generate", {"matter_id": mid_b, "kind": "all"})
-    db.update_state({"matter_id": mid_b, "revision": "v1.3", "gates": {"02": "REVISED_V1_3"}})
+    db.update_state("internal", {"matter_id": mid_b, "revision": "v1.3", "gates": {"02": "REVISED_V1_3"}})
 
     c_b = FakeHandler()
     routes_stage02c_04.handle_post_stage02c_04(
@@ -312,7 +321,7 @@ def test_stage02c_and_stage03m2_compile_with_carried_forward_and_fallback_files(
         {"matter_id": mid_b, "waive_reference_photo": True},
     )
     assert c_b.status_code == 200
-    typ_02c_b = (data_dir / f"{mid_b}_Deliverable_v1.3.typ").read_text(encoding="utf-8")
+    typ_02c_b = (tdir / f"{mid_b}_Deliverable_v1.3.typ").read_text(encoding="utf-8")
     assert '#section_bar("02", "Build Specification & Assembly SOP")' in typ_02c_b
     assert "CAD / Design / Engineering Labor" in typ_02c_b
     assert f"{mid_b}_LaserLayout_v1.1.svg" in typ_02c_b
@@ -320,7 +329,7 @@ def test_stage02c_and_stage03m2_compile_with_carried_forward_and_fallback_files(
     inv_b = FakeHandler()
     routes_stage02c_04.handle_post_stage02c_04(inv_b, "/api/stage03m2/invoice", {"matter_id": mid_b})
     assert inv_b.status_code == 200
-    typ_inv_b = (data_dir / f"INV-{mid_b}_v1.3.typ").read_text(encoding="utf-8")
+    typ_inv_b = (tdir / f"INV-{mid_b}_v1.3.typ").read_text(encoding="utf-8")
     assert "CAD / Design / Engineering Labor" in typ_inv_b
     assert "Project Execution —" not in typ_inv_b
 

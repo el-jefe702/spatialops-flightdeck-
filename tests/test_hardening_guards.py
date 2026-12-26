@@ -411,8 +411,8 @@ def test_http_matters_auth_end_to_end(
         )
 
         # Valid X-FlightDeck-Token and Bearer token -> 200 OK
-        assert _get("/api/matters", {"X-FlightDeck-Token": "verify-configured-token-value"}) == 200
-        assert _get("/api/matters", {"Authorization": "Bearer verify-configured-token-value"}) == 200
+        assert _get("/api/matters", {"X-FlightDeck-Token": "verify-configured-token-value", "X-Tenant-Id": "internal"}) == 200
+        assert _get("/api/matters", {"Authorization": "Bearer verify-configured-token-value", "X-Tenant-Id": "internal"}) == 200
 
         # Valid signed RS256 JWT matching CF_ACCESS_AUD and CF_ACCESS_TEAM_DOMAIN -> 200 OK
         now = int(time.time())
@@ -424,7 +424,7 @@ def test_http_matters_auth_end_to_end(
                 "exp": now + 300,
             },
         )
-        assert _get("/api/matters", {"Cf-Access-Jwt-Assertion": valid_jwt}) == 200
+        assert _get("/api/matters", {"Cf-Access-Jwt-Assertion": valid_jwt, "X-Tenant-Id": "internal"}) == 200
     finally:
         server.shutdown()
         server.server_close()
@@ -700,7 +700,12 @@ def test_quote_brake_enforced_from_persisted_state_across_api_and_stage02(
         conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
         try:
             body = json.dumps(payload).encode("utf-8")
-            conn.request("POST", path, body=body, headers={"Content-Type": "application/json"})
+            conn.request(
+                "POST",
+                path,
+                body=body,
+                headers={"Content-Type": "application/json", "X-Tenant-Id": "internal"},
+            )
             resp = conn.getresponse()
             raw = resp.read().decode("utf-8")
             return resp.status, json.loads(raw) if raw else {}
@@ -713,16 +718,16 @@ def test_quote_brake_enforced_from_persisted_state_across_api_and_stage02(
         mid_inline = "MAT-20261225-102"
         mid_pz = "MAT-20261225-103"
         mid_fail = "MAT-20261225-104"
-        flightdeck_app.db.seed_demo_matter()
-        flightdeck_app.db.create_matter(mid_skip)
-        flightdeck_app.db.create_matter(mid_inline)
-        flightdeck_app.db.create_matter(mid_pz)
-        flightdeck_app.db.create_matter(mid_fail)
+        flightdeck_app.db.seed_demo_matter("internal")
+        flightdeck_app.db.create_matter("internal", mid_skip)
+        flightdeck_app.db.create_matter("internal", mid_inline)
+        flightdeck_app.db.create_matter("internal", mid_pz)
+        flightdeck_app.db.create_matter("internal", mid_fail)
 
         # 1. Spoofed pilot_zero=True on a PARTNER_25 matter -> 409 QUOTE_BRAKE_ENGAGED
         code, res = _post("/api/state", {"matter_id": mid, "selectedStage": "02", "pilot_zero": True})
         assert (code, res["error"]) == (409, "QUOTE_BRAKE_ENGAGED")
-        assert flightdeck_app.db.get_state(mid)["selectedStage"] == "03-m1"
+        assert flightdeck_app.db.get_state("internal", mid)["selectedStage"] == "03-m1"
 
         # 2. Direct jumps to 02c, 03-m2, 04, 05 -> 409 QUOTE_BRAKE_ENGAGED
         for stage in ("02", "02c", "03-m2", "04", "05"):
@@ -735,17 +740,17 @@ def test_quote_brake_enforced_from_persisted_state_across_api_and_stage02(
             {"matter_id": mid_inline, "selectedStage": "02", "gates": {"03-m1": "APPROVED"}},
         )
         assert (code_in1, res_in1["error"]) == (409, "QUOTE_BRAKE_ENGAGED")
-        assert flightdeck_app.db.get_state(mid_inline)["gates"]["03-m1"] == "UNAPPROVED"
+        assert flightdeck_app.db.get_state("internal", mid_inline)["gates"]["03-m1"] == "UNAPPROVED"
 
         code_in2, res_in2 = _post(
             "/api/state",
             {"matter_id": mid_inline, "gates": {"03-m1": "APPROVED"}},
         )
         assert (code_in2, res_in2["error"]) == (409, "QUOTE_BRAKE_ENGAGED")
-        assert flightdeck_app.db.get_state(mid_inline)["gates"]["03-m1"] == "UNAPPROVED"
+        assert flightdeck_app.db.get_state("internal", mid_inline)["gates"]["03-m1"] == "UNAPPROVED"
 
         # Direct db.update_state without allow_quote_approval also refuses to set 03-m1=APPROVED
-        st_direct = flightdeck_app.db.update_state({"matter_id": mid_inline, "gates": {"03-m1": "APPROVED"}})
+        st_direct = flightdeck_app.db.update_state("internal", {"matter_id": mid_inline, "gates": {"03-m1": "APPROVED"}})
         assert st_direct["gates"]["03-m1"] == "UNAPPROVED"
 
         # Inline pricing_tier=PILOT_ZERO combined with Stage 02 jump in same request -> still 409
@@ -754,7 +759,7 @@ def test_quote_brake_enforced_from_persisted_state_across_api_and_stage02(
             {"matter_id": mid_inline, "pricing_tier": "PILOT_ZERO", "selectedStage": "02"},
         )
         assert (code_combo, res_combo["error"]) == (409, "QUOTE_BRAKE_ENGAGED")
-        assert flightdeck_app.db.get_state(mid_inline)["pricing_tier"] == "PARTNER_25"
+        assert flightdeck_app.db.get_state("internal", mid_inline)["pricing_tier"] == "PARTNER_25"
 
         # 4. Stage 02 execution route (/api/stage02/generate) also enforces 03-m1 quote brake
         code_gen_blocked, res_gen_blocked = _post(
@@ -762,7 +767,7 @@ def test_quote_brake_enforced_from_persisted_state_across_api_and_stage02(
             {"matter_id": mid, "kind": "spec"},
         )
         assert (code_gen_blocked, res_gen_blocked["error"]) == (409, "QUOTE_BRAKE_ENGAGED")
-        assert not (data_dir / mid / f"{mid}_Spec_v1.1.md").exists()
+        assert not (data_dir / "tenants" / "internal" / mid / f"{mid}_Spec_v1.1.md").exists()
 
         # 5. Pre-quote transitions and HELD verdict remain allowed via POST /api/state
         for pre_stage in ("00", "01", "01b", "03-m1"):
@@ -851,19 +856,19 @@ def test_db_create_and_update_state_enforce_canonical_matter_id_and_preserve_leg
 
     for bad_id in ("db", "MAT", "MAT-20260401", "MAT-20260401-0001", "../evil", "", "   ", 123):
         with pytest.raises(ValueError, match="invalid_matter_id"):
-            backend_db.create_matter(bad_id)  # type: ignore[arg-type]
+            backend_db.create_matter("internal", bad_id)  # type: ignore[arg-type]
 
     for bad_id in ("db", "MAT", "MAT-20260401", "../evil", 123):
         with pytest.raises(ValueError, match="invalid_matter_id"):
-            backend_db.update_state({"matter_id": bad_id, "entity": "SpatialOps"})
+            backend_db.update_state("internal", {"matter_id": bad_id, "entity": "SpatialOps"})
 
     # None / blank matter_id in update_state continues to target the latest matter
-    backend_db.seed_demo_matter()
-    updated = backend_db.update_state({"nickname": "Latest Rig"})
+    backend_db.seed_demo_matter("internal")
+    updated = backend_db.update_state("internal", {"nickname": "Latest Rig"})
     assert updated["nickname"] == "Latest Rig"
 
     # Malformed IDs were never inserted into SQLite
-    existing_ids = {m["matter_id"] for m in backend_db.list_matters(archived="all")}
+    existing_ids = {m["matter_id"] for m in backend_db.list_matters("internal", archived="all")}
     assert "db" not in existing_ids
     assert "MAT" not in existing_ids
 
@@ -873,14 +878,14 @@ def test_db_create_and_update_state_enforce_canonical_matter_id_and_preserve_leg
         conn.execute(
             """
             INSERT INTO matters (
-                matter_id, revision, entity, isolated, selected_stage, frozen_release,
+                tenant_id, matter_id, revision, entity, isolated, selected_stage, frozen_release,
                 pricing_tier, full_value_usd, overhead_floor_usd, quote_usd, quote_breakdown,
                 webhook_queue_count, idempotency_locked, nickname, intake_summary, created_at, updated_at
-            ) VALUES ('LEGACY-001', 'v1.0', 'SpatialOps', 1, '00', 0, 'PARTNER_25', 4800.0, 1420.0, 3600.0, '', 0, 1, 'Legacy Row', '', ?, ?)
+            ) VALUES ('internal', 'LEGACY-001', 'v1.0', 'SpatialOps', 1, '00', 0, 'PARTNER_25', 4800.0, 1420.0, 3600.0, '', 0, 1, 'Legacy Row', '', ?, ?)
             """,
             (now, now),
         )
-    legacy_state = backend_db.get_state("LEGACY-001")
+    legacy_state = backend_db.get_state("internal", "LEGACY-001")
     assert legacy_state["matter_id"] == "LEGACY-001"
     assert legacy_state["nickname"] == "Legacy Row"
 
@@ -914,9 +919,10 @@ def test_http_matter_id_validation_blocks_db_and_cross_matter_root_file_disclosu
 
     mid_a = "MAT-20260401-001"
     mid_b = "MAT-20260401-002"
-    backend_db.create_matter(mid_a, entity="SpatialOps", isolated=True)
-    backend_db.create_matter(mid_b, entity="SLCreations", isolated=True)
+    backend_db.create_matter("internal", mid_a, entity="SpatialOps", isolated=True)
+    backend_db.create_matter("internal", mid_b, entity="SLCreations", isolated=True)
     backend_db.update_state(
+        "internal",
         {
             "matter_id": mid_b,
             "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS", "04": "COMMITTED_V1_1"},
@@ -924,13 +930,15 @@ def test_http_matter_id_validation_blocks_db_and_cross_matter_root_file_disclosu
         allow_quote_approval=True,
     )
 
+    tdir = data_dir / "tenants" / "internal"
+    tdir.mkdir(parents=True, exist_ok=True)
     canary_name = f"{mid_a}_canary.txt"
     own_deliv = f"{mid_b}_Deliverable_v1.1.pdf"
     own_inv = f"INV-{mid_b}_v1.1.pdf"
-    (data_dir / canary_name).write_text("MATTER_A_CANARY_SECRET", encoding="utf-8")
-    (data_dir / own_deliv).write_bytes(b"%PDF-1.4 matter B deliverable")
-    (data_dir / own_inv).write_bytes(b"%PDF-1.4 matter B invoice")
-    (data_dir / "pipeline_state.json").write_text('{"secret": true}', encoding="utf-8")
+    (tdir / canary_name).write_text("MATTER_A_CANARY_SECRET", encoding="utf-8")
+    (tdir / own_deliv).write_bytes(b"%PDF-1.4 matter B deliverable")
+    (tdir / own_inv).write_bytes(b"%PDF-1.4 matter B invoice")
+    (tdir / "pipeline_state.json").write_text('{"secret": true}', encoding="utf-8")
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), flightdeck_app.FlightDeckAPIHandler)
     port = server.server_address[1]
@@ -940,7 +948,9 @@ def test_http_matter_id_validation_blocks_db_and_cross_matter_root_file_disclosu
     def req(method: str, path: str, payload: dict[str, Any] | None = None) -> tuple[int, bytes]:
         url = f"http://127.0.0.1:{port}{path}"
         data = json.dumps(payload).encode("utf-8") if payload is not None else None
-        headers = {"Content-Type": "application/json"} if data is not None else {}
+        headers = {"X-Tenant-Id": "internal"}
+        if data is not None:
+            headers["Content-Type"] = "application/json"
         r = urllib.request.Request(url, data=data, headers=headers, method=method)
         try:
             with urllib.request.urlopen(r, timeout=5.0) as resp:

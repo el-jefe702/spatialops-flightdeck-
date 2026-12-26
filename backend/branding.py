@@ -307,7 +307,7 @@ def resolve_tenant_logo_path(configured_logo: str, tenant_id: str | None = None)
     if not logo:
         return ""
     db_mod = _get_db_module()
-    tid = db_mod.validate_tenant_id(tenant_id)
+    tid = db_mod.resolve_brand_tenant_id(tenant_id)
     assets_root = get_tenant_assets_dir()
     tenant_dir = os.path.abspath(os.path.join(assets_root, tid))
     if not _is_within_dir(tenant_dir, assets_root):
@@ -482,7 +482,7 @@ def load_brand(
     key = resolve_entity_key(entity, white_label=white_label)
     if key == "it_whitelabel":
         db_mod = _get_db_module()
-        eff_tid = db_mod.validate_tenant_id(tenant_id)
+        eff_tid = db_mod.resolve_brand_tenant_id(tenant_id)
         row = db_mod.get_tenant_brand(eff_tid)
         if row is not None:
             schema_payload = {k: row[k] for k in _BRAND_SCHEMA_KEYS}

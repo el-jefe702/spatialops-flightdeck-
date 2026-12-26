@@ -317,7 +317,7 @@
                   <span class="material-symbols-outlined text-body-sm" aria-hidden="true">view_kanban</span>
                   <span>Pipeline Rail</span>
                 </a>
-                <a href="/api/esp32/hud" target="_blank" rel="noopener" class="fd-overflow-item" role="menuitem" title="Compact JSON telemetry feed for ESP32-P4 HUD">
+                <a id="fd-hud-link" href="/api/esp32/hud?tenant_id=internal" target="_blank" rel="noopener" class="fd-overflow-item" role="menuitem" title="Compact JSON telemetry feed for ESP32-P4 HUD">
                   <span class="material-symbols-outlined text-body-sm" aria-hidden="true">developer_board</span>
                   <span>ESP32-P4 HUD</span>
                 </a>
@@ -1849,9 +1849,12 @@
         buttons.forEach(function (b) { b.disabled = true; });
         if (triggerBtn) triggerBtn.textContent = 'Removing…';
 
+        const activeTenant = (typeof window.getRequestTenantId === 'function')
+          ? window.getRequestTenantId()
+          : ((typeof window.getActiveTenantId === 'function' && window.getActiveTenantId()) || 'internal');
         authFetch('/api/matter/remove', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', 'X-Tenant-Id': activeTenant },
           body: JSON.stringify({ matter_id: matterIdToRemove })
         })
           .then(function (r) { return r.json().then(function (data) { return { ok: r.ok, data: data }; }); })
@@ -1967,7 +1970,12 @@
         params.set('sort', lpState.sort || 'updated_desc');
         if (!lpState.showAll) params.set('limit', String(lpState.limit));
 
-        authFetch('/api/matters?' + params.toString())
+        const activeTenant = (typeof window.getRequestTenantId === 'function')
+          ? window.getRequestTenantId()
+          : ((typeof window.getActiveTenantId === 'function' && window.getActiveTenantId()) || 'internal');
+        authFetch('/api/matters?' + params.toString(), {
+          headers: { 'X-Tenant-Id': activeTenant }
+        })
           .then(function (r) { return r.ok ? r.json() : null; })
           .then(function (data) {
             if (seq !== lpFetchSeq) return;
@@ -2626,9 +2634,12 @@
         newBtn.disabled = true;
         newBtnLabel.textContent = brief ? 'Creating matter & generating callsign…' : 'Initializing matter…';
 
+        const activeTenant = (typeof window.getRequestTenantId === 'function')
+          ? window.getRequestTenantId()
+          : ((typeof window.getActiveTenantId === 'function' && window.getActiveTenantId()) || 'internal');
         authFetch('/api/matters', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', 'X-Tenant-Id': activeTenant },
           body: JSON.stringify({
             entity: entity,
             isolated: isolated,
@@ -2725,6 +2736,7 @@
 
       function applyDefaultLaunchpadIdentity() {
         if (isWhiteLabelTenantActive()) return;
+        const entitySelect = document.getElementById('new-matter-entity');
         const firstOpt = entitySelect && entitySelect.options && entitySelect.options[0];
         const defaultName = (firstOpt && firstOpt.value && firstOpt.value !== 'FieldIT-WhiteLabel' && firstOpt.value !== 'FieldIT') ? firstOpt.value : '';
         const defaultLabel = (firstOpt && firstOpt.textContent) ? firstOpt.textContent.trim() : '';
@@ -2779,6 +2791,7 @@
 
         if (isWhiteLabelMode) {
           const allowedWlEntities = ['FieldIT', 'FieldIT-WhiteLabel', 'it_whitelabel'];
+          const entitySelect = document.getElementById('new-matter-entity');
           if (entitySelect) {
             Array.from(entitySelect.options).forEach(function (opt) {
               if (allowedWlEntities.indexOf(opt.value) === -1) {
@@ -2797,6 +2810,9 @@
             if (val && val !== 'all' && allowedWlEntities.indexOf(val) === -1) {
               btn.hidden = true;
             }
+          });
+          document.querySelectorAll('[data-internal-only="true"]').forEach(function (el) {
+            el.hidden = true;
           });
         }
       }

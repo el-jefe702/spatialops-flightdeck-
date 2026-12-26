@@ -213,6 +213,7 @@ def test_auth_accepts_flightdeck_api_token_and_rejects_wrong_token(monkeypatch: 
 class _DummyHandler:
     def __init__(self, path: str = "") -> None:
         self.path = path
+        self.headers: dict[str, str] = {"X-Tenant-Id": "internal"}
         self.status_code: int = 0
         self.headers_out: dict[str, str] = {}
         self.json_body: Any = None
@@ -244,9 +245,9 @@ def test_stage02_save_enforces_extension_allowlist(monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(db, "DATA_DIR", str(tmp_path))
     monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "flightdeck.db"))
     db.init_db()
-    state = db.seed_demo_matter()
+    state = db.seed_demo_matter("internal")
     mid = state["matter_id"]
-    db.update_state({"matter_id": mid, "gates": {"03-m1": "APPROVED"}}, allow_quote_approval=True)
+    db.update_state("internal", {"matter_id": mid, "gates": {"03-m1": "APPROVED"}}, allow_quote_approval=True)
 
     # Disallowed extensions must return 400
     for bad_name in ("evil.html", "payload.js", "shell.sh", "script.py", "noext", "bad.exe"):
@@ -273,9 +274,9 @@ def test_stage02_file_serves_svg_with_csp_sandbox_and_nosniff(
     monkeypatch.setattr(db, "DATA_DIR", str(tmp_path))
     monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "flightdeck.db"))
     db.init_db()
-    state = db.seed_demo_matter()
+    state = db.seed_demo_matter("internal")
     mid = state["matter_id"]
-    db.update_state({"matter_id": mid, "gates": {"03-m1": "APPROVED"}}, allow_quote_approval=True)
+    db.update_state("internal", {"matter_id": mid, "gates": {"03-m1": "APPROVED"}}, allow_quote_approval=True)
 
     h_save = _DummyHandler("/api/stage02/save")
     routes_stage02.handle_post_stage02(
@@ -346,6 +347,7 @@ def test_stage04_commit_isolated_matter_makes_zero_gemini_or_qdrant_calls(
     db.init_db()
     db.seed_demo_matter()
     state = db.update_state(
+        "internal",
         {
             "entity": "SpatialOps",
             "isolated": True,
@@ -404,8 +406,8 @@ def test_stage03m2_invoice_blocks_external_sync_when_isolated_or_missing_and_syn
     )
 
     # Case A: isolated=True -> local draft staged, zero outbound Gmail/webhook calls
-    st_iso = db.create_matter("MAT-20261225-301", entity="SpatialOps", isolated=True, intake_summary="NDA invoice")
-    db.update_state({"matter_id": st_iso["matter_id"], "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS"}}, allow_quote_approval=True)
+    st_iso = db.create_matter("internal", "MAT-20261225-301", entity="SpatialOps", isolated=True, intake_summary="NDA invoice")
+    db.update_state("internal", {"matter_id": st_iso["matter_id"], "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS"}}, allow_quote_approval=True)
     h_iso = _DummyHandler("/api/stage03m2/invoice")
     routes_stage02c_04.handle_post_stage02c_04(h_iso, "/api/stage03m2/invoice", {"matter_id": st_iso["matter_id"]})
     assert h_iso.status_code == 200
@@ -416,15 +418,17 @@ def test_stage03m2_invoice_blocks_external_sync_when_isolated_or_missing_and_syn
     assert h_iso.json_body["gmail"]["status"] == "BLOCKED"
     assert gmail_calls == []
     assert urlopen_calls == []
-    staged_draft = json.loads((tmp_path / f"INV-{st_iso['matter_id']}_v1.1_gmail_draft.json").read_text(encoding="utf-8"))
+    staged_draft = json.loads(
+        (tmp_path / "tenants" / "internal" / f"INV-{st_iso['matter_id']}_v1.1_gmail_draft.json").read_text(encoding="utf-8")
+    )
     assert staged_draft["isolated"] is True
     assert staged_draft["classification"] == "CLIENT-ISOLATED"
 
     # Case B: missing 'isolated' key in state -> fails closed (treated as isolated=True)
     orig_get_state = db.get_state
 
-    def _state_without_isolated(req_mid: Any = None) -> dict[str, Any]:
-        st = dict(orig_get_state(req_mid))
+    def _state_without_isolated(tenant_id: str, req_mid: Any = None) -> dict[str, Any]:
+        st = dict(orig_get_state(tenant_id, req_mid))
         st.pop("isolated", None)
         return st
 
@@ -440,8 +444,8 @@ def test_stage03m2_invoice_blocks_external_sync_when_isolated_or_missing_and_syn
     monkeypatch.setattr(db, "get_state", orig_get_state)
 
     # Case C: isolated=False -> invokes create_gmail_draft normally
-    st_open = db.create_matter("MAT-20261225-302", entity="SpatialOps", isolated=False, intake_summary="Internal invoice")
-    db.update_state({"matter_id": st_open["matter_id"], "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS"}}, allow_quote_approval=True)
+    st_open = db.create_matter("internal", "MAT-20261225-302", entity="SpatialOps", isolated=False, intake_summary="Internal invoice")
+    db.update_state("internal", {"matter_id": st_open["matter_id"], "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS"}}, allow_quote_approval=True)
     h_open = _DummyHandler("/api/stage03m2/invoice")
     routes_stage02c_04.handle_post_stage02c_04(h_open, "/api/stage03m2/invoice", {"matter_id": st_open["matter_id"]})
     assert h_open.status_code == 200
@@ -489,8 +493,8 @@ def test_stage04_commit_blocks_drive_sync_when_isolated_and_syncs_when_internal(
     )
 
     # Isolated matter: zero sync_drive_catalog calls, local manifest still staged
-    st_iso = db.create_matter("MAT-20261225-401", entity="SpatialOps", isolated=True, intake_summary="Secret client NDA")
-    db.update_state({"matter_id": st_iso["matter_id"], "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS"}}, allow_quote_approval=True)
+    st_iso = db.create_matter("internal", "MAT-20261225-401", entity="SpatialOps", isolated=True, intake_summary="Secret client NDA")
+    db.update_state("internal", {"matter_id": st_iso["matter_id"], "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS"}}, allow_quote_approval=True)
     h_iso = _DummyHandler("/api/stage04/commit")
     routes_stage02c_04.handle_post_stage02c_04(h_iso, "/api/stage04/commit", {"matter_id": st_iso["matter_id"]})
     assert h_iso.status_code == 200
@@ -498,11 +502,11 @@ def test_stage04_commit_blocks_drive_sync_when_isolated_and_syncs_when_internal(
     assert h_iso.json_body["drive"]["status"] == "BLOCKED"
     assert drive_calls == []
     assert urlopen_calls == []
-    assert (tmp_path / f"{st_iso['matter_id']}_catalog_manifest.json").is_file()
+    assert (tmp_path / "tenants" / "internal" / f"{st_iso['matter_id']}_catalog_manifest.json").is_file()
 
     # Non-isolated matter: sync_drive_catalog called normally
-    st_open = db.create_matter("MAT-20261225-402", entity="SpatialOps", isolated=False, intake_summary="Internal R&D")
-    db.update_state({"matter_id": st_open["matter_id"], "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS"}}, allow_quote_approval=True)
+    st_open = db.create_matter("internal", "MAT-20261225-402", entity="SpatialOps", isolated=False, intake_summary="Internal R&D")
+    db.update_state("internal", {"matter_id": st_open["matter_id"], "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS"}}, allow_quote_approval=True)
     h_open = _DummyHandler("/api/stage04/commit")
     routes_stage02c_04.handle_post_stage02c_04(h_open, "/api/stage04/commit", {"matter_id": st_open["matter_id"]})
     assert h_open.status_code == 200
@@ -704,6 +708,7 @@ def test_stage02_svg_uses_per_avenue_branding(monkeypatch: pytest.MonkeyPatch, t
 
     # FieldIT -> it_whitelabel branding (no SpatialOps colors or marks)
     st_fit = db.update_state(
+        "internal",
         {
             "entity": "FieldIT",
             "nickname": "Rack Switch",
@@ -717,7 +722,7 @@ def test_stage02_svg_uses_per_avenue_branding(monkeypatch: pytest.MonkeyPatch, t
     assert h.status_code == 200
     svg_files = [f for f in h.json_body["generated"] if f.endswith(".svg")]
     assert len(svg_files) == 1
-    svg_text = (tmp_path / st_fit["matter_id"] / svg_files[0]).read_text(encoding="utf-8")
+    svg_text = (tmp_path / "tenants" / "internal" / st_fit["matter_id"] / svg_files[0]).read_text(encoding="utf-8")
     fit_brand = branding.load_brand("FieldIT")
     assert fit_brand["entity"] == "it_whitelabel"
     assert fit_brand["background"] in svg_text
@@ -728,6 +733,7 @@ def test_stage02_svg_uses_per_avenue_branding(monkeypatch: pytest.MonkeyPatch, t
 
     # SLCreations -> gold/obsidian branding
     st_slc = db.update_state(
+        "internal",
         {
             "entity": "SLCreations",
             "nickname": "Walnut Jewelry Tree",
@@ -740,7 +746,7 @@ def test_stage02_svg_uses_per_avenue_branding(monkeypatch: pytest.MonkeyPatch, t
     routes_stage02.handle_post_stage02(h2, "/api/stage02/generate", {"matter_id": st_slc["matter_id"], "kind": "cad"})
     assert h2.status_code == 200
     svg_files2 = [f for f in h2.json_body["generated"] if f.endswith(".svg")]
-    svg_text2 = (tmp_path / st_slc["matter_id"] / svg_files2[0]).read_text(encoding="utf-8")
+    svg_text2 = (tmp_path / "tenants" / "internal" / st_slc["matter_id"] / svg_files2[0]).read_text(encoding="utf-8")
     slc_brand = branding.load_brand("SLCreations")
     assert slc_brand["background"] in svg_text2
     assert slc_brand["rule"] in svg_text2
@@ -767,6 +773,7 @@ def test_unknown_entity_fails_closed_across_integrations_and_routes(
     assert res_bad["shared_collection"] is None
 
     st_bad = db.update_state(
+        "internal",
         {
             "entity": "Field-IT",
             "nickname": "Unknown Alias Test",
@@ -819,6 +826,7 @@ def test_stage02_generate_and_revise_use_display_name_and_scrub_parent_brands_fo
     db.seed_demo_matter()
 
     st_fit = db.update_state(
+        "internal",
         {
             "entity": "FieldIT",
             "nickname": "SpatialOps Rack Switch",
@@ -858,8 +866,8 @@ def test_stage02_generate_and_revise_use_display_name_and_scrub_parent_brands_fo
 
     spec_file = next(f for f in h_gen.json_body["generated"] if f.endswith(".md"))
     scad_file = next(f for f in h_gen.json_body["generated"] if f.endswith(".scad"))
-    spec_text = (tmp_path / mid / spec_file).read_text(encoding="utf-8")
-    scad_text = (tmp_path / mid / scad_file).read_text(encoding="utf-8")
+    spec_text = (tmp_path / "tenants" / "internal" / mid / spec_file).read_text(encoding="utf-8")
+    scad_text = (tmp_path / "tenants" / "internal" / mid / scad_file).read_text(encoding="utf-8")
 
     assert "# IT Field Services Build Specification" in spec_text
     assert "- **Entity:** IT Field Services" in spec_text
@@ -882,8 +890,8 @@ def test_stage02_generate_and_revise_use_display_name_and_scrub_parent_brands_fo
     assert h_rev.status_code == 200
     rev_scad_file = next(f for f in h_rev.json_body["generated"] if f.endswith(".scad"))
     rev_svg_file = next(f for f in h_rev.json_body["generated"] if f.endswith(".svg"))
-    rev_scad_text = (tmp_path / mid / rev_scad_file).read_text(encoding="utf-8")
-    rev_svg_text = (tmp_path / mid / rev_svg_file).read_text(encoding="utf-8")
+    rev_scad_text = (tmp_path / "tenants" / "internal" / mid / rev_scad_file).read_text(encoding="utf-8")
+    rev_svg_text = (tmp_path / "tenants" / "internal" / mid / rev_svg_file).read_text(encoding="utf-8")
     for artifact in (rev_scad_text, rev_svg_text):
         lower = artifact.lower()
         assert "spatialops" not in lower
@@ -892,6 +900,7 @@ def test_stage02_generate_and_revise_use_display_name_and_scrub_parent_brands_fo
 
     # Non-white-label SpatialOps matter keeps its legitimate brand intact
     st_so = db.update_state(
+        "internal",
         {
             "entity": "SpatialOps",
             "nickname": "SpatialOps Sensor Mount",
@@ -903,7 +912,7 @@ def test_stage02_generate_and_revise_use_display_name_and_scrub_parent_brands_fo
     h_so = _DummyHandler("/api/stage02/generate")
     routes_stage02.handle_post_stage02(h_so, "/api/stage02/generate", {"matter_id": st_so["matter_id"], "kind": "spec"})
     assert h_so.status_code == 200
-    so_spec = (tmp_path / st_so["matter_id"] / h_so.json_body["generated"][0]).read_text(encoding="utf-8")
+    so_spec = (tmp_path / "tenants" / "internal" / st_so["matter_id"] / h_so.json_body["generated"][0]).read_text(encoding="utf-8")
     assert "SpatialOps, LLC" in so_spec
 
 
@@ -930,6 +939,7 @@ def test_fieldit_locks_whitelabel_and_scrubs_stage02c_and_stage03m2(
     monkeypatch.setattr(integ, "create_gmail_draft", lambda payload, pdf: {"status": "staged_mock"})
 
     st_fit = db.update_state(
+        "internal",
         {
             "entity": "FieldIT",
             "nickname": "SpatialOps Rack Audit",
@@ -951,7 +961,7 @@ def test_fieldit_locks_whitelabel_and_scrubs_stage02c_and_stage03m2(
     )
     mid = st_fit["matter_id"]
     rev = st_fit["revision"]
-    mdir = tmp_path / mid
+    mdir = tmp_path / "tenants" / "internal" / mid
     mdir.mkdir(parents=True, exist_ok=True)
     (mdir / f"{mid}_Spec_{rev}.md").write_text(
         "# SpatialOps Spec\n\nPrepared by SpatialOps, LLC and SLCreations with Defiant Fungi.\n",
@@ -980,7 +990,7 @@ def test_fieldit_locks_whitelabel_and_scrubs_stage02c_and_stage03m2(
     assert any("brand_entity=it_whitelabel" in arg for arg in captured_cmds[-1])
     assert not any("spatialops" in arg.lower() for arg in captured_cmds[-1])
 
-    typ_02c = (tmp_path / f"{mid}_Deliverable_{rev}.typ").read_text(encoding="utf-8")
+    typ_02c = (tmp_path / "tenants" / "internal" / f"{mid}_Deliverable_{rev}.typ").read_text(encoding="utf-8")
     typ_02c_body = "\n".join(line for line in typ_02c.splitlines() if not line.startswith("#import "))
     for forbidden in ("spatialops", "slcreations", "defiant fungi"):
         assert forbidden not in typ_02c_body.lower()
@@ -1007,7 +1017,7 @@ def test_fieldit_locks_whitelabel_and_scrubs_stage02c_and_stage03m2(
     assert any("brand_entity=it_whitelabel" in arg for arg in captured_cmds[-1])
     assert not any("spatialops" in arg.lower() for arg in captured_cmds[-1])
 
-    inv_typ = (tmp_path / f"INV-{mid}_{rev}.typ").read_text(encoding="utf-8")
+    inv_typ = (tmp_path / "tenants" / "internal" / f"INV-{mid}_{rev}.typ").read_text(encoding="utf-8")
     inv_typ_body = "\n".join(line for line in inv_typ.splitlines() if not line.startswith("#import "))
     draft = h_inv.json_body["draft"]
     assert "IT Field Services" in draft["subject"]
@@ -1019,6 +1029,7 @@ def test_fieldit_locks_whitelabel_and_scrubs_stage02c_and_stage03m2(
 
     # Cross-entity brand_override is rejected fail-closed (403), while same-entity alias works for SpatialOps
     st_so = db.update_state(
+        "internal",
         {
             "entity": "SpatialOps",
             "nickname": "SpatialOps Custom Part",
@@ -1044,7 +1055,7 @@ def test_fieldit_locks_whitelabel_and_scrubs_stage02c_and_stage03m2(
     )
     assert h_so_02c.status_code == 200
     assert h_so_02c.json_body["brand"] == "spatialops"
-    so_typ = (tmp_path / f"{st_so['matter_id']}_Deliverable_{st_so['revision']}.typ").read_text(encoding="utf-8")
+    so_typ = (tmp_path / "tenants" / "internal" / f"{st_so['matter_id']}_Deliverable_{st_so['revision']}.typ").read_text(encoding="utf-8")
     assert "SpatialOps, LLC" in so_typ
 
 

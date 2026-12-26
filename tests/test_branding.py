@@ -21,6 +21,7 @@ from backend import routes_stage02c_04  # noqa: E402
 class _DummyHandler:
     def __init__(self, path: str = "") -> None:
         self.path = path
+        self.headers: dict[str, str] = {"X-Tenant-Id": "internal"}
         self.status_code: int = 0
         self.json_body: Any = None
         self.wfile = io.BytesIO()
@@ -170,6 +171,7 @@ def test_compile_and_invoice_reject_unknown_entity_and_whitelabel_override_422(
 
     # Case 1: Unknown entity in matter state -> HTTP 422, no PDF/TYP written
     st_unknown = db.update_state(
+        "internal",
         {
             "entity": "Unknown-Avenue-Typo",
             "nickname": "Bad Entity",
@@ -188,6 +190,7 @@ def test_compile_and_invoice_reject_unknown_entity_and_whitelabel_override_422(
     # Case 2: FieldIT / FieldIT-WhiteLabel / IT Field Services with brand_override=SpatialOps -> HTTP 422, no PDF/TYP
     for wl_entity in ("FieldIT", "FieldIT-WhiteLabel", "IT Field Services"):
         st_wl = db.update_state(
+            "internal",
             {
                 "entity": wl_entity,
                 "nickname": "Rack Dispatch",
@@ -209,6 +212,7 @@ def test_compile_and_invoice_reject_unknown_entity_and_whitelabel_override_422(
 
     # Case 3: Passing entity="FieldIT" and brand_override="SpatialOps" in request body -> HTTP 422
     st_sp = db.update_state(
+        "internal",
         {
             "entity": "SpatialOps",
             "nickname": "Base Matter",

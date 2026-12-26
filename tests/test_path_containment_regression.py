@@ -29,7 +29,7 @@ from backend import routes_stage02c_04  # noqa: E402
 class _DummyHandler:
     def __init__(self, path: str = "") -> None:
         self.path = path
-        self.headers: dict[str, str] = {}
+        self.headers: dict[str, str] = {"X-Tenant-Id": "internal"}
         self.status_code: int = 0
         self.json_body: Any = None
         self.wfile = io.BytesIO()
@@ -125,9 +125,9 @@ def test_stage02_revise_ignores_symlinked_scad_outside_mdir(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     _init_temp_db(monkeypatch, tmp_path)
-    mid = db.get_state()["matter_id"]
-    db.update_state({"matter_id": mid, "gates": {"03-m1": "APPROVED"}}, allow_quote_approval=True)
-    mdir = Path(doc_helpers.matter_dir(mid))
+    mid = db.get_state("internal", db.DEFAULT_MATTER_ID)["matter_id"]
+    db.update_state("internal", {"matter_id": mid, "gates": {"03-m1": "APPROVED"}}, allow_quote_approval=True)
+    mdir = Path(doc_helpers.matter_dir("internal", mid))
 
     outside_secret = tmp_path / "outside_secret.scad"
     outside_secret.write_text("// TOP_SECRET_OUTSIDE_SCAD\ncube([99,99,99]);\n", encoding="utf-8")
@@ -152,8 +152,9 @@ def test_stage02c_compile_skips_symlinked_inputs_and_qa_scads(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     data_dir = _init_temp_db(monkeypatch, tmp_path)
-    mid = db.get_state()["matter_id"]
+    mid = db.get_state("internal", db.DEFAULT_MATTER_ID)["matter_id"]
     db.update_state(
+        "internal",
         {
             "matter_id": mid,
             "nickname": "Balsa Mustang Flyer",
@@ -162,7 +163,7 @@ def test_stage02c_compile_skips_symlinked_inputs_and_qa_scads(
         },
         allow_quote_approval=True,
     )
-    mdir = Path(doc_helpers.matter_dir(mid))
+    mdir = Path(doc_helpers.matter_dir("internal", mid))
 
     outside_secret = tmp_path / "outside_secret.txt"
     outside_secret.write_text("TOP_SECRET_LEAK_TOKEN", encoding="utf-8")
@@ -183,7 +184,7 @@ def test_stage02c_compile_skips_symlinked_inputs_and_qa_scads(
     assert any("CAD_TEMPLATE_MISMATCH" in issue for issue in h.json_body["issues"])
 
     # Blocked QA runs must not write a .typ file to disk
-    typ_file = data_dir / f"{mid}_Deliverable_v1.1.typ"
+    typ_file = data_dir / "tenants" / "internal" / f"{mid}_Deliverable_v1.1.typ"
     assert not typ_file.exists()
 
     # Even when CAD check is waived, symlinked Spec/BOM/SVG inputs must still be skipped
@@ -211,8 +212,9 @@ def test_stage04_commit_skips_symlinked_spec_for_two_tier_indexing(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     _init_temp_db(monkeypatch, tmp_path)
-    mid = db.get_state()["matter_id"]
+    mid = db.get_state("internal", db.DEFAULT_MATTER_ID)["matter_id"]
     db.update_state(
+        "internal",
         {
             "matter_id": mid,
             "isolated": False,
@@ -221,7 +223,7 @@ def test_stage04_commit_skips_symlinked_spec_for_two_tier_indexing(
         },
         allow_quote_approval=True,
     )
-    mdir = Path(doc_helpers.matter_dir(mid))
+    mdir = Path(doc_helpers.matter_dir("internal", mid))
 
     outside_secret = tmp_path / "outside_spec.md"
     outside_secret.write_text("TOP_SECRET_SPEC_CONTENT", encoding="utf-8")
@@ -247,12 +249,9 @@ def test_write_target_symlink_escape_returns_400_without_overwriting_outside_fil
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     data_dir = _init_temp_db(monkeypatch, tmp_path)
-    mid = db.get_state()["matter_id"]
-    db.update_state(
-        {"matter_id": mid, "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS"}},
-        allow_quote_approval=True,
-    )
-    mdir = Path(doc_helpers.matter_dir(mid))
+    mid = db.get_state("internal", db.DEFAULT_MATTER_ID)["matter_id"]
+    db.update_state("internal", {"matter_id": mid, "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS"}}, allow_quote_approval=True)
+    mdir = Path(doc_helpers.matter_dir("internal", mid))
 
     outside_target = tmp_path / "protected_outside.txt"
     outside_target.write_text("DO_NOT_OVERWRITE", encoding="utf-8")
@@ -266,7 +265,7 @@ def test_write_target_symlink_escape_returns_400_without_overwriting_outside_fil
     assert outside_target.read_text(encoding="utf-8") == "DO_NOT_OVERWRITE"
 
     # Stage 04 manifest write-target symlink
-    (data_dir / f"{mid}_catalog_manifest.json").symlink_to(outside_target)
+    (data_dir / "tenants" / "internal" / f"{mid}_catalog_manifest.json").symlink_to(outside_target)
     h_commit = _DummyHandler("/api/stage04/commit")
     routes_stage02c_04.handle_post_stage02c_04(h_commit, "/api/stage04/commit", {"matter_id": mid})
     assert h_commit.status_code == 400
@@ -280,10 +279,12 @@ def test_normal_matter_id_and_revision_filenames_preserved(
     data_dir = _init_temp_db(monkeypatch, tmp_path)
     mid = "MAT-20261216-001"
     db.update_state(
+        "internal",
         {"matter_id": mid, "gates": {"03-m1": "APPROVED", "02c": "PASS"}},
         allow_quote_approval=True,
     )
-    mdir = data_dir / mid
+    tdir = data_dir / "tenants" / "internal"
+    mdir = tdir / mid
 
     monkeypatch.setattr(integrations, "sync_drive_catalog", lambda manifest, path: {"status": "ok"})
     monkeypatch.setattr(integrations, "push_qdrant_768d", lambda manifest, state=None: {"status": "ok"})
@@ -303,7 +304,7 @@ def test_normal_matter_id_and_revision_filenames_preserved(
     h_commit = _DummyHandler("/api/stage04/commit")
     routes_stage02c_04.handle_post_stage02c_04(h_commit, "/api/stage04/commit", {"matter_id": mid})
     assert h_commit.status_code == 200
-    assert (data_dir / f"{mid}_catalog_manifest.json").is_file()
+    assert (tdir / f"{mid}_catalog_manifest.json").is_file()
 
 
 def test_safe_join_rejects_absolute_path_even_inside_base(tmp_path: Path) -> None:
@@ -320,7 +321,7 @@ def test_strict_revision_validation_enforced_across_helpers_and_routes(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     _init_temp_db(monkeypatch, tmp_path)
-    mid = db.get_state()["matter_id"]
+    mid = db.get_state("internal", db.DEFAULT_MATTER_ID)["matter_id"]
 
     for good_rev in ("v1", "v1.0", "v1.1", "v2.0", "v12.34"):
         assert doc_helpers.is_valid_revision(good_rev) is True
@@ -340,7 +341,7 @@ def test_strict_revision_validation_enforced_across_helpers_and_routes(
 
         if bad_rev != "":
             code, payload = flightdeck_app.handle_reinject(
-                mid, {"matter_id": mid, "revision": bad_rev}
+                mid, {"matter_id": mid, "revision": bad_rev}, tenant_id="internal"
             )
             assert code == 400
             assert payload["error"] == "invalid_revision"
@@ -365,6 +366,6 @@ def test_all_required_matter_id_endpoints_reject_malformed_ids(
         assert h.status_code == 400, f"Expected 400 for {route}"
         assert h.json_body["error"] == "invalid_matter_id"
 
-    code, res = flightdeck_app.handle_reinject(bad_mid, {"matter_id": bad_mid})
+    code, res = flightdeck_app.handle_reinject(bad_mid, {"matter_id": bad_mid}, tenant_id="internal")
     assert code == 400
     assert res["error"] == "invalid_matter_id"

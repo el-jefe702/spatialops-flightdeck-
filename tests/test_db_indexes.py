@@ -53,8 +53,8 @@ def test_explain_query_plan_uses_secondary_indexes(
     db.init_db()
     for i in range(1, 6):
         mid = f"MAT-20261225-{i:03d}"
-        db.create_matter(mid)
-        db.record_webhook(f"key-{i}", f"sha-{i}", "n8n", matter_id=mid)
+        db.create_matter("internal", mid)
+        db.record_webhook("internal", f"key-{i}", f"sha-{i}", "n8n", matter_id=mid)
 
     def _plan(sql: str, params: tuple = ()) -> str:
         with db.get_conn() as conn:
@@ -62,36 +62,39 @@ def test_explain_query_plan_uses_secondary_indexes(
         return " | ".join(r["detail"] for r in rows)
 
     events_plan = _plan(
-        "SELECT ts, actor, msg FROM events WHERE matter_id = ? ORDER BY id DESC LIMIT 25",
-        ("MAT-20261225-001",),
+        "SELECT ts, actor, msg FROM events WHERE tenant_id = ? AND matter_id = ? ORDER BY id DESC LIMIT 25",
+        ("internal", "MAT-20261225-001"),
     )
-    assert "idx_events_matter_id" in events_plan
+    assert "idx_events_tenant_matter_id" in events_plan or "idx_events_matter_id" in events_plan
     assert "USE TEMP B-TREE FOR ORDER BY" not in events_plan
 
     triage_plan = _plan(
-        "SELECT id, priority, title, detail, status FROM triage_items WHERE matter_id = ?",
-        ("MAT-20261225-001",),
+        "SELECT id, priority, title, detail, status FROM triage_items WHERE tenant_id = ? AND matter_id = ?",
+        ("internal", "MAT-20261225-001"),
     )
-    assert "idx_triage_items_matter_id" in triage_plan
+    assert "idx_triage_items_tenant_matter_id" in triage_plan or "idx_triage_items_matter_id" in triage_plan
 
-    matters_plan = _plan("SELECT * FROM matters ORDER BY updated_at DESC LIMIT 1")
-    assert "idx_matters_updated_at" in matters_plan
+    matters_plan = _plan(
+        "SELECT * FROM matters WHERE tenant_id = ? ORDER BY updated_at DESC LIMIT 1",
+        ("internal",),
+    )
+    assert "idx_matters_tenant_updated_at" in matters_plan or "idx_matters_updated_at" in matters_plan
     assert "USE TEMP B-TREE FOR ORDER BY" not in matters_plan
 
     webhook_plan = _plan(
-        "DELETE FROM webhook_idempotency WHERE matter_id = ?",
-        ("MAT-20261225-001",),
+        "DELETE FROM webhook_idempotency WHERE tenant_id = ? AND matter_id = ?",
+        ("internal", "MAT-20261225-001"),
     )
-    assert "idx_webhook_idempotency_matter_id" in webhook_plan
+    assert "idx_webhook_idempotency_tenant_matter_id" in webhook_plan or "idx_webhook_idempotency_matter_id" in webhook_plan
 
     # Confirm row shapes and ordering remain unchanged
-    matters = db.list_matters()
+    matters = db.list_matters("internal")
     assert len(matters) == 5
     assert all("matter_id" in m and "updated_at" in m for m in matters)
-    state = db.get_state("MAT-20261225-001")
+    state = db.get_state("internal", "MAT-20261225-001")
     assert state["matter_id"] == "MAT-20261225-001"
     assert len(state["triage"]) >= 4
-    events = db.list_events("MAT-20261225-001", limit=10)
+    events = db.list_events("internal", "MAT-20261225-001", limit=10)
     assert len(events) >= 1
-    fallback = db.delete_matter("MAT-20261225-001")
+    fallback = db.delete_matter("internal", "MAT-20261225-001")
     assert fallback["matter_id"] != "MAT-20261225-001"

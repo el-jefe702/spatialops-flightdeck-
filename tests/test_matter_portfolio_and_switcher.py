@@ -36,6 +36,7 @@ def _setup_temp_db(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
 def _seed_portfolio() -> None:
     # Seed MAT-20261216-001: SpatialOps, isolated=True, stage=03-m1, quote=3600.0
     db.create_matter(
+        "internal",
         "MAT-20261216-001",
         entity="SpatialOps",
         isolated=True,
@@ -44,12 +45,14 @@ def _seed_portfolio() -> None:
         intake_summary="ESP32-P4 MIPI-DSI telemetry enclosure for server726",
     )
     db.update_state(
+        "internal",
         {
             "matter_id": "MAT-20261216-001",
             "quote_usd": 3600.0,
-        }
+        },
     )
     db.create_matter(
+        "internal",
         "MAT-20261214-004",
         entity="SpatialOps",
         isolated=False,
@@ -57,9 +60,10 @@ def _seed_portfolio() -> None:
         nickname="Aether Grid Calibration",
         intake_summary="Internal grid calibration array",
     )
-    db.update_state({"matter_id": "MAT-20261214-004", "quote_usd": 4800.0})
+    db.update_state("internal", {"matter_id": "MAT-20261214-004", "quote_usd": 4800.0})
 
     db.create_matter(
+        "internal",
         "MAT-20261211-009",
         entity="Defiant Fungi",
         isolated=True,
@@ -67,9 +71,10 @@ def _seed_portfolio() -> None:
         nickname="Mycelium Bio-Sensor Array",
         intake_summary="Humidity and CO2 telemetry for fruiting chamber",
     )
-    db.update_state({"matter_id": "MAT-20261211-009", "quote_usd": 1420.0})
+    db.update_state("internal", {"matter_id": "MAT-20261211-009", "quote_usd": 1420.0})
 
     db.create_matter(
+        "internal",
         "MAT-20261209-002",
         entity="FieldIT",
         isolated=False,
@@ -77,9 +82,10 @@ def _seed_portfolio() -> None:
         nickname="FieldIT Edge Relay",
         intake_summary="On-site PoE switch dispatch for warehouse",
     )
-    db.update_state({"matter_id": "MAT-20261209-002", "quote_usd": 390.0})
+    db.update_state("internal", {"matter_id": "MAT-20261209-002", "quote_usd": 390.0})
 
     db.create_matter(
+        "internal",
         "MAT-20261205-007",
         entity="SLCreations",
         isolated=True,
@@ -87,10 +93,11 @@ def _seed_portfolio() -> None:
         nickname="SLCreations Spatial Rig",
         intake_summary="Custom CNC 6061 bracket with 100%_tolerance_check",
     )
-    db.update_state({"matter_id": "MAT-20261205-007", "quote_usd": 220.0})
+    db.update_state("internal", {"matter_id": "MAT-20261205-007", "quote_usd": 220.0})
 
     # Archived matter (SpatialOps, 03-m1, isolated=True)
     db.create_matter(
+        "internal",
         "MAT-20261101-099",
         entity="SpatialOps",
         isolated=True,
@@ -98,7 +105,7 @@ def _seed_portfolio() -> None:
         nickname="Legacy 726 Prototype",
         intake_summary="Archived 726 prototype rig",
     )
-    db.update_state({"matter_id": "MAT-20261101-099", "quote_usd": 5200.0, "archived": True})
+    db.update_state("internal", {"matter_id": "MAT-20261101-099", "quote_usd": 5200.0, "archived": True})
 
     # Explicit updated_at timestamps for deterministic sort testing
     timestamps = {
@@ -174,7 +181,7 @@ def test_list_matters_and_query_matters_filter_combinations(
     _seed_portfolio()
 
     # Default hides archived rows (5 active out of 6 total)
-    res_default = db.query_matters()
+    res_default = db.query_matters("internal")
     assert res_default["total_count"] == 6
     assert res_default["filtered_count"] == 5
     assert len(res_default["matters"]) == 5
@@ -188,26 +195,27 @@ def test_list_matters_and_query_matters_filter_combinations(
     ]
 
     # archived=true returns only archived rows
-    archived_only = db.list_matters(archived="true")
+    archived_only = db.list_matters("internal", archived="true")
     assert [m["matter_id"] for m in archived_only] == ["MAT-20261101-099"]
     assert archived_only[0]["archived"] is True
 
     # archived=all returns all 6 rows
-    res_all = db.query_matters(archived="all")
+    res_all = db.query_matters("internal", archived="all")
     assert res_all["total_count"] == 6
     assert res_all["filtered_count"] == 6
     assert len(res_all["matters"]) == 6
 
     # Case-insensitive q across matter_id, nickname, and intake_summary
-    assert [m["matter_id"] for m in db.list_matters(q="telemetry")] == ["MAT-20261216-001", "MAT-20261211-009"]
-    assert [m["matter_id"] for m in db.list_matters(q="MAT-20261209")] == ["MAT-20261209-002"]
-    assert [m["matter_id"] for m in db.list_matters(q="warehouse")] == ["MAT-20261209-002"]
+    assert [m["matter_id"] for m in db.list_matters("internal", q="telemetry")] == ["MAT-20261216-001", "MAT-20261211-009"]
+    assert [m["matter_id"] for m in db.list_matters("internal", q="MAT-20261209")] == ["MAT-20261209-002"]
+    assert [m["matter_id"] for m in db.list_matters("internal", q="warehouse")] == ["MAT-20261209-002"]
     # SQL LIKE wildcards in q are escaped literally
-    assert [m["matter_id"] for m in db.list_matters(q="100%_tolerance")] == ["MAT-20261205-007"]
-    assert db.list_matters(q="%") == [m for m in db.list_matters() if m["matter_id"] == "MAT-20261205-007"]
+    assert [m["matter_id"] for m in db.list_matters("internal", q="100%_tolerance")] == ["MAT-20261205-007"]
+    assert db.list_matters("internal", q="%") == [m for m in db.list_matters("internal") if m["matter_id"] == "MAT-20261205-007"]
 
     # Combined filters: q + entity + stage + isolated + sort
     res_combo = db.query_matters(
+        "internal",
         q="726",
         entity="SpatialOps",
         stage="03-m1",
@@ -220,6 +228,7 @@ def test_list_matters_and_query_matters_filter_combinations(
 
     # Same combined filter with archived=all sorts quote_desc (5200 before 3600)
     res_combo_all = db.query_matters(
+        "internal",
         q="726",
         entity="SpatialOps",
         stage="03-m1",
@@ -231,25 +240,25 @@ def test_list_matters_and_query_matters_filter_combinations(
     assert [m["matter_id"] for m in res_combo_all["matters"]] == ["MAT-20261101-099", "MAT-20261216-001"]
 
     # All allowlisted sort orders
-    assert [m["matter_id"] for m in db.list_matters(sort="updated_asc")][:2] == [
+    assert [m["matter_id"] for m in db.list_matters("internal", sort="updated_asc")][:2] == [
         "MAT-20261205-007",
         "MAT-20261209-002",
     ]
-    assert [m["matter_id"] for m in db.list_matters(sort="quote_desc")] == [
+    assert [m["matter_id"] for m in db.list_matters("internal", sort="quote_desc")] == [
         "MAT-20261214-004",
         "MAT-20261216-001",
         "MAT-20261211-009",
         "MAT-20261209-002",
         "MAT-20261205-007",
     ]
-    assert [m["nickname"] for m in db.list_matters(sort="nickname_asc")] == [
+    assert [m["nickname"] for m in db.list_matters("internal", sort="nickname_asc")] == [
         "726 Telemetry Rig",
         "Aether Grid Calibration",
         "FieldIT Edge Relay",
         "Mycelium Bio-Sensor Array",
         "SLCreations Spatial Rig",
     ]
-    assert [m["selectedStage"] for m in db.list_matters(sort="stage_asc")] == [
+    assert [m["selectedStage"] for m in db.list_matters("internal", sort="stage_asc")] == [
         "00",
         "02",
         "03-m1",
@@ -258,7 +267,7 @@ def test_list_matters_and_query_matters_filter_combinations(
     ]
 
     # Pagination (limit & offset)
-    page2 = db.query_matters(sort="quote_desc", limit=2, offset=2)
+    page2 = db.query_matters("internal", sort="quote_desc", limit=2, offset=2)
     assert page2["total_count"] == 6
     assert page2["filtered_count"] == 5
     assert [m["matter_id"] for m in page2["matters"]] == ["MAT-20261211-009", "MAT-20261209-002"]
@@ -280,8 +289,9 @@ def test_http_get_api_matters_query_parsing_and_validation(
 
     def _get(path: str) -> tuple[int, dict[str, Any]]:
         url = f"http://127.0.0.1:{port}{path}"
+        req = urllib.request.Request(url, headers={"X-Tenant-Id": "internal"})
         try:
-            with urllib.request.urlopen(url, timeout=5) as resp:
+            with urllib.request.urlopen(req, timeout=5) as resp:
                 return resp.status, json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
             return exc.code, json.loads(exc.read().decode("utf-8"))

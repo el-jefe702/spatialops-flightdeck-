@@ -252,6 +252,7 @@ def test_offline_entitlement_quota_grace_and_internal_exemptions(
         code, res = _post(
             "/api/matters",
             {"matter_id": f"MAT-20261226-{idx:03d}", "entity": ent, "intake_summary": f"Internal {ent}"},
+            headers={"X-Tenant-Id": "internal"},
         )
         assert code == 201, f"Internal avenue {ent} must remain exempt: {res}"
 
@@ -259,6 +260,7 @@ def test_offline_entitlement_quota_grace_and_internal_exemptions(
     code, res = _post(
         "/api/matters",
         {"matter_id": "MAT-20261226-101", "entity": "FieldIT", "intake_summary": "Rack install"},
+        headers={"X-Tenant-Id": "fieldit-default"},
     )
     assert code == 402
     assert res["error"] == "subscription_required"
@@ -292,6 +294,7 @@ def test_offline_entitlement_quota_grace_and_internal_exemptions(
     code, created = _post(
         "/api/matters",
         {"matter_id": "MAT-20261226-101", "entity": "FieldIT", "intake_summary": "Switch swap"},
+        headers={"X-Tenant-Id": "fieldit-default"},
     )
     assert code == 201
     assert created["matter_id"] == "MAT-20261226-101"
@@ -300,6 +303,7 @@ def test_offline_entitlement_quota_grace_and_internal_exemptions(
     code, blocked = _post(
         "/api/matters",
         {"matter_id": "MAT-20261226-102", "entity": "FieldIT-WhiteLabel", "intake_summary": "AP mount"},
+        headers={"X-Tenant-Id": "fieldit-default"},
     )
     assert code == 402
     assert blocked["error"] == "quota_max_matters_exceeded"
@@ -334,6 +338,7 @@ def test_offline_entitlement_quota_grace_and_internal_exemptions(
     code, voice_ok = _post(
         "/api/stage01/voice",
         {"matter_id": "MAT-20261226-101", "transcript": "Install 24-port PoE switch"},
+        headers={"X-Tenant-Id": "fieldit-default"},
     )
     assert code == 200
     assert voice_ok["status"] == "extracted"
@@ -360,6 +365,7 @@ def test_offline_entitlement_quota_grace_and_internal_exemptions(
     code, voice_blocked = _post(
         "/api/stage01/voice",
         {"matter_id": "MAT-20261226-101", "transcript": "Should be blocked after grace"},
+        headers={"X-Tenant-Id": "fieldit-default"},
     )
     assert code == 402
     assert voice_blocked["error"] == "billing_grace_expired"
@@ -386,6 +392,7 @@ def test_offline_entitlement_quota_grace_and_internal_exemptions(
     code, stale_blocked = _post(
         "/api/stage01/voice",
         {"matter_id": "MAT-20261226-101", "transcript": "Stale sync check"},
+        headers={"X-Tenant-Id": "fieldit-default"},
     )
     assert code == 402
     assert stale_blocked["error"] == "billing_sync_stale"

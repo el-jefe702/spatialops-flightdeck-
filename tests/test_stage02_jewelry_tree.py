@@ -25,7 +25,7 @@ from backend import routes_stage02  # noqa: E402
 class _DummyHandler:
     def __init__(self, path: str = "") -> None:
         self.path = path
-        self.headers: dict[str, str] = {}
+        self.headers: dict[str, str] = {"X-Tenant-Id": "internal"}
         self.status_code: int = 0
         self.json_body: Any = None
         self.wfile = io.BytesIO()
@@ -139,6 +139,7 @@ def test_stage02_generate_and_revise_jewelry_tree_end_to_end(
 ) -> None:
     data_dir = _init_temp_db(monkeypatch, tmp_path)
     state = db.update_state(
+        "internal",
         {
             "entity": "SLCreations",
             "nickname": "Walnut Jewelry Tree",
@@ -156,7 +157,7 @@ def test_stage02_generate_and_revise_jewelry_tree_end_to_end(
     assert h_gen.json_body["cad_archetype"] == "vertical_stand"
     svg_files = [f for f in h_gen.json_body["generated"] if f.endswith(".svg")]
     assert len(svg_files) == 1
-    gen_svg = (data_dir / mid / svg_files[0]).read_text(encoding="utf-8")
+    gen_svg = (data_dir / "tenants" / "internal" / mid / svg_files[0]).read_text(encoding="utf-8")
     slc_brand = branding.load_brand("SLCreations")
     assert slc_brand["background"] in gen_svg
     assert slc_brand["display_name"].upper() in gen_svg
@@ -187,8 +188,8 @@ def test_stage02_generate_and_revise_jewelry_tree_end_to_end(
     }
     rev_scad_name = [f for f in h_rev.json_body["generated"] if f.endswith(".scad")][0]
     rev_svg_name = [f for f in h_rev.json_body["generated"] if f.endswith(".svg")][0]
-    rev_scad = (data_dir / mid / rev_scad_name).read_text(encoding="utf-8")
-    rev_svg = (data_dir / mid / rev_svg_name).read_text(encoding="utf-8")
+    rev_scad = (data_dir / "tenants" / "internal" / mid / rev_scad_name).read_text(encoding="utf-8")
+    rev_svg = (data_dir / "tenants" / "internal" / mid / rev_svg_name).read_text(encoding="utf-8")
 
     assert "module ring_dish_base()" in rev_scad
     assert "module trunk_half_2d(upper_slot = false)" in rev_scad
@@ -220,7 +221,7 @@ def test_stage02_generate_and_revise_jewelry_tree_end_to_end(
         "stock_thickness_mm": 3.175,
     }
     rev2_svg_name = [f for f in h_rev2.json_body["generated"] if f.endswith(".svg")][0]
-    rev2_svg = (data_dir / mid / rev2_svg_name).read_text(encoding="utf-8")
+    rev2_svg = (data_dir / "tenants" / "internal" / mid / rev2_svg_name).read_text(encoding="utf-8")
     assert "3 TIERS)" in rev2_svg
     assert "+ FORKS" not in rev2_svg
     assert "BASE DISH · 130mm Ø" in rev2_svg

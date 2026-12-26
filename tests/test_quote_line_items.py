@@ -30,6 +30,7 @@ class FakeHandler:
 
     def __init__(self, path: str = "") -> None:
         self.path = path
+        self.headers: dict[str, str] = {"X-Tenant-Id": "internal"}
         self.payload: Any = None
         self.status_code: int | None = None
 
@@ -120,34 +121,37 @@ def test_legacy_db_migration_and_cascade_delete(monkeypatch: pytest.MonkeyPatch,
 
     # Insert line items and verify ON DELETE CASCADE when deleting the matter
     db.replace_quote_line_items(
+        "internal",
         "MAT-20261225-050",
         [
             {"title": "Field Scan", "category": "Scanning", "quantity": 2, "unit_label": "hrs", "unit_rate": 150.0, "taxable": False},
             {"title": "Enclosure Kit", "category": "Hardware", "quantity": 1, "unit_label": "ea", "unit_rate": 200.0, "taxable": True},
         ],
     )
-    assert len(db.list_quote_line_items("MAT-20261225-050")) == 2
+    assert len(db.list_quote_line_items("internal", "MAT-20261225-050")) == 2
 
     # Ensure another matter exists so delete_matter allows deleting the legacy matter
-    db.create_matter("MAT-20261225-051", entity="SpatialOps", nickname="Keep Matter")
-    db.delete_matter("MAT-20261225-050")
+    db.create_matter("internal", "MAT-20261225-051", entity="SpatialOps", nickname="Keep Matter")
+    db.delete_matter("internal", "MAT-20261225-050")
     with db.get_conn() as conn:
         remaining = conn.execute(
-            "SELECT COUNT(*) FROM quote_line_items WHERE matter_id = ?",
-            ("MAT-20261225-050",),
+            "SELECT COUNT(*) FROM quote_line_items WHERE tenant_id = ? AND matter_id = ?",
+            ("internal", "MAT-20261225-050"),
         ).fetchone()[0]
     assert remaining == 0
 
 
 def test_quote_line_items_crud_and_reorder(isolated_db: Path) -> None:
     mid = "MAT-20261225-101"
-    db.create_matter(mid, entity="SpatialOps", nickname="CRUD Rig")
+    db.create_matter("internal", mid, entity="SpatialOps", nickname="CRUD Rig")
 
     item_a = db.add_quote_line_item(
+        "internal",
         mid,
         {"title": "3D LiDAR Capture", "category": "Scanning", "quantity": 4, "unit_label": "hrs", "unit_rate": 175.0, "taxable": False},
     )
     item_b = db.add_quote_line_item(
+        "internal",
         mid,
         {"title": "Carbon Fiber Mounts", "category": "Hardware", "quantity": 3, "unit_label": "ea", "unit_rate": 85.5, "taxable": True},
     )
@@ -155,18 +159,18 @@ def test_quote_line_items_crud_and_reorder(isolated_db: Path) -> None:
     assert item_b["line_total"] == 256.5
 
     # Update item_b quantity
-    updated_b = db.update_quote_line_item(mid, item_b["id"], {"quantity": 4, "unit_rate": 90.0})
+    updated_b = db.update_quote_line_item("internal", mid, item_b["id"], {"quantity": 4, "unit_rate": 90.0})
     assert updated_b is not None
     assert updated_b["line_total"] == 360.0
 
     # Reorder so B comes before A
-    reordered = db.reorder_quote_line_items(mid, [item_b["id"], item_a["id"]])
+    reordered = db.reorder_quote_line_items("internal", mid, [item_b["id"], item_a["id"]])
     assert [row["id"] for row in reordered] == [item_b["id"], item_a["id"]]
     assert [row["sort_order"] for row in reordered] == [0, 1]
 
     # Delete item_a
-    assert db.delete_quote_line_item(mid, item_a["id"]) is True
-    remaining = db.list_quote_line_items(mid)
+    assert db.delete_quote_line_item("internal", mid, item_a["id"]) is True
+    remaining = db.list_quote_line_items("internal", mid)
     assert len(remaining) == 1
     assert remaining[0]["id"] == item_b["id"]
 
@@ -240,7 +244,7 @@ def test_stage03m1_quote_get_post_reset_and_estimate_routes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     mid = "MAT-20261225-202"
-    db.create_matter(mid, entity="SLCreations", nickname="SLCreations Booth")
+    db.create_matter("internal", mid, entity="SLCreations", nickname="SLCreations Booth")
 
     # POST /api/stage03m1/quote with custom items & metadata
     post_handler = FakeHandler()
@@ -307,7 +311,7 @@ def test_stage03m1_quote_get_post_reset_and_estimate_routes(
     assert est_handler.status_code == 200
     assert len(est_handler.payload["line_items"]) >= 3
     assert est_handler.payload["totals"]["subtotal"] > 0
-    assert len(db.list_quote_line_items(mid)) == len(est_handler.payload["line_items"])
+    assert len(db.list_quote_line_items("internal", mid)) == len(est_handler.payload["line_items"])
 
 
 def test_stage03m2_invoice_typst_sanitization_and_gmail_draft(
@@ -315,12 +319,14 @@ def test_stage03m2_invoice_typst_sanitization_and_gmail_draft(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     mid = "MAT-20261225-303"
-    db.create_matter(mid, entity="SpatialOps", nickname="Warehouse Twin")
+    db.create_matter("internal", mid, entity="SpatialOps", nickname="Warehouse Twin")
     db.update_state(
+        "internal",
         {"matter_id": mid, "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS"}},
         allow_quote_approval=True,
     )
     db.save_quote_bundle(
+        "internal",
         mid,
         {
             "line_items": [
@@ -354,7 +360,7 @@ def test_stage03m2_invoice_typst_sanitization_and_gmail_draft(
             "client_address": "450 Industrial Pkwy, Reno, NV",
         },
     )
-    db.update_state({"matter_id": mid, "gates": {"03-m1": "APPROVED", "02c": "PASS"}})
+    db.update_state("internal", {"matter_id": mid, "gates": {"03-m1": "APPROVED", "02c": "PASS"}})
 
     # Mock typst compile subprocess to create a valid dummy PDF
     def fake_run(cmd: list[str], *args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
@@ -373,7 +379,7 @@ def test_stage03m2_invoice_typst_sanitization_and_gmail_draft(
         lambda payload, pdf_path=None: {"staged": True, "live": False, "to": payload.get("to", "")},
     )
 
-    db.update_state({"matter_id": mid, "gates": {"03-m1": "APPROVED", "02c": "PASS"}})
+    db.update_state("internal", {"matter_id": mid, "gates": {"03-m1": "APPROVED", "02c": "PASS"}})
 
     handler = FakeHandler()
     routes_stage02c_04.handle_post_stage02c_04(
@@ -387,8 +393,9 @@ def test_stage03m2_invoice_typst_sanitization_and_gmail_draft(
     draft = handler.payload["draft"]
     assert draft["source_mode"] == "sqlite_line_items"
 
-    # Inspect generated Typst source inside DATA_DIR
-    typ_files = list(isolated_db.glob(f"INV-{mid}_*.typ"))
+    # Inspect generated Typst source inside DATA_DIR/tenants/internal
+    tenant_dir = isolated_db / "tenants" / "internal"
+    typ_files = list(tenant_dir.glob(f"INV-{mid}_*.typ"))
     assert len(typ_files) == 1
     typ_src = typ_files[0].read_text(encoding="utf-8")
 
@@ -412,7 +419,7 @@ def test_stage03m2_invoice_typst_sanitization_and_gmail_draft(
     assert "$1,032.00" in typ_src  # 50% deposit & balance
 
     # Verify Gmail PLAIN_TEXT draft payload & safety guards
-    draft_files = list(isolated_db.glob(f"INV-{mid}_*_gmail_draft.json"))
+    draft_files = list(tenant_dir.glob(f"INV-{mid}_*_gmail_draft.json"))
     assert len(draft_files) == 1
     disk_draft = json.loads(draft_files[0].read_text(encoding="utf-8"))
     assert disk_draft["mode"] == "PLAIN_TEXT"
@@ -436,8 +443,9 @@ def test_stage03m2_invoice_backward_compatibility_legacy_breakdown(
 ) -> None:
     """Matters without quote_line_items fall back cleanly to legacy quote_breakdown."""
     mid = "MAT-20261225-404"
-    db.create_matter(mid, entity="FieldIT", nickname="Legacy Network Audit")
+    db.create_matter("internal", mid, entity="FieldIT", nickname="Legacy Network Audit")
     db.update_state(
+        "internal",
         {
             "matter_id": mid,
             "pricing_tier": "FULL",
@@ -453,7 +461,7 @@ def test_stage03m2_invoice_backward_compatibility_legacy_breakdown(
         },
         allow_quote_approval=True,
     )
-    assert db.list_quote_line_items(mid) == []
+    assert db.list_quote_line_items("internal", mid) == []
 
     def fake_run(cmd: list[str], *args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
         if "--version" in cmd:
@@ -473,7 +481,7 @@ def test_stage03m2_invoice_backward_compatibility_legacy_breakdown(
     )
     assert handler.status_code == 200
     assert handler.payload["draft"]["source_mode"] == "legacy_breakdown"
-    typ_files = list(isolated_db.glob(f"INV-{mid}_*.typ"))
+    typ_files = list((isolated_db / "tenants" / "internal").glob(f"INV-{mid}_*.typ"))
     assert len(typ_files) == 1
     typ_src = typ_files[0].read_text(encoding="utf-8")
     assert "On-Site Technician Labor" in typ_src

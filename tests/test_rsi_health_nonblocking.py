@@ -24,6 +24,7 @@ import routes_get  # noqa: E402
 class _FakeGetHandler:
     def __init__(self, path: str) -> None:
         self.path = path
+        self.headers = {"X-Tenant-Id": "internal"}
         self.status_code: int | None = None
         self.payload: Any = None
 

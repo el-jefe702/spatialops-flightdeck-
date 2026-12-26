@@ -70,7 +70,7 @@ mcp_cad_server = _load_mcp_cad_server()
 class _DummyHandler:
     def __init__(self, path: str = "") -> None:
         self.path = path
-        self.headers: dict[str, str] = {}
+        self.headers: dict[str, str] = {"X-Tenant-Id": "internal"}
         self.status_code: int = 0
         self.headers_out: dict[str, str] = {}
         self.json_body: Any = None
@@ -131,9 +131,9 @@ def test_canonical_matter_id_rejected_across_stage_handlers(
 
     # doc_helpers
     with pytest.raises(ValueError):
-        doc_helpers.matter_dir(bad_mid)
+        doc_helpers.matter_dir("internal", bad_mid)
     with pytest.raises(ValueError):
-        doc_helpers.list_matter_files(bad_mid)
+        doc_helpers.list_matter_files("internal", bad_mid)
 
     # Stage 01 handlers
     for route, payload in (
@@ -192,7 +192,7 @@ def test_invalid_revision_rejected_before_filesystem_ops(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, bad_rev: str
 ) -> None:
     _init_temp_db(monkeypatch, tmp_path)
-    mid = db.get_state()["matter_id"]
+    mid = db.get_state("internal")["matter_id"]
 
     # POST /api/state rejects invalid revision
     h_state = _DummyHandler("/api/state")
@@ -202,7 +202,9 @@ def test_invalid_revision_rejected_before_filesystem_ops(
 
     # handle_reinject rejects invalid revision
     if bad_rev != "":
-        code, res = flightdeck_app.handle_reinject(mid, {"matter_id": mid, "revision": bad_rev})
+        code, res = flightdeck_app.handle_reinject(
+            mid, {"matter_id": mid, "revision": bad_rev}, tenant_id="internal"
+        )
         assert code == 400
         assert res["error"] == "invalid_revision"
 
@@ -229,8 +231,8 @@ def test_realpath_containment_blocks_symlink_escape(
     outside_secret = tmp_path / "outside_secret.txt"
     outside_secret.write_text("TOP_SECRET", encoding="utf-8")
 
-    mid = db.get_state()["matter_id"]
-    mdir = Path(doc_helpers.matter_dir(mid))
+    mid = db.get_state("internal")["matter_id"]
+    mdir = Path(doc_helpers.matter_dir("internal", mid))
     escape_link = mdir / "escape.txt"
     escape_link.symlink_to(outside_secret)
 
@@ -267,8 +269,8 @@ def test_stage02_file_blocks_sqlite_and_db_extensions(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, db_filename: str
 ) -> None:
     data_dir = _init_temp_db(monkeypatch, tmp_path)
-    mid = db.get_state()["matter_id"]
-    mdir = Path(doc_helpers.matter_dir(mid))
+    mid = db.get_state("internal")["matter_id"]
+    mdir = Path(doc_helpers.matter_dir("internal", mid))
     if not db_filename.startswith("flightdeck.db"):
         (data_dir / db_filename).write_bytes(b"SQLite format 3\x00")
     (mdir / db_filename).write_bytes(b"SQLite format 3\x00")
@@ -279,28 +281,30 @@ def test_stage02_file_blocks_sqlite_and_db_extensions(
     assert h.json_body["error"] == "forbidden_file_type"
 
     # Also never listed by list_matter_files
-    listed_names = [f["name"] for f in doc_helpers.list_matter_files(mid)]
+    listed_names = [f["name"] for f in doc_helpers.list_matter_files("internal", mid)]
     assert db_filename not in listed_names
 
 
 def test_exact_matter_lookup_blocks_cross_matter_substring_disclosure(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    data_dir = _init_temp_db(monkeypatch, tmp_path)
+    _init_temp_db(monkeypatch, tmp_path)
     mid_a = "MAT-20261216-001"
     mid_b = "MAT-20261216-002"
-    db.create_matter(mid_b, entity="SLCreations", isolated=True)
+    db.create_matter("internal", mid_b, entity="SLCreations", isolated=True)
+    tenant_root = Path(doc_helpers.tenant_dir("internal"))
+    tenant_root.mkdir(parents=True, exist_ok=True)
 
     # Root-level file belonging to matter A whose filename happens to mention matter B as a substring
     cross_file = f"{mid_a}_ref_{mid_b}_Deliverable_v1.1.pdf"
     own_file_b = f"{mid_b}_Deliverable_v1.1.pdf"
     inv_file_b = f"INV-{mid_b}_v1.1.pdf"
-    (data_dir / cross_file).write_bytes(b"%PDF-1.4 matter A secret")
-    (data_dir / own_file_b).write_bytes(b"%PDF-1.4 matter B own")
-    (data_dir / inv_file_b).write_bytes(b"%PDF-1.4 matter B invoice")
+    (tenant_root / cross_file).write_bytes(b"%PDF-1.4 matter A secret")
+    (tenant_root / own_file_b).write_bytes(b"%PDF-1.4 matter B own")
+    (tenant_root / inv_file_b).write_bytes(b"%PDF-1.4 matter B invoice")
 
     # Matter B must NOT list or download Matter A's file
-    files_b = [f["name"] for f in doc_helpers.list_matter_files(mid_b)]
+    files_b = [f["name"] for f in doc_helpers.list_matter_files("internal", mid_b)]
     assert cross_file not in files_b
     assert own_file_b in files_b
     assert inv_file_b in files_b
@@ -315,7 +319,7 @@ def test_exact_matter_lookup_blocks_cross_matter_substring_disclosure(
     assert b"matter B own" in h_own.wfile.getvalue()
 
     # Stage 05 bundle for Matter B must not include Matter A's file or any .db files
-    db.update_state({"matter_id": mid_b, "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS", "04": "COMMITTED_V1_1"}}, allow_quote_approval=True)
+    db.update_state("internal", {"matter_id": mid_b, "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS", "04": "COMMITTED_V1_1"}}, allow_quote_approval=True)
     h_bundle = _DummyHandler(f"/api/stage05/bundle?matter_id={mid_b}")
     routes_get.handle_get(h_bundle)
     assert h_bundle.status_code == 200
@@ -474,7 +478,7 @@ def test_content_disposition_sanitization_blocks_crlf_quotes_and_separators(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     _init_temp_db(monkeypatch, tmp_path)
-    mid = db.get_state()["matter_id"]
+    mid = db.get_state("internal")["matter_id"]
 
     # Direct sanitizer check
     poisoned = 'report"; filename="evil.exe\r\nX-Injected: yes\\..\\../foo.pdf'
@@ -489,7 +493,7 @@ def test_content_disposition_sanitization_blocks_crlf_quotes_and_separators(
         assert h.status_code == 400
 
     # /api/stage05/bundle sanitizes revision even if DB contains a poisoned revision value
-    db.update_state({"matter_id": mid, "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS", "04": "COMMITTED_V1_1"}}, allow_quote_approval=True)
+    db.update_state("internal", {"matter_id": mid, "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS", "04": "COMMITTED_V1_1"}}, allow_quote_approval=True)
     with db.get_conn() as conn:
         conn.execute(
             "UPDATE matters SET revision = ? WHERE matter_id = ?",
@@ -516,7 +520,7 @@ def test_post_state_enforces_quote_brake_across_all_post_quote_stages_and_ignore
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, target_stage: str
 ) -> None:
     _init_temp_db(monkeypatch, tmp_path)
-    mid = db.get_state()["matter_id"]
+    mid = db.get_state("internal")["matter_id"]
 
     # Unapproved 03-m1 -> blocked even when caller supplies untrusted pilot_zero=True or force=True
     h = _DummyHandler("/api/state")
@@ -544,7 +548,7 @@ def test_post_state_allows_transition_after_03m1_approved_or_pilot_zero_gate(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     _init_temp_db(monkeypatch, tmp_path)
-    mid = db.get_state()["matter_id"]
+    mid = db.get_state("internal")["matter_id"]
 
     # Inline self-approval in POST /api/state must be rejected
     h_inline = _DummyHandler("/api/state")
@@ -574,7 +578,7 @@ def test_post_state_allows_transition_after_03m1_approved_or_pilot_zero_gate(
 
     # Persisted PILOT_ZERO pricing_tier on a new matter also unlocks execution stages
     mid2 = "MAT-20261225-002"
-    db.create_matter(mid2)
+    db.create_matter("internal", mid2)
     h_set_pz = _DummyHandler("/api/state")
     routes_stage01.handle_post_stage01(
         h_set_pz,
@@ -582,7 +586,6 @@ def test_post_state_allows_transition_after_03m1_approved_or_pilot_zero_gate(
         {"matter_id": mid2, "pricing_tier": "PILOT_ZERO", "quote_usd": 0.0},
     )
     assert h_set_pz.status_code == 200
-
     h_pz = _DummyHandler("/api/state")
     routes_stage01.handle_post_stage01(
         h_pz,

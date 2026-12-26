@@ -27,7 +27,7 @@ from backend import routes_stage02  # noqa: E402
 class _DummyHandler:
     def __init__(self, path: str = "") -> None:
         self.path = path
-        self.headers: dict[str, str] = {}
+        self.headers: dict[str, str] = {"X-Tenant-Id": "internal"}
         self.status_code: int = 0
         self.headers_out: dict[str, str] = {}
         self.json_body: Any = None
@@ -77,6 +77,7 @@ def test_stage02_generate_escapes_nickname_in_svg_both_branches(
     data_dir = _init_temp_db(monkeypatch, tmp_path)
     poisoned_nick = 'test" data-canary="svg-attr-breakout"><script>alert(1)</script>'
     state = db.update_state(
+        "internal",
         {
             "entity": entity,
             "nickname": poisoned_nick,
@@ -94,7 +95,7 @@ def test_stage02_generate_escapes_nickname_in_svg_both_branches(
     assert len(svg_files) == 1
     svg_name = svg_files[0]
 
-    svg_text = (data_dir / mid / svg_name).read_text(encoding="utf-8")
+    svg_text = (data_dir / "tenants" / "internal" / mid / svg_name).read_text(encoding="utf-8")
     assert 'aria-label="test" data-canary=' not in svg_text
     assert "<script>" not in svg_text
     assert "&quot; data-canary=&quot;svg-attr-breakout&quot;&gt;&lt;script&gt;" in svg_text
@@ -131,6 +132,7 @@ def test_stage02_revise_escapes_nickname_and_feedback_in_svg(
     poisoned_nick = 'nick" onload="alert(1)<&>'
     poisoned_feedback = 'Make it taller & "wider" <script>alert(2)</script>'
     state = db.update_state(
+        "internal",
         {
             "entity": entity,
             "nickname": poisoned_nick,
@@ -150,7 +152,7 @@ def test_stage02_revise_escapes_nickname_and_feedback_in_svg(
     assert h_rev.status_code == 200
     svg_files = [f for f in h_rev.json_body["generated"] if f.endswith(".svg")]
     assert len(svg_files) == 1
-    svg_text = (data_dir / mid / svg_files[0]).read_text(encoding="utf-8")
+    svg_text = (data_dir / "tenants" / "internal" / mid / svg_files[0]).read_text(encoding="utf-8")
 
     assert 'onload="alert(1)' not in svg_text
     assert "<script>" not in svg_text
@@ -167,8 +169,8 @@ def test_stage02_save_sanitizes_svg_uploads_content_and_base64(
 ) -> None:
     """Path B: unsafe elements/attributes in uploaded SVGs are stripped for both text and base64."""
     data_dir = _init_temp_db(monkeypatch, tmp_path)
-    mid = db.get_state()["matter_id"]
-    db.update_state({"matter_id": mid, "gates": {"03-m1": "APPROVED"}}, allow_quote_approval=True)
+    mid = db.get_state("internal")["matter_id"]
+    db.update_state("internal", {"matter_id": mid, "gates": {"03-m1": "APPROVED"}}, allow_quote_approval=True)
 
     unsafe_svg = (
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" '
@@ -190,7 +192,7 @@ def test_stage02_save_sanitizes_svg_uploads_content_and_base64(
         {"matter_id": mid, "name": "canary_upload.svg", "content": unsafe_svg},
     )
     assert h_text.status_code == 200
-    saved_text = (data_dir / mid / "canary_upload.svg").read_text(encoding="utf-8")
+    saved_text = (data_dir / "tenants" / "internal" / mid / "canary_upload.svg").read_text(encoding="utf-8")
     assert "data-canary" not in saved_text
     assert "onload" not in saved_text
     assert "onclick" not in saved_text
@@ -213,7 +215,7 @@ def test_stage02_save_sanitizes_svg_uploads_content_and_base64(
         {"matter_id": mid, "name": "canary_b64.svg", "base64_data": b64_payload},
     )
     assert h_b64.status_code == 200
-    saved_b64 = (data_dir / mid / "canary_b64.svg").read_text(encoding="utf-8")
+    saved_b64 = (data_dir / "tenants" / "internal" / mid / "canary_b64.svg").read_text(encoding="utf-8")
     assert "data-canary" not in saved_b64
     assert "onload" not in saved_b64
     assert "script" not in saved_b64.lower()
@@ -234,8 +236,8 @@ def test_stage02_save_rejects_malformed_or_non_svg_uploads(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, bad_svg: str
 ) -> None:
     _init_temp_db(monkeypatch, tmp_path)
-    mid = db.get_state()["matter_id"]
-    db.update_state({"matter_id": mid, "gates": {"03-m1": "APPROVED"}}, allow_quote_approval=True)
+    mid = db.get_state("internal")["matter_id"]
+    db.update_state("internal", {"matter_id": mid, "gates": {"03-m1": "APPROVED"}}, allow_quote_approval=True)
 
     h = _DummyHandler("/api/stage02/save")
     routes_stage02.handle_post_stage02(
@@ -251,8 +253,8 @@ def test_stage02_save_enforces_upload_size_limit(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     _init_temp_db(monkeypatch, tmp_path)
-    mid = db.get_state()["matter_id"]
-    db.update_state({"matter_id": mid, "gates": {"03-m1": "APPROVED"}}, allow_quote_approval=True)
+    mid = db.get_state("internal")["matter_id"]
+    db.update_state("internal", {"matter_id": mid, "gates": {"03-m1": "APPROVED"}}, allow_quote_approval=True)
     monkeypatch.setattr(routes_stage02, "MAX_STAGE02_UPLOAD_BYTES", 64)
 
     # Oversized text content -> 413
@@ -287,6 +289,7 @@ def test_stage02_generated_svg_round_trips_through_save_and_raw_and_download(
     """Operators editing generated SVGs in Stage 02 UI continue to work with raw=1, save, inline, and download=1."""
     _init_temp_db(monkeypatch, tmp_path)
     state = db.update_state(
+        "internal",
         {
             "entity": "SLCreations",
             "nickname": "Walnut Jewelry Tree",

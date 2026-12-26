@@ -43,6 +43,7 @@ _HAS_TYPST = shutil.which("typst") is not None
 class FakeHandler:
     def __init__(self, path: str = "") -> None:
         self.path = path
+        self.headers: dict[str, str] = {"X-Tenant-Id": "internal"}
         self.status_code: int | None = None
         self.payload: dict[str, Any] = {}
 
@@ -211,6 +212,7 @@ def test_mocked_backend_compile_sidecar_determinism_and_endpoints(
 
     mid = "MAT-20261225-320"
     created = db.create_matter(
+        "internal",
         mid,
         entity="SpatialOps",
         isolated=True,
@@ -220,7 +222,7 @@ def test_mocked_backend_compile_sidecar_determinism_and_endpoints(
     expected_iso, expected_epoch = branding.resolve_build_timestamp(created["created_at"])
 
     # Seed workspace BOM and artifact for quote_sow and handoff_signoff
-    mdir = data_dir / mid
+    mdir = data_dir / "tenants" / "internal" / mid
     mdir.mkdir(parents=True, exist_ok=True)
     (mdir / f"{mid}_BOM_Pricing_v1.1.csv").write_text(
         "Line Item,Category,Qty/Hrs,Unit Rate ($),Line Total ($)\n"
@@ -249,7 +251,7 @@ def test_mocked_backend_compile_sidecar_determinism_and_endpoints(
         assert h1.payload["creation_timestamp"] == expected_epoch
         assert h1.payload["build_timestamp"] == expected_iso
 
-        meta_path = data_dir / expected_pdf.replace(".pdf", ".meta.json")
+        meta_path = data_dir / "tenants" / "internal" / expected_pdf.replace(".pdf", ".meta.json")
         assert meta_path.is_file()
         meta = json.loads(meta_path.read_text(encoding="utf-8"))
         assert meta["template"] == expected_tpl
@@ -306,7 +308,7 @@ def test_mocked_backend_compile_sidecar_determinism_and_endpoints(
 
     # White-label brand conflict over HTTP returns 422
     wl_mid = "MAT-20261225-321"
-    db.create_matter(wl_mid, entity="FieldIT", isolated=True, nickname="WL Matter")
+    db.create_matter("internal", wl_mid, entity="FieldIT", isolated=True, nickname="WL Matter")
     h_wl_conflict = FakeHandler()
     routes_stage02c_04.handle_post_stage02c_04(
         h_wl_conflict,

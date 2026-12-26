@@ -308,13 +308,16 @@ def test_stage02_files_host_folder_and_openscad_colors_scrubbed(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     _setup_isolated_env(monkeypatch, tmp_path)
-    st = db.create_matter("MAT-20261226-099", entity="FieldIT-WhiteLabel", isolated=True)
+    st = db.create_matter("acme-it", "MAT-20261226-099", entity="FieldIT-WhiteLabel", isolated=True)
 
-    h_files = _FakeHTTPHandler(f"/api/stage02/files?matter_id={urllib.parse.quote(st['matter_id'])}")
+    h_files = _FakeHTTPHandler(
+        f"/api/stage02/files?matter_id={urllib.parse.quote(st['matter_id'])}",
+        headers={"X-Tenant-Id": "acme-it"},
+    )
     h_files.do_GET()
     assert h_files.status_code == 200
     body = h_files.json_body()
-    assert body["host_folder"] == "data/MAT-20261226-099"
+    assert body["host_folder"] == "data/tenants/acme-it/MAT-20261226-099"
     assert "C:\\" not in body["host_folder"]
     assert not _PARENT_MARKS_RE.search(json.dumps(body))
 

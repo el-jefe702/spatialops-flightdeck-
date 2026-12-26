@@ -26,8 +26,9 @@ import routes_stage01  # noqa: E402
 
 
 class _DummyHandler:
-    def __init__(self, path: str) -> None:
+    def __init__(self, path: str, tenant_id: str = "internal") -> None:
         self.path = path
+        self.headers = {"X-Tenant-Id": tenant_id}
         self.status_code: int | None = None
         self.json_body: Dict[str, Any] = {}
 
@@ -62,7 +63,7 @@ def _run_node(script: str) -> dict:
 
 def test_post_state_detects_stale_base_updated_at_conflict_and_returns_snapshot(isolated_db: Path) -> None:
     mid = "MAT-20261226-001"
-    created = db.create_matter(mid, entity="SpatialOps", isolated=True, selected_stage="00", intake_summary="Initial scope")
+    created = db.create_matter("internal", mid, entity="SpatialOps", isolated=True, selected_stage="00", intake_summary="Initial scope")
     assert created["updated_at"]
 
     # Another session updates the matter to a newer timestamp
@@ -90,7 +91,7 @@ def test_post_state_detects_stale_base_updated_at_conflict_and_returns_snapshot(
     assert h_conflict.json_body["server_state"]["intake_summary"] == "Server newer scope"
 
     # DB row must remain untouched after conflict
-    after_conflict = db.get_state(mid)
+    after_conflict = db.get_state("internal", mid)
     assert after_conflict["intake_summary"] == "Server newer scope"
 
     # Matching base_updated_at succeeds (HTTP 200)
@@ -123,7 +124,7 @@ def test_post_state_detects_stale_base_updated_at_conflict_and_returns_snapshot(
 
 def test_post_state_quote_brake_still_enforced_when_base_updated_at_omitted_or_stale(isolated_db: Path) -> None:
     mid = "MAT-20261226-002"
-    db.create_matter(mid, entity="SpatialOps", isolated=True, selected_stage="03-m1")
+    db.create_matter("internal", mid, entity="SpatialOps", isolated=True, selected_stage="03-m1")
 
     h = _DummyHandler("/api/state")
     routes_stage01.handle_post_stage01(

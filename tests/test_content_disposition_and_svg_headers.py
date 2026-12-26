@@ -54,7 +54,9 @@ def _http_request(
     payload: dict[str, Any] | None = None,
 ) -> tuple[int, dict[str, str], bytes]:
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
-    headers = {"Content-Type": "application/json"} if payload is not None else {}
+    headers = {"X-Tenant-Id": "internal"}
+    if payload is not None:
+        headers["Content-Type"] = "application/json"
     req = urllib.request.Request(f"{base_url}{path}", data=data, headers=headers, method=method)
     try:
         with urllib.request.urlopen(req, timeout=5) as resp:
@@ -71,7 +73,7 @@ def test_live_http_content_disposition_sanitization_and_svg_sandbox_headers(
     """End-to-end HTTP check against FlightDeckAPIHandler for header injection, nosniff, and SVG CSP."""
     server, base_url = _start_test_server(monkeypatch, tmp_path)
     try:
-        mid = db.get_state()["matter_id"]
+        mid = db.get_state("internal")["matter_id"]
 
         # 1. JSON endpoints emit X-Content-Type-Options: nosniff
         status, hdrs, _ = _http_request(base_url, "/api/health")
@@ -91,7 +93,7 @@ def test_live_http_content_disposition_sanitization_and_svg_sandbox_headers(
         assert json.loads(body.decode("utf-8"))["error"] == "invalid_revision"
 
         # 3. Even if SQLite already holds the poisoned revision, GET /api/stage05/bundle sanitizes it
-        db.update_state({"matter_id": mid, "gates": {"03-m1": "APPROVED", "04": "COMMITTED_V1_1"}}, allow_quote_approval=True)
+        db.update_state("internal", {"matter_id": mid, "gates": {"03-m1": "APPROVED", "04": "COMMITTED_V1_1"}}, allow_quote_approval=True)
         with db.get_conn() as conn:
             conn.execute("UPDATE matters SET revision = ? WHERE matter_id = ?", (marker_rev, mid))
 
@@ -162,15 +164,15 @@ def test_db_update_state_strips_control_chars_from_revision(
     monkeypatch.setattr(db, "DATA_DIR", str(data_dir))
     monkeypatch.setattr(db, "DB_PATH", str(data_dir / "flightdeck.db"))
     db.init_db()
-    db.seed_demo_matter()
-    mid = db.get_state()["matter_id"]
+    db.seed_demo_matter("internal")
+    mid = db.get_state("internal")["matter_id"]
 
-    updated = db.update_state({"matter_id": mid, "revision": "v1.2\r\nX-Injected: 1\x00"})
+    updated = db.update_state("internal", {"matter_id": mid, "revision": "v1.2\r\nX-Injected: 1\x00"})
     assert "\r" not in updated["revision"]
     assert "\n" not in updated["revision"]
     assert "\x00" not in updated["revision"]
 
-    fallback = db.update_state({"matter_id": mid, "revision": "\r\n\t\x00"})
+    fallback = db.update_state("internal", {"matter_id": mid, "revision": "\r\n\t\x00"})
     assert fallback["revision"] == "v1.1"
 
 

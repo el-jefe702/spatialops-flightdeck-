@@ -83,6 +83,9 @@
       document.body.style.fontFamily = "'" + kit.tokens.font_body + "', sans-serif";
     }
     root.dataset.whiteLabelTenant = kit.slug || '';
+    document.querySelectorAll('[data-internal-only="true"]').forEach(function (el) {
+      el.hidden = true;
+    });
   }
 
   function applyFavicon(svgText) {

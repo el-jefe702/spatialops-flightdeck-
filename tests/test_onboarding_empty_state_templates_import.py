@@ -47,7 +47,7 @@ def _http_req(
     content_type: str = "application/json",
 ) -> Tuple[int, Dict[str, Any]]:
     data = None
-    headers: Dict[str, str] = {}
+    headers: Dict[str, str] = {"X-Tenant-Id": "internal"}
     if payload is not None:
         if isinstance(payload, bytes):
             data = payload
@@ -196,7 +196,7 @@ def test_demo_seed_clear_and_delete_last_matter_succeeds(
         assert cleared["active_matter"]["matter_id"] is None
 
         # Create a real matter and delete it as the last remaining matter -> HTTP 200 (no 409)
-        db.upsert_subscription("default", "fieldit_pro", status="active")
+        db.upsert_subscription("internal", "fieldit_pro", status="active")
         code, created = _http_req(
             base_url,
             "/api/matters",

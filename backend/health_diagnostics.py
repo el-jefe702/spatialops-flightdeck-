@@ -421,7 +421,7 @@ def _is_slug_client_isolated(slug: str) -> bool:
     """Fail-closed check: return True if the matter matching slug is [CLIENT-ISOLATED] or unknown."""
     try:
         with db.STATE_LOCK:
-            matters = db.list_matters(archived="all")
+            matters = db.list_matters(db.INTERNAL_TENANT_ID, archived="all")
     except Exception as exc:
         print(f"[health-diagnostics] matter isolation lookup failed ({slug}); failing closed: {exc}", file=sys.stderr, flush=True)
         return True
@@ -661,7 +661,7 @@ def build_diagnostics_export(*, matter_id: str | None = None, event_limit: int =
     rsi_summary = rsi.get_rsi_summary()
     telemetry = get_health_telemetry(refresh_sync=False)
     with db.STATE_LOCK:
-        events = db.list_events(matter_id=valid_mid, limit=max(1, min(int(event_limit), 500)))
+        events = db.list_events(db.INTERNAL_TENANT_ID, matter_id=valid_mid, limit=max(1, min(int(event_limit), 500)))
     jobs = job_runner.list_jobs(matter_id=valid_mid, limit=50)
 
     bundle = {

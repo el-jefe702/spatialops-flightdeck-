@@ -70,7 +70,7 @@ def test_get_conn_closes_on_normal_exit_and_exception(
         leaked_conn.execute("SELECT 1")
 
     # Verify rollback occurred
-    state = db.get_state("MAT-20261216-001")
+    state = db.get_state("internal", "MAT-20261216-001")
     assert state["nickname"] != "SHOULD_ROLLBACK"
 
 
@@ -94,19 +94,19 @@ def test_write_helpers_execute_begin_immediate(
 
     monkeypatch.setattr(db, "get_conn", tracing_get_conn)
 
-    db.create_matter("MAT-20261226-201", entity="SpatialOps")
+    db.create_matter("internal", "MAT-20261226-201", entity="SpatialOps")
     assert any(s.strip().upper().startswith("BEGIN IMMEDIATE") for s in traced_batches[-1])
 
-    db.update_state({"matter_id": "MAT-20261226-201", "nickname": "Immediate Lock Test"})
+    db.update_state("internal", {"matter_id": "MAT-20261226-201", "nickname": "Immediate Lock Test"})
     assert any(s.strip().upper().startswith("BEGIN IMMEDIATE") for s in traced_batches[-1])
 
-    db.record_webhook("idem-immediate-1", "sha-immediate-1", "n8n", matter_id="MAT-20261226-201")
+    db.record_webhook("internal", "idem-immediate-1", "sha-immediate-1", "n8n", matter_id="MAT-20261226-201")
     assert any(s.strip().upper().startswith("BEGIN IMMEDIATE") for s in traced_batches[-1])
 
-    db.record_hard_failure("MAT-20261226-201", "Simulated hard failure")
+    db.record_hard_failure("internal", "MAT-20261226-201", "Simulated hard failure")
     assert any(s.strip().upper().startswith("BEGIN IMMEDIATE") for s in traced_batches[-1])
 
-    db.delete_matter("MAT-20261226-201")
+    db.delete_matter("internal", "MAT-20261226-201")
     assert any(s.strip().upper().startswith("BEGIN IMMEDIATE") for s in traced_batches[-1])
 
 
@@ -116,17 +116,17 @@ def test_rolled_back_writes_emit_zero_jsonl_entries(
 ) -> None:
     data_dir, _ = _setup_isolated_db(monkeypatch, tmp_path)
     db.init_db()
-    db.seed_demo_matter()
-    jsonl_path = data_dir / "logs" / "flightdeck_events.jsonl"
+    db.seed_demo_matter("internal")
+    jsonl_path = data_dir / "tenants" / "internal" / "logs" / "flightdeck_events.jsonl"
 
     orig_read_state = db._read_state
 
-    def boom_read_state(conn: sqlite3.Connection, matter_id: str | None = None) -> dict[str, Any]:
+    def boom_read_state(conn: sqlite3.Connection, tenant_id: str, matter_id: str | None = None) -> dict[str, Any]:
         raise sqlite3.OperationalError("simulated failure before commit")
 
     monkeypatch.setattr(db, "_read_state", boom_read_state)
     with pytest.raises(sqlite3.OperationalError, match="simulated failure before commit"):
-        db.update_state({"matter_id": "MAT-20261216-001", "event": "phantom update event"})
+        db.update_state("internal", {"matter_id": "MAT-20261216-001", "event": "phantom update event"})
     monkeypatch.setattr(db, "_read_state", orig_read_state)
 
     assert not jsonl_path.exists() or jsonl_path.read_text(encoding="utf-8").strip() == ""
@@ -142,7 +142,7 @@ def test_rolled_back_writes_emit_zero_jsonl_entries(
 
     monkeypatch.setattr(db, "get_conn", failing_commit_get_conn)
     with pytest.raises(sqlite3.OperationalError, match="simulated commit failure"):
-        db.record_webhook("idem-rollback-1", "sha-rb-1", "n8n", matter_id="MAT-20261216-001")
+        db.record_webhook("internal", "idem-rollback-1", "sha-rb-1", "n8n", matter_id="MAT-20261216-001")
     monkeypatch.setattr(db, "get_conn", orig_get_conn)
 
     assert not jsonl_path.exists() or jsonl_path.read_text(encoding="utf-8").strip() == ""
@@ -256,9 +256,9 @@ def test_webhook_idempotency_fk_cascade_fresh_and_migrated_db(
     assert not any("webhook_idempotency_new" in s for s in traced)
 
     # Deleting a matter cascade-deletes its webhook_idempotency rows
-    db.create_matter("MAT-20261226-301")
-    db.record_webhook("cascade-key-1", "sha-c1", "n8n", matter_id="MAT-20261226-301")
-    db.delete_matter("MAT-20261226-301")
+    db.create_matter("internal", "MAT-20261226-301")
+    db.record_webhook("internal", "cascade-key-1", "sha-c1", "n8n", matter_id="MAT-20261226-301")
+    db.delete_matter("internal", "MAT-20261226-301")
     with db.get_conn() as conn:
         rem = conn.execute(
             "SELECT 1 FROM webhook_idempotency WHERE idempotency_key = 'cascade-key-1'"
@@ -275,7 +275,8 @@ def test_webhook_intake_unknown_matter_returns_404(
 
     class _FakePostHandler:
         def __init__(self) -> None:
-            self.headers: dict[str, str] = {"Idempotency-Key": "idem-unknown-404"}
+            self.headers: dict[str, str] = {"Idempotency-Key": "idem-unknown-404", "X-Tenant-Id": "internal"}
+            self.path: str = "/api/webhook/intake"
             self.status_code: int | None = None
             self.payload: Any = None
 
@@ -300,7 +301,7 @@ def test_webhook_intake_unknown_matter_returns_404(
         ).fetchone()
     assert row is None
 
-    jsonl_path = data_dir / "logs" / "flightdeck_events.jsonl"
+    jsonl_path = data_dir / "tenants" / "internal" / "logs" / "flightdeck_events.jsonl"
     assert not jsonl_path.exists() or jsonl_path.read_text(encoding="utf-8").strip() == ""
 
 
@@ -427,6 +428,7 @@ def test_sigterm_shuts_down_app_and_truncates_wal(tmp_path: Path) -> None:
             headers={
                 "Content-Type": "application/json",
                 "X-FlightDeck-Token": "test-sigterm-token",
+                "X-Tenant-Id": "internal",
             },
             method="POST",
         )
@@ -439,6 +441,7 @@ def test_sigterm_shuts_down_app_and_truncates_wal(tmp_path: Path) -> None:
             headers={
                 "Content-Type": "application/json",
                 "X-FlightDeck-Token": "test-sigterm-token",
+                "X-Tenant-Id": "internal",
             },
             method="POST",
         )
@@ -452,6 +455,7 @@ def test_sigterm_shuts_down_app_and_truncates_wal(tmp_path: Path) -> None:
             headers={
                 "Content-Type": "application/json",
                 "X-FlightDeck-Token": "test-sigterm-token",
+                "X-Tenant-Id": "internal",
             },
             method="POST",
         )

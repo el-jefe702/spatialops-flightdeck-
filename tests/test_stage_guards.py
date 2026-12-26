@@ -30,7 +30,7 @@ import stage_guards  # noqa: E402
 class _DummyHandler:
     def __init__(self, path: str = "") -> None:
         self.path = path
-        self.headers: dict[str, str] = {}
+        self.headers: dict[str, str] = {"X-Tenant-Id": "internal"}
         self.status_code: int = 0
         self.headers_out: dict[str, str] = {}
         self.json_body: Any = None
@@ -116,8 +116,9 @@ def test_default_gates_seed_downstream_as_pending_without_altering_existing_comm
 
     # Existing committed matter in SQLite must NOT be retroactively altered on re-init/startup
     committed_mid = "MAT-20261226-002"
-    db.create_matter(committed_mid)
+    db.create_matter("internal", committed_mid)
     db.update_state(
+        "internal",
         {
             "matter_id": committed_mid,
             "gates": {
@@ -132,7 +133,7 @@ def test_default_gates_seed_downstream_as_pending_without_altering_existing_comm
     )
     db.reset_init_state()
     db.init_db()
-    after = db.get_state(committed_mid)
+    after = db.get_state("internal", committed_mid)
     assert after["gates"]["02c"] == "PASS"
     assert after["gates"]["04"] == "COMMITTED_V1_1"
 
@@ -193,7 +194,7 @@ def test_all_post_quote_routes_reject_unapproved_matters_and_ignore_bypass_keys(
 ) -> None:
     data_dir = _init_temp_db(monkeypatch, tmp_path)
     mid = "MAT-20261226-020"
-    db.create_matter(mid, entity="SpatialOps", nickname="Unapproved Rig", intake_summary="Bracket")
+    db.create_matter("internal", mid, entity="SpatialOps", nickname="Unapproved Rig", intake_summary="Bracket")
     bypass = {
         "pilot_zero": True,
         "bypass_quote_brake": True,
@@ -211,22 +212,22 @@ def test_all_post_quote_routes_reject_unapproved_matters_and_ignore_bypass_keys(
 
     # 2. POST /api/matters/<id>/reinject (existing unapproved matter)
     code_re, body_re = flightdeck_app.handle_reinject(
-        mid, {"matter_id": mid, "next_stage": "02", "inference_summary": "Injected", **bypass}
+        mid, {"tenant_id": "internal", "matter_id": mid, "next_stage": "02", "inference_summary": "Injected", **bypass}
     )
     assert code_re == 409
     _assert_structured_error(body_re, "QUOTE_BRAKE_ENGAGED", mid)
 
     # Also verify reinject for a brand-new non-existent matter cannot inherit another approved matter's 03-m1
     approved_mid = "MAT-20261226-021"
-    db.create_matter(approved_mid)
-    db.update_state({"matter_id": approved_mid, "gates": {"03-m1": "APPROVED"}}, allow_quote_approval=True)
+    db.create_matter("internal", approved_mid)
+    db.update_state("internal", {"matter_id": approved_mid, "gates": {"03-m1": "APPROVED"}}, allow_quote_approval=True)
     ghost_mid = "MAT-20261226-022"
     code_ghost, body_ghost = flightdeck_app.handle_reinject(
-        ghost_mid, {"matter_id": ghost_mid, "next_stage": "02", **bypass}
+        ghost_mid, {"tenant_id": "internal", "matter_id": ghost_mid, "next_stage": "02", **bypass}
     )
     assert code_ghost == 404
-    assert body_ghost == {"error": "matter_not_found", "matter_id": ghost_mid}
-    assert db.get_matter(ghost_mid) is None
+    assert body_ghost == {"error": "matter_not_found", "tenant_id": "internal", "matter_id": ghost_mid}
+    assert db.get_matter(ghost_mid, "internal") is None
 
     # 3. POST /api/stage02/generate
     h_gen = _DummyHandler("/api/stage02/generate")
@@ -283,8 +284,8 @@ def test_all_post_quote_routes_reject_unapproved_matters_and_ignore_bypass_keys(
     _assert_structured_error(h_05.json_body, "QUOTE_BRAKE_ENGAGED", mid)
 
     # Zero side effects on filesystem or matter gate state
-    assert not (data_dir / mid).exists()
-    final_state = db.get_state(mid)
+    assert not (data_dir / "tenants" / "internal" / mid).exists()
+    final_state = db.get_state("internal", mid)
     assert final_state["gates"]["03-m1"] == "UNAPPROVED"
     assert final_state["gates"]["02"] == "PENDING"
     assert final_state["gates"]["02c"] == "PENDING"
@@ -296,11 +297,11 @@ def test_pilot_zero_unlocks_post_quote_execution(
 ) -> None:
     _init_temp_db(monkeypatch, tmp_path)
     mid = "MAT-20261226-025"
-    db.create_matter(mid, entity="SpatialOps", nickname="Pilot Zero Rig", intake_summary="Pilot bracket")
-    db.update_state({"matter_id": mid, "gates": {"03-m1": "PILOT_ZERO"}}, allow_quote_approval=True)
+    db.create_matter("internal", mid, entity="SpatialOps", nickname="Pilot Zero Rig", intake_summary="Pilot bracket")
+    db.update_state("internal", {"matter_id": mid, "gates": {"03-m1": "PILOT_ZERO"}}, allow_quote_approval=True)
 
     code_re, body_re = flightdeck_app.handle_reinject(
-        mid, {"matter_id": mid, "next_stage": "02", "inference_summary": "Locked pilot spec"}
+        mid, {"tenant_id": "internal", "matter_id": mid, "next_stage": "02", "inference_summary": "Locked pilot spec"}
     )
     assert code_re == 200
     assert body_re["selectedStage"] == "02"
@@ -320,11 +321,8 @@ def test_failed_hard_matter_rejects_mutations_and_preserves_gate_02(
 ) -> None:
     _init_temp_db(monkeypatch, tmp_path)
     mid = "MAT-20261226-030"
-    db.create_matter(mid, entity="SpatialOps", nickname="Failed Rig", intake_summary="Enclosure")
-    db.update_state(
-        {"matter_id": mid, "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS"}},
-        allow_quote_approval=True,
-    )
+    db.create_matter("internal", mid, entity="SpatialOps", nickname="Failed Rig", intake_summary="Enclosure")
+    db.update_state("internal", {"matter_id": mid, "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS"}}, allow_quote_approval=True)
 
     # Trigger /api/matter/fail_hard
     h_fail = _DummyHandler("/api/matter/fail_hard")
@@ -359,12 +357,12 @@ def test_failed_hard_matter_rejects_mutations_and_preserves_gate_02(
     assert h_st.status_code == 409
     _assert_structured_error(h_st.json_body, "MATTER_FROZEN", mid)
 
-    code_re, body_re = flightdeck_app.handle_reinject(mid, {"matter_id": mid, "next_stage": "02"})
+    code_re, body_re = flightdeck_app.handle_reinject(mid, {"tenant_id": "internal", "matter_id": mid, "next_stage": "02"})
     assert code_re == 409
     _assert_structured_error(body_re, "MATTER_FROZEN", mid)
 
     # Gate 02 remains FAILED_HARD and frozenRelease remains True
-    after = db.get_state(mid)
+    after = db.get_state("internal", mid)
     assert after["gates"]["02"] == "FAILED_HARD"
     assert after["frozenRelease"] is True
 
@@ -379,8 +377,8 @@ def test_strict_predecessor_order_blocks_out_of_sequence_stages(
 ) -> None:
     _init_temp_db(monkeypatch, tmp_path)
     mid = "MAT-20261226-040"
-    db.create_matter(mid, entity="SpatialOps", nickname="Order Test", intake_summary="Bracket")
-    db.update_state({"matter_id": mid, "gates": {"03-m1": "APPROVED"}}, allow_quote_approval=True)
+    db.create_matter("internal", mid, entity="SpatialOps", nickname="Order Test", intake_summary="Bracket")
+    db.update_state("internal", {"matter_id": mid, "gates": {"03-m1": "APPROVED"}}, allow_quote_approval=True)
 
     # Stage 02c compile blocked while gate 02 is PENDING
     h_02c = _DummyHandler("/api/stage02c/compile")
@@ -416,8 +414,9 @@ def test_stage02c_qa_failure_persists_hold_and_blocks_downstream_invoice_and_com
 ) -> None:
     _init_temp_db(monkeypatch, tmp_path)
     mid = "MAT-20261226-050"
-    db.create_matter(mid, entity="SpatialOps", nickname="QA Hold Test", intake_summary="Bracket")
+    db.create_matter("internal", mid, entity="SpatialOps", nickname="QA Hold Test", intake_summary="Bracket")
     db.update_state(
+        "internal",
         {
             "matter_id": mid,
             "revision": "v1.2",
@@ -431,7 +430,7 @@ def test_stage02c_qa_failure_persists_hold_and_blocks_downstream_invoice_and_com
     routes_stage02c_04.handle_post_stage02c_04(h_02c, "/api/stage02c/compile", {"matter_id": mid})
     assert h_02c.status_code == 422
     assert h_02c.json_body["status"] == "HOLD"
-    assert db.get_state(mid)["gates"]["02c"] == "HOLD"
+    assert db.get_state("internal", mid)["gates"]["02c"] == "HOLD"
 
     # Downstream invoice and commit are now blocked by 02c=HOLD
     for route in ("/api/stage03m2/invoice", "/api/stage04/commit"):
@@ -453,8 +452,9 @@ def test_stage04_commit_records_dynamic_revision_verdict_and_unlocks_stage05_bun
 ) -> None:
     _init_temp_db(monkeypatch, tmp_path)
     mid = "MAT-20261226-060"
-    db.create_matter(mid, entity="SpatialOps", isolated=True, nickname="Rev 1.2 Rig", intake_summary="Housing")
+    db.create_matter("internal", mid, entity="SpatialOps", isolated=True, nickname="Rev 1.2 Rig", intake_summary="Housing")
     db.update_state(
+        "internal",
         {
             "matter_id": mid,
             "revision": "v1.2",
@@ -469,7 +469,7 @@ def test_stage04_commit_records_dynamic_revision_verdict_and_unlocks_stage05_bun
     routes_stage02c_04.handle_post_stage02c_04(h_04, "/api/stage04/commit", {"matter_id": mid})
     assert h_04.status_code == 200
     assert h_04.json_body["state"]["gates"]["04"] == "COMMITTED_V1_2"
-    assert db.get_state(mid)["gates"]["04"] == "COMMITTED_V1_2"
+    assert db.get_state("internal", mid)["gates"]["04"] == "COMMITTED_V1_2"
 
     # Stage 05 bundle now succeeds and returns a valid ZIP
     h_05 = _DummyHandler(f"/api/stage05/bundle?matter_id={mid}")

@@ -45,8 +45,13 @@ def _resolve_api_token() -> str:
     return (os.environ.get("FLIGHTDECK_API_TOKEN") or _read_dotenv_value("FLIGHTDECK_API_TOKEN")).strip()
 
 
+def _resolve_tenant_id() -> str:
+    return (os.environ.get("FLIGHTDECK_TENANT_ID") or _read_dotenv_value("FLIGHTDECK_TENANT_ID") or "internal").strip()
+
+
 BASE_URL = _resolve_base_url()
 API_TOKEN = _resolve_api_token()
+TENANT_ID = _resolve_tenant_id()
 
 PAGES = [
     "/",
@@ -87,8 +92,11 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 def _api_headers(path: str, extra: dict | None = None) -> dict:
     headers = dict(extra or {})
-    if API_TOKEN and urllib.parse.urlsplit(path).path.startswith("/api/"):
-        headers.setdefault("X-FlightDeck-Token", API_TOKEN)
+    if urllib.parse.urlsplit(path).path.startswith("/api/"):
+        if API_TOKEN:
+            headers.setdefault("X-FlightDeck-Token", API_TOKEN)
+        if TENANT_ID:
+            headers.setdefault("X-Tenant-Id", TENANT_ID)
     return headers
 
 

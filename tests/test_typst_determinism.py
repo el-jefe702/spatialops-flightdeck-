@@ -55,12 +55,12 @@ def test_get_state_exposes_immutable_created_at(
     db.reset_init_state()
     db.init_db()
 
-    created = db.create_matter("MAT-20261225-100", entity="SpatialOps", nickname="Immutability Check")
+    created = db.create_matter("internal", "MAT-20261225-100", entity="SpatialOps", nickname="Immutability Check")
     assert created.get("created_at")
     first_created_at = created["created_at"]
 
     time.sleep(1.1)
-    updated = db.update_state({"matter_id": "MAT-20261225-100", "nickname": "Updated Nickname"})
+    updated = db.update_state("internal", {"matter_id": "MAT-20261225-100", "nickname": "Updated Nickname"})
     assert updated["created_at"] == first_created_at
     assert updated["updated_at"] != first_created_at
 
@@ -85,7 +85,7 @@ def test_stage02c_compile_is_byte_identical_across_all_avenues_with_delay(
             nickname=f"{entity} Determinism Rig",
             intake_summary=f"Deterministic Stage 02c compile check for {entity}.",
         )
-        db.update_state({"matter_id": mid, "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED"}}, allow_quote_approval=True)
+        db.update_state("internal", {"matter_id": mid, "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED"}}, allow_quote_approval=True)
         created_timestamps[mid] = st["created_at"]
         mdir = data_dir / mid
         mdir.mkdir(parents=True, exist_ok=True)
@@ -169,7 +169,7 @@ def test_stage03m2_invoice_is_byte_identical_across_all_avenues_with_delay(
             nickname=f"{entity} Invoice Rig",
             intake_summary=f"Deterministic Stage 03-M2 invoice check for {entity}.",
         )
-        db.update_state({"matter_id": mid, "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS"}}, allow_quote_approval=True)
+        db.update_state("internal", {"matter_id": mid, "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS"}}, allow_quote_approval=True)
         created_timestamps[mid] = st["created_at"]
 
     # First invoice pass across all 5 avenues

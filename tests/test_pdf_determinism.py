@@ -37,6 +37,7 @@ _SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 
 class FakeHandler:
     def __init__(self) -> None:
+        self.headers: dict[str, str] = {"X-Tenant-Id": "internal"}
         self.status_code: int | None = None
         self.payload: dict[str, Any] = {}
 
@@ -53,6 +54,7 @@ def _seed_matter(
     isolated: bool = True,
 ) -> dict[str, Any]:
     created = db.create_matter(
+        "internal",
         mid,
         entity=entity,
         isolated=isolated,
@@ -60,6 +62,7 @@ def _seed_matter(
         intake_summary="Deterministic Typst build metadata verification.",
     )
     db.update_state(
+        "internal",
         {
             "matter_id": mid,
             "revision": rev,
@@ -70,7 +73,7 @@ def _seed_matter(
         },
         allow_quote_approval=True,
     )
-    mdir = tmp_path / "data" / mid
+    mdir = tmp_path / "data" / "tenants" / "internal" / mid
     mdir.mkdir(parents=True, exist_ok=True)
     (mdir / f"{mid}_Spec_{rev}.md").write_text(
         f"# {entity} Build Spec\n\n## Overview\nDeterministic build fixture.\n",
@@ -126,10 +129,11 @@ def test_stage02c_preserves_created_at_excludes_sidecar_from_manifest_and_writes
     assert h1.payload["compiled_at"] == "2026-12-25T10:00:00Z"
     assert _SHA256_HEX_RE.fullmatch(h1.payload["pdf_sha256"])
 
-    typ_path = tmp_path / "data" / f"{mid}_Deliverable_{rev}.typ"
-    pdf_path = tmp_path / "data" / f"{mid}_Deliverable_{rev}.pdf"
-    meta_path = tmp_path / "data" / f"{mid}_Deliverable_{rev}.meta.json"
-    copied_meta_path = tmp_path / "data" / mid / f"{mid}_Deliverable_{rev}.meta.json"
+    tdir = tmp_path / "data" / "tenants" / "internal"
+    typ_path = tdir / f"{mid}_Deliverable_{rev}.typ"
+    pdf_path = tdir / f"{mid}_Deliverable_{rev}.pdf"
+    meta_path = tdir / f"{mid}_Deliverable_{rev}.meta.json"
+    copied_meta_path = tdir / mid / f"{mid}_Deliverable_{rev}.meta.json"
     typ_src_1 = typ_path.read_text(encoding="utf-8")
     assert f'timestamp: "{expected_iso}"' in typ_src_1
     assert f"{mid}_Deliverable_{rev}.typ" not in typ_src_1
@@ -215,8 +219,9 @@ def test_stage03m2_preserves_created_at_writes_sidecar_and_excludes_meta_from_gm
     assert h1.payload["draft"]["attachment"] == f"INV-{mid}_{rev}.pdf"
     assert _SHA256_HEX_RE.fullmatch(h1.payload["pdf_sha256"])
 
-    typ_path = tmp_path / "data" / f"INV-{mid}_{rev}.typ"
-    meta_path = tmp_path / "data" / f"INV-{mid}_{rev}.meta.json"
+    tdir = tmp_path / "data" / "tenants" / "internal"
+    typ_path = tdir / f"INV-{mid}_{rev}.typ"
+    meta_path = tdir / f"INV-{mid}_{rev}.meta.json"
     typ_src_1 = typ_path.read_text(encoding="utf-8")
     assert f'timestamp: "{expected_iso}"' in typ_src_1
     typ_body = "\n".join(typ_src_1.splitlines()[1:])

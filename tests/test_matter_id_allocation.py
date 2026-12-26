@@ -36,9 +36,10 @@ def _setup_temp_db(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
 
 
 class _FakeHandler:
-    def __init__(self, nickname_fn: Any = None) -> None:
+    def __init__(self, nickname_fn: Any = None, tenant_id: str = "internal") -> None:
         self.status_code: int | None = None
         self.payload: dict[str, Any] | None = None
+        self.headers: dict[str, str] = {"X-Tenant-Id": tenant_id}
         self._nickname_fn = nickname_fn
 
     def _generate_nickname(self, content: str) -> tuple[str, str]:
@@ -57,7 +58,7 @@ def _http_post_json(base_url: str, path: str, body: dict[str, Any]) -> tuple[int
         f"{base_url}{path}",
         data=data,
         method="POST",
-        headers={"Content-Type": "application/json"},
+        headers={"Content-Type": "application/json", "X-Tenant-Id": "internal"},
     )
     try:
         with urllib.request.urlopen(req, timeout=10) as resp:
@@ -76,7 +77,7 @@ def test_concurrent_post_matters_allocate_unique_monotonic_ids(
     fixed_ts = "2026-12-26T12:00:00Z"
     monkeypatch.setattr(db, "utc_now", lambda: fixed_ts)
     db.upsert_subscription(
-        tenant_id="default",
+        tenant_id="internal",
         plan_id="fieldit_pro",
         status="active",
         seat_count=5,
@@ -126,7 +127,7 @@ def test_concurrent_post_matters_allocate_unique_monotonic_ids(
     assert sorted(ids) == [f"MAT-20261226-{i:03d}" for i in range(1, worker_count + 1)]
 
     # Verify every distinct payload was persisted intact under its own matter_id
-    persisted = {m["matter_id"]: m for m in db.list_matters(archived="all")}
+    persisted = {m["matter_id"]: m for m in db.list_matters("internal", archived="all")}
     for idx, (_, payload) in enumerate(results):
         mid = payload["matter_id"]
         assert payload["entity"] == entities[idx]
@@ -149,7 +150,7 @@ def test_concurrent_db_create_matter_direct_calls_are_atomic(
 
     def create_one(idx: int) -> dict[str, Any]:
         barrier.wait()
-        return db.create_matter(None, entity="SpatialOps", nickname=f"Direct-{idx}")
+        return db.create_matter("internal", None, entity="SpatialOps", nickname=f"Direct-{idx}")
 
     with ThreadPoolExecutor(max_workers=worker_count) as pool:
         states = list(pool.map(create_one, range(worker_count)))
@@ -178,7 +179,7 @@ def test_creation_after_deleting_latest_matter_does_not_reuse_id(
     assert h2.payload["matter_id"] == "MAT-20261226-002"
 
     # Delete the latest matter
-    db.delete_matter("MAT-20261226-002")
+    db.delete_matter("internal", "MAT-20261226-002")
 
     # Next creation must allocate -003 rather than reusing -002
     h3 = _FakeHandler()
@@ -209,8 +210,8 @@ def test_duplicate_explicit_matter_id_returns_409_without_mutating_existing(
         },
     )
     assert h1.status_code == 201
-    before_state = db.get_state(mid)
-    before_events = db.list_events(mid)
+    before_state = db.get_state("internal", mid)
+    before_events = db.list_events("internal", mid)
 
     # Duplicate POST /api/matters must return 409 Conflict and leave existing row & events untouched
     h2 = _FakeHandler()
@@ -227,8 +228,8 @@ def test_duplicate_explicit_matter_id_returns_409_without_mutating_existing(
     assert h2.status_code == 409
     assert h2.payload == {"error": "matter_already_exists", "matter_id": mid}
 
-    after_state = db.get_state(mid)
-    after_events = db.list_events(mid)
+    after_state = db.get_state("internal", mid)
+    after_events = db.list_events("internal", mid)
     assert after_state["entity"] == "SLCreations"
     assert after_state["nickname"] == "Client A"
     assert after_state["intake_summary"] == "Original summary A"
@@ -238,13 +239,13 @@ def test_duplicate_explicit_matter_id_returns_409_without_mutating_existing(
 
     # Direct db.create_matter() also raises FileExistsError without mutating rows or events
     with pytest.raises(FileExistsError, match="matter_already_exists"):
-        db.create_matter(mid, entity="FieldIT", nickname="Client C")
-    assert db.list_events(mid) == before_events
+        db.create_matter("internal", mid, entity="FieldIT", nickname="Client C")
+    assert db.list_events("internal", mid) == before_events
 
     # Direct db.seed_matter() raises sqlite3.IntegrityError
     with db.get_conn() as conn:
         with pytest.raises(sqlite3.IntegrityError):
-            db.seed_matter(conn, mid, "FieldIT", True, db.utc_now(), nickname="Client D")
+            db.seed_matter(conn, "internal", mid, "FieldIT", True, db.utc_now(), nickname="Client D")
 
 
 @pytest.mark.parametrize(
@@ -268,11 +269,11 @@ def test_invalid_matter_id_rejected_in_db_layer(
     _setup_temp_db(monkeypatch, tmp_path)
 
     with pytest.raises(ValueError, match="invalid_matter_id"):
-        db.create_matter(bad_mid)
+        db.create_matter("internal", bad_mid)
 
     with db.get_conn() as conn:
         with pytest.raises(ValueError, match="invalid_matter_id"):
-            db.seed_matter(conn, bad_mid, "SpatialOps", True, db.utc_now())
+            db.seed_matter(conn, "internal", bad_mid, "SpatialOps", True, db.utc_now())
 
 
 def test_explicit_matter_id_advances_sequence_without_regressing(
@@ -282,10 +283,10 @@ def test_explicit_matter_id_advances_sequence_without_regressing(
     _setup_temp_db(monkeypatch, tmp_path)
     monkeypatch.setattr(db, "utc_now", lambda: "2026-12-26T16:00:00Z")
 
-    db.create_matter("MAT-20261226-010", entity="SpatialOps", nickname="Ten")
-    db.create_matter("MAT-20261226-005", entity="SpatialOps", nickname="Five")
+    db.create_matter("internal", "MAT-20261226-010", entity="SpatialOps", nickname="Ten")
+    db.create_matter("internal", "MAT-20261226-005", entity="SpatialOps", nickname="Five")
 
-    auto_state = db.create_matter(None, entity="SpatialOps", nickname="Next")
+    auto_state = db.create_matter("internal", None, entity="SpatialOps", nickname="Next")
     assert auto_state["matter_id"] == "MAT-20261226-011"
 
 
@@ -296,10 +297,10 @@ def test_daily_sequence_exhaustion_returns_409_conflict(
     _setup_temp_db(monkeypatch, tmp_path)
     monkeypatch.setattr(db, "utc_now", lambda: "2026-12-26T18:00:00Z")
 
-    db.create_matter("MAT-20261226-999", entity="SpatialOps", nickname="MaxSeq")
+    db.create_matter("internal", "MAT-20261226-999", entity="SpatialOps", nickname="MaxSeq")
 
     with pytest.raises(OverflowError, match="matter_sequence_exhausted"):
-        db.create_matter(None, entity="SpatialOps")
+        db.create_matter("internal", None, entity="SpatialOps")
 
     handler = _FakeHandler()
     routes_stage01.handle_post_stage01(handler, "/api/matters", {"entity": "SpatialOps", "nickname": "Overflow"})

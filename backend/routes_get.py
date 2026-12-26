@@ -68,28 +68,13 @@ def _format_content_disposition(disposition: str, filename: str, fallback: str =
     return f'{disp}; filename="{safe_name}"'
 
 
-def _load_authorized_state(
-    self: Any, matter_id: str | None, *, send_body: bool = True
-) -> dict[str, Any] | None:
-    """Fetch matter state while enforcing tenant_id ownership and allowed_avenues."""
-    if matter_id is not None:
-        existing = db.get_matter(matter_id)
-        if existing is not None and not auth.authorize_matter(self, existing, send_body=send_body):
-            return None
-    tid = auth.scoped_tenant_id(self)
+def _resolve_tenant_or_400(self: Any, qs: dict[str, list[str]], send_body: bool = True) -> str | None:
     try:
-        with STATE_LOCK:
-            state = db.get_state(matter_id, tenant_id=tid)
-    except LookupError:
-        self._send_json(
-            404,
-            {"error": "matter_not_found", "matter_id": matter_id or ""},
-            send_body=send_body,
-        )
+        return db.resolve_request_tenant_id(self, query=qs)
+    except ValueError as exc:
+        err_code = str(exc).split(":", 1)[0]
+        self._send_json(400, {"error": err_code, "message": str(exc)}, send_body=send_body)
         return None
-    if not auth.authorize_matter(self, state, send_body=send_body):
-        return None
-    return state
 
 
 def handle_get(self: Any, send_body: bool = True) -> None:
@@ -182,14 +167,37 @@ def handle_get(self: Any, send_body: bool = True) -> None:
             self.wfile.write(raw)
         return
 
+    if path == "/api/rsi/status":
+        if not db.require_admin(self, send_body=send_body):
+            return
+        with STATE_LOCK:
+            status = rsi.get_rsi_status()
+        self._send_json(200, status, send_body=send_body)
+        return
+
     if path == "/api/esp32/hud":
         if not db.require_admin(self, send_body=send_body):
             return
+        has_explicit_tid = bool(
+            getattr(self, "tenant_id", None)
+            or (getattr(self, "headers", None) is not None and (self.headers.get("X-Tenant-Id") or self.headers.get("X-Tenant-ID")))
+            or (qs.get("tenant_id") and str(qs["tenant_id"][0] or "").strip())
+        )
+        if has_explicit_tid:
+            tenant_id = _resolve_tenant_or_400(self, qs, send_body=send_body)
+            if tenant_id is None:
+                return
+        else:
+            tenant_id = db.INTERNAL_TENANT_ID
         try:
             with STATE_LOCK:
-                state = db.get_state(matter_id)
+                state = db.get_state(tenant_id, matter_id)
         except LookupError:
-            self._send_json(404, {"error": "matter_not_found", "matter_id": matter_id}, send_body=send_body)
+            self._send_json(
+                404,
+                {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": matter_id},
+                send_body=send_body,
+            )
             return
         status = rsi.get_rsi_summary()
         gates = state.get("gates") or {}
@@ -198,6 +206,7 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         self._send_json(
             200,
             {
+                "tid": tenant_id,
                 "empty": is_empty,
                 "mid": mid or "",
                 "nick": (state.get("nickname") or mid) if mid else "NO ACTIVE MATTER",
@@ -218,6 +227,9 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         return
 
     if path == "/api/events":
+        tenant_id = _resolve_tenant_or_400(self, qs, send_body=send_body)
+        if tenant_id is None:
+            return
         lim = int(qs.get("limit", ["200"])[0] or "200")
         fmt = (qs.get("format", ["json"])[0] or "json").lower()
         principal = db.get_handler_principal(self)
@@ -226,18 +238,18 @@ def handle_get(self: Any, send_body: bool = True) -> None:
             if not ok_access:
                 return
             with STATE_LOCK:
-                events = db.list_events(matter_id=scoped_mid, limit=lim)
+                events = db.list_events(tenant_id, matter_id=scoped_mid, limit=lim)
         elif not principal.is_admin():
             with STATE_LOCK:
                 events = db.list_events(
+                    tenant_id,
                     matter_id=None,
                     limit=lim,
-                    tenant_id=principal.tenant_id,
                     allowed_avenues=principal.allowed_avenues,
                 )
         else:
             with STATE_LOCK:
-                events = db.list_events(matter_id=None, limit=lim)
+                events = db.list_events(tenant_id, matter_id=None, limit=lim)
         if fmt == "jsonl":
             redacted_events = health_diagnostics.redact_diagnostics_payload(events)
             raw = "\n".join(json.dumps(e) for e in redacted_events).encode("utf-8") + (b"\n" if redacted_events else b"")
@@ -251,10 +263,14 @@ def handle_get(self: Any, send_body: bool = True) -> None:
             if send_body:
                 self.wfile.write(raw)
             return
-        self._send_json(200, {"count": len(events), "events": events}, send_body=send_body)
+        self._send_json(200, {"tenant_id": tenant_id, "count": len(events), "events": events}, send_body=send_body)
         return
 
     if path == "/api/matters":
+        tenant_id = _resolve_tenant_or_400(self, qs, send_body=send_body)
+        if tenant_id is None:
+            return
+
         def _qs_first(name: str) -> str | None:
             vals = qs.get(name)
             return vals[0] if vals else None
@@ -268,6 +284,7 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         try:
             with STATE_LOCK:
                 result = db.query_matters(
+                    tenant_id,
                     q=_qs_first("q"),
                     entity=req_entity,
                     stage=_qs_first("stage"),
@@ -276,7 +293,6 @@ def handle_get(self: Any, send_body: bool = True) -> None:
                     sort=_qs_first("sort"),
                     limit=_qs_first("limit"),
                     offset=_qs_first("offset"),
-                    tenant_id=None if principal.is_admin() else principal.tenant_id,
                     allowed_avenues=None if principal.is_admin() else principal.allowed_avenues,
                 )
         except ValueError as exc:
@@ -301,31 +317,46 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         return
 
     if path == "/api/state":
+        tenant_id = _resolve_tenant_or_400(self, qs, send_body=send_body)
+        if tenant_id is None:
+            return
         ok_access, scoped_mid = db.check_matter_access(self, matter_id, send_body=send_body)
         if not ok_access:
             return
         try:
             with STATE_LOCK:
-                state = db.get_state(scoped_mid)
+                state = db.get_state(tenant_id, scoped_mid)
         except LookupError:
-            self._send_json(404, {"error": "matter_not_found", "matter_id": scoped_mid}, send_body=send_body)
+            self._send_json(
+                404,
+                {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": scoped_mid},
+                send_body=send_body,
+            )
             return
         self._send_json(200, state, send_body=send_body)
         return
 
     if path == "/api/stage03m1/quote":
+        tenant_id = _resolve_tenant_or_400(self, qs, send_body=send_body)
+        if tenant_id is None:
+            return
         ok_access, scoped_mid = db.check_matter_access(self, matter_id, send_body=send_body)
         if not ok_access:
             return
         try:
             with STATE_LOCK:
-                state = db.get_state(scoped_mid)
+                state = db.get_state(tenant_id, scoped_mid)
         except LookupError:
-            self._send_json(404, {"error": "matter_not_found", "matter_id": scoped_mid}, send_body=send_body)
+            self._send_json(
+                404,
+                {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": scoped_mid},
+                send_body=send_body,
+            )
             return
         self._send_json(
             200,
             {
+                "tenant_id": tenant_id,
                 "matter_id": state["matter_id"],
                 "entity": state["entity"],
                 "pricing_tier": state["pricing_tier"],
@@ -393,16 +424,22 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         }
         self._send_json(200, safe_payload, send_body=send_body)
         return
-
     if path == "/api/stage02/files":
+        tenant_id = _resolve_tenant_or_400(self, qs, send_body=send_body)
+        if tenant_id is None:
+            return
         ok_access, scoped_mid = db.check_matter_access(self, matter_id, send_body=send_body)
         if not ok_access:
             return
         try:
             with STATE_LOCK:
-                state = db.get_state(scoped_mid)
+                state = db.get_state(tenant_id, scoped_mid)
         except LookupError:
-            self._send_json(404, {"error": "matter_not_found", "matter_id": scoped_mid}, send_body=send_body)
+            self._send_json(
+                404,
+                {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": scoped_mid},
+                send_body=send_body,
+            )
             return
         if not state.get("matter_id"):
             self._send_json(
@@ -422,34 +459,41 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         except ValueError:
             self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))}, send_body=send_body)
             return
-        prefix = doc_helpers.matter_prefix(mid)
+        prefix = doc_helpers.matter_prefix(mid, tenant_id=tenant_id)
         self._send_json(
             200,
             {
                 "empty": False,
-                "tenant_id": db.get_current_tenant_id(),
+                "tenant_id": tenant_id,
                 "matter_id": mid,
                 "host_folder": (
                     f"s3://{doc_helpers.s3_bucket()}/{prefix}"
                     if doc_helpers.is_s3_enabled()
-                    else f"data/{safe_slug(mid)}"
+                    else f"data/tenants/{tenant_id}/{safe_slug(mid)}"
                 ),
                 "storage_prefix": prefix,
-                "files": doc_helpers.list_matter_objects(mid),
+                "files": doc_helpers.list_matter_objects(mid, tenant_id=tenant_id),
             },
             send_body=send_body,
         )
         return
 
     if path == "/api/stage02/file":
+        tenant_id = _resolve_tenant_or_400(self, qs, send_body=send_body)
+        if tenant_id is None:
+            return
         ok_access, scoped_mid = db.check_matter_access(self, matter_id, send_body=send_body)
         if not ok_access:
             return
         try:
             with STATE_LOCK:
-                state = db.get_state(scoped_mid)
+                state = db.get_state(tenant_id, scoped_mid)
         except LookupError:
-            self._send_json(404, {"error": "matter_not_found", "matter_id": scoped_mid}, send_body=send_body)
+            self._send_json(
+                404,
+                {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": scoped_mid},
+                send_body=send_body,
+            )
             return
         if not state.get("matter_id"):
             self._send_json(404, {"error": "no_active_matter"}, send_body=send_body)
@@ -476,7 +520,7 @@ def handle_get(self: Any, send_body: bool = True) -> None:
             self._send_json(403, {"error": "forbidden_file_type", "name": req_name}, send_body=send_body)
             return
         try:
-            raw = doc_helpers.get_matter_bytes(mid, req_name)
+            raw = doc_helpers.get_matter_bytes(mid, req_name, tenant_id=tenant_id)
         except ValueError:
             raw = None
         if raw is None:
@@ -517,14 +561,17 @@ def handle_get(self: Any, send_body: bool = True) -> None:
 
     if path == "/api/stage05/bundle":
         import zipfile
+        tenant_id = _resolve_tenant_or_400(self, qs, send_body=send_body)
+        if tenant_id is None:
+            return
         ok_access, scoped_mid = db.check_matter_access(self, matter_id, send_body=send_body)
         if not ok_access:
             return
         try:
             with STATE_LOCK:
-                state = db.get_state(scoped_mid)
+                state = db.get_state(tenant_id, scoped_mid)
                 if not state.get("matter_id"):
-                    self._send_json(404, {"error": "no_active_matter"}, send_body=send_body)
+                    self._send_json(404, {"error": "no_active_matter", "tenant_id": tenant_id}, send_body=send_body)
                     return
                 try:
                     mid = validate_matter_id(state["matter_id"])
@@ -538,19 +585,23 @@ def handle_get(self: Any, send_body: bool = True) -> None:
                     self._send_json(guard_code, guard_err, send_body=send_body)
                     return
         except LookupError:
-            self._send_json(404, {"error": "matter_not_found", "matter_id": scoped_mid}, send_body=send_body)
+            self._send_json(
+                404,
+                {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": scoped_mid},
+                send_body=send_body,
+            )
             return
         slug = safe_slug(mid)
         rev = str(state.get("revision") or "v1.1")
         buf = io.BytesIO()
         included = []
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-            for item in doc_helpers.list_matter_objects(mid):
+            for item in doc_helpers.list_matter_objects(mid, tenant_id=tenant_id):
                 fname = str(item.get("name") or "")
                 if not fname or is_blocked_db_file(fname):
                     continue
                 try:
-                    data = doc_helpers.get_matter_bytes(mid, fname)
+                    data = doc_helpers.get_matter_bytes(mid, fname, tenant_id=tenant_id)
                 except ValueError:
                     continue
                 if data is None:
@@ -562,7 +613,7 @@ def handle_get(self: Any, send_body: bool = True) -> None:
                 "release_bundle_manifest.json",
                 json.dumps(
                     {
-                        "tenant_id": db.get_current_tenant_id(),
+                        "tenant_id": tenant_id,
                         "matter_id": mid,
                         "nickname": state.get("nickname", ""),
                         "revision": rev,

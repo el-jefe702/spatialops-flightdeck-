@@ -27,6 +27,7 @@ import urllib.request
 from typing import Any
 
 BASE_URL = os.environ.get("FLIGHTDECK_URL", "http://127.0.0.1:8726").rstrip("/")
+DEFAULT_TENANT_ID = os.environ.get("FLIGHTDECK_TENANT_ID", "").strip()
 TENANT_API_KEY = (
     os.environ.get("FLIGHTDECK_TENANT_API_KEY", "").strip()
     or os.environ.get("FLIGHTDECK_BEARER_TOKEN", "").strip()
@@ -38,6 +39,13 @@ OIDC_CLIENT_ID = os.environ.get("OIDC_CLIENT_ID", "").strip()
 OIDC_CLIENT_SECRET = os.environ.get("OIDC_CLIENT_SECRET", "").strip()
 OIDC_AUDIENCE = os.environ.get("OIDC_AUDIENCE", "").strip()
 OIDC_SCOPE = os.environ.get("OIDC_SCOPE", "").strip()
+
+_TENANT_PROP = {
+    "tenant_id": {
+        "type": "string",
+        "description": "Tenant partition slug (required unless FLIGHTDECK_TENANT_ID env var is set)",
+    }
+}
 
 _TOKEN_CACHE_LOCK = threading.Lock()
 _TOKEN_CACHE: dict[str, Any] = {"access_token": "", "expires_at": 0.0, "cache_key": ""}
@@ -125,8 +133,8 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "flightdeck_list_matters",
-        "description": "List all matters in SpatialOps Flight Deck (SQLite WAL).",
-        "inputSchema": {"type": "object", "properties": {}},
+        "description": "List all matters in SpatialOps Flight Deck (SQLite WAL) for a tenant.",
+        "inputSchema": {"type": "object", "properties": {**_TENANT_PROP}},
     },
     {
         "name": "flightdeck_create_matter",
@@ -134,6 +142,7 @@ TOOLS: list[dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
+                **_TENANT_PROP,
                 "matter_id": {"type": "string", "description": "Optional custom ID (e.g. MAT-20261218-002)"},
                 "entity": {"type": "string", "enum": ["SpatialOps", "SLCreations", "Defiant Fungi", "FieldIT", "FieldIT-WhiteLabel"]},
                 "isolated": {"type": "boolean", "description": "True for [CLIENT-ISOLATED] (blocks 768-D Qdrant RAG)"},
@@ -146,6 +155,7 @@ TOOLS: list[dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
+                **_TENANT_PROP,
                 "matter_id": {"type": "string"},
                 "source": {"type": "string", "default": "mcp"},
                 "idempotency_key": {"type": "string"},
@@ -158,7 +168,7 @@ TOOLS: list[dict[str, Any]] = [
         "description": "Get full pipeline state, stage gates, triage items, and events for a matter.",
         "inputSchema": {
             "type": "object",
-            "properties": {"matter_id": {"type": "string"}},
+            "properties": {**_TENANT_PROP, "matter_id": {"type": "string"}},
         },
     },
     {
@@ -167,6 +177,7 @@ TOOLS: list[dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
+                **_TENANT_PROP,
                 "matter_id": {"type": "string"},
                 "selectedStage": {"type": "string"},
                 "gates": {"type": "object"},
@@ -180,7 +191,7 @@ TOOLS: list[dict[str, Any]] = [
         "description": "Run Stage 02c Pre-Compile QA scan and compile deliverable PDF via Typst 0.15.1.",
         "inputSchema": {
             "type": "object",
-            "properties": {"matter_id": {"type": "string"}},
+            "properties": {**_TENANT_PROP, "matter_id": {"type": "string"}},
         },
     },
     {
@@ -189,6 +200,7 @@ TOOLS: list[dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
+                **_TENANT_PROP,
                 "matter_id": {"type": "string"},
                 "pricing_tier": {"type": "string"},
                 "quote_usd": {"type": "number"},
@@ -200,7 +212,7 @@ TOOLS: list[dict[str, Any]] = [
         "description": "Run Stage 04: commit Drive Catalog manifest and enforce Qdrant 768-D [CLIENT-ISOLATED] firewall.",
         "inputSchema": {
             "type": "object",
-            "properties": {"matter_id": {"type": "string"}},
+            "properties": {**_TENANT_PROP, "matter_id": {"type": "string"}},
         },
     },
     {
@@ -230,10 +242,12 @@ def _http(
     path: str,
     body: dict[str, Any] | None = None,
     extra_headers: dict[str, str] | None = None,
+    tenant_id: str | None = None,
 ) -> dict[str, Any]:
     base_url = (os.environ.get("FLIGHTDECK_URL", "") or BASE_URL).rstrip("/")
     cf_id = (os.environ.get("CF_ACCESS_CLIENT_ID", "") or CF_ID).strip()
     cf_secret = (os.environ.get("CF_ACCESS_CLIENT_SECRET", "") or CF_SECRET).strip()
+    resolved_tenant = (tenant_id or "").strip() or os.environ.get("FLIGHTDECK_TENANT_ID", "").strip() or DEFAULT_TENANT_ID
     data = json.dumps(body).encode("utf-8") if body is not None else None
 
     for attempt in range(2):
@@ -241,6 +255,8 @@ def _http(
             "Content-Type": "application/json",
             "User-Agent": "SpatialOpsFlightDeck-MCP/1.0",
         }
+        if resolved_tenant:
+            headers["X-Tenant-Id"] = resolved_tenant
         if cf_id and cf_secret:
             headers["CF-Access-Client-Id"] = cf_id
             headers["CF-Access-Client-Secret"] = cf_secret
@@ -272,26 +288,27 @@ def _http(
 def call_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
     if name == "flightdeck_whoami":
         return _http("GET", "/api/auth/whoami")
+    tenant_id = str(args.get("tenant_id") or "").strip() or os.environ.get("FLIGHTDECK_TENANT_ID", "").strip() or DEFAULT_TENANT_ID
     if name == "flightdeck_list_matters":
-        return _http("GET", "/api/matters")
+        return _http("GET", "/api/matters", tenant_id=tenant_id)
     if name == "flightdeck_create_matter":
-        return _http("POST", "/api/matters", args)
+        return _http("POST", "/api/matters", args, tenant_id=tenant_id)
     if name == "flightdeck_submit_intake":
         hdrs = {"Idempotency-Key": args["idempotency_key"]} if args.get("idempotency_key") else None
-        return _http("POST", "/api/webhook/intake", args, extra_headers=hdrs)
+        return _http("POST", "/api/webhook/intake", args, extra_headers=hdrs, tenant_id=tenant_id)
     if name == "flightdeck_get_state":
         q = f"?matter_id={urllib.parse.quote(args['matter_id'])}" if args.get("matter_id") else ""
-        return _http("GET", f"/api/state{q}")
+        return _http("GET", f"/api/state{q}", tenant_id=tenant_id)
     if name == "flightdeck_advance_gate":
-        return _http("POST", "/api/state", args)
+        return _http("POST", "/api/state", args, tenant_id=tenant_id)
     if name == "flightdeck_compile_02c":
-        return _http("POST", "/api/stage02c/compile", args)
+        return _http("POST", "/api/stage02c/compile", args, tenant_id=tenant_id)
     if name == "flightdeck_stage_invoice":
-        return _http("POST", "/api/stage03m2/invoice", args)
+        return _http("POST", "/api/stage03m2/invoice", args, tenant_id=tenant_id)
     if name == "flightdeck_commit_catalog":
-        return _http("POST", "/api/stage04/commit", args)
+        return _http("POST", "/api/stage04/commit", args, tenant_id=tenant_id)
     if name == "flightdeck_run_rsi":
-        return _http("POST", "/api/rsi/run", args)
+        return _http("POST", "/api/rsi/run", args, tenant_id=tenant_id)
     return {"error": f"Unknown tool: {name}"}
 
 

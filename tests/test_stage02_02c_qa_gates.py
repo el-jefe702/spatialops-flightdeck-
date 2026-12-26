@@ -24,6 +24,7 @@ import routes_stage02c_04  # noqa: E402
 
 class _FakeHandler:
     def __init__(self) -> None:
+        self.headers: dict[str, str] = {"X-Tenant-Id": "internal"}
         self.status_code = 0
         self.payload: dict[str, Any] = {}
 
@@ -61,13 +62,18 @@ def test_stage02c_blocks_enclosure_box_on_non_box_matter_persists_hold_and_write
     data_dir = _setup_db(monkeypatch, tmp_path)
     mid = "MAT-20261226-001"
     db.create_matter(
+        "internal",
         mid,
         entity="SpatialOps",
         nickname="P-35 Mustang Balsa Glider",
         intake_summary="Custom laser-cut balsa aircraft wing and fuselage",
     )
-    db.update_state({"matter_id": mid, "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED"}}, allow_quote_approval=True)
-    mdir = Path(doc_helpers.matter_dir(mid))
+    db.update_state(
+        "internal",
+        {"matter_id": mid, "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED"}},
+        allow_quote_approval=True,
+    )
+    mdir = Path(doc_helpers.matter_dir("internal", mid))
     cad_router.render_sandboxed_scad(
         "enclosure_box",
         "spatialops",
@@ -84,11 +90,11 @@ def test_stage02c_blocks_enclosure_box_on_non_box_matter_persists_hold_and_write
     assert any("CAD_TEMPLATE_MISMATCH" in issue for issue in h.payload["issues"])
 
     # Blocked run must not write any .typ file to disk
-    typ_file = data_dir / f"{mid}_Deliverable_v1.1.typ"
+    typ_file = data_dir / "tenants" / "internal" / f"{mid}_Deliverable_v1.1.typ"
     assert not typ_file.exists()
 
     # Matter state must persist gates["02c"] = "HOLD" and record an audit event
-    state = db.get_state(mid)
+    state = db.get_state("internal", mid)
     assert state["gates"]["02c"] == "HOLD"
     assert any("Stage 02c HOLD" in ev["msg"] for ev in state["events"])
 
@@ -102,12 +108,14 @@ def test_stage02c_validates_locked_archetype_and_entity_tags(
     # Case 1: locked cad_archetype mismatch (angled_console locked, enclosure_box on disk)
     mid = "MAT-20261226-002"
     db.create_matter(
+        "internal",
         mid,
         entity="SpatialOps",
         nickname="Telemetry Console",
         intake_summary="Sloped desktop console for telemetry",
     )
     db.update_state(
+        "internal",
         {
             "matter_id": mid,
             "cad_archetype": "angled_console",
@@ -115,7 +123,7 @@ def test_stage02c_validates_locked_archetype_and_entity_tags(
         },
         allow_quote_approval=True,
     )
-    mdir = Path(doc_helpers.matter_dir(mid))
+    mdir = Path(doc_helpers.matter_dir("internal", mid))
     cad_router.render_sandboxed_scad("enclosure_box", "spatialops", {}, job_dir=str(mdir))
 
     h_mismatch = _FakeHandler()
@@ -126,7 +134,7 @@ def test_stage02c_validates_locked_archetype_and_entity_tags(
     # Case 2: cross-brand archetype (bas_relief_frame is slcreations-only, rejected on SpatialOps)
     (mdir / "enclosure_box.scad").unlink()
     cad_router.render_sandboxed_scad("bas_relief_frame", "slcreations", {}, job_dir=str(mdir))
-    db.update_state({"matter_id": mid, "cad_archetype": ""})
+    db.update_state("internal", {"matter_id": mid, "cad_archetype": ""})
     h_cross = _FakeHandler()
     routes_stage02c_04.handle_post_stage02c_04(h_cross, "/api/stage02c/compile", {"matter_id": mid})
     assert h_cross.status_code == 422
@@ -134,7 +142,7 @@ def test_stage02c_validates_locked_archetype_and_entity_tags(
 
     # Case 3: matching entity-allowed archetype passes
     (mdir / "bas_relief_frame.scad").unlink()
-    db.update_state({"matter_id": mid, "cad_archetype": "angled_console"})
+    db.update_state("internal", {"matter_id": mid, "cad_archetype": "angled_console"})
     cad_router.render_sandboxed_scad("angled_console", "spatialops", {}, job_dir=str(mdir))
     h_ok = _FakeHandler()
     routes_stage02c_04.handle_post_stage02c_04(h_ok, "/api/stage02c/compile", {"matter_id": mid})
@@ -148,12 +156,13 @@ def test_stage02_generate_rejects_unmatched_brief_persists_archetype_and_preserv
     _setup_db(monkeypatch, tmp_path)
     mid = "MAT-20261226-003"
     db.create_matter(
+        "internal",
         mid,
         entity="SpatialOps",
         nickname="Balsa Mustang Flyer",
         intake_summary="Custom lightweight balsa aircraft prototype",
     )
-    db.update_state({"matter_id": mid, "gates": {"03-m1": "APPROVED"}}, allow_quote_approval=True)
+    db.update_state("internal", {"matter_id": mid, "gates": {"03-m1": "APPROVED"}}, allow_quote_approval=True)
 
     # Omitted cad_archetype with no matching entity-allowed keyword -> 400 CAD_ROUTER_REJECTED
     h_bad = _FakeHandler()
@@ -170,7 +179,7 @@ def test_stage02_generate_rejects_unmatched_brief_persists_archetype_and_preserv
     )
     assert h_none.status_code == 200
     assert h_none.payload["cad_archetype"] == "none"
-    assert db.get_state(mid)["cad_archetype"] == "none"
+    assert db.get_state("internal", mid)["cad_archetype"] == "none"
 
     # Valid explicit archetype succeeds and persists cad_archetype in matter state
     h_ok = _FakeHandler()
@@ -181,7 +190,7 @@ def test_stage02_generate_rejects_unmatched_brief_persists_archetype_and_preserv
     )
     assert h_ok.status_code == 200
     assert h_ok.payload["cad_archetype"] == "angled_console"
-    assert db.get_state(mid)["cad_archetype"] == "angled_console"
+    assert db.get_state("internal", mid)["cad_archetype"] == "angled_console"
 
 
 def test_stage02_revise_enforces_validate_and_resolve_on_existing_and_fresh_paths(
@@ -192,12 +201,13 @@ def test_stage02_revise_enforces_validate_and_resolve_on_existing_and_fresh_path
     # Fresh-render path (no prior .scad): unmatched brief without cad_archetype -> 400
     mid_fresh = "MAT-20261226-004"
     db.create_matter(
+        "internal",
         mid_fresh,
         entity="SpatialOps",
         nickname="Custom Aircraft Rib",
         intake_summary="Balsa glider airfoil rib set",
     )
-    db.update_state({"matter_id": mid_fresh, "gates": {"03-m1": "APPROVED"}}, allow_quote_approval=True)
+    db.update_state("internal", {"matter_id": mid_fresh, "gates": {"03-m1": "APPROVED"}}, allow_quote_approval=True)
     h_fresh_missing = _FakeHandler()
     routes_stage02.handle_post_stage02(
         h_fresh_missing,
@@ -235,12 +245,13 @@ def test_stage02_revise_enforces_validate_and_resolve_on_existing_and_fresh_path
     # Existing-.scad path: generate valid enclosure_box, then test invalid/valid revisions
     mid_existing = "MAT-20261226-005"
     db.create_matter(
+        "internal",
         mid_existing,
         entity="SpatialOps",
         nickname="Field Box",
         intake_summary="Waterproof enclosure box",
     )
-    db.update_state({"matter_id": mid_existing, "gates": {"03-m1": "APPROVED"}}, allow_quote_approval=True)
+    db.update_state("internal", {"matter_id": mid_existing, "gates": {"03-m1": "APPROVED"}}, allow_quote_approval=True)
     h_gen = _FakeHandler()
     routes_stage02.handle_post_stage02(
         h_gen,
@@ -312,9 +323,13 @@ def test_stage02c_reference_photo_magic_bytes(
     data_dir = _setup_db(monkeypatch, tmp_path)
     _mock_typst(monkeypatch)
     mid = "MAT-20261226-006"
-    db.create_matter(mid, entity="SpatialOps", nickname="Photo Magic Test")
-    db.update_state({"matter_id": mid, "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED"}}, allow_quote_approval=True)
-    mdir = Path(doc_helpers.matter_dir(mid))
+    db.create_matter("internal", mid, entity="SpatialOps", nickname="Photo Magic Test")
+    db.update_state(
+        "internal",
+        {"matter_id": mid, "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED"}},
+        allow_quote_approval=True,
+    )
+    mdir = Path(doc_helpers.matter_dir("internal", mid))
     (mdir / filename).write_bytes(payload_bytes)
 
     h = _FakeHandler()
@@ -323,7 +338,7 @@ def test_stage02c_reference_photo_magic_bytes(
         "/api/stage02c/compile",
         {"matter_id": mid, "require_reference_photo": True},
     )
-    typ_file = data_dir / f"{mid}_Deliverable_v1.1.typ"
+    typ_file = data_dir / "tenants" / "internal" / f"{mid}_Deliverable_v1.1.typ"
     if expect_pass:
         assert h.status_code == 200
         assert h.payload["status"] == "PASS"
@@ -333,7 +348,7 @@ def test_stage02c_reference_photo_magic_bytes(
         assert h.payload["status"] == "HOLD"
         assert any("REFERENCE_PHOTO_REQUIRED" in issue for issue in h.payload["issues"])
         assert not typ_file.exists()
-        assert db.get_state(mid)["gates"]["02c"] == "HOLD"
+        assert db.get_state("internal", mid)["gates"]["02c"] == "HOLD"
 
 
 @pytest.mark.parametrize(
@@ -355,13 +370,14 @@ def test_stage02c_waivers_allow_compile_and_record_audit_event(
     _mock_typst(monkeypatch)
     mid = "MAT-20261226-007"
     db.create_matter(
+        "internal",
         mid,
         entity="SpatialOps",
         nickname="Balsa Mustang Flyer",
         intake_summary="Custom balsa aircraft wing",
     )
-    db.update_state({"matter_id": mid, "revision": "v1.2", "gates": {"03-m1": "APPROVED", "02": "REVISED_V1_2"}}, allow_quote_approval=True)
-    mdir = Path(doc_helpers.matter_dir(mid))
+    db.update_state("internal", {"matter_id": mid, "revision": "v1.2", "gates": {"03-m1": "APPROVED", "02": "REVISED_V1_2"}}, allow_quote_approval=True)
+    mdir = Path(doc_helpers.matter_dir("internal", mid))
     cad_router.render_sandboxed_scad("enclosure_box", "spatialops", {}, job_dir=str(mdir))
     # Attach a valid reference photo when only CAD check is waived
     if "waive_reference_photo" not in body_flags and "reference_photo_required" not in body_flags:
@@ -373,5 +389,5 @@ def test_stage02c_waivers_allow_compile_and_record_audit_event(
     assert h.status_code == 200
     assert h.payload["status"] == "PASS"
 
-    events = db.get_state(mid)["events"]
+    events = db.get_state("internal", mid)["events"]
     assert any("Stage 02c QA waiver applied" in ev["msg"] and expected_token in ev["msg"] for ev in events)

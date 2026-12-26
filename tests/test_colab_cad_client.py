@@ -19,8 +19,8 @@ def _seed_test_db(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     monkeypatch.setattr(db, "DB_PATH", str(db_path))
     db.reset_init_state()
     db.init_db()
-    db.create_matter("MAT-20261225-001", entity="SpatialOps", isolated=False, nickname="Internal R&D")
-    db.create_matter("MAT-20261225-002", entity="SpatialOps", isolated=True, nickname="Confidential Client")
+    db.create_matter("internal", "MAT-20261225-001", entity="SpatialOps", isolated=False, nickname="Internal R&D")
+    db.create_matter("internal", "MAT-20261225-002", entity="SpatialOps", isolated=True, nickname="Confidential Client")
     ollama_helpers.reset_ollama_circuit_breaker()
     return db_path
 

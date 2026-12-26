@@ -29,6 +29,7 @@ import secrets
 import sqlite3
 import sys
 import threading
+import urllib.parse
 from contextlib import contextmanager
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
@@ -54,6 +55,8 @@ LEGACY_STATE_PATH = os.path.join(DATA_DIR, "pipeline_state.json")
 DEFAULT_TENANT_ID = (
     os.environ.get("FLIGHTDECK_DEFAULT_TENANT_ID", "internal").strip().lower() or "internal"
 )
+INTERNAL_TENANT_ID = DEFAULT_TENANT_ID
+DEFAULT_MATTER_ID = "MAT-20261216-001"
 TENANT_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 
 _CURRENT_TENANT_ID: contextvars.ContextVar[str] = getattr(
@@ -333,8 +336,22 @@ def validate_tenant_slug(slug: Any) -> str:
     return norm
 
 
-def validate_tenant_id(tenant_id: Any = None) -> str:
-    """Validate and normalize a tenant identifier (defaults to 'default' when None/blank)."""
+def validate_tenant_id(tenant_id: Any) -> str:
+    """Validate and normalize a mandatory tenant_id (fail-closed, never defaults)."""
+    if tenant_id is None:
+        raise ValueError("missing_tenant_id")
+    if not isinstance(tenant_id, str):
+        raise ValueError("invalid_tenant_id")
+    tid = tenant_id.strip()
+    if not tid:
+        raise ValueError("missing_tenant_id")
+    if not TENANT_ID_RE.fullmatch(tid):
+        raise ValueError(f"invalid_tenant_id: {tid!r}")
+    return tid
+
+
+def resolve_brand_tenant_id(tenant_id: Any = None) -> str:
+    """Validate and normalize a tenant brand identifier (defaults to env or 'default')."""
     if tenant_id is None:
         env_tid = os.environ.get("FLIGHTDECK_TENANT_ID", "default").strip().lower()
         tid = env_tid or "default"
@@ -347,6 +364,69 @@ def validate_tenant_id(tenant_id: Any = None) -> str:
     if not TENANT_ID_RE.fullmatch(tid):
         raise ValueError(f"invalid_tenant_id: {tid!r}")
     return tid
+
+
+def _get_header_ci(headers: Any, name: str) -> str:
+    if headers is None:
+        return ""
+    val = headers.get(name)
+    if val is not None:
+        return str(val).strip()
+    target = name.lower()
+    if hasattr(headers, "items"):
+        for k, v in headers.items():
+            if str(k).lower() == target and v is not None:
+                return str(v).strip()
+    return ""
+
+
+def resolve_request_tenant_id(
+    handler: Any,
+    *,
+    query: dict[str, list[str]] | None = None,
+    body: dict[str, Any] | None = None,
+) -> str:
+    """Resolve and validate tenant_id from request context, header, query string, or body.
+
+    Fails closed when tenant_id is omitted, invalid, or inconsistent across sources.
+    Never defaults to 'internal'.
+    """
+    candidates: list[str] = []
+
+    principal = get_handler_principal(handler)
+    if not principal.is_admin() and principal.tenant_id:
+        candidates.append(principal.tenant_id)
+
+    attr_tid = getattr(handler, "tenant_id", None)
+    if attr_tid is not None and str(attr_tid).strip() != "":
+        candidates.append(str(attr_tid))
+
+    hdr_tid = _get_header_ci(getattr(handler, "headers", None), "X-Tenant-Id")
+    if hdr_tid != "":
+        candidates.append(hdr_tid)
+
+    qs = query
+    if qs is None:
+        raw_path = getattr(handler, "path", "") or ""
+        if "?" in raw_path:
+            qs = urllib.parse.parse_qs(urllib.parse.urlsplit(raw_path).query)
+    if isinstance(qs, dict):
+        q_vals = qs.get("tenant_id")
+        if q_vals and q_vals[0] is not None and str(q_vals[0]).strip() != "":
+            candidates.append(str(q_vals[0]))
+
+    if isinstance(body, dict) and "tenant_id" in body and body.get("tenant_id") is not None:
+        raw_body_tid = body.get("tenant_id")
+        if not isinstance(raw_body_tid, str) or raw_body_tid.strip() != "":
+            candidates.append(raw_body_tid)  # type: ignore[arg-type]
+
+    if not candidates:
+        raise ValueError("missing_tenant_id")
+
+    validated = [validate_tenant_id(c) for c in candidates]
+    if len(set(validated)) > 1:
+        raise ValueError("tenant_id_mismatch")
+    return validated[0]
 
 
 def get_current_tenant_id() -> str:
@@ -953,9 +1033,266 @@ def _init_postgres_db() -> None:
                 ),
             )
 
+def _table_exists(conn: sqlite3.Connection, table_name: str) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+        (table_name,),
+    ).fetchone()
+    return row is not None
+
+
+def _table_columns(conn: sqlite3.Connection, table_name: str) -> set[str]:
+    if not _table_exists(conn, table_name):
+        return set()
+    return {r["name"] for r in conn.execute(f"PRAGMA table_info({table_name})").fetchall()}
+
+
+def _migrate_legacy_tables_to_tenant_schema(conn: sqlite3.Connection) -> None:
+    """Idempotently migrate legacy single-tenant SQLite tables to composite-PK tenant_id schema."""
+    legacy_tables = [
+        t
+        for t in ("matters", "quote_line_items", "stage_gates", "triage_items", "webhook_idempotency", "events")
+        if _table_exists(conn, t) and "tenant_id" not in _table_columns(conn, t)
+    ]
+    if not legacy_tables:
+        return
+    now = utc_now()
+    conn.execute("PRAGMA foreign_keys=OFF;")
+    try:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS tenants (
+                tenant_id TEXT PRIMARY KEY,
+                name TEXT NOT NULL DEFAULT '',
+                plan TEXT NOT NULL DEFAULT 'internal',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            "INSERT OR IGNORE INTO tenants (tenant_id, name, plan, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+            (INTERNAL_TENANT_ID, "Internal", "internal", now, now),
+        )
+        if "matters" in legacy_tables:
+            conn.execute(
+                """
+                CREATE TABLE matters_new (
+                    tenant_id TEXT NOT NULL,
+                    matter_id TEXT NOT NULL,
+                    revision TEXT NOT NULL DEFAULT 'v1.1',
+                    entity TEXT NOT NULL DEFAULT 'SpatialOps',
+                    isolated INTEGER NOT NULL DEFAULT 1,
+                    selected_stage TEXT NOT NULL DEFAULT '03-m1',
+                    frozen_release INTEGER NOT NULL DEFAULT 0,
+                    pricing_tier TEXT NOT NULL DEFAULT 'PARTNER_25',
+                    full_value_usd REAL NOT NULL DEFAULT 4800.0,
+                    overhead_floor_usd REAL NOT NULL DEFAULT 1420.0,
+                    quote_usd REAL NOT NULL DEFAULT 3600.0,
+                    quote_breakdown TEXT NOT NULL DEFAULT '',
+                    webhook_queue_count INTEGER NOT NULL DEFAULT 4,
+                    idempotency_locked INTEGER NOT NULL DEFAULT 1,
+                    nickname TEXT NOT NULL DEFAULT '',
+                    intake_summary TEXT NOT NULL DEFAULT '',
+                    discovery_json TEXT NOT NULL DEFAULT '',
+                    tax_rate_pct REAL NOT NULL DEFAULT 0.0,
+                    tax_exempt INTEGER NOT NULL DEFAULT 0,
+                    deposit_type TEXT NOT NULL DEFAULT 'percent',
+                    deposit_value REAL NOT NULL DEFAULT 0.0,
+                    payment_terms TEXT NOT NULL DEFAULT 'Net 15',
+                    issue_date TEXT NOT NULL DEFAULT '',
+                    due_date TEXT NOT NULL DEFAULT '',
+                    client_name TEXT NOT NULL DEFAULT '',
+                    client_company TEXT NOT NULL DEFAULT '',
+                    client_email TEXT NOT NULL DEFAULT '',
+                    client_address TEXT NOT NULL DEFAULT '',
+                    cad_archetype TEXT NOT NULL DEFAULT '',
+                    archived INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (tenant_id, matter_id),
+                    FOREIGN KEY (tenant_id) REFERENCES tenants(tenant_id) ON DELETE CASCADE
+                )
+                """
+            )
+            legacy_matter_cols = _table_columns(conn, "matters")
+            copy_cols = [
+                c
+                for c in (
+                    "matter_id", "revision", "entity", "isolated", "selected_stage",
+                    "frozen_release", "pricing_tier", "full_value_usd", "overhead_floor_usd",
+                    "quote_usd", "quote_breakdown", "webhook_queue_count", "idempotency_locked",
+                    "nickname", "intake_summary", "discovery_json", "tax_rate_pct", "tax_exempt",
+                    "deposit_type", "deposit_value", "payment_terms", "issue_date", "due_date",
+                    "client_name", "client_company", "client_email", "client_address",
+                    "cad_archetype", "archived", "created_at", "updated_at",
+                )
+                if c in legacy_matter_cols
+            ]
+            cols_sql = ", ".join(copy_cols)
+            conn.execute(
+                f"INSERT INTO matters_new (tenant_id, {cols_sql}) "
+                f"SELECT 'internal' AS tenant_id, {cols_sql} FROM matters"
+            )
+            conn.execute("DROP TABLE matters")
+            conn.execute("ALTER TABLE matters_new RENAME TO matters")
+
+        if "quote_line_items" in legacy_tables:
+            conn.execute(
+                """
+                CREATE TABLE quote_line_items_new (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    tenant_id TEXT NOT NULL,
+                    matter_id TEXT NOT NULL,
+                    sort_order INTEGER NOT NULL DEFAULT 0,
+                    title TEXT NOT NULL,
+                    category TEXT NOT NULL DEFAULT 'Services',
+                    quantity REAL NOT NULL DEFAULT 1.0,
+                    unit_label TEXT NOT NULL DEFAULT 'hrs',
+                    unit_rate REAL NOT NULL DEFAULT 0.0,
+                    taxable INTEGER NOT NULL DEFAULT 1,
+                    line_total REAL NOT NULL DEFAULT 0.0,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    FOREIGN KEY (tenant_id, matter_id) REFERENCES matters(tenant_id, matter_id) ON DELETE CASCADE
+                )
+                """
+            )
+            conn.execute(
+                """
+                INSERT INTO quote_line_items_new (
+                    id, tenant_id, matter_id, sort_order, title, category, quantity,
+                    unit_label, unit_rate, taxable, line_total, created_at, updated_at
+                )
+                SELECT
+                    ql.id,
+                    COALESCE((SELECT m.tenant_id FROM matters m WHERE m.matter_id = ql.matter_id LIMIT 1), 'internal'),
+                    ql.matter_id, ql.sort_order, ql.title, ql.category, ql.quantity,
+                    ql.unit_label, ql.unit_rate, ql.taxable, ql.line_total, ql.created_at, ql.updated_at
+                FROM quote_line_items ql
+                """
+            )
+            conn.execute("DROP TABLE quote_line_items")
+            conn.execute("ALTER TABLE quote_line_items_new RENAME TO quote_line_items")
+
+        if "stage_gates" in legacy_tables:
+            conn.execute(
+                """
+                CREATE TABLE stage_gates_new (
+                    tenant_id TEXT NOT NULL,
+                    matter_id TEXT NOT NULL,
+                    stage_code TEXT NOT NULL,
+                    verdict TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (tenant_id, matter_id, stage_code),
+                    FOREIGN KEY (tenant_id, matter_id) REFERENCES matters(tenant_id, matter_id) ON DELETE CASCADE
+                )
+                """
+            )
+            conn.execute(
+                """
+                INSERT INTO stage_gates_new (tenant_id, matter_id, stage_code, verdict, updated_at)
+                SELECT
+                    COALESCE((SELECT m.tenant_id FROM matters m WHERE m.matter_id = sg.matter_id LIMIT 1), 'internal'),
+                    sg.matter_id, sg.stage_code, sg.verdict, sg.updated_at
+                FROM stage_gates sg
+                """
+            )
+            conn.execute("DROP TABLE stage_gates")
+            conn.execute("ALTER TABLE stage_gates_new RENAME TO stage_gates")
+
+        if "triage_items" in legacy_tables:
+            conn.execute(
+                """
+                CREATE TABLE triage_items_new (
+                    tenant_id TEXT NOT NULL,
+                    id TEXT NOT NULL,
+                    matter_id TEXT NOT NULL,
+                    priority TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    detail TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    resolved_at TEXT,
+                    PRIMARY KEY (tenant_id, id),
+                    FOREIGN KEY (tenant_id, matter_id) REFERENCES matters(tenant_id, matter_id) ON DELETE CASCADE
+                )
+                """
+            )
+            conn.execute(
+                """
+                INSERT INTO triage_items_new (tenant_id, id, matter_id, priority, title, detail, status, resolved_at)
+                SELECT
+                    COALESCE((SELECT m.tenant_id FROM matters m WHERE m.matter_id = ti.matter_id LIMIT 1), 'internal'),
+                    ti.id, ti.matter_id, ti.priority, ti.title, ti.detail, ti.status, ti.resolved_at
+                FROM triage_items ti
+                """
+            )
+            conn.execute("DROP TABLE triage_items")
+            conn.execute("ALTER TABLE triage_items_new RENAME TO triage_items")
+
+        if "webhook_idempotency" in legacy_tables:
+            conn.execute(
+                """
+                CREATE TABLE webhook_idempotency_new (
+                    tenant_id TEXT NOT NULL,
+                    idempotency_key TEXT NOT NULL,
+                    matter_id TEXT NOT NULL,
+                    payload_sha256 TEXT NOT NULL,
+                    source TEXT NOT NULL DEFAULT 'n8n',
+                    received_at TEXT NOT NULL,
+                    PRIMARY KEY (tenant_id, idempotency_key),
+                    FOREIGN KEY (tenant_id) REFERENCES tenants(tenant_id) ON DELETE CASCADE,
+                    FOREIGN KEY (tenant_id, matter_id) REFERENCES matters(tenant_id, matter_id) ON DELETE CASCADE
+                )
+                """
+            )
+            conn.execute(
+                """
+                INSERT INTO webhook_idempotency_new (tenant_id, idempotency_key, matter_id, payload_sha256, source, received_at)
+                SELECT
+                    COALESCE((SELECT m.tenant_id FROM matters m WHERE m.matter_id = wi.matter_id LIMIT 1), 'internal'),
+                    wi.idempotency_key, wi.matter_id, wi.payload_sha256, wi.source, wi.received_at
+                FROM webhook_idempotency wi
+                INNER JOIN matters m ON m.matter_id = wi.matter_id
+                """
+            )
+            conn.execute("DROP TABLE webhook_idempotency")
+            conn.execute("ALTER TABLE webhook_idempotency_new RENAME TO webhook_idempotency")
+
+        if "events" in legacy_tables:
+            conn.execute(
+                """
+                CREATE TABLE events_new (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    tenant_id TEXT NOT NULL,
+                    matter_id TEXT NOT NULL,
+                    ts TEXT NOT NULL,
+                    actor TEXT NOT NULL,
+                    msg TEXT NOT NULL,
+                    FOREIGN KEY (tenant_id, matter_id) REFERENCES matters(tenant_id, matter_id) ON DELETE CASCADE
+                )
+                """
+            )
+            conn.execute(
+                """
+                INSERT INTO events_new (id, tenant_id, matter_id, ts, actor, msg)
+                SELECT
+                    ev.id,
+                    COALESCE((SELECT m.tenant_id FROM matters m WHERE m.matter_id = ev.matter_id LIMIT 1), 'internal'),
+                    ev.matter_id, ev.ts, ev.actor, ev.msg
+                FROM events ev
+                """
+            )
+            conn.execute("DROP TABLE events")
+            conn.execute("ALTER TABLE events_new RENAME TO events")
+    finally:
+        conn.execute("PRAGMA foreign_keys=ON;")
+
+
 def _init_sqlite_db() -> None:
     with get_conn() as conn:
         conn.execute("PRAGMA journal_mode=WAL;")
+        _migrate_legacy_tables_to_tenant_schema(conn)
         conn.executescript(
             """
             CREATE TABLE IF NOT EXISTS tenants (
@@ -964,6 +1301,14 @@ def _init_sqlite_db() -> None:
                 plan TEXT NOT NULL DEFAULT 'internal',
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS tenant_sequences (
+                tenant_id TEXT NOT NULL,
+                date_ymd TEXT NOT NULL,
+                last_seq INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (tenant_id, date_ymd),
+                FOREIGN KEY (tenant_id) REFERENCES tenants(tenant_id) ON DELETE CASCADE
             );
 
             CREATE TABLE IF NOT EXISTS matter_sequences (
@@ -975,7 +1320,7 @@ def _init_sqlite_db() -> None:
 
             CREATE TABLE IF NOT EXISTS matters (
                 tenant_id TEXT NOT NULL DEFAULT 'internal',
-                matter_id TEXT PRIMARY KEY,
+                matter_id TEXT NOT NULL,
                 revision TEXT NOT NULL DEFAULT 'v1.1',
                 entity TEXT NOT NULL DEFAULT 'SpatialOps',
                 isolated INTEGER NOT NULL DEFAULT 1,
@@ -1006,7 +1351,9 @@ def _init_sqlite_db() -> None:
                 archived INTEGER NOT NULL DEFAULT 0,
                 is_demo INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (tenant_id, matter_id),
+                FOREIGN KEY (tenant_id) REFERENCES tenants(tenant_id) ON DELETE CASCADE
             );
 
             CREATE TABLE IF NOT EXISTS quote_line_items (
@@ -1023,7 +1370,7 @@ def _init_sqlite_db() -> None:
                 line_total REAL NOT NULL DEFAULT 0.0,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
-                FOREIGN KEY (matter_id) REFERENCES matters(matter_id) ON DELETE CASCADE
+                FOREIGN KEY (tenant_id, matter_id) REFERENCES matters(tenant_id, matter_id) ON DELETE CASCADE
             );
 
             CREATE TABLE IF NOT EXISTS stage_gates (
@@ -1032,20 +1379,21 @@ def _init_sqlite_db() -> None:
                 stage_code TEXT NOT NULL,
                 verdict TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
-                PRIMARY KEY (matter_id, stage_code),
-                FOREIGN KEY (matter_id) REFERENCES matters(matter_id) ON DELETE CASCADE
+                PRIMARY KEY (tenant_id, matter_id, stage_code),
+                FOREIGN KEY (tenant_id, matter_id) REFERENCES matters(tenant_id, matter_id) ON DELETE CASCADE
             );
 
             CREATE TABLE IF NOT EXISTS triage_items (
                 tenant_id TEXT NOT NULL DEFAULT 'internal',
-                id TEXT PRIMARY KEY,
+                id TEXT NOT NULL,
                 matter_id TEXT NOT NULL,
                 priority TEXT NOT NULL,
                 title TEXT NOT NULL,
                 detail TEXT NOT NULL,
                 status TEXT NOT NULL,
                 resolved_at TEXT,
-                FOREIGN KEY (matter_id) REFERENCES matters(matter_id) ON DELETE CASCADE
+                PRIMARY KEY (tenant_id, id),
+                FOREIGN KEY (tenant_id, matter_id) REFERENCES matters(tenant_id, matter_id) ON DELETE CASCADE
             );
 
             CREATE TABLE IF NOT EXISTS webhook_idempotency (
@@ -1056,7 +1404,8 @@ def _init_sqlite_db() -> None:
                 source TEXT NOT NULL DEFAULT 'n8n',
                 received_at TEXT NOT NULL,
                 PRIMARY KEY (tenant_id, idempotency_key),
-                FOREIGN KEY (matter_id) REFERENCES matters(matter_id) ON DELETE CASCADE
+                FOREIGN KEY (tenant_id) REFERENCES tenants(tenant_id) ON DELETE CASCADE,
+                FOREIGN KEY (tenant_id, matter_id) REFERENCES matters(tenant_id, matter_id) ON DELETE CASCADE
             );
 
             CREATE TABLE IF NOT EXISTS events (
@@ -1066,7 +1415,7 @@ def _init_sqlite_db() -> None:
                 ts TEXT NOT NULL,
                 actor TEXT NOT NULL,
                 msg TEXT NOT NULL,
-                FOREIGN KEY (matter_id) REFERENCES matters(matter_id) ON DELETE CASCADE
+                FOREIGN KEY (tenant_id, matter_id) REFERENCES matters(tenant_id, matter_id) ON DELETE CASCADE
             );
 
             CREATE TABLE IF NOT EXISTS plans (
@@ -1180,10 +1529,16 @@ def _init_sqlite_db() -> None:
             );
 
             CREATE INDEX IF NOT EXISTS idx_events_matter_id ON events(matter_id, id DESC);
+            CREATE INDEX IF NOT EXISTS idx_events_tenant_matter_id ON events(tenant_id, matter_id, id DESC);
             CREATE INDEX IF NOT EXISTS idx_triage_items_matter_id ON triage_items(matter_id);
+            CREATE INDEX IF NOT EXISTS idx_triage_items_tenant_matter_id ON triage_items(tenant_id, matter_id);
             CREATE INDEX IF NOT EXISTS idx_matters_updated_at ON matters(updated_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_matters_tenant_updated_at ON matters(tenant_id, updated_at DESC);
             CREATE INDEX IF NOT EXISTS idx_webhook_idempotency_matter_id ON webhook_idempotency(matter_id);
+            CREATE INDEX IF NOT EXISTS idx_webhook_idempotency_tenant_matter_id ON webhook_idempotency(tenant_id, matter_id);
+            CREATE INDEX IF NOT EXISTS idx_stage_gates_tenant_matter_id ON stage_gates(tenant_id, matter_id);
             CREATE INDEX IF NOT EXISTS idx_quote_line_items_matter_sort ON quote_line_items(matter_id, sort_order, id);
+            CREATE INDEX IF NOT EXISTS idx_quote_line_items_tenant_matter_sort ON quote_line_items(tenant_id, matter_id, sort_order, id);
             CREATE INDEX IF NOT EXISTS idx_tenant_api_keys_hash ON tenant_api_keys(key_hash);
             CREATE INDEX IF NOT EXISTS idx_tenant_api_keys_tenant ON tenant_api_keys(tenant_id);
             CREATE INDEX IF NOT EXISTS idx_subscriptions_status ON subscriptions(status);
@@ -1201,7 +1556,7 @@ def _init_sqlite_db() -> None:
             tcols = {r["name"] for r in conn.execute(f"PRAGMA table_info({tbl})").fetchall()}
             if "tenant_id" not in tcols:
                 conn.execute(f"ALTER TABLE {tbl} ADD COLUMN tenant_id TEXT NOT NULL DEFAULT 'internal'")
-        conn.execute("CREATE INDEX IF NOT EXISTS idx_matters_tenant_id ON matters(tenant_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_matters_tenant_updated_at ON matters(tenant_id, updated_at DESC)")
         fk_rows = conn.execute("PRAGMA foreign_key_list(webhook_idempotency)").fetchall()
         has_cascade_fk = any(
             r["table"] == "matters"
@@ -1358,7 +1713,6 @@ def _init_sqlite_db() -> None:
                 ),
             )
 
-
 def init_db() -> None:
     key = _init_key()
     with _INIT_LOCK:
@@ -1455,11 +1809,11 @@ def ensure_tenant(
 
 
 def next_matter_id(
-    tenant_id: str | None = None,
+    tenant_id: str,
     date_ymd: str | None = None,
 ) -> str:
     """Atomically allocate the next per-tenant MAT-YYYYMMDD-NNN identifier."""
-    tid = _resolve_tenant(tenant_id)
+    tid = validate_tenant_id(tenant_id)
     ymd = (date_ymd or utc_now()[:10].replace("-", "")).strip()
     if not re.fullmatch(r"\d{8}", ymd):
         raise ValueError(f"invalid_date_ymd: {ymd!r}")
@@ -1606,6 +1960,7 @@ def _seed_matter_pg(
 
 def seed_matter(
     conn: Any,
+    tenant_id: str,
     matter_id: str,
     entity: str,
     isolated: bool,
@@ -1614,10 +1969,9 @@ def seed_matter(
     nickname: str = "",
     intake_summary: str = "",
     is_demo: bool = False,
-    tenant_id: str | None = None,
     ignore_conflict: bool = False,
 ) -> None:
-    tid = _resolve_tenant(tenant_id)
+    tid = validate_tenant_id(tenant_id)
     if not isinstance(conn, sqlite3.Connection):
         _seed_matter_pg(
             conn,
@@ -1760,6 +2114,7 @@ def _expand_allowed_entities(allowed_avenues: Sequence[str] | None) -> list[str]
 
 
 def query_matters(
+    tenant_id: str,
     q: str | None = None,
     entity: str | None = None,
     stage: str | None = None,
@@ -1768,12 +2123,11 @@ def query_matters(
     sort: str | None = "updated_desc",
     limit: Any = None,
     offset: Any = None,
-    tenant_id: str | None = None,
     allowed_entities: list[str] | None = None,
     allowed_avenues: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """Query tenant-scoped matters with parameterized filtering, allowlisted sorting, and pagination."""
-    tid = _resolve_tenant(tenant_id)
+    tid = validate_tenant_id(tenant_id)
     sort_key = (str(sort).strip().lower() if sort is not None and str(sort).strip() != "" else "updated_desc")
     if sort_key not in MATTER_SORT_CLAUSES:
         raise ValueError("invalid_sort")
@@ -1918,6 +2272,7 @@ def query_matters(
 
 
 def list_matters(
+    tenant_id: str,
     q: str | None = None,
     entity: str | None = None,
     stage: str | None = None,
@@ -1926,9 +2281,9 @@ def list_matters(
     sort: str | None = "updated_desc",
     limit: Any = None,
     offset: Any = None,
-    tenant_id: str | None = None,
 ) -> list[dict[str, Any]]:
     return query_matters(
+        tenant_id,
         q=q,
         entity=entity,
         stage=stage,
@@ -1937,11 +2292,11 @@ def list_matters(
         sort=sort,
         limit=limit,
         offset=offset,
-        tenant_id=tenant_id,
     )["matters"]
 
 
 def create_matter(
+    tenant_id: str,
     matter_id: str | None = None,
     entity: str = "SpatialOps",
     isolated: bool = True,
@@ -1949,9 +2304,8 @@ def create_matter(
     nickname: str = "",
     intake_summary: str = "",
     is_demo: bool = False,
-    tenant_id: str | None = None,
 ) -> dict[str, Any]:
-    tid = _resolve_tenant(tenant_id)
+    tid = validate_tenant_id(tenant_id)
     validated_mid = validate_matter_id(matter_id) if matter_id is not None else None
     _ensure_initialized()
     now = utc_now()
@@ -1995,7 +2349,7 @@ def create_matter(
                     is_demo=is_demo,
                     ignore_conflict=False,
                 )
-                return _read_state(conn, allocated_mid, tenant_id=tid)
+                return _read_state(conn, tid, allocated_mid)
         except Exception as exc:
             if getattr(exc, "sqlstate", None) == "23505":
                 raise FileExistsError("matter_already_exists") from exc
@@ -2003,13 +2357,32 @@ def create_matter(
     try:
         with get_conn() as conn:
             conn.execute("BEGIN IMMEDIATE")
-            allocated_mid = (
-                validated_mid
-                if validated_mid is not None
-                else generate_next_matter_id(conn, date_str=now[:10], tenant_id=tid)
-            )
+            if validated_mid is None:
+                date_ymd = now[:10].replace("-", "")
+                seq_row = conn.execute(
+                    "SELECT last_seq FROM matter_sequences WHERE tenant_id = ? AND date_ymd = ?",
+                    (tid, date_ymd),
+                ).fetchone()
+                last_seq = int(seq_row["last_seq"]) if seq_row else 0
+                max_existing = 0
+                for row in conn.execute(
+                    "SELECT matter_id FROM matters WHERE tenant_id = ? AND matter_id LIKE ?",
+                    (tid, f"MAT-{date_ymd}-%"),
+                ).fetchall():
+                    existing_id = row["matter_id"]
+                    if CANONICAL_MATTER_ID_RE.fullmatch(existing_id):
+                        suffix = int(existing_id[13:16])
+                        if suffix > max_existing:
+                            max_existing = suffix
+                next_seq = max(last_seq, max_existing) + 1
+                if next_seq > 999:
+                    raise OverflowError("matter_sequence_exhausted")
+                allocated_mid = f"MAT-{date_ymd}-{next_seq:03d}"
+            else:
+                allocated_mid = validated_mid
             seed_matter(
                 conn,
+                tid,
                 allocated_mid,
                 entity,
                 isolated,
@@ -2018,10 +2391,9 @@ def create_matter(
                 nickname=nickname,
                 intake_summary=intake_summary,
                 is_demo=is_demo,
-                tenant_id=tid,
                 ignore_conflict=False,
             )
-            return _read_state(conn, allocated_mid, tenant_id=tid)
+            return _read_state(conn, tid, allocated_mid)
     except sqlite3.IntegrityError as exc:
         raise FileExistsError("matter_already_exists") from exc
 
@@ -2040,21 +2412,16 @@ def seed_demo_matter(tenant_id: str | None = None) -> dict[str, Any]:
             (tid,),
         ).fetchone()
         if existing:
-            return _read_state(conn, existing["matter_id"], tenant_id=tid)
+            return _read_state(conn, tid, existing["matter_id"])
         preferred_id = "MAT-20261216-001"
-        if is_pg:
-            taken = conn.execute(
-                "SELECT 1 FROM matters WHERE tenant_id = %s AND matter_id = %s",
-                (tid, preferred_id),
-            ).fetchone()
-        else:
-            taken = conn.execute(
-                "SELECT 1 FROM matters WHERE matter_id = ?",
-                (preferred_id,),
-            ).fetchone()
+        taken = conn.execute(
+            f"SELECT 1 FROM matters WHERE tenant_id = {ph} AND matter_id = {ph}",
+            (tid, preferred_id),
+        ).fetchone()
         mid = generate_next_matter_id(conn, tenant_id=tid) if taken else preferred_id
         seed_matter(
             conn,
+            tid,
             mid,
             "SpatialOps",
             True,
@@ -2063,9 +2430,8 @@ def seed_demo_matter(tenant_id: str | None = None) -> dict[str, Any]:
             nickname="726 Telemetry Rig",
             intake_summary="Sample SpatialOps telemetry enclosure & ESP32-P4 MIPI-DSI desk HUD build for guided FlightDeck walkthrough.",
             is_demo=True,
-            tenant_id=tid,
         )
-        return _read_state(conn, mid, tenant_id=tid)
+        return _read_state(conn, tid, mid)
 
     if is_pg:
         with pg_transaction(tid) as conn:
@@ -2099,7 +2465,7 @@ def clear_demo_matters(tenant_id: str | None = None) -> dict[str, Any]:
         return {
             "cleared_count": len(demo_ids),
             "cleared_matter_ids": demo_ids,
-            "active_matter": _read_state(conn, None, tenant_id=tid),
+            "active_matter": _read_state(conn, tid, None),
         }
 
     if is_pg:
@@ -2109,9 +2475,9 @@ def clear_demo_matters(tenant_id: str | None = None) -> dict[str, Any]:
         return _run(conn)
 
 
-def delete_matter(matter_id: str, tenant_id: str | None = None) -> dict[str, Any]:
+def delete_matter(tenant_id: str, matter_id: str) -> dict[str, Any]:
     """Delete a tenant-scoped matter record and its dependent rows, never falling back cross-tenant."""
-    tid = _resolve_tenant(tenant_id)
+    tid = validate_tenant_id(tenant_id)
     _ensure_initialized()
     mid = str(matter_id or "").strip()
     if not mid:
@@ -2136,7 +2502,7 @@ def delete_matter(matter_id: str, tenant_id: str | None = None) -> dict[str, Any
         ).fetchone()
         if not next_row:
             return empty_state(tenant_id=tid)
-        return _read_state(conn, next_row["matter_id"], tenant_id=tid)
+        return _read_state(conn, tid, next_row["matter_id"])
 
     if is_pg:
         with pg_transaction(tid) as conn:
@@ -2145,9 +2511,9 @@ def delete_matter(matter_id: str, tenant_id: str | None = None) -> dict[str, Any
         return _run(conn)
 
 
-def record_hard_failure(matter_id: str, reason: str, tenant_id: str | None = None) -> dict[str, Any]:
+def record_hard_failure(tenant_id: str, matter_id: str, reason: str) -> dict[str, Any]:
     """Freeze a failed matter and enqueue its failure reason for Stage 05 triage."""
-    tid = _resolve_tenant(tenant_id)
+    tid = validate_tenant_id(tenant_id)
     _ensure_initialized()
     mid = str(matter_id or "").strip()
     failure_reason = str(reason or "").strip()
@@ -2184,8 +2550,8 @@ def record_hard_failure(matter_id: str, reason: str, tenant_id: str | None = Non
                 "INSERT INTO events (tenant_id, matter_id, ts, actor, msg) VALUES (%s, %s, %s, 'operator', %s)",
                 (tid, mid, now, event[:240]),
             )
-            state = _read_state(conn, mid, tenant_id=tid)
-        append_event_jsonl(mid, now, "operator", event[:240], tenant_id=tid)
+            state = _read_state(conn, tid, mid)
+        append_event_jsonl(tid, mid, now, "operator", event[:240])
         return state
 
     with get_conn() as conn:
@@ -2202,21 +2568,21 @@ def record_hard_failure(matter_id: str, reason: str, tenant_id: str | None = Non
         for stage_code, verdict in (("02", "FAILED_HARD"), ("05", "TRIAGE_OPEN")):
             conn.execute(
                 "INSERT INTO stage_gates (tenant_id, matter_id, stage_code, verdict, updated_at) VALUES (?, ?, ?, ?, ?) "
-                "ON CONFLICT(matter_id, stage_code) DO UPDATE SET verdict = excluded.verdict, updated_at = excluded.updated_at",
+                "ON CONFLICT(tenant_id, matter_id, stage_code) DO UPDATE SET verdict = excluded.verdict, updated_at = excluded.updated_at",
                 (tid, mid, stage_code, verdict, now),
             )
         conn.execute(
             "INSERT INTO triage_items (tenant_id, id, matter_id, priority, title, detail, status, resolved_at) "
             "VALUES (?, ?, ?, 'P1', ?, ?, 'OPEN', NULL) "
-            "ON CONFLICT(id) DO UPDATE SET title = excluded.title, detail = excluded.detail, status = 'OPEN', resolved_at = NULL",
+            "ON CONFLICT(tenant_id, id) DO UPDATE SET title = excluded.title, detail = excluded.detail, status = 'OPEN', resolved_at = NULL",
             (tid, item_id, mid, "FAILED HARD: " + failure_reason[:120], f"Matter {mid} ended after design hard failure. Reason: {failure_reason}"),
         )
         conn.execute(
             "INSERT INTO events (tenant_id, matter_id, ts, actor, msg) VALUES (?, ?, ?, 'operator', ?)",
             (tid, mid, now, event[:240]),
         )
-        state = _read_state(conn, mid, tenant_id=tid)
-    append_event_jsonl(mid, now, "operator", event[:240], tenant_id=tid)
+        state = _read_state(conn, tid, mid)
+    append_event_jsonl(tid, mid, now, "operator", event[:240])
     return state
 
 
@@ -2350,9 +2716,9 @@ def _replace_line_items_conn(
     return _read_line_items(conn, matter_id, tenant_id=tid)
 
 
-def list_quote_line_items(matter_id: str, tenant_id: str | None = None) -> list[dict[str, Any]]:
+def list_quote_line_items(tenant_id: str, matter_id: str) -> list[dict[str, Any]]:
     _ensure_initialized()
-    tid = _resolve_tenant(tenant_id)
+    tid = validate_tenant_id(tenant_id)
     if is_postgres_enabled():
         with pg_transaction(tid) as conn:
             return _read_line_items(conn, matter_id, tenant_id=tid)
@@ -2361,12 +2727,12 @@ def list_quote_line_items(matter_id: str, tenant_id: str | None = None) -> list[
 
 
 def replace_quote_line_items(
+    tenant_id: str,
     matter_id: str,
     items: list[dict[str, Any]],
-    tenant_id: str | None = None,
 ) -> list[dict[str, Any]]:
     _ensure_initialized()
-    tid = _resolve_tenant(tenant_id)
+    tid = validate_tenant_id(tenant_id)
     now = utc_now()
     if is_postgres_enabled():
         with pg_transaction(tid) as conn:
@@ -2376,12 +2742,12 @@ def replace_quote_line_items(
 
 
 def add_quote_line_item(
+    tenant_id: str,
     matter_id: str,
     item: dict[str, Any],
-    tenant_id: str | None = None,
 ) -> dict[str, Any]:
     _ensure_initialized()
-    tid = _resolve_tenant(tenant_id)
+    tid = validate_tenant_id(tenant_id)
     now = utc_now()
     if is_postgres_enabled():
         with pg_transaction(tid) as conn:
@@ -2450,13 +2816,13 @@ def add_quote_line_item(
 
 
 def update_quote_line_item(
+    tenant_id: str,
     matter_id: str,
     item_id: int,
     patch: dict[str, Any],
-    tenant_id: str | None = None,
 ) -> dict[str, Any] | None:
     _ensure_initialized()
-    tid = _resolve_tenant(tenant_id)
+    tid = validate_tenant_id(tenant_id)
     now = utc_now()
     ctx = pg_transaction(tid) if is_postgres_enabled() else get_conn()
     with ctx as conn:
@@ -2507,9 +2873,9 @@ def update_quote_line_item(
         return _row_to_line_item(row)
 
 
-def delete_quote_line_item(matter_id: str, item_id: int, tenant_id: str | None = None) -> bool:
+def delete_quote_line_item(tenant_id: str, matter_id: str, item_id: int) -> bool:
     _ensure_initialized()
-    tid = _resolve_tenant(tenant_id)
+    tid = validate_tenant_id(tenant_id)
     ctx = pg_transaction(tid) if is_postgres_enabled() else get_conn()
     with ctx as conn:
         is_pg = not isinstance(conn, sqlite3.Connection)
@@ -2522,12 +2888,12 @@ def delete_quote_line_item(matter_id: str, item_id: int, tenant_id: str | None =
 
 
 def reorder_quote_line_items(
+    tenant_id: str,
     matter_id: str,
     ordered_ids: list[int],
-    tenant_id: str | None = None,
 ) -> list[dict[str, Any]]:
     _ensure_initialized()
-    tid = _resolve_tenant(tenant_id)
+    tid = validate_tenant_id(tenant_id)
     now = utc_now()
     ctx = pg_transaction(tid) if is_postgres_enabled() else get_conn()
     with ctx as conn:
@@ -2543,13 +2909,13 @@ def reorder_quote_line_items(
 
 
 def save_quote_bundle(
+    tenant_id: str,
     matter_id: str | None,
     body: dict[str, Any],
-    tenant_id: str | None = None,
 ) -> dict[str, Any]:
     """Atomically persist line items, commercial terms, Bill-To fields, and recomputed totals."""
     _ensure_initialized()
-    tid = _resolve_tenant(tenant_id)
+    tid = validate_tenant_id(tenant_id)
     now = utc_now()
     ctx = pg_transaction(tid) if is_postgres_enabled() else get_conn()
     event_to_log: tuple[str, str] | None = None
@@ -2669,19 +3035,18 @@ def save_quote_bundle(
             )
             event_to_log = (mid, msg)
 
-        state = _read_state(conn, mid, tenant_id=tid)
+        state = _read_state(conn, tid, mid)
     if event_to_log:
-        append_event_jsonl(event_to_log[0], now, "operator", event_to_log[1], tenant_id=tid)
+        append_event_jsonl(tid, event_to_log[0], now, "operator", event_to_log[1])
     return state
 
 
 def _read_state(
     conn: Any,
+    tenant_id: str,
     matter_id: str | None = None,
-    *,
-    tenant_id: str | None = None,
 ) -> dict[str, Any]:
-    tid = _resolve_tenant(tenant_id)
+    tid = validate_tenant_id(tenant_id)
     is_pg = not isinstance(conn, sqlite3.Connection)
     ph = "%s" if is_pg else "?"
     mid_arg = str(matter_id).strip() if matter_id is not None else ""
@@ -2932,23 +3297,24 @@ def get_matter(
         conn.close()
 
 
-def get_state(matter_id: str | None = None, tenant_id: str | None = None) -> dict[str, Any]:
-    tid = _resolve_tenant(tenant_id)
+def get_state(tenant_id: str, matter_id: str | None = None) -> dict[str, Any]:
+    tid = validate_tenant_id(tenant_id)
     _ensure_initialized()
     if is_postgres_enabled():
         with pg_transaction(tid) as conn:
-            return _read_state(conn, matter_id, tenant_id=tid)
+            return _read_state(conn, tid, matter_id)
     with get_conn() as conn:
-        return _read_state(conn, matter_id, tenant_id=tid)
+        return _read_state(conn, tid, matter_id)
 
 
 def update_state(
+    tenant_id: str,
     body: dict[str, Any],
-    tenant_id: str | None = None,
     *,
+    create_if_missing: bool = False,
     allow_quote_approval: bool = False,
 ) -> dict[str, Any]:
-    tid = _resolve_tenant(tenant_id)
+    tid = validate_tenant_id(tenant_id)
     raw_mid = body.get("matter_id")
     if raw_mid is None or (isinstance(raw_mid, str) and raw_mid.strip() == ""):
         mid: str | None = None
@@ -2970,7 +3336,16 @@ def update_state(
                 (tid, mid),
             ).fetchone()
             if not m:
-                raise LookupError("matter_not_found")
+                if not create_if_missing:
+                    raise LookupError("matter_not_found")
+                seed_matter(
+                    conn,
+                    tid,
+                    mid,
+                    body.get("entity", "SpatialOps"),
+                    bool(body.get("isolated", True)),
+                    now,
+                )
         else:
             m = conn.execute(
                 f"SELECT matter_id, updated_at FROM matters WHERE tenant_id = {ph} ORDER BY updated_at DESC LIMIT 1",
@@ -2992,7 +3367,7 @@ def update_state(
                 is_newer = True
             if is_newer:
                 raise StateConflictError(
-                    server_state=_read_state(conn, mid, tenant_id=tid),
+                    server_state=_read_state(conn, tid, mid),
                     base_updated_at=raw_base_ts.strip(),
                     server_updated_at=stored_ts,
                 )
@@ -3092,7 +3467,7 @@ def update_state(
                         """
                         INSERT INTO stage_gates (tenant_id, matter_id, stage_code, verdict, updated_at)
                         VALUES (?, ?, ?, ?, ?)
-                        ON CONFLICT(matter_id, stage_code)
+                        ON CONFLICT(tenant_id, matter_id, stage_code)
                         DO UPDATE SET verdict = excluded.verdict, updated_at = excluded.updated_at
                         """,
                         (tid, mid, code_str, verdict_str, now),
@@ -3105,7 +3480,7 @@ def update_state(
                 (tid, mid, now, event_msg),
             )
 
-        return _read_state(conn, mid) if tenant_id is None else _read_state(conn, mid, tenant_id=tid)
+        return _read_state(conn, tid, mid)
 
     if is_pg:
         with pg_transaction(tid) as conn:
@@ -3114,23 +3489,23 @@ def update_state(
         with get_conn() as conn:
             state = _run(conn)
     if event_msg is not None and mid is not None:
-        append_event_jsonl(mid, now, "operator", event_msg, tenant_id=tid)
+        append_event_jsonl(tid, mid, now, "operator", event_msg)
     return state
 
 
 def append_event_jsonl(
+    tenant_id: str,
     matter_id: str,
     ts: str,
     actor: str,
     msg: str,
-    tenant_id: str | None = None,
 ) -> None:
     """Append tenant-scoped event JSONL log (skipped on local disk when running stateless PG+S3)."""
-    tid = _resolve_tenant(tenant_id)
+    tid = validate_tenant_id(tenant_id)
     if is_postgres_enabled():
         return
     try:
-        log_dir = os.path.join(DATA_DIR, "logs", tid)
+        log_dir = os.path.join(DATA_DIR, "tenants", tid, "logs")
         os.makedirs(log_dir, exist_ok=True)
         log_path = os.path.join(log_dir, "flightdeck_events.jsonl")
         with open(log_path, "a", encoding="utf-8") as f:
@@ -3143,12 +3518,12 @@ def append_event_jsonl(
 
 
 def list_events(
+    tenant_id: str,
     matter_id: str | None = None,
     limit: int = 200,
-    tenant_id: str | None = None,
     allowed_avenues: Sequence[str] | None = None,
 ) -> list[dict[str, Any]]:
-    tid = _resolve_tenant(tenant_id)
+    tid = validate_tenant_id(tenant_id)
     _ensure_initialized()
     lim = max(1, min(int(limit or 200), 2000))
     ph = "%s" if is_postgres_enabled() else "?"
@@ -3202,13 +3577,13 @@ def list_events(
 
 
 def record_webhook(
+    tenant_id: str,
     idem_key: str,
     payload_sha256: str,
     source: str,
     matter_id: str | None = None,
-    tenant_id: str | None = None,
 ) -> dict[str, Any]:
-    tid = _resolve_tenant(tenant_id)
+    tid = validate_tenant_id(tenant_id)
     _ensure_initialized()
     now = utc_now()
     is_pg = is_postgres_enabled()
@@ -3281,7 +3656,7 @@ def record_webhook(
         with get_conn() as conn:
             result = _run(conn)
     if event_msg is not None and resolved_mid is not None:
-        append_event_jsonl(resolved_mid, now, "webhook", event_msg, tenant_id=tid)
+        append_event_jsonl(tid, resolved_mid, now, "webhook", event_msg)
     return result
 
 def get_latest_scoped_matter_id(

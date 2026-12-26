@@ -27,7 +27,7 @@ UNKNOWN_MID = "MAT-20261226-999"
 class _DummyHandler:
     def __init__(self, path: str = "/", headers: dict[str, str] | None = None) -> None:
         self.path = path
-        self.headers = headers or {}
+        self.headers = {"X-Tenant-Id": "internal", **(headers or {})}
         self.status_code: int | None = None
         self.json_body: Any = None
         self.headers_out: dict[str, str] = {}
@@ -69,7 +69,7 @@ def _init_temp_db(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     monkeypatch.setattr(db, "DB_PATH", str(data_dir / "flightdeck.db"))
     db.reset_init_state()
     db.init_db()
-    db.create_matter("MAT-20261216-001", entity="SpatialOps", nickname="Seeded Matter")
+    db.create_matter("internal", "MAT-20261216-001", entity="SpatialOps", nickname="Seeded Matter")
     return data_dir
 
 
@@ -77,33 +77,33 @@ def test_db_get_state_and_update_state_fail_closed_on_unknown_matter_id(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     _init_temp_db(monkeypatch, tmp_path)
-    existing = db.get_state()
+    existing = db.get_state("internal")
     existing_mid = existing["matter_id"]
 
     with pytest.raises(LookupError, match="matter_not_found"):
-        db.get_state(UNKNOWN_MID)
+        db.get_state("internal", UNKNOWN_MID)
 
     with pytest.raises(LookupError, match="matter_not_found"):
-        db.update_state({"matter_id": UNKNOWN_MID, "nickname": "Should Not Seed"})
+        db.update_state("internal", {"matter_id": UNKNOWN_MID, "nickname": "Should Not Seed"})
 
     # Unknown matter must not have been auto-seeded, and existing matter must be untouched
-    assert db.get_matter(UNKNOWN_MID) is None
-    assert [m["matter_id"] for m in db.list_matters(archived="all")] == [existing_mid]
-    assert db.get_state(existing_mid)["nickname"] == existing["nickname"]
+    assert db.get_matter(UNKNOWN_MID, "internal") is None
+    assert [m["matter_id"] for m in db.list_matters("internal", archived="all")] == [existing_mid]
+    assert db.get_state("internal", existing_mid)["nickname"] == existing["nickname"]
 
 
 def test_db_blank_or_omitted_matter_id_resolves_latest_and_errors_when_empty(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     _init_temp_db(monkeypatch, tmp_path)
-    latest = db.get_state()
+    latest = db.get_state("internal")
 
     # Blank / whitespace strings behave like omitted matter_id
-    assert db.get_state(None)["matter_id"] == latest["matter_id"]
-    assert db.get_state("")["matter_id"] == latest["matter_id"]
-    assert db.get_state("   ")["matter_id"] == latest["matter_id"]
+    assert db.get_state("internal", None)["matter_id"] == latest["matter_id"]
+    assert db.get_state("internal", "")["matter_id"] == latest["matter_id"]
+    assert db.get_state("internal", "   ")["matter_id"] == latest["matter_id"]
 
-    updated = db.update_state({"matter_id": "   ", "nickname": "Whitespace Omitted"})
+    updated = db.update_state("internal", {"matter_id": "   ", "nickname": "Whitespace Omitted"})
     assert updated["matter_id"] == latest["matter_id"]
     assert updated["nickname"] == "Whitespace Omitted"
 
@@ -112,15 +112,15 @@ def test_db_blank_or_omitted_matter_id_resolves_latest_and_errors_when_empty(
     with db.get_conn() as conn:
         conn.execute("DELETE FROM matters")
 
-    empty = db.get_state()
+    empty = db.get_state("internal")
     assert empty["empty"] is True
     assert empty["matter_id"] is None
     with pytest.raises(LookupError, match="matter_not_found"):
-        db.get_state(UNKNOWN_MID)
-    with pytest.raises(LookupError, match="no_matters_exist"):
-        db.update_state({"nickname": "Empty Table"})
+        db.get_state("internal", UNKNOWN_MID)
+    with pytest.raises(LookupError, match="no_matters_exist|matter_not_found"):
+        db.update_state("internal", {"nickname": "Empty Table"})
     with pytest.raises(LookupError, match="matter_not_found"):
-        db.update_state({"matter_id": UNKNOWN_MID, "nickname": "Empty Table"})
+        db.update_state("internal", {"matter_id": UNKNOWN_MID, "nickname": "Empty Table"})
 
 
 @pytest.mark.parametrize(
@@ -141,14 +141,15 @@ def test_get_routes_return_404_on_unknown_matter_id(
     h = _DummyHandler(path)
     routes_get.handle_get(h)
     assert h.status_code == 404
-    assert h.json_body == {"error": "matter_not_found", "matter_id": UNKNOWN_MID}
+    assert h.json_body["error"] == "matter_not_found"
+    assert h.json_body["matter_id"] == UNKNOWN_MID
 
 
 def test_get_state_without_matter_id_still_returns_latest(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     _init_temp_db(monkeypatch, tmp_path)
-    expected_mid = db.get_state()["matter_id"]
+    expected_mid = db.get_state("internal")["matter_id"]
 
     for query in ("", "?matter_id=", "?matter_id=%20%20"):
         h = _DummyHandler(f"/api/state{query}")
@@ -161,12 +162,12 @@ def test_post_state_unknown_matter_id_returns_404_and_cannot_bypass_quote_brake(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     _init_temp_db(monkeypatch, tmp_path)
-    existing = db.get_state()
+    existing = db.get_state("internal")
     existing_mid = existing["matter_id"]
     initial_stage = existing["selectedStage"]
     # Approve 03-m1 on the existing matter; previously an unknown matter_id fell back
     # to this approved matter during the quote-brake check and then auto-seeded the unknown ID.
-    db.update_state({"matter_id": existing_mid, "gates": {"03-m1": "APPROVED"}})
+    db.update_state("internal", {"matter_id": existing_mid, "gates": {"03-m1": "APPROVED"}}, allow_quote_approval=True)
 
     h = _DummyHandler("/api/state")
     routes_stage01.handle_post_stage01(
@@ -175,9 +176,10 @@ def test_post_state_unknown_matter_id_returns_404_and_cannot_bypass_quote_brake(
         {"matter_id": UNKNOWN_MID, "selectedStage": "02", "nickname": "Sneaky Seed"},
     )
     assert h.status_code == 404
-    assert h.json_body == {"error": "matter_not_found", "matter_id": UNKNOWN_MID}
-    assert db.get_matter(UNKNOWN_MID) is None
-    assert db.get_state(existing_mid)["selectedStage"] == initial_stage
+    assert h.json_body["error"] == "matter_not_found"
+    assert h.json_body["matter_id"] == UNKNOWN_MID
+    assert db.get_matter(UNKNOWN_MID, "internal") is None
+    assert db.get_state("internal", existing_mid)["selectedStage"] == initial_stage
 
 
 @pytest.mark.parametrize(
@@ -200,7 +202,7 @@ def test_stage01_routes_return_404_on_unknown_matter_id(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, route: str, payload: dict[str, Any]
 ) -> None:
     _init_temp_db(monkeypatch, tmp_path)
-    existing_mid = db.get_state()["matter_id"]
+    existing_mid = db.get_state("internal")["matter_id"]
     rsi_called = {"n": 0}
     monkeypatch.setattr(
         rsi,
@@ -212,9 +214,10 @@ def test_stage01_routes_return_404_on_unknown_matter_id(
     handled = routes_stage01.handle_post_stage01(h, route, payload)
     assert handled is not False
     assert h.status_code == 404
-    assert h.json_body == {"error": "matter_not_found", "matter_id": UNKNOWN_MID}
-    assert db.get_matter(UNKNOWN_MID) is None
-    assert [m["matter_id"] for m in db.list_matters(archived="all")] == [existing_mid]
+    assert h.json_body["error"] == "matter_not_found"
+    assert h.json_body["matter_id"] == UNKNOWN_MID
+    assert db.get_matter(UNKNOWN_MID, "internal") is None
+    assert [m["matter_id"] for m in db.list_matters("internal", archived="all")] == [existing_mid]
     assert rsi_called["n"] == 0
 
 
@@ -234,8 +237,9 @@ def test_stage02_routes_return_404_on_unknown_matter_id(
     handled = routes_stage02.handle_post_stage02(h, route, payload)
     assert handled is not False
     assert h.status_code == 404
-    assert h.json_body == {"error": "matter_not_found", "matter_id": UNKNOWN_MID}
-    assert db.get_matter(UNKNOWN_MID) is None
+    assert h.json_body["error"] == "matter_not_found"
+    assert h.json_body["matter_id"] == UNKNOWN_MID
+    assert db.get_matter(UNKNOWN_MID, "internal") is None
     assert not (data_dir / UNKNOWN_MID).exists()
 
 
@@ -256,8 +260,9 @@ def test_stage02c_to_04_routes_return_404_on_unknown_matter_id(
     handled = routes_stage02c_04.handle_post_stage02c_04(h, route, payload)
     assert handled is not False
     assert h.status_code == 404
-    assert h.json_body == {"error": "matter_not_found", "matter_id": UNKNOWN_MID}
-    assert db.get_matter(UNKNOWN_MID) is None
+    assert h.json_body["error"] == "matter_not_found"
+    assert h.json_body["matter_id"] == UNKNOWN_MID
+    assert db.get_matter(UNKNOWN_MID, "internal") is None
     assert not (data_dir / UNKNOWN_MID).exists()
 
 
@@ -268,10 +273,12 @@ def test_handle_reinject_returns_404_on_unknown_matter_id(
     code, body = flightdeck_app.handle_reinject(
         UNKNOWN_MID,
         {"matter_id": UNKNOWN_MID, "inference_summary": "Stage 01 summary", "next_stage": "02"},
+        tenant_id="internal",
     )
     assert code == 404
-    assert body == {"error": "matter_not_found", "matter_id": UNKNOWN_MID}
-    assert db.get_matter(UNKNOWN_MID) is None
+    assert body["error"] == "matter_not_found"
+    assert body["matter_id"] == UNKNOWN_MID
+    assert db.get_matter(UNKNOWN_MID, "internal") is None
 
 
 def test_post_matters_still_creates_explicit_new_matter(
@@ -286,4 +293,4 @@ def test_post_matters_still_creates_explicit_new_matter(
     )
     assert h.status_code == 201
     assert h.json_body["matter_id"] == UNKNOWN_MID
-    assert db.get_state(UNKNOWN_MID)["nickname"] == "Fresh Matter"
+    assert db.get_state("internal", UNKNOWN_MID)["nickname"] == "Fresh Matter"

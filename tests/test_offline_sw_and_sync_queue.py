@@ -500,6 +500,7 @@ def test_playwright_sw_precache_offline_navigation_and_sync_replay(
     monkeypatch.delenv("CF_ACCESS_TEAM_DOMAIN", raising=False)
     monkeypatch.delenv("CF_ACCESS_AUD", raising=False)
     db.init_db()
+    db.seed_demo_matter("internal")
 
     class _TestSWHandler(flightdeck_app.FlightDeckAPIHandler):
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
@@ -636,7 +637,7 @@ def test_playwright_sw_precache_offline_navigation_and_sync_replay(
                 timeout=8000,
             )
 
-            server_state = db.get_state("MAT-20261216-001")
+            server_state = db.get_state("internal", "MAT-20261216-001")
             assert server_state["nickname"] == "Offline Field Rig"
             assert server_state["gates"].get("00") == "LOCKED"
             assert page_errors == [], f"Unexpected page errors: {page_errors}"

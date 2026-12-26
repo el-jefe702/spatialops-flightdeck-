@@ -418,14 +418,15 @@ def handle_get_print_pack(handler: Any, path: str, send_body: bool = True) -> bo
     return False
 
 
-def _resolve_output_target(body: dict[str, Any]) -> tuple[str, str, str | None]:
+def _resolve_output_target(handler: Any, body: dict[str, Any]) -> tuple[str, str, str | None]:
     """Resolve (output_dir, entity, created_at) from optional matter_id or standalone request."""
     raw_mid = body.get("matter_id")
     if raw_mid is not None and str(raw_mid).strip() != "":
+        tenant_id = db.resolve_request_tenant_id(handler, body=body)
         mid = validate_matter_id(raw_mid)
         with db.STATE_LOCK:
-            state = db.get_state(mid)
-        out_dir = matter_dir(mid)
+            state = db.get_state(tenant_id, mid)
+        out_dir = matter_dir(tenant_id, mid)
         entity = str(body.get("entity") or state.get("entity") or "SpatialOps")
         return out_dir, entity, state.get("created_at")
 
@@ -441,10 +442,10 @@ def handle_post_print_pack(handler: Any, path: str, body: dict[str, Any]) -> boo
         return False
 
     try:
-        out_dir, entity, created_at = _resolve_output_target(body)
+        out_dir, entity, created_at = _resolve_output_target(handler, body)
     except LookupError:
         req_mid = str(body.get("matter_id") or "").strip() or None
-        handler._send_json(404, {"error": "matter_not_found", "matter_id": req_mid})
+        handler._send_json(404, {"status": "ERROR", "error": "matter_not_found", "matter_id": req_mid})
         return True
     except ValueError as exc:
         handler._send_json(400, {"status": "ERROR", "error": str(exc)})

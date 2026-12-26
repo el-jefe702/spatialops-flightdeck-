@@ -479,6 +479,8 @@ def test_entitlement_gates_quotas_offline_grace_and_internal_bypass(
     def _post_json(path: str, payload: Dict[str, Any], headers: Optional[Dict[str, str]] = None) -> Tuple[int, Any]:
         raw = json.dumps(payload).encode("utf-8")
         hdrs = {"Content-Length": str(len(raw)), "Content-Type": "application/json"}
+        if "tenant_id" not in payload and (not headers or "X-Tenant-Id" not in headers):
+            hdrs["X-Tenant-Id"] = "internal"
         if headers:
             hdrs.update(headers)
         h = _CapturingHandler(path, hdrs, raw)
@@ -664,8 +666,8 @@ def test_fieldit_onboarding_checkout_status_and_portal_e2e(
                             "id": "cs_e2e_001",
                             "customer": "cus_e2e_999",
                             "subscription": "sub_e2e_999",
-                            "client_reference_id": "default",
-                            "metadata": {"tenant_id": "default", "plan_id": "fieldit_pro", "seat_count": "4"},
+                            "client_reference_id": "internal",
+                            "metadata": {"tenant_id": "internal", "plan_id": "fieldit_pro", "seat_count": "4"},
                         }
                     },
                 }
@@ -673,8 +675,8 @@ def test_fieldit_onboarding_checkout_status_and_portal_e2e(
             sig = billing.build_stripe_signature_header(evt_raw, "whsec_e2e_mock")
             code_wh, _ = billing.handle_webhook(evt_raw, sig)
             assert code_wh == 200
-            db.record_usage_event("default", "matter_create", matter_id="MAT-20261226-301")
-            db.record_usage_event("default", "typst_compile", matter_id="MAT-20261226-301")
+            db.record_usage_event("internal", "matter_create", matter_id="MAT-20261226-301")
+            db.record_usage_event("internal", "typst_compile", matter_id="MAT-20261226-301")
 
             # 3) Return to Launchpad -> displays active plan, quotas, and Manage Billing Portal button
             page.goto(f"{base_url}/?checkout=success&plan=fieldit_pro", wait_until="networkidle")

@@ -31,8 +31,9 @@ _SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
 class _FakeHandler:
-    def __init__(self, path: str = "") -> None:
+    def __init__(self, path: str = "", tenant_id: str | None = "internal") -> None:
         self.path = path
+        self.headers: dict[str, str] = {"X-Tenant-Id": tenant_id} if tenant_id is not None else {}
         self.status_code: int = 0
         self.payload: Any = None
         self.wfile = io.BytesIO()
@@ -147,7 +148,7 @@ def test_letterhead_api_compile_matter_scoped_mocked_typst_determinism_and_sidec
     db.init_db()
 
     mid = "MAT-20261226-301"
-    created = db.create_matter(mid, entity="SpatialOps", nickname="Letterhead Matter")
+    created = db.create_matter("internal", mid, entity="SpatialOps", nickname="Letterhead Matter")
     expected_iso, expected_epoch = branding.resolve_build_timestamp(created["created_at"])
 
     current_ts = {"value": "2026-12-26T10:00:00Z"}
@@ -185,11 +186,13 @@ def test_letterhead_api_compile_matter_scoped_mocked_typst_determinism_and_sidec
     assert h1.payload["brand"] == "spatialops"
     assert h1.payload["white_label"] is False
     assert h1.payload["matter_id"] == mid
-    assert h1.payload["pdf_url"].startswith(f"/api/stage02/file?matter_id={mid}&name=")
+    assert h1.payload["tenant_id"] == "internal"
+    assert h1.payload["pdf_url"].startswith(f"/api/stage02/file?tenant_id=internal&matter_id={mid}&name=")
     assert _SHA256_HEX_RE.fullmatch(h1.payload["pdf_sha256"])
 
-    meta_path = data_dir / h1.payload["meta_file"]
-    ws_meta_path = data_dir / mid / h1.payload["meta_file"]
+    tenant_root = data_dir / "tenants" / "internal"
+    meta_path = tenant_root / h1.payload["meta_file"]
+    ws_meta_path = tenant_root / mid / h1.payload["meta_file"]
     assert meta_path.is_file()
     assert ws_meta_path.is_file()
     meta = json.loads(meta_path.read_text(encoding="utf-8"))
@@ -221,6 +224,27 @@ def test_letterhead_api_enforces_white_label_fail_closed_and_asset_containment(
     monkeypatch.setattr(db, "DB_PATH", str(data_dir / "flightdeck.db"))
     db.reset_init_state()
     db.init_db()
+
+    # Missing tenant_id -> HTTP 400 fail-closed
+    h_missing_tenant = _FakeHandler("/api/templates/letterhead/compile", tenant_id=None)
+    routes_stage02c_04.handle_post_stage02c_04(
+        h_missing_tenant,
+        "/api/templates/letterhead/compile",
+        {"entity": "SpatialOps", "subject": "Test"},
+    )
+    assert h_missing_tenant.status_code == 400
+    assert h_missing_tenant.payload["error"] == "missing_tenant_id"
+
+    # Cross-tenant matter access -> HTTP 404
+    db.create_matter("internal", "MAT-20261226-309", entity="SpatialOps", nickname="Internal Only")
+    h_cross = _FakeHandler("/api/templates/letterhead/compile", tenant_id="acme")
+    routes_stage02c_04.handle_post_stage02c_04(
+        h_cross,
+        "/api/templates/letterhead/compile",
+        {"matter_id": "MAT-20261226-309", "subject": "Cross-Tenant Probe"},
+    )
+    assert h_cross.status_code == 404
+    assert h_cross.payload["error"] == "matter_not_found"
 
     # Unknown entity standalone -> HTTP 422, zero files
     h_unk = _FakeHandler("/api/templates/letterhead/compile")
@@ -286,7 +310,7 @@ def test_letterhead_api_enforces_white_label_fail_closed_and_asset_containment(
     assert "white_label=true" in joined_cmd
     assert "spatialops" not in joined_cmd.lower()
 
-    payload_json_path = data_dir / "letterheads" / "letterhead_it_whitelabel_v1.0.payload.json"
+    payload_json_path = data_dir / "tenants" / "internal" / "letterheads" / "letterhead_it_whitelabel_v1.0.payload.json"
     payload_text = payload_json_path.read_text(encoding="utf-8").lower()
     for forbidden in ("spatialops", "slcreations", "defiant fungi"):
         assert forbidden not in payload_text

@@ -1253,6 +1253,81 @@ function extractApiErrorMessage(data, status, fallback) {
   return fallback || 'Network error · backend unreachable';
 }
 
+const TENANT_STORAGE_KEY = 'spatialops_flightdeck_tenant_v1';
+const TENANT_SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,62}$/;
+
+function getRequestTenantId() {
+  const active = getActiveTenantId();
+  if (active && TENANT_SLUG_RE.test(active.toLowerCase())) {
+    return active.toLowerCase();
+  }
+  try {
+    if (typeof window !== 'undefined' && window.location && typeof URLSearchParams === 'function') {
+      const qs = new URLSearchParams(window.location.search || '');
+      const fromUrl = (qs.get('tenant_id') || '').trim().toLowerCase();
+      if (TENANT_SLUG_RE.test(fromUrl)) {
+        try {
+          localStorage.setItem(TENANT_STORAGE_KEY, fromUrl);
+        } catch (err) {
+          console.warn('[flightdeck]', err);
+        }
+        return fromUrl;
+      }
+    }
+  } catch (err) {
+    console.warn('[flightdeck]', err);
+  }
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const stored = (localStorage.getItem(TENANT_STORAGE_KEY) || '').trim().toLowerCase();
+      if (TENANT_SLUG_RE.test(stored)) return stored;
+    }
+  } catch (err) {
+    console.warn('[flightdeck]', err);
+  }
+  return 'internal';
+}
+
+function withTenantUrl(url) {
+  const str = String(url || '');
+  if (!str.startsWith('/api/') || /[?&]tenant_id=/.test(str)) return str;
+  const sep = str.indexOf('?') === -1 ? '?' : '&';
+  return str + sep + 'tenant_id=' + encodeURIComponent(getRequestTenantId());
+}
+
+function withTenantHeaders(headers) {
+  const tid = getRequestTenantId();
+  if (typeof Headers !== 'undefined' && headers instanceof Headers) {
+    const out = new Headers(headers);
+    if (!out.has('X-Tenant-Id')) out.set('X-Tenant-Id', tid);
+    return out;
+  }
+  const copy = Object.assign({}, headers || {});
+  const hasKey = Object.keys(copy).some(function (k) { return k.toLowerCase() === 'x-tenant-id'; });
+  if (!hasKey) copy['X-Tenant-Id'] = tid;
+  return copy;
+}
+
+if (typeof window !== 'undefined') {
+  window.getActiveTenantId = getActiveTenantId;
+  window.getRequestTenantId = getRequestTenantId;
+  window.withTenantUrl = withTenantUrl;
+  window.withTenantHeaders = withTenantHeaders;
+  if (typeof window.fetch === 'function' && !window.__fdTenantFetchWrapped) {
+    const _origFetch = window.fetch.bind(window);
+    window.fetch = function (input, init) {
+      const url = typeof input === 'string' ? input : (input && input.url ? input.url : '');
+      if (typeof url === 'string' && url.startsWith('/api/')) {
+        const nextInit = Object.assign({}, init || {});
+        nextInit.headers = withTenantHeaders(nextInit.headers);
+        return _origFetch(input, nextInit);
+      }
+      return _origFetch(input, init);
+    };
+    window.__fdTenantFetchWrapped = true;
+  }
+}
+
 const OIDC_SESSION_KEY = 'spatialops_flightdeck_oidc_session_v1';
 const OIDC_PKCE_KEY = 'spatialops_flightdeck_oidc_pkce_v1';
 const OIDC_MAX_TTL_SECONDS = 900;
@@ -1272,7 +1347,8 @@ function _safeSessionStorage() {
     if (typeof window !== 'undefined' && window.sessionStorage) {
       return window.sessionStorage;
     }
-  } catch (_) {
+  } catch (err) {
+    console.warn('[flightdeck]', err);
     return null;
   }
   return null;
@@ -1763,7 +1839,9 @@ function getAuthToken() {
     try {
       const tok = ss.getItem(AUTH_TOKEN_STORAGE_KEY);
       if (tok && tok.trim()) return tok.trim();
-    } catch (_) { /* ignore storage errors */ }
+    } catch (err) {
+      console.warn('[flightdeck]', err);
+    }
   }
   return '';
 }
@@ -1779,7 +1857,9 @@ function setAuthToken(token) {
       } else {
         ss.removeItem(AUTH_TOKEN_STORAGE_KEY);
       }
-    } catch (_) { /* ignore storage errors */ }
+    } catch (err) {
+      console.warn('[flightdeck]', err);
+    }
   }
   return cleaned;
 }
@@ -1794,7 +1874,9 @@ function getAuthSession() {
         _memoryAuthSession = JSON.parse(raw);
         return _memoryAuthSession;
       }
-    } catch (_) { /* ignore storage errors */ }
+    } catch (err) {
+      console.warn('[flightdeck]', err);
+    }
   }
   return null;
 }
@@ -1810,13 +1892,17 @@ function clearAuthSession() {
     try {
       ss.removeItem(AUTH_TOKEN_STORAGE_KEY);
       ss.removeItem(AUTH_SESSION_STORAGE_KEY);
-    } catch (_) { /* ignore storage errors */ }
+    } catch (err) {
+      console.warn('[flightdeck]', err);
+    }
   }
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
       window.localStorage.removeItem(STORAGE_KEY);
     }
-  } catch (_) { /* ignore storage errors */ }
+  } catch (err) {
+    console.warn('[flightdeck]', err);
+  }
 }
 
 function _buildAuthFetchOptions(options) {
@@ -1944,6 +2030,11 @@ function apiFetch(url, options) {
       console.warn('[flightdeck] offline queue unavailable, degrading to direct fetch error:', idbErr);
       return null;
     });
+  }
+
+  if (typeof url === 'string' && url.startsWith('/api/')) {
+    fetchOpts = Object.assign({}, fetchOpts || {});
+    fetchOpts.headers = withTenantHeaders(fetchOpts.headers);
   }
 
   if (!oidcCfg) {

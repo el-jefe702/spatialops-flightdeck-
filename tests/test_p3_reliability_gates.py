@@ -175,12 +175,13 @@ def test_stage02_generate_uses_cad_router_and_enforces_schema(
     monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "data" / "flightdeck.db"))
     db.init_db()
     db.create_matter(
+        "internal",
         "MAT-20261225-010",
         entity="SpatialOps",
         nickname="SOAC Angled Console",
         intake_summary="Sloped desktop console housing for telemetry display",
     )
-    db.update_state({"matter_id": "MAT-20261225-010", "gates": {"03-m1": "APPROVED"}}, allow_quote_approval=True)
+    db.update_state("internal", {"matter_id": "MAT-20261225-010", "gates": {"03-m1": "APPROVED"}}, allow_quote_approval=True)
 
     called: dict[str, Any] = {}
     orig_render = cad_router.render_sandboxed_scad
@@ -192,13 +193,14 @@ def test_stage02_generate_uses_cad_router_and_enforces_schema(
         return orig_render(archetype_id, entity, params, job_dir, header_comment)
 
     monkeypatch.setattr(cad_router, "render_sandboxed_scad", spy_render)
-    db.update_state({"matter_id": "MAT-20261225-010", "gates": {"03-m1": "APPROVED"}}, allow_quote_approval=True)
+    db.update_state("internal", {"matter_id": "MAT-20261225-010", "gates": {"03-m1": "APPROVED"}}, allow_quote_approval=True)
 
     handler = FakeHandler()
     routes_stage02.handle_post_stage02(
         handler,
         "/api/stage02/generate",
         {
+            "tenant_id": "internal",
             "matter_id": "MAT-20261225-010",
             "kind": "cad",
             "cad_archetype": "angled_console",
@@ -211,7 +213,7 @@ def test_stage02_generate_uses_cad_router_and_enforces_schema(
     assert called["params"]["dim_width"] == 220.0
     assert handler.payload["cad_archetype"] == "angled_console"
 
-    scad_file = tmp_path / "data" / "MAT-20261225-010" / "MAT-20261225-010_Parametric_v1.1.scad"
+    scad_file = tmp_path / "data" / "tenants" / "internal" / "MAT-20261225-010" / "MAT-20261225-010_Parametric_v1.1.scad"
     assert scad_file.is_file()
     scad_text = scad_file.read_text(encoding="utf-8")
     assert "dim_width = 220.0;" in scad_text
@@ -223,6 +225,7 @@ def test_stage02_generate_uses_cad_router_and_enforces_schema(
         bad_handler,
         "/api/stage02/generate",
         {
+            "tenant_id": "internal",
             "matter_id": "MAT-20261225-010",
             "kind": "cad",
             "cad_archetype": "angled_console",
@@ -241,18 +244,19 @@ def test_stage02_revise_preserves_non_tree_geometry(
     monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "data" / "flightdeck.db"))
     db.init_db()
     db.create_matter(
+        "internal",
         "MAT-20261225-011",
         entity="SpatialOps",
         nickname="Telemetry Enclosure",
         intake_summary="Rugged waterproof enclosure box with M3 mounts",
     )
-    db.update_state({"matter_id": "MAT-20261225-011", "gates": {"03-m1": "APPROVED"}}, allow_quote_approval=True)
+    db.update_state("internal", {"matter_id": "MAT-20261225-011", "gates": {"03-m1": "APPROVED"}}, allow_quote_approval=True)
 
     gen_handler = FakeHandler()
     routes_stage02.handle_post_stage02(
         gen_handler,
         "/api/stage02/generate",
-        {"matter_id": "MAT-20261225-011", "kind": "cad", "cad_archetype": "enclosure_box"},
+        {"tenant_id": "internal", "matter_id": "MAT-20261225-011", "kind": "cad", "cad_archetype": "enclosure_box"},
     )
     assert gen_handler.status_code == 200
 
@@ -261,6 +265,7 @@ def test_stage02_revise_preserves_non_tree_geometry(
         rev_handler,
         "/api/stage02/revise",
         {
+            "tenant_id": "internal",
             "matter_id": "MAT-20261225-011",
             "feedback": "Thicken walls to 4mm for drop resistance",
             "cad_params": {"dim_wall": 4.0},
@@ -270,7 +275,7 @@ def test_stage02_revise_preserves_non_tree_geometry(
     assert rev_handler.payload["revision"] == "v1.2"
     assert rev_handler.payload["preserved_geometry"] is True
 
-    rev_scad = tmp_path / "data" / "MAT-20261225-011" / "MAT-20261225-011_Parametric_v1.2.scad"
+    rev_scad = tmp_path / "data" / "tenants" / "internal" / "MAT-20261225-011" / "MAT-20261225-011_Parametric_v1.2.scad"
     assert rev_scad.is_file()
     txt = rev_scad.read_text(encoding="utf-8")
     import re
@@ -290,8 +295,9 @@ def test_stage02c_enforces_reference_photo_gate(
     monkeypatch.setattr(db, "DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "data" / "flightdeck.db"))
     db.init_db()
-    db.create_matter("MAT-20261225-012", entity="SpatialOps", nickname="Ref Gate Test")
+    db.create_matter("internal", "MAT-20261225-012", entity="SpatialOps", nickname="Ref Gate Test")
     db.update_state(
+        "internal",
         {"matter_id": "MAT-20261225-012", "revision": "v1.2", "gates": {"03-m1": "APPROVED", "02": "REVISED_V1_2"}},
         allow_quote_approval=True,
     )
@@ -301,14 +307,14 @@ def test_stage02c_enforces_reference_photo_gate(
     routes_stage02c_04.handle_post_stage02c_04(
         h_missing,
         "/api/stage02c/compile",
-        {"matter_id": "MAT-20261225-012"},
+        {"tenant_id": "internal", "matter_id": "MAT-20261225-012"},
     )
     assert h_missing.status_code == 422
     assert h_missing.payload["status"] == "HOLD"
     assert any("REFERENCE_PHOTO_REQUIRED" in issue for issue in h_missing.payload["issues"])
 
     # Empty 0-byte photo must still fail validation
-    mdir = tmp_path / "data" / "MAT-20261225-012"
+    mdir = tmp_path / "data" / "tenants" / "internal" / "MAT-20261225-012"
     mdir.mkdir(parents=True, exist_ok=True)
     empty_img = mdir / "ref_empty.png"
     empty_img.write_bytes(b"")
@@ -316,7 +322,7 @@ def test_stage02c_enforces_reference_photo_gate(
     routes_stage02c_04.handle_post_stage02c_04(
         h_empty,
         "/api/stage02c/compile",
-        {"matter_id": "MAT-20261225-012", "require_reference_photo": True},
+        {"tenant_id": "internal", "matter_id": "MAT-20261225-012", "require_reference_photo": True},
     )
     assert h_empty.status_code == 422
     assert any("REFERENCE_PHOTO_REQUIRED" in issue for issue in h_empty.payload["issues"])
@@ -337,7 +343,7 @@ def test_stage02c_enforces_reference_photo_gate(
     routes_stage02c_04.handle_post_stage02c_04(
         h_ok,
         "/api/stage02c/compile",
-        {"matter_id": "MAT-20261225-012", "require_reference_photo": True},
+        {"tenant_id": "internal", "matter_id": "MAT-20261225-012", "require_reference_photo": True},
     )
     assert h_ok.status_code == 200
     assert h_ok.payload["status"] == "PASS"
@@ -364,7 +370,7 @@ def test_rsi_evaluate_fitness_reads_sqlite_and_scans_routes_and_js(
     assert not (data_dir / "pipeline_state.json").exists()
 
     # Recording a hard failure opens a P1 triage item in SQLite -> evaluate_fitness reflects it immediately
-    db.record_hard_failure("MAT-20261216-001", "CAD wall collision")
+    db.record_hard_failure("internal", "MAT-20261216-001", "CAD wall collision")
     ev_open_p1 = rsi.evaluate_fitness()
     assert ev_open_p1["breakdown"]["triage_closure"] < 15.0
     assert any(f["id"] == "TRIAGE_P1_OPEN" for f in ev_open_p1["findings"])

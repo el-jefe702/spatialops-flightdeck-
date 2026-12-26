@@ -230,7 +230,7 @@ def test_stored_xss_canary_renders_as_literal_text_across_all_three_views(
         req = urllib.request.Request(
             f"{base_url}/api/matters",
             data=json.dumps(payload).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
+            headers={"Content-Type": "application/json", "X-Tenant-Id": "internal"},
             method="POST",
         )
         with urllib.request.urlopen(req, timeout=5) as resp:

@@ -268,8 +268,9 @@ def test_api_brand_and_stage02_files_and_openscad_have_zero_parent_marks(
     assert h_none.status_code == 404
 
     # 2. GET /api/stage02/files does not leak Windows C:\spatialops-flightdeck path
-    db.create_matter("MAT-20261226-001", entity="FieldIT-WhiteLabel", nickname="Switch Install")
+    db.create_matter("internal", "MAT-20261226-001", entity="FieldIT-WhiteLabel", nickname="Switch Install")
     st = db.update_state(
+        "internal",
         {
             "matter_id": "MAT-20261226-001",
             "entity": "FieldIT-WhiteLabel",
@@ -278,12 +279,12 @@ def test_api_brand_and_stage02_files_and_openscad_have_zero_parent_marks(
         },
         allow_quote_approval=True,
     )
-    h_files = _DummyHandler(f"/api/stage02/files?matter_id={st['matter_id']}")
+    h_files = _DummyHandler(f"/api/stage02/files?matter_id={st['matter_id']}", headers={"X-Tenant-Id": "internal"})
     routes_get.handle_get(h_files)
     assert h_files.status_code == 200
     assert "spatialops" not in h_files.json_body["host_folder"].lower()
     assert "C:\\" not in h_files.json_body["host_folder"]
-    assert h_files.json_body["host_folder"] == f"data/{st['matter_id']}"
+    assert h_files.json_body["host_folder"] == f"data/tenants/internal/{st['matter_id']}"
 
     # 3. Stage 02 OpenSCAD helper uses tenant brand colors instead of hardcoded SpatialOps cyan/magenta
     pal = routes_stage02._svg_brand_palette("it_whitelabel", tenant_slug="acme")
@@ -297,12 +298,12 @@ def test_api_brand_and_stage02_files_and_openscad_have_zero_parent_marks(
     assert "color([0.96, 0.62, 0.04, 0.9])" in scad  # #F59E0B
 
     # 4. Stage 02c compile with unknown X-Tenant-Slug fails closed with 404
-    h_comp_404 = _DummyHandler("/api/stage02c/compile", headers={"X-Tenant-Slug": "ghost-tenant"})
+    h_comp_404 = _DummyHandler("/api/stage02c/compile", headers={"X-Tenant-Id": "internal", "X-Tenant-Slug": "ghost-tenant"})
     routes_stage02c_04.handle_post_stage02c_04(h_comp_404, "/api/stage02c/compile", {"matter_id": st["matter_id"]})
     assert h_comp_404.status_code == 404
 
     # 5. Stage 02c compile with X-Tenant-Slug + parent brand_override fails closed with 422
-    h_comp_422 = _DummyHandler("/api/stage02c/compile", headers={"X-Tenant-Slug": "acme"})
+    h_comp_422 = _DummyHandler("/api/stage02c/compile", headers={"X-Tenant-Id": "internal", "X-Tenant-Slug": "acme"})
     routes_stage02c_04.handle_post_stage02c_04(
         h_comp_422,
         "/api/stage02c/compile",

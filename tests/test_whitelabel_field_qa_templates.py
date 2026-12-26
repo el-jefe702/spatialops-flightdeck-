@@ -42,8 +42,9 @@ _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
 class _FakeHandler:
-    def __init__(self, path: str = "") -> None:
+    def __init__(self, path: str = "", tenant_id: str = "internal") -> None:
         self.path = path
+        self.headers: dict[str, str] = {"X-Tenant-Id": tenant_id}
         self.status_code: int = 0
         self.payload: dict[str, Any] = {}
 
@@ -206,7 +207,7 @@ def test_api_templates_list_and_compile_routes(
     monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "data" / "flightdeck.db"))
     db.reset_init_state()
     db.init_db()
-    db.create_matter("MAT-20261226-301", entity="FieldIT-WhiteLabel", nickname="Field Cutover")
+    db.create_matter("internal", "MAT-20261226-301", entity="FieldIT-WhiteLabel", nickname="Field Cutover")
 
     # GET /api/templates
     get_handler = _FakeHandler(path="/api/templates")
@@ -262,10 +263,11 @@ def test_api_templates_list_and_compile_routes(
     assert _SHA256_RE.fullmatch(ok_handler.payload["pdf_sha256"])
     pdf_name = ok_handler.payload["pdf"]
     meta_name = ok_handler.payload["meta_file"]
-    assert (tmp_path / "data" / pdf_name).is_file()
-    assert (tmp_path / "data" / meta_name).is_file()
-    assert (tmp_path / "data" / "MAT-20261226-301" / pdf_name).is_file()
-    assert (tmp_path / "data" / "MAT-20261226-301" / meta_name).is_file()
+    tdir = tmp_path / "data" / "tenants" / "internal"
+    assert (tdir / pdf_name).is_file()
+    assert (tdir / meta_name).is_file()
+    assert (tdir / "MAT-20261226-301" / pdf_name).is_file()
+    assert (tdir / "MAT-20261226-301" / meta_name).is_file()
 
 
 @pytest.mark.skipif(shutil.which("typst") is None, reason="typst binary not installed on PATH")

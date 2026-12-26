@@ -465,6 +465,15 @@ def _validate_optional_matter_id(self: Any, body: dict[str, Any]) -> tuple[bool,
         return False, None
 
 
+def _resolve_tenant_or_400(self: Any, body: dict[str, Any]) -> str | None:
+    try:
+        return db.resolve_request_tenant_id(self, body=body)
+    except ValueError as exc:
+        err_code = str(exc).split(":", 1)[0]
+        self._send_json(400, {"error": err_code, "message": str(exc)})
+        return None
+
+
 def _sync_bom_csv_text_for_revision(
     src_text: str,
     overage_count: int,
@@ -543,6 +552,9 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
         if not db.require_write(self):
             return True
         body = stage_guards.strip_untrusted_bypass_keys(body)
+        tenant_id = _resolve_tenant_or_400(self, body)
+        if tenant_id is None:
+            return True
         ok_mid, req_mid = _validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
@@ -551,7 +563,7 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
             return True
         try:
             with STATE_LOCK:
-                state = db.get_state(scoped_mid)
+                state = db.get_state(tenant_id, scoped_mid)
                 try:
                     mid = validate_matter_id(state["matter_id"])
                 except ValueError:
@@ -569,7 +581,7 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
                     self._send_json(guard_code, guard_err)
                     return True
         except LookupError:
-            self._send_json(404, {"error": "matter_not_found", "matter_id": scoped_mid})
+            self._send_json(404, {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": scoped_mid})
             return True
         slug = mid
         entity = state.get("entity", "SpatialOps")
@@ -609,7 +621,7 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
         scad_name = f"{slug}_Parametric_{rev}.scad"
         svg_name = f"{slug}_LaserLayout_{rev}.svg"
         try:
-            local_mdir = None if doc_helpers.is_s3_enabled() else doc_helpers.matter_dir(mid)
+            local_mdir = None if doc_helpers.is_s3_enabled() else doc_helpers.matter_dir(tenant_id, mid)
             for _out_name in (spec_name, bom_name, scad_name, svg_name):
                 doc_helpers.matter_object_key(mid, _out_name)
                 if local_mdir is not None:
@@ -820,14 +832,14 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
             if cad_used:
                 state_update["cad_archetype"] = cad_used
             with STATE_LOCK:
-                updated_state = db.update_state(state_update)
+                updated_state = db.update_state(tenant_id, state_update)
             ctx.data["state"] = updated_state
             return f"Gate 02 -> FILES_PRODUCED ({len(gen)} file(s))"
 
         def _finalize_stage02(ctx: job_runner.JobContext) -> dict[str, Any]:
             resp_payload: dict[str, Any] = {
                 "generated": list(ctx.data.get("generated", [])),
-                "files": list_matter_files(mid),
+                "files": list_matter_files(tenant_id, mid),
                 "state": ctx.data.get("state"),
             }
             if ctx.data.get("cad_archetype_used"):
@@ -875,6 +887,9 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
         if not db.require_write(self):
             return True
         body = stage_guards.strip_untrusted_bypass_keys(body)
+        tenant_id = _resolve_tenant_or_400(self, body)
+        if tenant_id is None:
+            return True
         ok_mid, req_mid = _validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
@@ -883,7 +898,7 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
             return True
         try:
             with STATE_LOCK:
-                state = db.get_state(scoped_mid)
+                state = db.get_state(tenant_id, scoped_mid)
                 try:
                     mid = validate_matter_id(state["matter_id"])
                 except ValueError:
@@ -896,7 +911,7 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
                     self._send_json(guard_code, guard_err)
                     return True
         except LookupError:
-            self._send_json(404, {"error": "matter_not_found", "matter_id": scoped_mid})
+            self._send_json(404, {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": scoped_mid})
             return True
         slug = mid
         entity = state.get("entity", "SpatialOps")
@@ -1176,7 +1191,7 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
                 return True
             generated.append(bom_name)
 
-        cur_files = list_matter_files(mid)
+        cur_files = list_matter_files(tenant_id, mid)
         has_ref = any(f["name"].lower().endswith((".png", ".jpg", ".jpeg", ".webp")) for f in cur_files)
         fee_note = f" | OVERAGE +${extra_fee_usd:.2f}" if overage_count > 0 else ""
 
@@ -1193,9 +1208,9 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
             rev_state_update["cad_archetype"] = cad_archetype_used
         try:
             with STATE_LOCK:
-                state = db.update_state(rev_state_update)
+                state = db.update_state(tenant_id, rev_state_update)
         except LookupError:
-            self._send_json(404, {"error": "matter_not_found", "matter_id": mid})
+            self._send_json(404, {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": mid})
             return True
         self._send_json(
             200,
@@ -1217,12 +1232,15 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
                 "state": state,
             },
         )
-        return
+        return True
 
     if path == "/api/stage02/save":
         if not db.require_write(self):
             return True
         body = stage_guards.strip_untrusted_bypass_keys(body)
+        tenant_id = _resolve_tenant_or_400(self, body)
+        if tenant_id is None:
+            return True
         ok_mid, req_mid = _validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
@@ -1231,7 +1249,7 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
             return True
         try:
             with STATE_LOCK:
-                state = db.get_state(scoped_mid)
+                state = db.get_state(tenant_id, scoped_mid)
                 try:
                     mid = validate_matter_id(state["matter_id"])
                 except ValueError:
@@ -1244,7 +1262,7 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
                     self._send_json(guard_code, guard_err)
                     return True
         except LookupError:
-            self._send_json(404, {"error": "matter_not_found", "matter_id": scoped_mid})
+            self._send_json(404, {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": scoped_mid})
             return True
         safe_name = safe_slug_filename(str(body.get("name") or ""))
         if not safe_name:
@@ -1290,10 +1308,12 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
                     except (UnicodeDecodeError, ValueError) as exc:
                         self._send_json(400, {"error": "invalid_svg", "detail": str(exc)})
                         return True
-                    put_info = doc_helpers.put_matter_text(mid, safe_name, sanitized_svg, content_type="image/svg+xml")
+                    put_info = doc_helpers.put_matter_text(
+                        mid, safe_name, sanitized_svg, tenant_id=tenant_id, content_type="image/svg+xml"
+                    )
                 else:
                     put_info = doc_helpers.put_matter_bytes(
-                        mid, safe_name, raw_bytes, content_type=MIME_MAP.get(ext, "application/octet-stream")
+                        mid, safe_name, raw_bytes, tenant_id=tenant_id, content_type=doc_helpers._guess_content_type(safe_name)
                     )
             except ValueError:
                 self._send_json(400, {"error": "invalid_path"})
@@ -1314,7 +1334,7 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
                     return True
             try:
                 put_info = doc_helpers.put_matter_text(
-                    mid, safe_name, text_content, content_type=MIME_MAP.get(ext, "text/plain; charset=utf-8")
+                    mid, safe_name, text_content, tenant_id=tenant_id, content_type=doc_helpers._guess_content_type(safe_name)
                 )
             except ValueError:
                 self._send_json(400, {"error": "invalid_path"})
@@ -1323,18 +1343,19 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
         try:
             with STATE_LOCK:
                 db.update_state(
+                    tenant_id,
                     {
                         "matter_id": mid,
                         "gates": {"02": "FILES_PRODUCED"},
                         "event": f"Stage 02 saved {safe_name} ({size} bytes)",
-                    }
+                    },
                 )
         except LookupError:
-            self._send_json(404, {"error": "matter_not_found", "matter_id": mid})
+            self._send_json(404, {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": mid})
             return True
         self._send_json(
             200,
-            {"saved": safe_name, "bytes": size, "key": put_info["key"], "files": list_matter_files(mid)},
+            {"saved": safe_name, "bytes": size, "key": put_info["key"], "files": list_matter_files(tenant_id, mid)},
         )
         return True
 

@@ -242,18 +242,15 @@ def put_matter_bytes(
     if is_s3_enabled():
         return put_key_bytes(key, data, content_type=content_type or _guess_content_type(base))
 
-    # Offline unit-test mode: keep legacy flat path for default internal tenant, tenant-prefixed for others
-    if tid == db.DEFAULT_TENANT_ID:
-        if scope == "root":
-            target_path = safe_join(db.DATA_DIR, base)
-        else:
-            mdir = safe_join(db.DATA_DIR, safe_slug(mid))
-            os.makedirs(mdir, exist_ok=True)
-            target_path = safe_join(mdir, base)
+    # Local tenant-partitioned mode: strictly under data/tenants/<tenant_id>/
+    tdir = tenant_dir(tid, create=True)
+    if scope == "root":
+        target_path = safe_join(tdir, base)
     else:
-        mdir = safe_join(db.DATA_DIR, "tenants", tid, "matters", safe_slug(mid))
+        mdir = safe_join(tdir, safe_slug(mid))
         os.makedirs(mdir, exist_ok=True)
         target_path = safe_join(mdir, base)
+    ensure_within_data_dir(target_path, base_dir=tdir)
     os.makedirs(os.path.dirname(target_path), exist_ok=True)
     with open(target_path, "wb") as fh:
         fh.write(data)
@@ -300,33 +297,29 @@ def get_matter_bytes(
     if is_s3_enabled():
         return get_key_bytes(matter_object_key(mid, base, tenant_id=tid))
 
-    # Offline local mode
-    try:
-        tdir = safe_join(db.DATA_DIR, "tenants", tid, "matters", safe_slug(mid))
-        tcand = safe_join(tdir, base)
-        if os.path.isfile(tcand):
-            with open(tcand, "rb") as fh:
-                return fh.read()
-    except ValueError:
-        pass
-
-    if tid == db.DEFAULT_TENANT_ID:
+    # Local tenant-partitioned mode
+    tdir = tenant_dir(tid, create=False)
+    for cand_dir in (
+        safe_join(tdir, safe_slug(mid)),
+        safe_join(tdir, "matters", safe_slug(mid)),
+    ):
         try:
-            mdir = safe_join(db.DATA_DIR, safe_slug(mid))
-            cand_ws = safe_join(mdir, base)
-            if os.path.isfile(cand_ws):
-                with open(cand_ws, "rb") as fh:
+            tcand = safe_join(cand_dir, base)
+            ensure_within_data_dir(tcand, base_dir=tdir)
+            if os.path.isfile(tcand):
+                with open(tcand, "rb") as fh:
                     return fh.read()
         except ValueError:
             pass
-        if matches_matter_root_file(base, mid):
-            try:
-                cand_root = safe_join(db.DATA_DIR, base)
-                if os.path.isfile(cand_root):
-                    with open(cand_root, "rb") as fh:
-                        return fh.read()
-            except ValueError:
-                pass
+    if matches_matter_root_file(base, mid):
+        try:
+            cand_root = safe_join(tdir, base)
+            ensure_within_data_dir(cand_root, base_dir=tdir)
+            if os.path.isfile(cand_root):
+                with open(cand_root, "rb") as fh:
+                    return fh.read()
+        except ValueError:
+            pass
     return None
 
 
@@ -420,17 +413,17 @@ def list_matter_objects(
         local_items.sort(key=lambda item: item["name"])
         results.extend(local_items)
 
+    tdir = tenant_dir(tid, create=False)
     try:
-        _scan(safe_join(db.DATA_DIR, "tenants", tid, "matters", safe_slug(mid)), "workspace")
+        _scan(safe_join(tdir, safe_slug(mid)), "workspace")
     except ValueError:
         pass
-    if tid == db.DEFAULT_TENANT_ID:
-        try:
-            _scan(safe_join(db.DATA_DIR, safe_slug(mid)), "workspace")
-        except ValueError:
-            pass
-        if os.path.isdir(db.DATA_DIR):
-            _scan(db.DATA_DIR, "root", root_filter=True)
+    try:
+        _scan(safe_join(tdir, "matters", safe_slug(mid)), "workspace")
+    except ValueError:
+        pass
+    if os.path.isdir(tdir):
+        _scan(tdir, "root", root_filter=True)
     return results
 
 
@@ -444,12 +437,33 @@ def append_lesson(
     tid = _resolve_tenant(tenant_id)
     mid = validate_matter_id(matter_id)
     key = lesson_object_key(mid, tenant_id=tid)
-    existing = get_key_bytes(key)
-    if existing is not None:
-        body = existing.decode("utf-8", errors="replace") + entry
+    if is_s3_enabled():
+        existing = get_key_bytes(key)
+        if existing is not None:
+            body = existing.decode("utf-8", errors="replace") + entry
+        else:
+            body = f"# Post-Mortem Lessons — {mid}\n" + entry
+        return put_key_bytes(key, body.encode("utf-8"), content_type="text/markdown; charset=utf-8")
+
+    ldir = lessons_dir(tid, create=True)
+    target_path = safe_join(ldir, f"Lessons_{safe_slug(mid)}.md")
+    ensure_within_data_dir(target_path, base_dir=tenant_dir(tid, create=True))
+    if os.path.isfile(target_path):
+        with open(target_path, "r", encoding="utf-8", errors="replace") as fh:
+            body = fh.read() + entry
     else:
         body = f"# Post-Mortem Lessons — {mid}\n" + entry
-    return put_key_bytes(key, body.encode("utf-8"), content_type="text/markdown; charset=utf-8")
+    raw = body.encode("utf-8")
+    with open(target_path, "wb") as fh:
+        fh.write(raw)
+    return {
+        "storage": "local",
+        "bucket": "",
+        "key": key,
+        "uri": target_path,
+        "bytes": len(raw),
+        "sha256": hashlib.sha256(raw).hexdigest(),
+    }
 
 
 def is_valid_matter_id(matter_id: Any) -> bool:
@@ -465,6 +479,14 @@ def validate_matter_id(matter_id: Any) -> str:
     if not CANONICAL_MATTER_ID_RE.fullmatch(mid):
         raise ValueError(f"invalid_matter_id: {mid!r}")
     return mid
+
+
+def is_valid_tenant_id(tenant_id: Any) -> bool:
+    return db.is_valid_tenant_id(tenant_id)
+
+
+def validate_tenant_id(tenant_id: Any) -> str:
+    return db.validate_tenant_id(tenant_id)
 
 
 def is_valid_revision(revision: Any) -> bool:
@@ -566,16 +588,31 @@ def safe_slug_filename(name: str) -> str:
     return f"{clean_stem}{clean_ext}"
 
 
-def matter_dir(matter_id: str, tenant_id: str | None = None) -> str:
-    """Return a local workspace path under DATA_DIR (tenant-scoped for non-default tenants or S3 mirror)."""
-    tid = _resolve_tenant(tenant_id)
-    mid = validate_matter_id(matter_id)
-    if tid == db.DEFAULT_TENANT_ID and not is_s3_enabled():
-        d = safe_join(db.DATA_DIR, safe_slug(mid))
-    else:
-        d = safe_join(db.DATA_DIR, "tenants", tid, "matters", safe_slug(mid))
-    os.makedirs(d, exist_ok=True)
+def tenant_dir(tenant_id: str, *, create: bool = False) -> str:
+    """Resolve data/tenants/<tenant_id> and enforce canonical containment within db.DATA_DIR."""
+    tid = db.validate_tenant_id(tenant_id)
+    d = safe_join(db.DATA_DIR, "tenants", tid)
+    if create:
+        os.makedirs(d, exist_ok=True)
     return ensure_within_data_dir(d)
+
+
+def lessons_dir(tenant_id: str, *, create: bool = True) -> str:
+    """Resolve data/tenants/<tenant_id>/lessons with canonical containment within tenant root."""
+    tdir = tenant_dir(tenant_id, create=create)
+    d = safe_join(tdir, "lessons")
+    if create:
+        os.makedirs(d, exist_ok=True)
+    return ensure_within_data_dir(d, base_dir=tdir)
+
+
+def matter_dir(tenant_id: str, matter_id: str) -> str:
+    """Resolve data/tenants/<tenant_id>/<matter_id> with canonical containment within tenant root."""
+    tdir = tenant_dir(tenant_id, create=True)
+    mid = validate_matter_id(matter_id)
+    d = safe_join(tdir, safe_slug(mid))
+    os.makedirs(d, exist_ok=True)
+    return ensure_within_data_dir(d, base_dir=tdir)
 
 
 _SEMVER_REV_RE = re.compile(r"^v?(\d+)\.(\d+)$", re.IGNORECASE)
@@ -670,7 +707,7 @@ def resolve_matter_artifact_name(
     return best_name
 
 
-def list_matter_files(matter_id: str, tenant_id: str | None = None) -> list[dict[str, Any]]:
+def list_matter_files(tenant_id: str, matter_id: str) -> list[dict[str, Any]]:
     return list_matter_objects(matter_id, tenant_id=tenant_id)
 
 
@@ -1328,8 +1365,9 @@ def build_quote_sow_payload(
     line_items = overrides.get("line_items")
     credits = overrides.get("credits")
     if not isinstance(line_items, list) or not line_items:
+        tid = str(state.get("tenant_id") or db.INTERNAL_TENANT_ID)
         try:
-            mdir = matter_dir(mid)
+            mdir = matter_dir(tid, mid)
             bom_cand = safe_join(mdir, f"{mid}_BOM_Pricing_{rev}.csv")
         except ValueError:
             bom_cand = ""
@@ -1443,10 +1481,13 @@ def build_handoff_signoff_payload(
             f"{mid}_HandoffSignOff_{rev}.pdf",
             f"{mid}_HandoffSignOff_{rev}.meta.json",
         }
+        tid = str(state.get("tenant_id") or db.INTERNAL_TENANT_ID)
         try:
-            mdir = matter_dir(mid)
-            matter_files = list_matter_files(mid)
+            tdir = tenant_dir(tid)
+            mdir = matter_dir(tid, mid)
+            matter_files = list_matter_files(tid, mid)
         except ValueError:
+            tdir = ""
             mdir = ""
             matter_files = []
         for fi in matter_files:
@@ -1455,7 +1496,7 @@ def build_handoff_signoff_payload(
                 continue
             scope = str(fi.get("scope") or "workspace").lower()
             try:
-                fpath = safe_join(mdir, fname) if scope == "workspace" and mdir else safe_join(db.DATA_DIR, fname)
+                fpath = safe_join(mdir, fname) if scope == "workspace" and mdir else safe_join(tdir, fname)
             except ValueError:
                 continue
             if not os.path.isfile(fpath):

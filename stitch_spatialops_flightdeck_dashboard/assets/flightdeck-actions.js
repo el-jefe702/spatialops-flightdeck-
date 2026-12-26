@@ -185,7 +185,7 @@ function hydrateExistingPdfPreview(kind, ids, onFound) {
         });
       }
       if (!match || !match.name) return;
-      const pdfUrl = '/api/stage02/file?matter_id=' + encodeURIComponent(mid) + '&name=' + encodeURIComponent(match.name);
+      const pdfUrl = withTenantUrl('/api/stage02/file?matter_id=' + encodeURIComponent(mid) + '&name=' + encodeURIComponent(match.name));
       const curState = loadState();
       const opt = normalizeBrandOption(curState.entity);
       renderInlinePdfPreview(ids, {
@@ -965,7 +965,7 @@ function wireStageFooters() {
         shipFooter.appendChild(dlBtn);
       }
       if (dlBtn) {
-        dlBtn.href = '/api/stage05/bundle?matter_id=' + encodeURIComponent(activeMatterId());
+        dlBtn.href = withTenantUrl('/api/stage05/bundle?matter_id=' + encodeURIComponent(activeMatterId()));
       }
       return dlBtn;
     }

@@ -38,6 +38,7 @@ ASSETS_DIR = REPO_ROOT / "stitch_spatialops_flightdeck_dashboard" / "assets"
 class _FakeHandler:
     def __init__(self, path: str, body: dict[str, Any] | None = None) -> None:
         self.path = path
+        self.headers: dict[str, str] = {"X-Tenant-Id": "internal"}
         self._body = body or {}
         self.status_code: int | None = None
         self.payload: Any = None
@@ -220,9 +221,11 @@ def test_stage02_async_202_and_sync_200(monkeypatch: pytest.MonkeyPatch, tmp_pat
     ollama_helpers.trip_ollama_circuit_breaker(RuntimeError("offline"))
 
     # Async mode -> HTTP 202
-    db.create_matter("MAT-20261225-010", entity="SpatialOps")
+    db.create_matter("internal", "MAT-20261225-010", entity="SpatialOps")
     db.update_state(
+        "internal",
         {"matter_id": "MAT-20261225-010", "entity": "SpatialOps", "gates": {"03-m1": "APPROVED"}},
+        create_if_missing=True,
         allow_quote_approval=True,
     )
     body_async = {"matter_id": "MAT-20261225-010", "async": True, "entity": "SpatialOps", "cad_archetype": "enclosure_box"}
@@ -240,9 +243,11 @@ def test_stage02_async_202_and_sync_200(monkeypatch: pytest.MonkeyPatch, tmp_pat
     )
 
     # Sync mode (async omitted) -> HTTP 200
-    db.create_matter("MAT-20261225-011", entity="SpatialOps")
+    db.create_matter("internal", "MAT-20261225-011", entity="SpatialOps")
     db.update_state(
+        "internal",
         {"matter_id": "MAT-20261225-011", "entity": "SpatialOps", "gates": {"03-m1": "APPROVED"}},
+        create_if_missing=True,
         allow_quote_approval=True,
     )
     body_sync = {"matter_id": "MAT-20261225-011", "entity": "SpatialOps", "cad_archetype": "enclosure_box"}
@@ -257,14 +262,16 @@ def test_stage04_async_202_and_retry_from_failed_step(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     _init_temp_db(monkeypatch, tmp_path)
-    db.create_matter("MAT-20261225-040", entity="SpatialOps", isolated=False)
+    db.create_matter("internal", "MAT-20261225-040", entity="SpatialOps", isolated=False)
     db.update_state(
+        "internal",
         {
             "matter_id": "MAT-20261225-040",
             "entity": "SpatialOps",
             "isolated": False,
             "gates": {"03-m1": "APPROVED", "02c": "PASS"},
         },
+        create_if_missing=True,
         allow_quote_approval=True,
     )
     calls = {"drive": 0, "qdrant": 0}
@@ -324,7 +331,7 @@ def test_stage05_rsi_async_does_not_hold_state_lock_across_cycles(
 
     monkeypatch.setattr(rsi, "run_single_generation", fake_gen)
 
-    db.create_matter("MAT-20261225-050", entity="SpatialOps")
+    db.create_matter("internal", "MAT-20261225-050", entity="SpatialOps")
     body = {"cycles": 2, "async": True, "matter_id": "MAT-20261225-050"}
     h = _FakeHandler("/api/rsi/run", body)
     routes_stage01.handle_post_stage01(h, "/api/rsi/run", body)
@@ -416,8 +423,8 @@ def test_replay_pending_enforces_client_isolated_firewall(
 ) -> None:
     data_dir = _init_temp_db(monkeypatch, tmp_path)
     # Seed one isolated matter and one internal matter in DB
-    db.create_matter("MAT-20261225-081", entity="SpatialOps", isolated=True)
-    db.create_matter("MAT-20261225-082", entity="SpatialOps", isolated=False)
+    db.create_matter("internal", "MAT-20261225-081", entity="SpatialOps", isolated=True)
+    db.create_matter("internal", "MAT-20261225-082", entity="SpatialOps", isolated=False)
 
     # Stage shared_gemini_pending.json for BOTH matters — isolated one MUST be blocked!
     iso_dir = data_dir / "qdrant_stage" / "mat_20261225_081"
@@ -462,13 +469,15 @@ def test_diagnostics_export_and_jsonl_events_are_redacted(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     _init_temp_db(monkeypatch, tmp_path)
-    db.create_matter("MAT-20261225-070", entity="SpatialOps")
+    db.create_matter("internal", "MAT-20261225-070", entity="SpatialOps")
     db.update_state(
+        "internal",
         {
             "matter_id": "MAT-20261225-070",
             "entity": "SpatialOps",
             "event": "Contact alice@example.com or 555-123-4567 with Bearer sk-secret-token-1234567890 api_key=AIzaSySuperSecretKey123456789",
-        }
+        },
+        create_if_missing=True,
     )
 
     # 1. GET /api/diagnostics/export
