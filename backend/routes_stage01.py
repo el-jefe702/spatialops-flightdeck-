@@ -12,38 +12,19 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import branding
 import db
+import doc_helpers
 import job_runner
 import recursive_self_improve as rsi
 import stage_guards
 from doc_helpers import (
-    safe_slug, lessons_dir, strip_forbidden_markers, parse_discovery,
+    strip_forbidden_markers, parse_discovery,
     fallback_discovery_questions, validate_matter_id, validate_revision,
-    safe_join,
 )
 
 STATE_LOCK = db.STATE_LOCK
 RSI_LOCK = threading.Lock()
 PRE_QUOTE_STAGES = stage_guards.PRE_QUOTE_STAGES
 _UNTRUSTED_BYPASS_KEYS = stage_guards.UNTRUSTED_BYPASS_KEYS
-EDITABLE_EXTS = {".md", ".csv", ".scad", ".svg", ".txt", ".json", ".typ", ".py", ".xml", ".yaml", ".yml"}
-MIME_MAP = {
-    ".pdf": "application/pdf",
-    ".svg": "image/svg+xml",
-    ".csv": "text/csv; charset=utf-8",
-    ".md": "text/plain; charset=utf-8",
-    ".scad": "text/plain; charset=utf-8",
-    ".txt": "text/plain; charset=utf-8",
-    ".typ": "text/plain; charset=utf-8",
-    ".py": "text/plain; charset=utf-8",
-    ".json": "application/json; charset=utf-8",
-    ".stl": "model/stl",
-    ".dxf": "application/dxf",
-    ".png": "image/png",
-    ".jpg": "image/jpeg",
-    ".jpeg": "image/jpeg",
-    ".webp": "image/webp",
-    ".zip": "application/zip",
-}
 
 
 def _validate_optional_matter_id(self: Any, body: Dict[str, Any]) -> Tuple[bool, Optional[str]]:
@@ -90,18 +71,6 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
             self._send_json(400, {"error": "failure reason is required"})
             return True
         ts = db.utc_now()
-        try:
-            with STATE_LOCK:
-                state = db.record_hard_failure(tenant_id, matter_id, reason)
-        except LookupError:
-            self._send_json(404, {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": matter_id})
-            return True
-        try:
-            ldir = lessons_dir(tenant_id, create=True)
-            lesson_file = safe_join(ldir, f"Lessons_{safe_slug(matter_id)}.md")
-        except ValueError:
-            self._send_json(400, {"error": "invalid_path"})
-            return True
         entry = (
             f"\n## FAILED_HARD Entry — {ts}\n\n"
             f"- **Tenant ID:** `{tenant_id}`\n"
@@ -109,11 +78,17 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
             f"- **Reason:** {reason}\n"
             f"- **Source:** Flightdeck Stage 02 `FAILED HARD` button\n"
         )
-        mode = "a" if os.path.exists(lesson_file) else "w"
-        with open(lesson_file, mode, encoding="utf-8") as fh:
-            if mode == "w":
-                fh.write(f"# Post-Mortem Lessons — {matter_id}\n")
-            fh.write(entry)
+        try:
+            with STATE_LOCK:
+                state = db.record_hard_failure(tenant_id, matter_id, reason)
+        except LookupError:
+            self._send_json(404, {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": matter_id})
+            return True
+        try:
+            lesson_info = doc_helpers.append_lesson(matter_id, entry, tenant_id=tenant_id)
+        except ValueError:
+            self._send_json(400, {"error": "invalid_path"})
+            return True
         self._send_json(
             200,
             {
@@ -124,7 +99,8 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 "project_ended": True,
                 "flag": "FAILED_HARD",
                 "reason": reason,
-                "lesson_path": lesson_file,
+                "lesson_path": lesson_info["uri"],
+                "lesson_key": lesson_info["key"],
                 "timestamp": ts,
                 "state": state,
             },

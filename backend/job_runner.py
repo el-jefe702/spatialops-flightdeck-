@@ -19,9 +19,11 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 try:
     import colab_cad_client
+    import db
     from doc_helpers import validate_matter_id
 except ImportError:
     from backend import colab_cad_client  # type: ignore[no-redef]
+    from backend import db  # type: ignore[no-redef]
     from backend.doc_helpers import validate_matter_id  # type: ignore[no-redef]
 
 MAX_JOBS = 100
@@ -126,10 +128,12 @@ class _JobRecord:
         step_specs: List[Tuple[str, str, Callable[[JobContext], Any]]],
         finalize_fn: Optional[Callable[[JobContext], Dict[str, Any]]],
         initial_data: Optional[Dict[str, Any]],
+        tenant_id: Optional[str] = None,
     ) -> None:
         self.job_id = job_id
         self.matter_id = matter_id
         self.stage = stage
+        self.tenant_id = tenant_id or db.get_current_tenant_id()
         self.status = "pending"
         self.created_at = _utc_now()
         self.started_at: Optional[str] = None
@@ -246,6 +250,7 @@ class JobRunner:
             step_specs=steps,
             finalize_fn=finalize_fn,
             initial_data=initial_data,
+            tenant_id=db.get_current_tenant_id(),
         )
         with self._lock:
             self._evict_if_needed()
@@ -294,6 +299,15 @@ class JobRunner:
                     break
 
     def _run_job(self, job_id: str, start_index: int) -> None:
+        with self._lock:
+            rec = self._jobs.get(job_id)
+            if rec is None:
+                return
+            tenant_id = rec.tenant_id
+        with db.tenant_scope(tenant_id):
+            self._run_job_scoped(job_id, start_index)
+
+    def _run_job_scoped(self, job_id: str, start_index: int) -> None:
         with self._lock:
             rec = self._jobs.get(job_id)
             if rec is None:
