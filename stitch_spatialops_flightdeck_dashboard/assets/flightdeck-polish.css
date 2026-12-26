@@ -5,7 +5,7 @@
 
 html,
 body {
-  overflow-x: hidden;
+  overflow-x: clip;
   scrollbar-color: #334155 #0B0A10;
   scrollbar-width: thin;
 }
@@ -16,6 +16,8 @@ button:focus-visible,
 input:focus-visible,
 select:focus-visible,
 textarea:focus-visible,
+pre[tabindex="0"]:focus-visible,
+[role="region"][tabindex="0"]:focus-visible,
 [role="button"]:focus-visible,
 [role="switch"]:focus-visible,
 [role="tab"]:focus-visible {
@@ -138,6 +140,18 @@ textarea:focus-visible,
   animation: fd-flow-dash 1.4s linear infinite;
 }
 
+#fd-pipeline-stepper a {
+  min-height: 24px;
+}
+
+/* Prevent long unbroken artifact filenames from overflowing narrow mobile rows */
+.deliv-row > div,
+.deliv-row > div .font-mono,
+#dossier-row > span:first-child,
+section[aria-label="Folder Route Preview"] .break-words {
+  overflow-wrap: anywhere;
+}
+
 /* Prevent wide JSON/stdout <pre> blocks from breaking mobile/tablet grids */
 pre {
   max-width: 100%;
@@ -213,6 +227,9 @@ pre {
   }
 
   header.fd-responsive-header #active-matter-nickname {
+    display: inline-flex;
+    align-items: center;
+    min-height: 24px;
     padding: 0 !important;
     border: 0 !important;
     background: transparent !important;
@@ -266,12 +283,57 @@ pre {
   }
 }
 
+@keyframes fd-spin {
+  to { transform: rotate(360deg); }
+}
+
+.fd-spinner {
+  width: 14px;
+  height: 14px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 9999px;
+  display: inline-block;
+  flex-shrink: 0;
+  animation: fd-spin 0.7s linear infinite;
+}
+
+.fd-btn-pending {
+  opacity: 0.78;
+  cursor: wait !important;
+}
+
+.fd-toast-dismiss {
+  appearance: none;
+  background: transparent;
+  border: 1px solid currentColor;
+  border-radius: 4px;
+  color: inherit;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 13px;
+  line-height: 1;
+  width: 22px;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+  opacity: 0.85;
+  transition: opacity 120ms ease-out;
+}
+
+.fd-toast-dismiss:hover {
+  opacity: 1;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .fd-brand-compass,
   .fd-stage-active,
   .fd-stage-brake,
   .fd-live-dot,
-  .fd-stepper-connector {
+  .fd-stepper-connector,
+  .fd-spinner {
     animation: none !important;
   }
 }
@@ -787,12 +849,16 @@ pre {
   align-items: center;
   gap: 10px 14px;
   min-width: 0;
+  max-width: 100%;
 }
 
 .fd-brand-select-label {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+  min-width: 0;
+  max-width: 100%;
   font-family: 'JetBrains Mono', monospace;
   font-size: 11px;
   color: #94A3B8;
@@ -808,6 +874,9 @@ pre {
   font-family: 'JetBrains Mono', monospace;
   font-size: 12px;
   cursor: pointer;
+  min-width: 0;
+  max-width: 100%;
+  width: 100%;
 }
 
 .fd-brand-select:hover {

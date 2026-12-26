@@ -48,12 +48,30 @@ import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+if SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, SCRIPT_DIR)
+from ast_quality_audit import count_python_silent_swallows  # noqa: E402
 PROJECT_DIR = os.environ.get("FLIGHTDECK_ROOT", os.path.dirname(SCRIPT_DIR))
 DASHBOARD_DIR = os.environ.get(
     "FLIGHTDECK_DASHBOARD_DIR",
     os.path.join(PROJECT_DIR, "stitch_spatialops_flightdeck_dashboard"),
 )
 NGINX_CONF = os.environ.get("FLIGHTDECK_NGINX_CONF", os.path.join(PROJECT_DIR, "nginx.conf"))
+NGINX_SECURITY_HEADERS_INCLUDE = "include /etc/nginx/snippets/security-headers.conf;"
+_REQUIRED_SECURITY_HEADERS: Tuple[str, ...] = (
+    "X-Content-Type-Options",
+    "Referrer-Policy",
+    "X-Frame-Options",
+    "Content-Security-Policy",
+)
+_DEFAULT_SECURITY_HEADERS_SNIPPET = (
+    'add_header X-Content-Type-Options "nosniff" always;\n'
+    'add_header Referrer-Policy "strict-origin-when-cross-origin" always;\n'
+    'add_header X-Frame-Options "SAMEORIGIN" always;\n'
+    "add_header Content-Security-Policy \"default-src 'self'; script-src 'self' 'unsafe-inline'; "
+    "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; "
+    "connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'self';\" always;\n"
+)
 DATA_DIR = os.environ.get("FLIGHTDECK_DATA_DIR", os.path.join(PROJECT_DIR, "data"))
 _DEFAULT_DATA_DIR = DATA_DIR
 DB_PATH = os.environ.get("FLIGHTDECK_DB_PATH", os.path.join(DATA_DIR, "flightdeck.db"))
@@ -106,6 +124,19 @@ def _ledger_mtime_ns(path: str) -> Optional[int]:
         return None
 
 _GIT_BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]*$")
+_STAGE_BRANCH_RE = re.compile(r"^rsi/[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+
+
+class StageBranchError(RuntimeError):
+    """Base error for controlled git stage-branch failures."""
+
+
+class StageBranchExistsError(StageBranchError):
+    """Raised when a requested RSI stage_branch already exists."""
+
+
+class StageBranchCheckoutError(StageBranchError):
+    """Raised when creating or checking out an RSI stage_branch fails."""
 
 
 def validate_git_branch_name(branch: str) -> str:
@@ -122,6 +153,83 @@ def validate_git_branch_name(branch: str) -> str:
     return clean
 
 
+def validate_stage_branch(branch: Optional[str]) -> str:
+    """Validate an optional RSI stage_branch against a strict rsi/ namespace allowlist."""
+    if branch is None:
+        return ""
+    if not isinstance(branch, str):
+        raise ValueError("Invalid stage_branch: must be a string.")
+    clean = branch.strip()
+    if not clean:
+        return ""
+    if (
+        clean.startswith("-")
+        or ".." in clean
+        or "//" in clean
+        or "@{" in clean
+        or clean.endswith(".")
+        or clean.endswith(".lock")
+        or not _STAGE_BRANCH_RE.fullmatch(clean)
+    ):
+        raise ValueError(
+            f"Invalid stage_branch '{clean}': must match ^rsi/[A-Za-z0-9][A-Za-z0-9._-]{{0,63}}$ "
+            "without '..', '//', leading '-', or '.lock' suffix."
+        )
+    return clean
+
+
+def _checkout_stage_branch(stage_branch: str, reuse_current_branch: bool = False) -> None:
+    """Safely create and check out a new rsi/ stage branch without resetting existing refs."""
+    import subprocess
+
+    ref_name = f"refs/heads/{stage_branch}"
+    try:
+        exists_proc = subprocess.run(
+            ["git", "show-ref", "--verify", "--quiet", ref_name],
+            cwd=PROJECT_DIR,
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+    except OSError as exc:
+        raise StageBranchCheckoutError(f"Failed to inspect git refs for '{stage_branch}': {exc}") from exc
+
+    if exists_proc.returncode == 0:
+        if reuse_current_branch:
+            try:
+                head_proc = subprocess.run(
+                    ["git", "symbolic-ref", "--quiet", "--short", "HEAD"],
+                    cwd=PROJECT_DIR,
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                )
+            except OSError as exc:
+                raise StageBranchCheckoutError(f"Failed to inspect current git branch: {exc}") from exc
+            if head_proc.returncode == 0 and head_proc.stdout.strip() == stage_branch:
+                return
+        raise StageBranchExistsError(
+            f"Stage branch '{stage_branch}' already exists; refusing to reset or overwrite an existing branch."
+        )
+
+    try:
+        subprocess.run(
+            ["git", "checkout", "-b", stage_branch, "--"],
+            cwd=PROJECT_DIR,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+    except (subprocess.CalledProcessError, OSError) as exc:
+        detail = ""
+        if isinstance(exc, subprocess.CalledProcessError):
+            detail = (exc.stderr or exc.stdout or "").strip()
+        msg = f"Failed to create stage branch '{stage_branch}'"
+        if detail:
+            msg = f"{msg}: {detail}"
+        raise StageBranchCheckoutError(msg) from exc
+
+
 def utc_now() -> str:
     return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -136,7 +244,8 @@ def load_json(path: str, default: Any) -> Any:
     try:
         with open(path, "r", encoding="utf-8") as f:
             return json.load(f)
-    except Exception:
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError, ValueError) as exc:
+        print(f"[flightdeck-rsi] Failed to load JSON {path}: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
         return default
 
 
@@ -270,7 +379,8 @@ def _read_sqlite_pipeline_state() -> Optional[Dict[str, Any]]:
             "updated_at": matters[0]["updated_at"],
             "storage": "sqlite-wal",
         }
-    except Exception:
+    except (sqlite3.Error, OSError, KeyError, IndexError, TypeError) as exc:
+        print(f"[flightdeck-rsi] Failed to read SQLite state {db_path}: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
         return None
 
 
@@ -403,10 +513,13 @@ def evaluate_fitness() -> Dict[str, Any]:
             deliv_pts += 5.0
         else:
             findings.append({"id": "NGINX_GZIP_OFF", "msg": "Nginx gzip compression not enabled for HTML/CSS/JS/SVG"})
-        if "X-Content-Type-Options" in ng and "Referrer-Policy" in ng:
+        if _nginx_has_shared_security_headers(ng):
             deliv_pts += 5.0
         else:
-            findings.append({"id": "NGINX_SEC_HEADERS", "msg": "Nginx security headers (nosniff, Referrer-Policy, X-Frame-Options) missing"})
+            findings.append({
+                "id": "NGINX_SEC_HEADERS",
+                "msg": "Nginx shared security-headers include (/etc/nginx/snippets/security-headers.conf) missing or shadowed in location blocks",
+            })
     breakdown["delivery_hardening"] = round(deliv_pts, 2)
 
     # 5. Stage Continuity & Live API Wiring (max 15)
@@ -446,13 +559,25 @@ def evaluate_fitness() -> Dict[str, Any]:
         findings.append({"id": "TRIAGE_P2_OPEN", "msg": f"{p2_open} P2 pipeline efficiency optimization(s) queued"})
     breakdown["triage_closure"] = round(triage_pts, 2)
 
-    total = round(sum(breakdown.values()), 2)
+    inner_quality = audit_inner_quality()
+    iq_flares = inner_quality.get("flares") or []
+    flares_total = int(inner_quality.get("flares_total", len(iq_flares)))
+    inner_penalty = 0.0
+    if flares_total > 0:
+        for fl in iq_flares:
+            kind = str(fl.get("kind") or "FLARE").upper()
+            findings.append({"id": f"INNER_QUALITY_{kind}", "msg": str(fl.get("msg") or f"Inner-quality flare: {kind}")})
+        if not iq_flares:
+            findings.append({"id": "INNER_QUALITY_FLARE", "msg": f"{flares_total} inner-quality flare(s) detected"})
+        inner_penalty = min(10.0, round(flares_total * 2.0, 2))
+
+    total = round(max(0.0, sum(breakdown.values()) - inner_penalty), 2)
     return {
         "score": total,
         "max_score": 100.0,
         "breakdown": breakdown,
         "findings": findings,
-        "inner_quality": audit_inner_quality(),
+        "inner_quality": inner_quality,
         "manifest_digest": manifest_hash.hexdigest()[:16],
         "evaluated_at": utc_now(),
     }
@@ -465,10 +590,8 @@ def audit_inner_quality() -> Dict[str, Any]:
     """
     flares: List[Dict[str, str]] = []
     candidate_targets = [
-        os.path.join(PROJECT_DIR, "backend", "app.py"),
-        os.path.join(PROJECT_DIR, "backend", "db.py"),
-        os.path.join(PROJECT_DIR, "backend", "integrations.py"),
-        *sorted(glob.glob(os.path.join(PROJECT_DIR, "backend", "routes_*.py"))),
+        *sorted(glob.glob(os.path.join(PROJECT_DIR, "backend", "*.py"))),
+        *sorted(glob.glob(os.path.join(PROJECT_DIR, "scripts", "*.py"))),
         *(os.path.join(DASHBOARD_DIR, "assets", fname) for fname in FLIGHTDECK_JS_MODULES),
     ]
     targets: List[str] = []
@@ -487,25 +610,18 @@ def audit_inner_quality() -> Dict[str, Any]:
         with open(path, "r", encoding="utf-8", errors="replace") as f:
             text = f.read()
         lines = text.count("\n") + 1
-        swallows = len(re.findall(r"except\s+Exception[^:]*:\s*\n\s*pass\b", text))
-        empty_catches = len(re.findall(r"catch\s*\([^)]*\)\s*\{\s*\}", text))
-        swallow_count = swallows + empty_catches
+        if path.endswith(".py"):
+            swallow_count = count_python_silent_swallows(text, path)
+        else:
+            swallow_count = len(re.findall(r"catch\s*\([^)]*\)\s*\{\s*\}", text))
         silent_swallows_total += swallow_count
         name = os.path.relpath(path, PROJECT_DIR).replace("\\", "/")
         file_metrics.append({"file": name, "lines": lines, "silent_swallows": swallow_count})
 
         if lines > 1000:
-            flares.append({
-                "kind": "ENTROPY_BLOAT",
-                "file": name,
-                "msg": f"{name} is {lines} lines — consider splitting modules to reduce review fatigue",
-            })
-        if swallow_count >= 3:
-            flares.append({
-                "kind": "QUIET_FAILURE",
-                "file": name,
-                "msg": f"{name} has {swallow_count} silent catch/except-pass block(s) — add structured logging or surface flares",
-            })
+            flares.append({"kind": "ENTROPY_BLOAT", "file": name, "msg": f"{name} is {lines} lines — consider splitting modules to reduce review fatigue"})
+        if swallow_count >= 1:
+            flares.append({"kind": "QUIET_FAILURE", "file": name, "msg": f"{name} has {swallow_count} silent catch/except block(s) — add structured logging or surface flares"})
 
     # Index post-mortem lessons & catch generic CAD box fallbacks on non-enclosure matters
     lessons_files = sorted(
@@ -517,7 +633,8 @@ def audit_inner_quality() -> Dict[str, Any]:
         try:
             with open(lf, "r", encoding="utf-8", errors="replace") as lfh:
                 ltxt = lfh.read(2000)
-        except Exception:
+        except OSError as exc:
+            print(f"[flightdeck-rsi] Failed to read lesson {lf}: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
             continue
         if "FAILED_HARD" in ltxt:
             failed_hard_count += 1
@@ -531,12 +648,9 @@ def audit_inner_quality() -> Dict[str, Any]:
         try:
             with open(scad_path, "r", encoding="utf-8", errors="replace") as sf:
                 scad_txt = sf.read(600)
-        except Exception:
+        except OSError as exc:
+            print(f"[flightdeck-rsi] Failed to read SCAD {scad_path}: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
             continue
-        if "Parametric Enclosure / Mounting Plate" in scad_txt and not any(
-            k in scad_txt.lower() for k in ("enclosure", "case", "housing", "mount", "box", "bracket")
-        ):
-            pass
         if "Parametric Enclosure / Mounting Plate" in scad_txt:
             matter_folder = os.path.basename(os.path.dirname(scad_path))
             # Flag if the same matter's spec/name mentions aircraft/flyer/mustang/balsa/tree/jewelry
@@ -553,7 +667,9 @@ def audit_inner_quality() -> Dict[str, Any]:
         "framework": "smarr-chief-of-staff-v1",
         "silent_swallows_total": silent_swallows_total,
         "lessons_indexed": len(lessons_files),
+        "failed_hard_count": failed_hard_count,
         "cad_template_mismatches": cad_mismatches,
+        "flares_total": len(flares),
         "files": file_metrics,
         "flares": flares[:8],
         "review_focus": [f["msg"] for f in flares[:4]],
@@ -622,8 +738,60 @@ def mutation_preload_material_symbols_woff2() -> Tuple[bool, str]:
     return False, ""
 
 
+def _resolve_nginx_security_headers_path() -> str:
+    env_path = os.environ.get("FLIGHTDECK_NGINX_SECURITY_HEADERS")
+    if env_path:
+        return env_path
+    sibling = os.path.join(os.path.dirname(os.path.abspath(NGINX_CONF)), "nginx-security-headers.conf")
+    if os.path.exists(sibling):
+        return sibling
+    if os.path.exists("/etc/nginx/snippets/security-headers.conf"):
+        return "/etc/nginx/snippets/security-headers.conf"
+    project_path = os.path.join(PROJECT_DIR, "nginx-security-headers.conf")
+    if os.path.exists(project_path):
+        return project_path
+    return sibling
+
+
+def _nginx_security_snippet_valid(snippet_path: Optional[str] = None) -> bool:
+    path = snippet_path or _resolve_nginx_security_headers_path()
+    if not os.path.exists(path):
+        return False
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            text = f.read()
+    except OSError:
+        return False
+    return all(
+        re.search(rf'add_header\s+{re.escape(hdr)}\s+(?:"[^"]*"|\S+)\s+always\s*;', text)
+        for hdr in _REQUIRED_SECURITY_HEADERS
+    )
+
+
+def _nginx_has_shared_security_headers(ng: str) -> bool:
+    """Verify server and all location blocks include the shared security-headers snippet (or inline headers)."""
+    snippet_ok = _nginx_security_snippet_valid()
+    location_blocks = re.findall(r"location\s+[^{]+\{([^}]*)\}", ng, flags=re.DOTALL)
+    if not location_blocks:
+        return False
+    server_only = re.sub(r"location\s+[^{]+\{[^}]*\}", "", ng, flags=re.DOTALL)
+    server_has_include = NGINX_SECURITY_HEADERS_INCLUDE in server_only and snippet_ok
+    server_has_inline = all(hdr in server_only for hdr in _REQUIRED_SECURITY_HEADERS)
+    if not (server_has_include or server_has_inline):
+        return False
+    for block in location_blocks:
+        has_include = NGINX_SECURITY_HEADERS_INCLUDE in block and snippet_ok
+        has_inline = all(hdr in block for hdr in _REQUIRED_SECURITY_HEADERS)
+        if has_include or has_inline:
+            continue
+        if "add_header " not in block:
+            continue
+        return False
+    return True
+
+
 def mutation_harden_nginx_delivery() -> Tuple[bool, str]:
-    """Adds gzip compression and defensive HTTP security headers to nginx.conf if absent."""
+    """Adds gzip compression and shared HTTP security-headers include to nginx.conf if absent."""
     if not os.path.exists(NGINX_CONF):
         return False, ""
     with open(NGINX_CONF, "r", encoding="utf-8") as f:
@@ -638,14 +806,50 @@ def mutation_harden_nginx_delivery() -> Tuple[bool, str]:
         )
         ng = ng.replace("    absolute_redirect off;\n", "    absolute_redirect off;\n\n" + gzip_block, 1)
         modifications.append("gzip compression")
-    if "X-Content-Type-Options" not in ng:
-        sec_block = (
-            '    add_header X-Content-Type-Options "nosniff" always;\n'
-            '    add_header Referrer-Policy "strict-origin-when-cross-origin" always;\n'
-            '    add_header X-Frame-Options "SAMEORIGIN" always;\n'
-        )
-        ng = ng.replace("    absolute_redirect off;\n", "    absolute_redirect off;\n" + sec_block, 1)
-        modifications.append("HTTP security headers")
+
+    snippet_path = _resolve_nginx_security_headers_path()
+    snippet_updated = False
+    if not _nginx_security_snippet_valid(snippet_path):
+        os.makedirs(os.path.dirname(os.path.abspath(snippet_path)), exist_ok=True)
+        with open(snippet_path, "w", encoding="utf-8") as sf:
+            sf.write(_DEFAULT_SECURITY_HEADERS_SNIPPET)
+        snippet_updated = True
+
+    sec_changed = snippet_updated
+    server_only = re.sub(r"location\s+[^{]+\{[^}]*\}", "", ng, flags=re.DOTALL)
+    if NGINX_SECURITY_HEADERS_INCLUDE not in server_only:
+        if "    absolute_redirect off;\n" in ng:
+            ng = ng.replace(
+                "    absolute_redirect off;\n",
+                f"    absolute_redirect off;\n    {NGINX_SECURITY_HEADERS_INCLUDE}\n",
+                1,
+            )
+            sec_changed = True
+        elif "server {\n" in ng:
+            ng = ng.replace(
+                "server {\n",
+                f"server {{\n    {NGINX_SECURITY_HEADERS_INCLUDE}\n",
+                1,
+            )
+            sec_changed = True
+
+    def _ensure_location_include(match: re.Match[str]) -> str:
+        nonlocal sec_changed
+        header, body, tail = match.group(1), match.group(2), match.group(3)
+        if NGINX_SECURITY_HEADERS_INCLUDE in body:
+            return match.group(0)
+        sec_changed = True
+        return f"{header}        {NGINX_SECURITY_HEADERS_INCLUDE}\n{body}{tail}"
+
+    ng = re.sub(
+        r"(location\s+[^{]+\{\n)([^}]*)(\})",
+        _ensure_location_include,
+        ng,
+        flags=re.DOTALL,
+    )
+    if sec_changed:
+        modifications.append("shared HTTP security headers include")
+
     if modifications:
         with open(NGINX_CONF, "w", encoding="utf-8") as f:
             f.write(ng)
@@ -737,6 +941,9 @@ def snapshot_targets(backup_dir: str) -> None:
         shutil.copy2(p, dst)
     if os.path.exists(NGINX_CONF):
         shutil.copy2(NGINX_CONF, os.path.join(backup_dir, "nginx.conf"))
+    sec_path = _resolve_nginx_security_headers_path()
+    if os.path.exists(sec_path):
+        shutil.copy2(sec_path, os.path.join(backup_dir, "nginx-security-headers.conf"))
     if os.path.exists(STATE_PATH):
         shutil.copy2(STATE_PATH, os.path.join(backup_dir, "pipeline_state.json"))
 
@@ -750,6 +957,9 @@ def rollback_targets(backup_dir: str) -> None:
     b_ng = os.path.join(backup_dir, "nginx.conf")
     if os.path.exists(b_ng):
         shutil.copy2(b_ng, NGINX_CONF)
+    b_sec = os.path.join(backup_dir, "nginx-security-headers.conf")
+    if os.path.exists(b_sec):
+        shutil.copy2(b_sec, _resolve_nginx_security_headers_path())
     b_st = os.path.join(backup_dir, "pipeline_state.json")
     if os.path.exists(b_st):
         shutil.copy2(b_st, STATE_PATH)
@@ -793,9 +1003,10 @@ def run_single_generation(
     max_mutations_per_gen: int = 2,
     allow_mutations: bool = False,
     stage_branch: str = "",
+    reuse_current_branch: bool = False,
 ) -> Dict[str, Any]:
     """Runs one RSI audit cycle. Defaults to read-only audit/proposal mode; mutations require explicit approval or a git branch."""
-    import subprocess
+    stage_branch = validate_stage_branch(stage_branch)
     ensure_data_dir()
     ledger = load_ledger()
     before = evaluate_fitness()
@@ -824,9 +1035,8 @@ def run_single_generation(
                 },
             )
     else:
-        stage_branch = validate_git_branch_name(stage_branch)
-        if stage_branch and os.path.isdir(os.path.join(PROJECT_DIR, ".git")):
-            subprocess.check_call(["git", "checkout", "-B", stage_branch, "--"], cwd=PROJECT_DIR)
+        if stage_branch and os.path.exists(os.path.join(PROJECT_DIR, ".git")):
+            _checkout_stage_branch(stage_branch, reuse_current_branch=reuse_current_branch)
             mode = f"branch:{stage_branch}"
         else:
             mode = "approved_mutate"
@@ -943,19 +1153,32 @@ def main() -> int:
         print(json.dumps(get_rsi_status(), indent=2))
         return 0
 
+    try:
+        stage_branch = validate_stage_branch(args.stage_branch)
+    except ValueError as exc:
+        print(f"[RSI] {exc}", file=sys.stderr)
+        return 2
+
     allow_mut = (
-        bool(args.approve_mutations or args.stage_branch or os.environ.get("RSI_MODE", "audit").lower() == "mutate")
+        bool(args.approve_mutations or stage_branch or os.environ.get("RSI_MODE", "audit").lower() == "mutate")
         and not args.audit_only
     )
 
     if args.daemon > 0:
         print(f"[rsi-daemon] Starting continuous audit loop (interval={args.daemon}s, allow_mutations={allow_mut})...", flush=True)
+        daemon_iter = 0
         while True:
-            entry = run_single_generation(
-                max_mutations_per_gen=args.max_mutations,
-                allow_mutations=allow_mut,
-                stage_branch=args.stage_branch,
-            )
+            try:
+                entry = run_single_generation(
+                    max_mutations_per_gen=args.max_mutations,
+                    allow_mutations=allow_mut,
+                    stage_branch=stage_branch,
+                    reuse_current_branch=(daemon_iter > 0),
+                )
+            except StageBranchError as exc:
+                print(f"[rsi-daemon] {exc}", file=sys.stderr)
+                return 1
+            daemon_iter += 1
             print(
                 f"[rsi-daemon] Audit {entry['audit_cycle']} Gen {entry['generation']} [{entry['mode']}]: "
                 f"score {entry['score_before']} -> {entry['score_after']} "
@@ -966,12 +1189,17 @@ def main() -> int:
             time.sleep(max(15, args.daemon))
 
     cycles = args.cycles if args.cycles > 0 else (1 if args.once else 3)
-    for _ in range(cycles):
-        entry = run_single_generation(
-            max_mutations_per_gen=args.max_mutations,
-            allow_mutations=allow_mut,
-            stage_branch=args.stage_branch,
-        )
+    for cycle_idx in range(cycles):
+        try:
+            entry = run_single_generation(
+                max_mutations_per_gen=args.max_mutations,
+                allow_mutations=allow_mut,
+                stage_branch=stage_branch,
+                reuse_current_branch=(cycle_idx > 0),
+            )
+        except StageBranchError as exc:
+            print(f"[RSI] {exc}", file=sys.stderr)
+            return 1
         mut_names = ", ".join(m["id"] for m in entry["applied_mutations"]) or f"{entry['mode']} ({len(entry['pending_proposals'])} proposals)"
         print(
             f"[RSI Audit {entry['audit_cycle']:02d} / Gen {entry['generation']:02d}] Fitness {entry['score_before']:0.2f} -> {entry['score_after']:0.2f} "

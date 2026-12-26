@@ -7,6 +7,7 @@ Enforces defense-in-depth Cloudflare Access JWT assertion check on tunnel reques
 from __future__ import annotations
 
 import base64
+import binascii
 import hashlib
 import hmac
 import json
@@ -36,6 +37,7 @@ STATE_LOCK = db.STATE_LOCK
 _JWKS_LOCK = threading.Lock()
 _JWKS_CACHE: Dict[str, Any] = {"url": "", "expires_at": 0.0, "keys": []}
 _SHA256_DIGEST_INFO = bytes.fromhex("3031300d060960864801650304020105000420")
+MAX_JSON_BODY_BYTES = 20_971_520
 
 
 def reset_cf_jwks_cache() -> None:
@@ -114,7 +116,13 @@ def _verify_rs256_jwk(signing_input: bytes, signature: bytes, jwk: Dict[str, Any
     try:
         n_bytes = _b64url_decode(str(jwk["n"]))
         e_bytes = _b64url_decode(str(jwk["e"]))
-    except Exception:
+    except (binascii.Error, ValueError, TypeError) as exc:
+        kid = jwk.get("kid") or "unknown"
+        print(
+            f"[flightdeck-api] JWK RSA key decode failed (kid={kid}): {type(exc).__name__}",
+            file=sys.stderr,
+            flush=True,
+        )
         return False
     n = int.from_bytes(n_bytes, "big")
     e = int.from_bytes(e_bytes, "big")
@@ -320,6 +328,7 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
         raw = json.dumps(payload).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Length", str(len(raw)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
@@ -329,16 +338,65 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
     def do_HEAD(self) -> None:
         self._handle_get(send_body=False)
 
-    def _read_json_body(self) -> Dict[str, Any]:
-        length = int(self.headers.get("Content-Length", "0") or "0")
-        if length <= 0:
+    def _read_json_body(self) -> Optional[Dict[str, Any]]:
+        raw_len = (self.headers.get("Content-Length") or "").strip()
+        if not raw_len:
             return {}
-        raw = self.rfile.read(min(length, 20_971_520))
+        try:
+            length = int(raw_len)
+        except ValueError:
+            print(
+                f"[flightdeck-api] POST {self.path} rejected (400): invalid Content-Length header {raw_len!r}",
+                file=sys.stderr,
+                flush=True,
+            )
+            self._send_json(400, {"error": "invalid_content_length", "message": "Invalid Content-Length header."})
+            return None
+        if length < 0:
+            print(
+                f"[flightdeck-api] POST {self.path} rejected (400): negative Content-Length {length}",
+                file=sys.stderr,
+                flush=True,
+            )
+            self._send_json(400, {"error": "invalid_content_length", "message": "Content-Length must be non-negative."})
+            return None
+        if length == 0:
+            return {}
+        if length > MAX_JSON_BODY_BYTES:
+            print(
+                f"[flightdeck-api] POST {self.path} rejected (413): Content-Length {length} exceeds {MAX_JSON_BODY_BYTES} bytes",
+                file=sys.stderr,
+                flush=True,
+            )
+            self._send_json(
+                413,
+                {
+                    "error": "payload_too_large",
+                    "message": f"Request body exceeds maximum size of {MAX_JSON_BODY_BYTES} bytes.",
+                    "max_bytes": MAX_JSON_BODY_BYTES,
+                },
+            )
+            return None
+        raw = self.rfile.read(length)
         try:
             data = json.loads(raw.decode("utf-8"))
-            return data if isinstance(data, dict) else {}
-        except Exception:
-            return {}
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            print(
+                f"[flightdeck-api] POST {self.path} rejected (400): {type(exc).__name__}: {exc}",
+                file=sys.stderr,
+                flush=True,
+            )
+            self._send_json(400, {"error": "invalid_json", "message": "Request body must be valid UTF-8 JSON."})
+            return None
+        if not isinstance(data, dict):
+            print(
+                f"[flightdeck-api] POST {self.path} rejected (400): expected JSON object, got {type(data).__name__}",
+                file=sys.stderr,
+                flush=True,
+            )
+            self._send_json(400, {"error": "invalid_json_object", "message": "Request body must be a JSON object."})
+            return None
+        return data
 
     def do_GET(self) -> None:
         self._handle_get(send_body=True)
@@ -365,6 +423,8 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
             self._send_json(code, err)
             return
         body = self._read_json_body()
+        if body is None:
+            return
 
         if path == "/api/ollama/embeddings":
             status_code, result = handle_ollama_embeddings(body)
@@ -466,7 +526,7 @@ def handle_ollama_embeddings(payload: Dict[str, Any]) -> Tuple[int, Dict[str, An
             "dimensions": 768,
             "embedding": vec,
         }
-    circuit_open = src == "ollama_circuit_open"
+    circuit_open = src == "ollama_circuit_open" or ollama_helpers.is_ollama_circuit_open()
     return 503, {
         "ok": False,
         "degraded": True,
@@ -475,7 +535,7 @@ def handle_ollama_embeddings(payload: Dict[str, Any]) -> Tuple[int, Dict[str, An
         "error": src,
         "message": (
             "Ollama embedding circuit breaker open (cooldown active)."
-            if circuit_open
+            if src == "ollama_circuit_open"
             else "Ollama embedding service unavailable."
         ),
         "embedding": [],
