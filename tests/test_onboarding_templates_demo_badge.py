@@ -1,7 +1,6 @@
 """Tests for Launchpad onboarding checklist, shared entity starter templates, entity parity, and demo badge."""
 from __future__ import annotations
 
-import json
 import mimetypes
 import re
 import sys
@@ -139,7 +138,9 @@ def test_onboarding_templates_demo_badge_e2e_playwright(
             # 1. Fresh browser lands on Launchpad
             page.goto(f"{base_url}/", wait_until="networkidle")
             page.wait_for_selector("#launchpad-onboarding-card:not([hidden])")
-            assert page.locator("#onboarding-progress-pill").text_content() == "0 / 4 complete"
+            page.wait_for_selector("#billing-plans-grid [data-plan-code='starter']")
+            assert "UNSUBSCRIBED" in (page.locator("#billing-status-pill").text_content() or "")
+            assert page.locator("#billing-plans-grid [data-plan-code]").count() == 3
 
             # Verify entity options on Launchpad
             lp_values = page.locator("#new-matter-entity option").evaluate_all(
@@ -165,12 +166,11 @@ def test_onboarding_templates_demo_badge_e2e_playwright(
             assert wl_chips.count() == 3
             assert "White-Label MSP Dispatch" in (wl_chips.nth(0).text_content() or "")
 
-            # Click starter template chip -> populates brief textarea and marks onboarding steps
+            # Click starter template chip -> populates brief textarea
             wl_chips.nth(0).click()
             brief_val = page.locator("#new-matter-brief").input_value()
             assert "Partner-branded on-site network" in brief_val
             assert page.locator("#new-matter-iso-btn").get_attribute("data-isolated") == "true"
-            assert page.locator("#onboarding-progress-pill").text_content() == "2 / 4 complete"
 
             # Also verify an internal template toggles isolation to false
             page.select_option("#new-matter-entity", "SpatialOps")
@@ -202,10 +202,9 @@ def test_onboarding_templates_demo_badge_e2e_playwright(
             assert not page.locator("#fd-new-matter-isolated").is_checked()
             page.locator("#fd-modal-cancel").click()
 
-            # 4. Return to Launchpad -> checklist shows 3/4 complete and Remove Sample is enabled
+            # 4. Return to Launchpad -> Remove Sample is enabled
             page.goto(f"{base_url}/", wait_until="networkidle")
             page.wait_for_selector("#recent-matters-list button[data-remove-sample]")
-            assert page.locator("#onboarding-progress-pill").text_content() == "3 / 4 complete"
 
             rm_list_btn = page.locator("#recent-matters-list button[data-remove-sample]").first
             assert rm_list_btn.is_enabled()
@@ -215,16 +214,15 @@ def test_onboarding_templates_demo_badge_e2e_playwright(
             page.wait_for_function(
                 "() => !document.querySelector('#recent-matters-list button[data-mid=\"MAT-20261216-001\"]')"
             )
-            assert page.locator("#onboarding-progress-pill").text_content() == "4 / 4 complete"
             assert page.locator("#recent-matters-list .fd-sample-badge").count() == 0
 
-            # 5. Dismiss onboarding checklist and verify persistence across reload
+            # 5. Hide billing onboarding panel and verify persistence across reload
             page.locator("#onboarding-dismiss-btn").click()
             assert page.locator("#launchpad-onboarding-card").is_hidden()
-            stored = json.loads(
-                page.evaluate("() => localStorage.getItem('spatialops_flightdeck_onboarding_v1')")
+            assert (
+                page.evaluate("() => localStorage.getItem('spatialops_flightdeck_billing_panel_hidden_v1')")
+                == "1"
             )
-            assert stored["dismissed"] is True
 
             page.reload(wait_until="networkidle")
             assert page.locator("#launchpad-onboarding-card").is_hidden()

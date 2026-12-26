@@ -1,0 +1,98 @@
+{
+  "doc_code": "QA-AUDIT-CERT-2026-03",
+  "certificate_id": "CERT-05-20261226-103",
+  "matter_id": "MAT-20261226-103",
+  "rev": "v1.1",
+  "classification": "CLIENT-ISOLATED",
+  "timestamp": "2026-12-26T00:00:00Z",
+  "status": "VERIFIED",
+  "verified_stamp_path": "",
+  "stages": [
+    {
+      "stage": "Stage 00",
+      "gate": "Intake & Matter Allocation",
+      "status": "PASSED",
+      "evidence": "MAT-20261226-103 allocated atomically in SQLite WAL",
+      "verifier": "Intake Router"
+    },
+    {
+      "stage": "Stage 01",
+      "gate": "Discovery & Spec Lock",
+      "status": "PASSED",
+      "evidence": "4/4 engineering discovery specs locked",
+      "verifier": "Stage 01 Gate"
+    },
+    {
+      "stage": "Stage 02",
+      "gate": "Artifact & BOM Generation",
+      "status": "PASSED",
+      "evidence": "Spec MD, BOM CSV & runsheet artifacts staged",
+      "verifier": "Stage 02 Builder"
+    },
+    {
+      "stage": "Stage 02c",
+      "gate": "Typst Deliverable Compile",
+      "status": "PASSED",
+      "evidence": "Zero forbidden tokens; zero missing-font warnings",
+      "verifier": "Typst 0.15.1"
+    },
+    {
+      "stage": "Stage 03-M2",
+      "gate": "Invoice Draft Staging",
+      "status": "PASSED",
+      "evidence": "PLAIN_TEXT draft staged; Gmail sync blocked by isolation",
+      "verifier": "Billing Gate"
+    },
+    {
+      "stage": "Stage 04",
+      "gate": "Archive & Firewall Commit",
+      "status": "PASSED",
+      "evidence": "Qdrant 768-D firewall BLOCKED for [CLIENT-ISOLATED]",
+      "verifier": "Isolation Guard"
+    },
+    {
+      "stage": "Stage 05",
+      "gate": "QA, Isolation & Determinism",
+      "status": "VERIFIED",
+      "evidence": "Back-to-back SHA-256 build parity 100% MATCH",
+      "verifier": "Stage 05 Auditor"
+    }
+  ],
+  "parent_brand_scrub": {
+    "white_label_mode": true,
+    "scrub_executed": true,
+    "leaks_detected": 0,
+    "checked_surfaces": "Typst source, compiled PDF text, invoice draft, metadata sidecars",
+    "summary": "All parent and sibling brand marks scrubbed cleanly with zero residual references."
+  },
+  "isolation_check": {
+    "boundary_tag": "[CLIENT-ISOLATED]",
+    "isolated_flag": true,
+    "qdrant_firewall": "BLOCKED",
+    "drive_route_prefix": "/[CLIENT-ISOLATED]/MAT-20261226-103/",
+    "cross_tenant_leakage": "NONE DETECTED",
+    "status": "PASS"
+  },
+  "determinism_runs": [
+    {
+      "artifact": "MAT-20261226-103_Deliverable_v1.1.pdf",
+      "creation_ts": "1766707200",
+      "run1_sha256": "3a7bd3e2360a3d29eea436fcfb7e44c735d117c42d1c1835420b6b9942dd4f1b",
+      "run2_sha256": "3a7bd3e2360a3d29eea436fcfb7e44c735d117c42d1c1835420b6b9942dd4f1b",
+      "match": true
+    },
+    {
+      "artifact": "INV-MAT-20261226-103_v1.1.pdf",
+      "creation_ts": "1766707200",
+      "run1_sha256": "8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4",
+      "run2_sha256": "8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4",
+      "match": true
+    }
+  ],
+  "auditor": {
+    "name": "Stage 05 Compliance Verifier",
+    "role": "Automated QA, Isolation & Determinism Auditor",
+    "audited_at": "2026-12-26T00:00:00Z",
+    "notes": "Verified zero parent-mark leakage, strict [CLIENT-ISOLATED] containment, and byte-identical SHA-256 build parity across consecutive Typst 0.15.1 runs."
+  }
+}

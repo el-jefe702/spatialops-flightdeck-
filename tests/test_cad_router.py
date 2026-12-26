@@ -58,3 +58,24 @@ def test_render_sandboxed_scad_writes_isolated_job_file(tmp_path: Path) -> None:
     assert "// SOAC test" in txt
     assert "dim_width = 210.0;" in txt
     assert "tol_fit = 0.2;" in txt
+    assert cad_router.parse_scad_archetype(txt) == "angled_console"
+
+
+def test_select_template_has_no_silent_enclosure_fallback_and_filters_entity() -> None:
+    assert cad_router.select_template("custom balsa mustang aircraft") is None
+    assert cad_router.select_template("sloped telemetry console", entity="spatialops") == "angled_console"
+    assert cad_router.select_template("sloped telemetry console", entity="slcreations") is None
+    assert cad_router.select_template("walnut jewelry tree stand", entity="slcreations") == "vertical_stand"
+    assert cad_router.select_template("walnut jewelry tree stand", entity="it_whitelabel") is None
+
+
+def test_parse_scad_archetype_handles_prepended_comments_and_params() -> None:
+    scad = (
+        "// Revision: v1.2 (from v1.1)\n"
+        "// Feedback: thicker walls\n"
+        + "".join(f"param_{i} = {i}.0;\n" for i in range(40))
+        + "\n// Archetype: enclosure_box | Z-up | zero external deps\n"
+        + "cube([10, 10, 10]);\n"
+    )
+    assert cad_router.parse_scad_archetype(scad) == "enclosure_box"
+    assert cad_router.parse_scad_archetype("// no archetype header\ncube([1,1,1]);\n") is None

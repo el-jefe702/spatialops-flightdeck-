@@ -110,12 +110,22 @@ def test_guard_fails_closed_to_client_isolated(payload: Dict[str, Any]) -> None:
 
 def test_guard_blocks_qdrant_when_internal_opts_out() -> None:
     for opt_out in (
-        {"isolation": "INTERNAL", "qdrant_768d_indexing": False},
-        {"isolation": "internal", "qdrant_768d_indexing": "false"},
-        {"isolation": "INTERNAL", "allow_qdrant_768d": False},
-        {"body": {"isolation": "INTERNAL", "qdrant_768d_indexing": False, "matter_id": "MAT-20261225-010"}},
+        {"tenant_id": "spatialops", "isolation": "INTERNAL", "qdrant_768d_indexing": False},
+        {"tenant_id": "slcreations", "isolation": "internal", "qdrant_768d_indexing": "false"},
+        {"tenant_id": "defiant-fungi", "isolation": "INTERNAL", "allow_qdrant_768d": False},
+        {
+            "body": {
+                "tenant_id": "spatialops",
+                "isolation": "INTERNAL",
+                "qdrant_768d_indexing": False,
+                "matter_id": "MAT-20261225-010",
+            }
+        },
     ):
         [res] = _run_guard_js([opt_out])
+        assert res["ok"] is True
+        assert res["tenant_valid"] is True
+        assert res["is_external_tenant"] is False
         assert res["isolation"] == "INTERNAL"
         assert res["isolated"] is False
         assert res["qdrant_768d_indexing"] is False
@@ -126,18 +136,55 @@ def test_guard_blocks_qdrant_when_internal_opts_out() -> None:
 
 def test_guard_allows_qdrant_only_for_explicit_internal_without_opt_out() -> None:
     for payload in (
-        {"isolation": "INTERNAL", "matter_id": "MAT-20261225-020"},
-        {"isolation": "  internal  ", "qdrant_768d_indexing": True},
-        {"classification": "[INTERNAL]"},
-        {"body": {"isolation": "INTERNAL", "entity": "SpatialOps, LLC"}},
+        {"tenant_id": "spatialops", "isolation": "INTERNAL", "matter_id": "MAT-20261225-020"},
+        {"tenant_id": "slcreations", "isolation": "  internal  ", "qdrant_768d_indexing": True},
+        {"tenant_id": "defiant-fungi", "classification": "[INTERNAL]"},
+        {"body": {"tenant_id": "spatialops", "isolation": "INTERNAL", "entity": "SpatialOps, LLC"}},
     ):
         [res] = _run_guard_js([payload])
+        assert res["ok"] is True
+        assert res["tenant_valid"] is True
+        assert res["is_external_tenant"] is False
         assert res["isolation"] == "INTERNAL"
         assert res["isolated"] is False
         assert res["qdrant_768d_indexing"] is True
         assert res["allow_qdrant_768d"] is True
         assert res["qdrant_allowed"] is True
         assert res["qdrant_collection"] == "drive_knowledge_768d"
+
+
+def test_guard_rejects_missing_tenant_id_and_forces_fieldit_or_external_isolation() -> None:
+    # Missing tenant_id fails closed even when caller requests INTERNAL
+    [missing] = _run_guard_js([{"isolation": "INTERNAL", "entity": "SpatialOps, LLC"}])
+    assert missing["ok"] is False
+    assert missing["rejected"] is True
+    assert missing["tenant_valid"] is False
+    assert missing["error"] == "missing_tenant_id"
+    assert missing["isolation"] == "CLIENT-ISOLATED"
+    assert missing["isolated"] is True
+    assert missing["qdrant_collection"] == "BLOCKED"
+
+    # FieldIT avenue forces CLIENT-ISOLATED even with internal tenant_id and INTERNAL isolation
+    [fieldit] = _run_guard_js(
+        [{"tenant_id": "spatialops", "avenue": "FieldIT", "isolation": "INTERNAL"}]
+    )
+    assert fieldit["ok"] is True
+    assert fieldit["is_external_tenant"] is True
+    assert fieldit["internal_connectors_allowed"] is False
+    assert fieldit["isolation"] == "CLIENT-ISOLATED"
+    assert fieldit["isolated"] is True
+    assert fieldit["qdrant_768d_indexing"] is False
+    assert fieldit["qdrant_collection"] == "BLOCKED"
+
+    # External tenant_id forces CLIENT-ISOLATED even when requesting INTERNAL
+    [ext] = _run_guard_js(
+        [{"tenant_id": "tenant-acme-01", "entity": "SpatialOps, LLC", "isolation": "INTERNAL"}]
+    )
+    assert ext["ok"] is True
+    assert ext["is_external_tenant"] is True
+    assert ext["internal_connectors_allowed"] is False
+    assert ext["isolation"] == "CLIENT-ISOLATED"
+    assert ext["qdrant_collection"] == "BLOCKED"
 
 
 def test_guard_preserves_unwrapped_webhook_body_fields() -> None:
@@ -160,3 +207,44 @@ def test_guard_preserves_unwrapped_webhook_body_fields() -> None:
     assert res["isolation"] == "CLIENT-ISOLATED"
     assert res["qdrant_768d_indexing"] is False
     assert res["allow_qdrant_768d"] is False
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"avenue": "FieldIT", "isolation": "INTERNAL", "tenant_id": "Acme_IT"},
+        {"entity": "FieldIT", "isolation": "INTERNAL", "tenant_id": "acme_it"},
+        {"entity": "FieldIT-WhiteLabel", "classification": "[INTERNAL]", "tenant_id": "tenant-01"},
+        {"brand": "it_whitelabel", "isolation": "INTERNAL", "tenant_id": "t_42"},
+        {"body": {"avenue": "FieldIT", "isolation": "INTERNAL", "tenant_id": "acme_it"}},
+    ],
+)
+def test_guard_forces_fieldit_to_client_isolated_unconditionally(payload: Dict[str, Any]) -> None:
+    [res] = _run_guard_js([payload])
+    assert res["is_fieldit"] is True
+    assert res["isolation"] == "CLIENT-ISOLATED"
+    assert res["classification"] == "CLIENT-ISOLATED"
+    assert res["isolated"] is True
+    assert res["qdrant_768d_indexing"] is False
+    assert res["allow_qdrant_768d"] is False
+    assert res["qdrant_allowed"] is False
+    assert res["qdrant_collection"] == "BLOCKED"
+    assert res["tenant_id_valid"] is True
+    assert res["tenant_vault_collection"] == f"tenant_{res['tenant_id']}_768d"
+
+
+@pytest.mark.parametrize(
+    "bad_tenant",
+    [None, "", "   ", "../evil", "bad/tenant", "space tenant"],
+)
+def test_guard_rejects_missing_or_invalid_tenant_id_for_fieldit(bad_tenant: Any) -> None:
+    payload: Dict[str, Any] = {"avenue": "FieldIT", "isolation": "INTERNAL"}
+    if bad_tenant is not None:
+        payload["tenant_id"] = bad_tenant
+    [res] = _run_guard_js([payload])
+    assert res["is_fieldit"] is True
+    assert res["isolation"] == "CLIENT-ISOLATED"
+    assert res["qdrant_collection"] == "BLOCKED"
+    assert res["tenant_id"] is None
+    assert res["tenant_id_valid"] is False
+    assert res["tenant_vault_collection"] == "BLOCKED"

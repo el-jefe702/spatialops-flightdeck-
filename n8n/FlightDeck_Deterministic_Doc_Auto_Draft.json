@@ -1,0 +1,217 @@
+{
+  "id": "1LbsHxu3AJD1pK66",
+  "name": "FlightDeck - Deterministic Doc Auto-Draft (Ollama)",
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "errorWorkflow": "51wm6aCPgbnUSRSC",
+    "executionTimeout": 120,
+    "availableInMCP": true
+  },
+  "nodes": [
+    {
+      "type": "n8n-nodes-base.webhook",
+      "position": [
+        0,
+        192
+      ],
+      "typeVersion": 2.1,
+      "webhookId": "6053bc1c-338f-46cd-bb89-1c2b44bc351e",
+      "id": "92331f27-d11d-4aaf-866b-41b0c6173963",
+      "parameters": {
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "httpMethod": "POST",
+        "path": "flightdeck-doc-autodraft"
+      },
+      "name": "Stage Change Auto-Draft Trigger"
+    },
+    {
+      "name": "Has Matter ID?",
+      "parameters": {
+        "conditions": {
+          "conditions": [
+            {
+              "rightValue": "^MAT-\\d{8}-\\d{3}$",
+              "operator": {
+                "type": "string",
+                "operation": "regex"
+              },
+              "leftValue": "={{ String($json.body?.matter_id ?? $json.matter_id ?? \"\").trim() }}"
+            }
+          ],
+          "combinator": "and",
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "loose"
+          }
+        }
+      },
+      "type": "n8n-nodes-base.if",
+      "position": [
+        224,
+        192
+      ],
+      "id": "2b2a130e-109f-4f09-9f6a-8f73af176f4b",
+      "typeVersion": 2.2
+    },
+    {
+      "type": "n8n-nodes-base.httpRequest",
+      "id": "ef76f99b-1d92-4841-b9c6-a502c61d1bf2",
+      "name": "Draft Strict JSON (FlightDeck + Ollama)",
+      "typeVersion": 4.3,
+      "maxTries": 2,
+      "retryOnFail": false,
+      "position": [
+        448,
+        96
+      ],
+      "parameters": {
+        "genericAuthType": "httpHeaderAuth",
+        "jsonBody": "={{ JSON.stringify({ matter_id: String($json.body?.matter_id ?? $json.matter_id ?? \"\").trim(), doc_type: String($json.body?.doc_type ?? $json.doc_type ?? \"invoice\").trim(), brand_entity: $json.body?.brand_entity ?? $json.brand_entity, classification: $json.isolation, isolation: $json.isolation, isolated: $json.isolated, qdrant_768d_indexing: $json.qdrant_768d_indexing, allow_qdrant_768d: $json.allow_qdrant_768d, brand_confirmed: false, firewall_confirmed: false }) }}",
+        "authentication": "genericCredentialType",
+        "sendBody": true,
+        "options": {
+          "timeout": 15000
+        },
+        "url": "http://host.docker.internal:8726/api/docs/draft",
+        "method": "POST",
+        "specifyBody": "json"
+      },
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "type": "n8n-nodes-base.respondToWebhook",
+      "parameters": {
+        "responseBody": "={{ JSON.stringify({ status: \"DRAFTED_AWAITING_HUMAN_GATE\", matter_id: $json.matter_id, doc_type: $json.doc_type, source: $json.source, gate: $json.gate, payload: $json.payload }) }}",
+        "options": {
+          "responseCode": 200
+        },
+        "respondWith": "json"
+      },
+      "name": "Respond Drafted (200)",
+      "typeVersion": 1.5,
+      "id": "aea3a51c-16cb-49cd-8881-7abb7a361c6d",
+      "position": [
+        672,
+        0
+      ]
+    },
+    {
+      "position": [
+        672,
+        192
+      ],
+      "name": "Respond Upstream Error (502)",
+      "id": "a927b508-e4a3-458e-975a-f393fbeabfa6",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "parameters": {
+        "respondWith": "json",
+        "options": {
+          "responseCode": 502
+        },
+        "responseBody": "={{ JSON.stringify({ status: \"ERROR\", stage: \"02/03\", node: \"Draft Strict JSON (FlightDeck + Ollama)\", endpoint: \"http://host.docker.internal:8726/api/docs/draft\", http_code: 502, hint: String($json.error?.message ?? $json.message ?? \"FlightDeck /api/docs/draft unreachable\") }) }}"
+      }
+    },
+    {
+      "id": "ae723c3f-bde3-41c2-a660-d44ce2419d1e",
+      "typeVersion": 1.5,
+      "position": [
+        448,
+        288
+      ],
+      "name": "Respond Missing Matter ID (400)",
+      "parameters": {
+        "responseBody": "={{ JSON.stringify({ status: \"ERROR\", error: \"invalid_matter_id\", stage: \"02/03\", node: \"Has Matter ID?\", endpoint: \"/webhook/flightdeck-doc-autodraft\", http_code: 400, hint: \"matter_id is required and must match ^MAT-\\\\d{8}-\\\\d{3}$\" }) }}",
+        "options": {
+          "responseCode": 400
+        },
+        "respondWith": "json"
+      },
+      "type": "n8n-nodes-base.respondToWebhook"
+    },
+    {
+      "position": [
+        112,
+        192
+      ],
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "cachedResultName": "WF_Common_Isolation_Guard",
+          "value": "HHsaJGvWPIAg0JIU",
+          "mode": "id"
+        },
+        "source": "database",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "name": "Invoke Isolation Guard",
+      "id": "exec-isolation-guard-autodraft"
+    }
+  ],
+  "connections": {
+    "Draft Strict JSON (FlightDeck + Ollama)": {
+      "main": [
+        [
+          {
+            "type": "main",
+            "node": "Respond Drafted (200)",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "index": 0,
+            "type": "main",
+            "node": "Respond Upstream Error (502)"
+          }
+        ]
+      ]
+    },
+    "Has Matter ID?": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "type": "main",
+            "node": "Draft Strict JSON (FlightDeck + Ollama)"
+          }
+        ],
+        [
+          {
+            "index": 0,
+            "node": "Respond Missing Matter ID (400)",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Stage Change Auto-Draft Trigger": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "type": "main",
+            "node": "Invoke Isolation Guard"
+          }
+        ]
+      ]
+    },
+    "Invoke Isolation Guard": {
+      "main": [
+        [
+          {
+            "type": "main",
+            "index": 0,
+            "node": "Has Matter ID?"
+          }
+        ]
+      ]
+    }
+  },
+  "description": "Receives Stage 02/03 webhooks with Header Auth, calls FlightDeck /api/docs/draft (Ollama strict JSON schema grammar + seed fallback), and returns drafted rows awaiting human pre-build gate review."
+}
