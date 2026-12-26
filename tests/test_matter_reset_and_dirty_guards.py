@@ -704,6 +704,7 @@ function makeEl(id, tag) {{
     disabled: false,
     open: false,
     dataset: {{}},
+    classList: {{ add() {{}}, remove() {{}}, contains() {{ return false; }} }},
     addEventListener(ev, fn) {{
       if (!listeners.has(ev)) listeners.set(ev, []);
       listeners.get(ev).push(fn);
