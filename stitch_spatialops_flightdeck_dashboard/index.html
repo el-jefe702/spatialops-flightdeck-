@@ -39,6 +39,229 @@
     .text-\[\#94A3B8\] { color: #94A3B8; }
     .placeholder-\[\#94A3B8\]::-moz-placeholder { color: #94A3B8; opacity: 1; }
     .placeholder-\[\#94A3B8\]::placeholder { color: #94A3B8; opacity: 1; }
+
+    /* Launchpad Baseline (Stitch 14757303644651501076) HUD Visual Layer */
+    #launchpad-deck {
+      position: relative;
+      isolation: isolate;
+    }
+    .fd-launchpad-ambient {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+      z-index: -1;
+      overflow: hidden;
+    }
+    .fd-status-beacon {
+      width: 8px;
+      height: 8px;
+      border-radius: 9999px;
+      background-color: #22C55E;
+      box-shadow: 0 0 8px #22C55E, 0 0 16px rgba(34, 197, 94, 0.55);
+      display: inline-block;
+      flex-shrink: 0;
+    }
+    .fd-compass-stage {
+      position: relative;
+      width: 136px;
+      height: 136px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    #launchpad-deck .fd-hero-bezel {
+      width: 100px;
+      height: 100px;
+      border: 0;
+      background-color: transparent;
+      border-radius: 9999px;
+      box-shadow: 0 0 34px color-mix(in srgb, var(--fd-accent-cyan, #00F2FF) 24%, transparent),
+                  0 0 54px color-mix(in srgb, var(--fd-accent-magenta, #D030F0) 18%, transparent);
+    }
+    #launchpad-deck .fd-hero-compass {
+      width: 100px;
+      height: 100px;
+    }
+
+    /* Cyan HUD-Bracketed Hero Lockup */
+    .fd-hero-lockup {
+      position: relative;
+      display: inline-flex;
+      flex-direction: column;
+      align-items: center;
+      max-width: 100%;
+    }
+    .fd-hero-bracket-box {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 0.45rem 2.25rem 0.65rem;
+      min-width: min(360px, 86vw);
+    }
+    .fd-hero-bracket-svg {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+      overflow: visible;
+    }
+    #launchpad-deck .fd-hero-title {
+      position: relative;
+      z-index: 1;
+      margin: 0;
+      font-family: var(--fd-font-heading, 'Space Grotesk', sans-serif);
+      font-size: clamp(2.15rem, 4.4vw, 3.1rem);
+      line-height: 1.05;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      color: var(--fd-text-primary, #F8FAFC);
+      text-shadow: 0 0 22px color-mix(in srgb, var(--fd-accent-cyan, #00F2FF) 18%, transparent);
+    }
+    .fd-hero-sub-row {
+      position: relative;
+      z-index: 2;
+      margin-top: -0.45rem;
+      display: inline-flex;
+      align-items: center;
+      gap: 0.75rem;
+      padding: 0 0.6rem;
+      background-color: var(--fd-bg-canvas, #0B0A10);
+    }
+    .fd-hero-sub-rule {
+      display: inline-block;
+      width: 28px;
+      height: 1.5px;
+      background-color: var(--fd-accent-cyan, #00F2FF);
+      opacity: 0.85;
+    }
+
+    /* Glassmorphic HUD Cards with Glowing Corner Brackets */
+    #launchpad-deck .fd-hud-card {
+      position: relative;
+      border-radius: 6px;
+      background: linear-gradient(180deg, rgba(16, 24, 46, 0.86) 0%, rgba(11, 16, 33, 0.92) 100%);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+    }
+    #launchpad-deck .fd-hud-card-cyan {
+      border: 1px solid color-mix(in srgb, var(--fd-accent-cyan, #00F2FF) 52%, transparent);
+      box-shadow: inset 0 1px 0 color-mix(in srgb, var(--fd-accent-cyan, #00F2FF) 18%, transparent),
+                  0 0 24px color-mix(in srgb, var(--fd-accent-cyan, #00F2FF) 8%, transparent);
+    }
+    #launchpad-deck .fd-hud-card-magenta {
+      border: 1px solid color-mix(in srgb, var(--fd-accent-magenta, #D030F0) 52%, transparent);
+      box-shadow: inset 0 1px 0 color-mix(in srgb, var(--fd-accent-magenta, #D030F0) 18%, transparent),
+                  0 0 24px color-mix(in srgb, var(--fd-accent-magenta, #D030F0) 8%, transparent);
+    }
+    #launchpad-deck .fd-hud-card.fd-corner-ticks::before,
+    #launchpad-deck .fd-hud-card.fd-corner-ticks::after {
+      width: 11px;
+      height: 11px;
+      opacity: 1;
+    }
+    #launchpad-deck .fd-hud-card.fd-corner-ticks-cyan::before {
+      top: -1px;
+      left: -1px;
+      bottom: auto;
+      border-top: 2px solid var(--fd-accent-cyan, #00F2FF);
+      border-left: 2px solid var(--fd-accent-cyan, #00F2FF);
+      border-bottom: 0;
+      border-radius: 2px 0 0 0;
+    }
+    #launchpad-deck .fd-hud-card.fd-corner-ticks-cyan::after {
+      bottom: -1px;
+      right: -1px;
+      border-bottom: 2px solid var(--fd-accent-cyan, #00F2FF);
+      border-right: 2px solid var(--fd-accent-cyan, #00F2FF);
+      border-radius: 0 0 2px 0;
+    }
+    #launchpad-deck .fd-hud-card.fd-corner-ticks-magenta::before {
+      top: -1px;
+      left: -1px;
+      bottom: auto;
+      border-top: 2px solid var(--fd-accent-magenta, #D030F0);
+      border-left: 2px solid var(--fd-accent-magenta, #D030F0);
+      border-bottom: 0;
+      border-radius: 2px 0 0 0;
+    }
+    #launchpad-deck .fd-hud-card.fd-corner-ticks-magenta::after {
+      bottom: -1px;
+      right: -1px;
+      border-bottom: 2px solid var(--fd-accent-magenta, #D030F0);
+      border-right: 2px solid var(--fd-accent-magenta, #D030F0);
+      border-radius: 0 0 2px 0;
+    }
+
+    /* Launchpad Baseline Badges, Inputs & CTA Buttons */
+    .fd-badge-cyan {
+      background-color: color-mix(in srgb, var(--fd-accent-cyan, #00F2FF) 16%, #0B0A10);
+      color: var(--fd-accent-cyan, #00F2FF);
+      border: 1px solid color-mix(in srgb, var(--fd-accent-cyan, #00F2FF) 75%, transparent);
+    }
+    .fd-badge-magenta {
+      background-color: color-mix(in srgb, var(--fd-accent-magenta, #D030F0) 32%, #0B0A10);
+      color: #FFD6FF;
+      border: 1px solid var(--fd-accent-magenta, #D030F0);
+    }
+    .fd-iso-pill-isolated {
+      background-color: color-mix(in srgb, var(--fd-accent-magenta, #D030F0) 36%, #0B0A10);
+      color: #FFD6FF;
+      border: 1px solid var(--fd-accent-magenta, #D030F0);
+      min-height: 34px;
+    }
+    .fd-iso-pill-internal {
+      background-color: color-mix(in srgb, var(--fd-accent-cyan, #00F2FF) 14%, #0B0A10);
+      color: #C4FAFF;
+      border: 1px solid color-mix(in srgb, var(--fd-accent-cyan, #00F2FF) 70%, transparent);
+      min-height: 34px;
+    }
+    #launchpad-deck .fd-cta-cyan {
+      background-color: var(--fd-accent-cyan, #00F2FF);
+      color: var(--fd-on-primary, #002022);
+      border: 1px solid var(--fd-accent-cyan, #00F2FF);
+      border-radius: 4px;
+      font-weight: 700;
+      min-height: 42px;
+      box-shadow: 0 0 18px color-mix(in srgb, var(--fd-accent-cyan, #00F2FF) 28%, transparent);
+    }
+    #launchpad-deck .fd-cta-cyan:hover {
+      background-color: color-mix(in srgb, var(--fd-accent-cyan, #00F2FF) 82%, #FFFFFF);
+      color: #002022;
+    }
+    #launchpad-deck .fd-cta-magenta {
+      background-color: color-mix(in srgb, var(--fd-accent-magenta, #D030F0) 38%, #0B0A10);
+      color: #FFD6FF;
+      border: 1px solid var(--fd-accent-magenta, #D030F0);
+      border-radius: 4px;
+      font-weight: 700;
+      min-height: 42px;
+      box-shadow: 0 0 16px color-mix(in srgb, var(--fd-accent-magenta, #D030F0) 20%, transparent);
+    }
+    #launchpad-deck .fd-cta-magenta:hover {
+      background-color: var(--fd-accent-magenta, #D030F0);
+      color: #1A0021;
+    }
+    .fd-recent-row-active {
+      background-color: color-mix(in srgb, var(--fd-accent-magenta, #D030F0) 28%, #0B0A10);
+      border-color: var(--fd-accent-magenta, #D030F0);
+      color: #FFD6FF;
+    }
+    .fd-filter-disclosure > summary {
+      list-style: none;
+      cursor: pointer;
+      min-height: 24px;
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+    }
+    .fd-filter-disclosure > summary::-webkit-details-marker {
+      display: none;
+    }
   </style>
 </head>
 <body class="bg-surface text-on-surface font-body antialiased selection:bg-primary selection:text-on-primary">
@@ -46,80 +269,35 @@
 
   <div class="min-h-[100dvh] flex flex-col bg-surface schematic-grid">
 
-    <!-- UNIFIED TOP COMMAND BAR -->
-    <header class="sticky top-0 z-30 bg-surface-container border-b border-outline-variant px-2xl py-md flex flex-wrap items-center justify-between gap-lg">
-      <!-- Left: Brand + Matter ID + Revision -->
-      <div class="flex items-center gap-lg">
-        <div class="flex items-center gap-sm pr-lg border-r border-outline-variant">
-          <div data-brand-slot="topbar-emblem" class="w-8 h-8 rounded bg-primary-container border border-primary flex items-center justify-center">
-            <span class="material-symbols-outlined text-primary text-headline-md" aria-hidden="true">flight_takeoff</span>
-          </div>
-          <div class="flex flex-col">
-            <span data-brand-slot="header_title" class="font-headline text-headline-md text-on-surface tracking-tight" data-design-text-token="headline-md">OPERATIONS // FLIGHT DECK</span>
-            <span data-brand-slot="header_subtitle" class="font-mono text-mono-sm text-on-surface-variant" data-design-text-token="mono-sm">OPERATIONS HUB · 6-STAGE PIPELINE</span>
-          </div>
-        </div>
-
-        <div class="flex items-center gap-sm">
-          <div class="inline-flex items-center gap-xs px-md py-xs rounded bg-surface border border-outline-variant">
-            <span class="font-label text-label-sm text-on-surface-variant" data-design-text-token="label-sm">MATTER</span>
-            <span id="active-matter-id" class="font-mono text-mono-md text-tertiary tabular-nums" data-design-text-token="mono-md">MAT-20261216-001</span>
-          </div>
-          <span class="inline-flex items-center px-sm py-xs rounded bg-tertiary-container text-on-tertiary-container border border-tertiary font-mono text-mono-sm tabular-nums" data-design-text-token="mono-sm">v1.1</span>
-        </div>
-      </div>
-
-      <!-- Center: Entity Switcher Chips -->
-      <nav aria-label="Entity switcher" class="flex items-center gap-xs">
-        <button type="button" data-entity="SpatialOps" data-component-id="chip-filter-active" data-component-type="chip" data-component-variant="filter" aria-pressed="true" class="entity-chip inline-flex items-center gap-xs px-md py-xs rounded bg-primary-container text-on-primary-container border border-primary font-label text-label-lg transition-colors duration-state-change ease-state-change">
-          <span data-design-text-token="label-lg">SpatialOps</span>
-        </button>
-        <button type="button" data-entity="SLCreations" data-component-id="chip-action" data-component-type="chip" data-component-variant="filter" aria-pressed="false" class="entity-chip inline-flex items-center gap-xs px-md py-xs rounded bg-surface text-on-surface-variant border border-outline-variant font-label text-label-lg transition-colors duration-state-change ease-state-change hover:border-outline hover:text-on-surface">
-          <span data-design-text-token="label-lg">SLCreations</span>
-        </button>
-        <button type="button" data-entity="Defiant Fungi" data-component-id="chip-action" data-component-type="chip" data-component-variant="filter" aria-pressed="false" class="entity-chip inline-flex items-center gap-xs px-md py-xs rounded bg-surface text-on-surface-variant border border-outline-variant font-label text-label-lg transition-colors duration-state-change ease-state-change hover:border-outline hover:text-on-surface">
-          <span class="material-symbols-outlined text-body-md text-tertiary" aria-hidden="true">biotech</span>
-          <span data-design-text-token="label-lg">Defiant Fungi</span>
-        </button>
-        <button type="button" data-entity="FieldIT" data-component-id="chip-action" data-component-type="chip" data-component-variant="filter" aria-pressed="false" class="entity-chip inline-flex items-center gap-xs px-md py-xs rounded bg-surface text-on-surface-variant border border-outline-variant font-label text-label-lg transition-colors duration-state-change ease-state-change hover:border-outline hover:text-on-surface">
-          <span data-design-text-token="label-lg">FieldIT</span>
-        </button>
-      </nav>
-
-      <!-- Right: Classification Pill + Live Health + server726 / n8n Status -->
-      <div class="flex items-center gap-md">
-        <button id="classification-toggle" type="button" data-isolated="true" data-component-id="chip-isolated" data-component-type="chip" data-component-variant="with-icon" class="inline-flex items-center gap-xs px-md py-xs rounded bg-secondary-container text-on-secondary-container border-2 border-secondary font-mono text-mono-sm transition-colors duration-state-change ease-state-change cursor-pointer" title="Click to toggle classification firewall">
-          <span id="classification-icon" class="material-symbols-outlined text-body-md text-secondary" aria-hidden="true">shield_lock</span>
-          <span id="classification-label" data-design-text-token="mono-sm">[CLIENT-ISOLATED] · RAG BLOCKED</span>
-        </button>
-
-        <div class="inline-flex items-center gap-sm px-md py-xs rounded bg-surface border border-outline-variant">
-          <span class="material-symbols-outlined text-body-md text-success" aria-hidden="true">dns</span>
-          <div class="flex items-center gap-xs">
-            <span class="font-mono text-mono-sm text-on-surface" data-design-text-token="mono-sm">server726 / n8n</span>
-            <span class="font-mono text-mono-sm text-tertiary tabular-nums" data-design-text-token="mono-sm">4 QUEUED</span>
-          </div>
-        </div>
-      </div>
-    </header>
-
-    <!-- CONSOLIDATED MAIN EXPERIENCE: LAUNCHPAD COMMAND DECK + 6-STAGE PIPELINE WORKSPACE -->
+    <!-- CONSOLIDATED MAIN EXPERIENCE: LAUNCHPAD BASELINE VIEW + 6-STAGE PIPELINE WORKSPACE -->
     <main id="main-content" tabindex="-1" class="flex-1 flex flex-col">
 
-      <!-- SECTION 1: LAUNCHPAD COMMAND DECK -->
-      <section id="launchpad-deck" aria-label="FlightDeck Launchpad" class="w-full max-w-6xl mx-auto px-5 sm:px-8 pt-8 pb-8 flex flex-col items-center gap-6">
+      <!-- SECTION 1: LAUNCHPAD BASELINE COMMAND DECK (Stitch 14757303644651501076) -->
+      <section id="launchpad-deck" aria-label="FlightDeck Launchpad" class="w-full max-w-5xl mx-auto px-5 sm:px-8 pt-4 pb-10 flex flex-col items-center gap-4">
 
-        <!-- Compact Telemetry Status Bar -->
-        <div class="w-full flex flex-wrap items-center justify-between gap-3 pb-3 fd-hairline-b font-mono text-[11px] text-[#CBD5E1]">
-          <div class="flex items-center gap-sm">
-            <span class="fd-live-dot bg-[#22C55E]" aria-hidden="true"></span>
-            <span data-brand-slot="hub_label" class="font-display font-semibold tracking-wider text-[#F8FAFC]">OPERATIONS HUB</span>
-            <span class="text-[#334155]" aria-hidden="true">/</span>
-            <span id="brand-org-label" data-brand-slot="display_name" class="font-display font-semibold tracking-wider" style="color: var(--fd-accent-cyan);">FLIGHTDECK</span>
+        <!-- Subtle Ambient Radial Glow Behind Compass Emblem (Tenant-Token Aware SVG) -->
+        <svg class="fd-launchpad-ambient" viewBox="0 0 1200 760" preserveAspectRatio="xMidYMin slice" aria-hidden="true">
+          <defs>
+            <radialGradient id="fd-lp-glow-cyan" cx="50%" cy="24%" r="44%">
+              <stop offset="0%" style="stop-color: var(--fd-accent-cyan, #00F2FF); stop-opacity: 0.14;" />
+              <stop offset="48%" style="stop-color: var(--fd-accent-magenta, #D030F0); stop-opacity: 0.08;" />
+              <stop offset="100%" style="stop-color: var(--fd-bg-canvas, #0B0A10); stop-opacity: 0;" />
+            </radialGradient>
+          </defs>
+          <rect width="1200" height="760" fill="url(#fd-lp-glow-cyan)" />
+        </svg>
+
+        <!-- Launchpad Top Telemetry Bar -->
+        <div class="w-full flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[#334155]/70 font-mono text-[11px] text-[#CBD5E1]">
+          <div class="flex items-center gap-2">
+            <span class="fd-status-beacon" aria-hidden="true"></span>
+            <span data-brand-slot="hub_label" class="font-mono font-medium tracking-wider text-[#E2E8F0]">726 OPERATIONS HUB</span>
+            <span class="text-[#334155]" aria-hidden="true">//</span>
+            <span id="brand-org-label" data-brand-slot="display_name" class="font-mono font-semibold tracking-wider uppercase" style="color: var(--fd-accent-cyan);">Operations Hub</span>
           </div>
-          <div class="flex flex-wrap items-center gap-sm">
-            <span id="health-pill" class="tabular-nums px-2 py-0.5 rounded fd-hairline-border bg-[#0F172A] text-[#CBD5E1]">Checking system status…</span>
-            <a href="/branding.html" class="fd-btn px-2.5 py-0.5 rounded bg-[#0F172A] fd-hairline-border text-[#CBD5E1] hover:border-[#00F2FF] hover:text-[#F8FAFC]" title="White-Label Branding Onboarding & Visual Asset Studio">
+          <div class="flex flex-wrap items-center gap-3">
+            <span id="health-pill" class="tabular-nums px-2 py-0.5 rounded border border-[#334155] bg-[#0F172A]/80 text-[#CBD5E1]">Checking system status…</span>
+            <a href="/branding.html" class="fd-btn px-2.5 py-1 rounded bg-[#0F172A]/80 border border-[#334155] text-[#CBD5E1] hover:border-[#00F2FF] hover:text-[#F8FAFC] inline-flex items-center min-h-[26px]" title="White-Label Branding Onboarding & Visual Asset Studio">
               Brand Studio
             </a>
             <div class="fd-overflow-wrap">
@@ -148,40 +326,277 @@
           </div>
         </div>
 
-        <!-- Flat Precision Geometric Compass Bezel & Wordmark -->
-        <div data-brand-slot="hero-section" aria-label="Operations Portal Identity" class="fd-reveal-hero flex flex-col items-center text-center gap-sm w-full py-2 rounded-lg" data-brand-backdrop-host="true">
-          <div data-brand-slot="hero-backdrop" class="w-full flex flex-col items-center text-center gap-sm py-3 rounded-lg">
-            <div id="brand-hero-emblem" data-brand-slot="hero-emblem" class="fd-hero-bezel relative">
-              <svg aria-label="Operations Portal Geometric Emblem" class="fd-hero-compass" fill="none" viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg">
-                <circle cx="32" cy="32" r="28" stroke="var(--fd-border-hairline, #1E293B)" stroke-dasharray="3 3" stroke-width="1"></circle>
-                <circle cx="32" cy="32" r="20" stroke="var(--fd-border-hover, #334155)" stroke-width="1"></circle>
-                <line stroke="var(--fd-accent-cyan, #00F2FF)" stroke-width="1.5" x1="32" x2="32" y1="2" y2="7"></line>
-                <line stroke="var(--fd-accent-cyan, #00F2FF)" stroke-width="1.5" x1="32" x2="32" y1="57" y2="62"></line>
-                <line stroke="var(--fd-accent-magenta, #D030F0)" stroke-width="1.5" x1="2" x2="7" y1="32" y2="32"></line>
-                <line stroke="var(--fd-accent-magenta, #D030F0)" stroke-width="1.5" x1="57" x2="62" y1="32" y2="32"></line>
-                <polygon fill="var(--fd-accent-cyan, #00F2FF)" points="32,8 37,32 32,28 27,32"></polygon>
-                <polygon fill="none" points="32,56 37,32 32,36 27,32" stroke="var(--fd-accent-cyan, #00F2FF)" stroke-width="1.25"></polygon>
-                <polygon fill="var(--fd-accent-magenta, #D030F0)" points="56,32 32,37 36,32 32,27"></polygon>
-                <polygon fill="none" points="8,32 32,37 28,32 32,27" stroke="var(--fd-accent-magenta, #D030F0)" stroke-width="1.25"></polygon>
-                <circle cx="32" cy="32" fill="var(--fd-bg-canvas, #0B0A10)" r="2.5" stroke="var(--fd-text-primary, #F8FAFC)" stroke-width="1.5"></circle>
+        <!-- Centered Hero: Glowing Compass Rose Medallion + HUD-Bracketed Title Lockup -->
+        <div data-brand-slot="hero-section" aria-label="Operations Portal Identity" class="fd-reveal-hero flex flex-col items-center text-center gap-3 w-full pt-1 pb-2 rounded-lg" data-brand-backdrop-host="true">
+          <div data-brand-slot="hero-backdrop" class="w-full flex flex-col items-center text-center gap-3 py-1 rounded-lg">
+            <div class="fd-compass-stage">
+              <!-- Concentric Dashed Orbital Rings -->
+              <svg class="fd-orbital-outer absolute inset-0 w-full h-full" viewBox="0 0 160 160" fill="none" aria-hidden="true">
+                <circle cx="80" cy="80" r="75" stroke="var(--fd-accent-cyan, #00F2FF)" stroke-width="1" stroke-dasharray="14 8 3 8" opacity="0.52" />
+                <circle cx="80" cy="80" r="66" stroke="var(--fd-accent-magenta, #D030F0)" stroke-width="1" stroke-dasharray="4 11" opacity="0.48" />
               </svg>
+              <svg class="fd-orbital-inner absolute inset-3 w-[calc(100%-1.5rem)] h-[calc(100%-1.5rem)]" viewBox="0 0 136 136" fill="none" aria-hidden="true">
+                <circle cx="68" cy="68" r="59" stroke="var(--fd-accent-ice, #7DD3FC)" stroke-width="1" stroke-dasharray="22 14" opacity="0.38" />
+              </svg>
+
+              <!-- Cyan/Magenta Compass Rose Medallion (Tenant-Replaceable Slot) -->
+              <div id="brand-hero-emblem" data-brand-slot="hero-emblem" class="fd-hero-bezel relative z-10">
+                <img id="brand-hero-logo" alt="Operations Portal Logo" hidden class="w-24 h-24 object-contain" />
+                <svg id="brand-hero-compass" aria-label="Operations Portal Compass Medallion" class="fd-hero-compass" fill="none" viewBox="0 0 128 128" xmlns="http://www.w3.org/2000/svg">
+                  <circle cx="64" cy="64" r="50" stroke="var(--fd-accent-magenta, #D030F0)" stroke-width="2" stroke-dasharray="24 10" opacity="0.85" />
+                  <circle cx="64" cy="64" r="43" stroke="var(--fd-accent-ice, #7DD3FC)" stroke-width="1.2" stroke-dasharray="14 8" opacity="0.55" />
+                  <circle cx="64" cy="64" r="36" stroke="var(--fd-accent-cyan, #00F2FF)" stroke-width="1.5" stroke-dasharray="18 10" opacity="0.8" />
+                  <circle cx="64" cy="64" r="28" stroke="var(--fd-accent-magenta, #D030F0)" stroke-width="1.2" opacity="0.65" />
+                  <!-- Diagonal Magenta-Cyan Needles (NE, SE, SW, NW) -->
+                  <polygon points="99,29 73,61 64,64 67,55" fill="var(--fd-accent-cyan, #00F2FF)" opacity="0.9" />
+                  <polygon points="99,29 67,55 64,64 73,61" fill="var(--fd-accent-magenta, #D030F0)" opacity="0.72" />
+                  <polygon points="99,99 67,73 64,64 73,67" fill="var(--fd-accent-magenta, #D030F0)" opacity="0.9" />
+                  <polygon points="29,99 55,67 64,64 61,73" fill="var(--fd-accent-magenta, #D030F0)" opacity="0.85" />
+                  <polygon points="29,29 61,55 64,64 55,61" fill="var(--fd-accent-cyan, #00F2FF)" opacity="0.85" />
+                  <polygon points="29,29 55,61 64,64 61,55" fill="var(--fd-accent-magenta, #D030F0)" opacity="0.68" />
+                  <!-- Cardinal Cyan Needles (N, S, E, W) -->
+                  <polygon points="64,6 71,56 64,64 57,56" fill="var(--fd-accent-cyan, #00F2FF)" />
+                  <polygon points="64,6 71,56 64,64" fill="#0B5F7A" opacity="0.65" />
+                  <polygon points="64,122 71,72 64,64 57,72" fill="var(--fd-accent-cyan, #00F2FF)" />
+                  <polygon points="64,122 71,72 64,64" fill="#0B5F7A" opacity="0.65" />
+                  <polygon points="122,64 72,71 64,64 72,57" fill="var(--fd-accent-cyan, #00F2FF)" />
+                  <polygon points="122,64 72,71 64,64" fill="#0B5F7A" opacity="0.65" />
+                  <polygon points="6,64 56,71 64,64 56,57" fill="var(--fd-accent-cyan, #00F2FF)" />
+                  <polygon points="6,64 56,71 64,64" fill="#0B5F7A" opacity="0.65" />
+                  <!-- Central Target Reticle -->
+                  <circle cx="64" cy="64" r="15" fill="var(--fd-bg-canvas, #0B0A10)" stroke="var(--fd-accent-ice, #7DD3FC)" stroke-width="1.5" />
+                  <circle cx="64" cy="64" r="9" fill="none" stroke="var(--fd-accent-magenta, #D030F0)" stroke-width="1.5" />
+                  <line x1="64" y1="50" x2="64" y2="57" stroke="var(--fd-accent-cyan, #00F2FF)" stroke-width="1.4" />
+                  <line x1="64" y1="71" x2="64" y2="78" stroke="var(--fd-accent-cyan, #00F2FF)" stroke-width="1.4" />
+                  <line x1="50" y1="64" x2="57" y2="64" stroke="var(--fd-accent-cyan, #00F2FF)" stroke-width="1.4" />
+                  <line x1="71" y1="64" x2="78" y2="64" stroke="var(--fd-accent-cyan, #00F2FF)" stroke-width="1.4" />
+                  <circle cx="64" cy="64" r="2.6" fill="var(--fd-text-primary, #F8FAFC)" />
+                </svg>
+              </div>
             </div>
 
-            <h1 id="brand-hero-title" data-brand-slot="hero_title" class="fd-hero-title">Flightdeck</h1>
-            <div class="flex items-center gap-3">
-              <span aria-hidden="true" class="fd-hero-divider"></span>
-              <span data-brand-slot="hero_subtitle" class="font-display text-xs sm:text-sm font-semibold tracking-[0.3em] uppercase" style="color: var(--fd-accent-cyan);">OPERATIONS PORTAL</span>
-              <span aria-hidden="true" class="fd-hero-divider"></span>
+            <!-- Cyan HUD-Bracketed Wordmark Lockup -->
+            <div class="fd-hero-lockup">
+              <div class="fd-hero-bracket-box">
+                <svg class="fd-hero-bracket-svg" viewBox="0 0 380 86" preserveAspectRatio="none" fill="none" aria-hidden="true">
+                  <!-- Dark Chamfered Inner Plaque -->
+                  <polygon points="24,8 356,8 370,22 370,64 356,78 24,78 10,64 10,22" fill="#07080F" fill-opacity="0.92" />
+                  <!-- Left Cyan HUD Bracket & Prong -->
+                  <polyline points="82,2 22,2 4,20 4,66 22,84 82,84" stroke="var(--fd-accent-cyan, #00F2FF)" stroke-width="2" stroke-linecap="square" />
+                  <line x1="-10" y1="43" x2="4" y2="43" stroke="var(--fd-accent-cyan, #00F2FF)" stroke-width="2" />
+                  <!-- Right Cyan HUD Bracket & Prong -->
+                  <polyline points="298,2 358,2 376,20 376,66 358,84 298,84" stroke="var(--fd-accent-cyan, #00F2FF)" stroke-width="2" stroke-linecap="square" />
+                  <line x1="376" y1="43" x2="390" y2="43" stroke="var(--fd-accent-cyan, #00F2FF)" stroke-width="2" />
+                </svg>
+                <h1 id="brand-hero-title" data-brand-slot="hero_title" class="fd-hero-title">Operations Hub</h1>
+              </div>
+              <div class="fd-hero-sub-row">
+                <span aria-hidden="true" class="fd-hero-sub-rule"></span>
+                <span data-brand-slot="hero_subtitle" class="font-display text-xs sm:text-sm font-semibold tracking-[0.32em] uppercase text-[#E2E8F0]">FLIGHTDECK</span>
+                <span aria-hidden="true" class="fd-hero-sub-rule"></span>
+              </div>
             </div>
 
-            <p data-brand-slot="tagline" class="font-mono text-xs uppercase tracking-[0.18em] text-[#CBD5E1]">
+            <p data-brand-slot="tagline" class="font-mono text-[11px] sm:text-xs uppercase tracking-[0.22em] text-[#CBD5E1] pt-1">
               6-Stage Engineering &amp; Commercial Operations Pipeline
             </p>
           </div>
         </div>
 
+        <!-- Dual Entry Panels: New Matter (Stage 00) vs Open Matter (Exact Resume) -->
+        <section aria-label="Matter Launchpad" class="w-full grid grid-cols-1 lg:grid-cols-2 gap-6 items-stretch">
+
+          <!-- LEFT: NEW MATTER -> STAGE 00 -->
+          <div class="fd-panel fd-hud-card fd-hud-card-cyan fd-accent-top-cyan fd-corner-ticks fd-corner-ticks-cyan fd-reveal-card p-6 flex flex-col justify-between gap-5" style="--fd-stagger-index: 1;">
+            <div class="flex flex-col gap-4">
+              <div class="flex items-center justify-between gap-2 pb-3 border-b border-[#334155]/70">
+                <div class="flex items-center gap-2">
+                  <span class="material-symbols-outlined text-[#00F2FF]" style="color: var(--fd-accent-cyan);" aria-hidden="true">add_circle</span>
+                  <h2 class="font-display text-lg font-bold tracking-tight text-[#F8FAFC]">New Matter Intake</h2>
+                </div>
+                <span class="fd-badge-cyan font-mono text-[11px] px-2.5 py-0.5 rounded tabular-nums">ROUTES → STAGE 00</span>
+              </div>
+
+              <label class="flex flex-col gap-1.5 text-left">
+                <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Matter Scope / Brief (Ollama Auto-Nicknames)</span>
+                <textarea
+                  id="new-matter-brief"
+                  rows="2"
+                  placeholder="e.g., CNC 6061 aluminum enclosure & PoE carrier for ESP32-P4 MIPI-DSI desk HUD..."
+                  class="fd-input w-full px-3 py-2 font-mono text-xs text-[#F8FAFC] placeholder-[#94A3B8]"
+                ></textarea>
+              </label>
+
+              <div class="flex flex-col gap-1 text-left">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="font-mono text-[10px] uppercase tracking-wider text-[#94A3B8]">Starter Templates</span>
+                  <span id="launchpad-template-entity" class="font-mono text-[10px] text-[#7DD3FC]">—</span>
+                </div>
+                <div id="launchpad-template-chips" class="fd-template-chips" role="group" aria-label="Starter brief templates"></div>
+              </div>
+
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-left">
+                <label class="flex flex-col gap-1 min-w-0">
+                  <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Operating Entity</span>
+                  <select
+                    id="new-matter-entity"
+                    class="fd-input w-full min-w-0 px-3 py-1.5 font-mono text-xs text-[#F8FAFC] min-h-[34px]"
+                  >
+                    <option value="SpatialOps">SpatialOps, LLC</option>
+                    <option value="SLCreations">SLCreations</option>
+                    <option value="Defiant Fungi">Defiant Fungi (DBA)</option>
+                    <option value="FieldIT">FieldIT</option>
+                    <option value="FieldIT-WhiteLabel">FieldIT (White-Label · No Marks)</option>
+                  </select>
+                </label>
+
+                <div class="flex flex-col gap-1">
+                  <span id="new-matter-iso-heading" class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">RAG Firewall</span>
+                  <button
+                    id="new-matter-iso-btn"
+                    type="button"
+                    data-isolated="true"
+                    aria-pressed="true"
+                    aria-labelledby="new-matter-iso-heading new-matter-iso-label"
+                    class="fd-btn fd-iso-pill-isolated px-3 py-1.5 rounded-[4px] font-mono text-xs text-left flex items-center justify-between cursor-pointer"
+                  >
+                    <span id="new-matter-iso-label">[CLIENT-ISOLATED]</span>
+                    <span class="material-symbols-outlined text-sm text-[#FFD6FF]" aria-hidden="true">shield_lock</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <button
+              id="btn-new-matter"
+              type="button"
+              class="fd-btn-primary fd-cta-cyan w-full py-2.5 px-4 font-display text-sm tracking-wide flex items-center justify-center gap-2 cursor-pointer"
+            >
+              <span class="material-symbols-outlined text-base" aria-hidden="true">rocket_launch</span>
+              <span id="btn-new-matter-label">Initialize Matter &amp; Enter Stage 00</span>
+            </button>
+          </div>
+
+          <!-- RIGHT: OPEN MATTER -> RESUME EXACT STAGE -->
+          <div class="fd-panel fd-hud-card fd-hud-card-magenta fd-accent-top-magenta fd-corner-ticks fd-corner-ticks-magenta fd-reveal-card p-6 flex flex-col justify-between gap-5" style="--fd-stagger-index: 2;">
+            <div class="flex flex-col gap-4">
+              <div class="flex items-center justify-between gap-2 pb-3 border-b border-[#334155]/70">
+                <div class="flex items-center gap-2">
+                  <span class="material-symbols-outlined text-[#FFD6FF]" aria-hidden="true">folder_open</span>
+                  <h2 class="font-display text-lg font-bold tracking-tight text-[#F8FAFC]">Open &amp; Resume Matter</h2>
+                </div>
+                <span id="resume-badge" class="fd-badge-magenta font-mono text-[11px] px-2.5 py-0.5 rounded tabular-nums">STAGE --</span>
+              </div>
+
+              <!-- Active Resume Target Card -->
+              <div id="active-resume-card" class="p-3.5 rounded-[4px] bg-[#0B0A10] border border-[#334155]/80 flex flex-col gap-1 text-left">
+                <div class="flex items-center justify-between gap-2">
+                  <div class="flex items-center gap-2 min-w-0">
+                    <span id="resume-nickname" class="font-display font-bold text-base text-[#00F2FF] truncate" style="color: var(--fd-accent-cyan);">Loading active matter…</span>
+                    <span id="resume-sample-badge" hidden class="fd-sample-badge">Sample Data</span>
+                  </div>
+                  <span id="resume-matter-id" class="font-mono text-xs text-[#7DD3FC] tabular-nums shrink-0">MAT-…</span>
+                </div>
+                <p id="resume-desc" class="font-mono text-xs text-[#CBD5E1]">
+                  Loading saved matter checkpoint…
+                </p>
+                <div id="resume-sample-actions" hidden class="flex flex-wrap items-center justify-between gap-2 pt-2 mt-1 border-t border-[#1E293B]">
+                  <span id="resume-sample-note" class="font-mono text-[11px] text-[#FDE68A]">Seeded demo record — create a real matter to unlock removal.</span>
+                  <button
+                    id="btn-remove-sample"
+                    type="button"
+                    disabled
+                    title="Create at least one real matter before removing the seeded sample."
+                    class="fd-remove-sample-btn"
+                  >
+                    Remove Sample
+                  </button>
+                </div>
+              </div>
+
+              <!-- Recent Matters + Collapsible Filter Bar -->
+              <div class="flex flex-col gap-2 text-left">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Recent Matters</span>
+                  <div class="flex items-center gap-2">
+                    <span id="launchpad-count-badge" class="font-mono text-[10px] px-2 py-0.5 rounded bg-[#0B0A10] border border-[#334155]/70 text-[#7DD3FC] tabular-nums">Loading…</span>
+                  </div>
+                </div>
+
+                <div id="recent-matters-list" style="max-height:14rem; overflow-y:auto;" class="flex flex-col gap-1.5 pr-1">
+                  <div class="font-mono text-xs text-[#94A3B8] py-1">Loading matters…</div>
+                </div>
+                <div id="launchpad-pagination" hidden class="flex items-center justify-between gap-2 pt-1 font-mono text-[11px] text-[#94A3B8]">
+                  <span id="launchpad-showing-text" class="tabular-nums"></span>
+                  <button type="button" id="launchpad-show-all" class="fd-portfolio-page-btn">Show all</button>
+                </div>
+
+                <!-- Collapsible Launchpad Portfolio Filters -->
+                <details class="fd-filter-disclosure pt-1">
+                  <summary class="font-mono text-[11px] text-[#94A3B8] hover:text-[#00F2FF] select-none">
+                    <span class="material-symbols-outlined text-xs" aria-hidden="true">tune</span>
+                    <span>Search &amp; Filter Portfolio</span>
+                  </summary>
+                  <div class="mt-2 flex flex-col gap-2 p-2.5 rounded-[4px] bg-[#0B0A10] border border-[#334155]/80">
+                    <input
+                      id="launchpad-search"
+                      type="text"
+                      placeholder="Search ID, nickname, or brief…"
+                      aria-label="Search matters on launchpad"
+                      class="fd-input w-full px-2.5 py-1.5 font-mono text-xs text-[#F8FAFC] placeholder-[#94A3B8]"
+                    />
+                    <div id="launchpad-entity-chips" class="flex flex-wrap items-center gap-1" role="group" aria-label="Filter launchpad matters by entity">
+                      <button type="button" data-lp-entity="" class="fd-portfolio-chip is-active">All</button>
+                      <button type="button" data-lp-entity="SpatialOps" class="fd-portfolio-chip">SpatialOps</button>
+                      <button type="button" data-lp-entity="SLCreations" class="fd-portfolio-chip">SLCreations</button>
+                      <button type="button" data-lp-entity="Defiant Fungi" class="fd-portfolio-chip">Defiant Fungi</button>
+                      <button type="button" data-lp-entity="FieldIT" class="fd-portfolio-chip">FieldIT</button>
+                    </div>
+                    <div class="flex flex-wrap items-center gap-1.5">
+                      <select id="launchpad-stage" aria-label="Filter by stage" class="fd-portfolio-select">
+                        <option value="">Stage: All</option>
+                        <option value="00">00</option>
+                        <option value="01">01</option>
+                        <option value="01b">01b</option>
+                        <option value="03-m1">03-M1</option>
+                        <option value="02">02</option>
+                        <option value="02b">02b</option>
+                        <option value="02c">02c</option>
+                        <option value="03-m2">03-M2</option>
+                        <option value="04">04</option>
+                        <option value="05">05</option>
+                      </select>
+                      <button type="button" id="launchpad-iso" data-iso-mode="all" class="fd-portfolio-chip">Isolation: All</button>
+                      <label class="fd-portfolio-switch-label" style="font-size:11px;">
+                        <input id="launchpad-archived" type="checkbox" />
+                        <span>Archived</span>
+                      </label>
+                      <select id="launchpad-sort" aria-label="Sort matters" class="fd-portfolio-select" style="margin-left:auto;">
+                        <option value="updated_desc">Recently Updated</option>
+                        <option value="updated_asc">Oldest Updated</option>
+                        <option value="quote_desc">Quote Value</option>
+                        <option value="nickname_asc">Nickname (A-Z)</option>
+                        <option value="stage_asc">Stage (00-05)</option>
+                      </select>
+                    </div>
+                  </div>
+                </details>
+              </div>
+            </div>
+
+            <button
+              id="btn-open-matter"
+              type="button"
+              class="fd-btn-secondary fd-cta-magenta w-full py-2.5 px-4 font-display text-sm tracking-wide flex items-center justify-center gap-2 cursor-pointer"
+            >
+              <span class="material-symbols-outlined text-base" aria-hidden="true">play_arrow</span>
+              <span id="btn-open-matter-label">Resume Active Matter</span>
+            </button>
+          </div>
+        </section>
+
         <!-- Server-Backed Workspace Onboarding & FieldIT Billing Provisioning -->
-        <section id="launchpad-onboarding-card" aria-label="Workspace Onboarding and FieldIT Billing" class="fd-onboarding-card panel-elevation w-full">
+        <section id="launchpad-onboarding-card" aria-label="Workspace Onboarding and FieldIT Billing" class="fd-onboarding-card panel-elevation w-full mt-2">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div class="flex flex-wrap items-center gap-2">
               <svg width="16" height="16" class="text-[#00F2FF] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -271,190 +686,6 @@
             <div id="billing-plans-grid" class="fd-billing-plans-grid" role="group" aria-label="FieldIT Subscription Plans"></div>
           </div>
         </section>
-
-        <!-- Dual Entry Panels: New Matter (Stage 00) vs Open Matter (Exact Resume) -->
-        <section aria-label="Matter Launchpad" class="w-full grid grid-cols-1 lg:grid-cols-2 gap-6 items-stretch">
-
-          <!-- LEFT: NEW MATTER -> STAGE 00 -->
-          <div class="fd-panel fd-accent-top-cyan fd-corner-ticks fd-corner-ticks-cyan fd-reveal-card p-6 flex flex-col justify-between gap-5" style="--fd-stagger-index: 1;">
-            <div class="flex flex-col gap-4">
-              <div class="flex items-center justify-between gap-2 pb-3 fd-hairline-b">
-                <div class="flex items-center gap-2">
-                  <span class="material-symbols-outlined text-[#00F2FF]" aria-hidden="true">add_circle</span>
-                  <h2 class="font-display text-lg font-bold tracking-tight text-[#F8FAFC]">New Matter Intake</h2>
-                </div>
-                <span class="font-mono text-[11px] px-2.5 py-0.5 rounded bg-[#0B0A10] text-[#00F2FF] border border-[#00F2FF] tabular-nums">ROUTES → STAGE 00</span>
-              </div>
-
-              <div class="flex flex-col gap-1.5 text-left">
-                <div class="flex items-center justify-between gap-2">
-                  <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Starter Templates</span>
-                  <span id="launchpad-template-entity" class="font-mono text-[10px] text-[#7DD3FC]">SpatialOps</span>
-                </div>
-                <div id="launchpad-template-chips" class="fd-template-chips" role="group" aria-label="Starter brief templates"></div>
-              </div>
-
-              <label class="flex flex-col gap-1.5 text-left">
-                <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Matter Scope / Brief</span>
-                <textarea
-                  id="new-matter-brief"
-                  rows="2"
-                  placeholder="e.g., CNC 6061 aluminum enclosure & PoE carrier for ESP32-P4 MIPI-DSI desk HUD..."
-                  class="fd-input w-full px-3 py-2 font-mono text-xs text-[#F8FAFC] placeholder-[#94A3B8]"
-                ></textarea>
-              </label>
-
-              <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-left">
-                <label class="flex flex-col gap-1 min-w-0">
-                  <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Operating Entity</span>
-                  <select
-                    id="new-matter-entity"
-                    class="fd-input w-full min-w-0 px-3 py-1.5 font-mono text-xs text-[#F8FAFC]"
-                  >
-                    <option value="SpatialOps">SpatialOps, LLC</option>
-                    <option value="SLCreations">SLCreations</option>
-                    <option value="Defiant Fungi">Defiant Fungi (DBA)</option>
-                    <option value="FieldIT">FieldIT</option>
-                    <option value="FieldIT-WhiteLabel">FieldIT (White-Label · No Marks)</option>
-                  </select>
-                </label>
-
-                <div class="flex flex-col gap-1">
-                  <span id="new-matter-iso-heading" class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Client Isolation</span>
-                  <button
-                    id="new-matter-iso-btn"
-                    type="button"
-                    data-isolated="true"
-                    aria-pressed="true"
-                    aria-labelledby="new-matter-iso-heading new-matter-iso-label"
-                    class="fd-btn px-3 py-1.5 rounded bg-[#0B0A10] text-[#FFD6FF] border border-[#D030F0]/60 font-mono text-xs text-left flex items-center justify-between cursor-pointer"
-                  >
-                    <span id="new-matter-iso-label">[CLIENT-ISOLATED]</span>
-                    <span class="material-symbols-outlined text-sm text-[#D030F0]" aria-hidden="true">shield_lock</span>
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            <button
-              id="btn-new-matter"
-              type="button"
-              class="fd-btn-primary w-full py-2.5 px-4 font-display text-sm tracking-wide flex items-center justify-center gap-2 cursor-pointer"
-            >
-              <span id="btn-new-matter-label">Initialize Matter &amp; Enter Stage 00</span>
-              <span class="material-symbols-outlined text-base fd-arrow-icon" aria-hidden="true">arrow_forward</span>
-            </button>
-          </div>
-
-          <!-- RIGHT: OPEN MATTER -> RESUME EXACT STAGE -->
-          <div class="fd-panel fd-accent-top-magenta fd-corner-ticks fd-corner-ticks-magenta fd-reveal-card p-6 flex flex-col justify-between gap-5" style="--fd-stagger-index: 2;">
-            <div class="flex flex-col gap-4">
-              <div class="flex items-center justify-between gap-2 pb-3 fd-hairline-b">
-                <div class="flex items-center gap-2">
-                  <span class="material-symbols-outlined text-[#D030F0]" aria-hidden="true">folder_open</span>
-                  <h2 class="font-display text-lg font-bold tracking-tight text-[#F8FAFC]">Open &amp; Resume Matter</h2>
-                </div>
-                <span id="resume-badge" class="font-mono text-[11px] px-2.5 py-0.5 rounded bg-[#0B0A10] text-[#FFD6FF] border border-[#D030F0] tabular-nums">STAGE --</span>
-              </div>
-
-              <!-- Active Resume Target Card -->
-              <div id="active-resume-card" class="p-3.5 rounded bg-[#0B0A10] fd-hairline-border flex flex-col gap-1 text-left">
-                <div class="flex items-center justify-between gap-2">
-                  <div class="flex items-center gap-2 min-w-0">
-                    <span id="resume-nickname" class="font-display font-bold text-base text-[#00F2FF] truncate">Loading active matter…</span>
-                    <span id="resume-sample-badge" hidden class="fd-sample-badge">Sample Data</span>
-                  </div>
-                  <span id="resume-matter-id" class="font-mono text-xs text-[#7DD3FC] tabular-nums shrink-0">MAT-…</span>
-                </div>
-                <p id="resume-desc" class="font-mono text-xs text-[#CBD5E1]">
-                  Loading saved matter checkpoint…
-                </p>
-                <div id="resume-sample-actions" hidden class="flex flex-wrap items-center justify-between gap-2 pt-2 mt-1 border-t border-[#1E293B]">
-                  <span id="resume-sample-note" class="font-mono text-[11px] text-[#FDE68A]">Seeded demo record — create a real matter to unlock removal.</span>
-                  <button
-                    id="btn-remove-sample"
-                    type="button"
-                    disabled
-                    title="Create at least one real matter before removing the seeded sample."
-                    class="fd-remove-sample-btn"
-                  >
-                    Remove Sample
-                  </button>
-                </div>
-              </div>
-
-              <!-- Searchable & Filterable Matters Portfolio List -->
-              <div class="flex flex-col gap-2 text-left">
-                <div class="flex items-center justify-between gap-2">
-                  <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Matter Portfolio</span>
-                  <span id="launchpad-count-badge" class="font-mono text-[11px] px-2 py-0.5 rounded bg-[#0B0A10] fd-hairline-border text-[#7DD3FC] tabular-nums">Loading…</span>
-                </div>
-
-                <!-- Launchpad Filter Bar -->
-                <div class="flex flex-col gap-2 p-2.5 rounded bg-[#0B0A10] fd-hairline-border">
-                  <input
-                    id="launchpad-search"
-                    type="text"
-                    placeholder="Search ID, nickname, or brief…"
-                    aria-label="Search matters on launchpad"
-                    class="fd-input w-full px-2.5 py-1.5 font-mono text-xs text-[#F8FAFC] placeholder-[#94A3B8]"
-                  />
-                  <div id="launchpad-entity-chips" class="flex flex-wrap items-center gap-1" role="group" aria-label="Filter launchpad matters by entity">
-                    <button type="button" data-lp-entity="" class="fd-portfolio-chip is-active">All</button>
-                    <button type="button" data-lp-entity="SpatialOps" class="fd-portfolio-chip">SpatialOps</button>
-                    <button type="button" data-lp-entity="SLCreations" class="fd-portfolio-chip">SLCreations</button>
-                    <button type="button" data-lp-entity="Defiant Fungi" class="fd-portfolio-chip">Defiant Fungi</button>
-                    <button type="button" data-lp-entity="FieldIT" class="fd-portfolio-chip">FieldIT</button>
-                  </div>
-                  <div class="flex flex-wrap items-center gap-1.5">
-                    <select id="launchpad-stage" aria-label="Filter by stage" class="fd-portfolio-select">
-                      <option value="">Stage: All</option>
-                      <option value="00">00</option>
-                      <option value="01">01</option>
-                      <option value="01b">01b</option>
-                      <option value="03-m1">03-M1</option>
-                      <option value="02">02</option>
-                      <option value="02b">02b</option>
-                      <option value="02c">02c</option>
-                      <option value="03-m2">03-M2</option>
-                      <option value="04">04</option>
-                      <option value="05">05</option>
-                    </select>
-                    <button type="button" id="launchpad-iso" data-iso-mode="all" class="fd-portfolio-chip">Isolation: All</button>
-                    <label class="fd-portfolio-switch-label" style="font-size:11px;">
-                      <input id="launchpad-archived" type="checkbox" />
-                      <span>Archived</span>
-                    </label>
-                    <select id="launchpad-sort" aria-label="Sort matters" class="fd-portfolio-select" style="margin-left:auto;">
-                      <option value="updated_desc">Recently Updated</option>
-                      <option value="updated_asc">Oldest Updated</option>
-                      <option value="quote_desc">Quote Value</option>
-                      <option value="nickname_asc">Nickname (A-Z)</option>
-                      <option value="stage_asc">Stage (00-05)</option>
-                    </select>
-                  </div>
-                </div>
-
-                <div id="recent-matters-list" style="max-height:17rem; overflow-y:auto;" class="flex flex-col gap-1.5 pr-1">
-                  <div class="font-mono text-xs text-[#94A3B8] py-1">Loading matters…</div>
-                </div>
-                <div id="launchpad-pagination" hidden class="flex items-center justify-between gap-2 pt-1 font-mono text-[11px] text-[#94A3B8]">
-                  <span id="launchpad-showing-text" class="tabular-nums"></span>
-                  <button type="button" id="launchpad-show-all" class="fd-portfolio-page-btn">Show all</button>
-                </div>
-              </div>
-            </div>
-
-            <button
-              id="btn-open-matter"
-              type="button"
-              class="fd-btn-secondary w-full py-2.5 px-4 font-display text-sm tracking-wide flex items-center justify-center gap-2 cursor-pointer"
-            >
-              <span id="btn-open-matter-label">Resume Active Matter</span>
-              <span class="material-symbols-outlined text-base fd-arrow-icon" aria-hidden="true">arrow_forward</span>
-            </button>
-          </div>
-        </section>
       </section>
 
       <!-- SCHEMATIC WORKSPACE TRANSITION BAR -->
@@ -463,6 +694,63 @@
         <span class="font-mono text-mono-sm text-tertiary tracking-wider">WORKSPACE // 6-STAGE PIPELINE COMMAND RAIL &amp; STAGE INSPECTOR</span>
         <div class="h-px flex-1 bg-outline-variant"></div>
       </div>
+
+      <!-- UNIFIED PIPELINE COMMAND BAR (Sticky inside Pipeline Workspace) -->
+      <header class="sticky top-0 z-30 bg-surface-container border-b border-outline-variant px-2xl py-md flex flex-wrap items-center justify-between gap-lg">
+        <!-- Left: Brand + Matter ID + Revision -->
+        <div class="flex items-center gap-lg">
+          <div class="flex items-center gap-sm pr-lg border-r border-outline-variant">
+            <div data-brand-slot="topbar-emblem" class="w-8 h-8 rounded bg-primary-container border border-primary flex items-center justify-center">
+              <span class="material-symbols-outlined text-primary text-headline-md" aria-hidden="true">flight_takeoff</span>
+            </div>
+            <div class="flex flex-col">
+              <span data-brand-slot="header_title" class="font-headline text-headline-md text-on-surface tracking-tight" data-design-text-token="headline-md">OPERATIONS // FLIGHT DECK</span>
+              <span data-brand-slot="header_subtitle" class="font-mono text-mono-sm text-on-surface-variant" data-design-text-token="mono-sm">OPERATIONS HUB · 6-STAGE PIPELINE</span>
+            </div>
+          </div>
+
+          <div class="flex items-center gap-sm">
+            <div class="inline-flex items-center gap-xs px-md py-xs rounded bg-surface border border-outline-variant">
+              <span class="font-label text-label-sm text-on-surface-variant" data-design-text-token="label-sm">MATTER</span>
+              <span id="active-matter-id" class="font-mono text-mono-md text-tertiary tabular-nums" data-design-text-token="mono-md">MAT-20261216-001</span>
+            </div>
+            <span class="inline-flex items-center px-sm py-xs rounded bg-tertiary-container text-on-tertiary-container border border-tertiary font-mono text-mono-sm tabular-nums" data-design-text-token="mono-sm">v1.1</span>
+          </div>
+        </div>
+
+        <!-- Center: Entity Switcher Chips -->
+        <nav aria-label="Entity switcher" class="flex items-center gap-xs">
+          <button type="button" data-entity="SpatialOps" data-component-id="chip-filter-active" data-component-type="chip" data-component-variant="filter" aria-pressed="true" class="entity-chip inline-flex items-center gap-xs px-md py-xs rounded bg-primary-container text-on-primary-container border border-primary font-label text-label-lg transition-colors duration-state-change ease-state-change">
+            <span data-design-text-token="label-lg">SpatialOps</span>
+          </button>
+          <button type="button" data-entity="SLCreations" data-component-id="chip-action" data-component-type="chip" data-component-variant="filter" aria-pressed="false" class="entity-chip inline-flex items-center gap-xs px-md py-xs rounded bg-surface text-on-surface-variant border border-outline-variant font-label text-label-lg transition-colors duration-state-change ease-state-change hover:border-outline hover:text-on-surface">
+            <span data-design-text-token="label-lg">SLCreations</span>
+          </button>
+          <button type="button" data-entity="Defiant Fungi" data-component-id="chip-action" data-component-type="chip" data-component-variant="filter" aria-pressed="false" class="entity-chip inline-flex items-center gap-xs px-md py-xs rounded bg-surface text-on-surface-variant border border-outline-variant font-label text-label-lg transition-colors duration-state-change ease-state-change hover:border-outline hover:text-on-surface">
+            <span class="material-symbols-outlined text-body-md text-tertiary" aria-hidden="true">biotech</span>
+            <span data-design-text-token="label-lg">Defiant Fungi</span>
+          </button>
+          <button type="button" data-entity="FieldIT" data-component-id="chip-action" data-component-type="chip" data-component-variant="filter" aria-pressed="false" class="entity-chip inline-flex items-center gap-xs px-md py-xs rounded bg-surface text-on-surface-variant border border-outline-variant font-label text-label-lg transition-colors duration-state-change ease-state-change hover:border-outline hover:text-on-surface">
+            <span data-design-text-token="label-lg">FieldIT</span>
+          </button>
+        </nav>
+
+        <!-- Right: Classification Pill + Live Health + server726 / n8n Status -->
+        <div class="flex items-center gap-md">
+          <button id="classification-toggle" type="button" data-isolated="true" data-component-id="chip-isolated" data-component-type="chip" data-component-variant="with-icon" class="inline-flex items-center gap-xs px-md py-xs rounded bg-secondary-container text-on-secondary-container border-2 border-secondary font-mono text-mono-sm transition-colors duration-state-change ease-state-change cursor-pointer" title="Click to toggle classification firewall">
+            <span id="classification-icon" class="material-symbols-outlined text-body-md text-secondary" aria-hidden="true">shield_lock</span>
+            <span id="classification-label" data-design-text-token="mono-sm">[CLIENT-ISOLATED] · RAG BLOCKED</span>
+          </button>
+
+          <div class="inline-flex items-center gap-sm px-md py-xs rounded bg-surface border border-outline-variant">
+            <span class="material-symbols-outlined text-body-md text-success" aria-hidden="true">dns</span>
+            <div class="flex items-center gap-xs">
+              <span class="font-mono text-mono-sm text-on-surface" data-design-text-token="mono-sm">server726 / n8n</span>
+              <span class="font-mono text-mono-sm text-tertiary tabular-nums" data-design-text-token="mono-sm">4 QUEUED</span>
+            </div>
+          </div>
+        </div>
+      </header>
 
       <!-- SECTION 2: ACTIVE PIPELINE RAIL + RIGHT STAGE INSPECTOR DRAWER -->
       <section id="pipeline-rail" aria-label="Active Pipeline Rail and Stage Inspector" class="flex-1 grid grid-cols-1 xl:grid-cols-[1fr_440px] items-stretch fd-hairline-b">
@@ -1308,11 +1596,11 @@
         isoBtn.dataset.isolated = String(next);
         isoBtn.setAttribute('aria-pressed', String(next));
         if (next) {
-          isoBtn.className = 'fd-btn px-3 py-1.5 rounded bg-[#0B0A10] text-[#FFD6FF] border border-[#D030F0]/60 font-mono text-xs text-left flex items-center justify-between cursor-pointer';
+          isoBtn.className = 'fd-btn fd-iso-pill-isolated px-3 py-1.5 rounded-[4px] font-mono text-xs text-left flex items-center justify-between cursor-pointer';
           isoLabel.textContent = '[CLIENT-ISOLATED]';
           isoBtn.querySelector('.material-symbols-outlined').textContent = 'shield_lock';
         } else {
-          isoBtn.className = 'fd-btn px-3 py-1.5 rounded bg-[#0B0A10] text-[#C4FAFF] border border-[#00F2FF]/60 font-mono text-xs text-left flex items-center justify-between cursor-pointer';
+          isoBtn.className = 'fd-btn fd-iso-pill-internal px-3 py-1.5 rounded-[4px] font-mono text-xs text-left flex items-center justify-between cursor-pointer';
           isoLabel.textContent = 'INTERNAL · 768-D RAG';
           isoBtn.querySelector('.material-symbols-outlined').textContent = 'hub';
         }
@@ -1488,7 +1776,7 @@
         Array.from(listEl.querySelectorAll('button[data-mid]')).forEach(function (btn) {
           const active = btn.dataset.mid === m.matter_id;
           btn.className = 'flex-1 min-w-0 px-2.5 py-1.5 rounded-[4px] border font-mono text-xs flex flex-wrap items-center justify-between gap-x-2 gap-y-1 cursor-pointer transition-colors ' +
-            (active ? 'bg-[#570067]/60 border-[#D030F0] text-[#FFD6FF]' : 'bg-[#0B0A10] border-[#1E293B] text-[#CBD5E1] hover:border-[#7DD3FC]');
+            (active ? 'fd-recent-row-active' : 'bg-[#0B0A10] border-[#1E293B] text-[#CBD5E1] hover:border-[#7DD3FC]');
         });
       }
 
@@ -1840,8 +2128,36 @@
       }
 
       // Live Tenant Brand Hydration (/api/tenant/brand)
+      function isWhiteLabelTenantActive() {
+        try {
+          if (new URLSearchParams(window.location.search).get('tenant')) return true;
+        } catch (_) {}
+        return Boolean(document.documentElement.dataset.whiteLabelTenant);
+      }
+
+      function applyDefaultLaunchpadIdentity() {
+        if (isWhiteLabelTenantActive()) return;
+        const firstOpt = entitySelect && entitySelect.options && entitySelect.options[0];
+        const defaultName = (firstOpt && firstOpt.value && firstOpt.value !== 'FieldIT-WhiteLabel' && firstOpt.value !== 'FieldIT') ? firstOpt.value : '';
+        const defaultLabel = (firstOpt && firstOpt.textContent) ? firstOpt.textContent.trim() : '';
+        if (!defaultName) return;
+        const orgEl = document.getElementById('brand-org-label');
+        if (orgEl && defaultLabel) orgEl.textContent = defaultLabel;
+        const heroTitle = document.getElementById('brand-hero-title');
+        if (heroTitle) heroTitle.textContent = defaultName;
+      }
+
       function applyTenantBrandToLaunchpad(brand) {
-        if (!brand || typeof brand !== 'object') return;
+        if (!brand || typeof brand !== 'object') {
+          applyDefaultLaunchpadIdentity();
+          return;
+        }
+        if (isWhiteLabelTenantActive()) return;
+        const isWhiteLabelMode = Boolean(brand.white_label || brand.white_label_mode || brand.configured);
+        if (!isWhiteLabelMode) {
+          applyDefaultLaunchpadIdentity();
+          return;
+        }
         const rootStyle = document.documentElement.style;
         if (brand.primary) rootStyle.setProperty('--fd-brand-primary', brand.primary);
         if (brand.accent) rootStyle.setProperty('--fd-brand-accent', brand.accent);
@@ -1873,7 +2189,6 @@
           if (compassSvg) compassSvg.style.display = 'none';
         }
 
-        const isWhiteLabelMode = Boolean(brand.white_label_mode || brand.configured);
         if (isWhiteLabelMode) {
           const allowedWlEntities = ['FieldIT', 'FieldIT-WhiteLabel', 'it_whitelabel'];
           if (entitySelect) {
@@ -1901,9 +2216,11 @@
       fetch('/api/tenant/brand')
         .then(function (r) { return r.ok ? r.json() : null; })
         .then(function (brand) {
-          if (brand) applyTenantBrandToLaunchpad(brand);
+          applyTenantBrandToLaunchpad(brand);
         })
-        .catch(function () {});
+        .catch(function () {
+          applyDefaultLaunchpadIdentity();
+        });
 
       // Live Health Probe
       fetch('/api/health')
@@ -1912,7 +2229,7 @@
           const pill = document.getElementById('health-pill');
           if (pill && d && d.status === 'ok') {
             pill.textContent = 'System Online · Gen ' + d.rsi_generation + ' · Fitness ' + d.fitness_score;
-            pill.className = 'tabular-nums px-2 py-0.5 rounded border border-[#22C55E]/40 bg-[#0F172A] text-[#22C55E]';
+            pill.className = 'tabular-nums px-2 py-0.5 rounded border border-[#22C55E]/40 bg-[#0F172A]/80 text-[#22C55E]';
           }
         })
         .catch(function () {});

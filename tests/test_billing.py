@@ -142,7 +142,7 @@ def test_db_init_creates_billing_tables_on_fresh_and_legacy_databases(
             "SELECT matter_id, tenant_id FROM matters WHERE matter_id='MAT-20261201-001'"
         ).fetchone()
         assert existing is not None
-        assert existing["tenant_id"] == ""
+        assert existing["tenant_id"] == db.DEFAULT_TENANT_ID
 
 
 # ---------------------------------------------------------------------------
