@@ -6,6 +6,15 @@ function isMainFlightDeckPath() {
   return p === '/' || p === '/index.html';
 }
 
+function isPipelineRailPath() {
+  const p = (window.location && window.location.pathname) || '';
+  if (p === '/pipeline.html' || p.endsWith('/pipeline.html')) return true;
+  if (typeof document !== 'undefined' && document && typeof document.getElementById === 'function') {
+    return Boolean(document.getElementById('pipeline-rail'));
+  }
+  return false;
+}
+
 function mountPipelineStepper() {
   const header = document.querySelector('header');
   if (!header || document.getElementById('fd-pipeline-stepper')) return;
@@ -200,6 +209,7 @@ function refreshStepperVisuals(state) {
     const rawHref = a.getAttribute('href') || '';
     if (
       rawHref === '/#pipeline-rail' ||
+      rawHref === '/pipeline.html' ||
       rawHref.indexOf('/stage_') === 0 ||
       rawHref === '/branding.html' ||
       rawHref === '/tma.html'
@@ -253,7 +263,7 @@ function stepTitle(key, verdict) {
 }
 
 function refreshRailGateBadges(state) {
-  if (!isMainFlightDeckPath() || !state) return;
+  if (!isPipelineRailPath() || !state) return;
   const gates = state.gates || {};
   document.querySelectorAll('.stage-card[data-stage]').forEach(function (card) {
     const stg = card.dataset.stage;
@@ -1750,7 +1760,7 @@ function renderInspectorLogs(events, stageKey, matterId, errMsg) {
 }
 
 function wireMainFlightDeck() {
-  if (!isMainFlightDeckPath()) return;
+  if (!isPipelineRailPath()) return;
 
   let activeStage = loadState().selectedStage || '03-m1';
   let inspectorFetchSeq = 0;

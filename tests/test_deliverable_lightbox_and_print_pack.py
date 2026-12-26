@@ -35,7 +35,7 @@ def _run_node(script: str) -> dict:
 
 def test_lightbox_script_included_on_all_flightdeck_pages_and_sw() -> None:
     assert LIGHTBOX_JS.is_file(), "flightdeck-lightbox.js must exist"
-    html_pages = [DASHBOARD_DIR / "index.html", *sorted(DASHBOARD_DIR.glob("stage_*/code.html"))]
+    html_pages = [DASHBOARD_DIR / "pipeline.html", *sorted(DASHBOARD_DIR.glob("stage_*/code.html"))]
     assert len(html_pages) == 8
     for page in html_pages:
         html = page.read_text(encoding="utf-8")

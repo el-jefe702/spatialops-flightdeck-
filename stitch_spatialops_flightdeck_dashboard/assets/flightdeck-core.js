@@ -511,7 +511,7 @@ function registerFlightdeckServiceWorker() {
 
 const STAGE_ROUTES = {
   'landing': '/',
-  'rail': '/#pipeline-rail',
+  'rail': '/pipeline.html',
   '00': '/stage_00_intake_router_canonical_json/code.html',
   '01': '/stage_01_build_solution_planner_01b/code.html',
   '01b': '/stage_01_build_solution_planner_01b/code.html#01b',
@@ -820,7 +820,8 @@ function detectStage03Mode() {
 
 function detectCurrentViewKey() {
   const p = window.location.pathname || '';
-  if (p === '/' || p === '/index.html') return 'rail';
+  if (p === '/' || p === '/index.html') return 'landing';
+  if (p.includes('pipeline.html')) return 'rail';
   if (p.includes('stage_00_')) return '00';
   if (p.includes('stage_01_')) return '01';
   if (p.includes('stage_02_build_doc')) return '02';
