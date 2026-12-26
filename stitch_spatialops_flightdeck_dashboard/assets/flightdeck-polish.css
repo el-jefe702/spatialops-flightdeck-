@@ -886,7 +886,7 @@ pre {
 }
 
 .fd-portfolio-search::placeholder {
-  color: #64748B;
+  color: var(--fd-text-muted);
 }
 
 .fd-portfolio-search:focus {
@@ -925,6 +925,7 @@ pre {
 }
 
 .fd-portfolio-chip {
+  min-height: 24px;
   padding: 4px 8px;
   border-radius: 4px;
   border: 1px solid var(--fd-border-hairline);
@@ -1473,10 +1474,11 @@ pre {
 }
 
 .fd-template-chip {
+  min-height: 24px;
   padding: 3px 9px;
   border-radius: 4px;
-  border: 1px solid #334155;
-  background: #0F172A;
+  border: 1px solid var(--fd-border-hairline);
+  background: var(--fd-bg-canvas);
   color: #7DD3FC;
   font-family: 'JetBrains Mono', monospace;
   font-size: 11px;
@@ -1495,15 +1497,17 @@ pre {
   border-color: #00F2FF;
   background: #00363A;
   color: #C4FAFF;
-  box-shadow: 0 0 0 1px rgba(0, 242, 255, 0.35);
+  box-shadow: none;
 }
 
-/* Launchpad Getting Started Onboarding Checklist */
+/* Launchpad Getting Started Onboarding Checklist (Flat Precision Instrument) */
 .fd-onboarding-card {
   width: 100%;
-  border-radius: 6px;
-  border: 1px solid rgba(0, 242, 255, 0.35);
-  background: linear-gradient(180deg, rgba(17, 28, 51, 0.9) 0%, rgba(11, 10, 16, 0.94) 100%);
+  border-radius: var(--fd-radius-panel);
+  border: 1px solid var(--fd-border-hairline);
+  border-top: 2px solid var(--fd-accent-cyan);
+  background: var(--fd-bg-panel);
+  box-shadow: none;
   padding: 14px 16px;
   display: flex;
   flex-direction: column;
@@ -1525,9 +1529,9 @@ pre {
   align-items: flex-start;
   gap: 8px;
   padding: 8px 10px;
-  border-radius: 4px;
-  border: 1px solid #334155;
-  background: rgba(15, 23, 42, 0.78);
+  border-radius: var(--fd-radius-control);
+  border: 1px solid var(--fd-border-hairline);
+  background: var(--fd-bg-canvas);
   font-family: 'JetBrains Mono', monospace;
   font-size: 11px;
   color: #CBD5E1;
@@ -1587,6 +1591,7 @@ pre {
 .fd-remove-sample-btn {
   display: inline-flex;
   align-items: center;
+  min-height: 24px;
   gap: 4px;
   padding: 3px 8px;
   border-radius: 4px;
@@ -1615,6 +1620,33 @@ pre {
   color: #94A3B8;
 }
 
+/* Consolidated Launchpad + Pipeline Workspace Framing & Flat Modals */
+#launchpad-deck,
+#pipeline-rail {
+  scroll-margin-top: 108px;
+}
+
+.fd-section-divider {
+  background: var(--fd-bg-panel);
+  border-top: 1px solid var(--fd-border-hairline);
+  border-bottom: 1px solid var(--fd-border-hairline);
+}
+
+.fd-modal-backdrop {
+  animation: fd-backdrop-in var(--fd-duration-view) ease-out both;
+}
+
+.fd-modal-panel {
+  background: var(--fd-bg-panel);
+  border-radius: var(--fd-radius-panel);
+  box-shadow: none;
+  animation: fd-view-enter var(--fd-duration-view) var(--fd-ease-out-expo) both;
+}
+
+.drawer-tab {
+  min-height: 28px;
+}
+
 /* 4. Strict Accessibility & Reduced Motion */
 @media (prefers-reduced-motion: reduce) {
   *,
@@ -1634,6 +1666,8 @@ pre {
   .fd-popover-panel,
   .fd-portfolio-drawer,
   .fd-portfolio-backdrop,
+  .fd-modal-backdrop,
+  .fd-modal-panel,
   .fd-spinner {
     animation: none !important;
     transform: none !important;
