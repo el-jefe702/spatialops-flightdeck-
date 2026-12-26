@@ -10,8 +10,9 @@ import socket
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any
 from collections.abc import Iterable
+from email.message import Message
+from typing import Any
 
 try:
     from backend import db as flightdeck_db
@@ -283,11 +284,13 @@ def open_no_redirects(req: urllib.request.Request, timeout: float = 30.0) -> Any
         if isinstance(status, int) and 300 <= status < 400:
             if hasattr(resp, "close"):
                 resp.close()
+            raw_headers = getattr(resp, "headers", None)
+            err_headers = raw_headers if isinstance(raw_headers, Message) else Message()
             raise urllib.error.HTTPError(
                 req.full_url,
                 status,
                 f"HTTP redirect ({status}) blocked",
-                getattr(resp, "headers", None),
+                err_headers,
                 None,
             )
         return resp

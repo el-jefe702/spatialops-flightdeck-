@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 import mimetypes
-import os
 import re
 import shutil
 import subprocess
@@ -16,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DASHBOARD_DIR = REPO_ROOT / "stitch_spatialops_flightdeck_dashboard"
@@ -318,4 +318,3 @@ def test_stored_xss_canary_renders_as_literal_text_across_all_three_views(
     finally:
         server.shutdown()
         server.server_close()
-

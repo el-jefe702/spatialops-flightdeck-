@@ -44,7 +44,6 @@ import sys
 import tempfile
 import threading
 import time
-import urllib.request
 from typing import Any
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))

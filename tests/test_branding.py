@@ -517,4 +517,3 @@ def test_dockerfile_and_brand_configs_colocate_logos_under_project_root() -> Non
         raw = json.loads((REPO_ROOT / "backend" / "brands" / f"{stem}.json").read_text(encoding="utf-8"))
         assert raw["logo_path"].startswith("templates/assets/brand/")
         assert "/usr/share/nginx/html" not in raw["logo_path"]
-

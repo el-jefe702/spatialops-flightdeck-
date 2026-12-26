@@ -5,7 +5,6 @@ import sqlite3
 import sys
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
 from collections.abc import Iterator
 
 import pytest

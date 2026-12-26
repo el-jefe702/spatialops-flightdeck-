@@ -10,3 +10,9 @@ __pycache__/
 /flightdeck_review_snapshot.txt
 
 out/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+*.egg-info/
