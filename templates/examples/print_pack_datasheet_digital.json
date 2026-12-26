@@ -1,0 +1,71 @@
+{
+  "output_mode": "digital",
+  "page_size": "us-letter",
+  "white_label": false,
+  "doc_code": "DS-FLIGHT-01",
+  "rev": "v1.2",
+  "classification": "COMMERCIAL RELEASE",
+  "doc_label": "PRODUCT & SERVICE DATASHEET",
+  "title": "FlightDeck Telemetry Console & CAD Enclosure Kit",
+  "subtitle": "Turnkey ESP32-P4 desk HUD with parametric CNC/3D-printed housing and deterministic QA",
+  "sku": "SKU-FD-HUD-07",
+  "release_date": "2026-Q4",
+  "executive_summary": "A production-ready 7-inch MIPI-DSI telemetry console engineered for engineering labs, studio fabrication benches, and managed operations desks. Ships with locked CAD files, itemized BOM, and dual digital/print technical documentation.",
+  "kpis": [
+    {"label": "BUILD SLA", "value": "72 HRS", "note": "Standard batch fabrication"},
+    {"label": "FIT TOLERANCE", "value": "+/- 0.15mm", "note": "Heat-set insert verified"},
+    {"label": "DISPLAY", "value": "7\" MIPI", "note": "Capacitive touch panel"},
+    {"label": "QA VERIFIED", "value": "SHA-256", "note": "Deterministic release"}
+  ],
+  "value_props": [
+    {
+      "tag": "01 · PARAMETRIC ENCLOSURE",
+      "title": "Serviceable Angled Console",
+      "body": "210mm x 145mm x 52mm PETG/ASA or bead-blasted CNC aluminum chassis with M3 brass heat-set inserts and tool-free rear service access."
+    },
+    {
+      "tag": "02 · REAL-TIME TELEMETRY",
+      "title": "Zero-Cloud Local HUD",
+      "body": "Polls local SQLite WAL API endpoints over LAN with sub-second refresh, pipeline gate indicators, and offline fallback state."
+    },
+    {
+      "tag": "03 · COMMERCIAL PACKAGING",
+      "title": "Digital & Press-Ready Collateral",
+      "body": "Delivered with both screen-optimized PDFs and 0.125 in bleed print masters for retail boxes, trade-show booths, and client binders."
+    },
+    {
+      "tag": "04 · TENANT ISOLATION",
+      "title": "White-Label Ready Architecture",
+      "body": "Swap brand tokens, logos, and typography in seconds with guaranteed zero upstream vendor mark leakage."
+    }
+  ],
+  "specs_headers": ["SPECIFICATION", "CORE KIT", "PRO CONSOLE", "ENTERPRISE BATCH"],
+  "specs_rows": [
+    ["Chassis Material", "PETG Matte Black", "ASA + Brass Inserts", "6061-T6 CNC Aluminum"],
+    ["Outer Envelope", "210 x 145 x 52 mm", "210 x 145 x 52 mm", "Custom CAD Envelope"],
+    ["Connectivity", "USB-C + Wi-Fi 6", "USB-C + PoE Splitter", "Dual-NIC + PoE+"],
+    ["Documentation", "Digital Datasheet", "Full Print Pack (4x)", "White-Label Brand Kit"],
+    ["Turnaround", "5 Business Days", "72 Hours Priority", "Dedicated Schedule"]
+  ],
+  "pricing": {
+    "headline": "Pro Console Turnkey Commercial Package",
+    "sku_badge": "SKU-FD-HUD-07-PRO",
+    "price": "$1,450",
+    "unit": "per turnkey unit",
+    "details": "Includes assembled & bench-tested console, parametric OpenSCAD/STEP files, itemized BOM CSV, and commercial print + digital documentation pack.",
+    "bullets": [
+      "Zero recurring cloud subscription fees",
+      "Volume tier discounts starting at 5+ units",
+      "90-day hardware & firmware revision warranty"
+    ]
+  },
+  "compliance_note": "Compiled deterministically under Typst 0.15.1 with bundled fonts and SHA-256 .meta.json verification sidecar.",
+  "cta": {
+    "heading": "Schedule a Bench Demo or Request a Batch Quote",
+    "subtext": "Reference SKU-FD-HUD-07-PRO when contacting our engineering desk for 24-hour scoping.",
+    "url": "https://spatialops.example.com/products/fd-hud-07",
+    "email": "ops@spatialops.example.com",
+    "phone": "+1 (801) 555-0194",
+    "location": "Salt Lake City / Orem, UT"
+  }
+}
