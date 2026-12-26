@@ -13,7 +13,6 @@ const PRECACHE_URLS = [
   '/index.html',
   '/site.webmanifest',
   '/favicon.svg',
-  '/spatialops_flight_deck/code.html',
   '/assets/flightdeck-core.js',
   '/assets/flightdeck-shell.js',
   '/assets/flightdeck-stages.js',

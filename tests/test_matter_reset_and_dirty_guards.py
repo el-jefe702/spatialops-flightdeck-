@@ -44,7 +44,7 @@ def test_reset_matter_state_clears_all_prior_matter_fields() -> None:
 const store = new Map();
 global.window = {{
   __FLIGHTDECK_TENANT_ID__: 'tenant-alpha',
-  location: {{ pathname: '/spatialops_flight_deck/code.html', hash: '' }},
+  location: {{ pathname: '/', hash: '' }},
   localStorage: {{
     getItem: (k) => (store.has(k) ? store.get(k) : null),
     setItem: (k, v) => store.set(k, String(v)),
@@ -142,7 +142,7 @@ const store = new Map();
 const noop = () => {{}};
 global.window = {{
   __FLIGHTDECK_TENANT_ID__: 'tenant-alpha',
-  location: {{ pathname: '/spatialops_flight_deck/code.html', hash: '' }},
+  location: {{ pathname: '/', hash: '' }},
   localStorage: {{
     getItem: (k) => (store.has(k) ? store.get(k) : null),
     setItem: (k, v) => store.set(k, String(v)),
