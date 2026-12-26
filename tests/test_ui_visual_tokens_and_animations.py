@@ -232,4 +232,3 @@ def test_legacy_dashboard_removed_and_all_stage_views_polished() -> None:
     assert "rgba(17, 28, 51, 0.9)" not in css
     assert "box-shadow: 0 0 0 1px rgba(0, 242, 255, 0.35);" not in css
     assert "color: #64748B;" not in css
-
