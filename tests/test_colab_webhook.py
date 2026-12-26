@@ -1,4 +1,4 @@
-﻿import importlib.util, json, sys, types, urllib.error
+import importlib.util, json, sys, types, urllib.error
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 COLAB_SCRIPT = ROOT / "colab" / "flightdeck_colab_cad.py"
