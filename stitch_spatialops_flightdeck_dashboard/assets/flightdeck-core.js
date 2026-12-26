@@ -502,6 +502,9 @@ function hydrateDynamicMatterDOM(state) {
   renderStage00Payloads(state);
   refreshStepperVisuals(state);
   refreshRailGateBadges(state);
+  if (typeof window.__fdSyncBrandSelectors === 'function') {
+    window.__fdSyncBrandSelectors(state);
+  }
 }
 
 function resolveMatterPricing(state) {
@@ -654,13 +657,20 @@ function refreshStage03PricingUI(state) {
       : ('Full Custom Value: ' + fmtUsd(p.full, 2) + ' (No discount applied)');
   }
 
-  const draftRevEl = document.getElementById('stage03-draft-rev-label');
-  if (draftRevEl) {
-    draftRevEl.textContent = 'DRAFT SAVED · ' + rev;
+  const draftStatusEl = document.getElementById('fd-s03m2-draft-status') || document.getElementById('stage03-draft-rev-label');
+  if (draftStatusEl) {
+    const isStaged = Boolean(s.gates && s.gates['03-m2'] === 'DRAFT_STAGED');
+    if (draftStatusEl.id === 'fd-s03m2-draft-status') {
+      if (!isStaged) {
+        draftStatusEl.textContent = 'AWAITING PREVIEW & STAGE · ' + rev;
+      }
+    } else {
+      draftStatusEl.textContent = 'DRAFT SAVED · ' + rev;
+    }
   }
 
   const draftEl = document.getElementById('gmail-draft-preview');
-  if (draftEl) {
+  if (draftEl && !(draftEl.dataset && draftEl.dataset.fdStagedDraft === 'true')) {
     const proj = nick ? (nick + ' (' + mid + ')') : mid;
     const creditLine = credit > 0
       ? ('Courtesy / Tier Credit (' + p.tierLabel + '): -' + fmtUsd(credit, 2) + '\n')
