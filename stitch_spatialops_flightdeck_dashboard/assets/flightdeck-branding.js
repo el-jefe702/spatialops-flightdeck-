@@ -114,12 +114,12 @@
     document.title = brandName + ' — ' + workspaceTitle;
     if (svgs.favicon) applyFavicon(svgs.favicon);
 
-    const topbarTitle = document.querySelector('[data-brand-slot="topbar-title"]');
+    const topbarTitle = document.querySelector('[data-brand-slot="header_title"], [data-brand-slot="topbar-title"]');
     if (topbarTitle) {
       topbarTitle.textContent = (brandName + ' // ' + workspaceTitle).toUpperCase();
     }
 
-    const topbarSubtitle = document.querySelector('[data-brand-slot="topbar-subtitle"]');
+    const topbarSubtitle = document.querySelector('[data-brand-slot="header_subtitle"], [data-brand-slot="topbar-subtitle"]');
     if (topbarSubtitle) {
       topbarSubtitle.textContent = tagline;
     }
@@ -139,10 +139,10 @@
       }
     }
 
-    const hubEl = document.querySelector('[data-brand-slot="header-hub"]');
+    const hubEl = document.querySelector('[data-brand-slot="hub_label"], [data-brand-slot="header-hub"]');
     if (hubEl) hubEl.textContent = workspaceTitle;
 
-    const orgEl = document.querySelector('[data-brand-slot="header-org"]');
+    const orgEl = document.querySelector('[data-brand-slot="display_name"], [data-brand-slot="header-org"]');
     if (orgEl) {
       orgEl.textContent = brandName.toUpperCase();
       if (kit.tokens && kit.tokens.accent_primary) {
@@ -180,7 +180,7 @@
       heroSection.setAttribute('aria-label', brandName + ' ' + workspaceTitle);
     }
 
-    const emblemSlot = document.querySelector('[data-brand-slot="hero-emblem"]');
+    const emblemSlot = document.querySelector('[data-brand-slot="hero-emblem"], #brand-hero-emblem');
     if (emblemSlot) {
       emblemSlot.textContent = '';
       const img = document.createElement('img');
@@ -191,10 +191,10 @@
       emblemSlot.appendChild(img);
     }
 
-    const titleEl = document.querySelector('[data-brand-slot="hero-title"]');
+    const titleEl = document.querySelector('[data-brand-slot="hero_title"], [data-brand-slot="hero-title"]');
     if (titleEl) titleEl.textContent = brandName;
 
-    const wsEl = document.querySelector('[data-brand-slot="hero-workspace"]');
+    const wsEl = document.querySelector('[data-brand-slot="hero_subtitle"], [data-brand-slot="hero-workspace"]');
     if (wsEl) {
       wsEl.textContent = workspaceTitle;
       if (kit.tokens && kit.tokens.accent_primary) {
@@ -202,7 +202,7 @@
       }
     }
 
-    const taglineEl = document.querySelector('[data-brand-slot="hero-tagline"]');
+    const taglineEl = document.querySelector('[data-brand-slot="tagline"], [data-brand-slot="hero-tagline"]');
     if (taglineEl) taglineEl.textContent = tagline;
 
     const backdropSlot = document.querySelector('[data-brand-slot="hero-backdrop"]');
