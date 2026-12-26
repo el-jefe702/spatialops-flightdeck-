@@ -1322,13 +1322,20 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         "/api/stage04/handoff_signoff": "handoff_signoff",
     }
     if path in _lifecycle_route_map:
+        if not db.require_write(self):
+            return True
         template_name = _lifecycle_route_map[path]
 
         ok_mid, req_mid = _validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
+        ok_access, scoped_mid = db.check_matter_access(self, req_mid)
+        if not ok_access:
+            return True
+        if body.get("entity") is not None and not db.require_avenue_access(self, str(body.get("entity"))):
+            return True
         with STATE_LOCK:
-            state = db.get_state(req_mid)
+            state = db.get_state(scoped_mid)
         try:
             mid = validate_matter_id(state["matter_id"])
         except ValueError:
