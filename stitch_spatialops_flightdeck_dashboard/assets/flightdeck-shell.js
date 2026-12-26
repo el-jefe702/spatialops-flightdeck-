@@ -144,9 +144,8 @@ function wireHeaderShell() {
     const brandContainer = brandIcon.closest('div.flex.items-center.gap-sm');
     const iconBox = brandIcon.parentElement;
     if (brandContainer && !brandContainer.dataset.wiredBrand) {
-      brandContainer.dataset.wiredBrand = 'true';
-      brandContainer.classList.add('cursor-pointer', 'fd-brand-lockup');
-      brandContainer.title = 'Click for Pipeline Rail · Double-click for Flightdeck Launchpad (/)';
+      const isRail = window.location.pathname.includes('spatialops_flight_deck');
+      const targetHref = isRail ? STAGE_ROUTES.landing : STAGE_ROUTES.rail;
       const emblem = document.createElement('img');
       emblem.src = '/assets/brand/spatialops-compass-icon.png';
       emblem.alt = 'SpatialOps, LLC';
@@ -158,13 +157,16 @@ function wireHeaderShell() {
       } else {
         brandIcon.replaceWith(emblem);
       }
-      brandContainer.addEventListener('click', function () {
-        if (!window.location.pathname.includes('spatialops_flight_deck')) {
-          navigateTo(STAGE_ROUTES.rail);
-        } else {
-          navigateTo(STAGE_ROUTES.landing);
-        }
-      });
+
+      const brandLink = document.createElement('a');
+      brandLink.href = targetHref;
+      brandLink.dataset.wiredBrand = 'true';
+      brandLink.className = (brandContainer.className ? brandContainer.className + ' ' : '') + 'fd-brand-lockup no-underline';
+      brandLink.title = isRail ? 'Return to Flightdeck Launchpad (/)' : 'Open 6-Stage Pipeline Rail';
+      while (brandContainer.firstChild) {
+        brandLink.appendChild(brandContainer.firstChild);
+      }
+      brandContainer.replaceWith(brandLink);
     }
   }
 

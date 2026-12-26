@@ -18,7 +18,8 @@ select:focus-visible,
 textarea:focus-visible,
 [role="button"]:focus-visible,
 [role="switch"]:focus-visible,
-[role="tab"]:focus-visible {
+[role="tab"]:focus-visible,
+.fd-file-upload-label:focus-within {
   outline: 2px solid #00F2FF !important;
   outline-offset: 2px !important;
 }

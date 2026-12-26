@@ -143,3 +143,58 @@ def test_matter_switcher_dropdown_uses_responsive_viewport_width() -> None:
     class_list = match.group(1).split()
     assert "w-[min(20rem,calc(100vw-2rem))]" in class_list
     assert "w-80" not in class_list
+
+
+def test_shared_a11y_helpers_and_widget_wiring() -> None:
+    core_js = (DASHBOARD_DIR / "assets" / "flightdeck-core.js").read_text(encoding="utf-8")
+    actions_js = ACTIONS_JS.read_text(encoding="utf-8")
+    shell_js = (DASHBOARD_DIR / "assets" / "flightdeck-shell.js").read_text(encoding="utf-8")
+    stage02_js = (DASHBOARD_DIR / "assets" / "flightdeck-stage02.js").read_text(encoding="utf-8")
+    polish_css = (DASHBOARD_DIR / "assets" / "flightdeck-polish.css").read_text(encoding="utf-8")
+
+    # Requirement 1: Shared dialog helper + modal wiring
+    assert "function createAccessibleDialog(" in core_js
+    assert "setAttribute('role', 'dialog')" in core_js
+    assert "setAttribute('aria-modal', 'true')" in core_js
+    assert "setAttribute('aria-labelledby'" in core_js
+    assert "createAccessibleDialog(modal" in actions_js
+    assert 'id="fd-new-matter-title"' in actions_js
+    assert 'aria-label="Close new matter dialog"' in actions_js
+    assert '<span class="material-symbols-outlined" aria-hidden="true">close</span>' in actions_js
+
+    # Requirement 2: Shared disclosure dropdown helper + wiring
+    assert "function wireDisclosureDropdown(" in core_js
+    assert "setAttribute('aria-haspopup', 'true')" in core_js
+    assert "setAttribute('aria-controls'" in core_js
+    assert "setAttribute('aria-expanded'" in core_js
+    assert "wireDisclosureDropdown(listBtn, dropdown" in actions_js
+
+    # Requirement 3: Shared tablist helper + startup + HTML aria-controls / roving tabindex
+    assert "function initAccessibleTablists(" in core_js
+    assert "initAccessibleTablists();" in actions_js
+    for rel_html, expected_controls in (
+        (
+            "spatialops_flight_deck/code.html",
+            ["panel-checklist", "panel-json", "panel-artifacts", "panel-logs"],
+        ),
+        (
+            "stage_00_intake_router_canonical_json/code.html",
+            ["intake-panel-canonical", "intake-panel-constants", "intake-panel-raw"],
+        ),
+    ):
+        html = (DASHBOARD_DIR / rel_html).read_text(encoding="utf-8")
+        for panel_id in expected_controls:
+            assert f'aria-controls="{panel_id}"' in html, f"{rel_html} missing aria-controls={panel_id}"
+        assert 'tabindex="0"' in html
+        assert 'tabindex="-1"' in html
+
+    # Requirement 4: Stage 02b sr-only file upload input + :focus-within ring
+    assert 'id="fd-s02-upload-input" type="file" multiple class="sr-only"' in stage02_js
+    assert 'id="fd-s02-upload-input" type="file" multiple class="hidden"' not in stage02_js
+    assert ".fd-file-upload-label:focus-within" in polish_css
+
+    # Requirement 5: Brand lockup uses semantic anchor link
+    assert "document.createElement('a')" in shell_js
+    assert "brandLink.href = targetHref" in shell_js
+    assert "brandContainer.replaceWith(brandLink)" in shell_js
+

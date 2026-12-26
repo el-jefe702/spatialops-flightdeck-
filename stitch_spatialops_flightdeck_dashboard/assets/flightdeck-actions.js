@@ -533,66 +533,60 @@ function wireMatterSwitcher() {
       });
   });
 
-  listBtn.addEventListener('click', function (e) {
-    e.stopPropagation();
-    const willOpen = dropdown.hidden;
-    dropdown.hidden = !willOpen;
-    if (!willOpen) return;
-    clampDropdownToViewport();
+  const matterDisclosure = wireDisclosureDropdown(listBtn, dropdown, {
+    onOpen: function () {
+      clampDropdownToViewport();
 
-    dropdown.innerHTML = '<div class="p-sm font-mono text-mono-sm text-on-surface-variant">Loading matters...</div>';
-    fetch('/api/matters')
-      .then(function (r) { return r.ok ? r.json() : null; })
-      .then(function (data) {
-        const matters = (data && data.matters) || [];
-        if (!matters.length) {
-          dropdown.innerHTML = '<div class="p-sm font-mono text-mono-sm text-on-surface-variant">No matters found.</div>';
-          return;
-        }
-        dropdown.innerHTML = '';
-        const activeId = activeMatterId();
-        matters.forEach(function (m) {
-          const row = document.createElement('button');
-          row.type = 'button';
-          const isActive = m.matter_id === activeId;
-          row.className = 'w-full text-left p-sm rounded border flex items-center justify-between gap-sm cursor-pointer transition-colors ' +
-            (isActive ? 'bg-primary-container border-primary text-on-primary-container' : 'bg-surface border-outline-variant text-on-surface hover:border-primary');
-          const title = m.nickname ? m.nickname : m.matter_id;
-          const sub = (m.nickname ? (m.matter_id + ' · ') : '') + (m.entity || '') + ' · Stage ' + (m.selectedStage || '00').toUpperCase();
-          const infoWrap = document.createElement('div');
-          infoWrap.className = 'flex flex-col min-w-0';
-          const titleEl = document.createElement('span');
-          titleEl.className = 'font-mono text-mono-sm font-semibold truncate';
-          titleEl.textContent = String(title || '');
-          const subEl = document.createElement('span');
-          subEl.className = 'font-body text-body-sm text-on-surface-variant truncate';
-          subEl.textContent = String(sub || '');
-          infoWrap.appendChild(titleEl);
-          infoWrap.appendChild(subEl);
+      dropdown.innerHTML = '<div class="p-sm font-mono text-mono-sm text-on-surface-variant">Loading matters...</div>';
+      fetch('/api/matters')
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (data) {
+          const matters = (data && data.matters) || [];
+          if (!matters.length) {
+            dropdown.innerHTML = '<div class="p-sm font-mono text-mono-sm text-on-surface-variant">No matters found.</div>';
+            return;
+          }
+          dropdown.innerHTML = '';
+          const activeId = activeMatterId();
+          matters.forEach(function (m) {
+            const row = document.createElement('button');
+            row.type = 'button';
+            const isActive = m.matter_id === activeId;
+            row.className = 'w-full text-left p-sm rounded border flex items-center justify-between gap-sm cursor-pointer transition-colors ' +
+              (isActive ? 'bg-primary-container border-primary text-on-primary-container' : 'bg-surface border-outline-variant text-on-surface hover:border-primary');
+            const title = m.nickname ? m.nickname : m.matter_id;
+            const sub = (m.nickname ? (m.matter_id + ' · ') : '') + (m.entity || '') + ' · Stage ' + (m.selectedStage || '00').toUpperCase();
+            const infoWrap = document.createElement('div');
+            infoWrap.className = 'flex flex-col min-w-0';
+            const titleEl = document.createElement('span');
+            titleEl.className = 'font-mono text-mono-sm font-semibold truncate';
+            titleEl.textContent = String(title || '');
+            const subEl = document.createElement('span');
+            subEl.className = 'font-body text-body-sm text-on-surface-variant truncate';
+            subEl.textContent = String(sub || '');
+            infoWrap.appendChild(titleEl);
+            infoWrap.appendChild(subEl);
 
-          const badgeEl = document.createElement('span');
-          badgeEl.className = 'shrink-0 font-mono text-mono-sm px-xs py-0.5 rounded ' +
-            (m.isolated
-              ? 'bg-secondary-container text-on-secondary-container border border-secondary'
-              : 'bg-primary-container text-on-primary-container border border-primary');
-          badgeEl.textContent = m.isolated ? 'ISOLATED' : 'INTERNAL';
+            const badgeEl = document.createElement('span');
+            badgeEl.className = 'shrink-0 font-mono text-mono-sm px-xs py-0.5 rounded ' +
+              (m.isolated
+                ? 'bg-secondary-container text-on-secondary-container border border-secondary'
+                : 'bg-primary-container text-on-primary-container border border-primary');
+            badgeEl.textContent = m.isolated ? 'ISOLATED' : 'INTERNAL';
 
-          row.appendChild(infoWrap);
-          row.appendChild(badgeEl);
-          row.addEventListener('click', function () {
-            dropdown.hidden = true;
-            switchMatter(m, false);
+            row.appendChild(infoWrap);
+            row.appendChild(badgeEl);
+            row.addEventListener('click', function () {
+              matterDisclosure.close({ restoreFocus: false });
+              switchMatter(m, false);
+            });
+            dropdown.appendChild(row);
           });
-          dropdown.appendChild(row);
+        })
+        .catch(function () {
+          dropdown.innerHTML = '<div class="p-sm font-mono text-mono-sm text-error">Failed to load /api/matters</div>';
         });
-      })
-      .catch(function () {
-        dropdown.innerHTML = '<div class="p-sm font-mono text-mono-sm text-error">Failed to load /api/matters</div>';
-      });
-  });
-
-  document.addEventListener('click', function (e) {
-    if (!wrap.contains(e.target)) dropdown.hidden = true;
+    }
   });
 
   window.addEventListener('resize', clampDropdownToViewport);
@@ -603,12 +597,13 @@ function wireMatterSwitcher() {
     if (!modal) {
       modal = document.createElement('div');
       modal.id = 'fd-new-matter-modal';
+      modal.hidden = true;
       modal.className = 'fixed inset-0 z-50 bg-surface/85 flex items-center justify-center p-lg';
       modal.innerHTML =
         '<div class="w-full max-w-md rounded-md bg-surface-container border-2 border-primary p-xl flex flex-col gap-lg shadow-2xl">' +
           '<div class="flex items-center justify-between pb-sm border-b border-outline-variant">' +
-            '<h2 class="font-headline text-headline-md text-on-surface">Initialize New Matter → Stage 00</h2>' +
-            '<button type="button" id="fd-modal-close" class="text-on-surface-variant hover:text-primary cursor-pointer"><span class="material-symbols-outlined">close</span></button>' +
+            '<h2 id="fd-new-matter-title" class="font-headline text-headline-md text-on-surface">Initialize New Matter → Stage 00</h2>' +
+            '<button type="button" id="fd-modal-close" aria-label="Close new matter dialog" class="text-on-surface-variant hover:text-primary cursor-pointer"><span class="material-symbols-outlined" aria-hidden="true">close</span></button>' +
           '</div>' +
           '<div class="flex flex-col gap-md">' +
             '<label class="flex flex-col gap-xs">' +
@@ -637,8 +632,18 @@ function wireMatterSwitcher() {
         '</div>';
       document.body.appendChild(modal);
 
-      document.getElementById('fd-modal-close').addEventListener('click', function () { modal.hidden = true; });
-      document.getElementById('fd-modal-cancel').addEventListener('click', function () { modal.hidden = true; });
+      const dialog = createAccessibleDialog(modal, {
+        labelledBy: 'fd-new-matter-title',
+        initialFocus: '#fd-new-matter-brief'
+      });
+      modal._fdDialog = dialog;
+
+      document.getElementById('fd-modal-close').addEventListener('click', function () {
+        dialog.close({ restoreFocus: true });
+      });
+      document.getElementById('fd-modal-cancel').addEventListener('click', function () {
+        dialog.close({ restoreFocus: true });
+      });
       document.getElementById('fd-modal-create').addEventListener('click', function () {
         const createBtn = document.getElementById('fd-modal-create');
         const brief = (document.getElementById('fd-new-matter-brief').value || '').trim();
@@ -655,7 +660,7 @@ function wireMatterSwitcher() {
           .then(function (created) {
             createBtn.disabled = false;
             createBtn.textContent = 'Create & Enter Stage 00';
-            modal.hidden = true;
+            dialog.close({ restoreFocus: !created });
             if (created) switchMatter(created, true);
           })
           .catch(function () {
@@ -665,12 +670,11 @@ function wireMatterSwitcher() {
           });
       });
     }
-    modal.hidden = false;
     const briefEl = document.getElementById('fd-new-matter-brief');
     if (briefEl) {
       briefEl.value = '';
-      briefEl.focus();
     }
+    modal._fdDialog.open(newBtn);
   });
 }
 
@@ -695,6 +699,7 @@ function init() {
   wireHeaderShell();
   wireMainFlightDeck();
   wireStageFooters();
+  initAccessibleTablists();
   wireKeyboardShortcuts();
 }
 

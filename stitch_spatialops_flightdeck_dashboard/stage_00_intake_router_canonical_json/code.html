@@ -185,13 +185,13 @@
           <!-- Drawer Tabs -->
           <div class="px-xl pt-md flex flex-col gap-lg">
             <div role="tablist" aria-label="Intake Drawer Sections" class="flex items-center border-b border-outline-variant gap-xs">
-              <button type="button" role="tab" data-tab="canonical" aria-selected="true" class="intake-tab px-md py-sm border-b-2 border-primary text-primary font-label text-label-lg transition-colors duration-state-change ease-state-change">
+              <button type="button" role="tab" data-tab="canonical" aria-selected="true" aria-controls="intake-panel-canonical" tabindex="0" class="intake-tab px-md py-sm border-b-2 border-primary text-primary font-label text-label-lg transition-colors duration-state-change ease-state-change">
                 <span data-design-text-token="label-lg">Canonical JSON</span>
               </button>
-              <button type="button" role="tab" data-tab="constants" aria-selected="false" class="intake-tab px-md py-sm border-b-2 border-transparent text-on-surface-variant hover:text-on-surface font-label text-label-lg transition-colors duration-state-change ease-state-change">
+              <button type="button" role="tab" data-tab="constants" aria-selected="false" aria-controls="intake-panel-constants" tabindex="-1" class="intake-tab px-md py-sm border-b-2 border-transparent text-on-surface-variant hover:text-on-surface font-label text-label-lg transition-colors duration-state-change ease-state-change">
                 <span data-design-text-token="label-lg">Standing Constants (4)</span>
               </button>
-              <button type="button" role="tab" data-tab="raw" aria-selected="false" class="intake-tab px-md py-sm border-b-2 border-transparent text-on-surface-variant hover:text-on-surface font-label text-label-lg transition-colors duration-state-change ease-state-change">
+              <button type="button" role="tab" data-tab="raw" aria-selected="false" aria-controls="intake-panel-raw" tabindex="-1" class="intake-tab px-md py-sm border-b-2 border-transparent text-on-surface-variant hover:text-on-surface font-label text-label-lg transition-colors duration-state-change ease-state-change">
                 <span data-design-text-token="label-lg">Raw Payload</span>
               </button>
             </div>
