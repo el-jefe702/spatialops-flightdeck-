@@ -1,7 +1,9 @@
-"""Regression tests for os.scandir filtering in doc_helpers.list_matter_files."""
+"""Regression tests for doc_helpers (file listing, Typst escaping, and Markdown conversion)."""
 from __future__ import annotations
 
 import os
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -114,3 +116,169 @@ def test_list_matter_files_filters_before_stat_on_large_root_dir(
     assert [f["name"] for f in files] == [f"INV-{mid}_v1.1.pdf", f"{mid}_report.md"]
     # Only the 2 matching entries should incur is_file() + stat() (4 calls total), never all 1,002 entries
     assert stat_calls["n"] == 4
+
+
+def test_typst_escape_handles_slashes_urls_comments_tilde_and_leading_equals() -> None:
+    # Consecutive slash runs outside http(s):// are escaped to prevent Typst line comments
+    assert doc_helpers.typst_escape("Part A // Rev 2 // CNC milled") == r"Part A \/\/ Rev 2 \/\/ CNC milled"
+    assert doc_helpers.typst_escape("Triple /// slash") == r"Triple \/\/\/ slash"
+
+    # http:// and https:// URL prefixes are preserved
+    assert doc_helpers.typst_escape("http://example.com/spec") == "http://example.com/spec"
+    assert doc_helpers.typst_escape("https://example.com/spec") == "https://example.com/spec"
+
+    # URL prefixes stay intact while subsequent non-URL // runs on the same line are escaped
+    assert (
+        doc_helpers.typst_escape("See https://example.com/docs // Rev 2 and http://local.test/a//b")
+        == r"See https://example.com/docs \/\/ Rev 2 and http://local.test/a\/\/b"
+    )
+
+    # C-style block comments have asterisks escaped so Typst does not open a block comment
+    assert doc_helpers.typst_escape("/* block comment */") == r"/\* block comment \*/"
+
+    # Tilde is escaped so Typst renders a literal '~' instead of a non-breaking space
+    assert doc_helpers.typst_escape("Gap ~0.5mm (~2%)") == r"Gap \~0.5mm (\~2%)"
+
+    # Leading '=' runs at line starts are escaped so they do not become Typst headings
+    assert doc_helpers.typst_escape("= Not a heading") == r"\= Not a heading"
+    assert doc_helpers.typst_escape("== Still not a heading") == r"\=\= Still not a heading"
+    assert doc_helpers.typst_escape("  = Indented equals") == r"  \= Indented equals"
+    assert doc_helpers.typst_escape("Line 1\n= Line 2\n  == Line 3") == "Line 1\n\\= Line 2\n  \\=\\= Line 3"
+
+    # Mid-line '=' and single '/' remain untouched
+    assert doc_helpers.typst_escape("tolerance = 1/8\"") == 'tolerance = 1/8"'
+
+    # Existing markup characters remain escaped
+    assert doc_helpers.typst_escape(r"\#$@<>*_[]`") == r"\\\#\$\@\<\>\*\_\[\]\`"
+
+
+def test_md_to_typst_fenced_code_blocks_and_unclosed_fence() -> None:
+    md = (
+        "# Spec Title\n\n"
+        "## Firmware Example\n\n"
+        "```python\n"
+        "# not an h1 heading\n"
+        "def build_path(name):\n"
+        '    path = "C:\\\\builds\\\\" + name\n'
+        "\n"
+        '    return f"{path} // ok"\n'
+        "```\n\n"
+        "Plain fence:\n\n"
+        "```\n"
+        "  indented line\n"
+        "= literal equals\n"
+        "```\n"
+    )
+    rendered = doc_helpers.md_to_typst(md, drop_h1=True)
+
+    # H1 dropped, H2 preserved
+    assert "Spec Title" not in rendered
+    assert "Firmware Example" in rendered
+
+    # Python fenced code block emitted as #raw(block: true, lang: "python", ...) with preserved indentation/blank lines
+    assert (
+        '#raw(block: true, lang: "python", '
+        '"# not an h1 heading\\ndef build_path(name):\\n'
+        '    path = \\"C:\\\\\\\\builds\\\\\\\\\\" + name\\n\\n'
+        '    return f\\"{path} // ok\\"")'
+    ) in rendered
+
+    # Plain fenced code block emitted without lang argument
+    assert '#raw(block: true, "  indented line\\n= literal equals")' in rendered
+
+    # Triple backticks must never leak into _inline_md_to_typst
+    assert '#raw("`")' not in rendered
+
+
+def test_md_to_typst_flushes_unclosed_fence_and_supports_longer_fences() -> None:
+    md_unclosed = (
+        "Intro text\n\n"
+        "```bash\n"
+        'echo "hello"\n'
+        "  # trailing line\n"
+    )
+    rendered_unclosed = doc_helpers.md_to_typst(md_unclosed, drop_h1=True)
+    assert "Intro text" in rendered_unclosed
+    assert '#raw(block: true, lang: "bash", "echo \\"hello\\"\\n  # trailing line")' in rendered_unclosed
+
+    md_nested = (
+        "````markdown\n"
+        "```python\n"
+        "x = 1\n"
+        "```\n"
+        "````\n"
+    )
+    rendered_nested = doc_helpers.md_to_typst(md_nested, drop_h1=True)
+    assert '#raw(block: true, lang: "markdown", "```python\\nx = 1\\n```")' in rendered_nested
+
+
+def test_md_to_typst_preserves_existing_markdown_constructs() -> None:
+    md = (
+        "# Top Heading\n\n"
+        "## Section Two\n"
+        "### Subsection Three\n"
+        "- Bullet with **bold** and `inline \"code\"`\n"
+        "  - Nested bullet with Gap ~0.5mm\n"
+        "1. First numbered item // Rev 2\n"
+        "2. Second item at https://example.com // note\n"
+        "= Not a heading\n"
+        "/* keep block comment text */\n"
+    )
+    rendered = doc_helpers.md_to_typst(md, drop_h1=True)
+    assert "Top Heading" not in rendered
+    assert "[Section Two]" in rendered
+    assert "[Subsection Three]" in rendered
+    assert any(
+        line.startswith("- ") and 'Bullet with *bold* and #raw("inline \\"code\\"")' in line
+        for line in rendered.splitlines()
+    )
+    assert any(
+        line.startswith("  - ") and r"Nested bullet with Gap \~0.5mm" in line
+        for line in rendered.splitlines()
+    )
+    assert r"+ First numbered item \/\/ Rev 2" in rendered
+    assert r"+ Second item at https://example.com \/\/ note" in rendered
+    assert r"\= Not a heading" in rendered
+    assert r"/\* keep block comment text \*/" in rendered
+
+    rendered_with_h1 = doc_helpers.md_to_typst("# Top Heading\nBody", drop_h1=False)
+    assert "[Top Heading]" in rendered_with_h1
+
+
+@pytest.mark.skipif(shutil.which("typst") is None, reason="typst CLI not installed")
+def test_typst_cli_compiles_escaped_and_fenced_markdown(tmp_path: Path) -> None:
+    md = (
+        "# Stage 02c Spec\n\n"
+        "## Fabrication Notes\n\n"
+        "Part A // Rev 2 // CNC milled\n\n"
+        "= Not a heading\n\n"
+        "Gap ~0.5mm, /* tolerance check */, see https://example.com/spec // ref\n\n"
+        "```python\n"
+        "def verify():\n"
+        '    return "ok\\n"\n'
+        "```\n\n"
+        "```text\n"
+        "unclosed trailing block\n"
+    )
+    body = doc_helpers.md_to_typst(md, drop_h1=True)
+    title_line = doc_helpers.typst_escape("Part A // Rev 2 ~0.5mm\n= Not a heading")
+    typ_file = tmp_path / "verify.typ"
+    pdf_file = tmp_path / "verify.pdf"
+    typ_file.write_text(
+        '#let heading_stack = ("DejaVu Sans", "Libertinus Serif")\n'
+        '#let brand_panel = rgb("#0F172A")\n'
+        '#let border_subtle = rgb("#CBD5E1")\n\n'
+        f"{title_line}\n\n"
+        f"{body}\n",
+        encoding="utf-8",
+    )
+
+    proc = subprocess.run(
+        ["typst", "compile", str(typ_file), str(pdf_file)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"typst compile failed: {proc.stderr}"
+    assert pdf_file.is_file() and pdf_file.stat().st_size > 0
+
