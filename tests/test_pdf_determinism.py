@@ -231,6 +231,22 @@ def test_stage03m2_preserves_created_at_writes_sidecar_and_excludes_meta_from_gm
         ts_idx = cmd.index("--creation-timestamp")
         assert cmd[ts_idx + 1] == str(expected_epoch)
 
+    # FieldIT-WhiteLabel is [CLIENT-ISOLATED], so Gmail draft sync must be blocked.
+    assert h1.payload["gmail"]["mode"] == "blocked_client_isolated"
+    assert h2.payload["gmail"]["mode"] == "blocked_client_isolated"
+    assert gmail_attachments == []
+
+    # Non-isolated matter must invoke Gmail draft sync with .pdf only (never .meta.json).
+    mid_open = "MAT-20261225-212"
+    _seed_matter(tmp_path, mid_open, "SpatialOps", rev=rev)
+    db.update_state({"matter_id": mid_open, "isolated": False})
+    h3 = FakeHandler()
+    routes_stage02c_04.handle_post_stage02c_04(h3, "/api/stage03m2/invoice", {"matter_id": mid_open})
+    assert h3.status_code == 200
+    h4 = FakeHandler()
+    routes_stage02c_04.handle_post_stage02c_04(h4, "/api/stage03m2/invoice", {"matter_id": mid_open})
+    assert h4.status_code == 200
+
     assert len(gmail_attachments) == 2
     assert all(p.endswith(".pdf") and not p.endswith(".meta.json") for p in gmail_attachments)
 
