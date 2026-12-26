@@ -1859,14 +1859,6 @@
         })
         .catch(function () {});
 
-      // Register root-scoped Service Worker for offline app-shell precaching
-      if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator && typeof navigator.serviceWorker.register === 'function') {
-        window.addEventListener('load', function () {
-          navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(function (err) {
-            console.warn('[flightdeck] SW registration failed:', err);
-          });
-        });
-      }
       // Live Health Probe
       fetch('/api/health')
         .then(function (r) { return r.json(); })
@@ -1878,6 +1870,20 @@
           }
         })
         .catch(function () {});
+
+      // Register root-scoped App-Shell Service Worker for offline reloads and stage navigation
+      if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator && typeof navigator.serviceWorker.register === 'function') {
+        const registerFlightDeckSW = function () {
+          navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(function (err) {
+            console.warn('[flightdeck] Service Worker registration failed:', err);
+          });
+        };
+        if (document.readyState === 'complete') {
+          registerFlightDeckSW();
+        } else {
+          window.addEventListener('load', registerFlightDeckSW);
+        }
+      }
     })();
   </script>
   <script src="/assets/flightdeck-shell.js?v=2"></script>

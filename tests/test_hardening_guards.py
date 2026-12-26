@@ -512,12 +512,13 @@ def test_nginx_static_asset_caching_and_js_gzip() -> None:
     for hdr in ("X-Content-Type-Options", "Referrer-Policy", "X-Frame-Options", "Content-Security-Policy"):
         assert hdr in assets_block
 
-    # 4. HTML routes use no-cache revalidation for Service Worker precaching and allow Telegram framing via CSP, while /api/ keeps no-store
+    # 4. HTML routes use ETag revalidation (no-cache without no-store/expires -1) for SW precaching and allow Telegram framing via CSP, while /api/ keeps no-store
     html_match = re.search(r"location\s+~\*\s+\\\.\(\?:html\)\$\s*\{([^}]*)\}", nginx, re.DOTALL)
     assert html_match is not None
     html_block = html_match.group(1)
     assert 'Cache-Control "no-cache"' in html_block
     assert "no-store" not in html_block
+    assert "expires -1" not in html_block
     assert "X-Frame-Options" not in html_block
     assert (
         "frame-ancestors 'self' https://web.telegram.org https://*.web.telegram.org https://t.me;"
