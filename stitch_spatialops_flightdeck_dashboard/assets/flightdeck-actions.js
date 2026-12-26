@@ -268,7 +268,7 @@ function wireStage02cCompiler() {
 
   window.__fdCompile02c = function (onDone) {
     const brandSel = brandCtrl.getSelection();
-    runAsyncStageJob({
+    return runAsyncStageJob({
       stageKey: 'stage02c-compile',
       title: 'STAGE 02C · PRE-COMPILE QA & TYPST BUILD',
       url: '/api/stage02c/compile',
@@ -320,7 +320,9 @@ function wireStage02cCompiler() {
     });
   };
 
-  compileBtn.addEventListener('click', function () { window.__fdCompile02c(); });
+  compileBtn.addEventListener('click', function () {
+    window.__fdCompile02c();
+  });
   hydrateExistingPdfPreview('deliverable', previewIds);
 }
 
@@ -481,7 +483,8 @@ function wireStageFooters() {
       saveState({ selectedStage: '02' }, 'Stage 02c returned build to Stage 02');
       navigateTo(STAGE_ROUTES['02'], 'Returning to Stage 02 Build & Doc Executor');
     });
-    bindButtonByText('Approve 02c QA & Release to 03-M2', function () {
+    bindButtonByText('Approve 02c QA & Release to 03-M2', function (e) {
+      const triggerBtn = e && e.currentTarget ? e.currentTarget : null;
       const verdictBtn = document.getElementById('qa-verdict-toggle');
       if (verdictBtn && verdictBtn.dataset.status === 'HOLD') {
         showToast('Cannot release while COLAB QA is on HOLD', 'hold');
@@ -491,11 +494,12 @@ function wireStageFooters() {
         saveState({ selectedStage: '03-m2', gates: { '02c': 'APPROVED' } }, 'Stage 02c QA approved');
         navigateTo(STAGE_ROUTES['03-m2'], '02c Deliverable PDF compiled & QA approved · releasing to 03-M2');
       };
-      if (typeof window.__fdCompile02c === 'function') {
-        window.__fdCompile02c(proceed);
-      } else {
+      withPendingButton(triggerBtn, { pendingLabel: 'Compiling & Releasing…' }, function () {
+        if (typeof window.__fdCompile02c === 'function') {
+          return window.__fdCompile02c(proceed);
+        }
         proceed();
-      }
+      });
     });
   }
 
@@ -563,63 +567,66 @@ function wireStageFooters() {
     });
     bindButtonByText('Preview & Stage Invoice', function (e) {
       const triggerBtn = e && e.currentTarget ? e.currentTarget : null;
-      if (triggerBtn) triggerBtn.disabled = true;
       const p = resolveMatterPricing(loadState());
       const brandSel = s03BrandCtrl.getSelection();
-      apiFetch('/api/stage03m2/invoice', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          matter_id: activeMatterId(),
-          pricing_tier: p.tier,
-          full_value_usd: p.full,
-          quote_usd: p.due,
-          brand_override: brandSel.brand_override,
-          white_label: brandSel.white_label
-        })
-      }).then(function (res) {
-        if (triggerBtn) triggerBtn.disabled = false;
-        if (!res.ok) {
-          showToast(res.errorMessage || 'Failed to stage invoice draft', 'error');
-          return;
-        }
-        const data = res.data || {};
-        const nextLocal = saveLocalOnly({
-          pricing_tier: p.tier,
-          full_value_usd: p.full,
-          quote_usd: p.due,
-          gates: { '03-m2': 'DRAFT_STAGED' }
-        });
-        if (typeof refreshStepperVisuals === 'function') {
-          refreshStepperVisuals(nextLocal);
-        }
-        const draftEl = document.getElementById('gmail-draft-preview');
-        if (draftEl && data.draft) {
-          draftEl.textContent = formatStagedGmailDraft(data.draft, data.invoice_pdf);
-          draftEl.dataset.fdStagedDraft = 'true';
-        }
-        if (invoiceArtifactEl && data.invoice_pdf) {
-          invoiceArtifactEl.textContent = data.invoice_pdf;
-        }
-        if (data.pdf_url) {
-          renderInlinePdfPreview(s03PreviewIds, {
-            pdfUrl: data.pdf_url,
-            pdfFile: data.invoice_pdf || '',
-            brand: data.brand || brandSel.brand_override,
-            whiteLabel: brandSel.white_label || data.brand === 'it_whitelabel'
+      withPendingButton(triggerBtn, {
+        pendingLabel: 'Staging Invoice…',
+        toastMessage: 'Compiling invoice PDF & staging PLAIN_TEXT Gmail draft…'
+      }, function () {
+        return apiFetch('/api/stage03m2/invoice', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            matter_id: activeMatterId(),
+            pricing_tier: p.tier,
+            full_value_usd: p.full,
+            quote_usd: p.due,
+            brand_override: brandSel.brand_override,
+            white_label: brandSel.white_label
+          })
+        }).then(function (res) {
+          if (!res.ok) {
+            showToast(res.errorMessage || 'Failed to stage invoice draft', 'error');
+            return;
+          }
+          const data = res.data || {};
+          const nextLocal = saveLocalOnly({
+            pricing_tier: p.tier,
+            full_value_usd: p.full,
+            quote_usd: p.due,
+            gates: { '03-m2': 'DRAFT_STAGED' }
           });
-        }
-        enableStage04Advance(
-          data.invoice_pdf
-            ? ('DRAFT STAGED · ' + data.invoice_pdf)
-            : 'DRAFT STAGED · READY FOR STAGE 04'
-        );
-        showToast(
-          data.invoice_pdf
-            ? (data.invoice_pdf + ' (' + fmtUsd(p.due, 2) + ') compiled & draft staged · verify preview before advancing')
-            : 'PLAIN_TEXT Gmail draft staged (no auto-send) · verify preview before advancing',
-          'ok'
-        );
+          if (typeof refreshStepperVisuals === 'function') {
+            refreshStepperVisuals(nextLocal);
+          }
+          const draftEl = document.getElementById('gmail-draft-preview');
+          if (draftEl && data.draft) {
+            draftEl.textContent = formatStagedGmailDraft(data.draft, data.invoice_pdf);
+            draftEl.dataset.fdStagedDraft = 'true';
+          }
+          if (invoiceArtifactEl && data.invoice_pdf) {
+            invoiceArtifactEl.textContent = data.invoice_pdf;
+          }
+          if (data.pdf_url) {
+            renderInlinePdfPreview(s03PreviewIds, {
+              pdfUrl: data.pdf_url,
+              pdfFile: data.invoice_pdf || '',
+              brand: data.brand || brandSel.brand_override,
+              whiteLabel: brandSel.white_label || data.brand === 'it_whitelabel'
+            });
+          }
+          enableStage04Advance(
+            data.invoice_pdf
+              ? ('DRAFT STAGED · ' + data.invoice_pdf)
+              : 'DRAFT STAGED · READY FOR STAGE 04'
+          );
+          showToast(
+            data.invoice_pdf
+              ? (data.invoice_pdf + ' (' + fmtUsd(p.due, 2) + ') compiled & draft staged · verify preview before advancing')
+              : 'PLAIN_TEXT Gmail draft staged (no auto-send) · verify preview before advancing',
+            'ok'
+          );
+        });
       });
     });
     bindButtonByText('Advance to Stage 04', function (e) {
@@ -696,10 +703,7 @@ function wireStageFooters() {
         freezeSwitch.click();
       }
       saveState({ frozenRelease: true, selectedStage: '05', gates: { '05': 'SHIPPED_V1_1' } }, 'Release v1.1 frozen & shipped');
-      showToast('Release v1.1 FROZEN & SHIPPED · returning to Pipeline Rail', 'ok');
-      setTimeout(function () {
-        window.location.href = STAGE_ROUTES.rail;
-      }, 900);
+      navigateTo(STAGE_ROUTES.rail, 'Release v1.1 FROZEN & SHIPPED · returning to Pipeline Rail');
     });
 
     const shipFooter = document.querySelector('section[aria-label="Freeze and Ship Gate"] footer');
@@ -747,36 +751,166 @@ function wireMatterSwitcher() {
   nickBtn.textContent = saved.nickname ? ('“' + saved.nickname + '”') : '+ Nickname';
   nickBtn.addEventListener('click', function () {
     const current = loadState();
-    const input = window.prompt(
-      'Enter a custom callsign — OR paste a matter description (>3 words) to auto-nickname via local Ollama:',
-      current.nickname || current.intake_summary || ''
-    );
-    if (input == null) return;
-    const trimmed = input.trim();
-    if (!trimmed) return;
-    const wordCount = trimmed.split(/\s+/).length;
-    if (wordCount <= 3) {
-      const next = saveState({ nickname: trimmed }, 'Callsign set to ' + trimmed);
-      hydrateDynamicMatterDOM(next);
-      showToast('Callsign updated: “' + trimmed + '”', 'ok');
-    } else {
-      showToast('Generating callsign via local Ollama…', 'ok');
-      fetch('/api/matter/nickname', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ matter_id: activeMatterId(), content: trimmed })
-      })
-        .then(function (r) { return r.ok ? r.json() : null; })
-        .then(function (res) {
-          if (!res || !res.nickname) return;
-          const next = saveLocalOnly({ nickname: res.nickname, intake_summary: trimmed });
-          hydrateDynamicMatterDOM(next);
-          showToast('Ollama callsign: “' + res.nickname + '” (' + res.source + ')', 'ok');
-        })
-        .catch(function () {
-          showToast('Ollama nickname endpoint unreachable', 'hold');
-        });
+    let activeMode = 'manual';
+
+    const bodyWrap = document.createElement('div');
+    bodyWrap.className = 'flex flex-col gap-md';
+
+    const modeGroup = document.createElement('div');
+    modeGroup.className = 'grid grid-cols-2 gap-xs';
+    modeGroup.setAttribute('role', 'tablist');
+    modeGroup.setAttribute('aria-label', 'Callsign mode');
+
+    const manualTab = document.createElement('button');
+    manualTab.type = 'button';
+    manualTab.id = 'fd-callsign-mode-manual';
+    manualTab.dataset.callsignMode = 'manual';
+    manualTab.setAttribute('role', 'tab');
+    manualTab.textContent = 'Manual Callsign';
+
+    const ollamaTab = document.createElement('button');
+    ollamaTab.type = 'button';
+    ollamaTab.id = 'fd-callsign-mode-ollama';
+    ollamaTab.dataset.callsignMode = 'ollama';
+    ollamaTab.setAttribute('role', 'tab');
+    ollamaTab.textContent = 'Generate via Ollama';
+
+    modeGroup.appendChild(manualTab);
+    modeGroup.appendChild(ollamaTab);
+    bodyWrap.appendChild(modeGroup);
+
+    const manualWrap = document.createElement('div');
+    manualWrap.id = 'fd-callsign-manual-panel';
+    manualWrap.className = 'flex flex-col gap-xs';
+    const manualLabel = document.createElement('label');
+    manualLabel.className = 'font-label text-label-sm text-on-surface-variant';
+    manualLabel.textContent = 'CUSTOM CALLSIGN';
+    const manualInput = document.createElement('input');
+    manualInput.type = 'text';
+    manualInput.id = 'fd-callsign-manual-input';
+    manualInput.className = 'w-full px-md py-sm rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface focus:border-primary focus:outline-none';
+    manualInput.placeholder = 'e.g. Walnut Tree Stand';
+    manualInput.value = current.nickname || '';
+    manualWrap.appendChild(manualLabel);
+    manualWrap.appendChild(manualInput);
+    bodyWrap.appendChild(manualWrap);
+
+    const ollamaWrap = document.createElement('div');
+    ollamaWrap.id = 'fd-callsign-ollama-panel';
+    ollamaWrap.className = 'flex flex-col gap-xs';
+    ollamaWrap.hidden = true;
+    const ollamaLabel = document.createElement('label');
+    ollamaLabel.className = 'font-label text-label-sm text-on-surface-variant';
+    ollamaLabel.textContent = 'MATTER BRIEF FOR LOCAL OLLAMA';
+    const ollamaInput = document.createElement('textarea');
+    ollamaInput.id = 'fd-callsign-ollama-input';
+    ollamaInput.rows = 3;
+    ollamaInput.className = 'w-full px-md py-sm rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface focus:border-primary focus:outline-none';
+    ollamaInput.placeholder = 'Paste a project brief or scope summary to auto-generate a short callsign…';
+    ollamaInput.value = current.intake_summary || current.nickname || '';
+    ollamaWrap.appendChild(ollamaLabel);
+    ollamaWrap.appendChild(ollamaInput);
+    bodyWrap.appendChild(ollamaWrap);
+
+    const errEl = document.createElement('span');
+    errEl.className = 'font-mono text-mono-sm text-error';
+    errEl.hidden = true;
+    bodyWrap.appendChild(errEl);
+
+    let modalCtx = null;
+    function setMode(mode) {
+      activeMode = mode === 'ollama' ? 'ollama' : 'manual';
+      const isOllama = activeMode === 'ollama';
+      manualWrap.hidden = isOllama;
+      ollamaWrap.hidden = !isOllama;
+      errEl.hidden = true;
+
+      manualTab.setAttribute('aria-selected', String(!isOllama));
+      ollamaTab.setAttribute('aria-selected', String(isOllama));
+      manualTab.className = !isOllama
+        ? 'px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary font-mono text-mono-sm font-semibold cursor-pointer'
+        : 'px-sm py-xs rounded bg-surface text-on-surface-variant border border-outline-variant font-mono text-mono-sm hover:border-primary cursor-pointer';
+      ollamaTab.className = isOllama
+        ? 'px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary font-mono text-mono-sm font-semibold cursor-pointer'
+        : 'px-sm py-xs rounded bg-surface text-on-surface-variant border border-outline-variant font-mono text-mono-sm hover:border-primary cursor-pointer';
+
+      if (modalCtx && modalCtx.confirmBtn) {
+        modalCtx.confirmBtn.textContent = isOllama ? 'Generate Callsign' : 'Save Callsign';
+      }
+      const focusTarget = isOllama ? ollamaInput : manualInput;
+      if (typeof focusTarget.focus === 'function') focusTarget.focus();
     }
+
+    manualTab.addEventListener('click', function () { setMode('manual'); });
+    ollamaTab.addEventListener('click', function () { setMode('ollama'); });
+
+    openFlightdeckModal({
+      id: 'fd-callsign-modal',
+      title: 'Matter Callsign',
+      bodyNode: bodyWrap,
+      confirmLabel: 'Save Callsign',
+      cancelLabel: 'Cancel',
+      triggerEl: nickBtn,
+      initialFocus: manualInput,
+      onOpen: function (ctx) {
+        modalCtx = ctx;
+        setMode('manual');
+        manualInput.addEventListener('keydown', function (e) {
+          if (e.key === 'Enter' && ctx.confirmBtn) {
+            e.preventDefault();
+            ctx.confirmBtn.click();
+          }
+        });
+      },
+      onConfirm: function (ctx) {
+        errEl.hidden = true;
+        if (activeMode === 'manual') {
+          const trimmed = String(manualInput.value || '').trim();
+          if (!trimmed) {
+            errEl.textContent = 'Enter a callsign before saving.';
+            errEl.hidden = false;
+            manualInput.focus();
+            return false;
+          }
+          const next = saveState({ nickname: trimmed }, 'Callsign set to ' + trimmed);
+          hydrateDynamicMatterDOM(next);
+          showToast('Callsign updated: “' + trimmed + '”', 'ok');
+          return trimmed;
+        }
+        const brief = String(ollamaInput.value || '').trim();
+        if (!brief) {
+          errEl.textContent = 'Enter a matter brief for Ollama to generate a callsign.';
+          errEl.hidden = false;
+          ollamaInput.focus();
+          return false;
+        }
+        return withPendingButton(ctx.confirmBtn, {
+          pendingLabel: 'Generating…',
+          toastMessage: 'Generating callsign via local Ollama…'
+        }, function () {
+          return fetch('/api/matter/nickname', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ matter_id: activeMatterId(), content: brief })
+          })
+            .then(function (r) { return r.ok ? r.json() : null; })
+            .then(function (res) {
+              if (!res || !res.nickname) {
+                showToast('Ollama callsign generation failed', 'hold');
+                return false;
+              }
+              const next = saveLocalOnly({ nickname: res.nickname, intake_summary: brief });
+              hydrateDynamicMatterDOM(next);
+              showToast('Ollama callsign: “' + res.nickname + '” (' + res.source + ')', 'ok');
+              return res.nickname;
+            })
+            .catch(function () {
+              showToast('Ollama nickname endpoint unreachable', 'hold');
+              return false;
+            });
+        });
+      }
+    });
   });
   pillBox.insertAdjacentElement('afterend', nickBtn);
 
@@ -1173,37 +1307,50 @@ function wireMatterSwitcher() {
   removeBtn.addEventListener('click', function () {
     const currentId = activeMatterId();
     const currentName = (loadState().nickname || currentId);
-    if (!window.confirm('Remove matter "' + currentName + '" (' + currentId + ')? Its database record and linked records will be deleted; generated files will remain.')) return;
-    removeBtn.disabled = true;
-    fetch('/api/matter/remove', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ matter_id: currentId })
-    })
-      .then(function (r) { return r.json().then(function (data) { return { ok: r.ok, data: data }; }); })
-      .then(function (res) {
-        removeBtn.disabled = false;
-        if (!res.ok) {
-          showToast(res.data.error === 'cannot_delete_last_matter' ? 'Cannot remove the last remaining matter' : (res.data.error || 'Failed to remove matter'), 'hold');
-          return;
-        }
-        resetMatterState({
-          matter_id: res.data.active_matter.matter_id,
-          nickname: res.data.active_matter.nickname || '',
-          intake_summary: res.data.active_matter.intake_summary || '',
-          entity: res.data.active_matter.entity || 'SpatialOps',
-          isolated: Boolean(res.data.active_matter.isolated),
-          selectedStage: res.data.active_matter.selectedStage || '00',
-          frozenRelease: Boolean(res.data.active_matter.frozenRelease),
-          gates: res.data.active_matter.gates || {},
-          lastRoute: STAGE_ROUTES.landing
-        });
-        navigateTo(STAGE_ROUTES.landing, 'Removed ' + currentId + ' · opened ' + res.data.active_matter.matter_id);
-      })
-      .catch(function () {
-        removeBtn.disabled = false;
-        showToast('Failed to remove matter · API unreachable', 'hold');
+    openConfirmModal({
+      id: 'fd-remove-matter-modal',
+      title: 'Remove Matter',
+      message: 'Remove matter "' + currentName + '" (' + currentId + ')? Its database record and linked records will be deleted; generated files will remain.',
+      confirmLabel: 'Remove Matter',
+      cancelLabel: 'Cancel',
+      tone: 'error',
+      triggerEl: removeBtn
+    }).then(function (confirmed) {
+      if (!confirmed) return;
+      withPendingButton(removeBtn, {
+        pendingLabel: 'Removing…',
+        toastMessage: 'Removing matter ' + currentId + '…',
+        toastTone: 'hold'
+      }, function () {
+        return fetch('/api/matter/remove', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ matter_id: currentId })
+        })
+          .then(function (r) { return r.json().then(function (data) { return { ok: r.ok, data: data }; }); })
+          .then(function (res) {
+            if (!res.ok) {
+              showToast(res.data.error === 'cannot_delete_last_matter' ? 'Cannot remove the last remaining matter' : (res.data.error || 'Failed to remove matter'), 'hold');
+              return;
+            }
+            resetMatterState({
+              matter_id: res.data.active_matter.matter_id,
+              nickname: res.data.active_matter.nickname || '',
+              intake_summary: res.data.active_matter.intake_summary || '',
+              entity: res.data.active_matter.entity || 'SpatialOps',
+              isolated: Boolean(res.data.active_matter.isolated),
+              selectedStage: res.data.active_matter.selectedStage || '00',
+              frozenRelease: Boolean(res.data.active_matter.frozenRelease),
+              gates: res.data.active_matter.gates || {},
+              lastRoute: STAGE_ROUTES.landing
+            });
+            navigateTo(STAGE_ROUTES.landing, 'Removed ' + currentId + ' · opened ' + res.data.active_matter.matter_id);
+          })
+          .catch(function () {
+            showToast('Failed to remove matter · API unreachable', 'hold');
+          });
       });
+    });
   });
 
   listBtn.addEventListener('click', function (e) {
@@ -1448,6 +1595,9 @@ function init() {
   wireMainFlightDeck();
   wireStageFooters();
   wireKeyboardShortcuts();
+  if (typeof replayPendingToast === 'function') {
+    replayPendingToast();
+  }
 }
 
 if (document.readyState === 'loading') {

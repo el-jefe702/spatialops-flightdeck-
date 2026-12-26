@@ -106,40 +106,56 @@ function mountStage02DeliverableWorkbench() {
   if (failHardBtn) {
     failHardBtn.addEventListener('click', function () {
       const mid = activeMatterId();
-      const inputEl = document.getElementById('fd-s02-revise-input');
-      const reason = (inputEl && inputEl.value.trim()) || window.prompt('Why did ' + mid + ' fail hard?', '') || '';
-      if (!reason.trim()) return;
-      failHardBtn.disabled = true;
-      fetch('/api/matter/fail_hard', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ matter_id: mid, reason: reason.trim() })
-      })
-        .then(function (r) { return r.json(); })
-        .then(function (d) {
-          if (d && d.status === 'failed_hard' && d.project_ended && d.selectedStage === '05') {
-            saveLocalOnly({
-              matter_id: d.state.matter_id,
-              nickname: d.state.nickname || '',
-              intake_summary: d.state.intake_summary || '',
-              entity: d.state.entity || 'SpatialOps',
-              isolated: Boolean(d.state.isolated),
-              selectedStage: '05',
-              frozenRelease: true,
-              gates: d.state.gates || {},
-              lastRoute: STAGE_ROUTES['05']
+      openPromptModal({
+        id: 'fd-fail-hard-modal',
+        title: 'Flag Matter as FAILED HARD',
+        message: 'Record why ' + mid + ' failed hard. This ends the project and queues a post-mortem lesson in Stage 05.',
+        label: 'FAILURE REASON',
+        placeholder: 'Describe the root cause of the hard failure…',
+        defaultValue: '',
+        multiline: true,
+        required: true,
+        requiredMessage: 'Enter a failure reason to log FAILED_HARD.',
+        confirmLabel: 'Log FAILED HARD',
+        cancelLabel: 'Cancel',
+        tone: 'error',
+        triggerEl: failHardBtn
+      }).then(function (reason) {
+        if (!reason) return;
+        withPendingButton(failHardBtn, {
+          pendingLabel: 'Logging Failure…',
+          toastMessage: 'Logging FAILED_HARD post-mortem…',
+          toastTone: 'hold'
+        }, function () {
+          return fetch('/api/matter/fail_hard', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ matter_id: mid, reason: reason })
+          })
+            .then(function (r) { return r.json(); })
+            .then(function (d) {
+              if (d && d.status === 'failed_hard' && d.project_ended && d.selectedStage === '05') {
+                saveLocalOnly({
+                  matter_id: d.state.matter_id,
+                  nickname: d.state.nickname || '',
+                  intake_summary: d.state.intake_summary || '',
+                  entity: d.state.entity || 'SpatialOps',
+                  isolated: Boolean(d.state.isolated),
+                  selectedStage: '05',
+                  frozenRelease: true,
+                  gates: d.state.gates || {},
+                  lastRoute: STAGE_ROUTES['05']
+                });
+                navigateTo(STAGE_ROUTES['05'], 'Project ended · failure reason queued in Stage 05', 'hold');
+              } else {
+                showToast('Failed to log FAILED_HARD: ' + ((d && d.error) || 'unknown'), 'error');
+              }
+            })
+            .catch(function (err) {
+              showToast('FAILED_HARD error: ' + err.message, 'error');
             });
-            if (inputEl) inputEl.value = '';
-            showToast('Project ended · failure reason queued in Stage 05', 'hold');
-            navigateTo(STAGE_ROUTES['05'], 'FAILED_HARD · Stage 05 triage');
-          } else {
-            showToast('Failed to log FAILED_HARD: ' + ((d && d.error) || 'unknown'), 'error');
-          }
-        })
-        .catch(function (err) {
-          showToast('FAILED_HARD error: ' + err.message, 'error');
-        })
-        .finally(function () { failHardBtn.disabled = false; });
+        });
+      });
     });
   }
 
@@ -173,8 +189,19 @@ function mountStage02DeliverableWorkbench() {
     const mid = activeMatterId();
     const name = fileObj.name;
     if (isEditorDirty && !(options && options.force)) {
-      const discard = window.confirm('You have unsaved edits in "' + activeFileName + '". Discard unsaved changes and open "' + name + '"?');
-      if (!discard) return false;
+      openConfirmModal({
+        id: 'fd-discard-edits-modal',
+        title: 'Discard Unsaved Edits?',
+        message: 'You have unsaved edits in "' + activeFileName + '". Discard unsaved changes and open "' + name + '"?',
+        confirmLabel: 'Discard & Open',
+        cancelLabel: 'Keep Editing',
+        tone: 'secondary'
+      }).then(function (discard) {
+        if (discard && openFile(fileObj, { force: true })) {
+          renderFileList(latestFiles);
+        }
+      });
+      return false;
     }
     const reqId = ++openFileSeq;
     activeFileName = name;
@@ -451,25 +478,36 @@ function mountStage02DeliverableWorkbench() {
 
   const newFileBtn = document.getElementById('fd-s02-new-file');
   newFileBtn.addEventListener('click', function () {
-    const name = window.prompt('Enter new filename (e.g. notes.md, bracket.scad, cutlist.csv):', 'build_notes.md');
-    if (!name || !name.trim()) return;
-    const trimmed = name.trim();
-    newFileBtn.disabled = true;
-    apiFetch('/api/stage02/save', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ matter_id: activeMatterId(), name: trimmed, content: '# ' + trimmed + '\n\n' })
-    }).then(function (res) {
-      newFileBtn.disabled = false;
-      if (!res.ok) {
-        showToast(formatStage02SaveError(res, 'Failed to create ' + trimmed), 'error');
-        return;
-      }
-      const data = res.data || {};
-      renderFileList(data.files || []);
-      const created = (data.files || []).find(function (f) { return f.name === data.saved; });
-      if (created) openFile(created);
-      showToast('Created ' + data.saved, 'ok');
+    openPromptModal({
+      id: 'fd-new-file-modal',
+      title: 'Create Deliverable File',
+      label: 'NEW FILENAME',
+      placeholder: 'e.g. notes.md, bracket.scad, cutlist.csv',
+      defaultValue: 'build_notes.md',
+      required: true,
+      requiredMessage: 'Enter a filename to create.',
+      confirmLabel: 'Create File',
+      cancelLabel: 'Cancel',
+      triggerEl: newFileBtn
+    }).then(function (trimmed) {
+      if (!trimmed) return;
+      withPendingButton(newFileBtn, { pendingLabel: 'Creating…' }, function () {
+        return apiFetch('/api/stage02/save', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ matter_id: activeMatterId(), name: trimmed, content: '# ' + trimmed + '\n\n' })
+        }).then(function (res) {
+          if (!res.ok) {
+            showToast(formatStage02SaveError(res, 'Failed to create ' + trimmed), 'error');
+            return;
+          }
+          const data = res.data || {};
+          renderFileList(data.files || []);
+          const created = (data.files || []).find(function (f) { return f.name === data.saved; });
+          if (created) openFile(created);
+          showToast('Created ' + data.saved, 'ok');
+        });
+      });
     });
   });
 
@@ -527,36 +565,52 @@ function mountStage02DeliverableWorkbench() {
       const refBadge = document.getElementById('fd-s02-ref-badge');
       const noRef = refBadge && refBadge.textContent.includes('NO REF PHOTO');
       const atCap = revBadge && (revBadge.textContent.includes('CAP HIT') || revBadge.textContent.includes('OVERAGE'));
-      if (atCap && noRef) {
-        const ok = window.confirm('No reference photo is attached and you are past the 1 included revision (+$40/round). Continue generating another blind rendition anyway?');
-        if (!ok) return;
-      }
-      reviseBtn.disabled = true;
-      showToast('Revising parametric OpenSCAD & 2D SVG laser layout…', 'ok');
-      fetch('/api/stage02/revise', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ matter_id: activeMatterId(), feedback: fb })
-      })
-        .then(function (r) { return r.ok ? r.json() : null; })
-        .then(function (res) {
-          reviseBtn.disabled = false;
-          if (!res) {
-            showToast('Revision failed', 'hold');
-            return;
-          }
-          saveLocalOnly({ revision: res.revision });
-          renderFileList(res.files || []);
-          const svgName = (res.generated || []).find(function (n) { return n.endsWith('.svg'); });
-          const target = (res.files || []).find(function (f) { return f.name === svgName; });
-          if (target) openFile(target);
-          reviseInput.value = '';
-          showToast('Generated ' + res.revision + ' (' + res.params.branch_tiers + ' tiers' + (res.params.secondary_forks ? ' + forks' : '') + ') — previous rev preserved', 'ok');
-        })
-        .catch(function () {
-          reviseBtn.disabled = false;
-          showToast('Revision endpoint unreachable', 'hold');
+
+      function submitRevision() {
+        withPendingButton(reviseBtn, {
+          pendingLabel: 'Revising CAD…',
+          toastMessage: 'Revising parametric OpenSCAD & 2D SVG laser layout…'
+        }, function () {
+          return fetch('/api/stage02/revise', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ matter_id: activeMatterId(), feedback: fb })
+          })
+            .then(function (r) { return r.ok ? r.json() : null; })
+            .then(function (res) {
+              if (!res) {
+                showToast('Revision failed', 'hold');
+                return;
+              }
+              saveLocalOnly({ revision: res.revision });
+              renderFileList(res.files || []);
+              const svgName = (res.generated || []).find(function (n) { return n.endsWith('.svg'); });
+              const target = (res.files || []).find(function (f) { return f.name === svgName; });
+              if (target) openFile(target);
+              reviseInput.value = '';
+              showToast('Generated ' + res.revision + ' (' + res.params.branch_tiers + ' tiers' + (res.params.secondary_forks ? ' + forks' : '') + ') — previous rev preserved', 'ok');
+            })
+            .catch(function () {
+              showToast('Revision endpoint unreachable', 'hold');
+            });
         });
+      }
+
+      if (atCap && noRef) {
+        openConfirmModal({
+          id: 'fd-blind-revision-modal',
+          title: 'Continue Blind CAD Revision?',
+          message: 'No reference photo is attached and you are past the 1 included revision (+$40/round). Continue generating another blind rendition anyway?',
+          confirmLabel: 'Continue Revision',
+          cancelLabel: 'Cancel',
+          tone: 'secondary',
+          triggerEl: reviseBtn
+        }).then(function (ok) {
+          if (ok) submitRevision();
+        });
+        return;
+      }
+      submitRevision();
     });
   }
 
