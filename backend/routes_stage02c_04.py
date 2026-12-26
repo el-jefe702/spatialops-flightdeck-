@@ -130,8 +130,11 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         except ValueError:
             svg_cand = ""
         if svg_cand and os.path.isfile(svg_cand):
-            svg_rel_typst = branding.typst_asset_path(svg_cand)
             svg_name_found = os.path.basename(svg_cand)
+            if branding.is_within_typst_root(typ_path) and branding.is_within_typst_root(svg_cand):
+                svg_rel_typst = branding.typst_asset_path(svg_cand)
+            else:
+                svg_rel_typst = f"/assets/{svg_name_found}"
 
         kpi_block = (
             "#kpi_grid((\n"
@@ -295,14 +298,20 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
 
         try:
             ver = subprocess.check_output(["typst", "--version"], text=True).strip()
-            cmd = branding.typst_compile_cmd(
+            compile_assets = (
+                {svg_rel_typst: svg_cand}
+                if (svg_rel_typst and svg_cand and os.path.isfile(svg_cand))
+                else None
+            )
+            with branding.prepare_typst_compile(
                 typ_path,
                 pdf_path,
                 brand_key_in,
                 white_label=white_label,
                 creation_timestamp=build_ts_epoch,
-            )
-            subprocess.check_call(cmd)
+                assets=compile_assets,
+            ) as cmd:
+                subprocess.check_call(cmd)
             copied_pdf = safe_join(mdir, os.path.basename(pdf_path))
             shutil.copy2(pdf_path, copied_pdf)
             pdf_bytes = os.path.getsize(pdf_path)
@@ -450,14 +459,14 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             f.write(inv_typ)
 
         try:
-            cmd = branding.typst_compile_cmd(
+            with branding.prepare_typst_compile(
                 typ_path,
                 pdf_path,
                 brand_key_in,
                 white_label=white_label,
                 creation_timestamp=build_ts_epoch,
-            )
-            subprocess.check_call(cmd)
+            ) as cmd:
+                subprocess.check_call(cmd)
             pdf_bytes = os.path.getsize(pdf_path)
         except Exception as e:
             self._send_json(500, {"status": "ERROR", "error": str(e)})

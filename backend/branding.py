@@ -6,12 +6,15 @@ FieldIT-WhiteLabel) to locked brand JSON specs and Typst CLI arguments.
 """
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import json
 import logging
 import os
 import re
-from typing import Any, Dict, List, Optional, Tuple
+import shutil
+import tempfile
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 _LOGGER = logging.getLogger(__name__)
 _EPOCH_ZERO_ISO = "1970-01-01T00:00:00Z"
@@ -25,6 +28,7 @@ _ASSETS_BRAND_DIR = os.path.join(
     _PROJECT_ROOT, "stitch_spatialops_flightdeck_dashboard", "assets", "brand"
 )
 _TEMPLATES_DIR = os.path.join(_PROJECT_ROOT, "templates")
+_TEMPLATES_BRAND_DIR = os.path.join(_TEMPLATES_DIR, "assets", "brand")
 
 _ENTITY_ALIASES: Dict[str, str] = {
     "spatialops": "spatialops",
@@ -53,34 +57,96 @@ def resolve_entity_key(entity: str, white_label: bool = False) -> str:
     return _ENTITY_ALIASES.get(raw, "spatialops")
 
 
-def _to_typst_root_path(path: str) -> str:
-    """Convert an absolute filesystem path into a Typst root-relative POSIX path."""
+def _is_filesystem_root(path: str) -> bool:
+    """Return True if path is '/' (POSIX) or a bare drive/UNC root (Windows)."""
+    norm = os.path.abspath(path)
+    if norm in ("/", "\\"):
+        return True
+    drive, tail = os.path.splitdrive(norm)
+    if drive and tail in ("", "/", "\\"):
+        return True
+    return os.path.dirname(norm) == norm
+
+
+def _is_within_dir(path: str, root: str) -> bool:
+    """Return True if path resolves inside root (following symlinks)."""
+    if not path or not root:
+        return False
+    real_root = os.path.realpath(os.path.abspath(root))
+    real_path = os.path.realpath(os.path.abspath(path))
+    try:
+        return os.path.commonpath([real_root, real_path]) == real_root
+    except ValueError:
+        return False
+
+
+def is_within_typst_root(path: str, root: Optional[str] = None) -> bool:
+    """Return True if path is contained inside the scoped Typst root."""
+    scoped_root = _typst_root_dir(root_override=root)
+    return _is_within_dir(path, scoped_root)
+
+
+def _to_typst_root_path(path: str, root: Optional[str] = None) -> str:
+    """Convert a filesystem path inside the scoped Typst root into a root-relative POSIX path."""
     if not path:
         return ""
-    abs_path = os.path.abspath(path)
-    _, tail = os.path.splitdrive(abs_path)
-    return tail.replace("\\", "/") if tail.startswith(("\\", "/")) else "/" + tail.replace("\\", "/")
+    scoped_root = _typst_root_dir(root_override=root)
+    real_root = os.path.realpath(scoped_root)
+    real_path = os.path.realpath(os.path.abspath(path))
+    try:
+        common = os.path.commonpath([real_root, real_path])
+    except ValueError as exc:
+        raise ValueError(
+            f"Path {path!r} is outside scoped Typst root {scoped_root!r}"
+        ) from exc
+    if common != real_root:
+        raise ValueError(
+            f"Path {path!r} is outside scoped Typst root {scoped_root!r}"
+        )
+    rel = os.path.relpath(real_path, real_root).replace("\\", "/")
+    if rel == "." or rel.startswith(".."):
+        raise ValueError(
+            f"Path {path!r} is not a file inside scoped Typst root {scoped_root!r}"
+        )
+    return "/" + rel.lstrip("/")
 
 
-def _typst_root_dir(typ_path: str) -> str:
-    """Return the Typst --root directory ('/' on POSIX, '<drive>\\' on Windows)."""
-    if os.name == "nt":
-        drive, _ = os.path.splitdrive(os.path.abspath(typ_path))
-        if drive:
-            return drive + os.sep
-    return "/"
+def _typst_root_dir(typ_path: str = "", root_override: Optional[str] = None) -> str:
+    """Return the scoped Typst --root directory (never '/' or a bare drive root)."""
+    candidate = os.path.abspath(root_override or _PROJECT_ROOT)
+    if _is_filesystem_root(candidate):
+        raise ValueError(
+            f"Refusing to use filesystem root {candidate!r} as Typst --root"
+        )
+    if typ_path and not _is_within_dir(typ_path, candidate):
+        raise ValueError(
+            f"Typst source path {typ_path!r} is outside scoped Typst root {candidate!r}"
+        )
+    return candidate
 
 
 def _resolve_logo_path(configured_logo: str) -> str:
-    """Resolve logo path in container or local repo checkout; return '' if absent."""
+    """Resolve logo path strictly inside _PROJECT_ROOT; return '' if absent."""
     logo = str(configured_logo or "").strip()
     if not logo:
         return ""
-    if os.path.isfile(logo):
-        return logo
-    local_candidate = os.path.join(_ASSETS_BRAND_DIR, os.path.basename(logo))
-    if os.path.isfile(local_candidate):
-        return local_candidate
+    root = os.path.abspath(_PROJECT_ROOT)
+    templates_brand_dir = os.path.join(root, "templates", "assets", "brand")
+    assets_brand_dir = os.path.join(
+        root, "stitch_spatialops_flightdeck_dashboard", "assets", "brand"
+    )
+    candidates: List[str] = []
+    if os.path.isabs(logo):
+        candidates.append(logo)
+    else:
+        candidates.append(os.path.join(root, logo))
+    basename = os.path.basename(logo)
+    if basename:
+        candidates.append(os.path.join(templates_brand_dir, basename))
+        candidates.append(os.path.join(assets_brand_dir, basename))
+    for cand in candidates:
+        if os.path.isfile(cand) and _is_within_dir(cand, root):
+            return os.path.realpath(cand)
     return ""
 
 
@@ -168,22 +234,32 @@ def load_brand(entity: str, white_label: bool = False) -> Dict[str, str]:
     }
 
 
-def typst_template_import_path() -> str:
+def typst_template_import_path(root: Optional[str] = None) -> str:
     """Return the root-relative POSIX path to templates/brand_theme.typ for #import."""
-    return _to_typst_root_path(os.path.join(_TEMPLATES_DIR, "brand_theme.typ"))
+    scoped_root = _typst_root_dir(root_override=root)
+    return _to_typst_root_path(
+        os.path.join(scoped_root, "templates", "brand_theme.typ"),
+        root=scoped_root,
+    )
 
 
-def typst_asset_path(abs_path: str) -> str:
+def typst_asset_path(abs_path: str, root: Optional[str] = None) -> str:
     """Return a root-relative POSIX path suitable for Typst image() when using --root."""
     if not abs_path or not os.path.isfile(abs_path):
         return ""
-    return _to_typst_root_path(abs_path)
+    return _to_typst_root_path(abs_path, root=root)
 
 
-def typst_brand_args(entity: str, white_label: bool = False) -> List[str]:
+def typst_brand_args(
+    entity: str,
+    white_label: bool = False,
+    root: Optional[str] = None,
+    logo_path_override: Optional[str] = None,
+) -> List[str]:
     """Return `--input` CLI flags to pass to `typst compile`."""
     brand = load_brand(entity, white_label=white_label)
-    logo_input = typst_asset_path(brand["logo_path"]) if brand["logo_path"] else ""
+    effective_logo = brand["logo_path"] if logo_path_override is None else logo_path_override
+    logo_input = typst_asset_path(effective_logo, root=root) if effective_logo else ""
     return [
         "--input", f"brand_entity={brand['entity']}",
         "--input", f"brand_name={brand['display_name']}",
@@ -265,16 +341,98 @@ def typst_compile_cmd(
     entity: str,
     white_label: bool = False,
     creation_timestamp: int = 0,
+    root: Optional[str] = None,
+    logo_path_override: Optional[str] = None,
 ) -> List[str]:
     """Build the full `typst compile` command with --root, --creation-timestamp, and brand --input flags."""
+    scoped_root = _typst_root_dir(typ_path, root_override=root)
     return [
         "typst",
         "compile",
         "--root",
-        _typst_root_dir(typ_path),
+        scoped_root,
         "--creation-timestamp",
         str(int(creation_timestamp)),
-        *typst_brand_args(entity, white_label=white_label),
+        *typst_brand_args(
+            entity,
+            white_label=white_label,
+            root=scoped_root,
+            logo_path_override=logo_path_override,
+        ),
         typ_path,
         pdf_path,
     ]
+
+
+@contextlib.contextmanager
+def prepare_typst_compile(
+    typ_path: str,
+    pdf_path: str,
+    entity: str,
+    white_label: bool = False,
+    creation_timestamp: int = 0,
+    assets: Optional[Dict[str, str]] = None,
+) -> Iterator[List[str]]:
+    """Yield a scoped `typst compile` argv, staging into a temp root if inputs lie outside _PROJECT_ROOT."""
+    project_root = _typst_root_dir()
+    asset_items = [
+        (rel, src)
+        for rel, src in (assets or {}).items()
+        if rel and src and os.path.isfile(src)
+    ]
+    all_inside_project = _is_within_dir(typ_path, project_root) and all(
+        _is_within_dir(src, project_root) for _, src in asset_items
+    )
+    if all_inside_project:
+        yield typst_compile_cmd(
+            typ_path,
+            pdf_path,
+            entity,
+            white_label=white_label,
+            creation_timestamp=creation_timestamp,
+            root=project_root,
+        )
+        return
+
+    with tempfile.TemporaryDirectory(prefix="flightdeck_typst_") as stage_dir:
+        theme_src = os.path.join(project_root, "templates", "brand_theme.typ")
+        theme_dst = os.path.join(stage_dir, "templates", "brand_theme.typ")
+        os.makedirs(os.path.dirname(theme_dst), exist_ok=True)
+        shutil.copy2(theme_src, theme_dst)
+
+        brand = load_brand(entity, white_label=white_label)
+        staged_logo = ""
+        if brand["logo_path"] and os.path.isfile(brand["logo_path"]):
+            logo_dst = os.path.join(
+                stage_dir,
+                "templates",
+                "assets",
+                "brand",
+                os.path.basename(brand["logo_path"]),
+            )
+            os.makedirs(os.path.dirname(logo_dst), exist_ok=True)
+            shutil.copy2(brand["logo_path"], logo_dst)
+            staged_logo = logo_dst
+
+        for rel_typst_path, src_abs_path in asset_items:
+            rel_clean = rel_typst_path.lstrip("/").replace("\\", "/")
+            dst_abs = os.path.abspath(os.path.join(stage_dir, rel_clean))
+            if not _is_within_dir(dst_abs, stage_dir):
+                raise ValueError(
+                    f"Staged Typst asset path {rel_typst_path!r} escapes staging root"
+                )
+            os.makedirs(os.path.dirname(dst_abs), exist_ok=True)
+            shutil.copy2(src_abs_path, dst_abs)
+
+        staged_typ = os.path.join(stage_dir, os.path.basename(typ_path))
+        shutil.copy2(typ_path, staged_typ)
+
+        yield typst_compile_cmd(
+            staged_typ,
+            pdf_path,
+            entity,
+            white_label=white_label,
+            creation_timestamp=creation_timestamp,
+            root=stage_dir,
+            logo_path_override=staged_logo,
+        )
