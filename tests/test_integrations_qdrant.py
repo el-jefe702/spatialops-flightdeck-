@@ -47,13 +47,13 @@ def test_push_two_tier_isolated_firewall_blocks_fail_closed(
         puts.append((collection, points))
         return {"status": "ok"}
 
+    def fail_gemini(text: str) -> tuple[list[float], str]:
+        gemini_calls.append(text)
+        raise AssertionError("embed_gemini_768 must not be called when qdrant_firewall != ALLOWED")
+
     monkeypatch.setattr(integ, "_qdrant_put", fake_qdrant_put)
     monkeypatch.setattr(integ, "embed_768", lambda text: ollama_calls.append(text) or ([0.0] * 768, "ollama"))
-    monkeypatch.setattr(
-        integ,
-        "embed_gemini_768",
-        lambda text: gemini_calls.append(text) or ([0.1] * 768, integ.SHARED_REQUIRED_EMBED_MODEL),
-    )
+    monkeypatch.setattr(integ, "embed_gemini_768", fail_gemini)
 
     state: dict[str, Any] = {}
     docs = [{"id": "d1", "text": "Client Acme Corp, john@acme.com, NDA privileged, kerf 0.15mm."}]
@@ -74,9 +74,174 @@ def test_push_two_tier_isolated_firewall_blocks_fail_closed(
     assert res["vault_chunks"] == 0
     assert res["kb_chunks"] == 0
     assert res["shared_chunks"] == 0
+    assert res["pending_shared_chunks"] == 0
     assert puts == []
     assert gemini_calls == []
     assert ollama_calls == []
+    assert not (tmp_path / "data" / "qdrant_stage" / "acme_01" / "shared_gemini_pending.json").exists()
+
+
+@pytest.mark.parametrize("firewall_value", [None, "", "UNKNOWN"])
+def test_push_two_tier_non_allowed_firewall_fails_closed_and_retains_tier1_pending(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    firewall_value: Any,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("FLIGHTDECK_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.delenv("QDRANT_URL", raising=False)
+    monkeypatch.delenv("QDRANT_API_KEY", raising=False)
+
+    gemini_calls: list[str] = []
+
+    def fail_gemini(text: str) -> tuple[list[float], str]:
+        gemini_calls.append(text)
+        raise AssertionError("embed_gemini_768 must not be called when qdrant_firewall != ALLOWED")
+
+    monkeypatch.setattr(integ, "embed_768", lambda text: ([], "ollama_unavailable"))
+    monkeypatch.setattr(integ, "embed_gemini_768", fail_gemini)
+
+    manifest: dict[str, Any] = {
+        "matter_slug": "fail_closed_01",
+        "entity": "spatialops",
+    }
+    if firewall_value is not None:
+        manifest["qdrant_firewall"] = firewall_value
+
+    res = integ.push_two_tier(
+        manifest,
+        [{"id": "d1", "text": "Client proprietary spec"}],
+        {},
+    )
+
+    assert gemini_calls == []
+    assert res["kb_collection"] is None
+    assert res["shared_collection"] is None
+    assert res["kb_chunks"] == 0
+    assert res["shared_chunks"] == 0
+    assert res["pending_shared_chunks"] == 0
+    assert res["pending_vault_chunks"] == 1
+    assert res["embed_sources"] == ["ollama_unavailable"]
+    stage_dir = tmp_path / "data" / "qdrant_stage" / "fail_closed_01"
+    assert (stage_dir / "vault_nomic_pending.json").is_file()
+    assert not (stage_dir / "shared_gemini_pending.json").exists()
+
+
+def test_stage04_commit_isolated_matter_keeps_pending_shared_zero(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    if str(REPO_ROOT / "backend") not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT / "backend"))
+    import db
+    import routes_stage02c_04
+
+    data_dir = tmp_path / "data"
+    db.reset_init_state()
+    monkeypatch.setenv("FLIGHTDECK_DATA_DIR", str(data_dir))
+    monkeypatch.setattr(db, "DATA_DIR", str(data_dir))
+    monkeypatch.setattr(db, "DB_PATH", str(data_dir / "flightdeck.db"))
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    db.init_db()
+
+    mid = "MAT-20261225-081"
+    db.create_matter(
+        mid,
+        entity="SpatialOps",
+        isolated=True,
+        nickname="iso-reg",
+        intake_summary="Client Acme Aerospace CONFIDENTIAL_CANARY_CLIENT_SPEC_991",
+    )
+
+    gemini_calls: list[str] = []
+    qdrant_puts: list[str] = []
+    monkeypatch.setattr(integ, "embed_gemini_768", lambda text: gemini_calls.append(text) or ([0.1] * 768, integ.SHARED_REQUIRED_EMBED_MODEL))
+    monkeypatch.setattr(integ, "_qdrant_put", lambda u, k, c, p: qdrant_puts.append(c) or {"status": "ok"})
+    monkeypatch.setattr(routes_stage02c_04.integrations, "sync_drive_catalog", lambda m, p: {"mode": "local_staged"})
+
+    class _FakeHandler:
+        def __init__(self) -> None:
+            self.status_code: int | None = None
+            self.payload: Any = None
+
+        def _send_json(self, code: int, payload: Any, send_body: bool = True) -> None:
+            self.status_code = code
+            self.payload = payload
+
+    h = _FakeHandler()
+    routes_stage02c_04.handle_post_stage02c_04(h, "/api/stage04/commit", {"matter_id": mid})
+
+    assert h.status_code == 200, f"Unexpected response: {h.payload}"
+    two_tier = h.payload["qdrant_two_tier"]
+    assert two_tier["kb_chunks"] == 0
+    assert two_tier["pending_shared_chunks"] == 0
+    assert not any(src.startswith("gemini") for src in two_tier["embed_sources"])
+    assert gemini_calls == []
+    assert qdrant_puts == []
+    assert not (data_dir / "qdrant_stage" / "mat_20261225_081" / "shared_gemini_pending.json").exists()
+
+
+def test_stage04_commit_allowed_matter_forwards_client_name_and_denylist(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    if str(REPO_ROOT / "backend") not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT / "backend"))
+    import db
+    import routes_stage02c_04
+
+    data_dir = tmp_path / "data"
+    db.reset_init_state()
+    monkeypatch.setenv("FLIGHTDECK_DATA_DIR", str(data_dir))
+    monkeypatch.setattr(db, "DATA_DIR", str(data_dir))
+    monkeypatch.setattr(db, "DB_PATH", str(data_dir / "flightdeck.db"))
+    db.init_db()
+
+    mid = "MAT-20261225-082"
+    db.create_matter(
+        mid,
+        entity="SpatialOps",
+        isolated=False,
+        nickname="allow-redact",
+        intake_summary="Client Acme Aerospace project FalconX kerf 0.15mm",
+    )
+
+    orig_update_state = db.update_state
+
+    def fake_update_state(patch: dict[str, Any]) -> dict[str, Any]:
+        st = orig_update_state(patch)
+        st["client_name"] = "Acme Aerospace"
+        st["client_denylist"] = ["FalconX"]
+        return st
+
+    captured: list[dict[str, Any]] = []
+
+    def fake_push_two_tier(manifest: dict[str, Any], docs: list[Any], state: dict[str, Any]) -> dict[str, Any]:
+        captured.append(manifest)
+        return {"mode": "local_staged", "kb_chunks": 1, "pending_shared_chunks": 0, "embed_sources": []}
+
+    monkeypatch.setattr(db, "update_state", fake_update_state)
+    monkeypatch.setattr(routes_stage02c_04.integrations, "sync_drive_catalog", lambda m, p: {"mode": "local_staged"})
+    monkeypatch.setattr(routes_stage02c_04.integrations, "push_qdrant_768d", lambda m, s=None: {"status": "ALLOWED_STAGED"})
+    monkeypatch.setattr(routes_stage02c_04.integrations, "push_two_tier", fake_push_two_tier)
+
+    class _FakeHandler:
+        def __init__(self) -> None:
+            self.status_code: int | None = None
+            self.payload: Any = None
+
+        def _send_json(self, code: int, payload: Any, send_body: bool = True) -> None:
+            self.status_code = code
+            self.payload = payload
+
+    h = _FakeHandler()
+    routes_stage02c_04.handle_post_stage02c_04(h, "/api/stage04/commit", {"matter_id": mid})
+
+    assert h.status_code == 200, f"Unexpected response: {h.payload}"
+    assert len(captured) == 1
+    assert captured[0]["client_name"] == "Acme Aerospace"
+    assert captured[0]["client_denylist"] == ["FalconX"]
 
 
 def test_push_two_tier_allowed_firewall_writes_sanitized_shared_only(
