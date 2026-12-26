@@ -567,21 +567,39 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 sha = hashlib.sha256(af.read()).hexdigest()[:16]
             artifacts.append({"file": fname, "sha256_prefix": sha, "bytes": os.path.getsize(fpath)})
 
-        # Hard Qdrant 768-D [CLIENT-ISOLATED] firewall
-        qdrant_firewall = "BLOCKED" if isolated else "ALLOWED"
-        qdrant_indexed = 0 if isolated else len(artifacts)
+        # Hard Qdrant 768-D fail-closed isolation firewall
+        entity_key = branding.resolve_entity_key(str(state.get("entity", "SpatialOps")))
+        raw_indexing = (
+            body.get("qdrant_768d_indexing")
+            if isinstance(body, dict) and "qdrant_768d_indexing" in body and body.get("qdrant_768d_indexing") is not None
+            else state.get("qdrant_768d_indexing")
+        )
+        if raw_indexing is False or (isinstance(raw_indexing, str) and raw_indexing.strip().lower() == "false"):
+            qdrant_768d_indexing = False
+        elif raw_indexing is True or (isinstance(raw_indexing, str) and raw_indexing.strip().lower() == "true"):
+            qdrant_768d_indexing = True
+        else:
+            qdrant_768d_indexing = not isolated
 
         manifest = {
             "matter_id": mid,
             "revision": rev,
+            "entity": entity_key,
+            "isolated": isolated,
+            "qdrant_768d_indexing": qdrant_768d_indexing,
             "drive_path": drive_path,
             "classification": "CLIENT-ISOLATED" if isolated else "INTERNAL",
             "qdrant_collection": "drive_knowledge_768d",
-            "qdrant_firewall": qdrant_firewall,
-            "qdrant_chunks_indexed": qdrant_indexed,
+            "qdrant_firewall": "ALLOWED",
+            "qdrant_chunks_indexed": 0,
             "artifacts": artifacts,
             "committed_at": db.utc_now(),
         }
+        qdrant_blocked = integrations._is_shared_qdrant_blocked(manifest, state)
+        qdrant_firewall = "BLOCKED" if qdrant_blocked else "ALLOWED"
+        qdrant_indexed = 0 if qdrant_blocked else len(artifacts)
+        manifest["qdrant_firewall"] = qdrant_firewall
+        manifest["qdrant_chunks_indexed"] = qdrant_indexed
         try:
             manifest_path = safe_join(db.DATA_DIR, f"{mid}_catalog_manifest.json")
         except ValueError:
@@ -600,9 +618,9 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             )
 
         # Two-tier Qdrant routing (private vault + sanitized entity KB + optional shared mirror)
-        # Hard isolation: when isolated=True, short-circuit completely with zero Gemini calls or shared Qdrant upserts.
+        # Hard isolation: when Qdrant guard blocks, short-circuit completely with zero Gemini calls or shared Qdrant upserts.
         two_tier_docs: List[Dict[str, str]] = []
-        if not isolated:
+        if not qdrant_blocked:
             if state.get("intake_summary"):
                 two_tier_docs.append({"id": f"{slug}_intake", "text": str(state["intake_summary"])})
             try:
@@ -615,23 +633,41 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 if spec_txt:
                     two_tier_docs.append({"id": f"{slug}_spec_{rev}", "text": spec_txt})
 
+        client_name = str(
+            (body.get("client_name") if isinstance(body, dict) else None)
+            or state.get("client_name")
+            or ""
+        ).strip()
+        body_denylist = body.get("client_denylist") if isinstance(body, dict) and isinstance(body.get("client_denylist"), list) else []
+        state_denylist = state.get("client_denylist") if isinstance(state.get("client_denylist"), list) else []
+        client_denylist = list(
+            dict.fromkeys(
+                str(term).strip()
+                for term in (*state_denylist, *body_denylist)
+                if str(term).strip()
+            )
+        )
+
         with ThreadPoolExecutor(max_workers=3) as pool:
             fut_drive = pool.submit(integrations.sync_drive_catalog, manifest, manifest_path)
-            fut_qdrant = pool.submit(integrations.push_qdrant_768d, manifest)
+            fut_qdrant = pool.submit(integrations.push_qdrant_768d, manifest, state)
             fut_two_tier = None
-            if not isolated and two_tier_docs:
+            if not qdrant_blocked and two_tier_docs:
                 two_tier_manifest = {
                     **manifest,
                     "matter_slug": slug,
-                    "isolated": False,
-                    "entity": branding.resolve_entity_key(str(state.get("entity", "SpatialOps"))),
-                    "qdrant_firewall": "ALLOWED",
+                    "isolated": isolated,
+                    "entity": entity_key,
+                    "qdrant_firewall": qdrant_firewall,
+                    "qdrant_768d_indexing": qdrant_768d_indexing,
+                    "client_name": client_name,
+                    "client_denylist": client_denylist,
                 }
                 fut_two_tier = pool.submit(integrations.push_two_tier, two_tier_manifest, two_tier_docs, state)
 
             drive_result = fut_drive.result()
             qdrant_result = fut_qdrant.result()
-            if isolated:
+            if qdrant_blocked:
                 two_tier_res = {
                     "mode": "blocked_client_isolated",
                     "status": "BLOCKED",

@@ -445,25 +445,51 @@ def _qdrant_put(url: str, api_key: str, collection: str, points: list) -> Dict[s
         raise
 
 
-def push_two_tier(manifest: Dict[str, Any], docs: list, state: Dict[str, Any]) -> Dict[str, Any]:
+def _is_shared_qdrant_blocked(
+    manifest: Dict[str, Any] | None,
+    state: Dict[str, Any] | None = None,
+) -> bool:
+    """Fail-closed Qdrant isolation guard shared by push_two_tier, push_qdrant_768d, and Stage 04."""
+    m = manifest if isinstance(manifest, dict) else {}
+    s = state if isinstance(state, dict) else {}
+
+    for source in (m, s):
+        indexing = source.get("qdrant_768d_indexing")
+        if indexing is False or (isinstance(indexing, str) and indexing.strip().lower() == "false"):
+            return True
+        if source.get("isolated") is True:
+            return True
+        if str(source.get("classification") or "").strip().upper() == "CLIENT-ISOLATED":
+            return True
+        if str(source.get("qdrant_firewall") or "").strip().upper() in {"BLOCKED", "ISOLATED"}:
+            return True
+        raw_entity = source.get("entity")
+        if raw_entity is not None and str(raw_entity).strip():
+            if branding.resolve_entity_key(str(raw_entity)) == "it_whitelabel":
+                return True
+
+    return False
+
+
+def push_two_tier(
+    manifest: Dict[str, Any],
+    docs: list,
+    state: Dict[str, Any] | None = None,
+) -> Dict[str, Any]:
     """
     One embedding model per collection:
-      - Hard isolation: when isolated=True (in manifest or state), classification is
-        CLIENT-ISOLATED, or qdrant_firewall is BLOCKED, short-circuit immediately with
-        zero Gemini API calls and zero Qdrant upserts.
+      - Hard isolation: when _is_shared_qdrant_blocked(manifest, state) triggers
+        (isolated=True, qdrant_768d_indexing=False, classification=CLIENT-ISOLATED,
+        qdrant_firewall in {BLOCKED, ISOLATED}, or entity resolves to it_whitelabel),
+        short-circuit immediately with zero Gemini API calls and zero Qdrant upserts.
       - Tier 1 (private zero-egress NDA vault): full text -> client_<slug>_nomic_768d (local Ollama nomic-embed-text).
         If Ollama fails, chunk is queued in vault_nomic_pending.json (never dummy hashed vectors).
       - Tier 2 (internal KB): white-labeled text -> flightdeck_<entity>_768d (models/gemini-embedding-001 ONLY).
       - Shared Mirror: drive_knowledge_768d ONLY when ALLOWED and not it_whitelabel (models/gemini-embedding-001 ONLY).
         If Gemini fails/unset, sanitized chunks stage in shared_gemini_pending.json for retry.
     """
-    is_isolated = bool(
-        manifest.get("isolated") is True
-        or (isinstance(state, dict) and state.get("isolated") is True)
-        or str(manifest.get("classification") or "").strip().upper() == "CLIENT-ISOLATED"
-        or str(manifest.get("qdrant_firewall") or "").strip().upper() == "BLOCKED"
-    )
-    if is_isolated:
+    state_dict = state if isinstance(state, dict) else {}
+    if _is_shared_qdrant_blocked(manifest, state_dict):
         return {
             "mode": "blocked_client_isolated",
             "status": "BLOCKED",
@@ -480,18 +506,23 @@ def push_two_tier(manifest: Dict[str, Any], docs: list, state: Dict[str, Any]) -
         }
 
     slug = re.sub(r"[^a-z0-9]+", "_", str(manifest.get("matter_slug") or manifest.get("slug") or "matter").lower()).strip("_") or "matter"
-    raw_entity = str(manifest.get("entity") or state.get("entity") or "spatialops").strip()
+    raw_entity = str(manifest.get("entity") or state_dict.get("entity") or "spatialops").strip()
     entity = branding.resolve_entity_key(raw_entity)
     if entity not in {"spatialops", "slcreations", "defiant_fungi", "it_whitelabel"}:
         entity = "spatialops"
-    allow_shared_mirror = manifest.get("qdrant_firewall") == "ALLOWED" and entity != "it_whitelabel"
+    allow_shared_mirror = (
+        str(manifest.get("qdrant_firewall") or "").strip().upper() == "ALLOWED"
+        and entity != "it_whitelabel"
+    )
 
+    raw_denylist = manifest.get("client_denylist")
+    denylist = raw_denylist if isinstance(raw_denylist, list) else []
     client_terms = [
         manifest.get("client_name", ""),
         manifest.get("matter_slug", ""),
         manifest.get("matter_id", ""),
-        *(manifest.get("client_denylist") or []),
-        state.get("nickname", ""),
+        *denylist,
+        state_dict.get("nickname", ""),
     ]
     vault_col = f"client_{slug}_nomic_768d"
     kb_col = f"flightdeck_{entity}_768d"
@@ -649,7 +680,7 @@ def push_two_tier(manifest: Dict[str, Any], docs: list, state: Dict[str, Any]) -
         elif len(upsert_targets) == 1:
             col, pts = upsert_targets[0]
             _qdrant_put(url, key, col, pts)
-        state["two_tier_last_slug"] = slug
+        state_dict["two_tier_last_slug"] = slug
         result["mode"] = "qdrant_pushed"
         _purge = os.environ.get("QDRANT_PURGE_STAGED_ON_PUSH", "1").strip().lower() not in {"0", "false", "no"}
         _ttl = float(os.environ.get("QDRANT_STAGE_TTL_HOURS", "24"))
@@ -662,9 +693,15 @@ def push_two_tier(manifest: Dict[str, Any], docs: list, state: Dict[str, Any]) -
     return result
 
 
-def push_qdrant_768d(manifest: Dict[str, Any]) -> Dict[str, Any]:
-    # Hard [CLIENT-ISOLATED] firewall -- never touch Qdrant when isolated
-    if manifest.get("qdrant_firewall") != "ALLOWED":
+def push_qdrant_768d(
+    manifest: Dict[str, Any],
+    state: Dict[str, Any] | None = None,
+) -> Dict[str, Any]:
+    # Hard fail-closed Qdrant isolation firewall -- never touch Qdrant when blocked
+    if (
+        _is_shared_qdrant_blocked(manifest, state)
+        or str((manifest or {}).get("qdrant_firewall") or "").strip().upper() != "ALLOWED"
+    ):
         return {"status": "BLOCKED", "indexed": 0, "reason": "[CLIENT-ISOLATED] active"}
 
     qdrant_url = os.environ.get("QDRANT_URL", "").strip().rstrip("/")
