@@ -4,18 +4,271 @@
 set -euo pipefail
 
 APP_DIR="${1:-/opt/spatialops-flightdeck}"
+REPO_URL="${FLIGHTDECK_REPO_URL:-https://github.com/el-jefe702/spatialops-flightdeck-.git}"
+HEALTH_TIMEOUT_SECONDS="${HEALTH_TIMEOUT_SECONDS:-90}"
+HEALTH_INTERVAL_SECONDS="${HEALTH_INTERVAL_SECONDS:-2}"
+SERVICE_NAME="spatialops-flightdeck"
+CONTAINER_NAME="spatialops-flightdeck"
+
+log() {
+  printf '[server726-migrate] %s\n' "$*"
+}
+
+err() {
+  printf '[server726-migrate] ERROR: %s\n' "$*" >&2
+}
+
+trim_ws() {
+  local val="$1"
+  val="${val#"${val%%[![:space:]]*}"}"
+  val="${val%"${val##*[![:space:]]}"}"
+  printf '%s' "$val"
+}
+
+# Safely read the last assignment for KEY from a .env file without sourcing it.
+read_env_value() {
+  local env_file="$1"
+  local key="$2"
+  local line=""
+  local raw=""
+  local found=""
+
+  if [[ ! -f "${env_file}" ]]; then
+    return 0
+  fi
+
+  while IFS= read -r line || [[ -n "${line}" ]]; do
+    line="${line%$'\r'}"
+    line="$(trim_ws "${line}")"
+    [[ -z "${line}" || "${line}" == \#* ]] && continue
+    if [[ "${line}" == export[[:space:]]* ]]; then
+      line="$(trim_ws "${line#export}")"
+    fi
+    if [[ "${line}" == "${key}="* ]]; then
+      raw="${line#*=}"
+      raw="$(trim_ws "${raw}")"
+      if [[ "${raw}" == \"*\" && "${raw}" == *\" && ${#raw} -ge 2 ]]; then
+        raw="${raw:1:${#raw}-2}"
+      elif [[ "${raw}" == \'*\' && "${raw}" == *\' && ${#raw} -ge 2 ]]; then
+        raw="${raw:1:${#raw}-2}"
+      fi
+      found="$(trim_ws "${raw}")"
+    fi
+  done < "${env_file}"
+
+  printf '%s' "${found}"
+}
+
+ensure_env() {
+  local env_file="${APP_DIR}/.env"
+  local env_key=""
+  local file_key=""
+
+  env_key="$(trim_ws "${QDRANT_API_KEY:-}")"
+
+  if [[ ! -f "${env_file}" ]]; then
+    if [[ -z "${env_key}" ]]; then
+      err "QDRANT_API_KEY is required for initial .env bootstrap. Export QDRANT_API_KEY before running this script."
+      exit 1
+    fi
+    umask 077
+    {
+      printf 'FLIGHTDECK_PORT=%s\n' "${FLIGHTDECK_PORT:-8726}"
+      printf 'RSI_DAEMON_ENABLED=%s\n' "${RSI_DAEMON_ENABLED:-true}"
+      printf 'RSI_INTERVAL_SECONDS=%s\n' "${RSI_INTERVAL_SECONDS:-7200}"
+      printf 'QDRANT_API_KEY=%s\n' "${env_key}"
+    } > "${env_file}"
+    chmod 600 "${env_file}"
+    log "Created ${env_file} with RSI_INTERVAL_SECONDS=${RSI_INTERVAL_SECONDS:-7200} and configured QDRANT_API_KEY."
+  else
+    file_key="$(read_env_value "${env_file}" "QDRANT_API_KEY")"
+    if [[ -z "${env_key}" && -z "${file_key}" ]]; then
+      err "QDRANT_API_KEY is missing or empty in both the environment and ${env_file}. Refusing to deploy."
+      exit 1
+    fi
+    log "Preserving existing ${env_file} (QDRANT_API_KEY verified)."
+  fi
+
+  if [[ -z "${FLIGHTDECK_PORT:-}" ]]; then
+    local file_port=""
+    file_port="$(read_env_value "${env_file}" "FLIGHTDECK_PORT")"
+    FLIGHTDECK_PORT="${file_port:-8726}"
+  fi
+}
+
+check_health_once() {
+  local url="$1"
+  local body=""
+  if command -v curl >/dev/null 2>&1; then
+    body="$(curl -fsS --max-time 5 "${url}" 2>/dev/null)" || return 1
+  else
+    body="$(python3 -c 'import sys, urllib.request; r = urllib.request.urlopen(sys.argv[1], timeout=5); sys.exit(0 if r.status == 200 else 1) if False else print(r.read().decode("utf-8", "replace"))' "${url}" 2>/dev/null)" || return 1
+  fi
+  [[ "${body}" =~ \"status\"[[:space:]]*:[[:space:]]*\"ok\" ]]
+}
+
+wait_for_health() {
+  local port="$1"
+  local timeout_secs="$2"
+  local interval_secs="$3"
+  local url="http://127.0.0.1:${port}/api/health"
+  local deadline=$(( SECONDS + timeout_secs ))
+
+  log "Waiting for ${url} (timeout=${timeout_secs}s, interval=${interval_secs}s)..."
+  while true; do
+    if check_health_once "${url}"; then
+      log "Readiness check passed: ${url} returned HTTP 200 with status=ok."
+      return 0
+    fi
+    if (( SECONDS >= deadline )); then
+      err "Readiness check timed out after ${timeout_secs}s waiting for ${url}."
+      return 1
+    fi
+    sleep "${interval_secs}"
+  done
+}
+
+backup_sqlite() {
+  local timestamp="$1"
+  local db_path="${APP_DIR}/data/flightdeck.db"
+  local backup_root="${BACKUP_ROOT:-${APP_DIR}/data/backups}"
+
+  if [[ ! -f "${db_path}" ]]; then
+    log "No existing ${db_path} found; skipping pre-deploy SQLite backup."
+    return 0
+  fi
+
+  DB_BACKUP_DIR="${backup_root}/pre-deploy-${timestamp}"
+  mkdir -p "${DB_BACKUP_DIR}"
+  cp -p "${db_path}" "${DB_BACKUP_DIR}/flightdeck.db"
+  if [[ -f "${db_path}-wal" ]]; then
+    cp -p "${db_path}-wal" "${DB_BACKUP_DIR}/flightdeck.db-wal"
+  fi
+  if [[ -f "${db_path}-shm" ]]; then
+    cp -p "${db_path}-shm" "${DB_BACKUP_DIR}/flightdeck.db-shm"
+  fi
+  log "Backed up SQLite database to ${DB_BACKUP_DIR}."
+}
+
+restore_sqlite_backup() {
+  local db_path="${APP_DIR}/data/flightdeck.db"
+  if [[ -z "${DB_BACKUP_DIR:-}" || ! -f "${DB_BACKUP_DIR}/flightdeck.db" ]]; then
+    return 0
+  fi
+
+  log "Restoring SQLite database from ${DB_BACKUP_DIR}..."
+  mkdir -p "${APP_DIR}/data"
+  cp -p "${DB_BACKUP_DIR}/flightdeck.db" "${db_path}"
+  if [[ -f "${DB_BACKUP_DIR}/flightdeck.db-wal" ]]; then
+    cp -p "${DB_BACKUP_DIR}/flightdeck.db-wal" "${db_path}-wal"
+  else
+    rm -f "${db_path}-wal"
+  fi
+  if [[ -f "${DB_BACKUP_DIR}/flightdeck.db-shm" ]]; then
+    cp -p "${DB_BACKUP_DIR}/flightdeck.db-shm" "${db_path}-shm"
+  else
+    rm -f "${db_path}-shm"
+  fi
+}
+
+record_previous_image() {
+  local timestamp="$1"
+  PREV_IMAGE_ID="$(docker inspect --format='{{.Image}}' "${CONTAINER_NAME}" 2>/dev/null || true)"
+  SERVICE_IMAGE="$(docker inspect --format='{{.Config.Image}}' "${CONTAINER_NAME}" 2>/dev/null || true)"
+
+  if [[ -z "${PREV_IMAGE_ID}" ]]; then
+    PREV_IMAGE_ID="$(docker compose images -q "${SERVICE_NAME}" 2>/dev/null | head -n 1 || true)"
+  fi
+  if [[ -n "${PREV_IMAGE_ID}" && -z "${SERVICE_IMAGE}" ]]; then
+    SERVICE_IMAGE="$(docker inspect --format='{{index .RepoTags 0}}' "${PREV_IMAGE_ID}" 2>/dev/null || true)"
+  fi
+
+  if [[ -n "${PREV_IMAGE_ID}" ]]; then
+    ROLLBACK_IMAGE_TAG="${SERVICE_NAME}:rollback-${timestamp}"
+    if docker tag "${PREV_IMAGE_ID}" "${ROLLBACK_IMAGE_TAG}" 2>/dev/null; then
+      log "Tagged previous container image ${PREV_IMAGE_ID} as ${ROLLBACK_IMAGE_TAG}."
+    else
+      ROLLBACK_IMAGE_TAG=""
+    fi
+  fi
+}
+
+rollback() {
+  local reason="$1"
+  err "Deployment failed (${reason}); initiating automatic rollback..."
+
+  docker compose stop "${SERVICE_NAME}" >/dev/null 2>&1 || true
+
+  restore_sqlite_backup
+
+  if [[ -n "${PREV_COMMIT:-}" ]]; then
+    local current_commit=""
+    current_commit="$(git -C "${APP_DIR}" rev-parse HEAD 2>/dev/null || true)"
+    if [[ "${current_commit}" != "${PREV_COMMIT}" ]]; then
+      log "Restoring Git revision ${PREV_COMMIT}..."
+      git -C "${APP_DIR}" reset --hard "${PREV_COMMIT}" || true
+    fi
+  fi
+
+  if [[ -n "${ROLLBACK_IMAGE_TAG:-}" && -n "${SERVICE_IMAGE:-}" ]]; then
+    log "Restoring previous container image ${ROLLBACK_IMAGE_TAG} -> ${SERVICE_IMAGE}..."
+    docker tag "${ROLLBACK_IMAGE_TAG}" "${SERVICE_IMAGE}" || true
+    docker compose up -d --no-build "${SERVICE_NAME}" || true
+  elif [[ -n "${PREV_COMMIT:-}" ]]; then
+    log "Rebuilding previous revision ${PREV_COMMIT}..."
+    docker compose up -d --build "${SERVICE_NAME}" || true
+  else
+    log "No previous Git commit or container image recorded; leaving failed container stopped."
+  fi
+
+  if [[ -n "${ROLLBACK_IMAGE_TAG:-}" || -n "${PREV_COMMIT:-}" ]]; then
+    wait_for_health "${FLIGHTDECK_PORT}" "${HEALTH_TIMEOUT_SECONDS}" "${HEALTH_INTERVAL_SECONDS}" || true
+  fi
+
+  err "Rollback finished. Exiting non-zero."
+  exit 1
+}
+
+TIMESTAMP="$(date -u +%Y%m%dT%H%M%SZ)"
+PREV_COMMIT=""
+PREV_IMAGE_ID=""
+SERVICE_IMAGE=""
+ROLLBACK_IMAGE_TAG=""
+DB_BACKUP_DIR=""
 
 if [[ ! -d "${APP_DIR}/.git" ]]; then
-  git clone https://github.com/el-jefe702/spatialops-flightdeck.git "${APP_DIR}"
+  log "Cloning ${REPO_URL} into ${APP_DIR}..."
+  git clone "${REPO_URL}" "${APP_DIR}"
+  cd "${APP_DIR}"
+  ensure_env
 else
+  cd "${APP_DIR}"
+  ensure_env
+  PREV_COMMIT="$(git -C "${APP_DIR}" rev-parse HEAD)"
+  log "Recorded previous Git commit: ${PREV_COMMIT}"
+  record_previous_image "${TIMESTAMP}"
+  backup_sqlite "${TIMESTAMP}"
+  log "Pulling latest changes..."
   git -C "${APP_DIR}" pull --ff-only
 fi
 
-cd "${APP_DIR}"
-if [[ ! -f .env ]]; then
-  printf 'FLIGHTDECK_PORT=8726\nRSI_DAEMON_ENABLED=true\nRSI_INTERVAL_SECONDS=120\n' > .env
+# On fresh clone, still back up any pre-existing data/flightdeck.db if present
+if [[ -z "${DB_BACKUP_DIR}" ]]; then
+  backup_sqlite "${TIMESTAMP}"
 fi
 
 # Start only the spatialops-flightdeck service (uses server726's existing cloudflared tunnel)
-docker compose up -d --build spatialops-flightdeck
-./scripts/smoke_test.py
+if ! docker compose up -d --build "${SERVICE_NAME}"; then
+  rollback "docker compose up failed"
+fi
+
+if ! wait_for_health "${FLIGHTDECK_PORT}" "${HEALTH_TIMEOUT_SECONDS}" "${HEALTH_INTERVAL_SECONDS}"; then
+  rollback "readiness check failed"
+fi
+
+if ! ./scripts/smoke_test.py; then
+  rollback "smoke_test.py failed"
+fi
+
+log "Deployment succeeded and passed smoke_test.py."
+
