@@ -41,12 +41,15 @@
   <header class="w-full max-w-5xl mx-auto flex flex-wrap items-center justify-between gap-3 pb-3 fd-hairline-b font-mono text-[11px] text-[#CBD5E1]">
     <div class="flex items-center gap-2.5">
       <span class="fd-live-dot bg-[#22C55E]" aria-hidden="true"></span>
-      <span class="font-display font-semibold tracking-wider text-[#F8FAFC]">726 OPERATIONS HUB</span>
+      <span data-brand-slot="header-hub" class="font-display font-semibold tracking-wider text-[#F8FAFC]">726 OPERATIONS HUB</span>
       <span class="text-[#334155]">/</span>
-      <span class="font-display font-semibold tracking-wider text-[#00F2FF]">SPATIALOPS, LLC</span>
+      <span data-brand-slot="header-org" class="font-display font-semibold tracking-wider text-[#00F2FF]">SPATIALOPS, LLC</span>
     </div>
     <div class="flex flex-wrap items-center gap-3">
       <span id="health-pill" class="tabular-nums px-2 py-0.5 rounded fd-hairline-border bg-[#0F172A] text-[#CBD5E1]">PROBING /API/HEALTH…</span>
+      <a href="/branding.html" class="fd-btn px-2.5 py-0.5 rounded bg-[#0F172A] fd-hairline-border text-[#CBD5E1] hover:border-[#00F2FF] hover:text-[#F8FAFC]" title="White-Label Branding Onboarding & Visual Asset Studio">
+        Brand Studio
+      </a>
       <a href="/api/esp32/hud" target="_blank" rel="noopener" class="fd-btn px-2.5 py-0.5 rounded bg-[#0F172A] fd-hairline-border text-[#7DD3FC] hover:border-[#00F2FF] hover:text-[#F8FAFC]" title="Compact JSON telemetry feed for ESP32-P4 LVGL HUD">
         ESP32-P4 HUD JSON
       </a>
@@ -56,8 +59,9 @@
   <!-- Center Hero & Dual Command Deck -->
   <main id="main-content" tabindex="-1" class="w-full max-w-5xl mx-auto my-auto py-8 flex flex-col items-center gap-8">
     <!-- Flat Precision Geometric Compass Bezel & Wordmark -->
-    <section aria-label="SpatialOps Flightdeck Identity" class="fd-reveal-hero flex flex-col items-center text-center gap-3">
-      <div class="fd-hero-bezel relative">
+    <section data-brand-slot="hero-section" aria-label="SpatialOps Flightdeck Identity" class="fd-reveal-hero flex flex-col items-center text-center gap-3 w-full py-4 rounded-lg" data-brand-backdrop-host="true">
+      <div data-brand-slot="hero-backdrop" class="w-full flex flex-col items-center text-center gap-3 py-3 rounded-lg">
+      <div data-brand-slot="hero-emblem" class="fd-hero-bezel relative">
         <svg aria-label="SpatialOps Geometric Compass" class="fd-hero-compass" fill="none" viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg">
           <circle cx="32" cy="32" r="28" stroke="#1E293B" stroke-dasharray="3 3" stroke-width="1"></circle>
           <circle cx="32" cy="32" r="20" stroke="#334155" stroke-width="1"></circle>
@@ -73,16 +77,17 @@
         </svg>
       </div>
 
-      <h1 class="fd-hero-title">SpatialOps</h1>
+      <h1 data-brand-slot="hero-title" class="fd-hero-title">SpatialOps</h1>
       <div class="flex items-center gap-3">
         <span aria-hidden="true" class="fd-hero-divider"></span>
-        <span class="font-display text-xs sm:text-sm font-semibold tracking-[0.3em] text-[#00F2FF] uppercase">FLIGHTDECK</span>
+        <span data-brand-slot="hero-workspace" class="font-display text-xs sm:text-sm font-semibold tracking-[0.3em] text-[#00F2FF] uppercase">FLIGHTDECK</span>
         <span aria-hidden="true" class="fd-hero-divider"></span>
       </div>
 
-      <p class="font-mono text-xs uppercase tracking-[0.18em] text-[#CBD5E1]">
+      <p data-brand-slot="hero-tagline" class="font-mono text-xs uppercase tracking-[0.18em] text-[#CBD5E1]">
         Deterministic 6-Stage Pipeline · Typst 0.15.1 · SQLite WAL · Local Ollama Callsigns
       </p>
+      </div>
     </section>
 
     <!-- Dismissible First-Run Getting Started Checklist -->
@@ -319,6 +324,7 @@
       <button type="button" id="onboarding-restore-btn" hidden class="text-[#7DD3FC] hover:text-[#00F2FF] underline underline-offset-4 cursor-pointer">
         Show Setup Checklist
       </button>
+      <span data-brand-slot="footer-brand" hidden class="text-[#94A3B8]"></span>
     </div>
     <div class="flex items-center gap-3 text-[11px] text-[#94A3B8]">
       <span class="inline-flex items-center gap-1.5">
@@ -334,6 +340,7 @@
   </footer>
 
   <script src="/assets/flightdeck-core.js?v=2"></script>
+  <script src="/assets/flightdeck-branding.js?v=1"></script>
   <script>
     (function () {
       'use strict';

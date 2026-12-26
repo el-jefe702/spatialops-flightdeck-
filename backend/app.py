@@ -28,6 +28,7 @@ sys.path.insert(0, os.path.join(PROJECT_DIR, "scripts"))
 import db  # noqa: E402
 import integrations  # noqa: E402
 import ollama_helpers  # noqa: E402
+from whitelabel import routes as routes_branding  # noqa: E402
 import routes_get  # noqa: E402
 import routes_stage01  # noqa: E402
 import routes_stage02  # noqa: E402
@@ -435,6 +436,8 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
             self._send_json(status_code, result)
             return
 
+        if routes_branding.handle_post_branding(self, path, body):
+            return
         if routes_stage01.handle_post_stage01(self, path, body) is not False:
             return
         if routes_stage02.handle_post_stage02(self, path, body) is not False:
