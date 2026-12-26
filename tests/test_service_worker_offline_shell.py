@@ -145,8 +145,14 @@ def test_sw_registered_in_index_html_and_flightdeck_core_js() -> None:
         assert res.returncode == 0, f"flightdeck-core.js syntax check failed: {res.stderr or res.stdout}"
 
 
+def _read_expanded_nginx_conf() -> str:
+    nginx_raw = NGINX_PATH.read_text(encoding="utf-8")
+    sec_snippet = (REPO_ROOT / "nginx-security-headers.conf").read_text(encoding="utf-8")
+    return nginx_raw.replace("include /etc/nginx/snippets/security-headers.conf;", sec_snippet)
+
+
 def test_nginx_html_etag_revalidation_sw_location_and_api_no_store() -> None:
-    nginx = NGINX_PATH.read_text(encoding="utf-8")
+    nginx = _read_expanded_nginx_conf()
     required_sec_headers = (
         "X-Content-Type-Options",
         "Referrer-Policy",
@@ -209,7 +215,7 @@ def test_playwright_offline_cockpit_reload_and_all_9_stage_navigations(
     monkeypatch.delenv("CF_ACCESS_AUD", raising=False)
     db.init_db()
 
-    nginx = NGINX_PATH.read_text(encoding="utf-8")
+    nginx = _read_expanded_nginx_conf()
     html_csp = _extract_csp_for_location(nginx, r"location\s+=\s+/\s*\{([^}]*)\}")
     sw_csp = _extract_csp_for_location(nginx, r"location\s+=\s+/sw\.js\s*\{([^}]*)\}")
 
