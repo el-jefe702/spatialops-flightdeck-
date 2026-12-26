@@ -324,8 +324,8 @@ def test_stage03m2_and_stage04_abort_on_backend_and_network_failure() -> None:
     };
   }
 
-  const s03_500 = await runStage('/stage_03_rev_invoicer_mode_1_mode_2/code.html', 'Stage Draft & Advance to 04', '500');
-  const s03_net = await runStage('/stage_03_rev_invoicer_mode_1_mode_2/code.html', 'Stage Draft & Advance to 04', 'net');
+  const s03_500 = await runStage('/stage_03_rev_invoicer_mode_1_mode_2/code.html', 'Preview & Stage Invoice', '500');
+  const s03_net = await runStage('/stage_03_rev_invoicer_mode_1_mode_2/code.html', 'Preview & Stage Invoice', 'net');
   const s04_500 = await runStage('/stage_04_drive_catalog_architect/code.html', 'Commit Catalog & Advance to 05', '500');
   const s04_net = await runStage('/stage_04_drive_catalog_architect/code.html', 'Commit Catalog & Advance to 05', 'net');
 
@@ -463,10 +463,13 @@ def test_stage02_disallowed_extension_and_files_retry() -> None:
   const saveTone = doc.getElementById('flightdeck-toast').dataset.tone;
   const saveReenabled = !saveBtn.disabled;
 
-  // Test New File 400 disallowed_file_extension
-  win.prompt = () => 'malware.exe';
+  // Test New File 400 disallowed_file_extension (via themed #fd-new-file-modal)
   const newBtn = doc.getElementById('fd-s02-new-file');
   newBtn.click();
+  const newFileInput = doc.getElementById('fd-new-file-modal-input');
+  newFileInput.value = 'malware.exe';
+  const newFileModal = doc.getElementById('fd-new-file-modal');
+  newFileModal.querySelector('.fd-modal-confirm').click();
   await new Promise(r => setTimeout(r, 20));
   const newToast = doc.getElementById('flightdeck-toast').textContent;
   const newReenabled = !newBtn.disabled;

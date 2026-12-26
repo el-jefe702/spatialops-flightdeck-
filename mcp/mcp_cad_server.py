@@ -1,6 +1,7 @@
 import json
 import os
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Optional
@@ -79,6 +80,14 @@ def set_colab_url(url: str) -> dict:
     return {"status": "updated", "colab_url": cleaned}
 
 
+def _url_origin(url: str) -> tuple[str, str, int]:
+    parsed = urllib.parse.urlsplit(url)
+    scheme = (parsed.scheme or "").lower()
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    port = parsed.port if parsed.port is not None else (443 if scheme == "https" else 80)
+    return (scheme, host, port)
+
+
 @mcp.tool()
 def sync_colab_url(
     get_url: Optional[str] = None,
@@ -86,7 +95,9 @@ def sync_colab_url(
     timeout: float = 10.0,
 ) -> dict:
     """Fetch the latest stored Colab trycloudflare.com URL from n8n and sync in-process."""
-    endpoint = (get_url or _resolve_n8n_get_url()).strip().rstrip("/")
+    configured_endpoint = _resolve_n8n_get_url()
+    caller_get_url = (get_url or "").strip().rstrip("/")
+    endpoint = caller_get_url or configured_endpoint
     auth_token = (token if token is not None else os.getenv("FLIGHTDECK_N8N_WEBHOOK_TOKEN", "")).strip()
 
     if not endpoint:
@@ -96,6 +107,10 @@ def sync_colab_url(
 
     try:
         validated_endpoint = cad_client.validate_n8n_url(endpoint)
+        if caller_get_url and configured_endpoint:
+            validated_configured = cad_client.validate_n8n_url(configured_endpoint)
+            if _url_origin(validated_endpoint) != _url_origin(validated_configured):
+                raise ValueError("Caller-supplied get_url origin does not match configured n8n endpoint")
     except ValueError as exc:
         return {
             "status": "error",
@@ -164,12 +179,16 @@ def cad_generate(
     max_tokens: int = 2048,
     temperature: float = 0.25,
     system_prompt: Optional[str] = None,
+    matter_id: Optional[str] = None,
+    isolated: Optional[bool] = None,
 ) -> dict:
-    """Generate CAD code via Colab multi-model worker with automatic Ollama fallback."""
-    kwargs = {
+    """Generate CAD code via Colab/Gemini (verified INTERNAL matters only) or local Ollama."""
+    kwargs: dict = {
         "model_alias": model_alias,
         "max_tokens": max_tokens,
         "temperature": temperature,
+        "matter_id": matter_id,
+        "isolated": isolated,
     }
     if system_prompt:
         kwargs["system_prompt"] = system_prompt
