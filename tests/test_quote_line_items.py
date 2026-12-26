@@ -323,6 +323,7 @@ def test_stage03m2_invoice_typst_sanitization_and_gmail_draft(
     db.update_state(
         "internal",
         {"matter_id": mid, "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS"}},
+        allow_quote_approval=True,
     )
     db.save_quote_bundle(
         "internal",
@@ -455,6 +456,7 @@ def test_stage03m2_invoice_backward_compatibility_legacy_breakdown(
             },
             "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS"},
         },
+        allow_quote_approval=True,
     )
     assert db.list_quote_line_items("internal", mid) == []
 

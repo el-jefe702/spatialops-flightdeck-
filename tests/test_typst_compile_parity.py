@@ -162,7 +162,11 @@ def test_stage02c_and_stage03m2_end_to_end_compile_all_entities(
         nickname=f"E2E {entity_label}",
         intake_summary=f"End-to-end Typst compile verification for {entity_label}.",
     )
-    db.update_state("internal", {"matter_id": mid, "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED"}})
+    db.update_state(
+        "internal",
+        {"matter_id": mid, "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED"}},
+        allow_quote_approval=True,
+    )
     mdir = data_dir / "tenants" / "internal" / mid
     mdir.mkdir(parents=True, exist_ok=True)
     (mdir / f"{mid}_Spec_v1.1.md").write_text(verify_typst_parity.SAMPLE_SPEC_MD, encoding="utf-8")
@@ -244,7 +248,7 @@ def test_routes_return_500_with_exact_stderr_and_exit_code_on_compile_failure(
     _init_isolated_db(monkeypatch, tmp_path)
     mid = "MAT-20261225-202"
     db.create_matter("internal", mid, entity="SpatialOps", nickname="Broken Compile Test")
-    db.update_state("internal", {"matter_id": mid, "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS"}})
+    db.update_state("internal", {"matter_id": mid, "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS"}}, allow_quote_approval=True)
 
     expected_stderr = "error: unclosed delimiter at line 42\n"
 
@@ -271,7 +275,7 @@ def test_routes_return_500_with_explicit_version_error_on_mismatch(
     _init_isolated_db(monkeypatch, tmp_path)
     mid = "MAT-20261225-203"
     db.create_matter("internal", mid, entity="SpatialOps", nickname="Version Drift Test")
-    db.update_state("internal", {"matter_id": mid, "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS"}})
+    db.update_state("internal", {"matter_id": mid, "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS"}}, allow_quote_approval=True)
 
     def fake_run(cmd: list[str], *a: Any, **kw: Any) -> subprocess.CompletedProcess[str]:
         return subprocess.CompletedProcess(cmd, 0, stdout="typst 0.13.1 (old)\n", stderr="")

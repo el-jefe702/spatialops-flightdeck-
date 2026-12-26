@@ -16,6 +16,7 @@ import cad_router
 import db
 import doc_helpers
 import integrations
+import job_runner
 import stage_guards
 import typst_runner
 from doc_helpers import (
@@ -260,285 +261,318 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             return True
         disc = parse_discovery(state)
         questions = disc.get("questions") or []
-
-        # Read produced Spec & BOM from matter workspace if present (exact rev first, else highest rev)
-        spec_text = ""
-        spec_cand = resolve_matter_artifact(mdir, slug, "Spec", ".md", rev=rev)
-        if spec_cand and os.path.isfile(spec_cand):
-            with open(spec_cand, "r", encoding="utf-8", errors="replace") as sf:
-                spec_text = strip_forbidden_markers(sf.read()).strip()
-                if white_label:
-                    spec_text = branding.scrub_parent_brands(spec_text).strip()
-
-        bom_lines = ""
-        bom_cand = resolve_matter_artifact(mdir, slug, "BOM_Pricing", ".csv", rev=rev)
-        if bom_cand and os.path.isfile(bom_cand):
-            with open(bom_cand, "r", encoding="utf-8", errors="replace") as bf:
-                bom_lines = strip_forbidden_markers(bf.read()).strip()
-                if white_label:
-                    bom_lines = branding.scrub_parent_brands(bom_lines).strip()
-
-        # Check for latest schematic SVG (exact rev first, else highest rev)
-        svg_rel_typst = ""
-        svg_name_found = ""
-        svg_cand = resolve_matter_artifact(mdir, slug, "LaserLayout", ".svg", rev=rev)
-        if svg_cand and os.path.isfile(svg_cand):
-            svg_name_found = os.path.basename(svg_cand)
-            if branding.is_within_typst_root(typ_path) and branding.is_within_typst_root(svg_cand):
-                svg_rel_typst = branding.typst_asset_path(svg_cand)
-            else:
-                svg_rel_typst = f"/assets/{svg_name_found}"
-
-        kpi_block = (
-            "#kpi_grid((\n"
-            f'  (label: "FULL CUSTOM VALUE", value: "${full_val:,.2f}", note: "Baseline scope valuation"),\n'
-            f'  (label: "TIER / CREDIT", value: "-${credit_val:,.2f}", note: {typst_str(tier)}),\n'
-            f'  (label: "NET LOCKED QUOTE", value: "${quote_val:,.2f}", note: "Commercial parity locked"),\n'
-            f'  (label: "QA & FIREWALL", value: "PASS", note: {typst_str(classification)}),\n'
-            "))\n"
-        )
-
-        qa_block = '#section_bar("01", "Project Scope & Locked Discovery Specifications")\n'
-        if clean_brief:
-            qa_block += f'#callout_box("SCOPE BRIEF", {typst_str(clean_brief)})\n#v(4pt)\n'
-        if questions:
-            q_rows = ",\n    ".join(
-                f"({typst_str(q.get('id', 'SPEC'))}, "
-                f"{typst_str(branding.scrub_parent_brands(strip_forbidden_markers(q.get('question', ''))) if white_label else strip_forbidden_markers(q.get('question', '')))}, "
-                f"{typst_str(branding.scrub_parent_brands(strip_forbidden_markers(q.get('answer', ''))) if white_label else strip_forbidden_markers(q.get('answer', '')))},)"
-                for q in questions
-            )
-            qa_block += (
-                "#brand_table(\n"
-                "  columns: (68pt, 1fr, 1.2fr),\n"
-                "  headers: (\"SPEC ID\", \"SPECIFICATION QUESTION\", \"LOCKED ENGINEERING ANSWER\"),\n"
-                f"  rows: (\n    {q_rows},\n  ),\n"
-                ")\n"
-            )
-        elif not clean_brief:
-            qa_block += f"{typst_escape(display_nick or mid)}\n"
-
-        spec_block = ""
-        if spec_text:
-            spec_block = (
-                '\n#section_bar("02", "Build Specification & Assembly SOP")\n'
-                f"{md_to_typst(spec_text, drop_h1=True)}\n"
-            )
-
-        bom_block = '\n#section_bar("03", "Commercial Value & Bill of Materials")\n'
-        bom_table_markup = csv_bom_to_typst_table(bom_lines)
-        if bom_table_markup:
-            bom_block += bom_table_markup
-        else:
-            fallback_rows = [
-                f'("Full Custom Value", "Subtotal", "-", "-", "${full_val:,.2f}",)',
-            ]
-            if credit_val > 0:
-                fallback_rows.append(f'({typst_str(f"Courtesy / Tier Credit ({tier})")}, "Credit", "-", "-", "-${credit_val:,.2f}",)')
-            fallback_rows.append(f'("Net Locked Quote Total", "TOTAL", "-", "-", "${quote_val:,.2f}",)')
-            bom_block += (
-                "#brand_table(\n"
-                "  columns: (1fr, 74pt, 56pt, 68pt, 74pt),\n"
-                "  aligns: (left, left, right, right, right),\n"
-                "  headers: (\"Line Item\", \"Category\", \"Qty/Hrs\", \"Unit Rate ($)\", \"Line Total ($)\"),\n"
-                f"  total_row_idx: {len(fallback_rows) - 1},\n"
-                "  rows: (\n    " + ",\n    ".join(fallback_rows) + ",\n  ),\n"
-                ")\n"
-            )
-
-        if svg_rel_typst:
-            bom_block += (
-                "\n#v(8pt)\n"
-                "#block(width: 100%, fill: brand_bg, radius: 5pt, inset: 8pt, stroke: 0.75pt + brand_rule, breakable: false)[\n"
-                f'  #text(font: mono_stack, size: 6.8pt, weight: "bold", fill: brand_rule)[SCHEMATIC PREVIEW · {typst_escape(svg_name_found)}]\n'
-                "  #v(4pt)\n"
-                f'  #image({typst_str(svg_rel_typst)}, width: 100%, fit: "contain")\n'
-                "]\n"
-            )
-
+        is_async = bool(body.get("async", False))
         build_log_name = f"{slug}_Deliverable_{rev}_build_log.json"
-        self_generated_names = {
-            os.path.basename(typ_path),
-            os.path.basename(pdf_path),
-            os.path.basename(meta_path),
-            build_log_name,
-        }
-        cur_files = [
-            fi for fi in list_matter_files(tenant_id, mid)
-            if fi.get("name") not in self_generated_names
-        ]
-        manifest_block = '\n#section_bar("04", "Produced Project Files & CAD Artifacts")\n'
-        if cur_files:
-            f_rows = ",\n    ".join(
-                f"({typst_str(fi['name'])}, {typst_str(fi['scope'].upper())}, {typst_str(format(fi['bytes'], ',') + ' B')},)"
-                for fi in cur_files
-            )
-            manifest_block += (
-                "#brand_table(\n"
-                "  columns: (1fr, 80pt, 72pt),\n"
-                "  aligns: (left, center, right),\n"
-                "  headers: (\"ARTIFACT FILENAME\", \"SCOPE\", \"SIZE\"),\n"
-                f"  rows: (\n    {f_rows},\n  ),\n"
-                ")\n"
-            )
-        else:
-            manifest_block += "#callout_box(\"ARTIFACTS\", \"No additional workspace files attached yet.\")\n"
-
-        theme_import = branding.typst_template_import_path()
-        ts_override = body.get("creation_timestamp")
-        if ts_override is None or (isinstance(ts_override, str) and not ts_override.strip()):
-            ts_override = body.get("build_timestamp")
-        build_ts_iso, build_ts_epoch = branding.resolve_build_timestamp(
-            state.get("created_at"), override=ts_override
-        )
-        typ_source = (
-            f'#import "{theme_import}": *\n'
-            f'#show: brand_page_setup.with(doc_code: {typst_str(f"{mid} DELIVERABLE")}, classification: {typst_str(classification)}, rev: {typst_str(rev)})\n\n'
-            f'#doc_masthead(\n'
-            f'  "STAGE 02C · DELIVERABLE PACKAGE",\n'
-            f'  {typst_str(display_nick or mid)},\n'
-            f'  subtitle: {typst_str(f"Matter {mid}")},\n'
-            f'  matter_id: {typst_str(mid)},\n'
-            f'  rev: {typst_str(rev)},\n'
-            f'  classification: {typst_str(classification)},\n'
-            f'  timestamp: {typst_str(build_ts_iso)},\n'
-            f')\n\n'
-            f'{kpi_block}\n{qa_block}\n{spec_block}\n{bom_block}\n{manifest_block}\n'
-        )
-        # Pre-compile QA scan (runs BEFORE writing typ_path to disk)
-        qa_issues = []
-        for marker in ("TODO", "PLACEHOLDER", "/content/drive/"):
-            if marker in typ_source:
-                qa_issues.append(f"Detected forbidden marker: {marker}")
-
-        waiver_flags: List[str] = []
-        if bool(body.get("waive_cad_check", False)):
-            waiver_flags.append("waive_cad_check=true")
-        if body.get("cad_required") is False:
-            waiver_flags.append("cad_required=false")
-        if bool(body.get("waive_reference_photo", False)):
-            waiver_flags.append("waive_reference_photo=true")
-        if body.get("reference_photo_required") is False:
-            waiver_flags.append("reference_photo_required=false")
-
-        # Hard CAD template mismatch gate (bypassed when waive_cad_check=true or cad_required=false)
-        waive_cad = bool(body.get("waive_cad_check", False)) or (body.get("cad_required") is False)
-        non_box_ctx = f"{brief} {nick}".lower()
-        is_non_box = any(k in non_box_ctx for k in ("mustang", "balsa", "aircraft", "glider", "flyer", "tree", "jewelry", "p35", "p-35"))
-        locked_arch = str(state.get("cad_archetype") or disc.get("cad_archetype") or "").strip().lower()
-        if not waive_cad and locked_arch != "none" and os.path.isdir(mdir):
-            scads = [f for f in os.listdir(mdir) if f.lower().endswith(".scad")]
-            if scads:
-                registry = cad_router.load_registry().get("archetypes", {})
-                active_entity = str(brand.get("entity") or "").strip().lower()
-                has_valid_cad = False
-                found_arches: List[str] = []
-                for sf_name in scads:
-                    try:
-                        sf_path = safe_join(mdir, sf_name)
-                    except ValueError:
-                        continue
-                    if not os.path.isfile(sf_path):
-                        continue
-                    with open(sf_path, "r", encoding="utf-8", errors="replace") as sf:
-                        parsed_arch = cad_router.parse_scad_archetype(sf.read(16384))
-                    if not parsed_arch:
-                        found_arches.append(f"{sf_name}:<missing>")
-                        continue
-                    found_arches.append(f"{sf_name}:{parsed_arch}")
-                    meta = registry.get(parsed_arch)
-                    if not meta:
-                        continue
-                    allowed_tags = [str(t).strip().lower() for t in meta.get("entity_tags", [])]
-                    if active_entity not in allowed_tags:
-                        continue
-                    if locked_arch and parsed_arch != locked_arch:
-                        continue
-                    if is_non_box and parsed_arch == "enclosure_box":
-                        continue
-                    has_valid_cad = True
-                    break
-                if not has_valid_cad:
-                    detail_parts = []
-                    if is_non_box:
-                        detail_parts.append("non-box project")
-                    if locked_arch:
-                        detail_parts.append(f"expected archetype '{locked_arch}'")
-                    detail_parts.append(f"entity='{active_entity}'")
-                    if found_arches:
-                        detail_parts.append(f"found={', '.join(found_arches)}")
-                    qa_issues.append(
-                        f"CAD_TEMPLATE_MISMATCH: no valid matching .scad archetype ({'; '.join(detail_parts)}; "
-                        "pass waive_cad_check=true to override)"
-                    )
-
-        # Reference-photo gate: enforce when explicitly required or on revision round 2+ (unless waived)
-        waive_ref = bool(body.get("waive_reference_photo", False)) or (body.get("reference_photo_required") is False)
-        explicit_ref_req = bool(body.get("require_reference_photo", False)) or (body.get("reference_photo_required") is True)
-        rev_match = re.match(r"^v?(\d+)\.(\d+)$", str(rev or "").strip(), flags=re.IGNORECASE)
-        is_revised_round = bool(
-            (rev_match and (int(rev_match.group(1)) > 1 or int(rev_match.group(2)) > 1))
-            or str((state.get("gates") or {}).get("02") or "").startswith("REVISED_")
-        )
-        if (explicit_ref_req or is_revised_round) and not waive_ref:
-            ref_exts = (".png", ".jpg", ".jpeg", ".webp")
-            valid_refs = []
-            for f in cur_files:
-                fname = str(f.get("name", ""))
-                fext = os.path.splitext(fname)[1].lower()
-                if fext not in ref_exts or int(f.get("bytes", 0) or 0) <= 0:
-                    continue
-                base_dir = mdir if f.get("scope") == "workspace" else db.DATA_DIR
-                try:
-                    fpath = safe_join(base_dir, fname)
-                except ValueError:
-                    continue
-                if os.path.isfile(fpath) and _has_valid_image_magic(fpath, fext):
-                    valid_refs.append(f)
-            if not valid_refs:
-                qa_issues.append(
-                    "REFERENCE_PHOTO_REQUIRED: at least one valid non-empty reference photo (.png/.jpg/.jpeg/.webp) "
-                    "must be attached before Stage 02c compile (pass waive_reference_photo=true to override)"
-                )
-
-        if waiver_flags:
-            with STATE_LOCK:
-                state = db.update_state(
-                    tenant_id,
-                    {
-                        "matter_id": mid,
-                        "event": f"Stage 02c QA waiver applied: {', '.join(waiver_flags)}",
-                    },
-                )
-
-        if qa_issues:
-            with STATE_LOCK:
-                state = db.update_state(
-                    tenant_id,
-                    {
-                        "matter_id": mid,
-                        "gates": {"02c": "HOLD"},
-                        "event": f"Stage 02c HOLD ({len(qa_issues)} QA issue(s)): {'; '.join(qa_issues)}"[:240],
-                    },
-                )
-            self._send_json(422, {"status": "HOLD", "exit_code": 1, "issues": qa_issues, "state": state})
-            return True
-
-        with open(typ_path, "w", encoding="utf-8") as f:
-            f.write(typ_source)
-
         try:
             build_log_path = safe_join(mdir, build_log_name)
         except ValueError:
             self._send_json(400, {"error": "invalid_path"})
             return True
         strict_warnings_opt = body.get("strict_warnings")
-        compile_assets = (
-            {svg_rel_typst: svg_cand}
-            if (svg_rel_typst and svg_cand and os.path.isfile(svg_cand))
-            else None
-        )
-        try:
+        ts_override = body.get("creation_timestamp")
+        if ts_override is None or (isinstance(ts_override, str) and not ts_override.strip()):
+            ts_override = body.get("build_timestamp")
+
+        def _step_prepare_typst(ctx: job_runner.JobContext) -> str:
+            ctx.check_canceled()
+            # Read produced Spec & BOM from matter workspace if present (exact rev first, else highest rev)
+            spec_text = ""
+            spec_cand = resolve_matter_artifact(mdir, slug, "Spec", ".md", rev=rev)
+            if spec_cand and os.path.isfile(spec_cand):
+                with open(spec_cand, "r", encoding="utf-8", errors="replace") as sf:
+                    spec_text = strip_forbidden_markers(sf.read()).strip()
+                    if white_label:
+                        spec_text = branding.scrub_parent_brands(spec_text).strip()
+
+            bom_lines = ""
+            bom_cand = resolve_matter_artifact(mdir, slug, "BOM_Pricing", ".csv", rev=rev)
+            if bom_cand and os.path.isfile(bom_cand):
+                with open(bom_cand, "r", encoding="utf-8", errors="replace") as bf:
+                    bom_lines = strip_forbidden_markers(bf.read()).strip()
+                    if white_label:
+                        bom_lines = branding.scrub_parent_brands(bom_lines).strip()
+
+            # Check for latest schematic SVG (exact rev first, else highest rev)
+            svg_rel_typst = ""
+            svg_name_found = ""
+            svg_cand = resolve_matter_artifact(mdir, slug, "LaserLayout", ".svg", rev=rev)
+            if svg_cand and os.path.isfile(svg_cand):
+                svg_name_found = os.path.basename(svg_cand)
+                if branding.is_within_typst_root(typ_path) and branding.is_within_typst_root(svg_cand):
+                    svg_rel_typst = branding.typst_asset_path(svg_cand)
+                else:
+                    svg_rel_typst = f"/assets/{svg_name_found}"
+
+            kpi_block = (
+                "#kpi_grid((\n"
+                f'  (label: "FULL CUSTOM VALUE", value: "${full_val:,.2f}", note: "Baseline scope valuation"),\n'
+                f'  (label: "TIER / CREDIT", value: "-${credit_val:,.2f}", note: {typst_str(tier)}),\n'
+                f'  (label: "NET LOCKED QUOTE", value: "${quote_val:,.2f}", note: "Commercial parity locked"),\n'
+                f'  (label: "QA & FIREWALL", value: "PASS", note: {typst_str(classification)}),\n'
+                "))\n"
+            )
+
+            qa_block = '#section_bar("01", "Project Scope & Locked Discovery Specifications")\n'
+            if clean_brief:
+                qa_block += f'#callout_box("SCOPE BRIEF", {typst_str(clean_brief)})\n#v(4pt)\n'
+            if questions:
+                q_rows = ",\n    ".join(
+                    f"({typst_str(q.get('id', 'SPEC'))}, "
+                    f"{typst_str(branding.scrub_parent_brands(strip_forbidden_markers(q.get('question', ''))) if white_label else strip_forbidden_markers(q.get('question', '')))}, "
+                    f"{typst_str(branding.scrub_parent_brands(strip_forbidden_markers(q.get('answer', ''))) if white_label else strip_forbidden_markers(q.get('answer', '')))},)"
+                    for q in questions
+                )
+                qa_block += (
+                    "#brand_table(\n"
+                    "  columns: (68pt, 1fr, 1.2fr),\n"
+                    "  headers: (\"SPEC ID\", \"SPECIFICATION QUESTION\", \"LOCKED ENGINEERING ANSWER\"),\n"
+                    f"  rows: (\n    {q_rows},\n  ),\n"
+                    ")\n"
+                )
+            elif not clean_brief:
+                qa_block += f"{typst_escape(display_nick or mid)}\n"
+
+            spec_block = ""
+            if spec_text:
+                spec_block = (
+                    '\n#section_bar("02", "Build Specification & Assembly SOP")\n'
+                    f"{md_to_typst(spec_text, drop_h1=True)}\n"
+                )
+
+            bom_block = '\n#section_bar("03", "Commercial Value & Bill of Materials")\n'
+            bom_table_markup = csv_bom_to_typst_table(bom_lines)
+            if bom_table_markup:
+                bom_block += bom_table_markup
+            else:
+                fallback_rows = [
+                    f'("Full Custom Value", "Subtotal", "-", "-", "${full_val:,.2f}",)',
+                ]
+                if credit_val > 0:
+                    fallback_rows.append(f'({typst_str(f"Courtesy / Tier Credit ({tier})")}, "Credit", "-", "-", "-${credit_val:,.2f}",)')
+                fallback_rows.append(f'("Net Locked Quote Total", "TOTAL", "-", "-", "${quote_val:,.2f}",)')
+                bom_block += (
+                    "#brand_table(\n"
+                    "  columns: (1fr, 74pt, 56pt, 68pt, 74pt),\n"
+                    "  aligns: (left, left, right, right, right),\n"
+                    "  headers: (\"Line Item\", \"Category\", \"Qty/Hrs\", \"Unit Rate ($)\", \"Line Total ($)\"),\n"
+                    f"  total_row_idx: {len(fallback_rows) - 1},\n"
+                    "  rows: (\n    " + ",\n    ".join(fallback_rows) + ",\n  ),\n"
+                    ")\n"
+                )
+
+            if svg_rel_typst:
+                bom_block += (
+                    "\n#v(8pt)\n"
+                    "#block(width: 100%, fill: brand_bg, radius: 5pt, inset: 8pt, stroke: 0.75pt + brand_rule, breakable: false)[\n"
+                    f'  #text(font: mono_stack, size: 6.8pt, weight: "bold", fill: brand_rule)[SCHEMATIC PREVIEW · {typst_escape(svg_name_found)}]\n'
+                    "  #v(4pt)\n"
+                    f'  #image({typst_str(svg_rel_typst)}, width: 100%, fit: "contain")\n'
+                    "]\n"
+                )
+
+            self_generated_names = {
+                os.path.basename(typ_path),
+                os.path.basename(pdf_path),
+                os.path.basename(meta_path),
+                build_log_name,
+            }
+            cur_files = [
+                fi for fi in list_matter_files(tenant_id, mid)
+                if fi.get("name") not in self_generated_names
+            ]
+            manifest_block = '\n#section_bar("04", "Produced Project Files & CAD Artifacts")\n'
+            if cur_files:
+                f_rows = ",\n    ".join(
+                    f"({typst_str(fi['name'])}, {typst_str(fi['scope'].upper())}, {typst_str(format(fi['bytes'], ',') + ' B')},)"
+                    for fi in cur_files
+                )
+                manifest_block += (
+                    "#brand_table(\n"
+                    "  columns: (1fr, 80pt, 72pt),\n"
+                    "  aligns: (left, center, right),\n"
+                    "  headers: (\"ARTIFACT FILENAME\", \"SCOPE\", \"SIZE\"),\n"
+                    f"  rows: (\n    {f_rows},\n  ),\n"
+                    ")\n"
+                )
+            else:
+                manifest_block += "#callout_box(\"ARTIFACTS\", \"No additional workspace files attached yet.\")\n"
+
+            theme_import = branding.typst_template_import_path()
+            build_ts_iso, build_ts_epoch = branding.resolve_build_timestamp(
+                state.get("created_at"), override=ts_override
+            )
+            typ_source = (
+                f'#import "{theme_import}": *\n'
+                f'#show: brand_page_setup.with(doc_code: {typst_str(f"{mid} DELIVERABLE")}, classification: {typst_str(classification)}, rev: {typst_str(rev)})\n\n'
+                f'#doc_masthead(\n'
+                f'  "STAGE 02C · DELIVERABLE PACKAGE",\n'
+                f'  {typst_str(display_nick or mid)},\n'
+                f'  subtitle: {typst_str(f"Matter {mid}")},\n'
+                f'  matter_id: {typst_str(mid)},\n'
+                f'  rev: {typst_str(rev)},\n'
+                f'  classification: {typst_str(classification)},\n'
+                f'  timestamp: {typst_str(build_ts_iso)},\n'
+                f')\n\n'
+                f'{kpi_block}\n{qa_block}\n{spec_block}\n{bom_block}\n{manifest_block}\n'
+            )
+            ctx.data.update(
+                {
+                    "typ_source": typ_source,
+                    "cur_files": cur_files,
+                    "spec_text": spec_text,
+                    "bom_lines": bom_lines,
+                    "svg_rel_typst": svg_rel_typst,
+                    "svg_cand": svg_cand,
+                    "build_ts_iso": build_ts_iso,
+                    "build_ts_epoch": build_ts_epoch,
+                }
+            )
+            return f"Prepared {os.path.basename(typ_path)} ({len(cur_files)} workspace files)"
+
+        def _step_qa_scan(ctx: job_runner.JobContext) -> str:
+            ctx.check_canceled()
+            typ_source = str(ctx.data.get("typ_source") or "")
+            cur_files = list(ctx.data.get("cur_files") or [])
+            # Pre-compile QA scan (runs BEFORE writing typ_path to disk)
+            qa_issues: List[str] = []
+            for marker in ("TODO", "PLACEHOLDER", "/content/drive/"):
+                if marker in typ_source:
+                    qa_issues.append(f"Detected forbidden marker: {marker}")
+
+            waiver_flags: List[str] = []
+            if bool(body.get("waive_cad_check", False)):
+                waiver_flags.append("waive_cad_check=true")
+            if body.get("cad_required") is False:
+                waiver_flags.append("cad_required=false")
+            if bool(body.get("waive_reference_photo", False)):
+                waiver_flags.append("waive_reference_photo=true")
+            if body.get("reference_photo_required") is False:
+                waiver_flags.append("reference_photo_required=false")
+
+            # Hard CAD template mismatch gate (bypassed when waive_cad_check=true or cad_required=false)
+            waive_cad = bool(body.get("waive_cad_check", False)) or (body.get("cad_required") is False)
+            non_box_ctx = f"{brief} {nick}".lower()
+            is_non_box = any(k in non_box_ctx for k in ("mustang", "balsa", "aircraft", "glider", "flyer", "tree", "jewelry", "p35", "p-35"))
+            locked_arch = str(state.get("cad_archetype") or disc.get("cad_archetype") or "").strip().lower()
+            if not waive_cad and locked_arch != "none" and os.path.isdir(mdir):
+                scads = [f for f in os.listdir(mdir) if f.lower().endswith(".scad")]
+                if scads:
+                    registry = cad_router.load_registry().get("archetypes", {})
+                    active_entity = str(brand.get("entity") or "").strip().lower()
+                    has_valid_cad = False
+                    found_arches: List[str] = []
+                    for sf_name in scads:
+                        try:
+                            sf_path = safe_join(mdir, sf_name)
+                        except ValueError:
+                            continue
+                        if not os.path.isfile(sf_path):
+                            continue
+                        with open(sf_path, "r", encoding="utf-8", errors="replace") as sf:
+                            parsed_arch = cad_router.parse_scad_archetype(sf.read(16384))
+                        if not parsed_arch:
+                            found_arches.append(f"{sf_name}:<missing>")
+                            continue
+                        found_arches.append(f"{sf_name}:{parsed_arch}")
+                        meta = registry.get(parsed_arch)
+                        if not meta:
+                            continue
+                        allowed_tags = [str(t).strip().lower() for t in meta.get("entity_tags", [])]
+                        if active_entity not in allowed_tags:
+                            continue
+                        if locked_arch and parsed_arch != locked_arch:
+                            continue
+                        if is_non_box and parsed_arch == "enclosure_box":
+                            continue
+                        has_valid_cad = True
+                        break
+                    if not has_valid_cad:
+                        detail_parts = []
+                        if is_non_box:
+                            detail_parts.append("non-box project")
+                        if locked_arch:
+                            detail_parts.append(f"expected archetype '{locked_arch}'")
+                        detail_parts.append(f"entity='{active_entity}'")
+                        if found_arches:
+                            detail_parts.append(f"found={', '.join(found_arches)}")
+                        qa_issues.append(
+                            f"CAD_TEMPLATE_MISMATCH: no valid matching .scad archetype ({'; '.join(detail_parts)}; "
+                            "pass waive_cad_check=true to override)"
+                        )
+
+            # Reference-photo gate: enforce when explicitly required or on revision round 2+ (unless waived)
+            waive_ref = bool(body.get("waive_reference_photo", False)) or (body.get("reference_photo_required") is False)
+            explicit_ref_req = bool(body.get("require_reference_photo", False)) or (body.get("reference_photo_required") is True)
+            rev_match = re.match(r"^v?(\d+)\.(\d+)$", str(rev or "").strip(), flags=re.IGNORECASE)
+            is_revised_round = bool(
+                (rev_match and (int(rev_match.group(1)) > 1 or int(rev_match.group(2)) > 1))
+                or str((state.get("gates") or {}).get("02") or "").startswith("REVISED_")
+            )
+            if (explicit_ref_req or is_revised_round) and not waive_ref:
+                ref_exts = (".png", ".jpg", ".jpeg", ".webp")
+                valid_refs = []
+                for f in cur_files:
+                    fname = str(f.get("name", ""))
+                    fext = os.path.splitext(fname)[1].lower()
+                    if fext not in ref_exts or int(f.get("bytes", 0) or 0) <= 0:
+                        continue
+                    base_dir = mdir if f.get("scope") == "workspace" else tenant_dir(tenant_id, create=False)
+                    try:
+                        fpath = safe_join(base_dir, fname)
+                    except ValueError:
+                        continue
+                    if os.path.isfile(fpath) and _has_valid_image_magic(fpath, fext):
+                        valid_refs.append(f)
+                if not valid_refs:
+                    qa_issues.append(
+                        "REFERENCE_PHOTO_REQUIRED: at least one valid non-empty reference photo (.png/.jpg/.jpeg/.webp) "
+                        "must be attached before Stage 02c compile (pass waive_reference_photo=true to override)"
+                    )
+
+            if waiver_flags:
+                with STATE_LOCK:
+                    db.update_state(
+                        tenant_id,
+                        {
+                            "matter_id": mid,
+                            "event": f"Stage 02c QA waiver applied: {', '.join(waiver_flags)}",
+                        },
+                    )
+
+            if qa_issues:
+                with STATE_LOCK:
+                    hold_state = db.update_state(
+                        tenant_id,
+                        {
+                            "matter_id": mid,
+                            "gates": {"02c": "HOLD"},
+                            "event": f"Stage 02c HOLD ({len(qa_issues)} QA issue(s)): {'; '.join(qa_issues)}"[:240],
+                        },
+                    )
+                ctx.data["qa_issues"] = qa_issues
+                ctx.data["error_result"] = {
+                    "status": "HOLD",
+                    "exit_code": 1,
+                    "issues": qa_issues,
+                    "state": hold_state,
+                }
+                raise RuntimeError("; ".join(qa_issues))
+
+            with open(typ_path, "w", encoding="utf-8") as f:
+                f.write(typ_source)
+            return "Pre-compile QA scan passed (0 issues)"
+
+        def _step_typst_compile(ctx: job_runner.JobContext) -> str:
+            ctx.check_canceled()
+            svg_rel_typst = str(ctx.data.get("svg_rel_typst") or "")
+            svg_cand = str(ctx.data.get("svg_cand") or "")
+            build_ts_iso = ctx.data.get("build_ts_iso")
+            build_ts_epoch = ctx.data.get("build_ts_epoch")
+            compile_assets = (
+                {svg_rel_typst: svg_cand}
+                if (svg_rel_typst and svg_cand and os.path.isfile(svg_cand))
+                else None
+            )
             result = typst_runner.compile_typst(
                 typ_path,
                 pdf_path,
@@ -550,6 +584,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 assets=compile_assets,
                 tenant_id=body.get("tenant_id") if isinstance(body, dict) else None,
                 tenant_slug=brand.get("tenant_slug"),
+                run_cmd=ctx.run_subprocess_cancellable if is_async else None,
             )
             copied_pdf = safe_join(mdir, os.path.basename(pdf_path))
             shutil.copy2(pdf_path, copied_pdf)
@@ -583,30 +618,15 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 f"$ typst --version -> {result.typst_version}\n"
                 f"[BRAND] entity={brand['entity']} display='{brand['display_name']}' logo={'yes' if brand['logo_path'] else 'none'}\n"
                 f"[QA] scanning {os.path.basename(typ_path)} for forbidden tokens & raw Drive path leaks... PASS\n"
-                f"[INFO] embedded {len(questions)} locked specs, spec={bool(spec_text)}, bom={bool(bom_lines)}, svg={bool(svg_rel_typst)}, files={len(cur_files)}\n"
+                f"[INFO] embedded {len(questions)} locked specs, spec={bool(ctx.data.get('spec_text'))}, bom={bool(ctx.data.get('bom_lines'))}, svg={bool(ctx.data.get('svg_rel_typst'))}, files={len(ctx.data.get('cur_files') or [])}\n"
                 f"$ typst compile --creation-timestamp {build_ts_epoch} {os.path.basename(typ_path)} {pdf_name}\n"
                 f"[OK] compiled {pdf_name} ({pdf_bytes} bytes · sha256={pdf_sha256} · warnings={result.warning_count}) · EXIT CODE: 0 (PASS)"
             )
-            with STATE_LOCK:
-                state = db.update_state(
-                    tenant_id,
-                    {
-                        "matter_id": mid,
-                        "gates": {"02c": "PASS"},
-                        "event": (
-                            f"Stage 02c compiled {pdf_name} ({pdf_bytes} bytes · brand={brand['entity']} "
-                            f"· sha256={result.pdf_sha256} · warnings={result.warning_count})"
-                        ),
-                    },
-                )
-            self._send_json(
-                200,
+            ctx.data.update(
                 {
-                    "status": "PASS",
                     "exit_code": result.exit_code,
-                    "typst_version": result.typst_version,
-                    "brand": brand["entity"],
-                    "pdf_file": pdf_name,
+                    "ver": result.typst_version,
+                    "pdf_name": pdf_name,
                     "pdf_bytes": pdf_bytes,
                     "pdf_sha256": pdf_sha256,
                     "compiled_at": compiled_at,
@@ -615,9 +635,79 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
                     "build_log": os.path.basename(build_log_path),
                     "pdf_url": pdf_url,
                     "stdout": stdout,
-                    "state": state,
-                },
+                }
             )
+            return f"Compiled {pdf_name} ({pdf_bytes} bytes)"
+
+        def _step_state_update(ctx: job_runner.JobContext) -> str:
+            ctx.check_canceled()
+            pdf_name = ctx.data["pdf_name"]
+            pdf_bytes = ctx.data["pdf_bytes"]
+            pdf_sha256 = ctx.data["pdf_sha256"]
+            warning_count = ctx.data.get("warning_count", 0)
+            with STATE_LOCK:
+                updated_state = db.update_state(
+                    tenant_id,
+                    {
+                        "matter_id": mid,
+                        "gates": {"02c": "PASS"},
+                        "event": (
+                            f"Stage 02c compiled {pdf_name} ({pdf_bytes} bytes · brand={brand['entity']} "
+                            f"· sha256={pdf_sha256} · warnings={warning_count})"
+                        ),
+                    },
+                )
+            ctx.data["state"] = updated_state
+            return "Gate 02c -> PASS"
+
+        def _finalize_02c(ctx: job_runner.JobContext) -> Dict[str, Any]:
+            return {
+                "status": "PASS",
+                "exit_code": ctx.data.get("exit_code", 0),
+                "typst_version": ctx.data["ver"],
+                "brand": brand["entity"],
+                "pdf_file": ctx.data["pdf_name"],
+                "pdf_bytes": ctx.data["pdf_bytes"],
+                "pdf_sha256": ctx.data["pdf_sha256"],
+                "compiled_at": ctx.data["compiled_at"],
+                "warnings": ctx.data.get("warnings", []),
+                "warning_count": ctx.data.get("warning_count", 0),
+                "build_log": ctx.data.get("build_log", os.path.basename(build_log_path)),
+                "pdf_url": ctx.data["pdf_url"],
+                "stdout": ctx.data["stdout"],
+                "state": ctx.data["state"],
+            }
+
+        steps = [
+            ("prepare_typst", "Assemble Typst Deliverable Source", _step_prepare_typst),
+            ("qa_scan", "Run Pre-Compile QA & Firewall Checks", _step_qa_scan),
+            ("typst_compile", "Compile PDF with Typst", _step_typst_compile),
+            ("state_update", "Record Gate 02c PASS", _step_state_update),
+        ]
+
+        if is_async:
+            job = job_runner.start_job(
+                matter_id=mid,
+                stage="02c",
+                steps=steps,
+                finalize_fn=_finalize_02c,
+            )
+            self._send_json(202, job)
+            return True
+
+        sync_ctx = job_runner.JobContext(job_runner.RUNNER, "sync", mid, {})
+        try:
+            _step_prepare_typst(sync_ctx)
+            _step_qa_scan(sync_ctx)
+        except RuntimeError:
+            if sync_ctx.data.get("qa_issues"):
+                self._send_json(422, {"status": "HOLD", "exit_code": 1, "issues": sync_ctx.data["qa_issues"]})
+                return True
+            raise
+        try:
+            _step_typst_compile(sync_ctx)
+            _step_state_update(sync_ctx)
+            self._send_json(200, _finalize_02c(sync_ctx))
         except typst_runner.TypstError as e:
             self._send_json(500, e.to_error_payload())
         except Exception as e:
@@ -1106,223 +1196,289 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         isolated = bool(state.get("isolated", True))
         route_prefix = "/[CLIENT-ISOLATED]/" if isolated else "/INTERNAL/"
         drive_path = f"{route_prefix}{mid}/"
-
-        # Gather compiled & produced artifacts from both matter workspace and tenant root dir
         slug = safe_slug(mid)
-        artifacts = []
-        seen_files = set()
+        is_async = bool(body.get("async", False))
         tdir = tenant_dir(tenant_id, create=True)
         try:
             mdir = safe_join(tdir, slug)
-        except ValueError:
-            self._send_json(400, {"error": "invalid_path"})
-            return True
-        if os.path.isdir(mdir):
-            for fname in sorted(os.listdir(mdir)):
-                if is_blocked_db_file(fname) or "catalog_manifest" in fname:
-                    continue
-                try:
-                    fpath = safe_join(mdir, fname)
-                except ValueError:
-                    continue
-                if not os.path.isfile(fpath):
-                    continue
-                with open(fpath, "rb") as af:
-                    sha = hashlib.sha256(af.read()).hexdigest()[:16]
-                artifacts.append({"file": f"deliverables/{fname}", "sha256_prefix": sha, "bytes": os.path.getsize(fpath)})
-                seen_files.add(fname)
-        for fname in sorted(os.listdir(tdir)):
-            if fname in seen_files or "catalog_manifest" in fname:
-                continue
-            if not matches_matter_root_file(fname, mid):
-                continue
-            try:
-                fpath = safe_join(tdir, fname)
-            except ValueError:
-                continue
-            if not os.path.isfile(fpath):
-                continue
-            with open(fpath, "rb") as af:
-                sha = hashlib.sha256(af.read()).hexdigest()[:16]
-            artifacts.append({"file": fname, "sha256_prefix": sha, "bytes": os.path.getsize(fpath)})
-
-        # Hard Qdrant 768-D fail-closed isolation firewall
-        raw_entity = str(state.get("entity", "SpatialOps"))
-        resolved_entity_key: Optional[str] = None
-        entity_resolve_err: Optional[str] = None
-        try:
-            resolved_entity_key = branding.resolve_entity_key(raw_entity)
-        except ValueError as exc:
-            entity_resolve_err = str(exc)
-
-        raw_indexing = (
-            body.get("qdrant_768d_indexing")
-            if isinstance(body, dict) and "qdrant_768d_indexing" in body and body.get("qdrant_768d_indexing") is not None
-            else state.get("qdrant_768d_indexing")
-        )
-        explicit_indexing_opt_out = (
-            raw_indexing is False
-            or (isinstance(raw_indexing, str) and raw_indexing.strip().lower() == "false")
-        )
-        if explicit_indexing_opt_out:
-            qdrant_768d_indexing = False
-        elif raw_indexing is True or (isinstance(raw_indexing, str) and raw_indexing.strip().lower() == "true"):
-            qdrant_768d_indexing = True
-        else:
-            qdrant_768d_indexing = not isolated
-
-        manifest = {
-            "tenant_id": tenant_id,
-            "matter_id": mid,
-            "revision": rev,
-            "entity": resolved_entity_key if resolved_entity_key is not None else raw_entity,
-            "isolated": isolated,
-            "qdrant_768d_indexing": qdrant_768d_indexing,
-            "drive_path": drive_path,
-            "classification": "CLIENT-ISOLATED" if isolated else "INTERNAL",
-            "qdrant_collection": "drive_knowledge_768d",
-            "qdrant_firewall": "ALLOWED",
-            "qdrant_chunks_indexed": 0,
-            "artifacts": artifacts,
-            "committed_at": db.utc_now(),
-        }
-        qdrant_block_mode = integrations._shared_qdrant_block_reason(manifest, state)
-        qdrant_blocked = qdrant_block_mode is not None or entity_resolve_err is not None
-        qdrant_firewall = "BLOCKED" if qdrant_blocked else "ALLOWED"
-        qdrant_indexed = 0 if qdrant_blocked else len(artifacts)
-        manifest["qdrant_firewall"] = qdrant_firewall
-        manifest["qdrant_chunks_indexed"] = qdrant_indexed
-        allow_fieldit_tenant_vault = (
-            resolved_entity_key == "it_whitelabel"
-            and entity_resolve_err is None
-            and qdrant_block_mode != "blocked_unknown_entity"
-            and tenant_id is not None
-            and tenant_id != db.INTERNAL_TENANT_ID
-            and not explicit_indexing_opt_out
-        )
-        try:
             manifest_path = safe_join(tdir, f"{mid}_catalog_manifest.json")
         except ValueError:
             self._send_json(400, {"error": "invalid_path"})
             return True
-        with open(manifest_path, "w", encoding="utf-8") as mf:
-            json.dump(manifest, mf, indent=2)
 
-        committed_verdict = stage_guards.format_committed_verdict(rev)
-        with STATE_LOCK:
-            state = db.update_state(
-                tenant_id,
-                {
-                    "matter_id": mid,
-                    "gates": {"04": committed_verdict},
-                    "event": f"Stage 04 committed {drive_path} ({len(artifacts)} artifacts) · Qdrant 768-D {qdrant_firewall}.",
-                },
+        def _step_build_manifest(ctx: job_runner.JobContext) -> str:
+            ctx.check_canceled()
+            artifacts = []
+            seen_files = set()
+            if os.path.isdir(mdir):
+                for fname in sorted(os.listdir(mdir)):
+                    if is_blocked_db_file(fname) or "catalog_manifest" in fname:
+                        continue
+                    try:
+                        fpath = safe_join(mdir, fname)
+                    except ValueError:
+                        continue
+                    if not os.path.isfile(fpath):
+                        continue
+                    with open(fpath, "rb") as af:
+                        sha = hashlib.sha256(af.read()).hexdigest()[:16]
+                    artifacts.append({"file": f"deliverables/{fname}", "sha256_prefix": sha, "bytes": os.path.getsize(fpath)})
+                    seen_files.add(fname)
+            if os.path.isdir(tdir):
+                for fname in sorted(os.listdir(tdir)):
+                    if fname in seen_files or "catalog_manifest" in fname:
+                        continue
+                    if not matches_matter_root_file(fname, mid):
+                        continue
+                    try:
+                        fpath = safe_join(tdir, fname)
+                    except ValueError:
+                        continue
+                    if not os.path.isfile(fpath):
+                        continue
+                    with open(fpath, "rb") as af:
+                        sha = hashlib.sha256(af.read()).hexdigest()[:16]
+                    artifacts.append({"file": fname, "sha256_prefix": sha, "bytes": os.path.getsize(fpath)})
+
+            # Hard Qdrant 768-D fail-closed isolation firewall
+            raw_entity = str(state.get("entity", "SpatialOps"))
+            resolved_entity_key: Optional[str] = None
+            entity_resolve_err: Optional[str] = None
+            try:
+                resolved_entity_key = branding.resolve_entity_key(raw_entity)
+            except ValueError as exc:
+                entity_resolve_err = str(exc)
+
+            raw_indexing = (
+                body.get("qdrant_768d_indexing")
+                if isinstance(body, dict) and "qdrant_768d_indexing" in body and body.get("qdrant_768d_indexing") is not None
+                else state.get("qdrant_768d_indexing")
+            )
+            explicit_indexing_opt_out = (
+                raw_indexing is False
+                or (isinstance(raw_indexing, str) and raw_indexing.strip().lower() == "false")
+            )
+            if explicit_indexing_opt_out:
+                qdrant_768d_indexing = False
+            elif raw_indexing is True or (isinstance(raw_indexing, str) and raw_indexing.strip().lower() == "true"):
+                qdrant_768d_indexing = True
+            else:
+                qdrant_768d_indexing = not isolated
+
+            manifest = {
+                "tenant_id": tenant_id,
+                "matter_id": mid,
+                "revision": rev,
+                "entity": resolved_entity_key if resolved_entity_key is not None else raw_entity,
+                "isolated": isolated,
+                "qdrant_768d_indexing": qdrant_768d_indexing,
+                "drive_path": drive_path,
+                "classification": "CLIENT-ISOLATED" if isolated else "INTERNAL",
+                "qdrant_collection": "drive_knowledge_768d",
+                "qdrant_firewall": "ALLOWED",
+                "qdrant_chunks_indexed": 0,
+                "artifacts": artifacts,
+                "committed_at": db.utc_now(),
+            }
+            qdrant_block_mode = integrations._shared_qdrant_block_reason(manifest, state)
+            qdrant_blocked = qdrant_block_mode is not None or entity_resolve_err is not None
+            qdrant_firewall = "BLOCKED" if qdrant_blocked else "ALLOWED"
+            qdrant_indexed = 0 if qdrant_blocked else len(artifacts)
+            manifest["qdrant_firewall"] = qdrant_firewall
+            manifest["qdrant_chunks_indexed"] = qdrant_indexed
+            allow_fieldit_tenant_vault = (
+                resolved_entity_key == "it_whitelabel"
+                and entity_resolve_err is None
+                and qdrant_block_mode != "blocked_unknown_entity"
+                and tenant_id is not None
+                and tenant_id != db.INTERNAL_TENANT_ID
+                and not explicit_indexing_opt_out
             )
 
-        # Two-tier Qdrant routing (private vault + sanitized entity KB + optional shared mirror)
-        # Hard isolation: when Qdrant guard blocks (except FieldIT tenant-scoped local vault), short-circuit completely.
-        two_tier_docs: List[Dict[str, str]] = []
-        if (not qdrant_blocked) or allow_fieldit_tenant_vault:
-            if state.get("intake_summary"):
-                two_tier_docs.append({"id": f"{slug}_intake", "text": str(state["intake_summary"])})
-            spec_cand = resolve_matter_artifact(mdir, slug, "Spec", ".md", rev=rev)
-            if spec_cand and os.path.isfile(spec_cand):
-                with open(spec_cand, "r", encoding="utf-8", errors="replace") as sf:
-                    spec_txt = sf.read().strip()
-                if spec_txt:
-                    two_tier_docs.append({"id": f"{slug}_spec_{rev}", "text": spec_txt})
+            with open(manifest_path, "w", encoding="utf-8") as mf:
+                json.dump(manifest, mf, indent=2)
+            ctx.data["manifest"] = manifest
+            ctx.data["qdrant_firewall"] = qdrant_firewall
+            ctx.data["qdrant_blocked"] = qdrant_blocked
+            ctx.data["qdrant_block_mode"] = qdrant_block_mode
+            ctx.data["resolved_entity_key"] = resolved_entity_key
+            ctx.data["entity_resolve_err"] = entity_resolve_err
+            ctx.data["raw_entity"] = raw_entity
+            ctx.data["qdrant_768d_indexing"] = qdrant_768d_indexing
+            ctx.data["explicit_indexing_opt_out"] = explicit_indexing_opt_out
+            ctx.data["tenant_id"] = tenant_id
+            ctx.data["allow_fieldit_tenant_vault"] = allow_fieldit_tenant_vault
+            return f"Manifest written ({len(artifacts)} artifact(s) · Qdrant {qdrant_firewall})"
 
-        client_name = str(
-            (body.get("client_name") if isinstance(body, dict) else None)
-            or state.get("client_name")
-            or ""
-        ).strip()
-        body_denylist = body.get("client_denylist") if isinstance(body, dict) and isinstance(body.get("client_denylist"), list) else []
-        state_denylist = state.get("client_denylist") if isinstance(state.get("client_denylist"), list) else []
-        client_denylist = list(
-            dict.fromkeys(
-                str(term).strip()
-                for term in (*state_denylist, *body_denylist)
-                if str(term).strip()
-            )
-        )
+        def _step_catalog_commit(ctx: job_runner.JobContext) -> str:
+            ctx.check_canceled()
+            manifest = ctx.data["manifest"]
+            qdrant_firewall = ctx.data["qdrant_firewall"]
+            committed_verdict = stage_guards.format_committed_verdict(rev)
+            with STATE_LOCK:
+                updated_state = db.update_state(
+                    tenant_id,
+                    {
+                        "matter_id": mid,
+                        "gates": {"04": committed_verdict},
+                        "event": f"Stage 04 committed {drive_path} ({len(manifest['artifacts'])} artifacts) · Qdrant 768-D {qdrant_firewall}.",
+                    },
+                )
+            ctx.data["state"] = updated_state
+            return f"Gate 04 -> {committed_verdict}"
 
-        with ThreadPoolExecutor(max_workers=3) as pool:
-            fut_drive = None
-            if not isolated:
-                fut_drive = pool.submit(integrations.sync_drive_catalog, manifest, manifest_path)
-            fut_qdrant = pool.submit(integrations.push_qdrant_768d, manifest, state)
-            fut_two_tier = None
-            if ((not qdrant_blocked) or allow_fieldit_tenant_vault) and two_tier_docs and resolved_entity_key is not None:
-                two_tier_manifest = {
-                    **manifest,
-                    "matter_slug": slug,
-                    "isolated": isolated,
-                    "entity": resolved_entity_key,
-                    "qdrant_firewall": qdrant_firewall,
-                    "qdrant_768d_indexing": (not explicit_indexing_opt_out) if allow_fieldit_tenant_vault else qdrant_768d_indexing,
-                    "client_name": client_name,
-                    "client_denylist": client_denylist,
-                }
-                if tenant_id is not None:
-                    two_tier_manifest["tenant_id"] = tenant_id
-                fut_two_tier = pool.submit(integrations.push_two_tier, two_tier_manifest, two_tier_docs, state)
-
-            if isolated or fut_drive is None:
-                drive_result = {
+        def _step_sync_drive(ctx: job_runner.JobContext) -> str:
+            ctx.check_canceled()
+            manifest = ctx.data["manifest"]
+            if isolated:
+                drive_res = {
                     "mode": "blocked_client_isolated",
                     "status": "BLOCKED",
                     "reason": "[CLIENT-ISOLATED] active; Google Drive and webhook catalog sync blocked (local manifest staged only).",
                 }
-            else:
-                drive_result = fut_drive.result()
-            qdrant_result = fut_qdrant.result()
-            if fut_two_tier is not None:
-                two_tier_res = fut_two_tier.result()
-            elif qdrant_block_mode == "blocked_client_isolated":
-                two_tier_res = {
-                    "mode": "blocked_client_isolated",
-                    "status": "BLOCKED",
-                    "reason": "[CLIENT-ISOLATED] active; short-circuited with zero Gemini API calls and zero shared Qdrant upserts.",
-                    "vault_collection": None,
-                    "kb_collection": None,
-                    "shared_collection": None,
-                    "vault_chunks": 0,
-                    "kb_chunks": 0,
-                    "shared_chunks": 0,
-                    "pending_vault_chunks": 0,
-                    "pending_shared_chunks": 0,
-                    "embed_sources": [],
-                }
-            elif entity_resolve_err is not None or qdrant_block_mode == "blocked_unknown_entity":
-                two_tier_res = {
-                    "mode": "blocked_unknown_entity",
-                    "status": "BLOCKED",
-                    "reason": f"Fail-closed entity resolution rejected matter entity: {entity_resolve_err or raw_entity}",
-                    "vault_collection": None,
-                    "kb_collection": None,
-                    "shared_collection": None,
-                    "vault_chunks": 0,
-                    "kb_chunks": 0,
-                    "shared_chunks": 0,
-                    "pending_vault_chunks": 0,
-                    "pending_shared_chunks": 0,
-                    "embed_sources": [],
-                }
-            else:
-                two_tier_res = {"mode": "skipped", "note": "No text docs to embed."}
+                ctx.data["drive_result"] = drive_res
+                return "Drive sync: blocked_client_isolated"
+            drive_res = integrations.sync_drive_catalog(manifest, manifest_path)
+            ctx.data["drive_result"] = drive_res
+            return f"Drive sync: {drive_res.get('mode', 'done')}"
 
-        self._send_json(
-            200,
-            {
+        def _step_qdrant_push(ctx: job_runner.JobContext) -> str:
+            ctx.check_canceled()
+            manifest = ctx.data["manifest"]
+            cur_state = ctx.data.get("state") or state
+            qdrant_blocked = bool(ctx.data.get("qdrant_blocked", isolated))
+            qdrant_block_mode = ctx.data.get("qdrant_block_mode")
+            resolved_entity_key = ctx.data.get("resolved_entity_key")
+            entity_resolve_err = ctx.data.get("entity_resolve_err")
+            raw_entity = ctx.data.get("raw_entity", str(cur_state.get("entity", "SpatialOps")))
+            qdrant_firewall = ctx.data.get("qdrant_firewall", "BLOCKED" if qdrant_blocked else "ALLOWED")
+            qdrant_768d_indexing = bool(ctx.data.get("qdrant_768d_indexing", not isolated))
+            explicit_indexing_opt_out = bool(ctx.data.get("explicit_indexing_opt_out", False))
+            tenant_id = ctx.data.get("tenant_id")
+            allow_fieldit_tenant_vault = bool(ctx.data.get("allow_fieldit_tenant_vault", False))
+
+            # Two-tier Qdrant routing (private vault + sanitized entity KB + optional shared mirror)
+            # Hard isolation: when Qdrant guard blocks (except FieldIT tenant-scoped local vault), short-circuit completely.
+            two_tier_docs: List[Dict[str, str]] = []
+            if (not qdrant_blocked) or allow_fieldit_tenant_vault:
+                if cur_state.get("intake_summary"):
+                    two_tier_docs.append({"id": f"{slug}_intake", "text": str(cur_state["intake_summary"])})
+                spec_cand = resolve_matter_artifact(mdir, slug, "Spec", ".md", rev=rev)
+                if spec_cand and os.path.isfile(spec_cand):
+                    with open(spec_cand, "r", encoding="utf-8", errors="replace") as sf:
+                        spec_txt = sf.read().strip()
+                    if spec_txt:
+                        two_tier_docs.append({"id": f"{slug}_spec_{rev}", "text": spec_txt})
+
+            client_name = str(
+                (body.get("client_name") if isinstance(body, dict) else None)
+                or cur_state.get("client_name")
+                or ""
+            ).strip()
+            body_denylist = body.get("client_denylist") if isinstance(body, dict) and isinstance(body.get("client_denylist"), list) else []
+            state_denylist = cur_state.get("client_denylist") if isinstance(cur_state.get("client_denylist"), list) else []
+            client_denylist = list(
+                dict.fromkeys(
+                    str(term).strip()
+                    for term in (*state_denylist, *body_denylist)
+                    if str(term).strip()
+                )
+            )
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                fut_qdrant = pool.submit(integrations.push_qdrant_768d, manifest, cur_state)
+                fut_two_tier = None
+                if ((not qdrant_blocked) or allow_fieldit_tenant_vault) and two_tier_docs and resolved_entity_key is not None:
+                    two_tier_manifest = {
+                        **manifest,
+                        "matter_slug": slug,
+                        "isolated": isolated,
+                        "entity": resolved_entity_key,
+                        "qdrant_firewall": qdrant_firewall,
+                        "qdrant_768d_indexing": (not explicit_indexing_opt_out) if allow_fieldit_tenant_vault else qdrant_768d_indexing,
+                        "client_name": client_name,
+                        "client_denylist": client_denylist,
+                    }
+                    if tenant_id is not None:
+                        two_tier_manifest["tenant_id"] = tenant_id
+                    fut_two_tier = pool.submit(integrations.push_two_tier, two_tier_manifest, two_tier_docs, cur_state)
+
+                qdrant_result = fut_qdrant.result()
+                if fut_two_tier is not None:
+                    two_tier_res = fut_two_tier.result()
+                elif qdrant_block_mode == "blocked_client_isolated":
+                    two_tier_res = {
+                        "mode": "blocked_client_isolated",
+                        "status": "BLOCKED",
+                        "reason": "[CLIENT-ISOLATED] active; short-circuited with zero Gemini API calls and zero shared Qdrant upserts.",
+                        "vault_collection": None,
+                        "kb_collection": None,
+                        "shared_collection": None,
+                        "vault_chunks": 0,
+                        "kb_chunks": 0,
+                        "shared_chunks": 0,
+                        "pending_vault_chunks": 0,
+                        "pending_shared_chunks": 0,
+                        "embed_sources": [],
+                    }
+                elif entity_resolve_err is not None or qdrant_block_mode == "blocked_unknown_entity":
+                    two_tier_res = {
+                        "mode": "blocked_unknown_entity",
+                        "status": "BLOCKED",
+                        "reason": f"Fail-closed entity resolution rejected matter entity: {entity_resolve_err or raw_entity}",
+                        "vault_collection": None,
+                        "kb_collection": None,
+                        "shared_collection": None,
+                        "vault_chunks": 0,
+                        "kb_chunks": 0,
+                        "shared_chunks": 0,
+                        "pending_vault_chunks": 0,
+                        "pending_shared_chunks": 0,
+                        "embed_sources": [],
+                    }
+                else:
+                    two_tier_res = {"mode": "skipped", "note": "No text docs to embed."}
+
+            ctx.data["qdrant_result"] = qdrant_result
+            ctx.data["two_tier_res"] = two_tier_res
+            return f"Qdrant: {qdrant_result.get('status', 'done')} · two-tier: {two_tier_res.get('mode', 'done')}"
+
+        def _finalize_04(ctx: job_runner.JobContext) -> Dict[str, Any]:
+            return {
                 "status": "COMMITTED",
-                "manifest": manifest,
-                "drive": drive_result,
-                "qdrant": qdrant_result,
-                "qdrant_two_tier": two_tier_res,
-                "state": state,
-            },
-        )
+                "manifest": ctx.data["manifest"],
+                "drive": ctx.data["drive_result"],
+                "qdrant": ctx.data["qdrant_result"],
+                "qdrant_two_tier": ctx.data["two_tier_res"],
+                "state": ctx.data["state"],
+            }
+
+        steps = [
+            ("build_manifest", "Build Catalog Manifest & SHA-256 Hashes", _step_build_manifest),
+            ("catalog_commit", "Commit Stage 04 Gate in SQLite", _step_catalog_commit),
+            ("sync_drive", "Sync Catalog to Drive / n8n", _step_sync_drive),
+            ("qdrant_push", "Push Qdrant 768-D & Two-Tier Embeddings", _step_qdrant_push),
+        ]
+
+        if is_async:
+            job = job_runner.start_job(
+                matter_id=mid,
+                stage="04",
+                steps=steps,
+                finalize_fn=_finalize_04,
+            )
+            self._send_json(202, job)
+            return True
+
+        sync_ctx = job_runner.JobContext(job_runner.RUNNER, "sync", mid, {})
+        _step_build_manifest(sync_ctx)
+        _step_catalog_commit(sync_ctx)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f_drive = pool.submit(_step_sync_drive, sync_ctx)
+            f_qdrant = pool.submit(_step_qdrant_push, sync_ctx)
+            f_drive.result()
+            f_qdrant.result()
+        self._send_json(200, _finalize_04(sync_ctx))
         return True
 
     if path == "/api/templates/letterhead/compile":

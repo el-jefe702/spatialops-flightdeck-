@@ -18,7 +18,7 @@ function mountStage02DeliverableWorkbench() {
           '<span class="material-symbols-outlined text-primary text-title-md" aria-hidden="true">handyman</span>' +
           '<h2 class="font-headline text-headline-md text-on-surface">Real Deliverable &amp; CAD Workbench</h2>' +
         '</div>' +
-        '<span id="fd-s02-host-path" class="font-mono text-mono-sm text-tertiary">C:\\spatialops-flightdeck\\data\\…</span>' +
+        '<span id="fd-s02-host-path" class="font-mono text-mono-sm text-tertiary">Matter workspace folder</span>' +
       '</div>' +
       '<div class="flex flex-wrap items-center gap-xs">' +
         '<button type="button" id="fd-s02-gen-all" class="inline-flex items-center gap-1 px-md py-xs rounded bg-primary text-on-primary border border-primary font-mono text-mono-sm font-semibold hover:bg-on-primary-container cursor-pointer transition-colors">' +
@@ -317,17 +317,11 @@ function mountStage02DeliverableWorkbench() {
             .then(function (r) { return r.json(); })
             .then(function (d) {
               if (d && d.status === 'failed_hard' && d.project_ended && d.selectedStage === '05') {
-                saveLocalOnly({
-                  matter_id: d.state.matter_id,
-                  nickname: d.state.nickname || '',
-                  intake_summary: d.state.intake_summary || '',
-                  entity: d.state.entity || 'SpatialOps',
-                  isolated: Boolean(d.state.isolated),
+                saveLocalOnly(buildMatterStatePatch(d.state, {
                   selectedStage: '05',
                   frozenRelease: true,
-                  gates: d.state.gates || {},
                   lastRoute: STAGE_ROUTES['05']
-                });
+                }));
                 isEditorDirty = false;
                 if (s02Tracker) s02Tracker.markClean({ matterId: mid, target: activeFileName });
                 hideEditorDraftBanner();
@@ -650,7 +644,7 @@ function mountStage02DeliverableWorkbench() {
           return;
         }
         const data = res.data || {};
-        if (hostPathEl && data.host_folder) hostPathEl.textContent = data.host_folder;
+        if (hostPathEl) hostPathEl.textContent = 'Matter workspace: ' + (data.matter_id || activeMatterId());
         const files = data.files || [];
         renderFileList(files);
         if (autoOpenName) {
@@ -664,18 +658,23 @@ function mountStage02DeliverableWorkbench() {
   }
 
   function runGenerate(kind, triggerBtn) {
-    if (triggerBtn) triggerBtn.disabled = true;
-    showToast('Drafting ' + kind.toUpperCase() + ' deliverables into matter folder…', 'ok');
-    authFetch('/api/stage02/generate', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ matter_id: activeMatterId(), kind: kind })
-    })
-      .then(function (r) { return r.ok ? r.json() : null; })
-      .then(function (res) {
-        if (triggerBtn) triggerBtn.disabled = false;
+    const genButtons = [document.getElementById('fd-s02-gen-all')].concat(
+      Array.from(section.querySelectorAll('.fd-s02-gen-btn'))
+    );
+    const anchor = document.getElementById('fd-s02-gen-all') ? document.getElementById('fd-s02-gen-all').parentElement : section;
+    runAsyncStageJob({
+      stageKey: 'stage02-generate',
+      title: 'STAGE 02 · DELIVERABLE GENERATION (' + kind.toUpperCase() + ')',
+      url: '/api/stage02/generate',
+      body: { matter_id: activeMatterId(), kind: kind },
+      lockButtons: genButtons,
+      triggerBtn: triggerBtn,
+      timelineId: 'fd-s02-job-timeline',
+      mountAnchor: anchor,
+      startToast: 'Drafting ' + kind.toUpperCase() + ' deliverables into matter folder…',
+      onSuccess: function (res) {
         if (!res) {
-          showToast('Generation failed', 'hold');
+          showToast('Generation completed with empty response', 'hold');
           return;
         }
         const gen = res.generated || [];
@@ -685,11 +684,11 @@ function mountStage02DeliverableWorkbench() {
           if (found) openFile(found);
         }
         showToast('Generated ' + gen.length + ' file(s): ' + gen.join(', '), 'ok');
-      })
-      .catch(function () {
-        if (triggerBtn) triggerBtn.disabled = false;
-        showToast('Generator unreachable', 'hold');
-      });
+      },
+      onFailure: function (errMsg) {
+        showToast(errMsg || 'Generation failed', 'error');
+      }
+    });
   }
 
   document.getElementById('fd-s02-gen-all').addEventListener('click', function () { runGenerate('all', this); });
@@ -769,7 +768,7 @@ function mountStage02DeliverableWorkbench() {
       'Co-build deliverables for SpatialOps Flightdeck matter ' + activeMatterId() +
       (s.nickname ? (' ("' + s.nickname + '")') : '') +
       ' [' + (s.entity || 'SpatialOps') + '].\n' +
-      'Drop final files directly into: ' + (hostPathEl ? hostPathEl.textContent : 'C:\\spatialops-flightdeck\\data\\') + '\n' +
+      'Drop final files directly into: ' + (hostPathEl ? hostPathEl.textContent : 'Matter workspace folder') + '\n' +
       'Scope Brief: ' + (s.intake_summary || 'See Stage 00/01') + '\n' +
       (qLines ? ('Locked Specs:\n' + qLines + '\n') : '') +
       'Targets: Spec (.md), BOM (.csv), parametric OpenSCAD (.scad) / laser SVG/DXF / STL.';

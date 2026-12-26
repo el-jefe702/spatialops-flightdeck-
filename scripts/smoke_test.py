@@ -279,6 +279,13 @@ def main() -> int:
             record(False, "POST /api/stage01/discover returns >=3 questions & voice_prompt", str(e))
 
         try:
+            aj = post_json("/api/stage03m1/approve", {"matter_id": test_mid})
+            a_ok = aj.get("status") == "APPROVED" or aj.get("status") == "ok"
+            record(a_ok, "POST /api/stage03m1/approve clears commercial quote brake", f"status={aj.get('status')}")
+        except Exception as e:
+            record(False, "POST /api/stage03m1/approve clears commercial quote brake", str(e))
+
+        try:
             gj = post_json("/api/stage02/generate", {"matter_id": test_mid, "kind": "all"})
             gen_names = gj.get("generated") or []
             has_all = (

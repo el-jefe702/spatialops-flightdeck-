@@ -129,6 +129,7 @@ def test_default_gates_seed_downstream_as_pending_without_altering_existing_comm
                 "04": "COMMITTED_V1_1",
             },
         },
+        allow_quote_approval=True,
     )
     db.reset_init_state()
     db.init_db()
@@ -219,7 +220,7 @@ def test_all_post_quote_routes_reject_unapproved_matters_and_ignore_bypass_keys(
     # Also verify reinject for a brand-new non-existent matter cannot inherit another approved matter's 03-m1
     approved_mid = "MAT-20261226-021"
     db.create_matter("internal", approved_mid)
-    db.update_state("internal", {"matter_id": approved_mid, "gates": {"03-m1": "APPROVED"}})
+    db.update_state("internal", {"matter_id": approved_mid, "gates": {"03-m1": "APPROVED"}}, allow_quote_approval=True)
     ghost_mid = "MAT-20261226-022"
     code_ghost, body_ghost = flightdeck_app.handle_reinject(
         ghost_mid, {"tenant_id": "internal", "matter_id": ghost_mid, "next_stage": "02", **bypass}
@@ -297,7 +298,7 @@ def test_pilot_zero_unlocks_post_quote_execution(
     _init_temp_db(monkeypatch, tmp_path)
     mid = "MAT-20261226-025"
     db.create_matter("internal", mid, entity="SpatialOps", nickname="Pilot Zero Rig", intake_summary="Pilot bracket")
-    db.update_state("internal", {"matter_id": mid, "gates": {"03-m1": "PILOT_ZERO"}})
+    db.update_state("internal", {"matter_id": mid, "gates": {"03-m1": "PILOT_ZERO"}}, allow_quote_approval=True)
 
     code_re, body_re = flightdeck_app.handle_reinject(
         mid, {"tenant_id": "internal", "matter_id": mid, "next_stage": "02", "inference_summary": "Locked pilot spec"}
@@ -321,7 +322,7 @@ def test_failed_hard_matter_rejects_mutations_and_preserves_gate_02(
     _init_temp_db(monkeypatch, tmp_path)
     mid = "MAT-20261226-030"
     db.create_matter("internal", mid, entity="SpatialOps", nickname="Failed Rig", intake_summary="Enclosure")
-    db.update_state("internal", {"matter_id": mid, "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS"}})
+    db.update_state("internal", {"matter_id": mid, "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS"}}, allow_quote_approval=True)
 
     # Trigger /api/matter/fail_hard
     h_fail = _DummyHandler("/api/matter/fail_hard")
@@ -377,7 +378,7 @@ def test_strict_predecessor_order_blocks_out_of_sequence_stages(
     _init_temp_db(monkeypatch, tmp_path)
     mid = "MAT-20261226-040"
     db.create_matter("internal", mid, entity="SpatialOps", nickname="Order Test", intake_summary="Bracket")
-    db.update_state("internal", {"matter_id": mid, "gates": {"03-m1": "APPROVED"}})
+    db.update_state("internal", {"matter_id": mid, "gates": {"03-m1": "APPROVED"}}, allow_quote_approval=True)
 
     # Stage 02c compile blocked while gate 02 is PENDING
     h_02c = _DummyHandler("/api/stage02c/compile")
@@ -421,6 +422,7 @@ def test_stage02c_qa_failure_persists_hold_and_blocks_downstream_invoice_and_com
             "revision": "v1.2",
             "gates": {"03-m1": "APPROVED", "02": "REVISED_V1_2"},
         },
+        allow_quote_approval=True,
     )
 
     # Compile without reference photo on v1.2 -> 422 status=HOLD and persists gates["02c"] == "HOLD"
@@ -458,6 +460,7 @@ def test_stage04_commit_records_dynamic_revision_verdict_and_unlocks_stage05_bun
             "revision": "v1.2",
             "gates": {"03-m1": "APPROVED", "02": "REVISED_V1_2", "02c": "PASS"},
         },
+        allow_quote_approval=True,
     )
     monkeypatch.setattr(integrations, "sync_drive_catalog", lambda manifest, path: {"status": "ok"})
     monkeypatch.setattr(integrations, "push_qdrant_768d", lambda manifest, state=None: {"status": "BLOCKED"})

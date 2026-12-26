@@ -64,6 +64,7 @@ def _seed_matter(tmp_path: Path, mid: str, entity: str, rev: str = "v1.1") -> Di
             "quote_usd": 180.0,
             "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS"},
         },
+        allow_quote_approval=True,
     )
     mdir = tmp_path / "data" / "tenants" / "internal" / mid
     mdir.mkdir(parents=True, exist_ok=True)

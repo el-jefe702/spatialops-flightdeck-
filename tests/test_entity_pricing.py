@@ -158,6 +158,7 @@ def test_quote_estimation_and_stage02_bom_share_identical_rates(
             "quote_breakdown": "",
             "gates": {"03-m1": "APPROVED"},
         },
+        allow_quote_approval=True,
     )
     mid = state["matter_id"]
 
@@ -237,7 +238,8 @@ def test_stage02_bom_fails_closed_for_unknown_entity(
             "overhead_floor_usd": quote["overhead_floor_usd"],
             "quote_breakdown": "",
             "gates": {"03-m1": "APPROVED"},
-        }
+        },
+        allow_quote_approval=True,
     )
     handler = _DummyHandler("/api/stage02/generate")
     routes_stage02.handle_post_stage02(
@@ -277,6 +279,7 @@ def test_single_profile_update_propagates_to_quote_and_bom(
             "quote_breakdown": "",
             "gates": {"03-m1": "APPROVED"},
         },
+        allow_quote_approval=True,
     )
     mid = state["matter_id"]
 
@@ -311,6 +314,7 @@ def test_stage02_bom_rejects_unknown_entity_fail_closed(
             "intake_summary": "Unknown entity must fail closed on Stage 02 BOM generation",
             "gates": {"03-m1": "APPROVED"},
         },
+        allow_quote_approval=True,
     )
     mid = state["matter_id"]
 

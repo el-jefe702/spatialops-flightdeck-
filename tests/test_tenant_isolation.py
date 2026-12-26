@@ -349,6 +349,7 @@ def test_cross_tenant_matter_and_file_access_returns_404(
     db.update_state(
         "tenant-alpha",
         {"matter_id": mid_a, "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS", "04": "COMMITTED_V1_1"}},
+        allow_quote_approval=True,
     )
 
     h_save = _DummyHandler("/api/stage02/save", tenant_id="tenant-alpha")
@@ -419,6 +420,7 @@ def test_cross_tenant_matter_and_file_access_returns_404(
         "tenant-beta",
         {"matter_id": mid_a, "gates": {"03-m1": "APPROVED"}},
         create_if_missing=True,
+        allow_quote_approval=True,
     )
     code_re, body_re = flightdeck_app.handle_reinject(
         mid_a, {"matter_id": mid_a, "nickname": "Beta Own", "next_stage": "01b"}, tenant_id="tenant-beta"
@@ -472,6 +474,7 @@ def test_per_tenant_matter_sequences_are_independent_and_isolated(
         db.update_state(
             tid,
             {"matter_id": shared_mid, "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS", "04": "COMMITTED_V1_1"}},
+            allow_quote_approval=True,
         )
         h_s = _DummyHandler("/api/stage02/save", tenant_id=tid)
         routes_stage02.handle_post_stage02(

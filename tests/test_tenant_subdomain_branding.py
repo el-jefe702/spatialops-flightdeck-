@@ -276,6 +276,7 @@ def test_api_brand_and_stage02_files_and_openscad_have_zero_parent_marks(
             "nickname": "Switch Install",
             "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED"},
         },
+        allow_quote_approval=True,
     )
     h_files = _DummyHandler(f"/api/stage02/files?matter_id={st['matter_id']}", headers={"X-Tenant-Id": "internal"})
     routes_get.handle_get(h_files)
