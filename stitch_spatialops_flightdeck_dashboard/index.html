@@ -337,9 +337,21 @@
   <script>
     (function () {
       'use strict';
-      const STORAGE_KEY = 'spatialops_flightdeck_state_v1';
+      const STORAGE_KEY_PREFIX = 'flightdeck_state_v2:';
       const ONBOARDING_KEY = 'spatialops_flightdeck_onboarding_v1';
       const DEMO_MATTER_ID = 'MAT-20261216-001';
+      let inMemoryLocalState = {};
+
+      function scopedStorageKey() {
+        if (typeof window.getTenantStorageKey === 'function') {
+          return window.getTenantStorageKey();
+        }
+        const tid = (typeof window.__FLIGHTDECK_TENANT_ID__ === 'string' && window.__FLIGHTDECK_TENANT_ID__.trim())
+          || (document.documentElement && document.documentElement.dataset && document.documentElement.dataset.tenantId
+            ? String(document.documentElement.dataset.tenantId).trim()
+            : '');
+        return tid ? (STORAGE_KEY_PREFIX + tid) : null;
+      }
       const REMOVE_SAMPLE_DISABLED_TIP = 'Create at least one real matter before removing the seeded sample.';
       const REMOVE_SAMPLE_ENABLED_TIP = 'Remove seeded sample matter MAT-20261216-001';
       const STAGE_ROUTES = {
@@ -370,19 +382,33 @@
       };
 
       function loadLocal() {
+        const key = scopedStorageKey();
+        if (!key) {
+          return Object.assign({}, inMemoryLocalState);
+        }
         try {
-          const raw = localStorage.getItem(STORAGE_KEY);
+          const raw = localStorage.getItem(key);
           return raw ? JSON.parse(raw) : {};
-        } catch (_) {
-          return {};
+        } catch (err) {
+          console.warn('[flightdeck] loadLocal failed:', err);
+          return Object.assign({}, inMemoryLocalState);
         }
       }
 
       function saveLocal(patch) {
         const next = Object.assign(loadLocal(), patch);
+        const key = scopedStorageKey();
+        if (!key) {
+          inMemoryLocalState = next;
+          return next;
+        }
         try {
-          localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-        } catch (_) {}
+          localStorage.setItem(key, JSON.stringify(next));
+          inMemoryLocalState = {};
+        } catch (err) {
+          console.warn('[flightdeck] saveLocal failed:', err);
+          inMemoryLocalState = next;
+        }
         return next;
       }
 
@@ -796,9 +822,31 @@
             nickEl.textContent = local.nickname || local.matter_id || 'Pipeline Rail';
             midEl.textContent = local.matter_id || 'LOCAL';
             descEl.textContent = 'Offline fallback — will resume from last browser route.';
-            countBadgeEl.textContent = 'OFFLINE';
+            renderOfflineStatusBadge(0);
+            if (typeof window.getPendingMutationCount === 'function') {
+              window.getPendingMutationCount().then(renderOfflineStatusBadge).catch(function (err) {
+                console.warn('[flightdeck] pending queue count failed:', err);
+              });
+            }
           });
       }
+
+      function renderOfflineStatusBadge(queuedCount) {
+        const n = Number(queuedCount) || 0;
+        countBadgeEl.dataset.queuedCount = String(n);
+        countBadgeEl.textContent = 'OFFLINE · ' + n + ' QUEUED';
+      }
+
+      window.addEventListener('flightdeck:queue-updated', function (evt) {
+        if (countBadgeEl && String(countBadgeEl.textContent || '').startsWith('OFFLINE')) {
+          const count = evt && evt.detail ? evt.detail.count : 0;
+          renderOfflineStatusBadge(count);
+        }
+      });
+
+      window.addEventListener('online', function () {
+        loadLaunchpadMatters();
+      });
 
       searchEl.addEventListener('input', function () {
         clearTimeout(lpDebounce);
