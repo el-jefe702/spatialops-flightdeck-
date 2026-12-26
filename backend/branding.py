@@ -7,15 +7,25 @@ FieldIT-WhiteLabel) to locked brand JSON specs and Typst CLI arguments.
 from __future__ import annotations
 
 import contextlib
+import copy
 import datetime as dt
+import hashlib
 import json
 import logging
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 from typing import Any, Dict, Iterator, List, Optional, Tuple
+
+try:
+    import db as _db
+    import doc_helpers as _doc_helpers
+except ImportError:
+    from backend import db as _db  # type: ignore[no-redef]
+    from backend import doc_helpers as _doc_helpers  # type: ignore[no-redef]
 
 _LOGGER = logging.getLogger(__name__)
 _EPOCH_ZERO_ISO = "1970-01-01T00:00:00Z"
@@ -650,7 +660,9 @@ def typst_compile_cmd(
     extra_args: List[str] = []
     if extra_inputs:
         for key in sorted(extra_inputs.keys()):
-            extra_args.extend(["--input", f"{key}={extra_inputs[key]}"])
+            val = extra_inputs[key]
+            if val is not None:
+                extra_args.extend(["--input", f"{key}={val}"])
     return [
         "typst",
         "compile",
@@ -769,3 +781,413 @@ def prepare_typst_compile(
             tenant_slug=tenant_slug,
             extra_inputs=extra_inputs,
         )
+
+
+DYNAMIC_TEMPLATES: Dict[str, Dict[str, str]] = {
+    "whitelabel_brand_kit": {
+        "name": "whitelabel_brand_kit",
+        "title": "White-Label Tenant Brand Kit & Styleguide Dossier",
+        "filename": "whitelabel_brand_kit.typ",
+        "example": "templates/examples/whitelabel_brand_kit.json",
+        "output_stem": "BrandKit",
+    },
+    "field_runsheet": {
+        "name": "field_runsheet",
+        "title": "FieldIT / White-Label Field Dispatch & Cutover Runsheet",
+        "filename": "field_runsheet.typ",
+        "example": "templates/examples/field_runsheet.json",
+        "output_stem": "FieldRunsheet",
+    },
+    "qa_audit_certificate": {
+        "name": "qa_audit_certificate",
+        "title": "Stage 05 QA, Isolation & Determinism Audit Certificate",
+        "filename": "qa_audit_certificate.typ",
+        "example": "templates/examples/qa_audit_certificate.json",
+        "output_stem": "QAAuditCertificate",
+    },
+}
+
+_PARENT_ASSET_TOKENS = ("spatialops", "slcreations", "defiant-fungi", "defiant_fungi")
+_ASSET_KEYS = {"asset_path", "verified_stamp_path"}
+
+
+def list_dynamic_templates() -> List[Dict[str, str]]:
+    """Return metadata for all registered dynamic Typst templates."""
+    return [dict(meta) for meta in DYNAMIC_TEMPLATES.values()]
+
+
+def _sha256_file(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _sanitize_template_value(value: Any, white_label: bool = False, key: str = "") -> Any:
+    if isinstance(value, dict):
+        return {
+            str(k): _sanitize_template_value(v, white_label=white_label, key=str(k))
+            for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [_sanitize_template_value(item, white_label=white_label, key=key) for item in value]
+    if isinstance(value, str):
+        cleaned = _doc_helpers.strip_forbidden_markers(value)
+        if key in _ASSET_KEYS:
+            if white_label and any(tok in cleaned.lower() for tok in _PARENT_ASSET_TOKENS):
+                return ""
+            return cleaned.strip()
+        if white_label:
+            cleaned = scrub_parent_brands(cleaned)
+        return cleaned
+    return value
+
+
+def sanitize_template_payload(payload: Dict[str, Any], white_label: bool = False) -> Dict[str, Any]:
+    """Deep-sanitize a JSON payload, stripping forbidden markers and scrubbing parent marks."""
+    if not isinstance(payload, dict):
+        raise ValueError("Template payload must be a JSON object")
+    return _sanitize_template_value(copy.deepcopy(payload), white_label=white_label)
+
+
+def escape_typst_snippet(text: Any, white_label: bool = False) -> str:
+    """Escape dynamic text for Typst content mode using doc_helpers.typst_escape."""
+    raw = _doc_helpers.strip_forbidden_markers(str(text or ""))
+    if white_label:
+        raw = scrub_parent_brands(raw)
+    return _doc_helpers.typst_escape(raw)
+
+
+def format_typst_string_literal(text: Any, white_label: bool = False) -> str:
+    """Return a safely quoted Typst string literal via doc_helpers.typst_str."""
+    raw = _doc_helpers.strip_forbidden_markers(str(text or ""))
+    if white_label:
+        raw = scrub_parent_brands(raw)
+    return _doc_helpers.typst_str(raw)
+
+
+def render_markdown_section(md_text: str, white_label: bool = False) -> str:
+    """Convert Markdown text into escaped Typst markup via doc_helpers.md_to_typst."""
+    raw = _doc_helpers.strip_forbidden_markers(str(md_text or ""))
+    if white_label:
+        raw = scrub_parent_brands(raw)
+    return _doc_helpers.md_to_typst(raw, drop_h1=True)
+
+
+def render_csv_bom_section(csv_text: str, white_label: bool = False) -> str:
+    """Convert CSV BOM text into a Typst brand_table via doc_helpers.csv_bom_to_typst_table."""
+    raw = _doc_helpers.strip_forbidden_markers(str(csv_text or ""))
+    if white_label:
+        raw = scrub_parent_brands(raw)
+    return _doc_helpers.csv_bom_to_typst_table(raw)
+
+
+def _resolve_project_asset(configured_path: str, project_root: str) -> str:
+    """Resolve an optional asset path strictly inside project_root if it exists."""
+    raw = str(configured_path or "").strip()
+    if not raw:
+        return ""
+    candidates: List[str] = []
+    if os.path.isabs(raw):
+        candidates.append(raw)
+        candidates.append(os.path.join(project_root, raw.lstrip("/")))
+    else:
+        candidates.append(os.path.join(project_root, raw))
+    basename = os.path.basename(raw)
+    if basename:
+        candidates.append(os.path.join(project_root, "templates", "assets", "brand", basename))
+        candidates.append(
+            os.path.join(
+                project_root,
+                "stitch_spatialops_flightdeck_dashboard",
+                "assets",
+                "brand",
+                basename,
+            )
+        )
+    for cand in candidates:
+        if os.path.isfile(cand) and _is_within_dir(cand, project_root):
+            return os.path.realpath(cand)
+    return ""
+
+
+def resolve_verified_stamp_path(
+    explicit_path: str = "",
+    project_root: Optional[str] = None,
+) -> str:
+    """Locate stamp-verified-cyan.png (or an explicit stamp file) if present on disk."""
+    root = os.path.abspath(project_root or _PROJECT_ROOT)
+    if explicit_path:
+        resolved = _resolve_project_asset(explicit_path, root)
+        if resolved:
+            return resolved
+        if os.path.isfile(explicit_path):
+            return os.path.realpath(explicit_path)
+        return ""
+    return _resolve_project_asset("stamp-verified-cyan.png", root)
+
+
+def _collect_typst_warnings(stderr: str) -> List[str]:
+    warnings: List[str] = []
+    for line in str(stderr or "").splitlines():
+        stripped = line.strip()
+        if stripped.lower().startswith("warning:"):
+            warnings.append(stripped)
+    return warnings
+
+
+def _prepare_payload_assets(
+    template_name: str,
+    payload_obj: Dict[str, Any],
+    project_root: str,
+    white_label: bool,
+    extra_assets: Dict[str, str],
+) -> Tuple[Dict[str, Any], Dict[str, str]]:
+    """Resolve payload image paths into root-relative POSIX paths or stageable asset maps."""
+    staged_assets = dict(extra_assets)
+    updated = copy.deepcopy(payload_obj)
+
+    if template_name == "qa_audit_certificate":
+        status = str(updated.get("status", "VERIFIED")).strip().upper()
+        explicit_stamp = str(updated.get("verified_stamp_path", "") or "").strip()
+        if status in ("VERIFIED", "PASSED"):
+            stamp_abs = resolve_verified_stamp_path(explicit_stamp, project_root=project_root)
+            if stamp_abs and os.path.isfile(stamp_abs):
+                if _is_within_dir(stamp_abs, project_root):
+                    updated["verified_stamp_path"] = typst_asset_path(
+                        stamp_abs, root=project_root
+                    )
+                else:
+                    rel = f"/assets/{os.path.basename(stamp_abs)}"
+                    staged_assets[rel] = stamp_abs
+                    updated["verified_stamp_path"] = rel
+            else:
+                updated["verified_stamp_path"] = ""
+        else:
+            updated["verified_stamp_path"] = ""
+
+    if template_name == "whitelabel_brand_kit":
+        lockups = updated.get("logo_lockups")
+        if isinstance(lockups, list):
+            for idx, item in enumerate(lockups):
+                if not isinstance(item, dict):
+                    continue
+                raw_asset = str(item.get("asset_path", "") or "").strip()
+                if not raw_asset:
+                    continue
+                if white_label and any(tok in raw_asset.lower() for tok in _PARENT_ASSET_TOKENS):
+                    item["asset_path"] = ""
+                    continue
+                resolved = _resolve_project_asset(raw_asset, project_root)
+                if resolved:
+                    item["asset_path"] = typst_asset_path(resolved, root=project_root)
+                elif os.path.isfile(raw_asset):
+                    rel = f"/assets/lockup_{idx}_{os.path.basename(raw_asset)}"
+                    staged_assets[rel] = os.path.realpath(raw_asset)
+                    item["asset_path"] = rel
+                else:
+                    item["asset_path"] = ""
+
+    return updated, staged_assets
+
+
+def compile_dynamic_template(
+    template_name: str,
+    pdf_path: str,
+    entity: str,
+    *,
+    payload: Optional[Dict[str, Any]] = None,
+    payload_file: Optional[str] = None,
+    brand_override: Optional[str] = None,
+    white_label: bool = False,
+    created_at: Optional[Any] = None,
+    creation_timestamp: Optional[Any] = None,
+    matter_id: Optional[str] = None,
+    assets: Optional[Dict[str, str]] = None,
+    font_paths: Optional[List[str]] = None,
+    meta_path: Optional[str] = None,
+    use_payload_file_input: bool = False,
+) -> Dict[str, Any]:
+    """Compile one of the dynamic Typst 0.15.1 templates with scoped root, determinism & sidecar."""
+    if template_name not in DYNAMIC_TEMPLATES:
+        raise ValueError(
+            f"Unknown template {template_name!r}; expected one of {sorted(DYNAMIC_TEMPLATES)}"
+        )
+    spec = DYNAMIC_TEMPLATES[template_name]
+    project_root = _typst_root_dir()
+    template_abs = os.path.join(project_root, "templates", spec["filename"])
+    if not os.path.isfile(template_abs):
+        raise FileNotFoundError(f"Template source not found: {template_abs}")
+
+    brand, effective_white_label = resolve_matter_brand(
+        entity,
+        brand_override=brand_override,
+        white_label=white_label,
+    )
+    build_ts_iso, build_ts_epoch = resolve_build_timestamp(
+        created_at,
+        override=creation_timestamp,
+    )
+
+    loaded_payload: Optional[Dict[str, Any]] = None
+    if payload is not None:
+        loaded_payload = sanitize_template_payload(payload, white_label=effective_white_label)
+    elif payload_file:
+        with open(payload_file, "r", encoding="utf-8") as fh:
+            raw_obj = json.load(fh)
+        loaded_payload = sanitize_template_payload(raw_obj, white_label=effective_white_label)
+
+    extra_assets = dict(assets or {})
+    if loaded_payload is not None:
+        if not str(loaded_payload.get("timestamp", "") or "").strip():
+            loaded_payload["timestamp"] = build_ts_iso
+        if matter_id and not str(loaded_payload.get("matter_id", "") or "").strip():
+            loaded_payload["matter_id"] = matter_id
+        loaded_payload, extra_assets = _prepare_payload_assets(
+            template_name,
+            loaded_payload,
+            project_root,
+            effective_white_label,
+            extra_assets,
+        )
+
+    out_pdf_abs = os.path.abspath(pdf_path)
+    os.makedirs(os.path.dirname(out_pdf_abs), exist_ok=True)
+    out_meta_abs = os.path.abspath(meta_path or f"{out_pdf_abs}.meta.json")
+
+    needs_staging = bool(extra_assets) or (
+        loaded_payload is not None and (use_payload_file_input or bool(payload_file))
+    )
+
+    def _run_compile(
+        scoped_root: str,
+        typ_src: str,
+        logo_override: Optional[str],
+        extra_inputs: List[str],
+    ) -> subprocess.CompletedProcess[str]:
+        cmd = [
+            "typst",
+            "compile",
+            "--root",
+            scoped_root,
+            "--creation-timestamp",
+            str(int(build_ts_epoch)),
+        ]
+        for fp in (font_paths or []):
+            if fp and os.path.isdir(fp):
+                cmd.extend(["--font-path", fp])
+        cmd.extend(
+            typst_brand_args(
+                brand["entity"],
+                white_label=effective_white_label,
+                root=scoped_root,
+                logo_path_override=logo_override,
+            )
+        )
+        cmd.extend(extra_inputs)
+        cmd.extend([typ_src, out_pdf_abs])
+        return subprocess.run(cmd, capture_output=True, text=True, check=False)
+
+    if not needs_staging:
+        extra_inputs: List[str] = []
+        if loaded_payload is not None:
+            extra_inputs.extend(
+                ["--input", f"payload={json.dumps(loaded_payload, ensure_ascii=False, sort_keys=True)}"]
+            )
+        proc = _run_compile(project_root, template_abs, None, extra_inputs)
+    else:
+        with tempfile.TemporaryDirectory(prefix="flightdeck_tpl_") as stage_dir:
+            stage_templates = os.path.join(stage_dir, "templates")
+            os.makedirs(stage_templates, exist_ok=True)
+            shutil.copy2(
+                os.path.join(project_root, "templates", "brand_theme.typ"),
+                os.path.join(stage_templates, "brand_theme.typ"),
+            )
+            staged_typ = os.path.join(stage_templates, spec["filename"])
+            shutil.copy2(template_abs, staged_typ)
+
+            staged_logo = ""
+            if brand["logo_path"] and os.path.isfile(brand["logo_path"]):
+                logo_dst = os.path.join(
+                    stage_templates,
+                    "assets",
+                    "brand",
+                    os.path.basename(brand["logo_path"]),
+                )
+                os.makedirs(os.path.dirname(logo_dst), exist_ok=True)
+                shutil.copy2(brand["logo_path"], logo_dst)
+                staged_logo = logo_dst
+
+            for rel_path, src_abs in extra_assets.items():
+                if not src_abs or not os.path.isfile(src_abs):
+                    continue
+                rel_clean = rel_path.lstrip("/").replace("\\", "/")
+                dst_abs = os.path.abspath(os.path.join(stage_dir, rel_clean))
+                if not _is_within_dir(dst_abs, stage_dir):
+                    raise ValueError(f"Staged asset path {rel_path!r} escapes staging root")
+                os.makedirs(os.path.dirname(dst_abs), exist_ok=True)
+                shutil.copy2(src_abs, dst_abs)
+
+            extra_inputs = []
+            if loaded_payload is not None:
+                if use_payload_file_input or payload_file:
+                    staged_payload_abs = os.path.join(stage_dir, "payload.json")
+                    with open(staged_payload_abs, "w", encoding="utf-8") as pfh:
+                        json.dump(loaded_payload, pfh, indent=2, ensure_ascii=False, sort_keys=True)
+                    extra_inputs.extend(["--input", "payload_file=/payload.json"])
+                else:
+                    extra_inputs.extend(
+                        ["--input", f"payload={json.dumps(loaded_payload, ensure_ascii=False, sort_keys=True)}"]
+                    )
+            proc = _run_compile(stage_dir, staged_typ, staged_logo, extra_inputs)
+
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or "").strip()
+        raise RuntimeError(f"typst compile failed (exit {proc.returncode}): {detail}")
+
+    warnings = _collect_typst_warnings(proc.stderr)
+    pdf_bytes = os.path.getsize(out_pdf_abs)
+    pdf_sha256 = _sha256_file(out_pdf_abs)
+    compiled_at = _db.utc_now()
+    pdf_name = os.path.basename(out_pdf_abs)
+
+    meta_payload: Dict[str, Any] = {
+        "template": spec["filename"],
+        "pdf": pdf_name,
+        "compiled_at": compiled_at,
+        "pdf_sha256": pdf_sha256,
+        "pdf_bytes": pdf_bytes,
+        "brand": brand["entity"],
+        "white_label": effective_white_label,
+        "build_timestamp": build_ts_iso,
+        "creation_timestamp": build_ts_epoch,
+        "warnings": warnings,
+    }
+    if matter_id:
+        meta_payload["matter_id"] = matter_id
+
+    os.makedirs(os.path.dirname(out_meta_abs), exist_ok=True)
+    with open(out_meta_abs, "w", encoding="utf-8") as mfh:
+        json.dump(meta_payload, mfh, indent=2)
+
+    return {
+        "status": "PASS",
+        "exit_code": 0,
+        "template": spec["filename"],
+        "template_name": template_name,
+        "brand": brand["entity"],
+        "white_label": effective_white_label,
+        "pdf": pdf_name,
+        "pdf_file": pdf_name,
+        "pdf_path": out_pdf_abs,
+        "meta_file": os.path.basename(out_meta_abs),
+        "meta_path": out_meta_abs,
+        "pdf_bytes": pdf_bytes,
+        "pdf_sha256": pdf_sha256,
+        "compiled_at": compiled_at,
+        "build_timestamp": build_ts_iso,
+        "creation_timestamp": build_ts_epoch,
+        "warnings": warnings,
+        "stderr": (proc.stderr or "").strip(),
+    }

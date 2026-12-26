@@ -19,6 +19,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import branding
 import cad_router
 import db
+import doc_helpers
 import integrations
 import ollama_helpers
 import recursive_self_improve as rsi
@@ -1291,6 +1292,270 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             self._send_json(200, resp_body)
         except Exception as exc:
             self._send_json(500, {"status": "ERROR", "exit_code": 1, "error": str(exc)})
+        return True
+
+    if path == "/api/templates/compile":
+        template_name = str(body.get("template") or "").strip()
+        if template_name not in branding.DYNAMIC_TEMPLATES:
+            self._send_json(
+                400,
+                {
+                    "status": "ERROR",
+                    "error": "unknown_template",
+                    "template": template_name,
+                    "allowed": sorted(branding.DYNAMIC_TEMPLATES.keys()),
+                },
+            )
+            return True
+
+        ok_mid, req_mid = _validate_optional_matter_id(self, body)
+        if not ok_mid:
+            return True
+        with STATE_LOCK:
+            state = db.get_state(req_mid)
+        try:
+            mid = validate_matter_id(state["matter_id"])
+        except ValueError:
+            self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))})
+            return True
+        try:
+            rev = validate_revision(body.get("revision") or state.get("revision", "v1.1"))
+        except ValueError:
+            self._send_json(400, {"error": "invalid_revision", "revision": str(body.get("revision") or state.get("revision"))})
+            return True
+
+        ok_brand, brand, white_label = _resolve_matter_brand(self, state, body)
+        if not ok_brand or brand is None:
+            return True
+
+        raw_payload = body.get("payload")
+        if raw_payload is not None and not isinstance(raw_payload, dict):
+            self._send_json(400, {"status": "ERROR", "error": "invalid_payload", "detail": "payload must be a JSON object"})
+            return True
+
+        raw_payload_file = body.get("payload_file")
+        resolved_payload_file: Optional[str] = None
+        if raw_payload_file is not None and str(raw_payload_file).strip():
+            cand_pf = str(raw_payload_file).strip()
+            examples_dir = os.path.join(branding._PROJECT_ROOT, "templates", "examples")
+            try:
+                if os.path.isabs(cand_pf):
+                    if branding._is_within_dir(cand_pf, examples_dir):
+                        resolved_payload_file = os.path.realpath(cand_pf)
+                    else:
+                        resolved_payload_file = ensure_within_data_dir(cand_pf)
+                else:
+                    cand_in_examples = os.path.join(branding._PROJECT_ROOT, cand_pf.lstrip("/"))
+                    if os.path.isfile(cand_in_examples) and branding._is_within_dir(cand_in_examples, examples_dir):
+                        resolved_payload_file = os.path.realpath(cand_in_examples)
+                    else:
+                        resolved_payload_file = safe_join(matter_dir(mid), os.path.basename(cand_pf))
+            except ValueError:
+                self._send_json(400, {"status": "ERROR", "error": "invalid_payload_file"})
+                return True
+            if not resolved_payload_file or not os.path.isfile(resolved_payload_file):
+                self._send_json(404, {"status": "ERROR", "error": "payload_file_not_found"})
+                return True
+
+        spec = branding.DYNAMIC_TEMPLATES[template_name]
+        stem = spec["output_stem"]
+        pdf_name = f"{mid}_{stem}_{rev}.pdf"
+        meta_name = f"{pdf_name}.meta.json"
+        mdir = matter_dir(mid)
+        try:
+            pdf_path = safe_join(db.DATA_DIR, pdf_name)
+            meta_path = safe_join(db.DATA_DIR, meta_name)
+        except ValueError:
+            self._send_json(400, {"error": "invalid_path"})
+            return True
+
+        ts_override = body.get("creation_timestamp")
+        if ts_override is None or (isinstance(ts_override, str) and not ts_override.strip()):
+            ts_override = body.get("build_timestamp")
+
+        try:
+            result = branding.compile_dynamic_template(
+                template_name,
+                pdf_path,
+                brand["entity"],
+                payload=raw_payload,
+                payload_file=resolved_payload_file,
+                white_label=white_label,
+                created_at=state.get("created_at"),
+                creation_timestamp=ts_override,
+                matter_id=mid,
+                meta_path=meta_path,
+                use_payload_file_input=bool(body.get("use_payload_file_input", False)),
+            )
+            shutil.copy2(pdf_path, safe_join(mdir, pdf_name))
+            shutil.copy2(meta_path, safe_join(mdir, meta_name))
+        except ValueError as exc:
+            self._send_json(422, {"status": "ERROR", "error": "invalid_brand", "detail": str(exc)})
+            return True
+        except Exception as exc:
+            self._send_json(500, {"status": "ERROR", "exit_code": 1, "error": str(exc)})
+            return True
+
+        pdf_url = f"/api/stage02/file?matter_id={urllib.parse.quote(mid)}&name={urllib.parse.quote(pdf_name)}"
+        self._send_json(
+            200,
+            {
+                "status": "PASS",
+                "exit_code": 0,
+                "template": result["template"],
+                "template_name": template_name,
+                "matter_id": mid,
+                "revision": rev,
+                "brand": result["brand"],
+                "white_label": result["white_label"],
+                "pdf": pdf_name,
+                "pdf_file": pdf_name,
+                "meta_file": meta_name,
+                "pdf_bytes": result["pdf_bytes"],
+                "pdf_sha256": result["pdf_sha256"],
+                "compiled_at": result["compiled_at"],
+                "build_timestamp": result["build_timestamp"],
+                "creation_timestamp": result["creation_timestamp"],
+                "warnings": result["warnings"],
+                "pdf_url": pdf_url,
+            },
+        )
+        return True
+
+    _lifecycle_route_map = {
+        "/api/stage01/discovery_brief": "discovery_brief",
+        "/api/stage03m1/quote_sow": "quote_sow",
+        "/api/stage04/handoff_signoff": "handoff_signoff",
+    }
+    if path in _lifecycle_route_map:
+        template_name = _lifecycle_route_map[path]
+
+        ok_mid, req_mid = _validate_optional_matter_id(self, body)
+        if not ok_mid:
+            return True
+        with STATE_LOCK:
+            state = db.get_state(req_mid)
+        try:
+            mid = validate_matter_id(state["matter_id"])
+        except ValueError:
+            self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))})
+            return True
+        raw_rev = body.get("rev") if body.get("rev") is not None else state.get("revision", "v1.1")
+        try:
+            rev = validate_revision(raw_rev)
+        except ValueError:
+            self._send_json(400, {"error": "invalid_revision", "revision": str(raw_rev)})
+            return True
+
+        ok_brand, brand, white_label = _resolve_matter_brand(self, state, body)
+        if not ok_brand or brand is None:
+            return True
+
+        raw_payload_file = body.get("payload_file")
+        validated_payload_file: Optional[str] = None
+        if raw_payload_file is not None and str(raw_payload_file).strip() != "":
+            cand_pf = str(raw_payload_file).strip()
+            project_root = branding._typst_root_dir()
+            examples_dir = os.path.join(project_root, "templates", "examples")
+            if not os.path.isabs(cand_pf):
+                cand_pf = os.path.join(project_root, cand_pf.lstrip("/"))
+            cand_real = os.path.realpath(os.path.abspath(cand_pf))
+            in_examples = branding._is_within_dir(cand_real, examples_dir)
+            in_data = branding._is_within_dir(cand_real, db.DATA_DIR)
+            if not (in_examples or in_data) or not os.path.isfile(cand_real):
+                self._send_json(
+                    400,
+                    {"error": "invalid_payload_file", "payload_file": str(raw_payload_file)},
+                )
+                return True
+            validated_payload_file = cand_real
+
+        spec = doc_helpers.LIFECYCLE_TEMPLATES[template_name]
+        pdf_filename = f"{mid}_{spec['filename_prefix']}_{rev}.pdf"
+        try:
+            pdf_path = safe_join(db.DATA_DIR, pdf_filename)
+            mdir = matter_dir(mid)
+        except ValueError:
+            self._send_json(400, {"error": "invalid_path"})
+            return True
+
+        payload_overrides = body.get("payload") if isinstance(body.get("payload"), dict) else body
+        if template_name == "discovery_brief":
+            built_payload = doc_helpers.build_discovery_brief_payload(
+                state, payload_overrides, white_label=white_label
+            )
+        elif template_name == "quote_sow":
+            built_payload = doc_helpers.build_quote_sow_payload(
+                state, payload_overrides, white_label=white_label
+            )
+        else:
+            built_payload = doc_helpers.build_handoff_signoff_payload(
+                state, payload_overrides, white_label=white_label
+            )
+
+        ts_override = body.get("creation_timestamp")
+        if ts_override is None or (isinstance(ts_override, str) and not ts_override.strip()):
+            ts_override = body.get("build_timestamp")
+
+        input_mode = str(
+            body.get("input_mode")
+            or ("payload_file" if validated_payload_file and "payload" not in body else "payload")
+        )
+        try:
+            result = doc_helpers.compile_lifecycle_template(
+                template_name,
+                pdf_path,
+                entity=brand["entity"],
+                white_label=white_label,
+                payload=None if (input_mode == "payload_file" and validated_payload_file) else built_payload,
+                payload_file=validated_payload_file,
+                created_at=state.get("created_at"),
+                creation_timestamp_override=ts_override,
+                matter_id=mid,
+                rev=rev,
+                copy_to_dir=mdir,
+                input_mode=input_mode,
+                stamp_image=body.get("stamp_image"),
+            )
+        except ValueError as exc:
+            self._send_json(422, {"status": "ERROR", "error": "invalid_brand", "detail": str(exc)})
+            return True
+        except Exception as exc:
+            self._send_json(500, {"status": "ERROR", "exit_code": 1, "error": str(exc)})
+            return True
+
+        with STATE_LOCK:
+            updated_state = db.update_state(
+                {
+                    "matter_id": mid,
+                    "event": (
+                        f"Stage {spec['stage']} compiled {result['pdf_file']} "
+                        f"({result['pdf_bytes']} bytes · brand={result['brand']})"
+                    ),
+                }
+            )
+        pdf_url = f"/api/stage02/file?matter_id={urllib.parse.quote(mid)}&name={urllib.parse.quote(result['pdf_file'])}"
+        self._send_json(
+            200,
+            {
+                "status": "PASS",
+                "exit_code": 0,
+                "template": result["template"],
+                "stage": result["stage"],
+                "brand": result["brand"],
+                "white_label": result["white_label"],
+                "pdf_file": result["pdf_file"],
+                "meta_file": result["meta_file"],
+                "pdf_bytes": result["pdf_bytes"],
+                "pdf_sha256": result["pdf_sha256"],
+                "compiled_at": result["compiled_at"],
+                "build_timestamp": result["build_timestamp"],
+                "creation_timestamp": result["creation_timestamp"],
+                "warnings": result["warnings"],
+                "pdf_url": pdf_url,
+                "state": updated_state,
+            },
+        )
         return True
 
     return False
