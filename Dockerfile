@@ -58,14 +58,17 @@ RUN apk add --no-cache python3 curl xz ca-certificates fontconfig font-inter fon
 WORKDIR /app
 
 COPY nginx.conf /etc/nginx/conf.d/default.conf
+COPY nginx-security-headers.conf /etc/nginx/snippets/security-headers.conf
+COPY nginx-security-headers-html.conf /etc/nginx/snippets/security-headers-html.conf
 COPY stitch_spatialops_flightdeck_dashboard/ /usr/share/nginx/html/
 COPY --from=tailwind-builder /build/tailwind.min.css /usr/share/nginx/html/assets/vendor/tailwind.min.css
 COPY backend/ /app/backend/
 COPY cad/ /app/cad/
 COPY templates/ /app/templates/
+COPY stitch_spatialops_flightdeck_dashboard/assets/brand/ /app/templates/assets/brand/
 COPY scripts/ /app/scripts/
 
-RUN sed -i 's/\r$//' /app/scripts/*.sh /app/scripts/*.py /app/backend/*.py && chmod +x /app/scripts/*.sh /app/scripts/*.py /app/backend/app.py && mkdir -p /app/data
+RUN sed -i 's/\r$//' /app/scripts/*.sh /app/scripts/*.py /app/backend/*.py && chmod +x /app/scripts/*.sh /app/scripts/*.py /app/backend/app.py && mkdir -p /app/data /app/data/tenant_logos /usr/share/nginx/tenants
 
 EXPOSE 8080
 

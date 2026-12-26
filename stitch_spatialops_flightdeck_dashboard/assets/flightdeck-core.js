@@ -2,11 +2,501 @@
 'use strict';
 
 
-const STORAGE_KEY = 'spatialops_flightdeck_state_v1';
+const LEGACY_STORAGE_KEY = 'spatialops_flightdeck_state_v1';
+const STORAGE_KEY_PREFIX = 'flightdeck_state_v2:';
+const DRAFT_STORAGE_PREFIX = 'spatialops_flightdeck_draft_v1:';
+const OFFLINE_DB_PREFIX = 'flightdeck_offline_v1:';
+const OFFLINE_STORE_NAME = 'mutations';
+const OFFLINE_DB_VERSION = 1;
+
+let _activeTenantId = '';
+let _inMemoryState = null;
+let _idemSeq = 0;
+let _replayingQueue = false;
+
+function normalizeTenantId(tenantId) {
+  if (tenantId == null) return '';
+  return String(tenantId).trim();
+}
+
+function getActiveTenantId() {
+  if (_activeTenantId) return _activeTenantId;
+  if (typeof window !== 'undefined' && window) {
+    if (typeof window.__FLIGHTDECK_TENANT_ID__ === 'string' && window.__FLIGHTDECK_TENANT_ID__.trim()) {
+      return window.__FLIGHTDECK_TENANT_ID__.trim();
+    }
+    if (typeof window.FLIGHTDECK_TENANT_ID === 'string' && window.FLIGHTDECK_TENANT_ID.trim()) {
+      return window.FLIGHTDECK_TENANT_ID.trim();
+    }
+  }
+  if (typeof document !== 'undefined' && document) {
+    if (document.documentElement && document.documentElement.dataset && document.documentElement.dataset.tenantId) {
+      const fromDataset = normalizeTenantId(document.documentElement.dataset.tenantId);
+      if (fromDataset) return fromDataset;
+    }
+    if (typeof document.querySelector === 'function') {
+      try {
+        const meta = document.querySelector('meta[name="flightdeck-tenant-id"]');
+        if (meta && typeof meta.getAttribute === 'function') {
+          const fromMeta = normalizeTenantId(meta.getAttribute('content'));
+          if (fromMeta) return fromMeta;
+        }
+      } catch (err) {
+        console.warn('[flightdeck] meta tenant lookup failed:', err);
+      }
+    }
+  }
+  return '';
+}
+
+function setActiveTenantId(tenantId) {
+  const nextTid = normalizeTenantId(tenantId);
+  if (nextTid !== _activeTenantId) {
+    _inMemoryState = null;
+  }
+  _activeTenantId = nextTid;
+  return _activeTenantId;
+}
+
+function getTenantStorageKey(tenantId) {
+  const tid = tenantId !== undefined ? normalizeTenantId(tenantId) : getActiveTenantId();
+  if (!tid) return null;
+  return STORAGE_KEY_PREFIX + tid;
+}
+
+function getIndexedDBRef() {
+  try {
+    if (typeof window !== 'undefined' && window && window.indexedDB) {
+      return window.indexedDB;
+    }
+    if (typeof indexedDB !== 'undefined' && indexedDB) {
+      return indexedDB;
+    }
+  } catch (err) {
+    console.warn('[flightdeck] indexedDB unavailable:', err);
+  }
+  return null;
+}
+
+function isBrowserOffline() {
+  try {
+    return typeof navigator !== 'undefined' && navigator !== null && navigator.onLine === false;
+  } catch (err) {
+    console.warn('[flightdeck] navigator.onLine check failed:', err);
+    return false;
+  }
+}
+
+function emitQueueUpdatedEvent(tenantId, count) {
+  try {
+    if (typeof window !== 'undefined' && window && typeof window.dispatchEvent === 'function') {
+      const detail = { tenantId: tenantId || '', count: Number(count) || 0 };
+      const evt = typeof CustomEvent === 'function'
+        ? new CustomEvent('flightdeck:queue-updated', { detail: detail })
+        : { type: 'flightdeck:queue-updated', detail: detail };
+      window.dispatchEvent(evt);
+    }
+  } catch (err) {
+    console.warn('[flightdeck] queue-updated event dispatch failed:', err);
+  }
+}
+
+function emitAuthRequiredEvent(status, url) {
+  try {
+    if (typeof window !== 'undefined' && window && typeof window.dispatchEvent === 'function') {
+      const detail = { status: status, url: url || '' };
+      const evt = typeof CustomEvent === 'function'
+        ? new CustomEvent('flightdeck:auth-required', { detail: detail })
+        : { type: 'flightdeck:auth-required', detail: detail };
+      window.dispatchEvent(evt);
+    }
+  } catch (err) {
+    console.warn('[flightdeck] auth-required event dispatch failed:', err);
+  }
+}
+
+function openOfflineQueueDb(tenantId) {
+  const tid = tenantId !== undefined ? normalizeTenantId(tenantId) : getActiveTenantId();
+  if (!tid) {
+    return Promise.reject(new Error('Tenant ID required for offline queue'));
+  }
+  const idb = getIndexedDBRef();
+  if (!idb || typeof idb.open !== 'function') {
+    return Promise.reject(new Error('IndexedDB unavailable'));
+  }
+  return new Promise(function (resolve, reject) {
+    let req;
+    try {
+      req = idb.open(OFFLINE_DB_PREFIX + tid, OFFLINE_DB_VERSION);
+    } catch (err) {
+      reject(err);
+      return;
+    }
+    req.onupgradeneeded = function (event) {
+      const db = (event && event.target && event.target.result) || req.result;
+      if (db && (!db.objectStoreNames || !db.objectStoreNames.contains(OFFLINE_STORE_NAME))) {
+        db.createObjectStore(OFFLINE_STORE_NAME, { keyPath: 'id', autoIncrement: true });
+      }
+    };
+    req.onsuccess = function () {
+      resolve(req.result);
+    };
+    req.onerror = function () {
+      reject(req.error || new Error('IndexedDB open failed'));
+    };
+  });
+}
+
+function enqueueOfflineMutation(record, tenantId) {
+  const tid = tenantId !== undefined ? normalizeTenantId(tenantId) : getActiveTenantId();
+  if (!tid) return Promise.reject(new Error('Tenant ID required for offline queue'));
+  return openOfflineQueueDb(tid).then(function (db) {
+    return new Promise(function (resolve, reject) {
+      try {
+        const tx = db.transaction(OFFLINE_STORE_NAME, 'readwrite');
+        const store = tx.objectStore(OFFLINE_STORE_NAME);
+        const item = Object.assign({}, record, {
+          tenant_id: tid,
+          createdAt: Date.now()
+        });
+        const addReq = store.add(item);
+        addReq.onsuccess = function () {
+          const assignedId = addReq.result;
+          if (typeof db.close === 'function') {
+            try { db.close(); } catch (e) { console.warn('[flightdeck] db.close failed:', e); }
+          }
+          resolve(Object.assign({}, item, { id: assignedId }));
+        };
+        addReq.onerror = function () {
+          if (typeof db.close === 'function') {
+            try { db.close(); } catch (e) { console.warn('[flightdeck] db.close failed:', e); }
+          }
+          reject(addReq.error || new Error('IndexedDB add failed'));
+        };
+      } catch (err) {
+        if (typeof db.close === 'function') {
+          try { db.close(); } catch (e) { console.warn('[flightdeck] db.close failed:', e); }
+        }
+        reject(err);
+      }
+    });
+  }).then(function (saved) {
+    return getPendingMutationCount(tid).then(function (count) {
+      emitQueueUpdatedEvent(tid, count);
+      return saved;
+    });
+  });
+}
+
+function readOfflineMutations(tenantId) {
+  const tid = tenantId !== undefined ? normalizeTenantId(tenantId) : getActiveTenantId();
+  if (!tid || !getIndexedDBRef()) return Promise.resolve([]);
+  return openOfflineQueueDb(tid).then(function (db) {
+    return new Promise(function (resolve, reject) {
+      try {
+        const tx = db.transaction(OFFLINE_STORE_NAME, 'readonly');
+        const store = tx.objectStore(OFFLINE_STORE_NAME);
+        const getReq = store.getAll();
+        getReq.onsuccess = function () {
+          const items = Array.isArray(getReq.result) ? getReq.result.slice() : [];
+          items.sort(function (a, b) { return (Number(a.id) || 0) - (Number(b.id) || 0); });
+          if (typeof db.close === 'function') {
+            try { db.close(); } catch (e) { console.warn('[flightdeck] db.close failed:', e); }
+          }
+          resolve(items);
+        };
+        getReq.onerror = function () {
+          if (typeof db.close === 'function') {
+            try { db.close(); } catch (e) { console.warn('[flightdeck] db.close failed:', e); }
+          }
+          reject(getReq.error || new Error('IndexedDB getAll failed'));
+        };
+      } catch (err) {
+        if (typeof db.close === 'function') {
+          try { db.close(); } catch (e) { console.warn('[flightdeck] db.close failed:', e); }
+        }
+        reject(err);
+      }
+    });
+  }).catch(function (err) {
+    console.warn('[flightdeck] readOfflineMutations failed:', err);
+    return [];
+  });
+}
+
+function deleteOfflineMutation(id, tenantId) {
+  const tid = tenantId !== undefined ? normalizeTenantId(tenantId) : getActiveTenantId();
+  if (!tid || !getIndexedDBRef()) return Promise.resolve();
+  return openOfflineQueueDb(tid).then(function (db) {
+    return new Promise(function (resolve, reject) {
+      try {
+        const tx = db.transaction(OFFLINE_STORE_NAME, 'readwrite');
+        const store = tx.objectStore(OFFLINE_STORE_NAME);
+        const delReq = store.delete(id);
+        delReq.onsuccess = function () {
+          if (typeof db.close === 'function') {
+            try { db.close(); } catch (e) { console.warn('[flightdeck] db.close failed:', e); }
+          }
+          resolve();
+        };
+        delReq.onerror = function () {
+          if (typeof db.close === 'function') {
+            try { db.close(); } catch (e) { console.warn('[flightdeck] db.close failed:', e); }
+          }
+          reject(delReq.error || new Error('IndexedDB delete failed'));
+        };
+      } catch (err) {
+        if (typeof db.close === 'function') {
+          try { db.close(); } catch (e) { console.warn('[flightdeck] db.close failed:', e); }
+        }
+        reject(err);
+      }
+    });
+  });
+}
+
+function clearOfflineQueue(tenantId) {
+  const tid = tenantId !== undefined ? normalizeTenantId(tenantId) : getActiveTenantId();
+  const idb = getIndexedDBRef();
+  if (!tid || !idb) {
+    emitQueueUpdatedEvent(tid, 0);
+    return Promise.resolve();
+  }
+  const dbName = OFFLINE_DB_PREFIX + tid;
+  return openOfflineQueueDb(tid)
+    .then(function (db) {
+      return new Promise(function (resolve) {
+        try {
+          const tx = db.transaction(OFFLINE_STORE_NAME, 'readwrite');
+          const store = tx.objectStore(OFFLINE_STORE_NAME);
+          const clearReq = store.clear();
+          clearReq.onsuccess = function () {
+            if (typeof db.close === 'function') {
+              try { db.close(); } catch (e) { console.warn('[flightdeck] db.close failed:', e); }
+            }
+            resolve();
+          };
+          clearReq.onerror = function () {
+            if (typeof db.close === 'function') {
+              try { db.close(); } catch (e) { console.warn('[flightdeck] db.close failed:', e); }
+            }
+            resolve();
+          };
+        } catch (err) {
+          console.warn('[flightdeck] clearOfflineQueue store clear failed:', err);
+          if (typeof db.close === 'function') {
+            try { db.close(); } catch (e) { console.warn('[flightdeck] db.close failed:', e); }
+          }
+          resolve();
+        }
+      });
+    })
+    .catch(function (err) {
+      console.warn('[flightdeck] clearOfflineQueue open failed:', err);
+    })
+    .then(function () {
+      if (typeof idb.deleteDatabase === 'function') {
+        return new Promise(function (resolve) {
+          try {
+            const delDbReq = idb.deleteDatabase(dbName);
+            delDbReq.onsuccess = function () { resolve(); };
+            delDbReq.onerror = function () { resolve(); };
+            delDbReq.onblocked = function () { resolve(); };
+          } catch (err) {
+            console.warn('[flightdeck] deleteDatabase failed:', err);
+            resolve();
+          }
+        });
+      }
+      return undefined;
+    })
+    .then(function () {
+      emitQueueUpdatedEvent(tid, 0);
+    });
+}
+
+function getPendingMutationCount(tenantId) {
+  const tid = tenantId !== undefined ? normalizeTenantId(tenantId) : getActiveTenantId();
+  if (!tid || !getIndexedDBRef()) return Promise.resolve(0);
+  return readOfflineMutations(tid).then(function (items) {
+    return items.length;
+  });
+}
+
+function generateIdempotencyKey() {
+  try {
+    if (typeof crypto !== 'undefined' && crypto && typeof crypto.randomUUID === 'function') {
+      return 'fd-' + crypto.randomUUID();
+    }
+  } catch (err) {
+    console.warn('[flightdeck] crypto.randomUUID failed:', err);
+  }
+  _idemSeq += 1;
+  return 'fd-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10) + '-' + _idemSeq;
+}
+
+function normalizeRequestHeaders(headers) {
+  const out = {};
+  if (!headers) return out;
+  if (typeof Headers !== 'undefined' && headers instanceof Headers && typeof headers.forEach === 'function') {
+    headers.forEach(function (val, key) {
+      out[key] = val;
+    });
+    return out;
+  }
+  if (typeof headers.forEach === 'function' && typeof headers.get === 'function') {
+    headers.forEach(function (val, key) {
+      out[key] = val;
+    });
+    return out;
+  }
+  if (typeof headers === 'object') {
+    Object.keys(headers).forEach(function (key) {
+      out[key] = headers[key];
+    });
+  }
+  return out;
+}
+
+function ensureIdempotencyKeyHeader(headersObj) {
+  const keys = Object.keys(headersObj);
+  for (let i = 0; i < keys.length; i++) {
+    if (keys[i].toLowerCase() === 'idempotency-key' && headersObj[keys[i]]) {
+      return String(headersObj[keys[i]]);
+    }
+  }
+  const key = generateIdempotencyKey();
+  headersObj['Idempotency-Key'] = key;
+  return key;
+}
+
+function clearTenantState(tenantId) {
+  const tid = tenantId !== undefined ? normalizeTenantId(tenantId) : getActiveTenantId();
+  _inMemoryState = null;
+  try {
+    if (typeof window !== 'undefined' && window && window.localStorage) {
+      if (tid) {
+        window.localStorage.removeItem(STORAGE_KEY_PREFIX + tid);
+      }
+      window.localStorage.removeItem(LEGACY_STORAGE_KEY);
+    }
+  } catch (err) {
+    console.warn('[flightdeck] clearTenantState localStorage failed:', err);
+  }
+  return clearOfflineQueue(tid);
+}
+
+function switchTenant(nextTenantId) {
+  const prevTid = getActiveTenantId();
+  const nextTid = normalizeTenantId(nextTenantId);
+  return clearTenantState(prevTid).then(function () {
+    setActiveTenantId(nextTid);
+    if (typeof window !== 'undefined' && window && '__FLIGHTDECK_TENANT_ID__' in window) {
+      window.__FLIGHTDECK_TENANT_ID__ = nextTid;
+    }
+    return nextTid;
+  });
+}
+
+function replayOfflineQueue(tenantId) {
+  const tid = tenantId !== undefined ? normalizeTenantId(tenantId) : getActiveTenantId();
+  if (!tid || !getIndexedDBRef() || _replayingQueue) {
+    return Promise.resolve({ replayed: 0, droppedAuth: 0, droppedClientError: 0, remaining: 0 });
+  }
+  _replayingQueue = true;
+  let replayed = 0;
+  let droppedAuth = 0;
+  let droppedClientError = 0;
+  let authPrompted = false;
+
+  return readOfflineMutations(tid)
+    .then(function (items) {
+      let chain = Promise.resolve();
+      let stopped = false;
+
+      items.forEach(function (item) {
+        chain = chain.then(function () {
+          if (stopped) return undefined;
+          const reqOpts = {
+            method: item.method || 'POST',
+            headers: item.headers || {}
+          };
+          if (item.body !== undefined) {
+            reqOpts.body = item.body;
+          }
+          return authFetch(item.url, reqOpts)
+            .then(function (r) {
+              const status = Number(r && r.status) || 0;
+              if (r && r.ok) {
+                replayed += 1;
+                return deleteOfflineMutation(item.id, tid);
+              }
+              if (status === 401 || status === 403) {
+                droppedAuth += 1;
+                return deleteOfflineMutation(item.id, tid).then(function () {
+                  if (!authPrompted) {
+                    authPrompted = true;
+                    if (typeof showToast === 'function' && typeof document !== 'undefined' && document && document.body) {
+                      showToast('Session expired — please sign in again to continue.', 'error', { persist: true });
+                    }
+                    emitAuthRequiredEvent(status, item.url);
+                  }
+                });
+              }
+              if (status >= 400 && status < 500) {
+                droppedClientError += 1;
+                return deleteOfflineMutation(item.id, tid);
+              }
+              stopped = true;
+              return undefined;
+            })
+            .catch(function (err) {
+              console.warn('[flightdeck] offline replay stopped due to network error:', item.url, err);
+              stopped = true;
+            });
+        });
+      });
+
+      return chain;
+    })
+    .then(function () {
+      return getPendingMutationCount(tid);
+    })
+    .then(function (remaining) {
+      _replayingQueue = false;
+      emitQueueUpdatedEvent(tid, remaining);
+      return {
+        replayed: replayed,
+        droppedAuth: droppedAuth,
+        droppedClientError: droppedClientError,
+        remaining: remaining
+      };
+    })
+    .catch(function (err) {
+      _replayingQueue = false;
+      console.warn('[flightdeck] replayOfflineQueue failed:', err);
+      return { replayed: replayed, droppedAuth: droppedAuth, droppedClientError: droppedClientError, remaining: 0 };
+    });
+}
+
+function registerFlightdeckServiceWorker() {
+  try {
+    if (typeof navigator === 'undefined' || !navigator || !navigator.serviceWorker || typeof navigator.serviceWorker.register !== 'function') {
+      return Promise.resolve(null);
+    }
+    return navigator.serviceWorker.register('/sw.js').catch(function (err) {
+      console.warn('[flightdeck] ServiceWorker registration failed:', err);
+      return null;
+    });
+  } catch (err) {
+    console.warn('[flightdeck] ServiceWorker unavailable:', err);
+    return Promise.resolve(null);
+  }
+}
 
 const STAGE_ROUTES = {
   'landing': '/',
-  'rail': '/spatialops_flight_deck/code.html',
+  'rail': '/#pipeline-rail',
   '00': '/stage_00_intake_router_canonical_json/code.html',
   '01': '/stage_01_build_solution_planner_01b/code.html',
   '01b': '/stage_01_build_solution_planner_01b/code.html#01b',
@@ -288,7 +778,7 @@ function profileForEntity(ent) {
 function detectCurrentViewKey() {
   const p = window.location.pathname || '';
   const h = window.location.hash || '';
-  if (p.includes('spatialops_flight_deck')) return 'rail';
+  if (p === '/' || p === '/index.html') return 'rail';
   if (p.includes('stage_00_')) return '00';
   if (p.includes('stage_01_')) return '01';
   if (p.includes('stage_02_build_doc')) return '02';
@@ -315,12 +805,17 @@ function defaultState() {
 
 function loadState() {
   const defaults = defaultState();
+  const key = getTenantStorageKey();
+  if (!key) {
+    return _inMemoryState ? Object.assign({}, defaults, _inMemoryState) : defaults;
+  }
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
+    const raw = window.localStorage.getItem(key);
     if (!raw) return defaults;
     return Object.assign({}, defaults, JSON.parse(raw));
-  } catch (_) {
-    return defaults;
+  } catch (err) {
+    console.warn('[flightdeck] loadState fallback:', err);
+    return _inMemoryState ? Object.assign({}, defaults, _inMemoryState) : defaults;
   }
 }
 
@@ -340,9 +835,18 @@ function resetMatterState(patch) {
   ].forEach(function (key) {
     delete next[key];
   });
+  const storageKey = getTenantStorageKey();
+  if (!storageKey) {
+    _inMemoryState = next;
+    return next;
+  }
   try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-  } catch (_) { console.warn("[flightdeck]", _); }
+    window.localStorage.setItem(storageKey, JSON.stringify(next));
+    _inMemoryState = null;
+  } catch (err) {
+    console.warn('[flightdeck] resetMatterState localStorage unavailable:', err);
+    _inMemoryState = next;
+  }
   return next;
 }
 
@@ -352,10 +856,114 @@ function saveLocalOnly(patch) {
     ? Object.assign({}, current.gates || {}, patch.gates)
     : (current.gates || {});
   const next = Object.assign({}, current, patch, { gates: mergedGates });
+  const storageKey = getTenantStorageKey();
+  if (!storageKey) {
+    _inMemoryState = next;
+    return next;
+  }
   try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-  } catch (_) { console.warn("[flightdeck]", _); }
+    window.localStorage.setItem(storageKey, JSON.stringify(next));
+    _inMemoryState = null;
+  } catch (err) {
+    console.warn('[flightdeck] saveLocalOnly localStorage unavailable:', err);
+    _inMemoryState = next;
+  }
   return next;
+}
+
+function draftStorageKey(matterId, scope) {
+  const mid = String(matterId || '').trim();
+  const sc = String(scope || '').trim();
+  if (!mid || !sc) return '';
+  return DRAFT_STORAGE_PREFIX + encodeURIComponent(mid) + ':' + sc;
+}
+
+function saveDraft(matterId, scope, payload) {
+  const key = draftStorageKey(matterId, scope);
+  if (!key || typeof window === 'undefined' || !window.localStorage) return false;
+  try {
+    window.localStorage.setItem(key, JSON.stringify({
+      data: payload,
+      updatedAt: Date.now()
+    }));
+    return true;
+  } catch (err) {
+    console.warn('[flightdeck] saveDraft failed:', err);
+    return false;
+  }
+}
+
+function loadDraft(matterId, scope) {
+  const key = draftStorageKey(matterId, scope);
+  if (!key || typeof window === 'undefined' || !window.localStorage) return null;
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && Object.prototype.hasOwnProperty.call(parsed, 'data')) {
+      return parsed.data;
+    }
+    return parsed;
+  } catch (err) {
+    console.warn('[flightdeck] loadDraft failed:', err);
+    return null;
+  }
+}
+
+function clearDraft(matterId, scope) {
+  const key = draftStorageKey(matterId, scope);
+  if (!key || typeof window === 'undefined' || !window.localStorage) return false;
+  try {
+    window.localStorage.removeItem(key);
+    return true;
+  } catch (err) {
+    console.warn('[flightdeck] clearDraft failed:', err);
+    return false;
+  }
+}
+
+const _dirtyGuards = [];
+
+function hasUnsavedChanges() {
+  for (let i = 0; i < _dirtyGuards.length; i++) {
+    try {
+      if (_dirtyGuards[i]()) return true;
+    } catch (err) {
+      console.warn('[flightdeck] dirty guard error:', err);
+    }
+  }
+  return false;
+}
+
+function registerDirtyGuard(checkFn) {
+  if (typeof checkFn !== 'function') return function () {};
+  if (_dirtyGuards.indexOf(checkFn) === -1) {
+    _dirtyGuards.push(checkFn);
+  }
+  return function unregisterDirtyGuard() {
+    const idx = _dirtyGuards.indexOf(checkFn);
+    if (idx !== -1) _dirtyGuards.splice(idx, 1);
+  };
+}
+
+if (typeof window !== 'undefined') {
+  window.saveDraft = saveDraft;
+  window.loadDraft = loadDraft;
+  window.clearDraft = clearDraft;
+  window.registerDirtyGuard = registerDirtyGuard;
+  window.hasUnsavedChanges = hasUnsavedChanges;
+  if (typeof window.addEventListener === 'function') {
+    window.addEventListener('beforeunload', function (e) {
+      if (!hasUnsavedChanges()) return;
+      if (e && typeof e.preventDefault === 'function') {
+        e.preventDefault();
+      }
+      if (e) {
+        e.returnValue = '';
+      }
+      return '';
+    });
+  }
 }
 
 function extractApiErrorMessage(data, status, fallback) {
@@ -376,10 +984,105 @@ function extractApiErrorMessage(data, status, fallback) {
   return fallback || 'Network error · backend unreachable';
 }
 
+function getTelegramInitData() {
+  try {
+    const raw = window && window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initData;
+    return typeof raw === 'string' && raw.trim() ? raw.trim() : '';
+  } catch (_) {
+    return '';
+  }
+}
+
+function withApiAuthHeaders(options) {
+  const opts = options ? Object.assign({}, options) : {};
+  const initData = getTelegramInitData();
+  if (!initData) {
+    return opts;
+  }
+  if (typeof Headers !== 'undefined' && opts.headers instanceof Headers) {
+    const hdrs = new Headers(opts.headers);
+    if (!hdrs.has('X-Telegram-Init-Data')) {
+      hdrs.set('X-Telegram-Init-Data', initData);
+    }
+    opts.headers = hdrs;
+  } else {
+    const hdrs = Object.assign({}, opts.headers || {});
+    const hasExisting = Object.keys(hdrs).some(function (k) {
+      return k.toLowerCase() === 'x-telegram-init-data';
+    });
+    if (!hasExisting) {
+      hdrs['X-Telegram-Init-Data'] = initData;
+    }
+    opts.headers = hdrs;
+  }
+  return opts;
+}
+
+function authFetch(url, options) {
+  return fetch(url, withApiAuthHeaders(options));
+}
+
+function isTelegramAuthError(status, data) {
+  return (status === 401 || status === 403) &&
+    Boolean(data && typeof data.error === 'string' && data.error.indexOf('TELEGRAM_') === 0);
+}
+
 function apiFetch(url, options) {
+  const opts = options && typeof options === 'object' ? options : {};
+  const method = (opts.method ? String(opts.method) : 'GET').toUpperCase();
+  const isWrite = method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS';
+  let fetchOpts = options;
+  let queuedHeaders = null;
+  let idemKey = '';
+
+  if (isWrite) {
+    queuedHeaders = normalizeRequestHeaders(opts.headers);
+    idemKey = ensureIdempotencyKeyHeader(queuedHeaders);
+    fetchOpts = Object.assign({}, opts, { method: method, headers: queuedHeaders });
+  }
+
+  function tryQueueOffline(reason) {
+    const tid = getActiveTenantId();
+    if (!isWrite || !tid || !getIndexedDBRef()) {
+      return Promise.resolve(null);
+    }
+    return enqueueOfflineMutation({
+      url: url,
+      method: method,
+      headers: queuedHeaders || {},
+      body: opts.body,
+      idempotencyKey: idemKey
+    }, tid).then(function () {
+      return {
+        ok: false,
+        status: 0,
+        queued: true,
+        idempotencyKey: idemKey,
+        data: null,
+        errorMessage: reason ? ('Offline · queued for sync (' + reason + ')') : 'Offline · queued for sync'
+      };
+    }).catch(function (idbErr) {
+      console.warn('[flightdeck] offline queue unavailable, degrading to direct fetch error:', idbErr);
+      return null;
+    });
+  }
+
+  if (isWrite && isBrowserOffline()) {
+    return tryQueueOffline('browser offline').then(function (queuedRes) {
+      if (queuedRes) return queuedRes;
+      return Promise.resolve()
+        .then(function () { return authFetch(url, fetchOpts); })
+        .catch(function (err) {
+          console.warn('[flightdeck] apiFetch offline direct fetch failed:', url, err);
+          const msg = err && err.message ? ('Network error: ' + err.message) : 'Offline · backend unreachable';
+          return { ok: false, status: 0, data: null, errorMessage: msg };
+        });
+    });
+  }
+
   return Promise.resolve()
     .then(function () {
-      return fetch(url, options);
+      return authFetch(url, fetchOpts);
     })
     .then(function (r) {
       const readBody = typeof r.text === 'function'
@@ -398,17 +1101,31 @@ function apiFetch(url, options) {
         }
         const ok = Boolean(r.ok);
         const status = Number(r.status) || 0;
+        const fallbackMsg = isTelegramAuthError(status, data)
+          ? 'Telegram session expired or unauthorized. Reopen the Mini App from Telegram.'
+          : 'Request failed';
         return {
           ok: ok,
           status: status,
           data: data,
-          errorMessage: ok ? '' : extractApiErrorMessage(data, status, 'Request failed')
+          errorMessage: ok ? '' : extractApiErrorMessage(data, status, fallbackMsg)
         };
       });
     })
     .catch(function (err) {
       console.warn('[flightdeck] apiFetch failed:', url, err);
       const msg = err && err.message ? ('Network error: ' + err.message) : 'Network error · backend unreachable';
+      if (isWrite) {
+        return tryQueueOffline(err && err.message ? err.message : 'network unreachable').then(function (queuedRes) {
+          if (queuedRes) return queuedRes;
+          return {
+            ok: false,
+            status: 0,
+            data: null,
+            errorMessage: msg
+          };
+        });
+      }
       return {
         ok: false,
         status: 0,
@@ -438,6 +1155,10 @@ function syncRemoteState(patch, eventMessage, previousSelectedStage) {
         showToast((res.data && res.data.message) || res.errorMessage, 'error');
         return res;
       }
+      if (isTelegramAuthError(res.status, res.data)) {
+        showToast(res.errorMessage || 'Telegram session expired or unauthorized. Reopen the Mini App from Telegram.', 'error');
+        return res;
+      }
       console.warn('[flightdeck] /api/state sync failed:', res.status, res.errorMessage);
     }
     return res;
@@ -452,7 +1173,21 @@ function saveState(patch, eventMessage) {
   return next;
 }
 
-function showToast(message, tone) {
+const PENDING_TOAST_KEY = 'spatialops_flightdeck_pending_toast_v1';
+
+function hideToast() {
+  const host = document.getElementById('flightdeck-toast');
+  if (!host) return;
+  clearTimeout(host._timer);
+  clearTimeout(host._leaveTimer);
+  host._timer = null;
+  host._leaveTimer = null;
+  host.classList.remove('fd-toast--leaving');
+  host.dataset.persist = 'false';
+  host.hidden = true;
+}
+
+function showToast(message, tone, options) {
   let host = document.getElementById('flightdeck-toast');
   if (!host) {
     host = document.createElement('div');
@@ -461,35 +1196,443 @@ function showToast(message, tone) {
     host.setAttribute('aria-live', 'polite');
     document.body.appendChild(host);
   }
+  const opts = options && typeof options === 'object'
+    ? options
+    : (options === true ? { persist: true } : {});
   const isError = tone === 'error';
+  const persist = Boolean(opts.persist);
+  const duration = typeof opts.duration === 'number' && opts.duration > 0 ? opts.duration : 4500;
   host.setAttribute('role', isError ? 'alert' : 'status');
   host.setAttribute('aria-live', isError ? 'assertive' : 'polite');
   host.dataset.tone = tone || 'ok';
-  let borderClass = 'border-primary bg-primary-container text-on-primary-container';
+  host.dataset.persist = String(persist);
+  let toneClass = 'fd-toast--ok border-primary bg-surface-container text-on-surface';
   if (isError) {
-    borderClass = 'border-error bg-surface-container text-error';
+    toneClass = 'fd-toast--error border-error bg-surface-container text-error';
   } else if (tone === 'hold') {
-    borderClass = 'border-secondary bg-secondary-container text-on-secondary-container';
+    toneClass = 'fd-toast--hold border-secondary bg-surface-container text-on-secondary-container';
   }
-  host.className = 'fixed bottom-5 right-5 z-50 px-md py-sm rounded border-2 font-mono text-mono-sm shadow-lg transition-opacity duration-150 max-w-md ' + borderClass;
-  host.textContent = message;
+  host.className = 'fd-toast ' + toneClass;
+  host.textContent = String(message == null ? '' : message);
+  const dismissBtn = document.createElement('button');
+  dismissBtn.type = 'button';
+  dismissBtn.className = 'fd-toast-dismiss';
+  dismissBtn.setAttribute('aria-label', 'Dismiss notification');
+  dismissBtn.textContent = '×';
+  dismissBtn.addEventListener('click', function () {
+    hideToast();
+  });
+  host.appendChild(dismissBtn);
   host.hidden = false;
   clearTimeout(host._timer);
-  host._timer = setTimeout(function () {
-    host.hidden = true;
-  }, isError ? 4500 : 2800);
+  clearTimeout(host._leaveTimer);
+  host._timer = null;
+  host._leaveTimer = null;
+  if (!persist) {
+    host._timer = setTimeout(function () {
+      host.classList.add('fd-toast--leaving');
+      host._leaveTimer = setTimeout(function () {
+        host.hidden = true;
+        host.classList.remove('fd-toast--leaving');
+      }, 180);
+    }, duration);
+  }
 }
 
-function navigateTo(route, toastMessage) {
+function replayPendingToast() {
+  try {
+    if (!window.sessionStorage) return;
+    const raw = window.sessionStorage.getItem(PENDING_TOAST_KEY);
+    if (!raw) return;
+    window.sessionStorage.removeItem(PENDING_TOAST_KEY);
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed.message === 'string' && parsed.message.trim()) {
+      showToast(parsed.message, parsed.tone || 'ok');
+    }
+  } catch (_) {
+    console.warn('[flightdeck] replayPendingToast failed:', _);
+  }
+}
+
+function navigateTo(route, toastMessage, tone) {
   if (!route) return;
   if (toastMessage) {
-    showToast(toastMessage, 'ok');
-    setTimeout(function () {
-      window.location.href = route;
-    }, 180);
-  } else {
-    window.location.href = route;
+    try {
+      if (window.sessionStorage) {
+        window.sessionStorage.setItem(
+          PENDING_TOAST_KEY,
+          JSON.stringify({ message: String(toastMessage), tone: tone || 'ok', ts: Date.now() })
+        );
+      }
+    } catch (_) {
+      console.warn('[flightdeck] sessionStorage unavailable for pending toast:', _);
+    }
   }
+  window.location.href = route;
+}
+
+function withPendingButton(button, options, asyncFn) {
+  let opts = options;
+  let task = asyncFn;
+  if (typeof options === 'function') {
+    task = options;
+    opts = {};
+  } else if (typeof options === 'string') {
+    opts = { pendingLabel: options };
+  } else {
+    opts = options && typeof options === 'object' ? options : {};
+  }
+  if (typeof task !== 'function') {
+    return Promise.resolve();
+  }
+  if (!button) {
+    if (opts.toastMessage) {
+      showToast(opts.toastMessage, opts.toastTone || 'ok', { persist: true });
+    }
+    return Promise.resolve().then(task);
+  }
+  if ((button.dataset && button.dataset.fdPending === 'true') || button.disabled) {
+    return Promise.resolve();
+  }
+
+  const origAriaBusy = typeof button.getAttribute === 'function' ? button.getAttribute('aria-busy') : null;
+  const savedChildNodes = button.childNodes && button.childNodes.length ? Array.prototype.slice.call(button.childNodes) : null;
+  const savedChildren = !savedChildNodes && button.children && button.children.length ? button.children.slice() : null;
+  const origText = button.textContent || '';
+
+  if (button.dataset) button.dataset.fdPending = 'true';
+  button.disabled = true;
+  if (typeof button.setAttribute === 'function') button.setAttribute('aria-busy', 'true');
+  if (button.classList && typeof button.classList.add === 'function') button.classList.add('fd-btn-pending');
+
+  button.textContent = '';
+  const spinner = document.createElement('span');
+  spinner.className = 'fd-spinner';
+  spinner.setAttribute('aria-hidden', 'true');
+  const labelSpan = document.createElement('span');
+  labelSpan.textContent = opts.pendingLabel || 'Working…';
+  button.appendChild(spinner);
+  button.appendChild(labelSpan);
+
+  if (opts.toastMessage) {
+    showToast(opts.toastMessage, opts.toastTone || 'ok', { persist: true });
+  }
+
+  function restoreButton() {
+    if (button.dataset) delete button.dataset.fdPending;
+    button.disabled = false;
+    if (origAriaBusy !== null && typeof button.setAttribute === 'function') {
+      button.setAttribute('aria-busy', origAriaBusy);
+    } else if (typeof button.removeAttribute === 'function') {
+      button.removeAttribute('aria-busy');
+    } else if (typeof button.setAttribute === 'function') {
+      button.setAttribute('aria-busy', 'false');
+    }
+    if (button.classList && typeof button.classList.remove === 'function') {
+      button.classList.remove('fd-btn-pending');
+    }
+    button.textContent = '';
+    if (savedChildNodes) {
+      savedChildNodes.forEach(function (node) { button.appendChild(node); });
+    } else if (savedChildren && savedChildren.length) {
+      savedChildren.forEach(function (child) { button.appendChild(child); });
+    } else {
+      button.textContent = origText;
+    }
+  }
+
+  return Promise.resolve()
+    .then(task)
+    .then(function (result) {
+      restoreButton();
+      return result;
+    }, function (err) {
+      restoreButton();
+      throw err;
+    });
+}
+
+function getModalFocusableElements(container) {
+  if (!container || typeof container.querySelectorAll !== 'function') return [];
+  const selector = 'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+  let nodes = [];
+  try {
+    nodes = Array.prototype.slice.call(container.querySelectorAll(selector));
+  } catch (_) {
+    nodes = [];
+  }
+  return nodes.filter(function (el) {
+    return el && !el.hidden && !el.disabled;
+  });
+}
+
+function openFlightdeckModal(options) {
+  const opts = options && typeof options === 'object' ? options : {};
+  const previousFocus = opts.triggerEl || (document && document.activeElement) || null;
+  const tone = opts.tone || 'primary';
+  let panelBorderClass = 'border-primary';
+  let confirmBtnClass = 'px-lg py-sm rounded bg-primary text-on-primary border border-primary font-label text-label-lg hover:bg-on-primary-container cursor-pointer inline-flex items-center gap-xs';
+  if (tone === 'error') {
+    panelBorderClass = 'border-error';
+    confirmBtnClass = 'px-lg py-sm rounded bg-error text-on-error border border-error font-label text-label-lg hover:opacity-90 cursor-pointer inline-flex items-center gap-xs';
+  } else if (tone === 'secondary') {
+    panelBorderClass = 'border-secondary';
+    confirmBtnClass = 'px-lg py-sm rounded bg-secondary-container text-on-secondary-container border border-secondary font-label text-label-lg hover:opacity-90 cursor-pointer inline-flex items-center gap-xs';
+  }
+
+  const existing = document.getElementById(opts.id || 'fd-shared-modal');
+  if (existing && existing.parentElement && typeof existing.parentElement.removeChild === 'function') {
+    existing.parentElement.removeChild(existing);
+  }
+
+  return new Promise(function (resolve) {
+    let settled = false;
+    const modalId = opts.id || 'fd-shared-modal';
+    const titleId = modalId + '-title';
+
+    const overlay = document.createElement('div');
+    overlay.id = modalId;
+    overlay.className = 'fixed inset-0 z-50 bg-surface/85 flex items-center justify-center p-lg fd-modal-backdrop';
+    overlay.setAttribute('role', 'dialog');
+    overlay.setAttribute('aria-modal', 'true');
+    overlay.setAttribute('aria-labelledby', titleId);
+
+    const panel = document.createElement('div');
+    panel.className = 'w-full max-w-md rounded-md bg-surface-container border-2 ' + panelBorderClass + ' p-xl flex flex-col gap-lg fd-modal-panel';
+
+    const header = document.createElement('div');
+    header.className = 'flex items-center justify-between pb-sm border-b border-outline-variant gap-sm';
+
+    const titleEl = document.createElement('h2');
+    titleEl.id = titleId;
+    titleEl.className = 'font-headline text-headline-md text-on-surface';
+    titleEl.textContent = opts.title || 'Confirm Action';
+
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'text-on-surface-variant hover:text-primary cursor-pointer fd-modal-close';
+    closeBtn.setAttribute('aria-label', 'Close dialog');
+    const closeIcon = document.createElement('span');
+    closeIcon.className = 'material-symbols-outlined';
+    closeIcon.setAttribute('aria-hidden', 'true');
+    closeIcon.textContent = 'close';
+    closeBtn.appendChild(closeIcon);
+
+    header.appendChild(titleEl);
+    header.appendChild(closeBtn);
+    panel.appendChild(header);
+
+    const body = document.createElement('div');
+    body.className = 'flex flex-col gap-md fd-modal-body';
+    if (opts.message) {
+      const msgEl = document.createElement('p');
+      msgEl.className = 'font-body text-body-md text-on-surface-variant leading-relaxed';
+      msgEl.textContent = String(opts.message);
+      body.appendChild(msgEl);
+    }
+    if (opts.bodyNode) {
+      body.appendChild(opts.bodyNode);
+    }
+    panel.appendChild(body);
+
+    const footer = document.createElement('div');
+    footer.className = 'flex items-center justify-end gap-sm pt-sm border-t border-outline-variant';
+
+    let cancelBtn = null;
+    if (opts.cancelLabel !== null) {
+      cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className = 'px-md py-sm rounded bg-surface text-on-surface-variant border border-outline-variant font-label text-label-lg hover:border-outline cursor-pointer fd-modal-cancel';
+      cancelBtn.textContent = opts.cancelLabel || 'Cancel';
+      footer.appendChild(cancelBtn);
+    }
+
+    let confirmBtn = null;
+    if (!opts.hideConfirm) {
+      confirmBtn = document.createElement('button');
+      confirmBtn.type = 'button';
+      confirmBtn.className = confirmBtnClass + ' fd-modal-confirm';
+      confirmBtn.textContent = opts.confirmLabel || 'Confirm';
+      footer.appendChild(confirmBtn);
+    }
+
+    panel.appendChild(footer);
+    overlay.appendChild(panel);
+    document.body.appendChild(overlay);
+
+    function finish(value) {
+      if (settled) return;
+      settled = true;
+      if (typeof document.removeEventListener === 'function') {
+        document.removeEventListener('keydown', onKeyDown, true);
+      }
+      if (overlay.parentElement && typeof overlay.parentElement.removeChild === 'function') {
+        overlay.parentElement.removeChild(overlay);
+      } else {
+        overlay.hidden = true;
+      }
+      if (previousFocus && typeof previousFocus.focus === 'function') {
+        try { previousFocus.focus(); } catch (err) { console.warn('[flightdeck]', err); }
+      }
+      resolve(value);
+    }
+
+    const ctx = {
+      overlay: overlay,
+      panel: panel,
+      body: body,
+      confirmBtn: confirmBtn,
+      cancelBtn: cancelBtn,
+      closeBtn: closeBtn,
+      close: finish
+    };
+
+    function handleCancel() {
+      finish(opts.cancelValue !== undefined ? opts.cancelValue : null);
+    }
+
+    function handleConfirm() {
+      if (typeof opts.onConfirm === 'function') {
+        const res = opts.onConfirm(ctx);
+        if (res === false) return;
+        if (res && typeof res.then === 'function') {
+          res.then(function (resolvedVal) {
+            if (resolvedVal !== false) finish(resolvedVal);
+          });
+          return;
+        }
+        finish(res);
+      } else {
+        finish(true);
+      }
+    }
+
+    function onKeyDown(e) {
+      if (settled) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        if (typeof e.stopPropagation === 'function') e.stopPropagation();
+        handleCancel();
+        return;
+      }
+      if (e.key === 'Tab') {
+        const focusables = getModalFocusableElements(panel);
+        if (!focusables.length) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const active = document.activeElement;
+        if (e.shiftKey) {
+          if (active === first || !panel.contains || (typeof panel.contains === 'function' && !panel.contains(active))) {
+            e.preventDefault();
+            last.focus();
+          }
+        } else if (active === last) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    }
+
+    closeBtn.addEventListener('click', handleCancel);
+    if (cancelBtn) cancelBtn.addEventListener('click', handleCancel);
+    if (confirmBtn) confirmBtn.addEventListener('click', handleConfirm);
+    if (opts.closeOnBackdrop !== false) {
+      overlay.addEventListener('click', function (e) {
+        if (e && e.target === overlay) handleCancel();
+      });
+    }
+    if (typeof document.addEventListener === 'function') {
+      document.addEventListener('keydown', onKeyDown, true);
+    }
+
+    if (typeof opts.onOpen === 'function') {
+      opts.onOpen(ctx);
+    }
+    const initialTarget = opts.initialFocus || confirmBtn || cancelBtn || closeBtn;
+    if (initialTarget && typeof initialTarget.focus === 'function') {
+      try { initialTarget.focus(); } catch (err) { console.warn('[flightdeck]', err); }
+    }
+  });
+}
+
+function openConfirmModal(options) {
+  const opts = options && typeof options === 'object' ? options : {};
+  return openFlightdeckModal({
+    id: opts.id || 'fd-confirm-modal',
+    title: opts.title || 'Confirm Action',
+    message: opts.message || '',
+    confirmLabel: opts.confirmLabel || 'Confirm',
+    cancelLabel: opts.cancelLabel || 'Cancel',
+    cancelValue: false,
+    tone: opts.tone || 'primary',
+    triggerEl: opts.triggerEl || null,
+    onConfirm: function () { return true; }
+  }).then(function (res) {
+    return Boolean(res);
+  });
+}
+
+function openPromptModal(options) {
+  const opts = options && typeof options === 'object' ? options : {};
+  const wrap = document.createElement('div');
+  wrap.className = 'flex flex-col gap-xs';
+
+  if (opts.label) {
+    const lbl = document.createElement('label');
+    lbl.className = 'font-label text-label-sm text-on-surface-variant';
+    lbl.textContent = String(opts.label);
+    wrap.appendChild(lbl);
+  }
+
+  const inputEl = document.createElement(opts.multiline ? 'textarea' : 'input');
+  if (!opts.multiline) inputEl.type = 'text';
+  if (opts.multiline) inputEl.rows = opts.rows || 3;
+  inputEl.id = (opts.id || 'fd-prompt-modal') + '-input';
+  inputEl.className = 'w-full px-md py-sm rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface focus:border-primary focus:outline-none fd-modal-input';
+  if (opts.placeholder) inputEl.placeholder = String(opts.placeholder);
+  inputEl.value = opts.defaultValue != null ? String(opts.defaultValue) : '';
+  wrap.appendChild(inputEl);
+
+  const errorEl = document.createElement('span');
+  errorEl.className = 'font-mono text-mono-sm text-error fd-modal-error';
+  errorEl.hidden = true;
+  wrap.appendChild(errorEl);
+
+  return openFlightdeckModal({
+    id: opts.id || 'fd-prompt-modal',
+    title: opts.title || 'Enter Value',
+    message: opts.message || '',
+    bodyNode: wrap,
+    confirmLabel: opts.confirmLabel || 'Submit',
+    cancelLabel: opts.cancelLabel || 'Cancel',
+    cancelValue: null,
+    tone: opts.tone || 'primary',
+    triggerEl: opts.triggerEl || null,
+    initialFocus: inputEl,
+    onOpen: function (ctx) {
+      if (!opts.multiline) {
+        inputEl.addEventListener('keydown', function (e) {
+          if (e.key === 'Enter' && ctx.confirmBtn) {
+            e.preventDefault();
+            ctx.confirmBtn.click();
+          }
+        });
+      }
+      if (typeof inputEl.select === 'function' && inputEl.value) {
+        try { inputEl.select(); } catch (err) { console.warn('[flightdeck]', err); }
+      }
+    },
+    onConfirm: function () {
+      const val = String(inputEl.value || '').trim();
+      if (opts.required && !val) {
+        errorEl.textContent = opts.requiredMessage || 'This field is required.';
+        errorEl.hidden = false;
+        if (typeof inputEl.focus === 'function') inputEl.focus();
+        return false;
+      }
+      return val;
+    }
+  });
 }
 
 function activeMatterId() {
@@ -599,6 +1742,9 @@ function hydrateDynamicMatterDOM(state) {
       const txt = (sp.textContent || '').trim();
       if (/^\d+\s+QUEUED$/.test(txt) && state.webhookQueueCount != null) {
         sp.textContent = state.webhookQueueCount + ' QUEUED';
+      }
+      if (/^v\d+\.\d+$/i.test(txt) && state.revision) {
+        sp.textContent = state.revision;
       }
       if (txt === 'server726 / n8n' && !sp.parentElement.querySelector('.fd-live-dot')) {
         const dot = document.createElement('span');
@@ -774,6 +1920,7 @@ function refreshStage03PricingUI(state) {
   const s = state || loadState();
   const p = resolveMatterPricing(s);
   const mid = s.matter_id || 'MAT-20261216-001';
+  const rev = s.revision || 'v1.1';
   const nick = s.nickname || '';
   const ent = s.entity || 'SpatialOps';
 
@@ -839,10 +1986,15 @@ function refreshStage03PricingUI(state) {
       : 'tier-btn p-md rounded bg-surface border border-outline-variant text-left flex flex-col gap-xs hover:border-outline transition-colors duration-state-change ease-state-change cursor-pointer';
   });
 
-  const totalEl = document.getElementById('active-quote-total');
-  if (totalEl) totalEl.textContent = fmtUsd(p.due, 2);
+  const isLegacyUntouched = Boolean(s.entity && s.entity !== 'SpatialOps' && Number(s.full_value_usd) === 4800 && !s.quote_breakdown);
+  const dueVal = (s.quote_usd != null && Number.isFinite(Number(s.quote_usd)) && !isLegacyUntouched)
+    ? Number(s.quote_usd)
+    : p.due;
 
-  const credit = Math.max(0, Math.round((p.full - p.due) * 100) / 100);
+  const totalEl = document.getElementById('active-quote-total');
+  if (totalEl) totalEl.textContent = fmtUsd(dueVal, 2);
+
+  const credit = Math.max(0, Math.round((p.full - dueVal) * 100) / 100);
   const creditReadout = document.getElementById('fd-courtesy-credit-readout');
   if (creditReadout) {
     creditReadout.textContent = credit > 0
@@ -850,19 +2002,51 @@ function refreshStage03PricingUI(state) {
       : ('Full Custom Value: ' + fmtUsd(p.full, 2) + ' (No discount applied)');
   }
 
+  const draftStatusEl = document.getElementById('fd-s03m2-draft-status') || document.getElementById('stage03-draft-rev-label');
+  if (draftStatusEl) {
+    const isStaged = Boolean(s.gates && s.gates['03-m2'] === 'DRAFT_STAGED');
+    if (draftStatusEl.id === 'fd-s03m2-draft-status') {
+      if (!isStaged) {
+        draftStatusEl.textContent = 'AWAITING PREVIEW & STAGE · ' + rev;
+      }
+    } else {
+      draftStatusEl.textContent = 'DRAFT SAVED · ' + rev;
+    }
+  }
+
   const draftEl = document.getElementById('gmail-draft-preview');
-  if (draftEl && draftEl.dataset.fdStagedDraft !== 'true') {
+  if (draftEl && !(draftEl.dataset && draftEl.dataset.fdStagedDraft === 'true')) {
     const proj = nick ? (nick + ' (' + mid + ')') : mid;
     const creditLine = credit > 0
       ? ('Courtesy / Tier Credit (' + p.tierLabel + '): -' + fmtUsd(credit, 2) + '\n')
       : ('Tier: ' + p.tierLabel + '\n');
     draftEl.textContent =
-      'Subject: [' + ent + '] Invoice INV-' + mid + '_v1.1 — ' + proj + '\n' +
+      'Subject: [' + ent + '] Invoice INV-' + mid + '_' + rev + ' — ' + proj + '\n' +
       'Format: PLAIN_TEXT | Auto-Send: DISABLED\n\n' +
-      'Attached: INV-' + mid + '_v1.1.pdf\n' +
+      'Attached: INV-' + mid + '_' + rev + '.pdf\n' +
       'Full Custom Value: ' + fmtUsd(p.full, 2) + '\n' +
       creditLine +
-      'Net Amount Due: ' + fmtUsd(p.due, 2);
+      'Net Amount Due: ' + fmtUsd(dueVal, 2);
   }
+}
+
+if (typeof window !== 'undefined' && window) {
+  window.getActiveTenantId = getActiveTenantId;
+  window.setActiveTenantId = setActiveTenantId;
+  window.getTenantStorageKey = getTenantStorageKey;
+  window.clearTenantState = clearTenantState;
+  window.switchTenant = switchTenant;
+  window.generateIdempotencyKey = generateIdempotencyKey;
+  window.getPendingMutationCount = getPendingMutationCount;
+  window.replayOfflineQueue = replayOfflineQueue;
+  window.registerFlightdeckServiceWorker = registerFlightdeckServiceWorker;
+
+  if (typeof window.addEventListener === 'function' && !window.__fdOfflineListenersBound) {
+    window.__fdOfflineListenersBound = true;
+    window.addEventListener('online', function () {
+      replayOfflineQueue();
+    });
+  }
+  registerFlightdeckServiceWorker();
 }
 

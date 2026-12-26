@@ -54,6 +54,13 @@ function mountStage02DeliverableWorkbench() {
         '<span>FAILED HARD</span>' +
       '</button>' +
     '</div>' +
+    '<div id="fd-s02-revise-draft-banner" hidden role="status" class="p-sm rounded bg-secondary-container border border-secondary flex flex-wrap items-center justify-between gap-sm font-mono text-mono-sm text-on-secondary-container">' +
+      '<span id="fd-s02-revise-draft-msg">Unsaved revision feedback draft found.</span>' +
+      '<div class="flex items-center gap-xs shrink-0">' +
+        '<button type="button" id="fd-s02-revise-draft-restore" class="px-sm py-0.5 rounded bg-primary text-on-primary border border-primary font-mono text-mono-sm font-semibold hover:opacity-90 cursor-pointer">Restore Draft</button>' +
+        '<button type="button" id="fd-s02-revise-draft-discard" class="px-sm py-0.5 rounded bg-surface text-on-surface border border-outline-variant font-mono text-mono-sm hover:border-error cursor-pointer">Discard</button>' +
+      '</div>' +
+    '</div>' +
     '<div class="grid grid-cols-1 lg:grid-cols-[360px_1fr] gap-lg items-start">' +
       '<div class="flex flex-col gap-sm">' +
         '<span class="font-label text-label-sm text-on-surface-variant">PRODUCED MATTER FILES ON DISK</span>' +
@@ -70,6 +77,13 @@ function mountStage02DeliverableWorkbench() {
               '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">save</span>' +
               '<span>Save Changes to Disk</span>' +
             '</button>' +
+          '</div>' +
+        '</div>' +
+        '<div id="fd-s02-editor-draft-banner" hidden role="status" class="p-sm rounded bg-secondary-container border border-secondary flex flex-wrap items-center justify-between gap-sm font-mono text-mono-sm text-on-secondary-container">' +
+          '<span id="fd-s02-editor-draft-msg">Unsaved local draft found.</span>' +
+          '<div class="flex items-center gap-xs shrink-0">' +
+            '<button type="button" id="fd-s02-editor-draft-restore" class="px-sm py-0.5 rounded bg-primary text-on-primary border border-primary font-mono text-mono-sm font-semibold hover:opacity-90 cursor-pointer">Restore Draft</button>' +
+            '<button type="button" id="fd-s02-editor-draft-discard" class="px-sm py-0.5 rounded bg-surface text-on-surface border border-outline-variant font-mono text-mono-sm hover:border-error cursor-pointer">Discard</button>' +
           '</div>' +
         '</div>' +
         '<textarea id="fd-stage02-editor" rows="13" placeholder="Inline co-editor for .md, .csv, .scad, .svg, .json, .txt deliverables…" class="w-full p-md rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface leading-relaxed focus:border-primary focus:outline-none"></textarea>' +
@@ -96,50 +110,136 @@ function mountStage02DeliverableWorkbench() {
   const svgWrap = document.getElementById('fd-stage02-svg-wrap');
   const svgImg = document.getElementById('fd-stage02-svg-preview');
   const hostPathEl = document.getElementById('fd-s02-host-path');
+  const editorDraftBanner = document.getElementById('fd-s02-editor-draft-banner');
+  const editorDraftMsg = document.getElementById('fd-s02-editor-draft-msg');
+  const editorDraftRestoreBtn = document.getElementById('fd-s02-editor-draft-restore');
+  const editorDraftDiscardBtn = document.getElementById('fd-s02-editor-draft-discard');
+  const reviseDraftBanner = document.getElementById('fd-s02-revise-draft-banner');
+  const reviseDraftRestoreBtn = document.getElementById('fd-s02-revise-draft-restore');
+  const reviseDraftDiscardBtn = document.getElementById('fd-s02-revise-draft-discard');
+
+  let pendingEditorDraft = null;
+  let pendingEditorDraftFile = '';
+  let pendingEditorDraftMatter = '';
+  let pendingReviseDraft = null;
+
+  function hideEditorDraftBanner() {
+    pendingEditorDraft = null;
+    pendingEditorDraftFile = '';
+    pendingEditorDraftMatter = '';
+    if (editorDraftBanner) editorDraftBanner.hidden = true;
+  }
+
+  function showEditorDraftBanner(mid, fileName, draftContent) {
+    pendingEditorDraft = draftContent;
+    pendingEditorDraftFile = fileName;
+    pendingEditorDraftMatter = mid;
+    if (editorDraftMsg) {
+      editorDraftMsg.textContent = 'Unsaved local draft recovered for "' + fileName + '".';
+    }
+    if (editorDraftBanner) editorDraftBanner.hidden = false;
+  }
+
+  function hideReviseDraftBanner() {
+    pendingReviseDraft = null;
+    if (reviseDraftBanner) reviseDraftBanner.hidden = true;
+  }
+
+  if (editorDraftRestoreBtn) {
+    editorDraftRestoreBtn.addEventListener('click', function () {
+      if (pendingEditorDraft === null || activeFileName !== pendingEditorDraftFile) return;
+      editorEl.value = pendingEditorDraft;
+      isEditorDirty = true;
+      const restoredName = pendingEditorDraftFile;
+      hideEditorDraftBanner();
+      showToast('Restored unsaved draft for ' + restoredName, 'ok');
+    });
+  }
+
+  if (editorDraftDiscardBtn) {
+    editorDraftDiscardBtn.addEventListener('click', function () {
+      const targetMatter = pendingEditorDraftMatter || activeMatterId();
+      const targetFile = pendingEditorDraftFile || activeFileName;
+      if (targetFile && typeof clearDraft === 'function') {
+        clearDraft(targetMatter, 'stage02_editor:' + targetFile);
+      }
+      hideEditorDraftBanner();
+      showToast('Discarded local draft' + (targetFile ? (' for ' + targetFile) : ''), 'hold');
+    });
+  }
 
   editorEl.addEventListener('input', function () {
     if (activeFileName && activeFileEditable) {
       isEditorDirty = true;
+      hideEditorDraftBanner();
+      if (typeof saveDraft === 'function') {
+        saveDraft(activeMatterId(), 'stage02_editor:' + activeFileName, editorEl.value);
+      }
     }
   });
   const failHardBtn = document.getElementById('fd-s02-fail-hard-btn');
   if (failHardBtn) {
     failHardBtn.addEventListener('click', function () {
       const mid = activeMatterId();
-      const inputEl = document.getElementById('fd-s02-revise-input');
-      const reason = (inputEl && inputEl.value.trim()) || window.prompt('Why did ' + mid + ' fail hard?', '') || '';
-      if (!reason.trim()) return;
-      failHardBtn.disabled = true;
-      fetch('/api/matter/fail_hard', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ matter_id: mid, reason: reason.trim() })
-      })
-        .then(function (r) { return r.json(); })
-        .then(function (d) {
-          if (d && d.status === 'failed_hard' && d.project_ended && d.selectedStage === '05') {
-            saveLocalOnly({
-              matter_id: d.state.matter_id,
-              nickname: d.state.nickname || '',
-              intake_summary: d.state.intake_summary || '',
-              entity: d.state.entity || 'SpatialOps',
-              isolated: Boolean(d.state.isolated),
-              selectedStage: '05',
-              frozenRelease: true,
-              gates: d.state.gates || {},
-              lastRoute: STAGE_ROUTES['05']
+      openPromptModal({
+        id: 'fd-fail-hard-modal',
+        title: 'Flag Matter as FAILED HARD',
+        message: 'Record why ' + mid + ' failed hard. This ends the project and queues a post-mortem lesson in Stage 05.',
+        label: 'FAILURE REASON',
+        placeholder: 'Describe the root cause of the hard failure…',
+        defaultValue: '',
+        multiline: true,
+        required: true,
+        requiredMessage: 'Enter a failure reason to log FAILED_HARD.',
+        confirmLabel: 'Log FAILED HARD',
+        cancelLabel: 'Cancel',
+        tone: 'error',
+        triggerEl: failHardBtn
+      }).then(function (reason) {
+        if (!reason) return;
+        withPendingButton(failHardBtn, {
+          pendingLabel: 'Logging Failure…',
+          toastMessage: 'Logging FAILED_HARD post-mortem…',
+          toastTone: 'hold'
+        }, function () {
+          return authFetch('/api/matter/fail_hard', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ matter_id: mid, reason: reason })
+          })
+            .then(function (r) { return r.json(); })
+            .then(function (d) {
+              if (d && d.status === 'failed_hard' && d.project_ended && d.selectedStage === '05') {
+                saveLocalOnly({
+                  matter_id: d.state.matter_id,
+                  nickname: d.state.nickname || '',
+                  intake_summary: d.state.intake_summary || '',
+                  entity: d.state.entity || 'SpatialOps',
+                  isolated: Boolean(d.state.isolated),
+                  selectedStage: '05',
+                  frozenRelease: true,
+                  gates: d.state.gates || {},
+                  lastRoute: STAGE_ROUTES['05']
+                });
+                isEditorDirty = false;
+                hideEditorDraftBanner();
+                hideReviseDraftBanner();
+                if (typeof clearDraft === 'function') {
+                  clearDraft(mid, 'stage02_revise');
+                  if (activeFileName) clearDraft(mid, 'stage02_editor:' + activeFileName);
+                }
+                const reviseEl = document.getElementById('fd-s02-revise-input');
+                if (reviseEl) reviseEl.value = '';
+                navigateTo(STAGE_ROUTES['05'], 'Project ended · failure reason queued in Stage 05', 'hold');
+              } else {
+                showToast('Failed to log FAILED_HARD: ' + ((d && d.error) || 'unknown'), 'error');
+              }
+            })
+            .catch(function (err) {
+              showToast('FAILED_HARD error: ' + err.message, 'error');
             });
-            if (inputEl) inputEl.value = '';
-            showToast('Project ended · failure reason queued in Stage 05', 'hold');
-            navigateTo(STAGE_ROUTES['05'], 'FAILED_HARD · Stage 05 triage');
-          } else {
-            showToast('Failed to log FAILED_HARD: ' + ((d && d.error) || 'unknown'), 'error');
-          }
-        })
-        .catch(function (err) {
-          showToast('FAILED_HARD error: ' + err.message, 'error');
-        })
-        .finally(function () { failHardBtn.disabled = false; });
+        });
+      });
     });
   }
 
@@ -173,13 +273,30 @@ function mountStage02DeliverableWorkbench() {
     const mid = activeMatterId();
     const name = fileObj.name;
     if (isEditorDirty && !(options && options.force)) {
-      const discard = window.confirm('You have unsaved edits in "' + activeFileName + '". Discard unsaved changes and open "' + name + '"?');
-      if (!discard) return false;
+      openConfirmModal({
+        id: 'fd-discard-edits-modal',
+        title: 'Discard Unsaved Edits?',
+        message: 'You have unsaved edits in "' + activeFileName + '". Discard unsaved changes and open "' + name + '"?',
+        confirmLabel: 'Discard & Open',
+        cancelLabel: 'Keep Editing',
+        tone: 'secondary'
+      }).then(function (discard) {
+        if (discard) {
+          if (activeFileName && typeof clearDraft === 'function') {
+            clearDraft(mid, 'stage02_editor:' + activeFileName);
+          }
+          if (openFile(fileObj, { force: true })) {
+            renderFileList(latestFiles);
+          }
+        }
+      });
+      return false;
     }
     const reqId = ++openFileSeq;
     activeFileName = name;
     activeFileEditable = Boolean(fileObj.editable);
     isEditorDirty = false;
+    hideEditorDraftBanner();
     editorNameEl.textContent = name + ' (' + (fileObj.bytes / 1024).toFixed(1) + ' KB)';
     dlLink.href = '/api/stage02/file?matter_id=' + encodeURIComponent(mid) + '&name=' + encodeURIComponent(name) + '&download=1';
     dlLink.hidden = false;
@@ -196,7 +313,7 @@ function mountStage02DeliverableWorkbench() {
       return true;
     }
     saveBtn.disabled = true;
-    fetch('/api/stage02/file?matter_id=' + encodeURIComponent(mid) + '&name=' + encodeURIComponent(name) + '&raw=1')
+    authFetch('/api/stage02/file?matter_id=' + encodeURIComponent(mid) + '&name=' + encodeURIComponent(name) + '&raw=1')
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (res) {
         if (reqId !== openFileSeq || activeFileName !== name) return;
@@ -204,6 +321,16 @@ function mountStage02DeliverableWorkbench() {
         editorEl.value = res.content || '';
         isEditorDirty = false;
         saveBtn.disabled = false;
+        if (typeof loadDraft === 'function') {
+          const draftContent = loadDraft(mid, 'stage02_editor:' + name);
+          if (typeof draftContent === 'string') {
+            if (draftContent !== editorEl.value) {
+              showEditorDraftBanner(mid, name, draftContent);
+            } else if (typeof clearDraft === 'function') {
+              clearDraft(mid, 'stage02_editor:' + name);
+            }
+          }
+        }
       })
       .catch(function (err) { console.warn("[flightdeck]", err); });
     return true;
@@ -386,7 +513,7 @@ function mountStage02DeliverableWorkbench() {
   function runGenerate(kind, triggerBtn) {
     if (triggerBtn) triggerBtn.disabled = true;
     showToast('Drafting ' + kind.toUpperCase() + ' deliverables into matter folder…', 'ok');
-    fetch('/api/stage02/generate', {
+    authFetch('/api/stage02/generate', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ matter_id: activeMatterId(), kind: kind })
@@ -419,13 +546,14 @@ function mountStage02DeliverableWorkbench() {
 
   saveBtn.addEventListener('click', function () {
     if (!activeFileName) return;
+    const savingMatter = activeMatterId();
     const savingFile = activeFileName;
     const savedContent = editorEl.value;
     saveBtn.disabled = true;
     apiFetch('/api/stage02/save', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ matter_id: activeMatterId(), name: savingFile, content: savedContent })
+      body: JSON.stringify({ matter_id: savingMatter, name: savingFile, content: savedContent })
     }).then(function (res) {
       saveBtn.disabled = false;
       if (!res.ok) {
@@ -435,9 +563,17 @@ function mountStage02DeliverableWorkbench() {
       const data = res.data || {};
       if (activeFileName === savingFile && editorEl.value === savedContent) {
         isEditorDirty = false;
+        hideEditorDraftBanner();
+        if (typeof clearDraft === 'function') {
+          clearDraft(savingMatter, 'stage02_editor:' + savingFile);
+        }
+      } else if (typeof loadDraft === 'function' && typeof clearDraft === 'function') {
+        if (loadDraft(savingMatter, 'stage02_editor:' + savingFile) === savedContent) {
+          clearDraft(savingMatter, 'stage02_editor:' + savingFile);
+        }
       }
       if (savingFile === activeSvgName) {
-        svgImg.src = '/api/stage02/file?matter_id=' + encodeURIComponent(activeMatterId()) + '&name=' + encodeURIComponent(activeSvgName) + '&t=' + Date.now();
+        svgImg.src = '/api/stage02/file?matter_id=' + encodeURIComponent(savingMatter) + '&name=' + encodeURIComponent(activeSvgName) + '&t=' + Date.now();
       }
       renderFileList(data.files || []);
       showToast('Saved ' + data.saved + ' (' + data.bytes + ' bytes)', 'ok');
@@ -446,25 +582,36 @@ function mountStage02DeliverableWorkbench() {
 
   const newFileBtn = document.getElementById('fd-s02-new-file');
   newFileBtn.addEventListener('click', function () {
-    const name = window.prompt('Enter new filename (e.g. notes.md, bracket.scad, cutlist.csv):', 'build_notes.md');
-    if (!name || !name.trim()) return;
-    const trimmed = name.trim();
-    newFileBtn.disabled = true;
-    apiFetch('/api/stage02/save', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ matter_id: activeMatterId(), name: trimmed, content: '# ' + trimmed + '\n\n' })
-    }).then(function (res) {
-      newFileBtn.disabled = false;
-      if (!res.ok) {
-        showToast(formatStage02SaveError(res, 'Failed to create ' + trimmed), 'error');
-        return;
-      }
-      const data = res.data || {};
-      renderFileList(data.files || []);
-      const created = (data.files || []).find(function (f) { return f.name === data.saved; });
-      if (created) openFile(created);
-      showToast('Created ' + data.saved, 'ok');
+    openPromptModal({
+      id: 'fd-new-file-modal',
+      title: 'Create Deliverable File',
+      label: 'NEW FILENAME',
+      placeholder: 'e.g. notes.md, bracket.scad, cutlist.csv',
+      defaultValue: 'build_notes.md',
+      required: true,
+      requiredMessage: 'Enter a filename to create.',
+      confirmLabel: 'Create File',
+      cancelLabel: 'Cancel',
+      triggerEl: newFileBtn
+    }).then(function (trimmed) {
+      if (!trimmed) return;
+      withPendingButton(newFileBtn, { pendingLabel: 'Creating…' }, function () {
+        return apiFetch('/api/stage02/save', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ matter_id: activeMatterId(), name: trimmed, content: '# ' + trimmed + '\n\n' })
+        }).then(function (res) {
+          if (!res.ok) {
+            showToast(formatStage02SaveError(res, 'Failed to create ' + trimmed), 'error');
+            return;
+          }
+          const data = res.data || {};
+          renderFileList(data.files || []);
+          const created = (data.files || []).find(function (f) { return f.name === data.saved; });
+          if (created) openFile(created);
+          showToast('Created ' + data.saved, 'ok');
+        });
+      });
     });
   });
 
@@ -510,6 +657,48 @@ function mountStage02DeliverableWorkbench() {
 
   const reviseBtn = document.getElementById('fd-s02-revise-btn');
   const reviseInput = document.getElementById('fd-s02-revise-input');
+  if (reviseInput) {
+    reviseInput.addEventListener('input', function () {
+      hideReviseDraftBanner();
+      const mid = activeMatterId();
+      if (reviseInput.value.trim()) {
+        if (typeof saveDraft === 'function') {
+          saveDraft(mid, 'stage02_revise', reviseInput.value);
+        }
+      } else if (typeof clearDraft === 'function') {
+        clearDraft(mid, 'stage02_revise');
+      }
+    });
+
+    if (typeof loadDraft === 'function') {
+      const savedReviseDraft = loadDraft(activeMatterId(), 'stage02_revise');
+      if (typeof savedReviseDraft === 'string' && savedReviseDraft.trim() && reviseInput.value !== savedReviseDraft) {
+        pendingReviseDraft = savedReviseDraft;
+        if (reviseDraftBanner) reviseDraftBanner.hidden = false;
+      }
+    }
+  }
+
+  if (reviseDraftRestoreBtn && reviseInput) {
+    reviseDraftRestoreBtn.addEventListener('click', function () {
+      if (typeof pendingReviseDraft !== 'string') return;
+      reviseInput.value = pendingReviseDraft;
+      hideReviseDraftBanner();
+      if (typeof reviseInput.focus === 'function') reviseInput.focus();
+      showToast('Restored revision feedback draft', 'ok');
+    });
+  }
+
+  if (reviseDraftDiscardBtn) {
+    reviseDraftDiscardBtn.addEventListener('click', function () {
+      if (typeof clearDraft === 'function') {
+        clearDraft(activeMatterId(), 'stage02_revise');
+      }
+      hideReviseDraftBanner();
+      showToast('Discarded revision feedback draft', 'hold');
+    });
+  }
+
   if (reviseBtn && reviseInput) {
     reviseBtn.addEventListener('click', function () {
       const fb = reviseInput.value.trim();
@@ -522,36 +711,66 @@ function mountStage02DeliverableWorkbench() {
       const refBadge = document.getElementById('fd-s02-ref-badge');
       const noRef = refBadge && refBadge.textContent.includes('NO REF PHOTO');
       const atCap = revBadge && (revBadge.textContent.includes('CAP HIT') || revBadge.textContent.includes('OVERAGE'));
-      if (atCap && noRef) {
-        const ok = window.confirm('No reference photo is attached and you are past the 1 included revision (+$40/round). Continue generating another blind rendition anyway?');
-        if (!ok) return;
-      }
-      reviseBtn.disabled = true;
-      showToast('Revising parametric OpenSCAD & 2D SVG laser layout…', 'ok');
-      fetch('/api/stage02/revise', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ matter_id: activeMatterId(), feedback: fb })
-      })
-        .then(function (r) { return r.ok ? r.json() : null; })
-        .then(function (res) {
-          reviseBtn.disabled = false;
-          if (!res) {
-            showToast('Revision failed', 'hold');
-            return;
-          }
-          saveLocalOnly({ revision: res.revision });
-          renderFileList(res.files || []);
-          const svgName = (res.generated || []).find(function (n) { return n.endsWith('.svg'); });
-          const target = (res.files || []).find(function (f) { return f.name === svgName; });
-          if (target) openFile(target);
-          reviseInput.value = '';
-          showToast('Generated ' + res.revision + ' (' + res.params.branch_tiers + ' tiers' + (res.params.secondary_forks ? ' + forks' : '') + ') — previous rev preserved', 'ok');
-        })
-        .catch(function () {
-          reviseBtn.disabled = false;
-          showToast('Revision endpoint unreachable', 'hold');
+      function submitRevision() {
+        const revisingMatter = activeMatterId();
+        withPendingButton(reviseBtn, {
+          pendingLabel: 'Revising CAD…',
+          toastMessage: 'Revising parametric OpenSCAD & 2D SVG laser layout…'
+        }, function () {
+          return authFetch('/api/stage02/revise', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ matter_id: revisingMatter, feedback: fb })
+          })
+            .then(function (r) { return r.ok ? r.json() : null; })
+            .then(function (res) {
+              if (!res) {
+                showToast('Revision failed', 'hold');
+                return;
+              }
+              const localPatch = { revision: res.revision };
+              if (res.state && res.state.quote_usd != null) localPatch.quote_usd = res.state.quote_usd;
+              if (res.state && res.state.full_value_usd != null) localPatch.full_value_usd = res.state.full_value_usd;
+              saveLocalOnly(localPatch);
+              renderFileList(res.files || []);
+              const svgName = (res.generated || []).find(function (n) { return n.endsWith('.svg'); });
+              const target = (res.files || []).find(function (f) { return f.name === svgName; });
+              if (target) openFile(target);
+              reviseInput.value = '';
+              hideReviseDraftBanner();
+              if (typeof clearDraft === 'function') {
+                clearDraft(revisingMatter, 'stage02_revise');
+              }
+              showToast('Generated ' + res.revision + ' (' + res.params.branch_tiers + ' tiers' + (res.params.secondary_forks ? ' + forks' : '') + ') — previous rev preserved', 'ok');
+            })
+            .catch(function () {
+              showToast('Revision endpoint unreachable', 'hold');
+            });
         });
+      }
+
+      if (atCap && noRef) {
+        openConfirmModal({
+          id: 'fd-blind-revision-modal',
+          title: 'Continue Blind CAD Revision?',
+          message: 'No reference photo is attached and you are past the 1 included revision (+$40/round). Continue generating another blind rendition anyway?',
+          confirmLabel: 'Continue Revision',
+          cancelLabel: 'Cancel',
+          tone: 'secondary',
+          triggerEl: reviseBtn
+        }).then(function (ok) {
+          if (ok) submitRevision();
+        });
+        return;
+      }
+      submitRevision();
+    });
+  }
+
+  if (typeof registerDirtyGuard === 'function') {
+    registerDirtyGuard(function () {
+      const hasReviseText = Boolean(reviseInput && reviseInput.value && reviseInput.value.trim());
+      return Boolean(isEditorDirty || hasReviseText);
     });
   }
 

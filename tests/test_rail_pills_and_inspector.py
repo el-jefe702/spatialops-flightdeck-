@@ -8,7 +8,7 @@ import re
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DASHBOARD_DIR = REPO_ROOT / "stitch_spatialops_flightdeck_dashboard"
-RAIL_HTML = DASHBOARD_DIR / "spatialops_flight_deck" / "code.html"
+RAIL_HTML = DASHBOARD_DIR / "index.html"
 STAGE02C_HTML = DASHBOARD_DIR / "stage_02c_pre_compile_qa_colab_status" / "code.html"
 STAGE04_HTML = DASHBOARD_DIR / "stage_04_drive_catalog_architect" / "code.html"
 CORE_JS = DASHBOARD_DIR / "assets" / "flightdeck-core.js"
