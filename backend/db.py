@@ -683,7 +683,7 @@ def update_state(body: Dict[str, Any]) -> Dict[str, Any]:
             "intake_summary": ("intake_summary", str),
             "discovery_json": ("discovery_json", lambda v: json.dumps(v) if isinstance(v, (dict, list)) else str(v)),
             "entity": ("entity", str),
-            "revision": ("revision", str),
+            "revision": ("revision", lambda v: re.sub(r"[\x00-\x1f\x7f]", "", str(v or "")).strip() or "v1.1"),
             "isolated": ("isolated", lambda v: 1 if v else 0),
             "selectedStage": ("selected_stage", str),
             "frozenRelease": ("frozen_release", lambda v: 1 if v else 0),
