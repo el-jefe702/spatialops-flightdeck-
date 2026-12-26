@@ -37,7 +37,7 @@ def _resolve_base_url() -> str:
 BASE_URL = _resolve_base_url()
 
 PAGES = [
-    "/spatialops_flight_deck/code.html",
+    "/",
     "/stage_00_intake_router_canonical_json/code.html",
     "/stage_01_build_solution_planner_01b/code.html",
     "/stage_02_build_doc_executor_02b/code.html",
@@ -98,12 +98,18 @@ def main() -> int:
         if not ok:
             failures.append(f"{label}{suffix}")
 
-    # 1. Root landing page
+    # 1. Root consolidated FlightDeck page & legacy route removal check
     code, body, _ = fetch("/", follow_redirects=False)
     record(
-        code == 200 and b"SpatialOps" in body,
-        "GET / serves SpatialOps Flightdeck landing page",
+        code == 200 and b"SpatialOps" in body and b"pipeline-rail" in body,
+        "GET / serves consolidated SpatialOps FlightDeck landing + pipeline page",
         f"status={code}, bytes={len(body)}",
+    )
+    leg_code, _, _ = fetch("/spatialops_flight_deck/code.html", follow_redirects=False)
+    record(
+        leg_code == 404,
+        "GET /spatialops_flight_deck/code.html returns 404 (legacy dashboard removed)",
+        f"status={leg_code}",
     )
 
     # 2. Required static assets & healthz

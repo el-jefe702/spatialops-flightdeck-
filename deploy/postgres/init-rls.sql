@@ -104,11 +104,36 @@ CREATE TABLE IF NOT EXISTS events (
     FOREIGN KEY (tenant_id, matter_id) REFERENCES matters(tenant_id, matter_id) ON DELETE CASCADE
 );
 
+-- 8b. Tenant white-label brand profiles
+CREATE TABLE IF NOT EXISTS tenant_brands (
+    subdomain_slug TEXT PRIMARY KEY,
+    entity TEXT NOT NULL DEFAULT 'it_whitelabel',
+    display_name TEXT NOT NULL,
+    tagline TEXT NOT NULL DEFAULT '',
+    issuer_line TEXT NOT NULL,
+    logo_path TEXT NOT NULL DEFAULT '',
+    primary_color TEXT NOT NULL,
+    background_color TEXT NOT NULL,
+    accent_color TEXT NOT NULL,
+    panel_color TEXT NOT NULL,
+    masthead_text_color TEXT NOT NULL,
+    rule_color TEXT NOT NULL,
+    muted_color TEXT NOT NULL,
+    text_color TEXT NOT NULL,
+    font_heading TEXT NOT NULL,
+    font_body TEXT NOT NULL,
+    font_mono TEXT NOT NULL,
+    font_caption TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
 -- 9. Tenant-prefixed secondary indexes
 CREATE INDEX IF NOT EXISTS idx_events_matter_id ON events (tenant_id, matter_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_triage_items_matter_id ON triage_items (tenant_id, matter_id);
 CREATE INDEX IF NOT EXISTS idx_matters_updated_at ON matters (tenant_id, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_webhook_idempotency_matter_id ON webhook_idempotency (tenant_id, matter_id);
+CREATE INDEX IF NOT EXISTS idx_tenant_brands_updated_at ON tenant_brands (updated_at DESC);
 
 -- 10. Enforce Row-Level Security (RLS) with FORCE ROW LEVEL SECURITY on all tenant tables.
 ALTER TABLE tenants ENABLE ROW LEVEL SECURITY;
@@ -169,6 +194,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON
     stage_gates,
     triage_items,
     webhook_idempotency,
-    events
+    events,
+    tenant_brands
 TO flightdeck_app;
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO flightdeck_app;

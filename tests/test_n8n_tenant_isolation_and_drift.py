@@ -1,0 +1,412 @@
+"""Comprehensive verification tests for multi-tenant n8n isolation, lock/path namespacing,
+API-mediated ingress, and CI drift/guard checks.
+"""
+from __future__ import annotations
+
+import json
+import shutil
+import socket
+import subprocess
+import sys
+import urllib.request
+from pathlib import Path
+from typing import Any, Dict, List
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+N8N_DIR = REPO_ROOT / "n8n"
+
+sys.path.insert(0, str(REPO_ROOT / "backend"))
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+
+import app as flightdeck_app  # noqa: E402
+import check_n8n_drift  # noqa: E402
+import integrations  # noqa: E402
+
+
+def _load_wf(filename: str) -> Dict[str, Any]:
+    return json.loads((N8N_DIR / filename).read_text(encoding="utf-8"))
+
+
+def _get_node(wf: Dict[str, Any], name: str) -> Dict[str, Any]:
+    for node in wf["nodes"]:
+        if node.get("name") == name:
+            return node
+    raise AssertionError(f"Node {name!r} not found in {wf.get('name')}")
+
+
+def _run_code_node(
+    js_code: str,
+    items: List[Dict[str, Any]],
+    *,
+    named_nodes: Dict[str, List[Dict[str, Any]]] | None = None,
+    execution_id: str = "exec-test-001",
+) -> List[Dict[str, Any]]:
+    node_bin = shutil.which("node")
+    if not node_bin:
+        pytest.skip("node binary not available in PATH")
+    nodes_map = named_nodes or {}
+    harness = (
+        "const inputItems = JSON.parse(process.argv[1]).map(j => ({ json: j }));\n"
+        "const namedNodes = JSON.parse(process.argv[2]);\n"
+        "const $input = { all: () => inputItems, first: () => inputItems[0] };\n"
+        "const $execution = { id: process.argv[3] };\n"
+        "const $ = (name) => {\n"
+        "  const arr = (namedNodes[name] || []).map(j => ({ json: j }));\n"
+        "  return { all: () => arr, first: () => arr[0], item: arr[0] };\n"
+        "};\n"
+        "const fn = new Function('$input', '$', '$execution', " + json.dumps(js_code) + ");\n"
+        "const out = fn($input, $, $execution);\n"
+        "process.stdout.write(JSON.stringify(out.map(x => x.json)));\n"
+    )
+    proc = subprocess.run(
+        [node_bin, "-e", harness, json.dumps(items), json.dumps(nodes_map), execution_id],
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(proc.stderr.strip() or proc.stdout.strip())
+    return json.loads(proc.stdout)
+
+
+# ---------------------------------------------------------------------------
+# Acceptance Criterion 2: WF_03_Rev_Invoicer blocks external FieldIT Gmail drafts
+# ---------------------------------------------------------------------------
+def test_wf03_blocks_external_fieldit_gmail_draft_while_preserving_internal() -> None:
+    wf = _load_wf("WF_03_Rev_Invoicer.json")
+    guard_js = _get_node(wf, "Guardrail & Boundary Check")["parameters"]["jsCode"]
+    compute_js = _get_node(wf, "Compute Invoice & Draft Payload")["parameters"]["jsCode"]
+    if_node = _get_node(wf, "Create Gmail Draft?")
+
+    # IF node must gate against is_external_tenant
+    assert "is_external_tenant" in json.dumps(if_node["parameters"]["conditions"])
+
+    # External FieldIT request with create_gmail_draft=True MUST NOT create an internal Gmail draft
+    ext_payload = {
+        "tenant_id": "tenant-fieldit-99",
+        "avenue": "FieldIT",
+        "entity": "FieldIT",
+        "matter_id": "MAT-20261226-010",
+        "gross_amount": 850,
+        "to": "customer@external.example",
+        "create_gmail_draft": True,
+        "isolation": "INTERNAL",
+    }
+    [guarded] = _run_code_node(guard_js, [ext_payload])
+    assert guarded["is_external_tenant"] is True
+    assert guarded["internal_connectors_allowed"] is False
+    assert guarded["isolation"] == "CLIENT_ISOLATED"
+
+    [computed] = _run_code_node(compute_js, [guarded])
+    assert computed["create_gmail_draft"] is False
+    assert computed["gmail_draft_blocked"] is True
+    assert computed["email_policy"] == "EXTERNAL_TENANT_GMAIL_BLOCKED"
+
+    # Internal SpatialOps request keeps backward compatibility
+    internal_payload = {
+        "tenant_id": "spatialops",
+        "entity": "SpatialOps, LLC",
+        "matter_id": "MAT-20261226-011",
+        "gross_amount": 1000,
+        "to": "ops@spatialops.example",
+        "create_gmail_draft": True,
+        "isolation": "INTERNAL",
+    }
+    [int_guarded] = _run_code_node(guard_js, [internal_payload])
+    [int_computed] = _run_code_node(compute_js, [int_guarded])
+    assert int_computed["is_external_tenant"] is False
+    assert int_computed["create_gmail_draft"] is True
+
+
+# ---------------------------------------------------------------------------
+# Acceptance Criterion 3: WF_04_Drive_Catalog bypasses internal Drive & SpatialOps_ path
+# ---------------------------------------------------------------------------
+def test_wf04_bypasses_internal_drive_and_strips_spatialops_path_for_fieldit() -> None:
+    wf = _load_wf("WF_04_Drive_Catalog.json")
+    guard_js = _get_node(wf, "Guardrail & Boundary Check")["parameters"]["jsCode"]
+    org_js = _get_node(wf, "Drive Org & Dedup Engine")["parameters"]["jsCode"]
+
+    # Verify graph gates Drive Search Matter Folder behind Allow Internal Drive Search?
+    org_targets = [
+        edge["node"]
+        for branch in wf["connections"]["Drive Org & Dedup Engine"]["main"]
+        for edge in branch
+    ]
+    assert "Allow Internal Drive Search?" in org_targets
+    assert "Drive Search Matter Folder" not in org_targets
+
+    ext_payload = {
+        "tenant_id": "tenant-fieldit-42",
+        "avenue": "FieldIT",
+        "entity": "FieldIT",
+        "matter_id": "MAT-20261226-020",
+        "isolation": "INTERNAL",
+        "files": ["site-survey.pdf"],
+    }
+    [guarded] = _run_code_node(guard_js, [ext_payload])
+    [cataloged] = _run_code_node(org_js, [guarded])
+    assert cataloged["is_external_tenant"] is True
+    assert cataloged["drive_search_allowed"] is False
+    assert cataloged["internal_connectors_allowed"] is False
+    assert cataloged["isolation"] == "CLIENT-ISOLATED"
+    assert cataloged["qdrant_collection"] == "BLOCKED"
+    assert "SpatialOps_" not in cataloged["drive_base_path"]
+    assert cataloged["drive_base_path"] == "tenants/tenant-fieldit-42/matters/MAT-20261226-020"
+
+    # Internal SpatialOps matter keeps existing internal Drive path
+    int_payload = {
+        "tenant_id": "spatialops",
+        "entity": "SpatialOps, LLC",
+        "matter_id": "MAT-20261226-021",
+        "isolation": "INTERNAL",
+        "files": ["internal-spec.pdf"],
+    }
+    [int_guarded] = _run_code_node(guard_js, [int_payload])
+    [int_cataloged] = _run_code_node(org_js, [int_guarded])
+    assert int_cataloged["is_external_tenant"] is False
+    assert int_cataloged["drive_search_allowed"] is True
+    assert "SpatialOps_Internal" in int_cataloged["drive_base_path"]
+
+
+# ---------------------------------------------------------------------------
+# Acceptance Criterion 4: Error Alert System blocks external tenant error text from Telegram 7935209535
+# ---------------------------------------------------------------------------
+def test_error_alert_system_suppresses_external_tenant_telegram_alerts() -> None:
+    wf = _load_wf("FlightDeck_Real_Time_Error_Alert_System.json")
+    classify_js = _get_node(wf, "Classify Tenant Error Context")["parameters"]["jsCode"]
+
+    # External tenant execution failure
+    ext_error = {
+        "tenant_id": "tenant-fieldit-77",
+        "workflow": {"id": "OG1VuU1FG25wg9hy", "name": "WF_03_Rev_Invoicer"},
+        "execution": {
+            "id": "exec-9001",
+            "lastNodeExecuted": "Compute Invoice & Draft Payload",
+            "error": {"message": "SENSITIVE_CLIENT_PII_SSN_123-45-6789"},
+        },
+    }
+    [ext_res] = _run_code_node(classify_js, [ext_error])
+    assert ext_res["is_external_tenant"] is True
+    assert ext_res["allow_internal_telegram"] is False
+    assert ext_res["alertText"] == ""
+    assert "SENSITIVE_CLIENT_PII_SSN_123-45-6789" not in json.dumps(ext_res)
+    assert ext_res["redacted_event"]["raw_payload_redacted"] is True
+    assert ext_res["redacted_event"]["tenant_id"] == "tenant-fieldit-77"
+
+    # Internal workflow failure still formats Telegram HTML alert for chat 7935209535
+    int_error = {
+        "tenant_id": "spatialops",
+        "workflow": {"id": "k4gKKV54CGcuktuG", "name": "WF_01_Lock_Gate_Planner"},
+        "execution": {
+            "id": "exec-9002",
+            "lastNodeExecuted": "Guardrail & Boundary Check",
+            "error": {"message": "Upstream timeout <504>"},
+        },
+    }
+    [int_res] = _run_code_node(classify_js, [int_error])
+    assert int_res["is_external_tenant"] is False
+    assert int_res["allow_internal_telegram"] is True
+    assert "Upstream timeout &lt;504&gt;" in int_res["alertText"]
+
+
+# ---------------------------------------------------------------------------
+# Acceptance Criterion 5: Concurrent tenant Redis locks & namespaced compiled PDF paths
+# ---------------------------------------------------------------------------
+def test_redis_lock_namespaces_per_tenant_and_rejects_invalid_tenant_id() -> None:
+    wf = _load_wf("Tier3_Redis_Concurrency_Lock.json")
+    init_js = _get_node(wf, "Init Lock State")["parameters"]["jsCode"]
+
+    [lock_a] = _run_code_node(init_js, [{"tenant_id": "tenant-alpha", "job_id": "MAT-20261226-101"}])
+    [lock_b] = _run_code_node(init_js, [{"tenant_id": "tenant-beta", "job_id": "MAT-20261226-102"}])
+    assert lock_a["lock_key"] == "tier3:lock:tenant-alpha"
+    assert lock_b["lock_key"] == "tier3:lock:tenant-beta"
+    assert lock_a["lock_key"] != lock_b["lock_key"]
+
+    for bad_tenant in ("", "../other", "tenant:inject", "tenant with space"):
+        with pytest.raises(RuntimeError, match="Invalid or missing tenant_id"):
+            _run_code_node(init_js, [{"tenant_id": bad_tenant, "job_id": "MAT-20261226-103"}])
+
+
+def test_dynamic_intake_compiler_namespaces_pdf_paths_and_blocks_traversal() -> None:
+    wf = _load_wf("Dynamic_Intake_Compiler.json")
+    merge_js = _get_node(wf, "Merge Intake JSON")["parameters"]["jsCode"]
+
+    [res_a] = _run_code_node(
+        merge_js,
+        [{"field": "val"}],
+        named_nodes={
+            "Page 1 - Tier 1 Baseline": [
+                {
+                    "Tenant ID": "tenant-alpha",
+                    "Job ID": "MAT-20261226-201",
+                    "Entity": "FieldIT",
+                    "Isolation Classification": "INTERNAL",
+                    "Project Title": "Alpha Site",
+                }
+            ]
+        },
+    )
+    [res_b] = _run_code_node(
+        merge_js,
+        [{"field": "val"}],
+        named_nodes={
+            "Page 1 - Tier 1 Baseline": [
+                {
+                    "Tenant ID": "tenant-beta",
+                    "Job ID": "MAT-20261226-201",
+                    "Entity": "FieldIT",
+                    "Isolation Classification": "INTERNAL",
+                    "Project Title": "Beta Site",
+                }
+            ]
+        },
+    )
+    assert res_a["compiled_pdf"] == "/data/compiled/tenant-alpha/MAT-20261226-201.pdf"
+    assert res_b["compiled_pdf"] == "/data/compiled/tenant-beta/MAT-20261226-201.pdf"
+    assert res_a["isolation"] == "CLIENT_ISOLATED"
+    assert res_a["tenant_id"] == "tenant-alpha"
+
+    # Path traversal attempts must fail closed
+    for bad_tenant, bad_job in (
+        ("../etc", "MAT-20261226-202"),
+        ("tenant-a/../../x", "MAT-20261226-202"),
+        ("tenant-a", "../../passwd"),
+        ("tenant-a", "job/sub"),
+    ):
+        with pytest.raises(RuntimeError, match="Invalid (Tenant|Job) ID"):
+            _run_code_node(
+                merge_js,
+                [{}],
+                named_nodes={
+                    "Page 1 - Tier 1 Baseline": [
+                        {
+                            "Tenant ID": bad_tenant,
+                            "Job ID": bad_job,
+                            "Entity": "FieldIT",
+                            "Project Title": "Bad",
+                        }
+                    ]
+                },
+            )
+
+
+# ---------------------------------------------------------------------------
+# Acceptance Criterion 6: API-mediated ingress rejects static credential & enforces tenant isolation
+# ---------------------------------------------------------------------------
+def test_api_n8n_dispatch_enforces_tenant_isolation_and_blocks_static_credential(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, port, *args, **kwargs: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))
+        ],
+    )
+    monkeypatch.setenv("N8N_WEBHOOK_TOKEN", "server-side-token-only")
+    monkeypatch.setenv("N8N_BASE_URL", "https://n8n.defiantfungi.com")
+
+    sent: List[urllib.request.Request] = []
+
+    class _FakeResp:
+        status = 200
+
+        def __enter__(self) -> "_FakeResp":
+            return self
+
+        def __exit__(self, *args: Any) -> bool:
+            return False
+
+        def read(self) -> bytes:
+            return b'{"ok":true}'
+
+    monkeypatch.setattr(
+        urllib.request,
+        "urlopen",
+        lambda req, timeout=6: (sent.append(req), _FakeResp())[1],
+    )
+
+    # 1. Attempting to pass static credential ID gXO4TxzGWO2SBo5R is rejected with 403
+    code, resp = flightdeck_app.handle_n8n_dispatch(
+        {"X-N8N-Credential-Id": "gXO4TxzGWO2SBo5R"},
+        {"tenant_id": "tenant-acme", "workflow": "wf-03-quote"},
+    )
+    assert code == 403
+    assert resp["error"] == "static_n8n_credential_forbidden"
+    assert sent == []
+
+    # 2. Missing tenant_id is rejected with 400
+    code, resp = flightdeck_app.handle_n8n_dispatch({}, {"workflow": "wf-03-quote"})
+    assert code == 400
+    assert resp["error"] == "invalid_tenant_id"
+    assert sent == []
+
+    # 3. Valid external FieldIT dispatch forces CLIENT-ISOLATED and blocks create_gmail_draft
+    code, resp = flightdeck_app.handle_n8n_dispatch(
+        {"X-Tenant-Id": "tenant-fieldit-55"},
+        {
+            "workflow": "wf-03-quote",
+            "avenue": "FieldIT",
+            "isolation": "INTERNAL",
+            "create_gmail_draft": True,
+            "matter_id": "MAT-20261226-300",
+        },
+    )
+    assert code == 200
+    assert resp["ok"] is True
+    assert resp["is_external_tenant"] is True
+    assert len(sent) == 1
+    assert sent[0].full_url == "https://n8n.defiantfungi.com/webhook/wf-03-quote"
+    assert sent[0].get_header("X-flightdeck-proxy") == "authenticated-api"
+    assert sent[0].get_header("X-tenant-id") == "tenant-fieldit-55"
+    dispatched_body = json.loads(sent[0].data.decode("utf-8"))
+    assert dispatched_body["tenant_id"] == "tenant-fieldit-55"
+    assert dispatched_body["isolation"] == "CLIENT-ISOLATED"
+    assert dispatched_body["create_gmail_draft"] is False
+    assert dispatched_body["qdrant_768d_indexing"] is False
+
+
+def test_integrations_block_gmail_and_drive_for_external_tenant_payloads(tmp_path: Path) -> None:
+    pdf = tmp_path / "quote.pdf"
+    pdf.write_bytes(b"%PDF-1.4\n")
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text("{}", encoding="utf-8")
+
+    res_gmail = integrations.create_gmail_draft(
+        {"tenant_id": "tenant-acme", "subject": "s", "body": "b", "classification": "INTERNAL"},
+        str(pdf),
+        isolated=False,
+    )
+    assert res_gmail["status"] == "BLOCKED"
+
+    res_drive = integrations.sync_drive_catalog(
+        {"tenant_id": "tenant-acme", "entity": "FieldIT", "classification": "INTERNAL"},
+        str(manifest),
+        isolated=False,
+    )
+    assert res_drive["status"] == "BLOCKED"
+
+
+# ---------------------------------------------------------------------------
+# Acceptance Criterion 7: All 21 live workflows tracked in Git + CI drift check catches regressions
+# ---------------------------------------------------------------------------
+def test_n8n_drift_check_passes_for_repo_and_fails_on_drift(tmp_path: Path) -> None:
+    # Repo n8n/ directory must have all 21 workflows and 0 findings
+    assert len(list(N8N_DIR.glob("*.json"))) == 21
+    assert check_n8n_drift.check_n8n_directory(N8N_DIR) == []
+
+    # Copy all 21 workflows into tmp_path, then introduce drift + leaked credential
+    for src in N8N_DIR.glob("*.json"):
+        (tmp_path / src.name).write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
+    (tmp_path / "WF_04_Drive_Catalog.json").unlink()
+    wf03_tmp = tmp_path / "WF_03_Rev_Invoicer.json"
+    wf03_tmp.write_text(
+        wf03_tmp.read_text(encoding="utf-8").replace("WF_03_Rev_Invoicer", "WF_03_Rev_Invoicer gXO4TxzGWO2SBo5R"),
+        encoding="utf-8",
+    )
+
+    findings = check_n8n_drift.check_n8n_directory(tmp_path)
+    rules = {f["rule"] for f in findings}
+    assert "missing-live-workflow" in rules
+    assert "leaked-credential-id" in rules
