@@ -493,7 +493,7 @@ function loadScript(sandbox, name) {{
   const advBtn = createElement('button'); advBtn.id = 'fd-s03m2-advance-btn'; advBtn.disabled = true; advBtn.textContent = 'Advance to Stage 04'; env03.main.appendChild(advBtn);
 
   loadScript(env03.sandbox, 'flightdeck-core.js');
-  env03.sandbox.saveLocalOnly({{ matter_id: 'MAT-20261216-001', entity: 'SpatialOps', selectedStage: '03-m2', gates: {{}} }});
+  env03.sandbox.saveLocalOnly({{ matter_id: 'MAT-20261216-001', entity: 'SpatialOps', selectedStage: '03-m2', gates: {{ '03-m1': 'APPROVED', '02': 'APPROVED', '02c': 'APPROVED' }} }});
   loadScript(env03.sandbox, 'flightdeck-actions.js');
 
   const advDisabledBefore = advBtn.disabled;

@@ -614,6 +614,12 @@ function wireStageFooters() {
 
   if (path.includes('stage_03_rev_invoicer_mode_1_mode_2')) {
     mountStage03QuoteCalculator();
+    if (typeof mountStage03ModeSwitcher === 'function') {
+      mountStage03ModeSwitcher();
+    }
+    if (typeof refreshStage03Mode2GateUI === 'function') {
+      refreshStage03Mode2GateUI(loadState());
+    }
 
     const s03BrandCtrl = wireBrandSelectorPair(
       'fd-s03m2-brand-select',
@@ -633,8 +639,12 @@ function wireStageFooters() {
     const invoiceArtifactEl = document.getElementById('fd-s03m2-invoice-artifact-name');
 
     function enableStage04Advance(label) {
-      if (advanceBtn) {
+      const prereq = typeof evaluateStage03Mode2Prerequisites === 'function'
+        ? evaluateStage03Mode2Prerequisites(loadState())
+        : { allPassed: true };
+      if (advanceBtn && prereq.allPassed) {
         advanceBtn.disabled = false;
+        advanceBtn.setAttribute('aria-disabled', 'false');
       }
       if (draftStatusEl && label) {
         draftStatusEl.textContent = label;
@@ -716,6 +726,22 @@ function wireStageFooters() {
     });
     bindButtonByText('Preview & Stage Invoice', function (e) {
       const triggerBtn = e && e.currentTarget ? e.currentTarget : null;
+      const currentState = loadState();
+      const prereq = typeof evaluateStage03Mode2Prerequisites === 'function'
+        ? evaluateStage03Mode2Prerequisites(currentState)
+        : { allPassed: true, items: [] };
+      if (!prereq.allPassed) {
+        if (triggerBtn) {
+          triggerBtn.disabled = true;
+          triggerBtn.setAttribute('aria-disabled', 'true');
+        }
+        const pendingLabels = prereq.items
+          .filter(function (item) { return !item.passed; })
+          .map(function (item) { return item.key.toUpperCase(); })
+          .join(', ');
+        showToast('Mode 2 locked: complete ' + pendingLabels + ' before staging invoice', 'error');
+        return;
+      }
       if (typeof window.__fdFlushStage03Quote === 'function') {
         window.__fdFlushStage03Quote();
       }
@@ -784,6 +810,17 @@ function wireStageFooters() {
     });
     bindButtonByText('Advance to Stage 04', function (e) {
       const triggerBtn = e && e.currentTarget ? e.currentTarget : null;
+      const prereq = typeof evaluateStage03Mode2Prerequisites === 'function'
+        ? evaluateStage03Mode2Prerequisites(loadState())
+        : { allPassed: true, items: [] };
+      if (!prereq.allPassed) {
+        if (triggerBtn) {
+          triggerBtn.disabled = true;
+          triggerBtn.setAttribute('aria-disabled', 'true');
+        }
+        showToast('Mode 2 locked: complete prerequisite gates before advancing to Stage 04', 'error');
+        return;
+      }
       if (triggerBtn && triggerBtn.disabled) return;
       saveState({ selectedStage: '04', gates: { '03-m2': 'DRAFT_STAGED' } }, '03-M2 invoice verified · advancing to Stage 04');
       navigateTo(STAGE_ROUTES['04'], 'Invoice verified & draft staged · advancing to Stage 04');

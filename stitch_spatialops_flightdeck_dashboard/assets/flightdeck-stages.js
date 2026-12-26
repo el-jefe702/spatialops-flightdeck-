@@ -801,6 +801,118 @@ function mountStage03QuoteCalculator() {
   refreshStage03PricingUI(initState);
 }
 
+function mountStage03ModeSwitcher() {
+  if (!window.location.pathname.includes('stage_03_rev_invoicer_mode_1_mode_2')) return;
+  const tabM1 = document.getElementById('stage03-tab-m1');
+  const tabM2 = document.getElementById('stage03-tab-m2');
+  const panelM1 = document.getElementById('mode-1');
+  const panelM2 = document.getElementById('mode-2');
+  if (!tabM1 || !tabM2 || !panelM1 || !panelM2 || tabM1.dataset.fdModeWired) return;
+
+  tabM1.dataset.fdModeWired = 'true';
+  tabM2.dataset.fdModeWired = 'true';
+
+  function applyActiveMode(mode, updateHistory) {
+    const active = mode === '2' ? '2' : '1';
+    const isM1 = active === '1';
+
+    panelM1.hidden = !isM1;
+    panelM2.hidden = isM1;
+
+    tabM1.setAttribute('aria-selected', String(isM1));
+    tabM2.setAttribute('aria-selected', String(!isM1));
+    tabM1.tabIndex = isM1 ? 0 : -1;
+    tabM2.tabIndex = isM1 ? -1 : 0;
+
+    tabM1.classList.toggle('fd-s03-tab-active', isM1);
+    tabM2.classList.toggle('fd-s03-tab-active', !isM1);
+
+    if (updateHistory && window.history && typeof window.history.pushState === 'function') {
+      const baseRoute = isM1 ? STAGE_ROUTES['03-m1'] : STAGE_ROUTES['03-m2'];
+      const targetUrl = typeof buildMatterUrl === 'function' ? buildMatterUrl(baseRoute) : baseRoute;
+      const currentUrl = (window.location.pathname || '') + (window.location.search || '') + (window.location.hash || '');
+      if (currentUrl !== targetUrl) {
+        window.history.pushState({ stage03Mode: active }, '', targetUrl);
+      }
+    }
+
+    try {
+      saveLocalOnly({ lastRoute: isM1 ? STAGE_ROUTES['03-m1'] : STAGE_ROUTES['03-m2'] });
+    } catch (_) { console.warn('[flightdeck]', _); }
+
+    if (typeof refreshStepperVisuals === 'function') {
+      refreshStepperVisuals(loadState());
+    }
+    if (typeof refreshStage03Mode2GateUI === 'function') {
+      refreshStage03Mode2GateUI(loadState());
+    }
+  }
+
+  // Normalize legacy #mode-1 / #mode-2 hash bookmarks into ?mode=1 / ?mode=2 without fragment scroll
+  const initialMode = typeof detectStage03Mode === 'function' ? detectStage03Mode() : '1';
+  if (window.location.hash === '#mode-1' || window.location.hash === '#mode-2') {
+    const baseClean = initialMode === '2' ? STAGE_ROUTES['03-m2'] : STAGE_ROUTES['03-m1'];
+    const cleanUrl = typeof buildMatterUrl === 'function' ? buildMatterUrl(baseClean) : baseClean;
+    if (window.history && typeof window.history.replaceState === 'function') {
+      window.history.replaceState({ stage03Mode: initialMode }, '', cleanUrl);
+    }
+    if (typeof window.scrollTo === 'function') {
+      window.scrollTo(0, 0);
+    }
+  }
+
+  applyActiveMode(initialMode, false);
+
+  tabM1.addEventListener('click', function () {
+    applyActiveMode('1', true);
+  });
+  tabM2.addEventListener('click', function () {
+    applyActiveMode('2', true);
+  });
+
+  [tabM1, tabM2].forEach(function (tab, idx) {
+    tab.addEventListener('keydown', function (e) {
+      if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+        e.preventDefault();
+        const nextTab = idx === 0 ? tabM2 : tabM1;
+        applyActiveMode(idx === 0 ? '2' : '1', true);
+        nextTab.focus();
+      }
+    });
+  });
+
+  const nextStageLink = document.getElementById('stage03-m2-next-stage-link');
+  if (nextStageLink && !nextStageLink.dataset.fdWired) {
+    nextStageLink.dataset.fdWired = 'true';
+    nextStageLink.addEventListener('click', function (e) {
+      if (nextStageLink.dataset.targetStage === '03-m1') {
+        e.preventDefault();
+        applyActiveMode('1', true);
+        if (typeof window.scrollTo === 'function') {
+          window.scrollTo(0, 0);
+        }
+      }
+    });
+  }
+
+  window.addEventListener('popstate', function () {
+    applyActiveMode(typeof detectStage03Mode === 'function' ? detectStage03Mode() : '1', false);
+  });
+  window.addEventListener('hashchange', function () {
+    const mode = typeof detectStage03Mode === 'function' ? detectStage03Mode() : '1';
+    if (window.location.hash === '#mode-1' || window.location.hash === '#mode-2') {
+      const cleanUrl = mode === '2' ? STAGE_ROUTES['03-m2'] : STAGE_ROUTES['03-m1'];
+      if (window.history && typeof window.history.replaceState === 'function') {
+        window.history.replaceState({ stage03Mode: mode }, '', cleanUrl);
+      }
+      if (typeof window.scrollTo === 'function') {
+        window.scrollTo(0, 0);
+      }
+    }
+    applyActiveMode(mode, false);
+  });
+}
+
 function parseLocalDiscovery(state) {
   const raw = (state || loadState()).discovery_json || '';
   if (raw && typeof raw === 'object') return raw;

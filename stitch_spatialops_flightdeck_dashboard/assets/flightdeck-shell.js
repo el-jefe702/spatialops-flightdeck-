@@ -94,6 +94,9 @@ function mountPipelineStepper() {
   window.addEventListener('hashchange', function () {
     refreshStepperVisuals(loadState());
   });
+  window.addEventListener('popstate', function () {
+    refreshStepperVisuals(loadState());
+  });
 }
 
 function refreshStepperVisuals(state) {
@@ -278,7 +281,7 @@ function wireHeaderShell() {
   const state = loadState();
   const isTenant = _fdIsTenantSubdomain();
   try {
-    const p = window.location.pathname + (window.location.hash || '');
+    const p = window.location.pathname + (window.location.search || '') + (window.location.hash || '');
     if (p && p !== '/' && p !== '/index.html') {
       saveLocalOnly({ lastRoute: p });
     }

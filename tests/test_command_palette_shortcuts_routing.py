@@ -345,12 +345,12 @@ def test_build_matter_url_and_url_precedence_over_local_storage() -> None:
     assert out["stateFromUrlEntity"] == "SpatialOps"
     assert out["url01b"] == "/stage_01_build_solution_planner_01b/code.html?matter_id=MAT-URL-777#01b"
     assert out["url02b"] == "/stage_02_build_doc_executor_02b/code.html?matter_id=MAT-URL-777#dossier-panel-02b"
-    assert out["url03m1"] == "/stage_03_rev_invoicer_mode_1_mode_2/code.html?matter_id=MAT-URL-777#mode-1"
-    assert out["url03m2"] == "/stage_03_rev_invoicer_mode_1_mode_2/code.html?matter_id=MAT-URL-777#mode-2"
+    assert out["url03m1"] == "/stage_03_rev_invoicer_mode_1_mode_2/code.html?mode=1&matter_id=MAT-URL-777"
+    assert out["url03m2"] == "/stage_03_rev_invoicer_mode_1_mode_2/code.html?mode=2&matter_id=MAT-URL-777"
     assert out["urlReplace"] == "/stage_01_build_solution_planner_01b/code.html?matter_id=MAT-NEW-888&foo=1#01b"
     assert out["activeFromLocal"] == "MAT-LOCAL-111"
     assert out["stateFromLocalNick"] == "Local Matter"
-    assert out["navigatedHref"] == "/stage_03_rev_invoicer_mode_1_mode_2/code.html?matter_id=MAT-LOCAL-111#mode-2"
+    assert out["navigatedHref"] == "/stage_03_rev_invoicer_mode_1_mode_2/code.html?mode=2&matter_id=MAT-LOCAL-111"
 
 
 @pytest.mark.skipif(NODE_BIN is None, reason="node runtime not available")
@@ -508,7 +508,7 @@ def test_command_palette_filters_all_stage_routes_matters_and_offline_fallback()
     assert out["switchedMatterHref"] == "/stage_02_build_doc_executor_02b/code.html?matter_id=MAT-20261220-010#dossier-panel-02b"
     assert out["offlineNoticeVisible"] is True
     assert "03-m2" in out["offline03m2"]
-    assert out["offlineNavHref"] == "/stage_03_rev_invoicer_mode_1_mode_2/code.html?matter_id=MAT-ACTIVE-001#mode-2"
+    assert out["offlineNavHref"] == "/stage_03_rev_invoicer_mode_1_mode_2/code.html?mode=2&matter_id=MAT-ACTIVE-001"
 
 
 @pytest.mark.skipif(NODE_BIN is None, reason="node runtime not available")
@@ -537,8 +537,8 @@ def test_stepper_links_preserve_matter_id_and_hash_fragments() -> None:
     assert links["landing"] == "/?matter_id=MAT-STEPPER-42"
     assert links["rail"] == "/?matter_id=MAT-STEPPER-42#pipeline-rail"
     assert links["00"] == "/stage_00_intake_router_canonical_json/code.html?matter_id=MAT-STEPPER-42"
-    assert links["03-m1"] == "/stage_03_rev_invoicer_mode_1_mode_2/code.html?matter_id=MAT-STEPPER-42#mode-1"
-    assert links["03-m2"] == "/stage_03_rev_invoicer_mode_1_mode_2/code.html?matter_id=MAT-STEPPER-42#mode-2"
+    assert links["03-m1"] == "/stage_03_rev_invoicer_mode_1_mode_2/code.html?mode=1&matter_id=MAT-STEPPER-42"
+    assert links["03-m2"] == "/stage_03_rev_invoicer_mode_1_mode_2/code.html?mode=2&matter_id=MAT-STEPPER-42"
 
 
 def test_launchpad_hint_and_url_routing_in_index_html() -> None:
