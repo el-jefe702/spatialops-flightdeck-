@@ -244,7 +244,7 @@ def test_stage02_save_enforces_extension_allowlist(monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(db, "DATA_DIR", str(tmp_path))
     monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "flightdeck.db"))
     db.init_db()
-    state = db.get_state()
+    state = db.seed_demo_matter()
     mid = state["matter_id"]
     db.update_state({"matter_id": mid, "gates": {"03-m1": "APPROVED"}}, allow_quote_approval=True)
 
@@ -273,7 +273,7 @@ def test_stage02_file_serves_svg_with_csp_sandbox_and_nosniff(
     monkeypatch.setattr(db, "DATA_DIR", str(tmp_path))
     monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "flightdeck.db"))
     db.init_db()
-    state = db.get_state()
+    state = db.seed_demo_matter()
     mid = state["matter_id"]
     db.update_state({"matter_id": mid, "gates": {"03-m1": "APPROVED"}}, allow_quote_approval=True)
 
@@ -344,6 +344,7 @@ def test_stage04_commit_isolated_matter_makes_zero_gemini_or_qdrant_calls(
     monkeypatch.setattr(db, "DATA_DIR", str(tmp_path))
     monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "flightdeck.db"))
     db.init_db()
+    db.seed_demo_matter()
     state = db.update_state(
         {
             "entity": "SpatialOps",
@@ -699,6 +700,7 @@ def test_stage02_svg_uses_per_avenue_branding(monkeypatch: pytest.MonkeyPatch, t
     monkeypatch.setattr(db, "DATA_DIR", str(tmp_path))
     monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "flightdeck.db"))
     db.init_db()
+    db.seed_demo_matter()
 
     # FieldIT -> it_whitelabel branding (no SpatialOps colors or marks)
     st_fit = db.update_state(
@@ -751,6 +753,7 @@ def test_unknown_entity_fails_closed_across_integrations_and_routes(
     monkeypatch.setattr(db, "DATA_DIR", str(tmp_path))
     monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "flightdeck.db"))
     db.init_db()
+    db.seed_demo_matter()
 
     # integrations.push_two_tier must fail closed instead of falling back to spatialops
     res_bad = integ.push_two_tier(
@@ -813,6 +816,7 @@ def test_stage02_generate_and_revise_use_display_name_and_scrub_parent_brands_fo
     monkeypatch.setattr(db, "DATA_DIR", str(tmp_path))
     monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "flightdeck.db"))
     db.init_db()
+    db.seed_demo_matter()
 
     st_fit = db.update_state(
         {
@@ -911,6 +915,7 @@ def test_fieldit_locks_whitelabel_and_scrubs_stage02c_and_stage03m2(
     monkeypatch.setattr(db, "DATA_DIR", str(tmp_path))
     monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "flightdeck.db"))
     db.init_db()
+    db.seed_demo_matter()
 
     captured_cmds: list[list[str]] = []
 

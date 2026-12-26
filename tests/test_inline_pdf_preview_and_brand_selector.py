@@ -61,6 +61,7 @@ def _init_temp_db(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     monkeypatch.setattr(db, "DATA_DIR", str(data_dir))
     monkeypatch.setattr(db, "DB_PATH", str(data_dir / "flightdeck.db"))
     db.init_db()
+    db.seed_demo_matter()
     return data_dir
 
 

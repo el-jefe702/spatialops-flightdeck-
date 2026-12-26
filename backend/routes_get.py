@@ -193,17 +193,20 @@ def handle_get(self: Any, send_body: bool = True) -> None:
             return
         status = rsi.get_rsi_summary()
         gates = state.get("gates") or {}
+        mid = state.get("matter_id")
+        is_empty = not mid
         self._send_json(
             200,
             {
-                "mid": state["matter_id"],
-                "nick": state.get("nickname") or state["matter_id"],
+                "empty": is_empty,
+                "mid": mid or "",
+                "nick": (state.get("nickname") or mid) if mid else "NO ACTIVE MATTER",
                 "ent": state.get("entity", "SpatialOps"),
                 "stg": state.get("selectedStage", "00"),
                 "iso": bool(state.get("isolated", True)),
-                "usd": state.get("quote_usd", 3600.0),
+                "usd": float(state.get("quote_usd", 0.0) or 0.0),
                 "m1": gates.get("03-m1", "UNAPPROVED"),
-                "qa": gates.get("02c", "PASS"),
+                "qa": gates.get("02c", "PASS" if not is_empty else "IDLE"),
                 "frz": bool(state.get("frozenRelease", False)),
                 "q": state.get("webhookQueueCount", 0),
                 "gen": status.get("generation", 0),
@@ -401,6 +404,19 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         except LookupError:
             self._send_json(404, {"error": "matter_not_found", "matter_id": scoped_mid}, send_body=send_body)
             return
+        if not state.get("matter_id"):
+            self._send_json(
+                200,
+                {
+                    "empty": True,
+                    "tenant_id": db.get_current_tenant_id(),
+                    "matter_id": None,
+                    "host_folder": "",
+                    "files": [],
+                },
+                send_body=send_body,
+            )
+            return
         try:
             mid = validate_matter_id(state["matter_id"])
         except ValueError:
@@ -410,6 +426,7 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         self._send_json(
             200,
             {
+                "empty": False,
                 "tenant_id": db.get_current_tenant_id(),
                 "matter_id": mid,
                 "host_folder": (
@@ -433,6 +450,9 @@ def handle_get(self: Any, send_body: bool = True) -> None:
                 state = db.get_state(scoped_mid)
         except LookupError:
             self._send_json(404, {"error": "matter_not_found", "matter_id": scoped_mid}, send_body=send_body)
+            return
+        if not state.get("matter_id"):
+            self._send_json(404, {"error": "no_active_matter"}, send_body=send_body)
             return
         try:
             mid = validate_matter_id(state["matter_id"])
@@ -503,6 +523,9 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         try:
             with STATE_LOCK:
                 state = db.get_state(scoped_mid)
+                if not state.get("matter_id"):
+                    self._send_json(404, {"error": "no_active_matter"}, send_body=send_body)
+                    return
                 try:
                     mid = validate_matter_id(state["matter_id"])
                 except ValueError:

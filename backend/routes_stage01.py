@@ -1,7 +1,9 @@
 """Auto-split route handler module for SpatialOps Flightdeck API."""
 from __future__ import annotations
 
+import csv
 import hashlib
+import io
 import json
 import os
 import re
@@ -26,6 +28,119 @@ STATE_LOCK = db.STATE_LOCK
 RSI_LOCK = threading.Lock()
 PRE_QUOTE_STAGES = stage_guards.PRE_QUOTE_STAGES
 _UNTRUSTED_BYPASS_KEYS = stage_guards.UNTRUSTED_BYPASS_KEYS
+MAX_IMPORT_PAYLOAD_BYTES = 512 * 1024  # 512 KiB
+MAX_IMPORT_BATCH_SIZE = 100
+_IMPORT_FIELD_ALIASES: dict[str, str] = {
+    "matter_id": "matter_id",
+    "matterid": "matter_id",
+    "id": "matter_id",
+    "project_id": "matter_id",
+    "nickname": "nickname",
+    "name": "nickname",
+    "title": "nickname",
+    "project_name": "nickname",
+    "project": "nickname",
+    "client_project": "nickname",
+    "entity": "entity",
+    "brand": "entity",
+    "company": "entity",
+    "operating_entity": "entity",
+    "intake_summary": "intake_summary",
+    "summary": "intake_summary",
+    "brief": "intake_summary",
+    "scope": "intake_summary",
+    "scope_brief": "intake_summary",
+    "description": "intake_summary",
+    "notes": "intake_summary",
+    "content": "intake_summary",
+    "isolated": "isolated",
+    "client_isolated": "isolated",
+    "rag_isolated": "isolated",
+    "selectedstage": "selectedStage",
+    "selected_stage": "selectedStage",
+    "stage": "selectedStage",
+}
+
+
+def _parse_import_bool(raw: Any) -> tuple[bool, bool | None]:
+    """Parse optional boolean field for matter import. Returns (is_valid, parsed_or_None)."""
+    if raw is None:
+        return True, None
+    if isinstance(raw, bool):
+        return True, raw
+    if isinstance(raw, (int, float)) and raw in (0, 1):
+        return True, bool(raw)
+    s = str(raw).strip().lower()
+    if s == "":
+        return True, None
+    if s in ("true", "1", "yes", "y", "isolated", "client-isolated", "[client-isolated]"):
+        return True, True
+    if s in ("false", "0", "no", "n", "internal"):
+        return True, False
+    return False, None
+
+
+def _normalize_import_row(raw_row: dict[str, Any], column_map: dict[str, str] | None = None) -> dict[str, Any]:
+    normalized: dict[str, Any] = {}
+    cmap = {str(k).strip().lower(): str(v).strip() for k, v in (column_map or {}).items() if v}
+    for k, v in raw_row.items():
+        if k is None:
+            continue
+        k_clean = str(k).strip().lower()
+        target = cmap.get(k_clean)
+        if not target:
+            k_norm = re.sub(r"[\s\-]+", "_", k_clean)
+            target = _IMPORT_FIELD_ALIASES.get(k_norm) or _IMPORT_FIELD_ALIASES.get(k_clean)
+        if target and target not in normalized:
+            normalized[target] = v
+    return normalized
+
+
+def _extract_import_rows(body: dict[str, Any]) -> tuple[list[dict[str, Any]] | None, tuple[int, dict[str, Any]] | None]:
+    fmt = str(body.get("format") or "").strip().lower()
+    raw_csv = body.get("csv")
+    raw_rows = body.get("rows")
+    if raw_rows is None:
+        raw_rows = body.get("matters")
+    if raw_rows is None and isinstance(body.get("data"), list):
+        raw_rows = body.get("data")
+    if raw_csv is None and isinstance(body.get("data"), str):
+        raw_csv = body.get("data")
+
+    if raw_csv is not None and (fmt == "csv" or raw_rows is None):
+        if not isinstance(raw_csv, str):
+            return None, (400, {"error": "invalid_csv_payload"})
+        if len(raw_csv.encode("utf-8")) > MAX_IMPORT_PAYLOAD_BYTES:
+            return None, (413, {"error": "payload_too_large", "max_bytes": MAX_IMPORT_PAYLOAD_BYTES})
+        cleaned = raw_csv.lstrip("\ufeff").strip()
+        if not cleaned:
+            return None, (400, {"error": "no_rows_to_import"})
+        try:
+            reader = csv.DictReader(io.StringIO(cleaned))
+            if not reader.fieldnames:
+                return None, (400, {"error": "csv_missing_headers"})
+            rows = [dict(r) for r in reader if any(str(v or "").strip() for v in r.values())]
+        except csv.Error as exc:
+            return None, (400, {"error": "invalid_csv_payload", "detail": str(exc)})
+        return rows, None
+
+    if raw_rows is not None:
+        if not isinstance(raw_rows, list):
+            return None, (400, {"error": "invalid_rows_payload"})
+        try:
+            encoded_len = len(json.dumps(raw_rows).encode("utf-8"))
+        except (TypeError, ValueError) as exc:
+            return None, (400, {"error": "invalid_rows_payload", "detail": str(exc)})
+        if encoded_len > MAX_IMPORT_PAYLOAD_BYTES:
+            return None, (413, {"error": "payload_too_large", "max_bytes": MAX_IMPORT_PAYLOAD_BYTES})
+        if not raw_rows:
+            return None, (400, {"error": "no_rows_to_import"})
+        rows_out: list[dict[str, Any]] = []
+        for item in raw_rows:
+            rows_out.append(item if isinstance(item, dict) else {"__non_dict__": True})
+        return rows_out, None
+
+    return None, (400, {"error": "no_rows_to_import", "message": "Provide 'csv' string or 'rows' JSON array."})
 
 
 def _validate_optional_matter_id(self: Any, body: dict[str, Any]) -> tuple[bool, str | None]:
@@ -175,6 +290,223 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
         self._send_json(200, {"status": "removed", "removed_matter_id": mid, "active_matter": state})
         return True
 
+    if path == "/api/matters/demo/seed":
+        if not db.require_write(self):
+            return True
+        with STATE_LOCK:
+            state = db.seed_demo_matter()
+        self._send_json(201, {"status": "seeded", "matter_id": state["matter_id"], "matter": state})
+        return True
+
+    if path == "/api/matters/demo/clear":
+        if not db.require_write(self):
+            return True
+        with STATE_LOCK:
+            result = db.clear_demo_matters()
+        self._send_json(200, {"status": "cleared", **result})
+        return True
+
+    if path == "/api/matters/import":
+        if not db.require_write(self):
+            return True
+        raw_rows, err_resp = _extract_import_rows(body)
+        if err_resp is not None:
+            self._send_json(err_resp[0], err_resp[1])
+            return True
+        assert raw_rows is not None
+        if len(raw_rows) == 0:
+            self._send_json(400, {"error": "no_rows_to_import"})
+            return True
+        if len(raw_rows) > MAX_IMPORT_BATCH_SIZE:
+            self._send_json(
+                400,
+                {
+                    "error": "batch_size_exceeded",
+                    "max_rows": MAX_IMPORT_BATCH_SIZE,
+                    "received_rows": len(raw_rows),
+                },
+            )
+            return True
+
+        column_map = body.get("column_map") if isinstance(body.get("column_map"), dict) else None
+        errors: list[dict[str, Any]] = []
+        validated_rows: list[dict[str, Any]] = []
+        seen_ids: set[str] = set()
+
+        for idx, raw_row in enumerate(raw_rows, start=1):
+            if raw_row.get("__non_dict__"):
+                errors.append({"row": idx, "error": "invalid_row_type", "message": "Each row must be a JSON object."})
+                continue
+            row = _normalize_import_row(raw_row, column_map=column_map)
+
+            # Validate optional matter_id
+            raw_mid = row.get("matter_id")
+            mid: str | None = None
+            if raw_mid is not None and str(raw_mid).strip() != "":
+                try:
+                    mid = validate_matter_id(raw_mid)
+                except ValueError:
+                    errors.append(
+                        {
+                            "row": idx,
+                            "matter_id": str(raw_mid),
+                            "error": "invalid_matter_id",
+                            "message": f"Invalid matter_id '{raw_mid}'.",
+                        }
+                    )
+                    continue
+                if mid in seen_ids:
+                    errors.append(
+                        {
+                            "row": idx,
+                            "matter_id": mid,
+                            "error": "duplicate_matter_id",
+                            "message": f"Duplicate matter_id '{mid}' within import batch.",
+                        }
+                    )
+                    continue
+                seen_ids.add(mid)
+
+            # Validate entity
+            raw_entity = str(row.get("entity") or "").strip()
+            entity = raw_entity or "SpatialOps"
+            if entity not in db.ALLOWED_ENTITIES:
+                errors.append(
+                    {
+                        "row": idx,
+                        "matter_id": mid,
+                        "error": "invalid_entity",
+                        "message": f"Unsupported entity '{entity}'. Allowed: {', '.join(sorted(db.ALLOWED_ENTITIES))}.",
+                    }
+                )
+                continue
+
+            # Validate isolated & preserve FieldIT-WhiteLabel isolation defaults
+            ok_iso, parsed_iso = _parse_import_bool(row.get("isolated"))
+            if not ok_iso:
+                errors.append(
+                    {
+                        "row": idx,
+                        "matter_id": mid,
+                        "error": "invalid_isolated",
+                        "message": f"Invalid isolated value '{row.get('isolated')}'. Use true/false.",
+                    }
+                )
+                continue
+            if entity == "FieldIT-WhiteLabel":
+                if parsed_iso is False:
+                    errors.append(
+                        {
+                            "row": idx,
+                            "matter_id": mid,
+                            "error": "whitelabel_requires_isolation",
+                            "message": "FieldIT-WhiteLabel matters must remain [CLIENT-ISOLATED] (isolated=true).",
+                        }
+                    )
+                    continue
+                isolated = True
+            else:
+                isolated = True if parsed_iso is None else parsed_iso
+
+            # Validate selectedStage: never bypass Stage 03-m1 commercial quote gates
+            raw_stage = str(row.get("selectedStage") or "").strip().lower()
+            stage = raw_stage or "00"
+            if stage not in db.ALLOWED_STAGES:
+                errors.append(
+                    {
+                        "row": idx,
+                        "matter_id": mid,
+                        "error": "invalid_stage",
+                        "message": f"Unknown stage '{stage}'.",
+                    }
+                )
+                continue
+            if stage not in PRE_QUOTE_STAGES:
+                errors.append(
+                    {
+                        "row": idx,
+                        "matter_id": mid,
+                        "error": "QUOTE_BRAKE_ENGAGED",
+                        "message": (
+                            f"Cannot import matter directly into Stage '{stage}'; "
+                            "Stage 03-M1 commercial quote gate must be approved first."
+                        ),
+                    }
+                )
+                continue
+
+            nickname = str(row.get("nickname") or "").strip()[:120]
+            intake_summary = str(row.get("intake_summary") or "").strip()[:4000]
+            validated_rows.append(
+                {
+                    "row": idx,
+                    "matter_id": mid,
+                    "entity": entity,
+                    "isolated": isolated,
+                    "selected_stage": stage,
+                    "nickname": nickname,
+                    "intake_summary": intake_summary,
+                }
+            )
+
+        created: list[dict[str, Any]] = []
+        now = db.utc_now()
+        with STATE_LOCK:
+            db._ensure_initialized()
+            with db.get_conn() as conn:
+                for item in validated_rows:
+                    mid = item["matter_id"]
+                    if mid:
+                        exists = conn.execute("SELECT 1 FROM matters WHERE matter_id = ?", (mid,)).fetchone()
+                        if exists:
+                            errors.append(
+                                {
+                                    "row": item["row"],
+                                    "matter_id": mid,
+                                    "error": "duplicate_matter_id",
+                                    "message": f"Matter '{mid}' already exists.",
+                                }
+                            )
+                            continue
+                    else:
+                        mid = db.generate_next_matter_id(conn)
+                    db.seed_matter(
+                        conn,
+                        mid,
+                        item["entity"],
+                        item["isolated"],
+                        now,
+                        selected_stage=item["selected_stage"],
+                        nickname=item["nickname"],
+                        intake_summary=item["intake_summary"],
+                        is_demo=False,
+                    )
+                    created.append(
+                        {
+                            "row": item["row"],
+                            "matter_id": mid,
+                            "entity": item["entity"],
+                            "isolated": item["isolated"],
+                            "selectedStage": item["selected_stage"],
+                            "nickname": item["nickname"],
+                        }
+                    )
+
+        errors.sort(key=lambda e: e.get("row", 0))
+        status_code = 201 if created else 400
+        self._send_json(
+            status_code,
+            {
+                "status": "imported" if created else "validation_failed",
+                "total_rows": len(raw_rows),
+                "imported_count": len(created),
+                "error_count": len(errors),
+                "created": created,
+                "errors": errors,
+            },
+        )
+        return True
+
     if path == "/api/matters":
         if not db.require_write(self):
             return True
@@ -190,17 +522,22 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
         if "entity" in sanitized_body:
             raw_entity = sanitized_body.get("entity")
             try:
-                branding.resolve_entity_key(raw_entity)
+                resolved_key = branding.resolve_entity_key(raw_entity)
             except ValueError:
                 self._send_json(400, {"error": "invalid_entity", "entity": str(raw_entity)})
                 return True
-            entity_val = str(raw_entity).strip()
+            entity = str(raw_entity).strip()
         elif not principal.is_admin() and principal.allowed_avenues:
             allowed_ents = principal.allowed_entity_names(sorted(db.ALLOWED_ENTITIES))
-            entity_val = allowed_ents[0] if allowed_ents else principal.allowed_avenues[0]
+            entity = allowed_ents[0] if allowed_ents else principal.allowed_avenues[0]
+            try:
+                resolved_key = branding.resolve_entity_key(entity)
+            except ValueError:
+                resolved_key = "spatialops"
         else:
-            entity_val = "SpatialOps"
-        if not db.require_avenue_access(self, entity_val):
+            entity = "SpatialOps"
+            resolved_key = "spatialops"
+        if not db.require_avenue_access(self, entity):
             return True
         if principal.is_admin():
             matter_tenant_id = str(sanitized_body.get("tenant_id") or "").strip()
@@ -209,6 +546,7 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
             matter_tenant_id = matter_tenant_id or None
         else:
             matter_tenant_id = principal.tenant_id
+        isolated = True if resolved_key == "it_whitelabel" else bool(sanitized_body.get("isolated", True))
         raw_stage = sanitized_body.get("selectedStage")
         selected_stage = str(raw_stage).strip() if raw_stage is not None and str(raw_stage).strip() else "00"
         ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
@@ -229,8 +567,8 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
             with STATE_LOCK:
                 state = db.create_matter(
                     mid,
-                    entity=entity_val,
-                    isolated=bool(sanitized_body.get("isolated", True)),
+                    entity=entity,
+                    isolated=isolated,
                     selected_stage=selected_stage,
                     nickname=nickname,
                     intake_summary=intake_summary,
@@ -311,7 +649,10 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
             self._send_json(403, {"error": "TENANT_FORBIDDEN", "message": "Access to another tenant's matter is forbidden."})
             return True
         except LookupError:
-            self._send_json(404, {"error": "matter_not_found", "matter_id": scoped_mid})
+            if scoped_mid or valid_mid:
+                self._send_json(404, {"error": "matter_not_found", "matter_id": scoped_mid or valid_mid})
+            else:
+                self._send_json(404, {"error": "no_active_matter"})
             return True
         self._send_json(200, state)
         return True
@@ -464,7 +805,10 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
                     tenant_id=auth.scoped_tenant_id(self),
                 )
         except LookupError:
-            self._send_json(404, {"error": "matter_not_found", "matter_id": scoped_mid})
+            if scoped_mid is None:
+                self._send_json(404, {"error": "no_active_matter"})
+            else:
+                self._send_json(404, {"error": "matter_not_found", "matter_id": scoped_mid})
             return True
         self._send_json(200, result)
         return True

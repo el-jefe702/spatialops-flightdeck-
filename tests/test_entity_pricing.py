@@ -47,6 +47,7 @@ def _init_temp_db(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     monkeypatch.setattr(db, "DATA_DIR", str(data_dir))
     monkeypatch.setattr(db, "DB_PATH", str(data_dir / "flightdeck.db"))
     db.init_db()
+    db.seed_demo_matter()
     return data_dir
 
 
@@ -167,6 +168,8 @@ def test_quote_estimation_and_stage02_bom_share_identical_rates(
         {"matter_id": mid, "kind": "bom"},
     )
     if entity == "UnknownEntity":
+        # Fail-closed brand resolution rejects unrecognized entities on Stage 02 generation,
+        # while pricing profile lookup / quote estimation above falls back to SpatialOps.
         assert handler.status_code == 422
         assert handler.json_body["error"] == "invalid_brand"
         return

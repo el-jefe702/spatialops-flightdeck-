@@ -38,6 +38,7 @@ def _start_test_server(
     monkeypatch.delenv("CF_ACCESS_TEAM_DOMAIN", raising=False)
     monkeypatch.delenv("CF_ACCESS_AUD", raising=False)
     db.init_db()
+    db.seed_demo_matter()
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), flightdeck_app.FlightDeckAPIHandler)
     port = server.server_address[1]
@@ -161,6 +162,7 @@ def test_db_update_state_strips_control_chars_from_revision(
     monkeypatch.setattr(db, "DATA_DIR", str(data_dir))
     monkeypatch.setattr(db, "DB_PATH", str(data_dir / "flightdeck.db"))
     db.init_db()
+    db.seed_demo_matter()
     mid = db.get_state()["matter_id"]
 
     updated = db.update_state({"matter_id": mid, "revision": "v1.2\r\nX-Injected: 1\x00"})

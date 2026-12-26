@@ -182,6 +182,7 @@ def test_stage01_discover_invalid_ollama_json_logs_and_falls_back(
     monkeypatch.setattr(db, "DATA_DIR", str(data_dir))
     monkeypatch.setattr(db, "DB_PATH", str(db_path))
     db.init_db()
+    db.seed_demo_matter()
 
     class _Stage01Handler:
         def __init__(self) -> None:
@@ -219,6 +220,7 @@ def test_stage02_bom_invalid_quote_breakdown_logs_and_falls_back(
     monkeypatch.setattr(db, "DATA_DIR", str(data_dir))
     monkeypatch.setattr(db, "DB_PATH", str(db_path))
     db.init_db()
+    db.create_matter("MAT-20261216-001", entity="SpatialOps")
     db.update_state(
         {
             "matter_id": "MAT-20261216-001",
@@ -356,6 +358,7 @@ def test_evaluate_fitness_couples_flares_and_preserves_clean_breakdown(
     monkeypatch.setattr(rsi, "LEDGER_PATH", str(data_dir / "rsi_ledger.json"))
     monkeypatch.setattr(rsi, "STATE_PATH", str(data_dir / "pipeline_state.json"))
     db.init_db()
+    db.seed_demo_matter()
 
     clean_iq = {
         "framework": "smarr-chief-of-staff-v1",
