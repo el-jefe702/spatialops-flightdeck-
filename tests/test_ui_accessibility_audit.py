@@ -227,12 +227,11 @@ def test_flight_deck_stage_cards_use_native_title_buttons() -> None:
     shell_js = (DASHBOARD_DIR / "assets" / "flightdeck-shell.js").read_text(encoding="utf-8")
     assert "trigger.setAttribute('aria-pressed'" in shell_js
     assert "link.setAttribute('aria-labelledby'" in shell_js
-    sync_stage_start = shell_js.index("function syncActiveStage(stageKey)")
-    stage_cards_block_start = shell_js.index(
-        "document.querySelectorAll('.stage-card[data-stage]').forEach(function (card) {",
-        sync_stage_start,
+    wire_main_match = re.search(
+        r"function wireMainFlightDeck\(\)\s*\{.*?(?=\nfunction |\Z)",
+        shell_js,
+        re.DOTALL,
     )
-    stage_cards_block_end = shell_js.index("refreshRailGateBadges(loadState());", stage_cards_block_start)
-    stage_cards_block = shell_js[stage_cards_block_start:stage_cards_block_end]
-    assert "e.stopPropagation()" not in stage_cards_block
+    assert wire_main_match is not None, "wireMainFlightDeck() not found in flightdeck-shell.js"
+    assert "stopPropagation()" not in wire_main_match.group(0)
 
