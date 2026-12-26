@@ -235,3 +235,40 @@ def test_flight_deck_stage_cards_use_native_title_buttons() -> None:
     assert wire_main_match is not None, "wireMainFlightDeck() not found in flightdeck-shell.js"
     assert "stopPropagation()" not in wire_main_match.group(0)
 
+
+def test_injected_stage_form_controls_have_explicit_persistent_labels() -> None:
+    expected_controls = [
+        ("flightdeck-shell.js", "fd-stage00-scope", "textarea"),
+        ("flightdeck-stages.js", "fd-voice-prompt-box", "textarea"),
+        ("flightdeck-actions.js", "fd-voice-textarea", "textarea"),
+        ("flightdeck-stage02.js", "fd-s02-revise-input", "input"),
+        ("flightdeck-stage02.js", "fd-stage02-editor", "textarea"),
+    ]
+    tailwind_css = (DASHBOARD_DIR / "assets" / "vendor" / "tailwind.min.css").read_text(encoding="utf-8")
+
+    for filename, control_id, tag in expected_controls:
+        js = (DASHBOARD_DIR / "assets" / filename).read_text(encoding="utf-8")
+        control_matches = re.findall(rf"<{tag}\b[^>]*\bid=\"{re.escape(control_id)}\"", js)
+        assert len(control_matches) == 1, f"{filename}: expected exactly one <{tag} id=\"{control_id}\">"
+
+        label_match = re.search(
+            rf"<label\b([^>]*\bfor=\"{re.escape(control_id)}\"[^>]*)>([^<]+)</label>",
+            js,
+        )
+        assert label_match is not None, f"{filename}: missing explicit <label for=\"{control_id}\">"
+
+        label_attrs, label_text = label_match.group(1), label_match.group(2).strip()
+        assert label_text, f"{filename}: <label for=\"{control_id}\"> must have visible descriptive text"
+
+        class_match = re.search(r'class="([^"]+)"', label_attrs)
+        assert class_match is not None, f"{filename}: <label for=\"{control_id}\"> must declare Tailwind classes"
+        classes = class_match.group(1).split()
+        assert "sr-only" not in classes, f"{filename}: <label for=\"{control_id}\"> must remain visually persistent"
+        assert (
+            ("font-label" in classes and "text-label-sm" in classes)
+            or ("font-mono" in classes and "text-mono-sm" in classes)
+        ), f"{filename}: <label for=\"{control_id}\"> must use FlightDeck label typography tokens"
+        for cls in classes:
+            assert cls in tailwind_css, f"{filename}: class '{cls}' on <label for=\"{control_id}\"> missing from tailwind.min.css"
+
+
