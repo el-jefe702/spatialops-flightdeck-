@@ -19,7 +19,7 @@ import platform
 import sys
 import tempfile
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 BACKEND_DIR = REPO_ROOT / "backend"
@@ -35,7 +35,7 @@ FIXED_CREATION_TIMESTAMP = 1767225600
 FIXED_MATTER_ID = "MAT-20260101-001"
 FIXED_REV = "v1.1"
 
-ENTITY_MATRIX: Tuple[Tuple[str, bool], ...] = (
+ENTITY_MATRIX: tuple[tuple[str, bool], ...] = (
     ("SpatialOps", False),
     ("SLCreations", False),
     ("Defiant Fungi", False),
@@ -163,11 +163,11 @@ def run_fixture_matrix(
     repeat: int = 2,
     strict_warnings: bool = False,
     creation_timestamp: int = FIXED_CREATION_TIMESTAMP,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Compile all fixture documents and verify repeated-run SHA-256 determinism."""
     typst_version = typst_runner.verify_typst_version()
-    fixtures: Dict[str, Dict[str, Any]] = {}
-    nondeterministic: List[str] = []
+    fixtures: dict[str, dict[str, Any]] = {}
+    nondeterministic: list[str] = []
 
     with tempfile.TemporaryDirectory(prefix="flightdeck_typst_parity_") as tmp_dir:
         tmp_path = Path(tmp_dir)
@@ -182,8 +182,8 @@ def run_fixture_matrix(
                 typ_file = tmp_path / f"{slug}_{doc_type}.typ"
                 typ_file.write_text(typ_source, encoding="utf-8")
 
-                digests: List[str] = []
-                last_result: Optional[typst_runner.TypstCompileResult] = None
+                digests: list[str] = []
+                last_result: typst_runner.TypstCompileResult | None = None
                 for run_idx in range(max(1, repeat)):
                     pdf_file = tmp_path / f"{slug}_{doc_type}_run{run_idx}.pdf"
                     log_file = tmp_path / f"{slug}_{doc_type}_run{run_idx}_build_log.json"
@@ -231,11 +231,11 @@ def run_fixture_matrix(
 
 
 def compare_with_baseline(
-    current: Dict[str, Any],
-    baseline: Dict[str, Any],
-) -> List[Dict[str, Any]]:
+    current: dict[str, Any],
+    baseline: dict[str, Any],
+) -> list[dict[str, Any]]:
     """Compare current fixture SHA-256 digests against a baseline manifest."""
-    mismatches: List[Dict[str, Any]] = []
+    mismatches: list[dict[str, Any]] = []
     cur_fixtures = current.get("fixtures") or {}
     base_fixtures = baseline.get("fixtures") or {}
 
@@ -261,7 +261,7 @@ def compare_with_baseline(
     return mismatches
 
 
-def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Verify Typst 0.15.1 deterministic PDF SHA-256 parity across all FlightDeck brand entities."
     )
@@ -297,7 +297,7 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def main(argv: Optional[List[str]] = None) -> int:
+def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     try:
         manifest = run_fixture_matrix(

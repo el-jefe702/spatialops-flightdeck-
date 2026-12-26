@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 import urllib.parse
-from typing import Any, Dict
+from typing import Any
 
 import db
 from whitelabel import engine as tb
@@ -36,7 +36,7 @@ def _send_binary(
         handler.wfile.write(raw)
 
 
-def handle_get_branding(handler: Any, path: str, qs: Dict[str, Any], send_body: bool = True) -> bool:
+def handle_get_branding(handler: Any, path: str, qs: dict[str, Any], send_body: bool = True) -> bool:
     """Handle GET requests for /api/branding/* and /api/tenants/*. Returns True if handled."""
     if path == "/api/branding/presets":
         default_kit = tb.build_brand_kit_payload(
@@ -129,7 +129,7 @@ def handle_get_branding(handler: Any, path: str, qs: Dict[str, Any], send_body: 
     return False
 
 
-def handle_post_branding(handler: Any, path: str, body: Dict[str, Any]) -> bool:
+def handle_post_branding(handler: Any, path: str, body: dict[str, Any]) -> bool:
     """Handle POST requests for /api/tenants/preview, /api/tenants/<slug>/brand, and /assets."""
     if path == "/api/tenants/preview":
         slug = str(body.get("slug") or "partner-preview").strip()

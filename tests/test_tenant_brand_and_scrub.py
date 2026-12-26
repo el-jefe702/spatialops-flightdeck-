@@ -8,7 +8,7 @@ import re
 import sys
 import urllib.parse
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Any
 
 import pytest
 
@@ -42,8 +42,8 @@ _PARENT_MARKS_RE = re.compile(
 )
 
 
-def _valid_tenant_payload(**overrides: Any) -> Dict[str, Any]:
-    base: Dict[str, Any] = {
+def _valid_tenant_payload(**overrides: Any) -> dict[str, Any]:
+    base: dict[str, Any] = {
         "entity": "it_whitelabel",
         "display_name": "Acme Field IT",
         "tagline": "MANAGED INFRASTRUCTURE · 24/7 DISPATCH",
@@ -72,7 +72,7 @@ class _FakeHTTPHandler(backend_app.FlightDeckAPIHandler):
     def __init__(
         self,
         path: str,
-        headers: Dict[str, str] | None = None,
+        headers: dict[str, str] | None = None,
         raw_body: bytes = b"",
     ) -> None:
         self.path = path
@@ -80,7 +80,7 @@ class _FakeHTTPHandler(backend_app.FlightDeckAPIHandler):
         self.rfile = io.BytesIO(raw_body)
         self.wfile = io.BytesIO()
         self.status_code: int = 0
-        self.resp_headers: Dict[str, str] = {}
+        self.resp_headers: dict[str, str] = {}
 
     def send_response(self, code: int, message: str | None = None) -> None:
         self.status_code = code
@@ -95,7 +95,7 @@ class _FakeHTTPHandler(backend_app.FlightDeckAPIHandler):
         return json.loads(self.wfile.getvalue().decode("utf-8"))
 
 
-def _setup_isolated_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Tuple[Path, Path]:
+def _setup_isolated_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tuple[Path, Path]:
     data_dir = tmp_path / "data"
     assets_dir = tmp_path / "tenant_assets"
     data_dir.mkdir(parents=True, exist_ok=True)
@@ -177,7 +177,7 @@ def test_tenant_logo_upload_serve_security_and_typst_staging(
     data_dir, assets_dir = _setup_isolated_env(monkeypatch, tmp_path)
 
     # Reject SVG script injection, event handlers, DTD/XXE, wrong MIME, fake PNG, path traversal, oversized
-    bad_cases: List[Tuple[Dict[str, Any], int]] = [
+    bad_cases: list[tuple[dict[str, Any], int]] = [
         ({"filename": "evil.svg", "content_type": "image/svg+xml", "content": '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'}, 400),
         ({"filename": "evil.svg", "content_type": "image/svg+xml", "content": '<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>'}, 400),
         ({"filename": "evil.svg", "content_type": "image/svg+xml", "content": '<!DOCTYPE svg><svg xmlns="http://www.w3.org/2000/svg"/>'}, 400),

@@ -2,7 +2,7 @@
 from __future__ import annotations
 import csv, datetime as dt, hashlib, io, json, mimetypes, os, re, shutil, subprocess, threading
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 import branding
 import db
 
@@ -25,8 +25,8 @@ BLOCKED_DB_EXTS = {
 _BLOCKED_DB_SUFFIXES = tuple(sorted(BLOCKED_DB_EXTS))
 
 _S3_CLIENT_LOCK = threading.Lock()
-_S3_CLIENT_CACHE: Dict[Tuple[str, str, str, str], Any] = {}
-_VERIFIED_BUCKETS: set[Tuple[str, str]] = set()
+_S3_CLIENT_CACHE: dict[tuple[str, str, str, str], Any] = {}
+_VERIFIED_BUCKETS: set[tuple[str, str]] = set()
 
 
 def s3_bucket() -> str:
@@ -52,7 +52,7 @@ def reset_storage_cache() -> None:
         _VERIFIED_BUCKETS.clear()
 
 
-def _resolve_tenant(tenant_id: Optional[str]) -> str:
+def _resolve_tenant(tenant_id: str | None) -> str:
     return db.validate_tenant_id(tenant_id if tenant_id is not None else db.get_current_tenant_id())
 
 
@@ -71,24 +71,24 @@ def _validate_object_filename(filename: str) -> str:
     return base
 
 
-def matter_prefix(matter_id: str, tenant_id: Optional[str] = None) -> str:
+def matter_prefix(matter_id: str, tenant_id: str | None = None) -> str:
     tid = _resolve_tenant(tenant_id)
     mid = validate_matter_id(matter_id)
     return f"tenants/{tid}/matters/{mid}/"
 
 
-def matter_object_key(matter_id: str, filename: str, tenant_id: Optional[str] = None) -> str:
+def matter_object_key(matter_id: str, filename: str, tenant_id: str | None = None) -> str:
     base = _validate_object_filename(filename)
     return matter_prefix(matter_id, tenant_id=tenant_id) + base
 
 
-def lesson_object_key(matter_id: str, tenant_id: Optional[str] = None) -> str:
+def lesson_object_key(matter_id: str, tenant_id: str | None = None) -> str:
     tid = _resolve_tenant(tenant_id)
     mid = validate_matter_id(matter_id)
     return f"tenants/{tid}/matters/{mid}/lessons/Lessons_{mid}.md"
 
 
-def compiled_pdf_key(job_id: str, tenant_id: Optional[str] = None) -> str:
+def compiled_pdf_key(job_id: str, tenant_id: str | None = None) -> str:
     tid = _resolve_tenant(tenant_id)
     safe_job = re.sub(r"[^A-Za-z0-9._\-]", "_", str(job_id or "").strip())
     if not safe_job or ".." in safe_job:
@@ -109,7 +109,7 @@ def _get_s3_client() -> Any:
     with _S3_CLIENT_LOCK:
         client = _S3_CLIENT_CACHE.get(cache_key)
         if client is None:
-            kwargs: Dict[str, Any] = {
+            kwargs: dict[str, Any] = {
                 "region_name": region,
                 "config": Config(s3={"addressing_style": "path"}, retries={"max_attempts": 3}),
             }
@@ -123,7 +123,7 @@ def _get_s3_client() -> Any:
         return client
 
 
-def ensure_s3_bucket(bucket: Optional[str] = None) -> str:
+def ensure_s3_bucket(bucket: str | None = None) -> str:
     bname = (bucket or s3_bucket()).strip()
     if not bname:
         raise RuntimeError("S3_BUCKET is not configured")
@@ -140,7 +140,7 @@ def ensure_s3_bucket(bucket: Optional[str] = None) -> str:
     except ClientError as exc:
         code = str(exc.response.get("Error", {}).get("Code", ""))
         if code in ("404", "NoSuchBucket", "NotFound"):
-            create_kwargs: Dict[str, Any] = {"Bucket": bname}
+            create_kwargs: dict[str, Any] = {"Bucket": bname}
             region = s3_region()
             if region and region != "us-east-1" and not endpoint:
                 create_kwargs["CreateBucketConfiguration"] = {"LocationConstraint": region}
@@ -157,7 +157,7 @@ def _guess_content_type(filename: str) -> str:
     return ctype or "application/octet-stream"
 
 
-def put_key_bytes(key: str, data: bytes, content_type: Optional[str] = None) -> Dict[str, Any]:
+def put_key_bytes(key: str, data: bytes, content_type: str | None = None) -> dict[str, Any]:
     """Store raw bytes under an explicit S3/MinIO key (or local DATA_DIR mirror when S3 is unset)."""
     clean_key = str(key or "").lstrip("/")
     if not clean_key or ".." in clean_key.split("/") or "\x00" in clean_key:
@@ -196,7 +196,7 @@ def put_key_bytes(key: str, data: bytes, content_type: Optional[str] = None) -> 
     }
 
 
-def get_key_bytes(key: str) -> Optional[bytes]:
+def get_key_bytes(key: str) -> bytes | None:
     """Read raw bytes from an explicit S3/MinIO key (or local DATA_DIR mirror when S3 is unset)."""
     clean_key = str(key or "").lstrip("/")
     if not clean_key or ".." in clean_key.split("/") or "\x00" in clean_key:
@@ -229,10 +229,10 @@ def put_matter_bytes(
     filename: str,
     data: bytes,
     *,
-    tenant_id: Optional[str] = None,
-    content_type: Optional[str] = None,
+    tenant_id: str | None = None,
+    content_type: str | None = None,
     scope: str = "workspace",
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     tid = _resolve_tenant(tenant_id)
     mid = validate_matter_id(matter_id)
     base = _validate_object_filename(filename)
@@ -272,10 +272,10 @@ def put_matter_text(
     filename: str,
     text: str,
     *,
-    tenant_id: Optional[str] = None,
-    content_type: Optional[str] = None,
+    tenant_id: str | None = None,
+    content_type: str | None = None,
     scope: str = "workspace",
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     return put_matter_bytes(
         matter_id,
         filename,
@@ -290,8 +290,8 @@ def get_matter_bytes(
     matter_id: str,
     filename: str,
     *,
-    tenant_id: Optional[str] = None,
-) -> Optional[bytes]:
+    tenant_id: str | None = None,
+) -> bytes | None:
     tid = _resolve_tenant(tenant_id)
     mid = validate_matter_id(matter_id)
     base = _validate_object_filename(filename)
@@ -334,8 +334,8 @@ def get_matter_text(
     matter_id: str,
     filename: str,
     *,
-    tenant_id: Optional[str] = None,
-) -> Optional[str]:
+    tenant_id: str | None = None,
+) -> str | None:
     raw = get_matter_bytes(matter_id, filename, tenant_id=tenant_id)
     if raw is None:
         return None
@@ -345,8 +345,8 @@ def get_matter_text(
 def list_matter_objects(
     matter_id: str,
     *,
-    tenant_id: Optional[str] = None,
-) -> List[Dict[str, Any]]:
+    tenant_id: str | None = None,
+) -> list[dict[str, Any]]:
     tid = _resolve_tenant(tenant_id)
     mid = validate_matter_id(matter_id)
     prefix = matter_prefix(mid, tenant_id=tid)
@@ -354,7 +354,7 @@ def list_matter_objects(
     if is_s3_enabled():
         bucket = ensure_s3_bucket()
         client = _get_s3_client()
-        results: List[Dict[str, Any]] = []
+        results: list[dict[str, Any]] = []
         paginator = client.get_paginator("list_objects_v2")
         for page in paginator.paginate(Bucket=bucket, Prefix=prefix):
             for obj in page.get("Contents", []):
@@ -367,7 +367,7 @@ def list_matter_objects(
                 ext = os.path.splitext(rel)[1].lower()
                 last_mod = obj.get("LastModified")
                 if isinstance(last_mod, dt.datetime):
-                    mtime = last_mod.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                    mtime = last_mod.astimezone(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
                 else:
                     mtime = db.utc_now()
                 results.append(
@@ -390,7 +390,7 @@ def list_matter_objects(
     def _scan(directory: str, scope: str, root_filter: bool = False) -> None:
         if not os.path.isdir(directory):
             return
-        local_items: List[Dict[str, Any]] = []
+        local_items: list[dict[str, Any]] = []
         with os.scandir(directory) as entries:
             for entry in entries:
                 fname = entry.name
@@ -406,7 +406,7 @@ def list_matter_objects(
                 except (ValueError, OSError):
                     continue
                 ext = os.path.splitext(fname)[1].lower()
-                mtime = dt.datetime.fromtimestamp(st.st_mtime, tz=dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                mtime = dt.datetime.fromtimestamp(st.st_mtime, tz=dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
                 local_items.append(
                     {
                         "name": fname,
@@ -438,8 +438,8 @@ def append_lesson(
     matter_id: str,
     entry: str,
     *,
-    tenant_id: Optional[str] = None,
-) -> Dict[str, Any]:
+    tenant_id: str | None = None,
+) -> dict[str, Any]:
     """Append a post-mortem FAILED_HARD entry under the tenant-scoped lessons prefix."""
     tid = _resolve_tenant(tenant_id)
     mid = validate_matter_id(matter_id)
@@ -485,7 +485,7 @@ def validate_revision(revision: Any) -> str:
     return rev
 
 
-def ensure_within_data_dir(target_path: str, base_dir: Optional[str] = None) -> str:
+def ensure_within_data_dir(target_path: str, base_dir: str | None = None) -> str:
     """Resolve target_path via Path.resolve() and ensure it stays strictly within base_dir (default: db.DATA_DIR)."""
     root = Path(base_dir or db.DATA_DIR).resolve()
     resolved = Path(target_path).resolve()
@@ -566,7 +566,7 @@ def safe_slug_filename(name: str) -> str:
     return f"{clean_stem}{clean_ext}"
 
 
-def matter_dir(matter_id: str, tenant_id: Optional[str] = None) -> str:
+def matter_dir(matter_id: str, tenant_id: str | None = None) -> str:
     """Return a local workspace path under DATA_DIR (tenant-scoped for non-default tenants or S3 mirror)."""
     tid = _resolve_tenant(tenant_id)
     mid = validate_matter_id(matter_id)
@@ -586,8 +586,8 @@ def resolve_matter_artifact(
     slug: str,
     prefix: str,
     ext: str,
-    rev: Optional[str] = None,
-) -> Optional[str]:
+    rev: str | None = None,
+) -> str | None:
     """Resolve {slug}_{prefix}_{rev}{ext} in mdir, falling back to the highest existing revision."""
     norm_ext = ext if ext.startswith(".") else f".{ext}"
     if rev:
@@ -605,8 +605,8 @@ def resolve_matter_artifact(
         rf"^{re.escape(slug)}_{re.escape(prefix)}_([^/\\]+){re.escape(norm_ext)}$",
         re.IGNORECASE,
     )
-    best_key: Optional[tuple[int, int, int, float]] = None
-    best_path: Optional[str] = None
+    best_key: tuple[int, int, int, float] | None = None
+    best_path: str | None = None
     with os.scandir(mdir) as entries:
         for entry in entries:
             m = pat.match(entry.name)
@@ -636,9 +636,9 @@ def resolve_matter_artifact_name(
     slug: str,
     prefix: str,
     ext: str,
-    rev: Optional[str] = None,
-    tenant_id: Optional[str] = None,
-) -> Optional[str]:
+    rev: str | None = None,
+    tenant_id: str | None = None,
+) -> str | None:
     """Resolve {slug}_{prefix}_{rev}{ext} in tenant-scoped object storage, falling back to highest revision."""
     norm_ext = ext if ext.startswith(".") else f".{ext}"
     if rev:
@@ -650,8 +650,8 @@ def resolve_matter_artifact_name(
         rf"^{re.escape(slug)}_{re.escape(prefix)}_([^/\\]+){re.escape(norm_ext)}$",
         re.IGNORECASE,
     )
-    best_key: Optional[tuple[int, int, int, str]] = None
-    best_name: Optional[str] = None
+    best_key: tuple[int, int, int, str] | None = None
+    best_name: str | None = None
     for item in list_matter_objects(matter_id, tenant_id=tenant_id):
         fname = str(item.get("name") or "")
         m = pat.match(fname)
@@ -670,7 +670,7 @@ def resolve_matter_artifact_name(
     return best_name
 
 
-def list_matter_files(matter_id: str, tenant_id: Optional[str] = None) -> List[Dict[str, Any]]:
+def list_matter_files(matter_id: str, tenant_id: str | None = None) -> list[dict[str, Any]]:
     return list_matter_objects(matter_id, tenant_id=tenant_id)
 
 
@@ -713,7 +713,7 @@ def _typst_raw_string(text: str) -> str:
     return f'"{s}"'
 
 
-def _emit_fenced_code_block(lines: List[str], lang: str) -> str:
+def _emit_fenced_code_block(lines: list[str], lang: str) -> str:
     code_arg = _typst_raw_string("\n".join(lines))
     if lang:
         return f"#raw(block: true, lang: {typst_str(lang)}, {code_arg})"
@@ -723,7 +723,7 @@ def _emit_fenced_code_block(lines: List[str], lang: str) -> str:
 def _inline_md_to_typst(line: str) -> str:
     """Convert basic inline Markdown (**bold**, `code`) to Typst while escaping literals."""
     parts = re.split(r"(\*\*[^*]+\*\*|`[^`]+`)", line)
-    out: List[str] = []
+    out: list[str] = []
     for part in parts:
         if part.startswith("**") and part.endswith("**") and len(part) > 4:
             out.append(f"*{typst_escape(part[2:-2])}*")
@@ -737,12 +737,12 @@ def _inline_md_to_typst(line: str) -> str:
 def md_to_typst(md_text: str, drop_h1: bool = True) -> str:
     """Convert Markdown spec text into clean, styled Typst markup without raw fences."""
     lines = str(md_text or "").splitlines()
-    out: List[str] = []
+    out: list[str] = []
     skipped_h1 = False
     in_fence = False
     fence_len = 0
     fence_lang = ""
-    fence_lines: List[str] = []
+    fence_lines: list[str] = []
 
     for raw_line in lines:
         s = raw_line.strip()
@@ -809,7 +809,7 @@ def csv_bom_to_typst_table(csv_text: str) -> str:
         cols = f"({', '.join(['1fr'] * col_count)})"
         aligns = f"({', '.join(['left'] * col_count)})"
     header_items = ", ".join(typst_str(h) for h in headers)
-    row_items: List[str] = []
+    row_items: list[str] = []
     total_idx = -1
     for idx, row in enumerate(parsed[1:]):
         padded = [c.strip() for c in row[:col_count]] + [""] * max(0, col_count - len(row))
@@ -837,7 +837,7 @@ def strip_forbidden_markers(text: str) -> str:
 _TEMPLATE_PARTIALS = {"brand_theme.typ"}
 _LETTERHEAD_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".svg"}
 
-TEMPLATE_REGISTRY: Dict[str, Dict[str, Any]] = {
+TEMPLATE_REGISTRY: dict[str, dict[str, Any]] = {
     "letterhead": {
         "name": "letterhead",
         "filename": "letterhead.typ",
@@ -908,7 +908,7 @@ TEMPLATE_REGISTRY: Dict[str, Dict[str, Any]] = {
 }
 
 
-def list_typst_templates(templates_dir: Optional[str] = None) -> List[Dict[str, Any]]:
+def list_typst_templates(templates_dir: str | None = None) -> list[dict[str, Any]]:
     """Discover available dynamic Typst templates under templates/ (excluding shared partials)."""
     if templates_dir is None:
         project_root = os.environ.get(
@@ -916,7 +916,7 @@ def list_typst_templates(templates_dir: Optional[str] = None) -> List[Dict[str, 
         )
         templates_dir = os.path.join(project_root, "templates")
 
-    discovered: List[Dict[str, Any]] = []
+    discovered: list[dict[str, Any]] = []
     if not os.path.isdir(templates_dir):
         return discovered
 
@@ -963,7 +963,7 @@ def _sanitize_letterhead_value(value: Any, white_label: bool = False) -> Any:
     return value
 
 
-def sanitize_letterhead_payload(payload: Any, white_label: bool = False) -> Dict[str, Any]:
+def sanitize_letterhead_payload(payload: Any, white_label: bool = False) -> dict[str, Any]:
     """Validate and sanitize a letterhead JSON payload for safe Typst compilation."""
     if not isinstance(payload, dict):
         raise ValueError("letterhead payload must be a JSON object")
@@ -973,7 +973,7 @@ def sanitize_letterhead_payload(payload: Any, white_label: bool = False) -> Dict
     return sanitized
 
 
-def resolve_letterhead_asset_path(raw_path: Any, allowed_roots: List[str]) -> str:
+def resolve_letterhead_asset_path(raw_path: Any, allowed_roots: list[str]) -> str:
     """Resolve an optional letterhead image asset strictly within allowed_roots (fail-closed)."""
     raw = str(raw_path or "").strip()
     if not raw:
@@ -986,7 +986,7 @@ def resolve_letterhead_asset_path(raw_path: Any, allowed_roots: List[str]) -> st
         raise ValueError(f"invalid_asset_path: unsupported extension {ext!r}")
 
     roots = [Path(r).resolve() for r in allowed_roots if r]
-    candidates: List[Path] = []
+    candidates: list[Path] = []
     p = Path(raw)
     if p.is_absolute():
         candidates.append(p)
@@ -1005,7 +1005,7 @@ def resolve_letterhead_asset_path(raw_path: Any, allowed_roots: List[str]) -> st
     raise ValueError(f"invalid_asset_path: {raw!r}")
 
 
-def parse_discovery(state: Dict[str, Any]) -> Dict[str, Any]:
+def parse_discovery(state: dict[str, Any]) -> dict[str, Any]:
     raw = state.get("discovery_json") or ""
     if isinstance(raw, dict):
         return raw
@@ -1019,7 +1019,7 @@ def parse_discovery(state: Dict[str, Any]) -> Dict[str, Any]:
     return {"questions": [], "voice_prompt": "", "notes": ""}
 
 
-def fallback_discovery_questions(entity: str, brief: str) -> List[Dict[str, str]]:
+def fallback_discovery_questions(entity: str, brief: str) -> list[dict[str, str]]:
     bl = (brief or "").lower()
     if any(k in bl for k in ("esp32", "touchscreen", "7\"", "7-inch", "7in", "intercom", "display", "mipi", "enclosure", "hud")):
         is_7in = any(k in bl for k in ("7\"", "7-inch", "7in", "7 inch"))
@@ -1066,7 +1066,7 @@ def fallback_discovery_questions(entity: str, brief: str) -> List[Dict[str, str]
     ]
 
 
-LIFECYCLE_TEMPLATES: Dict[str, Dict[str, str]] = {
+LIFECYCLE_TEMPLATES: dict[str, dict[str, str]] = {
     "discovery_brief": {
         "template_rel": "templates/discovery_brief.typ",
         "sample_rel": "templates/examples/discovery_brief.sample.json",
@@ -1152,7 +1152,7 @@ def render_escaped_typst_summary(
 def _resolve_stamp_asset(
     status: str,
     white_label: bool = False,
-    explicit_stamp: Optional[str] = None,
+    explicit_stamp: str | None = None,
 ) -> str:
     """Resolve optional stamp-verified-cyan.png strictly inside project root when status is approved/verified."""
     if str(status or "").strip().upper() not in STAMP_APPROVED_STATUSES:
@@ -1161,7 +1161,7 @@ def _resolve_stamp_asset(
         return ""
 
     project_root = branding._typst_root_dir()
-    candidates: List[str] = []
+    candidates: list[str] = []
     if explicit_stamp and str(explicit_stamp).strip():
         raw = str(explicit_stamp).strip()
         if os.path.isabs(raw):
@@ -1188,15 +1188,15 @@ def _resolve_stamp_asset(
 
 def _parse_bom_csv_for_quote(
     csv_text: str,
-) -> Tuple[List[Dict[str, str]], List[Dict[str, str]]]:
+) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
     """Parse a 5-column BOM CSV into structured quote line_items and credit lines."""
     parsed = [
         r for r in csv.reader(io.StringIO(str(csv_text or ""))) if any(c.strip() for c in r)
     ]
     if len(parsed) < 2:
         return [], []
-    line_items: List[Dict[str, str]] = []
-    credits: List[Dict[str, str]] = []
+    line_items: list[dict[str, str]] = []
+    credits: list[dict[str, str]] = []
     for row in parsed[1:]:
         padded = [c.strip() for c in row[:5]] + [""] * max(0, 5 - len(row))
         item, category, qty, unit_rate, line_total = padded
@@ -1219,10 +1219,10 @@ def _parse_bom_csv_for_quote(
 
 
 def build_discovery_brief_payload(
-    state: Dict[str, Any],
-    body: Optional[Dict[str, Any]] = None,
+    state: dict[str, Any],
+    body: dict[str, Any] | None = None,
     white_label: bool = False,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Construct a Stage 01 Discovery & Solution Architecture Brief JSON payload from matter state."""
     overrides = body if isinstance(body, dict) else {}
     mid = str(state.get("matter_id") or overrides.get("matter_id") or "MAT-20261225-001")
@@ -1250,7 +1250,7 @@ def build_discovery_brief_payload(
     ts_override = overrides.get("creation_timestamp") or overrides.get("build_timestamp")
     build_ts_iso, _ = branding.resolve_build_timestamp(state.get("created_at"), override=ts_override)
 
-    payload: Dict[str, Any] = {
+    payload: dict[str, Any] = {
         "matter_id": mid,
         "title": str(overrides.get("title") or nick or f"Matter {mid} Solution Architecture"),
         "subtitle": str(overrides.get("subtitle") or "Stage 01 Discovery & Solution Architecture Brief"),
@@ -1288,10 +1288,10 @@ def build_discovery_brief_payload(
 
 
 def build_quote_sow_payload(
-    state: Dict[str, Any],
-    body: Optional[Dict[str, Any]] = None,
+    state: dict[str, Any],
+    body: dict[str, Any] | None = None,
     white_label: bool = False,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Construct a Stage 03-M1 Commercial Quote / SOW JSON payload from matter state and workspace BOM."""
     overrides = body if isinstance(body, dict) else {}
     mid = str(state.get("matter_id") or overrides.get("matter_id") or "MAT-20261225-002")
@@ -1382,7 +1382,7 @@ def build_quote_sow_payload(
         },
     ]
 
-    payload: Dict[str, Any] = {
+    payload: dict[str, Any] = {
         "matter_id": mid,
         "quote_number": str(overrides.get("quote_number") or f"QTE-{mid}-{rev}"),
         "title": str(overrides.get("title") or "Commercial Quote & Statement of Work"),
@@ -1421,10 +1421,10 @@ def build_quote_sow_payload(
 
 
 def build_handoff_signoff_payload(
-    state: Dict[str, Any],
-    body: Optional[Dict[str, Any]] = None,
+    state: dict[str, Any],
+    body: dict[str, Any] | None = None,
     white_label: bool = False,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Construct a Stage 04 Client Handoff & Acceptance Sign-Off Pack JSON payload."""
     overrides = body if isinstance(body, dict) else {}
     mid = str(state.get("matter_id") or overrides.get("matter_id") or "MAT-20261225-003")
@@ -1502,7 +1502,7 @@ def build_handoff_signoff_payload(
         or "30 Calendar Days Post-Handoff Technical Support (1 Business Day Response SLA)"
     )
 
-    payload: Dict[str, Any] = {
+    payload: dict[str, Any] = {
         "matter_id": mid,
         "handoff_id": str(overrides.get("handoff_id") or f"HND-{mid}-{rev}"),
         "title": str(overrides.get("title") or "Client Handoff & Final Acceptance Pack"),
@@ -1545,18 +1545,18 @@ def compile_lifecycle_template(
     output_pdf: str,
     *,
     entity: str = "SpatialOps",
-    brand_override: Optional[str] = None,
+    brand_override: str | None = None,
     white_label: bool = False,
-    payload: Optional[Dict[str, Any]] = None,
-    payload_file: Optional[str] = None,
-    created_at: Optional[Any] = None,
-    creation_timestamp_override: Optional[Any] = None,
+    payload: dict[str, Any] | None = None,
+    payload_file: str | None = None,
+    created_at: Any | None = None,
+    creation_timestamp_override: Any | None = None,
     matter_id: str = "",
     rev: str = "v1.1",
-    copy_to_dir: Optional[str] = None,
+    copy_to_dir: str | None = None,
     input_mode: str = "payload",
-    stamp_image: Optional[str] = None,
-) -> Dict[str, Any]:
+    stamp_image: str | None = None,
+) -> dict[str, Any]:
     """Compile one of the three client-lifecycle Typst 0.15.1 templates and emit a `.meta.json` sidecar."""
     if template_name not in LIFECYCLE_TEMPLATES:
         raise ValueError(
@@ -1578,7 +1578,7 @@ def compile_lifecycle_template(
         created_at, override=creation_timestamp_override
     )
 
-    merged_payload: Dict[str, Any] = {}
+    merged_payload: dict[str, Any] = {}
     if payload_file:
         with open(payload_file, "r", encoding="utf-8") as fh:
             loaded = json.load(fh)
@@ -1592,8 +1592,8 @@ def compile_lifecycle_template(
     if merged_payload and not merged_payload.get("timestamp"):
         merged_payload["timestamp"] = build_ts_iso
 
-    extra_inputs: Dict[str, str] = {}
-    compile_assets: Dict[str, str] = {}
+    extra_inputs: dict[str, str] = {}
+    compile_assets: dict[str, str] = {}
 
     if template_name == "quote_sow":
         status_val = str(merged_payload.get("status") or "DRAFT")
@@ -1652,7 +1652,7 @@ def compile_lifecycle_template(
     compiled_at = db.utc_now()
     pdf_name = os.path.basename(output_pdf)
 
-    meta_payload: Dict[str, Any] = {
+    meta_payload: dict[str, Any] = {
         "template": spec["template_rel"],
         "pdf": pdf_name,
         "pdf_file": pdf_name,

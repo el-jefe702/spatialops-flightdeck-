@@ -11,7 +11,7 @@ import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any
 
 import pytest
 
@@ -26,10 +26,10 @@ from backend import ollama_helpers  # noqa: E402
 
 
 class _FakeHTTPResponse:
-    def __init__(self, payload: Dict[str, Any], status: int = 200) -> None:
+    def __init__(self, payload: dict[str, Any], status: int = 200) -> None:
         self._raw = json.dumps(payload).encode("utf-8")
         self.status = status
-        self.headers: Dict[str, str] = {}
+        self.headers: dict[str, str] = {}
 
     def read(self) -> bytes:
         return self._raw
@@ -58,7 +58,7 @@ def test_colab_cad_client_routes_through_ollama_chat_and_clamps_timeout(
     monkeypatch.setenv("OLLAMA_MAX_TIMEOUT", "4.5")
     monkeypatch.setenv("OLLAMA_CIRCUIT_COOLDOWN", "15.0")
 
-    seen_requests: List[Dict[str, Any]] = []
+    seen_requests: list[dict[str, Any]] = []
 
     def fake_urlopen(req: urllib.request.Request, timeout: float = 0.0) -> _FakeHTTPResponse:
         url = req.full_url
@@ -186,9 +186,9 @@ def test_ollama_proxy_endpoints_auth_and_circuit_breaker_e2e(
     def _req(
         method: str,
         path: str,
-        body: Dict[str, Any] | None = None,
-        headers: Dict[str, str] | None = None,
-    ) -> tuple[int, Dict[str, Any]]:
+        body: dict[str, Any] | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> tuple[int, dict[str, Any]]:
         conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
         try:
             hdrs = dict(headers or {})
@@ -468,7 +468,7 @@ def test_empty_and_invalid_env_vars_never_raise_value_error(
     assert ollama_helpers.parse_positive_float_env("OLLAMA_TEST_ZERO", 8.0) == 8.0
     assert ollama_helpers.parse_positive_float_env("OLLAMA_TEST_WS", 8.0) == 4.25
 
-    seen_timeouts: Dict[str, float] = {}
+    seen_timeouts: dict[str, float] = {}
 
     def fake_urlopen(req: urllib.request.Request, timeout: float = 0.0) -> _FakeHTTPResponse:
         seen_timeouts[req.full_url.rsplit("/", 1)[-1]] = timeout
@@ -512,7 +512,7 @@ def test_all_six_ollama_call_sites_honor_base_url_and_clamp_timeout(
     monkeypatch.setenv("OLLAMA_TAGS_TIMEOUT", "12.0")
     monkeypatch.setenv("OLLAMA_EMBED_TIMEOUT", "12.0")
 
-    recorded: List[Dict[str, Any]] = []
+    recorded: list[dict[str, Any]] = []
 
     def fake_urlopen(req: urllib.request.Request, timeout: float = 0.0) -> _FakeHTTPResponse:
         recorded.append({"url": req.full_url, "timeout": timeout})
@@ -569,7 +569,7 @@ def test_all_six_ollama_call_sites_honor_base_url_and_clamp_timeout(
 @pytest.mark.parametrize("bad_vec", [[], [0.1] * 512])
 def test_non_768d_vectors_trip_shared_breaker(
     monkeypatch: pytest.MonkeyPatch,
-    bad_vec: List[float],
+    bad_vec: list[float],
 ) -> None:
     integ.reset_embed_circuit_breaker()
     monkeypatch.setenv("OLLAMA_URL", "http://127.0.0.1:11434")
@@ -625,7 +625,7 @@ def test_embed_ollama_batch_404_fallback_in_half_open_state(
     ollama_helpers.trip_ollama_circuit_breaker(TimeoutError("brief outage"), source="test")
     time.sleep(0.08)
 
-    seen_urls: List[str] = []
+    seen_urls: list[str] = []
 
     def legacy_urlopen(req: urllib.request.Request, timeout: float = 0.0) -> _FakeHTTPResponse:
         seen_urls.append(req.full_url)

@@ -23,7 +23,7 @@ import urllib.error
 import urllib.request
 import uuid
 from email.message import EmailMessage
-from typing import Any, Dict, List, Tuple
+from typing import Any
 
 try:
     import branding  # type: ignore
@@ -40,7 +40,7 @@ except ImportError:
 SHARED_REQUIRED_EMBED_MODEL = "models/gemini-embedding-001"
 _OTHER_INT_MOD = sys.modules.get("backend.integrations") if __name__ == "integrations" else sys.modules.get("integrations")
 _CIRCUIT_LOCK: threading.Lock = getattr(_OTHER_INT_MOD, "_CIRCUIT_LOCK", None) or threading.Lock()
-_EMBED_BREAKER_STATE: Dict[str, float] = getattr(_OTHER_INT_MOD, "_EMBED_BREAKER_STATE", None) or {
+_EMBED_BREAKER_STATE: dict[str, float] = getattr(_OTHER_INT_MOD, "_EMBED_BREAKER_STATE", None) or {
     "gemini_trip_until": 0.0,
 }
 _EMBED_BREAKER_STATE.setdefault("gemini_trip_until", 0.0)
@@ -66,7 +66,7 @@ def reset_embed_circuit_breaker() -> None:
         _set_gemini_embed_trip_until(0.0)
 
 
-def get_embed_breaker_state() -> Dict[str, Dict[str, Any]]:
+def get_embed_breaker_state() -> dict[str, dict[str, Any]]:
     """Return structured circuit-breaker telemetry for Ollama and Gemini embeddings."""
     now = time.monotonic()
     ollama_state = ollama_helpers.get_ollama_gen_breaker_state()
@@ -156,7 +156,7 @@ def is_external_tenant(
     return False
 
 
-def _n8n_webhook_allowed_hosts() -> List[str]:
+def _n8n_webhook_allowed_hosts() -> list[str]:
     configured = [
         h.strip()
         for h in os.environ.get("N8N_WEBHOOK_ALLOWED_HOSTS", "").split(",")
@@ -168,12 +168,12 @@ def _n8n_webhook_allowed_hosts() -> List[str]:
 
 
 def _post_n8n_webhook(
-    payload: Dict[str, Any],
+    payload: dict[str, Any],
     tenant_id: str = "",
     *,
     target_url: str | None = None,
-    extra_headers: Dict[str, str] | None = None,
-) -> Dict[str, Any]:
+    extra_headers: dict[str, str] | None = None,
+) -> dict[str, Any]:
     url = str(target_url if target_url is not None else os.environ.get("N8N_PUSH_WEBHOOK_URL", "")).strip()
     if not url:
         return {}
@@ -236,11 +236,11 @@ def _post_n8n_webhook(
 def dispatch_tenant_n8n_workflow(
     workflow_slug: str,
     tenant_id: str,
-    payload: Dict[str, Any],
+    payload: dict[str, Any],
     *,
     entity: str = "",
     avenue: str = "",
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """API-mediated n8n ingress: validates tenant_id, enforces CLIENT-ISOLATED for external tenants,
     and dispatches through FlightDeck's server-side n8n webhook allowlist without exposing static
     n8n credentials to external callers.
@@ -287,7 +287,7 @@ def dispatch_tenant_n8n_workflow(
     )
 
 
-def create_gmail_draft(draft_payload: Dict[str, Any], pdf_path: str, isolated: bool = False) -> Dict[str, Any]:
+def create_gmail_draft(draft_payload: dict[str, Any], pdf_path: str, isolated: bool = False) -> dict[str, Any]:
     payload = draft_payload if isinstance(draft_payload, dict) else {}
     classification = str(payload.get("classification") or "").strip().upper()
     external = bool(payload.get("is_external_tenant")) or is_external_tenant(
@@ -344,7 +344,7 @@ def create_gmail_draft(draft_payload: Dict[str, Any], pdf_path: str, isolated: b
         return {"mode": "local_staged", "error": str(e)}
 
 
-def sync_drive_catalog(manifest: Dict[str, Any], manifest_path: str, isolated: bool = False) -> Dict[str, Any]:
+def sync_drive_catalog(manifest: dict[str, Any], manifest_path: str, isolated: bool = False) -> dict[str, Any]:
     m = manifest if isinstance(manifest, dict) else {}
     classification = str(m.get("classification") or "").strip().upper()
     qdrant_firewall = str(m.get("qdrant_firewall") or "").strip().upper()
@@ -372,7 +372,7 @@ def sync_drive_catalog(manifest: Dict[str, Any], manifest_path: str, isolated: b
             return _post_n8n_webhook({"action": "drive_catalog", "manifest": manifest, "manifest_filename": os.path.basename(manifest_path)})
         return {"mode": "local_staged", "note": "Set N8N_PUSH_WEBHOOK_URL or GDRIVE_ACCESS_TOKEN in .env to sync to Google Drive"}
 
-    meta: Dict[str, Any] = {
+    meta: dict[str, Any] = {
         "name": os.path.basename(manifest_path),
         "mimeType": "application/json",
     }
@@ -480,7 +480,7 @@ def embed_768(text: str) -> tuple[list, str]:
             ollama_helpers.release_ollama_probe_slot(reopen=True, reason="ollama embed probe did not complete")
 
 
-def embed_ollama_batch(texts: List[str]) -> List[Tuple[list, str]]:
+def embed_ollama_batch(texts: list[str]) -> list[tuple[list, str]]:
     """Batch-embed texts with local Ollama /api/embed, falling back to /api/embeddings on older servers."""
     if not texts:
         return []
@@ -579,7 +579,7 @@ def embed_gemini_768(text: str) -> tuple[list, str]:
     return [], "gemini_error"
 
 
-def embed_gemini_batch(texts: List[str]) -> List[Tuple[list, str]]:
+def embed_gemini_batch(texts: list[str]) -> list[tuple[list, str]]:
     """Batch-embed texts using models/gemini-embedding-001 :batchEmbedContents (768-D)."""
     if not texts:
         return []
@@ -595,7 +595,7 @@ def embed_gemini_batch(texts: List[str]) -> List[Tuple[list, str]]:
 
     timeout = float(os.environ.get("GEMINI_EMBED_TIMEOUT", "6.0"))
     cooldown = float(os.environ.get("GEMINI_CIRCUIT_COOLDOWN", "15.0"))
-    results: List[Tuple[list, str]] = []
+    results: list[tuple[list, str]] = []
     batch_size = 100
     for start in range(0, len(texts), batch_size):
         batch = texts[start : start + batch_size]
@@ -680,7 +680,7 @@ def tenant_collection_name(tenant_id: str) -> str:
 
 def _ensure_qdrant_payload_index(
     base_url: str,
-    headers: Dict[str, str],
+    headers: dict[str, str],
     collection: str,
     field_name: str,
     field_schema: str = "keyword",
@@ -703,7 +703,7 @@ def _ensure_qdrant_payload_index(
         print(f"[flightdeck-integrations] non-fatal index {collection}.{field_name}: {_exc}", flush=True)
 
 
-def _ensure_qdrant_collection(base_url: str, headers: Dict[str, str], collection: str) -> None:
+def _ensure_qdrant_collection(base_url: str, headers: dict[str, str], collection: str) -> None:
     cache_key = (base_url, collection)
     with _QDRANT_ENSURED_LOCK:
         if cache_key in _QDRANT_ENSURED_COLLECTIONS:
@@ -737,7 +737,7 @@ def _ensure_qdrant_collection(base_url: str, headers: Dict[str, str], collection
             _QDRANT_ENSURED_COLLECTIONS.add(cache_key)
 
 
-def _qdrant_put(url: str, api_key: str, collection: str, points: list) -> Dict[str, Any]:
+def _qdrant_put(url: str, api_key: str, collection: str, points: list) -> dict[str, Any]:
     checked_key = _require_qdrant_api_key(api_key)
     base_url = url.rstrip("/")
     headers = {"Content-Type": "application/json", "api-key": checked_key}
@@ -771,8 +771,8 @@ def _qdrant_put(url: str, api_key: str, collection: str, points: list) -> Dict[s
 
 
 def _shared_qdrant_block_reason(
-    manifest: Dict[str, Any] | None,
-    state: Dict[str, Any] | None = None,
+    manifest: dict[str, Any] | None,
+    state: dict[str, Any] | None = None,
 ) -> str | None:
     """Return block mode ('blocked_client_isolated' or 'blocked_unknown_entity') if blocked, else None."""
     m = manifest if isinstance(manifest, dict) else {}
@@ -803,16 +803,16 @@ def _shared_qdrant_block_reason(
 
 
 def _is_shared_qdrant_blocked(
-    manifest: Dict[str, Any] | None,
-    state: Dict[str, Any] | None = None,
+    manifest: dict[str, Any] | None,
+    state: dict[str, Any] | None = None,
 ) -> bool:
     """Fail-closed Qdrant isolation guard shared by push_two_tier, push_qdrant_768d, and Stage 04."""
     return _shared_qdrant_block_reason(manifest, state) is not None
 
 
 def _is_indexing_opted_out(
-    manifest: Dict[str, Any] | None,
-    state: Dict[str, Any] | None = None,
+    manifest: dict[str, Any] | None,
+    state: dict[str, Any] | None = None,
 ) -> bool:
     """Return True if either manifest or state explicitly disables Qdrant indexing."""
     for source in (manifest if isinstance(manifest, dict) else {}, state if isinstance(state, dict) else {}):
@@ -822,7 +822,7 @@ def _is_indexing_opted_out(
     return False
 
 
-def _blocked_two_tier_result(mode: str, reason: str) -> Dict[str, Any]:
+def _blocked_two_tier_result(mode: str, reason: str) -> dict[str, Any]:
     return {
         "mode": mode,
         "status": "BLOCKED",
@@ -840,10 +840,10 @@ def _blocked_two_tier_result(mode: str, reason: str) -> Dict[str, Any]:
 
 
 def push_two_tier(
-    manifest: Dict[str, Any],
+    manifest: dict[str, Any],
     docs: list,
-    state: Dict[str, Any] | None = None,
-) -> Dict[str, Any]:
+    state: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """
     One embedding model per collection:
       - FieldIT (`it_whitelabel`): permanently blocked from `drive_knowledge_768d`,
@@ -948,15 +948,15 @@ def push_two_tier(
     kb_col = f"flightdeck_{entity}_768d"
     shared_col = os.environ.get("QDRANT_SHARED_COLLECTION", "drive_knowledge_768d").strip() or "drive_knowledge_768d"
 
-    vault_pts: List[Dict[str, Any]] = []
-    kb_pts: List[Dict[str, Any]] = []
-    shared_pts: List[Dict[str, Any]] = []
-    pending_vault: List[Dict[str, Any]] = []
-    pending_shared: List[Dict[str, Any]] = []
+    vault_pts: list[dict[str, Any]] = []
+    kb_pts: list[dict[str, Any]] = []
+    shared_pts: list[dict[str, Any]] = []
+    pending_vault: list[dict[str, Any]] = []
+    pending_shared: list[dict[str, Any]] = []
     embed_srcs = set()
     shared_guard_note = ""
 
-    chunk_records: List[Tuple[str, int, str, str]] = []
+    chunk_records: list[tuple[str, int, str, str]] = []
     for idx, doc in enumerate(docs or []):
         if isinstance(doc, dict):
             raw_text = doc.get("text", "")
@@ -1076,7 +1076,7 @@ def push_two_tier(
         with open(os.path.join(stage_dir, "shared_gemini_pending.json"), "w", encoding="utf-8") as fh:
             json.dump(pending_shared, fh, indent=2)
 
-    result: Dict[str, Any] = {
+    result: dict[str, Any] = {
         "mode": "local_staged",
         "vault_collection": vault_col,
         "kb_collection": kb_col if allow_tier2 else None,
@@ -1100,7 +1100,7 @@ def push_two_tier(
         return result
 
     try:
-        candidate_targets: List[Tuple[str, List[Dict[str, Any]]]] = [(vault_col, vault_pts)]
+        candidate_targets: list[tuple[str, list[dict[str, Any]]]] = [(vault_col, vault_pts)]
         if allow_tier2:
             candidate_targets.append((kb_col, kb_pts))
         if allow_shared_mirror:
@@ -1136,14 +1136,14 @@ def push_two_tier(
 def query_tenant_qdrant(
     tenant_id: str,
     matter_id: str,
-    query_vector: List[float] | None = None,
+    query_vector: list[float] | None = None,
     *,
     query_text: str | None = None,
     limit: int = 5,
-    extra_filter: Dict[str, Any] | None = None,
+    extra_filter: dict[str, Any] | None = None,
     qdrant_url: str | None = None,
     api_key: str | None = None,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Fail-closed Qdrant search wrapper scoped strictly to tenant_<tenant_id>_768d + (tenant_id, matter_id)."""
     clean_tenant_id = _validate_tenant_id(tenant_id)
     clean_matter_id = _validate_matter_id(matter_id)
@@ -1170,7 +1170,7 @@ def query_tenant_qdrant(
         {"key": "tenant_id", "match": {"value": clean_tenant_id}},
         {"key": "matter_id", "match": {"value": clean_matter_id}},
     ]
-    scoped_filter: Dict[str, Any] = {}
+    scoped_filter: dict[str, Any] = {}
     if isinstance(extra_filter, dict):
         for k, v in extra_filter.items():
             if k != "must":
@@ -1222,9 +1222,9 @@ def query_tenant_qdrant(
 
 
 def push_qdrant_768d(
-    manifest: Dict[str, Any],
-    state: Dict[str, Any] | None = None,
-) -> Dict[str, Any]:
+    manifest: dict[str, Any],
+    state: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     # Hard fail-closed Qdrant isolation firewall -- never touch Qdrant when blocked
     if (
         _is_shared_qdrant_blocked(manifest, state)

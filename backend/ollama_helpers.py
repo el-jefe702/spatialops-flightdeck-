@@ -11,11 +11,12 @@ import sys
 import threading
 import time
 import urllib.request
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from collections.abc import Callable
+from typing import Any
 
 _OTHER_OH_MOD = sys.modules.get("backend.ollama_helpers") if __name__ == "ollama_helpers" else sys.modules.get("ollama_helpers")
 _BREAKER_LOCK: threading.Lock = getattr(_OTHER_OH_MOD, "_BREAKER_LOCK", None) or threading.Lock()
-_BREAKER_STATE: Dict[str, Any] = getattr(_OTHER_OH_MOD, "_BREAKER_STATE", None) or {
+_BREAKER_STATE: dict[str, Any] = getattr(_OTHER_OH_MOD, "_BREAKER_STATE", None) or {
     "tags_cache": (0.0, []),
     "trip_until": 0.0,
     "state": "closed",
@@ -85,7 +86,7 @@ def is_ollama_circuit_open() -> bool:
         return False
 
 
-def acquire_ollama_breaker_slot() -> Tuple[bool, bool]:
+def acquire_ollama_breaker_slot() -> tuple[bool, bool]:
     """Acquire permission to call Ollama under the shared circuit breaker.
 
     Returns (allowed, is_probe):
@@ -151,7 +152,7 @@ def _trip_breaker(exc: Exception, source: str = "ollama generate") -> None:
     trip_ollama_circuit_breaker(exc, source=source)
 
 
-def _resolve_ollama_model(base_url: str, preferred: str, *, _probe_held: bool = False) -> Optional[str]:
+def _resolve_ollama_model(base_url: str, preferred: str, *, _probe_held: bool = False) -> str | None:
     effective_base = (base_url or "").strip().rstrip("/") or _ollama_base_url()
     now = time.monotonic()
     is_probe = False
@@ -162,7 +163,7 @@ def _resolve_ollama_model(base_url: str, preferred: str, *, _probe_held: bool = 
             if now < trip_until or (state == "half_open" and _BREAKER_STATE.get("probe_in_flight")):
                 return None
         cached_at, cached_names = _BREAKER_STATE["tags_cache"]
-        names: List[str] = list(cached_names) if (cached_names and (now - cached_at) < 60.0) else []
+        names: list[str] = list(cached_names) if (cached_names and (now - cached_at) < 60.0) else []
         if not names and not _probe_held:
             trip_until = float(_BREAKER_STATE.get("trip_until", 0.0))
             state = _BREAKER_STATE.get("state", "closed")
@@ -197,7 +198,7 @@ def _resolve_ollama_model(base_url: str, preferred: str, *, _probe_held: bool = 
     return preferred
 
 
-def get_ollama_tags(force_refresh: bool = False) -> Dict[str, Any]:
+def get_ollama_tags(force_refresh: bool = False) -> dict[str, Any]:
     """Return cached or live Ollama /api/tags protected by the shared 15s circuit breaker."""
     now = time.monotonic()
     is_probe = False
@@ -265,7 +266,7 @@ def get_ollama_tags(force_refresh: bool = False) -> Dict[str, Any]:
             release_ollama_probe_slot(reopen=True, reason="ollama tags probe did not complete")
 
 
-def get_ollama_gen_breaker_state() -> Dict[str, Any]:
+def get_ollama_gen_breaker_state() -> dict[str, Any]:
     """Return structured Ollama generate circuit-breaker telemetry."""
     now = time.monotonic()
     with _BREAKER_LOCK:
@@ -287,17 +288,17 @@ def get_ollama_gen_breaker_state() -> Dict[str, Any]:
 
 
 def ollama_chat(
-    messages: List[Dict[str, Any]],
+    messages: list[dict[str, Any]],
     *,
-    model: Optional[str] = None,
+    model: str | None = None,
     temperature: float = 0.25,
     num_predict: int = 1024,
     timeout: float = 8.0,
-    format_mode: Optional[str] = None,
+    format_mode: str | None = None,
     source: str = "ollama chat",
-    post_json: Optional[Callable[..., Dict[str, Any]]] = None,
+    post_json: Callable[..., dict[str, Any]] | None = None,
     resolve_model: bool = True,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Shared local Ollama /api/chat helper with model resolution, timeout clamp, and 15s circuit breaker.
 
     Never falls back to external cloud LLMs (zero-egress).
@@ -342,7 +343,7 @@ def ollama_chat(
                 }
             model_to_use = resolved
 
-        payload: Dict[str, Any] = {
+        payload: dict[str, Any] = {
             "model": model_to_use,
             "messages": messages,
             "stream": False,
@@ -396,7 +397,7 @@ def ollama_chat(
             release_ollama_probe_slot(reopen=True, reason=f"{source} probe did not complete")
 
 
-def _ollama_generate(prompt: str, json_mode: bool = False, num_predict: int = 400, timeout: int = 22) -> Tuple[str, str]:
+def _ollama_generate(prompt: str, json_mode: bool = False, num_predict: int = 400, timeout: int = 22) -> tuple[str, str]:
     base_url = _ollama_base_url()
     preferred = os.environ.get("OLLAMA_MODEL", "qwen2.5:3b-instruct").strip()
     allowed, is_probe = acquire_ollama_breaker_slot()
@@ -411,7 +412,7 @@ def _ollama_generate(prompt: str, json_mode: bool = False, num_predict: int = 40
             tripped = is_ollama_circuit_open()
             return "", "fallback"
 
-        payload: Dict[str, Any] = {
+        payload: dict[str, Any] = {
             "model": model_to_use,
             "prompt": prompt,
             "stream": False,
@@ -471,7 +472,7 @@ def _generate_nickname(content: str) -> tuple[str, str]:
     return nickname, source
 
 
-ENTITY_PRICING_PROFILES: Dict[str, Dict[str, Any]] = {
+ENTITY_PRICING_PROFILES: dict[str, dict[str, Any]] = {
     "SLCreations": {
         "design_rate": 75.0,
         "machine_rate": 40.0,
@@ -511,13 +512,13 @@ ENTITY_PRICING_PROFILES: Dict[str, Dict[str, Any]] = {
 }
 
 
-def get_entity_pricing_profile(entity: str) -> Dict[str, Any]:
+def get_entity_pricing_profile(entity: str) -> dict[str, Any]:
     """Return the shared pricing profile for an entity, aliasing FieldIT-WhiteLabel to FieldIT and falling back to SpatialOps."""
     key = "FieldIT" if entity == "FieldIT-WhiteLabel" else entity
     return ENTITY_PRICING_PROFILES.get(key, ENTITY_PRICING_PROFILES["SpatialOps"])
 
 
-def _estimate_entity_quote(entity: str, content: str) -> Dict[str, Any]:
+def _estimate_entity_quote(entity: str, content: str) -> dict[str, Any]:
     prof = get_entity_pricing_profile(entity)
     vals = dict(prof["defaults"])
     source = "preset"

@@ -18,7 +18,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from typing import Any, Dict, Iterator, List, Optional, Tuple
+from typing import Any
+from collections.abc import Iterator
 
 try:
     import db as _db
@@ -34,14 +35,14 @@ _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 _PROJECT_ROOT = os.environ.get("FLIGHTDECK_ROOT", os.path.dirname(_SCRIPT_DIR))
 _BRANDS_DIR = os.path.join(_SCRIPT_DIR, "brands")
 _SCHEMA_PATH = os.path.join(_SCRIPT_DIR, "brands", "brand.schema.json")
-_BRAND_SCHEMA_CACHE: Optional[Dict[str, Any]] = None
+_BRAND_SCHEMA_CACHE: dict[str, Any] | None = None
 _ASSETS_BRAND_DIR = os.path.join(
     _PROJECT_ROOT, "stitch_spatialops_flightdeck_dashboard", "assets", "brand"
 )
 _TEMPLATES_DIR = os.path.join(_PROJECT_ROOT, "templates")
 _TEMPLATES_BRAND_DIR = os.path.join(_TEMPLATES_DIR, "assets", "brand")
 
-_ENTITY_ALIASES: Dict[str, str] = {
+_ENTITY_ALIASES: dict[str, str] = {
     "spatialops": "spatialops",
     "spatialops, llc": "spatialops",
     "fieldit": "it_whitelabel",
@@ -115,7 +116,7 @@ def _get_db_module() -> Any:
         return _db_mod
 
 
-def resolve_entity_key(entity: Optional[str], white_label: bool = False) -> str:
+def resolve_entity_key(entity: str | None, white_label: bool = False) -> str:
     """Normalize UI/API entity names to canonical brand config keys (fail-closed)."""
     if entity is None or not str(entity).strip():
         if white_label:
@@ -153,7 +154,7 @@ def _tenant_logos_dir() -> str:
     return os.path.abspath(os.path.join(db_mod.DATA_DIR, "tenant_logos"))
 
 
-def assert_no_parent_brand_marks(data: Dict[str, Any], source: str = "<tenant>") -> None:
+def assert_no_parent_brand_marks(data: dict[str, Any], source: str = "<tenant>") -> None:
     """Reject any SpatialOps, SLCreations, or Defiant Fungi marks in white-label tenant tokens."""
     for field in ("display_name", "tagline", "issuer_line", "logo_path"):
         val = str(data.get(field) or "")
@@ -165,7 +166,7 @@ def assert_no_parent_brand_marks(data: Dict[str, Any], source: str = "<tenant>")
 
 def validate_tenant_brand_config(
     subdomain_slug: str, data: Any, source: str = "<tenant>"
-) -> Dict[str, str]:
+) -> dict[str, str]:
     """Validate a tenant brand record against brand.schema.json and white-label isolation rules."""
     db_mod = _get_db_module()
     slug = db_mod.validate_tenant_slug(subdomain_slug)
@@ -193,11 +194,11 @@ def validate_tenant_brand_config(
 
 def resolve_matter_brand(
     entity: str,
-    brand_override: Optional[str] = None,
+    brand_override: str | None = None,
     white_label: bool = False,
-    tenant_id: Optional[str] = None,
-    tenant_slug: Optional[str] = None,
-) -> Tuple[Dict[str, str], bool]:
+    tenant_id: str | None = None,
+    tenant_slug: str | None = None,
+) -> tuple[dict[str, str], bool]:
     """Resolve a matter's brand config and enforce white-label isolation.
 
     Resolves the matter's base entity first (failing closed on unknown entities)
@@ -255,13 +256,13 @@ def _is_within_dir(path: str, root: str) -> bool:
         return False
 
 
-def is_within_typst_root(path: str, root: Optional[str] = None) -> bool:
+def is_within_typst_root(path: str, root: str | None = None) -> bool:
     """Return True if path is contained inside the scoped Typst root."""
     scoped_root = _typst_root_dir(root_override=root)
     return _is_within_dir(path, scoped_root)
 
 
-def _to_typst_root_path(path: str, root: Optional[str] = None) -> str:
+def _to_typst_root_path(path: str, root: str | None = None) -> str:
     """Convert a filesystem path inside the scoped Typst root into a root-relative POSIX path."""
     if not path:
         return ""
@@ -286,7 +287,7 @@ def _to_typst_root_path(path: str, root: Optional[str] = None) -> str:
     return "/" + rel.lstrip("/")
 
 
-def _typst_root_dir(typ_path: str = "", root_override: Optional[str] = None) -> str:
+def _typst_root_dir(typ_path: str = "", root_override: str | None = None) -> str:
     """Return the scoped Typst --root directory (never '/' or a bare drive root)."""
     candidate = os.path.abspath(root_override or _PROJECT_ROOT)
     if _is_filesystem_root(candidate):
@@ -300,7 +301,7 @@ def _typst_root_dir(typ_path: str = "", root_override: Optional[str] = None) -> 
     return candidate
 
 
-def resolve_tenant_logo_path(configured_logo: str, tenant_id: Optional[str] = None) -> str:
+def resolve_tenant_logo_path(configured_logo: str, tenant_id: str | None = None) -> str:
     """Resolve a tenant-uploaded logo strictly inside the tenant's isolated asset directory."""
     logo = str(configured_logo or "").strip()
     if not logo:
@@ -311,7 +312,7 @@ def resolve_tenant_logo_path(configured_logo: str, tenant_id: Optional[str] = No
     tenant_dir = os.path.abspath(os.path.join(assets_root, tid))
     if not _is_within_dir(tenant_dir, assets_root):
         return ""
-    candidates: List[str] = []
+    candidates: list[str] = []
     if os.path.isabs(logo):
         candidates.append(logo)
     else:
@@ -326,8 +327,8 @@ def resolve_tenant_logo_path(configured_logo: str, tenant_id: Optional[str] = No
 
 def _resolve_logo_path(
     configured_logo: str,
-    tenant_id: Optional[str] = None,
-    tenant_slug: Optional[str] = None,
+    tenant_id: str | None = None,
+    tenant_slug: str | None = None,
 ) -> str:
     """Resolve logo path inside tenant upload/asset store or _PROJECT_ROOT."""
     logo = str(configured_logo or "").strip()
@@ -338,7 +339,7 @@ def _resolve_logo_path(
         slug = db_mod.validate_tenant_slug(tenant_slug)
         tenant_store = _tenant_logos_dir()
         tenant_subdir = os.path.join(tenant_store, slug)
-        candidates: List[str] = []
+        candidates: list[str] = []
         if os.path.isabs(logo):
             candidates.append(logo)
         else:
@@ -378,7 +379,7 @@ def _resolve_logo_path(
     return ""
 
 
-def _load_brand_schema() -> Dict[str, Any]:
+def _load_brand_schema() -> dict[str, Any]:
     """Load and cache the canonical brand JSON schema using Python stdlib only."""
     global _BRAND_SCHEMA_CACHE
     if _BRAND_SCHEMA_CACHE is None:
@@ -387,13 +388,13 @@ def _load_brand_schema() -> Dict[str, Any]:
     return _BRAND_SCHEMA_CACHE
 
 
-def validate_brand_config(data: Any, source: str = "<brand>") -> Dict[str, str]:
+def validate_brand_config(data: Any, source: str = "<brand>") -> dict[str, str]:
     """Validate a brand config dict against backend/brands/brand.schema.json."""
     if not isinstance(data, dict):
         raise ValueError(f"Brand config in {source} must be a JSON object")
 
     schema = _load_brand_schema()
-    properties: Dict[str, Dict[str, Any]] = schema.get("properties", {})
+    properties: dict[str, dict[str, Any]] = schema.get("properties", {})
     required = list(schema.get("required", []))
     allow_additional = schema.get("additionalProperties", True)
 
@@ -410,7 +411,7 @@ def validate_brand_config(data: Any, source: str = "<brand>") -> Dict[str, str]:
             f"Missing required brand config key(s) in {source}: {', '.join(missing)}"
         )
 
-    validated: Dict[str, str] = {}
+    validated: dict[str, str] = {}
     for key, spec in properties.items():
         if key not in data:
             continue
@@ -434,7 +435,7 @@ def validate_brand_config(data: Any, source: str = "<brand>") -> Dict[str, str]:
     return validated
 
 
-def load_static_brand_defaults(entity: str = "it_whitelabel") -> Dict[str, str]:
+def load_static_brand_defaults(entity: str = "it_whitelabel") -> dict[str, str]:
     """Load and validate a static brand JSON file from backend/brands/ without DB lookup."""
     key = resolve_entity_key(entity, white_label=False)
     path = os.path.join(_BRANDS_DIR, f"{key}.json")
@@ -446,9 +447,9 @@ def load_static_brand_defaults(entity: str = "it_whitelabel") -> Dict[str, str]:
 def load_brand(
     entity: str,
     white_label: bool = False,
-    tenant_id: Optional[str] = None,
-    tenant_slug: Optional[str] = None,
-) -> Dict[str, str]:
+    tenant_id: str | None = None,
+    tenant_slug: str | None = None,
+) -> dict[str, str]:
     clean_slug = str(tenant_slug or "").strip().lower()
     if clean_slug:
         db_mod = _get_db_module()
@@ -535,7 +536,7 @@ def load_brand(
     }
 
 
-def typst_template_import_path(root: Optional[str] = None) -> str:
+def typst_template_import_path(root: str | None = None) -> str:
     """Return the root-relative POSIX path to templates/brand_theme.typ for #import."""
     scoped_root = _typst_root_dir(root_override=root)
     return _to_typst_root_path(
@@ -544,7 +545,7 @@ def typst_template_import_path(root: Optional[str] = None) -> str:
     )
 
 
-def typst_asset_path(abs_path: str, root: Optional[str] = None) -> str:
+def typst_asset_path(abs_path: str, root: str | None = None) -> str:
     """Return a root-relative POSIX path suitable for Typst image() when using --root."""
     if not abs_path or not os.path.isfile(abs_path):
         return ""
@@ -554,11 +555,11 @@ def typst_asset_path(abs_path: str, root: Optional[str] = None) -> str:
 def typst_brand_args(
     entity: str,
     white_label: bool = False,
-    root: Optional[str] = None,
-    logo_path_override: Optional[str] = None,
-    tenant_id: Optional[str] = None,
-    tenant_slug: Optional[str] = None,
-) -> List[str]:
+    root: str | None = None,
+    logo_path_override: str | None = None,
+    tenant_id: str | None = None,
+    tenant_slug: str | None = None,
+) -> list[str]:
     """Return `--input` CLI flags to pass to `typst compile`."""
     brand = load_brand(
         entity,
@@ -590,8 +591,8 @@ def typst_brand_args(
 
 
 def resolve_build_timestamp(
-    created_at: Optional[Any], override: Optional[Any] = None
-) -> Tuple[str, int]:
+    created_at: Any | None, override: Any | None = None
+) -> tuple[str, int]:
     """Resolve a deterministic (ISO-8601 UTC string, Unix epoch seconds) build timestamp.
 
     Uses ``override`` when provided and non-empty, otherwise ``created_at``.
@@ -613,7 +614,7 @@ def resolve_build_timestamp(
     try:
         if isinstance(raw, (int, float)):
             epoch = int(raw)
-            iso_utc = dt.datetime.fromtimestamp(epoch, tz=dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            iso_utc = dt.datetime.fromtimestamp(epoch, tz=dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
             return iso_utc, epoch
 
         text = str(raw).strip()
@@ -622,14 +623,14 @@ def resolve_build_timestamp(
 
         if text.isdigit():
             epoch = int(text)
-            iso_utc = dt.datetime.fromtimestamp(epoch, tz=dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            iso_utc = dt.datetime.fromtimestamp(epoch, tz=dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
             return iso_utc, epoch
 
         normalized = text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text
         parsed = dt.datetime.fromisoformat(normalized)
         if parsed.tzinfo is None:
-            parsed = parsed.replace(tzinfo=dt.timezone.utc)
-        parsed_utc = parsed.astimezone(dt.timezone.utc)
+            parsed = parsed.replace(tzinfo=dt.UTC)
+        parsed_utc = parsed.astimezone(dt.UTC)
         epoch = int(parsed_utc.timestamp())
         iso_utc = parsed_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
         return iso_utc, epoch
@@ -649,15 +650,15 @@ def typst_compile_cmd(
     entity: str,
     white_label: bool = False,
     creation_timestamp: int = 0,
-    root: Optional[str] = None,
-    logo_path_override: Optional[str] = None,
-    tenant_id: Optional[str] = None,
-    tenant_slug: Optional[str] = None,
-    extra_inputs: Optional[Dict[str, str]] = None,
-) -> List[str]:
+    root: str | None = None,
+    logo_path_override: str | None = None,
+    tenant_id: str | None = None,
+    tenant_slug: str | None = None,
+    extra_inputs: dict[str, str] | None = None,
+) -> list[str]:
     """Build the full `typst compile` command with --root, --creation-timestamp, and brand --input flags."""
     scoped_root = _typst_root_dir(typ_path, root_override=root)
-    extra_args: List[str] = []
+    extra_args: list[str] = []
     if extra_inputs:
         for key in sorted(extra_inputs.keys()):
             val = extra_inputs[key]
@@ -691,11 +692,11 @@ def prepare_typst_compile(
     entity: str,
     white_label: bool = False,
     creation_timestamp: int = 0,
-    assets: Optional[Dict[str, str]] = None,
-    tenant_id: Optional[str] = None,
-    tenant_slug: Optional[str] = None,
-    extra_inputs: Optional[Dict[str, str]] = None,
-) -> Iterator[List[str]]:
+    assets: dict[str, str] | None = None,
+    tenant_id: str | None = None,
+    tenant_slug: str | None = None,
+    extra_inputs: dict[str, str] | None = None,
+) -> Iterator[list[str]]:
     """Yield a scoped `typst compile` argv, staging into a temp root if inputs or tenant logos lie outside _PROJECT_ROOT."""
     project_root = _typst_root_dir()
     brand = load_brand(
@@ -783,7 +784,7 @@ def prepare_typst_compile(
         )
 
 
-DYNAMIC_TEMPLATES: Dict[str, Dict[str, str]] = {
+DYNAMIC_TEMPLATES: dict[str, dict[str, str]] = {
     "whitelabel_brand_kit": {
         "name": "whitelabel_brand_kit",
         "title": "White-Label Tenant Brand Kit & Styleguide Dossier",
@@ -811,7 +812,7 @@ _PARENT_ASSET_TOKENS = ("spatialops", "slcreations", "defiant-fungi", "defiant_f
 _ASSET_KEYS = {"asset_path", "verified_stamp_path"}
 
 
-def list_dynamic_templates() -> List[Dict[str, str]]:
+def list_dynamic_templates() -> list[dict[str, str]]:
     """Return metadata for all registered dynamic Typst templates."""
     return [dict(meta) for meta in DYNAMIC_TEMPLATES.values()]
 
@@ -844,7 +845,7 @@ def _sanitize_template_value(value: Any, white_label: bool = False, key: str = "
     return value
 
 
-def sanitize_template_payload(payload: Dict[str, Any], white_label: bool = False) -> Dict[str, Any]:
+def sanitize_template_payload(payload: dict[str, Any], white_label: bool = False) -> dict[str, Any]:
     """Deep-sanitize a JSON payload, stripping forbidden markers and scrubbing parent marks."""
     if not isinstance(payload, dict):
         raise ValueError("Template payload must be a JSON object")
@@ -888,7 +889,7 @@ def _resolve_project_asset(configured_path: str, project_root: str) -> str:
     raw = str(configured_path or "").strip()
     if not raw:
         return ""
-    candidates: List[str] = []
+    candidates: list[str] = []
     if os.path.isabs(raw):
         candidates.append(raw)
         candidates.append(os.path.join(project_root, raw.lstrip("/")))
@@ -914,7 +915,7 @@ def _resolve_project_asset(configured_path: str, project_root: str) -> str:
 
 def resolve_verified_stamp_path(
     explicit_path: str = "",
-    project_root: Optional[str] = None,
+    project_root: str | None = None,
 ) -> str:
     """Locate stamp-verified-cyan.png (or an explicit stamp file) if present on disk."""
     root = os.path.abspath(project_root or _PROJECT_ROOT)
@@ -928,8 +929,8 @@ def resolve_verified_stamp_path(
     return _resolve_project_asset("stamp-verified-cyan.png", root)
 
 
-def _collect_typst_warnings(stderr: str) -> List[str]:
-    warnings: List[str] = []
+def _collect_typst_warnings(stderr: str) -> list[str]:
+    warnings: list[str] = []
     for line in str(stderr or "").splitlines():
         stripped = line.strip()
         if stripped.lower().startswith("warning:"):
@@ -939,11 +940,11 @@ def _collect_typst_warnings(stderr: str) -> List[str]:
 
 def _prepare_payload_assets(
     template_name: str,
-    payload_obj: Dict[str, Any],
+    payload_obj: dict[str, Any],
     project_root: str,
     white_label: bool,
-    extra_assets: Dict[str, str],
-) -> Tuple[Dict[str, Any], Dict[str, str]]:
+    extra_assets: dict[str, str],
+) -> tuple[dict[str, Any], dict[str, str]]:
     """Resolve payload image paths into root-relative POSIX paths or stageable asset maps."""
     staged_assets = dict(extra_assets)
     updated = copy.deepcopy(payload_obj)
@@ -997,18 +998,18 @@ def compile_dynamic_template(
     pdf_path: str,
     entity: str,
     *,
-    payload: Optional[Dict[str, Any]] = None,
-    payload_file: Optional[str] = None,
-    brand_override: Optional[str] = None,
+    payload: dict[str, Any] | None = None,
+    payload_file: str | None = None,
+    brand_override: str | None = None,
     white_label: bool = False,
-    created_at: Optional[Any] = None,
-    creation_timestamp: Optional[Any] = None,
-    matter_id: Optional[str] = None,
-    assets: Optional[Dict[str, str]] = None,
-    font_paths: Optional[List[str]] = None,
-    meta_path: Optional[str] = None,
+    created_at: Any | None = None,
+    creation_timestamp: Any | None = None,
+    matter_id: str | None = None,
+    assets: dict[str, str] | None = None,
+    font_paths: list[str] | None = None,
+    meta_path: str | None = None,
     use_payload_file_input: bool = False,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Compile one of the dynamic Typst 0.15.1 templates with scoped root, determinism & sidecar."""
     if template_name not in DYNAMIC_TEMPLATES:
         raise ValueError(
@@ -1030,7 +1031,7 @@ def compile_dynamic_template(
         override=creation_timestamp,
     )
 
-    loaded_payload: Optional[Dict[str, Any]] = None
+    loaded_payload: dict[str, Any] | None = None
     if payload is not None:
         loaded_payload = sanitize_template_payload(payload, white_label=effective_white_label)
     elif payload_file:
@@ -1063,8 +1064,8 @@ def compile_dynamic_template(
     def _run_compile(
         scoped_root: str,
         typ_src: str,
-        logo_override: Optional[str],
-        extra_inputs: List[str],
+        logo_override: str | None,
+        extra_inputs: list[str],
     ) -> subprocess.CompletedProcess[str]:
         cmd = [
             "typst",
@@ -1090,7 +1091,7 @@ def compile_dynamic_template(
         return subprocess.run(cmd, capture_output=True, text=True, check=False)
 
     if not needs_staging:
-        extra_inputs: List[str] = []
+        extra_inputs: list[str] = []
         if loaded_payload is not None:
             extra_inputs.extend(
                 ["--input", f"payload={json.dumps(loaded_payload, ensure_ascii=False, sort_keys=True)}"]
@@ -1152,7 +1153,7 @@ def compile_dynamic_template(
     compiled_at = _db.utc_now()
     pdf_name = os.path.basename(out_pdf_abs)
 
-    meta_payload: Dict[str, Any] = {
+    meta_payload: dict[str, Any] = {
         "template": spec["filename"],
         "pdf": pdf_name,
         "compiled_at": compiled_at,
