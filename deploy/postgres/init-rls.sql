@@ -160,6 +160,7 @@ CREATE TABLE IF NOT EXISTS tenant_brands (
     tagline TEXT NOT NULL DEFAULT '',
     issuer_line TEXT NOT NULL,
     logo_path TEXT NOT NULL DEFAULT '',
+    logo_mime TEXT NOT NULL DEFAULT '',
     primary_color TEXT NOT NULL,
     background_color TEXT NOT NULL,
     accent_color TEXT NOT NULL,

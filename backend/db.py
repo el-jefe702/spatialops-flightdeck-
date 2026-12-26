@@ -53,7 +53,7 @@ LEGACY_STATE_PATH = os.path.join(DATA_DIR, "pipeline_state.json")
 DEFAULT_TENANT_ID = (
     os.environ.get("FLIGHTDECK_DEFAULT_TENANT_ID", "internal").strip().lower() or "internal"
 )
-TENANT_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}$")
+TENANT_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 
 _CURRENT_TENANT_ID: contextvars.ContextVar[str] = getattr(
     _OTHER_DB_MOD, "_CURRENT_TENANT_ID", None
@@ -119,10 +119,17 @@ def validate_tenant_slug(slug: Any) -> str:
     return norm
 
 
-def validate_tenant_id(tenant_id: Any) -> str:
-    if not isinstance(tenant_id, str):
-        raise ValueError("invalid_tenant_id")
-    tid = tenant_id.strip().lower()
+def validate_tenant_id(tenant_id: Any = None) -> str:
+    """Validate and normalize a tenant identifier (defaults to 'default' when None/blank)."""
+    if tenant_id is None:
+        env_tid = os.environ.get("FLIGHTDECK_TENANT_ID", "default").strip().lower()
+        tid = env_tid or "default"
+    else:
+        if not isinstance(tenant_id, str):
+            raise ValueError("invalid_tenant_id")
+        tid = tenant_id.strip().lower()
+        if not tid:
+            tid = os.environ.get("FLIGHTDECK_TENANT_ID", "default").strip().lower() or "default"
     if not TENANT_ID_RE.fullmatch(tid):
         raise ValueError(f"invalid_tenant_id: {tid!r}")
     return tid
@@ -327,6 +334,7 @@ _POSTGRES_SCHEMA_STATEMENTS: List[str] = [
         tagline TEXT NOT NULL DEFAULT '',
         issuer_line TEXT NOT NULL,
         logo_path TEXT NOT NULL DEFAULT '',
+        logo_mime TEXT NOT NULL DEFAULT '',
         primary_color TEXT NOT NULL,
         background_color TEXT NOT NULL,
         accent_color TEXT NOT NULL,
@@ -755,6 +763,7 @@ def _init_sqlite_db() -> None:
                 tagline TEXT NOT NULL DEFAULT '',
                 issuer_line TEXT NOT NULL,
                 logo_path TEXT NOT NULL DEFAULT '',
+                logo_mime TEXT NOT NULL DEFAULT '',
                 primary_color TEXT NOT NULL,
                 background_color TEXT NOT NULL,
                 accent_color TEXT NOT NULL,
@@ -861,6 +870,9 @@ def _init_sqlite_db() -> None:
             conn.execute("ALTER TABLE matters ADD COLUMN cad_archetype TEXT NOT NULL DEFAULT ''")
         if "archived" not in cols:
             conn.execute("ALTER TABLE matters ADD COLUMN archived INTEGER NOT NULL DEFAULT 0")
+        tb_cols = {r["name"] for r in conn.execute("PRAGMA table_info(tenant_brands)").fetchall()}
+        if "logo_mime" not in tb_cols:
+            conn.execute("ALTER TABLE tenant_brands ADD COLUMN logo_mime TEXT NOT NULL DEFAULT ''")
         now = utc_now()
         conn.execute(
             "INSERT OR IGNORE INTO tenants (tenant_id, name, plan, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
@@ -990,6 +1002,8 @@ def next_matter_id(
                 (tid, ymd),
             ).fetchone()
             seq = int(row["last_seq"])
+            if seq > 999:
+                raise OverflowError("matter_sequence_exhausted")
         return f"MAT-{ymd}-{seq:03d}"
 
     with get_conn() as conn:
@@ -1011,7 +1025,37 @@ def next_matter_id(
             (tid, ymd),
         ).fetchone()
         seq = int(row["last_seq"])
+        if seq > 999:
+            raise OverflowError("matter_sequence_exhausted")
     return f"MAT-{ymd}-{seq:03d}"
+
+
+def _advance_matter_sequence_pg(conn: Any, tenant_id: str, matter_id: str) -> None:
+    date_ymd = matter_id[4:12]
+    seq_num = int(matter_id[13:16])
+    conn.execute(
+        """
+        INSERT INTO matter_sequences (tenant_id, date_ymd, last_seq)
+        VALUES (%s, %s, %s)
+        ON CONFLICT (tenant_id, date_ymd) DO UPDATE SET
+            last_seq = GREATEST(matter_sequences.last_seq, EXCLUDED.last_seq)
+        """,
+        (tenant_id, date_ymd, seq_num),
+    )
+
+
+def _advance_matter_sequence_sqlite(conn: sqlite3.Connection, tenant_id: str, matter_id: str) -> None:
+    date_ymd = matter_id[4:12]
+    seq_num = int(matter_id[13:16])
+    conn.execute(
+        """
+        INSERT INTO matter_sequences (tenant_id, date_ymd, last_seq)
+        VALUES (?, ?, ?)
+        ON CONFLICT(tenant_id, date_ymd) DO UPDATE SET
+            last_seq = MAX(matter_sequences.last_seq, excluded.last_seq)
+        """,
+        (tenant_id, date_ymd, seq_num),
+    )
 
 
 def _seed_matter_pg(
@@ -1024,19 +1068,21 @@ def _seed_matter_pg(
     selected_stage: str = "00",
     nickname: str = "",
     intake_summary: str = "",
+    ignore_conflict: bool = False,
 ) -> None:
     mid = validate_matter_id(matter_id)
     defs = entity_defaults(entity)
     _ensure_tenant_pg(conn, tenant_id, now=now)
+    conflict_clause = "ON CONFLICT (tenant_id, matter_id) DO NOTHING" if ignore_conflict else ""
     conn.execute(
-        """
+        f"""
         INSERT INTO matters (
             tenant_id, matter_id, revision, entity, isolated, selected_stage, frozen_release,
             pricing_tier, full_value_usd, overhead_floor_usd, quote_usd, quote_breakdown,
             webhook_queue_count, idempotency_locked,
             nickname, intake_summary, created_at, updated_at
         ) VALUES (%s, %s, 'v1.1', %s, %s, %s, 0, 'PARTNER_25', %s, %s, %s, '', 4, 1, %s, %s, %s, %s)
-        ON CONFLICT (tenant_id, matter_id) DO NOTHING
+        {conflict_clause}
         """,
         (
             tenant_id,
@@ -1053,6 +1099,7 @@ def _seed_matter_pg(
             now,
         ),
     )
+    _advance_matter_sequence_pg(conn, tenant_id, mid)
     for stage_code, verdict in DEFAULT_GATES.items():
         conn.execute(
             """
@@ -1088,6 +1135,7 @@ def seed_matter(
     nickname: str = "",
     intake_summary: str = "",
     tenant_id: Optional[str] = None,
+    ignore_conflict: bool = False,
 ) -> None:
     tid = _resolve_tenant(tenant_id)
     if not isinstance(conn, sqlite3.Connection):
@@ -1101,6 +1149,7 @@ def seed_matter(
             selected_stage=selected_stage,
             nickname=nickname,
             intake_summary=intake_summary,
+            ignore_conflict=ignore_conflict,
         )
         return
     matter_id = validate_matter_id(matter_id)
@@ -1109,9 +1158,10 @@ def seed_matter(
         "INSERT OR IGNORE INTO tenants (tenant_id, name, plan, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
         (tid, tid, "internal" if tid == DEFAULT_TENANT_ID else "saas", now, now),
     )
+    insert_verb = "INSERT OR IGNORE INTO" if ignore_conflict else "INSERT INTO"
     conn.execute(
-        """
-        INSERT OR IGNORE INTO matters (
+        f"""
+        {insert_verb} matters (
             tenant_id, matter_id, revision, entity, isolated, selected_stage, frozen_release,
             pricing_tier, full_value_usd, overhead_floor_usd, quote_usd, quote_breakdown,
             webhook_queue_count, idempotency_locked,
@@ -1133,6 +1183,7 @@ def seed_matter(
             now,
         ),
     )
+    _advance_matter_sequence_sqlite(conn, tid, matter_id)
     for stage_code, verdict in DEFAULT_GATES.items():
         conn.execute(
             "INSERT OR IGNORE INTO stage_gates (tenant_id, matter_id, stage_code, verdict, updated_at) VALUES (?, ?, ?, ?, ?)",
@@ -1361,7 +1412,7 @@ def list_matters(
 
 
 def create_matter(
-    matter_id: str,
+    matter_id: Optional[str] = None,
     entity: str = "SpatialOps",
     isolated: bool = True,
     selected_stage: str = "00",
@@ -1370,37 +1421,95 @@ def create_matter(
     tenant_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     tid = _resolve_tenant(tenant_id)
-    mid = validate_matter_id(matter_id)
+    validated_mid = validate_matter_id(matter_id) if matter_id is not None else None
     _ensure_initialized()
     now = utc_now()
     if is_postgres_enabled():
-        with pg_transaction(tid) as conn:
-            _seed_matter_pg(
+        try:
+            with pg_transaction(tid) as conn:
+                _ensure_tenant_pg(conn, tid, now=now)
+                if validated_mid is None:
+                    date_ymd = now[:10].replace("-", "")
+                    seq_row = conn.execute(
+                        "SELECT last_seq FROM matter_sequences WHERE tenant_id = %s AND date_ymd = %s FOR UPDATE",
+                        (tid, date_ymd),
+                    ).fetchone()
+                    last_seq = int(seq_row["last_seq"]) if seq_row else 0
+                    max_existing = 0
+                    for row in conn.execute(
+                        "SELECT matter_id FROM matters WHERE tenant_id = %s AND matter_id LIKE %s",
+                        (tid, f"MAT-{date_ymd}-%"),
+                    ).fetchall():
+                        existing_id = row["matter_id"]
+                        if CANONICAL_MATTER_ID_RE.fullmatch(existing_id):
+                            suffix = int(existing_id[13:16])
+                            if suffix > max_existing:
+                                max_existing = suffix
+                    next_seq = max(last_seq, max_existing) + 1
+                    if next_seq > 999:
+                        raise OverflowError("matter_sequence_exhausted")
+                    allocated_mid = f"MAT-{date_ymd}-{next_seq:03d}"
+                else:
+                    allocated_mid = validated_mid
+                _seed_matter_pg(
+                    conn,
+                    tid,
+                    allocated_mid,
+                    entity,
+                    isolated,
+                    now,
+                    selected_stage=selected_stage,
+                    nickname=nickname,
+                    intake_summary=intake_summary,
+                    ignore_conflict=False,
+                )
+                return _read_state(conn, allocated_mid, tenant_id=tid)
+        except Exception as exc:
+            if getattr(exc, "sqlstate", None) == "23505":
+                raise FileExistsError("matter_already_exists") from exc
+            raise
+    try:
+        with get_conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if validated_mid is None:
+                date_ymd = now[:10].replace("-", "")
+                seq_row = conn.execute(
+                    "SELECT last_seq FROM matter_sequences WHERE tenant_id = ? AND date_ymd = ?",
+                    (tid, date_ymd),
+                ).fetchone()
+                last_seq = int(seq_row["last_seq"]) if seq_row else 0
+                max_existing = 0
+                for row in conn.execute(
+                    "SELECT matter_id FROM matters WHERE matter_id LIKE ?",
+                    (f"MAT-{date_ymd}-%",),
+                ).fetchall():
+                    existing_id = row["matter_id"]
+                    if CANONICAL_MATTER_ID_RE.fullmatch(existing_id):
+                        suffix = int(existing_id[13:16])
+                        if suffix > max_existing:
+                            max_existing = suffix
+                next_seq = max(last_seq, max_existing) + 1
+                if next_seq > 999:
+                    raise OverflowError("matter_sequence_exhausted")
+                allocated_mid = f"MAT-{date_ymd}-{next_seq:03d}"
+            else:
+                allocated_mid = validated_mid
+
+            seed_matter(
                 conn,
-                tid,
-                mid,
+                allocated_mid,
                 entity,
                 isolated,
                 now,
                 selected_stage=selected_stage,
                 nickname=nickname,
                 intake_summary=intake_summary,
+                tenant_id=tid,
+                ignore_conflict=False,
             )
-            return _read_state(conn, mid, tenant_id=tid)
-    with get_conn() as conn:
-        conn.execute("BEGIN IMMEDIATE")
-        seed_matter(
-            conn,
-            mid,
-            entity,
-            isolated,
-            now,
-            selected_stage=selected_stage,
-            nickname=nickname,
-            intake_summary=intake_summary,
-            tenant_id=tid,
-        )
-        return _read_state(conn, mid, tenant_id=tid)
+            return _read_state(conn, allocated_mid, tenant_id=tid)
+    except sqlite3.IntegrityError as exc:
+        raise FileExistsError("matter_already_exists") from exc
 
 
 def delete_matter(matter_id: str, tenant_id: Optional[str] = None) -> Dict[str, Any]:
@@ -2956,15 +3065,16 @@ def get_usage_summary(tenant_id: str = "default", month_prefix: Optional[str] = 
     with get_conn() as conn:
         return _run(conn, "?")
 
-
 def _row_to_tenant_brand(row: Any) -> Dict[str, Any]:
     return {
         "subdomain_slug": row["subdomain_slug"],
+        "tenant_id": row["subdomain_slug"],
         "entity": row["entity"],
         "display_name": row["display_name"],
         "tagline": row["tagline"],
         "issuer_line": row["issuer_line"],
         "logo_path": row["logo_path"],
+        "logo_mime": row["logo_mime"],
         "primary": row["primary_color"],
         "background": row["background_color"],
         "accent": row["accent_color"],
@@ -2982,9 +3092,13 @@ def _row_to_tenant_brand(row: Any) -> Dict[str, Any]:
     }
 
 
-def upsert_tenant_brand(subdomain_slug: str, brand_config: Dict[str, Any]) -> Dict[str, Any]:
+def upsert_tenant_brand(
+    subdomain_slug: Optional[str],
+    brand_config: Dict[str, Any],
+    logo_mime: Optional[str] = None,
+) -> Dict[str, Any]:
     """Insert or update a schema-valid white-label tenant brand row."""
-    slug = validate_tenant_slug(subdomain_slug)
+    slug = validate_tenant_id(subdomain_slug)
     if not isinstance(brand_config, dict):
         raise ValueError("brand_config must be a dict")
     _ensure_initialized()
@@ -2992,37 +3106,24 @@ def upsert_tenant_brand(subdomain_slug: str, brand_config: Dict[str, Any]) -> Di
     entity = str(brand_config.get("entity") or "it_whitelabel").strip()
     if entity != "it_whitelabel":
         raise ValueError(f"Tenant brand entity must be 'it_whitelabel', got {entity!r}")
-    params = (
-        slug,
-        entity,
-        str(brand_config["display_name"]),
-        str(brand_config.get("tagline", "")),
-        str(brand_config["issuer_line"]),
-        str(brand_config.get("logo_path", "")),
-        str(brand_config["primary"]),
-        str(brand_config["background"]),
-        str(brand_config["accent"]),
-        str(brand_config["panel"]),
-        str(brand_config["masthead_text"]),
-        str(brand_config["rule"]),
-        str(brand_config["muted"]),
-        str(brand_config["text"]),
-        str(brand_config["font_heading"]),
-        str(brand_config["font_body"]),
-        str(brand_config["font_mono"]),
-        str(brand_config["font_caption"]),
-        now,
-        now,
-    )
 
     def _run(conn: Any, ph: str) -> Dict[str, Any]:
         if ph == "?":
             conn.execute("BEGIN IMMEDIATE")
-        placeholders = ", ".join([ph] * 20)
+        existing = conn.execute(
+            f"SELECT logo_mime FROM tenant_brands WHERE subdomain_slug = {ph}",
+            (slug,),
+        ).fetchone()
+        eff_mime = (
+            str(logo_mime)
+            if logo_mime is not None
+            else (str(existing["logo_mime"]) if existing and brand_config.get("logo_path") else "")
+        )
+        placeholders = ", ".join([ph] * 21)
         conn.execute(
             f"""
             INSERT INTO tenant_brands (
-                subdomain_slug, entity, display_name, tagline, issuer_line, logo_path,
+                subdomain_slug, entity, display_name, tagline, issuer_line, logo_path, logo_mime,
                 primary_color, background_color, accent_color, panel_color,
                 masthead_text_color, rule_color, muted_color, text_color,
                 font_heading, font_body, font_mono, font_caption,
@@ -3034,6 +3135,7 @@ def upsert_tenant_brand(subdomain_slug: str, brand_config: Dict[str, Any]) -> Di
                 tagline = excluded.tagline,
                 issuer_line = excluded.issuer_line,
                 logo_path = excluded.logo_path,
+                logo_mime = excluded.logo_mime,
                 primary_color = excluded.primary_color,
                 background_color = excluded.background_color,
                 accent_color = excluded.accent_color,
@@ -3048,7 +3150,29 @@ def upsert_tenant_brand(subdomain_slug: str, brand_config: Dict[str, Any]) -> Di
                 font_caption = excluded.font_caption,
                 updated_at = excluded.updated_at
             """,
-            params,
+            (
+                slug,
+                entity,
+                str(brand_config["display_name"]),
+                str(brand_config.get("tagline", "")),
+                str(brand_config["issuer_line"]),
+                str(brand_config.get("logo_path", "")),
+                eff_mime,
+                str(brand_config["primary"]),
+                str(brand_config["background"]),
+                str(brand_config["accent"]),
+                str(brand_config["panel"]),
+                str(brand_config["masthead_text"]),
+                str(brand_config["rule"]),
+                str(brand_config["muted"]),
+                str(brand_config["text"]),
+                str(brand_config["font_heading"]),
+                str(brand_config["font_body"]),
+                str(brand_config["font_mono"]),
+                str(brand_config["font_caption"]),
+                now,
+                now,
+            ),
         )
         row = conn.execute(
             f"SELECT * FROM tenant_brands WHERE subdomain_slug = {ph}",
@@ -3063,12 +3187,53 @@ def upsert_tenant_brand(subdomain_slug: str, brand_config: Dict[str, Any]) -> Di
         return _run(conn, "?")
 
 
-def get_tenant_brand(subdomain_slug: Optional[str]) -> Optional[Dict[str, Any]]:
-    """Look up an exact tenant_brands row by subdomain_slug without fallback."""
-    if not subdomain_slug or not str(subdomain_slug).strip():
+def update_tenant_brand_logo(
+    tenant_id: Optional[str],
+    logo_path: str,
+    logo_mime: str,
+    fallback_config: Optional[Dict[str, str]] = None,
+) -> Dict[str, Any]:
+    """Attach an uploaded logo reference to a tenant_brands row, seeding defaults if needed."""
+    tid = validate_tenant_id(tenant_id)
+    _ensure_initialized()
+    now = utc_now()
+
+    def _update(conn: Any, ph: str) -> Optional[Dict[str, Any]]:
+        if ph == "?":
+            conn.execute("BEGIN IMMEDIATE")
+        existing = conn.execute(
+            f"SELECT * FROM tenant_brands WHERE subdomain_slug = {ph}", (tid,)
+        ).fetchone()
+        if existing:
+            conn.execute(
+                f"UPDATE tenant_brands SET logo_path = {ph}, logo_mime = {ph}, updated_at = {ph} WHERE subdomain_slug = {ph}",
+                (logo_path, logo_mime, now, tid),
+            )
+            row = conn.execute(
+                f"SELECT * FROM tenant_brands WHERE subdomain_slug = {ph}", (tid,)
+            ).fetchone()
+            return _row_to_tenant_brand(row)
         return None
+
+    if is_postgres_enabled():
+        with pg_transaction() as conn:
+            updated = _update(conn, "%s")
+    else:
+        with get_conn() as conn:
+            updated = _update(conn, "?")
+    if updated is not None:
+        return updated
+    if fallback_config is None:
+        raise LookupError(f"tenant_brand_not_found: {tid}")
+    seeded = dict(fallback_config)
+    seeded["logo_path"] = logo_path
+    return upsert_tenant_brand(tid, seeded, logo_mime=logo_mime)
+
+
+def get_tenant_brand(subdomain_slug: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """Look up an exact tenant_brands row without creating a DB if DB_PATH does not exist."""
     try:
-        slug = validate_tenant_slug(str(subdomain_slug))
+        slug = validate_tenant_id(subdomain_slug)
     except ValueError:
         return None
     if is_postgres_enabled():
@@ -3081,13 +3246,21 @@ def get_tenant_brand(subdomain_slug: Optional[str]) -> Optional[Dict[str, Any]]:
             return _row_to_tenant_brand(row) if row else None
     if not os.path.isfile(DB_PATH):
         return None
-    _ensure_initialized()
-    with get_conn() as conn:
+    conn = sqlite3.connect(DB_PATH, timeout=10.0)
+    try:
+        conn.row_factory = sqlite3.Row
+        has_tbl = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'tenant_brands'"
+        ).fetchone()
+        if not has_tbl:
+            return None
         row = conn.execute(
             "SELECT * FROM tenant_brands WHERE subdomain_slug = ?",
             (slug,),
         ).fetchone()
         return _row_to_tenant_brand(row) if row else None
+    finally:
+        conn.close()
 
 
 def list_tenant_brands() -> List[Dict[str, Any]]:
@@ -3106,9 +3279,9 @@ def list_tenant_brands() -> List[Dict[str, Any]]:
         return [_row_to_tenant_brand(r) for r in rows]
 
 
-def delete_tenant_brand(subdomain_slug: str) -> bool:
-    """Delete a tenant_brands row by subdomain_slug; return True if a row was removed."""
-    slug = validate_tenant_slug(subdomain_slug)
+def delete_tenant_brand(subdomain_slug: Optional[str] = None) -> bool:
+    """Delete a tenant_brands row by subdomain_slug/tenant_id; return True if a row was removed."""
+    slug = validate_tenant_id(subdomain_slug)
     _ensure_initialized()
     if is_postgres_enabled():
         with pg_transaction() as conn:

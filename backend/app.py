@@ -1522,9 +1522,43 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
                 return
             routes_get.handle_get(self, send_body=send_body)
 
+    def do_PUT(self) -> None:
+        parsed = urllib.parse.urlsplit(self.path)
+        path = parsed.path
+        qs = urllib.parse.parse_qs(parsed.query)
+        auth_res = check_request_auth(self.headers, path)
+        ok, code, err = auth_res
+        if not ok:
+            self._send_json(code, err)
+            return
+        self.principal = auth_res.principal
+        ok_tenant, scope_tenant_id, tenant_err = resolve_request_tenant_id(self.headers, principal=self.principal)
+        if not ok_tenant:
+            self._send_json(400, tenant_err)
+            return
+        with db.tenant_scope(scope_tenant_id):
+            if path == "/api/tenant/brand/logo":
+                ctype = str(self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+                if ctype == "application/json" or not ctype:
+                    body = self._read_json_body()
+                    if body is None:
+                        return
+                    routes_get.handle_upload_tenant_logo(self, path, qs, json_body=body)
+                else:
+                    routes_get.handle_upload_tenant_logo(self, path, qs, json_body=None)
+                return
+            body = self._read_json_body()
+            if body is None:
+                return
+            if routes_get.handle_put_tenant_brand(self, path, qs, body) is not False:
+                return
+            self._send_json(404, {"error": "not_found", "path": path})
+
     def do_POST(self) -> None:
         parsed = urllib.parse.urlsplit(self.path)
         path = parsed.path
+        qs = urllib.parse.parse_qs(parsed.query)
+
         # Dedicated HMAC-SHA256 authenticated internal billing sync endpoint
         # (never accepts shared n8n Header Auth credentials).
         if path == "/api/internal/billing/sync":
@@ -1551,6 +1585,17 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
         ok_tenant, scope_tenant_id, tenant_err = resolve_request_tenant_id(self.headers, principal=self.principal)
         if not ok_tenant:
             self._send_json(400, tenant_err)
+            return
+        if path == "/api/tenant/brand/logo":
+            with db.tenant_scope(scope_tenant_id):
+                ctype = str(self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+                if ctype == "application/json" or not ctype:
+                    body = self._read_json_body()
+                    if body is None:
+                        return
+                    routes_get.handle_upload_tenant_logo(self, path, qs, json_body=body)
+                else:
+                    routes_get.handle_upload_tenant_logo(self, path, qs, json_body=None)
             return
         body = self._read_json_body()
         if body is None:
