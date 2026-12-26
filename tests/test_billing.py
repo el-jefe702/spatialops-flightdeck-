@@ -5,11 +5,9 @@ import datetime as dt
 import io
 import json
 import mimetypes
-import re
 import sqlite3
 import sys
 import threading
-import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -168,8 +166,6 @@ def test_stripe_signature_verification_and_replay_tolerance(
     assert reason == ""
 
     # Multi-v1 header (Stripe key rotation)
-    multi_hdr = f"t={int(now - 10)},v1=deadbeef,{valid_hdr.split(',', 1)[1]}"
-    # Build matching multi-v1 for exact timestamp
     ts_now = int(now - 10)
     good_v1 = billing.build_stripe_signature_header(raw, secret, timestamp=ts_now).split("v1=")[1]
     ok_multi, _ = billing.verify_stripe_signature(raw, f"t={ts_now},v1=deadbeef,v1={good_v1}", now=now)

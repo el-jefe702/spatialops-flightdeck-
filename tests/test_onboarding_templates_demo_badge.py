@@ -1,7 +1,6 @@
 """Tests for Launchpad onboarding checklist, shared entity starter templates, entity parity, and demo badge."""
 from __future__ import annotations
 
-import json
 import mimetypes
 import re
 import sys

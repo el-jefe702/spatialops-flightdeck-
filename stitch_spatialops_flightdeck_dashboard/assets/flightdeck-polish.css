@@ -1869,6 +1869,215 @@ pre {
   cursor: not-allowed;
 }
 
+/* Save-Status Badges, Draft Recovery Banner & Unsaved Switch-Guard Modal */
+.fd-save-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 4px;
+  border: 1px solid #334155;
+  background: #0B0A10;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: color 120ms ease-out, border-color 120ms ease-out, background-color 120ms ease-out;
+}
+
+.fd-save-badge::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background: currentColor;
+  flex-shrink: 0;
+}
+
+.fd-save-badge--saved {
+  color: #34D399;
+  border-color: rgba(52, 211, 153, 0.45);
+  background: rgba(6, 78, 59, 0.35);
+}
+
+.fd-save-badge--unsaved {
+  color: #FBBF24;
+  border-color: rgba(251, 191, 36, 0.55);
+  background: rgba(120, 53, 15, 0.35);
+}
+
+.fd-save-badge--saving {
+  color: #00F2FF;
+  border-color: rgba(0, 242, 255, 0.55);
+  background: rgba(0, 54, 58, 0.45);
+}
+
+.fd-save-badge--offline {
+  color: #F0ABFC;
+  border-color: rgba(208, 48, 240, 0.65);
+  background: rgba(87, 0, 103, 0.4);
+}
+
+.fd-draft-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 4px;
+  border: 1px solid rgba(251, 191, 36, 0.5);
+  background: rgba(120, 53, 15, 0.28);
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 11px;
+  color: #FDE68A;
+}
+
+.fd-draft-banner-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.fd-draft-discard-btn,
+.fd-draft-keep-btn {
+  padding: 2px 8px;
+  border-radius: 4px;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 120ms ease-out, background-color 120ms ease-out;
+}
+
+.fd-draft-discard-btn {
+  border: 1px solid rgba(248, 113, 113, 0.65);
+  background: rgba(127, 29, 29, 0.45);
+  color: #FECACA;
+}
+
+.fd-draft-discard-btn:hover {
+  border-color: #F87171;
+  background: rgba(153, 27, 27, 0.65);
+}
+
+.fd-draft-keep-btn {
+  border: 1px solid #475569;
+  background: #0F172A;
+  color: #CBD5E1;
+}
+
+.fd-draft-keep-btn:hover {
+  border-color: #00F2FF;
+  color: #00F2FF;
+}
+
+.fd-unsaved-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  background: rgba(11, 10, 16, 0.78);
+  backdrop-filter: blur(2px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+
+.fd-unsaved-modal-backdrop[hidden] {
+  display: none;
+}
+
+.fd-unsaved-modal {
+  width: 100%;
+  max-width: 460px;
+  border-radius: 8px;
+  background: #0F172A;
+  border: 2px solid #00F2FF;
+  box-shadow: 0 24px 48px rgba(0, 0, 0, 0.75);
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  color: #F8FAFC;
+}
+
+.fd-unsaved-modal-title {
+  margin: 0;
+  font-family: 'Space Grotesk', sans-serif;
+  font-size: 18px;
+  font-weight: 700;
+  color: #F8FAFC;
+}
+
+.fd-unsaved-modal-desc {
+  margin: 0;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #CBD5E1;
+}
+
+.fd-unsaved-modal-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid #334155;
+}
+
+.fd-unsaved-btn {
+  padding: 6px 12px;
+  border-radius: 5px;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: opacity 120ms ease-out, border-color 120ms ease-out, background-color 120ms ease-out;
+}
+
+.fd-unsaved-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.fd-unsaved-btn--cancel {
+  border: 1px solid #475569;
+  background: #0B0A10;
+  color: #CBD5E1;
+}
+
+.fd-unsaved-btn--cancel:hover:not(:disabled) {
+  border-color: #94A3B8;
+  color: #F8FAFC;
+}
+
+.fd-unsaved-btn--discard {
+  border: 1px solid rgba(248, 113, 113, 0.7);
+  background: rgba(127, 29, 29, 0.45);
+  color: #FECACA;
+}
+
+.fd-unsaved-btn--discard:hover:not(:disabled) {
+  background: rgba(153, 27, 27, 0.7);
+}
+
+.fd-unsaved-btn--save {
+  border: 1px solid #00F2FF;
+  background: #00F2FF;
+  color: #0B0A10;
+}
+
+.fd-unsaved-btn--save:hover:not(:disabled) {
+  opacity: 0.9;
+}
+
 /* Starter Brief Template Quick-Pick Chips */
 .fd-template-chips {
   display: flex;

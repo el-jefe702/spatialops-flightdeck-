@@ -164,4 +164,3 @@ while [ "$SHUTTING_DOWN" -eq 0 ]; do
   wait "$WAIT_PID" 2>/dev/null || true
   WAIT_PID=""
 done
-

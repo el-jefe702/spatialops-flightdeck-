@@ -393,4 +393,3 @@ def test_print_batch_encode_payload_b_rejects_malformed_and_non_canonical_inputs
     assert isinstance(res.get("error"), str) and res["error"]
     assert isinstance(res.get("message"), str) and res["message"]
     assert "payload_b64" not in res
-

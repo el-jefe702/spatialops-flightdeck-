@@ -487,5 +487,3 @@ def test_sync_colab_url_does_not_reflect_error_payload(monkeypatch):
     assert res["status"] == "error"
     assert "payload" not in res
     assert "DO_NOT_REFLECT_CANARY" not in json.dumps(res)
-
-
