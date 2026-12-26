@@ -129,6 +129,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         try:
             typ_path = safe_join(db.DATA_DIR, f"{slug}_Deliverable_{rev}.typ")
             pdf_path = safe_join(db.DATA_DIR, f"{slug}_Deliverable_{rev}.pdf")
+            meta_path = safe_join(db.DATA_DIR, f"{slug}_Deliverable_{rev}.meta.json")
         except ValueError:
             self._send_json(400, {"error": "invalid_path"})
             return True
@@ -237,8 +238,16 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             )
 
         build_log_name = f"{slug}_Deliverable_{rev}_build_log.json"
-        self_generated = {os.path.basename(typ_path), os.path.basename(pdf_path), build_log_name}
-        cur_files = [fi for fi in list_matter_files(mid) if fi.get("name") not in self_generated]
+        self_generated_names = {
+            os.path.basename(typ_path),
+            os.path.basename(pdf_path),
+            os.path.basename(meta_path),
+            build_log_name,
+        }
+        cur_files = [
+            fi for fi in list_matter_files(mid)
+            if fi.get("name") not in self_generated_names
+        ]
         manifest_block = '\n#section_bar("04", "Produced Project Files & CAD Artifacts")\n'
         if cur_files:
             f_rows = ",\n    ".join(
@@ -351,15 +360,34 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             copied_pdf = safe_join(mdir, os.path.basename(pdf_path))
             shutil.copy2(pdf_path, copied_pdf)
             pdf_bytes = result.pdf_bytes
+            pdf_sha256 = result.pdf_sha256
+            compiled_at = db.utc_now()
             pdf_name = os.path.basename(pdf_path)
+            meta_payload = {
+                "matter_id": mid,
+                "revision": rev,
+                "stage": "02c",
+                "brand": brand["entity"],
+                "pdf_file": pdf_name,
+                "pdf_bytes": pdf_bytes,
+                "pdf_sha256": pdf_sha256,
+                "compiled_at": compiled_at,
+                "build_timestamp": build_ts_iso,
+                "typst_version": result.typst_version,
+                "creation_timestamp": build_ts_epoch,
+            }
+            with open(meta_path, "w", encoding="utf-8") as mf:
+                json.dump(meta_payload, mf, indent=2)
+            copied_meta = safe_join(mdir, os.path.basename(meta_path))
+            shutil.copy2(meta_path, copied_meta)
             pdf_url = f"/api/stage02/file?matter_id={urllib.parse.quote(mid)}&name={urllib.parse.quote(pdf_name)}"
             stdout = (
                 f"$ typst --version -> {result.typst_version}\n"
                 f"[BRAND] entity={brand['entity']} display='{brand['display_name']}' logo={'yes' if brand['logo_path'] else 'none'}\n"
                 f"[QA] scanning {os.path.basename(typ_path)} for forbidden tokens & raw Drive path leaks... PASS\n"
                 f"[INFO] embedded {len(questions)} locked specs, spec={bool(spec_text)}, bom={bool(bom_lines)}, svg={bool(svg_rel_typst)}, files={len(cur_files)}\n"
-                f"$ typst compile {os.path.basename(typ_path)} {pdf_name}\n"
-                f"[OK] compiled {pdf_name} ({pdf_bytes} bytes · sha256={result.pdf_sha256} · warnings={result.warning_count}) · EXIT CODE: 0 (PASS)"
+                f"$ typst compile --creation-timestamp {build_ts_epoch} {os.path.basename(typ_path)} {pdf_name}\n"
+                f"[OK] compiled {pdf_name} ({pdf_bytes} bytes · sha256={pdf_sha256} · warnings={result.warning_count}) · EXIT CODE: 0 (PASS)"
             )
             with STATE_LOCK:
                 state = db.update_state(
@@ -381,7 +409,8 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
                     "brand": brand["entity"],
                     "pdf_file": pdf_name,
                     "pdf_bytes": pdf_bytes,
-                    "pdf_sha256": result.pdf_sha256,
+                    "pdf_sha256": pdf_sha256,
+                    "compiled_at": compiled_at,
                     "warnings": result.warnings,
                     "warning_count": result.warning_count,
                     "build_log": os.path.basename(build_log_path),
@@ -423,7 +452,8 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         if white_label:
             summary = branding.scrub_parent_brands(summary)
         display_nick = branding.scrub_parent_brands(nick) if white_label else nick
-        classification = "CLIENT-ISOLATED" if state.get("isolated") else "INTERNAL"
+        isolated = bool(state.get("isolated", True))
+        classification = "CLIENT-ISOLATED" if isolated else "INTERNAL"
         tier = str(body.get("pricing_tier") or state.get("pricing_tier", "PARTNER_25"))
         amount = float(body["quote_usd"]) if body.get("quote_usd") is not None else float(state.get("quote_usd", 165.0))
         full_val = float(body["full_value_usd"]) if body.get("full_value_usd") is not None else float(state.get("full_value_usd") or max(amount, 220.0))
@@ -433,6 +463,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         try:
             typ_path = safe_join(db.DATA_DIR, f"{inv_name}.typ")
             pdf_path = safe_join(db.DATA_DIR, f"{inv_name}.pdf")
+            meta_path = safe_join(db.DATA_DIR, f"{inv_name}.meta.json")
             draft_path = safe_join(db.DATA_DIR, f"{inv_name}_gmail_draft.json")
         except ValueError:
             self._send_json(400, {"error": "invalid_path"})
@@ -528,12 +559,30 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             copied_pdf = safe_join(mdir, os.path.basename(pdf_path))
             shutil.copy2(pdf_path, copied_pdf)
             pdf_bytes = result.pdf_bytes
+            pdf_sha256 = result.pdf_sha256
         except typst_runner.TypstError as e:
             self._send_json(500, e.to_error_payload())
             return
         except Exception as e:
             self._send_json(500, {"status": "ERROR", "exit_code": 1, "error": str(e), "stderr": str(e)})
             return
+
+        compiled_at = staged_at_now
+        meta_payload = {
+            "matter_id": mid,
+            "revision": rev,
+            "stage": "03-m2",
+            "brand": brand["entity"],
+            "pdf_file": f"{inv_name}.pdf",
+            "pdf_bytes": pdf_bytes,
+            "pdf_sha256": pdf_sha256,
+            "compiled_at": compiled_at,
+            "build_timestamp": build_ts_iso,
+            "staged_at": staged_at_now,
+            "creation_timestamp": build_ts_epoch,
+        }
+        with open(meta_path, "w", encoding="utf-8") as mf:
+            json.dump(meta_payload, mf, indent=2)
 
         credit_line = f"Courtesy / Tier Credit ({tier}): -${credit_val:,.2f}\n" if credit_val > 0 else f"Tier: {tier}\n"
         draft_subject = f"[{display_name}] Invoice {inv_name} — {project_line}"
@@ -553,6 +602,8 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             "auto_send": False,
             "messages_send_disabled": True,
             "brand": brand["entity"],
+            "isolated": isolated,
+            "classification": classification,
             "subject": draft_subject,
             "body": draft_body,
             "attachment": f"{inv_name}.pdf",
@@ -579,7 +630,14 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 }
             )
 
-        gmail_result = integrations.create_gmail_draft(draft_payload, pdf_path)
+        if not isolated:
+            gmail_result = integrations.create_gmail_draft(draft_payload, pdf_path)
+        else:
+            gmail_result = {
+                "mode": "blocked_client_isolated",
+                "status": "BLOCKED",
+                "reason": "[CLIENT-ISOLATED] active; Gmail and webhook draft sync blocked (local draft staged only).",
+            }
         pdf_name = f"{inv_name}.pdf"
         pdf_url = f"/api/stage02/file?matter_id={urllib.parse.quote(mid)}&name={urllib.parse.quote(pdf_name)}"
 
@@ -592,8 +650,9 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 "brand": brand["entity"],
                 "invoice_pdf": pdf_name,
                 "pdf_bytes": pdf_bytes,
+                "pdf_sha256": pdf_sha256,
+                "compiled_at": compiled_at,
                 "pdf_url": pdf_url,
-                "pdf_sha256": result.pdf_sha256,
                 "warnings": result.warnings,
                 "warning_count": result.warning_count,
                 "build_log": os.path.basename(build_log_path),
@@ -625,10 +684,14 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         drive_path = f"{route_prefix}{mid}/"
 
         # Gather compiled & produced artifacts from both matter workspace and root data/
-        slug = mid
+        slug = safe_slug(mid)
         artifacts = []
         seen_files = set()
-        mdir = safe_join(db.DATA_DIR, slug)
+        try:
+            mdir = safe_join(db.DATA_DIR, slug)
+        except ValueError:
+            self._send_json(400, {"error": "invalid_path"})
+            return True
         if os.path.isdir(mdir):
             for fname in sorted(os.listdir(mdir)):
                 if is_blocked_db_file(fname) or "catalog_manifest" in fname:
@@ -748,7 +811,9 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         )
 
         with ThreadPoolExecutor(max_workers=3) as pool:
-            fut_drive = pool.submit(integrations.sync_drive_catalog, manifest, manifest_path)
+            fut_drive = None
+            if not isolated:
+                fut_drive = pool.submit(integrations.sync_drive_catalog, manifest, manifest_path)
             fut_qdrant = pool.submit(integrations.push_qdrant_768d, manifest, state)
             fut_two_tier = None
             if not qdrant_blocked and two_tier_docs and resolved_entity_key is not None:
@@ -764,7 +829,14 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 }
                 fut_two_tier = pool.submit(integrations.push_two_tier, two_tier_manifest, two_tier_docs, state)
 
-            drive_result = fut_drive.result()
+            if isolated or fut_drive is None:
+                drive_result = {
+                    "mode": "blocked_client_isolated",
+                    "status": "BLOCKED",
+                    "reason": "[CLIENT-ISOLATED] active; Google Drive and webhook catalog sync blocked (local manifest staged only).",
+                }
+            else:
+                drive_result = fut_drive.result()
             qdrant_result = fut_qdrant.result()
             if qdrant_block_mode == "blocked_client_isolated":
                 two_tier_res = {
