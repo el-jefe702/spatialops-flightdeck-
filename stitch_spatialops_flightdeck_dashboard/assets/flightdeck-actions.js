@@ -25,42 +25,168 @@ function wireStage02cCompiler() {
   const stdoutLog = document.getElementById('qa-stdout-log');
   const exitBadge = document.getElementById('qa-exit-code-badge');
 
-  window.__fdCompile02c = function (onDone) {
+  const alertSlot = document.createElement('div');
+  alertSlot.id = 'fd-s02c-alert-slot';
+  actions.insertAdjacentElement('afterend', alertSlot);
+
+  let disclosureToggle = null;
+  let disclosureLabel = null;
+  let disclosureIcon = null;
+  let disclosureCount = null;
+  if (stdoutLog && !stdoutLog.closest('.fd-raw-disclosure')) {
+    const disclosure = document.createElement('div');
+    disclosure.className = 'fd-raw-disclosure';
+    disclosure.id = 'fd-s02c-raw-disclosure';
+
+    disclosureToggle = document.createElement('button');
+    disclosureToggle.type = 'button';
+    disclosureToggle.id = 'fd-s02c-raw-toggle';
+    disclosureToggle.className = 'fd-raw-disclosure__toggle';
+    disclosureToggle.setAttribute('aria-expanded', 'true');
+    disclosureToggle.setAttribute('aria-controls', 'qa-stdout-log');
+
+    const toggleTextWrap = document.createElement('span');
+    disclosureCount = document.createElement('span');
+    disclosureCount.textContent = 'Raw Compiler Output (' + (stdoutLog.textContent || '').split('\n').length + ' lines) · ';
+    disclosureLabel = document.createElement('span');
+    disclosureLabel.className = 'text-primary';
+    disclosureLabel.textContent = 'Collapse';
+    toggleTextWrap.appendChild(disclosureCount);
+    toggleTextWrap.appendChild(disclosureLabel);
+
+    disclosureIcon = document.createElement('span');
+    disclosureIcon.className = 'text-on-surface-variant inline-flex items-center';
+    disclosureIcon.setAttribute('aria-hidden', 'true');
+    disclosureIcon.appendChild(createFdIcon('expand_less', 16));
+
+    disclosureToggle.appendChild(toggleTextWrap);
+    disclosureToggle.appendChild(disclosureIcon);
+
+    stdoutLog.parentElement.insertBefore(disclosure, stdoutLog);
+    disclosure.appendChild(disclosureToggle);
+    stdoutLog.classList.remove('rounded', 'border');
+    stdoutLog.classList.add('border-t', 'border-outline-variant');
+    disclosure.appendChild(stdoutLog);
+
+    disclosureToggle.addEventListener('click', function () {
+      const nextExpanded = stdoutLog.hidden;
+      stdoutLog.hidden = !nextExpanded;
+      disclosureToggle.setAttribute('aria-expanded', String(nextExpanded));
+      disclosureLabel.textContent = nextExpanded ? 'Collapse' : 'Expand';
+      disclosureIcon.textContent = '';
+      disclosureIcon.appendChild(createFdIcon(nextExpanded ? 'expand_less' : 'expand_more', 16));
+    });
+  }
+
+  function setRawOutputContent(text, collapse) {
+    if (!stdoutLog) return;
+    const str = String(text || '');
+    stdoutLog.textContent = str;
+    const lineCount = str ? str.split('\n').length : 0;
+    if (disclosureCount) {
+      disclosureCount.textContent = 'Raw Compiler Output (' + lineCount + ' lines) · ';
+    }
+    if (disclosureToggle && disclosureLabel && disclosureIcon) {
+      const expanded = !collapse;
+      stdoutLog.hidden = !expanded;
+      disclosureToggle.setAttribute('aria-expanded', String(expanded));
+      disclosureLabel.textContent = expanded ? 'Collapse' : 'Expand';
+      disclosureIcon.textContent = '';
+      disclosureIcon.appendChild(createFdIcon(expanded ? 'expand_less' : 'expand_more', 16));
+    }
+  }
+
+  function setApproveLocked(locked) {
+    const btns = document.querySelectorAll('button');
+    btns.forEach(function (b) {
+      if ((b.textContent || '').includes('Approve 02c QA & Release to 03-M2')) {
+        b.disabled = Boolean(locked);
+        b.setAttribute('aria-disabled', String(Boolean(locked)));
+        if (locked) {
+          b.classList.add('fd-btn-locked');
+        } else {
+          b.classList.remove('fd-btn-locked');
+        }
+      }
+    });
+  }
+
+  window.__fdCompile02c = function (onDone, extraBody) {
     compileBtn.disabled = true;
     showToast('Compiling multi-section Deliverable PDF with Typst…', 'ok');
-    fetch('/api/stage02c/compile', {
+    const payload = Object.assign({ matter_id: activeMatterId() }, extraBody || {});
+    return fdApiFetch('/api/stage02c/compile', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ matter_id: activeMatterId() })
-    })
-      .then(function (r) { return r.json().then(function (j) { return { ok: r.ok, data: j }; }); })
-      .then(function (res) {
-        compileBtn.disabled = false;
-        if (!res.ok || res.data.status !== 'PASS') {
-          if (exitBadge) {
-            exitBadge.textContent = 'EXIT CODE: 1 (HOLD)';
-            exitBadge.className = 'font-mono text-mono-sm px-sm py-xs rounded bg-secondary-container text-on-secondary-container border border-secondary';
-          }
-          if (stdoutLog) stdoutLog.textContent = JSON.stringify(res.data, null, 2);
-          showToast('Typst compile returned HOLD/ERROR', 'hold');
-          return;
-        }
-        if (stdoutLog) stdoutLog.textContent = res.data.stdout || 'Compiled successfully.';
+      body: payload
+    }).then(function (res) {
+      compileBtn.disabled = false;
+      const isPass = res.ok && res.data && res.data.status === 'PASS';
+      if (!isPass) {
+        const statusCode = res.status;
+        const isHold = statusCode === 422 || (res.data && res.data.status === 'HOLD');
         if (exitBadge) {
-          exitBadge.textContent = 'EXIT CODE: 0 (PASS)';
-          exitBadge.className = 'font-mono text-mono-sm px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary';
+          exitBadge.textContent = isHold ? 'EXIT CODE: 1 (HOLD)' : 'EXIT CODE: 1 (ERROR)';
+          exitBadge.className = 'font-mono text-mono-sm px-sm py-xs rounded fd-badge-error';
         }
-        if (openPdfLink && res.data.pdf_url) {
-          openPdfLink.href = res.data.pdf_url;
-          openPdfLink.hidden = false;
+        const rawDump = res.data ? JSON.stringify(res.data, null, 2) : (res.rawText || res.error || 'No compiler output');
+        setRawOutputContent(rawDump, true);
+        setApproveLocked(true);
+
+        const issues = (res.issues && res.issues.length) ? res.issues : [];
+        const hasCadMismatch = issues.some(function (iss) {
+          return String(iss).includes('CAD_TEMPLATE_MISMATCH');
+        });
+        const alertActions = [
+          {
+            id: 'fd-s02c-retry-btn',
+            label: 'Retry Compile',
+            icon: 'refresh',
+            variant: 'primary',
+            onClick: function () { return window.__fdCompile02c(onDone); }
+          }
+        ];
+        if (hasCadMismatch) {
+          alertActions.push({
+            id: 'fd-s02c-waive-cad-btn',
+            label: 'Waive CAD Check & Recompile',
+            icon: 'gavel',
+            variant: 'outline',
+            onClick: function () { return window.__fdCompile02c(onDone, { waive_cad_check: true }); }
+          });
         }
-        showToast('Compiled ' + res.data.pdf_file + ' (' + res.data.pdf_bytes + ' bytes)', 'ok');
-        if (typeof onDone === 'function') onDone(res.data);
-      })
-      .catch(function () {
-        compileBtn.disabled = false;
-        showToast('Compile endpoint unreachable', 'hold');
-      });
+
+        const title = isHold
+          ? ('Compile Blocked (HTTP ' + (statusCode || 422) + ' HOLD)')
+          : (statusCode > 0 ? 'Compile Failed' : 'Compile Endpoint Unreachable');
+
+        renderInlineAlert(alertSlot, {
+          id: 'stage02c-compile',
+          variant: 'error',
+          icon: 'warning',
+          title: title,
+          status: isHold ? 0 : statusCode,
+          message: issues.length ? '' : (res.error || 'Typst compile returned HOLD/ERROR.'),
+          issues: issues,
+          actions: alertActions
+        });
+        return res;
+      }
+
+      clearInlineAlert(alertSlot, 'stage02c-compile');
+      setApproveLocked(false);
+      setRawOutputContent(res.data.stdout || 'Compiled successfully.', false);
+      if (exitBadge) {
+        exitBadge.textContent = 'EXIT CODE: 0 (PASS)';
+        exitBadge.className = 'font-mono text-mono-sm px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary';
+      }
+      if (openPdfLink && res.data.pdf_url) {
+        openPdfLink.href = res.data.pdf_url;
+        openPdfLink.hidden = false;
+      }
+      showToast('Compiled ' + res.data.pdf_file + ' (' + res.data.pdf_bytes + ' bytes)', 'ok');
+      if (typeof onDone === 'function') onDone(res.data);
+      return res;
+    });
   };
 
   compileBtn.addEventListener('click', function () { window.__fdCompile02c(); });
@@ -162,14 +288,26 @@ function wireStageFooters() {
           }
           const finalTranscript = (ta && ta.value.trim()) || liveTranscript || 'Keep CAD tolerance at ±0.15mm and route quote through Partner -25% tier.';
           if (ta && !ta.value.trim()) ta.value = finalTranscript;
-          fetch('/api/stage01/voice', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ matter_id: activeMatterId(), transcript: finalTranscript })
-          })
-            .then(function (r) { return r.ok ? r.json() : null; })
-            .then(function (res) {
-              if (!res) return;
+          const voiceAlertHost = document.getElementById('fd-voice-form') || (transcriptBox ? transcriptBox.parentElement : null);
+          function submitVoiceTranscript() {
+            voiceBtn.disabled = true;
+            return fdApiFetch('/api/stage01/voice', {
+              method: 'POST',
+              body: { matter_id: activeMatterId(), transcript: finalTranscript }
+            }).then(function (res) {
+              voiceBtn.disabled = false;
+              if (!res.ok || !res.data) {
+                renderInlineAlert(voiceAlertHost, {
+                  id: 'stage01-voice',
+                  variant: 'error',
+                  title: 'Voice Interview Extraction Failed',
+                  status: res.status,
+                  message: res.error || 'Could not extract facts from voice interview.',
+                  actions: [{ label: 'Retry', icon: 'refresh', variant: 'primary', onClick: submitVoiceTranscript }]
+                });
+                return res;
+              }
+              clearInlineAlert(voiceAlertHost, 'stage01-voice');
               document.querySelectorAll('.fact-row[data-status="OPEN"]').forEach(function (row) {
                 row.dataset.status = 'LOCKED';
                 const badge = row.querySelector('span:last-child');
@@ -179,8 +317,10 @@ function wireStageFooters() {
                 }
               });
               showToast('Interview extracted & locked FACT-015, FACT-016', 'ok');
-            })
-            .catch(function (err) { console.warn("[flightdeck]", err); });
+              return res;
+            });
+          }
+          submitVoiceTranscript();
         }
       });
     }
@@ -260,31 +400,69 @@ function wireStageFooters() {
       }, '03-M1 Quote approved at ' + fmtUsd(p.due, 2));
       navigateTo(STAGE_ROUTES['02'], '03-M1 Quote approved (' + fmtUsd(p.due, 2) + ') · unlocking Stage 02');
     });
-    bindButtonByText('Stage Draft & Advance to 04', function () {
-      const p = resolveMatterPricing(loadState());
-      fetch('/api/stage03m2/invoice', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          matter_id: activeMatterId(),
-          pricing_tier: p.tier,
-          full_value_usd: p.full,
-          quote_usd: p.due
-        })
-      })
-        .then(function (r) { return r.ok ? r.json() : null; })
-        .then(function (res) {
-          if (res && res.invoice_pdf) {
-            saveState({ selectedStage: '04', gates: { '03-m2': 'DRAFT_STAGED' } }, '03-M2 compiled ' + res.invoice_pdf + ' & staged PLAIN_TEXT draft');
-            navigateTo(STAGE_ROUTES['04'], res.invoice_pdf + ' (' + fmtUsd(p.due, 2) + ') compiled & draft staged');
+    bindButtonByText('Stage Draft & Advance to 04', function (evt) {
+      const triggerBtn = evt && evt.currentTarget ? evt.currentTarget : null;
+      const mode2Sec = document.getElementById('mode-2') || document.querySelector('main');
+      const mode2Footer = mode2Sec ? mode2Sec.querySelector('footer') : null;
+      let m2AlertSlot = document.getElementById('fd-s03m2-alert-slot');
+      if (!m2AlertSlot && mode2Sec) {
+        m2AlertSlot = document.createElement('div');
+        m2AlertSlot.id = 'fd-s03m2-alert-slot';
+        if (mode2Footer && mode2Footer.parentElement) {
+          mode2Footer.parentElement.insertBefore(m2AlertSlot, mode2Footer);
+        } else {
+          mode2Sec.appendChild(m2AlertSlot);
+        }
+      }
+
+      function submitStage03M2Invoice() {
+        const p = resolveMatterPricing(loadState());
+        if (triggerBtn) triggerBtn.disabled = true;
+        return fdApiFetch('/api/stage03m2/invoice', {
+          method: 'POST',
+          body: {
+            matter_id: activeMatterId(),
+            pricing_tier: p.tier,
+            full_value_usd: p.full,
+            quote_usd: p.due
+          }
+        }).then(function (res) {
+          if (triggerBtn) triggerBtn.disabled = false;
+          const payload = res.data;
+          const hasValidPayload = Boolean(res.ok && payload && (payload.invoice_pdf || payload.status || payload.draft));
+          if (!hasValidPayload) {
+            renderInlineAlert(m2AlertSlot, {
+              id: 'stage03m2-invoice',
+              variant: 'error',
+              title: 'Invoice Staging Failed',
+              status: res.status,
+              message: res.error || 'Backend returned an empty or invalid invoice staging payload. Stage advancement blocked.',
+              issues: res.issues,
+              actions: [
+                {
+                  id: 'fd-s03m2-retry-btn',
+                  label: 'Retry Staging',
+                  icon: 'refresh',
+                  variant: 'primary',
+                  onClick: submitStage03M2Invoice
+                }
+              ]
+            });
+            return res;
+          }
+          clearInlineAlert(m2AlertSlot, 'stage03m2-invoice');
+          if (payload.invoice_pdf) {
+            saveState({ selectedStage: '04', gates: { '03-m2': 'DRAFT_STAGED' } }, '03-M2 compiled ' + payload.invoice_pdf + ' & staged PLAIN_TEXT draft');
+            navigateTo(STAGE_ROUTES['04'], payload.invoice_pdf + ' (' + fmtUsd(p.due, 2) + ') compiled & draft staged');
           } else {
             saveState({ selectedStage: '04', gates: { '03-m2': 'DRAFT_STAGED' } }, '03-M2 Gmail PLAIN_TEXT draft staged');
             navigateTo(STAGE_ROUTES['04'], 'PLAIN_TEXT Gmail draft staged (no auto-send) · advancing to Stage 04');
           }
-        })
-        .catch(function () {
-          navigateTo(STAGE_ROUTES['04'], 'PLAIN_TEXT Gmail draft staged · advancing to Stage 04');
+          return res;
         });
+      }
+
+      submitStage03M2Invoice();
     });
   }
 
@@ -292,25 +470,123 @@ function wireStageFooters() {
     bindButtonByText('Purge & Re-Scan Tree', function () {
       showToast('Drive tree re-scanned · 0 new duplicates detected', 'ok');
     });
-    bindButtonByText('Commit Catalog & Advance to 05', function () {
-      const toggle = document.getElementById('catalog-version-toggle');
-      if (toggle && toggle.dataset.mode === 'DRAFT') {
-        toggle.click();
+    bindButtonByText('Commit Catalog & Advance to 05', function (evt) {
+      const triggerBtn = evt && evt.currentTarget ? evt.currentTarget : null;
+      const s04Sec = document.querySelector('section[aria-label="Duplicate Purge and Qdrant Status"]') || document.querySelector('main');
+      const s04Footer = s04Sec ? s04Sec.querySelector('footer') : null;
+      let s04AlertSlot = document.getElementById('fd-s04-alert-slot');
+      if (!s04AlertSlot && s04Sec) {
+        s04AlertSlot = document.createElement('div');
+        s04AlertSlot.id = 'fd-s04-alert-slot';
+        if (s04Footer && s04Footer.parentElement) {
+          s04Footer.parentElement.insertBefore(s04AlertSlot, s04Footer);
+        } else {
+          s04Sec.appendChild(s04AlertSlot);
+        }
       }
-      fetch('/api/stage04/commit', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ matter_id: activeMatterId() })
-      })
-        .then(function (r) { return r.ok ? r.json() : null; })
-        .then(function (res) {
-          const fw = res && res.manifest ? res.manifest.qdrant_firewall : 'BLOCKED';
-          saveState({ selectedStage: '05', gates: { '04': 'COMMITTED_V1_1' } }, 'Stage 04 Catalog v1.1 committed · Qdrant ' + fw);
-          navigateTo(STAGE_ROUTES['05'], 'Catalog v1.1 committed (Qdrant 768-D: ' + fw + ') · advancing to Stage 05');
-        })
-        .catch(function () {
-          navigateTo(STAGE_ROUTES['05'], 'Catalog v1.1 committed · advancing to Stage 05');
+
+      function detectStage04Degradations(data) {
+        const warnings = [];
+        const drive = data && data.drive;
+        if (drive && typeof drive === 'object') {
+          if (drive.error) {
+            warnings.push('Google Drive sync degraded (' + (drive.mode || 'error') + '): ' + drive.error);
+          } else if (drive.mode === 'local_staged') {
+            warnings.push('Google Drive sync degraded (mode: local_staged)' + (drive.note ? ' — ' + drive.note : ' — manifest staged locally only.'));
+          }
+        }
+        const qdrant = data && data.qdrant;
+        if (qdrant && typeof qdrant === 'object') {
+          const qs = String(qdrant.status || '');
+          if (qs === 'FAIL_BLANK_QDRANT_KEY' || qs === 'ALLOWED_LOCAL_FALLBACK' || qs === 'STAGED_VECTOR_SPACE_GUARD' || qdrant.error) {
+            warnings.push('Qdrant 768-D indexing degraded (' + (qs || 'ERROR') + ')' + (qdrant.error ? ': ' + qdrant.error : ''));
+          }
+        }
+        const twoTier = data && data.qdrant_two_tier;
+        if (twoTier && typeof twoTier === 'object' && twoTier.error) {
+          warnings.push('Qdrant Two-Tier indexing degraded: ' + twoTier.error);
+        }
+        return warnings;
+      }
+
+      function advanceToStage05(payload) {
+        const toggle = document.getElementById('catalog-version-toggle');
+        if (toggle && toggle.dataset.mode === 'DRAFT') {
+          toggle.click();
+        }
+        const fw = payload && payload.manifest ? payload.manifest.qdrant_firewall : 'BLOCKED';
+        saveState({ selectedStage: '05', gates: { '04': 'COMMITTED_V1_1' } }, 'Stage 04 Catalog v1.1 committed · Qdrant ' + fw);
+        navigateTo(STAGE_ROUTES['05'], 'Catalog v1.1 committed (Qdrant 768-D: ' + fw + ') · advancing to Stage 05');
+      }
+
+      function submitStage04Commit() {
+        if (triggerBtn) triggerBtn.disabled = true;
+        return fdApiFetch('/api/stage04/commit', {
+          method: 'POST',
+          body: { matter_id: activeMatterId() }
+        }).then(function (res) {
+          if (triggerBtn) triggerBtn.disabled = false;
+          const payload = res.data;
+          if (!res.ok || !payload || !payload.manifest) {
+            renderInlineAlert(s04AlertSlot, {
+              id: 'stage04-commit',
+              variant: 'error',
+              title: 'Catalog Commit Failed',
+              status: res.status,
+              message: res.error || 'Backend returned an invalid catalog commit response. Stage advancement blocked.',
+              issues: res.issues,
+              actions: [
+                {
+                  id: 'fd-s04-retry-btn',
+                  label: 'Retry Commit',
+                  icon: 'refresh',
+                  variant: 'primary',
+                  onClick: submitStage04Commit
+                }
+              ]
+            });
+            return res;
+          }
+
+          const degradations = detectStage04Degradations(payload);
+          if (degradations.length > 0) {
+            renderInlineAlert(s04AlertSlot, {
+              id: 'stage04-commit',
+              variant: 'warning',
+              icon: 'warning',
+              title: 'Catalog Committed Locally with Integration Warnings',
+              message: 'Local manifest was saved, but one or more downstream integrations degraded. Retry commit or continue to Stage 05:',
+              issues: degradations,
+              actions: [
+                {
+                  id: 'fd-s04-retry-btn',
+                  label: 'Retry Commit',
+                  icon: 'refresh',
+                  variant: 'primary',
+                  onClick: submitStage04Commit
+                },
+                {
+                  id: 'fd-s04-continue-btn',
+                  label: 'Continue to Stage 05',
+                  icon: 'arrow_forward',
+                  variant: 'outline',
+                  onClick: function () {
+                    clearInlineAlert(s04AlertSlot, 'stage04-commit');
+                    advanceToStage05(payload);
+                  }
+                }
+              ]
+            });
+            return res;
+          }
+
+          clearInlineAlert(s04AlertSlot, 'stage04-commit');
+          advanceToStage05(payload);
+          return res;
         });
+      }
+
+      submitStage04Commit();
     });
   }
 
@@ -410,22 +686,35 @@ function wireMatterSwitcher() {
       hydrateDynamicMatterDOM(next);
       showToast('Callsign updated: “' + trimmed + '”', 'ok');
     } else {
-      showToast('Generating callsign via local Ollama…', 'ok');
-      fetch('/api/matter/nickname', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ matter_id: activeMatterId(), content: trimmed })
-      })
-        .then(function (r) { return r.ok ? r.json() : null; })
-        .then(function (res) {
-          if (!res || !res.nickname) return;
-          const next = saveLocalOnly({ nickname: res.nickname, intake_summary: trimmed });
+      const globalAlertHost = document.querySelector('main') || document.body;
+      function submitHeaderNickname() {
+        nickBtn.disabled = true;
+        showToast('Generating callsign via local Ollama…', 'ok');
+        return fdApiFetch('/api/matter/nickname', {
+          method: 'POST',
+          body: { matter_id: activeMatterId(), content: trimmed }
+        }).then(function (res) {
+          nickBtn.disabled = false;
+          if (!res.ok || !res.data || !res.data.nickname) {
+            renderInlineAlert(globalAlertHost, {
+              id: 'header-nickname',
+              variant: 'error',
+              prepend: true,
+              title: 'Auto-Nickname Failed',
+              status: res.status,
+              message: res.error || 'Nickname endpoint returned an empty response.',
+              actions: [{ label: 'Retry', icon: 'refresh', variant: 'primary', onClick: submitHeaderNickname }]
+            });
+            return res;
+          }
+          clearInlineAlert(globalAlertHost, 'header-nickname');
+          const next = saveLocalOnly({ nickname: res.data.nickname, intake_summary: trimmed });
           hydrateDynamicMatterDOM(next);
-          showToast('Ollama callsign: “' + res.nickname + '” (' + res.source + ')', 'ok');
-        })
-        .catch(function () {
-          showToast('Ollama nickname endpoint unreachable', 'hold');
+          showToast('Ollama callsign: “' + res.data.nickname + '” (' + res.data.source + ')', 'ok');
+          return res;
         });
+      }
+      submitHeaderNickname();
     }
   });
   pillBox.insertAdjacentElement('afterend', nickBtn);
@@ -501,19 +790,28 @@ function wireMatterSwitcher() {
     const currentId = activeMatterId();
     const currentName = (loadState().nickname || currentId);
     if (!window.confirm('Remove matter "' + currentName + '" (' + currentId + ')? Its database record and linked records will be deleted; generated files will remain.')) return;
-    removeBtn.disabled = true;
-    fetch('/api/matter/remove', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ matter_id: currentId })
-    })
-      .then(function (r) { return r.json().then(function (data) { return { ok: r.ok, data: data }; }); })
-      .then(function (res) {
+    const globalAlertHost = document.querySelector('main') || document.body;
+    function submitRemoveMatter() {
+      removeBtn.disabled = true;
+      return fdApiFetch('/api/matter/remove', {
+        method: 'POST',
+        body: { matter_id: currentId }
+      }).then(function (res) {
         removeBtn.disabled = false;
-        if (!res.ok) {
-          showToast(res.data.error === 'cannot_delete_last_matter' ? 'Cannot remove the last remaining matter' : (res.data.error || 'Failed to remove matter'), 'hold');
-          return;
+        if (!res.ok || !res.data || !res.data.active_matter) {
+          const isLast = res.data && res.data.error === 'cannot_delete_last_matter';
+          renderInlineAlert(globalAlertHost, {
+            id: 'matter-remove',
+            variant: 'error',
+            prepend: true,
+            title: 'Remove Matter Failed',
+            status: res.status,
+            message: isLast ? 'Cannot remove the last remaining matter.' : (res.error || 'Failed to remove matter.'),
+            actions: isLast ? [] : [{ label: 'Retry', icon: 'refresh', variant: 'primary', onClick: submitRemoveMatter }]
+          });
+          return res;
         }
+        clearInlineAlert(globalAlertHost, 'matter-remove');
         saveLocalOnly({
           matter_id: res.data.active_matter.matter_id,
           nickname: res.data.active_matter.nickname || '',
@@ -526,11 +824,10 @@ function wireMatterSwitcher() {
           lastRoute: STAGE_ROUTES.landing
         });
         navigateTo(STAGE_ROUTES.landing, 'Removed ' + currentId + ' · opened ' + res.data.active_matter.matter_id);
-      })
-      .catch(function () {
-        removeBtn.disabled = false;
-        showToast('Failed to remove matter · API unreachable', 'hold');
+        return res;
       });
+    }
+    submitRemoveMatter();
   });
 
   listBtn.addEventListener('click', function (e) {
@@ -630,6 +927,7 @@ function wireMatterSwitcher() {
               '<span class="font-mono text-mono-sm text-on-secondary-container">[CLIENT-ISOLATED] · Block 768-D Qdrant RAG</span>' +
             '</label>' +
           '</div>' +
+          '<div id="fd-modal-alert-slot"></div>' +
           '<div class="flex items-center justify-end gap-sm pt-sm border-t border-outline-variant">' +
             '<button type="button" id="fd-modal-cancel" class="px-md py-sm rounded bg-surface text-on-surface-variant border border-outline-variant font-label text-label-lg hover:border-outline cursor-pointer">Cancel</button>' +
             '<button type="button" id="fd-modal-create" class="px-lg py-sm rounded bg-primary text-on-primary border border-primary font-label text-label-lg hover:bg-on-primary-container cursor-pointer">Create &amp; Enter Stage 00</button>' +
@@ -639,36 +937,55 @@ function wireMatterSwitcher() {
 
       document.getElementById('fd-modal-close').addEventListener('click', function () { modal.hidden = true; });
       document.getElementById('fd-modal-cancel').addEventListener('click', function () { modal.hidden = true; });
-      document.getElementById('fd-modal-create').addEventListener('click', function () {
+
+      function submitCreateMatter() {
         const createBtn = document.getElementById('fd-modal-create');
-        const brief = (document.getElementById('fd-new-matter-brief').value || '').trim();
+        const briefEl = document.getElementById('fd-new-matter-brief');
+        const modalAlertSlot = document.getElementById('fd-modal-alert-slot');
+        const brief = (briefEl.value || '').trim();
         const entity = document.getElementById('fd-new-matter-entity').value;
         const isolated = document.getElementById('fd-new-matter-isolated').checked;
         createBtn.disabled = true;
         createBtn.textContent = brief ? 'Nicknaming via Ollama…' : 'Creating…';
-        fetch('/api/matters', {
+        return fdApiFetch('/api/matters', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ entity: entity, isolated: isolated, selectedStage: '00', intake_summary: brief })
-        })
-          .then(function (r) { return r.ok ? r.json() : null; })
-          .then(function (created) {
-            createBtn.disabled = false;
-            createBtn.textContent = 'Create & Enter Stage 00';
-            modal.hidden = true;
-            if (created) switchMatter(created, true);
-          })
-          .catch(function () {
-            createBtn.disabled = false;
-            createBtn.textContent = 'Create & Enter Stage 00';
-            showToast('Failed to create matter', 'hold');
-          });
-      });
+          body: { entity: entity, isolated: isolated, selectedStage: '00', intake_summary: brief }
+        }).then(function (res) {
+          createBtn.disabled = false;
+          createBtn.textContent = 'Create & Enter Stage 00';
+          if (!res.ok || !res.data || !res.data.matter_id) {
+            modal.hidden = false;
+            renderInlineAlert(modalAlertSlot, {
+              id: 'new-matter-create',
+              variant: 'error',
+              title: 'Matter Creation Failed',
+              status: res.status,
+              message: res.error || 'Could not create matter. Your scope brief and selections have been preserved.',
+              actions: [
+                {
+                  id: 'fd-modal-retry-btn',
+                  label: 'Retry',
+                  icon: 'refresh',
+                  variant: 'primary',
+                  onClick: submitCreateMatter
+                }
+              ]
+            });
+            return res;
+          }
+          clearInlineAlert(modalAlertSlot, 'new-matter-create');
+          if (briefEl) briefEl.value = '';
+          modal.hidden = true;
+          switchMatter(res.data, true);
+          return res;
+        });
+      }
+
+      document.getElementById('fd-modal-create').addEventListener('click', submitCreateMatter);
     }
     modal.hidden = false;
     const briefEl = document.getElementById('fd-new-matter-brief');
     if (briefEl) {
-      briefEl.value = '';
       briefEl.focus();
     }
   });

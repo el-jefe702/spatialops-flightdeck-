@@ -191,22 +191,347 @@ function saveState(patch, eventMessage) {
   return next;
 }
 
+function fdApiFetch(url, options) {
+  const opts = Object.assign({}, options || {});
+  const headers = Object.assign({}, opts.headers || {});
+  if (opts.body !== undefined && opts.body !== null) {
+    if (typeof opts.body === 'object' && !(typeof FormData !== 'undefined' && opts.body instanceof FormData)) {
+      opts.body = JSON.stringify(opts.body);
+    }
+    const hasContentType = Object.keys(headers).some(function (k) {
+      return k.toLowerCase() === 'content-type';
+    });
+    if (!hasContentType && typeof opts.body === 'string') {
+      headers['Content-Type'] = 'application/json';
+    }
+  }
+  opts.headers = headers;
+
+  return fetch(url, opts)
+    .then(function (response) {
+      const status = typeof response.status === 'number' ? response.status : 0;
+      const statusText = response.statusText || '';
+      return response.text().then(function (rawText) {
+        let parsed = null;
+        let parseFailed = false;
+        if (rawText && rawText.trim()) {
+          try {
+            parsed = JSON.parse(rawText);
+          } catch (_) {
+            parseFailed = true;
+          }
+        }
+        const issues = parsed && Array.isArray(parsed.issues) ? parsed.issues : [];
+        if (!response.ok) {
+          const msg =
+            (parsed && typeof parsed.error === 'string' && parsed.error) ||
+            (parsed && typeof parsed.message === 'string' && parsed.message) ||
+            (parsed && typeof parsed.detail === 'string' && parsed.detail) ||
+            (issues.length ? String(issues[0]) : '') ||
+            (rawText && rawText.trim() ? rawText.trim().slice(0, 240) : '') ||
+            ('HTTP ' + status + (statusText ? ' ' + statusText : ''));
+          const code =
+            (parsed && typeof parsed.status === 'string' && parsed.status) ||
+            (parsed && typeof parsed.error === 'string' && parsed.error) ||
+            ('HTTP_' + status);
+          return {
+            ok: false,
+            status: status,
+            data: parsed,
+            error: msg,
+            code: code,
+            issues: issues,
+            rawText: rawText || ''
+          };
+        }
+        if (parseFailed) {
+          return {
+            ok: false,
+            status: status,
+            data: null,
+            error: 'Invalid JSON response from server (HTTP ' + status + ')',
+            code: 'INVALID_JSON',
+            issues: [],
+            rawText: rawText || ''
+          };
+        }
+        return {
+          ok: true,
+          status: status,
+          data: parsed !== null ? parsed : {},
+          error: null,
+          code: (parsed && typeof parsed.status === 'string') ? parsed.status : null,
+          issues: issues,
+          rawText: rawText || ''
+        };
+      });
+    })
+    .catch(function (err) {
+      const msg = (err && err.message) ? ('Network error: ' + err.message) : 'Network error: endpoint unreachable';
+      return {
+        ok: false,
+        status: 0,
+        data: null,
+        error: msg,
+        code: 'NETWORK_ERROR',
+        issues: [],
+        rawText: ''
+      };
+    });
+}
+
+function clearInlineAlert(container, alertId) {
+  if (!container) return;
+  if (typeof container === 'string') {
+    const byId = document.getElementById(container);
+    if (byId) byId.remove();
+    return;
+  }
+  if (alertId) {
+    const existing = container.querySelector('[data-fd-alert-id="' + alertId + '"]');
+    if (existing) existing.remove();
+  } else {
+    container.querySelectorAll('.fd-inline-alert').forEach(function (el) { el.remove(); });
+  }
+}
+
+function createFdIcon(name, size) {
+  const px = size || 16;
+  const svgNS = 'http://www.w3.org/2000/svg';
+  const createEl = typeof document.createElementNS === 'function'
+    ? function (tag) { return document.createElementNS(svgNS, tag); }
+    : function (tag) { return document.createElement(tag); };
+  const svg = createEl('svg');
+  svg.setAttribute('width', String(px));
+  svg.setAttribute('height', String(px));
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '2');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('class', 'fd-svg-icon');
+
+  const paths = {
+    warning: [
+      'M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z',
+      'M12 9v4',
+      'M12 17h.01'
+    ],
+    error: [
+      'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20z',
+      'M12 8v4',
+      'M12 16h.01'
+    ],
+    close: [
+      'M18 6L6 18',
+      'M6 6l12 12'
+    ],
+    refresh: [
+      'M21 12a9 9 0 1 1-2.64-6.36',
+      'M21 3v6h-6'
+    ],
+    gavel: [
+      'M14 4l6 6',
+      'M11 7l6 6',
+      'M8 10l6 6',
+      'M3 21l9-9',
+      'M2 20h7'
+    ],
+    arrow_forward: [
+      'M5 12h14',
+      'M13 5l7 7-7 7'
+    ],
+    expand_more: [
+      'M6 9l6 6 6-6'
+    ],
+    expand_less: [
+      'M18 15l-6-6-6 6'
+    ]
+  };
+  const dList = paths[name] || paths.error;
+  dList.forEach(function (d) {
+    const p = createEl('path');
+    p.setAttribute('d', d);
+    svg.appendChild(p);
+  });
+  return svg;
+}
+
+function renderInlineAlert(container, opts) {
+  if (!container) return null;
+  const cfg = opts || {};
+  const variant = cfg.variant === 'warning' ? 'warning' : 'error';
+  const alertId = cfg.id || 'default';
+  clearInlineAlert(container, alertId);
+
+  const banner = document.createElement('div');
+  banner.className = 'fd-inline-alert ' + (variant === 'warning' ? 'fd-inline-alert--warning' : 'fd-inline-alert--error');
+  banner.dataset.fdAlertId = alertId;
+  banner.dataset.fdAlertVariant = variant;
+  if (variant === 'error') {
+    banner.setAttribute('role', 'alert');
+    banner.setAttribute('aria-live', 'assertive');
+  } else {
+    banner.setAttribute('role', 'status');
+    banner.setAttribute('aria-live', 'polite');
+  }
+
+  const header = document.createElement('div');
+  header.className = 'fd-inline-alert__header';
+
+  const lead = document.createElement('div');
+  lead.className = 'fd-inline-alert__lead';
+
+  const iconWrap = document.createElement('span');
+  iconWrap.className = 'fd-inline-alert__icon';
+  iconWrap.setAttribute('aria-hidden', 'true');
+  iconWrap.appendChild(createFdIcon(cfg.icon || (variant === 'warning' ? 'warning' : 'error'), 20));
+
+  const content = document.createElement('div');
+  content.className = 'fd-inline-alert__content';
+
+  const titleEl = document.createElement('h3');
+  titleEl.className = 'fd-inline-alert__title';
+  const statusSuffix = (typeof cfg.status === 'number' && cfg.status > 0 && !(cfg.title || '').includes(String(cfg.status)))
+    ? (' (HTTP ' + cfg.status + ')')
+    : '';
+  titleEl.textContent = (cfg.title || (variant === 'warning' ? 'Partial Degradation Warning' : 'Action Failed')) + statusSuffix;
+  content.appendChild(titleEl);
+
+  if (cfg.message) {
+    const msgEl = document.createElement('p');
+    msgEl.className = 'fd-inline-alert__message';
+    msgEl.textContent = String(cfg.message);
+    content.appendChild(msgEl);
+  }
+
+  const issues = Array.isArray(cfg.issues) ? cfg.issues.filter(Boolean) : [];
+  if (issues.length) {
+    const ul = document.createElement('ul');
+    ul.className = 'fd-inline-alert__list';
+    issues.forEach(function (item) {
+      const li = document.createElement('li');
+      li.textContent = String(item);
+      ul.appendChild(li);
+    });
+    content.appendChild(ul);
+  }
+
+  lead.appendChild(iconWrap);
+  lead.appendChild(content);
+  header.appendChild(lead);
+
+  if (cfg.dismissible !== false) {
+    const dismissBtn = document.createElement('button');
+    dismissBtn.type = 'button';
+    dismissBtn.className = 'fd-inline-alert__dismiss';
+    dismissBtn.setAttribute('aria-label', 'Dismiss');
+    dismissBtn.title = 'Dismiss';
+    dismissBtn.appendChild(createFdIcon('close', 16));
+    dismissBtn.addEventListener('click', function () {
+      banner.remove();
+      if (typeof cfg.onDismiss === 'function') cfg.onDismiss();
+    });
+    header.appendChild(dismissBtn);
+  }
+
+  banner.appendChild(header);
+
+  const actions = Array.isArray(cfg.actions) ? cfg.actions.filter(Boolean) : [];
+  if (actions.length) {
+    const actionBar = document.createElement('div');
+    actionBar.className = 'fd-inline-alert__actions';
+    actions.forEach(function (act) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      if (act.id) btn.id = act.id;
+      btn.className = 'fd-inline-alert__btn ' +
+        (act.variant === 'outline' ? 'fd-inline-alert__btn--outline' : 'fd-inline-alert__btn--primary');
+      if (act.icon) {
+        btn.appendChild(createFdIcon(act.icon, 14));
+      }
+      const lbl = document.createElement('span');
+      lbl.textContent = String(act.label || 'Retry');
+      btn.appendChild(lbl);
+      btn.addEventListener('click', function () {
+        if (typeof act.onClick !== 'function') return;
+        const allActionBtns = actionBar.querySelectorAll('button');
+        allActionBtns.forEach(function (b) { b.disabled = true; });
+        try {
+          const maybePromise = act.onClick(btn);
+          if (maybePromise && typeof maybePromise.finally === 'function') {
+            maybePromise.finally(function () {
+              allActionBtns.forEach(function (b) { b.disabled = false; });
+            });
+          } else {
+            allActionBtns.forEach(function (b) { b.disabled = false; });
+          }
+        } catch (err) {
+          allActionBtns.forEach(function (b) { b.disabled = false; });
+          console.warn('[flightdeck]', err);
+        }
+      });
+      actionBar.appendChild(btn);
+    });
+    banner.appendChild(actionBar);
+  }
+
+  if (cfg.prepend && container.firstChild) {
+    container.insertBefore(banner, container.firstChild);
+  } else {
+    container.appendChild(banner);
+  }
+  return banner;
+}
+
 function showToast(message, tone) {
   let host = document.getElementById('flightdeck-toast');
   if (!host) {
     host = document.createElement('div');
     host.id = 'flightdeck-toast';
-    host.setAttribute('role', 'status');
-    host.setAttribute('aria-live', 'polite');
     document.body.appendChild(host);
   }
+  clearTimeout(host._timer);
+  host._timer = null;
+
+  if (tone === 'error') {
+    host.setAttribute('role', 'alert');
+    host.setAttribute('aria-live', 'assertive');
+    host.className = 'fixed bottom-5 right-5 z-50 px-md py-sm rounded border-2 font-mono text-mono-sm shadow-lg transition-opacity duration-150 fd-toast--error';
+    host.textContent = '';
+
+    const icon = createFdIcon('error', 16);
+    icon.style.color = '#FF5449';
+
+    const msgSpan = document.createElement('span');
+    msgSpan.textContent = String(message || '');
+
+    const dismissBtn = document.createElement('button');
+    dismissBtn.type = 'button';
+    dismissBtn.className = 'fd-toast__dismiss';
+    dismissBtn.setAttribute('aria-label', 'Dismiss');
+    dismissBtn.textContent = 'Dismiss';
+    dismissBtn.addEventListener('click', function () {
+      host.hidden = true;
+    });
+
+    host.appendChild(icon);
+    host.appendChild(msgSpan);
+    host.appendChild(dismissBtn);
+    host.hidden = false;
+    return;
+  }
+
+  host.setAttribute('role', 'status');
+  host.setAttribute('aria-live', 'polite');
   const borderClass = tone === 'hold'
     ? 'border-secondary bg-secondary-container text-on-secondary-container'
     : 'border-primary bg-primary-container text-on-primary-container';
   host.className = 'fixed bottom-5 right-5 z-50 px-md py-sm rounded border-2 font-mono text-mono-sm shadow-lg transition-opacity duration-150 ' + borderClass;
-  host.textContent = message;
+  host.textContent = String(message || '');
   host.hidden = false;
-  clearTimeout(host._timer);
   host._timer = setTimeout(function () {
     host.hidden = true;
   }, 2800);

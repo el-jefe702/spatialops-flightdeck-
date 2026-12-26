@@ -40,6 +40,7 @@ function mountStage02DeliverableWorkbench() {
         '</button>' +
       '</div>' +
     '</header>' +
+    '<div id="fd-s02-alert-slot"></div>' +
     '<div id="fd-s02-revision-bar" class="p-md rounded bg-surface-container border border-secondary/60 flex flex-wrap items-center gap-sm">' +
       '<span class="font-mono text-mono-sm text-on-secondary-container font-semibold shrink-0">CLIENT REVISION LOOP</span>' +
       '<span id="fd-s02-rev-badge" class="font-mono text-[10px] px-xs py-0.5 rounded bg-primary-container text-on-primary-container border border-primary shrink-0">REV 0/1 INCLUDED</span>' +
@@ -91,6 +92,7 @@ function mountStage02DeliverableWorkbench() {
   const svgWrap = document.getElementById('fd-stage02-svg-wrap');
   const svgImg = document.getElementById('fd-stage02-svg-preview');
   const hostPathEl = document.getElementById('fd-s02-host-path');
+  const s02AlertSlot = document.getElementById('fd-s02-alert-slot');
   const failHardBtn = document.getElementById('fd-s02-fail-hard-btn');
   if (failHardBtn) {
     failHardBtn.addEventListener('click', function () {
@@ -98,15 +100,16 @@ function mountStage02DeliverableWorkbench() {
       const inputEl = document.getElementById('fd-s02-revise-input');
       const reason = (inputEl && inputEl.value.trim()) || window.prompt('Why did ' + mid + ' fail hard?', '') || '';
       if (!reason.trim()) return;
-      failHardBtn.disabled = true;
-      fetch('/api/matter/fail_hard', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ matter_id: mid, reason: reason.trim() })
-      })
-        .then(function (r) { return r.json(); })
-        .then(function (d) {
-          if (d && d.status === 'failed_hard' && d.project_ended && d.selectedStage === '05') {
+      function submitFailHard() {
+        failHardBtn.disabled = true;
+        return fdApiFetch('/api/matter/fail_hard', {
+          method: 'POST',
+          body: { matter_id: mid, reason: reason.trim() }
+        }).then(function (res) {
+          failHardBtn.disabled = false;
+          const d = res.data;
+          if (res.ok && d && d.status === 'failed_hard' && d.project_ended && d.selectedStage === '05') {
+            clearInlineAlert(s02AlertSlot, 'stage02-fail-hard');
             saveLocalOnly({
               matter_id: d.state.matter_id,
               nickname: d.state.nickname || '',
@@ -121,14 +124,21 @@ function mountStage02DeliverableWorkbench() {
             if (inputEl) inputEl.value = '';
             showToast('Project ended · failure reason queued in Stage 05', 'hold');
             navigateTo(STAGE_ROUTES['05'], 'FAILED_HARD · Stage 05 triage');
-          } else {
-            showToast('Failed to log FAILED_HARD: ' + ((d && d.error) || 'unknown'), 'error');
+            return res;
           }
-        })
-        .catch(function (err) {
-          showToast('FAILED_HARD error: ' + err.message, 'error');
-        })
-        .finally(function () { failHardBtn.disabled = false; });
+          renderInlineAlert(s02AlertSlot, {
+            id: 'stage02-fail-hard',
+            variant: 'error',
+            title: 'FAILED_HARD Logging Failed',
+            status: res.status,
+            message: res.error || 'Could not log FAILED_HARD state.',
+            actions: [{ label: 'Retry', icon: 'refresh', variant: 'primary', onClick: submitFailHard }]
+          });
+          showToast('Failed to log FAILED_HARD: ' + (res.error || 'unknown'), 'error');
+          return res;
+        });
+      }
+      submitFailHard();
     });
   }
 
@@ -272,30 +282,32 @@ function mountStage02DeliverableWorkbench() {
   function runGenerate(kind, triggerBtn) {
     if (triggerBtn) triggerBtn.disabled = true;
     showToast('Drafting ' + kind.toUpperCase() + ' deliverables into matter folder…', 'ok');
-    fetch('/api/stage02/generate', {
+    return fdApiFetch('/api/stage02/generate', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ matter_id: activeMatterId(), kind: kind })
-    })
-      .then(function (r) { return r.ok ? r.json() : null; })
-      .then(function (res) {
-        if (triggerBtn) triggerBtn.disabled = false;
-        if (!res) {
-          showToast('Generation failed', 'hold');
-          return;
-        }
-        const gen = res.generated || [];
-        renderFileList(res.files || []);
-        if (gen.length) {
-          const found = (res.files || []).find(function (f) { return f.name === gen[0]; });
-          if (found) openFile(found);
-        }
-        showToast('Generated ' + gen.length + ' file(s): ' + gen.join(', '), 'ok');
-      })
-      .catch(function () {
-        if (triggerBtn) triggerBtn.disabled = false;
-        showToast('Generator unreachable', 'hold');
-      });
+      body: { matter_id: activeMatterId(), kind: kind }
+    }).then(function (res) {
+      if (triggerBtn) triggerBtn.disabled = false;
+      if (!res.ok || !res.data) {
+        renderInlineAlert(s02AlertSlot, {
+          id: 'stage02-generate',
+          variant: 'error',
+          title: 'Deliverable Generation Failed',
+          status: res.status,
+          message: res.error || 'Could not generate ' + kind + ' deliverables.',
+          actions: [{ label: 'Retry', icon: 'refresh', variant: 'primary', onClick: function () { return runGenerate(kind, triggerBtn); } }]
+        });
+        return res;
+      }
+      clearInlineAlert(s02AlertSlot, 'stage02-generate');
+      const gen = res.data.generated || [];
+      renderFileList(res.data.files || []);
+      if (gen.length) {
+        const found = (res.data.files || []).find(function (f) { return f.name === gen[0]; });
+        if (found) openFile(found);
+      }
+      showToast('Generated ' + gen.length + ' file(s): ' + gen.join(', '), 'ok');
+      return res;
+    });
   }
 
   document.getElementById('fd-s02-gen-all').addEventListener('click', function () { runGenerate('all', this); });
@@ -303,45 +315,65 @@ function mountStage02DeliverableWorkbench() {
     b.addEventListener('click', function () { runGenerate(b.dataset.genKind, b); });
   });
 
-  saveBtn.addEventListener('click', function () {
-    if (!activeFileName) return;
+  function submitSaveActiveFile() {
+    if (!activeFileName) return Promise.resolve();
     saveBtn.disabled = true;
-    fetch('/api/stage02/save', {
+    return fdApiFetch('/api/stage02/save', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ matter_id: activeMatterId(), name: activeFileName, content: editorEl.value })
-    })
-      .then(function (r) { return r.ok ? r.json() : null; })
-      .then(function (res) {
-        saveBtn.disabled = false;
-        if (!res) return;
-        renderFileList(res.files || []);
-        showToast('Saved ' + res.saved + ' (' + res.bytes + ' bytes)', 'ok');
-      })
-      .catch(function () {
-        saveBtn.disabled = false;
-        showToast('Save failed', 'hold');
-      });
-  });
+      body: { matter_id: activeMatterId(), name: activeFileName, content: editorEl.value }
+    }).then(function (res) {
+      saveBtn.disabled = false;
+      if (!res.ok || !res.data) {
+        renderInlineAlert(s02AlertSlot, {
+          id: 'stage02-save',
+          variant: 'error',
+          title: 'Failed to Save ' + activeFileName,
+          status: res.status,
+          message: res.error || 'Could not save file changes to disk.',
+          actions: [{ label: 'Retry', icon: 'refresh', variant: 'primary', onClick: submitSaveActiveFile }]
+        });
+        return res;
+      }
+      clearInlineAlert(s02AlertSlot, 'stage02-save');
+      renderFileList(res.data.files || []);
+      showToast('Saved ' + res.data.saved + ' (' + res.data.bytes + ' bytes)', 'ok');
+      return res;
+    });
+  }
+  saveBtn.addEventListener('click', submitSaveActiveFile);
 
-  document.getElementById('fd-s02-new-file').addEventListener('click', function () {
+  const newFileBtn = document.getElementById('fd-s02-new-file');
+  newFileBtn.addEventListener('click', function () {
     const name = window.prompt('Enter new filename (e.g. notes.md, bracket.scad, cutlist.csv):', 'build_notes.md');
     if (!name || !name.trim()) return;
     const trimmed = name.trim();
-    fetch('/api/stage02/save', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ matter_id: activeMatterId(), name: trimmed, content: '# ' + trimmed + '\n\n' })
-    })
-      .then(function (r) { return r.ok ? r.json() : null; })
-      .then(function (res) {
-        if (!res) return;
-        renderFileList(res.files || []);
-        const created = (res.files || []).find(function (f) { return f.name === res.saved; });
+    function submitNewFile() {
+      newFileBtn.disabled = true;
+      return fdApiFetch('/api/stage02/save', {
+        method: 'POST',
+        body: { matter_id: activeMatterId(), name: trimmed, content: '# ' + trimmed + '\n\n' }
+      }).then(function (res) {
+        newFileBtn.disabled = false;
+        if (!res.ok || !res.data) {
+          renderInlineAlert(s02AlertSlot, {
+            id: 'stage02-new-file',
+            variant: 'error',
+            title: 'Failed to Create ' + trimmed,
+            status: res.status,
+            message: res.error || 'Could not create new file on disk.',
+            actions: [{ label: 'Retry', icon: 'refresh', variant: 'primary', onClick: submitNewFile }]
+          });
+          return res;
+        }
+        clearInlineAlert(s02AlertSlot, 'stage02-new-file');
+        renderFileList(res.data.files || []);
+        const created = (res.data.files || []).find(function (f) { return f.name === res.data.saved; });
         if (created) openFile(created);
-        showToast('Created ' + res.saved, 'ok');
-      })
-      .catch(function (err) { console.warn("[flightdeck]", err); });
+        showToast('Created ' + res.data.saved, 'ok');
+        return res;
+      });
+    }
+    submitNewFile();
   });
 
   document.getElementById('fd-s02-upload-input').addEventListener('change', function () {
@@ -350,20 +382,30 @@ function mountStage02DeliverableWorkbench() {
     files.forEach(function (file) {
       const reader = new FileReader();
       reader.onload = function () {
-        fetch('/api/stage02/save', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ matter_id: activeMatterId(), name: file.name, base64_data: reader.result })
-        })
-          .then(function (r) { return r.ok ? r.json() : null; })
-          .then(function (res) {
-            if (!res) return;
-            renderFileList(res.files || []);
-            showToast('Uploaded ' + res.saved + ' (' + (res.bytes / 1024).toFixed(1) + ' KB)', 'ok');
-          })
-          .catch(function () {
-            showToast('Upload failed for ' + file.name, 'hold');
+        const base64Data = reader.result;
+        function submitUpload() {
+          return fdApiFetch('/api/stage02/save', {
+            method: 'POST',
+            body: { matter_id: activeMatterId(), name: file.name, base64_data: base64Data }
+          }).then(function (res) {
+            if (!res.ok || !res.data) {
+              renderInlineAlert(s02AlertSlot, {
+                id: 'stage02-upload',
+                variant: 'error',
+                title: 'Upload Failed: ' + file.name,
+                status: res.status,
+                message: res.error || 'Could not upload file to matter folder.',
+                actions: [{ label: 'Retry', icon: 'refresh', variant: 'primary', onClick: submitUpload }]
+              });
+              return res;
+            }
+            clearInlineAlert(s02AlertSlot, 'stage02-upload');
+            renderFileList(res.data.files || []);
+            showToast('Uploaded ' + res.data.saved + ' (' + (res.data.bytes / 1024).toFixed(1) + ' KB)', 'ok');
+            return res;
           });
+        }
+        submitUpload();
       };
       reader.readAsDataURL(file);
     });
@@ -403,32 +445,37 @@ function mountStage02DeliverableWorkbench() {
         const ok = window.confirm('No reference photo is attached and you are past the 1 included revision (+$40/round). Continue generating another blind rendition anyway?');
         if (!ok) return;
       }
-      reviseBtn.disabled = true;
-      showToast('Revising parametric OpenSCAD & 2D SVG laser layout…', 'ok');
-      fetch('/api/stage02/revise', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ matter_id: activeMatterId(), feedback: fb })
-      })
-        .then(function (r) { return r.ok ? r.json() : null; })
-        .then(function (res) {
+      function submitRevise() {
+        reviseBtn.disabled = true;
+        showToast('Revising parametric OpenSCAD & 2D SVG laser layout…', 'ok');
+        return fdApiFetch('/api/stage02/revise', {
+          method: 'POST',
+          body: { matter_id: activeMatterId(), feedback: fb }
+        }).then(function (res) {
           reviseBtn.disabled = false;
-          if (!res) {
-            showToast('Revision failed', 'hold');
-            return;
+          if (!res.ok || !res.data || !res.data.revision) {
+            renderInlineAlert(s02AlertSlot, {
+              id: 'stage02-revise',
+              variant: 'error',
+              title: 'CAD Revision Failed',
+              status: res.status,
+              message: res.error || 'Revision endpoint failed.',
+              actions: [{ label: 'Retry', icon: 'refresh', variant: 'primary', onClick: submitRevise }]
+            });
+            return res;
           }
-          saveLocalOnly({ revision: res.revision });
-          renderFileList(res.files || []);
-          const svgName = (res.generated || []).find(function (n) { return n.endsWith('.svg'); });
-          const target = (res.files || []).find(function (f) { return f.name === svgName; });
+          clearInlineAlert(s02AlertSlot, 'stage02-revise');
+          saveLocalOnly({ revision: res.data.revision });
+          renderFileList(res.data.files || []);
+          const svgName = (res.data.generated || []).find(function (n) { return n.endsWith('.svg'); });
+          const target = (res.data.files || []).find(function (f) { return f.name === svgName; });
           if (target) openFile(target);
           reviseInput.value = '';
-          showToast('Generated ' + res.revision + ' (' + res.params.branch_tiers + ' tiers' + (res.params.secondary_forks ? ' + forks' : '') + ') — previous rev preserved', 'ok');
-        })
-        .catch(function () {
-          reviseBtn.disabled = false;
-          showToast('Revision endpoint unreachable', 'hold');
+          showToast('Generated ' + res.data.revision + ' (' + res.data.params.branch_tiers + ' tiers' + (res.data.params.secondary_forks ? ' + forks' : '') + ') — previous rev preserved', 'ok');
+          return res;
         });
+      }
+      submitRevise();
     });
   }
 

@@ -324,6 +324,7 @@ function mountStage00LiveIntake() {
       '<span id="fd-stage00-nick-badge" class="font-mono text-mono-sm px-sm py-0.5 rounded bg-primary-container text-on-primary-container border border-primary"></span>' +
     '</div>' +
     '<textarea id="fd-stage00-scope" rows="2" placeholder="Describe matter scope, hardware/CAD tolerances, or deliverables to auto-nickname via Ollama..." class="w-full p-sm rounded bg-surface-container border border-outline-variant font-mono text-mono-sm text-on-surface focus:border-primary focus:outline-none"></textarea>' +
+    '<div id="fd-stage00-alert-slot"></div>' +
     '<div class="flex flex-wrap items-center justify-end gap-xs">' +
       '<button type="button" id="fd-stage00-nick-btn" class="inline-flex items-center gap-xs px-md py-xs rounded bg-primary text-on-primary border border-primary font-mono text-mono-sm font-semibold hover:bg-on-primary-container cursor-pointer transition-colors">' +
         '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">auto_awesome</span>' +
@@ -353,33 +354,40 @@ function mountStage00LiveIntake() {
   });
 
   const btn = document.getElementById('fd-stage00-nick-btn');
-  btn.addEventListener('click', function () {
+  const stage00AlertSlot = document.getElementById('fd-stage00-alert-slot');
+  function submitStage00Nickname() {
     const content = ta.value.trim();
     if (!content) {
       showToast('Enter a brief matter scope first so Ollama can nickname it', 'hold');
       ta.focus();
-      return;
+      return Promise.resolve();
     }
     btn.disabled = true;
     showToast('Querying local Ollama for matter callsign…', 'ok');
-    fetch('/api/matter/nickname', {
+    return fdApiFetch('/api/matter/nickname', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ matter_id: activeMatterId(), content: content })
-    })
-      .then(function (r) { return r.ok ? r.json() : null; })
-      .then(function (res) {
-        btn.disabled = false;
-        if (!res || !res.nickname) return;
-        const next = saveLocalOnly({ nickname: res.nickname, intake_summary: content });
-        hydrateDynamicMatterDOM(next);
-        showToast('Callsign locked: “' + res.nickname + '” (' + res.source + ')', 'ok');
-      })
-      .catch(function () {
-        btn.disabled = false;
-        showToast('Nickname service unreachable', 'hold');
-      });
-  });
+      body: { matter_id: activeMatterId(), content: content }
+    }).then(function (res) {
+      btn.disabled = false;
+      if (!res.ok || !res.data || !res.data.nickname) {
+        renderInlineAlert(stage00AlertSlot, {
+          id: 'stage00-nickname',
+          variant: 'error',
+          title: 'Auto-Nickname Failed',
+          status: res.status,
+          message: res.error || 'Ollama nickname service returned an invalid response.',
+          actions: [{ label: 'Retry', icon: 'refresh', variant: 'primary', onClick: submitStage00Nickname }]
+        });
+        return res;
+      }
+      clearInlineAlert(stage00AlertSlot, 'stage00-nickname');
+      const next = saveLocalOnly({ nickname: res.data.nickname, intake_summary: content });
+      hydrateDynamicMatterDOM(next);
+      showToast('Callsign locked: “' + res.data.nickname + '” (' + res.data.source + ')', 'ok');
+      return res;
+    });
+  }
+  btn.addEventListener('click', submitStage00Nickname);
 
   document.querySelectorAll('.intake-source-btn').forEach(function (srcBtn) {
     srcBtn.addEventListener('click', function () {

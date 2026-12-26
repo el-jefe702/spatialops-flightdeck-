@@ -25,6 +25,7 @@ function mountStage05RSIPanel() {
     '    </button>',
     '  </div>',
     '</header>',
+    '<div id="fd-rsi-alert-slot"></div>',
     '<div class="grid grid-cols-1 lg:grid-cols-2 gap-lg items-start">',
     '  <div class="flex flex-col gap-xs">',
     '    <span class="font-label text-label-sm text-on-surface-variant">6-AXIS FITNESS BREAKDOWN</span>',
@@ -153,34 +154,57 @@ function mountStage05RSIPanel() {
     }
   }
 
-  fetch('/api/rsi/status')
-    .then(function (r) { return r.ok ? r.json() : null; })
-    .then(renderRSI)
-    .catch(function (err) { console.warn("[flightdeck]", err); });
+  const rsiAlertSlot = document.getElementById('fd-rsi-alert-slot');
+
+  function loadRsiStatus() {
+    return fdApiFetch('/api/rsi/status').then(function (res) {
+      if (!res.ok || !res.data) {
+        renderInlineAlert(rsiAlertSlot, {
+          id: 'rsi-status',
+          variant: 'error',
+          title: 'Failed to Load RSI Status',
+          status: res.status,
+          message: res.error || 'Could not load /api/rsi/status.',
+          actions: [{ label: 'Retry', icon: 'refresh', variant: 'primary', onClick: loadRsiStatus }]
+        });
+        return res;
+      }
+      clearInlineAlert(rsiAlertSlot, 'rsi-status');
+      renderRSI(res.data);
+      return res;
+    });
+  }
+  loadRsiStatus();
 
   const runBtn = document.getElementById('rsi-run-btn');
   if (runBtn) {
-    runBtn.addEventListener('click', function () {
+    function runRsiCycle() {
       runBtn.disabled = true;
       showToast('Running Recursive Self-Improvement generation...', 'ok');
-      fetch('/api/rsi/run', {
+      return fdApiFetch('/api/rsi/run', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ matter_id: activeMatterId(), cycles: 3, max_mutations: 2 })
-      })
-        .then(function (r) { return r.ok ? r.json() : null; })
-        .then(function (res) {
-          runBtn.disabled = false;
-          if (!res) return;
-          renderRSI(res.rsi);
-          renderTriageStatusFromRemote(res.state);
-          showToast('RSI converged at Fitness ' + res.rsi.current_score + ' / 100 (Gen ' + res.rsi.generation + ')', 'ok');
-        })
-        .catch(function () {
-          runBtn.disabled = false;
-          showToast('RSI endpoint unreachable', 'hold');
-        });
-    });
+        body: { matter_id: activeMatterId(), cycles: 3, max_mutations: 2 }
+      }).then(function (res) {
+        runBtn.disabled = false;
+        if (!res.ok || !res.data || !res.data.rsi) {
+          renderInlineAlert(rsiAlertSlot, {
+            id: 'rsi-run',
+            variant: 'error',
+            title: 'RSI Cycle Failed',
+            status: res.status,
+            message: res.error || 'RSI endpoint returned an invalid response.',
+            actions: [{ label: 'Retry', icon: 'refresh', variant: 'primary', onClick: runRsiCycle }]
+          });
+          return res;
+        }
+        clearInlineAlert(rsiAlertSlot, 'rsi-run');
+        renderRSI(res.data.rsi);
+        renderTriageStatusFromRemote(res.data.state);
+        showToast('RSI converged at Fitness ' + res.data.rsi.current_score + ' / 100 (Gen ' + res.data.rsi.generation + ')', 'ok');
+        return res;
+      });
+    }
+    runBtn.addEventListener('click', runRsiCycle);
   }
 }
 
@@ -219,6 +243,7 @@ function mountStage03QuoteCalculator() {
         '<input id="fd-in-bom" type="number" step="1" min="0" class="px-sm py-1 rounded bg-surface-container border border-outline-variant text-on-surface tabular-nums focus:border-primary focus:outline-none">' +
       '</label>' +
     '</div>' +
+    '<div id="fd-calc-alert-slot"></div>' +
     '<div class="flex flex-wrap items-center justify-between gap-sm pt-xs border-t border-outline-variant font-mono text-mono-sm">' +
       '<span id="fd-courtesy-credit-readout" class="text-tertiary tabular-nums"></span>' +
       '<label class="inline-flex items-center gap-xs">' +
@@ -311,39 +336,46 @@ function mountStage03QuoteCalculator() {
   }
 
   const estBtn = document.getElementById('fd-ollama-estimate-btn');
+  const calcAlertSlot = document.getElementById('fd-calc-alert-slot');
   if (estBtn) {
-    estBtn.addEventListener('click', function () {
+    function runScopeEstimate() {
       const s = loadState();
       estBtn.disabled = true;
       showToast('Estimating hours & materials from brief via local Ollama…', 'ok');
-      fetch('/api/stage03m1/estimate', {
+      return fdApiFetch('/api/stage03m1/estimate', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+        body: {
           matter_id: activeMatterId(),
           entity: s.entity || 'SLCreations',
           pricing_tier: s.pricing_tier || 'PARTNER_25',
           content: s.intake_summary || s.nickname || ''
-        })
-      })
-        .then(function (r) { return r.ok ? r.json() : null; })
-        .then(function (res) {
-          estBtn.disabled = false;
-          if (!res) return;
-          const next = saveLocalOnly({
-            full_value_usd: res.full_value_usd,
-            overhead_floor_usd: res.overhead_floor_usd,
-            quote_usd: res.quote_usd,
-            quote_breakdown: JSON.stringify(res.inputs)
+        }
+      }).then(function (res) {
+        estBtn.disabled = false;
+        if (!res.ok || !res.data || res.data.full_value_usd == null) {
+          renderInlineAlert(calcAlertSlot, {
+            id: 'stage03m1-estimate',
+            variant: 'error',
+            title: 'Quote Estimate Failed',
+            status: res.status,
+            message: res.error || 'Estimator endpoint returned an invalid response.',
+            actions: [{ label: 'Retry', icon: 'refresh', variant: 'primary', onClick: runScopeEstimate }]
           });
-          refreshStage03PricingUI(next);
-          showToast('Estimated Full Value: ' + fmtUsd(res.full_value_usd, 2) + ' (' + res.source + ')', 'ok');
-        })
-        .catch(function () {
-          estBtn.disabled = false;
-          showToast('Estimator unreachable', 'hold');
+          return res;
+        }
+        clearInlineAlert(calcAlertSlot, 'stage03m1-estimate');
+        const next = saveLocalOnly({
+          full_value_usd: res.data.full_value_usd,
+          overhead_floor_usd: res.data.overhead_floor_usd,
+          quote_usd: res.data.quote_usd,
+          quote_breakdown: JSON.stringify(res.data.inputs)
         });
-    });
+        refreshStage03PricingUI(next);
+        showToast('Estimated Full Value: ' + fmtUsd(res.data.full_value_usd, 2) + ' (' + res.data.source + ')', 'ok');
+        return res;
+      });
+    }
+    estBtn.addEventListener('click', runScopeEstimate);
   }
 
   refreshStage03PricingUI(loadState());
@@ -404,6 +436,7 @@ function mountStage01DiscoveryWorkbench() {
         '</button>' +
       '</div>' +
     '</div>' +
+    '<div id="fd-s01-alert-slot"></div>' +
     '<div id="fd-discovery-list" class="flex flex-col gap-xs"></div>' +
     '<details id="fd-voice-prompt-details" class="rounded bg-surface-container border border-outline-variant p-sm">' +
       '<summary class="font-mono text-mono-sm text-tertiary cursor-pointer select-none">Live Voice Chat Prompt Snippet (click to expand)</summary>' +
@@ -497,35 +530,39 @@ function mountStage01DiscoveryWorkbench() {
     })
     .catch(function (err) { console.warn("[flightdeck]", err); });
 
-  document.getElementById('fd-s01-gen-btn').addEventListener('click', function () {
-    const btn = this;
-    btn.disabled = true;
+  const s01AlertSlot = document.getElementById('fd-s01-alert-slot');
+  const genBtn = document.getElementById('fd-s01-gen-btn');
+  function runStage01Discover() {
+    genBtn.disabled = true;
     showToast('Generating tailored discovery questions via local Ollama…', 'ok');
     const s = loadState();
-    fetch('/api/stage01/discover', {
+    return fdApiFetch('/api/stage01/discover', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ matter_id: activeMatterId(), brief: s.intake_summary || s.nickname || '' })
-    })
-      .then(function (r) { return r.ok ? r.json() : null; })
-      .then(function (res) {
-        btn.disabled = false;
-        if (!res || !res.questions) {
-          showToast('Discovery generation failed', 'hold');
-          return;
-        }
-        const payload = { questions: res.questions, voice_prompt: res.voice_prompt || '', notes: '' };
-        saveLocalOnly({ discovery_json: JSON.stringify(payload) });
-        renderDiscovery(payload);
-        const details = document.getElementById('fd-voice-prompt-details');
-        if (details) details.open = true;
-        showToast('Generated ' + res.questions.length + ' discovery specs (' + res.source + ')', 'ok');
-      })
-      .catch(function () {
-        btn.disabled = false;
-        showToast('Discovery endpoint unreachable', 'hold');
-      });
-  });
+      body: { matter_id: activeMatterId(), brief: s.intake_summary || s.nickname || '' }
+    }).then(function (res) {
+      genBtn.disabled = false;
+      if (!res.ok || !res.data || !res.data.questions) {
+        renderInlineAlert(s01AlertSlot, {
+          id: 'stage01-discover',
+          variant: 'error',
+          title: 'Discovery Generation Failed',
+          status: res.status,
+          message: res.error || 'Discovery endpoint did not return questions.',
+          actions: [{ label: 'Retry', icon: 'refresh', variant: 'primary', onClick: runStage01Discover }]
+        });
+        return res;
+      }
+      clearInlineAlert(s01AlertSlot, 'stage01-discover');
+      const payload = { questions: res.data.questions, voice_prompt: res.data.voice_prompt || '', notes: '' };
+      saveLocalOnly({ discovery_json: JSON.stringify(payload) });
+      renderDiscovery(payload);
+      const details = document.getElementById('fd-voice-prompt-details');
+      if (details) details.open = true;
+      showToast('Generated ' + res.data.questions.length + ' discovery specs (' + res.data.source + ')', 'ok');
+      return res;
+    });
+  }
+  genBtn.addEventListener('click', runStage01Discover);
 
   document.getElementById('fd-s01-copy-voice-btn').addEventListener('click', function () {
     const vBox = document.getElementById('fd-voice-prompt-box');
@@ -537,29 +574,39 @@ function mountStage01DiscoveryWorkbench() {
     copyTextWithToast(txt, 'Voice Chat Prompt');
   });
 
-  document.getElementById('fd-s01-lock-btn').addEventListener('click', function () {
+  const lockBtn = document.getElementById('fd-s01-lock-btn');
+  function runStage01LockSpecs() {
     const qs = collectDiscoveryQuestions();
     const vBox = document.getElementById('fd-voice-prompt-box');
     const vp = (vBox && !vBox.value.startsWith('Click "Generate')) ? vBox.value : '';
-    fetch('/api/stage01/lock_specs', {
+    lockBtn.disabled = true;
+    return fdApiFetch('/api/stage01/lock_specs', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ matter_id: activeMatterId(), questions: qs, voice_prompt: vp })
-    })
-      .then(function (r) { return r.ok ? r.json() : null; })
-      .then(function (res) {
-        if (!res) return;
-        saveLocalOnly({
-          discovery_json: JSON.stringify({ questions: qs, voice_prompt: vp, notes: '' }),
-          gates: { '01': 'SPECS_LOCKED' }
+      body: { matter_id: activeMatterId(), questions: qs, voice_prompt: vp }
+    }).then(function (res) {
+      lockBtn.disabled = false;
+      if (!res.ok || !res.data) {
+        renderInlineAlert(s01AlertSlot, {
+          id: 'stage01-lock-specs',
+          variant: 'error',
+          title: 'Failed to Lock Discovery Specs',
+          status: res.status,
+          message: res.error || 'Could not save and lock discovery specs.',
+          actions: [{ label: 'Retry', icon: 'refresh', variant: 'primary', onClick: runStage01LockSpecs }]
         });
-        markStage01FactsLocked();
-        showToast('Locked ' + qs.length + ' discovery specs into SQLite', 'ok');
-      })
-      .catch(function () {
-        showToast('Failed to lock specs', 'hold');
+        return res;
+      }
+      clearInlineAlert(s01AlertSlot, 'stage01-lock-specs');
+      saveLocalOnly({
+        discovery_json: JSON.stringify({ questions: qs, voice_prompt: vp, notes: '' }),
+        gates: { '01': 'SPECS_LOCKED' }
       });
-  });
+      markStage01FactsLocked();
+      showToast('Locked ' + qs.length + ' discovery specs into SQLite', 'ok');
+      return res;
+    });
+  }
+  lockBtn.addEventListener('click', runStage01LockSpecs);
 
   window.__fdCollectStage01Specs = function () {
     const qs = collectDiscoveryQuestions();
