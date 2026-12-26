@@ -5,7 +5,6 @@ import base64
 import io
 import json
 import sys
-import urllib.parse
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any, Dict, List
@@ -437,4 +436,3 @@ def test_rendered_whitelabel_onboarding_and_launchpad_have_zero_parent_brand_lea
             browser.close()
     finally:
         server.shutdown()
-

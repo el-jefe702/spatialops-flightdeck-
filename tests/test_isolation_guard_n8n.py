@@ -248,4 +248,3 @@ def test_guard_rejects_missing_or_invalid_tenant_id_for_fieldit(bad_tenant: Any)
     assert res["tenant_id"] is None
     assert res["tenant_id_valid"] is False
     assert res["tenant_vault_collection"] == "BLOCKED"
-
