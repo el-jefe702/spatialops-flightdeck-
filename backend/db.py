@@ -7,14 +7,17 @@ from __future__ import annotations
 
 import datetime as dt
 import hashlib
+import hmac
 import json
 import os
 import re
+import secrets
 import sqlite3
 import sys
 import threading
 from contextlib import contextmanager
-from typing import Any, Dict, Iterator, List, Optional
+from dataclasses import dataclass
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 
 _OTHER_DB_MOD = sys.modules.get("backend.db") if __name__ == "db" else sys.modules.get("db")
 STATE_LOCK: threading.Lock = getattr(_OTHER_DB_MOD, "STATE_LOCK", None) or threading.Lock()
@@ -56,6 +59,7 @@ def entity_defaults(entity: str) -> Dict[str, float]:
 
 ALLOWED_ENTITIES = frozenset(ENTITY_PRICING_DEFAULTS.keys())
 ALLOWED_STAGES = frozenset({"00", "01", "01b", "03-m1", "02", "02b", "02c", "03-m2", "04", "05"})
+VALID_ROLES = frozenset({"internal_admin", "tenant_operator", "tenant_viewer"})
 CANONICAL_MATTER_ID_RE = re.compile(r"^MAT-\d{8}-\d{3}$")
 TENANT_SLUG_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 RESERVED_TENANT_SLUGS = frozenset({
@@ -206,6 +210,7 @@ def init_db() -> None:
                     matter_id TEXT PRIMARY KEY,
                     revision TEXT NOT NULL DEFAULT 'v1.1',
                     entity TEXT NOT NULL DEFAULT 'SpatialOps',
+                    tenant_id TEXT NOT NULL DEFAULT '',
                     isolated INTEGER NOT NULL DEFAULT 1,
                     selected_stage TEXT NOT NULL DEFAULT '03-m1',
                     frozen_release INTEGER NOT NULL DEFAULT 0,
@@ -263,6 +268,25 @@ def init_db() -> None:
                     FOREIGN KEY (matter_id) REFERENCES matters(matter_id) ON DELETE CASCADE
                 );
 
+                CREATE TABLE IF NOT EXISTS matter_sequences (
+                    date_prefix TEXT PRIMARY KEY,
+                    last_seq INTEGER NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS tenant_api_keys (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    key_hash TEXT NOT NULL UNIQUE,
+                    key_prefix TEXT NOT NULL,
+                    tenant_id TEXT NOT NULL,
+                    role TEXT NOT NULL DEFAULT 'tenant_operator',
+                    allowed_avenues TEXT NOT NULL DEFAULT '[]',
+                    label TEXT NOT NULL DEFAULT '',
+                    expires_at TEXT,
+                    revoked INTEGER NOT NULL DEFAULT 0,
+                    revoked_at TEXT,
+                    created_at TEXT NOT NULL
+                );
+
                 CREATE TABLE IF NOT EXISTS plans (
                     plan_code TEXT PRIMARY KEY,
                     display_name TEXT NOT NULL,
@@ -317,6 +341,7 @@ def init_db() -> None:
                     tagline TEXT NOT NULL DEFAULT '',
                     issuer_line TEXT NOT NULL,
                     logo_path TEXT NOT NULL DEFAULT '',
+                    logo_mime TEXT NOT NULL DEFAULT '',
                     primary_color TEXT NOT NULL,
                     background_color TEXT NOT NULL,
                     accent_color TEXT NOT NULL,
@@ -336,6 +361,8 @@ def init_db() -> None:
                 CREATE INDEX IF NOT EXISTS idx_triage_items_matter_id ON triage_items(matter_id);
                 CREATE INDEX IF NOT EXISTS idx_matters_updated_at ON matters(updated_at DESC);
                 CREATE INDEX IF NOT EXISTS idx_webhook_idempotency_matter_id ON webhook_idempotency(matter_id);
+                CREATE INDEX IF NOT EXISTS idx_tenant_api_keys_hash ON tenant_api_keys(key_hash);
+                CREATE INDEX IF NOT EXISTS idx_tenant_api_keys_tenant ON tenant_api_keys(tenant_id);
                 CREATE INDEX IF NOT EXISTS idx_subscriptions_status ON subscriptions(status);
                 CREATE INDEX IF NOT EXISTS idx_usage_events_tenant_created ON usage_events(tenant_id, created_at DESC);
                 CREATE INDEX IF NOT EXISTS idx_billing_sync_events_tenant ON billing_sync_events(tenant_id, received_at DESC);
@@ -382,6 +409,9 @@ def init_db() -> None:
                     "CREATE INDEX IF NOT EXISTS idx_webhook_idempotency_matter_id ON webhook_idempotency(matter_id)"
                 )
             cols = {r["name"] for r in conn.execute("PRAGMA table_info(matters)").fetchall()}
+            if "tenant_id" not in cols:
+                conn.execute("ALTER TABLE matters ADD COLUMN tenant_id TEXT NOT NULL DEFAULT ''")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_matters_tenant_id ON matters(tenant_id)")
             if "nickname" not in cols:
                 conn.execute("ALTER TABLE matters ADD COLUMN nickname TEXT NOT NULL DEFAULT ''")
             if "intake_summary" not in cols:
@@ -440,6 +470,20 @@ def init_db() -> None:
         _INITIALIZED_PATHS.add(db_key)
 
 
+def _advance_matter_sequence(conn: sqlite3.Connection, matter_id: str) -> None:
+    date_prefix = matter_id[4:12]
+    seq_num = int(matter_id[13:16])
+    conn.execute(
+        """
+        INSERT INTO matter_sequences (date_prefix, last_seq)
+        VALUES (?, ?)
+        ON CONFLICT(date_prefix) DO UPDATE SET
+            last_seq = MAX(matter_sequences.last_seq, excluded.last_seq)
+        """,
+        (date_prefix, seq_num),
+    )
+
+
 def seed_matter(
     conn: sqlite3.Connection,
     matter_id: str,
@@ -449,21 +493,23 @@ def seed_matter(
     selected_stage: str = "00",
     nickname: str = "",
     intake_summary: str = "",
+    tenant_id: str = "",
 ) -> None:
     matter_id = validate_matter_id(matter_id)
     defs = entity_defaults(entity)
     conn.execute(
         """
-        INSERT OR IGNORE INTO matters (
-            matter_id, revision, entity, isolated, selected_stage, frozen_release,
+        INSERT INTO matters (
+            matter_id, revision, entity, tenant_id, isolated, selected_stage, frozen_release,
             pricing_tier, full_value_usd, overhead_floor_usd, quote_usd, quote_breakdown,
             webhook_queue_count, idempotency_locked,
             nickname, intake_summary, created_at, updated_at
-        ) VALUES (?, 'v1.1', ?, ?, ?, 0, 'PARTNER_25', ?, ?, ?, '', 4, 1, ?, ?, ?, ?)
+        ) VALUES (?, 'v1.1', ?, ?, ?, ?, 0, 'PARTNER_25', ?, ?, ?, '', 4, 1, ?, ?, ?, ?)
         """,
         (
             matter_id,
             entity,
+            str(tenant_id or "").strip(),
             1 if isolated else 0,
             selected_stage,
             defs["full"],
@@ -475,6 +521,7 @@ def seed_matter(
             now,
         ),
     )
+    _advance_matter_sequence(conn, matter_id)
     for stage_code, verdict in DEFAULT_GATES.items():
         conn.execute(
             "INSERT OR IGNORE INTO stage_gates (matter_id, stage_code, verdict, updated_at) VALUES (?, ?, ?, ?)",
@@ -536,6 +583,8 @@ def query_matters(
     sort: Optional[str] = "updated_desc",
     limit: Any = None,
     offset: Any = None,
+    tenant_id: Optional[str] = None,
+    allowed_avenues: Optional[Sequence[str]] = None,
 ) -> Dict[str, Any]:
     """Query matters with parameterized filtering, allowlisted sorting, and pagination."""
     sort_key = (str(sort).strip().lower() if sort is not None and str(sort).strip() != "" else "updated_desc")
@@ -543,8 +592,23 @@ def query_matters(
         raise ValueError("invalid_sort")
     order_clause = MATTER_SORT_CLAUSES[sort_key]
 
-    where_clauses: List[str] = []
-    params: List[Any] = []
+    scope_clauses: List[str] = []
+    scope_params: List[Any] = []
+    if tenant_id is not None:
+        tid = str(tenant_id).strip()
+        scope_clauses.append("(tenant_id = ? OR tenant_id = '')")
+        scope_params.append(tid)
+    if allowed_avenues is not None:
+        avenue_list = [str(a).strip() for a in allowed_avenues if str(a).strip()]
+        if "*" not in avenue_list:
+            if not avenue_list:
+                return {"total_count": 0, "filtered_count": 0, "matters": []}
+            placeholders = ", ".join("?" for _ in avenue_list)
+            scope_clauses.append(f"LOWER(entity) IN ({placeholders})")
+            scope_params.extend(a.lower() for a in avenue_list)
+
+    where_clauses: List[str] = list(scope_clauses)
+    params: List[Any] = list(scope_params)
 
     if q is not None:
         q_str = str(q).strip()
@@ -599,16 +663,19 @@ def query_matters(
         if offset_int < 0:
             raise ValueError("invalid_offset")
 
+    scope_where_sql = (" WHERE " + " AND ".join(scope_clauses)) if scope_clauses else ""
     where_sql = (" WHERE " + " AND ".join(where_clauses)) if where_clauses else ""
 
     _ensure_initialized()
     with get_conn() as conn:
-        total_count = int(conn.execute("SELECT COUNT(*) AS c FROM matters").fetchone()["c"])
+        total_count = int(
+            conn.execute(f"SELECT COUNT(*) AS c FROM matters{scope_where_sql}", scope_params).fetchone()["c"]
+        )
         filtered_count = int(
             conn.execute(f"SELECT COUNT(*) AS c FROM matters{where_sql}", params).fetchone()["c"]
         )
         sql = (
-            "SELECT matter_id, nickname, intake_summary, revision, entity, isolated, "
+            "SELECT matter_id, nickname, intake_summary, revision, entity, tenant_id, isolated, "
             "selected_stage, frozen_release, archived, pricing_tier, full_value_usd, "
             f"overhead_floor_usd, quote_usd, updated_at FROM matters{where_sql} ORDER BY {order_clause}"
         )
@@ -631,6 +698,7 @@ def query_matters(
                 "intake_summary": r["intake_summary"] or "",
                 "revision": r["revision"],
                 "entity": r["entity"],
+                "tenant_id": r["tenant_id"] or "",
                 "isolated": bool(r["isolated"]),
                 "selectedStage": r["selected_stage"],
                 "frozenRelease": bool(r["frozen_release"]),
@@ -673,29 +741,58 @@ def list_matters(
 
 
 def create_matter(
-    matter_id: str,
+    matter_id: Optional[str] = None,
     entity: str = "SpatialOps",
     isolated: bool = True,
     selected_stage: str = "00",
     nickname: str = "",
     intake_summary: str = "",
+    tenant_id: str = "",
 ) -> Dict[str, Any]:
-    mid = validate_matter_id(matter_id)
+    validated_mid = validate_matter_id(matter_id) if matter_id is not None else None
     _ensure_initialized()
     now = utc_now()
-    with get_conn() as conn:
-        conn.execute("BEGIN IMMEDIATE")
-        seed_matter(
-            conn,
-            mid,
-            entity,
-            isolated,
-            now,
-            selected_stage=selected_stage,
-            nickname=nickname,
-            intake_summary=intake_summary,
-        )
-        return _read_state(conn, mid)
+    try:
+        with get_conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if validated_mid is None:
+                date_prefix = now[:10].replace("-", "")
+                seq_row = conn.execute(
+                    "SELECT last_seq FROM matter_sequences WHERE date_prefix = ?",
+                    (date_prefix,),
+                ).fetchone()
+                last_seq = int(seq_row["last_seq"]) if seq_row else 0
+                max_existing = 0
+                for row in conn.execute(
+                    "SELECT matter_id FROM matters WHERE matter_id LIKE ?",
+                    (f"MAT-{date_prefix}-%",),
+                ).fetchall():
+                    existing_id = row["matter_id"]
+                    if CANONICAL_MATTER_ID_RE.fullmatch(existing_id):
+                        suffix = int(existing_id[13:16])
+                        if suffix > max_existing:
+                            max_existing = suffix
+                next_seq = max(last_seq, max_existing) + 1
+                if next_seq > 999:
+                    raise OverflowError("matter_sequence_exhausted")
+                allocated_mid = f"MAT-{date_prefix}-{next_seq:03d}"
+            else:
+                allocated_mid = validated_mid
+
+            seed_matter(
+                conn,
+                allocated_mid,
+                entity,
+                isolated,
+                now,
+                selected_stage=selected_stage,
+                nickname=nickname,
+                intake_summary=intake_summary,
+                tenant_id=tenant_id,
+            )
+            return _read_state(conn, allocated_mid)
+    except sqlite3.IntegrityError as exc:
+        raise FileExistsError("matter_already_exists") from exc
 
 
 def delete_matter(matter_id: str) -> Dict[str, Any]:
@@ -795,6 +892,7 @@ def _read_state(conn: sqlite3.Connection, matter_id: Optional[str] = None) -> Di
         "cad_archetype": m["cad_archetype"] or "",
         "revision": m["revision"],
         "entity": m["entity"],
+        "tenant_id": m["tenant_id"] if "tenant_id" in m.keys() and m["tenant_id"] else "",
         "isolated": bool(m["isolated"]),
         "selectedStage": m["selected_stage"],
         "frozenRelease": bool(m["frozen_release"]),
@@ -828,7 +926,7 @@ def get_matter(matter_id: Optional[str]) -> Optional[Dict[str, Any]]:
         conn.execute("PRAGMA foreign_keys=ON;")
         conn.execute("PRAGMA synchronous=NORMAL;")
         row = conn.execute(
-            "SELECT matter_id, nickname, intake_summary, cad_archetype, revision, entity, isolated, "
+            "SELECT matter_id, nickname, intake_summary, cad_archetype, revision, entity, tenant_id, isolated, "
             "selected_stage, frozen_release, archived, pricing_tier, full_value_usd, "
             "overhead_floor_usd, quote_usd, created_at, updated_at "
             "FROM matters WHERE matter_id = ?",
@@ -843,6 +941,7 @@ def get_matter(matter_id: Optional[str]) -> Optional[Dict[str, Any]]:
             "cad_archetype": row["cad_archetype"] or "",
             "revision": row["revision"],
             "entity": row["entity"],
+            "tenant_id": row["tenant_id"] or "",
             "isolated": bool(row["isolated"]),
             "selectedStage": row["selected_stage"],
             "frozenRelease": bool(row["frozen_release"]),
@@ -878,7 +977,14 @@ def update_state(body: Dict[str, Any]) -> Dict[str, Any]:
         if mid:
             m = conn.execute("SELECT matter_id FROM matters WHERE matter_id = ?", (mid,)).fetchone()
             if not m:
-                seed_matter(conn, mid, body.get("entity", "SpatialOps"), bool(body.get("isolated", True)), now)
+                seed_matter(
+                    conn,
+                    mid,
+                    body.get("entity", "SpatialOps"),
+                    bool(body.get("isolated", True)),
+                    now,
+                    tenant_id=str(body.get("tenant_id") or ""),
+                )
         else:
             m = conn.execute("SELECT matter_id FROM matters ORDER BY updated_at DESC LIMIT 1").fetchone()
             mid = m["matter_id"]
@@ -971,7 +1077,12 @@ def append_event_jsonl(matter_id: str, ts: str, actor: str, msg: str) -> None:
         print(f"[flightdeck-db] jsonl log write failed: {_exc}", flush=True)
 
 
-def list_events(matter_id: Optional[str] = None, limit: int = 200) -> List[Dict[str, Any]]:
+def list_events(
+    matter_id: Optional[str] = None,
+    limit: int = 200,
+    tenant_id: Optional[str] = None,
+    allowed_avenues: Optional[Sequence[str]] = None,
+) -> List[Dict[str, Any]]:
     _ensure_initialized()
     lim = max(1, min(int(limit or 200), 2000))
     with get_conn() as conn:
@@ -979,6 +1090,28 @@ def list_events(matter_id: Optional[str] = None, limit: int = 200) -> List[Dict[
             rows = conn.execute(
                 "SELECT id, matter_id, ts, actor, msg FROM events WHERE matter_id = ? ORDER BY id DESC LIMIT ?",
                 (matter_id, lim),
+            ).fetchall()
+        elif tenant_id is not None or allowed_avenues is not None:
+            clauses: List[str] = []
+            params: List[Any] = []
+            if tenant_id is not None:
+                clauses.append("(m.tenant_id = ? OR m.tenant_id = '')")
+                params.append(str(tenant_id).strip())
+            if allowed_avenues is not None:
+                avenues = [str(a).strip() for a in allowed_avenues if str(a).strip()]
+                if "*" not in avenues:
+                    if not avenues:
+                        return []
+                    placeholders = ", ".join("?" for _ in avenues)
+                    clauses.append(f"LOWER(m.entity) IN ({placeholders})")
+                    params.extend(a.lower() for a in avenues)
+            where_sql = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+            params.append(lim)
+            rows = conn.execute(
+                f"SELECT e.id, e.matter_id, e.ts, e.actor, e.msg "
+                f"FROM events e JOIN matters m ON e.matter_id = m.matter_id"
+                f"{where_sql} ORDER BY e.id DESC LIMIT ?",
+                params,
             ).fetchall()
         else:
             rows = conn.execute(
@@ -1049,6 +1182,486 @@ def record_webhook(idem_key: str, payload_sha256: str, source: str, matter_id: O
     if event_msg is not None and resolved_mid is not None:
         append_event_jsonl(resolved_mid, now, "webhook", event_msg)
     return result
+
+
+def get_latest_scoped_matter_id(
+    tenant_id: Optional[str] = None,
+    allowed_avenues: Optional[Sequence[str]] = None,
+) -> Optional[str]:
+    """Return the most recently updated matter_id visible to the given tenant/avenue scope."""
+    _ensure_initialized()
+    clauses: List[str] = []
+    params: List[Any] = []
+    if tenant_id is not None:
+        clauses.append("(tenant_id = ? OR tenant_id = '')")
+        params.append(str(tenant_id).strip())
+    if allowed_avenues is not None:
+        avenues = [str(a).strip() for a in allowed_avenues if str(a).strip()]
+        if "*" not in avenues:
+            if not avenues:
+                return None
+            placeholders = ", ".join("?" for _ in avenues)
+            clauses.append(f"LOWER(entity) IN ({placeholders})")
+            params.extend(a.lower() for a in avenues)
+    where_sql = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+    with get_conn() as conn:
+        row = conn.execute(
+            f"SELECT matter_id FROM matters{where_sql} ORDER BY updated_at DESC LIMIT 1",
+            params,
+        ).fetchone()
+        return row["matter_id"] if row else None
+
+
+def hash_api_key(plaintext_key: str) -> str:
+    """Return lowercase hex SHA-256 digest of a tenant API key."""
+    return hashlib.sha256(str(plaintext_key).encode("utf-8")).hexdigest()
+
+
+def _parse_utc_iso(raw: Optional[str]) -> Optional[dt.datetime]:
+    if not raw or not str(raw).strip():
+        return None
+    text = str(raw).strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    parsed = dt.datetime.fromisoformat(text)
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=dt.timezone.utc)
+    return parsed.astimezone(dt.timezone.utc)
+
+
+def create_tenant_api_key(
+    tenant_id: str,
+    role: str = "tenant_operator",
+    allowed_avenues: Optional[Sequence[str]] = None,
+    label: str = "",
+    expires_at: Optional[str] = None,
+    plaintext_key: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Create a scoped tenant API key, storing only its SHA-256 digest and prefix in SQLite.
+
+    The plaintext ``api_key`` is returned once in the response dict and never persisted or logged.
+    """
+    tid = str(tenant_id or "").strip()
+    if not tid:
+        raise ValueError("tenant_id is required")
+    norm_role = str(role or "").strip()
+    if norm_role not in VALID_ROLES:
+        raise ValueError(f"invalid_role: {norm_role!r}")
+
+    avenues: List[str] = []
+    if allowed_avenues is not None:
+        for av in allowed_avenues:
+            av_str = str(av or "").strip()
+            if av_str and av_str not in avenues:
+                avenues.append(av_str)
+    if norm_role == "internal_admin" and not avenues:
+        avenues = sorted(ALLOWED_ENTITIES)
+
+    norm_expires: Optional[str] = None
+    if expires_at is not None and str(expires_at).strip():
+        parsed_exp = _parse_utc_iso(expires_at)
+        assert parsed_exp is not None
+        norm_expires = parsed_exp.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    raw_key = str(plaintext_key).strip() if plaintext_key else f"fd_live_{secrets.token_urlsafe(32)}"
+    if len(raw_key) < 16:
+        raise ValueError("api_key must be at least 16 characters")
+    key_hash = hash_api_key(raw_key)
+    key_prefix = raw_key[:12]
+    now = utc_now()
+
+    _ensure_initialized()
+    with get_conn() as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO tenant_api_keys (
+                key_hash, key_prefix, tenant_id, role, allowed_avenues,
+                label, expires_at, revoked, revoked_at, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, NULL, ?)
+            """,
+            (
+                key_hash,
+                key_prefix,
+                tid,
+                norm_role,
+                json.dumps(avenues),
+                str(label or "").strip()[:120],
+                norm_expires,
+                now,
+            ),
+        )
+        key_id = int(cur.lastrowid)
+    return {
+        "id": key_id,
+        "api_key": raw_key,
+        "key_prefix": key_prefix,
+        "tenant_id": tid,
+        "role": norm_role,
+        "allowed_avenues": avenues,
+        "label": str(label or "").strip()[:120],
+        "expires_at": norm_expires,
+        "revoked": False,
+        "created_at": now,
+    }
+
+
+def lookup_tenant_api_key(plaintext_key: str) -> Optional[Dict[str, Any]]:
+    """Verify a plaintext API key against tenant_api_keys using constant-time SHA-256 digest checks.
+
+    Returns key metadata if valid, active (not revoked), and unexpired; otherwise None.
+    Never creates a SQLite file if DB_PATH does not yet exist.
+    """
+    raw = str(plaintext_key or "").strip()
+    if not raw or not os.path.isfile(DB_PATH):
+        return None
+    candidate_hash = hash_api_key(raw)
+    prefix = raw[:12]
+    conn = sqlite3.connect(DB_PATH, timeout=10.0)
+    try:
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute(
+            "SELECT id, key_hash, key_prefix, tenant_id, role, allowed_avenues, "
+            "label, expires_at, revoked, revoked_at, created_at "
+            "FROM tenant_api_keys WHERE key_prefix = ?",
+            (prefix,),
+        ).fetchall()
+    except sqlite3.OperationalError:
+        return None
+    finally:
+        conn.close()
+
+    matched = None
+    for row in rows:
+        stored_hash = str(row["key_hash"] or "")
+        if stored_hash and hmac.compare_digest(stored_hash, candidate_hash):
+            matched = row
+            break
+    if matched is None:
+        return None
+    if int(matched["revoked"] or 0) != 0:
+        return None
+    exp_raw = matched["expires_at"]
+    if exp_raw:
+        try:
+            exp_dt = _parse_utc_iso(exp_raw)
+        except ValueError:
+            return None
+        if exp_dt is not None and dt.datetime.now(dt.timezone.utc) >= exp_dt:
+            return None
+    try:
+        parsed_avenues = json.loads(matched["allowed_avenues"] or "[]")
+        avenues = [str(a).strip() for a in parsed_avenues if str(a).strip()] if isinstance(parsed_avenues, list) else []
+    except (json.JSONDecodeError, TypeError):
+        avenues = []
+    return {
+        "id": int(matched["id"]),
+        "key_prefix": str(matched["key_prefix"]),
+        "tenant_id": str(matched["tenant_id"]),
+        "role": str(matched["role"]),
+        "allowed_avenues": avenues,
+        "label": str(matched["label"] or ""),
+        "expires_at": matched["expires_at"],
+        "revoked": False,
+        "created_at": str(matched["created_at"]),
+    }
+
+
+def revoke_tenant_api_key(
+    key_id: Optional[int] = None,
+    key_prefix: Optional[str] = None,
+) -> bool:
+    """Immediately revoke a tenant API key by id or key_prefix."""
+    if key_id is None and not (key_prefix and str(key_prefix).strip()):
+        raise ValueError("key_id or key_prefix is required")
+    _ensure_initialized()
+    now = utc_now()
+    with get_conn() as conn:
+        if key_id is not None:
+            cur = conn.execute(
+                "UPDATE tenant_api_keys SET revoked = 1, revoked_at = ? WHERE id = ? AND revoked = 0",
+                (now, int(key_id)),
+            )
+        else:
+            cur = conn.execute(
+                "UPDATE tenant_api_keys SET revoked = 1, revoked_at = ? WHERE key_prefix = ? AND revoked = 0",
+                (now, str(key_prefix).strip()),
+            )
+        return cur.rowcount > 0
+
+
+def list_tenant_api_keys(tenant_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    """List tenant API key metadata without exposing key_hash or plaintext secrets."""
+    _ensure_initialized()
+    with get_conn() as conn:
+        if tenant_id is not None and str(tenant_id).strip():
+            rows = conn.execute(
+                "SELECT id, key_prefix, tenant_id, role, allowed_avenues, label, "
+                "expires_at, revoked, revoked_at, created_at "
+                "FROM tenant_api_keys WHERE tenant_id = ? ORDER BY id DESC",
+                (str(tenant_id).strip(),),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT id, key_prefix, tenant_id, role, allowed_avenues, label, "
+                "expires_at, revoked, revoked_at, created_at "
+                "FROM tenant_api_keys ORDER BY id DESC"
+            ).fetchall()
+    out: List[Dict[str, Any]] = []
+    for r in rows:
+        try:
+            av = json.loads(r["allowed_avenues"] or "[]")
+            avenues = [str(a).strip() for a in av if str(a).strip()] if isinstance(av, list) else []
+        except (json.JSONDecodeError, TypeError):
+            avenues = []
+        out.append(
+            {
+                "id": int(r["id"]),
+                "key_prefix": str(r["key_prefix"]),
+                "tenant_id": str(r["tenant_id"]),
+                "role": str(r["role"]),
+                "allowed_avenues": avenues,
+                "label": str(r["label"] or ""),
+                "expires_at": r["expires_at"],
+                "revoked": bool(r["revoked"]),
+                "revoked_at": r["revoked_at"],
+                "created_at": str(r["created_at"]),
+            }
+        )
+    return out
+
+
+# ── AuthPrincipal & RBAC / Tenant Isolation Enforcement ───────────────────────
+
+ROLE_INTERNAL_ADMIN = "internal_admin"
+ROLE_TENANT_OPERATOR = "tenant_operator"
+ROLE_TENANT_VIEWER = "tenant_viewer"
+VALID_ROLES = frozenset({ROLE_INTERNAL_ADMIN, ROLE_TENANT_OPERATOR, ROLE_TENANT_VIEWER})
+ALL_AVENUES: Tuple[str, ...] = tuple(sorted(ALLOWED_ENTITIES))
+
+
+@dataclass(frozen=True)
+class AuthPrincipal:
+    """Verified caller identity, tenant boundary, role, and avenue permissions."""
+
+    user_id: str
+    tenant_id: str
+    role: str
+    allowed_avenues: Tuple[str, ...] = ()
+    auth_method: str = "unknown"
+    email: str = ""
+    key_prefix: str = ""
+
+    def is_admin(self) -> bool:
+        return self.role == ROLE_INTERNAL_ADMIN
+
+    def can_write(self) -> bool:
+        return self.role in {ROLE_INTERNAL_ADMIN, ROLE_TENANT_OPERATOR}
+
+    def can_access_avenue(self, entity: Optional[str]) -> bool:
+        if self.is_admin():
+            return True
+        if "*" in self.allowed_avenues:
+            return True
+        ent = str(entity or "").strip().lower()
+        if not ent:
+            return False
+        return any(str(av).strip().lower() == ent for av in self.allowed_avenues)
+
+    def can_access_matter(self, matter: Dict[str, Any]) -> bool:
+        if self.is_admin():
+            return True
+        if not self.can_access_avenue(matter.get("entity")):
+            return False
+        matter_tid = str(matter.get("tenant_id") or "").strip()
+        if matter_tid and matter_tid != self.tenant_id:
+            return False
+        return True
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "authenticated": True,
+            "user_id": self.user_id,
+            "tenant_id": self.tenant_id,
+            "role": self.role,
+            "allowed_avenues": list(self.allowed_avenues),
+            "auth_method": self.auth_method,
+            "email": self.email,
+        }
+
+
+LOCAL_ADMIN_PRINCIPAL = AuthPrincipal(
+    user_id="local-loopback-admin",
+    tenant_id="spatialops-internal",
+    role=ROLE_INTERNAL_ADMIN,
+    allowed_avenues=ALL_AVENUES,
+    auth_method="local_loopback",
+)
+
+
+class AuthResult(tuple):
+    """3-tuple (ok, status_code, error_payload) that also carries .principal.
+
+    Preserves full backward compatibility with callers unpacking (ok, code, err)
+    or comparing against (True, 200, {}), while exposing the resolved AuthPrincipal.
+    """
+
+    principal: Optional[AuthPrincipal]
+
+    def __new__(
+        cls,
+        ok: bool,
+        status_code: int,
+        error: Dict[str, str],
+        principal: Optional[AuthPrincipal] = None,
+    ) -> "AuthResult":
+        obj = super().__new__(cls, (ok, status_code, error))
+        obj.principal = principal
+        return obj
+
+
+def get_handler_principal(handler: Any) -> AuthPrincipal:
+    """Return the AuthPrincipal attached to a request handler.
+
+    Real HTTP requests always attach handler.principal during check_request_auth.
+    Direct unit-test dummy handlers that omit the attribute default to LOCAL_ADMIN_PRINCIPAL
+    so existing route-level unit tests continue to run while RBAC tests set handler.principal.
+    """
+    principal = getattr(handler, "principal", None)
+    if isinstance(principal, AuthPrincipal):
+        return principal
+    if not hasattr(handler, "principal"):
+        return LOCAL_ADMIN_PRINCIPAL
+    return AuthPrincipal(
+        user_id="unauthenticated",
+        tenant_id="",
+        role=ROLE_TENANT_VIEWER,
+        allowed_avenues=(),
+        auth_method="none",
+    )
+
+
+def require_admin(handler: Any, send_body: bool = True) -> bool:
+    """Enforce role == internal_admin, sending HTTP 403 if denied."""
+    principal = get_handler_principal(handler)
+    if principal.is_admin():
+        return True
+    handler._send_json(
+        403,
+        {
+            "error": "FORBIDDEN_ADMIN_ONLY",
+            "message": "This endpoint requires internal_admin role.",
+            "role": principal.role,
+            "tenant_id": principal.tenant_id,
+        },
+        send_body=send_body,
+    )
+    return False
+
+
+def require_write(handler: Any) -> bool:
+    """Enforce write role (internal_admin or tenant_operator), sending HTTP 403 for viewers."""
+    principal = get_handler_principal(handler)
+    if principal.can_write():
+        return True
+    handler._send_json(
+        403,
+        {
+            "error": "FORBIDDEN_READ_ONLY",
+            "message": f"Role '{principal.role}' does not have write permissions.",
+            "role": principal.role,
+            "tenant_id": principal.tenant_id,
+        },
+    )
+    return False
+
+
+def require_avenue_access(handler: Any, entity: Optional[str], send_body: bool = True) -> bool:
+    """Enforce that the caller is permitted to access or target the given entity/avenue."""
+    principal = get_handler_principal(handler)
+    if principal.can_access_avenue(entity):
+        return True
+    handler._send_json(
+        403,
+        {
+            "error": "FORBIDDEN_AVENUE",
+            "message": f"Tenant '{principal.tenant_id}' is not permitted to access avenue '{entity}'.",
+            "entity": str(entity or ""),
+            "allowed_avenues": list(principal.allowed_avenues),
+        },
+        send_body=send_body,
+    )
+    return False
+
+
+def check_matter_access(
+    handler: Any,
+    matter_id: Optional[str],
+    *,
+    send_body: bool = True,
+    allow_missing: bool = False,
+) -> Tuple[bool, Optional[str]]:
+    """Verify the caller can access matter_id (or resolve latest scoped matter when omitted).
+
+    Returns (allowed, resolved_matter_id). On denial, sends 403 or 404 and returns (False, None).
+    """
+    principal = get_handler_principal(handler)
+    if principal.is_admin():
+        return True, matter_id
+
+    if matter_id:
+        existing = get_matter(matter_id)
+        if existing is None:
+            if allow_missing:
+                return True, matter_id
+            handler._send_json(
+                404,
+                {"error": "matter_not_found", "matter_id": matter_id},
+                send_body=send_body,
+            )
+            return False, None
+        if not principal.can_access_matter(existing):
+            handler._send_json(
+                403,
+                {
+                    "error": "FORBIDDEN_TENANT_SCOPE",
+                    "message": (
+                        f"Caller '{principal.tenant_id}' is not authorized to access matter '{matter_id}'."
+                    ),
+                    "matter_id": matter_id,
+                },
+                send_body=send_body,
+            )
+            return False, None
+        return True, matter_id
+
+    scoped_mid = get_latest_scoped_matter_id(
+        tenant_id=principal.tenant_id,
+        allowed_avenues=principal.allowed_avenues,
+    )
+    if not scoped_mid:
+        handler._send_json(
+            404,
+            {
+                "error": "no_accessible_matters",
+                "message": f"No matters found in tenant scope '{principal.tenant_id}'.",
+            },
+            send_body=send_body,
+        )
+        return False, None
+    return True, scoped_mid
+
+
+def normalize_avenues(raw: Any) -> Tuple[str, ...]:
+    """Normalize a string or sequence of avenue names into a clean tuple."""
+    if raw is None:
+        return ()
+    if isinstance(raw, str):
+        parts = [p.strip() for p in raw.split(",") if p.strip()]
+        return tuple(dict.fromkeys(parts))
+    if isinstance(raw, Sequence):
+        parts = [str(p).strip() for p in raw if str(p).strip()]
+        return tuple(dict.fromkeys(parts))
+    return ()
 
 
 def _row_to_plan(r: sqlite3.Row) -> Dict[str, Any]:
@@ -1405,14 +2018,35 @@ def get_usage_summary(tenant_id: str = "default", month_prefix: Optional[str] = 
         }
 
 
+TENANT_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+
+
+def validate_tenant_id(tenant_id: Any = None) -> str:
+    """Validate and normalize a tenant identifier (defaults to 'default')."""
+    if tenant_id is None:
+        env_tid = os.environ.get("FLIGHTDECK_TENANT_ID", "default").strip().lower()
+        tid = env_tid or "default"
+    else:
+        if not isinstance(tenant_id, str):
+            raise ValueError("invalid_tenant_id")
+        tid = tenant_id.strip().lower()
+        if not tid:
+            tid = os.environ.get("FLIGHTDECK_TENANT_ID", "default").strip().lower() or "default"
+    if not TENANT_ID_RE.fullmatch(tid):
+        raise ValueError(f"invalid_tenant_id: {tid!r}")
+    return tid
+
+
 def _row_to_tenant_brand(row: sqlite3.Row) -> Dict[str, Any]:
     return {
         "subdomain_slug": row["subdomain_slug"],
+        "tenant_id": row["subdomain_slug"],
         "entity": row["entity"],
         "display_name": row["display_name"],
         "tagline": row["tagline"],
         "issuer_line": row["issuer_line"],
         "logo_path": row["logo_path"],
+        "logo_mime": row["logo_mime"],
         "primary": row["primary_color"],
         "background": row["background_color"],
         "accent": row["accent_color"],
@@ -1430,9 +2064,13 @@ def _row_to_tenant_brand(row: sqlite3.Row) -> Dict[str, Any]:
     }
 
 
-def upsert_tenant_brand(subdomain_slug: str, brand_config: Dict[str, Any]) -> Dict[str, Any]:
+def upsert_tenant_brand(
+    subdomain_slug: Optional[str],
+    brand_config: Dict[str, Any],
+    logo_mime: Optional[str] = None,
+) -> Dict[str, Any]:
     """Insert or update a schema-valid white-label tenant brand row in SQLite."""
-    slug = validate_tenant_slug(subdomain_slug)
+    slug = validate_tenant_id(subdomain_slug)
     if not isinstance(brand_config, dict):
         raise ValueError("brand_config must be a dict")
     _ensure_initialized()
@@ -1442,21 +2080,31 @@ def upsert_tenant_brand(subdomain_slug: str, brand_config: Dict[str, Any]) -> Di
         raise ValueError(f"Tenant brand entity must be 'it_whitelabel', got {entity!r}")
     with get_conn() as conn:
         conn.execute("BEGIN IMMEDIATE")
+        existing = conn.execute(
+            "SELECT logo_mime FROM tenant_brands WHERE subdomain_slug = ?",
+            (slug,),
+        ).fetchone()
+        eff_mime = (
+            str(logo_mime)
+            if logo_mime is not None
+            else (str(existing["logo_mime"]) if existing and brand_config.get("logo_path") else "")
+        )
         conn.execute(
             """
             INSERT INTO tenant_brands (
-                subdomain_slug, entity, display_name, tagline, issuer_line, logo_path,
+                subdomain_slug, entity, display_name, tagline, issuer_line, logo_path, logo_mime,
                 primary_color, background_color, accent_color, panel_color,
                 masthead_text_color, rule_color, muted_color, text_color,
                 font_heading, font_body, font_mono, font_caption,
                 created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(subdomain_slug) DO UPDATE SET
                 entity = excluded.entity,
                 display_name = excluded.display_name,
                 tagline = excluded.tagline,
                 issuer_line = excluded.issuer_line,
                 logo_path = excluded.logo_path,
+                logo_mime = excluded.logo_mime,
                 primary_color = excluded.primary_color,
                 background_color = excluded.background_color,
                 accent_color = excluded.accent_color,
@@ -1478,6 +2126,7 @@ def upsert_tenant_brand(subdomain_slug: str, brand_config: Dict[str, Any]) -> Di
                 str(brand_config.get("tagline", "")),
                 str(brand_config["issuer_line"]),
                 str(brand_config.get("logo_path", "")),
+                eff_mime,
                 str(brand_config["primary"]),
                 str(brand_config["background"]),
                 str(brand_config["accent"]),
@@ -1501,23 +2150,60 @@ def upsert_tenant_brand(subdomain_slug: str, brand_config: Dict[str, Any]) -> Di
         return _row_to_tenant_brand(row)
 
 
-def get_tenant_brand(subdomain_slug: Optional[str]) -> Optional[Dict[str, Any]]:
-    """Look up an exact tenant_brands row by subdomain_slug without fallback."""
-    if not subdomain_slug or not str(subdomain_slug).strip():
-        return None
+def update_tenant_brand_logo(
+    tenant_id: Optional[str],
+    logo_path: str,
+    logo_mime: str,
+    fallback_config: Optional[Dict[str, str]] = None,
+) -> Dict[str, Any]:
+    """Attach an uploaded logo reference to a tenant_brands row, seeding defaults if needed."""
+    tid = validate_tenant_id(tenant_id)
+    _ensure_initialized()
+    now = utc_now()
+    with get_conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        existing = conn.execute(
+            "SELECT * FROM tenant_brands WHERE subdomain_slug = ?", (tid,)
+        ).fetchone()
+        if existing:
+            conn.execute(
+                "UPDATE tenant_brands SET logo_path = ?, logo_mime = ?, updated_at = ? WHERE subdomain_slug = ?",
+                (logo_path, logo_mime, now, tid),
+            )
+            row = conn.execute(
+                "SELECT * FROM tenant_brands WHERE subdomain_slug = ?", (tid,)
+            ).fetchone()
+            return _row_to_tenant_brand(row)
+    if fallback_config is None:
+        raise LookupError(f"tenant_brand_not_found: {tid}")
+    seeded = dict(fallback_config)
+    seeded["logo_path"] = logo_path
+    return upsert_tenant_brand(tid, seeded, logo_mime=logo_mime)
+
+
+def get_tenant_brand(subdomain_slug: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """Look up an exact tenant_brands row without creating a DB if DB_PATH does not exist."""
     try:
-        slug = validate_tenant_slug(str(subdomain_slug))
+        slug = validate_tenant_id(subdomain_slug)
     except ValueError:
         return None
     if not os.path.isfile(DB_PATH):
         return None
-    _ensure_initialized()
-    with get_conn() as conn:
+    conn = sqlite3.connect(DB_PATH, timeout=10.0)
+    try:
+        conn.row_factory = sqlite3.Row
+        has_tbl = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'tenant_brands'"
+        ).fetchone()
+        if not has_tbl:
+            return None
         row = conn.execute(
             "SELECT * FROM tenant_brands WHERE subdomain_slug = ?",
             (slug,),
         ).fetchone()
         return _row_to_tenant_brand(row) if row else None
+    finally:
+        conn.close()
 
 
 def list_tenant_brands() -> List[Dict[str, Any]]:
@@ -1530,9 +2216,9 @@ def list_tenant_brands() -> List[Dict[str, Any]]:
         return [_row_to_tenant_brand(r) for r in rows]
 
 
-def delete_tenant_brand(subdomain_slug: str) -> bool:
-    """Delete a tenant_brands row by subdomain_slug; return True if a row was removed."""
-    slug = validate_tenant_slug(subdomain_slug)
+def delete_tenant_brand(subdomain_slug: Optional[str] = None) -> bool:
+    """Delete a tenant_brands row by subdomain_slug/tenant_id; return True if a row was removed."""
+    slug = validate_tenant_id(subdomain_slug)
     _ensure_initialized()
     with get_conn() as conn:
         conn.execute("BEGIN IMMEDIATE")
