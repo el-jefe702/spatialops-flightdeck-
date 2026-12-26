@@ -315,6 +315,7 @@ def test_stage04_commit_blocks_whitelabel_and_opt_out_indexing(
     for entity in ("FieldIT", "FieldIT-WhiteLabel"):
         mid = f"MAT-20261225-{101 if entity == 'FieldIT' else 102}"
         db.create_matter(mid, entity=entity, isolated=False, intake_summary="White-label field rack notes")
+        db.update_state({"matter_id": mid, "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS"}})
         h = _DummyHandler()
         routes_stage02c_04.handle_post_stage02c_04(h, "/api/stage04/commit", {"matter_id": mid})
         assert h.status_code == 200
@@ -327,6 +328,7 @@ def test_stage04_commit_blocks_whitelabel_and_opt_out_indexing(
     # Case 2: non-isolated SpatialOps matter with qdrant_768d_indexing=False must be blocked fail-closed
     mid_opt = "MAT-20261225-103"
     db.create_matter(mid_opt, entity="SpatialOps", isolated=False, intake_summary="Opt-out indexing matter")
+    db.update_state({"matter_id": mid_opt, "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS"}})
     h_opt = _DummyHandler()
     routes_stage02c_04.handle_post_stage02c_04(
         h_opt,
@@ -368,6 +370,7 @@ def test_stage04_commit_propagates_client_name_and_denylist_to_push_two_tier(
         isolated=False,
         intake_summary="Helios Robotics commissioned Project Orion bracket with kerf 0.15mm.",
     )
+    db.update_state({"matter_id": mid, "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS"}})
 
     puts: list[tuple[str, list[dict[str, Any]]]] = []
     monkeypatch.setattr(

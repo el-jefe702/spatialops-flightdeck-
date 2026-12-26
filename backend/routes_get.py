@@ -20,6 +20,7 @@ import db
 import integrations
 import ollama_helpers
 import recursive_self_improve as rsi
+import stage_guards
 from doc_helpers import (
     safe_slug, safe_slug_filename, matter_dir, list_matter_files,
     typst_escape, typst_str, _inline_md_to_typst, md_to_typst,
@@ -260,11 +261,17 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         import zipfile
         with STATE_LOCK:
             state = db.get_state(matter_id)
-        try:
-            mid = validate_matter_id(state["matter_id"])
-        except ValueError:
-            self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))}, send_body=send_body)
-            return
+            try:
+                mid = validate_matter_id(state["matter_id"])
+            except ValueError:
+                self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))}, send_body=send_body)
+                return
+            ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
+                "GET /api/stage05/bundle", state, matter_id=mid
+            )
+            if not ok_guard:
+                self._send_json(guard_code, guard_err, send_body=send_body)
+                return
         slug = mid
         rev = str(state.get("revision") or "v1.1")
         buf = io.BytesIO()

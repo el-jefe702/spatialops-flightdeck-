@@ -146,7 +146,12 @@ def test_compile_and_invoice_reject_unknown_entity_and_whitelabel_override_422(
 
     # Case 1: Unknown entity in matter state -> HTTP 422, no PDF/TYP written
     st_unknown = db.update_state(
-        {"entity": "Unknown-Avenue-Typo", "nickname": "Bad Entity", "intake_summary": "Test"}
+        {
+            "entity": "Unknown-Avenue-Typo",
+            "nickname": "Bad Entity",
+            "intake_summary": "Test",
+            "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS"},
+        }
     )
     h1 = _DummyHandler(route)
     routes_stage02c_04.handle_post_stage02c_04(h1, route, {"matter_id": st_unknown["matter_id"]})
@@ -158,7 +163,12 @@ def test_compile_and_invoice_reject_unknown_entity_and_whitelabel_override_422(
     # Case 2: FieldIT / FieldIT-WhiteLabel / IT Field Services with brand_override=SpatialOps -> HTTP 422, no PDF/TYP
     for wl_entity in ("FieldIT", "FieldIT-WhiteLabel", "IT Field Services"):
         st_wl = db.update_state(
-            {"entity": wl_entity, "nickname": "Rack Dispatch", "intake_summary": "White-label dispatch"}
+            {
+                "entity": wl_entity,
+                "nickname": "Rack Dispatch",
+                "intake_summary": "White-label dispatch",
+                "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS"},
+            }
         )
         h2 = _DummyHandler(route)
         routes_stage02c_04.handle_post_stage02c_04(
@@ -173,7 +183,12 @@ def test_compile_and_invoice_reject_unknown_entity_and_whitelabel_override_422(
 
     # Case 3: Passing entity="FieldIT" and brand_override="SpatialOps" in request body -> HTTP 422
     st_sp = db.update_state(
-        {"entity": "SpatialOps", "nickname": "Base Matter", "intake_summary": "Test"}
+        {
+            "entity": "SpatialOps",
+            "nickname": "Base Matter",
+            "intake_summary": "Test",
+            "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS"},
+        }
     )
     h3 = _DummyHandler(route)
     routes_stage02c_04.handle_post_stage02c_04(

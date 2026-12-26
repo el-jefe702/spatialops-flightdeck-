@@ -246,6 +246,7 @@ def test_stage02_save_enforces_extension_allowlist(monkeypatch: pytest.MonkeyPat
     db.init_db()
     state = db.get_state()
     mid = state["matter_id"]
+    db.update_state({"matter_id": mid, "gates": {"03-m1": "APPROVED"}})
 
     # Disallowed extensions must return 400
     for bad_name in ("evil.html", "payload.js", "shell.sh", "script.py", "noext", "bad.exe"):
@@ -274,6 +275,7 @@ def test_stage02_file_serves_svg_with_csp_sandbox_and_nosniff(
     db.init_db()
     state = db.get_state()
     mid = state["matter_id"]
+    db.update_state({"matter_id": mid, "gates": {"03-m1": "APPROVED"}})
 
     h_save = _DummyHandler("/api/stage02/save")
     routes_stage02.handle_post_stage02(
@@ -347,6 +349,7 @@ def test_stage04_commit_isolated_matter_makes_zero_gemini_or_qdrant_calls(
             "entity": "SpatialOps",
             "isolated": True,
             "intake_summary": "Top secret client prototype under strict NDA",
+            "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS"},
         }
     )
     mid = state["matter_id"]
@@ -411,7 +414,12 @@ def test_stage02_svg_uses_per_avenue_branding(monkeypatch: pytest.MonkeyPatch, t
 
     # FieldIT -> it_whitelabel branding (no SpatialOps colors or marks)
     st_fit = db.update_state(
-        {"entity": "FieldIT", "nickname": "Rack Switch", "intake_summary": "Rack mount plate"}
+        {
+            "entity": "FieldIT",
+            "nickname": "Rack Switch",
+            "intake_summary": "Rack mount plate",
+            "gates": {"03-m1": "APPROVED"},
+        }
     )
     h = _DummyHandler("/api/stage02/generate")
     routes_stage02.handle_post_stage02(h, "/api/stage02/generate", {"matter_id": st_fit["matter_id"], "kind": "cad"})
@@ -429,7 +437,12 @@ def test_stage02_svg_uses_per_avenue_branding(monkeypatch: pytest.MonkeyPatch, t
 
     # SLCreations -> gold/obsidian branding
     st_slc = db.update_state(
-        {"entity": "SLCreations", "nickname": "Walnut Jewelry Tree", "intake_summary": "Laser-cut walnut jewelry tree"}
+        {
+            "entity": "SLCreations",
+            "nickname": "Walnut Jewelry Tree",
+            "intake_summary": "Laser-cut walnut jewelry tree",
+            "gates": {"03-m1": "APPROVED"},
+        }
     )
     h2 = _DummyHandler("/api/stage02/generate")
     routes_stage02.handle_post_stage02(h2, "/api/stage02/generate", {"matter_id": st_slc["matter_id"], "kind": "cad"})
@@ -466,6 +479,7 @@ def test_unknown_entity_fails_closed_across_integrations_and_routes(
             "nickname": "Unknown Alias Test",
             "intake_summary": "Rack install",
             "isolated": False,
+            "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS"},
         }
     )
     mid = st_bad["matter_id"]
@@ -514,6 +528,7 @@ def test_stage02_generate_and_revise_use_display_name_and_scrub_parent_brands_fo
             "entity": "FieldIT",
             "nickname": "SpatialOps Rack Switch",
             "intake_summary": "Deploy switch for SpatialOps, LLC and SLCreations, LLC with Defiant Fungi backup",
+            "gates": {"03-m1": "APPROVED"},
             "discovery_json": json.dumps(
                 {
                     "questions": [
@@ -581,6 +596,7 @@ def test_stage02_generate_and_revise_use_display_name_and_scrub_parent_brands_fo
             "entity": "SpatialOps",
             "nickname": "SpatialOps Sensor Mount",
             "intake_summary": "SpatialOps, LLC sensor bracket",
+            "gates": {"03-m1": "APPROVED"},
         }
     )
     h_so = _DummyHandler("/api/stage02/generate")
@@ -618,6 +634,7 @@ def test_fieldit_locks_whitelabel_and_scrubs_stage02c_and_stage03m2(
             "entity": "FieldIT",
             "nickname": "SpatialOps Rack Audit",
             "intake_summary": "On-site rack work for SpatialOps, LLC, SLCreations, and Defiant Fungi",
+            "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED"},
             "discovery_json": json.dumps(
                 {
                     "questions": [
@@ -705,6 +722,7 @@ def test_fieldit_locks_whitelabel_and_scrubs_stage02c_and_stage03m2(
             "entity": "SpatialOps",
             "nickname": "SpatialOps Custom Part",
             "intake_summary": "SpatialOps, LLC custom fabrication",
+            "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED"},
         }
     )
     h_so_02c = _DummyHandler("/api/stage02c/compile")

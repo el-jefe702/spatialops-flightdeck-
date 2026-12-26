@@ -32,10 +32,10 @@ DEFAULT_GATES = {
     "01": "LOCKED",
     "01b": "PILOT_PASS",
     "03-m1": "UNAPPROVED",
-    "02": "ACTIVE",
-    "02c": "PASS",
-    "03-m2": "DRAFT_READY",
-    "04": "DRAFT_V1_1",
+    "02": "PENDING",
+    "02c": "PENDING",
+    "03-m2": "PENDING",
+    "04": "PENDING",
     "05": "TRIAGE_OPEN",
 }
 
