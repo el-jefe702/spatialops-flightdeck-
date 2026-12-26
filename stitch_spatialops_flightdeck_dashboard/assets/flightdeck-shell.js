@@ -50,7 +50,12 @@ function mountPipelineStepper() {
     a.href = STAGE_ROUTES[step.key];
     a.dataset.stepKey = step.key;
     a.className = 'fd-step-pill inline-flex items-center gap-1.5 px-sm py-0.5 rounded border font-mono text-mono-sm transition-colors shrink-0';
-    a.innerHTML = '<span class="fd-step-dot w-1.5 h-1.5 rounded-full bg-outline-variant"></span><span>' + step.label + '</span>';
+    const dot = document.createElement('span');
+    dot.className = 'fd-step-dot w-1.5 h-1.5 rounded-full bg-outline-variant';
+    const labelSpan = document.createElement('span');
+    labelSpan.textContent = String(step.label || '');
+    a.appendChild(dot);
+    a.appendChild(labelSpan);
     left.appendChild(a);
   });
 
@@ -316,9 +321,7 @@ function mountStage00LiveIntake() {
   box.innerHTML =
     '<div class="flex flex-wrap items-center justify-between gap-xs">' +
       '<span class="font-label text-label-sm text-primary">MATTER SCOPE &amp; LOCAL OLLAMA CALLSIGN</span>' +
-      '<span id="fd-stage00-nick-badge" class="font-mono text-mono-sm px-sm py-0.5 rounded bg-primary-container text-on-primary-container border border-primary">' +
-        (s.nickname ? ('CALLSIGN: ' + s.nickname) : 'NO CALLSIGN YET') +
-      '</span>' +
+      '<span id="fd-stage00-nick-badge" class="font-mono text-mono-sm px-sm py-0.5 rounded bg-primary-container text-on-primary-container border border-primary"></span>' +
     '</div>' +
     '<textarea id="fd-stage00-scope" rows="2" placeholder="Describe matter scope, hardware/CAD tolerances, or deliverables to auto-nickname via Ollama..." class="w-full p-sm rounded bg-surface-container border border-outline-variant font-mono text-mono-sm text-on-surface focus:border-primary focus:outline-none"></textarea>' +
     '<div class="flex flex-wrap items-center justify-end gap-xs">' +
@@ -327,6 +330,11 @@ function mountStage00LiveIntake() {
         '<span>Auto-Nickname (Ollama)</span>' +
       '</button>' +
     '</div>';
+
+  const nickBadge = box.querySelector('#fd-stage00-nick-badge');
+  if (nickBadge) {
+    nickBadge.textContent = s.nickname ? ('CALLSIGN: ' + s.nickname) : 'NO CALLSIGN YET';
+  }
 
   panel.insertBefore(box, pre);
 

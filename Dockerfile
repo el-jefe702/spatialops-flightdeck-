@@ -1,7 +1,11 @@
 FROM nginx:alpine
 
+ARG TYPST_VERSION=0.15.1
+ARG TYPST_SHA256=a6d077d0a95eed5a2eba715b2dae06be954f624ccbf85758a03f389ded33118c
+
 RUN apk add --no-cache python3 curl xz ca-certificates fontconfig font-inter font-jetbrains-mono font-dejavu \
-  && curl -kfsSL https://github.com/typst/typst/releases/latest/download/typst-x86_64-unknown-linux-musl.tar.xz -o /tmp/typst.tar.xz \
+  && curl -fsSL "https://github.com/typst/typst/releases/download/v${TYPST_VERSION}/typst-x86_64-unknown-linux-musl.tar.xz" -o /tmp/typst.tar.xz \
+  && echo "${TYPST_SHA256}  /tmp/typst.tar.xz" | sha256sum -c - \
   && tar -xf /tmp/typst.tar.xz -C /tmp \
   && mv /tmp/typst-x86_64-unknown-linux-musl/typst /usr/local/bin/typst \
   && chmod +x /usr/local/bin/typst \

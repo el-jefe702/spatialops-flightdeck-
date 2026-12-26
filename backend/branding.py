@@ -21,7 +21,7 @@ _TEMPLATES_DIR = os.path.join(_PROJECT_ROOT, "templates")
 _ENTITY_ALIASES: Dict[str, str] = {
     "spatialops": "spatialops",
     "spatialops, llc": "spatialops",
-    "fieldit": "spatialops",
+    "fieldit": "it_whitelabel",
     "slcreations": "slcreations",
     "slcreations, llc": "slcreations",
     "defiant_fungi": "defiant_fungi",
