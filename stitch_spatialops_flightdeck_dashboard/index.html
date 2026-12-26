@@ -591,7 +591,12 @@
               <div class="flex flex-col gap-2 text-left">
                 <div class="flex flex-wrap items-center justify-between gap-2">
                   <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Recent Matters</span>
-                  <div class="flex items-center gap-2">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <div id="launchpad-lifecycle-filters" class="fd-lp-lifecycle-strip" role="group" aria-label="Filter matters by lifecycle">
+                      <button type="button" data-lp-archived="0" aria-pressed="true" class="fd-portfolio-chip is-active">Active</button>
+                      <button type="button" data-lp-archived="1" aria-pressed="false" class="fd-portfolio-chip">Archived</button>
+                      <button type="button" data-lp-archived="all" aria-pressed="false" class="fd-portfolio-chip">All</button>
+                    </div>
                     <span id="launchpad-count-badge" class="font-mono text-[10px] px-2 py-0.5 rounded bg-[#0B0A10] border border-[#334155]/70 text-[#7DD3FC] tabular-nums">Loading…</span>
                   </div>
                 </div>
@@ -1804,6 +1809,7 @@
         stage: '',
         isolated: 'all',
         archived: false,
+        archivedMode: '0',
         sort: 'updated_desc',
         limit: 12,
         showAll: false
@@ -1937,7 +1943,7 @@
       function syncOnboardingAndDemoUI(matters, totalCount) {
         const hasAnyDemo = matters.some(function (m) { return Boolean(m.is_demo); });
         const hasRealMatter = matters.some(function (m) { return !m.is_demo; });
-        const isFiltered = Boolean(lpState.q || lpState.entity || lpState.stage || lpState.isolated !== 'all' || lpState.archived);
+        const isFiltered = Boolean(lpState.q || lpState.entity || lpState.stage || lpState.isolated !== 'all' || lpState.archivedMode !== '0');
 
         clearDemoBtn.hidden = !hasAnyDemo;
 
@@ -1969,7 +1975,7 @@
         if (lpState.entity) params.set('entity', lpState.entity);
         if (lpState.stage) params.set('stage', lpState.stage);
         if (lpState.isolated === 'true' || lpState.isolated === 'false') params.set('isolated', lpState.isolated);
-        if (lpState.archived) params.set('archived', 'all');
+        params.set('archived', lpState.archivedMode || '0');
         params.set('sort', lpState.sort || 'updated_desc');
         if (!lpState.showAll) params.set('limit', String(lpState.limit));
 
@@ -2045,6 +2051,11 @@
                 archSpan.className = 'fd-portfolio-pill-archived';
                 archSpan.textContent = 'ARCHIVED';
                 leftGroup.appendChild(archSpan);
+              } else if (m.frozenRelease) {
+                const frozenSpan = document.createElement('span');
+                frozenSpan.className = 'fd-portfolio-pill-frozen';
+                frozenSpan.textContent = 'FROZEN';
+                leftGroup.appendChild(frozenSpan);
               }
 
               const metaGroup = document.createElement('span');
@@ -2081,9 +2092,35 @@
                 document.getElementById('btn-open-matter').click();
               });
 
+              const rowWrap = document.createElement('div');
+              rowWrap.className = 'flex items-center gap-1.5 w-full';
+              rowWrap.appendChild(row);
+
+              const lifecycleBtn = document.createElement('button');
+              lifecycleBtn.type = 'button';
+              lifecycleBtn.className = 'fd-lp-lifecycle-btn' + (m.archived ? ' is-reopen' : '');
+              lifecycleBtn.dataset.lpLifecycleMid = m.matter_id;
+              lifecycleBtn.dataset.lpLifecycleAction = m.archived ? 'reopen' : 'closeout';
+              lifecycleBtn.textContent = m.archived ? 'Reopen' : 'Closeout';
+              lifecycleBtn.title = m.archived
+                ? ('Reopen archived matter ' + m.matter_id)
+                : ('Closeout or archive matter ' + m.matter_id);
+              lifecycleBtn.addEventListener('click', function () {
+                if (typeof window.openMatterCloseoutModal === 'function') {
+                  window.openMatterCloseoutModal({
+                    mode: m.archived ? 'reopen' : 'closeout',
+                    matterId: m.matter_id,
+                    stateSnapshot: m,
+                    triggerEl: lifecycleBtn,
+                    onSuccess: function () {
+                      loadLaunchpadMatters();
+                    }
+                  });
+                }
+              });
+              rowWrap.appendChild(lifecycleBtn);
+
               if (isSample) {
-                const rowWrap = document.createElement('div');
-                rowWrap.className = 'flex items-center gap-1.5 w-full';
                 const rmBtn = document.createElement('button');
                 rmBtn.type = 'button';
                 rmBtn.className = 'fd-remove-sample-btn';
@@ -2094,15 +2131,9 @@
                 rmBtn.addEventListener('click', function () {
                   removeSampleMatter(rmBtn);
                 });
-                rowWrap.appendChild(row);
                 rowWrap.appendChild(rmBtn);
-                listEl.appendChild(rowWrap);
-              } else {
-                const rowWrap = document.createElement('div');
-                rowWrap.className = 'flex items-center w-full';
-                rowWrap.appendChild(row);
-                listEl.appendChild(rowWrap);
               }
+              listEl.appendChild(rowWrap);
             });
 
             if (filteredCount > matters.length) {
@@ -2191,10 +2222,31 @@
         loadLaunchpadMatters();
       });
 
+      function syncLifecycleFilterUI(mode) {
+        const nextMode = (mode === '1' || mode === 'all') ? mode : '0';
+        lpState.archivedMode = nextMode;
+        lpState.archived = nextMode !== '0';
+        if (archivedEl) archivedEl.checked = nextMode !== '0';
+        document.querySelectorAll('#launchpad-lifecycle-filters button[data-lp-archived]').forEach(function (btn) {
+          const active = btn.dataset.lpArchived === nextMode;
+          btn.classList.toggle('is-active', active);
+          btn.setAttribute('aria-pressed', String(active));
+        });
+      }
+
+      document.querySelectorAll('#launchpad-lifecycle-filters button[data-lp-archived]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          syncLifecycleFilterUI(btn.dataset.lpArchived || '0');
+          loadLaunchpadMatters();
+        });
+      });
+
       archivedEl.addEventListener('change', function () {
-        lpState.archived = archivedEl.checked;
+        syncLifecycleFilterUI(archivedEl.checked ? 'all' : '0');
         loadLaunchpadMatters();
       });
+
+      window.__fdRefreshLaunchpadMatters = loadLaunchpadMatters;
 
       sortEl.addEventListener('change', function () {
         lpState.sort = sortEl.value;
