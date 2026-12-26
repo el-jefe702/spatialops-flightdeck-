@@ -160,3 +160,45 @@ def test_guard_preserves_unwrapped_webhook_body_fields() -> None:
     assert res["isolation"] == "CLIENT-ISOLATED"
     assert res["qdrant_768d_indexing"] is False
     assert res["allow_qdrant_768d"] is False
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"avenue": "FieldIT", "isolation": "INTERNAL", "tenant_id": "Acme_IT"},
+        {"entity": "FieldIT", "isolation": "INTERNAL", "tenant_id": "acme_it"},
+        {"entity": "FieldIT-WhiteLabel", "classification": "[INTERNAL]", "tenant_id": "tenant-01"},
+        {"brand": "it_whitelabel", "isolation": "INTERNAL", "tenant_id": "t_42"},
+        {"body": {"avenue": "FieldIT", "isolation": "INTERNAL", "tenant_id": "acme_it"}},
+    ],
+)
+def test_guard_forces_fieldit_to_client_isolated_unconditionally(payload: Dict[str, Any]) -> None:
+    [res] = _run_guard_js([payload])
+    assert res["is_fieldit"] is True
+    assert res["isolation"] == "CLIENT-ISOLATED"
+    assert res["classification"] == "CLIENT-ISOLATED"
+    assert res["isolated"] is True
+    assert res["qdrant_768d_indexing"] is False
+    assert res["allow_qdrant_768d"] is False
+    assert res["qdrant_allowed"] is False
+    assert res["qdrant_collection"] == "BLOCKED"
+    assert res["tenant_id_valid"] is True
+    assert res["tenant_vault_collection"] == f"tenant_{res['tenant_id']}_768d"
+
+
+@pytest.mark.parametrize(
+    "bad_tenant",
+    [None, "", "   ", "../evil", "bad/tenant", "space tenant"],
+)
+def test_guard_rejects_missing_or_invalid_tenant_id_for_fieldit(bad_tenant: Any) -> None:
+    payload: Dict[str, Any] = {"avenue": "FieldIT", "isolation": "INTERNAL"}
+    if bad_tenant is not None:
+        payload["tenant_id"] = bad_tenant
+    [res] = _run_guard_js([payload])
+    assert res["is_fieldit"] is True
+    assert res["isolation"] == "CLIENT-ISOLATED"
+    assert res["qdrant_collection"] == "BLOCKED"
+    assert res["tenant_id"] is None
+    assert res["tenant_id_valid"] is False
+    assert res["tenant_vault_collection"] == "BLOCKED"
+
