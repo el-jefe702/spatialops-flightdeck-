@@ -125,6 +125,7 @@ def validate_outbound_url(
     require_allowlist: bool = True,
     allow_local_http: bool = False,
     allow_path: bool = False,
+    allow_non_default_port: bool = True,
 ) -> str:
     """Validate an outbound URL against SSRF, scheme, allowlist, and private/metadata IP rules."""
     cleaned = str(url or "").strip().rstrip("/")
@@ -157,9 +158,15 @@ def validate_outbound_url(
     else:
         raise ValueError(f"Disallowed URL scheme '{scheme or '(none)'}'; https is required")
 
+    default_port = 443 if scheme == "https" else 80
+    if not allow_non_default_port and not is_explicit_local:
+        if explicit_port is not None and explicit_port != default_port:
+            raise ValueError(f"Disallowed non-default port {explicit_port} for {scheme} URL")
+
     patterns = [p.strip().lower() for p in (allowed_hosts or ()) if str(p or "").strip()]
     host_netloc = f"[{hostname}]" if ":" in hostname else hostname
-    netloc = f"{host_netloc}:{explicit_port}" if explicit_port is not None else host_netloc
+    include_port = explicit_port is not None and (allow_non_default_port or is_explicit_local or explicit_port != default_port)
+    netloc = f"{host_netloc}:{explicit_port}" if include_port else host_netloc
     normalized = urllib.parse.urlunsplit((scheme, netloc, parsed.path if allow_path else "", "", ""))
 
     ip_literal = _parse_ip_literal(hostname)
@@ -232,6 +239,7 @@ def validate_colab_url(url: str) -> str:
         require_allowlist=True,
         allow_local_http=allow_local,
         allow_path=False,
+        allow_non_default_port=False,
     )
 
 
