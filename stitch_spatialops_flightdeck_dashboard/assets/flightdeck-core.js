@@ -3,6 +3,7 @@
 
 
 const STORAGE_KEY = 'spatialops_flightdeck_state_v1';
+const DRAFT_STORAGE_PREFIX = 'spatialops_flightdeck_draft_v1:';
 
 const STAGE_ROUTES = {
   'landing': '/',
@@ -349,6 +350,101 @@ function saveLocalOnly(patch) {
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
   } catch (_) { console.warn("[flightdeck]", _); }
   return next;
+}
+
+function draftStorageKey(matterId, scope) {
+  const mid = String(matterId || '').trim();
+  const sc = String(scope || '').trim();
+  if (!mid || !sc) return '';
+  return DRAFT_STORAGE_PREFIX + encodeURIComponent(mid) + ':' + sc;
+}
+
+function saveDraft(matterId, scope, payload) {
+  const key = draftStorageKey(matterId, scope);
+  if (!key || typeof window === 'undefined' || !window.localStorage) return false;
+  try {
+    window.localStorage.setItem(key, JSON.stringify({
+      data: payload,
+      updatedAt: Date.now()
+    }));
+    return true;
+  } catch (err) {
+    console.warn('[flightdeck] saveDraft failed:', err);
+    return false;
+  }
+}
+
+function loadDraft(matterId, scope) {
+  const key = draftStorageKey(matterId, scope);
+  if (!key || typeof window === 'undefined' || !window.localStorage) return null;
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && Object.prototype.hasOwnProperty.call(parsed, 'data')) {
+      return parsed.data;
+    }
+    return parsed;
+  } catch (err) {
+    console.warn('[flightdeck] loadDraft failed:', err);
+    return null;
+  }
+}
+
+function clearDraft(matterId, scope) {
+  const key = draftStorageKey(matterId, scope);
+  if (!key || typeof window === 'undefined' || !window.localStorage) return false;
+  try {
+    window.localStorage.removeItem(key);
+    return true;
+  } catch (err) {
+    console.warn('[flightdeck] clearDraft failed:', err);
+    return false;
+  }
+}
+
+const _dirtyGuards = [];
+
+function hasUnsavedChanges() {
+  for (let i = 0; i < _dirtyGuards.length; i++) {
+    try {
+      if (_dirtyGuards[i]()) return true;
+    } catch (err) {
+      console.warn('[flightdeck] dirty guard error:', err);
+    }
+  }
+  return false;
+}
+
+function registerDirtyGuard(checkFn) {
+  if (typeof checkFn !== 'function') return function () {};
+  if (_dirtyGuards.indexOf(checkFn) === -1) {
+    _dirtyGuards.push(checkFn);
+  }
+  return function unregisterDirtyGuard() {
+    const idx = _dirtyGuards.indexOf(checkFn);
+    if (idx !== -1) _dirtyGuards.splice(idx, 1);
+  };
+}
+
+if (typeof window !== 'undefined') {
+  window.saveDraft = saveDraft;
+  window.loadDraft = loadDraft;
+  window.clearDraft = clearDraft;
+  window.registerDirtyGuard = registerDirtyGuard;
+  window.hasUnsavedChanges = hasUnsavedChanges;
+  if (typeof window.addEventListener === 'function') {
+    window.addEventListener('beforeunload', function (e) {
+      if (!hasUnsavedChanges()) return;
+      if (e && typeof e.preventDefault === 'function') {
+        e.preventDefault();
+      }
+      if (e) {
+        e.returnValue = '';
+      }
+      return '';
+    });
+  }
 }
 
 function extractApiErrorMessage(data, status, fallback) {
