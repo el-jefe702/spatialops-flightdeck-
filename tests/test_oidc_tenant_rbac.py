@@ -408,6 +408,14 @@ def test_end_to_end_external_tenant_isolation_and_avenue_rbac(
     make_jwk, sign = _make_rs256_signer()
     server, base_url = _start_test_server(monkeypatch, tmp_path, [make_jwk("kid-1")])
     try:
+        for tid in ("tenant-acme", "tenant-beta"):
+            db.upsert_subscription(
+                tid,
+                plan_id="fieldit_pro",
+                status="active",
+                provisioned=True,
+                current_period_end="2099-12-31T23:59:59+00:00",
+            )
         # Seed a matter belonging to another tenant (tenant-beta)
         db.create_matter(
             "MAT-20261225-901",

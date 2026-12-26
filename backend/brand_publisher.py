@@ -277,7 +277,13 @@ def render_tenant_index_html(
             flags=re.DOTALL,
         )
 
-    # Strip internal entity options and filter chips so raw HTML has zero parent marks
+    # Strip internal-only UI notices and entity options/chips so raw HTML has zero parent marks
+    out = re.sub(
+        r'\s*<span[^>]*data-internal-only="true"[^>]*>.*?</span>',
+        "",
+        out,
+        flags=re.DOTALL,
+    )
     for internal_val in ("SpatialOps", "SLCreations", "Defiant Fungi"):
         out = re.sub(
             rf'\s*<option\s+value="{re.escape(internal_val)}"[^>]*>.*?</option>',

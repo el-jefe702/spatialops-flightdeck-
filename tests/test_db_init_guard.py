@@ -38,6 +38,7 @@ def test_init_db_runs_once_per_path_and_reruns_on_path_change_or_reset(
     db.get_state()
     db.list_matters()
     db.list_events()
+    db.create_matter("MAT-20261216-001", entity="SpatialOps")
     db.update_state({"matter_id": "MAT-20261216-001", "nickname": "Updated Rig"})
     db.create_matter("MAT-20261225-101", entity="SLCreations")
     db.delete_matter("MAT-20261225-101")

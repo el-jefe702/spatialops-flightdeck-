@@ -420,7 +420,19 @@ def test_sigterm_shuts_down_app_and_truncates_wal(tmp_path: Path) -> None:
                 time.sleep(0.1)
         assert healthy, f"Server failed to become healthy. rc={proc.poll()}"
 
-        # Perform a write via HTTP so WAL has frames
+        # Perform writes via HTTP so WAL has frames
+        create_req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/matters",
+            data=json.dumps({"matter_id": "MAT-20261216-001", "entity": "SpatialOps"}).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "X-FlightDeck-Token": "test-sigterm-token",
+            },
+            method="POST",
+        )
+        with urllib.request.urlopen(create_req, timeout=2.0) as resp:
+            assert resp.status == 201
+
         req = urllib.request.Request(
             f"http://127.0.0.1:{port}/api/state",
             data=json.dumps({"matter_id": "MAT-20261216-001", "nickname": "SIGTERM Test"}).encode("utf-8"),

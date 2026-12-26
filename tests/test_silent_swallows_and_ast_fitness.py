@@ -220,6 +220,7 @@ def test_stage02_bom_invalid_quote_breakdown_logs_and_falls_back(
     monkeypatch.setattr(db, "DATA_DIR", str(data_dir))
     monkeypatch.setattr(db, "DB_PATH", str(db_path))
     db.init_db()
+    db.create_matter("MAT-20261216-001", entity="SpatialOps")
     db.update_state(
         {
             "matter_id": "MAT-20261216-001",
@@ -297,7 +298,8 @@ def test_audit_inner_quality_full_coverage_and_zero_swallows() -> None:
     expected_js = {
         f"stitch_spatialops_flightdeck_dashboard/assets/{m}" for m in rsi.FLIGHTDECK_JS_MODULES
     }
-    assert len(expected_backend) >= 14
+    assert len(expected_backend) >= 16
+    assert "backend/billing.py" in scanned
     assert "backend/stage_guards.py" in scanned
     assert expected_backend.issubset(scanned)
     assert expected_scripts.issubset(scanned)

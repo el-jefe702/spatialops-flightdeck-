@@ -268,6 +268,7 @@ def test_api_brand_and_stage02_files_and_openscad_have_zero_parent_marks(
     assert h_none.status_code == 404
 
     # 2. GET /api/stage02/files does not leak Windows C:\spatialops-flightdeck path
+    db.create_matter("MAT-20261226-001", entity="FieldIT-WhiteLabel", nickname="Switch Install")
     st = db.update_state(
         {
             "matter_id": "MAT-20261226-001",

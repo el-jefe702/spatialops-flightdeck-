@@ -442,6 +442,10 @@ def handle_post_print_pack(handler: Any, path: str, body: dict[str, Any]) -> boo
 
     try:
         out_dir, entity, created_at = _resolve_output_target(body)
+    except LookupError:
+        req_mid = str(body.get("matter_id") or "").strip() or None
+        handler._send_json(404, {"error": "matter_not_found", "matter_id": req_mid})
+        return True
     except ValueError as exc:
         handler._send_json(400, {"status": "ERROR", "error": str(exc)})
         return True

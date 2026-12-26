@@ -2637,6 +2637,143 @@ pre {
   font-weight: 700;
 }
 
+/* Server-Backed FieldIT Billing & Workspace Provisioning Panel */
+.fd-billing-section {
+  border-top: 1px solid #1E293B;
+  padding-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.fd-billing-plans-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+}
+
+.fd-billing-plan-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 6px;
+  border: 1px solid #334155;
+  background: rgba(11, 10, 16, 0.85);
+  text-align: left;
+  transition: border-color var(--fd-duration-hover) ease-out;
+}
+
+.fd-billing-plan-card:hover {
+  border-color: #00F2FF;
+}
+
+.fd-billing-plan-card.is-current {
+  border-color: #22C55E;
+  background: rgba(20, 83, 45, 0.18);
+}
+
+.fd-billing-quota-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 8px;
+}
+
+.fd-billing-quota-grid[hidden],
+#billing-portal-btn[hidden] {
+  display: none !important;
+}
+
+.fd-billing-quota-card {
+  padding: 8px 10px;
+  border-radius: 4px;
+  border: 1px solid #1E293B;
+  background: rgba(11, 10, 16, 0.85);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  text-align: left;
+}
+
+.fd-quota-track {
+  width: 100%;
+  height: 5px;
+  border-radius: 9999px;
+  background: #1E293B;
+  overflow: hidden;
+}
+
+.fd-quota-fill {
+  height: 100%;
+  background: #00F2FF;
+  border-radius: 9999px;
+  transition: width var(--fd-duration-progress) var(--fd-ease-out-expo);
+}
+
+.fd-quota-fill.is-warn {
+  background: #F59E0B;
+}
+
+.fd-quota-fill.is-full {
+  background: #FF5449;
+}
+
+.fd-billing-status-pill {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 4px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.fd-billing-status-pill.is-active {
+  background: rgba(20, 83, 45, 0.45);
+  border: 1px solid rgba(34, 197, 94, 0.65);
+  color: #BBF7D0;
+}
+
+.fd-billing-status-pill.is-grace {
+  background: rgba(120, 53, 15, 0.55);
+  border: 1px solid rgba(245, 158, 11, 0.7);
+  color: #FEF3C7;
+}
+
+.fd-billing-status-pill.is-required {
+  background: rgba(87, 0, 103, 0.45);
+  border: 1px solid rgba(208, 48, 240, 0.65);
+  color: #FFD6FF;
+}
+
+.fd-billing-feedback {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 11px;
+  padding: 8px 10px;
+  border-radius: 4px;
+  border: 1px solid #334155;
+  background: rgba(15, 23, 42, 0.9);
+  color: #CBD5E1;
+  text-align: left;
+}
+
+.fd-billing-feedback[hidden] {
+  display: none !important;
+}
+
+.fd-billing-feedback.is-error {
+  border-color: rgba(255, 84, 73, 0.65);
+  background: rgba(127, 29, 29, 0.35);
+  color: #FECACA;
+}
+
+.fd-billing-feedback.is-success {
+  border-color: rgba(34, 197, 94, 0.65);
+  background: rgba(20, 83, 45, 0.3);
+  color: #BBF7D0;
+}
+
 /* Sample Data Badge & Remove Sample Control */
 .fd-sample-badge[hidden],
 #resume-sample-actions[hidden] {

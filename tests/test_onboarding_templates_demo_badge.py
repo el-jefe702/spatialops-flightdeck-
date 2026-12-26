@@ -177,6 +177,18 @@ def test_onboarding_templates_demo_badge_e2e_playwright(
             page.locator("#launchpad-template-chips .fd-template-chip").nth(1).click()
             assert page.locator("#new-matter-iso-btn").get_attribute("data-isolated") == "false"
 
+            # Provision an active subscription before creating a real matter under the billing gate
+            db.upsert_subscription(
+                "default",
+                "fieldit_pro",
+                stripe_customer_id="cus_e2e_seed",
+                stripe_subscription_id="sub_e2e_seed",
+                status="active",
+                seat_count=5,
+                active_seats=1,
+                provisioned=True,
+            )
+
             # Switch back to FieldIT-WhiteLabel and create a real matter
             page.select_option("#new-matter-entity", "FieldIT-WhiteLabel")
             page.locator("#launchpad-template-chips .fd-template-chip").nth(0).click()
