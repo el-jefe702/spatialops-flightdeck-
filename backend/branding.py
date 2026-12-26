@@ -1009,6 +1009,8 @@ def compile_dynamic_template(
     font_paths: list[str] | None = None,
     meta_path: str | None = None,
     use_payload_file_input: bool = False,
+    tenant_id: str | None = None,
+    tenant_slug: str | None = None,
 ) -> dict[str, Any]:
     """Compile one of the dynamic Typst 0.15.1 templates with scoped root, determinism & sidecar."""
     if template_name not in DYNAMIC_TEMPLATES:
@@ -1025,19 +1027,35 @@ def compile_dynamic_template(
         entity,
         brand_override=brand_override,
         white_label=white_label,
+        tenant_id=tenant_id,
+        tenant_slug=tenant_slug,
     )
+    eff_tenant_slug = tenant_slug or brand.get("tenant_slug")
     build_ts_iso, build_ts_epoch = resolve_build_timestamp(
         created_at,
         override=creation_timestamp,
     )
 
-    loaded_payload: dict[str, Any] | None = None
+    raw_loaded: dict[str, Any] | None = None
     if payload is not None:
-        loaded_payload = sanitize_template_payload(payload, white_label=effective_white_label)
+        raw_loaded = copy.deepcopy(payload)
     elif payload_file:
         with open(payload_file, "r", encoding="utf-8") as fh:
             raw_obj = json.load(fh)
-        loaded_payload = sanitize_template_payload(raw_obj, white_label=effective_white_label)
+        if not isinstance(raw_obj, dict):
+            raise ValueError("Template payload must be a JSON object")
+        raw_loaded = raw_obj
+
+    if tenant_id and _doc_helpers.get_tenant_shared_defaults(tenant_id):
+        raw_loaded = _doc_helpers.merge_tenant_template_defaults(
+            raw_loaded,
+            tenant_id,
+            template_name=template_name,
+        )
+
+    loaded_payload: dict[str, Any] | None = None
+    if raw_loaded is not None:
+        loaded_payload = sanitize_template_payload(raw_loaded, white_label=effective_white_label)
 
     extra_assets = dict(assets or {})
     if loaded_payload is not None:
@@ -1057,8 +1075,13 @@ def compile_dynamic_template(
     os.makedirs(os.path.dirname(out_pdf_abs), exist_ok=True)
     out_meta_abs = os.path.abspath(meta_path or f"{out_pdf_abs}.meta.json")
 
-    needs_staging = bool(extra_assets) or (
-        loaded_payload is not None and (use_payload_file_input or bool(payload_file))
+    logo_src = brand.get("logo_path", "")
+    logo_outside_root = bool(logo_src and os.path.isfile(logo_src) and not _is_within_dir(logo_src, project_root))
+    needs_staging = (
+        bool(extra_assets)
+        or bool(eff_tenant_slug)
+        or logo_outside_root
+        or (loaded_payload is not None and (use_payload_file_input or bool(payload_file)))
     )
 
     def _run_compile(
@@ -1084,6 +1107,8 @@ def compile_dynamic_template(
                 white_label=effective_white_label,
                 root=scoped_root,
                 logo_path_override=logo_override,
+                tenant_id=tenant_id,
+                tenant_slug=eff_tenant_slug,
             )
         )
         cmd.extend(extra_inputs)

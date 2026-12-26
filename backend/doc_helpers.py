@@ -1,6 +1,6 @@
 """File-path, S3/MinIO tenant-scoped object storage, Typst escaping, Markdown/CSV rendering & discovery helpers."""
 from __future__ import annotations
-import csv, datetime as dt, hashlib, io, json, mimetypes, os, re, shutil, stat, subprocess, threading
+import copy, csv, datetime as dt, hashlib, io, json, mimetypes, os, re, shutil, stat, subprocess, threading
 from pathlib import Path
 from typing import Any
 import branding
@@ -1279,82 +1279,190 @@ def strip_forbidden_markers(text: str) -> str:
     return out
 
 
-_TEMPLATE_PARTIALS = {"brand_theme.typ"}
+_TEMPLATE_PARTIALS = {"brand_theme.typ", "print_pack_helpers.typ"}
 _LETTERHEAD_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".svg"}
+
+SHARED_DEFAULT_KEYS: tuple[str, ...] = (
+    "issuer_line",
+    "signatory_name",
+    "signatory_title",
+    "payment_terms",
+    "default_classification",
+)
 
 TEMPLATE_REGISTRY: dict[str, dict[str, Any]] = {
     "letterhead": {
         "name": "letterhead",
+        "title": "Executive Business Letterhead",
         "filename": "letterhead.typ",
+        "category": "correspondence",
+        "stage": "general",
         "description": "Multi-brand executive business letterhead supporting dark masthead and clean light header styles, structured sections, callouts, tables, and signature blocks.",
         "example_payload": "templates/examples/letterhead_sample.json",
         "supports_payload_file": True,
         "supports_inline_payload": True,
+        "supported_modes": ["digital"],
         "header_styles": ["dark", "light"],
         "compile_endpoint": "/api/templates/letterhead/compile",
     },
     "whitelabel_brand_kit": {
         "name": "whitelabel_brand_kit",
+        "title": "White-Label Tenant Brand Kit & Styleguide Dossier",
         "filename": "whitelabel_brand_kit.typ",
+        "category": "dynamic",
+        "stage": "00",
         "description": "White-label tenant brand kit & styleguide dossier with WCAG palette swatches, bundled font specimens, logo lockup previews, and zero-parent-mark verification.",
         "example_payload": "templates/examples/whitelabel_brand_kit.json",
         "supports_payload_file": True,
         "supports_inline_payload": True,
+        "supported_modes": ["digital"],
         "compile_endpoint": "/api/templates/compile",
     },
     "field_runsheet": {
         "name": "field_runsheet",
+        "title": "FieldIT / White-Label Field Dispatch & Cutover Runsheet",
         "filename": "field_runsheet.typ",
+        "category": "dynamic",
+        "stage": "02",
         "description": "FieldIT / white-label field dispatch and off-hours cutover runsheet with site/rack access, VLAN/IP plan, PoE+ switch port map, cutover checklist, and rollback sign-off.",
         "example_payload": "templates/examples/field_runsheet.json",
         "supports_payload_file": True,
         "supports_inline_payload": True,
+        "supported_modes": ["digital"],
         "compile_endpoint": "/api/templates/compile",
     },
     "qa_audit_certificate": {
         "name": "qa_audit_certificate",
+        "title": "Stage 05 QA, Isolation & Determinism Audit Certificate",
         "filename": "qa_audit_certificate.typ",
+        "category": "dynamic",
+        "stage": "05",
         "description": "Stage 05 QA, isolation, and SHA-256 deterministic build parity audit certificate with optional verified stamp and auditor sign-off.",
         "example_payload": "templates/examples/qa_audit_certificate.json",
         "supports_payload_file": True,
         "supports_inline_payload": True,
+        "supported_modes": ["digital"],
         "compile_endpoint": "/api/templates/compile",
     },
     "discovery_brief": {
         "name": "discovery_brief",
+        "title": "Stage 01 Discovery & Solution Architecture Brief",
         "filename": "discovery_brief.typ",
+        "category": "lifecycle",
         "stage": "01",
         "description": "Stage 01 Discovery & Solution Architecture Brief with executive scope, SPEC-01..SPEC-04 Q&A, site constraints, architecture deliverables, risks, scope boundaries, and sign-off.",
         "example_payload": "templates/examples/discovery_brief.sample.json",
         "supports_payload_file": True,
         "supports_inline_payload": True,
+        "supported_modes": ["digital"],
         "compile_endpoint": "/api/stage01/discovery_brief",
     },
     "quote_sow": {
         "name": "quote_sow",
+        "title": "Stage 03-M1 Commercial Quote / SOW & Acceptance Proposal",
         "filename": "quote_sow.typ",
+        "category": "lifecycle",
         "stage": "03-m1",
         "description": "Stage 03-M1 Commercial Quote / SOW & Acceptance Proposal with scope tiers, itemized BOM + labor table, courtesy credits, totals, payment terms, acceptance sign-off, and verified status stamp.",
         "example_payload": "templates/examples/quote_sow.sample.json",
         "supports_payload_file": True,
         "supports_inline_payload": True,
+        "supported_modes": ["digital"],
         "compile_endpoint": "/api/stage03m1/quote_sow",
     },
     "handoff_signoff": {
         "name": "handoff_signoff",
+        "title": "Stage 04 Client Handoff & Acceptance Sign-Off Pack",
         "filename": "handoff_signoff.typ",
+        "category": "lifecycle",
         "stage": "04",
         "description": "Stage 04 Client Handoff & Acceptance Sign-Off Pack with KPI summary, SHA-256 deliverable manifest, acceptance test verification, warranty/support window, and final acceptance sign-off.",
         "example_payload": "templates/examples/handoff_signoff.sample.json",
         "supports_payload_file": True,
         "supports_inline_payload": True,
+        "supported_modes": ["digital"],
         "compile_endpoint": "/api/stage04/handoff_signoff",
     },
 }
 
 
+def _load_print_pack_templates() -> dict[str, dict[str, Any]]:
+    """Lazily load PRINT_PACK_TEMPLATES to avoid circular import with print_pack."""
+    try:
+        import print_pack as pp_mod  # type: ignore[import-not-found]
+    except ImportError:
+        from backend import print_pack as pp_mod  # type: ignore[no-redef]
+    return dict(getattr(pp_mod, "PRINT_PACK_TEMPLATES", {}))
+
+
+def build_unified_template_catalog() -> dict[str, dict[str, Any]]:
+    """Merge TEMPLATE_REGISTRY, DYNAMIC_TEMPLATES, LIFECYCLE_TEMPLATES, and PRINT_PACK_TEMPLATES."""
+    catalog: dict[str, dict[str, Any]] = {}
+
+    for name, entry in TEMPLATE_REGISTRY.items():
+        catalog[name] = dict(entry)
+
+    for name, dyn in branding.DYNAMIC_TEMPLATES.items():
+        entry = dict(catalog.get(name, {}))
+        entry.setdefault("name", name)
+        entry.setdefault("filename", dyn.get("filename", f"{name}.typ"))
+        entry["title"] = dyn.get("title") or entry.get("title") or name
+        entry["output_stem"] = dyn.get("output_stem", "")
+        entry.setdefault("category", "dynamic")
+        entry.setdefault("stage", "general")
+        entry.setdefault("example_payload", dyn.get("example", ""))
+        entry.setdefault("supports_payload_file", True)
+        entry.setdefault("supports_inline_payload", True)
+        entry.setdefault("supported_modes", ["digital"])
+        entry.setdefault("compile_endpoint", "/api/templates/compile")
+        catalog[name] = entry
+
+    for name, lc in LIFECYCLE_TEMPLATES.items():
+        entry = dict(catalog.get(name, {}))
+        entry.setdefault("name", name)
+        entry.setdefault("filename", os.path.basename(lc.get("template_rel", f"{name}.typ")))
+        entry["stage"] = lc.get("stage") or entry.get("stage") or "general"
+        entry["filename_prefix"] = lc.get("filename_prefix", "")
+        entry.setdefault("category", "lifecycle")
+        entry.setdefault("example_payload", lc.get("sample_rel", ""))
+        entry.setdefault("supports_payload_file", True)
+        entry.setdefault("supports_inline_payload", True)
+        entry.setdefault("supported_modes", ["digital"])
+        catalog[name] = entry
+
+    for key, pp in _load_print_pack_templates().items():
+        tpl_file = str(pp.get("template_file") or f"templates/print_pack_{key}.typ")
+        fname = os.path.basename(tpl_file)
+        stem = os.path.splitext(fname)[0]
+        examples = list(pp.get("example_payloads") or [])
+        entry = dict(catalog.get(stem, {}))
+        entry.update(
+            {
+                "name": stem,
+                "key": key,
+                "title": str(pp.get("title") or stem),
+                "filename": fname,
+                "category": "print_pack",
+                "stage": "print-pack",
+                "description": str(pp.get("description") or ""),
+                "example_payload": examples[0] if examples else "",
+                "example_payloads": examples,
+                "supports_payload_file": True,
+                "supports_inline_payload": True,
+                "supported_modes": list(pp.get("supported_modes") or ["digital", "print"]),
+                "supported_page_sizes": list(pp.get("supported_page_sizes") or ["us-letter", "a4"]),
+                "compile_endpoint": "/api/print-pack/compile",
+            }
+        )
+        if "supported_card_modes" in pp:
+            entry["supported_card_modes"] = list(pp["supported_card_modes"])
+        catalog[stem] = entry
+
+    return catalog
+
+
 def list_typst_templates(templates_dir: str | None = None) -> list[dict[str, Any]]:
-    """Discover available dynamic Typst templates under templates/ (excluding shared partials)."""
+    """Discover available renderable Typst templates under templates/ (excluding shared partials)."""
     if templates_dir is None:
         project_root = os.environ.get(
             "FLIGHTDECK_ROOT", os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -1365,6 +1473,8 @@ def list_typst_templates(templates_dir: str | None = None) -> list[dict[str, Any
     if not os.path.isdir(templates_dir):
         return discovered
 
+    unified_catalog = build_unified_template_catalog()
+
     for fname in sorted(os.listdir(templates_dir)):
         if not fname.endswith(".typ") or fname in _TEMPLATE_PARTIALS:
             continue
@@ -1373,21 +1483,121 @@ def list_typst_templates(templates_dir: str | None = None) -> list[dict[str, Any
             continue
         stem = os.path.splitext(fname)[0]
         meta = dict(
-            TEMPLATE_REGISTRY.get(
+            unified_catalog.get(
                 stem,
                 {
                     "name": stem,
+                    "title": stem.replace("_", " ").title(),
                     "filename": fname,
+                    "category": "custom",
+                    "stage": "general",
                     "description": f"Dynamic Typst template ({fname}).",
                     "example_payload": "",
                     "supports_payload_file": True,
                     "supports_inline_payload": True,
+                    "supported_modes": ["digital"],
+                    "compile_endpoint": "/api/templates/compile",
                 },
             )
         )
         meta["path"] = f"templates/{fname}"
         discovered.append(meta)
     return discovered
+
+
+def get_tenant_shared_defaults(tenant_id: str | None) -> dict[str, str]:
+    """Return saved shared_defaults strings for tenant_id, or empty dict if unconfigured."""
+    if not tenant_id or not str(tenant_id).strip():
+        return {}
+    rec = db.get_tenant_template_defaults(str(tenant_id).strip())
+    if not rec:
+        return {}
+    raw_defaults = rec.get("shared_defaults")
+    if not isinstance(raw_defaults, dict):
+        return {}
+    out: dict[str, str] = {}
+    for key in SHARED_DEFAULT_KEYS:
+        val = raw_defaults.get(key)
+        if isinstance(val, str) and val.strip():
+            out[key] = val.strip()
+    return out
+
+
+def merge_tenant_template_defaults(
+    payload: dict[str, Any] | None,
+    tenant_id: str | None,
+    *,
+    template_name: str = "",
+) -> dict[str, Any]:
+    """Merge saved tenant_template_defaults as base defaults under explicit payload overrides."""
+    merged: dict[str, Any] = copy.deepcopy(payload) if isinstance(payload, dict) else {}
+    defaults = get_tenant_shared_defaults(tenant_id)
+    if not defaults:
+        return merged
+
+    def _is_blank(val: Any) -> bool:
+        return val is None or (isinstance(val, str) and not val.strip())
+
+    tname = str(template_name or "").strip().lower()
+    issuer_line = defaults.get("issuer_line", "")
+    sig_name = defaults.get("signatory_name", "")
+    sig_title = defaults.get("signatory_title", "")
+    payment_terms = defaults.get("payment_terms", "")
+    default_cls = defaults.get("default_classification", "")
+
+    if default_cls and _is_blank(merged.get("classification")):
+        merged["classification"] = default_cls
+
+    if payment_terms and _is_blank(merged.get("payment_terms")):
+        merged["payment_terms"] = payment_terms
+
+    if issuer_line:
+        if tname == "whitelabel_brand_kit" and _is_blank(merged.get("tenant_issuer")):
+            merged["tenant_issuer"] = issuer_line
+        elif tname == "letterhead":
+            sender = merged.get("sender")
+            if not isinstance(sender, dict):
+                sender = {}
+                merged["sender"] = sender
+            if _is_blank(sender.get("organization")):
+                sender["organization"] = issuer_line
+        if _is_blank(merged.get("issuer_line")):
+            merged["issuer_line"] = issuer_line
+
+    if sig_name or sig_title:
+        combined_rep = f"{sig_name}, {sig_title}" if (sig_name and sig_title) else (sig_name or sig_title)
+        if tname == "letterhead":
+            sender = merged.get("sender")
+            if not isinstance(sender, dict):
+                sender = {}
+                merged["sender"] = sender
+            if sig_name and _is_blank(sender.get("name")):
+                sender["name"] = sig_name
+            if sig_title and _is_blank(sender.get("title")):
+                sender["title"] = sig_title
+        elif tname in ("discovery_brief", "quote_sow", "handoff_signoff"):
+            if _is_blank(merged.get("provider_rep")):
+                merged["provider_rep"] = combined_rep
+        elif tname == "qa_audit_certificate":
+            auditor = merged.get("auditor")
+            if not isinstance(auditor, dict):
+                auditor = {}
+                merged["auditor"] = auditor
+            if sig_name and _is_blank(auditor.get("name")):
+                auditor["name"] = sig_name
+            if sig_title and _is_blank(auditor.get("role")):
+                auditor["role"] = sig_title
+        elif tname in ("cards", "print_pack_cards"):
+            if sig_name and _is_blank(merged.get("person_name")):
+                merged["person_name"] = sig_name
+            if sig_title and _is_blank(merged.get("person_title")):
+                merged["person_title"] = sig_title
+        if sig_name and _is_blank(merged.get("signatory_name")):
+            merged["signatory_name"] = sig_name
+        if sig_title and _is_blank(merged.get("signatory_title")):
+            merged["signatory_title"] = sig_title
+
+    return merged
 
 
 def _sanitize_letterhead_value(value: Any, white_label: bool = False) -> Any:
@@ -1673,7 +1883,7 @@ def build_discovery_brief_payload(
     mid = str(state.get("matter_id") or overrides.get("matter_id") or "MAT-20261225-001")
     rev = str(overrides.get("rev") or state.get("revision") or "v1.1")
     isolated = bool(state.get("isolated", True))
-    classification = "CLIENT-ISOLATED" if isolated else "INTERNAL"
+    classification = str(overrides.get("classification") or ("CLIENT-ISOLATED" if isolated else "INTERNAL"))
     entity = str(state.get("entity") or "SpatialOps")
     nick = str(state.get("nickname") or "").strip()
     brief = str(overrides.get("scope_brief") or state.get("intake_summary") or nick or "Custom engineering build").strip()
@@ -1742,7 +1952,7 @@ def build_quote_sow_payload(
     mid = str(state.get("matter_id") or overrides.get("matter_id") or "MAT-20261225-002")
     rev = str(overrides.get("rev") or state.get("revision") or "v1.1")
     isolated = bool(state.get("isolated", True))
-    classification = "CLIENT-ISOLATED" if isolated else "INTERNAL"
+    classification = str(overrides.get("classification") or ("CLIENT-ISOLATED" if isolated else "INTERNAL"))
     nick = str(state.get("nickname") or "").strip()
     brief = str(overrides.get("scope_summary") or state.get("intake_summary") or nick or "Commercial execution scope").strip()
 
@@ -1876,7 +2086,7 @@ def build_handoff_signoff_payload(
     mid = str(state.get("matter_id") or overrides.get("matter_id") or "MAT-20261225-003")
     rev = str(overrides.get("rev") or state.get("revision") or "v1.1")
     isolated = bool(state.get("isolated", True))
-    classification = "CLIENT-ISOLATED" if isolated else "INTERNAL"
+    classification = str(overrides.get("classification") or ("CLIENT-ISOLATED" if isolated else "INTERNAL"))
     nick = str(state.get("nickname") or "").strip()
 
     ts_override = overrides.get("creation_timestamp") or overrides.get("build_timestamp")
@@ -2005,6 +2215,8 @@ def compile_lifecycle_template(
     copy_to_dir: str | None = None,
     input_mode: str = "payload",
     stamp_image: str | None = None,
+    tenant_id: str | None = None,
+    tenant_slug: str | None = None,
 ) -> dict[str, Any]:
     """Compile one of the three client-lifecycle Typst 0.15.1 templates and emit a `.meta.json` sidecar."""
     if template_name not in LIFECYCLE_TEMPLATES:
@@ -2022,6 +2234,8 @@ def compile_lifecycle_template(
         entity,
         brand_override=brand_override,
         white_label=white_label,
+        tenant_id=tenant_id,
+        tenant_slug=tenant_slug,
     )
     build_ts_iso, build_ts_epoch = branding.resolve_build_timestamp(
         created_at, override=creation_timestamp_override
@@ -2036,6 +2250,14 @@ def compile_lifecycle_template(
         merged_payload.update(loaded)
     if payload:
         merged_payload.update(payload)
+
+    has_tenant_defaults = bool(get_tenant_shared_defaults(tenant_id))
+    if has_tenant_defaults:
+        merged_payload = merge_tenant_template_defaults(
+            merged_payload,
+            tenant_id,
+            template_name=template_name,
+        )
 
     merged_payload = sanitize_payload(merged_payload, white_label=effective_white_label)
     if merged_payload and not merged_payload.get("timestamp"):
@@ -2062,7 +2284,13 @@ def compile_lifecycle_template(
                 compile_assets[stamp_typst_path] = resolved_stamp
             extra_inputs["stamp_image"] = stamp_typst_path
 
-    if input_mode == "payload_file" and payload_file and not payload and not effective_white_label:
+    if (
+        input_mode == "payload_file"
+        and payload_file
+        and not payload
+        and not effective_white_label
+        and not has_tenant_defaults
+    ):
         if branding.is_within_typst_root(payload_file):
             extra_inputs["payload_file"] = branding.typst_asset_path(payload_file)
         else:
@@ -2086,6 +2314,8 @@ def compile_lifecycle_template(
         white_label=effective_white_label,
         creation_timestamp=build_ts_epoch,
         assets=compile_assets or None,
+        tenant_id=tenant_id,
+        tenant_slug=tenant_slug or brand.get("tenant_slug"),
         extra_inputs=extra_inputs or None,
     ) as cmd:
         proc = subprocess.run(cmd, capture_output=True, text=True, check=False)

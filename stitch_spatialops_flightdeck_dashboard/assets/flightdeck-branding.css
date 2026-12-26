@@ -195,6 +195,59 @@
   background: var(--fd-bg-panel-hover);
 }
 
+/* Typst Template Survey */
+.fd-template-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.45rem;
+  max-height: 320px;
+  overflow-y: auto;
+  padding-right: 0.25rem;
+}
+
+.fd-template-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.55rem 0.7rem;
+  border-radius: var(--fd-radius-control);
+  border: 1px solid var(--fd-border-hairline);
+  background: var(--fd-bg-canvas);
+  cursor: pointer;
+  transition: border-color 150ms ease-out, background-color 150ms ease-out;
+}
+
+.fd-template-row:hover {
+  border-color: var(--fd-border-hover);
+}
+
+.fd-template-row.is-enabled {
+  border-color: rgba(0, 242, 255, 0.45);
+  background: var(--fd-bg-panel-hover);
+}
+
+.fd-template-checkbox {
+  width: 15px;
+  height: 15px;
+  margin-top: 2px;
+  accent-color: #00F2FF;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.fd-template-stage {
+  padding: 0.08rem 0.4rem;
+  border-radius: 3px;
+  border: 1px solid var(--fd-border-hairline);
+  background: rgba(15, 23, 42, 0.9);
+  color: #7DD3FC;
+  font-family: var(--fd-font-mono, 'JetBrains Mono', monospace);
+  font-size: 10px;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
 /* Live Preview Stage */
 .fd-preview-frame {
   border-radius: var(--fd-radius-panel);

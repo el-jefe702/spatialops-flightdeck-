@@ -95,6 +95,8 @@ def _resolve_matter_brand(
     self: Any,
     state: dict[str, Any],
     body: dict[str, Any],
+    *,
+    tenant_id: str | None = None,
 ) -> tuple[bool, dict[str, str] | None, bool]:
     """Validate matter entity and optional brand_override, failing closed on mismatch or white-label conflict."""
     tenant_slug = _request_tenant_slug(self)
@@ -173,12 +175,17 @@ def _resolve_matter_brand(
             )
             return False, None, False
 
-    tenant_id = body.get("tenant_id") if isinstance(body, dict) else None
+    resolved_tid = tenant_id
+    if not resolved_tid:
+        try:
+            resolved_tid = db.resolve_request_tenant_id(self, body=body)
+        except ValueError:
+            resolved_tid = body.get("tenant_id") if isinstance(body, dict) else None
     try:
         brand = branding.load_brand(
             effective_base_key,
             white_label=locked_white_label,
-            tenant_id=tenant_id,
+            tenant_id=resolved_tid,
             tenant_slug=tenant_slug,
         )
     except LookupError as exc:
@@ -353,7 +360,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
         slug = mid
         nick = state.get("nickname") or ""
         brief = state.get("intake_summary") or ""
-        ok_brand, brand, white_label = _resolve_matter_brand(self, state, body)
+        ok_brand, brand, white_label = _resolve_matter_brand(self, state, body, tenant_id=tenant_id)
         if not ok_brand or brand is None:
             return True
         typ_name = f"{slug}_Deliverable_{rev}.typ"
@@ -706,8 +713,8 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                     strict_warnings=strict_warnings_opt,
                     creation_timestamp=build_ts_epoch,
                     assets=compile_assets,
-                    tenant_id=body.get("tenant_id") if isinstance(body, dict) else None,
-                    tenant_slug=brand.get("tenant_slug"),
+                    tenant_id=tenant_id,
+                    tenant_slug=brand.get("tenant_slug") or _request_tenant_slug(self),
                     run_cmd=ctx.run_subprocess_cancellable if is_async else None,
                 )
                 with open(tmp_pdf, "rb") as pf:
@@ -1017,7 +1024,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
         slug = mid
         nick = state.get("nickname") or ""
         summary = strip_forbidden_markers(state.get("intake_summary") or "")
-        ok_brand, brand, white_label = _resolve_matter_brand(self, state, body)
+        ok_brand, brand, white_label = _resolve_matter_brand(self, state, body, tenant_id=tenant_id)
         if not ok_brand or brand is None:
             return True
         if white_label:
@@ -1105,7 +1112,22 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
         inv_meta_name = f"{inv_name}.meta.json"
         inv_draft_name = f"{inv_name}_gmail_draft.json"
 
-        issuer = strip_forbidden_markers(brand["issuer_line"])
+        tenant_defaults = doc_helpers.get_tenant_shared_defaults(tenant_id)
+        if tenant_defaults.get("issuer_line") and not str(body.get("issuer_line") or "").strip():
+            raw_issuer = tenant_defaults["issuer_line"]
+        else:
+            raw_issuer = str(body.get("issuer_line") or brand["issuer_line"])
+        issuer = strip_forbidden_markers(raw_issuer)
+        if white_label:
+            issuer = branding.scrub_parent_brands(issuer)
+        if tenant_defaults.get("payment_terms") and not str(body.get("payment_terms") or "").strip() and not str(state.get("payment_terms") or "").strip():
+            payment_terms = strip_forbidden_markers(tenant_defaults["payment_terms"])
+            if white_label:
+                payment_terms = branding.scrub_parent_brands(payment_terms)
+        if tenant_defaults.get("default_classification") and not str(body.get("classification") or "").strip() and not state.get("isolated"):
+            classification = strip_forbidden_markers(tenant_defaults["default_classification"])
+            if white_label:
+                classification = branding.scrub_parent_brands(classification)
         display_name = strip_forbidden_markers(brand["display_name"])
         project_line = strip_forbidden_markers(f"{display_nick} ({mid})" if display_nick else mid)
         staged_at_now = db.utc_now()
@@ -1277,8 +1299,8 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                     build_log_path=tmp_build_log,
                     strict_warnings=strict_warnings_opt,
                     creation_timestamp=build_ts_epoch,
-                    tenant_id=body.get("tenant_id") if isinstance(body, dict) else None,
-                    tenant_slug=brand.get("tenant_slug"),
+                    tenant_id=tenant_id,
+                    tenant_slug=brand.get("tenant_slug") or _request_tenant_slug(self),
                 )
                 with open(tmp_pdf, "rb") as pf:
                     inv_pdf_raw = pf.read()
@@ -1798,7 +1820,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             except ValueError:
                 self._send_json(400, {"error": "invalid_revision", "revision": str(raw_rev)})
                 return True
-            ok_brand, brand, white_label = _resolve_matter_brand(self, state, body)
+            ok_brand, brand, white_label = _resolve_matter_brand(self, state, body, tenant_id=tenant_id)
             if not ok_brand or brand is None:
                 return True
         else:
@@ -1808,7 +1830,8 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             except ValueError:
                 self._send_json(400, {"error": "invalid_revision", "revision": str(raw_rev)})
                 return True
-            explicit_wl = bool(body.get("white_label", False))
+            req_slug = _request_tenant_slug(self)
+            explicit_wl = bool(body.get("white_label", False)) or bool(req_slug)
             raw_entity = body.get("entity")
             if (raw_entity is None or not str(raw_entity).strip()) and explicit_wl:
                 raw_entity = "it_whitelabel"
@@ -1819,7 +1842,12 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                     str(raw_entity or ""),
                     brand_override=body.get("brand_override"),
                     white_label=explicit_wl,
+                    tenant_id=tenant_id,
+                    tenant_slug=req_slug,
                 )
+            except LookupError as exc:
+                self._send_json(404, {"status": "ERROR", "error": "tenant_not_found", "detail": str(exc)})
+                return True
             except ValueError as exc:
                 self._send_json(422, {"status": "ERROR", "error": "invalid_brand", "detail": str(exc)})
                 return True
@@ -1833,6 +1861,12 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
         }
         if isinstance(nested_payload, dict):
             raw_payload.update(nested_payload)
+
+        raw_payload = doc_helpers.merge_tenant_template_defaults(
+            raw_payload,
+            tenant_id,
+            template_name="letterhead",
+        )
 
         try:
             sanitized_payload = sanitize_letterhead_payload(raw_payload, white_label=white_label)
@@ -1921,6 +1955,8 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                 white_label=white_label,
                 creation_timestamp=build_ts_epoch,
                 assets=compile_assets,
+                tenant_id=tenant_id,
+                tenant_slug=brand.get("tenant_slug") or _request_tenant_slug(self),
                 extra_inputs={
                     "payload_file": payload_typst_path,
                     "white_label": "true" if white_label else "false",
@@ -2060,7 +2096,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             self._send_json(400, {"error": "invalid_revision", "revision": str(body.get("revision") or state.get("revision"))})
             return True
 
-        ok_brand, brand, white_label = _resolve_matter_brand(self, state, body)
+        ok_brand, brand, white_label = _resolve_matter_brand(self, state, body, tenant_id=tenant_id)
         if not ok_brand or brand is None:
             return True
 
@@ -2124,6 +2160,8 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                 matter_id=mid,
                 meta_path=meta_path,
                 use_payload_file_input=bool(body.get("use_payload_file_input", False)),
+                tenant_id=tenant_id,
+                tenant_slug=brand.get("tenant_slug") or _request_tenant_slug(self),
             )
             shutil.copy2(pdf_path, safe_join(mdir, pdf_name))
             shutil.copy2(meta_path, safe_join(mdir, meta_name))
@@ -2204,7 +2242,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             self._send_json(400, {"error": "invalid_revision", "revision": str(raw_rev)})
             return True
 
-        ok_brand, brand, white_label = _resolve_matter_brand(self, state, body)
+        ok_brand, brand, white_label = _resolve_matter_brand(self, state, body, tenant_id=tenant_id)
         if not ok_brand or brand is None:
             return True
 
@@ -2243,17 +2281,22 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             return True
 
         payload_overrides = body.get("payload") if isinstance(body.get("payload"), dict) else body
+        merged_overrides = doc_helpers.merge_tenant_template_defaults(
+            payload_overrides,
+            tenant_id,
+            template_name=template_name,
+        )
         if template_name == "discovery_brief":
             built_payload = doc_helpers.build_discovery_brief_payload(
-                state, payload_overrides, white_label=white_label
+                state, merged_overrides, white_label=white_label
             )
         elif template_name == "quote_sow":
             built_payload = doc_helpers.build_quote_sow_payload(
-                state, payload_overrides, white_label=white_label
+                state, merged_overrides, white_label=white_label
             )
         else:
             built_payload = doc_helpers.build_handoff_signoff_payload(
-                state, payload_overrides, white_label=white_label
+                state, merged_overrides, white_label=white_label
             )
 
         ts_override = body.get("creation_timestamp")
@@ -2279,6 +2322,8 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                 copy_to_dir=mdir,
                 input_mode=input_mode,
                 stamp_image=body.get("stamp_image"),
+                tenant_id=tenant_id,
+                tenant_slug=brand.get("tenant_slug") or _request_tenant_slug(self),
             )
         except ValueError as exc:
             self._send_json(422, {"status": "ERROR", "error": "invalid_brand", "detail": str(exc)})

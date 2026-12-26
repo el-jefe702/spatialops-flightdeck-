@@ -19,6 +19,7 @@ import branding
 import db
 from doc_helpers import (
     matter_dir,
+    merge_tenant_template_defaults,
     safe_join,
     safe_slug,
     strip_forbidden_markers,
@@ -209,6 +210,8 @@ def compile_print_pack(
     created_at: Any | None = None,
     typst_bin: str = "typst",
     project_root: str | None = None,
+    tenant_id: str | None = None,
+    tenant_slug: str | None = None,
 ) -> dict[str, Any]:
     """Deterministically compile a Commercial Print Pack template to PDF + .meta.json sidecar."""
     entry = resolve_template_entry(template_key)
@@ -223,9 +226,17 @@ def compile_print_pack(
         entity,
         brand_override=brand_override,
         white_label=req_white_label,
+        tenant_id=tenant_id,
+        tenant_slug=tenant_slug,
     )
+    eff_tenant_slug = tenant_slug or brand.get("tenant_slug")
 
-    sanitized = sanitize_print_pack_payload(raw_payload, white_label=effective_wl, escape_typst=False)
+    merged_payload = merge_tenant_template_defaults(
+        raw_payload,
+        tenant_id,
+        template_name=entry["key"],
+    )
+    sanitized = sanitize_print_pack_payload(merged_payload, white_label=effective_wl, escape_typst=False)
 
     eff_mode = str(output_mode or sanitized.get("output_mode") or "digital").strip().lower()
     if eff_mode not in VALID_OUTPUT_MODES:
@@ -264,7 +275,7 @@ def compile_print_pack(
         shutil.copy2(template_src, staged_tpl)
 
         staged_logo = ""
-        if not effective_wl and brand.get("logo_path") and os.path.isfile(brand["logo_path"]):
+        if brand.get("logo_path") and os.path.isfile(brand["logo_path"]):
             logo_dst = os.path.join(
                 stage_templates, "assets", "brand", os.path.basename(brand["logo_path"])
             )
@@ -281,6 +292,8 @@ def compile_print_pack(
             white_label=effective_wl,
             root=stage_dir,
             logo_path_override=staged_logo,
+            tenant_id=tenant_id,
+            tenant_slug=eff_tenant_slug,
         )
         cmd = [
             typst_bin,
@@ -358,6 +371,8 @@ def compile_print_pack_batch(
     created_at: Any | None = None,
     typst_bin: str = "typst",
     project_root: str | None = None,
+    tenant_id: str | None = None,
+    tenant_slug: str | None = None,
 ) -> dict[str, Any]:
     """Compile a batch of Commercial Print Pack templates into output_dir."""
     if not isinstance(items, list) or not items:
@@ -390,6 +405,8 @@ def compile_print_pack_batch(
             created_at=created_at,
             typst_bin=typst_bin,
             project_root=project_root,
+            tenant_id=tenant_id,
+            tenant_slug=tenant_slug,
         )
         results.append(res)
 
@@ -418,8 +435,17 @@ def handle_get_print_pack(handler: Any, path: str, send_body: bool = True) -> bo
     return False
 
 
-def _resolve_output_target(handler: Any, body: dict[str, Any]) -> tuple[str, str, str | None]:
-    """Resolve (output_dir, entity, created_at) from optional matter_id or standalone request."""
+def _request_tenant_slug(handler: Any) -> str | None:
+    headers = getattr(handler, "headers", None)
+    if headers is None:
+        return None
+    raw = headers.get("X-Tenant-Slug") or headers.get("x-tenant-slug") or ""
+    slug = str(raw).strip().lower()
+    return slug or None
+
+
+def _resolve_output_target(handler: Any, body: dict[str, Any]) -> tuple[str, str, str | None, str | None]:
+    """Resolve (output_dir, entity, created_at, tenant_id) from optional matter_id or standalone request."""
     raw_mid = body.get("matter_id")
     if raw_mid is not None and str(raw_mid).strip() != "":
         tenant_id = db.resolve_request_tenant_id(handler, body=body)
@@ -428,12 +454,18 @@ def _resolve_output_target(handler: Any, body: dict[str, Any]) -> tuple[str, str
             state = db.get_state(tenant_id, mid)
         out_dir = matter_dir(tenant_id, mid)
         entity = str(body.get("entity") or state.get("entity") or "SpatialOps")
-        return out_dir, entity, state.get("created_at")
+        return out_dir, entity, state.get("created_at"), tenant_id
 
+    resolved_tid: str | None = None
+    try:
+        resolved_tid = db.resolve_request_tenant_id(handler, body=body)
+    except ValueError as exc:
+        if str(exc).split(":", 1)[0] != "missing_tenant_id":
+            raise
     out_dir = safe_join(db.DATA_DIR, "print_pack")
     os.makedirs(out_dir, exist_ok=True)
     entity = str(body.get("entity") or "SpatialOps")
-    return out_dir, entity, None
+    return out_dir, entity, None, resolved_tid
 
 
 def handle_post_print_pack(handler: Any, path: str, body: dict[str, Any]) -> bool:
@@ -442,7 +474,7 @@ def handle_post_print_pack(handler: Any, path: str, body: dict[str, Any]) -> boo
         return False
 
     try:
-        out_dir, entity, created_at = _resolve_output_target(handler, body)
+        out_dir, entity, created_at, tenant_id = _resolve_output_target(handler, body)
     except LookupError:
         req_mid = str(body.get("matter_id") or "").strip() or None
         handler._send_json(404, {"status": "ERROR", "error": "matter_not_found", "matter_id": req_mid})
@@ -454,6 +486,7 @@ def handle_post_print_pack(handler: Any, path: str, body: dict[str, Any]) -> boo
     brand_override = body.get("brand_override")
     white_label = bool(body.get("white_label", False))
     creation_ts = body.get("creation_timestamp")
+    tenant_slug = _request_tenant_slug(handler)
 
     if path == "/api/print-pack/compile":
         t_key = str(body.get("template") or body.get("template_key") or "").strip()
@@ -476,6 +509,8 @@ def handle_post_print_pack(handler: Any, path: str, body: dict[str, Any]) -> boo
                 page_size=page_size,
                 creation_timestamp=creation_ts,
                 created_at=created_at,
+                tenant_id=tenant_id,
+                tenant_slug=tenant_slug,
             )
         except ValueError as exc:
             handler._send_json(422, {"status": "ERROR", "error": str(exc)})
@@ -498,6 +533,8 @@ def handle_post_print_pack(handler: Any, path: str, body: dict[str, Any]) -> boo
             white_label=white_label,
             creation_timestamp=creation_ts,
             created_at=created_at,
+            tenant_id=tenant_id,
+            tenant_slug=tenant_slug,
         )
     except ValueError as exc:
         handler._send_json(422, {"status": "ERROR", "error": str(exc)})

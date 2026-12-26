@@ -1736,6 +1736,8 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
             body = self._read_json_body()
             if body is None:
                 return
+            if routes_get.handle_put_tenant_template_defaults(self, path, qs, body):
+                return
             if routes_get.handle_put_tenant_brand(self, path, qs, body) is not False:
                 return
             self._send_json(404, {"error": "not_found", "path": path})

@@ -94,6 +94,9 @@ def handle_get(self: Any, send_body: bool = True) -> None:
     if handle_get_tenant_brand(self, path, qs, send_body=send_body):
         return
 
+    if handle_get_tenant_template_defaults(self, path, qs, send_body=send_body):
+        return
+
     if path == "/api/health":
         status = rsi.get_rsi_summary()
         refresh_flag = str(qs.get("refresh", ["0"])[0] or "0").strip().lower() in {"1", "true", "yes"}
@@ -1150,3 +1153,229 @@ def handle_upload_tenant_logo(
     assert filename is not None and media_type is not None and data is not None
     status_code, resp = _validate_and_store_logo(tenant_id, filename, media_type, data)
     self._send_json(status_code, resp)
+
+
+def _resolve_verified_template_defaults_tenant(
+    self: Any,
+    qs: dict[str, list[str]],
+    body: dict[str, Any] | None = None,
+    *,
+    send_body: bool = True,
+) -> str | None:
+    """Resolve tenant_id using server-verified principal scope, rejecting cross-tenant access with 403."""
+    principal = db.get_handler_principal(self)
+    explicit_candidates: list[str] = []
+    if qs and qs.get("tenant_id"):
+        q_tid = str(qs["tenant_id"][0] or "").strip()
+        if q_tid:
+            explicit_candidates.append(q_tid)
+    headers = getattr(self, "headers", None)
+    if headers is not None:
+        h_tid = str(headers.get("X-Tenant-Id") or headers.get("x-tenant-id") or "").strip()
+        if h_tid:
+            explicit_candidates.append(h_tid)
+    if isinstance(body, dict) and body.get("tenant_id") is not None:
+        b_tid = str(body.get("tenant_id") or "").strip()
+        if b_tid:
+            explicit_candidates.append(b_tid)
+
+    try:
+        validated_explicit = [db.validate_tenant_id(c) for c in explicit_candidates]
+    except ValueError as exc:
+        self._send_json(400, {"error": "invalid_tenant_id", "detail": str(exc)}, send_body=send_body)
+        return None
+
+    if not principal.is_admin():
+        if not principal.tenant_id:
+            self._send_json(
+                403,
+                {"error": "FORBIDDEN_TENANT_SCOPE", "message": "Authenticated principal has no tenant scope."},
+                send_body=send_body,
+            )
+            return None
+        scoped_tid = db.validate_tenant_id(principal.tenant_id)
+        for cand in validated_explicit:
+            if cand != scoped_tid:
+                self._send_json(
+                    403,
+                    {
+                        "error": "FORBIDDEN_TENANT_SCOPE",
+                        "message": "Requested tenant_id does not match authenticated tenant.",
+                    },
+                    send_body=send_body,
+                )
+                return None
+        return scoped_tid
+
+    if validated_explicit:
+        if len(set(validated_explicit)) > 1:
+            self._send_json(
+                403,
+                {"error": "FORBIDDEN_TENANT_SCOPE", "message": "Conflicting tenant_id values in request."},
+                send_body=send_body,
+            )
+            return None
+        return validated_explicit[0]
+
+    try:
+        return db.get_current_tenant_id()
+    except ValueError as exc:
+        self._send_json(400, {"error": "missing_tenant_id", "detail": str(exc)}, send_body=send_body)
+        return None
+
+
+def _build_template_defaults_payload(tenant_id: str, record: dict[str, Any] | None) -> dict[str, Any]:
+    if record is None:
+        return {
+            "tenant_id": tenant_id,
+            "configured": False,
+            "enabled_templates": [],
+            "shared_defaults": {k: "" for k in doc_helpers.SHARED_DEFAULT_KEYS},
+            "created_at": "",
+            "updated_at": "",
+        }
+    shared = {k: str(record["shared_defaults"].get(k, "") or "") for k in doc_helpers.SHARED_DEFAULT_KEYS}
+    return {
+        "tenant_id": tenant_id,
+        "configured": True,
+        "enabled_templates": list(record["enabled_templates"]),
+        "shared_defaults": shared,
+        "created_at": record["created_at"],
+        "updated_at": record["updated_at"],
+    }
+
+
+def handle_get_tenant_template_defaults(
+    self: Any,
+    path: str,
+    qs: dict[str, list[str]],
+    send_body: bool = True,
+) -> bool:
+    """Handle GET /api/tenant/template-defaults using server-verified tenant scope."""
+    if path != "/api/tenant/template-defaults":
+        return False
+
+    tenant_id = _resolve_verified_template_defaults_tenant(self, qs, send_body=send_body)
+    if tenant_id is None:
+        return True
+
+    with STATE_LOCK:
+        record = db.get_tenant_template_defaults(tenant_id)
+    self._send_json(200, _build_template_defaults_payload(tenant_id, record), send_body=send_body)
+    return True
+
+
+def handle_put_tenant_template_defaults(
+    self: Any,
+    path: str,
+    qs: dict[str, list[str]],
+    body: dict[str, Any],
+) -> bool:
+    """Handle PUT /api/tenant/template-defaults with strict validation, parent-mark rejection, and tenant scope."""
+    if path != "/api/tenant/template-defaults":
+        return False
+
+    if not db.require_write(self):
+        return True
+
+    tenant_id = _resolve_verified_template_defaults_tenant(self, qs, body=body)
+    if tenant_id is None:
+        return True
+
+    raw_enabled = body.get("enabled_templates", [])
+    if not isinstance(raw_enabled, list) or not all(isinstance(x, str) for x in raw_enabled):
+        self._send_json(
+            422,
+            {
+                "error": "invalid_enabled_templates",
+                "detail": "enabled_templates must be a list of template names.",
+            },
+        )
+        return True
+
+    valid_names = {str(t.get("name") or "") for t in list_typst_templates()}
+    unknown_names = sorted({x.strip() for x in raw_enabled if x.strip() not in valid_names})
+    if unknown_names:
+        self._send_json(
+            422,
+            {
+                "error": "invalid_enabled_templates",
+                "unknown_templates": unknown_names,
+                "allowed_templates": sorted(valid_names),
+                "detail": f"Unknown template name(s): {', '.join(unknown_names)}",
+            },
+        )
+        return True
+
+    deduped_enabled: list[str] = []
+    seen: set[str] = set()
+    for name in raw_enabled:
+        clean = name.strip()
+        if clean and clean not in seen:
+            seen.add(clean)
+            deduped_enabled.append(clean)
+
+    raw_defaults = body.get("shared_defaults", {})
+    if not isinstance(raw_defaults, dict):
+        self._send_json(
+            422,
+            {
+                "error": "invalid_shared_defaults",
+                "detail": "shared_defaults must be a JSON object.",
+            },
+        )
+        return True
+
+    allowed_keys = set(doc_helpers.SHARED_DEFAULT_KEYS)
+    unknown_keys = sorted(set(raw_defaults.keys()) - allowed_keys)
+    if unknown_keys:
+        self._send_json(
+            422,
+            {
+                "error": "invalid_shared_defaults",
+                "unknown_keys": unknown_keys,
+                "allowed_keys": list(doc_helpers.SHARED_DEFAULT_KEYS),
+                "detail": f"Unsupported shared_defaults key(s): {', '.join(unknown_keys)}",
+            },
+        )
+        return True
+
+    clean_defaults: dict[str, str] = {}
+    bad_parent_fields: list[str] = []
+    for key in doc_helpers.SHARED_DEFAULT_KEYS:
+        val = raw_defaults.get(key, "")
+        if val is None:
+            val = ""
+        if not isinstance(val, str):
+            self._send_json(
+                422,
+                {
+                    "error": "invalid_shared_defaults",
+                    "field": key,
+                    "detail": f"shared_defaults.{key} must be a string.",
+                },
+            )
+            return True
+        cleaned = doc_helpers.strip_forbidden_markers(val.replace("\x00", "")).strip()
+        if cleaned and branding.contains_parent_brand(cleaned):
+            bad_parent_fields.append(key)
+        clean_defaults[key] = cleaned
+
+    if bad_parent_fields:
+        self._send_json(
+            422,
+            {
+                "error": "parent_brand_forbidden",
+                "fields": bad_parent_fields,
+                "detail": "Tenant template defaults must not contain parent-brand identifiers.",
+            },
+        )
+        return True
+
+    with STATE_LOCK:
+        saved = db.upsert_tenant_template_defaults(tenant_id, deduped_enabled, clean_defaults)
+
+    payload = _build_template_defaults_payload(tenant_id, saved)
+    payload["ok"] = True
+    self._send_json(200, payload)
+    return True

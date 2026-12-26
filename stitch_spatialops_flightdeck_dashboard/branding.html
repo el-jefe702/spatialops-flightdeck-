@@ -96,6 +96,9 @@
           <button type="button" role="tab" id="tab-theme" aria-selected="false" aria-controls="panel-theme" data-tab="theme" class="fd-brand-tab">
             3. Theme &amp; WCAG Tokens
           </button>
+          <button type="button" role="tab" id="tab-templates" aria-selected="false" aria-controls="panel-templates" data-tab="templates" class="fd-brand-tab">
+            4. Typst Templates &amp; Defaults
+          </button>
         </div>
 
         <!-- PANEL 1: IDENTITY -->
@@ -266,6 +269,73 @@
               <span id="wcag-summary-pill" class="fd-wcag-badge is-pass">CHECKING…</span>
             </div>
             <div id="wcag-checks-grid" class="fd-wcag-grid"></div>
+          </div>
+        </div>
+
+        <!-- PANEL 4: TYPST TEMPLATES & SHARED DOCUMENT DEFAULTS -->
+        <div id="panel-templates" role="tabpanel" aria-labelledby="tab-templates" hidden class="flex flex-col gap-4">
+          <div class="flex flex-wrap items-center justify-between gap-2 pb-2 fd-hairline-b">
+            <div class="flex flex-col gap-0.5">
+              <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Active Typst 0.15.1 Templates</span>
+              <span class="font-mono text-[10px] text-[#94A3B8]">Enable one or all renderable templates for this white-label tenant.</span>
+            </div>
+            <div class="flex items-center gap-3">
+              <span id="templates-enabled-count" class="font-mono text-[11px] px-2 py-0.5 rounded bg-[#0B0A10] fd-hairline-border text-[#00F2FF]">0 / 11 enabled</span>
+              <label class="flex items-center gap-2 cursor-pointer font-mono text-xs text-[#F8FAFC]">
+                <input id="toggle-enable-all-templates" type="checkbox" class="fd-template-checkbox" />
+                <span>Enable all</span>
+              </label>
+            </div>
+          </div>
+
+          <div id="template-switches-list" class="fd-template-list" role="group" aria-label="Renderable Typst templates">
+            <p class="font-mono text-xs text-[#94A3B8]">Loading template catalog…</p>
+          </div>
+
+          <div class="flex flex-col gap-3 pt-3 fd-hairline-t">
+            <div class="flex items-center justify-between gap-2">
+              <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Shared Document Defaults</span>
+              <span class="font-mono text-[10px] text-[#94A3B8]">Applied under per-matter overrides · Parent marks scrubbed</span>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <label class="flex flex-col gap-1">
+                <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Issuer Line</span>
+                <input id="input-default-issuer-line" type="text" maxlength="160" placeholder="e.g., Apex Field Systems · Managed Field Operations" class="fd-input px-3 py-2 font-mono text-xs" />
+              </label>
+              <label class="flex flex-col gap-1">
+                <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Default Classification</span>
+                <select id="select-default-classification" class="fd-input px-3 py-2 font-mono text-xs">
+                  <option value="CLIENT-ISOLATED">CLIENT-ISOLATED</option>
+                  <option value="CONFIDENTIAL">CONFIDENTIAL</option>
+                  <option value="INTERNAL">INTERNAL</option>
+                  <option value="PUBLIC">PUBLIC</option>
+                </select>
+              </label>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <label class="flex flex-col gap-1">
+                <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Signatory Name</span>
+                <input id="input-default-signatory-name" type="text" maxlength="100" placeholder="e.g., Jordan Vance" class="fd-input px-3 py-2 font-mono text-xs" />
+              </label>
+              <label class="flex flex-col gap-1">
+                <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Signatory Title</span>
+                <input id="input-default-signatory-title" type="text" maxlength="120" placeholder="e.g., Principal Systems Architect" class="fd-input px-3 py-2 font-mono text-xs" />
+              </label>
+            </div>
+
+            <label class="flex flex-col gap-1">
+              <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Payment Terms</span>
+              <input id="input-default-payment-terms" type="text" maxlength="160" placeholder="e.g., Net 15 · 50% mobilization deposit upon acceptance" class="fd-input px-3 py-2 font-mono text-xs" />
+            </label>
+
+            <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <span class="font-mono text-[10px] text-[#94A3B8]">Persisted to tenant_template_defaults (RLS enforced).</span>
+              <button id="btn-save-template-defaults" type="button" class="fd-btn-primary px-4 py-1.5 font-display text-xs tracking-wide cursor-pointer">
+                Save Template Defaults
+              </button>
+            </div>
           </div>
         </div>
       </section>
