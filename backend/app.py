@@ -26,6 +26,7 @@ sys.path.insert(0, os.path.join(PROJECT_DIR, "scripts"))
 
 import db  # noqa: E402
 import health_diagnostics  # noqa: E402
+import integrations  # noqa: E402
 import job_runner  # noqa: E402
 import ollama_helpers  # noqa: E402
 import routes_get  # noqa: E402
@@ -349,6 +350,13 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
         if not ok:
             self._send_json(code, err, send_body=send_body)
             return
+        parsed = urllib.parse.urlsplit(self.path)
+        if parsed.path == "/api/ollama/tags":
+            qs = urllib.parse.parse_qs(parsed.query)
+            force_refresh = (qs.get("refresh", ["0"])[0] or "0").strip() in {"1", "true", "yes"}
+            status_code, result = handle_ollama_tags(force_refresh=force_refresh)
+            self._send_json(status_code, result, send_body=send_body)
+            return
         routes_get.handle_get(self, send_body=send_body)
 
     def do_POST(self) -> None:
@@ -359,6 +367,15 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
             self._send_json(code, err)
             return
         body = self._read_json_body()
+
+        if path == "/api/ollama/embeddings":
+            status_code, result = handle_ollama_embeddings(body)
+            self._send_json(status_code, result)
+            return
+        if path == "/api/ollama/chat":
+            status_code, result = handle_ollama_chat(body)
+            self._send_json(status_code, result)
+            return
 
         if routes_stage01.handle_post_stage01(self, path, body) is not False:
             return
@@ -458,6 +475,105 @@ def handle_reinject(matter_id: str, payload: Dict[str, Any]) -> Tuple[int, Dict[
     with STATE_LOCK:
         state = db.update_state(update)
     return 200, {"ok": True, "matter_id": mid, "selectedStage": next_code, "state": state}
+
+
+def handle_ollama_tags(force_refresh: bool = False) -> Tuple[int, Dict[str, Any]]:
+    """Proxy GET /api/ollama/tags through the shared 15s circuit breaker."""
+    res = ollama_helpers.get_ollama_tags(force_refresh=force_refresh)
+    return (200 if res.get("ok") else 503), res
+
+
+def handle_ollama_embeddings(payload: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+    """Proxy POST /api/ollama/embeddings through integrations.embed_768 (zero-egress, 15s breaker)."""
+    raw_text = payload.get("prompt")
+    if raw_text is None:
+        raw_text = payload.get("text")
+    if raw_text is None:
+        raw_text = payload.get("input")
+    text = str(raw_text or "").strip()
+    if not text:
+        return 400, {
+            "ok": False,
+            "error": "missing_prompt",
+            "message": "Request body must include non-empty 'prompt' or 'text'.",
+        }
+    vec, src = integrations.embed_768(text)
+    if src == "ollama" and len(vec) == 768:
+        return 200, {
+            "ok": True,
+            "degraded": False,
+            "circuit_open": False,
+            "source": src,
+            "model": os.environ.get("OLLAMA_EMBED_MODEL", "nomic-embed-text"),
+            "dimensions": 768,
+            "embedding": vec,
+        }
+    circuit_open = src == "ollama_circuit_open"
+    return 503, {
+        "ok": False,
+        "degraded": True,
+        "circuit_open": circuit_open,
+        "source": src,
+        "error": src,
+        "message": (
+            "Ollama embedding circuit breaker open (cooldown active)."
+            if circuit_open
+            else "Ollama embedding service unavailable."
+        ),
+        "embedding": [],
+    }
+
+
+def handle_ollama_chat(payload: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+    """Proxy POST /api/ollama/chat through ollama_helpers.ollama_chat (zero-egress, 15s breaker)."""
+    raw_messages = payload.get("messages")
+    messages: List[Dict[str, Any]] = []
+    if isinstance(raw_messages, list) and raw_messages:
+        for item in raw_messages:
+            if isinstance(item, dict) and item.get("role") and item.get("content") is not None:
+                messages.append({"role": str(item["role"]), "content": str(item["content"])})
+    else:
+        system_msg = str(payload.get("system") or payload.get("systemMessage") or "").strip()
+        user_msg = str(payload.get("prompt") or payload.get("chatInput") or "").strip()
+        if system_msg:
+            messages.append({"role": "system", "content": system_msg})
+        if user_msg:
+            messages.append({"role": "user", "content": user_msg})
+
+    if not messages:
+        return 400, {
+            "ok": False,
+            "error": "missing_messages",
+            "message": "Request body must include 'messages' or 'prompt'.",
+        }
+
+    model = payload.get("model")
+    model_str = str(model).strip() if model is not None and str(model).strip() else None
+    try:
+        temperature = float(payload.get("temperature", 0.25))
+    except (TypeError, ValueError):
+        temperature = 0.25
+    try:
+        num_predict = int(payload.get("num_predict", payload.get("max_tokens", 1024)))
+    except (TypeError, ValueError):
+        num_predict = 1024
+    try:
+        timeout = float(payload.get("timeout", 8.0))
+    except (TypeError, ValueError):
+        timeout = 8.0
+    fmt = payload.get("format")
+    format_mode = str(fmt).strip() if fmt is not None and str(fmt).strip() else None
+
+    res = ollama_helpers.ollama_chat(
+        messages,
+        model=model_str,
+        temperature=temperature,
+        num_predict=num_predict,
+        timeout=timeout,
+        format_mode=format_mode,
+        source="api/ollama/chat",
+    )
+    return (200 if res.get("ok") else 503), res
 
 
 def main() -> None:
