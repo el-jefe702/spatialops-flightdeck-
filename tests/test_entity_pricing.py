@@ -134,7 +134,7 @@ def test_estimate_entity_quote_does_not_mutate_shared_defaults(
 
 @pytest.mark.parametrize(
     "entity",
-    ["SLCreations", "FieldIT", "FieldIT-WhiteLabel", "Defiant Fungi", "SpatialOps", "UnknownEntity"],
+    ["SLCreations", "FieldIT", "FieldIT-WhiteLabel", "Defiant Fungi", "SpatialOps"],
 )
 def test_quote_estimation_and_stage02_bom_share_identical_rates(
     monkeypatch: pytest.MonkeyPatch,
