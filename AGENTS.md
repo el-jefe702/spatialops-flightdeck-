@@ -1,4 +1,4 @@
-# AGENTS.md
+# SpatialOps FlightDeck — Agent & Local Development Guide
 
 ## File Encoding & Line Ending Conventions
 
@@ -6,6 +6,28 @@
 - **Line endings:** Use **LF** (`\n`) line endings, matching `.gitattributes` and `.editorconfig`.
 - **PowerShell 5.1 scripts:** `build-flightdeck-advert.ps1` and `generate-advert-audio.ps1` declare `#Requires -Version 5.1` and are kept ASCII-only so Windows PowerShell 5.1 reads them safely without a BOM. Keep future PowerShell 5.1 scripts ASCII-only (using ASCII escapes if needed) or add an explicit hook exclusion if non-ASCII characters are required.
 - **Local `.env` loading:** Keep `encoding="utf-8-sig"` in `mcp/mcp_cad_server.py` when reading user-created local `.env` files on Windows, as untracked `.env` files may still include a BOM.
+
+## Test Setup & Execution
+
+Install the test runner dependency before running the test suite:
+
+```bash
+pip install -r requirements-dev.txt
+```
+
+Run the full unit test suite from the repository root:
+
+```bash
+pytest -v
+```
+
+`pyproject.toml` configures `[tool.pytest.ini_options]` with `testpaths = ["tests"]` so `pytest` discovers all test modules consistently.
+
+## Colab Worker Test Parity
+
+- `tests/test_colab_webhook.py` runs locally **without root privileges** and **without a Google Colab runtime**.
+- Importing `colab/flightdeck_colab_cad.py` performs no filesystem directory creation and does not mount Google Drive at import time; model cache directory resolution and creation happen lazily inside `ModelManager.get_model`.
+- Set `FLIGHTDECK_MODEL_DIR` to override the model cache directory explicitly. When unset or blank on non-Colab hosts where `/content` is absent or not writable, the worker falls back to a writable directory under `tempfile.gettempdir()`.
 
 ## Local Verification Checks
 
