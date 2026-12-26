@@ -1,0 +1,31 @@
+# Version control
+.git
+.gitignore
+.gitattributes
+
+# Non-runtime directories
+tests/
+docs/
+deploy/
+colab/
+mcp/
+data/
+out/
+build/
+
+# Environment & secrets
+.env
+.env*
+
+# Windows / local automation scripts and metadata
+*.ps1
+n8n-flightdeck-colab-url-sync.json
+README.md
+
+# Local caches and OS artifacts
+__pycache__/
+**/__pycache__/
+*.pyc
+**/*.pyc
+*.log
+.DS_Store
