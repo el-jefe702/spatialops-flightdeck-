@@ -808,3 +808,21 @@ function refreshStage03PricingUI(state) {
   }
 }
 
+// Register App-Shell Service Worker for offline reloads and stage navigation
+(function registerFlightDeckServiceWorker() {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
+    return;
+  }
+  const doRegister = function () {
+    navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(function (err) {
+      console.warn('[flightdeck] Service Worker registration failed:', err);
+    });
+  };
+  if (typeof document !== 'undefined' && document.readyState === 'complete') {
+    doRegister();
+  } else {
+    window.addEventListener('load', doRegister);
+  }
+})();
+
+

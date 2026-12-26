@@ -1013,6 +1013,20 @@
           }
         })
         .catch(function () {});
+
+      // Register App-Shell Service Worker for offline reloads and stage navigation
+      if ('serviceWorker' in navigator) {
+        const registerFlightDeckSW = function () {
+          navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(function (err) {
+            console.warn('[flightdeck] Service Worker registration failed:', err);
+          });
+        };
+        if (document.readyState === 'complete') {
+          registerFlightDeckSW();
+        } else {
+          window.addEventListener('load', registerFlightDeckSW);
+        }
+      }
     })();
   </script>
 </body>
