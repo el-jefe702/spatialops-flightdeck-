@@ -24,6 +24,7 @@ import integrations
 import ollama_helpers
 import recursive_self_improve as rsi
 import routes_stage02
+import stage_guards
 from whitelabel import routes as routes_branding
 from doc_helpers import (
     safe_slug, safe_slug_filename, matter_dir, list_matter_files, list_typst_templates,
@@ -424,11 +425,17 @@ def handle_get(self: Any, send_body: bool = True) -> None:
             return
         with STATE_LOCK:
             state = db.get_state(scoped_mid)
-        try:
-            mid = validate_matter_id(state["matter_id"])
-        except ValueError:
-            self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))}, send_body=send_body)
-            return
+            try:
+                mid = validate_matter_id(state["matter_id"])
+            except ValueError:
+                self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))}, send_body=send_body)
+                return
+            ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
+                "GET /api/stage05/bundle", state, matter_id=mid
+            )
+            if not ok_guard:
+                self._send_json(guard_code, guard_err, send_body=send_body)
+                return
         slug = safe_slug(mid)
         rev = str(state.get("revision") or "v1.1")
         buf = io.BytesIO()

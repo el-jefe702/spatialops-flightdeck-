@@ -154,6 +154,7 @@ def test_quote_estimation_and_stage02_bom_share_identical_rates(
             "quote_usd": quote["partner_usd"],
             "overhead_floor_usd": quote["overhead_floor_usd"],
             "quote_breakdown": "",
+            "gates": {"03-m1": "APPROVED"},
         }
     )
     mid = state["matter_id"]
@@ -232,6 +233,7 @@ def test_stage02_bom_fails_closed_for_unknown_entity(
             "quote_usd": quote["partner_usd"],
             "overhead_floor_usd": quote["overhead_floor_usd"],
             "quote_breakdown": "",
+            "gates": {"03-m1": "APPROVED"},
         }
     )
     handler = _DummyHandler("/api/stage02/generate")
@@ -268,6 +270,7 @@ def test_single_profile_update_propagates_to_quote_and_bom(
             "quote_usd": quote["partner_usd"],
             "overhead_floor_usd": quote["overhead_floor_usd"],
             "quote_breakdown": "",
+            "gates": {"03-m1": "APPROVED"},
         }
     )
     mid = state["matter_id"]

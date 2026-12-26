@@ -749,6 +749,12 @@ def test_http_matter_id_validation_blocks_db_and_cross_matter_root_file_disclosu
     mid_b = "MAT-20260401-002"
     backend_db.create_matter(mid_a, entity="SpatialOps", isolated=True)
     backend_db.create_matter(mid_b, entity="SLCreations", isolated=True)
+    backend_db.update_state(
+        {
+            "matter_id": mid_b,
+            "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS", "04": "COMMITTED_V1_1"},
+        }
+    )
 
     canary_name = f"{mid_a}_canary.txt"
     own_deliv = f"{mid_b}_Deliverable_v1.1.pdf"

@@ -23,6 +23,7 @@ import doc_helpers
 import integrations
 import ollama_helpers
 import recursive_self_improve as rsi
+import stage_guards
 import typst_runner
 from doc_helpers import (
     safe_slug, safe_slug_filename, safe_join, safe_revision, matter_dir, list_matter_files,
@@ -196,6 +197,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
     if path == "/api/stage02c/compile":
         if not db.require_write(self):
             return True
+        body = stage_guards.strip_untrusted_bypass_keys(body)
         ok_mid, req_mid = _validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
@@ -206,16 +208,22 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             return True
         with STATE_LOCK:
             state = db.get_state(scoped_mid)
-        try:
-            mid = validate_matter_id(state["matter_id"])
-        except ValueError:
-            self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))})
-            return True
-        try:
-            rev = validate_revision(state.get("revision", "v1.1"))
-        except ValueError:
-            self._send_json(400, {"error": "invalid_revision", "revision": str(state.get("revision"))})
-            return True
+            try:
+                mid = validate_matter_id(state["matter_id"])
+            except ValueError:
+                self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))})
+                return True
+            try:
+                rev = validate_revision(state.get("revision", "v1.1"))
+            except ValueError:
+                self._send_json(400, {"error": "invalid_revision", "revision": str(state.get("revision"))})
+                return True
+            ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
+                "POST /api/stage02c/compile", state, matter_id=mid
+            )
+            if not ok_guard:
+                self._send_json(guard_code, guard_err)
+                return True
         slug = mid
         nick = state.get("nickname") or ""
         brief = state.get("intake_summary") or ""
@@ -494,14 +502,14 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
 
         if qa_issues:
             with STATE_LOCK:
-                db.update_state(
+                state = db.update_state(
                     {
                         "matter_id": mid,
                         "gates": {"02c": "HOLD"},
                         "event": f"Stage 02c HOLD ({len(qa_issues)} QA issue(s)): {'; '.join(qa_issues)}"[:240],
                     }
                 )
-            self._send_json(422, {"status": "HOLD", "exit_code": 1, "issues": qa_issues})
+            self._send_json(422, {"status": "HOLD", "exit_code": 1, "issues": qa_issues, "state": state})
             return True
 
         with open(typ_path, "w", encoding="utf-8") as f:
@@ -602,6 +610,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
     if path == "/api/stage03m2/invoice":
         if not db.require_write(self):
             return True
+        body = stage_guards.strip_untrusted_bypass_keys(body)
         ok_mid, req_mid = _validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
@@ -612,16 +621,22 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             return True
         with STATE_LOCK:
             state = db.get_state(scoped_mid)
-        try:
-            mid = validate_matter_id(state["matter_id"])
-        except ValueError:
-            self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))})
-            return True
-        try:
-            rev = validate_revision(state.get("revision", "v1.1"))
-        except ValueError:
-            self._send_json(400, {"error": "invalid_revision", "revision": str(state.get("revision"))})
-            return True
+            try:
+                mid = validate_matter_id(state["matter_id"])
+            except ValueError:
+                self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))})
+                return True
+            try:
+                rev = validate_revision(state.get("revision", "v1.1"))
+            except ValueError:
+                self._send_json(400, {"error": "invalid_revision", "revision": str(state.get("revision"))})
+                return True
+            ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
+                "POST /api/stage03m2/invoice", state, matter_id=mid
+            )
+            if not ok_guard:
+                self._send_json(guard_code, guard_err)
+                return True
         slug = mid
         nick = state.get("nickname") or ""
         summary = strip_forbidden_markers(state.get("intake_summary") or "")
@@ -1025,6 +1040,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
     if path == "/api/stage04/commit":
         if not db.require_write(self):
             return True
+        body = stage_guards.strip_untrusted_bypass_keys(body)
         ok_mid, req_mid = _validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
@@ -1033,16 +1049,22 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             return True
         with STATE_LOCK:
             state = db.get_state(scoped_mid)
-        try:
-            mid = validate_matter_id(state["matter_id"])
-        except ValueError:
-            self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))})
-            return True
-        try:
-            rev = validate_revision(state.get("revision", "v1.1"))
-        except ValueError:
-            self._send_json(400, {"error": "invalid_revision", "revision": str(state.get("revision"))})
-            return True
+            try:
+                mid = validate_matter_id(state["matter_id"])
+            except ValueError:
+                self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))})
+                return True
+            try:
+                rev = validate_revision(state.get("revision", "v1.1"))
+            except ValueError:
+                self._send_json(400, {"error": "invalid_revision", "revision": str(state.get("revision"))})
+                return True
+            ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
+                "POST /api/stage04/commit", state, matter_id=mid
+            )
+            if not ok_guard:
+                self._send_json(guard_code, guard_err)
+                return True
         isolated = bool(state.get("isolated", True))
         route_prefix = "/[CLIENT-ISOLATED]/" if isolated else "/INTERNAL/"
         drive_path = f"{route_prefix}{mid}/"
@@ -1154,11 +1176,12 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         with open(manifest_path, "w", encoding="utf-8") as mf:
             json.dump(manifest, mf, indent=2)
 
+        committed_verdict = stage_guards.format_committed_verdict(rev)
         with STATE_LOCK:
             state = db.update_state(
                 {
                     "matter_id": mid,
-                    "gates": {"04": "COMMITTED_V1_1"},
+                    "gates": {"04": committed_verdict},
                     "event": f"Stage 04 committed {drive_path} ({len(artifacts)} artifacts) · Qdrant 768-D {qdrant_firewall}.",
                 }
             )
