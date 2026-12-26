@@ -519,7 +519,7 @@ def push_two_tier(
         short-circuit immediately with zero Gemini API calls and zero Qdrant upserts.
       - Tier 1 (private zero-egress NDA vault): full text -> client_<slug>_nomic_768d (local Ollama nomic-embed-text).
         If Ollama fails, chunk is queued in vault_nomic_pending.json (never dummy hashed vectors).
-      - Tier 2 (internal KB): white-labeled text -> flightdeck_<entity>_768d (models/gemini-embedding-001 ONLY).
+      - Tier 2 (internal KB): ONLY when qdrant_firewall == ALLOWED; white-labeled text -> flightdeck_<entity>_768d (models/gemini-embedding-001 ONLY).
       - Shared Mirror: drive_knowledge_768d ONLY when ALLOWED and not it_whitelabel (models/gemini-embedding-001 ONLY).
         If Gemini fails/unset, sanitized chunks stage in shared_gemini_pending.json for retry.
     """
@@ -575,10 +575,8 @@ def push_two_tier(
             "pending_shared_chunks": 0,
             "embed_sources": [],
         }
-    allow_shared_mirror = (
-        str(manifest.get("qdrant_firewall") or "").strip().upper() == "ALLOWED"
-        and entity != "it_whitelabel"
-    )
+    allow_tier2 = str(manifest.get("qdrant_firewall") or "").strip().upper() == "ALLOWED"
+    allow_shared_mirror = allow_tier2 and entity != "it_whitelabel"
 
     raw_denylist = manifest.get("client_denylist")
     denylist = raw_denylist if isinstance(raw_denylist, list) else []
@@ -611,17 +609,21 @@ def push_two_tier(
         else:
             raw_text, doc_id = str(doc), f"{slug}_{idx}"
         for c_idx, ch in enumerate(chunk_text(str(raw_text))):
-            clean = white_label(ch, extra_terms=client_terms)
+            clean = white_label(ch, extra_terms=client_terms) if allow_tier2 else ""
             chunk_records.append((str(doc_id), c_idx, ch, clean))
 
     if chunk_records:
         raw_chunks = [rec[2] for rec in chunk_records]
-        clean_chunks = [rec[3] for rec in chunk_records]
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            fut_ollama = pool.submit(embed_ollama_batch, raw_chunks)
-            fut_gemini = pool.submit(embed_gemini_batch, clean_chunks)
-            ollama_results = fut_ollama.result()
-            gemini_results = fut_gemini.result()
+        if allow_tier2:
+            clean_chunks = [rec[3] for rec in chunk_records]
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                fut_ollama = pool.submit(embed_ollama_batch, raw_chunks)
+                fut_gemini = pool.submit(embed_gemini_batch, clean_chunks)
+                ollama_results = fut_ollama.result()
+                gemini_results = fut_gemini.result()
+        else:
+            ollama_results = embed_ollama_batch(raw_chunks)
+            gemini_results = [([], "")] * len(chunk_records)
 
         for (doc_id, c_idx, ch, clean), (vector, src), (shared_vec, shared_src) in zip(
             chunk_records, ollama_results, gemini_results
@@ -654,36 +656,37 @@ def push_two_tier(
                     "text": ch,
                 })
 
-            # Tier 2 & Shared: white-labeled text embedded strictly with models/gemini-embedding-001
-            embed_srcs.add(shared_src)
-            if shared_src == SHARED_REQUIRED_EMBED_MODEL and len(shared_vec) == 768:
-                kb_id = str(uuid.UUID(hashlib.md5(f"{kb_col}:{doc_id}:{c_idx}:{clean}".encode()).hexdigest()))
-                kb_payload = {
-                    "tier": "internal_sanitized",
-                    "entity": entity,
-                    "doc_id": doc_id,
-                    "embedding_model": SHARED_REQUIRED_EMBED_MODEL,
-                    "dimensions": 768,
-                    "text": clean,
-                }
-                kb_pts.append({"id": kb_id, "vector": shared_vec, "payload": kb_payload})
-                if allow_shared_mirror:
-                    shared_pts.append({
-                        "id": str(uuid.UUID(hashlib.md5(f"{shared_col}:{doc_id}:{c_idx}:{clean}".encode()).hexdigest())),
-                        "vector": shared_vec,
-                        "payload": {**kb_payload, "source_scope": "two_tier_kb"},
+            # Tier 2 & Shared: ONLY when qdrant_firewall == "ALLOWED"
+            if allow_tier2:
+                embed_srcs.add(shared_src)
+                if shared_src == SHARED_REQUIRED_EMBED_MODEL and len(shared_vec) == 768:
+                    kb_id = str(uuid.UUID(hashlib.md5(f"{kb_col}:{doc_id}:{c_idx}:{clean}".encode()).hexdigest()))
+                    kb_payload = {
+                        "tier": "internal_sanitized",
+                        "entity": entity,
+                        "doc_id": doc_id,
+                        "embedding_model": SHARED_REQUIRED_EMBED_MODEL,
+                        "dimensions": 768,
+                        "text": clean,
+                    }
+                    kb_pts.append({"id": kb_id, "vector": shared_vec, "payload": kb_payload})
+                    if allow_shared_mirror:
+                        shared_pts.append({
+                            "id": str(uuid.UUID(hashlib.md5(f"{shared_col}:{doc_id}:{c_idx}:{clean}".encode()).hexdigest())),
+                            "vector": shared_vec,
+                            "payload": {**kb_payload, "source_scope": "two_tier_kb"},
+                        })
+                else:
+                    pending_shared.append({
+                        "entity": entity,
+                        "doc_id": doc_id,
+                        "chunk_index": c_idx,
+                        "mirror_shared": allow_shared_mirror,
+                        "required_model": SHARED_REQUIRED_EMBED_MODEL,
+                        "reason": shared_src,
+                        "text": clean,
                     })
-            else:
-                pending_shared.append({
-                    "entity": entity,
-                    "doc_id": doc_id,
-                    "chunk_index": c_idx,
-                    "mirror_shared": allow_shared_mirror,
-                    "required_model": SHARED_REQUIRED_EMBED_MODEL,
-                    "reason": shared_src,
-                    "text": clean,
-                })
-                shared_guard_note = f"staged_requires_{SHARED_REQUIRED_EMBED_MODEL} ({shared_src})"
+                    shared_guard_note = f"staged_requires_{SHARED_REQUIRED_EMBED_MODEL} ({shared_src})"
 
     stage_root = os.path.join(os.environ.get("FLIGHTDECK_DATA_DIR", "/app/data"), "qdrant_stage")
     stage_dir = os.path.join(stage_root, slug)
@@ -692,7 +695,7 @@ def push_two_tier(
         json.dump(
             {
                 "vault_collection": vault_col,
-                "kb_collection": kb_col,
+                "kb_collection": kb_col if allow_tier2 else None,
                 "vault_count": len(vault_pts),
                 "kb_count": len(kb_pts),
                 "shared_count": len(shared_pts),
@@ -711,7 +714,7 @@ def push_two_tier(
     result: dict[str, Any] = {
         "mode": "local_staged",
         "vault_collection": vault_col,
-        "kb_collection": kb_col,
+        "kb_collection": kb_col if allow_tier2 else None,
         "shared_collection": shared_col if shared_pts else None,
         "vault_chunks": len(vault_pts),
         "kb_chunks": len(kb_pts),
@@ -732,11 +735,12 @@ def push_two_tier(
         return result
 
     try:
-        upsert_targets = [
-            (col, pts)
-            for col, pts in ((vault_col, vault_pts), (kb_col, kb_pts), (shared_col, shared_pts))
-            if pts
-        ]
+        candidate_targets: list[tuple[str, list[dict[str, Any]]]] = [(vault_col, vault_pts)]
+        if allow_tier2:
+            candidate_targets.append((kb_col, kb_pts))
+        if allow_shared_mirror:
+            candidate_targets.append((shared_col, shared_pts))
+        upsert_targets = [(col, pts) for col, pts in candidate_targets if pts]
         if len(upsert_targets) > 1:
             with ThreadPoolExecutor(max_workers=len(upsert_targets)) as pool:
                 futs = [pool.submit(_qdrant_put, url, key, col, pts) for col, pts in upsert_targets]
