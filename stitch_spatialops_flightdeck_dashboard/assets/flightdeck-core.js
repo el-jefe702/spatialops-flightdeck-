@@ -314,19 +314,25 @@ function showToast(message, tone) {
   host.setAttribute('role', isError ? 'alert' : 'status');
   host.setAttribute('aria-live', isError ? 'assertive' : 'polite');
   host.dataset.tone = tone || 'ok';
-  let borderClass = 'border-primary bg-primary-container text-on-primary-container';
+  let toneClass = 'fd-toast--ok border-primary bg-surface-container text-on-surface';
   if (isError) {
-    borderClass = 'border-error bg-surface-container text-error';
+    toneClass = 'fd-toast--error border-error bg-surface-container text-error';
   } else if (tone === 'hold') {
-    borderClass = 'border-secondary bg-secondary-container text-on-secondary-container';
+    toneClass = 'fd-toast--hold border-secondary bg-surface-container text-on-secondary-container';
   }
-  host.className = 'fixed bottom-5 right-5 z-50 px-md py-sm rounded border-2 font-mono text-mono-sm shadow-lg transition-opacity duration-150 max-w-md ' + borderClass;
+  host.className = 'fd-toast ' + toneClass;
   host.textContent = message;
   host.hidden = false;
   clearTimeout(host._timer);
+  clearTimeout(host._leaveTimer);
+  const ttl = isError ? 4500 : 2800;
   host._timer = setTimeout(function () {
-    host.hidden = true;
-  }, isError ? 4500 : 2800);
+    host.classList.add('fd-toast--leaving');
+    host._leaveTimer = setTimeout(function () {
+      host.hidden = true;
+      host.classList.remove('fd-toast--leaving');
+    }, 180);
+  }, ttl);
 }
 
 function navigateTo(route, toastMessage) {
