@@ -219,13 +219,13 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
             scad_path = ensure_within_data_dir(os.path.join(mdir, scad_name), base_dir=mdir)
             svg_path = ensure_within_data_dir(os.path.join(mdir, svg_name), base_dir=mdir)
             brief_l = f"{brief} {nick}".lower()
-            entity_key = branding.resolve_entity_key(entity)
-            explicit_arch = str(body.get("cad_archetype") or disc.get("cad_archetype") or "").strip()
-            cad_params = body.get("cad_params") if isinstance(body.get("cad_params"), dict) else {}
             pal = _svg_brand_palette(entity)
             esc_nick = _svg_esc(nick)
             esc_mid = _svg_esc(mid)
             esc_brand = _svg_esc(pal["label"])
+            entity_key = branding.resolve_entity_key(entity)
+            explicit_arch = str(body.get("cad_archetype") or disc.get("cad_archetype") or "").strip()
+            cad_params = body.get("cad_params") if isinstance(body.get("cad_params"), dict) else {}
 
             if explicit_arch:
                 archetype_id = explicit_arch

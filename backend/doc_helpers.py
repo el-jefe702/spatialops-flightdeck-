@@ -125,51 +125,62 @@ def list_matter_files(matter_id: str) -> List[Dict[str, Any]]:
 
     mdir = ensure_within_data_dir(os.path.join(db.DATA_DIR, mid))
     if os.path.isdir(mdir):
-        for fname in sorted(os.listdir(mdir)):
-            if is_blocked_db_file(fname):
-                continue
-            try:
-                fpath = ensure_within_data_dir(os.path.join(mdir, fname), base_dir=mdir)
-            except ValueError:
-                continue
-            if not os.path.isfile(fpath):
-                continue
-            ext = os.path.splitext(fname)[1].lower()
-            st = os.stat(fpath)
-            mtime = dt.datetime.fromtimestamp(st.st_mtime, tz=dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-            results.append(
-                {
-                    "name": fname,
-                    "scope": "workspace",
-                    "bytes": st.st_size,
-                    "updated_at": mtime,
-                    "editable": ext in EDITABLE_EXTS,
-                }
-            )
-            seen.add(fname)
+        ws_results: List[Dict[str, Any]] = []
+        with os.scandir(mdir) as entries:
+            for entry in entries:
+                fname = entry.name
+                if is_blocked_db_file(fname):
+                    continue
+                try:
+                    ensure_within_data_dir(entry.path, base_dir=mdir)
+                    if not entry.is_file(follow_symlinks=True):
+                        continue
+                    st = entry.stat(follow_symlinks=True)
+                except (ValueError, OSError):
+                    continue
+                ext = os.path.splitext(fname)[1].lower()
+                mtime = dt.datetime.fromtimestamp(st.st_mtime, tz=dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                ws_results.append(
+                    {
+                        "name": fname,
+                        "scope": "workspace",
+                        "bytes": st.st_size,
+                        "updated_at": mtime,
+                        "editable": ext in EDITABLE_EXTS,
+                    }
+                )
+                seen.add(fname)
+        ws_results.sort(key=lambda item: item["name"])
+        results.extend(ws_results)
 
     if os.path.isdir(db.DATA_DIR):
-        for fname in sorted(os.listdir(db.DATA_DIR)):
-            if fname in seen or not matches_matter_root_file(fname, mid):
-                continue
-            try:
-                fpath = ensure_within_data_dir(os.path.join(db.DATA_DIR, fname))
-            except ValueError:
-                continue
-            if not os.path.isfile(fpath):
-                continue
-            ext = os.path.splitext(fname)[1].lower()
-            st = os.stat(fpath)
-            mtime = dt.datetime.fromtimestamp(st.st_mtime, tz=dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-            results.append(
-                {
-                    "name": fname,
-                    "scope": "root",
-                    "bytes": st.st_size,
-                    "updated_at": mtime,
-                    "editable": ext in EDITABLE_EXTS,
-                }
-            )
+        root_prefixes = (f"{mid}_", f"INV-{mid}_", f"{mid}.")
+        root_results: List[Dict[str, Any]] = []
+        with os.scandir(db.DATA_DIR) as entries:
+            for entry in entries:
+                fname = entry.name
+                if not fname.startswith(root_prefixes) or fname in seen or is_blocked_db_file(fname):
+                    continue
+                try:
+                    ensure_within_data_dir(entry.path)
+                    if not entry.is_file(follow_symlinks=True):
+                        continue
+                    st = entry.stat(follow_symlinks=True)
+                except (ValueError, OSError):
+                    continue
+                ext = os.path.splitext(fname)[1].lower()
+                mtime = dt.datetime.fromtimestamp(st.st_mtime, tz=dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                root_results.append(
+                    {
+                        "name": fname,
+                        "scope": "root",
+                        "bytes": st.st_size,
+                        "updated_at": mtime,
+                        "editable": ext in EDITABLE_EXTS,
+                    }
+                )
+        root_results.sort(key=lambda item: item["name"])
+        results.extend(root_results)
     return results
 
 

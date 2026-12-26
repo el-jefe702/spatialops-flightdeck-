@@ -64,8 +64,7 @@ def handle_get(self: Any, send_body: bool = True) -> None:
             return
 
     if path == "/api/health":
-        with STATE_LOCK:
-            status = rsi.get_rsi_status()
+        status = rsi.get_rsi_summary()
         self._send_json(
             200,
             {
@@ -82,7 +81,7 @@ def handle_get(self: Any, send_body: bool = True) -> None:
     if path == "/api/esp32/hud":
         with STATE_LOCK:
             state = db.get_state(matter_id)
-            status = rsi.get_rsi_status()
+        status = rsi.get_rsi_summary()
         gates = state.get("gates") or {}
         self._send_json(
             200,
