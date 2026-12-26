@@ -1,0 +1,72 @@
+{
+  "output_mode": "print",
+  "page_size": "us-letter",
+  "show_crop_marks": true,
+  "white_label": false,
+  "doc_code": "BR-TRIFOLD-PRN",
+  "rev": "v1.0",
+  "classification": "PRESS READY TRI-FOLD",
+  "cover": {
+    "eyebrow": "COMMERCIAL PRINT EDITION",
+    "title": "Precision Fabrication & Field Operations",
+    "subtitle": "Turnkey enclosures, laser-cut fixtures, and verified documentation delivered on schedule.",
+    "badge": "0.125 IN BLEED"
+  },
+  "flap": {
+    "eyebrow": "OPERATIONAL GUARANTEES",
+    "heading": "Engineered for Confidence",
+    "quote": "Every unit and every printed sheet is verified against locked specifications before it leaves our bench.",
+    "highlights": [
+      "0.125 in full-edge bleed with corner trim marks",
+      "Subtle tri-fold guide ticks for crisp bindery folding",
+      "Ink-safe light surfaces prevent heavy toner/ink flood",
+      "100% bundled open-license typography"
+    ]
+  },
+  "back": {
+    "eyebrow": "OPERATIONS DESK",
+    "heading": "Request Samples or Pricing",
+    "address": "Salt Lake City, UT · Nationwide Shipping",
+    "email": "ops@example.com",
+    "phone": "+1 (801) 555-0194",
+    "website": "https://operations.example.com",
+    "qr_url": "https://operations.example.com/brochure-print",
+    "hours": "Mon-Fri · 08:00 - 18:00 MT"
+  },
+  "inside_panels": [
+    {
+      "num": "01",
+      "eyebrow": "CAPABILITIES",
+      "title": "CAD, Prototyping & Production",
+      "body": "We bridge rapid prototyping and repeatable small-batch manufacturing with parametric CAD models and verified metrology.",
+      "bullets": [
+        "3D-printed PETG/ASA & CNC aluminum enclosures",
+        "Laser-cut hardwood & optical acrylic displays",
+        "Labeled hardware kits & port maps"
+      ]
+    },
+    {
+      "num": "02",
+      "eyebrow": "WORKFLOW",
+      "title": "Deterministic Pipeline",
+      "body": "Every project follows a strict 4-stage pipeline from locked discovery through SHA-256 verified handoff.",
+      "bullets": [
+        "Stage 01: Locked requirements & scope brief",
+        "Stage 02: Parametric CAD & itemized BOM",
+        "Stage 03: Digital + print collateral compilation",
+        "Stage 04: QA sign-off & archival checksums"
+      ]
+    },
+    {
+      "num": "03",
+      "eyebrow": "ENGAGEMENT",
+      "title": "Commercial Print & Hardware Packs",
+      "body": "Order standalone print-ready collateral or bundle documentation with turnkey fabricated hardware.",
+      "bullets": [
+        "Standard Turnaround: 72 hours",
+        "Rush Production: 24-48 hours available",
+        "White-Label Tenant Kits: Zero upstream marks"
+      ]
+    }
+  ]
+}

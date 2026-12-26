@@ -319,14 +319,15 @@ def test_stage02c_enforces_reference_photo_gate(
 
     # Attaching a valid non-empty reference photo clears the gate
     (mdir / "client_reference.png").write_bytes(b"\x89PNG\r\n\x1a\nfake-png-bytes")
-    monkeypatch.setattr(subprocess, "check_output", lambda *a, **kw: "typst 0.15.1\n")
 
-    def fake_check_call(cmd: list[str], *a: Any, **kw: Any) -> int:
+    def fake_run(cmd: list[str], *a: Any, **kw: Any) -> subprocess.CompletedProcess[str]:
+        if len(cmd) >= 2 and cmd[1] == "--version":
+            return subprocess.CompletedProcess(cmd, 0, stdout="typst 0.15.1 (mock)\n", stderr="")
         # Typst compile writes the output PDF at the final positional argument
         Path(cmd[-1]).write_bytes(b"%PDF-1.4\n%mock\n")
-        return 0
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
-    monkeypatch.setattr(subprocess, "check_call", fake_check_call)
+    monkeypatch.setattr(subprocess, "run", fake_run)
 
     h_ok = FakeHandler()
     routes_stage02c_04.handle_post_stage02c_04(

@@ -1,0 +1,499 @@
+{
+  "id": "C0MH5C8Ypa5l8Zfj",
+  "name": "SpatialOps-FlightDeck Intake",
+  "active": true,
+  "settings": {
+    "availableInMCP": true,
+    "executionTimeout": 90,
+    "executionOrder": "v1",
+    "errorWorkflow": "51wm6aCPgbnUSRSC"
+  },
+  "nodes": [
+    {
+      "position": [
+        0,
+        96
+      ],
+      "parameters": {
+        "responseMode": "responseNode",
+        "path": "spatialops-flightdeck-intake",
+        "authentication": "headerAuth",
+        "options": {},
+        "httpMethod": "POST"
+      },
+      "webhookId": "c21e3b2f-dcca-44b1-8121-32accb3ae0b7",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "id": "679fe443-bf5b-45b0-b094-e71c92e1e54f",
+      "name": "FlightDeck Intake Webhook"
+    },
+    {
+      "typeVersion": 3.4,
+      "type": "n8n-nodes-base.set",
+      "id": "8278f267-666f-4c24-9f69-6e4ab98c9390",
+      "position": [
+        224,
+        96
+      ],
+      "parameters": {
+        "options": {},
+        "includeOtherFields": true,
+        "assignments": {
+          "assignments": [
+            {
+              "value": "={{ ({ spatialops: 'SpatialOps', 'spatialops, llc': 'SpatialOps', slcreations: 'SLCreations', 'slcreations, llc': 'SLCreations', 'defiant fungi': 'Defiant Fungi', fieldit: 'FieldIT', 'field it': 'FieldIT' })[String($json.entity || $json.avenue || 'SpatialOps').trim().toLowerCase()] || 'SpatialOps' }}",
+              "type": "string",
+              "id": "norm-entity",
+              "name": "entity"
+            },
+            {
+              "id": "norm-title",
+              "name": "title",
+              "value": "={{ String($json.title || $json.nickname || 'New FlightDeck Matter').trim() }}",
+              "type": "string"
+            },
+            {
+              "id": "norm-scope",
+              "value": "={{ String($json.scope || $json.description || $json.prompt || '').trim() }}",
+              "type": "string",
+              "name": "scope"
+            },
+            {
+              "value": "={{ String($json.client_name || $json.client || '').trim() }}",
+              "type": "string",
+              "name": "client_name",
+              "id": "norm-client"
+            },
+            {
+              "type": "string",
+              "value": "={{ (Boolean(String($json.client_name || $json.client || '').trim()) || $json.isolated === true || $json.isolation !== 'INTERNAL') ? 'CLIENT-ISOLATED' : 'INTERNAL' }}",
+              "id": "norm-isolation",
+              "name": "isolation"
+            },
+            {
+              "name": "isolated",
+              "id": "norm-isolated",
+              "value": "={{ Boolean(String($json.client_name || $json.client || '').trim()) || $json.isolated === true || $json.isolation !== 'INTERNAL' }}",
+              "type": "boolean"
+            },
+            {
+              "value": "={{ !(Boolean(String($json.client_name || $json.client || '').trim()) || $json.isolated === true || $json.isolation !== 'INTERNAL') && $json.qdrant_768d_indexing !== false && $json.allow_qdrant_768d !== false }}",
+              "name": "qdrant_768d_indexing",
+              "type": "boolean",
+              "id": "norm-qdrant-idx"
+            },
+            {
+              "value": "={{ !(Boolean(String($json.client_name || $json.client || '').trim()) || $json.isolated === true || $json.isolation !== 'INTERNAL') && $json.qdrant_768d_indexing !== false && $json.allow_qdrant_768d !== false }}",
+              "name": "allow_qdrant_768d",
+              "type": "boolean",
+              "id": "norm-allow-qdrant"
+            },
+            {
+              "id": "norm-source",
+              "name": "source",
+              "value": "={{ String($json.source || 'n8n-webhook').trim() }}",
+              "type": "string"
+            },
+            {
+              "name": "matter_id_valid",
+              "id": "norm-mid-valid",
+              "value": "={{ !String($json.matter_id || '').trim() || /^MAT-\\d{8}-\\d{3}$/.test(String($json.matter_id || '').trim()) }}",
+              "type": "boolean"
+            }
+          ]
+        }
+      },
+      "name": "Normalize Entity & Intake"
+    },
+    {
+      "waitBetweenTries": 1000,
+      "retryOnFail": true,
+      "maxTries": 2,
+      "typeVersion": 4.2,
+      "id": "6a1cfded-068b-446d-ab10-25d0aa1ab8fb",
+      "type": "n8n-nodes-base.httpRequest",
+      "parameters": {
+        "genericAuthType": "httpHeaderAuth",
+        "jsonBody": "={{ JSON.stringify({ entity: $json.entity, nickname: $json.title, intake_summary: $json.scope, isolated: $json.isolated, isolation: $json.isolation, qdrant_768d_indexing: $json.qdrant_768d_indexing, allow_qdrant_768d: $json.allow_qdrant_768d, selectedStage: '00' }) }}",
+        "method": "POST",
+        "url": "http://host.docker.internal:8726/api/matters",
+        "sendBody": true,
+        "options": {
+          "timeout": 15000
+        },
+        "authentication": "genericCredentialType",
+        "specifyBody": "json"
+      },
+      "position": [
+        448,
+        96
+      ],
+      "name": "Create FlightDeck Matter",
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "d0d92096-d95d-40bd-9a42-7bef3d031d6c",
+      "name": "Format Intake Error",
+      "position": [
+        672,
+        192
+      ],
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "parameters": {
+        "options": {},
+        "assignments": {
+          "assignments": [
+            {
+              "value": false,
+              "id": "err-ok",
+              "name": "ok",
+              "type": "boolean"
+            },
+            {
+              "value": "={{ $json.error?.message || $json.message || 'FlightDeck intake submission failed' }}",
+              "type": "string",
+              "id": "err-msg",
+              "name": "error"
+            },
+            {
+              "value": "={{ $('Normalize Entity & Intake').item.json.entity }}",
+              "type": "string",
+              "id": "err-entity",
+              "name": "entity"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "position": [
+        672,
+        0
+      ],
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "id": "28a42f26-e7b8-4254-8c31-e2c492374387",
+      "parameters": {
+        "options": {},
+        "assignments": {
+          "assignments": [
+            {
+              "value": true,
+              "name": "ok",
+              "id": "resp-ok",
+              "type": "boolean"
+            },
+            {
+              "value": "={{ $json.matter_id || $json.data?.matter_id || '' }}",
+              "type": "string",
+              "id": "resp-matter",
+              "name": "matter_id"
+            },
+            {
+              "id": "resp-entity",
+              "value": "={{ $('Normalize Entity & Intake').item.json.entity }}",
+              "name": "entity",
+              "type": "string"
+            },
+            {
+              "value": "={{ $('Normalize Entity & Intake').item.json.isolation }}",
+              "name": "isolation",
+              "type": "string",
+              "id": "resp-isolation"
+            },
+            {
+              "value": "={{ $('Normalize Entity & Intake').item.json.isolated }}",
+              "name": "isolated",
+              "id": "resp-isolated",
+              "type": "boolean"
+            },
+            {
+              "type": "boolean",
+              "name": "qdrant_768d_indexing",
+              "id": "resp-qdrant-idx",
+              "value": "={{ $('Normalize Entity & Intake').item.json.qdrant_768d_indexing }}"
+            },
+            {
+              "type": "boolean",
+              "id": "resp-allow-qdrant",
+              "value": "={{ $('Normalize Entity & Intake').item.json.allow_qdrant_768d }}",
+              "name": "allow_qdrant_768d"
+            },
+            {
+              "name": "flightdeck_response",
+              "type": "object",
+              "id": "resp-raw",
+              "value": "={{ $json }}"
+            }
+          ]
+        }
+      },
+      "name": "Format Intake Response"
+    },
+    {
+      "typeVersion": 2.2,
+      "name": "Valid Matter ID?",
+      "type": "n8n-nodes-base.if",
+      "id": "b62f0386-aece-4a38-a7e2-50110a42b942",
+      "parameters": {
+        "options": {},
+        "conditions": {
+          "options": {
+            "typeValidation": "strict",
+            "version": 2,
+            "leftValue": "",
+            "caseSensitive": true
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "rightValue": true,
+              "id": "cond-intake-mid",
+              "leftValue": "={{ $json.matter_id_valid === true }}",
+              "operator": {
+                "operation": "equals",
+                "type": "boolean"
+              }
+            }
+          ]
+        }
+      },
+      "position": [
+        336,
+        96
+      ]
+    },
+    {
+      "position": [
+        560,
+        320
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "options": {
+          "responseCode": 400
+        },
+        "responseBody": "={{ JSON.stringify({ ok: false, error: \"invalid_matter_id\", http_code: 400, matter_id: $json.matter_id, entity: $json.entity, isolation: $json.isolation, message: \"matter_id must match ^MAT-\\\\d{8}-\\\\d{3}$\" }) }}"
+      },
+      "id": "c50a6fef-4343-40c0-969d-aef7cbf80cae",
+      "typeVersion": 1.5,
+      "name": "Respond Invalid Matter ID (400)",
+      "type": "n8n-nodes-base.respondToWebhook"
+    },
+    {
+      "id": "6de5d9b0-07bc-4c80-aaf0-9b081e628031",
+      "typeVersion": 2.2,
+      "type": "n8n-nodes-base.if",
+      "position": [
+        448,
+        96
+      ],
+      "name": "Is Dry Run?",
+      "parameters": {
+        "options": {},
+        "conditions": {
+          "options": {
+            "version": 2,
+            "typeValidation": "strict",
+            "leftValue": "",
+            "caseSensitive": true
+          },
+          "conditions": [
+            {
+              "operator": {
+                "operation": "equals",
+                "type": "boolean"
+              },
+              "id": "cond-intake-dryrun",
+              "rightValue": true,
+              "leftValue": "={{ $json.dry_run === true }}"
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "type": "n8n-nodes-base.respondToWebhook",
+      "name": "Respond Dry Run (200)",
+      "parameters": {
+        "responseBody": "={{ JSON.stringify({ ok: true, dry_run: true, matter_id: $json.matter_id || \"\", entity: $json.entity, isolation: $json.isolation, isolated: $json.isolated, qdrant_768d_indexing: $json.qdrant_768d_indexing, allow_qdrant_768d: $json.allow_qdrant_768d, client_name: $json.client_name, source: $json.source }) }}",
+        "respondWith": "json",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "typeVersion": 1.5,
+      "id": "143004a3-efff-4bb6-8a27-783867d81c80",
+      "position": [
+        672,
+        -128
+      ]
+    },
+    {
+      "id": "6cd8b357-6430-40ae-b6d1-f121f2a69013",
+      "position": [
+        896,
+        0
+      ],
+      "typeVersion": 1.5,
+      "type": "n8n-nodes-base.respondToWebhook",
+      "name": "Respond Intake Success (200)",
+      "parameters": {
+        "options": {
+          "responseCode": 200
+        },
+        "respondWith": "firstIncomingItem"
+      }
+    },
+    {
+      "position": [
+        896,
+        192
+      ],
+      "id": "19733de0-5eb5-4d99-a4bd-dd85b6664f00",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "name": "Respond Intake Error (502)",
+      "parameters": {
+        "respondWith": "firstIncomingItem",
+        "options": {
+          "responseCode": 502
+        }
+      },
+      "typeVersion": 1.5
+    },
+    {
+      "position": [
+        144,
+        96
+      ],
+      "id": "exec-isolation-guard-intake",
+      "name": "Invoke Isolation Guard",
+      "parameters": {
+        "source": "database",
+        "options": {},
+        "workflowId": {
+          "mode": "id",
+          "cachedResultName": "WF_Common_Isolation_Guard",
+          "value": "HHsaJGvWPIAg0JIU",
+          "__rl": true
+        }
+      },
+      "typeVersion": 1.2,
+      "type": "n8n-nodes-base.executeWorkflow"
+    }
+  ],
+  "connections": {
+    "Normalize Entity & Intake": {
+      "main": [
+        [
+          {
+            "node": "Valid Matter ID?",
+            "index": 0,
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Is Dry Run?": {
+      "main": [
+        [
+          {
+            "type": "main",
+            "node": "Respond Dry Run (200)",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "type": "main",
+            "node": "Create FlightDeck Matter",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create FlightDeck Matter": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Format Intake Response",
+            "type": "main"
+          }
+        ],
+        [
+          {
+            "index": 0,
+            "node": "Format Intake Error",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Format Intake Error": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "type": "main",
+            "node": "Respond Intake Error (502)"
+          }
+        ]
+      ]
+    },
+    "Format Intake Response": {
+      "main": [
+        [
+          {
+            "type": "main",
+            "index": 0,
+            "node": "Respond Intake Success (200)"
+          }
+        ]
+      ]
+    },
+    "Valid Matter ID?": {
+      "main": [
+        [
+          {
+            "type": "main",
+            "index": 0,
+            "node": "Is Dry Run?"
+          }
+        ],
+        [
+          {
+            "index": 0,
+            "node": "Respond Invalid Matter ID (400)",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Invoke Isolation Guard": {
+      "main": [
+        [
+          {
+            "type": "main",
+            "node": "Normalize Entity & Intake",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "FlightDeck Intake Webhook": {
+      "main": [
+        [
+          {
+            "type": "main",
+            "index": 0,
+            "node": "Invoke Isolation Guard"
+          }
+        ]
+      ]
+    }
+  },
+  "description": "Webhook intake workflow for SpatialOps FlightDeck. Normalizes entity casing (SpatialOps, LLC / SLCreations, LLC / Defiant Fungi), enforces CLIENT_ISOLATED default when client_name is present, submits to POST http://127.0.0.1:8726/api/intake/matter, and re"
+}

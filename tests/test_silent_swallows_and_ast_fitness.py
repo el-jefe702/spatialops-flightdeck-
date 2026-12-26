@@ -296,7 +296,7 @@ def test_audit_inner_quality_full_coverage_and_zero_swallows() -> None:
     expected_js = {
         f"stitch_spatialops_flightdeck_dashboard/assets/{m}" for m in rsi.FLIGHTDECK_JS_MODULES
     }
-    assert len(expected_backend) == 12
+    assert len(expected_backend) == 14
     assert expected_backend.issubset(scanned)
     assert expected_scripts.issubset(scanned)
     assert expected_js.issubset(scanned)
