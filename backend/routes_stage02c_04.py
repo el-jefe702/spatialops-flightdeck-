@@ -472,29 +472,47 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         qdrant_result = integrations.push_qdrant_768d(manifest)
 
         # Two-tier Qdrant routing (private vault + sanitized entity KB + optional shared mirror)
-        two_tier_docs: List[Dict[str, str]] = []
-        if state.get("intake_summary"):
-            two_tier_docs.append({"id": f"{slug}_intake", "text": str(state["intake_summary"])})
-        spec_cand = os.path.join(mdir, f"{slug}_Spec_{rev}.md")
-        if os.path.isfile(spec_cand):
-            with open(spec_cand, "r", encoding="utf-8", errors="replace") as sf:
-                spec_txt = sf.read().strip()
-            if spec_txt:
-                two_tier_docs.append({"id": f"{slug}_spec_{rev}", "text": spec_txt})
-        two_tier_res = (
-            integrations.push_two_tier(
-                {
-                    **manifest,
-                    "matter_slug": slug,
-                    "entity": branding.resolve_entity_key(str(state.get("entity", "SpatialOps"))),
-                    "qdrant_firewall": "ISOLATED" if isolated else "ALLOWED",
-                },
-                two_tier_docs,
-                state,
+        # Hard isolation: when isolated=True, short-circuit completely with zero Gemini calls or shared Qdrant upserts.
+        if isolated:
+            two_tier_res = {
+                "mode": "blocked_client_isolated",
+                "status": "BLOCKED",
+                "reason": "[CLIENT-ISOLATED] active; short-circuited with zero Gemini API calls and zero shared Qdrant upserts.",
+                "vault_collection": None,
+                "kb_collection": None,
+                "shared_collection": None,
+                "vault_chunks": 0,
+                "kb_chunks": 0,
+                "shared_chunks": 0,
+                "pending_vault_chunks": 0,
+                "pending_shared_chunks": 0,
+                "embed_sources": [],
+            }
+        else:
+            two_tier_docs: List[Dict[str, str]] = []
+            if state.get("intake_summary"):
+                two_tier_docs.append({"id": f"{slug}_intake", "text": str(state["intake_summary"])})
+            spec_cand = os.path.join(mdir, f"{slug}_Spec_{rev}.md")
+            if os.path.isfile(spec_cand):
+                with open(spec_cand, "r", encoding="utf-8", errors="replace") as sf:
+                    spec_txt = sf.read().strip()
+                if spec_txt:
+                    two_tier_docs.append({"id": f"{slug}_spec_{rev}", "text": spec_txt})
+            two_tier_res = (
+                integrations.push_two_tier(
+                    {
+                        **manifest,
+                        "matter_slug": slug,
+                        "isolated": False,
+                        "entity": branding.resolve_entity_key(str(state.get("entity", "SpatialOps"))),
+                        "qdrant_firewall": "ALLOWED",
+                    },
+                    two_tier_docs,
+                    state,
+                )
+                if two_tier_docs
+                else {"mode": "skipped", "note": "No text docs to embed."}
             )
-            if two_tier_docs
-            else {"mode": "skipped", "note": "No text docs to embed."}
-        )
 
         self._send_json(
             200,

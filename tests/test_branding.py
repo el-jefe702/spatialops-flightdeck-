@@ -28,7 +28,7 @@ def test_entity_alias_and_white_label_resolution() -> None:
     assert branding.resolve_entity_key("SLCreations") == "slcreations"
     assert branding.resolve_entity_key("Defiant Fungi") == "defiant_fungi"
     assert branding.resolve_entity_key("Defiant Fungi (DBA)") == "defiant_fungi"
-    assert branding.resolve_entity_key("FieldIT") == "spatialops"
+    assert branding.resolve_entity_key("FieldIT") == "it_whitelabel"
     assert branding.resolve_entity_key("FieldIT-WhiteLabel") == "it_whitelabel"
     assert branding.resolve_entity_key("FieldIT", white_label=True) == "it_whitelabel"
     assert branding.resolve_entity_key("nonexistent_brand") == "spatialops"

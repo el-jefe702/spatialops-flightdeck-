@@ -136,16 +136,27 @@ def test_ollama_generate_circuit_breaker_trips_on_tags_timeout(
 def test_cf_tunnel_auth_guard_protects_api_routes(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("REQUIRE_CF_ACCESS_JWT", "true")
     monkeypatch.delenv("FLIGHTDECK_API_TOKEN", raising=False)
+    monkeypatch.delenv("CF_ACCESS_TEAM_DOMAIN", raising=False)
+    monkeypatch.delenv("CF_ACCESS_AUD", raising=False)
+    monkeypatch.delenv("CF_ACCESS_JWKS_URL", raising=False)
+    flightdeck_app.reset_cf_jwks_cache()
 
     assert flightdeck_app.check_request_auth({"Cf-Ray": "abc"}, "/api/health")[0] is True
     ok, code, err = flightdeck_app.check_request_auth({"Cf-Ray": "abc"}, "/api/events")
     assert (ok, code, err["error"]) == (False, 403, "CF_ACCESS_REQUIRED")
     ok2, code2, _ = flightdeck_app.check_request_auth({"Cf-Ray": "abc"}, "/api/stage04/commit")
     assert (ok2, code2) == (False, 403)
-    assert flightdeck_app.check_request_auth(
+    # Unverified/forged JWT header must be rejected
+    ok_fake, code_fake, err_fake = flightdeck_app.check_request_auth(
         {"Cf-Ray": "abc", "Cf-Access-Jwt-Assertion": "eyJhbGciOiJSUzI1NiJ9.test.sig"},
         "/api/events",
-    )[0] is True
+    )
+    assert (ok_fake, code_fake, err_fake["error"]) == (False, 403, "CF_ACCESS_INVALID_JWT")
+    # Omitting Cf-Ray must NOT bypass auth when REQUIRE_CF_ACCESS_JWT=true
+    ok_no_ray, code_no_ray, err_no_ray = flightdeck_app.check_request_auth({}, "/api/events")
+    assert (ok_no_ray, code_no_ray, err_no_ray["error"]) == (False, 403, "CF_ACCESS_REQUIRED")
+    # Explicit local/test opt-out allows unauthenticated local requests
+    monkeypatch.setenv("REQUIRE_CF_ACCESS_JWT", "false")
     assert flightdeck_app.check_request_auth({}, "/api/events")[0] is True
 
 

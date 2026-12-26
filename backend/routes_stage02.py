@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import base64
+import binascii
 import csv
 import datetime as dt
 import hashlib
+import html
 import io
 import json
 import os
@@ -29,6 +31,11 @@ from doc_helpers import (
 
 STATE_LOCK = threading.Lock()
 EDITABLE_EXTS = {".md", ".csv", ".scad", ".svg", ".txt", ".json", ".typ", ".py", ".xml", ".yaml", ".yml"}
+ALLOWED_SAVE_EXTS = {
+    ".md", ".csv", ".scad", ".svg", ".txt", ".json", ".typ", ".yaml", ".yml",
+    ".pdf", ".stl", ".dxf", ".step", ".stp", ".3mf", ".obj",
+    ".png", ".jpg", ".jpeg", ".webp", ".zip",
+}
 MIME_MAP = {
     ".pdf": "application/pdf",
     ".svg": "image/svg+xml",
@@ -47,6 +54,24 @@ MIME_MAP = {
     ".webp": "image/webp",
     ".zip": "application/zip",
 }
+
+
+def _svg_brand_palette(entity: str) -> Dict[str, str]:
+    """Return SVG colors and display label driven by backend/branding.py per avenue."""
+    brand = branding.load_brand(entity)
+    return {
+        "label": brand["display_name"].upper(),
+        "bg": brand["background"],
+        "primary": brand["rule"],
+        "accent": brand["accent"],
+        "text": brand["masthead_text"],
+        "muted": brand["muted"],
+        "panel": brand["panel"],
+    }
+
+
+def _svg_esc(value: Any) -> str:
+    return html.escape(str(value or ""), quote=True)
 
 
 def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
@@ -169,6 +194,10 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
             svg_path = os.path.join(mdir, svg_name)
             brief_l = f"{brief} {nick}".lower()
             is_tree = any(w in f"{brief} {nick}".lower() for w in ("tree", "jewelry", "stand", "ring", "earring"))
+            pal = _svg_brand_palette(entity)
+            esc_nick = _svg_esc(nick)
+            esc_mid = _svg_esc(mid)
+            esc_brand = _svg_esc(pal["label"])
 
             if is_tree:
                 scad_src = f"""// =====================================================================
@@ -279,34 +308,34 @@ translate([82, -85]) difference() {{
 }}
 }}
 """
-                svg_src = f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 340" width="640" height="340" role="img" aria-label="{nick} Laser Cut Layout">
-  <rect width="640" height="340" fill="#0B0A10"/>
-  <g stroke="#334155" stroke-width="0.6" opacity="0.5">
+                svg_src = f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 340" width="640" height="340" role="img" aria-label="{esc_nick} Laser Cut Layout">
+  <rect width="640" height="340" fill="{pal['bg']}"/>
+  <g stroke="{pal['muted']}" stroke-width="0.6" opacity="0.35">
 <path d="M0 40H640M0 80H640M0 120H640M0 160H640M0 200H640M0 240H640M0 280H640"/>
 <path d="M80 0V340M160 0V340M240 0V340M320 0V340M400 0V340M480 0V340M560 0V340"/>
   </g>
-  <text x="20" y="26" fill="#00F2FF" font-family="monospace" font-size="12">{entity.upper()} // {mid} — {nick} (2D LASER PREVIEW · 3.175mm)</text>
+  <text x="20" y="26" fill="{pal['primary']}" font-family="monospace" font-size="12">{esc_brand} // {esc_mid} — {esc_nick} (2D LASER PREVIEW · 3.175mm)</text>
   <!-- Panel A: Lower Slot Trunk -->
-  <g transform="translate(130,300)" fill="rgba(0,242,255,0.08)" stroke="#00F2FF" stroke-width="2">
+  <g transform="translate(130,300)" fill="{pal['primary']}" fill-opacity="0.08" stroke="{pal['primary']}" stroke-width="2">
 <path d="M-24 0 L24 0 L10 -220 L-10 -220 Z"/>
 <path d="M-8 -110 L-72 -140 M8 -110 L72 -140 M-8 -155 L-58 -182 M8 -155 L58 -182 M-7 -196 L-44 -216 M7 -196 L44 -216" stroke-width="8" stroke-linecap="round"/>
-<line x1="0" y1="0" x2="0" y2="-110" stroke="#D030F0" stroke-width="3"/>
-<text x="-48" y="22" fill="#CBD5E1" stroke="none" font-family="monospace" font-size="10">PANEL A · LOWER SLOT</text>
+<line x1="0" y1="0" x2="0" y2="-110" stroke="{pal['accent']}" stroke-width="3"/>
+<text x="-48" y="22" fill="{pal['text']}" fill-opacity="1" stroke="none" font-family="monospace" font-size="10">PANEL A · LOWER SLOT</text>
   </g>
   <!-- Panel B: Upper Slot Trunk -->
-  <g transform="translate(335,300)" fill="rgba(208,48,240,0.08)" stroke="#D030F0" stroke-width="2">
+  <g transform="translate(335,300)" fill="{pal['accent']}" fill-opacity="0.08" stroke="{pal['accent']}" stroke-width="2">
 <path d="M-24 0 L24 0 L10 -220 L-10 -220 Z"/>
 <path d="M-8 -110 L-72 -140 M8 -110 L72 -140 M-8 -155 L-58 -182 M8 -155 L58 -182 M-7 -196 L-44 -216 M7 -196 L44 -216" stroke-width="8" stroke-linecap="round"/>
-<line x1="0" y1="-110" x2="0" y2="-220" stroke="#00F2FF" stroke-width="3"/>
-<text x="-48" y="22" fill="#CBD5E1" stroke="none" font-family="monospace" font-size="10">PANEL B · UPPER SLOT</text>
+<line x1="0" y1="-110" x2="0" y2="-220" stroke="{pal['primary']}" stroke-width="3"/>
+<text x="-48" y="22" fill="{pal['text']}" fill-opacity="1" stroke="none" font-family="monospace" font-size="10">PANEL B · UPPER SLOT</text>
   </g>
   <!-- Base Ring Dish -->
   <g transform="translate(530,185)">
-<circle r="72" fill="rgba(125,211,252,0.07)" stroke="#7DD3FC" stroke-width="2"/>
-<circle r="64" fill="none" stroke="#334155" stroke-width="1.2" stroke-dasharray="5 4"/>
-<rect x="-26" y="-2.5" width="52" height="5" fill="none" stroke="#00F2FF" stroke-width="1.6"/>
-<rect x="-2.5" y="-26" width="5" height="52" fill="none" stroke="#D030F0" stroke-width="1.6"/>
-<text x="-48" y="96" fill="#CBD5E1" font-family="monospace" font-size="10">BASE DISH · 130mm Ø</text>
+<circle r="72" fill="{pal['primary']}" fill-opacity="0.07" stroke="{pal['primary']}" stroke-width="2"/>
+<circle r="64" fill="none" stroke="{pal['muted']}" stroke-width="1.2" stroke-dasharray="5 4"/>
+<rect x="-26" y="-2.5" width="52" height="5" fill="none" stroke="{pal['primary']}" stroke-width="1.6"/>
+<rect x="-2.5" y="-26" width="5" height="52" fill="none" stroke="{pal['accent']}" stroke-width="1.6"/>
+<text x="-48" y="96" fill="{pal['text']}" font-family="monospace" font-size="10">BASE DISH · 130mm Ø</text>
   </g>
 </svg>"""
             else:
@@ -344,16 +373,16 @@ for (x = [-length_mm/2 + standoff_inset_mm, length_mm/2 - standoff_inset_mm],
     translate([x, y, -1]) cylinder(d = mount_hole_d_mm, h = wall_mm + 2);
 }}
 """
-                svg_src = f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 300" width="640" height="300" role="img" aria-label="{nick} Plate Layout">
-  <rect width="640" height="300" fill="#0B0A10"/>
-  <text x="20" y="28" fill="#00F2FF" font-family="monospace" font-size="12">{entity.upper()} // {mid} - {nick} (ENCLOSURE / PLATE PREVIEW)</text>
-  <rect x="120" y="60" width="400" height="200" rx="16" fill="rgba(0,242,255,0.06)" stroke="#00F2FF" stroke-width="2"/>
-  <rect x="136" y="76" width="368" height="168" rx="10" fill="none" stroke="#D030F0" stroke-width="1.5" stroke-dasharray="6 4"/>
-  <circle cx="148" cy="88" r="5" fill="none" stroke="#7DD3FC" stroke-width="1.5"/>
-  <circle cx="492" cy="88" r="5" fill="none" stroke="#7DD3FC" stroke-width="1.5"/>
-  <circle cx="148" cy="232" r="5" fill="none" stroke="#7DD3FC" stroke-width="1.5"/>
-  <circle cx="492" cy="232" r="5" fill="none" stroke="#7DD3FC" stroke-width="1.5"/>
-  <text x="235" y="165" fill="#CBD5E1" font-family="monospace" font-size="13">{'210mm x 145mm x 52mm (7in cutout 165x100)' if any(k in brief_l for k in ('7"', '7-inch', '7in', '7 inch', 'touchscreen')) else '150mm x 110mm x 38mm'}</text>
+                svg_src = f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 300" width="640" height="300" role="img" aria-label="{esc_nick} Plate Layout">
+  <rect width="640" height="300" fill="{pal['bg']}"/>
+  <text x="20" y="28" fill="{pal['primary']}" font-family="monospace" font-size="12">{esc_brand} // {esc_mid} - {esc_nick} (ENCLOSURE / PLATE PREVIEW)</text>
+  <rect x="120" y="60" width="400" height="200" rx="16" fill="{pal['primary']}" fill-opacity="0.06" stroke="{pal['primary']}" stroke-width="2"/>
+  <rect x="136" y="76" width="368" height="168" rx="10" fill="none" stroke="{pal['accent']}" stroke-width="1.5" stroke-dasharray="6 4"/>
+  <circle cx="148" cy="88" r="5" fill="none" stroke="{pal['muted']}" stroke-width="1.5"/>
+  <circle cx="492" cy="88" r="5" fill="none" stroke="{pal['muted']}" stroke-width="1.5"/>
+  <circle cx="148" cy="232" r="5" fill="none" stroke="{pal['muted']}" stroke-width="1.5"/>
+  <circle cx="492" cy="232" r="5" fill="none" stroke="{pal['muted']}" stroke-width="1.5"/>
+  <text x="235" y="165" fill="{pal['text']}" font-family="monospace" font-size="13">{'210mm x 145mm x 52mm (7in cutout 165x100)' if any(k in brief_l for k in ('7"', '7-inch', '7in', '7 inch', 'touchscreen')) else '150mm x 110mm x 38mm'}</text>
 </svg>"""
             with open(scad_path, "w", encoding="utf-8") as cf:
                 cf.write(scad_src)
@@ -535,30 +564,35 @@ translate([180, 0]) trunk_half_2d(true);
             parts.append(f'<line x1="0" y1="{slot_y1}" x2="0" y2="{slot_y2}" stroke="{slot_col}" stroke-width="3"/>')
             return "\n    ".join(parts)
 
-        pa = build_tree_paths("#00F2FF", "#D030F0", 0, -115)
-        pb = build_tree_paths("#D030F0", "#00F2FF", -115, -230)
-        svg_src = f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 350" width="640" height="350" role="img" aria-label="{nick} {new_rev} Laser Cut Layout">
-  <rect width="640" height="350" fill="#0B0A10"/>
-  <g stroke="#334155" stroke-width="0.6" opacity="0.45">
+        pal = _svg_brand_palette(entity)
+        esc_nick = _svg_esc(nick)
+        esc_mid = _svg_esc(mid)
+        esc_brand = _svg_esc(pal["label"])
+        esc_feedback = _svg_esc(strip_forbidden_markers(feedback)[:76])
+        pa = build_tree_paths(pal["primary"], pal["accent"], 0, -115)
+        pb = build_tree_paths(pal["accent"], pal["primary"], -115, -230)
+        svg_src = f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 350" width="640" height="350" role="img" aria-label="{esc_nick} {_svg_esc(new_rev)} Laser Cut Layout">
+  <rect width="640" height="350" fill="{pal['bg']}"/>
+  <g stroke="{pal['muted']}" stroke-width="0.6" opacity="0.35">
 <path d="M0 40H640M0 80H640M0 120H640M0 160H640M0 200H640M0 240H640M0 280H640M0 320H640"/>
 <path d="M80 0V350M160 0V350M240 0V350M320 0V350M400 0V350M480 0V350M560 0V350"/>
   </g>
-  <text x="20" y="24" fill="#00F2FF" font-family="monospace" font-size="11.5">{entity.upper()} // {mid} — {nick} ({new_rev.upper()} · {branch_tiers} TIERS{" + FORKS" if sub_forks else ""})</text>
-  <text x="20" y="40" fill="#CBD5E1" font-family="monospace" font-size="10">FEEDBACK: {strip_forbidden_markers(feedback)[:76].replace("<","").replace(">","")}</text>
-  <g transform="translate(135,305)" fill="rgba(0,242,255,0.08)" stroke="#00F2FF" stroke-width="2">
+  <text x="20" y="24" fill="{pal['primary']}" font-family="monospace" font-size="11.5">{esc_brand} // {esc_mid} — {esc_nick} ({_svg_esc(new_rev.upper())} · {branch_tiers} TIERS{" + FORKS" if sub_forks else ""})</text>
+  <text x="20" y="40" fill="{pal['text']}" font-family="monospace" font-size="10">FEEDBACK: {esc_feedback}</text>
+  <g transform="translate(135,305)" fill="{pal['primary']}" fill-opacity="0.08" stroke="{pal['primary']}" stroke-width="2">
 {pa}
-<text x="-52" y="24" fill="#CBD5E1" stroke="none" font-family="monospace" font-size="10">PANEL A · LOWER SLOT</text>
+<text x="-52" y="24" fill="{pal['text']}" fill-opacity="1" stroke="none" font-family="monospace" font-size="10">PANEL A · LOWER SLOT</text>
   </g>
-  <g transform="translate(345,305)" fill="rgba(208,48,240,0.08)" stroke="#D030F0" stroke-width="2">
+  <g transform="translate(345,305)" fill="{pal['accent']}" fill-opacity="0.08" stroke="{pal['accent']}" stroke-width="2">
 {pb}
-<text x="-52" y="24" fill="#CBD5E1" stroke="none" font-family="monospace" font-size="10">PANEL B · UPPER SLOT</text>
+<text x="-52" y="24" fill="{pal['text']}" fill-opacity="1" stroke="none" font-family="monospace" font-size="10">PANEL B · UPPER SLOT</text>
   </g>
   <g transform="translate(538,195)">
-<circle r="72" fill="rgba(125,211,252,0.07)" stroke="#7DD3FC" stroke-width="2"/>
-<circle r="64" fill="none" stroke="#334155" stroke-width="1.2" stroke-dasharray="5 4"/>
-<rect x="-26" y="-2.5" width="52" height="5" fill="none" stroke="#00F2FF" stroke-width="1.6"/>
-<rect x="-2.5" y="-26" width="5" height="52" fill="none" stroke="#D030F0" stroke-width="1.6"/>
-<text x="-52" y="96" fill="#CBD5E1" font-family="monospace" font-size="10">BASE DISH · {base_diameter}mm Ø</text>
+<circle r="72" fill="{pal['primary']}" fill-opacity="0.07" stroke="{pal['primary']}" stroke-width="2"/>
+<circle r="64" fill="none" stroke="{pal['muted']}" stroke-width="1.2" stroke-dasharray="5 4"/>
+<rect x="-26" y="-2.5" width="52" height="5" fill="none" stroke="{pal['primary']}" stroke-width="1.6"/>
+<rect x="-2.5" y="-26" width="5" height="52" fill="none" stroke="{pal['accent']}" stroke-width="1.6"/>
+<text x="-52" y="96" fill="{pal['text']}" font-family="monospace" font-size="10">BASE DISH · {base_diameter}mm Ø</text>
   </g>
 </svg>"""
         with open(scad_path, "w", encoding="utf-8") as cf:
@@ -619,13 +653,28 @@ translate([180, 0]) trunk_half_2d(true);
         if not safe_name:
             self._send_json(400, {"error": "valid filename is required"})
             return
+        ext = os.path.splitext(safe_name)[1].lower()
+        if ext not in ALLOWED_SAVE_EXTS:
+            self._send_json(
+                400,
+                {
+                    "error": "disallowed_file_extension",
+                    "extension": ext or "(none)",
+                    "allowed_extensions": sorted(ALLOWED_SAVE_EXTS),
+                },
+            )
+            return
         mdir = matter_dir(mid)
         fpath = os.path.join(mdir, safe_name)
         if isinstance(body.get("base64_data"), str) and body["base64_data"].strip():
             b64 = body["base64_data"].strip()
             if "," in b64:
                 b64 = b64.split(",", 1)[1]
-            raw_bytes = base64.b64decode(b64)
+            try:
+                raw_bytes = base64.b64decode(b64)
+            except (ValueError, binascii.Error):
+                self._send_json(400, {"error": "invalid base64_data"})
+                return
             with open(fpath, "wb") as bf:
                 bf.write(raw_bytes)
         else:
