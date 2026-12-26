@@ -18,7 +18,8 @@ select:focus-visible,
 textarea:focus-visible,
 [role="button"]:focus-visible,
 [role="switch"]:focus-visible,
-[role="tab"]:focus-visible {
+[role="tab"]:focus-visible,
+[role="region"][tabindex="0"]:focus-visible {
   outline: 2px solid #00F2FF !important;
   outline-offset: 2px !important;
 }
@@ -138,10 +139,11 @@ textarea:focus-visible,
   animation: fd-flow-dash 1.4s linear infinite;
 }
 
-/* Prevent wide JSON/stdout <pre> blocks from breaking mobile/tablet grids */
+/* Soft-wrap wide JSON/stdout <pre> blocks to prevent horizontal scrollbars */
 pre {
   max-width: 100%;
-  overflow-x: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   scrollbar-color: #334155 #0B0A10;
   scrollbar-width: thin;
 }

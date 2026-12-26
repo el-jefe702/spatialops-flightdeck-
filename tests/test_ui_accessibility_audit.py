@@ -235,3 +235,63 @@ def test_flight_deck_stage_cards_use_native_title_buttons() -> None:
     assert wire_main_match is not None, "wireMainFlightDeck() not found in flightdeck-shell.js"
     assert "stopPropagation()" not in wire_main_match.group(0)
 
+
+def test_pre_viewers_soft_wrap_without_horizontal_scroll() -> None:
+    polish_css = (DASHBOARD_DIR / "assets" / "flightdeck-polish.css").read_text(encoding="utf-8")
+
+    focus_rule = re.search(r"a:focus-visible[^{]*\{[^}]*\}", polish_css, re.DOTALL)
+    assert focus_rule is not None, "Global :focus-visible rule not found in flightdeck-polish.css"
+    assert '[role="region"][tabindex="0"]:focus-visible' in focus_rule.group(0)
+    assert "outline: 2px solid #00F2FF" in focus_rule.group(0)
+
+    pre_rule = re.search(r"(?:^|\n)pre\s*\{[^}]*\}", polish_css, re.DOTALL)
+    assert pre_rule is not None, "Global pre rule not found in flightdeck-polish.css"
+    assert "white-space: pre-wrap;" in pre_rule.group(0)
+    assert "overflow-wrap: anywhere;" in pre_rule.group(0)
+    assert "overflow-x: auto" not in pre_rule.group(0)
+
+    pre_tag_re = re.compile(r"<pre\b[^>]*>", re.IGNORECASE)
+    class_attr_re = re.compile(r'class="([^"]*)"')
+    id_attr_re = re.compile(r'id="([^"]*)"')
+
+    expected_wrapped_ids = {
+        "qa-stdout-log",
+        "gmail-draft-preview",
+        "rsi-ledger-log",
+        "intake-canonical-json",
+        "intake-raw-json",
+        "json-preview-00",
+        "drawer-json-content",
+    }
+    found_ids: set[str] = set()
+
+    sources = [
+        *ALL_DASHBOARD_HTML,
+        DASHBOARD_DIR / "assets" / "flightdeck-stages.js",
+    ]
+    for src_path in sources:
+        rel = src_path.relative_to(REPO_ROOT)
+        text = src_path.read_text(encoding="utf-8")
+        for match in pre_tag_re.finditer(text):
+            tag = match.group(0)
+            class_m = class_attr_re.search(tag)
+            classes = set(class_m.group(1).split()) if class_m else set()
+            assert "overflow-x-auto" not in classes, f"{rel}: <pre> must not use overflow-x-auto ({tag})"
+            assert "whitespace-pre-wrap" in classes, f"{rel}: <pre> must include whitespace-pre-wrap ({tag})"
+
+            id_m = id_attr_re.search(tag)
+            if id_m and id_m.group(1) in expected_wrapped_ids:
+                found_ids.add(id_m.group(1))
+                assert "break-words" in classes, f"{rel}: #{id_m.group(1)} must include break-words"
+
+    assert found_ids == expected_wrapped_ids, f"Missing expected <pre> viewers: {expected_wrapped_ids - found_ids}"
+
+    stage05_html = (DASHBOARD_DIR / "stage_05_self_improvement_architect" / "code.html").read_text(encoding="utf-8")
+    stage05_pres = pre_tag_re.findall(stage05_html)
+    assert stage05_pres, "Expected Release Manifest <pre> in Stage 05"
+    for tag in stage05_pres:
+        class_m = class_attr_re.search(tag)
+        classes = set(class_m.group(1).split()) if class_m else set()
+        assert "whitespace-pre-wrap" in classes and "break-words" in classes
+
+
