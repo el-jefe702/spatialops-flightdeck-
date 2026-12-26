@@ -198,28 +198,30 @@ function mountStage05RSIPanel() {
   const runBtn = document.getElementById('rsi-run-btn');
   if (runBtn) {
     runBtn.addEventListener('click', function () {
-      runBtn.disabled = true;
-      showToast('Running Recursive Self-Improvement generation...', 'ok');
-      apiFetch('/api/rsi/run', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ matter_id: activeMatterId(), cycles: 3, max_mutations: 2 })
-      }).then(function (res) {
-        runBtn.disabled = false;
-        if (!res.ok) {
-          showToast(res.errorMessage || 'RSI endpoint unreachable', 'error');
-          return;
-        }
-        const data = res.data;
-        if (!data) return;
-        const logEl = document.getElementById('rsi-ledger-log');
-        if (logEl) {
-          logEl.classList.remove('border-error');
-          logEl.classList.add('border-outline-variant');
-        }
-        renderRSI(data.rsi);
-        renderTriageStatusFromRemote(data.state);
-        showToast('RSI converged at Fitness ' + data.rsi.current_score + ' / 100 (Gen ' + data.rsi.generation + ')', 'ok');
+      withPendingButton(runBtn, {
+        pendingLabel: 'Running RSI Cycle…',
+        toastMessage: 'Running Recursive Self-Improvement generation...'
+      }, function () {
+        return apiFetch('/api/rsi/run', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ matter_id: activeMatterId(), cycles: 3, max_mutations: 2 })
+        }).then(function (res) {
+          if (!res.ok) {
+            showToast(res.errorMessage || 'RSI endpoint unreachable', 'error');
+            return;
+          }
+          const data = res.data;
+          if (!data) return;
+          const logEl = document.getElementById('rsi-ledger-log');
+          if (logEl) {
+            logEl.classList.remove('border-error');
+            logEl.classList.add('border-outline-variant');
+          }
+          renderRSI(data.rsi);
+          renderTriageStatusFromRemote(data.state);
+          showToast('RSI converged at Fitness ' + data.rsi.current_score + ' / 100 (Gen ' + data.rsi.generation + ')', 'ok');
+        });
       });
     });
   }
@@ -357,35 +359,39 @@ function mountStage03QuoteCalculator() {
   if (estBtn) {
     estBtn.addEventListener('click', function () {
       const s = loadState();
-      estBtn.disabled = true;
-      showToast('Estimating hours & materials from brief via local Ollama…', 'ok');
-      fetch('/api/stage03m1/estimate', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          matter_id: activeMatterId(),
-          entity: s.entity || 'SLCreations',
-          pricing_tier: s.pricing_tier || 'PARTNER_25',
-          content: s.intake_summary || s.nickname || ''
+      withPendingButton(estBtn, {
+        pendingLabel: 'Estimating…',
+        toastMessage: 'Estimating hours & materials from brief via local Ollama…'
+      }, function () {
+        return fetch('/api/stage03m1/estimate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            matter_id: activeMatterId(),
+            entity: s.entity || 'SLCreations',
+            pricing_tier: s.pricing_tier || 'PARTNER_25',
+            content: s.intake_summary || s.nickname || ''
+          })
         })
-      })
-        .then(function (r) { return r.ok ? r.json() : null; })
-        .then(function (res) {
-          estBtn.disabled = false;
-          if (!res) return;
-          const next = saveLocalOnly({
-            full_value_usd: res.full_value_usd,
-            overhead_floor_usd: res.overhead_floor_usd,
-            quote_usd: res.quote_usd,
-            quote_breakdown: JSON.stringify(res.inputs)
+          .then(function (r) { return r.ok ? r.json() : null; })
+          .then(function (res) {
+            if (!res) {
+              showToast('Estimator returned no data', 'hold');
+              return;
+            }
+            const next = saveLocalOnly({
+              full_value_usd: res.full_value_usd,
+              overhead_floor_usd: res.overhead_floor_usd,
+              quote_usd: res.quote_usd,
+              quote_breakdown: JSON.stringify(res.inputs)
+            });
+            refreshStage03PricingUI(next);
+            showToast('Estimated Full Value: ' + fmtUsd(res.full_value_usd, 2) + ' (' + res.source + ')', 'ok');
+          })
+          .catch(function () {
+            showToast('Estimator unreachable', 'hold');
           });
-          refreshStage03PricingUI(next);
-          showToast('Estimated Full Value: ' + fmtUsd(res.full_value_usd, 2) + ' (' + res.source + ')', 'ok');
-        })
-        .catch(function () {
-          estBtn.disabled = false;
-          showToast('Estimator unreachable', 'hold');
-        });
+      });
     });
   }
 
@@ -404,15 +410,46 @@ function parseLocalDiscovery(state) {
   return { questions: [], voice_prompt: '', notes: '' };
 }
 
+function openCopyFallbackModal(text, label) {
+  const wrap = document.createElement('div');
+  wrap.className = 'flex flex-col gap-xs';
+  const hint = document.createElement('span');
+  hint.className = 'font-label text-label-sm text-on-surface-variant';
+  hint.textContent = 'PRESS CTRL+C / CMD+C TO COPY';
+  const ta = document.createElement('textarea');
+  ta.id = 'fd-copy-fallback-textarea';
+  ta.rows = 6;
+  ta.readOnly = true;
+  ta.className = 'w-full px-md py-sm rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface focus:border-primary focus:outline-none';
+  ta.value = String(text == null ? '' : text);
+  wrap.appendChild(hint);
+  wrap.appendChild(ta);
+
+  return openFlightdeckModal({
+    id: 'fd-copy-fallback-modal',
+    title: 'Copy ' + (label || 'Text'),
+    message: 'Clipboard access is unavailable in this browser context. Select and copy the text below.',
+    bodyNode: wrap,
+    confirmLabel: 'Done',
+    cancelLabel: null,
+    initialFocus: ta,
+    onOpen: function () {
+      if (typeof ta.select === 'function') {
+        try { ta.select(); } catch (_) {}
+      }
+    }
+  });
+}
+
 function copyTextWithToast(text, label) {
   if (navigator.clipboard && navigator.clipboard.writeText) {
     navigator.clipboard.writeText(text).then(function () {
       showToast(label + ' copied to clipboard', 'ok');
     }).catch(function () {
-      window.prompt('Copy ' + label + ':', text);
+      openCopyFallbackModal(text, label);
     });
   } else {
-    window.prompt('Copy ' + label + ':', text);
+    openCopyFallbackModal(text, label);
   }
 }
 
@@ -563,33 +600,34 @@ function mountStage01DiscoveryWorkbench() {
 
   document.getElementById('fd-s01-gen-btn').addEventListener('click', function () {
     const btn = this;
-    btn.disabled = true;
-    showToast('Generating tailored discovery questions via local Ollama…', 'ok');
     const s = loadState();
-    fetch('/api/stage01/discover', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ matter_id: activeMatterId(), brief: s.intake_summary || s.nickname || '' })
-    })
-      .then(function (r) { return r.ok ? r.json() : null; })
-      .then(function (res) {
-        btn.disabled = false;
-        if (!res || !res.questions) {
-          showToast('Discovery generation failed', 'hold');
-          return;
-        }
-        const payload = { questions: res.questions, voice_prompt: res.voice_prompt || '', notes: '' };
-        clearDiscoveryDirty();
-        saveLocalOnly({ discovery_json: JSON.stringify(payload) });
-        renderDiscovery(payload);
-        const details = document.getElementById('fd-voice-prompt-details');
-        if (details) details.open = true;
-        showToast('Generated ' + res.questions.length + ' discovery specs (' + res.source + ')', 'ok');
+    withPendingButton(btn, {
+      pendingLabel: 'Generating Specs…',
+      toastMessage: 'Generating tailored discovery questions via local Ollama…'
+    }, function () {
+      return fetch('/api/stage01/discover', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ matter_id: activeMatterId(), brief: s.intake_summary || s.nickname || '' })
       })
-      .catch(function () {
-        btn.disabled = false;
-        showToast('Discovery endpoint unreachable', 'hold');
-      });
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (res) {
+          if (!res || !res.questions) {
+            showToast('Discovery generation failed', 'hold');
+            return;
+          }
+          const payload = { questions: res.questions, voice_prompt: res.voice_prompt || '', notes: '' };
+          clearDiscoveryDirty();
+          saveLocalOnly({ discovery_json: JSON.stringify(payload) });
+          renderDiscovery(payload);
+          const details = document.getElementById('fd-voice-prompt-details');
+          if (details) details.open = true;
+          showToast('Generated ' + res.questions.length + ' discovery specs (' + res.source + ')', 'ok');
+        })
+        .catch(function () {
+          showToast('Discovery endpoint unreachable', 'hold');
+        });
+    });
   });
 
   document.getElementById('fd-s01-copy-voice-btn').addEventListener('click', function () {
@@ -603,28 +641,37 @@ function mountStage01DiscoveryWorkbench() {
   });
 
   document.getElementById('fd-s01-lock-btn').addEventListener('click', function () {
+    const lockBtn = this;
     const qs = collectDiscoveryQuestions();
     const vBox = document.getElementById('fd-voice-prompt-box');
     const vp = (vBox && !vBox.value.startsWith('Click "Generate')) ? vBox.value : '';
-    fetch('/api/stage01/lock_specs', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ matter_id: activeMatterId(), questions: qs, voice_prompt: vp })
-    })
-      .then(function (r) { return r.ok ? r.json() : null; })
-      .then(function (res) {
-        if (!res) return;
-        clearDiscoveryDirty();
-        saveLocalOnly({
-          discovery_json: JSON.stringify({ questions: qs, voice_prompt: vp, notes: '' }),
-          gates: { '01': 'SPECS_LOCKED' }
-        });
-        markStage01FactsLocked();
-        showToast('Locked ' + qs.length + ' discovery specs into SQLite', 'ok');
+    withPendingButton(lockBtn, {
+      pendingLabel: 'Locking Specs…',
+      toastMessage: 'Locking discovery specs into SQLite…'
+    }, function () {
+      return fetch('/api/stage01/lock_specs', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ matter_id: activeMatterId(), questions: qs, voice_prompt: vp })
       })
-      .catch(function () {
-        showToast('Failed to lock specs', 'hold');
-      });
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (res) {
+          if (!res) {
+            showToast('Failed to lock specs', 'hold');
+            return;
+          }
+          clearDiscoveryDirty();
+          saveLocalOnly({
+            discovery_json: JSON.stringify({ questions: qs, voice_prompt: vp, notes: '' }),
+            gates: { '01': 'SPECS_LOCKED' }
+          });
+          markStage01FactsLocked();
+          showToast('Locked ' + qs.length + ' discovery specs into SQLite', 'ok');
+        })
+        .catch(function () {
+          showToast('Failed to lock specs', 'hold');
+        });
+    });
   });
 
   window.__fdCollectStage01Specs = function () {
