@@ -1,33 +1,22 @@
 """Auto-split route handler module for SpatialOps Flightdeck API."""
 from __future__ import annotations
 
-import base64
-import csv
-import datetime as dt
 import hashlib
-import io
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import threading
-import urllib.parse
-import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
 
 import branding
 import db
-import integrations
 import job_runner
-import ollama_helpers
 import recursive_self_improve as rsi
 import stage_guards
 from doc_helpers import (
-    safe_slug, safe_slug_filename, matter_dir, list_matter_files,
-    typst_escape, typst_str, _inline_md_to_typst, md_to_typst,
-    csv_bom_to_typst_table, strip_forbidden_markers, parse_discovery,
+    safe_slug, strip_forbidden_markers, parse_discovery,
     fallback_discovery_questions, validate_matter_id, validate_revision,
     safe_join,
 )
