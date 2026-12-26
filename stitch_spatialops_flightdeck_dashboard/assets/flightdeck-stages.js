@@ -359,7 +359,7 @@ function mountStage03QuoteCalculator() {
       const s = loadState();
       estBtn.disabled = true;
       showToast('Estimating hours & materials from brief via local Ollama…', 'ok');
-      fetch('/api/stage03m1/estimate', {
+      authFetch('/api/stage03m1/estimate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -546,7 +546,7 @@ function mountStage01DiscoveryWorkbench() {
 
   // Hydrate again after /api/state finishes
   const mid = activeMatterId();
-  fetch('/api/state?matter_id=' + encodeURIComponent(mid))
+  authFetch('/api/state?matter_id=' + encodeURIComponent(mid))
     .then(function (r) { return r.ok ? r.json() : null; })
     .then(function (remote) {
       if (!remote || (remote.matter_id && remote.matter_id !== activeMatterId())) return;
@@ -566,7 +566,7 @@ function mountStage01DiscoveryWorkbench() {
     btn.disabled = true;
     showToast('Generating tailored discovery questions via local Ollama…', 'ok');
     const s = loadState();
-    fetch('/api/stage01/discover', {
+    authFetch('/api/stage01/discover', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ matter_id: activeMatterId(), brief: s.intake_summary || s.nickname || '' })
@@ -606,7 +606,7 @@ function mountStage01DiscoveryWorkbench() {
     const qs = collectDiscoveryQuestions();
     const vBox = document.getElementById('fd-voice-prompt-box');
     const vp = (vBox && !vBox.value.startsWith('Click "Generate')) ? vBox.value : '';
-    fetch('/api/stage01/lock_specs', {
+    authFetch('/api/stage01/lock_specs', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ matter_id: activeMatterId(), questions: qs, voice_prompt: vp })

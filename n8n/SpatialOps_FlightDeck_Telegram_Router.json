@@ -35,7 +35,7 @@
         96
       ],
       "parameters": {
-        "jsCode": "const msg = $input.first().json.message || {};\nconst chatId = msg.chat?.id;\nconst rawText = (msg.text || '').trim();\nconst parts = rawText.split(/\\s+/);\nconst rawCmd = (parts[0] || '').toLowerCase();\nconst command = rawCmd.split('@')[0];\nconst args = rawText.slice(parts[0].length).trim();\nconst argParts = args ? args.split(/\\s+/) : [];\nconst matterId = argParts[0] || '';\n\nconst forcedCatalogOrWo = command === '/catalog' || command === '/wo';\n\nreturn [{\n  json: {\n    chatId,\n    command,\n    args,\n    matterId,\n    matter_id: matterId,\n    rawText,\n    userId: msg.from?.id,\n    username: msg.from?.username || '',\n    ...(command === '/wo' ? { avenue: 'FieldIT' } : {}),\n    ...(forcedCatalogOrWo ? {\n      isolation: 'CLIENT_ISOLATED',\n      isolated: true,\n      qdrant_768d_indexing: false,\n      allow_qdrant_768d: false\n    } : {})\n  }\n}];"
+        "jsCode": "const msg = $input.first()?.json?.message || {};\nconst chatId = msg.chat?.id;\nconst rawText = (msg.text || '').trim();\nconst parts = rawText.split(/\\s+/);\nconst rawCmd = (parts[0] || '').toLowerCase();\nconst command = rawCmd.split('@')[0];\nconst args = rawText.slice(parts[0].length).trim();\nconst argParts = args ? args.split(/\\s+/) : [];\nconst matterId = argParts[0] || '';\n\nconst forcedCatalogOrWo = command === '/catalog' || command === '/wo';\n\nreturn [{\n  json: {\n    chatId,\n    command,\n    args,\n    matterId,\n    matter_id: matterId,\n    rawText,\n    userId: msg.from?.id,\n    username: msg.from?.username || '',\n    ...(command === '/wo' ? { avenue: 'FieldIT' } : {}),\n    ...(forcedCatalogOrWo ? {\n      isolation: 'CLIENT_ISOLATED',\n      isolated: true,\n      qdrant_768d_indexing: false,\n      allow_qdrant_768d: false\n    } : {})\n  }\n}];"
       }
     },
     {
@@ -269,6 +269,28 @@
                 "combinator": "and"
               },
               "outputKey": "help"
+            },
+            {
+              "renameOutput": true,
+              "conditions": {
+                "conditions": [
+                  {
+                    "operator": {
+                      "operation": "equals",
+                      "type": "string"
+                    },
+                    "leftValue": "={{ $json.command }}",
+                    "rightValue": "/flightdeck"
+                  }
+                ],
+                "options": {
+                  "leftValue": "",
+                  "caseSensitive": false,
+                  "typeValidation": "strict"
+                },
+                "combinator": "and"
+              },
+              "outputKey": "flightdeck"
             }
           ]
         },
@@ -687,11 +709,92 @@
         864
       ],
       "parameters": {
-        "text": "*SpatialOps: FlightDeck Commands*\n• `/intake <notes>` — 00 intake router\n• `/wo <details>` — 00b FieldIT work order\n• `/status` — Wake & check Ollama via Sablier\n• `/lock <matter>` — 01 lock-gate approval\n• `/quote <matter>` — 03 quote / invoice\n• `/docs <matter>` — 02c Typst PDF build\n• `/reinject <matter>` — 09 FlightDeck re-inject\n• `/catalog` — 04 Drive & Qdrant catalog\n• `/audit` — 05 RSI audit\n• `/help` — Show this list",
+        "text": "*SpatialOps: FlightDeck Commands*\n• `/flightdeck` — Launch FlightDeck Mini App\n• `/intake <notes>` — 00 intake router\n• `/wo <details>` — 00b FieldIT work order\n• `/status` — Wake & check Ollama via Sablier\n• `/lock <matter>` — 01 lock-gate approval\n• `/quote <matter>` — 03 quote / invoice\n• `/docs <matter>` — 02c Typst PDF build\n• `/reinject <matter>` — 09 FlightDeck re-inject\n• `/catalog` — 04 Drive & Qdrant catalog\n• `/audit` — 05 RSI audit\n• `/help` — Show this list",
         "resource": "message",
         "chatId": "={{ $json.chatId }}",
+        "replyMarkup": "inlineKeyboard",
+        "inlineKeyboard": {
+          "rows": [
+            {
+              "row": {
+                "buttons": [
+                  {
+                    "text": "Open SpatialOps FlightDeck",
+                    "additionalFields": {
+                      "web_app": {
+                        "url": "https://flightdeck.spatialops.llc"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        },
         "additionalFields": {
-          "parse_mode": "Markdown"
+          "parse_mode": "Markdown",
+          "reply_markup": {
+            "inline_keyboard": [
+              [
+                {
+                  "text": "Open SpatialOps FlightDeck",
+                  "web_app": {
+                    "url": "https://flightdeck.spatialops.llc"
+                  }
+                }
+              ]
+            ]
+          }
+        },
+        "operation": "sendMessage"
+      }
+    },
+    {
+      "id": "8e3b9f5a-5f24-4f1c-9c5e-2b8a4c7d10f1",
+      "name": "Reply /flightdeck",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        672,
+        960
+      ],
+      "parameters": {
+        "text": "*SpatialOps FlightDeck*\nTap below to open the FlightDeck Mini App directly inside Telegram.",
+        "resource": "message",
+        "chatId": "={{ $json.chatId }}",
+        "replyMarkup": "inlineKeyboard",
+        "inlineKeyboard": {
+          "rows": [
+            {
+              "row": {
+                "buttons": [
+                  {
+                    "text": "Open SpatialOps FlightDeck",
+                    "additionalFields": {
+                      "web_app": {
+                        "url": "https://flightdeck.spatialops.llc"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "additionalFields": {
+          "parse_mode": "Markdown",
+          "reply_markup": {
+            "inline_keyboard": [
+              [
+                {
+                  "text": "Open SpatialOps FlightDeck",
+                  "web_app": {
+                    "url": "https://flightdeck.spatialops.llc"
+                  }
+                }
+              ]
+            ]
+          }
         },
         "operation": "sendMessage"
       }
@@ -708,10 +811,41 @@
       "parameters": {
         "resource": "message",
         "operation": "sendMessage",
-        "additionalFields": {
-          "parse_mode": "Markdown"
+        "replyMarkup": "inlineKeyboard",
+        "inlineKeyboard": {
+          "rows": [
+            {
+              "row": {
+                "buttons": [
+                  {
+                    "text": "Open SpatialOps FlightDeck",
+                    "additionalFields": {
+                      "web_app": {
+                        "url": "https://flightdeck.spatialops.llc"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          ]
         },
-        "text": "={{ $json.rejectionMessage || ('Unknown command: `' + String($json.command || '').replace(/`/g, '') + '`. Send `/help` to see all 10 FlightDeck commands.') }}",
+        "additionalFields": {
+          "parse_mode": "Markdown",
+          "reply_markup": {
+            "inline_keyboard": [
+              [
+                {
+                  "text": "Open SpatialOps FlightDeck",
+                  "web_app": {
+                    "url": "https://flightdeck.spatialops.llc"
+                  }
+                }
+              ]
+            ]
+          }
+        },
+        "text": "={{ $json.rejectionMessage || ('Unknown command: `' + String($json.command || '').replace(/`/g, '') + '`. Send `/help` to see all 11 FlightDeck commands or tap below to open FlightDeck.') }}",
         "chatId": "={{ $json.chatId }}"
       }
     },
@@ -807,6 +941,13 @@
             "type": "main",
             "index": 0,
             "node": "Reply /help"
+          }
+        ],
+        [
+          {
+            "type": "main",
+            "index": 0,
+            "node": "Reply /flightdeck"
           }
         ],
         [

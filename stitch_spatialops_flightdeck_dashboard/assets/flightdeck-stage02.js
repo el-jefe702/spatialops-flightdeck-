@@ -110,7 +110,7 @@ function mountStage02DeliverableWorkbench() {
       const reason = (inputEl && inputEl.value.trim()) || window.prompt('Why did ' + mid + ' fail hard?', '') || '';
       if (!reason.trim()) return;
       failHardBtn.disabled = true;
-      fetch('/api/matter/fail_hard', {
+      authFetch('/api/matter/fail_hard', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ matter_id: mid, reason: reason.trim() })
@@ -196,7 +196,7 @@ function mountStage02DeliverableWorkbench() {
       return true;
     }
     saveBtn.disabled = true;
-    fetch('/api/stage02/file?matter_id=' + encodeURIComponent(mid) + '&name=' + encodeURIComponent(name) + '&raw=1')
+    authFetch('/api/stage02/file?matter_id=' + encodeURIComponent(mid) + '&name=' + encodeURIComponent(name) + '&raw=1')
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (res) {
         if (reqId !== openFileSeq || activeFileName !== name) return;
@@ -386,7 +386,7 @@ function mountStage02DeliverableWorkbench() {
   function runGenerate(kind, triggerBtn) {
     if (triggerBtn) triggerBtn.disabled = true;
     showToast('Drafting ' + kind.toUpperCase() + ' deliverables into matter folder…', 'ok');
-    fetch('/api/stage02/generate', {
+    authFetch('/api/stage02/generate', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ matter_id: activeMatterId(), kind: kind })
@@ -528,7 +528,7 @@ function mountStage02DeliverableWorkbench() {
       }
       reviseBtn.disabled = true;
       showToast('Revising parametric OpenSCAD & 2D SVG laser layout…', 'ok');
-      fetch('/api/stage02/revise', {
+      authFetch('/api/stage02/revise', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ matter_id: activeMatterId(), feedback: fb })

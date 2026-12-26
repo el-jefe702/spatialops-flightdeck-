@@ -369,10 +369,53 @@ function extractApiErrorMessage(data, status, fallback) {
   return fallback || 'Network error · backend unreachable';
 }
 
+function getTelegramInitData() {
+  try {
+    const raw = window && window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initData;
+    return typeof raw === 'string' && raw.trim() ? raw.trim() : '';
+  } catch (_) {
+    return '';
+  }
+}
+
+function withApiAuthHeaders(options) {
+  const opts = options ? Object.assign({}, options) : {};
+  const initData = getTelegramInitData();
+  if (!initData) {
+    return opts;
+  }
+  if (typeof Headers !== 'undefined' && opts.headers instanceof Headers) {
+    const hdrs = new Headers(opts.headers);
+    if (!hdrs.has('X-Telegram-Init-Data')) {
+      hdrs.set('X-Telegram-Init-Data', initData);
+    }
+    opts.headers = hdrs;
+  } else {
+    const hdrs = Object.assign({}, opts.headers || {});
+    const hasExisting = Object.keys(hdrs).some(function (k) {
+      return k.toLowerCase() === 'x-telegram-init-data';
+    });
+    if (!hasExisting) {
+      hdrs['X-Telegram-Init-Data'] = initData;
+    }
+    opts.headers = hdrs;
+  }
+  return opts;
+}
+
+function authFetch(url, options) {
+  return fetch(url, withApiAuthHeaders(options));
+}
+
+function isTelegramAuthError(status, data) {
+  return (status === 401 || status === 403) &&
+    Boolean(data && typeof data.error === 'string' && data.error.indexOf('TELEGRAM_') === 0);
+}
+
 function apiFetch(url, options) {
   return Promise.resolve()
     .then(function () {
-      return fetch(url, options);
+      return authFetch(url, options);
     })
     .then(function (r) {
       const readBody = typeof r.text === 'function'
@@ -391,11 +434,14 @@ function apiFetch(url, options) {
         }
         const ok = Boolean(r.ok);
         const status = Number(r.status) || 0;
+        const fallbackMsg = isTelegramAuthError(status, data)
+          ? 'Telegram session expired or unauthorized. Reopen the Mini App from Telegram.'
+          : 'Request failed';
         return {
           ok: ok,
           status: status,
           data: data,
-          errorMessage: ok ? '' : extractApiErrorMessage(data, status, 'Request failed')
+          errorMessage: ok ? '' : extractApiErrorMessage(data, status, fallbackMsg)
         };
       });
     })
@@ -429,6 +475,10 @@ function syncRemoteState(patch, eventMessage, previousSelectedStage) {
           refreshStepperVisuals(reverted);
         }
         showToast((res.data && res.data.message) || res.errorMessage, 'error');
+        return res;
+      }
+      if (isTelegramAuthError(res.status, res.data)) {
+        showToast(res.errorMessage || 'Telegram session expired or unauthorized. Reopen the Mini App from Telegram.', 'error');
         return res;
       }
       console.warn('[flightdeck] /api/state sync failed:', res.status, res.errorMessage);
