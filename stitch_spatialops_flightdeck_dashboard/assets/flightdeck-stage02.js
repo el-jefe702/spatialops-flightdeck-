@@ -28,10 +28,10 @@ function mountStage02DeliverableWorkbench() {
         '<button type="button" data-gen-kind="spec" class="fd-s02-gen-btn px-sm py-xs rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface hover:border-primary cursor-pointer">Draft Spec (.md)</button>' +
         '<button type="button" data-gen-kind="bom" class="fd-s02-gen-btn px-sm py-xs rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface hover:border-primary cursor-pointer">Build BOM (.csv)</button>' +
         '<button type="button" data-gen-kind="cad" class="fd-s02-gen-btn px-sm py-xs rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface hover:border-primary cursor-pointer">CAD (.scad + .svg)</button>' +
-        '<label class="inline-flex items-center gap-1 px-sm py-xs rounded bg-surface-container border border-tertiary font-mono text-mono-sm text-tertiary hover:bg-tertiary-container cursor-pointer">' +
+        '<label class="fd-file-upload-label relative inline-flex items-center gap-1 px-sm py-xs rounded bg-surface-container border border-tertiary font-mono text-mono-sm text-tertiary hover:bg-tertiary-container cursor-pointer">' +
           '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">upload_file</span>' +
           '<span>Upload CAD / Asset</span>' +
-          '<input id="fd-s02-upload-input" type="file" multiple class="hidden">' +
+          '<input id="fd-s02-upload-input" type="file" multiple class="sr-only">' +
         '</label>' +
         '<button type="button" id="fd-s02-new-file" class="px-sm py-xs rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface hover:border-primary cursor-pointer">+ New File</button>' +
         '<button type="button" id="fd-s02-copy-brief" class="inline-flex items-center gap-1 px-sm py-xs rounded bg-secondary-container text-on-secondary-container border border-secondary font-mono text-mono-sm hover:opacity-90 cursor-pointer">' +
