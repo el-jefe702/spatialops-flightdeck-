@@ -1,0 +1,657 @@
+"""End-to-end tests for Stripe billing orchestration in n8n and local SQLite entitlement sync."""
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import hmac
+import io
+import json
+import shutil
+import subprocess
+import sys
+import time
+import urllib.request
+from pathlib import Path
+from typing import Any, Dict, List, Tuple
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+N8N_DIR = REPO_ROOT / "n8n"
+if str(REPO_ROOT / "backend") not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT / "backend"))
+
+import app as backend_app  # noqa: E402
+import db  # noqa: E402
+
+billing = backend_app
+
+
+class _CapturingHandler(backend_app.FlightDeckAPIHandler):
+    """Minimal in-memory FlightDeckAPIHandler harness for testing GET and POST routes."""
+
+    def __init__(self, path: str, headers: Dict[str, str], raw_body: bytes = b"") -> None:
+        self.path = path
+        self.headers = dict(headers)  # type: ignore[assignment]
+        if raw_body and "Content-Length" not in self.headers:
+            self.headers["Content-Length"] = str(len(raw_body))
+        self.rfile = io.BytesIO(raw_body)
+        self.sent: List[Tuple[int, Any]] = []
+        self._last_status_code = 0
+
+    def _send_json(self, code: int, payload: Any, send_body: bool = True) -> None:
+        self._last_status_code = code
+        self.sent.append((code, payload))
+
+
+def _setup_isolated_db(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    db.reset_init_state()
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    db_path = data_dir / "flightdeck.db"
+    monkeypatch.setattr(db, "DATA_DIR", str(data_dir))
+    monkeypatch.setattr(db, "DB_PATH", str(db_path))
+    monkeypatch.delenv("FLIGHTDECK_API_TOKEN", raising=False)
+    monkeypatch.setenv("REQUIRE_CF_ACCESS_JWT", "false")
+    monkeypatch.setenv("FLIGHTDECK_API_HOST", "127.0.0.1")
+    db.init_db()
+    return db_path
+
+
+def _post(path: str, payload: Dict[str, Any], headers: Dict[str, str] | None = None) -> Tuple[int, Dict[str, Any]]:
+    raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    hdrs = {"Content-Type": "application/json", "Content-Length": str(len(raw))}
+    if headers:
+        hdrs.update(headers)
+    h = _CapturingHandler(path, hdrs, raw)
+    h.do_POST()
+    assert h.sent, f"No response sent for POST {path}"
+    return h.sent[-1]
+
+
+def _get(path: str, headers: Dict[str, str] | None = None) -> Tuple[int, Dict[str, Any]]:
+    h = _CapturingHandler(path, headers or {})
+    h.do_GET()
+    assert h.sent, f"No response sent for GET {path}"
+    return h.sent[-1]
+
+
+def _run_code_node(js_code: str, items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    node_bin = shutil.which("node")
+    if not node_bin:
+        pytest.skip("node binary not available in PATH")
+    harness = (
+        "const inputItems = JSON.parse(process.argv[1]).map(j => ({ json: j }));\n"
+        "const $input = { all: () => inputItems, first: () => inputItems[0] };\n"
+        "const fn = new Function('$input', " + json.dumps(js_code) + ");\n"
+        "const out = fn($input);\n"
+        "process.stdout.write(JSON.stringify(out.map(x => x.json)));\n"
+    )
+    proc = subprocess.run(
+        [node_bin, "-e", harness, json.dumps(items)],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return json.loads(proc.stdout)
+
+
+def _load_wf(filename: str) -> Dict[str, Any]:
+    return json.loads((N8N_DIR / filename).read_text(encoding="utf-8"))
+
+
+def _get_node(wf: Dict[str, Any], name: str) -> Dict[str, Any]:
+    for node in wf["nodes"]:
+        if node.get("name") == name:
+            return node
+    raise AssertionError(f"Node {name!r} not found in {wf.get('name')}")
+
+
+def test_sqlite_billing_tables_and_seeded_plans(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _setup_isolated_db(monkeypatch, tmp_path)
+    with db.get_conn() as conn:
+        tables = {
+            r["name"]
+            for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
+        }
+        indexes = {
+            r["name"]
+            for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'index'").fetchall()
+        }
+    assert {"plans", "subscriptions", "usage_events", "billing_sync_events"}.issubset(tables)
+    assert {
+        "idx_subscriptions_status",
+        "idx_usage_events_tenant_created",
+        "idx_billing_sync_events_tenant",
+    }.issubset(indexes)
+
+    plans = db.list_plans()
+    assert [p["plan_code"] for p in plans] == ["starter", "pro", "enterprise"]
+    assert plans[0]["monthly_price_usd"] == 49.0
+
+
+def test_internal_billing_sync_hmac_auth_replay_and_atomic_upsert(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _setup_isolated_db(monkeypatch, tmp_path)
+    monkeypatch.delenv("FLIGHTDECK_BILLING_HMAC_SECRET", raising=False)
+
+    payload = {
+        "event_id": "evt_sync_001",
+        "event_type": "checkout.session.completed",
+        "tenant_id": "fieldit-default",
+        "entity": "FieldIT",
+        "plan_code": "pro",
+        "status": "active",
+        "stripe_customer_id": "cus_test_123",
+        "stripe_subscription_id": "sub_test_123",
+        "current_period_end": "2027-01-26T00:00:00Z",
+    }
+
+    # 1. Fail-closed when HMAC secret is not configured
+    code, res = _post("/api/internal/billing/sync", payload)
+    assert code == 503
+    assert res["error"] == "billing_hmac_not_configured"
+
+    secret = "whsec_dedicated_flightdeck_billing_secret_987"
+    monkeypatch.setenv("FLIGHTDECK_BILLING_HMAC_SECRET", secret)
+    monkeypatch.setenv("FLIGHTDECK_API_TOKEN", "shared-api-token-should-not-work")
+
+    # 2. Reject unsigned request even if shared API token is provided
+    code, res = _post(
+        "/api/internal/billing/sync",
+        payload,
+        headers={"Authorization": "Bearer shared-api-token-should-not-work"},
+    )
+    assert code == 401
+    assert res["error"] == "missing_billing_signature"
+
+    # 3. Reject invalid signature
+    code, res = _post(
+        "/api/internal/billing/sync",
+        payload,
+        headers={"X-Billing-Signature": f"t={int(time.time())},v1={'0' * 64}"},
+    )
+    assert code == 401
+    assert res["error"] == "invalid_billing_signature"
+
+    # 4. Reject stale timestamp
+    raw_bytes = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    stale_ts = int(time.time()) - 900
+    code, res = _post(
+        "/api/internal/billing/sync",
+        payload,
+        headers={"X-Billing-Signature": billing.build_billing_hmac_header(secret, raw_bytes, stale_ts)},
+    )
+    assert code == 401
+    assert res["error"] == "stale_billing_timestamp"
+
+    # 5. Reject missing event_id even with valid HMAC signature
+    no_eid_payload = {k: v for k, v in payload.items() if k != "event_id"}
+    no_eid_raw = json.dumps(no_eid_payload, separators=(",", ":")).encode("utf-8")
+    code, res = _post(
+        "/api/internal/billing/sync",
+        no_eid_payload,
+        headers={"X-Billing-Signature": billing.build_billing_hmac_header(secret, no_eid_raw)},
+    )
+    assert code == 400
+    assert res["error"] == "missing_event_id"
+
+    # 6. Valid signed payload atomically updates plans & subscriptions
+    sync_with_plan = dict(payload)
+    sync_with_plan["plan"] = {
+        "plan_code": "pro",
+        "display_name": "FieldIT Pro",
+        "monthly_price_usd": 149.0,
+        "stripe_price_id": "price_live_pro_149",
+        "max_matters": 50,
+        "max_compiles_per_month": 200,
+    }
+    raw_valid = json.dumps(sync_with_plan, separators=(",", ":")).encode("utf-8")
+    sig_valid = billing.build_billing_hmac_header(secret, raw_valid)
+    code, res = _post(
+        "/api/internal/billing/sync",
+        sync_with_plan,
+        headers={"X-Billing-Signature": sig_valid},
+    )
+    assert code == 200
+    assert res["ok"] is True
+    assert res["subscription"]["status"] == "active"
+    assert res["subscription"]["stripe_customer_id"] == "cus_test_123"
+    assert res["plan"]["stripe_price_id"] == "price_live_pro_149"
+
+    # 7. Replay of same event_id is rejected with 409 and does not mutate state
+    code, res = _post(
+        "/api/internal/billing/sync",
+        sync_with_plan,
+        headers={"X-Billing-Signature": sig_valid},
+    )
+    assert code == 409
+    assert res["error"] == "replayed_event_id"
+    assert res["deduplicated"] is True
+
+
+def test_offline_entitlement_quota_grace_and_internal_exemptions(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _setup_isolated_db(monkeypatch, tmp_path)
+    secret = "whsec_offline_gate_secret_123"
+    monkeypatch.setenv("FLIGHTDECK_BILLING_HMAC_SECRET", secret)
+    monkeypatch.setenv("FLIGHTDECK_BILLING_ENFORCE", "true")
+
+    # Guarantee zero HTTP calls to n8n or Stripe during Stage 00-05 hot paths
+    def _fail_network(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("Stage 00-05 hot path attempted an external HTTP call!")
+
+    monkeypatch.setattr(urllib.request, "urlopen", _fail_network)
+
+    # 1. Internal avenues remain exempt even with no subscription
+    for idx, ent in enumerate(("SpatialOps", "SLCreations", "Defiant Fungi"), start=1):
+        code, res = _post(
+            "/api/matters",
+            {"matter_id": f"MAT-20261226-{idx:03d}", "entity": ent, "intake_summary": f"Internal {ent}"},
+        )
+        assert code == 201, f"Internal avenue {ent} must remain exempt: {res}"
+
+    # 2. Unsubscribed FieldIT tenant is blocked locally with 402
+    code, res = _post(
+        "/api/matters",
+        {"matter_id": "MAT-20261226-101", "entity": "FieldIT", "intake_summary": "Rack install"},
+    )
+    assert code == 402
+    assert res["error"] == "subscription_required"
+
+    # 3. Sync an active Starter plan with max_matters=1, max_compiles_per_month=1
+    active_payload = {
+        "event_id": "evt_quota_001",
+        "event_type": "checkout.session.completed",
+        "tenant_id": "fieldit-default",
+        "entity": "FieldIT",
+        "plan_code": "starter",
+        "status": "active",
+        "stripe_customer_id": "cus_quota_1",
+        "plan": {
+            "plan_code": "starter",
+            "display_name": "FieldIT Starter",
+            "monthly_price_usd": 49.0,
+            "max_matters": 1,
+            "max_compiles_per_month": 1,
+        },
+    }
+    raw = json.dumps(active_payload, separators=(",", ":")).encode("utf-8")
+    code, _ = _post(
+        "/api/internal/billing/sync",
+        active_payload,
+        headers={"X-Billing-Signature": billing.build_billing_hmac_header(secret, raw)},
+    )
+    assert code == 200
+
+    # 4. First FieldIT matter succeeds offline and logs usage_events in SQLite
+    code, created = _post(
+        "/api/matters",
+        {"matter_id": "MAT-20261226-101", "entity": "FieldIT", "intake_summary": "Switch swap"},
+    )
+    assert code == 201
+    assert created["matter_id"] == "MAT-20261226-101"
+
+    # 5. Second FieldIT matter hits local max_matters=1 quota -> 402
+    code, blocked = _post(
+        "/api/matters",
+        {"matter_id": "MAT-20261226-102", "entity": "FieldIT-WhiteLabel", "intake_summary": "AP mount"},
+    )
+    assert code == 402
+    assert blocked["error"] == "quota_max_matters_exceeded"
+
+    # 6. GET /api/billing/status reflects local SQLite state and usage
+    code, status_res = _get("/api/billing/status?tenant_id=fieldit-default&entity=FieldIT")
+    assert code == 200
+    assert status_res["entitled"] is True
+    assert status_res["status"] == "active"
+    assert status_res["usage"]["active_fieldit_matters"] == 1
+    assert status_res["usage"]["max_matters"] == 1
+
+    # 7. Payment failure pushes past_due with future grace_until -> mutations allowed during grace
+    future_grace = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    past_due_ok = {
+        "event_id": "evt_dunning_001",
+        "event_type": "invoice.payment_failed",
+        "tenant_id": "fieldit-default",
+        "entity": "FieldIT",
+        "plan_code": "starter",
+        "status": "past_due",
+        "grace_until": future_grace,
+    }
+    raw_pd = json.dumps(past_due_ok, separators=(",", ":")).encode("utf-8")
+    code, _ = _post(
+        "/api/internal/billing/sync",
+        past_due_ok,
+        headers={"X-Billing-Signature": billing.build_billing_hmac_header(secret, raw_pd)},
+    )
+    assert code == 200
+
+    code, voice_ok = _post(
+        "/api/stage01/voice",
+        {"matter_id": "MAT-20261226-101", "transcript": "Install 24-port PoE switch"},
+    )
+    assert code == 200
+    assert voice_ok["status"] == "extracted"
+
+    # 8. Expired grace_until blocks billable mutations with 402
+    expired_grace = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    past_due_exp = {
+        "event_id": "evt_dunning_002",
+        "event_type": "invoice.payment_failed",
+        "tenant_id": "fieldit-default",
+        "entity": "FieldIT",
+        "plan_code": "starter",
+        "status": "past_due",
+        "grace_until": expired_grace,
+    }
+    raw_exp = json.dumps(past_due_exp, separators=(",", ":")).encode("utf-8")
+    code, _ = _post(
+        "/api/internal/billing/sync",
+        past_due_exp,
+        headers={"X-Billing-Signature": billing.build_billing_hmac_header(secret, raw_exp)},
+    )
+    assert code == 200
+
+    code, voice_blocked = _post(
+        "/api/stage01/voice",
+        {"matter_id": "MAT-20261226-101", "transcript": "Should be blocked after grace"},
+    )
+    assert code == 402
+    assert voice_blocked["error"] == "billing_grace_expired"
+
+    # 9. Stale sync timestamp beyond FLIGHTDECK_BILLING_STALE_GRACE_HOURS blocks with 402
+    monkeypatch.setenv("FLIGHTDECK_BILLING_STALE_GRACE_HOURS", "12")
+    stale_ts = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    stale_active = {
+        "event_id": "evt_stale_001",
+        "event_type": "invoice.paid",
+        "tenant_id": "fieldit-default",
+        "entity": "FieldIT",
+        "plan_code": "starter",
+        "status": "active",
+        "last_synced_at": stale_ts,
+    }
+    raw_stale = json.dumps(stale_active, separators=(",", ":")).encode("utf-8")
+    code, _ = _post(
+        "/api/internal/billing/sync",
+        stale_active,
+        headers={"X-Billing-Signature": billing.build_billing_hmac_header(secret, raw_stale)},
+    )
+    assert code == 200
+    code, stale_blocked = _post(
+        "/api/stage01/voice",
+        {"matter_id": "MAT-20261226-101", "transcript": "Stale sync check"},
+    )
+    assert code == 402
+    assert stale_blocked["error"] == "billing_sync_stale"
+
+
+def test_n8n_billing_workflows_static_guardrails_and_isolation() -> None:
+    billing_files = (
+        "WF_Billing_Checkout_Portal.json",
+        "WF_Billing_Stripe_Webhook.json",
+        "WF_Billing_Dunning.json",
+    )
+    forbidden_tokens = (
+        "gXO4TxzGWO2SBo5R",
+        "51wm6aCPgbnUSRSC",
+        "7935209535",
+        "8FHEu6TEkvLJurNu",
+    )
+    for fname in billing_files:
+        path = N8N_DIR / fname
+        assert path.is_file(), f"Missing workflow file: {fname}"
+        raw_text = path.read_text(encoding="utf-8")
+        for token in forbidden_tokens:
+            assert token not in raw_text, f"Forbidden internal credential/target {token} found in {fname}"
+        wf = json.loads(raw_text)
+        assert "errorWorkflow" not in (wf.get("settings") or {}), f"{fname} must not wire internal errorWorkflow"
+        for node in wf["nodes"]:
+            if node.get("type") == "n8n-nodes-base.code":
+                js = str(node["parameters"]["jsCode"])
+                assert "$input.item" not in js, f"Unsafe $input.item in {fname}:{node['name']}"
+                assert "process.env" not in js, f"Forbidden process.env in {fname}:{node['name']}"
+
+
+def test_n8n_checkout_portal_stripe_webhook_dunning_and_wf03_routing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _setup_isolated_db(monkeypatch, tmp_path)
+    stripe_secret = "whsec_test_stripe_signing_secret"
+    fd_secret = "whsec_test_flightdeck_sync_secret"
+    monkeypatch.setenv("FLIGHTDECK_BILLING_HMAC_SECRET", fd_secret)
+    now_epoch = int(time.time())
+
+    # 1. WF_Billing_Checkout_Portal: Checkout & Portal payload generation
+    wf_cp = _load_wf("WF_Billing_Checkout_Portal.json")
+    cp_js = _get_node(wf_cp, "Validate & Build Stripe Session Request")["parameters"]["jsCode"]
+
+    [checkout_out] = _run_code_node(
+        cp_js,
+        [
+            {
+                "action": "checkout",
+                "tenant_id": "fieldit-default",
+                "entity": "FieldIT",
+                "plan_code": "pro",
+                "_price_pro": "price_pro_149",
+                "_app_base_url": "https://flightdeck.example.com",
+            }
+        ],
+    )
+    assert checkout_out["ok"] is True
+    assert checkout_out["action"] == "checkout"
+    assert checkout_out["stripe_price_id"] == "price_pro_149"
+    assert checkout_out["stripe_endpoint"] == "https://api.stripe.com/v1/checkout/sessions"
+    assert checkout_out["stripe_form"]["metadata[tenant_id]"] == "fieldit-default"
+
+    [portal_out] = _run_code_node(
+        cp_js,
+        [
+            {
+                "action": "portal",
+                "tenant_id": "fieldit-default",
+                "stripe_customer_id": "cus_portal_99",
+                "_app_base_url": "https://flightdeck.example.com",
+            }
+        ],
+    )
+    assert portal_out["ok"] is True
+    assert portal_out["action"] == "portal"
+    assert portal_out["stripe_endpoint"] == "https://api.stripe.com/v1/billing_portal/sessions"
+    assert portal_out["stripe_form"]["customer"] == "cus_portal_99"
+
+    # 2. WF_Billing_Stripe_Webhook: Stripe-Signature verification + FlightDeck HMAC sync handoff
+    wf_wh = _load_wf("WF_Billing_Stripe_Webhook.json")
+    wh_js = _get_node(wf_wh, "Verify Stripe-Signature & Sign Sync Payload")["parameters"]["jsCode"]
+
+    stripe_evt = {
+        "id": "evt_stripe_e2e_001",
+        "type": "checkout.session.completed",
+        "data": {
+            "object": {
+                "customer": "cus_e2e_1",
+                "subscription": "sub_e2e_1",
+                "client_reference_id": "fieldit-default",
+                "metadata": {"tenant_id": "fieldit-default", "entity": "FieldIT", "plan_code": "pro"},
+            }
+        },
+    }
+    raw_stripe_body = json.dumps(stripe_evt, separators=(",", ":"))
+    good_sig = hmac.new(
+        stripe_secret.encode("utf-8"),
+        f"{now_epoch}.{raw_stripe_body}".encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+
+    # Valid Stripe-Signature succeeds and produces a FlightDeck-signed sync request
+    [wh_ok] = _run_code_node(
+        wh_js,
+        [
+            {
+                "headers": {"Stripe-Signature": f"t={now_epoch},v1={good_sig}"},
+                "rawBody": raw_stripe_body,
+                "body": stripe_evt,
+                "_stripe_webhook_secret": stripe_secret,
+                "_billing_hmac_secret": fd_secret,
+                "_now_epoch": now_epoch,
+            }
+        ],
+    )
+    assert wh_ok["signature_valid"] is True
+    assert wh_ok["status"] == "active"
+    assert wh_ok["trigger_dunning"] is False
+    assert "_stripe_webhook_secret" not in wh_ok
+    assert "_billing_hmac_secret" not in wh_ok
+
+    # Feed the exact output of WF_Billing_Stripe_Webhook directly into FlightDeck's sync handler!
+    sync_raw_bytes = wh_ok["sync_body_raw"].encode("utf-8")
+    sync_code, sync_res = billing.handle_internal_billing_sync(
+        {"X-Billing-Signature": wh_ok["billing_signature"], "Idempotency-Key": wh_ok["event_id"]},
+        sync_raw_bytes,
+        json.loads(wh_ok["sync_body_raw"]),
+        now=float(now_epoch),
+    )
+    assert sync_code == 200
+    assert sync_res["subscription"]["plan_code"] == "pro"
+    assert sync_res["subscription"]["status"] == "active"
+
+    # Tampered Stripe-Signature is rejected with 401
+    [wh_bad] = _run_code_node(
+        wh_js,
+        [
+            {
+                "headers": {"Stripe-Signature": f"t={now_epoch},v1={'f' * 64}"},
+                "rawBody": raw_stripe_body,
+                "body": stripe_evt,
+                "_stripe_webhook_secret": stripe_secret,
+                "_billing_hmac_secret": fd_secret,
+                "_now_epoch": now_epoch,
+            }
+        ],
+    )
+    assert wh_bad["signature_valid"] is False
+    assert wh_bad["http_code"] == 401
+
+    # invoice.payment_failed triggers past_due + grace_until + dunning
+    failed_evt = {
+        "id": "evt_stripe_fail_001",
+        "type": "invoice.payment_failed",
+        "data": {
+            "object": {
+                "customer": "cus_e2e_1",
+                "subscription": "sub_e2e_1",
+                "attempt_count": 1,
+                "customer_email": "ops@fieldit-customer.example",
+                "hosted_invoice_url": "https://invoice.stripe.com/i/test_123",
+                "subscription_details": {
+                    "metadata": {"tenant_id": "fieldit-default", "entity": "FieldIT", "plan_code": "pro"}
+                },
+            }
+        },
+    }
+    raw_fail = json.dumps(failed_evt, separators=(",", ":"))
+    fail_sig = hmac.new(
+        stripe_secret.encode("utf-8"),
+        f"{now_epoch}.{raw_fail}".encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+    [wh_fail] = _run_code_node(
+        wh_js,
+        [
+            {
+                "headers": {"Stripe-Signature": f"t={now_epoch},v1={fail_sig}"},
+                "rawBody": raw_fail,
+                "body": failed_evt,
+                "_stripe_webhook_secret": stripe_secret,
+                "_billing_hmac_secret": fd_secret,
+                "_dunning_grace_hours": 72,
+                "_now_epoch": now_epoch,
+            }
+        ],
+    )
+    assert wh_fail["signature_valid"] is True
+    assert wh_fail["status"] == "past_due"
+    assert wh_fail["trigger_dunning"] is True
+    assert wh_fail["grace_until"]
+
+    # 3. WF_Billing_Dunning: stages 1 -> 2 -> 3 transitions
+    wf_dun = _load_wf("WF_Billing_Dunning.json")
+    dun_js = _get_node(wf_dun, "Evaluate Dunning Stage & Build Reminder")["parameters"]["jsCode"]
+
+    [dun1, dun2, dun3] = _run_code_node(
+        dun_js,
+        [
+            {
+                "tenant_id": "fieldit-default",
+                "plan_code": "pro",
+                "attempt_count": 1,
+                "customer_email": "ops@fieldit-customer.example",
+                "hosted_invoice_url": "https://invoice.stripe.com/i/test_123",
+                "_billing_hmac_secret": fd_secret,
+                "_now_epoch": now_epoch,
+            },
+            {
+                "tenant_id": "fieldit-default",
+                "plan_code": "pro",
+                "attempt_count": 2,
+                "customer_email": "ops@fieldit-customer.example",
+                "_billing_hmac_secret": fd_secret,
+                "_now_epoch": now_epoch,
+            },
+            {
+                "tenant_id": "fieldit-default",
+                "plan_code": "pro",
+                "attempt_count": 3,
+                "customer_email": "ops@fieldit-customer.example",
+                "_billing_hmac_secret": fd_secret,
+                "_now_epoch": now_epoch,
+            },
+        ],
+    )
+    assert dun1["dunning_stage"] == "notice_24h"
+    assert dun1["subscription_status"] == "past_due"
+    assert dun1["notification_channel"] == "TRANSACTIONAL_BILLING_MAILER"
+    assert dun2["dunning_stage"] == "warning_48h"
+    assert dun3["dunning_stage"] == "final_suspension_72h"
+    assert dun3["subscription_status"] == "unpaid"
+    assert dun3["sync_to_flightdeck"] is True
+
+    # Verify dunning sync signature is accepted by FlightDeck backend
+    ok_sig, _, _ = billing.verify_billing_hmac_signature(
+        {"X-Billing-Signature": dun3["billing_signature"]},
+        dun3["sync_body_raw"].encode("utf-8"),
+        now=float(now_epoch),
+    )
+    assert ok_sig is True
+
+    # 4. WF_03_Rev_Invoicer routes FieldIT to Stripe billing instead of internal Gmail drafts
+    wf03 = _load_wf("WF_03_Rev_Invoicer.json")
+    wf03_js = _get_node(wf03, "Compute Invoice & Draft Payload")["parameters"]["jsCode"]
+
+    [fieldit_inv] = _run_code_node(
+        wf03_js,
+        [
+            {
+                "matter_id": "MAT-20261226-201",
+                "entity": "FieldIT",
+                "mode": "MODE_2_CLOSEOUT",
+                "gross_amount": 520,
+                "to": "customer@fieldit-client.example",
+                "create_gmail_draft": True,
+                "tenant_id": "fieldit-default",
+                "plan_code": "pro",
+            }
+        ],
+    )
+    assert fieldit_inv["is_fieldit_billing"] is True
+    assert fieldit_inv["route_to_stripe_billing"] is True
+    assert fieldit_inv["create_gmail_draft"] is False
+    assert fieldit_inv["gmail_draft_blocked"] is True
+    assert fieldit_inv["billing_route"] == "STRIPE_BILLING_WORKFLOW"
+    assert fieldit_inv["email_policy"] == "EXTERNAL_TENANT_GMAIL_BLOCKED"
