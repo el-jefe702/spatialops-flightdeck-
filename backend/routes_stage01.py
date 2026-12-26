@@ -10,6 +10,7 @@ import json
 import os
 import re
 import shutil
+import sys
 import threading
 import urllib.parse
 import urllib.request
@@ -406,7 +407,12 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
                                     "answer": strip_forbidden_markers(str(q.get("answer") or "").strip()),
                                 }
                             )
-            except Exception:
+            except (json.JSONDecodeError, TypeError, ValueError) as exc:
+                print(
+                    f"[flightdeck-stage01] Discovery JSON parse fallback for {mid}: {type(exc).__name__}: {exc}",
+                    file=sys.stderr,
+                    flush=True,
+                )
                 questions = []
 
         if len(questions) < 3:

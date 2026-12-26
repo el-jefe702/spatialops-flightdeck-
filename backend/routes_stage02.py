@@ -12,6 +12,7 @@ import json
 import os
 import re
 import shutil
+import sys
 import tempfile
 import threading
 import urllib.parse
@@ -337,8 +338,21 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
             bd: Dict[str, Any] = {}
             if isinstance(bd_raw, str) and bd_raw.strip():
                 try:
-                    bd = json.loads(bd_raw)
-                except Exception:
+                    parsed_bd = json.loads(bd_raw)
+                    if isinstance(parsed_bd, dict):
+                        bd = parsed_bd
+                    else:
+                        print(
+                            f"[flightdeck-stage02] Quote breakdown JSON for {mid} is not an object ({type(parsed_bd).__name__}); using default rates.",
+                            file=sys.stderr,
+                            flush=True,
+                        )
+                except (json.JSONDecodeError, TypeError, ValueError) as exc:
+                    print(
+                        f"[flightdeck-stage02] Quote breakdown JSON parse fallback for {mid}: {type(exc).__name__}: {exc}",
+                        file=sys.stderr,
+                        flush=True,
+                    )
                     bd = {}
             rate_map = {
                 "SLCreations": (75.0, 40.0, 50.0, 1.40, 0.0, {"design_hrs": 1.6, "machine_hrs": 0.75, "finish_hrs": 0.70, "bom_usd": 25.0}),
