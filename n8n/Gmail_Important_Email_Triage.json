@@ -1,0 +1,407 @@
+{
+  "id": "A4XvMEl1PBSpCaPZ",
+  "name": "Gmail Important Email Triage",
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "callerPolicy": "workflowsFromSameOwner",
+    "executionTimeout": 120,
+    "availableInMCP": true,
+    "timeSavedMode": "fixed",
+    "errorWorkflow": "51wm6aCPgbnUSRSC"
+  },
+  "nodes": [
+    {
+      "typeVersion": 1.4,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "filters": {
+          "readStatus": "unread",
+          "q": "is:unread"
+        },
+        "pollTimes": {
+          "item": [
+            {
+              "mode": "everyHour"
+            }
+          ]
+        },
+        "simple": true
+      },
+      "type": "n8n-nodes-base.gmailTrigger",
+      "id": "17367897-6f81-46bf-83df-d23f10c7f9b4",
+      "name": "Gmail Trigger"
+    },
+    {
+      "type": "n8n-nodes-base.filter",
+      "position": [
+        224,
+        0
+      ],
+      "typeVersion": 2.4,
+      "parameters": {
+        "conditions": {
+          "conditions": [
+            {
+              "rightValue": "urgent",
+              "leftValue": "={{ ($json.Subject || '') + ' ' + ($json.snippet || '') }}",
+              "operator": {
+                "type": "string",
+                "operation": "contains"
+              }
+            },
+            {
+              "operator": {
+                "operation": "contains",
+                "type": "string"
+              },
+              "leftValue": "={{ ($json.Subject || '') + ' ' + ($json.snippet || '') }}",
+              "rightValue": "important"
+            },
+            {
+              "rightValue": "invoice",
+              "operator": {
+                "operation": "contains",
+                "type": "string"
+              },
+              "leftValue": "={{ ($json.Subject || '') + ' ' + ($json.snippet || '') }}"
+            },
+            {
+              "leftValue": "={{ ($json.Subject || '') + ' ' + ($json.snippet || '') }}",
+              "rightValue": "action required",
+              "operator": {
+                "type": "string",
+                "operation": "contains"
+              }
+            },
+            {
+              "leftValue": "={{ ($json.Subject || '') + ' ' + ($json.snippet || '') }}",
+              "operator": {
+                "type": "string",
+                "operation": "contains"
+              },
+              "rightValue": "purchase order"
+            },
+            {
+              "leftValue": "={{ ($json.Subject || '') + ' ' + ($json.snippet || '') }}",
+              "rightValue": "PO#",
+              "operator": {
+                "type": "string",
+                "operation": "contains"
+              }
+            },
+            {
+              "operator": {
+                "type": "string",
+                "operation": "contains"
+              },
+              "leftValue": "={{ ($json.Subject || '') + ' ' + ($json.snippet || '') }}",
+              "rightValue": "quote"
+            },
+            {
+              "rightValue": "rfq",
+              "leftValue": "={{ ($json.Subject || '') + ' ' + ($json.snippet || '') }}",
+              "operator": {
+                "operation": "contains",
+                "type": "string"
+              }
+            },
+            {
+              "operator": {
+                "operation": "contains",
+                "type": "string"
+              },
+              "rightValue": "fieldit",
+              "leftValue": "={{ ($json.Subject || '') + ' ' + ($json.snippet || '') }}"
+            },
+            {
+              "operator": {
+                "operation": "contains",
+                "type": "string"
+              },
+              "rightValue": "field it",
+              "leftValue": "={{ ($json.Subject || '') + ' ' + ($json.snippet || '') }}"
+            },
+            {
+              "leftValue": "={{ ($json.Subject || '') + ' ' + ($json.snippet || '') }}",
+              "rightValue": "work order",
+              "operator": {
+                "operation": "contains",
+                "type": "string"
+              }
+            },
+            {
+              "operator": {
+                "type": "string",
+                "operation": "contains"
+              },
+              "rightValue": "service call",
+              "leftValue": "={{ ($json.Subject || '') + ' ' + ($json.snippet || '') }}"
+            },
+            {
+              "operator": {
+                "operation": "contains",
+                "type": "string"
+              },
+              "rightValue": "dispatch",
+              "leftValue": "={{ ($json.Subject || '') + ' ' + ($json.snippet || '') }}"
+            },
+            {
+              "rightValue": "client request",
+              "operator": {
+                "type": "string",
+                "operation": "contains"
+              },
+              "leftValue": "={{ ($json.Subject || '') + ' ' + ($json.snippet || '') }}"
+            },
+            {
+              "operator": {
+                "operation": "contains",
+                "type": "string"
+              },
+              "rightValue": "proposal",
+              "leftValue": "={{ ($json.Subject || '') + ' ' + ($json.snippet || '') }}"
+            },
+            {
+              "leftValue": "={{ ($json.Subject || '') + ' ' + ($json.snippet || '') }}",
+              "rightValue": "ticket",
+              "operator": {
+                "operation": "contains",
+                "type": "string"
+              }
+            }
+          ],
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "combinator": "or"
+        }
+      },
+      "name": "Filter Important Emails",
+      "id": "2f4e8bcd-bd27-48c6-ad72-05cde44530ad"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "value": "=📩 <b>Important Email Flagged ({{ $json.category }})</b>\n\n<b>From:</b> {{ $json.email_from_html }}\n<b>Subject:</b> {{ $json.email_subject_html }}\n<b>Snippet:</b> {{ $json.email_snippet_html }}\n\n<a href=\"https://mail.google.com/mail/u/0/#inbox/{{ $json.email_id }}\">Open Email in Gmail</a>",
+              "type": "string",
+              "id": "triageMessage",
+              "name": "triageMessage"
+            }
+          ]
+        },
+        "mode": "manual"
+      },
+      "position": [
+        896,
+        120
+      ],
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.5,
+      "name": "Format Triage Message",
+      "id": "c5aa6caf-60f5-4fb9-aafa-dfcab47cdac5"
+    },
+    {
+      "typeVersion": 1.2,
+      "id": "6674607f-ece0-4dea-b2ea-c822015ca1e6",
+      "webhookId": "3dd6febe-8e63-459f-b6ef-9f70dd16cae9",
+      "position": [
+        1344,
+        0
+      ],
+      "name": "Notify Telegram",
+      "parameters": {
+        "chatId": "7935209535",
+        "text": "={{ $json.triageMessage }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML"
+        },
+        "operation": "sendMessage",
+        "resource": "message"
+      },
+      "type": "n8n-nodes-base.telegram"
+    },
+    {
+      "type": "n8n-nodes-base.code",
+      "parameters": {
+        "jsCode": "const items = $input.all();\nconst now = new Date();\nconst dateStamp = now.toISOString().slice(0, 10).replace(/-/g, '');\nconst esc = (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\n\nreturn items.map((item, idx) => {\n  const j = item.json || {};\n  const from = String(j.From || '');\n  const subject = String(j.Subject || '');\n  const snippet = String(j.snippet || '');\n  const combined = `${subject} ${snippet}`.toLowerCase();\n\n  let category = 'general_important';\n  let shouldDispatch = false;\n\n  if (/\\b(fieldit|field it|work order|service call|dispatch|ticket)\\b/.test(combined)) {\n    category = 'fieldit_ticket';\n    shouldDispatch = true;\n  } else if (/\\b(purchase order|po#|po\\s+\\d+)\\b/.test(combined)) {\n    category = 'po';\n    shouldDispatch = true;\n  } else if (/\\b(client request|quote|rfq|proposal)\\b/.test(combined)) {\n    category = 'client_request';\n    shouldDispatch = true;\n  } else if (/\\binvoice\\b/.test(combined)) {\n    category = 'invoice';\n  } else if (/\\b(urgent|action required)\\b/.test(combined)) {\n    category = 'urgent';\n  }\n\n  let avenue = 'SpatialOps, LLC';\n  if (category === 'fieldit_ticket' || /\\b(fieldit|field it)\\b/.test(combined)) {\n    avenue = 'FieldIT';\n  } else if (/\\b(slcreations|printverse|laser|3d print)\\b/.test(combined)) {\n    avenue = 'SLCreations, LLC';\n  } else if (/\\b(defiant fungi|mushroom)\\b/.test(combined)) {\n    avenue = 'Defiant Fungi';\n  }\n\n  const isolation = shouldDispatch || category === 'invoice' ? 'CLIENT_ISOLATED' : 'INTERNAL';\n\n  const dateMatch = `${subject} ${snippet}`.match(/\\b(\\d{4}-\\d{2}-\\d{2})\\b/);\n  const dispatchDate = dateMatch ? dateMatch[1] : null;\n\n  const seed = String(j.id || idx);\n  const hash = Array.from(seed).reduce((acc, ch) => (acc * 31 + ch.charCodeAt(0)) % 999, 0) + 1;\n  const seq = String(hash).padStart(3, '0');\n  const matterId = `MAT-${dateStamp}-${seq}`;\n\n  return {\n    json: {\n      matter_id: matterId,\n      avenue,\n      isolation,\n      source: 'gmail',\n      summary: `${subject}${snippet ? ' — ' + snippet.slice(0, 200) : ''}`.trim(),\n      dispatch_date: dispatchDate,\n      category,\n      should_dispatch: shouldDispatch,\n      email_id: j.id || '',\n      email_from: from,\n      email_subject: subject,\n      email_snippet: snippet,\n      email_from_html: esc(from),\n      email_subject_html: esc(subject),\n      email_snippet_html: esc(snippet)\n    }\n  };\n});"
+      },
+      "position": [
+        448,
+        0
+      ],
+      "name": "Classify & Build Intake Envelope",
+      "id": "19119265-98b3-4baa-9a24-62b6c8ce6e59",
+      "typeVersion": 2
+    },
+    {
+      "id": "8b66f931-281f-4e27-8628-e2f66061694b",
+      "typeVersion": 2.2,
+      "type": "n8n-nodes-base.if",
+      "name": "Dispatch to WF_00?",
+      "position": [
+        672,
+        0
+      ],
+      "parameters": {
+        "options": {},
+        "conditions": {
+          "conditions": [
+            {
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              },
+              "id": "cond-dispatch",
+              "leftValue": "={{ $json.should_dispatch }}"
+            }
+          ],
+          "options": {
+            "version": 2,
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "leftValue": ""
+          },
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "options": {},
+        "workflowId": {
+          "__rl": true,
+          "value": "hGcFFX7VD9uWbkx7",
+          "mode": "id"
+        }
+      },
+      "typeVersion": 1.1,
+      "type": "n8n-nodes-base.executeWorkflow",
+      "name": "Dispatch to WF_00_Intake_Router",
+      "position": [
+        896,
+        -120
+      ],
+      "id": "c7507fc8-6897-4f0a-ad08-7a901bbfd270"
+    },
+    {
+      "type": "n8n-nodes-base.set",
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "value": "={{ (() => { const esc = (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); const env = $('Classify & Build Intake Envelope').item.json || {}; return ($json.status === 'REJECTED_WEEKEND_DISPATCH' ? '⛔ <b>Email → WF_00 Blocked (Weekend FieldIT)</b>' : '📥 <b>Email → WF_00 Dispatched</b>') + '\\n\\n<b>Status:</b> ' + esc($json.status) + '\\n<b>Matter ID:</b> <code>' + esc($json.matter_id) + '</code>\\n<b>Avenue:</b> ' + esc($json.avenue) + '\\n<b>Isolation:</b> ' + esc($json.isolation) + '\\n<b>Next Stage:</b> ' + esc($json.next_stage || 'WF_01_Lock_Gate_Planner') + ($json.reason ? '\\n<b>Reason:</b> ' + esc($json.reason) : '') + '\\n\\n<b>From:</b> ' + (env.email_from_html || esc(env.email_from || '')) + '\\n<b>Subject:</b> ' + (env.email_subject_html || esc(env.email_subject || '')) + '\\n\\n<a href=\"https://mail.google.com/mail/u/0/#inbox/' + esc(env.email_id || '') + '\">Open Email in Gmail</a>'; })() }}",
+              "id": "wf00TriageMessage",
+              "type": "string",
+              "name": "triageMessage"
+            }
+          ]
+        },
+        "mode": "manual"
+      },
+      "name": "Format WF_00 Triage Message",
+      "id": "d1cdd1ca-b657-4e61-abbb-7c5abcaf62d7",
+      "position": [
+        1120,
+        -120
+      ],
+      "typeVersion": 3.5
+    }
+  ],
+  "connections": {
+    "Gmail Trigger": {
+      "main": [
+        [
+          {
+            "type": "main",
+            "node": "Filter Important Emails",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Classify & Build Intake Envelope": {
+      "main": [
+        [
+          {
+            "type": "main",
+            "node": "Dispatch to WF_00?",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Dispatch to WF_00?": {
+      "main": [
+        [
+          {
+            "type": "main",
+            "node": "Dispatch to WF_00_Intake_Router",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "type": "main",
+            "index": 0,
+            "node": "Format Triage Message"
+          }
+        ]
+      ]
+    },
+    "Format WF_00 Triage Message": {
+      "main": [
+        [
+          {
+            "type": "main",
+            "index": 0,
+            "node": "Notify Telegram"
+          }
+        ]
+      ]
+    },
+    "Dispatch to WF_00_Intake_Router": {
+      "main": [
+        [
+          {
+            "node": "Format WF_00 Triage Message",
+            "index": 0,
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Format Triage Message": {
+      "main": [
+        [
+          {
+            "node": "Notify Telegram",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter Important Emails": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Classify & Build Intake Envelope",
+            "type": "main"
+          }
+        ]
+      ]
+    }
+  }
+}

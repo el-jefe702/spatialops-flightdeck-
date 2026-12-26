@@ -1,0 +1,53 @@
+{
+  "output_mode": "digital",
+  "page_size": "us-letter",
+  "white_label": false,
+  "doc_code": "WB-OPS-101",
+  "rev": "v1.1",
+  "classification": "CLIENT WORKBOOK",
+  "edition": "DIGITAL ANNOTATION EDITION",
+  "title": "Client Onboarding & Deployment Workbook",
+  "subtitle": "Structured Discovery, Site Readiness & Acceptance Testing Manual",
+  "prepared_for": "Client Engineering & Facilities Team",
+  "cover_summary": "This digital workbook guides your team through pre-installation discovery, hardware staging, and formal acceptance sign-off. Designed for tablet annotation or desktop PDF review.",
+  "how_to_use": "Review each module prior to the scheduled commissioning call. Check off completed prerequisites and capture site-specific notes in the structured boxes.",
+  "modules": [
+    {
+      "number": "01",
+      "title": "Discovery Lock & Scope Verification",
+      "duration": "25 MIN",
+      "objective": "Confirm physical dimensions, power/network requirements, and deliverable revision targets.",
+      "steps": [
+        "Confirm canonical matter ID and authorized client sign-off contacts",
+        "Verify outer envelope clearances and mounting hardware tolerances",
+        "Lock data isolation boundary ([CLIENT-ISOLATED] vs internal review)",
+        "Approve itemized BOM and commercial tier schedule"
+      ],
+      "callout_title": "SCOPE LOCK POLICY",
+      "callout_body": "Any dimensional or BOM changes requested after Stage 01 lock will generate a tracked revision (v1.2+) with updated SHA-256 verification.",
+      "notes_title": "MODULE 01 · DISCOVERY DECISIONS & OPEN QUESTIONS",
+      "notes_lines": 5
+    },
+    {
+      "number": "02",
+      "title": "Acceptance Testing & Handoff",
+      "duration": "30 MIN",
+      "objective": "Validate delivered artifacts, run functional smoke tests, and archive final sign-off.",
+      "steps": [
+        "Verify all CAD/STEP/SVG source files and print-ready PDFs are present",
+        "Confirm SHA-256 checksums against the .meta.json release manifest",
+        "Run live functional smoke check on hardware or software deliverable",
+        "Execute final client acceptance sign-off below"
+      ],
+      "callout_title": "ARCHIVE RETENTION",
+      "callout_body": "Retain a signed copy of this workbook alongside the final .meta.json sidecar for warranty and audit traceability.",
+      "notes_title": "MODULE 02 · ACCEPTANCE OBSERVATIONS & ACTION ITEMS",
+      "notes_lines": 5
+    }
+  ],
+  "signoff": {
+    "heading": "Digital Acceptance & Release Sign-Off",
+    "statement": "We confirm all workbook milestones and acceptance criteria have been verified.",
+    "fields": ["Client Lead", "Operations Engineer", "Date (UTC)", "Matter ID"]
+  }
+}
