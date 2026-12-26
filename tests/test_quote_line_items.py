@@ -317,10 +317,8 @@ def test_stage03m2_invoice_typst_sanitization_and_gmail_draft(
     mid = "MAT-20261225-303"
     db.create_matter(mid, entity="SpatialOps", nickname="Warehouse Twin")
     db.update_state(
-        {
-            "matter_id": mid,
-            "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS"},
-        }
+        {"matter_id": mid, "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS"}},
+        allow_quote_approval=True,
     )
     db.save_quote_bundle(
         mid,
@@ -450,7 +448,8 @@ def test_stage03m2_invoice_backward_compatibility_legacy_breakdown(
                 "bom_usd": 200.0,
             },
             "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS"},
-        }
+        },
+        allow_quote_approval=True,
     )
     assert db.list_quote_line_items(mid) == []
 

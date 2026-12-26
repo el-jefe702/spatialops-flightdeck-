@@ -90,7 +90,7 @@ def test_live_http_content_disposition_sanitization_and_svg_sandbox_headers(
         assert json.loads(body.decode("utf-8"))["error"] == "invalid_revision"
 
         # 3. Even if SQLite already holds the poisoned revision, GET /api/stage05/bundle sanitizes it
-        db.update_state({"matter_id": mid, "gates": {"03-m1": "APPROVED", "04": "COMMITTED_V1_1"}})
+        db.update_state({"matter_id": mid, "gates": {"03-m1": "APPROVED", "04": "COMMITTED_V1_1"}}, allow_quote_approval=True)
         with db.get_conn() as conn:
             conn.execute("UPDATE matters SET revision = ? WHERE matter_id = ?", (marker_rev, mid))
 

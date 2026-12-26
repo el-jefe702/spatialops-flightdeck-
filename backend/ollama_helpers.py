@@ -266,6 +266,27 @@ def get_ollama_tags(force_refresh: bool = False) -> dict[str, Any]:
             release_ollama_probe_slot(reopen=True, reason="ollama tags probe did not complete")
 
 
+def get_ollama_gen_breaker_state() -> dict[str, Any]:
+    """Return structured Ollama generate circuit-breaker telemetry."""
+    now = time.monotonic()
+    with _BREAKER_LOCK:
+        trip_until = float(_BREAKER_STATE.get("trip_until") or 0.0)
+        state = str(_BREAKER_STATE.get("state") or "closed")
+        probe_in_flight = bool(_BREAKER_STATE.get("probe_in_flight", False))
+        cached_at, cached_names = _BREAKER_STATE.get("tags_cache", (0.0, []))
+        cached_count = len(cached_names) if isinstance(cached_names, list) else 0
+    remaining = max(0.0, round(trip_until - now, 1))
+    circuit_open = remaining > 0.0 or (state == "half_open" and probe_in_flight)
+    return {
+        "circuit_open": circuit_open,
+        "state": state,
+        "cooldown_remaining_s": remaining,
+        "model": os.environ.get("OLLAMA_MODEL", "qwen2.5:3b-instruct").strip(),
+        "cached_models_count": cached_count,
+        "tags_cache_age_s": round(max(0.0, now - float(cached_at)), 1) if cached_at else None,
+    }
+
+
 def ollama_chat(
     messages: list[dict[str, Any]],
     *,

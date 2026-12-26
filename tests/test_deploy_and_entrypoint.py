@@ -494,9 +494,10 @@ def test_smoke_test_sends_api_token_and_cleans_up_disposable_matter(
                     '<html><head><link href="/assets/vendor/tailwind.min.css" rel="stylesheet">'
                     '<link href="/assets/fonts/fonts.css" rel="stylesheet">'
                     '<script src="/assets/flightdeck-core.js"></script></head><body>'
-                    'SpatialOps FlightDeck <section id="pipeline-rail"></section>'
+                    '<section id="launchpad-deck">SpatialOps Flightdeck</section>'
+                    '<section id="pipeline-rail">'
                     + ("x" * 5200)
-                    + "</body></html>"
+                    + "</section></body></html>"
                 ).encode("utf-8")
                 self.send_response(200)
                 self.end_headers()

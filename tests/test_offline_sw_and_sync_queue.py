@@ -94,7 +94,7 @@ vm.createContext(coreSandbox);
 vm.runInContext(coreCode, coreSandbox);
 const stageRoutesObj = vm.runInContext('STAGE_ROUTES', coreSandbox);
 const stageRoutePaths = Array.from(new Set(
-  Object.values(stageRoutesObj).map(r => r.split('#')[0])
+  Object.values(stageRoutesObj).map(r => r.split('#')[0].split('?')[0])
 ));
 
 // Mock Service Worker global environment

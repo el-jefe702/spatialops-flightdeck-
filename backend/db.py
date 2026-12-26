@@ -1524,6 +1524,47 @@ def _read_state(conn: sqlite3.Connection, matter_id: str | None = None) -> dict[
     }
 
 
+_QUOTE_APPROVAL_VERDICTS = frozenset({"APPROVED", "PILOT_ZERO"})
+
+
+def is_quote_gate_cleared(state: dict[str, Any]) -> bool:
+    """Return True only when persisted server state clears the 03-M1 commercial quote brake."""
+    gates = state.get("gates") if isinstance(state.get("gates"), dict) else {}
+    m1_verdict = str(gates.get("03-m1") or "UNAPPROVED").strip().upper()
+    pricing_tier = str(state.get("pricing_tier") or "PARTNER_25").strip().upper()
+    return m1_verdict in _QUOTE_APPROVAL_VERDICTS or pricing_tier == "PILOT_ZERO"
+
+
+def quote_brake_error(
+    state: dict[str, Any],
+    target_stage: str = "02",
+    detail: str | None = None,
+) -> dict[str, Any]:
+    """Build a canonical HTTP 409 QUOTE_BRAKE_ENGAGED error payload from persisted state."""
+    gates = dict(state.get("gates") or {}) if isinstance(state.get("gates"), dict) else {}
+    m1_verdict = str(gates.get("03-m1") or "UNAPPROVED").strip()
+    pricing_tier = str(state.get("pricing_tier") or "PARTNER_25").strip()
+    mid = str(state.get("matter_id") or "").strip()
+    message = detail or (
+        "03-M1 Commercial Quote Gate must be APPROVED (or persisted pricing_tier PILOT_ZERO) "
+        f"before transitioning to Stage {target_stage}."
+    )
+    return {
+        "error": "QUOTE_BRAKE_ENGAGED",
+        "message": message,
+        "matter_id": mid,
+        "target_stage": target_stage,
+        "current_03_m1": m1_verdict,
+        "pricing_tier": pricing_tier,
+        "blocking_gate": {
+            "stage": "03-m1",
+            "verdict": m1_verdict,
+            "required": sorted(_QUOTE_APPROVAL_VERDICTS),
+        },
+        "gates": gates,
+    }
+
+
 def get_matter(matter_id: str | None) -> dict[str, Any] | None:
     """Look up an exact matter row by matter_id without creating a DB or falling back to another row."""
     mid = str(matter_id or "").strip()
@@ -1574,7 +1615,7 @@ def get_state(matter_id: str | None = None) -> dict[str, Any]:
         return _read_state(conn, matter_id)
 
 
-def update_state(body: dict[str, Any]) -> dict[str, Any]:
+def update_state(body: dict[str, Any], *, allow_quote_approval: bool = False) -> dict[str, Any]:
     raw_mid = body.get("matter_id")
     if raw_mid is None or (isinstance(raw_mid, str) and raw_mid.strip() == ""):
         mid: str | None = None
@@ -1668,13 +1709,21 @@ def update_state(body: dict[str, Any]) -> dict[str, Any]:
 
         if isinstance(body.get("gates"), dict):
             for stage_code, verdict in body["gates"].items():
+                code_str = str(stage_code)
+                verdict_str = str(verdict)
+                if (
+                    code_str == "03-m1"
+                    and verdict_str.strip().upper() in _QUOTE_APPROVAL_VERDICTS
+                    and not allow_quote_approval
+                ):
+                    continue
                 conn.execute(
                     """
                     INSERT INTO stage_gates (matter_id, stage_code, verdict, updated_at)
                     VALUES (?, ?, ?, ?)
                     ON CONFLICT(matter_id, stage_code) DO UPDATE SET verdict = excluded.verdict, updated_at = excluded.updated_at
                     """,
-                    (mid, str(stage_code), str(verdict), now),
+                    (mid, code_str, verdict_str, now),
                 )
 
         if isinstance(body.get("event"), str) and body["event"].strip():

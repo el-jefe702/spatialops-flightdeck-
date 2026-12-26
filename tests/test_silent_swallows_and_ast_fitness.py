@@ -224,7 +224,8 @@ def test_stage02_bom_invalid_quote_breakdown_logs_and_falls_back(
             "matter_id": "MAT-20261216-001",
             "quote_breakdown": "{corrupt_json",
             "gates": {"03-m1": "APPROVED"},
-        }
+        },
+        allow_quote_approval=True,
     )
 
     class _Stage02Handler:
