@@ -1327,4 +1327,3 @@ function mountInspectorEntityMetadata() {
     showToast(nextArchived ? 'Matter archived (use Show Archived to view)' : 'Matter restored to active portfolio', nextArchived ? 'hold' : 'ok');
   });
 }
-

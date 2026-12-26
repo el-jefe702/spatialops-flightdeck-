@@ -3123,4 +3123,3 @@ if (typeof window !== 'undefined' && window) {
   }
   registerFlightdeckServiceWorker();
 }
-

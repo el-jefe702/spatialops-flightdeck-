@@ -780,4 +780,3 @@ function mountStage02DeliverableWorkbench() {
 
   refreshFiles();
 }
-
