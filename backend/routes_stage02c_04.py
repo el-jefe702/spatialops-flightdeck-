@@ -62,6 +62,33 @@ def _validate_optional_matter_id(self: Any, body: Dict[str, Any]) -> Tuple[bool,
         return False, None
 
 
+def _resolve_route_brand(state: Dict[str, Any], body: Dict[str, Any]) -> Tuple[Dict[str, str], bool]:
+    """Resolve brand for compile/invoice routes with fail-closed white-label locking."""
+    state_entity = state.get("entity", "SpatialOps")
+    req_entity = body.get("entity")
+    req_white_label = bool(body.get("white_label", False))
+    brand_override = body.get("brand_override")
+
+    if req_entity is not None:
+        state_key = branding.resolve_entity_key(state_entity, white_label=False)
+        req_key = branding.resolve_entity_key(req_entity, white_label=False)
+        if state_key == "it_whitelabel" and req_key != "it_whitelabel":
+            raise ValueError(
+                f"Entity {req_entity!r} conflicts with white-label lock for matter entity {state_entity!r}"
+            )
+        return branding.resolve_matter_brand(
+            req_entity,
+            brand_override=brand_override,
+            white_label=req_white_label or (state_key == "it_whitelabel"),
+        )
+
+    return branding.resolve_matter_brand(
+        state_entity,
+        brand_override=brand_override,
+        white_label=req_white_label,
+    )
+
+
 def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
     if path == "/api/stage02c/compile":
         import subprocess
@@ -83,10 +110,11 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         slug = mid
         nick = state.get("nickname") or ""
         brief = state.get("intake_summary") or ""
-        entity = state.get("entity", "SpatialOps")
-        white_label = bool(body.get("white_label", False)) or entity == "FieldIT-WhiteLabel"
-        brand_key_in = str(body.get("brand_override") or entity)
-        brand = branding.load_brand(brand_key_in, white_label=white_label)
+        try:
+            brand, white_label = _resolve_route_brand(state, body)
+        except ValueError as exc:
+            self._send_json(422, {"status": "ERROR", "error": "invalid_brand", "detail": str(exc)})
+            return True
         classification = "CLIENT-ISOLATED" if state.get("isolated") else "INTERNAL"
         full_val = float(state.get("full_value_usd") or state.get("quote_usd") or 220.0)
         quote_val = float(state["quote_usd"]) if state.get("quote_usd") is not None else full_val
@@ -298,7 +326,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             cmd = branding.typst_compile_cmd(
                 typ_path,
                 pdf_path,
-                brand_key_in,
+                brand["entity"],
                 white_label=white_label,
                 creation_timestamp=build_ts_epoch,
             )
@@ -362,10 +390,11 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         slug = mid
         nick = state.get("nickname") or ""
         summary = strip_forbidden_markers(state.get("intake_summary") or "")
-        entity = state.get("entity", "SpatialOps")
-        white_label = bool(body.get("white_label", False)) or entity == "FieldIT-WhiteLabel"
-        brand_key_in = str(body.get("brand_override") or entity)
-        brand = branding.load_brand(brand_key_in, white_label=white_label)
+        try:
+            brand, white_label = _resolve_route_brand(state, body)
+        except ValueError as exc:
+            self._send_json(422, {"status": "ERROR", "error": "invalid_brand", "detail": str(exc)})
+            return True
         classification = "CLIENT-ISOLATED" if state.get("isolated") else "INTERNAL"
         tier = str(body.get("pricing_tier") or state.get("pricing_tier", "PARTNER_25"))
         amount = float(body["quote_usd"]) if body.get("quote_usd") is not None else float(state.get("quote_usd", 165.0))
@@ -453,7 +482,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             cmd = branding.typst_compile_cmd(
                 typ_path,
                 pdf_path,
-                brand_key_in,
+                brand["entity"],
                 white_label=white_label,
                 creation_timestamp=build_ts_epoch,
             )
@@ -615,16 +644,24 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 if spec_txt:
                     two_tier_docs.append({"id": f"{slug}_spec_{rev}", "text": spec_txt})
 
+        resolved_two_tier_entity: Optional[str] = None
+        two_tier_entity_err: Optional[str] = None
+        if not isolated and two_tier_docs:
+            try:
+                resolved_two_tier_entity = branding.resolve_entity_key(str(state.get("entity", "SpatialOps")))
+            except ValueError as exc:
+                two_tier_entity_err = str(exc)
+
         with ThreadPoolExecutor(max_workers=3) as pool:
             fut_drive = pool.submit(integrations.sync_drive_catalog, manifest, manifest_path)
             fut_qdrant = pool.submit(integrations.push_qdrant_768d, manifest)
             fut_two_tier = None
-            if not isolated and two_tier_docs:
+            if not isolated and two_tier_docs and resolved_two_tier_entity is not None:
                 two_tier_manifest = {
                     **manifest,
                     "matter_slug": slug,
                     "isolated": False,
-                    "entity": branding.resolve_entity_key(str(state.get("entity", "SpatialOps"))),
+                    "entity": resolved_two_tier_entity,
                     "qdrant_firewall": "ALLOWED",
                 }
                 fut_two_tier = pool.submit(integrations.push_two_tier, two_tier_manifest, two_tier_docs, state)
@@ -636,6 +673,21 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
                     "mode": "blocked_client_isolated",
                     "status": "BLOCKED",
                     "reason": "[CLIENT-ISOLATED] active; short-circuited with zero Gemini API calls and zero shared Qdrant upserts.",
+                    "vault_collection": None,
+                    "kb_collection": None,
+                    "shared_collection": None,
+                    "vault_chunks": 0,
+                    "kb_chunks": 0,
+                    "shared_chunks": 0,
+                    "pending_vault_chunks": 0,
+                    "pending_shared_chunks": 0,
+                    "embed_sources": [],
+                }
+            elif two_tier_entity_err is not None:
+                two_tier_res = {
+                    "mode": "blocked_unknown_entity",
+                    "status": "BLOCKED",
+                    "reason": f"Fail-closed entity resolution rejected matter entity: {two_tier_entity_err}",
                     "vault_collection": None,
                     "kb_collection": None,
                     "shared_collection": None,
