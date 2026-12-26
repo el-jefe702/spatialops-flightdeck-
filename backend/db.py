@@ -16,6 +16,10 @@ from typing import Any, Dict, List, Optional
 
 _OTHER_DB_MOD = sys.modules.get("backend.db") if __name__ == "db" else sys.modules.get("db")
 STATE_LOCK: threading.Lock = getattr(_OTHER_DB_MOD, "STATE_LOCK", None) or threading.Lock()
+_INIT_LOCK: threading.RLock = getattr(_OTHER_DB_MOD, "_INIT_LOCK", None) or threading.RLock()
+_INITIALIZED_PATHS: set[str] = getattr(_OTHER_DB_MOD, "_INITIALIZED_PATHS", None)
+if _INITIALIZED_PATHS is None:
+    _INITIALIZED_PATHS = set()
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 PROJECT_DIR = os.environ.get("FLIGHTDECK_ROOT", os.path.dirname(SCRIPT_DIR))
@@ -59,110 +63,133 @@ def utc_now() -> str:
     return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def reset_init_state() -> None:
+    """Clear the cached initialized DB paths (used by tests recreating a DB at the same path)."""
+    with _INIT_LOCK:
+        _INITIALIZED_PATHS.clear()
+
+
+def _ensure_initialized() -> None:
+    db_key = os.path.abspath(DB_PATH)
+    with _INIT_LOCK:
+        if db_key in _INITIALIZED_PATHS:
+            return
+        init_db()
+        _INITIALIZED_PATHS.add(db_key)
+
+
 def get_conn() -> sqlite3.Connection:
     os.makedirs(DATA_DIR, exist_ok=True)
     conn = sqlite3.connect(DB_PATH, timeout=10.0)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL;")
     conn.execute("PRAGMA foreign_keys=ON;")
     return conn
 
 
 def init_db() -> None:
-    with get_conn() as conn:
-        conn.executescript(
-            """
-            CREATE TABLE IF NOT EXISTS matters (
-                matter_id TEXT PRIMARY KEY,
-                revision TEXT NOT NULL DEFAULT 'v1.1',
-                entity TEXT NOT NULL DEFAULT 'SpatialOps',
-                isolated INTEGER NOT NULL DEFAULT 1,
-                selected_stage TEXT NOT NULL DEFAULT '03-m1',
-                frozen_release INTEGER NOT NULL DEFAULT 0,
-                pricing_tier TEXT NOT NULL DEFAULT 'PARTNER_25',
-                full_value_usd REAL NOT NULL DEFAULT 4800.0,
-                overhead_floor_usd REAL NOT NULL DEFAULT 1420.0,
-                quote_usd REAL NOT NULL DEFAULT 3600.0,
-                quote_breakdown TEXT NOT NULL DEFAULT '',
-                webhook_queue_count INTEGER NOT NULL DEFAULT 4,
-                idempotency_locked INTEGER NOT NULL DEFAULT 1,
-                nickname TEXT NOT NULL DEFAULT '',
-                intake_summary TEXT NOT NULL DEFAULT '',
-                discovery_json TEXT NOT NULL DEFAULT '',
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            );
+    db_key = os.path.abspath(DB_PATH)
+    with _INIT_LOCK:
+        with get_conn() as conn:
+            conn.execute("PRAGMA journal_mode=WAL;")
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS matters (
+                    matter_id TEXT PRIMARY KEY,
+                    revision TEXT NOT NULL DEFAULT 'v1.1',
+                    entity TEXT NOT NULL DEFAULT 'SpatialOps',
+                    isolated INTEGER NOT NULL DEFAULT 1,
+                    selected_stage TEXT NOT NULL DEFAULT '03-m1',
+                    frozen_release INTEGER NOT NULL DEFAULT 0,
+                    pricing_tier TEXT NOT NULL DEFAULT 'PARTNER_25',
+                    full_value_usd REAL NOT NULL DEFAULT 4800.0,
+                    overhead_floor_usd REAL NOT NULL DEFAULT 1420.0,
+                    quote_usd REAL NOT NULL DEFAULT 3600.0,
+                    quote_breakdown TEXT NOT NULL DEFAULT '',
+                    webhook_queue_count INTEGER NOT NULL DEFAULT 4,
+                    idempotency_locked INTEGER NOT NULL DEFAULT 1,
+                    nickname TEXT NOT NULL DEFAULT '',
+                    intake_summary TEXT NOT NULL DEFAULT '',
+                    discovery_json TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
 
-            CREATE TABLE IF NOT EXISTS stage_gates (
-                matter_id TEXT NOT NULL,
-                stage_code TEXT NOT NULL,
-                verdict TEXT NOT NULL,
-                updated_at TEXT NOT NULL,
-                PRIMARY KEY (matter_id, stage_code),
-                FOREIGN KEY (matter_id) REFERENCES matters(matter_id) ON DELETE CASCADE
-            );
+                CREATE TABLE IF NOT EXISTS stage_gates (
+                    matter_id TEXT NOT NULL,
+                    stage_code TEXT NOT NULL,
+                    verdict TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (matter_id, stage_code),
+                    FOREIGN KEY (matter_id) REFERENCES matters(matter_id) ON DELETE CASCADE
+                );
 
-            CREATE TABLE IF NOT EXISTS triage_items (
-                id TEXT PRIMARY KEY,
-                matter_id TEXT NOT NULL,
-                priority TEXT NOT NULL,
-                title TEXT NOT NULL,
-                detail TEXT NOT NULL,
-                status TEXT NOT NULL,
-                resolved_at TEXT,
-                FOREIGN KEY (matter_id) REFERENCES matters(matter_id) ON DELETE CASCADE
-            );
+                CREATE TABLE IF NOT EXISTS triage_items (
+                    id TEXT PRIMARY KEY,
+                    matter_id TEXT NOT NULL,
+                    priority TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    detail TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    resolved_at TEXT,
+                    FOREIGN KEY (matter_id) REFERENCES matters(matter_id) ON DELETE CASCADE
+                );
 
-            CREATE TABLE IF NOT EXISTS webhook_idempotency (
-                idempotency_key TEXT PRIMARY KEY,
-                matter_id TEXT NOT NULL,
-                payload_sha256 TEXT NOT NULL,
-                source TEXT NOT NULL DEFAULT 'n8n',
-                received_at TEXT NOT NULL
-            );
+                CREATE TABLE IF NOT EXISTS webhook_idempotency (
+                    idempotency_key TEXT PRIMARY KEY,
+                    matter_id TEXT NOT NULL,
+                    payload_sha256 TEXT NOT NULL,
+                    source TEXT NOT NULL DEFAULT 'n8n',
+                    received_at TEXT NOT NULL
+                );
 
-            CREATE TABLE IF NOT EXISTS events (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                matter_id TEXT NOT NULL,
-                ts TEXT NOT NULL,
-                actor TEXT NOT NULL,
-                msg TEXT NOT NULL,
-                FOREIGN KEY (matter_id) REFERENCES matters(matter_id) ON DELETE CASCADE
-            );
-            """
-        )
-        cols = {r["name"] for r in conn.execute("PRAGMA table_info(matters)").fetchall()}
-        if "nickname" not in cols:
-            conn.execute("ALTER TABLE matters ADD COLUMN nickname TEXT NOT NULL DEFAULT ''")
-        if "intake_summary" not in cols:
-            conn.execute("ALTER TABLE matters ADD COLUMN intake_summary TEXT NOT NULL DEFAULT ''")
-        if "full_value_usd" not in cols:
-            conn.execute("ALTER TABLE matters ADD COLUMN full_value_usd REAL NOT NULL DEFAULT 4800.0")
-        if "overhead_floor_usd" not in cols:
-            conn.execute("ALTER TABLE matters ADD COLUMN overhead_floor_usd REAL NOT NULL DEFAULT 1420.0")
-        if "quote_breakdown" not in cols:
-            conn.execute("ALTER TABLE matters ADD COLUMN quote_breakdown TEXT NOT NULL DEFAULT ''")
-        if "discovery_json" not in cols:
-            conn.execute("ALTER TABLE matters ADD COLUMN discovery_json TEXT NOT NULL DEFAULT ''")
-        conn.execute(
-            "UPDATE matters SET nickname = '726 Telemetry Rig' WHERE matter_id = 'MAT-20261216-001' AND (nickname IS NULL OR nickname = '')"
-        )
-        # Migrate any non-SpatialOps matter still sitting on untouched legacy $3600/$4800 placeholder
-        for ent_name, defs in ENTITY_PRICING_DEFAULTS.items():
-            if ent_name != "SpatialOps":
-                conn.execute(
-                    """
-                    UPDATE matters
-                    SET full_value_usd = ?, quote_usd = ?, overhead_floor_usd = ?
-                    WHERE entity = ? AND quote_usd = 3600.0 AND (quote_breakdown IS NULL OR quote_breakdown = '')
-                    """,
-                    (defs["full"], defs["partner"], defs["overhead"], ent_name),
-                )
+                CREATE TABLE IF NOT EXISTS events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    matter_id TEXT NOT NULL,
+                    ts TEXT NOT NULL,
+                    actor TEXT NOT NULL,
+                    msg TEXT NOT NULL,
+                    FOREIGN KEY (matter_id) REFERENCES matters(matter_id) ON DELETE CASCADE
+                );
 
-        row = conn.execute("SELECT COUNT(*) AS c FROM matters").fetchone()
-        if row["c"] == 0:
-            now = utc_now()
-            seed_matter(conn, "MAT-20261216-001", "SpatialOps", True, now, selected_stage="03-m1", nickname="726 Telemetry Rig")
+                CREATE INDEX IF NOT EXISTS idx_events_matter_id ON events(matter_id, id DESC);
+                CREATE INDEX IF NOT EXISTS idx_triage_items_matter_id ON triage_items(matter_id);
+                CREATE INDEX IF NOT EXISTS idx_matters_updated_at ON matters(updated_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_webhook_idempotency_matter_id ON webhook_idempotency(matter_id);
+                """
+            )
+            cols = {r["name"] for r in conn.execute("PRAGMA table_info(matters)").fetchall()}
+            if "nickname" not in cols:
+                conn.execute("ALTER TABLE matters ADD COLUMN nickname TEXT NOT NULL DEFAULT ''")
+            if "intake_summary" not in cols:
+                conn.execute("ALTER TABLE matters ADD COLUMN intake_summary TEXT NOT NULL DEFAULT ''")
+            if "full_value_usd" not in cols:
+                conn.execute("ALTER TABLE matters ADD COLUMN full_value_usd REAL NOT NULL DEFAULT 4800.0")
+            if "overhead_floor_usd" not in cols:
+                conn.execute("ALTER TABLE matters ADD COLUMN overhead_floor_usd REAL NOT NULL DEFAULT 1420.0")
+            if "quote_breakdown" not in cols:
+                conn.execute("ALTER TABLE matters ADD COLUMN quote_breakdown TEXT NOT NULL DEFAULT ''")
+            if "discovery_json" not in cols:
+                conn.execute("ALTER TABLE matters ADD COLUMN discovery_json TEXT NOT NULL DEFAULT ''")
+            conn.execute(
+                "UPDATE matters SET nickname = '726 Telemetry Rig' WHERE matter_id = 'MAT-20261216-001' AND (nickname IS NULL OR nickname = '')"
+            )
+            # Migrate any non-SpatialOps matter still sitting on untouched legacy $3600/$4800 placeholder
+            for ent_name, defs in ENTITY_PRICING_DEFAULTS.items():
+                if ent_name != "SpatialOps":
+                    conn.execute(
+                        """
+                        UPDATE matters
+                        SET full_value_usd = ?, quote_usd = ?, overhead_floor_usd = ?
+                        WHERE entity = ? AND quote_usd = 3600.0 AND (quote_breakdown IS NULL OR quote_breakdown = '')
+                        """,
+                        (defs["full"], defs["partner"], defs["overhead"], ent_name),
+                    )
+
+            row = conn.execute("SELECT COUNT(*) AS c FROM matters").fetchone()
+            if row["c"] == 0:
+                now = utc_now()
+                seed_matter(conn, "MAT-20261216-001", "SpatialOps", True, now, selected_stage="03-m1", nickname="726 Telemetry Rig")
+        _INITIALIZED_PATHS.add(db_key)
 
 
 def seed_matter(
@@ -217,7 +244,7 @@ def seed_matter(
 
 
 def list_matters() -> List[Dict[str, Any]]:
-    init_db()
+    _ensure_initialized()
     with get_conn() as conn:
         rows = conn.execute(
             "SELECT matter_id, nickname, intake_summary, revision, entity, isolated, selected_stage, frozen_release, pricing_tier, full_value_usd, overhead_floor_usd, quote_usd, updated_at FROM matters ORDER BY updated_at DESC"
@@ -250,7 +277,7 @@ def create_matter(
     nickname: str = "",
     intake_summary: str = "",
 ) -> Dict[str, Any]:
-    init_db()
+    _ensure_initialized()
     now = utc_now()
     with get_conn() as conn:
         seed_matter(
@@ -263,12 +290,12 @@ def create_matter(
             nickname=nickname,
             intake_summary=intake_summary,
         )
-    return get_state(matter_id)
+        return _read_state(conn, matter_id)
 
 
 def delete_matter(matter_id: str) -> Dict[str, Any]:
     """Delete a matter record and its dependent database rows, preserving generated files."""
-    init_db()
+    _ensure_initialized()
     mid = str(matter_id or "").strip()
     if not mid:
         raise ValueError("matter_id is required")
@@ -282,12 +309,12 @@ def delete_matter(matter_id: str) -> Dict[str, Any]:
         conn.execute("DELETE FROM webhook_idempotency WHERE matter_id = ?", (mid,))
         conn.execute("DELETE FROM matters WHERE matter_id = ?", (mid,))
         fallback = conn.execute("SELECT matter_id FROM matters ORDER BY updated_at DESC LIMIT 1").fetchone()
-    return get_state(fallback["matter_id"])
+        return _read_state(conn, fallback["matter_id"])
 
 
 def record_hard_failure(matter_id: str, reason: str) -> Dict[str, Any]:
     """Freeze a failed matter and enqueue its failure reason for Stage 05 triage."""
-    init_db()
+    _ensure_initialized()
     mid = str(matter_id or "").strip()
     failure_reason = str(reason or "").strip()
     if not mid or not failure_reason:
@@ -319,69 +346,74 @@ def record_hard_failure(matter_id: str, reason: str) -> Dict[str, Any]:
             "INSERT INTO events (matter_id, ts, actor, msg) VALUES (?, ?, 'operator', ?)",
             (mid, now, event[:240]),
         )
+        state = _read_state(conn, mid)
     append_event_jsonl(mid, now, "operator", event[:240])
-    return get_state(mid)
+    return state
+
+
+def _read_state(conn: sqlite3.Connection, matter_id: Optional[str] = None) -> Dict[str, Any]:
+    if matter_id:
+        m = conn.execute("SELECT * FROM matters WHERE matter_id = ?", (matter_id,)).fetchone()
+    else:
+        m = conn.execute("SELECT * FROM matters ORDER BY updated_at DESC LIMIT 1").fetchone()
+    if not m:
+        m = conn.execute("SELECT * FROM matters ORDER BY updated_at DESC LIMIT 1").fetchone()
+    mid = m["matter_id"]
+
+    gates = {
+        r["stage_code"]: r["verdict"]
+        for r in conn.execute("SELECT stage_code, verdict FROM stage_gates WHERE matter_id = ?", (mid,)).fetchall()
+    }
+    triage = [
+        {
+            "id": r["id"],
+            "priority": r["priority"],
+            "title": r["title"],
+            "detail": r["detail"],
+            "status": r["status"],
+        }
+        for r in conn.execute("SELECT id, priority, title, detail, status FROM triage_items WHERE matter_id = ?", (mid,)).fetchall()
+    ]
+    events = [
+        {"ts": r["ts"], "actor": r["actor"], "msg": r["msg"]}
+        for r in conn.execute(
+            "SELECT ts, actor, msg FROM events WHERE matter_id = ? ORDER BY id DESC LIMIT 25", (mid,)
+        ).fetchall()
+    ][::-1]
+
+    return {
+        "matter_id": mid,
+        "nickname": m["nickname"] or "",
+        "intake_summary": m["intake_summary"] or "",
+        "discovery_json": m["discovery_json"] or "",
+        "revision": m["revision"],
+        "entity": m["entity"],
+        "isolated": bool(m["isolated"]),
+        "selectedStage": m["selected_stage"],
+        "frozenRelease": bool(m["frozen_release"]),
+        "pricing_tier": m["pricing_tier"],
+        "full_value_usd": m["full_value_usd"],
+        "overhead_floor_usd": m["overhead_floor_usd"],
+        "quote_usd": m["quote_usd"],
+        "quote_breakdown": m["quote_breakdown"] or "",
+        "webhookQueueCount": m["webhook_queue_count"],
+        "idempotencyLocked": bool(m["idempotency_locked"]),
+        "gates": gates,
+        "triage": triage,
+        "events": events,
+        "updated_at": m["updated_at"],
+        "storage": "sqlite-wal",
+    }
 
 
 def get_state(matter_id: Optional[str] = None) -> Dict[str, Any]:
-    init_db()
+    _ensure_initialized()
     with get_conn() as conn:
-        if matter_id:
-            m = conn.execute("SELECT * FROM matters WHERE matter_id = ?", (matter_id,)).fetchone()
-        else:
-            m = conn.execute("SELECT * FROM matters ORDER BY updated_at DESC LIMIT 1").fetchone()
-        if not m:
-            m = conn.execute("SELECT * FROM matters ORDER BY updated_at DESC LIMIT 1").fetchone()
-        mid = m["matter_id"]
-
-        gates = {
-            r["stage_code"]: r["verdict"]
-            for r in conn.execute("SELECT stage_code, verdict FROM stage_gates WHERE matter_id = ?", (mid,)).fetchall()
-        }
-        triage = [
-            {
-                "id": r["id"],
-                "priority": r["priority"],
-                "title": r["title"],
-                "detail": r["detail"],
-                "status": r["status"],
-            }
-            for r in conn.execute("SELECT id, priority, title, detail, status FROM triage_items WHERE matter_id = ?", (mid,)).fetchall()
-        ]
-        events = [
-            {"ts": r["ts"], "actor": r["actor"], "msg": r["msg"]}
-            for r in conn.execute(
-                "SELECT ts, actor, msg FROM events WHERE matter_id = ? ORDER BY id DESC LIMIT 25", (mid,)
-            ).fetchall()
-        ][::-1]
-
-        return {
-            "matter_id": mid,
-            "nickname": m["nickname"] or "",
-            "intake_summary": m["intake_summary"] or "",
-            "discovery_json": m["discovery_json"] or "",
-            "revision": m["revision"],
-            "entity": m["entity"],
-            "isolated": bool(m["isolated"]),
-            "selectedStage": m["selected_stage"],
-            "frozenRelease": bool(m["frozen_release"]),
-            "pricing_tier": m["pricing_tier"],
-            "full_value_usd": m["full_value_usd"],
-            "overhead_floor_usd": m["overhead_floor_usd"],
-            "quote_usd": m["quote_usd"],
-            "quote_breakdown": m["quote_breakdown"] or "",
-            "webhookQueueCount": m["webhook_queue_count"],
-            "idempotencyLocked": bool(m["idempotency_locked"]),
-            "gates": gates,
-            "triage": triage,
-            "events": events,
-            "updated_at": m["updated_at"],
-            "storage": "sqlite-wal",
-        }
+        return _read_state(conn, matter_id)
 
 
 def update_state(body: Dict[str, Any]) -> Dict[str, Any]:
-    init_db()
+    _ensure_initialized()
     now = utc_now()
     mid = body.get("matter_id")
     with get_conn() as conn:
@@ -462,7 +494,7 @@ def update_state(body: Dict[str, Any]) -> Dict[str, Any]:
             )
             append_event_jsonl(mid, now, "operator", msg)
 
-    return get_state(mid)
+        return _read_state(conn, mid)
 
 
 def append_event_jsonl(matter_id: str, ts: str, actor: str, msg: str) -> None:
@@ -478,7 +510,7 @@ def append_event_jsonl(matter_id: str, ts: str, actor: str, msg: str) -> None:
 
 
 def list_events(matter_id: Optional[str] = None, limit: int = 200) -> List[Dict[str, Any]]:
-    init_db()
+    _ensure_initialized()
     lim = max(1, min(int(limit or 200), 2000))
     with get_conn() as conn:
         if matter_id:
@@ -504,7 +536,7 @@ def list_events(matter_id: Optional[str] = None, limit: int = 200) -> List[Dict[
 
 
 def record_webhook(idem_key: str, payload_sha256: str, source: str, matter_id: Optional[str] = None) -> Dict[str, Any]:
-    init_db()
+    _ensure_initialized()
     now = utc_now()
     with get_conn() as conn:
         existing = conn.execute(
