@@ -126,6 +126,151 @@ pre {
   font-variant-numeric: tabular-nums;
 }
 
+/* Stage 03 Rev-Invoicer 58/42 Desktop Grid & Line-Item Table */
+@media (min-width: 1024px) {
+  .fd-stage03-grid {
+    grid-template-columns: minmax(0, 58fr) minmax(0, 42fr);
+  }
+}
+
+#fd-line-items-table {
+  width: 100%;
+  min-width: 640px;
+  table-layout: fixed;
+  border-collapse: collapse;
+}
+
+#fd-line-items-table th:nth-child(1),
+#fd-line-items-table td:nth-child(1) { width: 42px; text-align: center; }
+#fd-line-items-table th:nth-child(2),
+#fd-line-items-table td:nth-child(2) { width: auto; }
+#fd-line-items-table th:nth-child(3),
+#fd-line-items-table td:nth-child(3) { width: 102px; }
+#fd-line-items-table th:nth-child(4),
+#fd-line-items-table td:nth-child(4) { width: 98px; }
+#fd-line-items-table th:nth-child(5),
+#fd-line-items-table td:nth-child(5) { width: 74px; }
+#fd-line-items-table th:nth-child(6),
+#fd-line-items-table td:nth-child(6) { width: 34px; text-align: center; }
+#fd-line-items-table th:nth-child(7),
+#fd-line-items-table td:nth-child(7) { width: 84px; text-align: right; }
+#fd-line-items-table th:nth-child(8),
+#fd-line-items-table td:nth-child(8) { width: 30px; text-align: center; }
+
+#fd-line-items-table td input[type="text"],
+#fd-line-items-table td input[type="number"],
+#fd-line-items-table td select {
+  min-width: 0;
+  box-sizing: border-box;
+  font-size: 12px;
+}
+
+#fd-line-items-table td:nth-child(2) input {
+  width: 100%;
+}
+
+#fd-line-items-table td:nth-child(3) select {
+  width: 100%;
+}
+
+#fd-line-items-table td:nth-child(4) > div {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
+#fd-line-items-table td:nth-child(4) input[type="number"] {
+  width: 46px;
+  text-align: right;
+}
+
+#fd-line-items-table td:nth-child(4) input[type="text"] {
+  width: 40px;
+  text-align: center;
+  color: #94A3B8;
+}
+
+#fd-line-items-table td:nth-child(5) input[type="number"] {
+  width: 100%;
+  text-align: right;
+}
+
+.fd-summary-grid-6 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px 12px;
+  align-items: end;
+}
+
+@media (min-width: 640px) {
+  .fd-summary-grid-6 {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+}
+
+.fd-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.fd-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.fd-line-item-row {
+  transition: background-color 120ms ease-out;
+}
+
+.fd-line-item-row:hover {
+  background-color: rgba(15, 23, 42, 0.72);
+}
+
+.fd-line-item-row.fd-dragging {
+  opacity: 0.45;
+}
+
+.fd-line-item-row.fd-drag-over {
+  box-shadow: inset 0 2px 0 0 #00F2FF;
+}
+
+.fd-li-input {
+  background-color: transparent;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  color: #F8FAFC;
+  padding: 4px 6px;
+  transition: border-color 120ms ease-out, background-color 120ms ease-out;
+}
+
+.fd-li-input:hover,
+.fd-li-input:focus {
+  background-color: #0F172A;
+  border-color: #334155;
+  outline: none;
+}
+
+.fd-li-input:focus {
+  border-color: #00F2FF;
+}
+
+.fd-li-select {
+  background-color: #0F172A;
+  border: 1px solid #334155;
+  border-radius: 4px;
+  color: #7DD3FC;
+  padding: 3px 6px;
+  font-size: 11px;
+}
+
+.fd-li-select:focus {
+  border-color: #00F2FF;
+  outline: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .fd-brand-compass,
   .fd-stage-active,

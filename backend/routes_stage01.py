@@ -332,6 +332,37 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
         self._send_json(200, {"score": score, "verdict": verdict, "state": state})
         return True
 
+    if path == "/api/stage03m1/quote":
+        ok_mid, valid_mid = _validate_optional_matter_id(self, body)
+        if not ok_mid:
+            return True
+        payload = dict(body)
+        if payload.get("reset_defaults"):
+            with STATE_LOCK:
+                cur = db.get_state(valid_mid)
+            ent = str(payload.get("entity") or cur.get("entity") or "SpatialOps")
+            defs = db.entity_defaults(ent)
+            payload["line_items"] = db.default_line_items_for_entity(ent)
+            payload["overhead_floor_usd"] = defs["overhead"]
+            payload.setdefault("event", f"03-M1 reset quote line items to {ent} entity defaults")
+        try:
+            with STATE_LOCK:
+                state = db.save_quote_bundle(valid_mid, payload)
+        except LookupError:
+            self._send_json(404, {"error": "matter_not_found", "matter_id": valid_mid})
+            return True
+        self._send_json(
+            200,
+            {
+                "status": "saved",
+                "matter_id": state["matter_id"],
+                "line_items": state.get("quote_line_items") or [],
+                "totals": state.get("quote_totals") or {},
+                "state": state,
+            },
+        )
+        return True
+
     if path == "/api/stage03m1/estimate":
         ok_mid, valid_mid = _validate_optional_matter_id(self, body)
         if not ok_mid:
@@ -342,30 +373,28 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
         content = str(body.get("content") or cur.get("intake_summary") or cur.get("nickname") or "").strip()
         est = self._estimate_entity_quote(ent, content)
         tier = str(body.get("pricing_tier") or cur.get("pricing_tier") or "PARTNER_25")
-        if tier in ("FULL", "FULL_VALUE"):
-            chosen = est["full_value_usd"]
-        elif tier in ("FF", "FF_50"):
-            chosen = est["ff_usd"]
-        elif tier in ("OVERHEAD", "OVERHEAD_FLOOR"):
-            chosen = est["overhead_floor_usd"]
-        elif tier == "PILOT_ZERO":
-            chosen = 0.0
-        else:
-            chosen = est["partner_usd"]
+        est_items = db.default_line_items_for_entity(ent, est.get("inputs"))
         with STATE_LOCK:
-            state = db.update_state(
+            db.update_state(
                 {
                     "matter_id": cur["matter_id"],
                     "entity": ent,
-                    "pricing_tier": tier,
-                    "full_value_usd": est["full_value_usd"],
-                    "overhead_floor_usd": est["overhead_floor_usd"],
-                    "quote_usd": chosen,
                     "quote_breakdown": est["inputs"],
-                    "event": f"03-M1 estimated {ent} Full Value ${est['full_value_usd']:,.2f} ({est['source']})",
                 }
             )
-        est["quote_usd"] = chosen
+            state = db.save_quote_bundle(
+                cur["matter_id"],
+                {
+                    "pricing_tier": tier,
+                    "overhead_floor_usd": est["overhead_floor_usd"],
+                    "line_items": est_items,
+                    "event": f"03-M1 estimated {ent} Full Value ${est['full_value_usd']:,.2f} ({est['source']}, {len(est_items)} line items)",
+                },
+            )
+        totals = state.get("quote_totals") or {}
+        est["quote_usd"] = totals.get("net_total", state.get("quote_usd", est["partner_usd"]))
+        est["line_items"] = state.get("quote_line_items") or est_items
+        est["totals"] = totals
         est["state"] = state
         self._send_json(200, est)
         return True

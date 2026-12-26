@@ -249,6 +249,9 @@ function wireStageFooters() {
       showToast('03-M1 Commercial Quote Gate held · Stage 02 remains locked', 'hold');
     });
     bindButtonByText('Approve Quote & Unlock 02', function () {
+      if (typeof window.__fdFlushStage03Quote === 'function') {
+        window.__fdFlushStage03Quote();
+      }
       const p = resolveMatterPricing(loadState());
       saveState({
         selectedStage: '02',
@@ -261,7 +264,11 @@ function wireStageFooters() {
       navigateTo(STAGE_ROUTES['02'], '03-M1 Quote approved (' + fmtUsd(p.due, 2) + ') · unlocking Stage 02');
     });
     bindButtonByText('Stage Draft & Advance to 04', function () {
-      const p = resolveMatterPricing(loadState());
+      if (typeof window.__fdFlushStage03Quote === 'function') {
+        window.__fdFlushStage03Quote();
+      }
+      const cur = loadState();
+      const p = resolveMatterPricing(cur);
       fetch('/api/stage03m2/invoice', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -269,6 +276,7 @@ function wireStageFooters() {
           matter_id: activeMatterId(),
           pricing_tier: p.tier,
           full_value_usd: p.full,
+          overhead_floor_usd: p.floor,
           quote_usd: p.due
         })
       })

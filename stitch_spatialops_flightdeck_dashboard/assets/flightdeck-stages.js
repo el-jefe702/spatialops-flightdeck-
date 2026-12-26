@@ -185,143 +185,491 @@ function mountStage05RSIPanel() {
 }
 
 function mountStage03QuoteCalculator() {
-  const mode1 = document.getElementById('mode-1');
-  const tierGrid = mode1 ? mode1.querySelector('div.grid.grid-cols-2') : null;
-  if (!mode1 || !tierGrid || document.getElementById('fd-quote-calculator')) return;
+  const tbody = document.getElementById('fd-line-items-tbody');
+  if (!tbody || tbody.dataset.fdMounted === 'true') return;
+  tbody.dataset.fdMounted = 'true';
 
-  const calc = document.createElement('div');
-  calc.id = 'fd-quote-calculator';
-  calc.className = 'p-md rounded bg-surface border border-primary/60 flex flex-col gap-sm';
-  calc.innerHTML =
-    '<div class="flex flex-wrap items-center justify-between gap-xs pb-xs border-b border-outline-variant">' +
-      '<span class="font-label text-label-sm text-primary">ENTITY RATE CALCULATOR</span>' +
-      '<button type="button" id="fd-ollama-estimate-btn" class="inline-flex items-center gap-1 px-sm py-0.5 rounded bg-primary-container text-on-primary-container border border-primary font-mono text-mono-sm hover:bg-primary hover:text-on-primary cursor-pointer transition-colors">' +
-        '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">auto_awesome</span>' +
-        '<span>Estimate from Scope (Ollama)</span>' +
-      '</button>' +
-    '</div>' +
-    '<span id="fd-calc-entity-badge" class="font-mono text-mono-sm text-tertiary"></span>' +
-    '<div class="grid grid-cols-2 sm:grid-cols-4 gap-xs font-mono text-mono-sm">' +
-      '<label class="flex flex-col gap-0.5">' +
-        '<span id="fd-lbl-design" class="text-on-surface-variant text-[10px]">CAD Hrs</span>' +
-        '<input id="fd-in-design" type="number" step="0.25" min="0" class="px-sm py-1 rounded bg-surface-container border border-outline-variant text-on-surface tabular-nums focus:border-primary focus:outline-none">' +
-      '</label>' +
-      '<label id="fd-wrap-machine" class="flex flex-col gap-0.5">' +
-        '<span id="fd-lbl-machine" class="text-on-surface-variant text-[10px]">Laser/CNC Hrs</span>' +
-        '<input id="fd-in-machine" type="number" step="0.25" min="0" class="px-sm py-1 rounded bg-surface-container border border-outline-variant text-on-surface tabular-nums focus:border-primary focus:outline-none">' +
-      '</label>' +
-      '<label id="fd-wrap-finish" class="flex flex-col gap-0.5">' +
-        '<span id="fd-lbl-finish" class="text-on-surface-variant text-[10px]">Finish Hrs</span>' +
-        '<input id="fd-in-finish" type="number" step="0.25" min="0" class="px-sm py-1 rounded bg-surface-container border border-outline-variant text-on-surface tabular-nums focus:border-primary focus:outline-none">' +
-      '</label>' +
-      '<label class="flex flex-col gap-0.5">' +
-        '<span id="fd-lbl-bom" class="text-on-surface-variant text-[10px]">Materials $</span>' +
-        '<input id="fd-in-bom" type="number" step="1" min="0" class="px-sm py-1 rounded bg-surface-container border border-outline-variant text-on-surface tabular-nums focus:border-primary focus:outline-none">' +
-      '</label>' +
-    '</div>' +
-    '<div class="flex flex-wrap items-center justify-between gap-sm pt-xs border-t border-outline-variant font-mono text-mono-sm">' +
-      '<span id="fd-courtesy-credit-readout" class="text-tertiary tabular-nums"></span>' +
-      '<label class="inline-flex items-center gap-xs">' +
-        '<span class="text-on-surface-variant">Direct Full $:</span>' +
-        '<input id="fd-in-full-override" type="number" step="5" min="0" class="w-24 px-sm py-0.5 rounded bg-surface-container border border-outline-variant text-primary font-semibold tabular-nums focus:border-primary focus:outline-none">' +
-      '</label>' +
-    '</div>';
+  const CATEGORIES = ['Engineering', 'Materials', 'Fabrication', 'Services', 'Dispatch', 'Cultivation', 'Delivery', 'Other'];
+  let workingItems = [];
+  let persistTimer = null;
+  let dragSrcIdx = null;
+  let lastHydratedSignature = '';
 
-  tierGrid.parentElement.insertBefore(calc, tierGrid);
+  function parseLegacyBreakdown(raw) {
+    if (!raw) return null;
+    if (typeof raw === 'object') return raw;
+    try {
+      const obj = JSON.parse(raw);
+      return obj && typeof obj === 'object' ? obj : null;
+    } catch (_) {
+      return null;
+    }
+  }
 
-  function applyCalculatedValues(fullVal, floorVal, breakdownObj) {
-    const s = loadState();
-    const tier = s.pricing_tier || 'PARTNER_25';
-    let due = Math.round(fullVal * 0.75 * 100) / 100;
-    if (tier === 'FULL' || tier === 'FULL_VALUE') due = fullVal;
-    else if (tier === 'FF' || tier === 'FF_50') due = Math.round(fullVal * 0.50 * 100) / 100;
-    else if (tier === 'OVERHEAD' || tier === 'OVERHEAD_FLOOR') due = floorVal;
-    else if (tier === 'PILOT_ZERO') due = 0;
+  function resolveInitialItems(state) {
+    if (Array.isArray(state.quote_line_items) && state.quote_line_items.length > 0) {
+      return state.quote_line_items.map(function (it, idx) {
+        return {
+          id: it.id || null,
+          sort_order: idx,
+          title: String(it.title || 'Custom Line Item'),
+          category: String(it.category || 'Services'),
+          quantity: Number(it.quantity != null ? it.quantity : 1),
+          unit_label: String(it.unit_label || 'hrs'),
+          unit_rate: Number(it.unit_rate != null ? it.unit_rate : 0),
+          taxable: it.taxable !== false
+        };
+      });
+    }
+    const legacy = parseLegacyBreakdown(state.quote_breakdown);
+    return buildEntityDefaultLineItems(state.entity || 'SpatialOps', legacy);
+  }
 
-    const patch = {
-      full_value_usd: fullVal,
-      overhead_floor_usd: floorVal,
-      quote_usd: due
+  function readCommercialFromDOM() {
+    const val = function (id, def) {
+      const el = document.getElementById(id);
+      return el ? el.value : def;
     };
-    if (breakdownObj) patch.quote_breakdown = JSON.stringify(breakdownObj);
-    const next = saveState(patch);
-    refreshStage03PricingUI(next);
+    const chk = function (id) {
+      const el = document.getElementById(id);
+      return el ? Boolean(el.checked) : false;
+    };
+    const issueDate = String(val('fd-issue-date', '') || new Date().toISOString().slice(0, 10)).slice(0, 10);
+    const paymentTerms = String(val('fd-payment-terms', 'Net 15') || 'Net 15');
+    const rawDue = String(val('fd-due-date', '') || '').slice(0, 10);
+    const dueDate = calculateDueDateClient(issueDate, paymentTerms, rawDue);
+    const dueEl = document.getElementById('fd-due-date');
+    if (dueEl && paymentTerms !== 'Custom') {
+      dueEl.value = dueDate;
+    }
+    return {
+      tax_rate_pct: Math.max(0, Math.min(100, parseFloat(val('fd-tax-rate', '0')) || 0)),
+      tax_exempt: chk('fd-tax-exempt'),
+      deposit_type: String(val('fd-deposit-type', 'percent') || 'percent'),
+      deposit_value: Math.max(0, parseFloat(val('fd-deposit-value', '0')) || 0),
+      payment_terms: paymentTerms,
+      issue_date: issueDate,
+      due_date: dueDate,
+      client_name: String(val('fd-bill-name', '') || '').trim(),
+      client_company: String(val('fd-bill-company', '') || '').trim(),
+      client_email: String(val('fd-bill-email', '') || '').trim(),
+      client_address: String(val('fd-bill-address', '') || '').trim()
+    };
   }
 
-  function recomputeFromInputs() {
+  function syncCommercialInputsFromState(state) {
+    const setVal = function (id, v) {
+      const el = document.getElementById(id);
+      if (el && document.activeElement !== el) el.value = v == null ? '' : String(v);
+    };
+    setVal('fd-bill-name', state.client_name || '');
+    setVal('fd-bill-company', state.client_company || '');
+    setVal('fd-bill-email', state.client_email || '');
+    setVal('fd-bill-address', state.client_address || '');
+    setVal('fd-tax-rate', state.tax_rate_pct != null ? state.tax_rate_pct : 0);
+    const exemptEl = document.getElementById('fd-tax-exempt');
+    if (exemptEl) exemptEl.checked = Boolean(state.tax_exempt);
+    const taxInput = document.getElementById('fd-tax-rate');
+    if (taxInput) taxInput.disabled = Boolean(state.tax_exempt);
+    setVal('fd-deposit-type', state.deposit_type || 'percent');
+    setVal('fd-deposit-value', state.deposit_value != null ? state.deposit_value : 0);
+    const terms = state.payment_terms || 'Net 15';
+    setVal('fd-payment-terms', terms);
+    const issueDate = state.issue_date || new Date().toISOString().slice(0, 10);
+    setVal('fd-issue-date', issueDate);
+    const dueDate = state.due_date || calculateDueDateClient(issueDate, terms);
+    setVal('fd-due-date', dueDate);
+    const dueEl = document.getElementById('fd-due-date');
+    if (dueEl) dueEl.readOnly = (terms !== 'Custom');
+  }
+
+  function buildPayload(eventMsg) {
     const s = loadState();
-    const prof = profileForEntity(s.entity || 'SpatialOps');
-    const d = Math.max(0, parseFloat(document.getElementById('fd-in-design').value) || 0);
-    const m = Math.max(0, parseFloat(document.getElementById('fd-in-machine').value) || 0);
-    const f = Math.max(0, parseFloat(document.getElementById('fd-in-finish').value) || 0);
-    const b = Math.max(0, parseFloat(document.getElementById('fd-in-bom').value) || 0);
-
-    const fullVal = Math.round((prof.baseFee + (d * prof.designRate) + (m * prof.machineRate) + (f * prof.finishRate) + (b * prof.bomMult)) * 100) / 100;
-    let floorVal = prof.floorDefault;
-    if ((s.entity || 'SpatialOps') === 'SLCreations') floorVal = Math.round(((b * prof.bomMult) + (m * prof.machineRate)) * 100) / 100;
-    else if (s.entity === 'FieldIT' || s.entity === 'FieldIT-WhiteLabel') floorVal = Math.round((prof.baseFee + (b * prof.bomMult)) * 100) / 100;
-    else if (s.entity === 'Defiant Fungi') floorVal = Math.round((b * 1.25) * 100) / 100;
-    else floorVal = Math.round(Math.max(b * prof.bomMult, fullVal * 0.2958) * 100) / 100;
-    floorVal = Math.max(10, Math.min(floorVal, fullVal || 10));
-
-    applyCalculatedValues(fullVal, floorVal, { design_hrs: d, machine_hrs: m, finish_hrs: f, bom_usd: b });
+    const comm = readCommercialFromDOM();
+    const normalizedItems = workingItems.map(function (it, idx) {
+      const q = Math.max(0, Number(it.quantity) || 0);
+      const r = Math.max(0, Number(it.unit_rate) || 0);
+      return {
+        sort_order: idx,
+        title: String(it.title || '').trim() || 'Custom Line Item',
+        category: String(it.category || 'Services'),
+        quantity: q,
+        unit_label: String(it.unit_label || 'hrs').trim() || 'hrs',
+        unit_rate: r,
+        taxable: it.taxable !== false,
+        line_total: Math.round(q * r * 100) / 100
+      };
+    });
+    const draftState = Object.assign({}, s, comm, { quote_line_items: normalizedItems });
+    const totals = computeQuoteTotalsClient(draftState);
+    const payload = Object.assign(
+      {
+        matter_id: activeMatterId(),
+        pricing_tier: s.pricing_tier || 'PARTNER_25',
+        overhead_floor_usd: totals.floor,
+        line_items: normalizedItems
+      },
+      comm
+    );
+    if (eventMsg) payload.event = eventMsg;
+    return { payload: payload, draftState: draftState, totals: totals };
   }
 
-  ['fd-in-design', 'fd-in-machine', 'fd-in-finish', 'fd-in-bom'].forEach(function (id) {
-    const el = document.getElementById(id);
-    if (el) el.addEventListener('input', recomputeFromInputs);
-  });
+  function commitQuoteToServer(immediate, eventMsg) {
+    const built = buildPayload(eventMsg);
+    const nextLocal = saveLocalOnly(
+      Object.assign({}, built.draftState, {
+        full_value_usd: built.totals.subtotal,
+        overhead_floor_usd: built.totals.floor,
+        quote_usd: built.totals.net_total,
+        quote_totals: built.totals
+      })
+    );
+    lastHydratedSignature = JSON.stringify(nextLocal.quote_line_items || []);
+    refreshStage03PricingUI(nextLocal);
 
-  const fullOverride = document.getElementById('fd-in-full-override');
-  if (fullOverride) {
-    fullOverride.addEventListener('change', function () {
-      const customFull = Math.max(0, parseFloat(fullOverride.value) || 0);
-      const cur = resolveMatterPricing(loadState());
-      const scaledFloor = Math.min(customFull, Math.max(15, Math.round(customFull * 0.30 * 100) / 100));
-      applyCalculatedValues(customFull, cur.floor <= customFull ? cur.floor : scaledFloor, null);
+    const doFetch = function () {
+      persistTimer = null;
+      fetch('/api/stage03m1/quote', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(built.payload),
+        keepalive: true
+      })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (res) {
+          if (!res || !res.state) return;
+          const merged = saveLocalOnly(res.state);
+          lastHydratedSignature = JSON.stringify(merged.quote_line_items || []);
+          refreshStage03PricingUI(merged);
+        })
+        .catch(function (err) { console.warn('[flightdeck]', err); });
+    };
+
+    if (persistTimer) {
+      clearTimeout(persistTimer);
+      persistTimer = null;
+    }
+    if (immediate) {
+      doFetch();
+    } else {
+      persistTimer = setTimeout(doFetch, 260);
+    }
+  }
+
+  function moveRow(fromIdx, toIdx) {
+    if (fromIdx === toIdx || fromIdx < 0 || toIdx < 0 || fromIdx >= workingItems.length || toIdx >= workingItems.length) return;
+    const moved = workingItems.splice(fromIdx, 1)[0];
+    workingItems.splice(toIdx, 0, moved);
+    renderTable();
+    commitQuoteToServer(true, 'Reordered Stage 03 quote line items');
+  }
+
+  function renderTable() {
+    tbody.textContent = '';
+    if (!workingItems.length) {
+      const emptyTr = document.createElement('tr');
+      const emptyTd = document.createElement('td');
+      emptyTd.colSpan = 8;
+      emptyTd.className = 'py-md px-md text-center font-mono text-mono-sm text-on-surface-variant';
+      emptyTd.textContent = 'No line items yet. Click "+ Add Line Item", "Reset Defaults", or "Estimate from Scope".';
+      emptyTr.appendChild(emptyTd);
+      tbody.appendChild(emptyTr);
+      return;
+    }
+
+    workingItems.forEach(function (item, idx) {
+      const tr = document.createElement('tr');
+      tr.className = 'fd-line-item-row';
+      tr.draggable = true;
+      tr.dataset.rowIdx = String(idx);
+
+      tr.addEventListener('dragstart', function (e) {
+        dragSrcIdx = idx;
+        tr.classList.add('fd-dragging');
+        if (e.dataTransfer) {
+          e.dataTransfer.effectAllowed = 'move';
+          e.dataTransfer.setData('text/plain', String(idx));
+        }
+      });
+      tr.addEventListener('dragend', function () {
+        tr.classList.remove('fd-dragging');
+        tbody.querySelectorAll('.fd-drag-over').forEach(function (el) { el.classList.remove('fd-drag-over'); });
+        dragSrcIdx = null;
+      });
+      tr.addEventListener('dragover', function (e) {
+        e.preventDefault();
+        tr.classList.add('fd-drag-over');
+      });
+      tr.addEventListener('dragleave', function () {
+        tr.classList.remove('fd-drag-over');
+      });
+      tr.addEventListener('drop', function (e) {
+        e.preventDefault();
+        tr.classList.remove('fd-drag-over');
+        if (dragSrcIdx != null && dragSrcIdx !== idx) {
+          moveRow(dragSrcIdx, idx);
+        }
+      });
+
+      // 1. Order / Reorder buttons
+      const tdOrder = document.createElement('td');
+      tdOrder.className = 'py-xs px-xs text-center';
+      const orderWrap = document.createElement('div');
+      orderWrap.className = 'inline-flex items-center gap-0.5';
+
+      const upBtn = document.createElement('button');
+      upBtn.type = 'button';
+      upBtn.className = 'text-on-surface-variant hover:text-primary disabled:opacity-30 cursor-pointer p-0.5';
+      upBtn.setAttribute('aria-label', 'Move row up');
+      upBtn.disabled = idx === 0;
+      upBtn.textContent = '↑';
+      upBtn.addEventListener('click', function () { moveRow(idx, idx - 1); });
+
+      const downBtn = document.createElement('button');
+      downBtn.type = 'button';
+      downBtn.className = 'text-on-surface-variant hover:text-primary disabled:opacity-30 cursor-pointer p-0.5';
+      downBtn.setAttribute('aria-label', 'Move row down');
+      downBtn.disabled = idx === workingItems.length - 1;
+      downBtn.textContent = '↓';
+      downBtn.addEventListener('click', function () { moveRow(idx, idx + 1); });
+
+      orderWrap.appendChild(upBtn);
+      orderWrap.appendChild(downBtn);
+      tdOrder.appendChild(orderWrap);
+      tr.appendChild(tdOrder);
+
+      // 2. Title input
+      const tdTitle = document.createElement('td');
+      tdTitle.className = 'py-xs px-sm';
+      const titleInput = document.createElement('input');
+      titleInput.type = 'text';
+      titleInput.className = 'fd-li-input w-full font-body text-body-sm';
+      titleInput.setAttribute('aria-label', 'Line item title');
+      titleInput.placeholder = 'Description';
+      titleInput.value = item.title || '';
+      titleInput.addEventListener('input', function () {
+        item.title = titleInput.value;
+        commitQuoteToServer(false);
+      });
+      titleInput.addEventListener('blur', function () {
+        commitQuoteToServer(true);
+      });
+      tdTitle.appendChild(titleInput);
+      tr.appendChild(tdTitle);
+
+      // 3. Category select
+      const tdCat = document.createElement('td');
+      tdCat.className = 'py-xs px-xs';
+      const catSelect = document.createElement('select');
+      catSelect.className = 'fd-li-select w-full font-label';
+      catSelect.setAttribute('aria-label', 'Line item category');
+      const curCat = item.category || 'Services';
+      const opts = CATEGORIES.indexOf(curCat) >= 0 ? CATEGORIES : [curCat].concat(CATEGORIES);
+      opts.forEach(function (c) {
+        const opt = document.createElement('option');
+        opt.value = c;
+        opt.textContent = c;
+        if (c === curCat) opt.selected = true;
+        catSelect.appendChild(opt);
+      });
+      catSelect.addEventListener('change', function () {
+        item.category = catSelect.value;
+        commitQuoteToServer(true);
+      });
+      tdCat.appendChild(catSelect);
+      tr.appendChild(tdCat);
+
+      // 4. Qty + Unit
+      const tdQty = document.createElement('td');
+      tdQty.className = 'py-xs px-xs';
+      const qtyWrap = document.createElement('div');
+      qtyWrap.className = 'flex items-center justify-end gap-1';
+
+      const qtyInput = document.createElement('input');
+      qtyInput.type = 'number';
+      qtyInput.min = '0';
+      qtyInput.step = '0.25';
+      qtyInput.className = 'fd-li-input w-14 text-right font-mono text-mono-sm tabular-nums';
+      qtyInput.setAttribute('aria-label', 'Quantity');
+      qtyInput.value = String(item.quantity != null ? item.quantity : 1);
+
+      const unitInput = document.createElement('input');
+      unitInput.type = 'text';
+      unitInput.className = 'fd-li-input w-12 font-mono text-mono-sm text-on-surface-variant';
+      unitInput.setAttribute('aria-label', 'Unit');
+      unitInput.placeholder = 'hrs';
+      unitInput.value = item.unit_label || 'hrs';
+
+      qtyWrap.appendChild(qtyInput);
+      qtyWrap.appendChild(unitInput);
+      tdQty.appendChild(qtyWrap);
+      tr.appendChild(tdQty);
+
+      // 5. Rate
+      const tdRate = document.createElement('td');
+      tdRate.className = 'py-xs px-xs';
+      const rateInput = document.createElement('input');
+      rateInput.type = 'number';
+      rateInput.min = '0';
+      rateInput.step = '0.01';
+      rateInput.className = 'fd-li-input w-full text-right font-mono text-mono-sm tabular-nums';
+      rateInput.setAttribute('aria-label', 'Unit rate');
+      rateInput.value = String(item.unit_rate != null ? item.unit_rate : 0);
+      tdRate.appendChild(rateInput);
+      tr.appendChild(tdRate);
+
+      // 6. Taxable checkbox
+      const tdTax = document.createElement('td');
+      tdTax.className = 'py-xs px-xs text-center';
+      const taxChk = document.createElement('input');
+      taxChk.type = 'checkbox';
+      taxChk.className = 'w-4 h-4 rounded bg-surface-container border-outline-variant text-primary cursor-pointer focus:ring-0';
+      taxChk.setAttribute('aria-label', 'Taxable');
+      taxChk.checked = item.taxable !== false;
+      taxChk.addEventListener('change', function () {
+        item.taxable = taxChk.checked;
+        commitQuoteToServer(true);
+      });
+      tdTax.appendChild(taxChk);
+      tr.appendChild(tdTax);
+
+      // 7. Total cell
+      const tdTotal = document.createElement('td');
+      tdTotal.className = 'py-xs px-sm text-right font-mono text-mono-sm text-on-surface font-semibold tabular-nums';
+      const updateRowTotal = function () {
+        const lt = Math.round(Math.max(0, Number(item.quantity) || 0) * Math.max(0, Number(item.unit_rate) || 0) * 100) / 100;
+        item.line_total = lt;
+        tdTotal.textContent = fmtUsd(lt, 2);
+      };
+      updateRowTotal();
+      tr.appendChild(tdTotal);
+
+      qtyInput.addEventListener('input', function () {
+        item.quantity = Math.max(0, parseFloat(qtyInput.value) || 0);
+        updateRowTotal();
+        commitQuoteToServer(false);
+      });
+      qtyInput.addEventListener('blur', function () { commitQuoteToServer(true); });
+      unitInput.addEventListener('input', function () {
+        item.unit_label = unitInput.value;
+        commitQuoteToServer(false);
+      });
+      unitInput.addEventListener('blur', function () { commitQuoteToServer(true); });
+      rateInput.addEventListener('input', function () {
+        item.unit_rate = Math.max(0, parseFloat(rateInput.value) || 0);
+        updateRowTotal();
+        commitQuoteToServer(false);
+      });
+      rateInput.addEventListener('blur', function () { commitQuoteToServer(true); });
+
+      // 8. Delete button
+      const tdDel = document.createElement('td');
+      tdDel.className = 'py-xs px-xs text-center';
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'text-on-surface-variant hover:text-error cursor-pointer p-0.5 transition-colors';
+      delBtn.setAttribute('aria-label', 'Delete line item');
+      const delIcon = document.createElement('span');
+      delIcon.className = 'material-symbols-outlined text-body-sm';
+      delIcon.setAttribute('aria-hidden', 'true');
+      delIcon.textContent = 'delete';
+      delBtn.appendChild(delIcon);
+      delBtn.addEventListener('click', function () {
+        workingItems.splice(idx, 1);
+        renderTable();
+        commitQuoteToServer(true, 'Removed quote line item');
+      });
+      tdDel.appendChild(delBtn);
+      tr.appendChild(tdDel);
+
+      tbody.appendChild(tr);
     });
   }
 
-  // Wire tier buttons to persist selected tier & quote_usd to SQLite
-  const tierCodeMap = { 'FULL': 'FULL', 'PARTNER': 'PARTNER_25', 'FF': 'FF_50', 'OVERHEAD': 'OVERHEAD_FLOOR' };
-  document.querySelectorAll('.tier-btn').forEach(function (btn) {
-    btn.addEventListener('click', function () {
-      const code = tierCodeMap[btn.dataset.tier] || 'PARTNER_25';
-      setTimeout(function () {
-        const cur = loadState();
-        const p = resolveMatterPricing(Object.assign({}, cur, { pricing_tier: code }));
-        const next = saveState({ pricing_tier: code, full_value_usd: p.full, overhead_floor_usd: p.floor, quote_usd: p.due }, '03-M1 tier set to ' + code + ' (' + fmtUsd(p.due, 2) + ')');
-        refreshStage03PricingUI(next);
-      }, 0);
-    });
-  });
+  // Expose sync hook for hydration after /api/state or entity change
+  window.__fdSyncStage03Builder = function (state) {
+    if (!state) return;
+    syncCommercialInputsFromState(state);
+    const sig = JSON.stringify(state.quote_line_items || []);
+    if (sig !== lastHydratedSignature) {
+      workingItems = resolveInitialItems(state);
+      lastHydratedSignature = sig;
+      renderTable();
+    }
+  };
 
-  const pilotSwitch = document.getElementById('m1-pilot-zero');
-  if (pilotSwitch) {
-    pilotSwitch.addEventListener('click', function () {
-      setTimeout(function () {
-        const active = pilotSwitch.getAttribute('aria-checked') === 'true';
-        const code = active ? 'PILOT_ZERO' : 'PARTNER_25';
-        const cur = loadState();
-        const p = resolveMatterPricing(Object.assign({}, cur, { pricing_tier: code }));
-        const next = saveState({ pricing_tier: code, quote_usd: p.due }, active ? '03-M1 PILOT-ZERO ($0.00) engaged' : '03-M1 PILOT-ZERO disengaged');
-        refreshStage03PricingUI(next);
-      }, 0);
+  window.__fdFlushStage03Quote = function () {
+    commitQuoteToServer(true);
+  };
+
+  // Wire Add Line Item button
+  const addBtn = document.getElementById('fd-add-line-item-btn');
+  if (addBtn) {
+    addBtn.addEventListener('click', function () {
+      workingItems.push({
+        title: 'Custom Line Item',
+        category: 'Services',
+        quantity: 1,
+        unit_label: 'hrs',
+        unit_rate: 100,
+        taxable: true
+      });
+      renderTable();
+      commitQuoteToServer(true, 'Added custom quote line item');
+      const inputs = tbody.querySelectorAll('tr:last-child input[type="text"]');
+      if (inputs[0]) {
+        inputs[0].focus();
+        inputs[0].select();
+      }
     });
   }
 
+  // Wire Reset to Entity Defaults button
+  const resetBtn = document.getElementById('fd-reset-defaults-btn');
+  if (resetBtn) {
+    resetBtn.addEventListener('click', function () {
+      const s = loadState();
+      const ent = s.entity || 'SpatialOps';
+      resetBtn.disabled = true;
+      fetch('/api/stage03m1/quote', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ matter_id: activeMatterId(), entity: ent, reset_defaults: true })
+      })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (res) {
+          resetBtn.disabled = false;
+          if (!res || !res.state) return;
+          const merged = saveLocalOnly(res.state);
+          workingItems = resolveInitialItems(merged);
+          lastHydratedSignature = JSON.stringify(merged.quote_line_items || []);
+          renderTable();
+          refreshStage03PricingUI(merged);
+          showToast('Reset line items to ' + ent + ' defaults', 'ok');
+        })
+        .catch(function () {
+          resetBtn.disabled = false;
+          workingItems = buildEntityDefaultLineItems(ent);
+          renderTable();
+          commitQuoteToServer(true);
+        });
+    });
+  }
+
+  // Wire Estimate from Scope (Ollama) button
   const estBtn = document.getElementById('fd-ollama-estimate-btn');
   if (estBtn) {
     estBtn.addEventListener('click', function () {
       const s = loadState();
       estBtn.disabled = true;
-      showToast('Estimating hours & materials from brief via local Ollama…', 'ok');
+      showToast('Estimating line items from scope via local Ollama…', 'ok');
       fetch('/api/stage03m1/estimate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           matter_id: activeMatterId(),
-          entity: s.entity || 'SLCreations',
+          entity: s.entity || 'SpatialOps',
           pricing_tier: s.pricing_tier || 'PARTNER_25',
           content: s.intake_summary || s.nickname || ''
         })
@@ -330,14 +678,18 @@ function mountStage03QuoteCalculator() {
         .then(function (res) {
           estBtn.disabled = false;
           if (!res) return;
-          const next = saveLocalOnly({
+          const nextState = res.state ? saveLocalOnly(res.state) : saveLocalOnly({
             full_value_usd: res.full_value_usd,
             overhead_floor_usd: res.overhead_floor_usd,
             quote_usd: res.quote_usd,
-            quote_breakdown: JSON.stringify(res.inputs)
+            quote_breakdown: JSON.stringify(res.inputs),
+            quote_line_items: res.line_items || buildEntityDefaultLineItems(s.entity || 'SpatialOps', res.inputs)
           });
-          refreshStage03PricingUI(next);
-          showToast('Estimated Full Value: ' + fmtUsd(res.full_value_usd, 2) + ' (' + res.source + ')', 'ok');
+          workingItems = resolveInitialItems(nextState);
+          lastHydratedSignature = JSON.stringify(nextState.quote_line_items || []);
+          renderTable();
+          refreshStage03PricingUI(nextState);
+          showToast('Populated ' + workingItems.length + ' line items (' + res.source + ' · ' + fmtUsd(res.full_value_usd, 2) + ')', 'ok');
         })
         .catch(function () {
           estBtn.disabled = false;
@@ -346,7 +698,58 @@ function mountStage03QuoteCalculator() {
     });
   }
 
-  refreshStage03PricingUI(loadState());
+  // Wire Tier buttons
+  const tierCodeMap = { 'FULL': 'FULL', 'PARTNER': 'PARTNER_25', 'FF': 'FF_50', 'OVERHEAD': 'OVERHEAD_FLOOR' };
+  document.querySelectorAll('.tier-btn').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      const code = tierCodeMap[btn.dataset.tier] || 'PARTNER_25';
+      saveLocalOnly({ pricing_tier: code });
+      commitQuoteToServer(true, '03-M1 tier set to ' + code);
+    });
+  });
+
+  // Wire PILOT-ZERO switch
+  const pilotSwitch = document.getElementById('m1-pilot-zero');
+  if (pilotSwitch) {
+    pilotSwitch.addEventListener('click', function () {
+      const currentlyOn = pilotSwitch.getAttribute('aria-checked') === 'true';
+      const nextCode = currentlyOn ? 'PARTNER_25' : 'PILOT_ZERO';
+      saveLocalOnly({ pricing_tier: nextCode });
+      commitQuoteToServer(true, nextCode === 'PILOT_ZERO' ? '03-M1 PILOT-ZERO ($0.00) engaged' : '03-M1 PILOT-ZERO disengaged');
+    });
+  }
+
+  // Wire Bill-To and Terms & Tax controls
+  ['fd-bill-name', 'fd-bill-company', 'fd-bill-email', 'fd-bill-address', 'fd-tax-rate', 'fd-deposit-value'].forEach(function (id) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.addEventListener('input', function () { commitQuoteToServer(false); });
+    el.addEventListener('blur', function () { commitQuoteToServer(true); });
+  });
+
+  ['fd-tax-exempt', 'fd-deposit-type', 'fd-payment-terms', 'fd-issue-date', 'fd-due-date'].forEach(function (id) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.addEventListener('change', function () {
+      if (id === 'fd-tax-exempt') {
+        const taxIn = document.getElementById('fd-tax-rate');
+        if (taxIn) taxIn.disabled = el.checked;
+      }
+      if (id === 'fd-payment-terms') {
+        const dueEl = document.getElementById('fd-due-date');
+        if (dueEl) dueEl.readOnly = (el.value !== 'Custom');
+      }
+      commitQuoteToServer(true);
+    });
+  });
+
+  // Initial render from current state
+  const initState = loadState();
+  syncCommercialInputsFromState(initState);
+  workingItems = resolveInitialItems(initState);
+  lastHydratedSignature = JSON.stringify(initState.quote_line_items || []);
+  renderTable();
+  refreshStage03PricingUI(initState);
 }
 
 function parseLocalDiscovery(state) {

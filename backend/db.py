@@ -51,6 +51,219 @@ ENTITY_PRICING_DEFAULTS: Dict[str, Dict[str, float]] = {
 def entity_defaults(entity: str) -> Dict[str, float]:
     return ENTITY_PRICING_DEFAULTS.get(entity, ENTITY_PRICING_DEFAULTS["SpatialOps"])
 
+
+PAYMENT_TERMS_DAYS: Dict[str, int] = {
+    "Due on Receipt": 0,
+    "Net 15": 15,
+    "Net 30": 30,
+    "Net 45": 45,
+}
+VALID_PAYMENT_TERMS = ("Due on Receipt", "Net 15", "Net 30", "Net 45", "Custom")
+VALID_DEPOSIT_TYPES = ("percent", "flat")
+
+
+def _parse_iso_date(val: str) -> Optional[dt.date]:
+    raw = str(val or "").strip()[:10]
+    if not raw:
+        return None
+    try:
+        return dt.date.fromisoformat(raw)
+    except ValueError:
+        return None
+
+
+def calculate_due_date(issue_date: str, payment_terms: str, custom_due_date: str = "") -> str:
+    """Calculate ISO YYYY-MM-DD due date from issue_date and payment_terms."""
+    base = _parse_iso_date(issue_date) or dt.datetime.now(dt.timezone.utc).date()
+    terms = str(payment_terms or "Net 15").strip()
+    if terms == "Custom":
+        parsed_custom = _parse_iso_date(custom_due_date)
+        return parsed_custom.isoformat() if parsed_custom else base.isoformat()
+    days = PAYMENT_TERMS_DAYS.get(terms, 15)
+    return (base + dt.timedelta(days=days)).isoformat()
+
+
+def normalize_line_item(raw: Dict[str, Any], sort_order: int = 0) -> Dict[str, Any]:
+    """Sanitize and normalize a quote line item dict with deterministic line_total."""
+    title = str(raw.get("title") or "").strip()[:200] or "Custom Line Item"
+    category = str(raw.get("category") or "Services").strip()[:64] or "Services"
+    unit_label = str(raw.get("unit_label") or "hrs").strip()[:32] or "hrs"
+    try:
+        quantity = max(0.0, float(raw.get("quantity", 1.0)))
+    except (TypeError, ValueError):
+        quantity = 1.0
+    try:
+        unit_rate = max(0.0, float(raw.get("unit_rate", 0.0)))
+    except (TypeError, ValueError):
+        unit_rate = 0.0
+    taxable_raw = raw.get("taxable", True)
+    if isinstance(taxable_raw, str):
+        taxable = taxable_raw.strip().lower() not in ("0", "false", "no", "off")
+    else:
+        taxable = bool(taxable_raw)
+    line_total = round(quantity * unit_rate, 2)
+    return {
+        "sort_order": int(raw.get("sort_order", sort_order)),
+        "title": title,
+        "category": category,
+        "quantity": round(quantity, 4),
+        "unit_label": unit_label,
+        "unit_rate": round(unit_rate, 2),
+        "taxable": taxable,
+        "line_total": line_total,
+    }
+
+
+def default_line_items_for_entity(
+    entity: str,
+    breakdown: Optional[Dict[str, Any]] = None,
+) -> List[Dict[str, Any]]:
+    """Build editable line items from entity pricing profiles or a legacy quote_breakdown dict."""
+    ent = str(entity or "SpatialOps")
+    if ent == "FieldIT-WhiteLabel":
+        ent = "FieldIT"
+
+    if isinstance(breakdown, dict) and any(
+        k in breakdown for k in ("design_hrs", "machine_hrs", "finish_hrs", "bom_usd")
+    ):
+        d = max(0.0, float(breakdown.get("design_hrs") or 0.0))
+        m = max(0.0, float(breakdown.get("machine_hrs") or 0.0))
+        f = max(0.0, float(breakdown.get("finish_hrs") or 0.0))
+        b = max(0.0, float(breakdown.get("bom_usd") or 0.0))
+        items: List[Dict[str, Any]] = []
+        if ent == "SLCreations":
+            if d > 0:
+                items.append({"title": "CAD / Design", "category": "Engineering", "quantity": d, "unit_label": "hrs", "unit_rate": 75.0, "taxable": True})
+            if m > 0:
+                items.append({"title": "Laser / CNC Fabrication", "category": "Fabrication", "quantity": m, "unit_label": "hrs", "unit_rate": 40.0, "taxable": True})
+            if f > 0:
+                items.append({"title": "Finish & Assembly", "category": "Services", "quantity": f, "unit_label": "hrs", "unit_rate": 50.0, "taxable": True})
+            if b > 0:
+                items.append({"title": "Raw Materials (x1.40)", "category": "Materials", "quantity": 1.0, "unit_label": "lot", "unit_rate": round(b * 1.40, 2), "taxable": True})
+        elif ent == "FieldIT":
+            items.append({"title": "Field Dispatch / Roll Fee", "category": "Dispatch", "quantity": 1.0, "unit_label": "ea", "unit_rate": 95.0, "taxable": False})
+            if d > 0:
+                items.append({"title": "On-Site Technician Labor", "category": "Services", "quantity": d, "unit_label": "hrs", "unit_rate": 140.0, "taxable": False})
+            if b > 0:
+                items.append({"title": "Hardware & Cabling Parts (x1.20)", "category": "Materials", "quantity": 1.0, "unit_label": "lot", "unit_rate": round(b * 1.20, 2), "taxable": True})
+        elif ent == "Defiant Fungi":
+            if d > 0:
+                items.append({"title": "Lab & Cultivation Prep", "category": "Cultivation", "quantity": d, "unit_label": "hrs", "unit_rate": 40.0, "taxable": False})
+            if b > 0:
+                items.append({"title": "Substrate & Spawn COGS (x2.50)", "category": "Materials", "quantity": 1.0, "unit_label": "kit", "unit_rate": round(b * 2.50, 2), "taxable": True})
+        else:
+            if d > 0:
+                items.append({"title": "Principal Systems Engineering", "category": "Engineering", "quantity": d, "unit_label": "hrs", "unit_rate": 150.0, "taxable": True})
+            if b > 0:
+                items.append({"title": "Cloud & Hardware BOM (x1.15)", "category": "Materials", "quantity": 1.0, "unit_label": "lot", "unit_rate": round(b * 1.15, 2), "taxable": True})
+        if items:
+            return [normalize_line_item(it, idx) for idx, it in enumerate(items)]
+
+    if ent == "SLCreations":
+        seed = [
+            {"title": "CAD / Design", "category": "Engineering", "quantity": 1.6, "unit_label": "hrs", "unit_rate": 75.0, "taxable": True},
+            {"title": "Laser / CNC Fabrication", "category": "Fabrication", "quantity": 0.75, "unit_label": "hrs", "unit_rate": 40.0, "taxable": True},
+            {"title": "Finish & Assembly", "category": "Services", "quantity": 0.70, "unit_label": "hrs", "unit_rate": 50.0, "taxable": True},
+            {"title": "Raw Materials (x1.40)", "category": "Materials", "quantity": 1.0, "unit_label": "lot", "unit_rate": 35.0, "taxable": True},
+        ]
+    elif ent == "FieldIT":
+        seed = [
+            {"title": "Field Dispatch / Roll Fee", "category": "Dispatch", "quantity": 1.0, "unit_label": "ea", "unit_rate": 95.0, "taxable": False},
+            {"title": "On-Site Technician Labor", "category": "Services", "quantity": 2.5, "unit_label": "hrs", "unit_rate": 140.0, "taxable": False},
+            {"title": "Hardware & Cabling Parts (x1.20)", "category": "Materials", "quantity": 1.0, "unit_label": "lot", "unit_rate": 75.0, "taxable": True},
+        ]
+    elif ent == "Defiant Fungi":
+        seed = [
+            {"title": "Lab & Cultivation Prep", "category": "Cultivation", "quantity": 1.5, "unit_label": "hrs", "unit_rate": 40.0, "taxable": False},
+            {"title": "Substrate & Spawn Batch (x2.50)", "category": "Materials", "quantity": 1.0, "unit_label": "kit", "unit_rate": 120.0, "taxable": True},
+        ]
+    else:
+        seed = [
+            {"title": "Telemetry Rig Pipeline Architecture", "category": "Engineering", "quantity": 24.0, "unit_label": "hrs", "unit_rate": 150.0, "taxable": True},
+            {"title": "Edge Sensor Harness & Enclosure BOM", "category": "Materials", "quantity": 1.0, "unit_label": "lot", "unit_rate": 840.0, "taxable": True},
+            {"title": "On-Site Commissioning & QA Sign-Off", "category": "Services", "quantity": 4.0, "unit_label": "hrs", "unit_rate": 90.0, "taxable": False},
+        ]
+    return [normalize_line_item(it, idx) for idx, it in enumerate(seed)]
+
+
+def compute_quote_totals(
+    line_items: List[Dict[str, Any]],
+    pricing_tier: str = "PARTNER_25",
+    overhead_floor_usd: float = 0.0,
+    tax_rate_pct: float = 0.0,
+    tax_exempt: bool = False,
+    deposit_type: str = "percent",
+    deposit_value: float = 0.0,
+    fallback_full_usd: float = 0.0,
+    issue_date: str = "",
+    payment_terms: str = "Net 15",
+    custom_due_date: str = "",
+) -> Dict[str, Any]:
+    """Deterministically compute subtotal, tier credit, tax, net total, deposit, and balance."""
+    if line_items:
+        subtotal = round(sum(round(max(0.0, float(it.get("quantity", 0.0))) * max(0.0, float(it.get("unit_rate", 0.0))), 2) for it in line_items), 2)
+        raw_taxable = round(
+            sum(
+                round(max(0.0, float(it.get("quantity", 0.0))) * max(0.0, float(it.get("unit_rate", 0.0))), 2)
+                for it in line_items
+                if bool(it.get("taxable", True))
+            ),
+            2,
+        )
+    else:
+        subtotal = round(max(0.0, float(fallback_full_usd or 0.0)), 2)
+        raw_taxable = subtotal
+
+    tier = str(pricing_tier or "PARTNER_25").strip().upper()
+    floor = max(0.0, float(overhead_floor_usd or 0.0))
+    if tier in ("FULL", "FULL_VALUE"):
+        discounted_subtotal = subtotal
+    elif tier in ("FF", "FF_50"):
+        discounted_subtotal = round(subtotal * 0.50, 2)
+    elif tier in ("OVERHEAD", "OVERHEAD_FLOOR"):
+        discounted_subtotal = round(min(subtotal, floor) if subtotal > 0 else 0.0, 2)
+    elif tier == "PILOT_ZERO":
+        discounted_subtotal = 0.0
+    else:
+        discounted_subtotal = round(subtotal * 0.75, 2)
+
+    tier_credit = max(0.0, round(subtotal - discounted_subtotal, 2))
+    effective_tax_rate = 0.0 if tax_exempt else round(max(0.0, min(100.0, float(tax_rate_pct or 0.0))), 4)
+
+    if tier == "PILOT_ZERO" or subtotal <= 0.0 or discounted_subtotal <= 0.0:
+        taxable_amount = 0.0
+        tax_amount = 0.0
+        net_total = 0.0
+        deposit_due = 0.0
+        balance_due = 0.0
+    else:
+        discount_ratio = discounted_subtotal / subtotal
+        taxable_amount = round(raw_taxable * discount_ratio, 2)
+        tax_amount = round(taxable_amount * (effective_tax_rate / 100.0), 2)
+        net_total = round(discounted_subtotal + tax_amount, 2)
+        dep_type = str(deposit_type or "percent").strip().lower()
+        dep_val = max(0.0, float(deposit_value or 0.0))
+        if dep_type == "flat":
+            deposit_due = round(min(net_total, dep_val), 2)
+        else:
+            deposit_due = round(net_total * (min(100.0, dep_val) / 100.0), 2)
+        balance_due = round(max(0.0, net_total - deposit_due), 2)
+
+    due_date = calculate_due_date(issue_date, payment_terms, custom_due_date)
+    return {
+        "subtotal": subtotal,
+        "tier_credit": tier_credit,
+        "discounted_subtotal": discounted_subtotal,
+        "taxable_amount": taxable_amount,
+        "effective_tax_rate_pct": effective_tax_rate,
+        "tax_amount": tax_amount,
+        "net_total": net_total,
+        "deposit_due": deposit_due,
+        "balance_due": balance_due,
+        "line_item_count": len(line_items),
+        "due_date": due_date,
+    }
+
 DEFAULT_TRIAGE = [
     ("TRIAGE-P1-001", "P1", "Lock 03-M1 webhook retry idempotency on server726", "Prevents duplicate quote-brake triggers on n8n replay", "HARDENED"),
     ("TRIAGE-P2-001", "P2", "Cache Typst 0.15.1 font-subsetting in Colab worker", "Cuts 02c compile latency from 1.42s to ~0.65s", "HARDENED"),
@@ -110,8 +323,35 @@ def init_db() -> None:
                     nickname TEXT NOT NULL DEFAULT '',
                     intake_summary TEXT NOT NULL DEFAULT '',
                     discovery_json TEXT NOT NULL DEFAULT '',
+                    tax_rate_pct REAL NOT NULL DEFAULT 0.0,
+                    tax_exempt INTEGER NOT NULL DEFAULT 0,
+                    deposit_type TEXT NOT NULL DEFAULT 'percent',
+                    deposit_value REAL NOT NULL DEFAULT 0.0,
+                    payment_terms TEXT NOT NULL DEFAULT 'Net 15',
+                    issue_date TEXT NOT NULL DEFAULT '',
+                    due_date TEXT NOT NULL DEFAULT '',
+                    client_name TEXT NOT NULL DEFAULT '',
+                    client_company TEXT NOT NULL DEFAULT '',
+                    client_email TEXT NOT NULL DEFAULT '',
+                    client_address TEXT NOT NULL DEFAULT '',
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS quote_line_items (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    matter_id TEXT NOT NULL,
+                    sort_order INTEGER NOT NULL DEFAULT 0,
+                    title TEXT NOT NULL,
+                    category TEXT NOT NULL DEFAULT 'Services',
+                    quantity REAL NOT NULL DEFAULT 1.0,
+                    unit_label TEXT NOT NULL DEFAULT 'hrs',
+                    unit_rate REAL NOT NULL DEFAULT 0.0,
+                    taxable INTEGER NOT NULL DEFAULT 1,
+                    line_total REAL NOT NULL DEFAULT 0.0,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    FOREIGN KEY (matter_id) REFERENCES matters(matter_id) ON DELETE CASCADE
                 );
 
                 CREATE TABLE IF NOT EXISTS stage_gates (
@@ -155,6 +395,7 @@ def init_db() -> None:
                 CREATE INDEX IF NOT EXISTS idx_triage_items_matter_id ON triage_items(matter_id);
                 CREATE INDEX IF NOT EXISTS idx_matters_updated_at ON matters(updated_at DESC);
                 CREATE INDEX IF NOT EXISTS idx_webhook_idempotency_matter_id ON webhook_idempotency(matter_id);
+                CREATE INDEX IF NOT EXISTS idx_quote_line_items_matter_sort ON quote_line_items(matter_id, sort_order, id);
                 """
             )
             cols = {r["name"] for r in conn.execute("PRAGMA table_info(matters)").fetchall()}
@@ -170,6 +411,21 @@ def init_db() -> None:
                 conn.execute("ALTER TABLE matters ADD COLUMN quote_breakdown TEXT NOT NULL DEFAULT ''")
             if "discovery_json" not in cols:
                 conn.execute("ALTER TABLE matters ADD COLUMN discovery_json TEXT NOT NULL DEFAULT ''")
+            for col_name, col_ddl in (
+                ("tax_rate_pct", "REAL NOT NULL DEFAULT 0.0"),
+                ("tax_exempt", "INTEGER NOT NULL DEFAULT 0"),
+                ("deposit_type", "TEXT NOT NULL DEFAULT 'percent'"),
+                ("deposit_value", "REAL NOT NULL DEFAULT 0.0"),
+                ("payment_terms", "TEXT NOT NULL DEFAULT 'Net 15'"),
+                ("issue_date", "TEXT NOT NULL DEFAULT ''"),
+                ("due_date", "TEXT NOT NULL DEFAULT ''"),
+                ("client_name", "TEXT NOT NULL DEFAULT ''"),
+                ("client_company", "TEXT NOT NULL DEFAULT ''"),
+                ("client_email", "TEXT NOT NULL DEFAULT ''"),
+                ("client_address", "TEXT NOT NULL DEFAULT ''"),
+            ):
+                if col_name not in cols:
+                    conn.execute(f"ALTER TABLE matters ADD COLUMN {col_name} {col_ddl}")
             conn.execute(
                 "UPDATE matters SET nickname = '726 Telemetry Rig' WHERE matter_id = 'MAT-20261216-001' AND (nickname IS NULL OR nickname = '')"
             )
@@ -351,6 +607,326 @@ def record_hard_failure(matter_id: str, reason: str) -> Dict[str, Any]:
     return state
 
 
+def _read_line_items(conn: sqlite3.Connection, matter_id: str) -> List[Dict[str, Any]]:
+    rows = conn.execute(
+        """
+        SELECT id, matter_id, sort_order, title, category, quantity, unit_label, unit_rate, taxable, line_total, created_at, updated_at
+        FROM quote_line_items
+        WHERE matter_id = ?
+        ORDER BY sort_order ASC, id ASC
+        """,
+        (matter_id,),
+    ).fetchall()
+    return [
+        {
+            "id": r["id"],
+            "matter_id": r["matter_id"],
+            "sort_order": r["sort_order"],
+            "title": r["title"],
+            "category": r["category"],
+            "quantity": float(r["quantity"]),
+            "unit_label": r["unit_label"],
+            "unit_rate": float(r["unit_rate"]),
+            "taxable": bool(r["taxable"]),
+            "line_total": float(r["line_total"]),
+            "created_at": r["created_at"],
+            "updated_at": r["updated_at"],
+        }
+        for r in rows
+    ]
+
+
+def _replace_line_items_conn(
+    conn: sqlite3.Connection,
+    matter_id: str,
+    items: List[Dict[str, Any]],
+    now: str,
+) -> List[Dict[str, Any]]:
+    conn.execute("DELETE FROM quote_line_items WHERE matter_id = ?", (matter_id,))
+    for idx, raw in enumerate(items):
+        if not isinstance(raw, dict):
+            continue
+        norm = normalize_line_item(raw, sort_order=idx)
+        conn.execute(
+            """
+            INSERT INTO quote_line_items (
+                matter_id, sort_order, title, category, quantity, unit_label,
+                unit_rate, taxable, line_total, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                matter_id,
+                idx,
+                norm["title"],
+                norm["category"],
+                norm["quantity"],
+                norm["unit_label"],
+                norm["unit_rate"],
+                1 if norm["taxable"] else 0,
+                norm["line_total"],
+                now,
+                now,
+            ),
+        )
+    return _read_line_items(conn, matter_id)
+
+
+def list_quote_line_items(matter_id: str) -> List[Dict[str, Any]]:
+    _ensure_initialized()
+    with get_conn() as conn:
+        return _read_line_items(conn, matter_id)
+
+
+def replace_quote_line_items(matter_id: str, items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    _ensure_initialized()
+    now = utc_now()
+    with get_conn() as conn:
+        return _replace_line_items_conn(conn, matter_id, items, now)
+
+
+def add_quote_line_item(matter_id: str, item: Dict[str, Any]) -> Dict[str, Any]:
+    _ensure_initialized()
+    now = utc_now()
+    with get_conn() as conn:
+        max_row = conn.execute(
+            "SELECT COALESCE(MAX(sort_order), -1) AS m FROM quote_line_items WHERE matter_id = ?",
+            (matter_id,),
+        ).fetchone()
+        next_sort = int(max_row["m"]) + 1 if max_row else 0
+        norm = normalize_line_item(item, sort_order=next_sort)
+        cur = conn.execute(
+            """
+            INSERT INTO quote_line_items (
+                matter_id, sort_order, title, category, quantity, unit_label,
+                unit_rate, taxable, line_total, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                matter_id,
+                norm["sort_order"],
+                norm["title"],
+                norm["category"],
+                norm["quantity"],
+                norm["unit_label"],
+                norm["unit_rate"],
+                1 if norm["taxable"] else 0,
+                norm["line_total"],
+                now,
+                now,
+            ),
+        )
+        new_id = cur.lastrowid
+        row = conn.execute("SELECT * FROM quote_line_items WHERE id = ?", (new_id,)).fetchone()
+        return {
+            "id": row["id"],
+            "matter_id": row["matter_id"],
+            "sort_order": row["sort_order"],
+            "title": row["title"],
+            "category": row["category"],
+            "quantity": float(row["quantity"]),
+            "unit_label": row["unit_label"],
+            "unit_rate": float(row["unit_rate"]),
+            "taxable": bool(row["taxable"]),
+            "line_total": float(row["line_total"]),
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+
+
+def update_quote_line_item(matter_id: str, item_id: int, patch: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    _ensure_initialized()
+    now = utc_now()
+    with get_conn() as conn:
+        cur_row = conn.execute(
+            "SELECT * FROM quote_line_items WHERE id = ? AND matter_id = ?",
+            (int(item_id), matter_id),
+        ).fetchone()
+        if not cur_row:
+            return None
+        merged = {
+            "sort_order": patch.get("sort_order", cur_row["sort_order"]),
+            "title": patch.get("title", cur_row["title"]),
+            "category": patch.get("category", cur_row["category"]),
+            "quantity": patch.get("quantity", cur_row["quantity"]),
+            "unit_label": patch.get("unit_label", cur_row["unit_label"]),
+            "unit_rate": patch.get("unit_rate", cur_row["unit_rate"]),
+            "taxable": patch.get("taxable", bool(cur_row["taxable"])),
+        }
+        norm = normalize_line_item(merged, sort_order=int(merged["sort_order"]))
+        conn.execute(
+            """
+            UPDATE quote_line_items
+            SET sort_order = ?, title = ?, category = ?, quantity = ?, unit_label = ?,
+                unit_rate = ?, taxable = ?, line_total = ?, updated_at = ?
+            WHERE id = ? AND matter_id = ?
+            """,
+            (
+                norm["sort_order"],
+                norm["title"],
+                norm["category"],
+                norm["quantity"],
+                norm["unit_label"],
+                norm["unit_rate"],
+                1 if norm["taxable"] else 0,
+                norm["line_total"],
+                now,
+                int(item_id),
+                matter_id,
+            ),
+        )
+        row = conn.execute("SELECT * FROM quote_line_items WHERE id = ?", (int(item_id),)).fetchone()
+        return {
+            "id": row["id"],
+            "matter_id": row["matter_id"],
+            "sort_order": row["sort_order"],
+            "title": row["title"],
+            "category": row["category"],
+            "quantity": float(row["quantity"]),
+            "unit_label": row["unit_label"],
+            "unit_rate": float(row["unit_rate"]),
+            "taxable": bool(row["taxable"]),
+            "line_total": float(row["line_total"]),
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+
+
+def delete_quote_line_item(matter_id: str, item_id: int) -> bool:
+    _ensure_initialized()
+    with get_conn() as conn:
+        cur = conn.execute(
+            "DELETE FROM quote_line_items WHERE id = ? AND matter_id = ?",
+            (int(item_id), matter_id),
+        )
+        return cur.rowcount > 0
+
+
+def reorder_quote_line_items(matter_id: str, ordered_ids: List[int]) -> List[Dict[str, Any]]:
+    _ensure_initialized()
+    now = utc_now()
+    with get_conn() as conn:
+        for idx, raw_id in enumerate(ordered_ids):
+            conn.execute(
+                "UPDATE quote_line_items SET sort_order = ?, updated_at = ? WHERE id = ? AND matter_id = ?",
+                (idx, now, int(raw_id), matter_id),
+            )
+        return _read_line_items(conn, matter_id)
+
+
+def save_quote_bundle(matter_id: Optional[str], body: Dict[str, Any]) -> Dict[str, Any]:
+    """Atomically persist line items, commercial terms, Bill-To fields, and recomputed totals."""
+    _ensure_initialized()
+    now = utc_now()
+    with get_conn() as conn:
+        if matter_id:
+            m = conn.execute("SELECT * FROM matters WHERE matter_id = ?", (matter_id,)).fetchone()
+        else:
+            m = conn.execute("SELECT * FROM matters ORDER BY updated_at DESC LIMIT 1").fetchone()
+        if not m:
+            raise LookupError("matter_not_found")
+        mid = m["matter_id"]
+
+        if isinstance(body.get("line_items"), list):
+            items = _replace_line_items_conn(conn, mid, body["line_items"], now)
+        elif isinstance(body.get("quote_line_items"), list):
+            items = _replace_line_items_conn(conn, mid, body["quote_line_items"], now)
+        else:
+            items = _read_line_items(conn, mid)
+
+        tier = str(body.get("pricing_tier") or m["pricing_tier"] or "PARTNER_25").strip()
+        overhead_floor = (
+            float(body["overhead_floor_usd"])
+            if body.get("overhead_floor_usd") is not None
+            else float(m["overhead_floor_usd"] or 0.0)
+        )
+        tax_rate_pct = (
+            round(max(0.0, min(100.0, float(body["tax_rate_pct"] or 0.0))), 4)
+            if "tax_rate_pct" in body
+            else float(m["tax_rate_pct"] or 0.0)
+        )
+        tax_exempt = bool(body["tax_exempt"]) if "tax_exempt" in body else bool(m["tax_exempt"])
+        dep_type_raw = str(body.get("deposit_type") or m["deposit_type"] or "percent").strip().lower()
+        deposit_type = dep_type_raw if dep_type_raw in VALID_DEPOSIT_TYPES else "percent"
+        deposit_value = (
+            round(max(0.0, float(body["deposit_value"] or 0.0)), 2)
+            if "deposit_value" in body
+            else float(m["deposit_value"] or 0.0)
+        )
+        terms_raw = str(body.get("payment_terms") or m["payment_terms"] or "Net 15").strip()
+        payment_terms = terms_raw if terms_raw in VALID_PAYMENT_TERMS else "Net 15"
+        issue_date = str(
+            body["issue_date"] if "issue_date" in body else (m["issue_date"] or (m["created_at"][:10] if m["created_at"] else now[:10]))
+        ).strip()[:10] or now[:10]
+        raw_due = str(body["due_date"] if "due_date" in body else (m["due_date"] or "")).strip()[:10]
+        due_date = calculate_due_date(issue_date, payment_terms, raw_due)
+
+        client_name = str(body["client_name"] if "client_name" in body else (m["client_name"] or "")).strip()[:160]
+        client_company = str(body["client_company"] if "client_company" in body else (m["client_company"] or "")).strip()[:160]
+        client_email = str(body["client_email"] if "client_email" in body else (m["client_email"] or "")).strip()[:160]
+        client_address = str(body["client_address"] if "client_address" in body else (m["client_address"] or "")).strip()[:320]
+
+        fallback_full = float(body["full_value_usd"]) if body.get("full_value_usd") is not None else float(m["full_value_usd"] or 0.0)
+        totals = compute_quote_totals(
+            line_items=items,
+            pricing_tier=tier,
+            overhead_floor_usd=overhead_floor,
+            tax_rate_pct=tax_rate_pct,
+            tax_exempt=tax_exempt,
+            deposit_type=deposit_type,
+            deposit_value=deposit_value,
+            fallback_full_usd=fallback_full,
+            issue_date=issue_date,
+            payment_terms=payment_terms,
+            custom_due_date=due_date,
+        )
+
+        full_val = totals["subtotal"] if items else fallback_full
+        if overhead_floor > full_val and full_val > 0:
+            overhead_floor = round(min(overhead_floor, full_val), 2)
+
+        conn.execute(
+            """
+            UPDATE matters
+            SET pricing_tier = ?, full_value_usd = ?, overhead_floor_usd = ?, quote_usd = ?,
+                tax_rate_pct = ?, tax_exempt = ?, deposit_type = ?, deposit_value = ?,
+                payment_terms = ?, issue_date = ?, due_date = ?,
+                client_name = ?, client_company = ?, client_email = ?, client_address = ?,
+                updated_at = ?
+            WHERE matter_id = ?
+            """,
+            (
+                tier,
+                full_val,
+                overhead_floor,
+                totals["net_total"],
+                tax_rate_pct,
+                1 if tax_exempt else 0,
+                deposit_type,
+                deposit_value,
+                payment_terms,
+                issue_date,
+                totals["due_date"],
+                client_name,
+                client_company,
+                client_email,
+                client_address,
+                now,
+                mid,
+            ),
+        )
+
+        event_msg = body.get("event")
+        if isinstance(event_msg, str) and event_msg.strip():
+            msg = event_msg.strip()[:240]
+            conn.execute(
+                "INSERT INTO events (matter_id, ts, actor, msg) VALUES (?, ?, 'operator', ?)",
+                (mid, now, msg),
+            )
+            append_event_jsonl(mid, now, "operator", msg)
+
+        return _read_state(conn, mid)
+
+
 def _read_state(conn: sqlite3.Connection, matter_id: Optional[str] = None) -> Dict[str, Any]:
     if matter_id:
         m = conn.execute("SELECT * FROM matters WHERE matter_id = ?", (matter_id,)).fetchone()
@@ -380,6 +956,29 @@ def _read_state(conn: sqlite3.Connection, matter_id: Optional[str] = None) -> Di
             "SELECT ts, actor, msg FROM events WHERE matter_id = ? ORDER BY id DESC LIMIT 25", (mid,)
         ).fetchall()
     ][::-1]
+    line_items = _read_line_items(conn, mid)
+
+    issue_date = m["issue_date"] or (m["created_at"][:10] if m["created_at"] else utc_now()[:10])
+    payment_terms = m["payment_terms"] or "Net 15"
+    due_date = m["due_date"] or calculate_due_date(issue_date, payment_terms)
+    tax_rate_pct = float(m["tax_rate_pct"] or 0.0)
+    tax_exempt = bool(m["tax_exempt"])
+    deposit_type = m["deposit_type"] or "percent"
+    deposit_value = float(m["deposit_value"] or 0.0)
+
+    quote_totals = compute_quote_totals(
+        line_items=line_items,
+        pricing_tier=m["pricing_tier"],
+        overhead_floor_usd=float(m["overhead_floor_usd"] or 0.0),
+        tax_rate_pct=tax_rate_pct,
+        tax_exempt=tax_exempt,
+        deposit_type=deposit_type,
+        deposit_value=deposit_value,
+        fallback_full_usd=float(m["full_value_usd"] or 0.0),
+        issue_date=issue_date,
+        payment_terms=payment_terms,
+        custom_due_date=due_date,
+    )
 
     return {
         "matter_id": mid,
@@ -396,6 +995,19 @@ def _read_state(conn: sqlite3.Connection, matter_id: Optional[str] = None) -> Di
         "overhead_floor_usd": m["overhead_floor_usd"],
         "quote_usd": m["quote_usd"],
         "quote_breakdown": m["quote_breakdown"] or "",
+        "quote_line_items": line_items,
+        "tax_rate_pct": tax_rate_pct,
+        "tax_exempt": tax_exempt,
+        "deposit_type": deposit_type,
+        "deposit_value": deposit_value,
+        "payment_terms": payment_terms,
+        "issue_date": issue_date,
+        "due_date": due_date,
+        "client_name": m["client_name"] or "",
+        "client_company": m["client_company"] or "",
+        "client_email": m["client_email"] or "",
+        "client_address": m["client_address"] or "",
+        "quote_totals": quote_totals,
         "webhookQueueCount": m["webhook_queue_count"],
         "idempotencyLocked": bool(m["idempotency_locked"]),
         "gates": gates,
@@ -465,6 +1077,17 @@ def update_state(body: Dict[str, Any]) -> Dict[str, Any]:
             "overhead_floor_usd": ("overhead_floor_usd", float),
             "quote_usd": ("quote_usd", float),
             "quote_breakdown": ("quote_breakdown", lambda v: json.dumps(v) if isinstance(v, dict) else str(v)),
+            "tax_rate_pct": ("tax_rate_pct", lambda v: round(max(0.0, min(100.0, float(v or 0.0))), 4)),
+            "tax_exempt": ("tax_exempt", lambda v: 1 if v else 0),
+            "deposit_type": ("deposit_type", lambda v: str(v or "percent").strip().lower() if str(v or "percent").strip().lower() in VALID_DEPOSIT_TYPES else "percent"),
+            "deposit_value": ("deposit_value", lambda v: round(max(0.0, float(v or 0.0)), 2)),
+            "payment_terms": ("payment_terms", lambda v: str(v or "Net 15").strip() if str(v or "Net 15").strip() in VALID_PAYMENT_TERMS else "Net 15"),
+            "issue_date": ("issue_date", lambda v: str(v or "").strip()[:10]),
+            "due_date": ("due_date", lambda v: str(v or "").strip()[:10]),
+            "client_name": ("client_name", lambda v: str(v or "").strip()[:160]),
+            "client_company": ("client_company", lambda v: str(v or "").strip()[:160]),
+            "client_email": ("client_email", lambda v: str(v or "").strip()[:160]),
+            "client_address": ("client_address", lambda v: str(v or "").strip()[:320]),
         }
         for key, (col, cast) in mapping.items():
             if key in body:
@@ -474,6 +1097,9 @@ def update_state(body: Dict[str, Any]) -> Dict[str, Any]:
         params.append(now)
         params.append(mid)
         conn.execute(f"UPDATE matters SET {', '.join(updates)} WHERE matter_id = ?", params)
+
+        if isinstance(body.get("quote_line_items"), list):
+            _replace_line_items_conn(conn, mid, body["quote_line_items"], now)
 
         if isinstance(body.get("gates"), dict):
             for stage_code, verdict in body["gates"].items():
