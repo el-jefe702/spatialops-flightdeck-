@@ -58,6 +58,13 @@ _DEFAULT_DATA_DIR = DATA_DIR
 DB_PATH = os.environ.get("FLIGHTDECK_DB_PATH", os.path.join(DATA_DIR, "flightdeck.db"))
 LEDGER_PATH = os.path.join(DATA_DIR, "rsi_ledger.json")
 STATE_PATH = os.path.join(DATA_DIR, "pipeline_state.json")
+FLIGHTDECK_JS_MODULES: Tuple[str, ...] = (
+    "flightdeck-core.js",
+    "flightdeck-shell.js",
+    "flightdeck-stages.js",
+    "flightdeck-stage02.js",
+    "flightdeck-actions.js",
+)
 
 _SUMMARY_CACHE_LOCK = threading.Lock()
 _SUMMARY_CACHE: Dict[str, Any] = {
@@ -150,7 +157,7 @@ def compute_manifest_digest() -> str:
         with open(p, "rb") as f:
             h.update(f.read())
     assets_dir = os.path.join(DASHBOARD_DIR, "assets")
-    for fname in ("flightdeck-nav.js", "flightdeck-core.js", "flightdeck-shell.js", "flightdeck-stages.js", "flightdeck-stage02.js", "flightdeck-actions.js"):
+    for fname in FLIGHTDECK_JS_MODULES:
         nav_js = os.path.join(assets_dir, fname)
         if os.path.exists(nav_js):
             with open(nav_js, "rb") as f:
@@ -338,7 +345,7 @@ def evaluate_fitness() -> Dict[str, Any]:
         ids = re.findall(r'(?<=\s)id="([^"]+)"', html)
         if len(ids) != len(set(ids)):
             dup_id_pages += 1
-        if "/assets/flightdeck-nav.js" in html or "/assets/flightdeck-core.js" in html:
+        if "/assets/flightdeck-core.js" in html:
             nav_js_pages += 1
         if "/favicon.svg" in html:
             favicon_pages += 1
@@ -406,7 +413,7 @@ def evaluate_fitness() -> Dict[str, Any]:
     if nav_js_pages == len(pages):
         cont_pts += 8.0
     combined_nav_js = ""
-    for fname in ("flightdeck-nav.js", "flightdeck-core.js", "flightdeck-shell.js", "flightdeck-stages.js", "flightdeck-stage02.js", "flightdeck-actions.js"):
+    for fname in FLIGHTDECK_JS_MODULES:
         p_js = os.path.join(DASHBOARD_DIR, "assets", fname)
         if os.path.exists(p_js):
             with open(p_js, "rb") as f:
@@ -461,7 +468,7 @@ def audit_inner_quality() -> Dict[str, Any]:
         os.path.join(PROJECT_DIR, "backend", "db.py"),
         os.path.join(PROJECT_DIR, "backend", "integrations.py"),
         *sorted(glob.glob(os.path.join(PROJECT_DIR, "backend", "routes_*.py"))),
-        *sorted(glob.glob(os.path.join(DASHBOARD_DIR, "assets", "flightdeck-*.js"))),
+        *(os.path.join(DASHBOARD_DIR, "assets", fname) for fname in FLIGHTDECK_JS_MODULES),
     ]
     targets: List[str] = []
     seen_targets = set()

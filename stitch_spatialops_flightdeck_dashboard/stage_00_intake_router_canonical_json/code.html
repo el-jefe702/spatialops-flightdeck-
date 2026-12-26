@@ -40,7 +40,7 @@
   <div class="min-h-[1024px] flex flex-col bg-surface schematic-grid relative" data-stitch-vh="min-h-[1024px]===min-h-screen">
 
     <!-- TOP COMMAND BAR (Shared Shell Verbatim) -->
-    <header class="sticky top-0 z-20 bg-surface-container border-b border-outline-variant px-2xl py-md flex flex-wrap items-center justify-between gap-lg">
+    <header class="sticky top-0 z-40 bg-surface-container border-b border-outline-variant px-2xl py-md flex flex-wrap items-center justify-between gap-lg">
       <div class="flex items-center gap-lg">
         <div class="flex items-center gap-sm pr-lg border-r border-outline-variant">
           <div class="w-8 h-8 rounded bg-primary-container border border-primary flex items-center justify-center">
@@ -97,7 +97,7 @@
     <div class="flex-1 flex relative">
 
       <!-- Dimmed Pipeline Rail Backdrop (no blur) -->
-      <div aria-hidden="true" class="flex-1 p-2xl opacity-35 pointer-events-none select-none flex flex-col gap-2xl">
+      <div aria-hidden="true" class="hidden lg:flex flex-1 p-2xl opacity-35 pointer-events-none select-none flex-col gap-2xl">
         <div class="flex items-center justify-between pb-md border-b border-outline-variant">
           <span class="font-headline text-headline-lg text-on-surface">Active Pipeline Rail</span>
           <span class="font-mono text-mono-sm text-on-surface-variant">STAGE 00 DRAWER OPEN</span>
@@ -134,29 +134,29 @@
       </div>
 
       <!-- RIGHT SLIDE-OVER INTAKE DRAWER -->
-      <main id="main-content" tabindex="-1" aria-label="Stage 00 Intake Drawer" class="w-full max-w-2xl bg-surface-container border-l-2 border-primary flex flex-col justify-between z-30">
+      <main id="main-content" tabindex="-1" aria-label="Stage 00 Intake Drawer" class="w-full lg:max-w-2xl bg-surface-container lg:border-l-2 lg:border-primary flex flex-col justify-between z-30 min-w-0">
 
-        <div class="flex flex-col">
+        <div class="flex flex-col min-w-0">
           <!-- Drawer Header -->
-          <div class="p-xl border-b border-outline-variant flex items-center justify-between gap-md">
-            <div class="flex items-center gap-md">
-              <span class="font-headline text-headline-lg text-primary px-sm py-xs rounded bg-primary-container border border-primary tabular-nums" data-design-text-token="headline-lg">00</span>
-              <div class="flex flex-col">
+          <div class="p-4 sm:p-xl border-b border-outline-variant flex items-center justify-between gap-md">
+            <div class="flex items-center gap-md min-w-0">
+              <span class="font-headline text-headline-lg text-primary px-sm py-xs rounded bg-primary-container border border-primary tabular-nums shrink-0" data-design-text-token="headline-lg">00</span>
+              <div class="flex flex-col min-w-0">
                 <h1 class="font-headline text-headline-lg text-on-surface" data-design-text-token="headline-lg">Intake Router Drawer</h1>
-                <span class="font-mono text-mono-sm text-tertiary" data-design-text-token="mono-sm">MAT-20261216-001 · SCHEMA VALIDATED</span>
+                <span class="font-mono text-mono-sm text-tertiary truncate" data-design-text-token="mono-sm">MAT-20261216-001 · SCHEMA VALIDATED</span>
               </div>
             </div>
 
-            <a href="/spatialops_flight_deck/code.html" aria-label="Close Intake Drawer" class="inline-flex items-center justify-center w-9 h-9 rounded bg-surface text-on-surface-variant border border-outline-variant hover:border-primary hover:text-primary transition-colors duration-state-change ease-state-change">
+            <a href="/spatialops_flight_deck/code.html" aria-label="Close Intake Drawer" class="inline-flex items-center justify-center w-9 h-9 rounded bg-surface text-on-surface-variant border border-outline-variant hover:border-primary hover:text-primary transition-colors duration-state-change ease-state-change shrink-0">
               <span class="material-symbols-outlined text-title-md" aria-hidden="true">close</span>
             </a>
           </div>
 
           <!-- Trigger Source Switcher -->
-          <div class="px-xl pt-lg pb-md border-b border-outline-variant flex flex-col gap-sm">
-            <div class="flex items-center justify-between gap-sm">
-              <span class="font-label text-label-sm text-on-surface-variant" data-design-text-token="label-sm">TRIGGER SOURCE</span>
-              <span id="drawer-source-endpoint" class="font-mono text-mono-sm text-tertiary" data-design-text-token="mono-sm">n8n.server726.local/webhook/intake</span>
+          <div class="px-4 sm:px-xl pt-lg pb-md border-b border-outline-variant flex flex-col gap-sm">
+            <div class="flex flex-wrap items-center justify-between gap-sm">
+              <span class="font-label text-label-sm text-on-surface-variant shrink-0" data-design-text-token="label-sm">TRIGGER SOURCE</span>
+              <span id="drawer-source-endpoint" class="font-mono text-mono-sm text-tertiary truncate max-w-full" data-design-text-token="mono-sm">n8n.server726.local/webhook/intake</span>
             </div>
             <div class="flex flex-wrap items-center gap-xs">
               <button type="button" data-source="Webhook" aria-pressed="true" class="intake-source-btn inline-flex items-center gap-xs px-md py-xs rounded bg-primary-container text-on-primary-container border border-primary font-mono text-mono-sm transition-colors duration-state-change ease-state-change">
@@ -183,22 +183,22 @@
           </div>
 
           <!-- Drawer Tabs -->
-          <div class="px-xl pt-md flex flex-col gap-lg">
-            <div role="tablist" aria-label="Intake Drawer Sections" class="flex items-center border-b border-outline-variant gap-xs">
-              <button type="button" role="tab" data-tab="canonical" aria-selected="true" class="intake-tab px-md py-sm border-b-2 border-primary text-primary font-label text-label-lg transition-colors duration-state-change ease-state-change">
+          <div class="px-4 sm:px-xl pt-md flex flex-col gap-lg min-w-0">
+            <div role="tablist" aria-label="Intake Drawer Sections" class="flex items-center border-b border-outline-variant gap-xs overflow-x-auto no-scrollbar">
+              <button type="button" role="tab" data-tab="canonical" aria-selected="true" class="intake-tab px-sm sm:px-md py-sm border-b-2 border-primary text-primary font-label text-label-lg whitespace-nowrap shrink-0 transition-colors duration-state-change ease-state-change">
                 <span data-design-text-token="label-lg">Canonical JSON</span>
               </button>
-              <button type="button" role="tab" data-tab="constants" aria-selected="false" class="intake-tab px-md py-sm border-b-2 border-transparent text-on-surface-variant hover:text-on-surface font-label text-label-lg transition-colors duration-state-change ease-state-change">
+              <button type="button" role="tab" data-tab="constants" aria-selected="false" class="intake-tab px-sm sm:px-md py-sm border-b-2 border-transparent text-on-surface-variant hover:text-on-surface font-label text-label-lg whitespace-nowrap shrink-0 transition-colors duration-state-change ease-state-change">
                 <span data-design-text-token="label-lg">Standing Constants (4)</span>
               </button>
-              <button type="button" role="tab" data-tab="raw" aria-selected="false" class="intake-tab px-md py-sm border-b-2 border-transparent text-on-surface-variant hover:text-on-surface font-label text-label-lg transition-colors duration-state-change ease-state-change">
+              <button type="button" role="tab" data-tab="raw" aria-selected="false" class="intake-tab px-sm sm:px-md py-sm border-b-2 border-transparent text-on-surface-variant hover:text-on-surface font-label text-label-lg whitespace-nowrap shrink-0 transition-colors duration-state-change ease-state-change">
                 <span data-design-text-token="label-lg">Raw Payload</span>
               </button>
             </div>
 
             <!-- Panel: Canonical JSON -->
-            <div id="intake-panel-canonical" role="tabpanel" class="intake-panel flex flex-col gap-md pb-xl">
-              <div class="p-md rounded bg-secondary-container border border-secondary flex items-center justify-between gap-sm">
+            <div id="intake-panel-canonical" role="tabpanel" class="intake-panel flex flex-col gap-md pb-xl min-w-0">
+              <div class="p-md rounded bg-secondary-container border border-secondary flex flex-wrap items-center justify-between gap-sm">
                 <span class="font-mono text-mono-sm text-on-secondary-container">FIREWALL: [CLIENT-ISOLATED] · QDRANT 768-D BLOCKED</span>
                 <span class="font-mono text-mono-sm text-on-secondary-container">ENFORCED</span>
               </div>
@@ -260,7 +260,7 @@
         </div>
 
         <!-- Drawer Footer -->
-        <footer class="p-xl border-t border-outline-variant bg-surface-container-low flex items-center justify-between gap-md">
+        <footer class="p-4 sm:p-xl border-t border-outline-variant bg-surface-container-low flex flex-wrap items-center justify-between gap-sm sm:gap-md">
           <button type="button" data-component-id="button-secondary" data-component-type="button" data-component-variant="secondary" class="inline-flex items-center justify-center gap-sm px-lg py-sm rounded bg-surface-container text-on-secondary-container border border-secondary font-label text-label-lg transition-colors duration-state-change ease-state-change hover:bg-secondary-container">
             <span data-design-text-token="label-lg">Quarantine / Hold Intake</span>
           </button>

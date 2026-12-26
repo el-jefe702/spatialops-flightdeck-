@@ -1,0 +1,526 @@
+#!/usr/bin/env python3
+"""
+SpatialOps FlightDeck — 6-Endpoint n8n Webhook Contract Smoke Test Suite
+
+Zero-dependency Python 3 stdlib smoke-test harness exercising 6 core live/staging
+n8n webhook endpoints using non-destructive dry-run and invalid-input contract probes:
+  1. /webhook/wf-00-intake
+  2. /webhook/wf-00b-fieldit-wo
+  3. /webhook/spatialops-flightdeck-intake
+  4. /webhook/flightdeck-doc-autodraft
+  5. /webhook/flightdeck-print-batch
+  6. /webhook/wf-02c-docs
+
+Environment variables (never commit tokens/secrets):
+  N8N_BASE_URL              Base n8n URL (default: https://n8n.defiantfungi.com)
+  N8N_WEBHOOK_AUTH_TOKEN    Header Auth value for protected webhooks (required)
+  N8N_WEBHOOK_AUTH_HEADER   Auth header name (default: Authorization)
+  CF_ACCESS_JWT             Optional Cf-Access-Jwt-Assertion header
+  CF_ACCESS_CLIENT_ID       Optional Cloudflare Access Service Token Client ID
+  CF_ACCESS_CLIENT_SECRET   Optional Cloudflare Access Service Token Client Secret
+  SMOKE_TIMEOUT_SEC         Per-request timeout in seconds (default: 20)
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sys
+import urllib.error
+import urllib.request
+from typing import Any, Dict, List, Optional, Tuple
+
+CANONICAL_MATTER_ID_RE = re.compile(r"^MAT-\d{8}-\d{3}$")
+
+
+def _resolve_base_url(cli_base_url: Optional[str] = None) -> str:
+    raw = (
+        cli_base_url
+        or os.environ.get("N8N_BASE_URL")
+        or os.environ.get("N8N_URL")
+        or "https://n8n.defiantfungi.com"
+    )
+    return raw.strip().rstrip("/")
+
+
+def _resolve_auth_token() -> str:
+    for env_key in (
+        "N8N_WEBHOOK_AUTH_TOKEN",
+        "N8N_HEADER_AUTH_VALUE",
+        "FLIGHTDECK_API_TOKEN",
+    ):
+        val = os.environ.get(env_key, "").strip()
+        if val:
+            return val
+    return ""
+
+
+def _resolve_auth_header_name() -> str:
+    return os.environ.get("N8N_WEBHOOK_AUTH_HEADER", "Authorization").strip() or "Authorization"
+
+
+def _build_cf_headers() -> Dict[str, str]:
+    headers: Dict[str, str] = {}
+    cf_jwt = os.environ.get("CF_ACCESS_JWT", "").strip()
+    if cf_jwt:
+        headers["Cf-Access-Jwt-Assertion"] = cf_jwt
+    cf_id = os.environ.get("CF_ACCESS_CLIENT_ID", "").strip()
+    cf_secret = os.environ.get("CF_ACCESS_CLIENT_SECRET", "").strip()
+    if cf_id and cf_secret:
+        headers["CF-Access-Client-Id"] = cf_id
+        headers["CF-Access-Client-Secret"] = cf_secret
+    return headers
+
+
+def send_probe(
+    base_url: str,
+    path: str,
+    *,
+    body_bytes: bytes,
+    content_type: str = "application/json",
+    auth_token: Optional[str] = None,
+    auth_header: str = "Authorization",
+    timeout: float = 20.0,
+) -> Tuple[int, str, Optional[Any]]:
+    """Send an HTTP POST probe and return (status_code, raw_text, parsed_json_or_none)."""
+    url = f"{base_url}{path}"
+    headers: Dict[str, str] = {
+        "Content-Type": content_type,
+        "Accept": "application/json",
+        "User-Agent": "SpatialOpsFlightDeck-N8nWebhookSmokeTest/1.0",
+    }
+    headers.update(_build_cf_headers())
+    if auth_token is not None:
+        headers[auth_header] = auth_token
+
+    req = urllib.request.Request(url, data=body_bytes, headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            status = resp.status
+    except urllib.error.HTTPError as exc:
+        status = exc.code
+        try:
+            raw = exc.read().decode("utf-8", errors="replace")
+        except Exception:
+            raw = str(exc)
+    except Exception as exc:
+        return 0, str(exc), None
+
+    parsed: Optional[Any] = None
+    if raw.strip():
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError:
+            parsed = None
+    return status, raw, parsed
+
+
+def _json_bytes(payload: Dict[str, Any]) -> bytes:
+    return json.dumps(payload).encode("utf-8")
+
+
+def _extract_dict(parsed: Any) -> Dict[str, Any]:
+    if isinstance(parsed, dict):
+        return parsed
+    if isinstance(parsed, list) and parsed and isinstance(parsed[0], dict):
+        return parsed[0]
+    return {}
+
+
+def run_smoke_suite(
+    base_url: str,
+    auth_token: str,
+    auth_header: str = "Authorization",
+    timeout: float = 20.0,
+) -> Tuple[int, int, List[str]]:
+    """Run all 6 endpoint contract checks. Returns (total_checks, passed_endpoints, failures)."""
+    failures: List[str] = []
+    total_checks = 0
+    passed_endpoints = 0
+
+    def record(ok: bool, label: str, detail: str = "") -> bool:
+        nonlocal total_checks
+        total_checks += 1
+        tag = "PASS" if ok else "FAIL"
+        suffix = f" ({detail})" if detail else ""
+        print(f"[{tag}] {label}{suffix}")
+        if not ok:
+            failures.append(f"{label}{suffix}")
+        return ok
+
+    # ------------------------------------------------------------------
+    # Endpoint 1: /webhook/wf-00-intake (WF_00_Intake_Router)
+    # ------------------------------------------------------------------
+    ep1_ok = True
+    path1 = "/webhook/wf-00-intake"
+    code, _, _ = send_probe(
+        base_url, path1, body_bytes=_json_bytes({"summary": "unauth probe"}), auth_token=None, timeout=timeout
+    )
+    ep1_ok &= record(
+        code in (401, 403),
+        f"1a. POST {path1} rejects unauthenticated request (401/403)",
+        f"status={code}",
+    )
+
+    code, raw, parsed = send_probe(
+        base_url,
+        path1,
+        body_bytes=_json_bytes({"matter_id": "INVALID-MAT-123", "summary": "invalid matter_id probe"}),
+        auth_token=auth_token,
+        auth_header=auth_header,
+        timeout=timeout,
+    )
+    ep1_ok &= record(
+        code == 400,
+        f"1b. POST {path1} rejects non-canonical matter_id with HTTP 400",
+        f"status={code}",
+    )
+
+    code, raw, parsed = send_probe(
+        base_url,
+        path1,
+        body_bytes=_json_bytes(
+            {
+                "matter_id": "MAT-20261225-001",
+                "client": "Acme Private Client",
+                "summary": "smoke test dry-run client isolation check",
+            }
+        ),
+        auth_token=auth_token,
+        auth_header=auth_header,
+        timeout=timeout,
+    )
+    data = _extract_dict(parsed)
+    ep1_ok &= record(
+        code == 200
+        and data.get("isolation") == "CLIENT_ISOLATED"
+        and data.get("allow_qdrant_768d") is False
+        and bool(CANONICAL_MATTER_ID_RE.fullmatch(str(data.get("matter_id", "")))),
+        f"1c. POST {path1} classifies body.client as CLIENT_ISOLATED and blocks Qdrant",
+        f"status={code}, isolation={data.get('isolation')}, allow_qdrant_768d={data.get('allow_qdrant_768d')}",
+    )
+    if ep1_ok:
+        passed_endpoints += 1
+
+    # ------------------------------------------------------------------
+    # Endpoint 2: /webhook/wf-00b-fieldit-wo (WF_00_Intake_Router FieldIT)
+    # ------------------------------------------------------------------
+    ep2_ok = True
+    path2 = "/webhook/wf-00b-fieldit-wo"
+    code, _, _ = send_probe(
+        base_url, path2, body_bytes=_json_bytes({"dispatch_date": "2026-12-26"}), auth_token=None, timeout=timeout
+    )
+    ep2_ok &= record(
+        code in (401, 403),
+        f"2a. POST {path2} rejects unauthenticated request (401/403)",
+        f"status={code}",
+    )
+
+    # 2026-12-26 is Saturday; omit avenue to verify default FieldIT + weekend gate
+    code, raw, parsed = send_probe(
+        base_url,
+        path2,
+        body_bytes=_json_bytes(
+            {
+                "matter_id": "MAT-20261225-002",
+                "dispatch_date": "2026-12-26",
+                "summary": "smoke test Saturday weekend gate probe",
+            }
+        ),
+        auth_token=auth_token,
+        auth_header=auth_header,
+        timeout=timeout,
+    )
+    data = _extract_dict(parsed)
+    ep2_ok &= record(
+        400 <= code < 500
+        and data.get("status") == "REJECTED_WEEKEND_DISPATCH"
+        and data.get("avenue") == "FieldIT",
+        f"2b. POST {path2} defaults avenue to FieldIT and blocks weekend dispatch with 4xx",
+        f"status={code}, body_status={data.get('status')}, avenue={data.get('avenue')}",
+    )
+
+    # 2026-12-28 is Monday; omit avenue to verify FieldIT default on weekday
+    code, raw, parsed = send_probe(
+        base_url,
+        path2,
+        body_bytes=_json_bytes(
+            {
+                "matter_id": "MAT-20261225-002",
+                "dispatch_date": "2026-12-28",
+                "summary": "smoke test Monday FieldIT probe",
+            }
+        ),
+        auth_token=auth_token,
+        auth_header=auth_header,
+        timeout=timeout,
+    )
+    data = _extract_dict(parsed)
+    ep2_ok &= record(
+        code == 200 and data.get("avenue") == "FieldIT",
+        f"2c. POST {path2} accepts weekday dispatch with canonical FieldIT avenue",
+        f"status={code}, avenue={data.get('avenue')}",
+    )
+    if ep2_ok:
+        passed_endpoints += 1
+
+    # ------------------------------------------------------------------
+    # Endpoint 3: /webhook/spatialops-flightdeck-intake
+    # ------------------------------------------------------------------
+    ep3_ok = True
+    path3 = "/webhook/spatialops-flightdeck-intake"
+    code, _, _ = send_probe(
+        base_url, path3, body_bytes=_json_bytes({"dry_run": True}), auth_token=None, timeout=timeout
+    )
+    ep3_ok &= record(
+        code in (401, 403),
+        f"3a. POST {path3} rejects unauthenticated request (401/403)",
+        f"status={code}",
+    )
+
+    code, raw, parsed = send_probe(
+        base_url,
+        path3,
+        body_bytes=_json_bytes({"matter_id": "BAD-MATTER-ID", "entity": "FieldIT", "dry_run": True}),
+        auth_token=auth_token,
+        auth_header=auth_header,
+        timeout=timeout,
+    )
+    ep3_ok &= record(
+        code == 400,
+        f"3b. POST {path3} rejects invalid matter_id with HTTP 400",
+        f"status={code}",
+    )
+
+    code, raw, parsed = send_probe(
+        base_url,
+        path3,
+        body_bytes=_json_bytes(
+            {
+                "matter_id": "MAT-20261225-003",
+                "entity": "FieldIT",
+                "client": "WhiteLabel Client Co",
+                "dry_run": True,
+                "title": "Smoke Test Dry Run",
+            }
+        ),
+        auth_token=auth_token,
+        auth_header=auth_header,
+        timeout=timeout,
+    )
+    data = _extract_dict(parsed)
+    ep3_ok &= record(
+        code == 200
+        and data.get("entity") == "FieldIT"
+        and data.get("isolation") == "CLIENT_ISOLATED"
+        and data.get("dry_run") is True,
+        f"3c. POST {path3} preserves FieldIT and classifies body.client as CLIENT_ISOLATED in dry_run",
+        f"status={code}, entity={data.get('entity')}, isolation={data.get('isolation')}, dry_run={data.get('dry_run')}",
+    )
+    if ep3_ok:
+        passed_endpoints += 1
+
+    # ------------------------------------------------------------------
+    # Endpoint 4: /webhook/flightdeck-doc-autodraft (1LbsHxu3AJD1pK66)
+    # ------------------------------------------------------------------
+    ep4_ok = True
+    path4 = "/webhook/flightdeck-doc-autodraft"
+    code, _, _ = send_probe(
+        base_url, path4, body_bytes=_json_bytes({"matter_id": "MAT-20261225-004"}), auth_token=None, timeout=timeout
+    )
+    ep4_ok &= record(
+        code in (401, 403),
+        f"4a. POST {path4} rejects unauthenticated request (401/403)",
+        f"status={code}",
+    )
+
+    code, raw, parsed = send_probe(
+        base_url,
+        path4,
+        body_bytes=_json_bytes({}),
+        auth_token=auth_token,
+        auth_header=auth_header,
+        timeout=timeout,
+    )
+    ep4_ok &= record(
+        code == 400,
+        f"4b. POST {path4} rejects missing matter_id with HTTP 400",
+        f"status={code}",
+    )
+
+    code, raw, parsed = send_probe(
+        base_url,
+        path4,
+        body_bytes=_json_bytes({"matter_id": "MAT-2026-BAD"}),
+        auth_token=auth_token,
+        auth_header=auth_header,
+        timeout=timeout,
+    )
+    ep4_ok &= record(
+        code == 400,
+        f"4c. POST {path4} rejects non-canonical matter_id with HTTP 400",
+        f"status={code}",
+    )
+    if ep4_ok:
+        passed_endpoints += 1
+
+    # ------------------------------------------------------------------
+    # Endpoint 5: /webhook/flightdeck-print-batch (3wZGtTFQILW268ME)
+    # ------------------------------------------------------------------
+    ep5_ok = True
+    path5 = "/webhook/flightdeck-print-batch"
+    code, _, _ = send_probe(
+        base_url, path5, body_bytes=_json_bytes({"matter_id": "MAT-20261225-005"}), auth_token=None, timeout=timeout
+    )
+    ep5_ok &= record(
+        code in (401, 403),
+        f"5a. POST {path5} rejects unauthenticated request (401/403)",
+        f"status={code}",
+    )
+
+    # Probe malformed JSON string inside payload so Encode Payload B's try/catch is exercised
+    code, raw, parsed = send_probe(
+        base_url,
+        path5,
+        body_bytes=_json_bytes({"payload": "{not-valid-json"}),
+        auth_token=auth_token,
+        auth_header=auth_header,
+        timeout=timeout,
+    )
+    ep5_ok &= record(
+        code == 400,
+        f"5b. POST {path5} rejects malformed JSON payload with HTTP 400 (not 200 or 500)",
+        f"status={code}",
+    )
+
+    code, raw, parsed = send_probe(
+        base_url,
+        path5,
+        body_bytes=_json_bytes({"matter_id": "INVALID-PRINT-ID"}),
+        auth_token=auth_token,
+        auth_header=auth_header,
+        timeout=timeout,
+    )
+    ep5_ok &= record(
+        code == 400,
+        f"5c. POST {path5} rejects invalid matter_id with HTTP 400",
+        f"status={code}",
+    )
+    if ep5_ok:
+        passed_endpoints += 1
+
+    # ------------------------------------------------------------------
+    # Endpoint 6: /webhook/wf-02c-docs (ay9WOz67AWetyzOh)
+    # ------------------------------------------------------------------
+    ep6_ok = True
+    path6 = "/webhook/wf-02c-docs"
+    code, _, _ = send_probe(
+        base_url, path6, body_bytes=_json_bytes({"dry_run": True}), auth_token=None, timeout=timeout
+    )
+    ep6_ok &= record(
+        code in (401, 403),
+        f"6a. POST {path6} rejects unauthenticated request (401/403)",
+        f"status={code}",
+    )
+
+    code, raw, parsed = send_probe(
+        base_url,
+        path6,
+        body_bytes=_json_bytes({"matter_id": "NOT-A-MATTER", "dry_run": True}),
+        auth_token=auth_token,
+        auth_header=auth_header,
+        timeout=timeout,
+    )
+    ep6_ok &= record(
+        code == 400,
+        f"6b. POST {path6} rejects invalid matter_id with HTTP 400",
+        f"status={code}",
+    )
+
+    code, raw, parsed = send_probe(
+        base_url,
+        path6,
+        body_bytes=_json_bytes(
+            {
+                "matter_id": "MAT-20261225-006",
+                "dry_run": True,
+                "client": "Isolated Audit Client",
+            }
+        ),
+        auth_token=auth_token,
+        auth_header=auth_header,
+        timeout=timeout,
+    )
+    data = _extract_dict(parsed)
+    mcp_server = str((data.get("doc_engine") or {}).get("mcp_server") or "")
+    ep6_ok &= record(
+        code == 200
+        and data.get("dry_run") is True
+        and data.get("isolation") == "CLIENT_ISOLATED"
+        and data.get("qdrant_allowed") is False
+        and "0.0.0.0" not in mcp_server
+        and bool(mcp_server),
+        f"6c. POST {path6} dry-run enforces CLIENT_ISOLATED and uses routable mcp_server URL",
+        f"status={code}, dry_run={data.get('dry_run')}, isolation={data.get('isolation')}, mcp_server={mcp_server!r}",
+    )
+    if ep6_ok:
+        passed_endpoints += 1
+
+    return total_checks, passed_endpoints, failures
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="SpatialOps FlightDeck 6-endpoint n8n webhook contract smoke test."
+    )
+    parser.add_argument(
+        "--base-url",
+        default=None,
+        help="Override N8N_BASE_URL (default: env N8N_BASE_URL or https://n8n.defiantfungi.com)",
+    )
+    parser.add_argument(
+        "--timeout",
+        type=float,
+        default=float(os.environ.get("SMOKE_TIMEOUT_SEC", "20")),
+        help="Per-request HTTP timeout in seconds (default: 20)",
+    )
+    args = parser.parse_args(argv)
+
+    base_url = _resolve_base_url(args.base_url)
+    auth_token = _resolve_auth_token()
+    auth_header = _resolve_auth_header_name()
+
+    if not auth_token:
+        print(
+            "ERROR: Missing webhook auth token. Set N8N_WEBHOOK_AUTH_TOKEN "
+            "(or N8N_HEADER_AUTH_VALUE / FLIGHTDECK_API_TOKEN) in the environment.",
+            file=sys.stderr,
+        )
+        return 2
+
+    print(f"Running 6-endpoint n8n webhook contract smoke test against {base_url} ...")
+    total_checks, passed_endpoints, failures = run_smoke_suite(
+        base_url=base_url,
+        auth_token=auth_token,
+        auth_header=auth_header,
+        timeout=args.timeout,
+    )
+    print("-" * 64)
+    if failures:
+        print(
+            f"N8N WEBHOOK SMOKE TEST FAILED: {passed_endpoints}/6 endpoints passed "
+            f"({len(failures)}/{total_checks} checks failed)."
+        )
+        return 1
+
+    print(
+        f"N8N WEBHOOK SMOKE TEST PASSED: 6/6 endpoints passed "
+        f"(all {total_checks} contract checks succeeded against {base_url})."
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

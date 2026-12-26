@@ -586,3 +586,65 @@ def test_material_symbols_woff2_subsetted_and_font_display_swap() -> None:
         return
     ok, missing = sms.verify_ligatures_in_font(font_path, icons)
     assert ok, f"Subsetted Material Symbols WOFF2 missing ligatures: {missing}"
+
+
+def test_split_dashboard_modules_replace_flightdeck_nav_stub(tmp_path: Path) -> None:
+    import re
+    import subprocess
+    import smoke_test
+
+    expected_modules = (
+        "flightdeck-core.js",
+        "flightdeck-shell.js",
+        "flightdeck-stages.js",
+        "flightdeck-stage02.js",
+        "flightdeck-actions.js",
+    )
+
+    # 1. Dead stub file is deleted
+    assets_dir = REPO_ROOT / "stitch_spatialops_flightdeck_dashboard" / "assets"
+    assert not (assets_dir / "flightdeck-nav.js").exists()
+
+    # 2. audit_inner_quality reports metrics for all 5 active modules and omits flightdeck-nav.js
+    iq = rsi.audit_inner_quality()
+    audited_files = {entry["file"]: entry for entry in iq["files"]}
+    assert "stitch_spatialops_flightdeck_dashboard/assets/flightdeck-nav.js" not in audited_files
+    for mod in expected_modules:
+        rel = f"stitch_spatialops_flightdeck_dashboard/assets/{mod}"
+        assert rel in audited_files, f"audit_inner_quality missing {rel}"
+        assert audited_files[rel]["lines"] > 10
+
+    # 3. smoke_test.REQUIRED_ASSETS lists all 5 active modules and omits flightdeck-nav.js
+    assert "/assets/flightdeck-nav.js" not in smoke_test.REQUIRED_ASSETS
+    for mod in expected_modules:
+        assert f"/assets/{mod}" in smoke_test.REQUIRED_ASSETS
+
+    # 4. self_repair.sh HTML repair snippet strips stale flightdeck-nav.js, injects all 5 modules in order, and is idempotent
+    self_repair_text = (REPO_ROOT / "scripts" / "self_repair.sh").read_text(encoding="utf-8")
+    m = re.search(r"REPAIRED_HTML=\$\(DASHBOARD_DIR=\"\$\{DASHBOARD_DIR\}\" python3 - <<'PY'\n(.*?)\nPY\n\)", self_repair_text, re.DOTALL)
+    assert m is not None, "Could not locate HTML repair python block in scripts/self_repair.sh"
+    repair_script = m.group(1)
+
+    stage_dir = tmp_path / "spatialops_flight_deck"
+    stage_dir.mkdir()
+    sample_html = stage_dir / "code.html"
+    sample_html.write_text(
+        '<!doctype html><html><head><link rel="icon" type="image/svg+xml" href="/favicon.svg">'
+        '<link href="/assets/fonts/fonts.css?v=2" rel="stylesheet"></head><body>\n'
+        '  <script src="/assets/flightdeck-nav.js?v=2"></script>\n'
+        '</body></html>\n',
+        encoding="utf-8",
+    )
+
+    env = {"DASHBOARD_DIR": str(tmp_path)}
+    first_run = subprocess.run([sys.executable, "-c", repair_script], env=env, capture_output=True, text=True, check=True)
+    assert first_run.stdout.strip() == "1"
+
+    repaired = sample_html.read_text(encoding="utf-8")
+    assert "flightdeck-nav.js" not in repaired
+    positions = [repaired.index(f'<script src="/assets/{mod}?v=2"></script>') for mod in expected_modules]
+    assert positions == sorted(positions), "Split modules must preserve canonical load order"
+
+    second_run = subprocess.run([sys.executable, "-c", repair_script], env=env, capture_output=True, text=True, check=True)
+    assert second_run.stdout.strip() == "0"
+    assert sample_html.read_text(encoding="utf-8") == repaired

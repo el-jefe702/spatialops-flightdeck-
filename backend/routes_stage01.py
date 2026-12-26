@@ -157,7 +157,7 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
     if path == "/api/matters":
         raw_mid = body.get("matter_id")
         if raw_mid is None or (isinstance(raw_mid, str) and not raw_mid.strip()):
-            mid = f"MAT-{db.utc_now()[:10].replace('-', '')}-{len(db.list_matters()) + 1:03d}"
+            mid = f"MAT-{db.utc_now()[:10].replace('-', '')}-{len(db.list_matters(archived='all')) + 1:03d}"
         else:
             try:
                 mid = validate_matter_id(raw_mid)
