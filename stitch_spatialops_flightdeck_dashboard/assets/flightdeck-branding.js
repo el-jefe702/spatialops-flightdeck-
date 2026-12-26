@@ -114,6 +114,31 @@
     document.title = brandName + ' — ' + workspaceTitle;
     if (svgs.favicon) applyFavicon(svgs.favicon);
 
+    const topbarTitle = document.querySelector('[data-brand-slot="topbar-title"]');
+    if (topbarTitle) {
+      topbarTitle.textContent = (brandName + ' // ' + workspaceTitle).toUpperCase();
+    }
+
+    const topbarSubtitle = document.querySelector('[data-brand-slot="topbar-subtitle"]');
+    if (topbarSubtitle) {
+      topbarSubtitle.textContent = tagline;
+    }
+
+    const topbarEmblem = document.querySelector('[data-brand-slot="topbar-emblem"]');
+    if (topbarEmblem) {
+      const topSrc = assetUrls.mark || assetUrls.logo || svgToDataUri(svgs.emblem || '');
+      if (topSrc) {
+        topbarEmblem.textContent = '';
+        const topImg = document.createElement('img');
+        topImg.alt = brandName + ' emblem';
+        topImg.style.width = '24px';
+        topImg.style.height = '24px';
+        topImg.style.objectFit = 'contain';
+        topImg.src = topSrc;
+        topbarEmblem.appendChild(topImg);
+      }
+    }
+
     const hubEl = document.querySelector('[data-brand-slot="header-hub"]');
     if (hubEl) hubEl.textContent = workspaceTitle;
 
@@ -123,6 +148,31 @@
       if (kit.tokens && kit.tokens.accent_primary) {
         orgEl.style.color = kit.tokens.accent_primary;
       }
+    }
+
+    // Enforce white-label isolation in unified topbar entity switcher & pipeline rail readouts
+    document.querySelectorAll('nav[aria-label="Entity switcher"] button[data-entity]').forEach(function (btn) {
+      const val = btn.dataset.entity || '';
+      if (containsParentBrand(val)) {
+        btn.remove();
+      } else {
+        btn.setAttribute('aria-pressed', 'true');
+        const lbl = btn.querySelector('span');
+        if (lbl) lbl.textContent = brandName;
+      }
+    });
+
+    const activeEntityReadout = document.getElementById('active-entity-readout');
+    if (activeEntityReadout) {
+      activeEntityReadout.textContent = brandName;
+    }
+
+    const jsonPreview00 = document.getElementById('json-preview-00');
+    if (jsonPreview00 && jsonPreview00.textContent && PARENT_BRAND_RE.test(jsonPreview00.textContent)) {
+      jsonPreview00.textContent = jsonPreview00.textContent.replace(
+        new RegExp(PARENT_BRAND_RE.source, 'gi'),
+        brandName
+      );
     }
 
     const heroSection = document.querySelector('[data-brand-slot="hero-section"]');
@@ -205,12 +255,13 @@
       obStep1.textContent = 'Confirm your white-label dispatch workspace (' + brandName + ')';
     }
 
-    // Scrub parent-brand entity strings from dynamically populated matter cards & resume summary
+    // Scrub parent-brand entity strings from dynamically populated matter cards, pipeline rail, and shell-injected controls
     function scrubNodeText(rootEl) {
       if (!rootEl) return;
       const walker = document.createTreeWalker(rootEl, NodeFilter.SHOW_TEXT);
       let node;
       while ((node = walker.nextNode())) {
+        if (node.parentElement && node.parentElement.tagName === 'SCRIPT') continue;
         if (node.nodeValue && PARENT_BRAND_RE.test(node.nodeValue)) {
           node.nodeValue = node.nodeValue.replace(
             new RegExp(PARENT_BRAND_RE.source, 'gi'),
@@ -220,20 +271,54 @@
       }
     }
 
-    const resumeCard = document.getElementById('active-resume-card');
-    const mattersList = document.getElementById('recent-matters-list');
-    scrubNodeText(resumeCard);
-    scrubNodeText(mattersList);
-
-    if (typeof MutationObserver === 'function') {
-      [resumeCard, mattersList].forEach(function (target) {
-        if (!target || target.dataset.wlObserved) return;
-        target.dataset.wlObserved = 'true';
-        const obs = new MutationObserver(function () {
-          scrubNodeText(target);
+    function enforceDynamicWhiteLabelIsolation() {
+      const desiredWlLabel = brandName + ' (White-Label)';
+      const inspectorSelect = document.getElementById('fd-inspector-entity-select');
+      if (inspectorSelect) {
+        Array.from(inspectorSelect.options).forEach(function (opt) {
+          if (containsParentBrand(opt.value) || containsParentBrand(opt.textContent)) {
+            opt.remove();
+          } else if (
+            (opt.value === 'FieldIT-WhiteLabel' || opt.value === 'FieldIT') &&
+            opt.textContent !== desiredWlLabel
+          ) {
+            opt.textContent = desiredWlLabel;
+          }
         });
-        obs.observe(target, { childList: true, subtree: true, characterData: true });
+      }
+
+      const portfolioChips = document.getElementById('fd-portfolio-entity-chips');
+      if (portfolioChips) {
+        Array.from(portfolioChips.querySelectorAll('button')).forEach(function (btn) {
+          if (containsParentBrand(btn.textContent) || containsParentBrand(btn.dataset.entity || '')) {
+            btn.remove();
+          }
+        });
+      }
+
+      [
+        document.getElementById('active-resume-card'),
+        document.getElementById('recent-matters-list'),
+        document.getElementById('active-entity-readout'),
+        document.getElementById('json-preview-00'),
+        document.getElementById('drawer-json-content')
+      ].forEach(scrubNodeText);
+    }
+
+    enforceDynamicWhiteLabelIsolation();
+
+    if (typeof MutationObserver === 'function' && !document.body.dataset.wlBodyObserved) {
+      document.body.dataset.wlBodyObserved = 'true';
+      const obsOpts = { childList: true, subtree: true, characterData: true };
+      const obs = new MutationObserver(function () {
+        obs.disconnect();
+        try {
+          enforceDynamicWhiteLabelIsolation();
+        } finally {
+          obs.observe(document.body, obsOpts);
+        }
       });
+      obs.observe(document.body, obsOpts);
     }
   }
 
