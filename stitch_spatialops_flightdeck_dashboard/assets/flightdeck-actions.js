@@ -362,6 +362,7 @@ function wireStageFooters() {
           '<button type="button" class="fd-prompt-chip px-xs py-0.5 rounded bg-surface border border-outline-variant font-mono text-mono-sm text-tertiary hover:border-primary cursor-pointer">+ Partner -25% Tier</button>' +
           '<button type="button" class="fd-prompt-chip px-xs py-0.5 rounded bg-surface border border-outline-variant font-mono text-mono-sm text-tertiary hover:border-primary cursor-pointer">+ ESP32-P4 MIPI-DSI</button>' +
         '</div>' +
+        '<label for="fd-voice-textarea" class="font-label text-label-sm text-on-surface-variant">Voice interview notes</label>' +
         '<textarea id="fd-voice-textarea" rows="3" placeholder="Speak into mic or type/edit interview notes here..." class="w-full p-sm rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface focus:border-primary focus:outline-none"></textarea>';
       transcriptBox.parentElement.appendChild(formWrap);
 
@@ -552,6 +553,9 @@ function wireStageFooters() {
       showToast('03-M1 Commercial Quote Gate held · Stage 02 remains locked', 'hold');
     });
     bindButtonByText('Approve Quote & Unlock 02', function () {
+      if (typeof window.__fdFlushStage03Quote === 'function') {
+        window.__fdFlushStage03Quote();
+      }
       const p = resolveMatterPricing(loadState());
       saveState({
         selectedStage: '02',
@@ -581,7 +585,10 @@ function wireStageFooters() {
         showToast('Mode 2 locked: complete ' + pendingLabels + ' before staging invoice', 'error');
         return;
       }
-      const p = resolveMatterPricing(currentState);
+      if (typeof window.__fdFlushStage03Quote === 'function') {
+        window.__fdFlushStage03Quote();
+      }
+      const p = resolveMatterPricing(loadState());
       const brandSel = s03BrandCtrl.getSelection();
       withPendingButton(triggerBtn, {
         pendingLabel: 'Staging Invoice…',
@@ -594,6 +601,7 @@ function wireStageFooters() {
             matter_id: activeMatterId(),
             pricing_tier: p.tier,
             full_value_usd: p.full,
+            overhead_floor_usd: p.floor,
             quote_usd: p.due,
             brand_override: brandSel.brand_override,
             white_label: brandSel.white_label
@@ -711,12 +719,97 @@ function wireStageFooters() {
       });
     }
 
+    const shipSection = document.querySelector('section[aria-label="Freeze and Ship Gate"]');
+    const shipFooter = shipSection ? shipSection.querySelector('footer') : null;
+    const defaultBundleBtnClass = 'inline-flex items-center justify-center gap-xs px-md py-sm rounded bg-surface-container text-tertiary border border-tertiary font-label text-label-lg hover:bg-tertiary-container cursor-pointer transition-colors duration-state-change ease-state-change';
+    const highlightedBundleBtnClass = 'inline-flex items-center justify-center gap-xs px-md py-sm rounded bg-primary-container text-on-primary-container border-2 border-primary font-label text-label-lg hover:bg-primary hover:text-on-primary cursor-pointer transition-colors duration-state-change ease-state-change shadow-xl';
+
+    function ensureBundleDownloadButton() {
+      let dlBtn = document.getElementById('fd-download-bundle-btn');
+      if (!dlBtn && shipFooter) {
+        dlBtn = document.createElement('a');
+        dlBtn.id = 'fd-download-bundle-btn';
+        dlBtn.className = defaultBundleBtnClass;
+        dlBtn.innerHTML = '<span class="material-symbols-outlined text-body-md" aria-hidden="true">download</span><span>Release .zip</span>';
+        shipFooter.appendChild(dlBtn);
+      }
+      if (dlBtn) {
+        dlBtn.href = '/api/stage05/bundle?matter_id=' + encodeURIComponent(activeMatterId());
+      }
+      return dlBtn;
+    }
+
+    function setShipConfirmation(visible) {
+      const dlBtn = ensureBundleDownloadButton();
+      if (dlBtn) {
+        dlBtn.className = visible ? highlightedBundleBtnClass : defaultBundleBtnClass;
+      }
+      if (!shipSection) return;
+      let banner = document.getElementById('stage05-ship-confirmation');
+      if (!visible) {
+        if (banner) banner.hidden = true;
+        return;
+      }
+      const mid = activeMatterId();
+      if (!banner) {
+        banner = document.createElement('div');
+        banner.id = 'stage05-ship-confirmation';
+        banner.setAttribute('role', 'status');
+        banner.setAttribute('aria-live', 'polite');
+        banner.className = 'p-md rounded bg-primary-container border-2 border-primary flex flex-wrap items-center justify-between gap-md';
+
+        const copyWrap = document.createElement('div');
+        copyWrap.className = 'flex flex-col gap-xs';
+
+        const heading = document.createElement('span');
+        heading.className = 'font-mono text-mono-sm text-on-primary-container font-semibold';
+        heading.textContent = 'RELEASE v1.1 FROZEN & SHIPPED';
+
+        const detail = document.createElement('span');
+        detail.id = 'stage05-ship-confirmation-detail';
+        detail.className = 'font-body text-body-sm text-on-surface';
+
+        copyWrap.appendChild(heading);
+        copyWrap.appendChild(detail);
+
+        const railLink = document.createElement('a');
+        railLink.id = 'stage05-return-rail-link';
+        railLink.href = STAGE_ROUTES.rail;
+        railLink.className = 'inline-flex items-center gap-xs px-md py-xs rounded bg-primary text-on-primary border border-primary font-label text-label-lg hover:bg-on-primary-container transition-colors duration-state-change ease-state-change shrink-0';
+        const railIcon = document.createElement('span');
+        railIcon.className = 'material-symbols-outlined text-body-md';
+        railIcon.setAttribute('aria-hidden', 'true');
+        railIcon.textContent = 'arrow_back';
+        const railLabel = document.createElement('span');
+        railLabel.textContent = 'Return to Pipeline Rail';
+        railLink.appendChild(railIcon);
+        railLink.appendChild(railLabel);
+
+        banner.appendChild(copyWrap);
+        banner.appendChild(railLink);
+
+        if (shipFooter) {
+          shipSection.insertBefore(banner, shipFooter);
+        } else {
+          shipSection.appendChild(banner);
+        }
+      }
+      const detailEl = document.getElementById('stage05-ship-confirmation-detail');
+      if (detailEl) {
+        detailEl.textContent = 'Immutable bundle ready for ' + mid + '. Download Release .zip below or return to the Pipeline Rail.';
+      }
+      banner.hidden = false;
+    }
+
+    ensureBundleDownloadButton();
+
     bindButtonByText('Hold Release / Resolve P1', function () {
       if (freezeSwitch && freezeSwitch.getAttribute('aria-checked') === 'true') {
         freezeSwitch.click();
       }
       const p1Filter = document.querySelector('.triage-filter[data-filter="P1"]');
       if (p1Filter) p1Filter.click();
+      setShipConfirmation(false);
       saveState({ frozenRelease: false }, 'Stage 05 release held to resolve P1');
       showToast('Release UNFROZEN · filtered to P1 blockers', 'hold');
     });
@@ -726,18 +819,9 @@ function wireStageFooters() {
         freezeSwitch.click();
       }
       saveState({ frozenRelease: true, selectedStage: '05', gates: { '05': 'SHIPPED_V1_1' } }, 'Release v1.1 frozen & shipped');
-      navigateTo(STAGE_ROUTES.rail, 'Release v1.1 FROZEN & SHIPPED · returning to Pipeline Rail');
+      setShipConfirmation(true);
+      showToast('Release v1.1 FROZEN & SHIPPED · Release .zip ready for download', 'ok');
     });
-
-    const shipFooter = document.querySelector('section[aria-label="Freeze and Ship Gate"] footer');
-    if (shipFooter && !document.getElementById('fd-download-bundle-btn')) {
-      const dlBtn = document.createElement('a');
-      dlBtn.id = 'fd-download-bundle-btn';
-      dlBtn.href = '/api/stage05/bundle?matter_id=' + encodeURIComponent(activeMatterId());
-      dlBtn.className = 'inline-flex items-center justify-center gap-xs px-md py-sm rounded bg-surface-container text-tertiary border border-tertiary font-label text-label-lg hover:bg-tertiary-container cursor-pointer transition-colors duration-state-change ease-state-change';
-      dlBtn.innerHTML = '<span class="material-symbols-outlined text-body-md" aria-hidden="true">download</span><span>Release .zip</span>';
-      shipFooter.appendChild(dlBtn);
-    }
   }
 }
 
@@ -969,7 +1053,8 @@ function wireMatterSwitcher() {
 
   function switchMatter(matter, forceStage00) {
     const targetStage = forceStage00 ? '00' : (matter.selectedStage || '00');
-    const targetRoute = STAGE_ROUTES[targetStage] || STAGE_ROUTES.rail;
+    const baseRoute = STAGE_ROUTES[targetStage] || STAGE_ROUTES.rail;
+    const targetRoute = buildMatterUrl(baseRoute, matter.matter_id);
     resetMatterState({
       matter_id: matter.matter_id,
       nickname: matter.nickname || '',
@@ -983,8 +1068,9 @@ function wireMatterSwitcher() {
       lastRoute: targetRoute
     });
     const label = matter.nickname ? (matter.nickname + ' (' + matter.matter_id + ')') : matter.matter_id;
-    navigateTo(targetRoute, 'Opened ' + label + ' → Stage ' + targetStage.toUpperCase());
+    navigateTo(targetRoute, 'Opened ' + label + ' → Stage ' + targetStage.toUpperCase(), matter.matter_id);
   }
+  window.__fdSwitchMatter = switchMatter;
 
   function formatRelativeTime(isoStr) {
     if (!isoStr) return '—';
@@ -1615,10 +1701,442 @@ function wireMatterSwitcher() {
   });
 }
 
+function isEditableTarget(target) {
+  if (!target) return false;
+  const tag = (target.tagName || '').toUpperCase();
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  if (target.isContentEditable) return true;
+  if (typeof target.getAttribute === 'function') {
+    const ce = target.getAttribute('contenteditable');
+    if (ce === '' || ce === 'true' || ce === 'plaintext-only') return true;
+  }
+  return false;
+}
+
+const CMDK_STAGE_META = {
+  'landing': { title: 'Launchpad', sub: 'Matter launchpad & intake home' },
+  'rail': { title: 'Pipeline Rail', sub: '6-stage pipeline command overview' },
+  '00': { title: 'Stage 00 · Intake Router', sub: 'Canonical JSON & standing constants' },
+  '01': { title: 'Stage 01 · Build & Solution Planner', sub: 'Discovery specs & voice interview' },
+  '01b': { title: 'Stage 01b · Million-O-Meter', sub: 'Sub-stage ROI & readiness meter (#01b)' },
+  '02': { title: 'Stage 02 · Build & Doc Executor', sub: 'CAD, deliverables & parity workbench' },
+  '02b': { title: 'Stage 02b · Client Dossier', sub: 'Isolated client dossier panel (#dossier-panel-02b)' },
+  '02c': { title: 'Stage 02c · Pre-Compile Typst QA', sub: 'Colab QA & Typst 0.15.1 compiler' },
+  '03-m1': { title: 'Stage 03-M1 · Commercial Quote Gate', sub: 'Mode 1 quote calculator (#mode-1)' },
+  '03-m2': { title: 'Stage 03-M2 · Post-Audit Invoicer', sub: 'Mode 2 invoice PDF & Gmail draft (#mode-2)' },
+  '04': { title: 'Stage 04 · Drive Catalog Architect', sub: 'Drive tree & Qdrant 768-D firewall' },
+  '05': { title: 'Stage 05 · Self-Improvement & Ship', sub: 'RSI triage, freeze & release bundle' }
+};
+
+function wireCommandPalette() {
+  if (document.getElementById('fd-cmdk-backdrop')) return;
+
+  const backdrop = document.createElement('div');
+  backdrop.id = 'fd-cmdk-backdrop';
+  backdrop.className = 'fd-cmdk-backdrop';
+  backdrop.hidden = true;
+
+  const modal = document.createElement('div');
+  modal.id = 'fd-cmdk-modal';
+  modal.className = 'fd-cmdk-modal';
+  modal.setAttribute('role', 'dialog');
+  modal.setAttribute('aria-modal', 'true');
+  modal.setAttribute('aria-label', 'Command Palette');
+
+  const header = document.createElement('div');
+  header.className = 'fd-cmdk-header';
+
+  const searchIcon = document.createElement('span');
+  searchIcon.className = 'inline-flex items-center text-primary shrink-0';
+  searchIcon.setAttribute('aria-hidden', 'true');
+  searchIcon.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>';
+
+  const input = document.createElement('input');
+  input.id = 'fd-cmdk-input';
+  input.type = 'text';
+  input.className = 'fd-cmdk-input';
+  input.placeholder = 'Search matters, stages (01b, 02b, 02c, 03-m2…), or quick actions…';
+  input.setAttribute('role', 'combobox');
+  input.setAttribute('aria-autocomplete', 'list');
+  input.setAttribute('aria-expanded', 'true');
+  input.setAttribute('aria-controls', 'fd-cmdk-list');
+  input.setAttribute('aria-label', 'Command palette search');
+
+  const escHint = document.createElement('kbd');
+  escHint.className = 'fd-cmdk-kbd';
+  escHint.textContent = 'ESC';
+
+  header.appendChild(searchIcon);
+  header.appendChild(input);
+  header.appendChild(escHint);
+
+  const list = document.createElement('div');
+  list.id = 'fd-cmdk-list';
+  list.className = 'fd-cmdk-list';
+  list.setAttribute('role', 'listbox');
+  list.setAttribute('aria-label', 'Command palette results');
+
+  const notice = document.createElement('div');
+  notice.id = 'fd-cmdk-notice';
+  notice.className = 'fd-cmdk-notice';
+  notice.hidden = true;
+
+  const footer = document.createElement('div');
+  footer.className = 'fd-cmdk-footer';
+  footer.textContent = '↑/↓ Navigate · Enter Select · Esc Close · Cmd/Ctrl+K Toggle';
+
+  modal.appendChild(header);
+  modal.appendChild(list);
+  modal.appendChild(notice);
+  modal.appendChild(footer);
+  backdrop.appendChild(modal);
+  document.body.appendChild(backdrop);
+
+  const cmdkState = {
+    open: false,
+    query: '',
+    matters: [],
+    mattersLoaded: false,
+    mattersOffline: false,
+    visibleItems: [],
+    selectedIndex: 0,
+    triggerEl: null,
+    fetchSeq: 0
+  };
+
+  function quickActions() {
+    return [
+      {
+        kind: 'action',
+        id: 'action:new-matter',
+        title: 'New Matter',
+        sub: 'Initialize a new matter and enter Stage 00',
+        badge: 'ACTION',
+        keywords: 'new matter create initialize stage 00',
+        run: function () {
+          const newBtn = document.getElementById('fd-new-matter-btn');
+          if (newBtn && typeof newBtn.click === 'function') {
+            newBtn.click();
+          } else {
+            navigateTo(STAGE_ROUTES.landing);
+          }
+        }
+      },
+      {
+        kind: 'action',
+        id: 'action:launchpad',
+        title: 'Launchpad',
+        sub: 'Return to FlightDeck Launchpad (/)',
+        badge: 'ALT+H',
+        keywords: 'launchpad home landing start',
+        run: function () {
+          navigateTo(STAGE_ROUTES.landing);
+        }
+      },
+      {
+        kind: 'action',
+        id: 'action:rail',
+        title: 'Pipeline Rail',
+        sub: 'Open 6-Stage Pipeline Command Rail',
+        badge: 'ALT+R',
+        keywords: 'pipeline rail overview kanban',
+        run: function () {
+          navigateTo(STAGE_ROUTES.rail);
+        }
+      }
+    ];
+  }
+
+  function stageItems() {
+    return Object.keys(STAGE_ROUTES).map(function (key) {
+      const meta = CMDK_STAGE_META[key] || { title: 'Stage ' + key.toUpperCase(), sub: STAGE_ROUTES[key] };
+      return {
+        kind: 'stage',
+        id: 'stage:' + key,
+        routeKey: key,
+        route: STAGE_ROUTES[key],
+        title: meta.title,
+        sub: meta.sub,
+        badge: key.toUpperCase(),
+        keywords: (key + ' ' + meta.title + ' ' + meta.sub).toLowerCase(),
+        run: function () {
+          navigateTo(STAGE_ROUTES[key]);
+        }
+      };
+    });
+  }
+
+  function matterItems() {
+    return (cmdkState.matters || []).map(function (m) {
+      const mid = String(m.matter_id || '');
+      const nick = String(m.nickname || '');
+      const ent = String(m.entity || 'SpatialOps');
+      const stg = String(m.selectedStage || '00');
+      return {
+        kind: 'matter',
+        id: 'matter:' + mid,
+        matter: m,
+        title: nick ? (nick + ' · ' + mid) : mid,
+        sub: ent + ' · Stage ' + stg.toUpperCase() + (m.isolated ? ' · [CLIENT-ISOLATED]' : ' · INTERNAL'),
+        badge: stg.toUpperCase(),
+        keywords: (mid + ' ' + nick + ' ' + ent + ' ' + String(m.intake_summary || '')).toLowerCase(),
+        run: function () {
+          if (typeof window.__fdSwitchMatter === 'function') {
+            window.__fdSwitchMatter(m, false);
+          } else {
+            const targetRoute = buildMatterUrl(STAGE_ROUTES[stg] || STAGE_ROUTES.rail, mid);
+            resetMatterState({
+              matter_id: mid,
+              nickname: nick,
+              intake_summary: m.intake_summary || '',
+              entity: ent,
+              isolated: Boolean(m.isolated),
+              selectedStage: stg,
+              frozenRelease: Boolean(m.frozenRelease),
+              archived: Boolean(m.archived),
+              gates: m.gates || {},
+              lastRoute: targetRoute
+            });
+            navigateTo(targetRoute, 'Opened ' + (nick || mid), mid);
+          }
+        }
+      };
+    });
+  }
+
+  function matchesQuery(item, q) {
+    if (!q) return true;
+    const hay = (item.title + ' ' + item.sub + ' ' + (item.keywords || '')).toLowerCase();
+    return q.split(/\s+/).every(function (tok) {
+      return !tok || hay.indexOf(tok) !== -1;
+    });
+  }
+
+  function updateSelectionVisuals() {
+    const rows = list.querySelectorAll('.fd-cmdk-item');
+    rows.forEach(function (row, idx) {
+      const selected = idx === cmdkState.selectedIndex;
+      row.classList.toggle('is-selected', selected);
+      row.setAttribute('aria-selected', String(selected));
+    });
+    const activeRow = rows[cmdkState.selectedIndex];
+    if (activeRow && typeof activeRow.scrollIntoView === 'function') {
+      activeRow.scrollIntoView({ block: 'nearest' });
+    }
+  }
+
+  function renderPalette() {
+    const q = (cmdkState.query || '').trim().toLowerCase();
+    const groups = [
+      { label: 'Quick Actions', items: quickActions().filter(function (it) { return matchesQuery(it, q); }) },
+      { label: 'Stages & Routes', items: stageItems().filter(function (it) { return matchesQuery(it, q); }) },
+      { label: 'Matters', items: matterItems().filter(function (it) { return matchesQuery(it, q); }) }
+    ];
+
+    list.textContent = '';
+    cmdkState.visibleItems = [];
+
+    let flatIdx = 0;
+    groups.forEach(function (group) {
+      if (!group.items.length) return;
+      const heading = document.createElement('div');
+      heading.className = 'fd-cmdk-group-label';
+      heading.textContent = group.label;
+      list.appendChild(heading);
+
+      group.items.forEach(function (item) {
+        const myIdx = flatIdx++;
+        cmdkState.visibleItems.push(item);
+
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'fd-cmdk-item';
+        btn.setAttribute('role', 'option');
+        btn.dataset.cmdkId = item.id;
+        btn.dataset.cmdkKind = item.kind;
+        if (item.routeKey) btn.dataset.routeKey = item.routeKey;
+        if (item.matter && item.matter.matter_id) btn.dataset.matterId = item.matter.matter_id;
+
+        const mainWrap = document.createElement('div');
+        mainWrap.className = 'fd-cmdk-item-main';
+
+        const textWrap = document.createElement('div');
+        textWrap.className = 'min-w-0 flex flex-col';
+
+        const titleEl = document.createElement('span');
+        titleEl.className = 'fd-cmdk-item-title';
+        titleEl.textContent = item.title;
+
+        const subEl = document.createElement('span');
+        subEl.className = 'fd-cmdk-item-sub';
+        subEl.textContent = item.sub;
+
+        textWrap.appendChild(titleEl);
+        textWrap.appendChild(subEl);
+        mainWrap.appendChild(textWrap);
+
+        const badgeEl = document.createElement('span');
+        badgeEl.className = 'fd-cmdk-item-badge';
+        badgeEl.textContent = item.badge;
+
+        btn.appendChild(mainWrap);
+        btn.appendChild(badgeEl);
+
+        btn.addEventListener('mouseenter', function () {
+          cmdkState.selectedIndex = myIdx;
+          updateSelectionVisuals();
+        });
+        btn.addEventListener('click', function () {
+          executeItem(myIdx);
+        });
+        list.appendChild(btn);
+      });
+    });
+
+    if (!cmdkState.visibleItems.length) {
+      const empty = document.createElement('div');
+      empty.className = 'fd-cmdk-empty';
+      empty.textContent = 'No matching matters, stages, or actions.';
+      list.appendChild(empty);
+      cmdkState.selectedIndex = -1;
+    } else {
+      if (cmdkState.selectedIndex < 0 || cmdkState.selectedIndex >= cmdkState.visibleItems.length) {
+        cmdkState.selectedIndex = 0;
+      }
+      updateSelectionVisuals();
+    }
+
+    if (cmdkState.mattersOffline) {
+      notice.textContent = 'Offline: /api/matters unreachable · stage navigation and quick actions remain available.';
+      notice.hidden = false;
+    } else {
+      notice.hidden = true;
+    }
+  }
+
+  function executeItem(index) {
+    const item = cmdkState.visibleItems[index];
+    if (!item) return;
+    closeCommandPalette(false);
+    item.run();
+  }
+
+  function fetchPaletteMatters() {
+    const seq = ++cmdkState.fetchSeq;
+    cmdkState.mattersOffline = false;
+    authFetch('/api/matters?limit=50')
+      .then(function (r) { return r && r.ok ? r.json() : null; })
+      .then(function (data) {
+        if (seq !== cmdkState.fetchSeq) return;
+        if (!data || !Array.isArray(data.matters)) {
+          cmdkState.mattersOffline = true;
+          cmdkState.matters = [];
+        } else {
+          cmdkState.matters = data.matters;
+          cmdkState.mattersLoaded = true;
+          cmdkState.mattersOffline = false;
+        }
+        if (cmdkState.open) renderPalette();
+      })
+      .catch(function () {
+        if (seq !== cmdkState.fetchSeq) return;
+        cmdkState.mattersOffline = true;
+        cmdkState.matters = [];
+        if (cmdkState.open) renderPalette();
+      });
+  }
+
+  function openCommandPalette(triggerEl) {
+    cmdkState.triggerEl = triggerEl || document.activeElement;
+    cmdkState.open = true;
+    cmdkState.query = '';
+    cmdkState.selectedIndex = 0;
+    input.value = '';
+    backdrop.hidden = false;
+    renderPalette();
+    fetchPaletteMatters();
+    setTimeout(function () {
+      if (typeof input.focus === 'function') input.focus();
+    }, 0);
+  }
+
+  function closeCommandPalette(restoreFocus) {
+    if (!cmdkState.open && backdrop.hidden) return;
+    cmdkState.open = false;
+    backdrop.hidden = true;
+    if (restoreFocus !== false && cmdkState.triggerEl && typeof cmdkState.triggerEl.focus === 'function') {
+      cmdkState.triggerEl.focus();
+    }
+  }
+
+  function toggleCommandPalette(triggerEl) {
+    if (cmdkState.open && !backdrop.hidden) {
+      closeCommandPalette(true);
+    } else {
+      openCommandPalette(triggerEl);
+    }
+  }
+
+  input.addEventListener('input', function () {
+    cmdkState.query = input.value;
+    cmdkState.selectedIndex = 0;
+    renderPalette();
+  });
+
+  backdrop.addEventListener('click', function (e) {
+    if (e.target === backdrop) {
+      closeCommandPalette(true);
+    }
+  });
+
+  document.addEventListener('keydown', function (e) {
+    if (!cmdkState.open || backdrop.hidden) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      closeCommandPalette(true);
+      return;
+    }
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      if (cmdkState.visibleItems.length) {
+        cmdkState.selectedIndex = Math.min(cmdkState.selectedIndex + 1, cmdkState.visibleItems.length - 1);
+        updateSelectionVisuals();
+      }
+      return;
+    }
+    if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (cmdkState.visibleItems.length) {
+        cmdkState.selectedIndex = Math.max(cmdkState.selectedIndex - 1, 0);
+        updateSelectionVisuals();
+      }
+      return;
+    }
+    if (e.key === 'Enter') {
+      if (cmdkState.selectedIndex >= 0 && cmdkState.visibleItems[cmdkState.selectedIndex]) {
+        e.preventDefault();
+        executeItem(cmdkState.selectedIndex);
+      }
+    }
+  });
+
+  window.openCommandPalette = openCommandPalette;
+  window.closeCommandPalette = closeCommandPalette;
+  window.toggleCommandPalette = toggleCommandPalette;
+}
+
 function wireKeyboardShortcuts() {
   document.addEventListener('keydown', function (e) {
-    if (!e.altKey || e.ctrlKey || e.metaKey) return;
     const k = (e.key || '').toLowerCase();
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && k === 'k') {
+      e.preventDefault();
+      if (typeof window.toggleCommandPalette === 'function') {
+        window.toggleCommandPalette();
+      }
+      return;
+    }
+    if (isEditableTarget(e.target)) return;
+    if (!e.altKey || e.ctrlKey || e.metaKey) return;
     if (k === 'h') { e.preventDefault(); navigateTo(STAGE_ROUTES.landing); }
     else if (k === 'r') { e.preventDefault(); navigateTo(STAGE_ROUTES.rail); }
     else if (k === '0') { e.preventDefault(); navigateTo(STAGE_ROUTES['00']); }
@@ -1636,6 +2154,7 @@ function init() {
   wireHeaderShell();
   wireMainFlightDeck();
   wireStageFooters();
+  wireCommandPalette();
   initAccessibleTablists();
   wireKeyboardShortcuts();
   if (typeof replayPendingToast === 'function') {

@@ -106,7 +106,7 @@ def test_nginx_conf_includes_shared_security_headers_in_server_and_every_locatio
             loc = " ".join(raw_loc.split())
             assert INCLUDE_DIRECTIVE in loc_body, f"tenant location {loc} is missing {INCLUDE_DIRECTIVE}"
 
-    # Existing Cache-Control rules remain intact (HTML & /sw.js use no-cache for SW precaching; /api/ keeps no-store)
+    # Existing Cache-Control rules remain intact (HTML & /sw.js use ETag no-cache for SW precaching; /api/ keeps no-store)
     assert 'add_header Cache-Control "no-store";' in nginx
     assert 'add_header Cache-Control "public, max-age=31536000, immutable";' in nginx
     assert 'add_header Cache-Control "public, max-age=86400";' in nginx
