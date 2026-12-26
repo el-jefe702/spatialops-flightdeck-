@@ -49,7 +49,7 @@
       <!-- Left: Brand + Matter ID + Revision -->
       <div class="flex items-center gap-lg">
         <div class="flex items-center gap-sm pr-lg border-r border-outline-variant">
-          <div class="w-8 h-8 rounded bg-primary-container border border-primary flex items-center justify-center">
+          <div data-brand-slot="topbar-emblem" class="w-8 h-8 rounded bg-primary-container border border-primary flex items-center justify-center">
             <span class="material-symbols-outlined text-primary text-headline-md" aria-hidden="true">flight_takeoff</span>
           </div>
           <div class="flex flex-col">
@@ -117,6 +117,9 @@
           </div>
           <div class="flex flex-wrap items-center gap-sm">
             <span id="health-pill" class="tabular-nums px-2 py-0.5 rounded fd-hairline-border bg-[#0F172A] text-[#CBD5E1]">PROBING /API/HEALTH…</span>
+            <a href="/branding.html" class="fd-btn px-2.5 py-0.5 rounded bg-[#0F172A] fd-hairline-border text-[#CBD5E1] hover:border-[#00F2FF] hover:text-[#F8FAFC]" title="White-Label Branding Onboarding & Visual Asset Studio">
+              Brand Studio
+            </a>
             <a href="#pipeline-rail" class="fd-btn px-2.5 py-0.5 rounded bg-[#0F172A] fd-hairline-border text-[#00F2FF] hover:border-[#00F2FF] hover:text-[#F8FAFC] inline-flex items-center gap-xs">
               <span>Pipeline Rail</span>
               <span class="material-symbols-outlined text-xs fd-arrow-icon" aria-hidden="true">arrow_forward</span>
@@ -128,33 +131,35 @@
         </div>
 
         <!-- Flat Precision Geometric Compass Bezel & Wordmark -->
-        <div aria-label="Operations Portal Identity" class="fd-reveal-hero flex flex-col items-center text-center gap-sm">
-          <div id="brand-hero-emblem" class="fd-hero-bezel relative">
-            <svg aria-label="Operations Portal Geometric Emblem" class="fd-hero-compass" fill="none" viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg">
-              <circle cx="32" cy="32" r="28" stroke="var(--fd-border-hairline, #1E293B)" stroke-dasharray="3 3" stroke-width="1"></circle>
-              <circle cx="32" cy="32" r="20" stroke="var(--fd-border-hover, #334155)" stroke-width="1"></circle>
-              <line stroke="var(--fd-accent-cyan, #00F2FF)" stroke-width="1.5" x1="32" x2="32" y1="2" y2="7"></line>
-              <line stroke="var(--fd-accent-cyan, #00F2FF)" stroke-width="1.5" x1="32" x2="32" y1="57" y2="62"></line>
-              <line stroke="var(--fd-accent-magenta, #D030F0)" stroke-width="1.5" x1="2" x2="7" y1="32" y2="32"></line>
-              <line stroke="var(--fd-accent-magenta, #D030F0)" stroke-width="1.5" x1="57" x2="62" y1="32" y2="32"></line>
-              <polygon fill="var(--fd-accent-cyan, #00F2FF)" points="32,8 37,32 32,28 27,32"></polygon>
-              <polygon fill="none" points="32,56 37,32 32,36 27,32" stroke="var(--fd-accent-cyan, #00F2FF)" stroke-width="1.25"></polygon>
-              <polygon fill="var(--fd-accent-magenta, #D030F0)" points="56,32 32,37 36,32 32,27"></polygon>
-              <polygon fill="none" points="8,32 32,37 28,32 32,27" stroke="var(--fd-accent-magenta, #D030F0)" stroke-width="1.25"></polygon>
-              <circle cx="32" cy="32" fill="var(--fd-bg-canvas, #0B0A10)" r="2.5" stroke="var(--fd-text-primary, #F8FAFC)" stroke-width="1.5"></circle>
-            </svg>
-          </div>
+        <div data-brand-slot="hero-section" aria-label="Operations Portal Identity" class="fd-reveal-hero flex flex-col items-center text-center gap-sm w-full py-2 rounded-lg" data-brand-backdrop-host="true">
+          <div data-brand-slot="hero-backdrop" class="w-full flex flex-col items-center text-center gap-sm py-3 rounded-lg">
+            <div id="brand-hero-emblem" data-brand-slot="hero-emblem" class="fd-hero-bezel relative">
+              <svg aria-label="Operations Portal Geometric Emblem" class="fd-hero-compass" fill="none" viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg">
+                <circle cx="32" cy="32" r="28" stroke="var(--fd-border-hairline, #1E293B)" stroke-dasharray="3 3" stroke-width="1"></circle>
+                <circle cx="32" cy="32" r="20" stroke="var(--fd-border-hover, #334155)" stroke-width="1"></circle>
+                <line stroke="var(--fd-accent-cyan, #00F2FF)" stroke-width="1.5" x1="32" x2="32" y1="2" y2="7"></line>
+                <line stroke="var(--fd-accent-cyan, #00F2FF)" stroke-width="1.5" x1="32" x2="32" y1="57" y2="62"></line>
+                <line stroke="var(--fd-accent-magenta, #D030F0)" stroke-width="1.5" x1="2" x2="7" y1="32" y2="32"></line>
+                <line stroke="var(--fd-accent-magenta, #D030F0)" stroke-width="1.5" x1="57" x2="62" y1="32" y2="32"></line>
+                <polygon fill="var(--fd-accent-cyan, #00F2FF)" points="32,8 37,32 32,28 27,32"></polygon>
+                <polygon fill="none" points="32,56 37,32 32,36 27,32" stroke="var(--fd-accent-cyan, #00F2FF)" stroke-width="1.25"></polygon>
+                <polygon fill="var(--fd-accent-magenta, #D030F0)" points="56,32 32,37 36,32 32,27"></polygon>
+                <polygon fill="none" points="8,32 32,37 28,32 32,27" stroke="var(--fd-accent-magenta, #D030F0)" stroke-width="1.25"></polygon>
+                <circle cx="32" cy="32" fill="var(--fd-bg-canvas, #0B0A10)" r="2.5" stroke="var(--fd-text-primary, #F8FAFC)" stroke-width="1.5"></circle>
+              </svg>
+            </div>
 
-          <h1 id="brand-hero-title" data-brand-slot="hero_title" class="fd-hero-title">Flightdeck</h1>
-          <div class="flex items-center gap-3">
-            <span aria-hidden="true" class="fd-hero-divider"></span>
-            <span data-brand-slot="hero_subtitle" class="font-display text-xs sm:text-sm font-semibold tracking-[0.3em] uppercase" style="color: var(--fd-accent-cyan);">OPERATIONS PORTAL</span>
-            <span aria-hidden="true" class="fd-hero-divider"></span>
-          </div>
+            <h1 id="brand-hero-title" data-brand-slot="hero_title" class="fd-hero-title">Flightdeck</h1>
+            <div class="flex items-center gap-3">
+              <span aria-hidden="true" class="fd-hero-divider"></span>
+              <span data-brand-slot="hero_subtitle" class="font-display text-xs sm:text-sm font-semibold tracking-[0.3em] uppercase" style="color: var(--fd-accent-cyan);">OPERATIONS PORTAL</span>
+              <span aria-hidden="true" class="fd-hero-divider"></span>
+            </div>
 
-          <p data-brand-slot="tagline" class="font-mono text-xs uppercase tracking-[0.18em] text-[#CBD5E1]">
-            Deterministic 6-Stage Pipeline · Typst 0.15.1 · SQLite WAL · Local Ollama Callsigns
-          </p>
+            <p data-brand-slot="tagline" class="font-mono text-xs uppercase tracking-[0.18em] text-[#CBD5E1]">
+              Deterministic 6-Stage Pipeline · Typst 0.15.1 · SQLite WAL · Local Ollama Callsigns
+            </p>
+          </div>
         </div>
 
         <!-- Dismissible First-Run Getting Started Checklist -->
@@ -779,6 +784,7 @@
         <button type="button" id="onboarding-restore-btn" hidden class="text-[#7DD3FC] hover:text-[#00F2FF] underline underline-offset-4 cursor-pointer">
           Show Setup Checklist
         </button>
+        <span data-brand-slot="footer-brand" hidden class="text-[#94A3B8]"></span>
       </div>
       <div class="flex flex-wrap items-center gap-3 text-[11px] text-[#94A3B8]">
         <span class="inline-flex items-center gap-1.5">
@@ -801,6 +807,7 @@
   </div>
 
   <script src="/assets/flightdeck-core.js?v=2"></script>
+  <script src="/assets/flightdeck-branding.js?v=1"></script>
   <script>
     (function () {
       'use strict';
