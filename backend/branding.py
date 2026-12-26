@@ -540,7 +540,9 @@ def typst_compile_cmd(
     extra_args: List[str] = []
     if extra_inputs:
         for key in sorted(extra_inputs.keys()):
-            extra_args.extend(["--input", f"{key}={extra_inputs[key]}"])
+            val = extra_inputs[key]
+            if val is not None:
+                extra_args.extend(["--input", f"{key}={val}"])
     return [
         "typst",
         "compile",

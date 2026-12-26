@@ -1,0 +1,106 @@
+{
+  "matter_id": "MAT-20261225-102",
+  "quote_number": "QTE-MAT-20261225-102-v1.1",
+  "title": "Commercial Quote & Statement of Work",
+  "subtitle": "Industrial Rack Telemetry Console — Design & Fabrication",
+  "rev": "v1.1",
+  "classification": "CLIENT-ISOLATED",
+  "timestamp": "2026-12-25T16:30:00Z",
+  "status": "APPROVED",
+  "stamp_image": "",
+  "client_name": "Wasatch Industrial Automation",
+  "client_contact": "Director of Plant Systems",
+  "provider_rep": "Authorized Commercial Representative",
+  "pricing_tier": "PARTNER_25",
+  "valid_until": "Valid 30 Days (through 2027-01-24)",
+  "payment_terms": "50% mobilization deposit upon acceptance; 50% Net-15 upon Stage 04 handoff sign-off.",
+  "scope_summary": "Turnkey engineering specification, parametric CAD modeling, ASA & aluminum fabrication, deterministic QA compilation, and Stage 04 verified handoff pack.",
+  "scope_tiers": [
+    {
+      "tier": "FULL_VALUE",
+      "label": "Full Custom Value",
+      "scope": "Standard commercial engineering & fabrication rate",
+      "amount": "$1,600.00",
+      "selected": false
+    },
+    {
+      "tier": "PARTNER_25",
+      "label": "Partner Tier (-25%)",
+      "scope": "Preferred partner pricing with full deliverable parity",
+      "amount": "$1,200.00",
+      "selected": true
+    },
+    {
+      "tier": "OVERHEAD_FLOOR",
+      "label": "Overhead Floor",
+      "scope": "Direct materials & baseline shop allocation (internal ref)",
+      "amount": "$640.00",
+      "selected": false
+    }
+  ],
+  "line_items": [
+    {
+      "item": "Stage 01–02a Discovery Lock & Engineering Spec",
+      "category": "Labor",
+      "qty": "4.0 hrs",
+      "unit_rate": "$150.00",
+      "line_total": "$600.00"
+    },
+    {
+      "item": "Stage 02b Parametric OpenSCAD & Fit-Check CAD",
+      "category": "Labor",
+      "qty": "4.0 hrs",
+      "unit_rate": "$150.00",
+      "line_total": "$600.00"
+    },
+    {
+      "item": "Matte ASA Shell, 6061 Rear Plate & M3 Brass Inserts",
+      "category": "BOM",
+      "qty": "1 lot",
+      "unit_rate": "$260.00",
+      "line_total": "$260.00"
+    },
+    {
+      "item": "Stage 02c QA Gate & Deterministic Build Verification",
+      "category": "QA / Ops",
+      "qty": "1 lot",
+      "unit_rate": "$140.00",
+      "line_total": "$140.00"
+    }
+  ],
+  "credits": [
+    {
+      "label": "Partner Tier Courtesy Credit (PARTNER_25 · -25%)",
+      "amount": "-$400.00"
+    }
+  ],
+  "subtotal": "$1,600.00",
+  "credit_total": "-$400.00",
+  "tax_label": "Estimated Tax (0.0%)",
+  "tax_amount": "$0.00",
+  "net_total": "$1,200.00",
+  "deliverables": [
+    "Stage 01 Discovery & Solution Architecture Brief (PDF + SHA-256 sidecar).",
+    "Parametric OpenSCAD source, production STL/SVG files, and BOM CSV.",
+    "Stage 04 Client Handoff & Acceptance Sign-Off Pack."
+  ],
+  "terms": [
+    {
+      "clause": "Validity Window",
+      "detail": "Quote remains valid for 30 calendar days from the issue timestamp."
+    },
+    {
+      "clause": "Payment Terms",
+      "detail": "50% mobilization deposit upon SOW signature; 50% due Net-15 upon Stage 04 acceptance."
+    },
+    {
+      "clause": "Change Control",
+      "detail": "Scope or dimensional changes after Stage 02a spec lock require a written addendum."
+    },
+    {
+      "clause": "Client Isolation",
+      "detail": "All artifacts remain strictly isolated under the assigned matter workspace."
+    }
+  ],
+  "acceptance_statement": "By signing below, Client authorizes Stage 02 execution under the selected PARTNER_25 tier, itemized BOM/labor schedule, and commercial terms above."
+}
