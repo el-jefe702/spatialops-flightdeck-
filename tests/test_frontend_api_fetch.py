@@ -620,6 +620,13 @@ def test_stage05_rsi_status_inline_retry_and_run_error() -> None:
 def test_stage03m1_approve_button_calls_dedicated_endpoint_before_advancing() -> None:
     script = _DOM_HARNESS_PREFIX + """
 (async () => {
+  async function waitUntil(predicate, timeoutMs = 2000, stepMs = 15) {
+    const deadline = Date.now() + timeoutMs;
+    while (!predicate() && Date.now() < deadline) {
+      await new Promise(r => setTimeout(r, stepMs));
+    }
+  }
+
   async function runCase(mode) {
     const calls = [];
     const fetchImpl = async (url, opts) => {
@@ -661,7 +668,11 @@ def test_stage03m1_approve_button_calls_dedicated_endpoint_before_advancing() ->
 
     const startHref = win.location.href;
     btn.click();
-    await new Promise(r => setTimeout(r, 320));
+    if (mode === 'ok') {
+      await waitUntil(() => win.location.href !== startHref && !btn.disabled, 2000, 15);
+    } else {
+      await waitUntil(() => !btn.disabled && Boolean(doc.getElementById('flightdeck-toast')), 2000, 15);
+    }
     const toast = doc.getElementById('flightdeck-toast');
     return {
       calls,
