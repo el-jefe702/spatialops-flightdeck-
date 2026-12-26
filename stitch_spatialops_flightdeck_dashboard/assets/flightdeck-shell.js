@@ -16,7 +16,7 @@ function mountPipelineStepper() {
   // Launchpad (/) link
   const homeLink = document.createElement('a');
   homeLink.href = STAGE_ROUTES.landing;
-  homeLink.className = 'inline-flex items-center gap-1 px-sm py-0.5 rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface-variant hover:border-primary hover:text-primary transition-colors shrink-0';
+  homeLink.className = 'inline-flex items-center gap-1 px-sm py-1 rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface-variant hover:border-primary hover:text-primary transition-colors shrink-0';
   homeLink.title = 'Return to Animated Flightdeck Launchpad (Alt+H)';
   homeLink.innerHTML = '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">home</span><span>Launchpad</span>';
   left.appendChild(homeLink);
@@ -27,7 +27,7 @@ function mountPipelineStepper() {
   railLink.href = STAGE_ROUTES.rail;
   railLink.dataset.stepKey = 'rail';
   railLink.title = '6-Stage Pipeline Command Rail (Alt+R)';
-  railLink.className = 'inline-flex items-center gap-1 px-sm py-0.5 rounded border font-mono text-mono-sm transition-colors shrink-0 ' +
+  railLink.className = 'inline-flex items-center gap-1 px-sm py-1 rounded border font-mono text-mono-sm transition-colors shrink-0 ' +
     (currentView === 'rail'
       ? 'bg-primary-container border-primary text-on-primary-container font-semibold'
       : 'bg-surface border-outline-variant text-on-surface-variant hover:border-primary hover:text-primary');
@@ -49,7 +49,7 @@ function mountPipelineStepper() {
     const a = document.createElement('a');
     a.href = STAGE_ROUTES[step.key];
     a.dataset.stepKey = step.key;
-    a.className = 'fd-step-pill inline-flex items-center gap-1.5 px-sm py-0.5 rounded border font-mono text-mono-sm transition-colors shrink-0';
+    a.className = 'fd-step-pill inline-flex items-center gap-1.5 px-sm py-1 rounded border font-mono text-mono-sm transition-colors shrink-0';
     const dot = document.createElement('span');
     dot.className = 'fd-step-dot w-1.5 h-1.5 rounded-full bg-outline-variant';
     const labelSpan = document.createElement('span');
@@ -62,7 +62,7 @@ function mountPipelineStepper() {
   const right = document.createElement('div');
   right.className = 'hidden xl:flex items-center gap-sm font-mono text-mono-sm text-on-surface-variant';
   right.innerHTML =
-    '<a href="/api/esp32/hud" target="_blank" rel="noopener" class="inline-flex items-center gap-1 px-sm py-0.5 rounded bg-surface border border-outline-variant text-tertiary hover:border-primary transition-colors" title="Compact JSON telemetry endpoint for ESP32-P4 MIPI-DSI HUD">' +
+    '<a href="/api/esp32/hud" target="_blank" rel="noopener" class="inline-flex items-center gap-1 px-sm py-1 rounded bg-surface border border-outline-variant text-tertiary hover:border-primary transition-colors" title="Compact JSON telemetry endpoint for ESP32-P4 MIPI-DSI HUD">' +
       '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">developer_board</span>' +
       '<span>ESP32-P4 HUD</span>' +
     '</a>';
@@ -101,10 +101,15 @@ function refreshStepperVisuals(state) {
       dot.className = 'fd-step-dot w-1.5 h-1.5 rounded-full ' + (isCurrent ? 'bg-primary fd-live-dot' : dotColor);
     }
 
-    pill.className = 'fd-step-pill inline-flex items-center gap-1.5 px-sm py-0.5 rounded border font-mono text-mono-sm transition-colors shrink-0 ' +
+    pill.className = 'fd-step-pill inline-flex items-center gap-1.5 px-sm py-1 rounded border font-mono text-mono-sm transition-colors shrink-0 ' +
       (isCurrent
-        ? 'bg-primary-container border-primary text-on-primary-container font-semibold'
+        ? 'is-active bg-primary-container border-primary text-on-primary-container font-semibold'
         : 'bg-surface border-outline-variant text-on-surface-variant hover:border-primary hover:text-on-surface');
+    if (isCurrent) {
+      pill.setAttribute('aria-current', 'page');
+    } else {
+      pill.removeAttribute('aria-current');
+    }
     if (verdict) {
       pill.title = stepTitle(key, verdict);
     }
@@ -133,6 +138,24 @@ function refreshRailGateBadges(state) {
       trigger.setAttribute('aria-pressed', String(isActive));
     }
   });
+
+  const progressFill = document.getElementById('fd-rail-progress-fill');
+  const progressBar = document.getElementById('fd-rail-progress-bar');
+  const progressPct = document.getElementById('fd-rail-progress-pct');
+  if (progressFill && Array.isArray(PIPELINE_STEPS) && PIPELINE_STEPS.length) {
+    const clearedCount = PIPELINE_STEPS.filter(function (step) {
+      const v = (gates[step.key] || '').toUpperCase();
+      return v && !v.includes('HOLD') && !v.includes('HELD') && !v.includes('QUARANTINE') && v !== 'UNAPPROVED';
+    }).length;
+    const activeIdx = PIPELINE_STEPS.findIndex(function (step) { return step.key === state.selectedStage; });
+    const computedPct = clearedCount > 0
+      ? Math.round((clearedCount / PIPELINE_STEPS.length) * 100)
+      : Math.max(12, Math.round(((activeIdx >= 0 ? activeIdx + 1 : 1) / PIPELINE_STEPS.length) * 100));
+    const pct = Math.min(100, Math.max(0, computedPct));
+    progressFill.style.width = pct + '%';
+    if (progressBar) progressBar.setAttribute('aria-valuenow', String(pct));
+    if (progressPct) progressPct.textContent = pct + '%';
+  }
 }
 
 function wireHeaderShell() {
@@ -361,7 +384,7 @@ function wireResponsiveHeader() {
   popover.setAttribute('role', 'region');
   popover.setAttribute('aria-label', 'Header actions and status');
   popover.hidden = true;
-  popover.className = 'md:hidden rounded-md bg-surface-container border-2 border-primary shadow-xl p-md flex flex-col gap-md';
+  popover.className = 'fd-popover-panel md:hidden rounded-md bg-surface-container border border-primary p-md flex flex-col gap-md';
 
   const matterSection = document.createElement('div');
   matterSection.className = 'flex flex-col gap-xs';
@@ -653,10 +676,16 @@ function wireMainFlightDeck() {
     }
   }
 
-  document.querySelectorAll('.stage-card[data-stage]').forEach(function (card) {
+  document.querySelectorAll('.stage-card[data-stage]').forEach(function (card, idx) {
     const stageKey = card.dataset.stage;
     const route = STAGE_ROUTES[stageKey];
     if (!route) return;
+
+    if (!card.dataset.fdRevealWired) {
+      card.dataset.fdRevealWired = 'true';
+      card.style.setProperty('--fd-stagger-index', String(idx));
+      card.classList.add('fd-rail-card-reveal');
+    }
 
     const trigger = card.querySelector('.stage-select-trigger');
     if (trigger) {
@@ -678,7 +707,7 @@ function wireMainFlightDeck() {
       link.href = route;
       link.className = 'stage-open-link inline-flex items-center gap-0.5 px-xs py-0.5 rounded bg-surface border border-outline-variant font-mono text-mono-sm text-primary hover:border-primary';
       link.title = 'Open ' + titleText + ' workspace';
-      link.innerHTML = '<span id="' + openSpanId + '">OPEN</span><span class="material-symbols-outlined text-body-sm" aria-hidden="true">arrow_outward</span>';
+      link.innerHTML = '<span id="' + openSpanId + '">OPEN</span><span class="material-symbols-outlined text-body-sm fd-arrow-icon" aria-hidden="true">arrow_outward</span>';
       if (titleId) {
         link.setAttribute('aria-labelledby', openSpanId + ' ' + titleId);
       } else {

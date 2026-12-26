@@ -12,8 +12,8 @@
   <link rel="manifest" href="/site.webmanifest" />
   <link rel="preload" href="/assets/fonts/font_fd19e771c0.woff2" as="font" type="font/woff2" crossorigin />
   <link rel="stylesheet" href="/assets/fonts/fonts.css?v=2" />
-  <link rel="stylesheet" href="/assets/flightdeck-polish.css" />
   <link rel="stylesheet" href="/assets/vendor/tailwind.min.css" />
+  <link rel="stylesheet" href="/assets/flightdeck-polish.css" />
   <style>
     body {
       background-color: #0B0A10;
@@ -29,131 +29,58 @@
       vertical-align: middle;
       overflow: hidden;
     }
-    .schematic-grid {
-      background-image:
-        radial-gradient(circle at 50% 24%, rgba(0, 242, 255, 0.10) 0%, rgba(208, 48, 240, 0.06) 32%, rgba(11, 10, 16, 0.96) 70%),
-        linear-gradient(to right, rgba(51, 65, 85, 0.24) 1px, transparent 1px),
-        linear-gradient(to bottom, rgba(51, 65, 85, 0.24) 1px, transparent 1px);
-      background-size: 100% 100%, 32px 32px, 32px 32px;
-    }
-    @keyframes fd-reticle-cw {
-      from { transform: rotate(0deg); }
-      to { transform: rotate(360deg); }
-    }
-    @keyframes fd-reticle-ccw {
-      from { transform: rotate(360deg); }
-      to { transform: rotate(0deg); }
-    }
-    @keyframes fd-scan-sweep {
-      0% { transform: translateY(-100%); opacity: 0; }
-      15% { opacity: 0.45; }
-      85% { opacity: 0.45; }
-      100% { transform: translateY(100vh); opacity: 0; }
-    }
-    .fd-reticle-outer {
-      animation: fd-reticle-ccw 44s linear infinite;
-    }
-    .fd-reticle-inner {
-      animation: fd-reticle-cw 26s linear infinite;
-    }
-    .fd-landing-compass {
-      animation: fd-compass-spin 36s linear infinite, fd-hud-pulse 3.6s ease-in-out infinite;
-    }
-    .fd-scanline-bar {
-      position: fixed;
-      inset: 0 0 auto 0;
-      height: 2px;
-      background: linear-gradient(90deg, transparent 0%, rgba(0, 242, 255, 0.55) 35%, rgba(208, 48, 240, 0.55) 65%, transparent 100%);
-      box-shadow: 0 0 16px rgba(0, 242, 255, 0.45);
-      pointer-events: none;
-      z-index: 5;
-      animation: fd-scan-sweep 9s linear infinite;
-    }
-    .hud-bracket-card {
-      position: relative;
-      background: linear-gradient(180deg, rgba(17, 28, 51, 0.92) 0%, rgba(15, 23, 42, 0.95) 100%);
-    }
-    .hud-bracket-card::before,
-    .hud-bracket-card::after {
-      content: '';
-      position: absolute;
-      width: 10px;
-      height: 10px;
-      pointer-events: none;
-    }
-    .hud-bracket-cyan::before {
-      top: -1px; left: -1px;
-      border-top: 2px solid #00F2FF; border-left: 2px solid #00F2FF;
-    }
-    .hud-bracket-cyan::after {
-      bottom: -1px; right: -1px;
-      border-bottom: 2px solid #00F2FF; border-right: 2px solid #00F2FF;
-    }
-    .hud-bracket-purple::before {
-      top: -1px; left: -1px;
-      border-top: 2px solid #D030F0; border-left: 2px solid #D030F0;
-    }
-    .hud-bracket-purple::after {
-      bottom: -1px; right: -1px;
-      border-bottom: 2px solid #D030F0; border-right: 2px solid #D030F0;
-    }
-    @media (prefers-reduced-motion: reduce) {
-      .fd-reticle-outer, .fd-reticle-inner, .fd-landing-compass, .fd-scanline-bar { animation: none; }
-    }
+    .text-\[\#94A3B8\] { color: #94A3B8; }
+    .placeholder-\[\#94A3B8\]::-moz-placeholder { color: #94A3B8; opacity: 1; }
+    .placeholder-\[\#94A3B8\]::placeholder { color: #94A3B8; opacity: 1; }
   </style>
 </head>
-<body class="min-h-screen schematic-grid text-[#F8FAFC] flex flex-col justify-between p-5 sm:p-8 selection:bg-[#00F2FF] selection:text-[#002022]">
-  <a href="#main-content" class="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[100] focus:px-4 focus:py-2 focus:rounded focus:bg-[#00F2FF] focus:text-[#002022] focus:border-2 focus:border-[#0B0A10] focus:font-mono focus:text-xs focus:font-bold focus:tracking-wide focus:shadow-[0_0_20px_rgba(0,242,255,0.55)]">Skip to main content</a>
-  <div class="fd-scanline-bar" aria-hidden="true"></div>
+<body class="min-h-screen schematic-grid text-[#F8FAFC] flex flex-col justify-between p-5 sm:p-8 selection:bg-[#00F2FF] selection:text-[#0B0A10]">
+  <a href="#main-content" class="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[100] focus:px-4 focus:py-2 focus:rounded focus:bg-[#00F2FF] focus:text-[#0B0A10] focus:border-2 focus:border-[#0B0A10] focus:font-mono focus:text-xs focus:font-bold focus:tracking-wide">Skip to main content</a>
 
   <!-- Top Telemetry Strip -->
-  <header class="w-full max-w-5xl mx-auto flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[#334155]/70 font-mono text-[11px] text-[#CBD5E1]">
-    <div class="flex items-center gap-2">
-      <span class="inline-block w-2 h-2 rounded-full bg-[#22C55E] shadow-[0_0_8px_#22C55E]"></span>
-      <span>726 OPERATIONS HUB</span>
-      <span class="text-[#334155]">//</span>
-      <span class="text-[#00F2FF]">SPATIALOPS, LLC</span>
+  <header class="w-full max-w-5xl mx-auto flex flex-wrap items-center justify-between gap-3 pb-3 fd-hairline-b font-mono text-[11px] text-[#CBD5E1]">
+    <div class="flex items-center gap-2.5">
+      <span class="fd-live-dot bg-[#22C55E]" aria-hidden="true"></span>
+      <span class="font-display font-semibold tracking-wider text-[#F8FAFC]">726 OPERATIONS HUB</span>
+      <span class="text-[#334155]">/</span>
+      <span class="font-display font-semibold tracking-wider text-[#00F2FF]">SPATIALOPS, LLC</span>
     </div>
     <div class="flex flex-wrap items-center gap-3">
-      <span id="health-pill" class="tabular-nums text-[#CBD5E1]">PROBING /API/HEALTH…</span>
-      <a href="/api/esp32/hud" target="_blank" rel="noopener" class="px-2 py-0.5 rounded bg-[#0F172A] border border-[#334155] text-[#7DD3FC] hover:border-[#00F2FF] transition-colors" title="Compact JSON telemetry feed for ESP32-P4 LVGL HUD">
+      <span id="health-pill" class="tabular-nums px-2 py-0.5 rounded fd-hairline-border bg-[#0F172A] text-[#CBD5E1]">PROBING /API/HEALTH…</span>
+      <a href="/api/esp32/hud" target="_blank" rel="noopener" class="fd-btn px-2.5 py-0.5 rounded bg-[#0F172A] fd-hairline-border text-[#7DD3FC] hover:border-[#00F2FF] hover:text-[#F8FAFC]" title="Compact JSON telemetry feed for ESP32-P4 LVGL HUD">
         ESP32-P4 HUD JSON
       </a>
     </div>
   </header>
 
   <!-- Center Hero & Dual Command Deck -->
-  <main id="main-content" tabindex="-1" class="w-full max-w-5xl mx-auto my-auto py-6 flex flex-col items-center gap-8">
-    <!-- Animated HUD Compass + Trimmed Wordmark Lockup -->
-    <section aria-label="SpatialOps Flightdeck Identity" class="flex flex-col items-center text-center gap-4">
-      <h1 class="sr-only">SpatialOps FlightDeck Command</h1>
-      <div class="relative w-40 h-40 flex items-center justify-center">
-        <!-- Counter-rotating SVG HUD Reticle Rings -->
-        <svg class="fd-reticle-outer absolute inset-0 w-full h-full" viewBox="0 0 160 160" aria-hidden="true">
-          <circle cx="80" cy="80" r="76" fill="none" stroke="#00F2FF" stroke-width="1" stroke-dasharray="14 8 3 8" opacity="0.5" />
-          <circle cx="80" cy="80" r="68" fill="none" stroke="#D030F0" stroke-width="1" stroke-dasharray="4 12" opacity="0.45" />
+  <main id="main-content" tabindex="-1" class="w-full max-w-5xl mx-auto my-auto py-8 flex flex-col items-center gap-8">
+    <!-- Flat Precision Geometric Compass Bezel & Wordmark -->
+    <section aria-label="SpatialOps Flightdeck Identity" class="fd-reveal-hero flex flex-col items-center text-center gap-3">
+      <div class="fd-hero-bezel relative">
+        <svg aria-label="SpatialOps Geometric Compass" class="fd-hero-compass" fill="none" viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg">
+          <circle cx="32" cy="32" r="28" stroke="#1E293B" stroke-dasharray="3 3" stroke-width="1"></circle>
+          <circle cx="32" cy="32" r="20" stroke="#334155" stroke-width="1"></circle>
+          <line stroke="#00F2FF" stroke-width="1.5" x1="32" x2="32" y1="2" y2="7"></line>
+          <line stroke="#00F2FF" stroke-width="1.5" x1="32" x2="32" y1="57" y2="62"></line>
+          <line stroke="#D030F0" stroke-width="1.5" x1="2" x2="7" y1="32" y2="32"></line>
+          <line stroke="#D030F0" stroke-width="1.5" x1="57" x2="62" y1="32" y2="32"></line>
+          <polygon fill="#00F2FF" points="32,8 37,32 32,28 27,32"></polygon>
+          <polygon fill="none" points="32,56 37,32 32,36 27,32" stroke="#00F2FF" stroke-width="1.25"></polygon>
+          <polygon fill="#D030F0" points="56,32 32,37 36,32 32,27"></polygon>
+          <polygon fill="none" points="8,32 32,37 28,32 32,27" stroke="#D030F0" stroke-width="1.25"></polygon>
+          <circle cx="32" cy="32" fill="#0B0A10" r="2.5" stroke="#F8FAFC" stroke-width="1.5"></circle>
         </svg>
-        <svg class="fd-reticle-inner absolute inset-3 w-[136px] h-[136px]" viewBox="0 0 136 136" aria-hidden="true">
-          <circle cx="68" cy="68" r="60" fill="none" stroke="#7DD3FC" stroke-width="1" stroke-dasharray="24 16" opacity="0.35" />
-        </svg>
-        <img
-          src="/assets/brand/spatialops-compass-icon.png"
-          alt="SpatialOps, LLC Compass Emblem"
-          width="116"
-          height="116"
-          class="fd-landing-compass w-28 h-28 object-contain relative z-10"
-        />
       </div>
 
-      <img
-        src="/assets/brand/spatialops-flightdeck-wordmark.png"
-        alt="SpatialOps FLIGHTDECK"
-        width="420"
-        height="123"
-        class="w-72 sm:w-96 h-auto object-contain drop-shadow-[0_10px_28px_rgba(0,242,255,0.16)]"
-      />
+      <h1 class="fd-hero-title">SpatialOps</h1>
+      <div class="flex items-center gap-3">
+        <span aria-hidden="true" class="fd-hero-divider"></span>
+        <span class="font-display text-xs sm:text-sm font-semibold tracking-[0.3em] text-[#00F2FF] uppercase">FLIGHTDECK</span>
+        <span aria-hidden="true" class="fd-hero-divider"></span>
+      </div>
 
-      <p class="font-mono text-xs uppercase tracking-[0.22em] text-[#CBD5E1]">
+      <p class="font-mono text-xs uppercase tracking-[0.18em] text-[#CBD5E1]">
         Deterministic 6-Stage Pipeline · Typst 0.15.1 · SQLite WAL · Local Ollama Callsigns
       </p>
     </section>
@@ -201,14 +128,14 @@
     <section aria-label="Matter Launchpad" class="w-full grid grid-cols-1 lg:grid-cols-2 gap-6 items-stretch">
 
       <!-- LEFT: NEW MATTER -> STAGE 00 -->
-      <div class="hud-bracket-card hud-bracket-cyan panel-elevation rounded-[6px] border border-[#00F2FF]/50 p-6 flex flex-col justify-between gap-5">
+      <div class="fd-panel fd-accent-top-cyan fd-corner-ticks fd-corner-ticks-cyan fd-reveal-card p-6 flex flex-col justify-between gap-5" style="--fd-stagger-index: 1;">
         <div class="flex flex-col gap-4">
-          <div class="flex items-center justify-between gap-2 pb-3 border-b border-[#334155]">
+          <div class="flex items-center justify-between gap-2 pb-3 fd-hairline-b">
             <div class="flex items-center gap-2">
-              <span class="material-symbols-outlined text-[#00F2FF]">add_circle</span>
+              <span class="material-symbols-outlined text-[#00F2FF]" aria-hidden="true">add_circle</span>
               <h2 class="font-display text-lg font-bold tracking-tight text-[#F8FAFC]">New Matter Intake</h2>
             </div>
-            <span class="font-mono text-[11px] px-2 py-0.5 rounded bg-[#00363A] text-[#C4FAFF] border border-[#00F2FF]">ROUTES → STAGE 00</span>
+            <span class="font-mono text-[11px] px-2.5 py-0.5 rounded bg-[#0B0A10] text-[#00F2FF] border border-[#00F2FF] tabular-nums">ROUTES → STAGE 00</span>
           </div>
 
           <div class="flex flex-col gap-1.5 text-left">
@@ -225,7 +152,7 @@
               id="new-matter-brief"
               rows="2"
               placeholder="e.g., CNC 6061 aluminum enclosure & PoE carrier for ESP32-P4 MIPI-DSI desk HUD..."
-              class="w-full px-3 py-2 rounded-[4px] bg-[#0B0A10] border border-[#334155] font-mono text-xs text-[#F8FAFC] placeholder-[#64748B] focus:border-[#00F2FF] focus:outline-none"
+              class="fd-input w-full px-3 py-2 font-mono text-xs text-[#F8FAFC] placeholder-[#94A3B8]"
             ></textarea>
           </label>
 
@@ -234,7 +161,7 @@
               <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Operating Entity</span>
               <select
                 id="new-matter-entity"
-                class="w-full min-w-0 px-2.5 py-1.5 rounded-[4px] bg-[#0B0A10] border border-[#334155] font-mono text-xs text-[#F8FAFC] focus:border-[#00F2FF] focus:outline-none"
+                class="fd-input w-full min-w-0 px-3 py-1.5 font-mono text-xs text-[#F8FAFC]"
               >
                 <option value="SpatialOps">SpatialOps, LLC</option>
                 <option value="SLCreations">SLCreations</option>
@@ -244,44 +171,46 @@
               </select>
             </label>
 
-            <label class="flex flex-col gap-1">
-              <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">RAG Firewall</span>
+            <div class="flex flex-col gap-1">
+              <span id="new-matter-iso-heading" class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">RAG Firewall</span>
               <button
                 id="new-matter-iso-btn"
                 type="button"
                 data-isolated="true"
-                class="px-3 py-1.5 rounded-[4px] bg-[#570067] text-[#FFD6FF] border border-[#D030F0] font-mono text-xs text-left flex items-center justify-between cursor-pointer transition-colors"
+                aria-pressed="true"
+                aria-labelledby="new-matter-iso-heading new-matter-iso-label"
+                class="fd-btn px-3 py-1.5 rounded bg-[#0B0A10] text-[#FFD6FF] border border-[#D030F0]/60 font-mono text-xs text-left flex items-center justify-between cursor-pointer"
               >
                 <span id="new-matter-iso-label">[CLIENT-ISOLATED]</span>
-                <span class="material-symbols-outlined text-sm">shield_lock</span>
+                <span class="material-symbols-outlined text-sm text-[#D030F0]" aria-hidden="true">shield_lock</span>
               </button>
-            </label>
+            </div>
           </div>
         </div>
 
         <button
           id="btn-new-matter"
           type="button"
-          class="w-full py-2.5 px-4 rounded-[4px] bg-[#00F2FF] text-[#002022] font-display font-bold text-sm tracking-wide hover:bg-[#C4FAFF] flex items-center justify-center gap-2 cursor-pointer transition-colors"
+          class="fd-btn-primary w-full py-2.5 px-4 font-display text-sm tracking-wide flex items-center justify-center gap-2 cursor-pointer"
         >
-          <span class="material-symbols-outlined text-base">rocket_launch</span>
           <span id="btn-new-matter-label">Initialize Matter &amp; Enter Stage 00</span>
+          <span class="material-symbols-outlined text-base fd-arrow-icon" aria-hidden="true">arrow_forward</span>
         </button>
       </div>
 
       <!-- RIGHT: OPEN MATTER -> RESUME EXACT STAGE -->
-      <div class="hud-bracket-card hud-bracket-purple panel-elevation rounded-[6px] border border-[#D030F0]/50 p-6 flex flex-col justify-between gap-5">
+      <div class="fd-panel fd-accent-top-magenta fd-corner-ticks fd-corner-ticks-magenta fd-reveal-card p-6 flex flex-col justify-between gap-5" style="--fd-stagger-index: 2;">
         <div class="flex flex-col gap-4">
-          <div class="flex items-center justify-between gap-2 pb-3 border-b border-[#334155]">
+          <div class="flex items-center justify-between gap-2 pb-3 fd-hairline-b">
             <div class="flex items-center gap-2">
-              <span class="material-symbols-outlined text-[#FFD6FF]">folder_open</span>
+              <span class="material-symbols-outlined text-[#D030F0]" aria-hidden="true">folder_open</span>
               <h2 class="font-display text-lg font-bold tracking-tight text-[#F8FAFC]">Open &amp; Resume Matter</h2>
             </div>
-            <span id="resume-badge" class="font-mono text-[11px] px-2 py-0.5 rounded bg-[#570067] text-[#FFD6FF] border border-[#D030F0]">STAGE --</span>
+            <span id="resume-badge" class="font-mono text-[11px] px-2.5 py-0.5 rounded bg-[#0B0A10] text-[#FFD6FF] border border-[#D030F0] tabular-nums">STAGE --</span>
           </div>
 
           <!-- Active Resume Target Card -->
-          <div id="active-resume-card" class="p-3.5 rounded-[4px] bg-[#0B0A10] border border-[#334155] flex flex-col gap-1 text-left">
+          <div id="active-resume-card" class="p-3.5 rounded bg-[#0B0A10] fd-hairline-border flex flex-col gap-1 text-left">
             <div class="flex items-center justify-between gap-2">
               <div class="flex items-center gap-2 min-w-0">
                 <span id="resume-nickname" class="font-display font-bold text-base text-[#00F2FF] truncate">Loading active matter…</span>
@@ -310,17 +239,17 @@
           <div class="flex flex-col gap-2 text-left">
             <div class="flex items-center justify-between gap-2">
               <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Matter Portfolio (SQLite WAL)</span>
-              <span id="launchpad-count-badge" class="font-mono text-[11px] px-2 py-0.5 rounded bg-[#0B0A10] border border-[#334155] text-[#7DD3FC] tabular-nums">Loading…</span>
+              <span id="launchpad-count-badge" class="font-mono text-[11px] px-2 py-0.5 rounded bg-[#0B0A10] fd-hairline-border text-[#7DD3FC] tabular-nums">Loading…</span>
             </div>
 
             <!-- Launchpad Filter Bar -->
-            <div class="flex flex-col gap-2 p-2.5 rounded-[4px] bg-[#0B0A10] border border-[#334155]">
+            <div class="flex flex-col gap-2 p-2.5 rounded bg-[#0B0A10] fd-hairline-border">
               <input
                 id="launchpad-search"
                 type="text"
                 placeholder="Search ID, nickname, or brief…"
                 aria-label="Search matters on launchpad"
-                class="w-full px-2.5 py-1.5 rounded-[4px] bg-[#0F172A] border border-[#334155] font-mono text-xs text-[#F8FAFC] placeholder-[#64748B] focus:border-[#00F2FF] focus:outline-none"
+                class="fd-input w-full px-2.5 py-1.5 font-mono text-xs text-[#F8FAFC] placeholder-[#94A3B8]"
               />
               <div id="launchpad-entity-chips" class="flex flex-wrap items-center gap-1" role="group" aria-label="Filter launchpad matters by entity">
                 <button type="button" data-lp-entity="" class="fd-portfolio-chip is-active">All</button>
@@ -359,7 +288,7 @@
             </div>
 
             <div id="recent-matters-list" style="max-height:17rem; overflow-y:auto;" class="flex flex-col gap-1.5 pr-1">
-              <div class="font-mono text-xs text-[#64748B] py-1">Fetching /api/matters…</div>
+              <div class="font-mono text-xs text-[#94A3B8] py-1">Fetching /api/matters…</div>
             </div>
             <div id="launchpad-pagination" hidden class="flex items-center justify-between gap-2 pt-1 font-mono text-[11px] text-[#94A3B8]">
               <span id="launchpad-showing-text" class="tabular-nums"></span>
@@ -371,27 +300,37 @@
         <button
           id="btn-open-matter"
           type="button"
-          class="w-full py-2.5 px-4 rounded-[4px] bg-[#570067] text-[#FFD6FF] border border-[#D030F0] font-display font-bold text-sm tracking-wide hover:bg-[#D030F0] hover:text-[#30003B] flex items-center justify-center gap-2 cursor-pointer transition-colors"
+          class="fd-btn-secondary w-full py-2.5 px-4 font-display text-sm tracking-wide flex items-center justify-center gap-2 cursor-pointer"
         >
-          <span class="material-symbols-outlined text-base">play_arrow</span>
           <span id="btn-open-matter-label">Resume Active Matter</span>
+          <span class="material-symbols-outlined text-base fd-arrow-icon" aria-hidden="true">arrow_forward</span>
         </button>
       </div>
     </section>
   </main>
 
-  <!-- Footer Command Links -->
-  <footer class="w-full max-w-5xl mx-auto pt-3 border-t border-[#334155]/70 flex flex-wrap items-center justify-between gap-4 font-mono text-xs text-[#CBD5E1]">
+  <!-- Footer Command Links & Keycap Hints -->
+  <footer class="w-full max-w-5xl mx-auto pt-3 fd-hairline-t flex flex-wrap items-center justify-between gap-4 font-mono text-xs text-[#CBD5E1]">
     <div class="flex items-center gap-4">
-      <a href="/spatialops_flight_deck/code.html" class="text-[#00F2FF] hover:underline underline-offset-4 flex items-center gap-1">
+      <a href="/spatialops_flight_deck/code.html" class="text-[#00F2FF] hover:underline underline-offset-4 flex items-center gap-1.5">
         <span>Enter Full 6-Stage Pipeline Rail</span>
-        <span class="material-symbols-outlined text-sm">arrow_forward</span>
+        <span class="material-symbols-outlined text-sm fd-arrow-icon" aria-hidden="true">arrow_forward</span>
       </a>
       <button type="button" id="onboarding-restore-btn" hidden class="text-[#7DD3FC] hover:text-[#00F2FF] underline underline-offset-4 cursor-pointer">
         Show Setup Checklist
       </button>
     </div>
-    <span class="text-[11px] text-[#64748B]">KEYBOARD: [N] Focus New Brief · [ENTER] Launch</span>
+    <div class="flex items-center gap-3 text-[11px] text-[#94A3B8]">
+      <span class="inline-flex items-center gap-1.5">
+        <kbd class="fd-kbd">[ALT+N]</kbd>
+        <span>Focus New Brief</span>
+      </span>
+      <span aria-hidden="true" class="text-[#334155]">·</span>
+      <span class="inline-flex items-center gap-1.5">
+        <kbd class="fd-kbd">Ctrl/Cmd+Enter</kbd>
+        <span>Launch</span>
+      </span>
+    </div>
   </footer>
 
   <script src="/assets/flightdeck-core.js?v=2"></script>
@@ -524,12 +463,13 @@
       function setIsolationState(isolated) {
         const next = Boolean(isolated);
         isoBtn.dataset.isolated = String(next);
+        isoBtn.setAttribute('aria-pressed', String(next));
         if (next) {
-          isoBtn.className = 'px-3 py-1.5 rounded-[4px] bg-[#570067] text-[#FFD6FF] border border-[#D030F0] font-mono text-xs text-left flex items-center justify-between cursor-pointer transition-colors';
+          isoBtn.className = 'fd-btn px-3 py-1.5 rounded bg-[#0B0A10] text-[#FFD6FF] border border-[#D030F0]/60 font-mono text-xs text-left flex items-center justify-between cursor-pointer';
           isoLabel.textContent = '[CLIENT-ISOLATED]';
           isoBtn.querySelector('.material-symbols-outlined').textContent = 'shield_lock';
         } else {
-          isoBtn.className = 'px-3 py-1.5 rounded-[4px] bg-[#00363A] text-[#C4FAFF] border border-[#00F2FF] font-mono text-xs text-left flex items-center justify-between cursor-pointer transition-colors';
+          isoBtn.className = 'fd-btn px-3 py-1.5 rounded bg-[#0B0A10] text-[#C4FAFF] border border-[#00F2FF]/60 font-mono text-xs text-left flex items-center justify-between cursor-pointer';
           isoLabel.textContent = 'INTERNAL · 768-D RAG';
           isoBtn.querySelector('.material-symbols-outlined').textContent = 'hub';
         }
@@ -755,7 +695,7 @@
                 descEl.textContent = 'Adjust filters or initialize a new matter on the left.';
               }
               const empty = document.createElement('div');
-              empty.className = 'font-mono text-xs text-[#64748B] py-2';
+              empty.className = 'font-mono text-xs text-[#94A3B8] py-2';
               empty.textContent = 'No matters match the current filters.';
               listEl.appendChild(empty);
               paginationEl.hidden = true;
@@ -1009,8 +949,8 @@
       });
 
       document.addEventListener('keydown', function (e) {
-        if (e.target && (e.target.tagName === 'TEXTAREA' || e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT')) return;
-        if (e.key === 'n' || e.key === 'N') {
+        if (e.target && (e.target.isContentEditable || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT')) return;
+        if (e.altKey && !e.ctrlKey && !e.metaKey && (e.key === 'n' || e.key === 'N')) {
           e.preventDefault();
           briefInput.focus();
         }
@@ -1023,7 +963,7 @@
           const pill = document.getElementById('health-pill');
           if (d && d.status === 'ok') {
             pill.textContent = 'ONLINE · SQLITE-WAL · RSI GEN ' + d.rsi_generation + ' · FITNESS ' + d.fitness_score;
-            pill.className = 'tabular-nums text-[#22C55E]';
+            pill.className = 'tabular-nums px-2 py-0.5 rounded border border-[#22C55E]/40 bg-[#0F172A] text-[#22C55E]';
           }
         })
         .catch(function () {});
