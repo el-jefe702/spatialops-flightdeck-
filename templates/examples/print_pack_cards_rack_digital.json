@@ -1,0 +1,30 @@
+{
+  "output_mode": "digital",
+  "page_size": "us-letter",
+  "show_crop_marks": false,
+  "white_label": false,
+  "card_mode": "rack_card",
+  "doc_code": "CRD-RACK-2UP",
+  "person_name": "Operations Desk",
+  "person_title": "Commercial Fabrication & Print",
+  "department": "RAPID TURNAROUND · CLIENT ISOLATED",
+  "email": "ops@example.com",
+  "phone": "+1 (801) 555-0194",
+  "website": "https://operations.example.com",
+  "location": "Salt Lake City, UT",
+  "qr_url": "https://operations.example.com/rack/commercial-pack",
+  "rack_headline": "Commercial Print & Fabrication Pack",
+  "back_headline": "Turnkey Engineering & Collateral",
+  "back_subtext": "Everything your team needs to go from initial brief to fabricated hardware and press-ready client collateral in 72 hours.",
+  "rack_kpis": [
+    {"k": "TURNAROUND", "v": "72 HRS"},
+    {"k": "PRINT BLEED", "v": "0.125 IN"},
+    {"k": "INTEGRITY", "v": "SHA-256"}
+  ],
+  "back_bullets": [
+    "2-page product & service sell sheets (digital + press)",
+    "Spiral/binder-ready client SOP workbooks",
+    "10-up business cards & 2-up rack cards with cut marks",
+    "Tri-fold executive brochures with fold guides"
+  ]
+}
