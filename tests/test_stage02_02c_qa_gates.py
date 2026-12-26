@@ -1,0 +1,365 @@
+"""Regression tests for manifest CAD archetype routing and Stage 02c QA gates."""
+from __future__ import annotations
+
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any, Dict, Tuple
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+BACKEND_DIR = REPO_ROOT / "backend"
+SCRIPTS_DIR = REPO_ROOT / "scripts"
+for p in (str(REPO_ROOT), str(BACKEND_DIR), str(SCRIPTS_DIR)):
+    if p not in sys.path:
+        sys.path.insert(0, p)
+
+import cad_router  # noqa: E402
+import db  # noqa: E402
+import doc_helpers  # noqa: E402
+import routes_stage02  # noqa: E402
+import routes_stage02c_04  # noqa: E402
+
+
+class _FakeHandler:
+    def __init__(self) -> None:
+        self.status_code = 0
+        self.payload: Dict[str, Any] = {}
+
+    def _send_json(self, code: int, payload: Dict[str, Any]) -> None:
+        self.status_code = code
+        self.payload = payload
+
+    def _ollama_generate(self, *args: Any, **kwargs: Any) -> Tuple[str, str]:
+        return "", "fallback"
+
+
+def _setup_db(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(db, "DATA_DIR", str(data_dir))
+    monkeypatch.setattr(db, "DB_PATH", str(data_dir / "flightdeck.db"))
+    db.reset_init_state()
+    db.init_db()
+    return data_dir
+
+
+def _mock_typst(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(subprocess, "check_output", lambda *a, **kw: "typst 0.15.1\n")
+
+    def _fake_compile(cmd: list[str], *a: Any, **kw: Any) -> int:
+        Path(cmd[-1]).write_bytes(b"%PDF-1.4\n%mock\n")
+        return 0
+
+    monkeypatch.setattr(subprocess, "check_call", _fake_compile)
+
+
+def test_stage02c_blocks_enclosure_box_on_non_box_matter_persists_hold_and_writes_no_typ(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    data_dir = _setup_db(monkeypatch, tmp_path)
+    mid = "MAT-20261226-001"
+    db.create_matter(
+        mid,
+        entity="SpatialOps",
+        nickname="P-35 Mustang Balsa Glider",
+        intake_summary="Custom laser-cut balsa aircraft wing and fuselage",
+    )
+    mdir = Path(doc_helpers.matter_dir(mid))
+    cad_router.render_sandboxed_scad(
+        "enclosure_box",
+        "spatialops",
+        {"dim_length": 160, "dim_width": 120, "dim_height": 40, "dim_wall": 3.0},
+        job_dir=str(mdir),
+        header_comment="SpatialOps — Parametric CAD (enclosure_box) | Matter: MAT-20261226-001",
+    )
+
+    h = _FakeHandler()
+    routes_stage02c_04.handle_post_stage02c_04(h, "/api/stage02c/compile", {"matter_id": mid})
+    assert h.status_code == 422
+    assert h.payload["status"] == "HOLD"
+    assert h.payload["exit_code"] == 1
+    assert any("CAD_TEMPLATE_MISMATCH" in issue for issue in h.payload["issues"])
+
+    # Blocked run must not write any .typ file to disk
+    typ_file = data_dir / f"{mid}_Deliverable_v1.1.typ"
+    assert not typ_file.exists()
+
+    # Matter state must persist gates["02c"] = "HOLD" and record an audit event
+    state = db.get_state(mid)
+    assert state["gates"]["02c"] == "HOLD"
+    assert any("Stage 02c HOLD" in ev["msg"] for ev in state["events"])
+
+
+def test_stage02c_validates_locked_archetype_and_entity_tags(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _setup_db(monkeypatch, tmp_path)
+    _mock_typst(monkeypatch)
+
+    # Case 1: locked cad_archetype mismatch (angled_console locked, enclosure_box on disk)
+    mid = "MAT-20261226-002"
+    db.create_matter(
+        mid,
+        entity="SpatialOps",
+        nickname="Telemetry Console",
+        intake_summary="Sloped desktop console for telemetry",
+    )
+    db.update_state({"matter_id": mid, "cad_archetype": "angled_console"})
+    mdir = Path(doc_helpers.matter_dir(mid))
+    cad_router.render_sandboxed_scad("enclosure_box", "spatialops", {}, job_dir=str(mdir))
+
+    h_mismatch = _FakeHandler()
+    routes_stage02c_04.handle_post_stage02c_04(h_mismatch, "/api/stage02c/compile", {"matter_id": mid})
+    assert h_mismatch.status_code == 422
+    assert any("CAD_TEMPLATE_MISMATCH" in issue for issue in h_mismatch.payload["issues"])
+
+    # Case 2: cross-brand archetype (bas_relief_frame is slcreations-only, rejected on SpatialOps)
+    (mdir / "enclosure_box.scad").unlink()
+    cad_router.render_sandboxed_scad("bas_relief_frame", "slcreations", {}, job_dir=str(mdir))
+    db.update_state({"matter_id": mid, "cad_archetype": ""})
+    h_cross = _FakeHandler()
+    routes_stage02c_04.handle_post_stage02c_04(h_cross, "/api/stage02c/compile", {"matter_id": mid})
+    assert h_cross.status_code == 422
+    assert any("CAD_TEMPLATE_MISMATCH" in issue for issue in h_cross.payload["issues"])
+
+    # Case 3: matching entity-allowed archetype passes
+    (mdir / "bas_relief_frame.scad").unlink()
+    db.update_state({"matter_id": mid, "cad_archetype": "angled_console"})
+    cad_router.render_sandboxed_scad("angled_console", "spatialops", {}, job_dir=str(mdir))
+    h_ok = _FakeHandler()
+    routes_stage02c_04.handle_post_stage02c_04(h_ok, "/api/stage02c/compile", {"matter_id": mid})
+    assert h_ok.status_code == 200
+    assert h_ok.payload["status"] == "PASS"
+
+
+def test_stage02_generate_rejects_unmatched_brief_persists_archetype_and_preserves_none(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _setup_db(monkeypatch, tmp_path)
+    mid = "MAT-20261226-003"
+    db.create_matter(
+        mid,
+        entity="SpatialOps",
+        nickname="Balsa Mustang Flyer",
+        intake_summary="Custom lightweight balsa aircraft prototype",
+    )
+
+    # Omitted cad_archetype with no matching entity-allowed keyword -> 400 CAD_ROUTER_REJECTED
+    h_bad = _FakeHandler()
+    routes_stage02.handle_post_stage02(h_bad, "/api/stage02/generate", {"matter_id": mid, "kind": "cad"})
+    assert h_bad.status_code == 400
+    assert h_bad.payload["error"] == "CAD_ROUTER_REJECTED"
+
+    # Explicit cad_archetype="none" succeeds for doc/laser-only runs and persists "none"
+    h_none = _FakeHandler()
+    routes_stage02.handle_post_stage02(
+        h_none,
+        "/api/stage02/generate",
+        {"matter_id": mid, "kind": "cad", "cad_archetype": "none"},
+    )
+    assert h_none.status_code == 200
+    assert h_none.payload["cad_archetype"] == "none"
+    assert db.get_state(mid)["cad_archetype"] == "none"
+
+    # Valid explicit archetype succeeds and persists cad_archetype in matter state
+    h_ok = _FakeHandler()
+    routes_stage02.handle_post_stage02(
+        h_ok,
+        "/api/stage02/generate",
+        {"matter_id": mid, "kind": "cad", "cad_archetype": "angled_console"},
+    )
+    assert h_ok.status_code == 200
+    assert h_ok.payload["cad_archetype"] == "angled_console"
+    assert db.get_state(mid)["cad_archetype"] == "angled_console"
+
+
+def test_stage02_revise_enforces_validate_and_resolve_on_existing_and_fresh_paths(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _setup_db(monkeypatch, tmp_path)
+
+    # Fresh-render path (no prior .scad): unmatched brief without cad_archetype -> 400
+    mid_fresh = "MAT-20261226-004"
+    db.create_matter(
+        mid_fresh,
+        entity="SpatialOps",
+        nickname="Custom Aircraft Rib",
+        intake_summary="Balsa glider airfoil rib set",
+    )
+    h_fresh_missing = _FakeHandler()
+    routes_stage02.handle_post_stage02(
+        h_fresh_missing,
+        "/api/stage02/revise",
+        {"matter_id": mid_fresh, "feedback": "adjust chord length"},
+    )
+    assert h_fresh_missing.status_code == 400
+    assert h_fresh_missing.payload["error"] == "CAD_ROUTER_REJECTED"
+
+    # Fresh-render path with disallowed entity archetype -> 400
+    h_fresh_disallowed = _FakeHandler()
+    routes_stage02.handle_post_stage02(
+        h_fresh_disallowed,
+        "/api/stage02/revise",
+        {"matter_id": mid_fresh, "feedback": "use frame", "cad_archetype": "bas_relief_frame"},
+    )
+    assert h_fresh_disallowed.status_code == 400
+    assert h_fresh_disallowed.payload["error"] == "CAD_ROUTER_REJECTED"
+
+    # Fresh-render path with out-of-bounds param -> 400
+    h_fresh_oob = _FakeHandler()
+    routes_stage02.handle_post_stage02(
+        h_fresh_oob,
+        "/api/stage02/revise",
+        {
+            "matter_id": mid_fresh,
+            "feedback": "wider console",
+            "cad_archetype": "angled_console",
+            "cad_params": {"dim_width": 9999},
+        },
+    )
+    assert h_fresh_oob.status_code == 400
+    assert h_fresh_oob.payload["error"] == "CAD_ROUTER_REJECTED"
+
+    # Existing-.scad path: generate valid enclosure_box, then test invalid/valid revisions
+    mid_existing = "MAT-20261226-005"
+    db.create_matter(
+        mid_existing,
+        entity="SpatialOps",
+        nickname="Field Box",
+        intake_summary="Waterproof enclosure box",
+    )
+    h_gen = _FakeHandler()
+    routes_stage02.handle_post_stage02(
+        h_gen,
+        "/api/stage02/generate",
+        {"matter_id": mid_existing, "kind": "cad", "cad_archetype": "enclosure_box"},
+    )
+    assert h_gen.status_code == 200
+
+    # Unknown cad_param on existing .scad -> 400
+    h_unk = _FakeHandler()
+    routes_stage02.handle_post_stage02(
+        h_unk,
+        "/api/stage02/revise",
+        {"matter_id": mid_existing, "feedback": "add evil param", "cad_params": {"evil_key": 42}},
+    )
+    assert h_unk.status_code == 400
+    assert h_unk.payload["error"] == "CAD_ROUTER_REJECTED"
+
+    # Out-of-bounds cad_param on existing .scad -> 400
+    h_oob = _FakeHandler()
+    routes_stage02.handle_post_stage02(
+        h_oob,
+        "/api/stage02/revise",
+        {"matter_id": mid_existing, "feedback": "huge wall", "cad_params": {"dim_wall": 500}},
+    )
+    assert h_oob.status_code == 400
+    assert h_oob.payload["error"] == "CAD_ROUTER_REJECTED"
+
+    # Disallowed archetype override on existing .scad -> 400
+    h_dis = _FakeHandler()
+    routes_stage02.handle_post_stage02(
+        h_dis,
+        "/api/stage02/revise",
+        {"matter_id": mid_existing, "feedback": "switch archetype", "cad_archetype": "bas_relief_frame"},
+    )
+    assert h_dis.status_code == 400
+    assert h_dis.payload["error"] == "CAD_ROUTER_REJECTED"
+
+    # Valid param on existing .scad -> 200
+    h_ok = _FakeHandler()
+    routes_stage02.handle_post_stage02(
+        h_ok,
+        "/api/stage02/revise",
+        {"matter_id": mid_existing, "feedback": "thicken wall", "cad_params": {"dim_wall": 4.5}},
+    )
+    assert h_ok.status_code == 200
+    assert h_ok.payload["params"]["dim_wall"] == 4.5
+
+
+@pytest.mark.parametrize(
+    ("filename", "payload_bytes", "expect_pass"),
+    [
+        ("spoofed.png", b"this is plain text pretending to be a png", False),
+        ("spoofed.jpg", b"not a jpeg header at all", False),
+        ("spoofed.webp", b"RIFF\x00\x00\x00\x00WAVEfmt ", False),
+        ("valid.png", b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR", True),
+        ("valid.jpg", b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01", True),
+        ("valid.jpeg", b"\xff\xd8\xff\xe1\x00\x18Exif\x00\x00", True),
+        ("valid.webp", b"RIFF\x24\x00\x00\x00WEBPVP8 ", True),
+    ],
+)
+def test_stage02c_reference_photo_magic_bytes(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    filename: str,
+    payload_bytes: bytes,
+    expect_pass: bool,
+) -> None:
+    data_dir = _setup_db(monkeypatch, tmp_path)
+    _mock_typst(monkeypatch)
+    mid = "MAT-20261226-006"
+    db.create_matter(mid, entity="SpatialOps", nickname="Photo Magic Test")
+    mdir = Path(doc_helpers.matter_dir(mid))
+    (mdir / filename).write_bytes(payload_bytes)
+
+    h = _FakeHandler()
+    routes_stage02c_04.handle_post_stage02c_04(
+        h,
+        "/api/stage02c/compile",
+        {"matter_id": mid, "require_reference_photo": True},
+    )
+    typ_file = data_dir / f"{mid}_Deliverable_v1.1.typ"
+    if expect_pass:
+        assert h.status_code == 200
+        assert h.payload["status"] == "PASS"
+        assert typ_file.is_file()
+    else:
+        assert h.status_code == 422
+        assert h.payload["status"] == "HOLD"
+        assert any("REFERENCE_PHOTO_REQUIRED" in issue for issue in h.payload["issues"])
+        assert not typ_file.exists()
+        assert db.get_state(mid)["gates"]["02c"] == "HOLD"
+
+
+@pytest.mark.parametrize(
+    ("body_flags", "expected_token"),
+    [
+        ({"waive_cad_check": True}, "waive_cad_check=true"),
+        ({"cad_required": False}, "cad_required=false"),
+        ({"waive_reference_photo": True, "waive_cad_check": True}, "waive_reference_photo=true"),
+        ({"reference_photo_required": False, "cad_required": False}, "reference_photo_required=false"),
+    ],
+)
+def test_stage02c_waivers_allow_compile_and_record_audit_event(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    body_flags: Dict[str, Any],
+    expected_token: str,
+) -> None:
+    _setup_db(monkeypatch, tmp_path)
+    _mock_typst(monkeypatch)
+    mid = "MAT-20261226-007"
+    db.create_matter(
+        mid,
+        entity="SpatialOps",
+        nickname="Balsa Mustang Flyer",
+        intake_summary="Custom balsa aircraft wing",
+    )
+    db.update_state({"matter_id": mid, "revision": "v1.2", "gates": {"02": "REVISED_V1_2"}})
+    mdir = Path(doc_helpers.matter_dir(mid))
+    cad_router.render_sandboxed_scad("enclosure_box", "spatialops", {}, job_dir=str(mdir))
+    # Attach a valid reference photo when only CAD check is waived
+    if "waive_reference_photo" not in body_flags and "reference_photo_required" not in body_flags:
+        (mdir / "ref.png").write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
+
+    req_body: Dict[str, Any] = {"matter_id": mid, **body_flags}
+    h = _FakeHandler()
+    routes_stage02c_04.handle_post_stage02c_04(h, "/api/stage02c/compile", req_body)
+    assert h.status_code == 200
+    assert h.payload["status"] == "PASS"
+
+    events = db.get_state(mid)["events"]
+    assert any("Stage 02c QA waiver applied" in ev["msg"] and expected_token in ev["msg"] for ev in events)

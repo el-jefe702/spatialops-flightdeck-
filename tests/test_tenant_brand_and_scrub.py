@@ -315,7 +315,7 @@ def test_stage02_files_host_folder_and_openscad_colors_scrubbed(
     h_files.do_GET()
     assert h_files.status_code == 200
     body = h_files.json_body()
-    assert body["host_folder"] == "matters/MAT-20261226-099"
+    assert body["host_folder"] == "data/MAT-20261226-099"
     assert "C:\\" not in body["host_folder"]
     assert not _PARENT_MARKS_RE.search(json.dumps(body))
 
@@ -333,14 +333,15 @@ def test_stage02_files_host_folder_and_openscad_colors_scrubbed(
 
 def test_index_html_and_flightdeck_shell_scrubbed_of_hardcoded_parent_marks() -> None:
     index_html = (REPO_ROOT / "stitch_spatialops_flightdeck_dashboard" / "index.html").read_text(encoding="utf-8")
-    # Header/hero lines 1-85 must have zero SpatialOps marks or hardcoded cyan/magenta compass colors
-    hero_slice = "\n".join(index_html.splitlines()[:90])
+    # Head and top brand lockup (before entity switcher nav) must have zero SpatialOps marks or hardcoded compass colors
+    nav_idx = index_html.find('aria-label="Entity switcher"')
+    hero_slice = index_html[:nav_idx] if nav_idx > 0 else "\n".join(index_html.splitlines()[:70])
     assert "SpatialOps" not in hero_slice
     assert "SPATIALOPS" not in hero_slice
-    assert 'stroke="#00F2FF"' not in hero_slice
-    assert 'stroke="#D030F0"' not in hero_slice
-    assert 'fill="#00F2FF"' not in hero_slice
-    assert 'fill="#D030F0"' not in hero_slice
+    assert 'stroke="#00F2FF"' not in index_html
+    assert 'stroke="#D030F0"' not in index_html
+    assert 'fill="#00F2FF"' not in index_html
+    assert 'fill="#D030F0"' not in index_html
     assert "/api/tenant/brand" in index_html
 
     shell_js = (

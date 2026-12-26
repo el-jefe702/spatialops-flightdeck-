@@ -1,7 +1,7 @@
 {
-  "name": "White-Label Operations — Flight Deck",
+  "name": "Flight Deck — Operations Portal",
   "short_name": "Flight Deck",
-  "description": "6-Stage Operations Pipeline Command Deck",
+  "description": "6-Stage Pipeline Command & Operations Deck",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#0F172A",

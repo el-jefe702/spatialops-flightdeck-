@@ -124,11 +124,38 @@ MIME_MAP = {
 }
 
 
-def _svg_brand_palette(entity: str) -> Dict[str, str]:
-    """Return SVG colors and display label driven by backend/branding.py per avenue."""
+def _request_tenant_slug(self: Any) -> Optional[str]:
+    headers = getattr(self, "headers", None)
+    if headers is None:
+        return None
+    raw = headers.get("X-Tenant-Slug") or headers.get("x-tenant-slug") or ""
+    slug = str(raw).strip().lower()
+    return slug or None
+
+
+def _hex_to_scad_rgba(hex_color: str, alpha: float = 0.9, fallback: str = "#38BDF8") -> str:
+    """Convert a #RRGGBB hex string into an OpenSCAD [r, g, b, alpha] vector."""
+    raw = str(hex_color or "").strip().lstrip("#")
+    if not re.fullmatch(r"[0-9A-Fa-f]{6}", raw):
+        raw = str(fallback or "38BDF8").strip().lstrip("#")
     try:
-        brand = branding.load_brand(entity)
+        r = round(int(raw[0:2], 16) / 255.0, 2)
+        g = round(int(raw[2:4], 16) / 255.0, 2)
+        b = round(int(raw[4:6], 16) / 255.0, 2)
     except ValueError:
+        r, g, b = 0.22, 0.74, 0.97
+    return f"[{r}, {g}, {b}, {round(float(alpha), 2)}]"
+
+
+def _svg_brand_palette(entity: str, tenant_slug: Optional[str] = None) -> Dict[str, str]:
+    """Return SVG/CAD colors and display label driven by backend/branding.py per avenue or tenant."""
+    try:
+        brand = branding.load_brand(
+            entity,
+            white_label=bool(tenant_slug),
+            tenant_slug=tenant_slug,
+        )
+    except (ValueError, LookupError):
         brand = branding.load_brand("it_whitelabel", white_label=True)
     return {
         "label": brand["display_name"].upper(),
@@ -143,17 +170,6 @@ def _svg_brand_palette(entity: str) -> Dict[str, str]:
 
 def _svg_esc(value: Any) -> str:
     return html.escape(str(value or ""), quote=True)
-
-
-def _hex_to_scad_rgba(hex_color: str, alpha: float = 0.9, fallback: str = "#38BDF8") -> str:
-    """Convert a #RRGGBB hex string into an OpenSCAD [r, g, b, alpha] vector."""
-    raw = str(hex_color or "").strip()
-    if not re.fullmatch(r"#[0-9A-Fa-f]{6}", raw):
-        raw = fallback
-    r = round(int(raw[1:3], 16) / 255.0, 3)
-    g = round(int(raw[3:5], 16) / 255.0, 3)
-    b = round(int(raw[5:7], 16) / 255.0, 3)
-    return f"[{r}, {g}, {b}, {alpha}]"
 
 
 def _build_jewelry_tree_scad(
@@ -176,10 +192,10 @@ def _build_jewelry_tree_scad(
     brand_palette: Optional[Dict[str, str]] = None,
 ) -> str:
     """Build parametric OpenSCAD source for the interlocking jewelry tree stand."""
-    pal = brand_palette or {}
-    base_rgba = _hex_to_scad_rgba(pal.get("primary", "#38BDF8"), 0.9, "#38BDF8")
-    trunk_a_rgba = _hex_to_scad_rgba(pal.get("accent", "#64748B"), 0.9, "#64748B")
-    trunk_b_rgba = _hex_to_scad_rgba(pal.get("muted", "#94A3B8"), 0.9, "#94A3B8")
+    pal = brand_palette or _svg_brand_palette("it_whitelabel")
+    scad_primary = _hex_to_scad_rgba(pal.get("primary", "#38BDF8"), 0.9, "#38BDF8")
+    scad_accent = _hex_to_scad_rgba(pal.get("accent", "#64748B"), 0.9, "#64748B")
+    scad_muted = _hex_to_scad_rgba(pal.get("muted", "#94A3B8"), 0.9, "#94A3B8")
     header_block = "\n".join(f"// {line}" for line in header_lines)
     earring_block = ""
     if include_earring_holes:
@@ -283,11 +299,11 @@ difference() {{
 }}
 
 if (render_mode == "3d_assembly") {{
-color({base_rgba}) ring_dish_base();
-color({trunk_a_rgba})
+color({scad_primary}) ring_dish_base();
+color({scad_accent})
     translate([0, -stock_thickness_mm / 2, base_thickness_mm])
         rotate([90, 0, 0]) linear_extrude(stock_thickness_mm) trunk_half_2d(false);
-color({trunk_b_rgba})
+color({scad_muted})
     translate([stock_thickness_mm / 2, 0, base_thickness_mm])
         rotate([90, 0, 90]) linear_extrude(stock_thickness_mm) trunk_half_2d(true);
 }} else {{
@@ -489,13 +505,18 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
             return True
         slug = mid
         entity = state.get("entity", "SpatialOps")
+        tenant_slug = _request_tenant_slug(self)
         try:
-            entity_key = branding.resolve_entity_key(entity)
-            brand = branding.load_brand(entity_key)
-        except ValueError as exc:
+            if tenant_slug:
+                entity_key = "it_whitelabel"
+                brand = branding.load_brand(entity_key, white_label=True, tenant_slug=tenant_slug)
+            else:
+                entity_key = branding.resolve_entity_key(entity)
+                brand = branding.load_brand(entity_key)
+        except (ValueError, LookupError) as exc:
             self._send_json(422, {"status": "ERROR", "error": "invalid_brand", "detail": str(exc)})
             return True
-        is_whitelabel = entity_key == "it_whitelabel"
+        is_whitelabel = (entity_key == "it_whitelabel") or bool(tenant_slug)
         display_name = brand["display_name"]
         nick = state.get("nickname") or mid
         brief = state.get("intake_summary") or nick
@@ -641,7 +662,7 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 self._send_json(400, {"error": "invalid_path"})
                 return True
             brief_l = f"{brief} {nick}".lower()
-            pal = _svg_brand_palette(entity_key)
+            pal = _svg_brand_palette(entity_key, tenant_slug=tenant_slug)
             esc_nick = _svg_esc(display_nick)
             esc_mid = _svg_esc(mid)
             esc_brand = _svg_esc(pal["label"])
@@ -651,16 +672,13 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
             if explicit_arch:
                 archetype_id = explicit_arch
             else:
-                archetype_id = cad_router.select_template(f"{brief} {nick}")
-                allowed = cad_router.list_archetypes_for_entity(entity_key)
-                if allowed and archetype_id not in allowed:
-                    archetype_id = allowed[0]
+                archetype_id = cad_router.select_template(f"{brief} {nick}", entity=entity_key) or ""
 
             try:
                 resolved_cad = cad_router.validate_and_resolve(archetype_id, entity_key, cad_params)
             except ValueError as exc:
                 self._send_json(400, {"error": "CAD_ROUTER_REJECTED", "detail": str(exc)})
-                return
+                return True
 
             cad_archetype_used = resolved_cad["id"]
             if resolved_cad["id"] != "none":
@@ -720,19 +738,20 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
                     vf.write(svg_src)
                 generated.extend([scad_name, svg_name])
 
+        state_update: Dict[str, Any] = {
+            "matter_id": mid,
+            "gates": {"02": "FILES_PRODUCED"},
+            "event": f"Stage 02 generated {', '.join(generated)}" + (f" [archetype={cad_archetype_used}]" if cad_archetype_used else ""),
+        }
+        if cad_archetype_used:
+            state_update["cad_archetype"] = cad_archetype_used
         with STATE_LOCK:
-            state = db.update_state(
-                {
-                    "matter_id": mid,
-                    "gates": {"02": "FILES_PRODUCED"},
-                    "event": f"Stage 02 generated {', '.join(generated)}" + (f" [archetype={cad_archetype_used}]" if cad_archetype_used else ""),
-                }
-            )
+            state = db.update_state(state_update)
         resp_payload: Dict[str, Any] = {"generated": generated, "files": list_matter_files(mid), "state": state}
         if cad_archetype_used:
             resp_payload["cad_archetype"] = cad_archetype_used
         self._send_json(200, resp_payload)
-        return
+        return True
 
     if path == "/api/stage02/revise":
         ok_mid, req_mid = _validate_optional_matter_id(self, body)
@@ -747,13 +766,18 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
             return True
         slug = mid
         entity = state.get("entity", "SpatialOps")
+        tenant_slug = _request_tenant_slug(self)
         try:
-            entity_key = branding.resolve_entity_key(entity)
-            brand = branding.load_brand(entity_key)
-        except ValueError as exc:
+            if tenant_slug:
+                entity_key = "it_whitelabel"
+                brand = branding.load_brand(entity_key, white_label=True, tenant_slug=tenant_slug)
+            else:
+                entity_key = branding.resolve_entity_key(entity)
+                brand = branding.load_brand(entity_key)
+        except (ValueError, LookupError) as exc:
             self._send_json(422, {"status": "ERROR", "error": "invalid_brand", "detail": str(exc)})
             return True
-        is_whitelabel = entity_key == "it_whitelabel"
+        is_whitelabel = (entity_key == "it_whitelabel") or bool(tenant_slug)
         display_name = brand["display_name"]
         nick = state.get("nickname") or mid
         brief = state.get("intake_summary") or nick
@@ -823,13 +847,24 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
         fb = feedback.lower()
         rev_params: Dict[str, Any] = {}
         preserved_geometry = False
+        cad_archetype_used: Optional[str] = None
+        cad_params = body.get("cad_params") if isinstance(body.get("cad_params"), dict) else {}
 
-        pal = _svg_brand_palette(entity_key)
+        pal = _svg_brand_palette(entity_key, tenant_slug=tenant_slug)
         esc_nick = _svg_esc(display_nick)
         esc_mid = _svg_esc(mid)
         esc_brand = _svg_esc(pal["label"])
         esc_feedback = _svg_esc(clean_feedback[:76])
         if is_tree_artifact:
+            tree_arch = str(body.get("cad_archetype") or state.get("cad_archetype") or "vertical_stand").strip()
+            try:
+                resolved_tree = cad_router.validate_and_resolve(tree_arch, entity_key, cad_params)
+                if resolved_tree["id"] == "none":
+                    raise ValueError("Cannot revise OpenSCAD for cad_archetype='none'")
+            except ValueError as exc:
+                self._send_json(400, {"error": "CAD_ROUTER_REJECTED", "detail": str(exc)})
+                return True
+            cad_archetype_used = resolved_tree["id"]
             branchier = any(k in fb for k in ("branch", "twig", "fork", "fuller", "more hook", "organic", "dense", "tree"))
             taller = any(k in fb for k in ("tall", "high", "height", "crown", "longer"))
             wider = any(k in fb for k in ("wide", "span", "big", "larger", "broad"))
@@ -843,6 +878,7 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
 
             scad_src = _build_jewelry_tree_scad(
                 header_lines=[
+                    f"Archetype: {cad_archetype_used} | Z-up | jewelry tree revision",
                     f"{display_name} — Parametric Jewelry Tree ({new_rev} · Client Revision)",
                     f"Matter: {mid} ({display_nick}) | Previous: {cur_rev}",
                     f"Feedback: {clean_feedback}",
@@ -886,38 +922,54 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 f"// Revision: {new_rev} (from {cur_rev}) | Matter: {mid} ({display_nick})\n"
                 f"// Feedback: {clean_feedback}\n"
             )
-            cad_params = body.get("cad_params") if isinstance(body.get("cad_params"), dict) else {}
+            explicit_arch = str(body.get("cad_archetype") or "").strip()
+            parsed_prev_arch = cad_router.parse_scad_archetype(prev_scad_src) if prev_scad_src else None
+            state_arch = str(state.get("cad_archetype") or "").strip()
+            archetype_id = (
+                explicit_arch
+                or parsed_prev_arch
+                or state_arch
+                or cad_router.select_template(f"{brief} {nick}", entity=entity_key)
+                or ""
+            )
+            try:
+                resolved_cad = cad_router.validate_and_resolve(archetype_id, entity_key, cad_params)
+                if resolved_cad["id"] == "none":
+                    raise ValueError("Cannot revise OpenSCAD for cad_archetype='none'")
+            except ValueError as exc:
+                self._send_json(400, {"error": "CAD_ROUTER_REJECTED", "detail": str(exc)})
+                return True
+
+            cad_archetype_used = resolved_cad["id"]
+            clean_cad_params = resolved_cad["params"]
             if prev_scad_src:
                 updated_scad = prev_scad_src
-                for pk, pv in cad_params.items():
-                    if isinstance(pk, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", pk) and isinstance(pv, (int, float)) and not isinstance(pv, bool):
-                        pat = re.compile(rf"^(\s*{re.escape(pk)}\s*=\s*)[^;]+(;)", re.MULTILINE)
-                        if pat.search(updated_scad):
-                            updated_scad = pat.sub(rf"\g<1>{pv}\g<2>", updated_scad, count=1)
-                        else:
-                            rev_header += f"{pk} = {pv};\n"
-                        rev_params[pk] = pv
+                for pk, pv in clean_cad_params.items():
+                    pat = re.compile(rf"^(\s*{re.escape(pk)}\s*=\s*)[^;]+(;)", re.MULTILINE)
+                    if pat.search(updated_scad):
+                        updated_scad = pat.sub(rf"\g<1>{pv}\g<2>", updated_scad, count=1)
+                    else:
+                        rev_header += f"{pk} = {pv};\n"
+                    rev_params[pk] = pv
                 scad_src = rev_header + "\n" + updated_scad
                 if is_whitelabel:
                     scad_src = branding.scrub_parent_brands(scad_src)
+                rev_params["cad_archetype"] = cad_archetype_used
             else:
-                archetype_id = str(body.get("cad_archetype") or "").strip() or cad_router.select_template(f"{brief} {nick}")
-                allowed = cad_router.list_archetypes_for_entity(entity_key)
-                if allowed and archetype_id not in allowed:
-                    archetype_id = allowed[0]
                 with tempfile.TemporaryDirectory(prefix="flightdeck_cad_rev_") as job_dir:
                     rendered_path = cad_router.render_sandboxed_scad(
-                        archetype_id,
+                        cad_archetype_used,
                         entity_key,
-                        cad_params,
+                        clean_cad_params,
                         job_dir=job_dir,
-                        header_comment=f"{display_name} — {archetype_id} ({new_rev}) | Feedback: {clean_feedback}",
+                        header_comment=f"{display_name} — {cad_archetype_used} ({new_rev}) | Feedback: {clean_feedback}",
                     )
                     with open(rendered_path, "r", encoding="utf-8") as rf:
                         scad_src = rf.read()
                 if is_whitelabel:
                     scad_src = branding.scrub_parent_brands(scad_src)
-                rev_params["cad_archetype"] = archetype_id
+                rev_params.update(clean_cad_params)
+                rev_params["cad_archetype"] = cad_archetype_used
 
             svg_src = f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 300" width="640" height="300" role="img" aria-label="{esc_nick} {_svg_esc(new_rev)} CAD Revision Layout">
   <rect width="640" height="300" fill="{pal['bg']}"/>
@@ -942,15 +994,16 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
         has_ref = any(f["name"].lower().endswith((".png", ".jpg", ".jpeg", ".webp")) for f in cur_files)
         fee_note = f" | OVERAGE +${extra_fee_usd:.2f}" if overage_count > 0 else ""
 
+        rev_state_update: Dict[str, Any] = {
+            "matter_id": mid,
+            "revision": new_rev,
+            "gates": {"02": "REVISED_" + new_rev.upper().replace(".", "_")},
+            "event": f"Stage 02 revised {cur_rev} -> {new_rev} ({feedback[:70]}){fee_note}",
+        }
+        if cad_archetype_used:
+            rev_state_update["cad_archetype"] = cad_archetype_used
         with STATE_LOCK:
-            state = db.update_state(
-                {
-                    "matter_id": mid,
-                    "revision": new_rev,
-                    "gates": {"02": "REVISED_" + new_rev.upper().replace(".", "_")},
-                    "event": f"Stage 02 revised {cur_rev} -> {new_rev} ({feedback[:70]}){fee_note}",
-                }
-            )
+            state = db.update_state(rev_state_update)
         self._send_json(
             200,
             {

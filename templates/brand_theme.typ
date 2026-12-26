@@ -1,7 +1,7 @@
 // ============================================================================
-// Flight Deck — Multi-Avenue Executive Brand Theme (Typst 0.15+)
+// Flight Deck — Multi-Avenue & White-Label Brand Theme (Typst 0.15+)
 // Reads all colors, typography, and logos from --input flags (backend/branding.py)
-// Supports tenant white-label profiles and configured avenues
+// Standalone defaults are strictly white-label neutral (zero parent marks).
 // ============================================================================
 
 #let brand_entity = sys.inputs.at("brand_entity", default: "it_whitelabel")
