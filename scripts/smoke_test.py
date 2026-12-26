@@ -4,7 +4,7 @@ SpatialOps Flight Deck — End-to-End Smoke Test Suite
 Checks:
   1. Container / HTTP health endpoint (/healthz) and root redirect (/)
   2. All 8 FlightDeck HTML pages return 200 OK
-  3. Favicon (/favicon.svg & /favicon.ico), shared nav controller (/assets/flightdeck-nav.js),
+  3. Favicon (/favicon.svg & /favicon.ico), split dashboard JS modules (/assets/flightdeck-{core,shell,stages,stage02,actions}.js),
      precompiled Tailwind CSS (/assets/vendor/tailwind.min.css), and fonts.css + every referenced .woff2 file return 200 OK
   4. fonts.css is pure CSS (no embedded <!DOCTYPE html> / HTTP 400 error pages) and declares all 4 required font families:
      Space Grotesk, Inter, JetBrains Mono, and Material Symbols Outlined, with valid WOFF2 magic bytes ('wOF2')
@@ -53,7 +53,11 @@ REQUIRED_ASSETS = [
     "/favicon.ico",
     "/assets/fonts/fonts.css",
     "/assets/vendor/tailwind.min.css",
-    "/assets/flightdeck-nav.js",
+    "/assets/flightdeck-core.js",
+    "/assets/flightdeck-shell.js",
+    "/assets/flightdeck-stages.js",
+    "/assets/flightdeck-stage02.js",
+    "/assets/flightdeck-actions.js",
 ]
 
 REQUIRED_FONT_FAMILIES = [
@@ -137,7 +141,7 @@ def main() -> int:
         if code != 200:
             continue
 
-        record("/assets/flightdeck-nav.js" in html or "/assets/flightdeck-core.js" in html, f"{page} loads flightdeck shell JS")
+        record("/assets/flightdeck-core.js" in html, f"{page} loads flightdeck shell JS")
         record("/assets/vendor/tailwind.min.css" in html, f"{page} loads local tailwind.min.css")
         record("/assets/fonts/fonts.css" in html, f"{page} loads local fonts.css")
 

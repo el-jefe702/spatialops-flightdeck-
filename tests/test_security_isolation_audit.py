@@ -145,7 +145,7 @@ def test_stage02_file_serves_svg_with_csp_sandbox_and_nosniff(
     routes_get.handle_get(h_get, send_body=True)
     assert h_get.status_code == 200
     assert h_get.headers_out.get("Content-Type") == "image/svg+xml"
-    assert h_get.headers_out.get("Content-Security-Policy") == "sandbox"
+    assert h_get.headers_out.get("Content-Security-Policy") == "sandbox; default-src 'none'"
     assert h_get.headers_out.get("X-Content-Type-Options") == "nosniff"
     assert b"<svg" in h_get.wfile.getvalue()
 

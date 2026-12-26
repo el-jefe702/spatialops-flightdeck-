@@ -125,7 +125,7 @@
 
             <!-- NODE 1: 00 INTAKE ROUTER -->
             <div class="flex flex-col gap-sm relative">
-              <article data-stage="00" role="button" tabindex="0" data-component-id="card-outlined" data-component-type="card" data-component-variant="outlined" class="stage-card panel-elevation border border-primary rounded-md p-lg flex flex-col gap-md cursor-pointer transition-colors duration-state-change ease-state-change hover:bg-surface-container-high focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">
+              <article data-stage="00" data-component-id="card-outlined" data-component-type="card" data-component-variant="outlined" class="stage-card panel-elevation border border-primary rounded-md p-lg flex flex-col gap-md transition-colors duration-state-change ease-state-change hover:bg-surface-container-high">
                 <header class="flex items-center justify-between gap-sm">
                   <div class="flex items-center gap-sm">
                     <span class="font-headline text-headline-md text-primary tabular-nums" data-design-text-token="headline-md">00</span>
@@ -135,13 +135,13 @@
                 </header>
 
                 <div class="flex flex-col gap-xs">
-                  <h2 class="font-headline text-headline-md text-on-surface" data-design-text-token="headline-md">Intake Router</h2>
+                  <h2 class="font-headline text-headline-md text-on-surface" data-design-text-token="headline-md"><button type="button" id="stage-title-00" class="stage-select-trigger" data-stage="00" aria-pressed="false">Intake Router</button></h2>
                   <p class="font-body text-body-sm text-on-surface-variant text-balance" data-design-text-token="body-sm">Sources: Form · Voice · Webhook · MCP · Chat</p>
                 </div>
 
                 <div class="flex items-center justify-between gap-sm pt-sm border-t border-outline-variant">
                   <span class="font-mono text-mono-sm text-tertiary" data-design-text-token="mono-sm">CONST: 4 LOCKED</span>
-                  <button type="button" id="toggle-json-00" class="font-mono text-mono-sm text-primary hover:underline" onclick="event.stopPropagation(); toggleJsonPreview();">Canonical JSON</button>
+                  <button type="button" id="toggle-json-00" class="font-mono text-mono-sm text-primary hover:underline" onclick="toggleJsonPreview();">Canonical JSON</button>
                 </div>
 
                 <pre id="json-preview-00" hidden class="p-sm rounded bg-surface border border-outline-variant font-mono text-mono-sm text-tertiary overflow-x-auto">{
@@ -154,7 +154,7 @@
 
             <!-- NODE 2: 01 BUILD & SOLUTION PLANNER + 01b MILLION-O-METER -->
             <div class="flex flex-col gap-sm">
-              <article data-stage="01" role="button" tabindex="0" data-component-id="card-action" data-component-type="card" data-component-variant="action" class="stage-card panel-elevation border border-primary rounded-md p-lg flex flex-col gap-md cursor-pointer transition-colors duration-state-change ease-state-change hover:bg-surface-container-high focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">
+              <article data-stage="01" data-component-id="card-action" data-component-type="card" data-component-variant="action" class="stage-card panel-elevation border border-primary rounded-md p-lg flex flex-col gap-md transition-colors duration-state-change ease-state-change hover:bg-surface-container-high">
                 <header class="flex items-center justify-between gap-sm">
                   <span class="font-headline text-headline-md text-primary tabular-nums" data-design-text-token="headline-md">01</span>
                   <div class="flex items-center gap-xs font-mono text-mono-sm tabular-nums">
@@ -164,12 +164,12 @@
                 </header>
 
                 <div class="flex flex-col gap-xs">
-                  <h2 class="font-headline text-headline-md text-on-surface" data-design-text-token="headline-md">Build &amp; Solution Planner</h2>
+                  <h2 class="font-headline text-headline-md text-on-surface" data-design-text-token="headline-md"><button type="button" id="stage-title-01" class="stage-select-trigger" data-stage="01" aria-pressed="false">Build &amp; Solution Planner</button></h2>
                   <p class="font-body text-body-sm text-on-surface-variant" data-design-text-token="body-sm">Scope decomposition &amp; standing-fact lock verification.</p>
                 </div>
 
                 <div class="flex items-center justify-between gap-sm">
-                  <button type="button" data-component-id="button-with-icon" data-component-type="button" data-component-variant="with-icon" onclick="event.stopPropagation(); selectStage(&#39;01&#39;);" class="inline-flex items-center gap-xs px-sm py-xs rounded bg-surface text-on-surface border border-outline-variant font-label text-label-sm hover:border-primary hover:text-primary transition-colors duration-state-change ease-state-change">
+                  <button type="button" data-component-id="button-with-icon" data-component-type="button" data-component-variant="with-icon" onclick="selectStage(&#39;01&#39;);" class="inline-flex items-center gap-xs px-sm py-xs rounded bg-surface text-on-surface border border-outline-variant font-label text-label-sm hover:border-primary hover:text-primary transition-colors duration-state-change ease-state-change">
                     <span class="material-symbols-outlined text-body-md text-primary" aria-hidden="true">mic</span>
                     <span data-design-text-token="label-sm">Voice Interview</span>
                   </button>
@@ -177,7 +177,7 @@
 
                 <footer class="pt-sm border-t border-outline-variant flex items-center justify-between gap-sm">
                   <span class="font-label text-label-sm text-on-surface" data-design-text-token="label-sm">Pre-Work Lock Gate</span>
-                  <button id="prework-lock-switch" type="button" role="switch" aria-checked="true" aria-label="Pre-Work Lock Gate" onclick="event.stopPropagation(); toggleSwitch(this);" class="relative inline-flex items-center w-10 h-5 rounded-full bg-primary-container border border-primary transition-colors duration-state-change ease-state-change">
+                  <button id="prework-lock-switch" type="button" role="switch" aria-checked="true" aria-label="Pre-Work Lock Gate" onclick="toggleSwitch(this);" class="relative inline-flex items-center w-10 h-5 rounded-full bg-primary-container border border-primary transition-colors duration-state-change ease-state-change">
                     <span class="switch-thumb inline-block w-3.5 h-3.5 rounded-full bg-primary translate-x-5 transition-transform duration-state-change ease-state-change"></span>
                   </button>
                 </footer>
@@ -185,10 +185,10 @@
 
               <!-- Attached Side-Branch Card: 01b Million-O-Meter -->
               <div class="ml-lg pl-md border-l-2 border-tertiary">
-                <div data-stage="01b" role="button" tabindex="0" class="stage-card bg-surface-container border border-outline-variant rounded p-md flex items-center justify-between gap-sm cursor-pointer hover:border-tertiary transition-colors duration-state-change ease-state-change">
+                <div data-stage="01b" class="stage-card bg-surface-container border border-outline-variant rounded p-md flex items-center justify-between gap-sm hover:border-tertiary transition-colors duration-state-change ease-state-change">
                   <div class="flex flex-col">
                     <span class="font-mono text-mono-sm text-tertiary" data-design-text-token="mono-sm">01b BRANCH</span>
-                    <span class="font-label text-label-lg text-on-surface" data-design-text-token="label-lg">Million-O-Meter</span>
+                    <button type="button" id="stage-title-01b" class="stage-select-trigger font-label text-label-lg text-on-surface" data-design-text-token="label-lg" data-stage="01b" aria-pressed="false">Million-O-Meter</button>
                   </div>
                   <span class="font-mono text-mono-sm px-sm py-xs rounded bg-tertiary-container text-on-tertiary-container border border-tertiary tabular-nums" data-design-text-token="mono-sm">73.5 / 100 · Pilot Pass</span>
                 </div>
@@ -197,7 +197,7 @@
 
             <!-- NODE 3: 03 REV-INVOICER (MODE 1: PRE-WORK QUOTE GATE) -->
             <div class="flex flex-col gap-sm">
-              <article data-stage="03-m1" role="button" tabindex="0" data-component-id="card-interactive-2" data-component-type="card" data-component-variant="interactive" class="stage-card panel-elevation border-2 border-secondary rounded-md p-lg flex flex-col gap-md cursor-pointer transition-colors duration-state-change ease-state-change hover:bg-surface-container-high focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-secondary">
+              <article data-stage="03-m1" data-component-id="card-interactive-2" data-component-type="card" data-component-variant="interactive" class="stage-card panel-elevation border-2 border-secondary rounded-md p-lg flex flex-col gap-md transition-colors duration-state-change ease-state-change hover:bg-surface-container-high">
                 <header class="flex items-center justify-between gap-sm">
                   <div class="flex items-center gap-xs">
                     <span class="font-headline text-headline-md text-on-secondary-container px-xs py-0.5 rounded bg-secondary-container border border-secondary tabular-nums" data-design-text-token="headline-md">03 · M1</span>
@@ -207,7 +207,7 @@
                 </header>
 
                 <div class="flex flex-col gap-xs">
-                  <h2 class="font-headline text-headline-md text-on-surface" data-design-text-token="headline-md">Rev-Invoicer (Pre-Work)</h2>
+                  <h2 class="font-headline text-headline-md text-on-surface" data-design-text-token="headline-md"><button type="button" id="stage-title-03-m1" class="stage-select-trigger" data-stage="03-m1" aria-pressed="true">Rev-Invoicer (Pre-Work)</button></h2>
                   <p class="font-body text-body-sm text-on-surface-variant" data-design-text-token="body-sm">Hard commercial gate between 01 and 02. Blocks build until quote clears.</p>
                 </div>
 
@@ -220,7 +220,7 @@
 
                 <footer class="pt-sm border-t border-outline-variant flex items-center justify-between gap-sm">
                   <span class="font-mono text-mono-sm text-on-surface-variant" data-design-text-token="mono-sm">PILOT-ZERO</span>
-                  <button id="pilot-zero-switch" type="button" role="switch" aria-checked="false" aria-label="PILOT-ZERO toggle" onclick="event.stopPropagation(); toggleSwitch(this);" class="relative inline-flex items-center w-10 h-5 rounded-full bg-surface border border-outline-variant transition-colors duration-state-change ease-state-change">
+                  <button id="pilot-zero-switch" type="button" role="switch" aria-checked="false" aria-label="PILOT-ZERO toggle" onclick="toggleSwitch(this);" class="relative inline-flex items-center w-10 h-5 rounded-full bg-surface border border-outline-variant transition-colors duration-state-change ease-state-change">
                     <span class="switch-thumb inline-block w-3.5 h-3.5 rounded-full bg-outline translate-x-0.5 transition-transform duration-state-change ease-state-change"></span>
                   </button>
                 </footer>
@@ -229,14 +229,14 @@
 
             <!-- NODE 4: 02 BUILD & DOC EXECUTOR + 02b + 02c -->
             <div class="flex flex-col gap-sm">
-              <article data-stage="02" role="button" tabindex="0" data-component-id="card-outlined" data-component-type="card" data-component-variant="outlined" class="stage-card panel-elevation border-2 border-primary rounded-md p-lg flex flex-col gap-md cursor-pointer transition-colors duration-state-change ease-state-change hover:bg-surface-container-high focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">
+              <article data-stage="02" data-component-id="card-outlined" data-component-type="card" data-component-variant="outlined" class="stage-card panel-elevation border-2 border-primary rounded-md p-lg flex flex-col gap-md transition-colors duration-state-change ease-state-change hover:bg-surface-container-high">
                 <header class="flex items-center justify-between gap-sm">
                   <span class="font-headline text-headline-md text-primary tabular-nums" data-design-text-token="headline-md">02</span>
                   <span class="font-mono text-mono-sm px-xs py-0.5 rounded bg-primary-container text-on-primary-container border border-primary" data-design-text-token="mono-sm">PARITY 100%</span>
                 </header>
 
                 <div class="flex flex-col gap-xs">
-                  <h2 class="font-headline text-headline-md text-on-surface" data-design-text-token="headline-md">Build &amp; Doc Executor</h2>
+                  <h2 class="font-headline text-headline-md text-on-surface" data-design-text-token="headline-md"><button type="button" id="stage-title-02" class="stage-select-trigger" data-stage="02" aria-pressed="false">Build &amp; Doc Executor</button></h2>
                   <p class="font-body text-body-sm text-on-surface-variant" data-design-text-token="body-sm">Active build deliverables &amp; clause/math parity verification.</p>
                 </div>
 
@@ -251,12 +251,12 @@
 
               <!-- Companion Toggle Badges: 02b Client Dossier & 02c Pre-Compile QA -->
               <div class="ml-lg pl-md border-l-2 border-outline-variant flex flex-col gap-xs">
-                <div id="badge-02b" data-stage="02b" role="button" tabindex="0" class="stage-card bg-secondary-container border border-secondary rounded px-md py-sm flex items-center justify-between gap-sm cursor-pointer hover:bg-surface-container-high transition-colors duration-state-change ease-state-change">
-                  <span class="font-mono text-mono-sm text-on-secondary-container" data-design-text-token="mono-sm">02b Client Dossier</span>
+                <div id="badge-02b" data-stage="02b" class="stage-card bg-secondary-container border border-secondary rounded px-md py-sm flex items-center justify-between gap-sm hover:bg-surface-container-high transition-colors duration-state-change ease-state-change">
+                  <button type="button" id="stage-title-02b" class="stage-select-trigger font-mono text-mono-sm text-on-secondary-container" data-design-text-token="mono-sm" data-stage="02b" aria-pressed="false">02b Client Dossier</button>
                   <span class="font-mono text-mono-sm text-on-secondary-container" data-design-text-token="mono-sm">ISOLATED</span>
                 </div>
-                <div data-stage="02c" role="button" tabindex="0" class="stage-card bg-surface-container border border-outline-variant rounded px-md py-sm flex items-center justify-between gap-sm cursor-pointer hover:border-primary transition-colors duration-state-change ease-state-change">
-                  <span class="font-mono text-mono-sm text-on-surface" data-design-text-token="mono-sm">02c Verified Doc + Pre-Compile QA</span>
+                <div data-stage="02c" class="stage-card bg-surface-container border border-outline-variant rounded px-md py-sm flex items-center justify-between gap-sm hover:border-primary transition-colors duration-state-change ease-state-change">
+                  <button type="button" id="stage-title-02c" class="stage-select-trigger font-mono text-mono-sm text-on-surface" data-design-text-token="mono-sm" data-stage="02c" aria-pressed="false">02c Verified Doc + Pre-Compile QA</button>
                   <span class="font-mono text-mono-sm text-success" data-design-text-token="mono-sm">COLAB: PASS</span>
                 </div>
               </div>
@@ -281,14 +281,14 @@
           <div class="grid grid-cols-1 md:grid-cols-3 gap-lg items-stretch">
 
             <!-- NODE 5: 03 REV-INVOICER (MODE 2: POST-COMPLETION AUDIT & INVOICE) -->
-            <article data-stage="03-m2" role="button" tabindex="0" data-component-id="card-outlined" data-component-type="card" data-component-variant="outlined" class="stage-card panel-elevation border border-outline-variant rounded-md p-lg flex flex-col justify-between gap-md cursor-pointer transition-colors duration-state-change ease-state-change hover:border-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">
+            <article data-stage="03-m2" data-component-id="card-outlined" data-component-type="card" data-component-variant="outlined" class="stage-card panel-elevation border border-outline-variant rounded-md p-lg flex flex-col justify-between gap-md transition-colors duration-state-change ease-state-change hover:border-primary">
               <div class="flex flex-col gap-md">
                 <header class="flex items-center justify-between gap-sm">
                   <span class="font-headline text-headline-md text-tertiary tabular-nums" data-design-text-token="headline-md">03 · M2</span>
                   <span class="font-mono text-mono-sm px-xs py-0.5 rounded bg-surface border border-outline-variant text-on-surface-variant" data-design-text-token="mono-sm">2ND PASS AUDIT</span>
                 </header>
                 <div class="flex flex-col gap-xs">
-                  <h2 class="font-headline text-headline-md text-on-surface" data-design-text-token="headline-md">Rev-Invoicer (Post-Audit)</h2>
+                  <h2 class="font-headline text-headline-md text-on-surface" data-design-text-token="headline-md"><button type="button" id="stage-title-03-m2" class="stage-select-trigger" data-stage="03-m2" aria-pressed="false">Rev-Invoicer (Post-Audit)</button></h2>
                   <p class="font-body text-body-sm text-on-surface-variant" data-design-text-token="body-sm">Verifies final deliverables against locked quote before draft generation.</p>
                 </div>
               </div>
@@ -305,14 +305,14 @@
             </article>
 
             <!-- NODE 6: 04 DRIVE CATALOG ARCHITECT -->
-            <article data-stage="04" role="button" tabindex="0" data-component-id="card-outlined" data-component-type="card" data-component-variant="outlined" class="stage-card panel-elevation border border-outline-variant rounded-md p-lg flex flex-col justify-between gap-md cursor-pointer transition-colors duration-state-change ease-state-change hover:border-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">
+            <article data-stage="04" data-component-id="card-outlined" data-component-type="card" data-component-variant="outlined" class="stage-card panel-elevation border border-outline-variant rounded-md p-lg flex flex-col justify-between gap-md transition-colors duration-state-change ease-state-change hover:border-primary">
               <div class="flex flex-col gap-md">
                 <header class="flex items-center justify-between gap-sm">
                   <span class="font-headline text-headline-md text-tertiary tabular-nums" data-design-text-token="headline-md">04</span>
                   <span class="font-mono text-mono-sm px-xs py-0.5 rounded bg-surface border border-outline-variant text-on-surface-variant tabular-nums" data-design-text-token="mono-sm">3 DUPLICATES PURGED</span>
                 </header>
                 <div class="flex flex-col gap-xs">
-                  <h2 class="font-headline text-headline-md text-on-surface" data-design-text-token="headline-md">Drive Catalog Architect</h2>
+                  <h2 class="font-headline text-headline-md text-on-surface" data-design-text-token="headline-md"><button type="button" id="stage-title-04" class="stage-select-trigger" data-stage="04" aria-pressed="false">Drive Catalog Architect</button></h2>
                   <p id="drive-route-preview" class="font-mono text-mono-sm px-xs py-0.5 rounded bg-secondary-container text-on-secondary-container border border-secondary text-balance" data-design-text-token="mono-sm">/[CLIENT-ISOLATED]/MAT-20261216-001/</p>
                 </div>
               </div>
@@ -329,7 +329,7 @@
             </article>
 
             <!-- NODE 7: 05 SELF-IMPROVEMENT ARCHITECT -->
-            <article data-stage="05" role="button" tabindex="0" data-component-id="card-outlined" data-component-type="card" data-component-variant="outlined" class="stage-card panel-elevation border border-outline-variant rounded-md p-lg flex flex-col justify-between gap-md cursor-pointer transition-colors duration-state-change ease-state-change hover:border-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">
+            <article data-stage="05" data-component-id="card-outlined" data-component-type="card" data-component-variant="outlined" class="stage-card panel-elevation border border-outline-variant rounded-md p-lg flex flex-col justify-between gap-md transition-colors duration-state-change ease-state-change hover:border-primary">
               <div class="flex flex-col gap-md">
                 <header class="flex items-center justify-between gap-sm">
                   <span class="font-headline text-headline-md text-tertiary tabular-nums" data-design-text-token="headline-md">05</span>
@@ -340,13 +340,13 @@
                   </div>
                 </header>
                 <div class="flex flex-col gap-xs">
-                  <h2 class="font-headline text-headline-md text-on-surface" data-design-text-token="headline-md">Self-Improvement Architect</h2>
+                  <h2 class="font-headline text-headline-md text-on-surface" data-design-text-token="headline-md"><button type="button" id="stage-title-05" class="stage-select-trigger" data-stage="05" aria-pressed="false">Self-Improvement Architect</button></h2>
                   <p class="font-body text-body-sm text-on-surface-variant" data-design-text-token="body-sm">Post-matter telemetry triage &amp; immutable release freeze.</p>
                 </div>
               </div>
               <footer class="pt-sm border-t border-outline-variant flex items-center justify-between gap-sm">
                 <span class="font-label text-label-sm text-on-surface" data-design-text-token="label-sm">Freeze v1.x &amp; Ship</span>
-                <button id="freeze-ship-switch" type="button" role="switch" aria-checked="false" aria-label="Freeze v1.x and Ship" onclick="event.stopPropagation(); toggleSwitch(this);" class="relative inline-flex items-center w-10 h-5 rounded-full bg-surface border border-outline-variant transition-colors duration-state-change ease-state-change">
+                <button id="freeze-ship-switch" type="button" role="switch" aria-checked="false" aria-label="Freeze v1.x and Ship" onclick="toggleSwitch(this);" class="relative inline-flex items-center w-10 h-5 rounded-full bg-surface border border-outline-variant transition-colors duration-state-change ease-state-change">
                   <span class="switch-thumb inline-block w-3.5 h-3.5 rounded-full bg-outline translate-x-0.5 transition-transform duration-state-change ease-state-change"></span>
                 </button>
               </footer>
@@ -485,15 +485,18 @@
       document.getElementById('drawer-stage-title').textContent = data.title;
       document.getElementById('drawer-status-pill').textContent = data.status;
       document.getElementById('drawer-json-content').textContent = JSON.stringify(data.json, null, 2);
+      document.querySelectorAll('.stage-select-trigger').forEach(trigger => {
+        const card = trigger.closest('.stage-card[data-stage]');
+        const key = trigger.dataset.stage || (card && card.dataset.stage);
+        trigger.setAttribute('aria-pressed', String(key === stageKey));
+      });
     }
 
-    document.querySelectorAll('.stage-card').forEach(card => {
-      card.addEventListener('click', () => selectStage(card.dataset.stage));
-      card.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          selectStage(card.dataset.stage);
-        }
+    document.querySelectorAll('.stage-select-trigger').forEach(trigger => {
+      trigger.addEventListener('click', () => {
+        const card = trigger.closest('.stage-card[data-stage]');
+        const stageKey = trigger.dataset.stage || (card && card.dataset.stage);
+        if (stageKey) selectStage(stageKey);
       });
     });
 
