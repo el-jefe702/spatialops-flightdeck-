@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 import base64
+import binascii
 import csv
 import datetime as dt
+from email.parser import BytesParser
+from email.policy import default as email_default_policy
 import hashlib
 import io
 import json
@@ -20,6 +23,7 @@ import db
 import integrations
 import ollama_helpers
 import recursive_self_improve as rsi
+import routes_stage02
 from whitelabel import routes as routes_branding
 from doc_helpers import (
     safe_slug, safe_slug_filename, matter_dir, list_matter_files, list_typst_templates,
@@ -30,6 +34,19 @@ from doc_helpers import (
 )
 
 STATE_LOCK = db.STATE_LOCK
+MAX_TENANT_LOGO_BYTES = 2 * 1024 * 1024  # 2 MiB
+_ALLOWED_LOGO_MIMES: Dict[str, str] = {
+    "image/png": ".png",
+    "image/svg+xml": ".svg",
+}
+_PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+_SVG_FORBIDDEN_RE = re.compile(
+    r"<\s*(?:script|foreignObject|iframe|object|embed)\b"
+    r"|<!\s*(?:DOCTYPE|ENTITY)\b"
+    r"|\bon[a-z]+\s*="
+    r"|(?:javascript|vbscript)\s*:",
+    re.IGNORECASE,
+)
 EDITABLE_EXTS = {".md", ".csv", ".scad", ".svg", ".txt", ".json", ".typ", ".py", ".xml", ".yaml", ".yml"}
 MIME_MAP = {
     ".pdf": "application/pdf",
@@ -70,6 +87,9 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         except ValueError:
             self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(raw_matter_id)}, send_body=send_body)
             return
+
+    if handle_get_tenant_brand(self, path, qs, send_body=send_body):
+        return
 
     if path == "/api/health":
         status = rsi.get_rsi_summary()
@@ -453,4 +473,377 @@ def handle_get(self: Any, send_body: bool = True) -> None:
 _ollama_generate = staticmethod(ollama_helpers._ollama_generate)
 _generate_nickname = staticmethod(ollama_helpers._generate_nickname)
 _estimate_entity_quote = staticmethod(ollama_helpers._estimate_entity_quote)
+
+
+def _is_whitelabel_env_enabled() -> bool:
+    """Return True if global white-label mode is enabled via env."""
+    raw = str(os.environ.get("FLIGHTDECK_WHITELABEL_MODE", "")).strip().lower()
+    return raw in {"1", "true", "yes", "on"}
+
+
+def _extract_tenant_id(handler: Any, qs: Dict[str, List[str]], body: Optional[Dict[str, Any]] = None) -> str:
+    """Extract and validate tenant_id from query string, header, or body (defaults to 'default')."""
+    raw = None
+    if qs and qs.get("tenant_id"):
+        raw = qs["tenant_id"][0]
+    if not raw and hasattr(handler, "headers") and handler.headers is not None:
+        raw = handler.headers.get("X-FlightDeck-Tenant") or handler.headers.get("X-Tenant-Id")
+    if not raw and isinstance(body, dict):
+        raw = body.get("tenant_id")
+    if not raw:
+        raw = os.environ.get("FLIGHTDECK_DEFAULT_TENANT", "default")
+    return db.validate_tenant_id(str(raw))
+
+
+def _find_parent_brand_fields(payload: Dict[str, Any]) -> List[str]:
+    """Return field names whose string values contain forbidden parent-brand marks."""
+    bad: List[str] = []
+    for key in ("display_name", "tagline", "issuer_line", "logo_path"):
+        val = payload.get(key)
+        if isinstance(val, str) and branding.contains_parent_brand(val):
+            bad.append(key)
+    return bad
+
+
+def _build_brand_payload(tenant_id: str, record: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """Build the GET /api/tenant/brand JSON response payload."""
+    base = branding.load_static_brand_defaults("it_whitelabel")
+    configured = record is not None
+    if record is not None:
+        merged = dict(base)
+        for key in base:
+            if key in record and record[key] is not None:
+                merged[key] = record[key]
+        updated_at = record.get("updated_at")
+    else:
+        merged = dict(base)
+        updated_at = None
+
+    has_logo = bool(branding.resolve_tenant_logo_path(merged.get("logo_path", ""), tenant_id=tenant_id))
+    logo_url = f"/api/tenant/brand/logo?tenant_id={urllib.parse.quote(tenant_id)}" if has_logo else ""
+    white_label = configured or _is_whitelabel_env_enabled()
+
+    resp: Dict[str, Any] = dict(merged)
+    resp.update(
+        {
+            "tenant_id": tenant_id,
+            "configured": configured,
+            "white_label": white_label,
+            "has_logo": has_logo,
+            "logo_url": logo_url,
+            "updated_at": updated_at,
+        }
+    )
+    return resp
+
+
+def _parse_raw_or_multipart_logo(
+    handler: Any,
+    qs: Dict[str, List[str]],
+) -> Tuple[Optional[str], Optional[str], Optional[bytes], Optional[Tuple[int, Dict[str, Any]]]]:
+    """Parse raw image/* or multipart/form-data logo upload."""
+    content_type = str(handler.headers.get("Content-Type") or "").strip()
+    media_type = content_type.split(";", 1)[0].strip().lower()
+    raw_len = handler.headers.get("Content-Length")
+    try:
+        length = int(raw_len or "0")
+    except ValueError:
+        return None, None, None, (400, {"error": "invalid_content_length"})
+    if length <= 0:
+        return None, None, None, (400, {"error": "empty_upload"})
+    if length > MAX_TENANT_LOGO_BYTES + 65536:
+        return None, None, None, (413, {"error": "logo_too_large", "max_bytes": MAX_TENANT_LOGO_BYTES})
+
+    raw_bytes = handler.rfile.read(length)
+    if media_type in _ALLOWED_LOGO_MIMES:
+        filename = (qs.get("filename", [""])[0] or "").strip() or f"logo{_ALLOWED_LOGO_MIMES[media_type]}"
+        return filename, media_type, raw_bytes, None
+
+    if media_type == "multipart/form-data":
+        header_block = f"Content-Type: {content_type}\r\nMIME-Version: 1.0\r\n\r\n".encode("utf-8")
+        msg = BytesParser(policy=email_default_policy).parsebytes(header_block + raw_bytes)
+        if not msg.is_multipart():
+            return None, None, None, (400, {"error": "invalid_multipart_payload"})
+        for part in msg.iter_parts():
+            disp = str(part.get("Content-Disposition") or "")
+            if "filename=" in disp or part.get_filename():
+                part_filename = part.get_filename() or "logo"
+                part_ctype = str(part.get_content_type() or "").strip().lower()
+                part_bytes = part.get_payload(decode=True) or b""
+                return part_filename, part_ctype, part_bytes, None
+        return None, None, None, (400, {"error": "missing_logo_file_part"})
+
+    return None, None, None, (
+        415,
+        {
+            "error": "unsupported_media_type",
+            "allowed": sorted(_ALLOWED_LOGO_MIMES.keys()),
+        },
+    )
+
+
+def _parse_json_logo(
+    body: Dict[str, Any],
+) -> Tuple[Optional[str], Optional[str], Optional[bytes], Optional[Tuple[int, Dict[str, Any]]]]:
+    """Parse JSON logo upload ({filename, content_type, base64_data | content})."""
+    filename = str(body.get("filename") or "logo").strip()
+    media_type = str(body.get("content_type") or "").split(";", 1)[0].strip().lower()
+    if not media_type:
+        if filename.lower().endswith(".svg"):
+            media_type = "image/svg+xml"
+        elif filename.lower().endswith(".png"):
+            media_type = "image/png"
+
+    if "base64_data" in body and body["base64_data"] is not None:
+        raw_b64 = str(body["base64_data"]).strip()
+        if raw_b64.startswith("data:") and "," in raw_b64:
+            header, raw_b64 = raw_b64.split(",", 1)
+            if not media_type and ";" in header:
+                media_type = header[5:].split(";", 1)[0].strip().lower()
+        try:
+            data = base64.b64decode(raw_b64, validate=True)
+        except (binascii.Error, ValueError):
+            return None, None, None, (400, {"error": "invalid_base64_logo"})
+        return filename, media_type, data, None
+
+    if "content" in body and body["content"] is not None:
+        data = str(body["content"]).encode("utf-8")
+        return filename, media_type or "image/svg+xml", data, None
+
+    return None, None, None, (400, {"error": "missing_logo_data"})
+
+
+def _validate_and_store_logo(
+    tenant_id: str,
+    filename: str,
+    media_type: str,
+    data: bytes,
+) -> Tuple[int, Dict[str, Any]]:
+    """Validate MIME, filename, size, magic bytes/SVG safety, and store under tenant assets dir."""
+    if not filename or any(ch in filename for ch in ("/", "\\", "\x00", "\r", "\n")) or ".." in filename:
+        return 400, {"error": "invalid_logo_filename"}
+
+    if media_type not in _ALLOWED_LOGO_MIMES:
+        return 415, {
+            "error": "unsupported_logo_mime",
+            "content_type": media_type,
+            "allowed": sorted(_ALLOWED_LOGO_MIMES.keys()),
+        }
+
+    if not data:
+        return 400, {"error": "empty_logo"}
+    if len(data) > MAX_TENANT_LOGO_BYTES:
+        return 413, {"error": "logo_too_large", "max_bytes": MAX_TENANT_LOGO_BYTES}
+
+    ext = _ALLOWED_LOGO_MIMES[media_type]
+    if media_type == "image/png":
+        if not data.startswith(_PNG_MAGIC):
+            return 400, {"error": "invalid_png_magic_bytes"}
+    elif media_type == "image/svg+xml":
+        try:
+            svg_text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            return 400, {"error": "invalid_svg_encoding"}
+        if "<svg" not in svg_text.lower() or "</svg>" not in svg_text.lower():
+            return 400, {"error": "invalid_svg_structure"}
+        if _SVG_FORBIDDEN_RE.search(svg_text):
+            return 400, {"error": "unsafe_svg_content"}
+        if branding.contains_parent_brand(svg_text):
+            return 422, {"error": "parent_brand_forbidden_in_logo"}
+
+    assets_root = branding.get_tenant_assets_dir()
+    os.makedirs(assets_root, exist_ok=True)
+    tenant_dir = safe_join(assets_root, tenant_id)
+    os.makedirs(tenant_dir, exist_ok=True)
+
+    target_name = f"logo{ext}"
+    target_path = safe_join(tenant_dir, target_name)
+
+    for other_ext in (".png", ".svg"):
+        if other_ext != ext:
+            other_path = safe_join(tenant_dir, f"logo{other_ext}")
+            if os.path.isfile(other_path):
+                os.remove(other_path)
+
+    with open(target_path, "wb") as fh:
+        fh.write(data)
+
+    rel_logo_path = f"{tenant_id}/{target_name}"
+    with STATE_LOCK:
+        existing = db.get_tenant_brand(tenant_id)
+        if existing is None:
+            defaults = branding.load_static_brand_defaults("it_whitelabel")
+            defaults["logo_path"] = rel_logo_path
+            branding.validate_brand_config(defaults, source=f"tenant:{tenant_id}")
+            record = db.upsert_tenant_brand(tenant_id, defaults)
+        else:
+            record = db.update_tenant_brand_logo(tenant_id, rel_logo_path, media_type)
+
+    payload = _build_brand_payload(tenant_id, record)
+    payload["ok"] = True
+    payload["bytes"] = len(data)
+    payload["content_type"] = media_type
+    return 200, payload
+
+
+def handle_get_tenant_brand(self: Any, path: str, qs: Dict[str, List[str]], send_body: bool = True) -> bool:
+    """Handle GET /api/tenant/brand, /api/tenant/brand/logo, and /api/tenant/manifest."""
+    if path not in ("/api/tenant/brand", "/api/tenant/brand/logo", "/api/tenant/manifest"):
+        return False
+
+    try:
+        tenant_id = _extract_tenant_id(self, qs)
+    except ValueError as exc:
+        self._send_json(400, {"error": "invalid_tenant_id", "detail": str(exc)}, send_body=send_body)
+        return True
+
+    if path == "/api/tenant/brand":
+        with STATE_LOCK:
+            record = db.get_tenant_brand(tenant_id)
+        self._send_json(200, _build_brand_payload(tenant_id, record), send_body=send_body)
+        return True
+
+    if path == "/api/tenant/brand/logo":
+        with STATE_LOCK:
+            record = db.get_tenant_brand(tenant_id)
+        logo_rel = record.get("logo_path", "") if record else ""
+        logo_path = branding.resolve_tenant_logo_path(logo_rel, tenant_id=tenant_id)
+        if not logo_path or not os.path.isfile(logo_path):
+            self._send_json(404, {"error": "tenant_logo_not_found", "tenant_id": tenant_id}, send_body=send_body)
+            return True
+        ext = os.path.splitext(logo_path)[1].lower()
+        ctype = "image/svg+xml" if ext == ".svg" else "image/png"
+        with open(logo_path, "rb") as fh:
+            raw = fh.read()
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("X-Content-Type-Options", "nosniff")
+        if ctype == "image/svg+xml":
+            self.send_header("Content-Security-Policy", "sandbox; default-src 'none'")
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        if send_body:
+            self.wfile.write(raw)
+        return True
+
+    # GET /api/tenant/manifest -> dynamic site.webmanifest
+    with STATE_LOCK:
+        record = db.get_tenant_brand(tenant_id)
+    brand_payload = _build_brand_payload(tenant_id, record)
+    display_name = str(brand_payload.get("display_name") or "White-Label Operations")
+    bg_color = str(brand_payload.get("background") or "#0F172A")
+    icons: List[Dict[str, Any]] = []
+    if brand_payload.get("has_logo") and brand_payload.get("logo_url"):
+        logo_rel = str(brand_payload.get("logo_path") or "")
+        is_svg = logo_rel.lower().endswith(".svg")
+        icons.append(
+            {
+                "src": brand_payload["logo_url"],
+                "sizes": "any" if is_svg else "512x512",
+                "type": "image/svg+xml" if is_svg else "image/png",
+                "purpose": "any",
+            }
+        )
+    manifest = {
+        "name": f"{display_name} — Flight Deck",
+        "short_name": display_name[:24],
+        "start_url": "/",
+        "display": "standalone",
+        "background_color": bg_color,
+        "theme_color": bg_color,
+        "icons": icons,
+    }
+    raw = json.dumps(manifest, indent=2).encode("utf-8")
+    self.send_response(200)
+    self.send_header("Content-Type", "application/manifest+json; charset=utf-8")
+    self.send_header("X-Content-Type-Options", "nosniff")
+    self.send_header("Content-Length", str(len(raw)))
+    self.send_header("Cache-Control", "no-store")
+    self.end_headers()
+    if send_body:
+        self.wfile.write(raw)
+    return True
+
+
+def handle_put_tenant_brand(self: Any, path: str, qs: Dict[str, List[str]], body: Dict[str, Any]) -> None:
+    """Handle PUT /api/tenant/brand with strict brand.schema.json validation and parent-mark rejection."""
+    try:
+        tenant_id = _extract_tenant_id(self, qs, body)
+    except ValueError as exc:
+        self._send_json(400, {"error": "invalid_tenant_id", "detail": str(exc)})
+        return
+
+    candidate = dict(body)
+    candidate.pop("tenant_id", None)
+
+    if candidate.get("entity") is None:
+        candidate["entity"] = "it_whitelabel"
+    if str(candidate.get("entity")) != "it_whitelabel":
+        self._send_json(
+            422,
+            {
+                "error": "invalid_tenant_entity",
+                "detail": "Tenant brand entity must be 'it_whitelabel'.",
+            },
+        )
+        return
+
+    if "logo_path" not in candidate or candidate["logo_path"] is None:
+        with STATE_LOCK:
+            existing = db.get_tenant_brand(tenant_id)
+        candidate["logo_path"] = existing.get("logo_path", "") if existing else ""
+
+    bad_fields = _find_parent_brand_fields(candidate)
+    if bad_fields:
+        self._send_json(
+            422,
+            {
+                "error": "parent_brand_forbidden",
+                "fields": bad_fields,
+                "detail": "Tenant brand tokens must not contain parent-brand identifiers.",
+            },
+        )
+        return
+
+    try:
+        validated = branding.validate_brand_config(candidate, source=f"PUT /api/tenant/brand ({tenant_id})")
+    except ValueError as exc:
+        self._send_json(422, {"error": "invalid_brand_config", "detail": str(exc)})
+        return
+
+    with STATE_LOCK:
+        saved = db.upsert_tenant_brand(tenant_id, validated)
+
+    payload = _build_brand_payload(tenant_id, saved)
+    payload["ok"] = True
+    self._send_json(200, payload)
+
+
+def handle_upload_tenant_logo(
+    self: Any,
+    path: str,
+    qs: Dict[str, List[str]],
+    json_body: Optional[Dict[str, Any]] = None,
+) -> None:
+    """Handle POST/PUT /api/tenant/brand/logo (JSON base64/content, raw image/*, or multipart)."""
+    try:
+        tenant_id = _extract_tenant_id(self, qs, json_body)
+    except ValueError as exc:
+        self._send_json(400, {"error": "invalid_tenant_id", "detail": str(exc)})
+        return
+
+    if json_body is not None:
+        filename, media_type, data, err = _parse_json_logo(json_body)
+    else:
+        filename, media_type, data, err = _parse_raw_or_multipart_logo(self, qs)
+
+    if err is not None:
+        self._send_json(err[0], err[1])
+        return
+
+    assert filename is not None and media_type is not None and data is not None
+    status_code, resp = _validate_and_store_logo(tenant_id, filename, media_type, data)
+    self._send_json(status_code, resp)
+
 
