@@ -123,6 +123,7 @@ if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
   </style>
 </head>
 <body class="bg-surface text-on-surface font-body antialiased selection:bg-primary selection:text-on-primary">
+  <a href="#main-content" class="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[100] focus:px-4 focus:py-2 focus:rounded focus:bg-[#00F2FF] focus:text-[#002022] focus:border-2 focus:border-[#0B0A10] focus:font-mono focus:text-xs focus:font-bold focus:tracking-wide focus:shadow-[0_0_20px_rgba(0,242,255,0.55)]">Skip to main content</a>
   <div class="min-h-[1024px] flex flex-col bg-surface schematic-grid" data-stitch-vh="min-h-[1024px]===min-h-screen">
 
     <!-- TOP COMMAND BAR -->
@@ -186,7 +187,7 @@ if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
     <div class="flex-1 grid grid-cols-1 xl:grid-cols-[1fr_400px] items-stretch">
 
       <!-- LEFT: MAIN PIPELINE RAIL -->
-      <main class="p-2xl flex flex-col gap-2xl overflow-x-auto">
+      <main id="main-content" tabindex="-1" class="p-2xl flex flex-col gap-2xl overflow-x-auto">
 
         <!-- Rail Telemetry Strip -->
         <div class="flex flex-wrap items-center justify-between gap-md pb-md border-b border-outline-variant">

@@ -455,7 +455,23 @@ function wireMatterSwitcher() {
   const dropdown = document.createElement('div');
   dropdown.id = 'fd-matter-dropdown';
   dropdown.hidden = true;
-  dropdown.className = 'absolute left-0 top-full mt-xs w-80 max-h-96 overflow-y-auto rounded-md bg-surface-container border-2 border-primary shadow-xl z-50 p-sm flex flex-col gap-xs';
+  dropdown.className = 'absolute left-0 top-full mt-xs w-[min(20rem,calc(100vw-2rem))] max-h-96 overflow-y-auto rounded-md bg-surface-container border-2 border-primary shadow-xl z-50 p-sm flex flex-col gap-xs';
+
+  function clampDropdownToViewport() {
+    if (dropdown.hidden) return;
+    dropdown.style.left = '';
+    dropdown.style.right = '';
+    const margin = 16;
+    const wrapRect = wrap.getBoundingClientRect();
+    const dropRect = dropdown.getBoundingClientRect();
+    const maxRight = window.innerWidth - margin;
+    if (dropRect.right > maxRight) {
+      const clampedLeft = Math.max(margin - wrapRect.left, maxRight - dropRect.width - wrapRect.left);
+      dropdown.style.left = clampedLeft + 'px';
+    } else if (dropRect.left < margin) {
+      dropdown.style.left = (margin - wrapRect.left) + 'px';
+    }
+  }
 
   wrap.appendChild(listBtn);
   wrap.appendChild(newBtn);
@@ -522,6 +538,7 @@ function wireMatterSwitcher() {
     const willOpen = dropdown.hidden;
     dropdown.hidden = !willOpen;
     if (!willOpen) return;
+    clampDropdownToViewport();
 
     dropdown.innerHTML = '<div class="p-sm font-mono text-mono-sm text-on-surface-variant">Loading matters...</div>';
     fetch('/api/matters')
@@ -542,14 +559,21 @@ function wireMatterSwitcher() {
             (isActive ? 'bg-primary-container border-primary text-on-primary-container' : 'bg-surface border-outline-variant text-on-surface hover:border-primary');
           const title = m.nickname ? m.nickname : m.matter_id;
           const sub = (m.nickname ? (m.matter_id + ' · ') : '') + m.entity + ' · Stage ' + (m.selectedStage || '00').toUpperCase();
-          row.innerHTML =
-            '<div class="flex flex-col min-w-0">' +
-              '<span class="font-mono text-mono-sm font-semibold truncate">' + title + '</span>' +
-              '<span class="font-body text-body-sm text-on-surface-variant truncate">' + sub + '</span>' +
-            '</div>' +
-            '<span class="shrink-0 font-mono text-mono-sm px-xs py-0.5 rounded ' + (m.isolated ? 'bg-secondary-container text-on-secondary-container border border-secondary' : 'bg-primary-container text-on-primary-container border border-primary') + '">' +
-              (m.isolated ? 'ISOLATED' : 'INTERNAL') +
-            '</span>';
+          const infoCol = document.createElement('div');
+          infoCol.className = 'flex flex-col min-w-0';
+          const titleSpan = document.createElement('span');
+          titleSpan.className = 'font-mono text-mono-sm font-semibold truncate';
+          titleSpan.textContent = title;
+          const subSpan = document.createElement('span');
+          subSpan.className = 'font-body text-body-sm text-on-surface-variant truncate';
+          subSpan.textContent = sub;
+          infoCol.appendChild(titleSpan);
+          infoCol.appendChild(subSpan);
+          const badgeSpan = document.createElement('span');
+          badgeSpan.className = 'shrink-0 font-mono text-mono-sm px-xs py-0.5 rounded ' + (m.isolated ? 'bg-secondary-container text-on-secondary-container border border-secondary' : 'bg-primary-container text-on-primary-container border border-primary');
+          badgeSpan.textContent = m.isolated ? 'ISOLATED' : 'INTERNAL';
+          row.appendChild(infoCol);
+          row.appendChild(badgeSpan);
           row.addEventListener('click', function () {
             dropdown.hidden = true;
             switchMatter(m, false);
@@ -565,6 +589,8 @@ function wireMatterSwitcher() {
   document.addEventListener('click', function (e) {
     if (!wrap.contains(e.target)) dropdown.hidden = true;
   });
+
+  window.addEventListener('resize', clampDropdownToViewport);
 
   // + New Matter Modal (with Ollama Auto-Nickname & Stage 00 routing)
   newBtn.addEventListener('click', function () {
