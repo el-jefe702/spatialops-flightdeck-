@@ -143,3 +143,89 @@ def test_matter_switcher_dropdown_uses_responsive_viewport_width() -> None:
     class_list = match.group(1).split()
     assert "w-[min(20rem,calc(100vw-2rem))]" in class_list
     assert "w-80" not in class_list
+
+
+class _StageCardAuditParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.stage_cards: list[tuple[str, dict[str, str]]] = []
+        self.triggers: list[tuple[str, dict[str, str], str]] = []
+        self._stack: list[tuple[str, str | None]] = []
+        self._current_stage: str | None = None
+        self._in_trigger = False
+        self._trigger_attrs: dict[str, str] = {}
+        self._trigger_buf: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        tag_l = tag.lower()
+        attr_map = {k.lower(): (v or "") for k, v in attrs}
+        classes = set(attr_map.get("class", "").split())
+        stage_marker: str | None = None
+
+        if "stage-card" in classes:
+            self.stage_cards.append((tag_l, attr_map))
+            stage_marker = attr_map.get("data-stage", "")
+            self._current_stage = stage_marker
+
+        if tag_l == "button" and "stage-select-trigger" in classes:
+            self._in_trigger = True
+            self._trigger_attrs = dict(attr_map)
+            self._trigger_buf = []
+
+        if tag_l not in VOID_TAGS:
+            self._stack.append((tag_l, stage_marker))
+
+    def handle_data(self, data: str) -> None:
+        if self._in_trigger:
+            self._trigger_buf.append(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        tag_l = tag.lower()
+        if tag_l == "button" and self._in_trigger:
+            self.triggers.append((
+                self._current_stage or "",
+                self._trigger_attrs,
+                "".join(self._trigger_buf).strip(),
+            ))
+            self._in_trigger = False
+        for i in range(len(self._stack) - 1, -1, -1):
+            if self._stack[i][0] == tag_l:
+                _, popped_stage = self._stack.pop(i)
+                if popped_stage is not None:
+                    self._current_stage = None
+                break
+
+
+def test_flight_deck_stage_cards_use_native_title_buttons() -> None:
+    flight_deck_html = DASHBOARD_DIR / "spatialops_flight_deck" / "code.html"
+    content = flight_deck_html.read_text(encoding="utf-8")
+    parser = _StageCardAuditParser()
+    parser.feed(content)
+
+    assert len(parser.stage_cards) == 10, f"Expected 10 stage cards, found {len(parser.stage_cards)}"
+    for tag, attrs in parser.stage_cards:
+        assert tag in {"article", "div"}
+        assert attrs.get("role") != "button", f"Stage card {attrs.get('data-stage')} must not carry role='button'"
+        assert "tabindex" not in attrs, f"Stage card {attrs.get('data-stage')} must not carry tabindex"
+
+    assert len(parser.triggers) == 10, f"Expected 10 .stage-select-trigger buttons, found {len(parser.triggers)}"
+    card_stages = [attrs.get("data-stage") for _, attrs in parser.stage_cards]
+    trigger_stages = [stage for stage, _, _ in parser.triggers]
+    assert trigger_stages == card_stages
+
+    trigger_ids: set[str] = set()
+    for stage, attrs, label in parser.triggers:
+        assert attrs.get("type") == "button", f"Trigger for {stage} must have type='button'"
+        assert attrs.get("aria-pressed") in {"true", "false"}, f"Trigger for {stage} must declare aria-pressed"
+        assert attrs.get("id", "").startswith("stage-title-"), f"Trigger for {stage} must have stage-title-* id"
+        trigger_ids.add(attrs["id"])
+        assert label, f"Trigger for {stage} must have non-empty accessible text"
+    assert len(trigger_ids) == 10
+
+    assert "event.stopPropagation()" not in content, "Unnecessary event.stopPropagation() should be removed from stage card controls"
+
+    shell_js = (DASHBOARD_DIR / "assets" / "flightdeck-shell.js").read_text(encoding="utf-8")
+    assert "trigger.setAttribute('aria-pressed'" in shell_js
+    assert "link.setAttribute('aria-labelledby'" in shell_js
+    assert "e.stopPropagation()" not in shell_js
+
