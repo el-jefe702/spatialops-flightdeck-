@@ -160,7 +160,7 @@ def test_launchpad_html_uses_flat_precision_tokens_and_keycap_hints() -> None:
         assert cls in parser.classes, f"Expected class {cls} in index.html"
 
     # Footer keycap hints
-    assert "N" in parser.kbds
+    assert "[ALT+N]" in parser.kbds
     assert "Ctrl/Cmd+Enter" in parser.kbds
 
 

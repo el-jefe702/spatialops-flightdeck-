@@ -36,9 +36,12 @@ button:focus-visible,
 input:focus-visible,
 select:focus-visible,
 textarea:focus-visible,
+pre[tabindex="0"]:focus-visible,
+[role="region"][tabindex="0"]:focus-visible,
 [role="button"]:focus-visible,
 [role="switch"]:focus-visible,
 [role="tab"]:focus-visible {
+  outline: 2px solid #00F2FF !important;
   outline: 2px solid var(--fd-accent-cyan) !important;
   outline-offset: 2px !important;
 }
@@ -518,6 +521,10 @@ a:hover .fd-arrow-icon {
   right: 20px;
   z-index: 50;
   max-width: 28rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
   padding: 10px 14px;
   border-radius: var(--fd-radius-panel);
   background-color: var(--fd-bg-panel);
@@ -686,6 +693,49 @@ pre {
   }
 }
 
+@keyframes fd-spin {
+  to { transform: rotate(360deg); }
+}
+
+.fd-spinner {
+  width: 14px;
+  height: 14px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 9999px;
+  display: inline-block;
+  flex-shrink: 0;
+  animation: fd-spin 0.7s linear infinite;
+}
+
+.fd-btn-pending {
+  opacity: 0.78;
+  cursor: wait !important;
+}
+
+.fd-toast-dismiss {
+  appearance: none;
+  background: transparent;
+  border: 1px solid currentColor;
+  border-radius: 4px;
+  color: inherit;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 13px;
+  line-height: 1;
+  width: 22px;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+  opacity: 0.85;
+  transition: opacity 120ms ease-out;
+}
+
+.fd-toast-dismiss:hover {
+  opacity: 1;
+}
 /* Decoupled Entity Switcher Filter Cue */
 .fd-entity-filter-cue {
   display: inline-flex;
@@ -1561,7 +1611,8 @@ pre {
   .fd-toast,
   .fd-popover-panel,
   .fd-portfolio-drawer,
-  .fd-portfolio-backdrop {
+  .fd-portfolio-backdrop,
+  .fd-spinner {
     animation: none !important;
     transform: none !important;
   }
