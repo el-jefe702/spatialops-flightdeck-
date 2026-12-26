@@ -29,7 +29,6 @@ from doc_helpers import (
 )
 
 STATE_LOCK = db.STATE_LOCK
-EDITABLE_EXTS = {".md", ".csv", ".scad", ".svg", ".txt", ".json", ".typ", ".py", ".xml", ".yaml", ".yml"}
 ALLOWED_SAVE_EXTS = {
     ".md", ".csv", ".scad", ".svg", ".txt", ".json", ".typ", ".yaml", ".yml",
     ".pdf", ".stl", ".dxf", ".step", ".stp", ".3mf", ".obj",
@@ -98,24 +97,6 @@ _SAFE_SVG_ATTR_CANONICAL: Dict[str, str] = {
 _UNSAFE_XML_DECL_RE = re.compile(r"<!\s*(?:DOCTYPE|ENTITY|ELEMENT|ATTLIST)\b", re.IGNORECASE)
 _XML_PROLOG_RE = re.compile(r"^\s*<\?xml(?=\s)[^>]*\?>\s*", re.IGNORECASE)
 _UNSAFE_ATTR_VAL_RE = re.compile(r"(?:javascript|vbscript|data)\s*:|expression\s*\(|url\s*\(", re.IGNORECASE)
-MIME_MAP = {
-    ".pdf": "application/pdf",
-    ".svg": "image/svg+xml",
-    ".csv": "text/csv; charset=utf-8",
-    ".md": "text/plain; charset=utf-8",
-    ".scad": "text/plain; charset=utf-8",
-    ".txt": "text/plain; charset=utf-8",
-    ".typ": "text/plain; charset=utf-8",
-    ".py": "text/plain; charset=utf-8",
-    ".json": "application/json; charset=utf-8",
-    ".stl": "model/stl",
-    ".dxf": "application/dxf",
-    ".png": "image/png",
-    ".jpg": "image/jpeg",
-    ".jpeg": "image/jpeg",
-    ".webp": "image/webp",
-    ".zip": "application/zip",
-}
 
 
 def _request_tenant_slug(self: Any) -> Optional[str]:

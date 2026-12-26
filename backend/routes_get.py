@@ -10,7 +10,6 @@ import json
 import os
 import re
 import urllib.parse
-import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
 
 import branding
@@ -18,7 +17,6 @@ import db
 import doc_helpers
 import health_diagnostics
 import job_runner
-import ollama_helpers
 import recursive_self_improve as rsi
 import stage_guards
 from whitelabel import routes as routes_branding
@@ -42,7 +40,6 @@ _SVG_FORBIDDEN_RE = re.compile(
     r"|(?:javascript|vbscript)\s*:",
     re.IGNORECASE,
 )
-EDITABLE_EXTS = {".md", ".csv", ".scad", ".svg", ".txt", ".json", ".typ", ".py", ".xml", ".yaml", ".yml"}
 MIME_MAP = {
     ".pdf": "application/pdf",
     ".svg": "image/svg+xml",
@@ -548,11 +545,6 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         return
 
     self._send_json(404, {"error": "not_found", "path": path}, send_body=send_body)
-
-_ollama_generate = staticmethod(ollama_helpers._ollama_generate)
-_generate_nickname = staticmethod(ollama_helpers._generate_nickname)
-_estimate_entity_quote = staticmethod(ollama_helpers._estimate_entity_quote)
-
 
 def _is_whitelabel_env_enabled() -> bool:
     """Return True if global white-label mode is enabled via env."""
