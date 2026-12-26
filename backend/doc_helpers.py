@@ -272,7 +272,7 @@ def csv_bom_to_typst_table(csv_text: str) -> str:
         f"  headers: ({header_items},),\n"
         f"  total_row_idx: {total_idx},\n"
         f"  rows: (\n    " + ",\n    ".join(row_items) + ",\n  ),\n"
-        f")\n"
+        ")\n"
     )
 
 
@@ -342,5 +342,3 @@ def fallback_discovery_questions(entity: str, brief: str) -> List[Dict[str, str]
         {"id": "SPEC-03", "question": "Data isolation & security boundary requirements?", "answer": "[CLIENT-ISOLATED] firewall enforced; zero shared vector leakage"},
         {"id": "SPEC-04", "question": "Final deliverables & verification gate criteria?", "answer": "Spec doc, BOM/cost matrix, parametric CAD/code artifacts, smoke-tested PDF"},
     ]
-
-

@@ -4,7 +4,7 @@ from __future__ import annotations
 import sqlite3
 import sys
 from pathlib import Path
-from typing import Any, List
+from typing import List
 
 import pytest
 

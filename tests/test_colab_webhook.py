@@ -102,4 +102,3 @@ def test_colab_secret_not_found_returns_default(monkeypatch):
     monkeypatch.setitem(sys.modules, "google", google_pkg)
     monkeypatch.setitem(sys.modules, "google.colab", colab_pkg)
     assert mod._colab_secret("MISSING_SECRET", "fallback") == "fallback"
-

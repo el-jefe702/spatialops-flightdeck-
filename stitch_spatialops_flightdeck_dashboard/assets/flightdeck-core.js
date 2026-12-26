@@ -543,4 +543,3 @@ function refreshStage03PricingUI(state) {
       'Net Amount Due: ' + fmtUsd(p.due, 2);
   }
 }
-

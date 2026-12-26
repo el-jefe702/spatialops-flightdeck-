@@ -298,4 +298,3 @@ def test_material_symbols_woff2_subsetted_and_font_display_swap() -> None:
         return
     ok, missing = sms.verify_ligatures_in_font(font_path, icons)
     assert ok, f"Subsetted Material Symbols WOFF2 missing ligatures: {missing}"
-

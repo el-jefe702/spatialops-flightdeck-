@@ -179,5 +179,3 @@ def test_local_loopback_proof_receives_zero_requests(monkeypatch):
         srv.shutdown()
         srv.server_close()
         ollama_helpers.reset_ollama_circuit_breaker()
-
-
