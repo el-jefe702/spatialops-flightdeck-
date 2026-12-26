@@ -224,8 +224,8 @@ def test_all_post_quote_routes_reject_unapproved_matters_and_ignore_bypass_keys(
     code_ghost, body_ghost = flightdeck_app.handle_reinject(
         ghost_mid, {"matter_id": ghost_mid, "next_stage": "02", **bypass}
     )
-    assert code_ghost == 409
-    _assert_structured_error(body_ghost, "QUOTE_BRAKE_ENGAGED", ghost_mid)
+    assert code_ghost == 404
+    assert body_ghost == {"error": "matter_not_found", "matter_id": ghost_mid}
     assert db.get_matter(ghost_mid) is None
 
     # 3. POST /api/stage02/generate

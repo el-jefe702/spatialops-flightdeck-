@@ -29,6 +29,7 @@ sys.path.insert(0, SCRIPT_DIR)
 sys.path.insert(0, os.path.join(PROJECT_DIR, "scripts"))
 
 import auth  # noqa: E402
+import billing  # noqa: E402
 import branding  # noqa: E402
 import db  # noqa: E402
 import health_diagnostics  # noqa: E402
@@ -1247,7 +1248,7 @@ def check_request_auth(headers: Any, path: str) -> AuthResult:
          OIDC / FLIGHTDECK_API_TOKEN are unset AND bound to loopback.
     """
     clean_path = (path or "").split("?", 1)[0]
-    if clean_path in {"/api/health", "/api/auth/config"}:
+    if clean_path in {"/api/health", "/api/auth/config", "/api/billing/webhook"}:
         return AuthResult(True, 200, {}, None)
 
     def _enforce_route_rbac(principal: AuthPrincipal) -> AuthResult:
@@ -1443,7 +1444,8 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
         pass
 
     def _send_json(self, code: int, payload: Any, send_body: bool = True) -> None:
-        self._last_status_code = code
+        self._last_status_code = int(code)
+        self._last_json_payload = payload
         raw = json.dumps(payload).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -1527,6 +1529,67 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
             return None
         return self._parse_json_object(raw)
 
+    def _resolve_request_tenant_id(self, body: dict[str, Any] | None = None, qs: dict[str, list[str]] | None = None) -> str:
+        principal = db.get_handler_principal(self)
+        if not principal.is_admin() and principal.tenant_id:
+            return billing.normalize_tenant_id(principal.tenant_id, default="default")
+        raw: Any = None
+        if isinstance(body, dict) and body.get("tenant_id") is not None and str(body.get("tenant_id")).strip():
+            raw = body.get("tenant_id")
+        elif isinstance(qs, dict) and qs.get("tenant_id") and str(qs["tenant_id"][0]).strip():
+            raw = qs["tenant_id"][0]
+        else:
+            hdr_tid = _get_header(self.headers, "X-Tenant-Id")
+            if hdr_tid:
+                raw = hdr_tid
+        return billing.normalize_tenant_id(raw, default="default")
+
+    def _resolve_billable_context(
+        self, path: str, body: dict[str, Any], tenant_id: str | None = None
+    ) -> tuple[str | None, str | None]:
+        """Return (effective_entity, matter_id) for entitlement enforcement without mutating state."""
+        req_mid: str | None = None
+        if path.startswith("/api/matters/") and path.endswith("/reinject"):
+            parts = path.strip("/").split("/")
+            if len(parts) == 4:
+                req_mid = parts[2]
+        elif isinstance(body, dict) and body.get("matter_id"):
+            req_mid = str(body.get("matter_id")).strip()
+
+        req_entity = body.get("entity") if isinstance(body, dict) else None
+        if path == "/api/matters":
+            ent = str(req_entity).strip() if req_entity is not None and str(req_entity).strip() else "SpatialOps"
+            return ent, req_mid
+
+        existing_entity: str | None = None
+        if req_mid:
+            existing = db.get_matter(req_mid, tenant_id=tenant_id) if tenant_id else None
+            if existing is None:
+                existing = db.get_matter(req_mid)
+            if existing:
+                existing_entity = str(existing.get("entity") or "")
+        elif os.path.isfile(db.DB_PATH):
+            try:
+                with STATE_LOCK:
+                    cur_state = db.get_state(None)
+                existing_entity = str(cur_state.get("entity") or "")
+                req_mid = cur_state.get("matter_id")
+            except Exception as exc:
+                print(
+                    f"[flightdeck-api] Failed to resolve active matter for entitlement check: {type(exc).__name__}",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                existing_entity = None
+
+        if req_entity is not None and str(req_entity).strip():
+            req_ent_str = str(req_entity).strip()
+            if not billing.is_internal_avenue(req_ent_str):
+                return req_ent_str, req_mid
+        if existing_entity and not billing.is_internal_avenue(existing_entity):
+            return existing_entity, req_mid
+        return (str(req_entity).strip() if req_entity else existing_entity), req_mid
+
     def _resolve_billable_route(self, path: str) -> tuple[str, str, str] | None:
         if path in _BILLABLE_STAGE_ROUTES:
             return _BILLABLE_STAGE_ROUTES[path]
@@ -1585,6 +1648,7 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
             return
         with db.tenant_scope(scope_tenant_id):
             parsed = urllib.parse.urlsplit(self.path)
+            qs = urllib.parse.parse_qs(parsed.query)
             if parsed.path == "/api/auth/whoami":
                 principal = db.get_handler_principal(self)
                 self._send_json(200, principal.to_dict(), send_body=send_body)
@@ -1592,28 +1656,45 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
             if parsed.path == "/api/auth/keys":
                 if not db.require_admin(self, send_body=send_body):
                     return
-                qs = urllib.parse.parse_qs(parsed.query)
                 tid = (qs.get("tenant_id", [None])[0] or "").strip() or None
                 with STATE_LOCK:
                     keys = db.list_tenant_api_keys(tenant_id=tid)
                 self._send_json(200, {"count": len(keys), "keys": keys}, send_body=send_body)
                 return
+            if parsed.path == "/api/billing/plans":
+                with STATE_LOCK:
+                    plans = db.list_plans(active_only=True)
+                self._send_json(200, {"ok": True, "plans": plans}, send_body=send_body)
+                return
             if parsed.path == "/api/billing/status":
-                qs = urllib.parse.parse_qs(parsed.query)
                 principal = db.get_handler_principal(self)
-                default_tid = DEFAULT_BILLING_TENANT_ID if principal.is_admin() else (principal.tenant_id or DEFAULT_BILLING_TENANT_ID)
-                billing_tenant_id = (qs.get("tenant_id", [default_tid])[0] or default_tid).strip()
-                if not principal.is_admin() and billing_tenant_id != principal.tenant_id:
-                    self._send_json(403, {"error": "FORBIDDEN_TENANT_SCOPE", "message": "Requested tenant_id does not match authenticated tenant."}, send_body=send_body)
+                try:
+                    if principal.is_admin():
+                        tenant_id = self._resolve_request_tenant_id(qs=qs)
+                    else:
+                        default_tid = principal.tenant_id or DEFAULT_BILLING_TENANT_ID
+                        req_tid = (qs.get("tenant_id", [""])[0] or "").strip() or _get_header(self.headers, "X-Tenant-Id")
+                        if req_tid and req_tid != principal.tenant_id:
+                            self._send_json(403, {"error": "FORBIDDEN_TENANT_SCOPE", "message": "Requested tenant_id does not match authenticated tenant."}, send_body=send_body)
+                            return
+                        tenant_id = billing.normalize_tenant_id(default_tid, default=DEFAULT_BILLING_TENANT_ID)
+                except ValueError as exc:
+                    self._send_json(400, {"ok": False, "error": str(exc)}, send_body=send_body)
                     return
                 entity = (qs.get("entity", ["FieldIT"])[0] or "FieldIT").strip()
-                result = get_billing_status(tenant_id=billing_tenant_id, entity=entity)
-                self._send_json(200, result, send_body=send_body)
+                with STATE_LOCK:
+                    stdlib_status = billing.get_billing_status(tenant_id=tenant_id)
+                sync_status = get_billing_status(tenant_id=tenant_id, entity=entity)
+                merged_usage = dict(stdlib_status.get("usage") or {})
+                merged_usage.update(sync_status.get("usage") or {})
+                merged_status = dict(sync_status)
+                merged_status.update(stdlib_status)
+                merged_status["usage"] = merged_usage
+                self._send_json(200, merged_status, send_body=send_body)
                 return
             if parsed.path == "/api/ollama/tags":
                 if not db.require_admin(self, send_body=send_body):
                     return
-                qs = urllib.parse.parse_qs(parsed.query)
                 force_refresh = (qs.get("refresh", ["0"])[0] or "0").strip() in {"1", "true", "yes"}
                 status_code, result = handle_ollama_tags(force_refresh=force_refresh)
                 self._send_json(status_code, result, send_body=send_body)
@@ -1684,6 +1765,17 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
         if not ok:
             self._send_json(code, err)
             return
+        # Stripe webhook MUST verify HMAC-SHA256 on exact raw request bytes before JSON parsing.
+        if path == "/api/billing/webhook":
+            raw_body = self._read_raw_body()
+            if raw_body is None:
+                return
+            sig_header = _get_header(self.headers, "Stripe-Signature")
+            with STATE_LOCK:
+                status_code, result = billing.handle_webhook(raw_body, sig_header)
+            self._send_json(status_code, result)
+            return
+
         ok_tenant, scope_tenant_id, tenant_err = resolve_request_tenant_id(self.headers, principal=self.principal)
         if not ok_tenant:
             self._send_json(400, tenant_err)
@@ -1800,13 +1892,70 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
             if path == "/api/billing/checkout":
                 if not db.require_write(self):
                     return
-                status_code, result = request_n8n_billing_session("checkout", body)
+                use_n8n_billing = bool(
+                    os.environ.get("N8N_BILLING_CHECKOUT_PORTAL_URL", "").strip()
+                    and not os.environ.get("STRIPE_SECRET_KEY", "").strip()
+                )
+                if use_n8n_billing:
+                    status_code, result = request_n8n_billing_session("checkout", body)
+                else:
+                    principal = db.get_handler_principal(self)
+                    try:
+                        if principal.is_admin():
+                            tenant_id = self._resolve_request_tenant_id(body=body)
+                        else:
+                            req_tid = str(body.get("tenant_id") or _get_header(self.headers, "X-Tenant-Id") or "").strip()
+                            if req_tid and req_tid != principal.tenant_id:
+                                self._send_json(403, {"error": "FORBIDDEN_TENANT_SCOPE", "message": "Requested tenant_id does not match authenticated tenant."})
+                                return
+                            tenant_id = billing.normalize_tenant_id(principal.tenant_id, default=DEFAULT_BILLING_TENANT_ID)
+                    except ValueError as exc:
+                        self._send_json(400, {"ok": False, "error": str(exc)})
+                        return
+                    plan_id = str(body.get("plan_id") or body.get("plan_code") or "").strip()
+                    success_url = str(body.get("success_url") or "").strip()
+                    cancel_url = str(body.get("cancel_url") or "").strip()
+                    seats = body.get("seats", 1)
+                    customer_email = body.get("customer_email")
+                    status_code, result = billing.create_checkout_session(
+                        tenant_id=tenant_id,
+                        plan_id=plan_id,
+                        success_url=success_url,
+                        cancel_url=cancel_url,
+                        seats=seats,
+                        customer_email=customer_email,
+                    )
                 self._send_json(status_code, result)
                 return
+
             if path == "/api/billing/portal":
                 if not db.require_write(self):
                     return
-                status_code, result = request_n8n_billing_session("portal", body)
+                use_n8n_billing = bool(
+                    os.environ.get("N8N_BILLING_CHECKOUT_PORTAL_URL", "").strip()
+                    and not os.environ.get("STRIPE_SECRET_KEY", "").strip()
+                )
+                if use_n8n_billing:
+                    status_code, result = request_n8n_billing_session("portal", body)
+                else:
+                    principal = db.get_handler_principal(self)
+                    try:
+                        if principal.is_admin():
+                            tenant_id = self._resolve_request_tenant_id(body=body)
+                        else:
+                            req_tid = str(body.get("tenant_id") or _get_header(self.headers, "X-Tenant-Id") or "").strip()
+                            if req_tid and req_tid != principal.tenant_id:
+                                self._send_json(403, {"error": "FORBIDDEN_TENANT_SCOPE", "message": "Requested tenant_id does not match authenticated tenant."})
+                                return
+                            tenant_id = billing.normalize_tenant_id(principal.tenant_id, default=DEFAULT_BILLING_TENANT_ID)
+                    except ValueError as exc:
+                        self._send_json(400, {"ok": False, "error": str(exc)})
+                        return
+                    return_url = str(body.get("return_url") or "").strip()
+                    status_code, result = billing.create_portal_session(
+                        tenant_id=tenant_id,
+                        return_url=return_url,
+                    )
                 self._send_json(status_code, result)
                 return
 
@@ -1866,19 +2015,30 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
                         self._send_json(202, job)
                         return
 
-            # Local entitlement & quota check for billable Stage 00-05 mutations
+            # Offline-first cached entitlement & quota gate for billable Stage 00-05 mutations
             # (zero runtime HTTP calls to n8n or Stripe; internal avenues always exempt).
-            billable = self._resolve_billable_route(path)
+            billable_action = billing.billable_action_for_path(path)
+            billable_route = self._resolve_billable_route(path)
+            effective_entity: str | None = None
+            billable_matter_id: str | None = None
+            billable_tenant_id = "default"
+            entitlement_result: dict[str, Any] | None = None
             usage_ctx: tuple[str, str, str, str] | None = None
-            if billable is not None:
-                action_kind, stage_code, usage_event_type = billable
+
+            explicit_tenant_id = (
+                (str(body.get("tenant_id")).strip() if isinstance(body, dict) and body.get("tenant_id") else "")
+                or _get_header(self.headers, "X-Tenant-Id")
+            )
+            use_n8n_sync_gate = bool(
+                is_strict_billing_enforcement_enabled()
+                and (not explicit_tenant_id or explicit_tenant_id == DEFAULT_BILLING_TENANT_ID)
+            )
+
+            if use_n8n_sync_gate and billable_route is not None:
+                action_kind, stage_code, usage_event_type = billable_route
                 entity_val, resolved_mid = self._resolve_entity_and_matter(path, body)
-                billing_tenant_id = str(
-                    body.get("tenant_id")
-                    or _get_header(self.headers, "X-Tenant-Id")
-                    or DEFAULT_BILLING_TENANT_ID
-                ).strip() or DEFAULT_BILLING_TENANT_ID
-                decision = evaluate_billing_entitlement(entity_val, tenant_id=billing_tenant_id, action=action_kind)
+                sync_tid = explicit_tenant_id or DEFAULT_BILLING_TENANT_ID
+                decision = evaluate_billing_entitlement(entity_val, tenant_id=sync_tid, action=action_kind)
                 if not decision.get("allowed", False):
                     self._send_json(
                         402,
@@ -1888,24 +2048,43 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
                             "message": decision.get("message", "Active FieldIT subscription required."),
                             "stage": stage_code,
                             "entity": entity_val,
-                            "tenant_id": billing_tenant_id,
+                            "tenant_id": sync_tid,
                             "entitlement": decision,
                         },
                     )
                     return
                 if not decision.get("exempt", False):
-                    usage_ctx = (billing_tenant_id, usage_event_type, stage_code, resolved_mid)
+                    usage_ctx = (sync_tid, usage_event_type, stage_code, resolved_mid)
+            elif billable_action is not None:
+                try:
+                    billable_tenant_id = self._resolve_request_tenant_id(body=body)
+                except ValueError as exc:
+                    self._send_json(400, {"ok": False, "error": str(exc)})
+                    return
+                effective_entity, billable_matter_id = self._resolve_billable_context(
+                    path, body, tenant_id=billable_tenant_id
+                )
+                with STATE_LOCK:
+                    entitlement_result = billing.check_entitlement(
+                        effective_entity,
+                        tenant_id=billable_tenant_id,
+                        action=billable_action,
+                    )
+                if not entitlement_result.get("allowed"):
+                    self._send_json(int(entitlement_result.get("http_status", 402)), entitlement_result)
+                    return
 
             self._last_status_code = 0
-            handled = False
+            self._last_json_payload = None
+            dispatched = False
             if routes_stage01.handle_post_stage01(self, path, body) is not False:
-                handled = True
+                dispatched = True
             elif routes_stage02.handle_post_stage02(self, path, body) is not False:
-                handled = True
+                dispatched = True
             elif routes_stage02c_04.handle_post_stage02c_04(self, path, body) is not False:
-                handled = True
+                dispatched = True
             elif print_pack.handle_post_print_pack(self, path, body):
-                handled = True
+                dispatched = True
             elif path.startswith("/api/matters/") and path.endswith("/reinject"):
                 parts = path.strip("/").split("/")
                 if len(parts) == 4:
@@ -1933,10 +2112,14 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
                         tenant_id=None if principal.is_admin() else principal.tenant_id,
                     )
                     self._send_json(status_code, result)
-                    handled = True
+                    dispatched = True
 
-            if handled:
-                if usage_ctx is not None and 200 <= int(getattr(self, "_last_status_code", 0)) < 300:
+            if not dispatched:
+                self._send_json(404, {"error": "not_found", "path": path})
+                return
+
+            if 200 <= int(getattr(self, "_last_status_code", 0)) < 300:
+                if usage_ctx is not None:
                     tid, u_type, stg_code, mid_val = usage_ctx
                     with STATE_LOCK:
                         db.record_usage_event(
@@ -1946,8 +2129,22 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
                             matter_id=mid_val,
                             metadata={"path": path},
                         )
-                return
-            self._send_json(404, {"error": "not_found", "path": path})
+                elif (
+                    billable_action is not None
+                    and entitlement_result is not None
+                    and not entitlement_result.get("bypassed")
+                ):
+                    recorded_mid = billable_matter_id
+                    if isinstance(self._last_json_payload, dict) and self._last_json_payload.get("matter_id"):
+                        recorded_mid = str(self._last_json_payload["matter_id"])
+                    with STATE_LOCK:
+                        billing.record_billable_usage(
+                            effective_entity,
+                            billable_tenant_id,
+                            billable_action,
+                            matter_id=recorded_mid,
+                            metadata={"path": path},
+                        )
 
 
 def handle_reinject(
@@ -1999,27 +2196,30 @@ def handle_reinject(
     }
     if payload.get("tenant_id"):
         update["tenant_id"] = str(payload["tenant_id"]).strip()
-    with STATE_LOCK:
-        existing_row = db.get_matter(mid)
-        if existing_row is not None:
-            if tenant_id is not None and str(existing_row.get("tenant_id") or "") != str(tenant_id).strip():
-                return 403, {"error": "TENANT_FORBIDDEN", "message": "Access to another tenant's matter is forbidden."}
+    try:
+        with STATE_LOCK:
+            existing_row = db.get_matter(mid)
+            if (
+                existing_row is not None
+                and tenant_id is not None
+                and str(existing_row.get("tenant_id") or "") != str(tenant_id).strip()
+            ):
+                return 403, {
+                    "error": "TENANT_FORBIDDEN",
+                    "message": "Access to another tenant's matter is forbidden.",
+                }
             current_state = db.get_state(mid, tenant_id=tenant_id)
-        else:
-            current_state = {
-                "matter_id": mid,
-                "frozenRelease": False,
-                "gates": dict(db.DEFAULT_GATES),
-            }
-        ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
-            "POST /api/matters/<id>/reinject",
-            current_state,
-            matter_id=mid,
-            target_stage=next_code,
-        )
-        if not ok_guard:
-            return guard_code, guard_err
-        state = db.update_state(update, tenant_id=tenant_id)
+            ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
+                "POST /api/matters/<id>/reinject",
+                current_state,
+                matter_id=mid,
+                target_stage=next_code,
+            )
+            if not ok_guard:
+                return guard_code, guard_err
+            state = db.update_state(update, tenant_id=tenant_id)
+    except LookupError:
+        return 404, {"error": "matter_not_found", "matter_id": mid}
     return 200, {"ok": True, "matter_id": mid, "selectedStage": next_code, "state": state}
 
 
