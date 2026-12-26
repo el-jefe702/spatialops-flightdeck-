@@ -21,11 +21,47 @@ def _colab_secret(name: str, default: str = "") -> str:
     return str(value).strip() if value else default
 
 
+PINNED_PIP_PACKAGES: List[str] = [
+    "fastapi==0.168.5",
+    "uvicorn==0.58.0",
+    "pydantic==2.14.4",
+    "huggingface-hub==2.8.0",
+    "llama-cpp-python==0.3.38",
+]
+CLOUDFLARED_VERSION = "2026.12.2"
+CLOUDFLARED_URL = (
+    f"https://github.com/cloudflare/cloudflared/releases/download/"
+    f"{CLOUDFLARED_VERSION}/cloudflared-linux-amd64"
+)
+CLOUDFLARED_SHA256 = "758796d8fdea3c095a6899865e50a7a80b99d12d63a6e0e881ac14dcb1da51c2"
+
+
+def _install_cloudflared(
+    dest: Path = Path("/usr/local/bin/cloudflared"),
+    url: str = CLOUDFLARED_URL,
+    expected_sha256: str = CLOUDFLARED_SHA256,
+) -> None:
+    """Download a pinned cloudflared binary and verify its SHA-256 before chmod +x."""
+    tmp_path = dest.with_name(f".{dest.name}.tmp")
+    try:
+        subprocess.run(["wget", "-q", url, "-O", str(tmp_path)], check=True)
+        subprocess.run(
+            ["sha256sum", "-c", "-"],
+            input=f"{expected_sha256}  {tmp_path}\n",
+            text=True,
+            check=True,
+        )
+        subprocess.run(["chmod", "+x", str(tmp_path)], check=True)
+        subprocess.run(["mv", "-f", str(tmp_path), str(dest)], check=True)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
 if os.getenv("FLIGHTDECK_SKIP_BOOTSTRAP") != "1":
-    subprocess.run(["pip", "install", "-q", "--upgrade", "fastapi", "uvicorn", "pydantic", "huggingface_hub", "llama-cpp-python"], check=True)
+    subprocess.run(["pip", "install", "-q", *PINNED_PIP_PACKAGES], check=True)
     if not Path("/usr/local/bin/cloudflared").exists():
-        subprocess.run(["wget", "-q", "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64", "-O", "/usr/local/bin/cloudflared"], check=True)
-        subprocess.run(["chmod", "+x", "/usr/local/bin/cloudflared"], check=True)
+        _install_cloudflared()
 
 def _resolve_model_dir(mount_drive: bool = False) -> Path:
     """Resolve model cache directory without failing on non-Colab systems where /content is not writable."""
