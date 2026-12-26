@@ -64,6 +64,24 @@ jobs:
       - name: Run Ruff syntax and lint checks
         run: ruff check --select E9,F63,F7,F82 .
 
+  n8n-drift-check:
+    name: n8n Workflow Drift & Guard Check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Lint n8n workflows (Code v2 static checks)
+        run: python scripts/lint_n8n_workflows.py n8n
+
+      - name: Verify n8n workflow inventory, schema, secret hygiene, and tenant guards
+        run: python scripts/check_n8n_drift.py n8n
+
   docker-build:
     name: Docker Build
     runs-on: ubuntu-latest

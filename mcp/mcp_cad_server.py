@@ -80,12 +80,17 @@ def set_colab_url(url: str) -> dict:
     return {"status": "updated", "colab_url": cleaned}
 
 
-def _url_origin(url: str) -> tuple[str, str, int]:
+def _url_origin(url: str) -> tuple[str, str, Optional[int]]:
     parsed = urllib.parse.urlsplit(url)
     scheme = (parsed.scheme or "").lower()
-    host = (parsed.hostname or "").strip().lower().rstrip(".")
-    port = parsed.port if parsed.port is not None else (443 if scheme == "https" else 80)
-    return (scheme, host, port)
+    hostname = (parsed.hostname or "").strip().lower().rstrip(".")
+    port = parsed.port
+    if port is None:
+        if scheme == "https":
+            port = 443
+        elif scheme == "http":
+            port = 80
+    return (scheme, hostname, port)
 
 
 @mcp.tool()
