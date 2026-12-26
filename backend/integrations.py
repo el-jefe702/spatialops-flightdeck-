@@ -16,6 +16,7 @@ import json
 import os
 import re
 import shutil
+import sys
 import threading
 import time
 import urllib.error
@@ -30,19 +31,43 @@ except ImportError:
     from backend import branding  # type: ignore
 
 SHARED_REQUIRED_EMBED_MODEL = "models/gemini-embedding-001"
-_CIRCUIT_LOCK = threading.Lock()
-_OLLAMA_EMBED_TRIP_UNTIL = 0.0
-_GEMINI_EMBED_TRIP_UNTIL = 0.0
+_OTHER_INT_MOD = sys.modules.get("backend.integrations") if __name__ == "integrations" else sys.modules.get("integrations")
+_CIRCUIT_LOCK: threading.Lock = getattr(_OTHER_INT_MOD, "_CIRCUIT_LOCK", None) or threading.Lock()
+_EMBED_BREAKER_STATE: Dict[str, float] = getattr(_OTHER_INT_MOD, "_EMBED_BREAKER_STATE", None) or {
+    "ollama_trip_until": 0.0,
+    "gemini_trip_until": 0.0,
+}
+_OLLAMA_EMBED_TRIP_UNTIL = _EMBED_BREAKER_STATE["ollama_trip_until"]
+_GEMINI_EMBED_TRIP_UNTIL = _EMBED_BREAKER_STATE["gemini_trip_until"]
 _QDRANT_ENSURED_LOCK = threading.Lock()
 _QDRANT_ENSURED_COLLECTIONS: set[tuple[str, str]] = set()
 
 
+def _get_ollama_embed_trip_until() -> float:
+    return float(_EMBED_BREAKER_STATE["ollama_trip_until"])
+
+
+def _set_ollama_embed_trip_until(val: float) -> None:
+    global _OLLAMA_EMBED_TRIP_UNTIL
+    _EMBED_BREAKER_STATE["ollama_trip_until"] = float(val)
+    _OLLAMA_EMBED_TRIP_UNTIL = float(val)
+
+
+def _get_gemini_embed_trip_until() -> float:
+    return float(_EMBED_BREAKER_STATE["gemini_trip_until"])
+
+
+def _set_gemini_embed_trip_until(val: float) -> None:
+    global _GEMINI_EMBED_TRIP_UNTIL
+    _EMBED_BREAKER_STATE["gemini_trip_until"] = float(val)
+    _GEMINI_EMBED_TRIP_UNTIL = float(val)
+
+
 def reset_embed_circuit_breaker() -> None:
     """Reset the Ollama and Gemini embedding circuit breakers (used by unit tests)."""
-    global _OLLAMA_EMBED_TRIP_UNTIL, _GEMINI_EMBED_TRIP_UNTIL
     with _CIRCUIT_LOCK:
-        _OLLAMA_EMBED_TRIP_UNTIL = 0.0
-        _GEMINI_EMBED_TRIP_UNTIL = 0.0
+        _set_ollama_embed_trip_until(0.0)
+        _set_gemini_embed_trip_until(0.0)
 
 
 def reset_qdrant_collection_cache() -> None:
@@ -198,9 +223,8 @@ def embed_768(text: str) -> tuple[list, str]:
     """Local Ollama nomic-embed-text (768-D) for zero-egress client_<slug>_nomic_768d vaults.
     No hashed fallback: on failure/timeout returns ([], reason) so caller stages for retry.
     """
-    global _OLLAMA_EMBED_TRIP_UNTIL
     with _CIRCUIT_LOCK:
-        if time.monotonic() < _OLLAMA_EMBED_TRIP_UNTIL:
+        if time.monotonic() < _get_ollama_embed_trip_until():
             return [], "ollama_circuit_open"
 
     base = os.environ.get("OLLAMA_URL", "http://host.docker.internal:11434").rstrip("/")
@@ -222,21 +246,20 @@ def embed_768(text: str) -> tuple[list, str]:
                 return vec, "ollama"
     except Exception as _exc:
         with _CIRCUIT_LOCK:
-            _OLLAMA_EMBED_TRIP_UNTIL = time.monotonic() + cooldown
+            _set_ollama_embed_trip_until(time.monotonic() + cooldown)
         print(f"[flightdeck-integrations] ollama embed tripped circuit breaker ({cooldown:.0f}s): {_exc}", flush=True)
     return [], "ollama_unavailable"
 
 
 def embed_ollama_batch(texts: List[str]) -> List[Tuple[list, str]]:
     """Batch-embed texts with local Ollama /api/embed, falling back to /api/embeddings on older servers."""
-    global _OLLAMA_EMBED_TRIP_UNTIL
     if not texts:
         return []
     if embed_768 is not _ORIG_EMBED_768:
         return [embed_768(t) for t in texts]
 
     with _CIRCUIT_LOCK:
-        if time.monotonic() < _OLLAMA_EMBED_TRIP_UNTIL:
+        if time.monotonic() < _get_ollama_embed_trip_until():
             return [([], "ollama_circuit_open") for _ in texts]
 
     base = os.environ.get("OLLAMA_URL", "http://host.docker.internal:11434").rstrip("/")
@@ -265,24 +288,23 @@ def embed_ollama_batch(texts: List[str]) -> List[Tuple[list, str]]:
         if http_err.code in (404, 405):
             return [embed_768(t) for t in texts]
         with _CIRCUIT_LOCK:
-            _OLLAMA_EMBED_TRIP_UNTIL = time.monotonic() + cooldown
+            _set_ollama_embed_trip_until(time.monotonic() + cooldown)
         print(f"[flightdeck-integrations] ollama batch embed tripped circuit breaker ({cooldown:.0f}s): {http_err}", flush=True)
         return [([], "ollama_unavailable") for _ in texts]
     except Exception as _exc:
         with _CIRCUIT_LOCK:
-            _OLLAMA_EMBED_TRIP_UNTIL = time.monotonic() + cooldown
+            _set_ollama_embed_trip_until(time.monotonic() + cooldown)
         print(f"[flightdeck-integrations] ollama batch embed tripped circuit breaker ({cooldown:.0f}s): {_exc}", flush=True)
         return [([], "ollama_unavailable") for _ in texts]
 
 
 def embed_gemini_768(text: str) -> tuple[list, str]:
     """Embed text using models/gemini-embedding-001 (768-D) for shared collections."""
-    global _GEMINI_EMBED_TRIP_UNTIL
     api_key = (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or "").strip()
     if not api_key:
         return [], "gemini_key_unset"
     with _CIRCUIT_LOCK:
-        if time.monotonic() < _GEMINI_EMBED_TRIP_UNTIL:
+        if time.monotonic() < _get_gemini_embed_trip_until():
             return [], "gemini_circuit_open"
     timeout = float(os.environ.get("GEMINI_EMBED_TIMEOUT", "6.0"))
     cooldown = float(os.environ.get("GEMINI_CIRCUIT_COOLDOWN", "15.0"))
@@ -304,14 +326,13 @@ def embed_gemini_768(text: str) -> tuple[list, str]:
                 return vec, SHARED_REQUIRED_EMBED_MODEL
     except Exception as _exc:
         with _CIRCUIT_LOCK:
-            _GEMINI_EMBED_TRIP_UNTIL = time.monotonic() + cooldown
+            _set_gemini_embed_trip_until(time.monotonic() + cooldown)
         print(f"[flightdeck-integrations] gemini embed tripped circuit breaker ({cooldown:.0f}s): {_exc}", flush=True)
     return [], "gemini_error"
 
 
 def embed_gemini_batch(texts: List[str]) -> List[Tuple[list, str]]:
     """Batch-embed texts using models/gemini-embedding-001 :batchEmbedContents (768-D)."""
-    global _GEMINI_EMBED_TRIP_UNTIL
     if not texts:
         return []
     if embed_gemini_768 is not _ORIG_EMBED_GEMINI_768:
@@ -321,7 +342,7 @@ def embed_gemini_batch(texts: List[str]) -> List[Tuple[list, str]]:
     if not api_key:
         return [([], "gemini_key_unset") for _ in texts]
     with _CIRCUIT_LOCK:
-        if time.monotonic() < _GEMINI_EMBED_TRIP_UNTIL:
+        if time.monotonic() < _get_gemini_embed_trip_until():
             return [([], "gemini_circuit_open") for _ in texts]
 
     timeout = float(os.environ.get("GEMINI_EMBED_TIMEOUT", "6.0"))
@@ -331,7 +352,7 @@ def embed_gemini_batch(texts: List[str]) -> List[Tuple[list, str]]:
     for start in range(0, len(texts), batch_size):
         batch = texts[start : start + batch_size]
         with _CIRCUIT_LOCK:
-            if time.monotonic() < _GEMINI_EMBED_TRIP_UNTIL:
+            if time.monotonic() < _get_gemini_embed_trip_until():
                 results.extend([([], "gemini_circuit_open") for _ in batch])
                 continue
         payload = {
@@ -362,7 +383,7 @@ def embed_gemini_batch(texts: List[str]) -> List[Tuple[list, str]]:
                     results.append(([], "gemini_error"))
         except Exception as _exc:
             with _CIRCUIT_LOCK:
-                _GEMINI_EMBED_TRIP_UNTIL = time.monotonic() + cooldown
+                _set_gemini_embed_trip_until(time.monotonic() + cooldown)
             print(f"[flightdeck-integrations] gemini batch embed tripped circuit breaker ({cooldown:.0f}s): {_exc}", flush=True)
             results.extend([([], "gemini_error") for _ in batch])
     return results
