@@ -4,7 +4,7 @@ from __future__ import annotations
 import io
 import sys
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any
 
 import pytest
 
@@ -25,12 +25,12 @@ UNKNOWN_MID = "MAT-20261226-999"
 
 
 class _DummyHandler:
-    def __init__(self, path: str = "/", headers: Optional[Dict[str, str]] = None) -> None:
+    def __init__(self, path: str = "/", headers: dict[str, str] | None = None) -> None:
         self.path = path
         self.headers = headers or {}
-        self.status_code: Optional[int] = None
+        self.status_code: int | None = None
         self.json_body: Any = None
-        self.headers_out: Dict[str, str] = {}
+        self.headers_out: dict[str, str] = {}
         self.wfile = io.BytesIO()
 
     def _send_json(self, code: int, payload: Any, send_body: bool = True) -> None:
@@ -190,7 +190,7 @@ def test_post_state_unknown_matter_id_returns_404_and_cannot_bypass_quote_brake(
     ],
 )
 def test_stage01_routes_return_404_on_unknown_matter_id(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, route: str, payload: Dict[str, Any]
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, route: str, payload: dict[str, Any]
 ) -> None:
     _init_temp_db(monkeypatch, tmp_path)
     existing_mid = db.get_state()["matter_id"]
@@ -220,7 +220,7 @@ def test_stage01_routes_return_404_on_unknown_matter_id(
     ],
 )
 def test_stage02_routes_return_404_on_unknown_matter_id(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, route: str, payload: Dict[str, Any]
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, route: str, payload: dict[str, Any]
 ) -> None:
     data_dir = _init_temp_db(monkeypatch, tmp_path)
     h = _DummyHandler(route)
@@ -242,7 +242,7 @@ def test_stage02_routes_return_404_on_unknown_matter_id(
     ],
 )
 def test_stage02c_to_04_routes_return_404_on_unknown_matter_id(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, route: str, payload: Dict[str, Any]
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, route: str, payload: dict[str, Any]
 ) -> None:
     data_dir = _init_temp_db(monkeypatch, tmp_path)
     h = _DummyHandler(route)

@@ -7,7 +7,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any
 
 import pytest
 
@@ -50,7 +50,7 @@ def _init_temp_db(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     return data_dir
 
 
-def _read_csv(path: Path) -> List[List[str]]:
+def _read_csv(path: Path) -> list[list[str]]:
     with path.open("r", encoding="utf-8", newline="") as f:
         return [r for r in csv.reader(f) if any(c.strip() for c in r)]
 
@@ -384,7 +384,7 @@ console.log(JSON.stringify({{ afterRefresh }}));
 """
     res = subprocess.run([node_bin], input=script, capture_output=True, text=True, check=False)
     assert res.returncode == 0, f"Node test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
-    out: Dict[str, Any] = json.loads(res.stdout.strip())
+    out: dict[str, Any] = json.loads(res.stdout.strip())
 
     assert out["afterRefresh"]["total"] == "$205.00"
     assert "Full Custom Value: $260.00" in out["afterRefresh"]["credit"]

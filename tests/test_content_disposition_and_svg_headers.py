@@ -10,7 +10,7 @@ import urllib.parse
 import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Dict, Tuple
+from typing import Any
 
 import pytest
 
@@ -28,7 +28,7 @@ from backend import app as flightdeck_app  # noqa: E402
 
 def _start_test_server(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> Tuple[ThreadingHTTPServer, str]:
+) -> tuple[ThreadingHTTPServer, str]:
     data_dir = tmp_path / "data"
     data_dir.mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(db, "DATA_DIR", str(data_dir))
@@ -50,8 +50,8 @@ def _http_request(
     base_url: str,
     path: str,
     method: str = "GET",
-    payload: Dict[str, Any] | None = None,
-) -> Tuple[int, Dict[str, str], bytes]:
+    payload: dict[str, Any] | None = None,
+) -> tuple[int, dict[str, str], bytes]:
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
     headers = {"Content-Type": "application/json"} if payload is not None else {}
     req = urllib.request.Request(f"{base_url}{path}", data=data, headers=headers, method=method)

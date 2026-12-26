@@ -7,7 +7,7 @@ import json
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any
 
 import pytest
 
@@ -28,9 +28,9 @@ DASHBOARD_DIR = REPO_ROOT / "stitch_spatialops_flightdeck_dashboard"
 class _DummyHandler:
     def __init__(self, path: str = "") -> None:
         self.path = path
-        self.headers: Dict[str, str] = {}
+        self.headers: dict[str, str] = {}
         self.status_code: int = 0
-        self.headers_out: Dict[str, str] = {}
+        self.headers_out: dict[str, str] = {}
         self.json_body: Any = None
         self.wfile = io.BytesIO()
 
@@ -173,7 +173,7 @@ def test_white_label_rejects_parent_brand_names_in_identity(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, field: str, bad_value: str
 ) -> None:
     _init_temp_data(monkeypatch, tmp_path)
-    payload: Dict[str, Any] = {
+    payload: dict[str, Any] = {
         "slug": "clean-partner",
         "identity": {
             "brand_name": "Clean Partner",
@@ -414,7 +414,7 @@ def test_rendered_whitelabel_onboarding_and_launchpad_have_zero_parent_brand_lea
         with playwright_sync.sync_playwright() as p:
             browser = p.chromium.launch(headless=True, args=["--no-sandbox"])
             page = browser.new_page(viewport={"width": 1440, "height": 960})
-            page_errors: List[str] = []
+            page_errors: list[str] = []
             page.on("pageerror", lambda err: page_errors.append(str(err)))
 
             page.goto(f"http://127.0.0.1:{port}/branding.html", wait_until="networkidle")

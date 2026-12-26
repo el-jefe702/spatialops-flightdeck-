@@ -5,7 +5,7 @@ import sqlite3
 import sys
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Iterator, List
+from collections.abc import Iterator
 
 import pytest
 
@@ -21,7 +21,7 @@ def test_init_db_runs_once_per_path_and_reruns_on_path_change_or_reset(
     tmp_path: Path,
 ) -> None:
     db.reset_init_state()
-    calls: List[str] = []
+    calls: list[str] = []
     orig_init = db.init_db
 
     def spy_init() -> None:
@@ -77,7 +77,7 @@ def test_steady_state_reads_run_zero_ddl_or_writes(
     # Warm initialization
     db.init_db()
 
-    traced_sql: List[str] = []
+    traced_sql: list[str] = []
     orig_get_conn = db.get_conn
 
     @contextmanager

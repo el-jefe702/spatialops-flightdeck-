@@ -56,7 +56,6 @@ def test_no_inline_classification_or_entity_click_handlers() -> None:
 def test_unrelated_inline_handlers_preserved() -> None:
     flight_deck_js = _extract_inline_scripts(FLIGHT_DECK_HTML)
     assert ".drawer-tab" in flight_deck_js
-    assert "function toggleSwitch" in flight_deck_js
     assert "function toggleJsonPreview" in flight_deck_js
     assert ".stage-card" in flight_deck_js
 

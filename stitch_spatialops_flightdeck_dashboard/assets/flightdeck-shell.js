@@ -176,6 +176,50 @@ function refreshRailGateBadges(state) {
     }
   });
 
+  // Hydrate read-only Stage 01 Pre-Work Lock Gate pill from state.gates['01']
+  const preworkPill = document.getElementById('prework-lock-pill');
+  if (preworkPill) {
+    const g01 = String(gates['01'] || '').toUpperCase();
+    const isLocked = g01 === 'LOCKED' || g01 === 'PREWORK_LOCKED' || g01 === 'APPROVED';
+    const isHeld = g01.includes('HOLD') || g01.includes('HELD');
+    if (isLocked) {
+      preworkPill.textContent = 'LOCKED · STAGE 01';
+      preworkPill.className = 'inline-flex items-center px-sm py-0.5 rounded-full bg-primary-container text-on-primary-container border border-primary font-mono text-mono-sm tracking-wide';
+    } else if (isHeld) {
+      preworkPill.textContent = 'HELD · STAGE 01';
+      preworkPill.className = 'inline-flex items-center px-sm py-0.5 rounded-full bg-secondary-container text-on-secondary-container border border-secondary font-mono text-mono-sm tracking-wide';
+    } else {
+      preworkPill.textContent = 'UNLOCKED · STAGE 01';
+      preworkPill.className = 'inline-flex items-center px-sm py-0.5 rounded-full bg-surface text-on-surface-variant border border-outline-variant font-mono text-mono-sm tracking-wide';
+    }
+  }
+
+  // Hydrate read-only Stage 03-M1 PILOT-ZERO status pill from state.pricing_tier
+  const pilotPill = document.getElementById('pilot-zero-pill');
+  if (pilotPill) {
+    const p = resolveMatterPricing(state);
+    if (p.tier === 'PILOT_ZERO') {
+      pilotPill.textContent = 'ACTIVE · $0 PILOT';
+      pilotPill.className = 'inline-flex items-center px-sm py-0.5 rounded-full bg-primary-container text-on-primary-container border border-primary font-mono text-mono-sm tracking-wide';
+    } else {
+      const tierShort = String(p.tierLabel || 'Partner (-25%)').toUpperCase();
+      pilotPill.textContent = 'STANDARD · ' + tierShort;
+      pilotPill.className = 'inline-flex items-center px-sm py-0.5 rounded-full bg-surface text-on-surface-variant border border-outline-variant font-mono text-mono-sm tracking-wide';
+    }
+  }
+
+  // Hydrate read-only Stage 05 Freeze v1.x & Ship status pill from state.frozenRelease
+  const freezePill = document.getElementById('freeze-ship-pill');
+  if (freezePill) {
+    if (state.frozenRelease) {
+      freezePill.textContent = 'FROZEN · SHIPPED';
+      freezePill.className = 'inline-flex items-center px-sm py-0.5 rounded-full bg-primary-container text-on-primary-container border border-primary font-mono text-mono-sm tracking-wide';
+    } else {
+      freezePill.textContent = 'UNFROZEN · DRAFT';
+      freezePill.className = 'inline-flex items-center px-sm py-0.5 rounded-full bg-surface text-on-surface-variant border border-outline-variant font-mono text-mono-sm tracking-wide';
+    }
+  }
+
   const progressFill = document.getElementById('fd-rail-progress-fill');
   const progressBar = document.getElementById('fd-rail-progress-bar');
   const progressPct = document.getElementById('fd-rail-progress-pct');
@@ -443,6 +487,9 @@ function wireHeaderShell() {
     hydrateDynamicMatterDOM(merged);
     if (typeof window.__fdSyncInspectorMeta === 'function') {
       window.__fdSyncInspectorMeta(merged);
+    }
+    if (typeof window.__fdHydrateRailInspector === 'function') {
+      window.__fdHydrateRailInspector(merged.selectedStage || '03-m1', merged);
     }
     if (typeof window.__fdHydrateStage00Scope === 'function') {
       window.__fdHydrateStage00Scope(remote);
@@ -1132,10 +1179,259 @@ function renderTriageStatusFromRemote(remote) {
   });
 }
 
+const RAIL_STAGE_META = {
+  '00': { code: '00', title: 'Intake Router', defaultStatus: 'CLEARED' },
+  '01': { code: '01', title: 'Build & Solution Planner', defaultStatus: 'LOCKED' },
+  '01b': { code: '01b', title: 'Million-O-Meter', defaultStatus: 'PILOT_PASS' },
+  '03-m1': { code: '03 · M1', title: 'Rev-Invoicer (Pre-Work)', defaultStatus: 'UNAPPROVED' },
+  '02': { code: '02', title: 'Build & Doc Executor', defaultStatus: 'ACTIVE' },
+  '02b': { code: '02b', title: 'Client Dossier', defaultStatus: 'ISOLATED' },
+  '02c': { code: '02c', title: 'Verified Doc + Pre-Compile QA', defaultStatus: 'PENDING' },
+  '03-m2': { code: '03 · M2', title: 'Rev-Invoicer (Post-Audit)', defaultStatus: 'DRAFT_READY' },
+  '04': { code: '04', title: 'Drive Catalog Architect', defaultStatus: 'DRAFT_V1_1' },
+  '05': { code: '05', title: 'Self-Improvement Architect', defaultStatus: 'TRIAGE_OPEN' }
+};
+
+function buildInspectorChecklistRows(stageKey, state, fileCount) {
+  const gates = (state && state.gates) || {};
+  const p = resolveMatterPricing(state);
+  const isolated = Boolean(state && state.isolated);
+  const g00 = String(gates['00'] || 'CLEARED').toUpperCase();
+  const g01 = String(gates['01'] || 'LOCKED').toUpperCase();
+  const g01b = String(gates['01b'] || 'PILOT_PASS').toUpperCase();
+  const g03m1 = String(gates['03-m1'] || 'UNAPPROVED').toUpperCase();
+  const g02 = String(gates['02'] || 'ACTIVE').toUpperCase();
+  const g02c = String(gates['02c'] || 'PENDING').toUpperCase();
+  const g03m2 = String(gates['03-m2'] || 'DRAFT_READY').toUpperCase();
+  const g04 = String(gates['04'] || 'DRAFT_V1_1').toUpperCase();
+  const g05 = String(gates['05'] || 'TRIAGE_OPEN').toUpperCase();
+  const filesLoaded = typeof fileCount === 'number';
+  const filesTone = filesLoaded && fileCount > 0 ? 'ok' : 'muted';
+  const filesBadge = filesLoaded ? (fileCount + ' FILE' + (fileCount === 1 ? '' : 'S')) : 'CHECKING';
+
+  function gateTone(verdict) {
+    if (!verdict || verdict === 'PENDING' || verdict === 'TRIAGE_OPEN') return 'muted';
+    if (verdict.includes('HOLD') || verdict.includes('HELD') || verdict.includes('QUARANTINE') || verdict === 'UNAPPROVED') return 'warn';
+    return 'ok';
+  }
+
+  switch (stageKey) {
+    case '00':
+      return [
+        { label: 'Canonical Matter ID locked (' + (state.matter_id || 'MAT-20261216-001') + ')', badge: 'LOCKED', tone: 'ok' },
+        { label: 'Entity & classification (' + (state.entity || 'SpatialOps') + ')', badge: isolated ? 'ISOLATED' : 'INTERNAL', tone: isolated ? 'warn' : 'info' },
+        { label: 'Intake Router gate status', badge: g00, tone: gateTone(g00) }
+      ];
+    case '01':
+      return [
+        { label: 'Scope brief captured', badge: state.intake_summary ? 'PRESENT' : 'EMPTY', tone: state.intake_summary ? 'ok' : 'muted' },
+        { label: 'Pre-Work Lock Gate (Stage 01)', badge: g01, tone: gateTone(g01) },
+        { label: 'Downstream 03-M1 quote readiness', badge: g03m1 === 'APPROVED' ? 'CLEARED' : 'AWAITING 03-M1', tone: g03m1 === 'APPROVED' ? 'ok' : 'info' }
+      ];
+    case '01b':
+      return [
+        { label: 'Viability branch verdict', badge: g01b, tone: gateTone(g01b) },
+        { label: 'Operating entity rate profile', badge: (state.entity || 'SpatialOps').toUpperCase(), tone: 'info' },
+        { label: 'Stage 01 Pre-Work Lock dependency', badge: g01, tone: gateTone(g01) }
+      ];
+    case '03-m1':
+      return [
+        { label: 'Pre-Work Lock from Stage 01', badge: (g01 === 'LOCKED' || g01 === 'PREWORK_LOCKED' || g01 === 'APPROVED') ? 'PASS' : g01, tone: gateTone(g01) },
+        { label: p.tierLabel + ' tier math (' + fmtUsd(p.due, 2) + ')', badge: 'VERIFIED', tone: 'info' },
+        { label: 'Commercial sign-off before Stage 02', badge: g03m1 === 'APPROVED' ? 'APPROVED' : 'PENDING', tone: g03m1 === 'APPROVED' ? 'ok' : 'warn' }
+      ];
+    case '02':
+      return [
+        { label: 'Commercial Quote Gate (03-M1)', badge: g03m1, tone: gateTone(g03m1) },
+        { label: 'Build deliverable files in workspace', badge: filesBadge, tone: filesTone },
+        { label: 'Stage 02 execution gate', badge: g02, tone: gateTone(g02) }
+      ];
+    case '02b':
+      return [
+        { label: 'Client isolation firewall', badge: isolated ? 'CLIENT-ISOLATED' : 'INTERNAL', tone: isolated ? 'warn' : 'ok' },
+        { label: 'Shared 768-D Qdrant RAG indexing', badge: isolated ? 'BLOCKED' : 'ENABLED', tone: isolated ? 'warn' : 'ok' },
+        { label: 'Matter boundary scope', badge: state.matter_id || 'MAT-20261216-001', tone: 'info' }
+      ];
+    case '02c':
+      return [
+        { label: 'Deliverable files available for compile', badge: filesBadge, tone: filesTone },
+        { label: 'Pre-Compile QA & Typst 0.15.1 verdict', badge: g02c, tone: gateTone(g02c) },
+        { label: 'Release handoff to 03-M2', badge: (g02c === 'PASS' || g02c === 'APPROVED') ? 'READY' : 'BLOCKED', tone: (g02c === 'PASS' || g02c === 'APPROVED') ? 'ok' : 'warn' }
+      ];
+    case '03-m2':
+      return [
+        { label: 'Stage 02c QA verification', badge: g02c, tone: gateTone(g02c) },
+        { label: 'Final invoice amount (' + p.tierLabel + ')', badge: fmtUsd(p.due, 2), tone: 'info' },
+        { label: 'Gmail PLAIN_TEXT draft gate', badge: g03m2, tone: gateTone(g03m2) }
+      ];
+    case '04':
+      return [
+        { label: 'Cataloged matter artifacts', badge: filesBadge, tone: filesTone },
+        { label: 'drive_knowledge_768d firewall', badge: isolated ? 'BLOCKED' : 'INDEXED', tone: isolated ? 'warn' : 'ok' },
+        { label: 'Drive catalog commit gate', badge: g04, tone: gateTone(g04) }
+      ];
+    case '05':
+      return [
+        { label: 'Stage 04 Catalog v1.1 dependency', badge: g04, tone: gateTone(g04) },
+        { label: 'Release freeze lock', badge: state.frozenRelease ? 'FROZEN' : 'UNFROZEN', tone: state.frozenRelease ? 'ok' : 'muted' },
+        { label: 'Ship & self-improvement gate', badge: g05, tone: gateTone(g05) }
+      ];
+    default:
+      return [
+        { label: 'Matter state synced from /api/state', badge: 'LIVE', tone: 'ok' }
+      ];
+  }
+}
+
+function buildInspectorStageJson(stageKey, state, fileCount) {
+  const s = state || loadState();
+  const gates = s.gates || {};
+  const p = resolveMatterPricing(s);
+  const payload = {
+    stage: stageKey.toUpperCase(),
+    matter_id: s.matter_id || 'MAT-20261216-001',
+    entity: s.entity || 'SpatialOps',
+    isolated: Boolean(s.isolated),
+    gate_verdict: String(gates[stageKey] || (RAIL_STAGE_META[stageKey] && RAIL_STAGE_META[stageKey].defaultStatus) || 'PENDING')
+  };
+  if (s.nickname) payload.nickname = s.nickname;
+  if (stageKey === '01') {
+    payload.pre_work_lock = ['LOCKED', 'PREWORK_LOCKED', 'APPROVED'].includes(payload.gate_verdict.toUpperCase());
+    payload.has_intake_summary = Boolean(s.intake_summary);
+  } else if (stageKey === '03-m1' || stageKey === '03-m2') {
+    payload.pricing_tier = p.tier;
+    payload.full_value_usd = p.full;
+    payload.quote_usd = p.due;
+    payload.pilot_zero = p.tier === 'PILOT_ZERO';
+  } else if (stageKey === '02' || stageKey === '02c' || stageKey === '04') {
+    payload.file_count = typeof fileCount === 'number' ? fileCount : 0;
+    payload.qdrant_768d = s.isolated ? 'BLOCKED' : 'INDEXED';
+  } else if (stageKey === '02b') {
+    payload.shared_rag = s.isolated ? 'BLOCKED' : 'INDEXED_768D';
+  } else if (stageKey === '05') {
+    payload.frozen_release = Boolean(s.frozenRelease);
+  }
+  return payload;
+}
+
+function renderInspectorChecklist(stageKey, state, fileCount) {
+  const panel = document.getElementById('panel-checklist');
+  if (!panel) return;
+  panel.textContent = '';
+  const rows = buildInspectorChecklistRows(stageKey, state, fileCount);
+  rows.forEach(function (item) {
+    const row = document.createElement('div');
+    const borderCls = item.tone === 'warn' ? 'border-secondary' : 'border-outline-variant';
+    row.className = 'p-md rounded bg-surface border ' + borderCls + ' flex items-center justify-between gap-sm';
+    const labelSpan = document.createElement('span');
+    labelSpan.className = 'font-body text-body-sm text-on-surface';
+    labelSpan.textContent = item.label;
+    const badgeSpan = document.createElement('span');
+    let toneCls = 'text-on-surface-variant';
+    if (item.tone === 'ok') toneCls = 'text-success';
+    else if (item.tone === 'info') toneCls = 'text-tertiary';
+    else if (item.tone === 'warn') toneCls = 'text-secondary';
+    badgeSpan.className = 'font-mono text-mono-sm shrink-0 ' + toneCls;
+    badgeSpan.textContent = item.badge;
+    row.appendChild(labelSpan);
+    row.appendChild(badgeSpan);
+    panel.appendChild(row);
+  });
+  const caption = document.createElement('p');
+  caption.className = 'font-mono text-mono-sm text-on-surface-variant mt-xs';
+  caption.textContent = 'Live state synced · Edit gates in Stage View';
+  panel.appendChild(caption);
+}
+
+function renderInspectorArtifacts(files, matterId, errMsg) {
+  const panel = document.getElementById('panel-artifacts');
+  if (!panel) return;
+  panel.textContent = '';
+  if (errMsg) {
+    const errEl = document.createElement('div');
+    errEl.className = 'p-md rounded bg-surface border border-secondary font-mono text-mono-sm text-secondary';
+    errEl.textContent = errMsg;
+    panel.appendChild(errEl);
+    return;
+  }
+  if (!Array.isArray(files) || files.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'p-md rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface-variant';
+    empty.textContent = 'No artifacts generated yet for ' + matterId + '. Open Stage 02 Build to generate deliverables.';
+    panel.appendChild(empty);
+    return;
+  }
+  files.forEach(function (f) {
+    const row = document.createElement('div');
+    row.className = 'p-md rounded bg-surface border border-outline-variant flex items-center justify-between gap-sm';
+    const link = document.createElement('a');
+    link.href = '/api/stage02/file?matter_id=' + encodeURIComponent(matterId) + '&name=' + encodeURIComponent(f.name || '');
+    link.target = '_blank';
+    link.rel = 'noopener';
+    link.className = 'font-mono text-mono-sm text-primary hover:underline truncate';
+    link.textContent = String(f.name || '');
+    const meta = document.createElement('span');
+    meta.className = 'font-mono text-mono-sm text-tertiary shrink-0 tabular-nums';
+    meta.textContent = fmtBytes(f.bytes) + ' · ' + String(f.scope || 'workspace').toUpperCase();
+    row.appendChild(link);
+    row.appendChild(meta);
+    panel.appendChild(row);
+  });
+}
+
+function renderInspectorLogs(events, stageKey, matterId, errMsg) {
+  const panel = document.getElementById('panel-logs');
+  if (!panel) return;
+  panel.textContent = '';
+  if (errMsg) {
+    const errEl = document.createElement('div');
+    errEl.className = 'p-sm rounded bg-surface border border-secondary text-secondary';
+    errEl.textContent = errMsg;
+    panel.appendChild(errEl);
+    return;
+  }
+  if (!Array.isArray(events) || events.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'p-md rounded bg-surface border border-outline-variant text-on-surface-variant';
+    empty.textContent = 'No gate events recorded yet for ' + matterId + '.';
+    panel.appendChild(empty);
+    return;
+  }
+  const needle = String(stageKey || '').toLowerCase();
+  const stageMatches = events.filter(function (ev) {
+    return String(ev.msg || '').toLowerCase().includes(needle);
+  });
+  const header = document.createElement('div');
+  header.className = 'text-on-surface-variant pb-xs';
+  header.textContent = 'Stage ' + needle.toUpperCase() + ' · ' + stageMatches.length + ' matching / ' + events.length + ' matter event' + (events.length === 1 ? '' : 's');
+  panel.appendChild(header);
+
+  const ordered = stageMatches.concat(events.filter(function (ev) {
+    return stageMatches.indexOf(ev) === -1;
+  })).slice(0, 15);
+
+  ordered.forEach(function (ev) {
+    const isStageMatch = stageMatches.indexOf(ev) !== -1;
+    const row = document.createElement('div');
+    row.className = 'p-sm rounded bg-surface border ' + (isStageMatch ? 'border-primary text-on-surface' : 'border-outline-variant text-on-surface-variant');
+    const tsSpan = document.createElement('span');
+    tsSpan.className = isStageMatch ? 'text-primary' : 'text-tertiary';
+    const rawTs = String(ev.ts || '');
+    const timePart = rawTs.includes('T') ? rawTs.split('T')[1].replace('Z', '') : rawTs;
+    tsSpan.textContent = '[' + (timePart || '—') + '] ';
+    const msgSpan = document.createElement('span');
+    msgSpan.textContent = String(ev.msg || '');
+    row.appendChild(tsSpan);
+    row.appendChild(msgSpan);
+    panel.appendChild(row);
+  });
+}
+
 function wireMainFlightDeck() {
   if (!isMainFlightDeckPath()) return;
 
   let activeStage = loadState().selectedStage || '03-m1';
+  let inspectorFetchSeq = 0;
 
   const drawerHeader = document.querySelector('aside[aria-label="Stage Inspector Drawer"] > div > div');
   let openStageLink = document.getElementById('drawer-open-stage-link');
@@ -1148,14 +1444,118 @@ function wireMainFlightDeck() {
     drawerHeader.appendChild(openStageLink);
   }
 
+  const approveBtn = document.querySelector('aside[aria-label="Stage Inspector Drawer"] [data-component-id="button-primary"]');
+  const holdBtn = document.querySelector('aside[aria-label="Stage Inspector Drawer"] [data-component-id="button-secondary"]');
+  const statusPill = document.getElementById('drawer-status-pill');
+
   mountInspectorEntityMetadata();
+
+  function hydrateRailInspector(stageKey, stateOverride) {
+    const key = (stageKey && RAIL_STAGE_META[stageKey]) ? stageKey : (activeStage || '03-m1');
+    activeStage = key;
+    const s = stateOverride || loadState();
+    const meta = RAIL_STAGE_META[key];
+    const gates = s.gates || {};
+    const rawVerdict = String(gates[key] || meta.defaultStatus).toUpperCase();
+    const mid = s.matter_id || 'MAT-20261216-001';
+
+    const codeEl = document.getElementById('drawer-stage-code');
+    const titleEl = document.getElementById('drawer-stage-title');
+    if (codeEl) codeEl.textContent = meta.code;
+    if (titleEl) titleEl.textContent = meta.title;
+
+    if (statusPill) {
+      const displayStatus = (key === '03-m1' && rawVerdict === 'UNAPPROVED') ? 'GATE UNAPPROVED' : rawVerdict.replace(/_/g, ' ');
+      statusPill.textContent = displayStatus;
+      const isWarn = rawVerdict === 'UNAPPROVED' || rawVerdict.includes('HOLD') || rawVerdict.includes('HELD') || rawVerdict.includes('QUARANTINE');
+      const isOk = rawVerdict === 'APPROVED' || rawVerdict === 'CLEARED' || rawVerdict === 'LOCKED' || rawVerdict === 'PREWORK_LOCKED' || rawVerdict === 'PASS' || rawVerdict === 'COMMITTED_V1_1' || rawVerdict === 'SHIPPED_V1_1';
+      if (isWarn) {
+        statusPill.className = 'font-mono text-mono-sm px-sm py-xs rounded bg-secondary-container text-on-secondary-container border border-secondary';
+      } else if (isOk) {
+        statusPill.className = 'font-mono text-mono-sm px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary';
+      } else {
+        statusPill.className = 'font-mono text-mono-sm px-sm py-xs rounded bg-surface text-on-surface-variant border border-outline-variant';
+      }
+    }
+
+    const banner = document.getElementById('drawer-warning-banner');
+    const bannerText = document.getElementById('drawer-warning-text');
+    if (banner && bannerText) {
+      const quoteBlocked = key === '03-m1' && rawVerdict !== 'APPROVED';
+      const stageHeld = rawVerdict.includes('HOLD') || rawVerdict.includes('HELD') || rawVerdict.includes('QUARANTINE');
+      if (quoteBlocked && s.isolated) {
+        banner.hidden = false;
+        bannerText.textContent = 'Commercial quote gate is unapproved and [CLIENT-ISOLATED] blocks shared 768-D Qdrant indexing.';
+      } else if (quoteBlocked) {
+        banner.hidden = false;
+        bannerText.textContent = 'Commercial quote gate is unapproved. Stage 02 execution remains blocked until 03-M1 clears.';
+      } else if (stageHeld) {
+        banner.hidden = false;
+        bannerText.textContent = 'Stage ' + meta.code + ' is currently ' + rawVerdict + '. Resolve in Stage View before advancing.';
+      } else if (s.isolated) {
+        banner.hidden = false;
+        bannerText.textContent = '[CLIENT-ISOLATED] active: shared 768-D Qdrant indexing is blocked for ' + mid + '.';
+      } else {
+        banner.hidden = true;
+      }
+    }
+
+    if (openStageLink && STAGE_ROUTES[key]) {
+      openStageLink.href = buildMatterUrl(STAGE_ROUTES[key], mid);
+    }
+
+    if (approveBtn) {
+      const nextStg = NEXT_STAGE_MAP[key] || 'rail';
+      const labelEl = approveBtn.querySelector('span') || approveBtn;
+      labelEl.textContent = nextStg === 'rail'
+        ? 'Approve Gate'
+        : ('Approve Gate & Advance to ' + nextStg.toUpperCase());
+    }
+
+    renderInspectorChecklist(key, s, null);
+    const jsonPre = document.getElementById('drawer-json-content');
+    if (jsonPre) {
+      jsonPre.textContent = JSON.stringify(buildInspectorStageJson(key, s, null), null, 2);
+    }
+
+    const seq = ++inspectorFetchSeq;
+    const midQuery = '?matter_id=' + encodeURIComponent(mid);
+
+    apiFetch('/api/stage02/files' + midQuery).then(function (res) {
+      if (seq !== inspectorFetchSeq) return;
+      if (!res.ok || !res.data) {
+        renderInspectorArtifacts([], mid, 'Unable to load artifacts from /api/stage02/files');
+        return;
+      }
+      const files = Array.isArray(res.data.files) ? res.data.files : [];
+      renderInspectorArtifacts(files, mid, '');
+      renderInspectorChecklist(key, loadState(), files.length);
+      if (jsonPre) {
+        jsonPre.textContent = JSON.stringify(buildInspectorStageJson(key, loadState(), files.length), null, 2);
+      }
+    });
+
+    apiFetch('/api/events' + midQuery + '&limit=50').then(function (res) {
+      if (seq !== inspectorFetchSeq) return;
+      if (!res.ok || !res.data) {
+        renderInspectorLogs([], key, mid, 'Unable to load gate logs from /api/events');
+        return;
+      }
+      const events = Array.isArray(res.data.events) ? res.data.events : [];
+      renderInspectorLogs(events, key, mid, '');
+    });
+  }
+
+  window.__fdHydrateRailInspector = hydrateRailInspector;
 
   function syncActiveStage(stageKey) {
     if (!stageKey || !STAGE_ROUTES[stageKey]) return;
     activeStage = stageKey;
     const next = saveState({ selectedStage: stageKey });
     refreshRailGateBadges(next);
-    setTimeout(function () { refreshRailDrawerJson(next); }, 0);
+    if (typeof window.selectStage !== 'function') {
+      hydrateRailInspector(stageKey, next);
+    }
     if (openStageLink) {
       openStageLink.href = buildMatterUrl(STAGE_ROUTES[stageKey]);
     }
@@ -1216,25 +1616,29 @@ function wireMainFlightDeck() {
 
   if (typeof window.selectStage === 'function' && activeStage) {
     window.selectStage(activeStage);
+  } else {
+    hydrateRailInspector(activeStage, loadState());
   }
   refreshRailGateBadges(loadState());
-
-  const approveBtn = document.querySelector('aside[aria-label="Stage Inspector Drawer"] [data-component-id="button-primary"]');
-  const holdBtn = document.querySelector('aside[aria-label="Stage Inspector Drawer"] [data-component-id="button-secondary"]');
-  const statusPill = document.getElementById('drawer-status-pill');
 
   if (approveBtn) {
     approveBtn.addEventListener('click', function () {
       const gates = loadState().gates || {};
       gates[activeStage] = 'APPROVED';
       const nextStage = NEXT_STAGE_MAP[activeStage] || 'rail';
-      saveState({ gates: gates, selectedStage: nextStage === 'rail' ? '05' : nextStage }, 'Approved gate ' + activeStage);
+      const next = saveState({ gates: gates, selectedStage: nextStage === 'rail' ? '05' : nextStage }, 'Approved gate ' + activeStage);
       if (statusPill) {
         statusPill.textContent = 'GATE APPROVED';
         statusPill.className = 'font-mono text-mono-sm px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary';
       }
-      const targetRoute = STAGE_ROUTES[activeStage] || STAGE_ROUTES[nextStage];
-      navigateTo(targetRoute, 'Gate ' + activeStage.toUpperCase() + ' approved · opening workspace');
+      if (nextStage === 'rail') {
+        refreshRailGateBadges(next);
+        hydrateRailInspector(activeStage, next);
+        showToast('Gate ' + activeStage.toUpperCase() + ' approved · pipeline rail updated', 'ok');
+        return;
+      }
+      const targetRoute = STAGE_ROUTES[nextStage] || STAGE_ROUTES[activeStage];
+      navigateTo(targetRoute, 'Gate ' + activeStage.toUpperCase() + ' approved · advancing to ' + nextStage.toUpperCase());
     });
   }
 
@@ -1244,10 +1648,7 @@ function wireMainFlightDeck() {
       gates[activeStage] = 'HELD';
       const next = saveState({ gates: gates }, 'Held stage ' + activeStage);
       refreshRailGateBadges(next);
-      if (statusPill) {
-        statusPill.textContent = 'HELD · FLAGGED';
-        statusPill.className = 'font-mono text-mono-sm px-sm py-xs rounded bg-secondary-container text-on-secondary-container border border-secondary';
-      }
+      hydrateRailInspector(activeStage, next);
       showToast('Stage ' + activeStage.toUpperCase() + ' placed on HOLD / Risk Flagged', 'hold');
     });
   }

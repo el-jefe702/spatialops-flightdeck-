@@ -15,7 +15,8 @@ import threading
 import time
 import uuid
 from collections import OrderedDict
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any
+from collections.abc import Callable
 
 try:
     import colab_cad_client
@@ -31,7 +32,7 @@ TERMINAL_STATUSES = frozenset({"succeeded", "failed", "canceled"})
 
 
 def _utc_now() -> str:
-    return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _sanitize_err(exc_or_msg: Any) -> str:
@@ -45,7 +46,7 @@ class JobCanceledError(Exception):
 class JobContext:
     """Execution context passed into each step callable."""
 
-    def __init__(self, runner: "JobRunner", job_id: str, matter_id: Optional[str], data: Dict[str, Any]) -> None:
+    def __init__(self, runner: "JobRunner", job_id: str, matter_id: str | None, data: dict[str, Any]) -> None:
         self._runner = runner
         self.job_id = job_id
         self.matter_id = matter_id
@@ -61,7 +62,7 @@ class JobContext:
     def register_process(self, proc: subprocess.Popen[Any]) -> None:
         self._runner._set_active_process(self.job_id, proc)
 
-    def unregister_process(self, proc: Optional[subprocess.Popen[Any]] = None) -> None:
+    def unregister_process(self, proc: subprocess.Popen[Any] | None = None) -> None:
         self._runner._clear_active_process(self.job_id, proc)
 
     def set_step_detail(self, step_id: str, detail: str) -> None:
@@ -69,11 +70,11 @@ class JobContext:
 
     def run_subprocess_cancellable(
         self,
-        cmd: List[str],
+        cmd: list[str],
         *,
         poll_interval: float = 0.05,
-        timeout: Optional[float] = None,
-    ) -> Tuple[int, str, str]:
+        timeout: float | None = None,
+    ) -> tuple[int, str, str]:
         """Run a subprocess while honoring cooperative job cancellation."""
         self.check_canceled()
         proc = subprocess.Popen(
@@ -101,7 +102,7 @@ class JobContext:
             self.unregister_process(proc)
 
 
-def _terminate_proc(proc: Optional[subprocess.Popen[Any]]) -> None:
+def _terminate_proc(proc: subprocess.Popen[Any] | None) -> None:
     if proc is None:
         return
     try:
@@ -123,12 +124,12 @@ class _JobRecord:
     def __init__(
         self,
         job_id: str,
-        matter_id: Optional[str],
+        matter_id: str | None,
         stage: str,
-        step_specs: List[Tuple[str, str, Callable[[JobContext], Any]]],
-        finalize_fn: Optional[Callable[[JobContext], Dict[str, Any]]],
-        initial_data: Optional[Dict[str, Any]],
-        tenant_id: Optional[str] = None,
+        step_specs: list[tuple[str, str, Callable[[JobContext], Any]]],
+        finalize_fn: Callable[[JobContext], dict[str, Any]] | None,
+        initial_data: dict[str, Any] | None,
+        tenant_id: str | None = None,
     ) -> None:
         self.job_id = job_id
         self.matter_id = matter_id
@@ -136,19 +137,19 @@ class _JobRecord:
         self.tenant_id = tenant_id or db.get_current_tenant_id()
         self.status = "pending"
         self.created_at = _utc_now()
-        self.started_at: Optional[str] = None
-        self.ended_at: Optional[str] = None
-        self.started_mono: Optional[float] = None
-        self.ended_mono: Optional[float] = None
-        self.error: Optional[str] = None
-        self.result: Optional[Dict[str, Any]] = None
+        self.started_at: str | None = None
+        self.ended_at: str | None = None
+        self.started_mono: float | None = None
+        self.ended_mono: float | None = None
+        self.error: str | None = None
+        self.result: dict[str, Any] | None = None
         self.retry_count = 0
         self.cancel_event = threading.Event()
-        self.active_proc: Optional[subprocess.Popen[Any]] = None
+        self.active_proc: subprocess.Popen[Any] | None = None
         self.step_specs = list(step_specs)
         self.finalize_fn = finalize_fn
-        self.ctx_data: Dict[str, Any] = dict(initial_data or {})
-        self.steps: List[Dict[str, Any]] = [
+        self.ctx_data: dict[str, Any] = dict(initial_data or {})
+        self.steps: list[dict[str, Any]] = [
             {
                 "id": sid,
                 "label": label,
@@ -163,7 +164,7 @@ class _JobRecord:
             for sid, label, _ in step_specs
         ]
 
-    def to_public_dict(self) -> Dict[str, Any]:
+    def to_public_dict(self) -> dict[str, Any]:
         now_mono = time.monotonic()
         if self.started_mono is not None:
             end_m = self.ended_mono if self.ended_mono is not None else now_mono
@@ -171,7 +172,7 @@ class _JobRecord:
         else:
             elapsed_ms = 0
 
-        pub_steps: List[Dict[str, Any]] = []
+        pub_steps: list[dict[str, Any]] = []
         for st in self.steps:
             s_mono = st.get("started_mono")
             e_mono = st.get("ended_mono")
@@ -232,13 +233,13 @@ class JobRunner:
     def start_job(
         self,
         *,
-        matter_id: Optional[str],
+        matter_id: str | None,
         stage: str,
-        steps: List[Tuple[str, str, Callable[[JobContext], Any]]],
-        finalize_fn: Optional[Callable[[JobContext], Dict[str, Any]]] = None,
-        initial_data: Optional[Dict[str, Any]] = None,
-    ) -> Dict[str, Any]:
-        valid_mid: Optional[str] = None
+        steps: list[tuple[str, str, Callable[[JobContext], Any]]],
+        finalize_fn: Callable[[JobContext], dict[str, Any]] | None = None,
+        initial_data: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        valid_mid: str | None = None
         if matter_id is not None and str(matter_id).strip() != "":
             valid_mid = validate_matter_id(matter_id)
 
@@ -280,7 +281,7 @@ class JobRunner:
             if rec.cancel_event.is_set():
                 _terminate_proc(proc)
 
-    def _clear_active_process(self, job_id: str, proc: Optional[subprocess.Popen[Any]]) -> None:
+    def _clear_active_process(self, job_id: str, proc: subprocess.Popen[Any] | None) -> None:
         with self._lock:
             rec = self._jobs.get(job_id)
             if rec is None:
@@ -376,7 +377,7 @@ class JobRunner:
                 if isinstance(step_out, str) and step_out.strip() and not st["detail"]:
                     st["detail"] = step_out.strip()
 
-        final_result: Optional[Dict[str, Any]] = None
+        final_result: dict[str, Any] | None = None
         if rec.finalize_fn is not None:
             try:
                 final_result = rec.finalize_fn(ctx)
@@ -416,7 +417,7 @@ class JobRunner:
         if rec.ended_mono is None:
             rec.ended_mono = now_m
 
-    def get_job(self, job_id: str) -> Optional[Dict[str, Any]]:
+    def get_job(self, job_id: str) -> dict[str, Any] | None:
         with self._lock:
             rec = self._jobs.get(str(job_id or "").strip())
             return rec.to_public_dict() if rec is not None else None
@@ -424,14 +425,14 @@ class JobRunner:
     def list_jobs(
         self,
         *,
-        matter_id: Optional[str] = None,
-        stage: Optional[str] = None,
+        matter_id: str | None = None,
+        stage: str | None = None,
         limit: int = 50,
-    ) -> List[Dict[str, Any]]:
+    ) -> list[dict[str, Any]]:
         with self._lock:
             items = list(self._jobs.values())
             items.reverse()  # newest first
-            out: List[Dict[str, Any]] = []
+            out: list[dict[str, Any]] = []
             for rec in items:
                 if matter_id and rec.matter_id != matter_id:
                     continue
@@ -446,8 +447,8 @@ class JobRunner:
         with self._lock:
             return sum(1 for rec in self._jobs.values() if rec.status in ("pending", "running"))
 
-    def cancel_job(self, job_id: str) -> Optional[Dict[str, Any]]:
-        proc_to_stop: Optional[subprocess.Popen[Any]] = None
+    def cancel_job(self, job_id: str) -> dict[str, Any] | None:
+        proc_to_stop: subprocess.Popen[Any] | None = None
         with self._lock:
             rec = self._jobs.get(str(job_id or "").strip())
             if rec is None:
@@ -462,7 +463,7 @@ class JobRunner:
             _terminate_proc(proc_to_stop)
         return snapshot
 
-    def retry_job(self, job_id: str) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    def retry_job(self, job_id: str) -> tuple[dict[str, Any] | None, str | None]:
         with self._lock:
             rec = self._jobs.get(str(job_id or "").strip())
             if rec is None:
@@ -477,7 +478,7 @@ class JobRunner:
             if rec.status == "succeeded":
                 return None, "job_already_succeeded"
 
-            resume_idx: Optional[int] = None
+            resume_idx: int | None = None
             for idx, st in enumerate(rec.steps):
                 if st["status"] in ("failed", "canceled", "pending"):
                     resume_idx = idx
@@ -530,20 +531,20 @@ _OTHER_JR_MOD = (
 RUNNER: JobRunner = getattr(_OTHER_JR_MOD, "RUNNER", None) or JobRunner(max_jobs=MAX_JOBS)
 
 
-def start_job(**kwargs: Any) -> Dict[str, Any]:
+def start_job(**kwargs: Any) -> dict[str, Any]:
     return RUNNER.start_job(**kwargs)
 
 
-def get_job(job_id: str) -> Optional[Dict[str, Any]]:
+def get_job(job_id: str) -> dict[str, Any] | None:
     return RUNNER.get_job(job_id)
 
 
 def list_jobs(
     *,
-    matter_id: Optional[str] = None,
-    stage: Optional[str] = None,
+    matter_id: str | None = None,
+    stage: str | None = None,
     limit: int = 50,
-) -> List[Dict[str, Any]]:
+) -> list[dict[str, Any]]:
     return RUNNER.list_jobs(matter_id=matter_id, stage=stage, limit=limit)
 
 
@@ -551,11 +552,11 @@ def active_job_count() -> int:
     return RUNNER.active_job_count()
 
 
-def cancel_job(job_id: str) -> Optional[Dict[str, Any]]:
+def cancel_job(job_id: str) -> dict[str, Any] | None:
     return RUNNER.cancel_job(job_id)
 
 
-def retry_job(job_id: str) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+def retry_job(job_id: str) -> tuple[dict[str, Any] | None, str | None]:
     return RUNNER.retry_job(job_id)
 
 

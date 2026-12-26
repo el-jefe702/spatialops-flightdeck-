@@ -13,7 +13,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 try:
     import branding
@@ -41,7 +41,7 @@ _OTHER_HD_MOD = (
     else sys.modules.get("health_diagnostics")
 )
 _PROBE_LOCK: threading.Lock = getattr(_OTHER_HD_MOD, "_PROBE_LOCK", None) or threading.Lock()
-_PROBE_STATE: Dict[str, Any] = getattr(_OTHER_HD_MOD, "_PROBE_STATE", None) or {
+_PROBE_STATE: dict[str, Any] = getattr(_OTHER_HD_MOD, "_PROBE_STATE", None) or {
     "cached_at": 0.0,
     "refresh_in_flight": False,
     "probes": {},
@@ -88,7 +88,7 @@ def redact_diagnostics_payload(obj: Any) -> Any:
     if isinstance(obj, tuple):
         return [redact_diagnostics_payload(item) for item in obj]
     if isinstance(obj, dict):
-        out: Dict[str, Any] = {}
+        out: dict[str, Any] = {}
         for k, v in obj.items():
             key_str = str(k)
             if _SENSITIVE_KEY_RE.search(key_str) and v not in (None, "", False, True):
@@ -99,7 +99,7 @@ def redact_diagnostics_payload(obj: Any) -> Any:
     return obj
 
 
-def _http_probe(url: str, *, timeout: float, headers: Optional[Dict[str, str]] = None) -> Tuple[str, Optional[int], Optional[str], Optional[Dict[str, Any]]]:
+def _http_probe(url: str, *, timeout: float, headers: dict[str, str] | None = None) -> tuple[str, int | None, str | None, dict[str, Any] | None]:
     """Perform a short-timeout HTTP GET probe. Returns (status, latency_ms, error, json_body)."""
     req_headers = {"Accept": "application/json", "User-Agent": "SpatialOpsFlightDeckHealth/1.2"}
     if headers:
@@ -110,7 +110,7 @@ def _http_probe(url: str, *, timeout: float, headers: Optional[Dict[str, str]] =
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             latency_ms = max(1, int((time.monotonic() - t0) * 1000))
             raw = resp.read(8192).decode("utf-8", errors="replace")
-            parsed: Optional[Dict[str, Any]] = None
+            parsed: dict[str, Any] | None = None
             try:
                 j = json.loads(raw)
                 if isinstance(j, dict):
@@ -133,7 +133,7 @@ def _http_probe(url: str, *, timeout: float, headers: Optional[Dict[str, str]] =
         return "offline", latency_ms, _redact_string(str(exc))[:180], None
 
 
-def _probe_ollama() -> Dict[str, Any]:
+def _probe_ollama() -> dict[str, Any]:
     base = ollama_helpers._ollama_base_url()
     if not base:
         return {"status": "unconfigured", "latency_ms": None, "error": None, "checked_at": db.utc_now()}
@@ -167,7 +167,7 @@ def _resolve_n8n_probe_url() -> str:
     return ""
 
 
-def _probe_n8n() -> Dict[str, Any]:
+def _probe_n8n() -> dict[str, Any]:
     url = _resolve_n8n_probe_url()
     if not url:
         return {
@@ -187,7 +187,7 @@ def _probe_n8n() -> Dict[str, Any]:
     }
 
 
-def _probe_colab() -> Dict[str, Any]:
+def _probe_colab() -> dict[str, Any]:
     colab_url = os.environ.get("FLIGHTDECK_COLAB_URL", "").strip().rstrip("/")
     if not colab_url:
         return {
@@ -212,7 +212,7 @@ def _probe_colab() -> Dict[str, Any]:
     }
 
 
-def _run_all_probes() -> Dict[str, Any]:
+def _run_all_probes() -> dict[str, Any]:
     with ThreadPoolExecutor(max_workers=3) as pool:
         f_ollama = pool.submit(_probe_ollama)
         f_n8n = pool.submit(_probe_n8n)
@@ -243,17 +243,17 @@ def _trigger_async_probe_refresh() -> None:
     threading.Thread(target=_worker, name="fd-health-probe", daemon=True).start()
 
 
-def scan_pending_vector_queues(matter_id: Optional[str] = None) -> Dict[str, Any]:
+def scan_pending_vector_queues(matter_id: str | None = None) -> dict[str, Any]:
     """Scan disk-staged vault_nomic_pending.json and shared_gemini_pending.json queues."""
     stage_root = os.path.join(db.DATA_DIR, "qdrant_stage")
-    target_slug: Optional[str] = None
+    target_slug: str | None = None
     if matter_id:
         valid_mid = validate_matter_id(matter_id)
         target_slug = re.sub(r"[^a-z0-9]+", "_", valid_mid.lower()).strip("_")
 
     vault_total = 0
     shared_total = 0
-    matters: List[Dict[str, Any]] = []
+    matters: list[dict[str, Any]] = []
 
     if os.path.isdir(stage_root):
         for entry in sorted(os.listdir(stage_root)):
@@ -301,12 +301,12 @@ def scan_pending_vector_queues(matter_id: Optional[str] = None) -> Dict[str, Any
     }
 
 
-def get_health_telemetry(*, refresh_sync: bool = False) -> Dict[str, Any]:
+def get_health_telemetry(*, refresh_sync: bool = False) -> dict[str, Any]:
     """Return structured, non-blocking dependency telemetry for /api/health."""
     now_mono = time.monotonic()
     ttl = _probe_ttl()
 
-    probes: Dict[str, Any]
+    probes: dict[str, Any]
     if refresh_sync:
         probes = _run_all_probes()
         with _PROBE_LOCK:
@@ -384,7 +384,7 @@ def get_health_telemetry(*, refresh_sync: bool = False) -> Dict[str, Any]:
     }
 
     # Compute rolled-up dependency health status
-    degraded_reasons: List[str] = []
+    degraded_reasons: list[str] = []
     if ollama_gen_breaker["circuit_open"]:
         degraded_reasons.append(f"ollama_generate breaker open ({ollama_gen_breaker['cooldown_remaining_s']}s)")
     if ollama_embed_breaker["circuit_open"]:
@@ -435,13 +435,13 @@ def _is_slug_client_isolated(slug: str) -> bool:
     return True
 
 
-def replay_pending_queues(*, matter_id: Optional[str] = None) -> Dict[str, Any]:
+def replay_pending_queues(*, matter_id: str | None = None) -> dict[str, Any]:
     """Replay staged vault_nomic_pending.json and shared_gemini_pending.json queues.
 
     Strictly enforces [CLIENT-ISOLATED] firewall: isolated matters are NEVER replayed
     into shared Gemini/Qdrant collections.
     """
-    target_slug: Optional[str] = None
+    target_slug: str | None = None
     if matter_id is not None and str(matter_id).strip() != "":
         valid_mid = validate_matter_id(matter_id)
         target_slug = re.sub(r"[^a-z0-9]+", "_", valid_mid.lower()).strip("_")
@@ -451,8 +451,8 @@ def replay_pending_queues(*, matter_id: Optional[str] = None) -> Dict[str, Any]:
     replayed_shared = 0
     remaining_vault = 0
     remaining_shared = 0
-    blocked_isolated_matters: List[str] = []
-    matter_summaries: List[Dict[str, Any]] = []
+    blocked_isolated_matters: list[str] = []
+    matter_summaries: list[dict[str, Any]] = []
 
     qdrant_url = os.environ.get("QDRANT_URL", "").strip().rstrip("/")
     qdrant_key = os.environ.get("QDRANT_API_KEY", "").strip()
@@ -486,7 +486,7 @@ def replay_pending_queues(*, matter_id: Optional[str] = None) -> Dict[str, Any]:
         m_rem_v = 0
         m_rem_s = 0
         m_blocked = False
-        m_error: Optional[str] = None
+        m_error: str | None = None
 
         # Replay Tier 1 private vault (local Ollama nomic-embed-text)
         if os.path.isfile(v_path):
@@ -499,8 +499,8 @@ def replay_pending_queues(*, matter_id: Optional[str] = None) -> Dict[str, Any]:
                 texts = [str(it.get("text") or "") for it in v_items]
                 emb_results = integrations.embed_ollama_batch(texts)
                 vault_col = f"client_{entry}_nomic_768d"
-                pts: List[Dict[str, Any]] = []
-                still_pending: List[Dict[str, Any]] = []
+                pts: list[dict[str, Any]] = []
+                still_pending: list[dict[str, Any]] = []
                 for item, (vec, src) in zip(v_items, emb_results):
                     if src == "ollama" and len(vec) == 768:
                         doc_id = str(item.get("doc_id") or "doc")
@@ -563,9 +563,9 @@ def replay_pending_queues(*, matter_id: Optional[str] = None) -> Dict[str, Any]:
                 else:
                     texts = [str(it.get("text") or "") for it in s_items]
                     emb_results = integrations.embed_gemini_batch(texts)
-                    kb_by_col: Dict[str, List[Dict[str, Any]]] = {}
-                    shared_pts: List[Dict[str, Any]] = []
-                    still_pending_s: List[Dict[str, Any]] = []
+                    kb_by_col: dict[str, list[dict[str, Any]]] = {}
+                    shared_pts: list[dict[str, Any]] = []
+                    still_pending_s: list[dict[str, Any]] = []
                     succeeded_count = 0
                     for item, (vec, src) in zip(s_items, emb_results):
                         if src == integrations.SHARED_REQUIRED_EMBED_MODEL and len(vec) == 768:
@@ -652,9 +652,9 @@ def replay_pending_queues(*, matter_id: Optional[str] = None) -> Dict[str, Any]:
     }
 
 
-def build_diagnostics_export(*, matter_id: Optional[str] = None, event_limit: int = 200) -> Dict[str, Any]:
+def build_diagnostics_export(*, matter_id: str | None = None, event_limit: int = 200) -> dict[str, Any]:
     """Build a redacted JSON diagnostics bundle for one-click operator export."""
-    valid_mid: Optional[str] = None
+    valid_mid: str | None = None
     if matter_id is not None and str(matter_id).strip() != "":
         valid_mid = validate_matter_id(matter_id)
 

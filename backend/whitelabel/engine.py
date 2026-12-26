@@ -16,7 +16,7 @@ import json
 import os
 import re
 import xml.etree.ElementTree as ET
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 from xml.sax.saxutils import escape as xml_escape
 
 import branding
@@ -62,7 +62,7 @@ MAX_RASTER_UPLOAD_BYTES = 2 * 1024 * 1024  # 2 MiB
 
 # Strict SVG allowlist: explicitly excludes <script>, <foreignObject>, <use>, <image>,
 # <iframe>, <object>, <embed>, <style>, <animate*>, <set>, <a>.
-_SAFE_SVG_TAGS: Dict[str, str] = {
+_SAFE_SVG_TAGS: dict[str, str] = {
     "svg": "svg",
     "g": "g",
     "rect": "rect",
@@ -101,7 +101,7 @@ _SAFE_SVG_ATTRS = frozenset({
     "patternunits", "role", "aria-label", "aria-hidden",
 })
 
-_SAFE_SVG_ATTR_CANONICAL: Dict[str, str] = {
+_SAFE_SVG_ATTR_CANONICAL: dict[str, str] = {
     "viewbox": "viewBox",
     "preserveaspectratio": "preserveAspectRatio",
     "gradientunits": "gradientUnits",
@@ -122,7 +122,7 @@ _UNSAFE_ATTR_VAL_RE = re.compile(
     re.IGNORECASE,
 )
 
-CURATED_PRESETS: List[Dict[str, Any]] = [
+CURATED_PRESETS: list[dict[str, Any]] = [
     {
         "id": "arctic-telemetry",
         "name": "Arctic Telemetry",
@@ -180,7 +180,7 @@ CURATED_PRESETS: List[Dict[str, Any]] = [
     },
 ]
 
-NEUTRAL_WHITELABEL_DEFAULT: Dict[str, Any] = {
+NEUTRAL_WHITELABEL_DEFAULT: dict[str, Any] = {
     "slug": "partner-ops",
     "identity": {
         "brand_name": "Field Operations Partner",
@@ -244,7 +244,7 @@ def _validate_hex(color: Any, field_name: str) -> str:
     return val.upper()
 
 
-def _hex_to_rgb(hex_color: str) -> Tuple[int, int, int]:
+def _hex_to_rgb(hex_color: str) -> tuple[int, int, int]:
     h = hex_color.lstrip("#")
     return int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
 
@@ -311,7 +311,7 @@ def derive_theme_tokens(
     font_display: str = "Space Grotesk",
     font_body: str = "Inter",
     font_mono: str = "JetBrains Mono",
-) -> Dict[str, str]:
+) -> dict[str, str]:
     """Derive a complete Dark Engineering Minimalism token palette with WCAG AA contrast."""
     p = _validate_hex(primary, "primary")
     s = _validate_hex(secondary, "secondary")
@@ -363,7 +363,7 @@ def derive_theme_tokens(
     }
 
 
-def evaluate_wcag_contrast(tokens: Dict[str, str]) -> Dict[str, Any]:
+def evaluate_wcag_contrast(tokens: dict[str, str]) -> dict[str, Any]:
     """Evaluate WCAG 2.1 AA contrast ratios across key derived UI pairs."""
     pairs = [
         ("text_on_canvas", "Primary Text / Canvas", tokens["text_primary"], tokens["bg_canvas"], 4.5),
@@ -375,7 +375,7 @@ def evaluate_wcag_contrast(tokens: Dict[str, str]) -> Dict[str, Any]:
         ("on_primary_btn", "Button Text / Primary Accent", tokens["on_primary"], tokens["accent_primary"], 4.5),
         ("on_secondary_btn", "Button Text / Secondary Accent", tokens["on_secondary"], tokens["accent_secondary"], 4.5),
     ]
-    checks: List[Dict[str, Any]] = []
+    checks: list[dict[str, Any]] = []
     all_pass = True
     for key, label, fg, bg, threshold in pairs:
         ratio = contrast_ratio(fg, bg)
@@ -398,7 +398,7 @@ def evaluate_wcag_contrast(tokens: Dict[str, str]) -> Dict[str, Any]:
     }
 
 
-def tokens_to_css_vars(tokens: Dict[str, str]) -> Dict[str, str]:
+def tokens_to_css_vars(tokens: dict[str, str]) -> dict[str, str]:
     """Map derived tokens to FlightDeck CSS custom properties."""
     return {
         "--fd-bg-canvas": tokens["bg_canvas"],
@@ -431,7 +431,7 @@ def _brand_monogram(brand_name: str) -> str:
     return (words[0][0] + words[1][0]).upper()
 
 
-def generate_emblem_svg(brand_name: str, tokens: Dict[str, str], style: str = "compass-grid") -> str:
+def generate_emblem_svg(brand_name: str, tokens: dict[str, str], style: str = "compass-grid") -> str:
     """Generate a crisp, tenant-parameterized geometric SVG emblem (zero parent marks)."""
     safe_name = xml_escape(branding.scrub_parent_brands(brand_name) or "Operations Partner")
     mono = xml_escape(_brand_monogram(brand_name))
@@ -504,7 +504,7 @@ def generate_emblem_svg(brand_name: str, tokens: Dict[str, str], style: str = "c
 def generate_wordmark_svg(
     brand_name: str,
     workspace_title: str,
-    tokens: Dict[str, str],
+    tokens: dict[str, str],
     style: str = "compass-grid",
 ) -> str:
     """Generate a horizontal brand lockup SVG (emblem + brand name + workspace subtitle)."""
@@ -529,7 +529,7 @@ def generate_wordmark_svg(
     )
 
 
-def generate_favicon_svg(brand_name: str, tokens: Dict[str, str], style: str = "compass-grid") -> str:
+def generate_favicon_svg(brand_name: str, tokens: dict[str, str], style: str = "compass-grid") -> str:
     """Generate a compact 32x32 geometric SVG favicon."""
     safe_name = xml_escape(branding.scrub_parent_brands(brand_name) or "Partner")
     mono = xml_escape(_brand_monogram(brand_name))
@@ -546,14 +546,14 @@ def generate_favicon_svg(brand_name: str, tokens: Dict[str, str], style: str = "
     )
 
 
-def generate_hero_backdrop_svg(tokens: Dict[str, str], pattern: str = "coordinate-grid") -> str:
+def generate_hero_backdrop_svg(tokens: dict[str, str], pattern: str = "coordinate-grid") -> str:
     """Generate a high-level schematic SVG backdrop for the Launchpad hero."""
     bg = tokens["bg_canvas"]
     bd = tokens["border_hairline"]
     p = tokens["accent_primary"]
     s = tokens["accent_secondary"]
 
-    lines: List[str] = [
+    lines: list[str] = [
         f'<rect width="960" height="220" fill="{bg}"/>',
         f'<defs><pattern id="fd-grid" width="32" height="32" patternUnits="userSpaceOnUse">'
         f'<path d="M 32 0 L 0 0 0 32" fill="none" stroke="{bd}" stroke-width="0.75" opacity="0.55"/>'
@@ -593,7 +593,7 @@ def generate_hero_backdrop_svg(tokens: Dict[str, str], pattern: str = "coordinat
     )
 
 
-def generate_card_motif_svg(tokens: Dict[str, str], variant: str = "primary") -> str:
+def generate_card_motif_svg(tokens: dict[str, str], variant: str = "primary") -> str:
     """Generate a Launchpad card precision schematic motif SVG."""
     accent = tokens["accent_primary"] if variant == "primary" else tokens["accent_secondary"]
     bd = tokens["border_hairline"]
@@ -609,11 +609,11 @@ def generate_card_motif_svg(tokens: Dict[str, str], variant: str = "primary") ->
 
 
 def generate_svg_asset_pack(
-    identity: Dict[str, str],
-    tokens: Dict[str, str],
+    identity: dict[str, str],
+    tokens: dict[str, str],
     emblem_style: str = "compass-grid",
     backdrop_style: str = "coordinate-grid",
-) -> Dict[str, str]:
+) -> dict[str, str]:
     """Generate the complete parameterized SVG visual pack for a white-label tenant."""
     brand_name = identity.get("brand_name") or "Operations Partner"
     workspace_title = identity.get("workspace_title") or "OPERATIONS COMMAND"
@@ -634,13 +634,13 @@ def _local_tag(tag: Any) -> str:
     return tag.lower()
 
 
-def _sanitize_svg_element(src: ET.Element) -> Optional[ET.Element]:
+def _sanitize_svg_element(src: ET.Element) -> ET.Element | None:
     local = _local_tag(src.tag)
     canonical = _SAFE_SVG_TAGS.get(local)
     if canonical is None:
         return None
 
-    clean_attrs: Dict[str, str] = {}
+    clean_attrs: dict[str, str] = {}
     for raw_key, raw_val in src.attrib.items():
         attr_local = _local_tag(raw_key)
         if not attr_local or attr_local.startswith("on"):
@@ -702,7 +702,7 @@ def validate_uploaded_asset(
     filename: str,
     content_type: str,
     raw_bytes: bytes,
-) -> Tuple[str, str, bytes]:
+) -> tuple[str, str, bytes]:
     """Validate slot, MIME/magic-bytes, size, and sanitize SVG for tenant asset upload.
 
     Returns (canonical_ext, canonical_content_type, sanitized_bytes).
@@ -764,9 +764,9 @@ def _tenant_dir(slug: str) -> str:
 
 def build_brand_kit_payload(
     slug: str,
-    raw_payload: Dict[str, Any],
-    existing_custom_assets: Optional[Dict[str, Any]] = None,
-) -> Dict[str, Any]:
+    raw_payload: dict[str, Any],
+    existing_custom_assets: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Validate inputs, derive WCAG-checked tokens, and assemble a complete white-label brand kit."""
     clean_slug = validate_tenant_slug(slug)
 
@@ -868,7 +868,7 @@ def build_brand_kit_payload(
         for slot in sorted(GENERATED_ASSET_SLOTS)
     }
 
-    now_iso = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    now_iso = dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     return {
         "schema_version": "1.0",
         "white_label": True,
@@ -899,13 +899,13 @@ def build_brand_kit_payload(
     }
 
 
-def save_tenant_brand(slug: str, raw_payload: Dict[str, Any]) -> Dict[str, Any]:
+def save_tenant_brand(slug: str, raw_payload: dict[str, Any]) -> dict[str, Any]:
     """Validate and persist a tenant brand kit under <DATA_DIR>/tenants/<slug>/brand.json."""
     clean_slug = validate_tenant_slug(slug)
     tdir = _tenant_dir(clean_slug)
     brand_path = safe_join(tdir, "brand.json")
 
-    existing_assets: Dict[str, Any] = {}
+    existing_assets: dict[str, Any] = {}
     if os.path.isfile(brand_path):
         try:
             with open(brand_path, "r", encoding="utf-8") as fh:
@@ -926,7 +926,7 @@ def save_tenant_brand(slug: str, raw_payload: Dict[str, Any]) -> Dict[str, Any]:
     return kit
 
 
-def load_tenant_brand(slug: str) -> Dict[str, Any]:
+def load_tenant_brand(slug: str) -> dict[str, Any]:
     """Fail-closed load of a persisted tenant brand kit. Raises LookupError if absent."""
     clean_slug = validate_tenant_slug(slug)
     tdir = _tenant_dir(clean_slug)
@@ -940,12 +940,12 @@ def load_tenant_brand(slug: str) -> Dict[str, Any]:
     return data
 
 
-def list_tenant_brands() -> List[Dict[str, Any]]:
+def list_tenant_brands() -> list[dict[str, Any]]:
     """List saved white-label tenant summaries."""
     root = _tenants_root()
     if not os.path.isdir(root):
         return []
-    out: List[Dict[str, Any]] = []
+    out: list[dict[str, Any]] = []
     for entry in sorted(os.listdir(root)):
         if not TENANT_SLUG_RE.fullmatch(entry):
             continue
@@ -973,7 +973,7 @@ def save_tenant_asset(
     filename: str,
     content_type: str,
     raw_bytes: bytes,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Validate, sanitize, and store a tenant-scoped custom visual asset."""
     clean_slug = validate_tenant_slug(slug)
     ext, canonical_ctype, clean_bytes = validate_uploaded_asset(slot, filename, content_type, raw_bytes)
@@ -1001,7 +1001,7 @@ def save_tenant_asset(
         "bytes": len(clean_bytes),
         "sha256": digest,
         "url": f"/api/tenants/{clean_slug}/assets/{clean_slot}",
-        "updated_at": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "updated_at": dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
 
     # Update brand.json if present so asset_urls stay in sync
@@ -1024,7 +1024,7 @@ def save_tenant_asset(
     return meta
 
 
-def resolve_tenant_asset(slug: str, slot: str, generated: bool = False) -> Tuple[bytes, str, str]:
+def resolve_tenant_asset(slug: str, slot: str, generated: bool = False) -> tuple[bytes, str, str]:
     """Resolve a tenant's uploaded or generated visual asset (fail-closed LookupError if absent).
 
     Returns (raw_bytes, content_type, filename).
@@ -1056,7 +1056,7 @@ def resolve_tenant_asset(slug: str, slot: str, generated: bool = False) -> Tuple
     raise LookupError(f"Asset '{clean_slot}' not uploaded for tenant '{clean_slug}'.")
 
 
-def build_export_manifest(slug: str) -> Dict[str, Any]:
+def build_export_manifest(slug: str) -> dict[str, Any]:
     """Build a portable, parent-brand-free white-label brand kit manifest JSON."""
     kit = load_tenant_brand(slug)
     manifest = {
@@ -1071,7 +1071,7 @@ def build_export_manifest(slug: str) -> Dict[str, Any]:
         "wcag_contrast": kit["wcag_contrast"],
         "visuals": kit["visuals"],
         "generated_svgs": kit["generated_svgs"],
-        "exported_at": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "exported_at": dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
     serialized = json.dumps(manifest)
     if contains_parent_brand(serialized):

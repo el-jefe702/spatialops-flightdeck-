@@ -13,7 +13,7 @@ import os
 import re
 import subprocess
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 try:
     import branding
@@ -37,20 +37,20 @@ class TypstError(RuntimeError):
         stderr: str = "",
         stdout: str = "",
         typst_version: str = "",
-        warnings: Optional[List[str]] = None,
-        build_log_path: Optional[str] = None,
+        warnings: list[str] | None = None,
+        build_log_path: str | None = None,
     ) -> None:
         super().__init__(message)
         self.exit_code = int(exit_code)
         self.stderr = str(stderr or "")
         self.stdout = str(stdout or "")
         self.typst_version = str(typst_version or "")
-        self.warnings: List[str] = list(warnings or [])
+        self.warnings: list[str] = list(warnings or [])
         self.warning_count = len(self.warnings)
         self.build_log_path = build_log_path
 
-    def to_error_payload(self) -> Dict[str, Any]:
-        payload: Dict[str, Any] = {
+    def to_error_payload(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {
             "status": "ERROR",
             "exit_code": self.exit_code,
             "error": str(self),
@@ -82,20 +82,20 @@ class TypstCompileResult:
     pdf_path: str
     pdf_bytes: int
     pdf_sha256: str
-    warnings: List[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
     warning_count: int = 0
     stderr: str = ""
     stdout: str = ""
-    build_log_path: Optional[str] = None
+    build_log_path: str | None = None
     timestamp: str = ""
     strict_warnings: bool = False
 
 
 def _utc_now() -> str:
-    return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def is_strict_warnings_enabled(strict_warnings: Optional[bool] = None) -> bool:
+def is_strict_warnings_enabled(strict_warnings: bool | None = None) -> bool:
     """Resolve strict warning-as-error mode from explicit flag or TYPST_STRICT_WARNINGS."""
     if strict_warnings is not None:
         return bool(strict_warnings)
@@ -103,9 +103,9 @@ def is_strict_warnings_enabled(strict_warnings: Optional[bool] = None) -> bool:
     return raw in _TRUTHY_VALUES
 
 
-def parse_typst_warnings(stderr: str) -> List[str]:
+def parse_typst_warnings(stderr: str) -> list[str]:
     """Extract structured compiler warning lines from Typst stderr output."""
-    warnings: List[str] = []
+    warnings: list[str] = []
     for raw_line in str(stderr or "").splitlines():
         match = _WARNING_LINE_RE.match(raw_line)
         if match:
@@ -167,7 +167,7 @@ def verify_typst_version(
     return version_out
 
 
-def write_build_log(log_path: str, payload: Dict[str, Any]) -> str:
+def write_build_log(log_path: str, payload: dict[str, Any]) -> str:
     """Persist a readable JSON build log to disk."""
     parent = os.path.dirname(os.path.abspath(log_path))
     if parent:
@@ -184,11 +184,11 @@ def _build_compile_cmd(
     entity: str,
     *,
     white_label: bool = False,
-    creation_timestamp: Optional[int] = None,
+    creation_timestamp: int | None = None,
     binary: str = "typst",
-    tenant_slug: Optional[str] = None,
-    tenant_id: Optional[str] = None,
-) -> List[str]:
+    tenant_slug: str | None = None,
+    tenant_id: str | None = None,
+) -> list[str]:
     ts_arg = 0 if creation_timestamp is None else int(creation_timestamp)
     cmd = branding.typst_compile_cmd(
         typ_path,
@@ -210,15 +210,15 @@ def compile_typst(
     entity: str,
     *,
     white_label: bool = False,
-    build_log_path: Optional[str] = None,
+    build_log_path: str | None = None,
     expected_version: str = REQUIRED_TYPST_VERSION,
-    strict_warnings: Optional[bool] = None,
-    creation_timestamp: Optional[int] = None,
+    strict_warnings: bool | None = None,
+    creation_timestamp: int | None = None,
     binary: str = "typst",
-    assets: Optional[Dict[str, str]] = None,
-    tenant_slug: Optional[str] = None,
-    tenant_id: Optional[str] = None,
-    run_cmd: Optional[Any] = None,
+    assets: dict[str, str] | None = None,
+    tenant_slug: str | None = None,
+    tenant_id: str | None = None,
+    run_cmd: Any | None = None,
 ) -> TypstCompileResult:
     """
     Verify Typst version, compile `typ_path` to `pdf_path` with captured stdout/stderr,
@@ -285,7 +285,7 @@ def compile_typst(
     pdf_bytes = os.path.getsize(pdf_path) if pdf_exists else 0
     pdf_sha256 = sha256_file(pdf_path) if pdf_exists and pdf_bytes > 0 else ""
 
-    log_payload: Dict[str, Any] = {
+    log_payload: dict[str, Any] = {
         "timestamp": ts_now,
         "entity": canonical_entity,
         "typst_version": typst_version,
