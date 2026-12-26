@@ -1,6 +1,6 @@
 <!DOCTYPE html><html lang="en" class="dark"><head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <meta name="color-scheme" content="dark">
   <meta name="theme-color" content="#0B0A10">
   <title>Stage 03 — Rev-Invoicer (Mode 1 &amp; Mode 2) — SpatialOps Flight Deck</title>
@@ -11,6 +11,8 @@
   <link rel="preload" href="/assets/fonts/font_fd19e771c0.woff2" as="font" type="font/woff2" crossorigin>
   <link href="/assets/fonts/fonts.css?v=2" rel="stylesheet">
   <link href="/assets/flightdeck-polish.css" rel="stylesheet">
+  <script src="/assets/vendor/telegram-web-app.js"></script>
+  <script src="/assets/flightdeck-tma.js" defer></script>
   <style>
     .material-symbols-outlined, .material-symbols-rounded, .material-symbols-sharp, .material-icons {
       display: inline-block;
@@ -24,20 +26,11 @@
       vertical-align: middle;
     }
     [hidden] { display: none !important; }
-    .schematic-grid {
-      background-image:
-        linear-gradient(to right, rgba(51, 65, 85, 0.22) 1px, transparent 1px),
-        linear-gradient(to bottom, rgba(51, 65, 85, 0.22) 1px, transparent 1px);
-      background-size: 32px 32px;
-    }
-    .panel-elevation {
-      background: linear-gradient(180deg, #111C33 0%, #0F172A 100%);
-    }
   </style>
 </head>
 <body class="bg-surface text-on-surface font-body antialiased selection:bg-primary selection:text-on-primary">
-  <a href="#main-content" class="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[100] focus:px-4 focus:py-2 focus:rounded focus:bg-[#00F2FF] focus:text-[#002022] focus:border-2 focus:border-[#0B0A10] focus:font-mono focus:text-xs focus:font-bold focus:tracking-wide focus:shadow-[0_0_20px_rgba(0,242,255,0.55)]">Skip to main content</a>
-  <div class="min-h-[1024px] flex flex-col bg-surface schematic-grid" data-stitch-vh="min-h-[1024px]===min-h-screen">
+  <a href="#main-content" class="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[100] focus:px-4 focus:py-2 focus:rounded focus:bg-[#00F2FF] focus:text-[#0B0A10] focus:border-2 focus:border-[#0B0A10] focus:font-mono focus:text-xs focus:font-bold focus:tracking-wide">Skip to main content</a>
+  <div class="min-h-[100dvh] flex flex-col bg-surface schematic-grid">
 
     <!-- TOP COMMAND BAR (Shared Shell Verbatim) -->
     <header class="sticky top-0 z-30 bg-surface-container border-b border-outline-variant px-2xl py-md flex flex-wrap items-center justify-between gap-lg">
@@ -99,7 +92,7 @@
       <!-- Contextual Breadcrumb & Stage Header -->
       <div class="flex flex-wrap items-center justify-between gap-lg pb-lg border-b border-outline-variant">
         <div class="flex items-center gap-lg">
-          <a href="/spatialops_flight_deck/code.html" class="inline-flex items-center gap-xs px-md py-xs rounded bg-surface-container text-on-surface-variant border border-outline-variant font-label text-label-lg hover:border-primary hover:text-primary transition-colors duration-state-change ease-state-change">
+          <a href="/#pipeline-rail" class="inline-flex items-center gap-xs px-md py-xs rounded bg-surface-container text-on-surface-variant border border-outline-variant font-label text-label-lg hover:border-primary hover:text-primary transition-colors duration-state-change ease-state-change">
             <span class="material-symbols-outlined text-body-md" aria-hidden="true">arrow_back</span>
             <span data-design-text-token="label-lg">Pipeline Rail</span>
           </a>
@@ -405,7 +398,7 @@
                     <span class="font-mono text-mono-sm text-on-surface-variant">VERSIONED GMAIL DRAFT (PLAIN_TEXT)</span>
                     <span class="font-mono text-mono-sm px-xs py-0.5 rounded bg-surface border border-secondary text-secondary">MANUAL SEND ONLY</span>
                   </div>
-                  <pre id="gmail-draft-preview" tabindex="0" role="region" aria-label="Versioned Gmail plain-text draft preview" class="flex-1 p-md font-mono text-mono-sm text-tertiary overflow-x-auto leading-relaxed whitespace-pre-wrap break-words tabular-nums">Subject: [SpatialOps] Invoice INV-MAT-20261216-001_v1.1 · Net Total $3,600.00
+                  <pre id="gmail-draft-preview" tabindex="0" role="region" aria-label="Versioned Gmail plain-text draft preview" class="flex-1 p-md font-mono text-mono-sm text-tertiary leading-relaxed whitespace-pre-wrap break-words tabular-nums">Subject: [SpatialOps] Invoice INV-MAT-20261216-001_v1.1 · Net Total $3,600.00
 Format: PLAIN_TEXT | Auto-Send: DISABLED
 
 Attached: INV-MAT-20261216-001_v1.1.pdf

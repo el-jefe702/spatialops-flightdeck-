@@ -95,29 +95,28 @@ def test_legacy_db_migration_and_cascade_delete(monkeypatch: pytest.MonkeyPatch,
     db.init_db()
 
     # Verify new columns and table exist
-    conn = db.get_conn()
-    cols = {row["name"] for row in conn.execute("PRAGMA table_info(matters)").fetchall()}
-    for required_col in (
-        "tax_rate_pct",
-        "tax_exempt",
-        "deposit_type",
-        "deposit_value",
-        "payment_terms",
-        "issue_date",
-        "due_date",
-        "client_name",
-        "client_company",
-        "client_email",
-        "client_address",
-    ):
-        assert required_col in cols, f"Missing migrated column: {required_col}"
+    with db.get_conn() as conn:
+        cols = {row["name"] for row in conn.execute("PRAGMA table_info(matters)").fetchall()}
+        for required_col in (
+            "tax_rate_pct",
+            "tax_exempt",
+            "deposit_type",
+            "deposit_value",
+            "payment_terms",
+            "issue_date",
+            "due_date",
+            "client_name",
+            "client_company",
+            "client_email",
+            "client_address",
+        ):
+            assert required_col in cols, f"Missing migrated column: {required_col}"
 
-    tbls = {
-        row["name"]
-        for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
-    }
-    assert "quote_line_items" in tbls
-    conn.close()
+        tbls = {
+            row["name"]
+            for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+        }
+        assert "quote_line_items" in tbls
 
     # Insert line items and verify ON DELETE CASCADE when deleting the matter
     db.replace_quote_line_items(
@@ -132,12 +131,11 @@ def test_legacy_db_migration_and_cascade_delete(monkeypatch: pytest.MonkeyPatch,
     # Ensure another matter exists so delete_matter allows deleting the legacy matter
     db.create_matter("MAT-20261225-051", entity="SpatialOps", nickname="Keep Matter")
     db.delete_matter("MAT-20261225-050")
-    conn = db.get_conn()
-    remaining = conn.execute(
-        "SELECT COUNT(*) FROM quote_line_items WHERE matter_id = ?",
-        ("MAT-20261225-050",),
-    ).fetchone()[0]
-    conn.close()
+    with db.get_conn() as conn:
+        remaining = conn.execute(
+            "SELECT COUNT(*) FROM quote_line_items WHERE matter_id = ?",
+            ("MAT-20261225-050",),
+        ).fetchone()[0]
     assert remaining == 0
 
 
@@ -354,13 +352,16 @@ def test_stage03m2_invoice_typst_sanitization_and_gmail_draft(
     )
 
     # Mock typst compile subprocess to create a valid dummy PDF
-    def fake_check_call(cmd: List[str], **kwargs: Any) -> int:
-        pdf_out = Path(cmd[-1])
-        pdf_out.parent.mkdir(parents=True, exist_ok=True)
-        pdf_out.write_bytes(b"%PDF-1.4\n%fake-invoice\n")
-        return 0
+    def fake_run(cmd: List[str], *args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if "--version" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, stdout="typst 0.15.1\n", stderr="")
+        if "compile" in cmd:
+            pdf_out = Path(cmd[-1])
+            pdf_out.parent.mkdir(parents=True, exist_ok=True)
+            pdf_out.write_bytes(b"%PDF-1.4\n%fake-invoice\n")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
-    monkeypatch.setattr(subprocess, "check_call", fake_check_call)
+    monkeypatch.setattr(subprocess, "run", fake_run)
     monkeypatch.setattr(
         integrations,
         "create_gmail_draft",
@@ -445,11 +446,14 @@ def test_stage03m2_invoice_backward_compatibility_legacy_breakdown(
     )
     assert db.list_quote_line_items(mid) == []
 
-    def fake_check_call(cmd: List[str], **kwargs: Any) -> int:
-        Path(cmd[-1]).write_bytes(b"%PDF-1.4\n%legacy\n")
-        return 0
+    def fake_run(cmd: List[str], *args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if "--version" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, stdout="typst 0.15.1\n", stderr="")
+        if "compile" in cmd:
+            Path(cmd[-1]).write_bytes(b"%PDF-1.4\n%legacy\n")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
-    monkeypatch.setattr(subprocess, "check_call", fake_check_call)
+    monkeypatch.setattr(subprocess, "run", fake_run)
     monkeypatch.setattr(integrations, "create_gmail_draft", lambda payload, pdf_path=None: {"staged": True, "live": False})
 
     handler = FakeHandler()
