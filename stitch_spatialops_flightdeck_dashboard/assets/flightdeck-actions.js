@@ -1696,7 +1696,11 @@ function wireMatterSwitcher() {
                 const ob = obRaw ? JSON.parse(obRaw) : {};
                 ob.firstRealMatterCreated = true;
                 window.localStorage.setItem(obKey, JSON.stringify(ob));
-              } catch (_) {}
+              } catch (err) {
+                if (typeof console !== 'undefined' && console.warn) {
+                  console.warn('[flightdeck-actions] Unable to persist onboarding state:', err);
+                }
+              }
               switchMatter(created, true);
             }
           })
