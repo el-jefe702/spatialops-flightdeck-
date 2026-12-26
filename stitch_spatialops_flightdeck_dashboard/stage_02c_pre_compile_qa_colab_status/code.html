@@ -160,17 +160,17 @@
         </article>
       </section>
 
-      <!-- TWO-COLUMN WORKSPACE: PRE-COMPILE CHECKS + COLAB COMPILER LOG -->
-      <div class="grid grid-cols-1 lg:grid-cols-2 gap-2xl items-stretch">
+      <!-- WORKSPACE: PRE-COMPILE CHECKS + SPLIT-PANE COMPILER STDOUT & INLINE PDF PREVIEW -->
+      <div class="flex flex-col gap-2xl">
 
-        <!-- LEFT: PRE-COMPILE GATE CHECKS MATRIX -->
+        <!-- TOP: PRE-COMPILE GATE CHECKS MATRIX -->
         <section aria-label="Pre-Compile Gate Checks" class="panel-elevation border border-outline-variant rounded-md p-xl flex flex-col gap-lg">
           <header class="flex items-center justify-between pb-md border-b border-outline-variant">
             <h2 class="font-headline text-headline-md text-on-surface" data-design-text-token="headline-md">precompile_qa_stitch.py Checks</h2>
             <span class="font-mono text-mono-sm text-success tabular-nums" data-design-text-token="mono-sm">5 / 5 CLEARED</span>
           </header>
 
-          <div class="flex flex-col gap-sm">
+          <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-sm">
             <div class="p-md rounded bg-surface border border-outline-variant flex items-center justify-between gap-md">
               <div class="flex flex-col">
                 <span class="font-label text-label-lg text-on-surface" data-design-text-token="label-lg">Placeholder &amp; TODO Scan</span>
@@ -213,15 +213,67 @@
           </div>
         </section>
 
-        <!-- RIGHT: COLAB COMPILER STDOUT & ACTION BAR -->
+        <!-- BOTTOM: COLAB COMPILER STDOUT + SPLIT-PANE INLINE PDF PREVIEW -->
         <section aria-label="Colab Compiler Output" class="panel-elevation border border-outline-variant rounded-md p-xl flex flex-col justify-between gap-lg">
           <div class="flex flex-col gap-md">
-            <header class="flex items-center justify-between pb-md border-b border-outline-variant">
+            <header class="flex flex-wrap items-center justify-between gap-md pb-md border-b border-outline-variant">
               <h2 class="font-headline text-headline-md text-on-surface" data-design-text-token="headline-md">Colab QA &amp; Typst 0.15.1 Output</h2>
               <span id="qa-exit-code-badge" class="font-mono text-mono-sm px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary" data-design-text-token="mono-sm">EXIT CODE: 0 (PASS)</span>
             </header>
 
-            <pre id="qa-stdout-log" class="p-lg rounded bg-surface border border-outline-variant font-mono text-mono-sm text-tertiary overflow-x-auto whitespace-pre-wrap leading-relaxed">Ready. Click &quot;Compile Deliverable PDF Now (Typst 0.15.1)&quot; to run pre-compile QA and Typst compilation for the active matter.</pre>
+            <!-- Brand Profile & White-Label Override Controls -->
+            <div class="fd-brand-selector-bar" role="group" aria-label="Deliverable Brand and White-Label Controls">
+              <div class="fd-brand-selector-group">
+                <label for="fd-s02c-brand-select" class="fd-brand-select-label">
+                  <span>BRAND PROFILE</span>
+                  <select id="fd-s02c-brand-select" class="fd-brand-select" aria-label="Deliverable brand profile">
+                    <option value="SpatialOps">SpatialOps, LLC</option>
+                    <option value="SLCreations">SLCreations, LLC</option>
+                    <option value="Defiant Fungi">Defiant Fungi (DBA)</option>
+                    <option value="FieldIT-WhiteLabel">FieldIT-WhiteLabel (Zero Parent Marks)</option>
+                  </select>
+                </label>
+                <label class="fd-whitelabel-toggle" for="fd-s02c-whitelabel-toggle">
+                  <input id="fd-s02c-whitelabel-toggle" type="checkbox">
+                  <span>White-Label Override</span>
+                </label>
+              </div>
+              <div id="fd-s02c-compile-actions" class="flex flex-wrap items-center gap-xs"></div>
+            </div>
+
+            <!-- Split-Pane: Left Compiler STDOUT / Right Embedded PDF Preview -->
+            <div class="fd-pdf-split">
+              <div class="flex flex-col gap-xs min-w-0">
+                <span class="font-label text-label-sm text-on-surface-variant">TYPST COMPILER STDOUT</span>
+                <pre id="qa-stdout-log" class="flex-1 p-lg rounded bg-surface border border-outline-variant font-mono text-mono-sm text-tertiary overflow-x-auto whitespace-pre-wrap leading-relaxed">Ready. Click &quot;Compile Deliverable PDF Now (Typst 0.15.1)&quot; to run pre-compile QA and Typst compilation for the active matter.</pre>
+              </div>
+
+              <div id="fd-s02c-pdf-pane" class="fd-pdf-preview-pane" aria-label="Deliverable PDF Inline Preview">
+                <div class="fd-pdf-preview-header">
+                  <div class="fd-pdf-preview-meta">
+                    <span id="fd-s02c-pdf-brand-badge" class="fd-pdf-brand-badge">SpatialOps, LLC</span>
+                    <span id="fd-s02c-pdf-filename" class="fd-pdf-filename">No compiled PDF loaded yet</span>
+                  </div>
+                  <div class="fd-pdf-preview-actions">
+                    <a id="fd-s02c-open-pdf" href="#" target="_blank" rel="noopener" hidden class="fd-pdf-action-link">
+                      <span class="material-symbols-outlined text-body-sm" aria-hidden="true">open_in_new</span>
+                      <span>Open PDF in New Tab</span>
+                    </a>
+                    <a id="fd-s02c-download-pdf" href="#" download hidden class="fd-pdf-action-link">
+                      <span class="material-symbols-outlined text-body-sm" aria-hidden="true">download</span>
+                      <span>Download PDF</span>
+                    </a>
+                  </div>
+                </div>
+                <div class="fd-pdf-preview-body">
+                  <div id="fd-s02c-pdf-empty" class="fd-pdf-preview-empty">
+                    <span class="material-symbols-outlined text-headline-lg text-tertiary" aria-hidden="true">picture_as_pdf</span>
+                    <span>Compile the Deliverable PDF to inspect branding, layout, and totals inline.</span>
+                  </div>
+                  <iframe id="fd-s02c-pdf-iframe" title="Compiled Deliverable PDF Preview" hidden class="fd-pdf-preview-frame"></iframe>
+                </div>
+              </div>
+            </div>
           </div>
 
           <footer class="pt-lg border-t border-outline-variant flex flex-wrap items-center justify-between gap-md">
