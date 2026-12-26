@@ -11,6 +11,7 @@ import shutil
 import urllib.parse
 from typing import Any
 
+import auth
 import branding
 import cad_router
 import db
@@ -176,6 +177,26 @@ def _resolve_matter_brand(
         self._send_json(422, {"status": "ERROR", "error": "invalid_brand", "detail": str(exc)})
         return False, None, False
     return True, brand, locked_white_label
+
+
+def _load_authorized_state(self: Any, matter_id: str | None) -> dict[str, Any] | None:
+    """Fetch matter state while enforcing write permission, tenant ownership, and allowed_avenues."""
+    if not auth.authorize_write(self):
+        return None
+    if matter_id is not None:
+        existing = db.get_matter(matter_id)
+        if existing is not None and not auth.authorize_matter(self, existing, require_write=True):
+            return None
+    tid = auth.scoped_tenant_id(self)
+    try:
+        with STATE_LOCK:
+            state = db.get_state(matter_id, tenant_id=tid) if tid is not None else db.get_state(matter_id)
+    except LookupError:
+        self._send_json(404, {"error": "matter_not_found", "matter_id": matter_id or ""})
+        return None
+    if not auth.authorize_matter(self, state, require_write=True):
+        return None
+    return state
 
 
 def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
@@ -1276,6 +1297,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                 and entity_resolve_err is None
                 and qdrant_block_mode != "blocked_unknown_entity"
                 and tenant_id is not None
+                and tenant_id != auth.DEFAULT_INTERNAL_TENANT_ID
                 and not explicit_indexing_opt_out
             )
 

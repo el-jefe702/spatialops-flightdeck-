@@ -443,13 +443,13 @@ def test_stage03m2_invoice_backward_compatibility_legacy_breakdown(
             "pricing_tier": "FULL",
             "full_value_usd": 895.0,
             "quote_usd": 895.0,
+            "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS"},
             "quote_breakdown": {
                 "design_hrs": 4.0,
                 "machine_hrs": 0.0,
                 "finish_hrs": 0.0,
                 "bom_usd": 200.0,
             },
-            "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS"},
         },
         allow_quote_approval=True,
     )
