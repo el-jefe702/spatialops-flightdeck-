@@ -480,10 +480,24 @@ def push_two_tier(manifest: dict[str, Any], docs: list, state: dict[str, Any]) -
         }
 
     slug = re.sub(r"[^a-z0-9]+", "_", str(manifest.get("matter_slug") or manifest.get("slug") or "matter").lower()).strip("_") or "matter"
-    raw_entity = str(manifest.get("entity") or state.get("entity") or "spatialops").strip()
-    entity = branding.resolve_entity_key(raw_entity)
-    if entity not in {"spatialops", "slcreations", "defiant_fungi", "it_whitelabel"}:
-        entity = "spatialops"
+    raw_entity = str(manifest.get("entity") or state.get("entity") or "").strip()
+    try:
+        entity = branding.resolve_entity_key(raw_entity)
+    except ValueError as exc:
+        return {
+            "mode": "blocked_unknown_entity",
+            "status": "BLOCKED",
+            "reason": f"Fail-closed entity resolution rejected {raw_entity!r}: {exc}",
+            "vault_collection": None,
+            "kb_collection": None,
+            "shared_collection": None,
+            "vault_chunks": 0,
+            "kb_chunks": 0,
+            "shared_chunks": 0,
+            "pending_vault_chunks": 0,
+            "pending_shared_chunks": 0,
+            "embed_sources": [],
+        }
     allow_shared_mirror = manifest.get("qdrant_firewall") == "ALLOWED" and entity != "it_whitelabel"
 
     client_terms = [

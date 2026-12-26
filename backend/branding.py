@@ -37,20 +37,65 @@ _ENTITY_ALIASES: dict[str, str] = {
     "defiant-fungi": "defiant_fungi",
     "defiant fungi (dba)": "defiant_fungi",
     "it_whitelabel": "it_whitelabel",
+    "it-whitelabel": "it_whitelabel",
+    "it whitelabel": "it_whitelabel",
+    "it field services": "it_whitelabel",
+    "it-field-services": "it_whitelabel",
+    "it_field_services": "it_whitelabel",
     "fieldit-whitelabel": "it_whitelabel",
     "fieldit_whitelabel": "it_whitelabel",
+    "fieldit whitelabel": "it_whitelabel",
+    "fieldit white-label": "it_whitelabel",
+    "fieldit white label": "it_whitelabel",
     "fieldit (white-label)": "it_whitelabel",
     "whitelabel": "it_whitelabel",
     "white_label": "it_whitelabel",
+    "white-label": "it_whitelabel",
+    "white label": "it_whitelabel",
 }
 
 
 def resolve_entity_key(entity: str, white_label: bool = False) -> str:
-    """Normalize UI/API entity names to canonical brand config keys."""
+    """Normalize UI/API entity names to canonical brand config keys.
+
+    Fails closed by raising ValueError for empty or unrecognized entity strings.
+    """
     if white_label:
         return "it_whitelabel"
-    raw = str(entity or "spatialops").strip().lower()
-    return _ENTITY_ALIASES.get(raw, "spatialops")
+    raw = " ".join(str(entity or "").strip().lower().split())
+    if not raw or raw not in _ENTITY_ALIASES:
+        raise ValueError(f"Unknown entity key: {entity!r}")
+    return _ENTITY_ALIASES[raw]
+
+
+def resolve_matter_brand(
+    entity: str,
+    brand_override: str | None = None,
+    white_label: bool = False,
+) -> tuple[dict[str, str], bool]:
+    """Resolve a matter's brand config and enforce white-label isolation.
+
+    Resolves the matter's base entity first (failing closed on unknown entities)
+    and locks white_label=True whenever that base entity resolves to it_whitelabel.
+    Raises ValueError if brand_override is unrecognized or conflicts with the
+    white-label lock.
+    """
+    base_key = resolve_entity_key(entity, white_label=False)
+    locked_white_label = bool(white_label) or (base_key == "it_whitelabel")
+
+    override_raw = str(brand_override).strip() if brand_override is not None else ""
+    if override_raw:
+        override_key = resolve_entity_key(override_raw, white_label=False)
+        if locked_white_label and override_key != "it_whitelabel":
+            raise ValueError(
+                f"Brand override {brand_override!r} conflicts with white-label lock for entity {entity!r}"
+            )
+        effective_key = override_key
+    else:
+        effective_key = "it_whitelabel" if locked_white_label else base_key
+
+    effective_white_label = locked_white_label or (effective_key == "it_whitelabel")
+    return load_brand(effective_key, white_label=effective_white_label), effective_white_label
 
 
 def _to_typst_root_path(path: str) -> str:
