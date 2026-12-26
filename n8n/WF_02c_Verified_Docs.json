@@ -1,0 +1,352 @@
+{
+  "id": "ay9WOz67AWetyzOh",
+  "name": "WF_02c_Verified_Docs",
+  "active": true,
+  "settings": {
+    "timeSavedMode": "fixed",
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": "51wm6aCPgbnUSRSC",
+    "availableInMCP": true,
+    "binaryMode": "separate",
+    "executionTimeout": 300,
+    "executionOrder": "v1"
+  },
+  "nodes": [
+    {
+      "name": "When Executed by Another Workflow",
+      "parameters": {},
+      "position": [
+        200,
+        300
+      ],
+      "id": "trig-wf_02c_verified_docs",
+      "typeVersion": 1,
+      "type": "n8n-nodes-base.executeWorkflowTrigger"
+    },
+    {
+      "typeVersion": 2,
+      "type": "n8n-nodes-base.code",
+      "position": [
+        460,
+        300
+      ],
+      "parameters": {
+        "jsCode": "return $input.all().map((item, index) => {\n  const inp = item?.json ?? {};\n\n  let isLive = inp.live === true || inp.dry_run === false;\n  let brand = inp.brand || 'spatialops';\n  let entity = inp.entity || 'SpatialOps, LLC';\n  let isIsolated = (inp.isolation !== 'INTERNAL') || inp.isolated === true;\n  let isolation = isIsolated ? 'CLIENT-ISOLATED' : 'INTERNAL';\n  let matterId = inp.matter_id || inp.matterId || null;\n  let content = inp.content || inp.args || inp.rawText || '';\n\n  if (typeof content === 'string' && content) {\n    const tokens = content.split(/\\s+/);\n    for (const token of tokens) {\n      const t = token.toUpperCase();\n      if (t === 'LIVE') isLive = true;\n      if (t === 'DRY' || t === 'DRY-RUN' || t === 'DRY_RUN') isLive = false;\n      if (['SLC', 'SLCREATIONS'].includes(t)) {\n        brand = 'slcreations';\n        entity = 'SLCreations, LLC';\n      }\n      if (['SO', 'SPATIALOPS'].includes(t)) {\n        brand = 'spatialops';\n        entity = 'SpatialOps, LLC';\n      }\n      if (['DF', 'DEFIANT', 'DEFIANTFUNGI'].includes(t)) {\n        brand = 'defiantfungi';\n        entity = 'Defiant Fungi';\n      }\n      if (t === 'CLIENT_ISOLATED' || t === 'CLIENT-ISOLATED') {\n        isolation = 'CLIENT-ISOLATED';\n        isIsolated = true;\n      }\n      if (/^MAT-\\d{8}-\\d{3}$/i.test(token)) {\n        matterId = token;\n      }\n    }\n  }\n\n  const qdrantIndexing = !isIsolated && inp.qdrant_768d_indexing !== false && inp.allow_qdrant_768d !== false;\n  const cadFile = inp.cad_file || inp.stl_path || null;\n  const docEngine = {\n    mcp_server: \"http://0.0.0.0:8000\",\n    tools: [\"create_docx\", \"create_xlsx\", \"create_pptx\", \"render_cad_preview\", \"analyze_3d_mesh\", \"execute_blender_render\"],\n    cad_file: cadFile\n  };\n\n  const dryRun = !isLive;\n  const stage = 'WF_02c_Verified_Docs';\n\n  return {\n    json: {\n      ...inp,\n      ok: true,\n      stage,\n      entity,\n      brand,\n      isolation,\n      isolated: isIsolated,\n      qdrant_768d_indexing: qdrantIndexing,\n      allow_qdrant_768d: qdrantIndexing,\n      qdrant_allowed: qdrantIndexing,\n      qdrant_collection: qdrantIndexing ? 'drive_knowledge_768d' : 'BLOCKED',\n      matter_id: matterId,\n      dry_run: dryRun,\n      content,\n      doc_engine: docEngine,\n      note: \"02c-verified-doc-architect: OpenSCAD/Typst render + GenOffice & Blender 3D CAD doc package. Canonical 768-D drive_knowledge_768d gating only for INTERNAL.\"\n    },\n    pairedItem: { item: index }\n  };\n});",
+        "mode": "runOnceForAllItems"
+      },
+      "id": "guard-wf_02c_verified_docs",
+      "name": "Guardrail & Boundary Check"
+    },
+    {
+      "position": [
+        688,
+        400
+      ],
+      "name": "Compile Live PDF?",
+      "id": "if-compile-live-pdf",
+      "typeVersion": 2.2,
+      "type": "n8n-nodes-base.if",
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "version": 2,
+            "typeValidation": "strict"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "rightValue": true,
+              "operator": {
+                "operation": "equals",
+                "type": "boolean"
+              },
+              "id": "cond-live-pdf",
+              "leftValue": "={{ $json.dry_run === false }}"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "HTTP Request (POST /v1/publish)",
+      "position": [
+        912,
+        304
+      ],
+      "typeVersion": 4.2,
+      "parameters": {
+        "options": {
+          "timeout": 120000
+        },
+        "authentication": "genericCredentialType",
+        "specifyBody": "json",
+        "sendBody": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "value": "application/json",
+              "name": "Content-Type"
+            }
+          ]
+        },
+        "url": "http://flightdeck:8000/v1/publish",
+        "jsonBody": "={{ JSON.stringify({\n  matter_id: $json.matter_id || null,\n  entity: $json.entity || 'SpatialOps, LLC',\n  brand: $json.brand || 'spatialops',\n  isolation: $json.isolation || 'CLIENT_ISOLATED',\n  qdrant_768d_indexing: $json.qdrant_768d_indexing === true,\n  qdrant_allowed: $json.qdrant_allowed === true,\n  dry_run: false,\n  source: 'n8n:wf-02c-docs',\n  content: $json.content || $json.args || $json.rawText || '',\n  doc_engine: $json.doc_engine || null\n}) }}",
+        "contentType": "json",
+        "sendHeaders": true,
+        "method": "POST",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "onError": "continueErrorOutput",
+      "maxTries": 2,
+      "retryOnFail": true,
+      "waitBetweenTries": 2000,
+      "id": "http-post-v1-publish"
+    },
+    {
+      "typeVersion": 1,
+      "type": "n8n-nodes-base.noOp",
+      "position": [
+        912,
+        496
+      ],
+      "parameters": {},
+      "name": "No Operation, do nothing",
+      "id": "noop-dry-run"
+    },
+    {
+      "position": [
+        240,
+        496
+      ],
+      "id": "webhook-wf_02c_docs",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "parameters": {
+        "responseMode": "responseNode",
+        "path": "wf-02c-docs",
+        "authentication": "headerAuth",
+        "httpMethod": "POST"
+      },
+      "name": "Webhook Trigger",
+      "webhookId": "b23e4567-8901-4bcd-ef12-345678901bcd"
+    },
+    {
+      "id": "97bcf111-da06-4398-987b-8dac50fa62dc",
+      "typeVersion": 2.2,
+      "name": "Valid Matter ID?",
+      "position": [
+        576,
+        300
+      ],
+      "type": "n8n-nodes-base.if",
+      "parameters": {
+        "conditions": {
+          "options": {
+            "typeValidation": "strict",
+            "caseSensitive": true,
+            "version": 2,
+            "leftValue": ""
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "operator": {
+                "operation": "equals",
+                "type": "boolean"
+              },
+              "rightValue": true,
+              "leftValue": "={{ $json.invalid_matter_id !== true }}",
+              "id": "cond-wf02c-mid"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "66448146-8e4b-4839-8b50-aec093e431f7",
+      "parameters": {
+        "responseBody": "={{ JSON.stringify({ ok: false, status: \"INVALID_MATTER_ID\", error: \"invalid_matter_id\", http_code: 400, stage: \"WF_02c_Verified_Docs\", matter_id: $json.matter_id, message: \"matter_id must match ^MAT-\\\\d{8}-\\\\d{3}$\" }) }}",
+        "options": {
+          "responseCode": 400
+        },
+        "respondWith": "json"
+      },
+      "typeVersion": 1.5,
+      "type": "n8n-nodes-base.respondToWebhook",
+      "name": "Respond Invalid Matter ID (400)",
+      "position": [
+        800,
+        640
+      ]
+    },
+    {
+      "typeVersion": 1.5,
+      "type": "n8n-nodes-base.respondToWebhook",
+      "parameters": {
+        "respondWith": "firstIncomingItem",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "name": "Respond Verified Docs (200)",
+      "position": [
+        1168,
+        400
+      ],
+      "id": "9d5c66cf-cb83-4857-9951-9b47e9c31c1a"
+    },
+    {
+      "type": "n8n-nodes-base.respondToWebhook",
+      "id": "20b1fad7-a0e4-4c02-aa45-fee440707ad2",
+      "position": [
+        1168,
+        208
+      ],
+      "typeVersion": 1.5,
+      "name": "Respond Publish Error (502)",
+      "parameters": {
+        "responseBody": "={{ JSON.stringify({ ok: false, status: \"ERROR\", http_code: 502, stage: \"WF_02c_Verified_Docs\", error: \"PUBLISH_UPSTREAM_ERROR\", message: String($json.error?.message ?? $json.message ?? \"Document publish endpoint failed\") }) }}",
+        "respondWith": "json",
+        "options": {
+          "responseCode": 502
+        }
+      }
+    },
+    {
+      "name": "Invoke Isolation Guard",
+      "parameters": {
+        "workflowId": {
+          "cachedResultName": "WF_Common_Isolation_Guard",
+          "value": "HHsaJGvWPIAg0JIU",
+          "mode": "id",
+          "__rl": true
+        },
+        "source": "database",
+        "options": {}
+      },
+      "position": [
+        340,
+        360
+      ],
+      "typeVersion": 1.2,
+      "type": "n8n-nodes-base.executeWorkflow",
+      "id": "exec-isolation-guard-wf02c"
+    }
+  ],
+  "connections": {
+    "When Executed by Another Workflow": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "type": "main",
+            "node": "Invoke Isolation Guard"
+          }
+        ]
+      ]
+    },
+    "Valid Matter ID?": {
+      "main": [
+        [
+          {
+            "type": "main",
+            "index": 0,
+            "node": "Compile Live PDF?"
+          }
+        ],
+        [
+          {
+            "type": "main",
+            "node": "Respond Invalid Matter ID (400)",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Guardrail & Boundary Check": {
+      "main": [
+        [
+          {
+            "type": "main",
+            "node": "Valid Matter ID?",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP Request (POST /v1/publish)": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Respond Verified Docs (200)",
+            "type": "main"
+          }
+        ],
+        [
+          {
+            "type": "main",
+            "index": 0,
+            "node": "Respond Publish Error (502)"
+          }
+        ]
+      ]
+    },
+    "Webhook Trigger": {
+      "main": [
+        [
+          {
+            "type": "main",
+            "index": 0,
+            "node": "Invoke Isolation Guard"
+          }
+        ]
+      ]
+    },
+    "No Operation, do nothing": {
+      "main": [
+        [
+          {
+            "type": "main",
+            "index": 0,
+            "node": "Respond Verified Docs (200)"
+          }
+        ]
+      ]
+    },
+    "Compile Live PDF?": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "type": "main",
+            "node": "HTTP Request (POST /v1/publish)"
+          }
+        ],
+        [
+          {
+            "type": "main",
+            "node": "No Operation, do nothing",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Invoke Isolation Guard": {
+      "main": [
+        [
+          {
+            "type": "main",
+            "node": "Guardrail & Boundary Check",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}

@@ -1,0 +1,293 @@
+{
+  "id": "WF_Billing_Dunning",
+  "name": "WF_Billing_Dunning",
+  "active": true,
+  "settings": {
+    "callerPolicy": "workflowsFromSameOwner",
+    "executionTimeout": 60,
+    "executionOrder": "v1"
+  },
+  "nodes": [
+    {
+      "id": "trig-billing-dunning-exec",
+      "name": "When Executed by Another Workflow",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1,
+      "position": [
+        180,
+        240
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "set-dunning-config",
+      "name": "Inject Dunning Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        420,
+        240
+      ],
+      "parameters": {
+        "mode": "manual",
+        "includeOtherFields": true,
+        "assignments": {
+          "assignments": [
+            {
+              "id": "dun-hmac-secret",
+              "name": "_billing_hmac_secret",
+              "value": "={{ $env.FLIGHTDECK_BILLING_HMAC_SECRET || '' }}",
+              "type": "string"
+            },
+            {
+              "id": "dun-grace-hours",
+              "name": "_dunning_grace_hours",
+              "value": "={{ Number($env.FIELDIT_DUNNING_GRACE_HOURS || 72) }}",
+              "type": "number"
+            },
+            {
+              "id": "dun-mailer-url",
+              "name": "_billing_mailer_url",
+              "value": "={{ $env.BILLING_NOTIFICATION_WEBHOOK_URL || 'https://billing-mailer.invalid/v1/dunning' }}",
+              "type": "string"
+            },
+            {
+              "id": "dun-sync-url",
+              "name": "_flightdeck_sync_url",
+              "value": "={{ $env.FLIGHTDECK_BILLING_SYNC_URL || 'http://host.docker.internal:8726/api/internal/billing/sync' }}",
+              "type": "string"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "code-dunning-transition",
+      "name": "Evaluate Dunning Stage & Build Reminder",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        680,
+        240
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const crypto = require('crypto');\nconst items = $input.all();\n\nreturn items.map((item, index) => {\n  const raw = (item && item.json && typeof item.json === 'object') ? item.json : {};\n  const billingSecret = String(raw._billing_hmac_secret || '').trim();\n  const graceHours = Number(raw._dunning_grace_hours || 72);\n  const mailerUrl = String(raw._billing_mailer_url || 'https://billing-mailer.invalid/v1/dunning');\n  const syncUrl = String(raw._flightdeck_sync_url || 'http://host.docker.internal:8726/api/internal/billing/sync');\n  const nowSec = typeof raw._now_epoch === 'number' ? raw._now_epoch : Math.floor(Date.now() / 1000);\n  const nowIso = new Date(nowSec * 1000).toISOString().replace(/\\.\\d{3}Z$/, 'Z');\n\n  const tenantId = String(raw.tenant_id || 'fieldit-default').trim() || 'fieldit-default';\n  const entity = String(raw.entity || 'FieldIT').trim() || 'FieldIT';\n  const planCode = String(raw.plan_code || 'starter').trim().toLowerCase();\n  const attemptCount = Math.max(1, Number(raw.attempt_count || 1));\n  const customerEmail = String(raw.customer_email || '').trim();\n  const invoiceUrl = String(raw.hosted_invoice_url || '').trim();\n  const sourceEventId = String(raw.event_id || `dunning-${tenantId}-${nowSec}`).trim();\n\n  let dunningStage = 'notice_24h';\n  let subscriptionStatus = 'past_due';\n  let graceUntil = String(raw.grace_until || '').trim();\n  if (!graceUntil) {\n    graceUntil = new Date((nowSec + graceHours * 3600) * 1000).toISOString().replace(/\\.\\d{3}Z$/, 'Z');\n  }\n\n  if (attemptCount === 1) {\n    dunningStage = 'notice_24h';\n    subscriptionStatus = 'past_due';\n  } else if (attemptCount === 2) {\n    dunningStage = 'warning_48h';\n    subscriptionStatus = 'past_due';\n  } else {\n    dunningStage = 'final_suspension_72h';\n    subscriptionStatus = 'unpaid';\n    graceUntil = '';\n  }\n\n  const subject = dunningStage === 'final_suspension_72h'\n    ? `FieldIT Subscription Paused — Payment Method Required (${tenantId})`\n    : `FieldIT Payment Failed — Update Card Before Grace Window Ends (${tenantId})`;\n  const bodyText = [\n    `Tenant: ${tenantId}`,\n    `Plan: ${planCode}`,\n    `Dunning Stage: ${dunningStage} (attempt ${attemptCount})`,\n    graceUntil ? `Grace Deadline (UTC): ${graceUntil}` : 'Grace window expired; billable mutations paused until payment succeeds.',\n    invoiceUrl ? `Update Payment / Pay Invoice: ${invoiceUrl}` : 'Open the FieldIT Billing Portal to update your payment method.'\n  ].join('\\n');\n\n  const dunningEventId = `${sourceEventId}:dunning:${attemptCount}`;\n  const syncPayload = {\n    event_id: dunningEventId,\n    event_type: `billing.dunning.${dunningStage}`,\n    tenant_id: tenantId,\n    entity,\n    plan_code: planCode,\n    status: subscriptionStatus,\n    grace_until: graceUntil,\n    last_synced_at: nowIso\n  };\n  const syncBodyRaw = JSON.stringify(syncPayload);\n  const syncSigHex = billingSecret\n    ? crypto.createHmac('sha256', billingSecret).update(`${nowSec}.${syncBodyRaw}`).digest('hex')\n    : '';\n  const billingSignature = billingSecret ? `t=${nowSec},v1=${syncSigHex}` : '';\n\n  return {\n    json: {\n      ok: true,\n      tenant_id: tenantId,\n      entity,\n      plan_code: planCode,\n      attempt_count: attemptCount,\n      dunning_stage: dunningStage,\n      subscription_status: subscriptionStatus,\n      grace_until: graceUntil,\n      notification_channel: 'TRANSACTIONAL_BILLING_MAILER',\n      mailer_url: mailerUrl,\n      send_notification: Boolean(customerEmail),\n      notification_payload: {\n        to: customerEmail,\n        subject,\n        text: bodyText,\n        tenant_id: tenantId,\n        dunning_stage: dunningStage,\n        hosted_invoice_url: invoiceUrl\n      },\n      sync_to_flightdeck: Boolean(raw.sync_to_flightdeck === true || attemptCount >= 3),\n      flightdeck_sync_url: syncUrl,\n      dunning_event_id: dunningEventId,\n      sync_body_raw: syncBodyRaw,\n      billing_signature: billingSignature,\n      sync_payload: syncPayload\n    },\n    pairedItem: { item: index }\n  };\n});"
+      }
+    },
+    {
+      "id": "if-send-dunning-notice",
+      "name": "Send Customer Dunning Notice?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        940,
+        240
+      ],
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "cond-send-notice",
+              "leftValue": "={{ $json.send_notification === true }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "options": {
+            "version": 2,
+            "typeValidation": "strict",
+            "leftValue": "",
+            "caseSensitive": true
+          }
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "http-send-dunning-mailer",
+      "name": "Dispatch Transactional Billing Notice",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1200,
+        160
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.mailer_url }}",
+        "authentication": "none",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.notification_payload) }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "if-sync-dunning-status",
+      "name": "Push Dunning Status to FlightDeck?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1460,
+        240
+      ],
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "cond-push-sync",
+              "leftValue": "={{ $('Evaluate Dunning Stage & Build Reminder').first()?.json?.sync_to_flightdeck === true }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "options": {
+            "version": 2,
+            "typeValidation": "strict",
+            "leftValue": "",
+            "caseSensitive": true
+          }
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "http-sync-dunning-flightdeck",
+      "name": "Sync Dunning Status to FlightDeck",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1720,
+        160
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Evaluate Dunning Stage & Build Reminder').first()?.json?.flightdeck_sync_url }}",
+        "authentication": "none",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "X-Billing-Signature",
+              "value": "={{ $('Evaluate Dunning Stage & Build Reminder').first()?.json?.billing_signature }}"
+            },
+            {
+              "name": "Idempotency-Key",
+              "value": "={{ $('Evaluate Dunning Stage & Build Reminder').first()?.json?.dunning_event_id }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ $('Evaluate Dunning Stage & Build Reminder').first()?.json?.sync_body_raw }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "onError": "continueRegularOutput"
+    }
+  ],
+  "connections": {
+    "When Executed by Another Workflow": {
+      "main": [
+        [
+          {
+            "node": "Inject Dunning Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Inject Dunning Config": {
+      "main": [
+        [
+          {
+            "node": "Evaluate Dunning Stage & Build Reminder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Evaluate Dunning Stage & Build Reminder": {
+      "main": [
+        [
+          {
+            "node": "Send Customer Dunning Notice?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Customer Dunning Notice?": {
+      "main": [
+        [
+          {
+            "node": "Dispatch Transactional Billing Notice",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Push Dunning Status to FlightDeck?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Dispatch Transactional Billing Notice": {
+      "main": [
+        [
+          {
+            "node": "Push Dunning Status to FlightDeck?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Push Dunning Status to FlightDeck?": {
+      "main": [
+        [
+          {
+            "node": "Sync Dunning Status to FlightDeck",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    }
+  }
+}

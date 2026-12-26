@@ -220,7 +220,7 @@ def test_stage02_async_202_and_sync_200(monkeypatch: pytest.MonkeyPatch, tmp_pat
     ollama_helpers.trip_ollama_circuit_breaker(RuntimeError("offline"))
 
     # Async mode -> HTTP 202
-    body_async = {"matter_id": "MAT-20261225-010", "async": True, "entity": "SpatialOps"}
+    body_async = {"matter_id": "MAT-20261225-010", "async": True, "entity": "SpatialOps", "cad_archetype": "enclosure_box"}
     h_async = _FakeHandler("/api/stage02/generate", body_async)
     routes_stage02.handle_post_stage02(h_async, "/api/stage02/generate", body_async)
     assert h_async.status_code == 202
@@ -235,7 +235,7 @@ def test_stage02_async_202_and_sync_200(monkeypatch: pytest.MonkeyPatch, tmp_pat
     )
 
     # Sync mode (async omitted) -> HTTP 200
-    body_sync = {"matter_id": "MAT-20261225-011", "entity": "SpatialOps"}
+    body_sync = {"matter_id": "MAT-20261225-011", "entity": "SpatialOps", "cad_archetype": "enclosure_box"}
     h_sync = _FakeHandler("/api/stage02/generate", body_sync)
     routes_stage02.handle_post_stage02(h_sync, "/api/stage02/generate", body_sync)
     assert h_sync.status_code == 200
@@ -484,7 +484,7 @@ def _run_node_json(script: str) -> dict[str, Any]:
     node_bin = shutil.which("node")
     if not node_bin:
         pytest.skip("node not available in PATH")
-    res = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, check=False)
+    res = subprocess.run([node_bin], input=script, capture_output=True, text=True, check=False)
     assert res.returncode == 0, f"Node failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
     return json.loads(res.stdout.strip().splitlines()[-1])
 
