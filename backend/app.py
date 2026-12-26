@@ -13,6 +13,7 @@ import hashlib
 import hmac
 import json
 import os
+import signal
 import sys
 import threading
 import time
@@ -819,6 +820,195 @@ def verify_cf_access_jwt(token: str, now: Optional[float] = None) -> Tuple[bool,
     return False, "Cloudflare Access JWT signature verification failed."
 
 
+def _parse_telegram_allowed_user_ids(raw: str) -> set[int]:
+    """Parse comma-separated Telegram numeric user IDs, failing closed on invalid entries."""
+    allowed: set[int] = set()
+    for part in str(raw or "").split(","):
+        tok = part.strip()
+        if not tok:
+            continue
+        if not tok.isdigit():
+            return set()
+        uid = int(tok)
+        if uid <= 0:
+            return set()
+        allowed.add(uid)
+    return allowed
+
+
+def verify_telegram_init_data(init_data: str, now: Optional[float] = None) -> Tuple[bool, int, str, str]:
+    """Verify Telegram Mini App initData HMAC-SHA256 signature, replay window, and user allowlist.
+
+    Uses only Python standard library modules (hmac, hashlib, urllib.parse, json).
+    Never includes raw initData or TELEGRAM_BOT_TOKEN in error messages.
+    """
+    bot_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    allowed_ids = _parse_telegram_allowed_user_ids(os.environ.get("TELEGRAM_ALLOWED_USER_IDS", ""))
+    if not bot_token or not allowed_ids:
+        return (
+            False,
+            401,
+            "TELEGRAM_AUTH_NOT_CONFIGURED",
+            "Telegram Mini App authentication is not configured.",
+        )
+
+    raw_max_age = os.environ.get("TELEGRAM_INIT_DATA_MAX_AGE_SECONDS", "3600").strip()
+    try:
+        max_age = float(raw_max_age if raw_max_age else "3600")
+    except ValueError:
+        return (
+            False,
+            401,
+            "TELEGRAM_AUTH_NOT_CONFIGURED",
+            "Telegram Mini App replay window configuration is invalid.",
+        )
+    if max_age <= 0:
+        return (
+            False,
+            401,
+            "TELEGRAM_AUTH_NOT_CONFIGURED",
+            "Telegram Mini App replay window configuration is invalid.",
+        )
+
+    raw = str(init_data or "").strip()
+    if not raw:
+        return (
+            False,
+            401,
+            "TELEGRAM_INIT_DATA_INVALID",
+            "Missing Telegram Mini App initData. Reopen FlightDeck from Telegram.",
+        )
+
+    try:
+        pairs = urllib.parse.parse_qsl(raw, keep_blank_values=True, strict_parsing=False)
+    except Exception:
+        return (
+            False,
+            401,
+            "TELEGRAM_INIT_DATA_INVALID",
+            "Malformed Telegram Mini App initData. Reopen FlightDeck from Telegram.",
+        )
+
+    if not pairs:
+        return (
+            False,
+            401,
+            "TELEGRAM_INIT_DATA_INVALID",
+            "Malformed Telegram Mini App initData. Reopen FlightDeck from Telegram.",
+        )
+
+    fields: Dict[str, str] = {}
+    for k, v in pairs:
+        if k in fields:
+            return (
+                False,
+                401,
+                "TELEGRAM_INIT_DATA_INVALID",
+                "Duplicate parameters in Telegram Mini App initData. Reopen FlightDeck from Telegram.",
+            )
+        fields[k] = v
+
+    provided_hash = fields.get("hash", "").strip().lower()
+    if len(provided_hash) != 64:
+        return (
+            False,
+            401,
+            "TELEGRAM_INIT_DATA_INVALID",
+            "Missing or malformed Telegram Mini App signature. Reopen FlightDeck from Telegram.",
+        )
+
+    data_check_string = "\n".join(
+        f"{k}={fields[k]}" for k in sorted(fields.keys()) if k != "hash"
+    )
+    secret_key = hmac.new(b"WebAppData", bot_token.encode("utf-8"), hashlib.sha256).digest()
+    expected_hash = hmac.new(
+        secret_key, data_check_string.encode("utf-8"), hashlib.sha256
+    ).hexdigest()
+
+    if not hmac.compare_digest(expected_hash, provided_hash):
+        return (
+            False,
+            401,
+            "TELEGRAM_INIT_DATA_INVALID",
+            "Telegram Mini App signature verification failed. Reopen FlightDeck from Telegram.",
+        )
+
+    auth_date_raw = fields.get("auth_date", "").strip()
+    if not auth_date_raw or not auth_date_raw.isdigit():
+        return (
+            False,
+            401,
+            "TELEGRAM_INIT_DATA_INVALID",
+            "Telegram Mini App auth_date is missing or invalid. Reopen FlightDeck from Telegram.",
+        )
+    auth_date = int(auth_date_raw)
+    if auth_date <= 0:
+        return (
+            False,
+            401,
+            "TELEGRAM_INIT_DATA_INVALID",
+            "Telegram Mini App auth_date is invalid. Reopen FlightDeck from Telegram.",
+        )
+
+    ts = time.time() if now is None else float(now)
+    if auth_date > ts + 60:
+        return (
+            False,
+            401,
+            "TELEGRAM_INIT_DATA_INVALID",
+            "Telegram Mini App auth_date is in the future. Reopen FlightDeck from Telegram.",
+        )
+    if (ts - auth_date) > max_age:
+        return (
+            False,
+            401,
+            "TELEGRAM_INIT_DATA_EXPIRED",
+            "Telegram Mini App session expired. Reopen FlightDeck from Telegram.",
+        )
+
+    user_raw = fields.get("user", "").strip()
+    if not user_raw:
+        return (
+            False,
+            401,
+            "TELEGRAM_INIT_DATA_INVALID",
+            "Telegram Mini App user payload is missing. Reopen FlightDeck from Telegram.",
+        )
+    try:
+        user_obj = json.loads(user_raw)
+    except Exception:
+        return (
+            False,
+            401,
+            "TELEGRAM_INIT_DATA_INVALID",
+            "Telegram Mini App user payload is malformed. Reopen FlightDeck from Telegram.",
+        )
+    if not isinstance(user_obj, dict):
+        return (
+            False,
+            401,
+            "TELEGRAM_INIT_DATA_INVALID",
+            "Telegram Mini App user payload is malformed. Reopen FlightDeck from Telegram.",
+        )
+    user_id = user_obj.get("id")
+    if not isinstance(user_id, int) or isinstance(user_id, bool):
+        return (
+            False,
+            401,
+            "TELEGRAM_INIT_DATA_INVALID",
+            "Telegram Mini App user ID is missing or invalid. Reopen FlightDeck from Telegram.",
+        )
+    if user_id not in allowed_ids:
+        return (
+            False,
+            403,
+            "TELEGRAM_USER_NOT_ALLOWED",
+            "This Telegram account is not authorized to access FlightDeck.",
+        )
+
+    return True, 200, "", ""
+
+
 def check_request_auth(headers: Any, path: str) -> Tuple[bool, int, Dict[str, str]]:
     """Fail-closed authentication guard for /api/* routes.
 
@@ -828,8 +1018,10 @@ def check_request_auth(headers: Any, path: str) -> Tuple[bool, int, Dict[str, st
          Authorization: Bearer <token> (timing-safe comparison).
       3. Cf-Access-Jwt-Assertion header contains a cryptographically verified
          Cloudflare Access RS256 JWT matching CF_ACCESS_TEAM_DOMAIN and CF_ACCESS_AUD.
-      4. Explicit local/test opt-out: REQUIRE_CF_ACCESS_JWT is false/0/no AND
-         FLIGHTDECK_API_TOKEN is unset (and no invalid JWT header was supplied).
+      4. X-Telegram-Init-Data header contains a cryptographically verified Telegram
+         Mini App initData payload within the replay window for an allowlisted user ID.
+      5. Explicit local/test opt-out: REQUIRE_CF_ACCESS_JWT is false/0/no AND
+         FLIGHTDECK_API_TOKEN is unset (and no invalid JWT/Telegram header was supplied).
 
     Never relies on header-presence-only checks or spoofable Cf-Ray /
     Cf-Connecting-Ip / Cf-Access-Authenticated-User-Email headers.
@@ -862,13 +1054,27 @@ def check_request_auth(headers: Any, path: str) -> Tuple[bool, int, Dict[str, st
             },
         )
 
+    tg_init_data = _get_header(headers, "X-Telegram-Init-Data")
+    if tg_init_data:
+        valid, status_code, err_code, reason = verify_telegram_init_data(tg_init_data)
+        if valid:
+            return True, 200, {}
+        return (
+            False,
+            status_code,
+            {
+                "error": err_code,
+                "message": reason,
+            },
+        )
+
     if expected_tok:
         return (
             False,
             401,
             {
                 "error": "UNAUTHORIZED",
-                "message": "Valid X-FlightDeck-Token, Bearer token, or Cloudflare Access JWT required.",
+                "message": "Valid X-FlightDeck-Token, Bearer token, Cloudflare Access JWT, or Telegram initData required.",
             },
         )
 
@@ -883,7 +1089,7 @@ def check_request_auth(headers: Any, path: str) -> Tuple[bool, int, Dict[str, st
             403,
             {
                 "error": "CF_ACCESS_REQUIRED",
-                "message": "Verified Cloudflare Access JWT or FLIGHTDECK_API_TOKEN required for /api/* requests.",
+                "message": "Verified Cloudflare Access JWT, Telegram initData, or FLIGHTDECK_API_TOKEN required for /api/* requests.",
             },
         )
 
@@ -1435,14 +1641,42 @@ def handle_n8n_dispatch(headers: Any, payload: Dict[str, Any]) -> Tuple[int, Dic
     }
 
 
+def _checkpoint_wal_truncate() -> None:
+    """Checkpoint and truncate the SQLite WAL file under STATE_LOCK during shutdown."""
+    try:
+        with STATE_LOCK:
+            with db.get_conn() as conn:
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+    except Exception as exc:
+        print(f"[flightdeck-api] WAL checkpoint on shutdown failed: {exc}", flush=True)
+
+
 def main() -> None:
     host = os.environ.get("FLIGHTDECK_API_HOST", "127.0.0.1")
     port = int(os.environ.get("FLIGHTDECK_API_PORT", "8081"))
     with STATE_LOCK:
         db.init_db()
     server = ThreadingHTTPServer((host, port), FlightDeckAPIHandler)
+
+    shutdown_started = threading.Event()
+
+    def _handle_shutdown_signal(signum: int, _frame: Any) -> None:
+        if shutdown_started.is_set():
+            return
+        shutdown_started.set()
+        print(f"[flightdeck-api] Received signal {signum}; shutting down HTTP server...", flush=True)
+        threading.Thread(target=server.shutdown, name="flightdeck-shutdown", daemon=True).start()
+
+    signal.signal(signal.SIGTERM, _handle_shutdown_signal)
+    signal.signal(signal.SIGINT, _handle_shutdown_signal)
+
     print(f"[flightdeck-api] Listening on http://{host}:{port} (SQLite WAL)", flush=True)
-    server.serve_forever()
+    try:
+        server.serve_forever()
+    finally:
+        server.server_close()
+        _checkpoint_wal_truncate()
+        print("[flightdeck-api] Shutdown complete (WAL checkpointed).", flush=True)
 
 
 if __name__ == "__main__":

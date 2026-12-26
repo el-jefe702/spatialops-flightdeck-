@@ -151,33 +151,34 @@ def test_matter_switcher_dropdown_uses_responsive_viewport_width() -> None:
 
 
 def test_scrollable_pre_regions_are_keyboard_focusable_and_named() -> None:
-    scrollable_pre_count = 0
+    pre_region_count = 0
     for html_path in ALL_DASHBOARD_HTML:
         rel = html_path.relative_to(REPO_ROOT)
         parsed = _parse_html(html_path)
         seen_labels: set[str] = set()
         for attrs in parsed.pre_tags:
             classes = set(attrs.get("class", "").split())
-            if "overflow-x-auto" not in classes:
-                continue
-            scrollable_pre_count += 1
+            assert "overflow-x-auto" not in classes, (
+                f"{rel}: <pre> (id={attrs.get('id', '<none>')}) must soft-wrap instead of using overflow-x-auto"
+            )
+            pre_region_count += 1
             assert attrs.get("tabindex") == "0", (
-                f"{rel}: scrollable <pre> (id={attrs.get('id', '<none>')}) must have tabindex=\"0\""
+                f"{rel}: <pre> (id={attrs.get('id', '<none>')}) must have tabindex=\"0\""
             )
             assert attrs.get("role") == "region", (
-                f"{rel}: scrollable <pre> (id={attrs.get('id', '<none>')}) must have role=\"region\""
+                f"{rel}: <pre> (id={attrs.get('id', '<none>')}) must have role=\"region\""
             )
             label = attrs.get("aria-label", "").strip()
             assert label, (
-                f"{rel}: scrollable <pre> (id={attrs.get('id', '<none>')}) must have a non-empty aria-label"
+                f"{rel}: <pre> (id={attrs.get('id', '<none>')}) must have a non-empty aria-label"
             )
             assert label not in seen_labels, (
-                f"{rel}: duplicate scrollable <pre> aria-label {label!r}"
+                f"{rel}: duplicate <pre> aria-label {label!r}"
             )
             seen_labels.add(label)
 
-    assert scrollable_pre_count == 7, (
-        f"Expected 7 horizontally scrollable <pre> blocks in HTML views, found {scrollable_pre_count}"
+    assert pre_region_count == 7, (
+        f"Expected 7 <pre> blocks in HTML views, found {pre_region_count}"
     )
 
     stages_js = STAGES_JS.read_text(encoding="utf-8")
@@ -186,7 +187,9 @@ def test_scrollable_pre_regions_are_keyboard_focusable_and_named() -> None:
     rsi_tag = rsi_match.group(0)
     assert 'tabindex="0"' in rsi_tag
     assert 'role="region"' in rsi_tag
-    assert 'overflow-x-auto' in rsi_tag
+    assert "overflow-x-auto" not in rsi_tag
+    assert "whitespace-pre-wrap" in rsi_tag
+    assert "break-words" in rsi_tag
     label_match = re.search(r'aria-label="([^"]+)"', rsi_tag)
     assert label_match is not None and label_match.group(1).strip()
 
@@ -196,7 +199,9 @@ def test_polish_css_styles_focusable_pre_and_region_focus_ring() -> None:
     assert 'pre[tabindex="0"]:focus-visible' in css
     assert '[role="region"][tabindex="0"]:focus-visible' in css
     assert "outline: 2px solid #00F2FF !important;" in css
-    assert re.search(r"pre\s*\{[^}]*overflow-x:\s*auto;", css, re.DOTALL) is not None
+    assert re.search(r"pre\s*\{[^}]*white-space:\s*pre-wrap;", css, re.DOTALL) is not None
+    assert re.search(r"pre\s*\{[^}]*overflow-wrap:\s*anywhere;", css, re.DOTALL) is not None
+    assert re.search(r"pre\s*\{[^}]*overflow-x:\s*auto;", css, re.DOTALL) is None
 
 
 class _StageCardAuditParser(HTMLParser):
@@ -288,6 +293,65 @@ def test_flight_deck_stage_cards_use_native_title_buttons() -> None:
     )
     assert wire_main_match is not None, "wireMainFlightDeck() not found in flightdeck-shell.js"
     assert "stopPropagation()" not in wire_main_match.group(0)
+
+
+def test_pre_viewers_soft_wrap_without_horizontal_scroll() -> None:
+    polish_css = (DASHBOARD_DIR / "assets" / "flightdeck-polish.css").read_text(encoding="utf-8")
+
+    focus_rule = re.search(r"a:focus-visible[^{]*\{[^}]*\}", polish_css, re.DOTALL)
+    assert focus_rule is not None, "Global :focus-visible rule not found in flightdeck-polish.css"
+    assert '[role="region"][tabindex="0"]:focus-visible' in focus_rule.group(0)
+    assert "outline: 2px solid #00F2FF" in focus_rule.group(0)
+
+    pre_rule = re.search(r"(?:^|\n)pre\s*\{[^}]*\}", polish_css, re.DOTALL)
+    assert pre_rule is not None, "Global pre rule not found in flightdeck-polish.css"
+    assert "white-space: pre-wrap;" in pre_rule.group(0)
+    assert "overflow-wrap: anywhere;" in pre_rule.group(0)
+    assert "overflow-x: auto" not in pre_rule.group(0)
+
+    pre_tag_re = re.compile(r"<pre\b[^>]*>", re.IGNORECASE)
+    class_attr_re = re.compile(r'class="([^"]*)"')
+    id_attr_re = re.compile(r'id="([^"]*)"')
+
+    expected_wrapped_ids = {
+        "qa-stdout-log",
+        "gmail-draft-preview",
+        "rsi-ledger-log",
+        "intake-canonical-json",
+        "intake-raw-json",
+        "json-preview-00",
+        "drawer-json-content",
+    }
+    found_ids: set[str] = set()
+
+    sources = [
+        *ALL_DASHBOARD_HTML,
+        DASHBOARD_DIR / "assets" / "flightdeck-stages.js",
+    ]
+    for src_path in sources:
+        rel = src_path.relative_to(REPO_ROOT)
+        text = src_path.read_text(encoding="utf-8")
+        for match in pre_tag_re.finditer(text):
+            tag = match.group(0)
+            class_m = class_attr_re.search(tag)
+            classes = set(class_m.group(1).split()) if class_m else set()
+            assert "overflow-x-auto" not in classes, f"{rel}: <pre> must not use overflow-x-auto ({tag})"
+            assert "whitespace-pre-wrap" in classes, f"{rel}: <pre> must include whitespace-pre-wrap ({tag})"
+
+            id_m = id_attr_re.search(tag)
+            if id_m and id_m.group(1) in expected_wrapped_ids:
+                found_ids.add(id_m.group(1))
+                assert "break-words" in classes, f"{rel}: #{id_m.group(1)} must include break-words"
+
+    assert found_ids == expected_wrapped_ids, f"Missing expected <pre> viewers: {expected_wrapped_ids - found_ids}"
+
+    stage05_html = (DASHBOARD_DIR / "stage_05_self_improvement_architect" / "code.html").read_text(encoding="utf-8")
+    stage05_pres = pre_tag_re.findall(stage05_html)
+    assert stage05_pres, "Expected Release Manifest <pre> in Stage 05"
+    for tag in stage05_pres:
+        class_m = class_attr_re.search(tag)
+        classes = set(class_m.group(1).split()) if class_m else set()
+        assert "whitespace-pre-wrap" in classes and "break-words" in classes
 
 
 class _LaunchpadToggleAuditParser(HTMLParser):
