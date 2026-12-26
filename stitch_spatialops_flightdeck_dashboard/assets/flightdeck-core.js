@@ -1239,6 +1239,15 @@ function extractApiErrorMessage(data, status, fallback) {
   return fallback || 'Network error · backend unreachable';
 }
 
+const OIDC_SESSION_KEY = 'spatialops_flightdeck_oidc_session_v1';
+const OIDC_PKCE_KEY = 'spatialops_flightdeck_oidc_pkce_v1';
+const OIDC_MAX_TTL_SECONDS = 900;
+const OIDC_EXPIRY_SKEW_SECONDS = 30;
+const _memoryAuthStorage = {};
+let _oidcConfigCache = null;
+let _oidcRefreshPromise = null;
+let _oidcOfflineReadOnly = false;
+
 const AUTH_TOKEN_STORAGE_KEY = 'spatialops_flightdeck_auth_token_v1';
 const AUTH_SESSION_STORAGE_KEY = 'spatialops_flightdeck_auth_session_v1';
 let _memoryAuthToken = '';
@@ -1253,6 +1262,481 @@ function _safeSessionStorage() {
     return null;
   }
   return null;
+}
+
+function _authStorage() {
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      return window.sessionStorage;
+    }
+  } catch (_) {
+    // Fallback to in-memory storage when sessionStorage is unavailable.
+  }
+  return {
+    getItem: function (k) {
+      return Object.prototype.hasOwnProperty.call(_memoryAuthStorage, k) ? _memoryAuthStorage[k] : null;
+    },
+    setItem: function (k, v) {
+      _memoryAuthStorage[k] = String(v);
+    },
+    removeItem: function (k) {
+      delete _memoryAuthStorage[k];
+    }
+  };
+}
+
+function _b64UrlEncodeBytes(bytes) {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  const b64 = typeof btoa === 'function'
+    ? btoa(binary)
+    : (typeof Buffer !== 'undefined' ? Buffer.from(bytes).toString('base64') : '');
+  return b64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function _randomUrlSafeString(byteLen) {
+  const arr = new Uint8Array(byteLen || 32);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(arr);
+  } else {
+    for (let i = 0; i < arr.length; i++) {
+      arr[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  return _b64UrlEncodeBytes(arr);
+}
+
+function _sha256B64Url(input) {
+  if (
+    typeof crypto !== 'undefined' &&
+    crypto.subtle &&
+    typeof crypto.subtle.digest === 'function' &&
+    typeof TextEncoder !== 'undefined'
+  ) {
+    const data = new TextEncoder().encode(String(input));
+    return crypto.subtle.digest('SHA-256', data).then(function (buf) {
+      return _b64UrlEncodeBytes(new Uint8Array(buf));
+    });
+  }
+  return Promise.resolve(_b64UrlEncodeBytes(Array.from(String(input)).map(function (c) {
+    return c.charCodeAt(0) & 0xff;
+  })));
+}
+
+function _normalizeOidcConfig(raw) {
+  if (!raw || typeof raw !== 'object' || !raw.enabled) return null;
+  if (!raw.client_id || !raw.authorize_url || !raw.token_url) return null;
+  const loc = (typeof window !== 'undefined' && window.location) ? window.location : {};
+  const origin = loc.origin || (loc.href ? String(loc.href).replace(/^(https?:\/\/[^/]+).*$/, '$1') : '');
+  const defaultRedirect = origin ? (origin + (loc.pathname || '/')) : '/';
+  return {
+    enabled: true,
+    issuer: String(raw.issuer || '').trim(),
+    client_id: String(raw.client_id).trim(),
+    audience: String(raw.audience || '').trim(),
+    authorize_url: String(raw.authorize_url).trim(),
+    token_url: String(raw.token_url).trim(),
+    redirect_uri: String(raw.redirect_uri || defaultRedirect).trim(),
+    scopes: String(raw.scopes || 'openid profile email offline_access').trim()
+  };
+}
+
+function getOidcConfig() {
+  if (typeof window !== 'undefined' && window.__FLIGHTDECK_OIDC_CONFIG__) {
+    return _normalizeOidcConfig(window.__FLIGHTDECK_OIDC_CONFIG__);
+  }
+  return _oidcConfigCache;
+}
+
+function setOidcConfig(cfg) {
+  _oidcConfigCache = _normalizeOidcConfig(cfg);
+  if (typeof window !== 'undefined') {
+    window.__FLIGHTDECK_OIDC_CONFIG__ = _oidcConfigCache;
+  }
+  return _oidcConfigCache;
+}
+
+function getOidcSession() {
+  try {
+    const raw = _authStorage().getItem(OIDC_SESSION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function setOidcSession(tokenPayload) {
+  if (!tokenPayload || !tokenPayload.access_token) return null;
+  const nowSec = Math.floor(Date.now() / 1000);
+  const rawTtl = Number(tokenPayload.expires_in);
+  const boundedTtl = (isFinite(rawTtl) && rawTtl > 0)
+    ? Math.min(rawTtl, OIDC_MAX_TTL_SECONDS)
+    : OIDC_MAX_TTL_SECONDS;
+  const existing = getOidcSession() || {};
+  const session = {
+    access_token: String(tokenPayload.access_token),
+    refresh_token: tokenPayload.refresh_token ? String(tokenPayload.refresh_token) : (existing.refresh_token || ''),
+    id_token: tokenPayload.id_token ? String(tokenPayload.id_token) : (existing.id_token || ''),
+    expires_at: tokenPayload.expires_at ? Number(tokenPayload.expires_at) : (nowSec + boundedTtl)
+  };
+  _oidcOfflineReadOnly = false;
+  try {
+    _authStorage().setItem(OIDC_SESSION_KEY, JSON.stringify(session));
+  } catch (_) {
+    console.warn('[flightdeck] unable to persist OIDC session');
+  }
+  return session;
+}
+
+function clearOidcSession() {
+  try {
+    _authStorage().removeItem(OIDC_SESSION_KEY);
+  } catch (_) {
+    // Ignore storage removal errors.
+  }
+}
+
+function startOidcLogin(configOverride) {
+  const cfg = _normalizeOidcConfig(configOverride) || getOidcConfig();
+  if (!cfg) return Promise.resolve(null);
+  const verifier = _randomUrlSafeString(32);
+  const state = _randomUrlSafeString(16);
+  return _sha256B64Url(verifier).then(function (challenge) {
+    const loc = (typeof window !== 'undefined' && window.location) ? window.location : {};
+    try {
+      _authStorage().setItem(OIDC_PKCE_KEY, JSON.stringify({
+        state: state,
+        code_verifier: verifier,
+        return_to: (loc.pathname || '/') + (loc.hash || '')
+      }));
+    } catch (_) {
+      console.warn('[flightdeck] unable to persist PKCE state');
+    }
+    const params = [
+      'response_type=code',
+      'client_id=' + encodeURIComponent(cfg.client_id),
+      'redirect_uri=' + encodeURIComponent(cfg.redirect_uri),
+      'scope=' + encodeURIComponent(cfg.scopes),
+      'state=' + encodeURIComponent(state),
+      'code_challenge=' + encodeURIComponent(challenge),
+      'code_challenge_method=S256'
+    ];
+    if (cfg.audience) {
+      params.push('audience=' + encodeURIComponent(cfg.audience));
+    }
+    const sep = cfg.authorize_url.indexOf('?') >= 0 ? '&' : '?';
+    const targetUrl = cfg.authorize_url + sep + params.join('&');
+    if (typeof window !== 'undefined' && window.location) {
+      if (typeof window.location.assign === 'function') {
+        window.location.assign(targetUrl);
+      } else {
+        window.location.href = targetUrl;
+      }
+    }
+    return targetUrl;
+  });
+}
+
+function _parseQueryParams(searchStr) {
+  const out = {};
+  const raw = String(searchStr || '').replace(/^\?/, '');
+  if (!raw) return out;
+  raw.split('&').forEach(function (pair) {
+    if (!pair) return;
+    const eq = pair.indexOf('=');
+    const k = eq >= 0 ? pair.slice(0, eq) : pair;
+    const v = eq >= 0 ? pair.slice(eq + 1) : '';
+    try {
+      out[decodeURIComponent(k)] = decodeURIComponent(v.replace(/\+/g, ' '));
+    } catch (_) {
+      out[k] = v;
+    }
+  });
+  return out;
+}
+
+function _formEncode(obj) {
+  return Object.keys(obj)
+    .filter(function (k) { return obj[k] !== undefined && obj[k] !== null && obj[k] !== ''; })
+    .map(function (k) { return encodeURIComponent(k) + '=' + encodeURIComponent(String(obj[k])); })
+    .join('&');
+}
+
+function handleOidcCallback(configOverride) {
+  const cfg = _normalizeOidcConfig(configOverride) || getOidcConfig();
+  if (!cfg || typeof window === 'undefined' || !window.location) {
+    return Promise.resolve({ handled: false });
+  }
+  const query = _parseQueryParams(window.location.search || '');
+  if (!query.code) {
+    return Promise.resolve({ handled: false });
+  }
+  let pkce = null;
+  try {
+    const raw = _authStorage().getItem(OIDC_PKCE_KEY);
+    if (raw) pkce = JSON.parse(raw);
+    _authStorage().removeItem(OIDC_PKCE_KEY);
+  } catch (_) {
+    pkce = null;
+  }
+  if (!pkce || !pkce.state || query.state !== pkce.state) {
+    return Promise.resolve({ handled: true, ok: false, error: 'OIDC_STATE_MISMATCH' });
+  }
+  const body = _formEncode({
+    grant_type: 'authorization_code',
+    client_id: cfg.client_id,
+    code: query.code,
+    code_verifier: pkce.code_verifier,
+    redirect_uri: cfg.redirect_uri
+  });
+  return Promise.resolve()
+    .then(function () {
+      return fetch(cfg.token_url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'Accept': 'application/json' },
+        body: body
+      });
+    })
+    .then(function (r) {
+      return (typeof r.text === 'function' ? r.text() : Promise.resolve('')).then(function (raw) {
+        let data = null;
+        try { data = raw ? JSON.parse(raw) : null; } catch (_) { data = null; }
+        if (!r.ok || !data || !data.access_token) {
+          return { handled: true, ok: false, error: (data && data.error) || 'OIDC_TOKEN_EXCHANGE_FAILED' };
+        }
+        const session = setOidcSession(data);
+        if (window.history && typeof window.history.replaceState === 'function') {
+          window.history.replaceState({}, '', pkce.return_to || window.location.pathname || '/');
+        }
+        return { handled: true, ok: true, session: session };
+      });
+    })
+    .catch(function (err) {
+      _oidcOfflineReadOnly = true;
+      return { handled: true, ok: false, error: 'OIDC_UNREACHABLE', message: err && err.message ? err.message : '' };
+    });
+}
+
+function refreshOidcAccessToken(configOverride) {
+  const cfg = _normalizeOidcConfig(configOverride) || getOidcConfig();
+  if (!cfg) return Promise.resolve(null);
+  const session = getOidcSession();
+  if (!session || !session.refresh_token) {
+    clearOidcSession();
+    return Promise.resolve(null);
+  }
+  if (_oidcRefreshPromise) {
+    return _oidcRefreshPromise;
+  }
+  const body = _formEncode({
+    grant_type: 'refresh_token',
+    client_id: cfg.client_id,
+    refresh_token: session.refresh_token,
+    scope: cfg.scopes
+  });
+  _oidcRefreshPromise = Promise.resolve()
+    .then(function () {
+      return fetch(cfg.token_url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'Accept': 'application/json' },
+        body: body
+      });
+    })
+    .then(function (r) {
+      return (typeof r.text === 'function' ? r.text() : Promise.resolve('')).then(function (raw) {
+        let data = null;
+        try { data = raw ? JSON.parse(raw) : null; } catch (_) { data = null; }
+        if (!r.ok || !data || !data.access_token) {
+          clearOidcSession();
+          return null;
+        }
+        const updated = setOidcSession(data);
+        return updated ? updated.access_token : null;
+      });
+    })
+    .catch(function (err) {
+      _oidcOfflineReadOnly = true;
+      const netErr = new Error((err && err.message) || 'OIDC provider unreachable');
+      netErr.oidcUnreachable = true;
+      throw netErr;
+    })
+    .finally(function () {
+      _oidcRefreshPromise = null;
+    });
+  return _oidcRefreshPromise;
+}
+
+function getValidOidcAccessToken(configOverride, forceRefresh) {
+  const cfg = _normalizeOidcConfig(configOverride) || getOidcConfig();
+  if (!cfg) return Promise.resolve(null);
+  const session = getOidcSession();
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (
+    !forceRefresh &&
+    session &&
+    session.access_token &&
+    Number(session.expires_at || 0) > (nowSec + OIDC_EXPIRY_SKEW_SECONDS)
+  ) {
+    return Promise.resolve(session.access_token);
+  }
+  if (session && session.refresh_token) {
+    return refreshOidcAccessToken(cfg);
+  }
+  return Promise.resolve(null);
+}
+
+function initOidcAuth() {
+  const existing = getOidcConfig();
+  if (existing) {
+    return handleOidcCallback(existing).then(function (cb) {
+      return { config: existing, callback: cb };
+    });
+  }
+  return Promise.resolve()
+    .then(function () {
+      return authFetch('/api/auth/config', { method: 'GET', headers: { 'Accept': 'application/json' } });
+    })
+    .then(function (r) {
+      if (!r || !r.ok) return null;
+      return typeof r.json === 'function' ? r.json() : null;
+    })
+    .then(function (cfg) {
+      const normalized = setOidcConfig(cfg);
+      if (!normalized) return { config: null, callback: { handled: false } };
+      return handleOidcCallback(normalized).then(function (cb) {
+        return { config: normalized, callback: cb };
+      });
+    })
+    .catch(function () {
+      return { config: null, callback: { handled: false } };
+    });
+}
+
+const FlightDeckAuth = {
+  getConfig: getOidcConfig,
+  setConfig: setOidcConfig,
+  isEnabled: function () { return Boolean(getOidcConfig()); },
+  isOfflineReadOnly: function () { return _oidcOfflineReadOnly; },
+  setOfflineReadOnly: function (flag) { _oidcOfflineReadOnly = Boolean(flag); },
+  getSession: getOidcSession,
+  setSession: setOidcSession,
+  clearSession: clearOidcSession,
+  startLogin: startOidcLogin,
+  handleCallback: handleOidcCallback,
+  refreshToken: refreshOidcAccessToken,
+  getValidAccessToken: getValidOidcAccessToken,
+  init: initOidcAuth
+};
+
+if (typeof window !== 'undefined') {
+  window.FlightDeckAuth = FlightDeckAuth;
+}
+
+function _isMutatingMethod(options) {
+  const m = options && options.method ? String(options.method).toUpperCase() : 'GET';
+  return m !== 'GET' && m !== 'HEAD' && m !== 'OPTIONS';
+}
+
+function _isProtectedApiUrl(url) {
+  const u = String(url || '');
+  if (!u.startsWith('/api/')) return false;
+  const clean = u.split('?')[0];
+  return clean !== '/api/health' && clean !== '/api/auth/config';
+}
+
+function _hasAuthorizationHeader(headers) {
+  if (!headers) return false;
+  if (typeof headers.has === 'function') {
+    return headers.has('Authorization') || headers.has('authorization');
+  }
+  return Object.keys(headers).some(function (k) {
+    return String(k).toLowerCase() === 'authorization';
+  });
+}
+
+function _withBearerHeader(options, token) {
+  const opts = options ? Object.assign({}, options) : {};
+  if (!token || _hasAuthorizationHeader(opts.headers)) {
+    return opts;
+  }
+  const merged = {};
+  if (opts.headers && typeof opts.headers.forEach === 'function') {
+    opts.headers.forEach(function (v, k) { merged[k] = v; });
+  } else if (opts.headers && typeof opts.headers === 'object') {
+    Object.assign(merged, opts.headers);
+  }
+  merged['Authorization'] = 'Bearer ' + token;
+  opts.headers = merged;
+  return opts;
+}
+
+function _parseFetchResponse(r) {
+  const readBody = typeof r.text === 'function'
+    ? r.text().catch(function () { return ''; })
+    : (typeof r.json === 'function'
+      ? r.json().then(function (j) { return JSON.stringify(j); }).catch(function () { return ''; })
+      : Promise.resolve(''));
+  return readBody.then(function (raw) {
+    let data = null;
+    if (raw && typeof raw === 'string' && raw.trim()) {
+      try {
+        data = JSON.parse(raw);
+      } catch (_) {
+        data = null;
+      }
+    }
+    const ok = Boolean(r.ok);
+    const status = Number(r.status) || 0;
+    const fallbackMsg = isTelegramAuthError(status, data)
+      ? 'Telegram session expired or unauthorized. Reopen the Mini App from Telegram.'
+      : 'Request failed';
+    return {
+      ok: ok,
+      status: status,
+      data: data,
+      errorMessage: ok ? '' : extractApiErrorMessage(data, status, fallbackMsg)
+    };
+  });
+}
+
+function _handleNonOidcAuthStatus(res) {
+  if (!res || res.ok) return res;
+  const status = Number(res.status) || 0;
+  const data = res.data;
+  const fallbackMsg = isTelegramAuthError(status, data)
+    ? 'Telegram session expired or unauthorized. Reopen the Mini App from Telegram.'
+    : 'Request failed';
+  let errorMessage = res.errorMessage || extractApiErrorMessage(data, status, fallbackMsg);
+  if (status === 401) {
+    clearAuthSession();
+    if (!data || (!data.message && !data.error)) {
+      errorMessage = isTelegramAuthError(status, data)
+        ? fallbackMsg
+        : 'Session expired or API key revoked (HTTP 401). Please re-authenticate.';
+    }
+    if (typeof showToast === 'function') {
+      showToast(errorMessage, 'error');
+    }
+  } else if (status === 403) {
+    if (!data || (!data.message && !data.error)) {
+      errorMessage = isTelegramAuthError(status, data)
+        ? fallbackMsg
+        : 'Permission denied for your tenant or role (HTTP 403).';
+    }
+    if (typeof showToast === 'function') {
+      showToast(errorMessage, 'error');
+    }
+  }
+  return {
+    ok: false,
+    status: status,
+    data: data,
+    errorMessage: errorMessage
+  };
 }
 
 function getAuthToken() {
@@ -1411,6 +1895,7 @@ function apiFetch(url, options) {
   const opts = _buildAuthFetchOptions(options);
   const method = (opts.method ? String(opts.method) : 'GET').toUpperCase();
   const isWrite = method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS';
+  const oidcCfg = _isProtectedApiUrl(url) ? getOidcConfig() : null;
   let fetchOpts = opts;
   let queuedHeaders = null;
   let idemKey = '';
@@ -1447,73 +1932,105 @@ function apiFetch(url, options) {
     });
   }
 
-  if (isWrite && isBrowserOffline()) {
-    return tryQueueOffline('browser offline').then(function (queuedRes) {
-      if (queuedRes) return queuedRes;
-      return Promise.resolve()
-        .then(function () { return authFetch(url, fetchOpts); })
-        .catch(function (err) {
-          console.warn('[flightdeck] apiFetch offline direct fetch failed:', url, err);
-          const msg = err && err.message ? ('Network error: ' + err.message) : 'Offline · backend unreachable';
-          return { ok: false, status: 0, data: null, errorMessage: msg };
-        });
-    });
-  }
-
-  return Promise.resolve()
-    .then(function () {
-      return authFetch(url, fetchOpts);
-    })
-    .then(function (r) {
-      const readBody = typeof r.text === 'function'
-        ? r.text().catch(function () { return ''; })
-        : (typeof r.json === 'function'
-          ? r.json().then(function (j) { return JSON.stringify(j); }).catch(function () { return ''; })
-          : Promise.resolve(''));
-      return readBody.then(function (raw) {
-        let data = null;
-        if (raw && typeof raw === 'string' && raw.trim()) {
-          try {
-            data = JSON.parse(raw);
-          } catch (_) {
-            data = null;
-          }
-        }
-        const ok = Boolean(r.ok);
-        const status = Number(r.status) || 0;
-        const fallbackMsg = isTelegramAuthError(status, data)
-          ? 'Telegram session expired or unauthorized. Reopen the Mini App from Telegram.'
-          : 'Request failed';
-        let errorMessage = ok ? '' : extractApiErrorMessage(data, status, fallbackMsg);
-        if (!ok && status === 401) {
-          clearAuthSession();
-          if (!data || (!data.message && !data.error)) {
-            errorMessage = isTelegramAuthError(status, data)
-              ? fallbackMsg
-              : 'Session expired or API key revoked (HTTP 401). Please re-authenticate.';
-          }
-          if (typeof showToast === 'function') {
-            showToast(errorMessage, 'error');
-          }
-        } else if (!ok && status === 403) {
-          if (!data || (!data.message && !data.error)) {
-            errorMessage = isTelegramAuthError(status, data)
-              ? fallbackMsg
-              : 'Permission denied for your tenant or role (HTTP 403).';
-          }
-          if (typeof showToast === 'function') {
-            showToast(errorMessage, 'error');
-          }
+  if (!oidcCfg) {
+    if (isWrite && isBrowserOffline()) {
+      return tryQueueOffline('browser offline').then(function (queuedRes) {
+        if (queuedRes) return queuedRes;
+        return Promise.resolve()
+          .then(function () { return authFetch(url, fetchOpts); })
+          .then(_parseFetchResponse)
+          .then(_handleNonOidcAuthStatus)
+          .catch(function (err) {
+            console.warn('[flightdeck] apiFetch offline direct fetch failed:', url, err);
+            const msg = err && err.message ? ('Network error: ' + err.message) : 'Offline · backend unreachable';
+            return { ok: false, status: 0, data: null, errorMessage: msg };
+          });
+      });
+    }
+    return Promise.resolve()
+      .then(function () {
+        return authFetch(url, fetchOpts);
+      })
+      .then(_parseFetchResponse)
+      .then(_handleNonOidcAuthStatus)
+      .catch(function (err) {
+        console.warn('[flightdeck] apiFetch failed:', url, err);
+        const msg = err && err.message ? ('Network error: ' + err.message) : 'Network error · backend unreachable';
+        if (isWrite) {
+          return tryQueueOffline(err && err.message ? err.message : 'network unreachable').then(function (queuedRes) {
+            if (queuedRes) return queuedRes;
+            return {
+              ok: false,
+              status: 0,
+              data: null,
+              errorMessage: msg
+            };
+          });
         }
         return {
-          ok: ok,
-          status: status,
-          data: data,
-          errorMessage: errorMessage
+          ok: false,
+          status: 0,
+          data: null,
+          errorMessage: msg
         };
       });
+  }
+
+  return getValidOidcAccessToken(oidcCfg, false)
+    .then(function (token) {
+      if (!token && !_hasAuthorizationHeader(fetchOpts && fetchOpts.headers)) {
+        startOidcLogin(oidcCfg);
+        return {
+          ok: false,
+          status: 401,
+          data: { error: 'OIDC_LOGIN_REQUIRED' },
+          errorMessage: 'Session expired · redirecting to OIDC login'
+        };
+      }
+      const reqOpts = _withBearerHeader(fetchOpts, token);
+      return Promise.resolve()
+        .then(function () {
+          return fetch(url, reqOpts);
+        })
+        .then(_parseFetchResponse)
+        .then(function (parsed) {
+          if (parsed.status !== 401 || _hasAuthorizationHeader(fetchOpts && fetchOpts.headers)) {
+            return parsed;
+          }
+          return getValidOidcAccessToken(oidcCfg, true).then(function (freshToken) {
+            if (!freshToken) {
+              startOidcLogin(oidcCfg);
+              return parsed;
+            }
+            const retryOpts = _withBearerHeader(fetchOpts, freshToken);
+            return Promise.resolve()
+              .then(function () {
+                return fetch(url, retryOpts);
+              })
+              .then(_parseFetchResponse);
+          });
+        });
     })
     .catch(function (err) {
+      if (err && err.oidcUnreachable) {
+        _oidcOfflineReadOnly = true;
+        if (isWrite) {
+          return {
+            ok: false,
+            status: 503,
+            data: { error: 'OIDC_UNREACHABLE_READ_ONLY' },
+            offlineReadOnly: true,
+            errorMessage: 'Identity provider unreachable · read-only cached mode active (mutations blocked)'
+          };
+        }
+        return {
+          ok: false,
+          status: 0,
+          data: null,
+          offlineReadOnly: true,
+          errorMessage: 'Identity provider unreachable · read-only cached mode active'
+        };
+      }
       console.warn('[flightdeck] apiFetch failed:', url, err);
       const msg = err && err.message ? ('Network error: ' + err.message) : 'Network error · backend unreachable';
       if (isWrite) {

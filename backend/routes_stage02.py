@@ -15,12 +15,14 @@ import xml.etree.ElementTree as ET
 from typing import Any
 from collections.abc import Sequence
 
+import auth
 import branding
 import cad_router
 import db
 import doc_helpers
 import job_runner
 import ollama_helpers
+from routes_get import MIME_MAP
 import stage_guards
 from routes_get import MIME_MAP
 from doc_helpers import (
