@@ -576,10 +576,11 @@ section[aria-label="Folder Route Preview"] .break-words {
   overflow-wrap: anywhere;
 }
 
-/* Prevent wide JSON/stdout <pre> blocks from breaking mobile/tablet grids */
+/* Soft-wrap wide JSON/stdout <pre> blocks to prevent horizontal scrollbars */
 pre {
   max-width: 100%;
-  overflow-x: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   scrollbar-color: #334155 #0B0A10;
   scrollbar-width: thin;
 }
