@@ -69,6 +69,27 @@ def ensure_within_data_dir(target_path: str, base_dir: Optional[str] = None) -> 
     return resolved
 
 
+def safe_join(base_dir: str, *parts: str) -> str:
+    """Join path parts under base_dir and enforce canonical containment via os.path.realpath."""
+    if not base_dir or not parts:
+        raise ValueError("path_outside_data_dir")
+    for part in parts:
+        if not isinstance(part, str) or not part or "\x00" in part:
+            raise ValueError("path_outside_data_dir")
+    target = os.path.join(base_dir, *parts)
+    return ensure_within_data_dir(target, base_dir=base_dir)
+
+
+def safe_revision(val: str) -> str:
+    """Sanitize a revision label to strict allowlist characters, stripping slashes and '..' segments."""
+    raw = str(val or "").strip()
+    cleaned = re.sub(r"[^A-Za-z0-9._\-]", "_", raw)
+    while ".." in cleaned:
+        cleaned = cleaned.replace("..", "_")
+    cleaned = cleaned.strip("._")[:32]
+    return cleaned or "v1.0"
+
+
 def is_blocked_db_file(filename: str) -> bool:
     base = os.path.basename(str(filename or "")).strip().lower()
     if not base:

@@ -1181,6 +1181,7 @@ def _read_state(conn: sqlite3.Connection, matter_id: Optional[str] = None) -> Di
         "gates": gates,
         "triage": triage,
         "events": events,
+        "created_at": m["created_at"],
         "updated_at": m["updated_at"],
         "storage": "sqlite-wal",
     }

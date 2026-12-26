@@ -14,5 +14,6 @@
   "text": "#0F172A",
   "font_heading": "Inter",
   "font_body": "Inter",
-  "font_mono": "JetBrains Mono"
+  "font_mono": "JetBrains Mono",
+  "font_caption": "Inter"
 }
