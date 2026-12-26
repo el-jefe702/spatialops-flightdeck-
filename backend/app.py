@@ -563,6 +563,10 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
             status_code, result = handle_ollama_chat(body)
             self._send_json(status_code, result)
             return
+        if path == "/api/n8n/dispatch":
+            status_code, result = handle_n8n_dispatch(self.headers, body)
+            self._send_json(status_code, result)
+            return
 
         # Offline-first cached entitlement & quota gate for billable Stage 00–05 mutations.
         billable_action = billing.billable_action_for_path(path)
@@ -767,6 +771,97 @@ def handle_ollama_chat(payload: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
         source="api/ollama/chat",
     )
     return (200 if res.get("ok") else 503), res
+
+
+def handle_n8n_dispatch(headers: Any, payload: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+    """Authenticated API-mediated n8n ingress for multi-tenant SaaS workloads.
+
+    Validates tenant_id, rejects direct static n8n webhook credential ID passthrough
+    (gXO4TxzGWO2SBo5R), enforces CLIENT-ISOLATED mode for external/FieldIT tenants,
+    and dispatches server-side via integrations.dispatch_tenant_n8n_workflow.
+    """
+    body = payload if isinstance(payload, dict) else {}
+
+    # Reject callers attempting to authenticate or pass through the legacy static n8n credential ID
+    static_cred = integrations.STATIC_N8N_CREDENTIAL_ID
+    for hdr_name in ("Authorization", "X-N8N-Credential-Id", "X-Webhook-Credential"):
+        hdr_val = _get_header(headers, hdr_name)
+        if static_cred in hdr_val:
+            return 403, {
+                "ok": False,
+                "error": "static_n8n_credential_forbidden",
+                "message": "Direct static n8n webhook credentials are not permitted; authenticate via FlightDeck API.",
+            }
+    if static_cred in str(body.get("credential_id") or "") or static_cred in str(body.get("webhook_credential") or ""):
+        return 403, {
+            "ok": False,
+            "error": "static_n8n_credential_forbidden",
+            "message": "Direct static n8n webhook credentials are not permitted; authenticate via FlightDeck API.",
+        }
+
+    header_tenant = _get_header(headers, "X-Tenant-Id")
+    body_tenant = str(body.get("tenant_id") or body.get("tenantId") or "").strip()
+    if header_tenant and body_tenant and header_tenant != body_tenant:
+        return 403, {
+            "ok": False,
+            "error": "tenant_id_mismatch",
+            "message": "X-Tenant-Id header does not match payload tenant_id.",
+        }
+    raw_tenant = header_tenant or body_tenant
+    try:
+        tenant_id = integrations.validate_tenant_id(raw_tenant)
+    except ValueError as exc:
+        return 400, {
+            "ok": False,
+            "error": "invalid_tenant_id",
+            "message": str(exc),
+        }
+
+    workflow_slug = str(body.get("workflow") or body.get("workflow_slug") or "").strip()
+    if not workflow_slug:
+        return 400, {
+            "ok": False,
+            "error": "missing_workflow",
+            "message": "Request body must specify 'workflow' (allowlisted n8n webhook slug).",
+        }
+
+    nested_payload = body.get("payload")
+    dispatch_payload: Dict[str, Any] = dict(nested_payload) if isinstance(nested_payload, dict) else {
+        k: v for k, v in body.items() if k not in {"workflow", "workflow_slug", "credential_id", "webhook_credential"}
+    }
+    entity = str(body.get("entity") or dispatch_payload.get("entity") or "").strip()
+    avenue = str(body.get("avenue") or dispatch_payload.get("avenue") or "").strip()
+
+    try:
+        result = integrations.dispatch_tenant_n8n_workflow(
+            workflow_slug,
+            tenant_id,
+            dispatch_payload,
+            entity=entity,
+            avenue=avenue,
+        )
+    except ValueError as exc:
+        return 400, {
+            "ok": False,
+            "error": "invalid_workflow",
+            "message": str(exc),
+        }
+
+    if result.get("mode") == "n8n_webhook":
+        return 200, {
+            "ok": True,
+            "workflow": workflow_slug,
+            "tenant_id": tenant_id,
+            "is_external_tenant": integrations.is_external_tenant(tenant_id, entity=entity, avenue=avenue),
+            "dispatch": result,
+        }
+    return 502, {
+        "ok": False,
+        "error": "n8n_dispatch_failed",
+        "workflow": workflow_slug,
+        "tenant_id": tenant_id,
+        "dispatch": result,
+    }
 
 
 def main() -> None:
