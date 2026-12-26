@@ -33,7 +33,7 @@ def _run_node(script: str) -> dict:
     node_bin = shutil.which("node")
     if not node_bin:
         pytest.skip("node not available in PATH")
-    res = subprocess.run([node_bin], input=script, capture_output=True, text=True, check=False)
+    res = subprocess.run([node_bin, "-"], input=script, capture_output=True, text=True, check=False)
     assert res.returncode == 0, f"Node test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
     return json.loads(res.stdout.strip())
 

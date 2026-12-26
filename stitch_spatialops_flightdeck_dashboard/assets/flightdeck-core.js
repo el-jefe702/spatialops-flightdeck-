@@ -13,6 +13,7 @@ const SYNC_META_STORAGE_KEY = 'spatialops_flightdeck_sync_meta_v1';
 const OUTBOX_BASE_BACKOFF_MS = 1000;
 const OUTBOX_MAX_BACKOFF_MS = 30000;
 const OUTBOX_MAX_AUTO_RETRIES = 5;
+const _syncBadgeListeners = [];
 
 let _activeTenantId = '';
 let _inMemoryState = null;
@@ -498,7 +499,7 @@ function registerFlightdeckServiceWorker() {
     if (typeof navigator === 'undefined' || !navigator || !navigator.serviceWorker || typeof navigator.serviceWorker.register !== 'function') {
       return Promise.resolve(null);
     }
-    return navigator.serviceWorker.register('/sw.js').catch(function (err) {
+    return navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(function (err) {
       console.warn('[flightdeck] ServiceWorker registration failed:', err);
       return null;
     });
@@ -994,6 +995,108 @@ function extractApiErrorMessage(data, status, fallback) {
   return fallback || 'Network error · backend unreachable';
 }
 
+const AUTH_TOKEN_STORAGE_KEY = 'spatialops_flightdeck_auth_token_v1';
+const AUTH_SESSION_STORAGE_KEY = 'spatialops_flightdeck_auth_session_v1';
+let _memoryAuthToken = '';
+let _memoryAuthSession = null;
+
+function _safeSessionStorage() {
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      return window.sessionStorage;
+    }
+  } catch (_) {
+    return null;
+  }
+  return null;
+}
+
+function getAuthToken() {
+  if (_memoryAuthToken) return _memoryAuthToken;
+  if (typeof window !== 'undefined' && typeof window.FLIGHTDECK_AUTH_TOKEN === 'string' && window.FLIGHTDECK_AUTH_TOKEN.trim()) {
+    return window.FLIGHTDECK_AUTH_TOKEN.trim();
+  }
+  const ss = _safeSessionStorage();
+  if (ss) {
+    try {
+      const tok = ss.getItem(AUTH_TOKEN_STORAGE_KEY);
+      if (tok && tok.trim()) return tok.trim();
+    } catch (_) { /* ignore storage errors */ }
+  }
+  return '';
+}
+
+function setAuthToken(token) {
+  const cleaned = String(token || '').trim();
+  _memoryAuthToken = cleaned;
+  const ss = _safeSessionStorage();
+  if (ss) {
+    try {
+      if (cleaned) {
+        ss.setItem(AUTH_TOKEN_STORAGE_KEY, cleaned);
+      } else {
+        ss.removeItem(AUTH_TOKEN_STORAGE_KEY);
+      }
+    } catch (_) { /* ignore storage errors */ }
+  }
+  return cleaned;
+}
+
+function getAuthSession() {
+  if (_memoryAuthSession) return _memoryAuthSession;
+  const ss = _safeSessionStorage();
+  if (ss) {
+    try {
+      const raw = ss.getItem(AUTH_SESSION_STORAGE_KEY);
+      if (raw) {
+        _memoryAuthSession = JSON.parse(raw);
+        return _memoryAuthSession;
+      }
+    } catch (_) { /* ignore storage errors */ }
+  }
+  return null;
+}
+
+function clearAuthSession() {
+  _memoryAuthToken = '';
+  _memoryAuthSession = null;
+  if (typeof window !== 'undefined' && 'FLIGHTDECK_AUTH_TOKEN' in window) {
+    window.FLIGHTDECK_AUTH_TOKEN = '';
+  }
+  const ss = _safeSessionStorage();
+  if (ss) {
+    try {
+      ss.removeItem(AUTH_TOKEN_STORAGE_KEY);
+      ss.removeItem(AUTH_SESSION_STORAGE_KEY);
+    } catch (_) { /* ignore storage errors */ }
+  }
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.removeItem(STORAGE_KEY);
+    }
+  } catch (_) { /* ignore storage errors */ }
+}
+
+function _buildAuthFetchOptions(options) {
+  const opts = options && typeof options === 'object' ? Object.assign({}, options) : {};
+  const token = getAuthToken();
+  if (token) {
+    const mergedHeaders = Object.assign({}, opts.headers || {});
+    const hasAuthHeader = Object.keys(mergedHeaders).some(function (k) {
+      const lower = String(k).toLowerCase();
+      return lower === 'authorization' || lower === 'x-flightdeck-token';
+    });
+    if (!hasAuthHeader) {
+      mergedHeaders['Authorization'] = 'Bearer ' + token;
+    }
+    opts.headers = mergedHeaders;
+  }
+  if (!opts.credentials) {
+    opts.credentials = 'same-origin';
+  }
+  return opts;
+}
+
 function getTelegramInitData() {
   try {
     const raw = window && window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initData;
@@ -1028,6 +1131,29 @@ function withApiAuthHeaders(options) {
   return opts;
 }
 
+function fetchWhoAmI() {
+  return apiFetch('/api/auth/whoami').then(function (res) {
+    if (res.ok && res.data && typeof res.data === 'object') {
+      _memoryAuthSession = res.data;
+      const ss = _safeSessionStorage();
+      if (ss) {
+        try {
+          ss.setItem(AUTH_SESSION_STORAGE_KEY, JSON.stringify(res.data));
+        } catch (_) { /* ignore storage errors */ }
+      }
+    }
+    return res;
+  });
+}
+
+if (typeof window !== 'undefined') {
+  window.getAuthToken = getAuthToken;
+  window.setAuthToken = setAuthToken;
+  window.getAuthSession = getAuthSession;
+  window.clearAuthSession = clearAuthSession;
+  window.fetchWhoAmI = fetchWhoAmI;
+}
+
 function authFetch(url, options) {
   return fetch(url, withApiAuthHeaders(options));
 }
@@ -1038,10 +1164,10 @@ function isTelegramAuthError(status, data) {
 }
 
 function apiFetch(url, options) {
-  const opts = options && typeof options === 'object' ? options : {};
+  const opts = _buildAuthFetchOptions(options);
   const method = (opts.method ? String(opts.method) : 'GET').toUpperCase();
   const isWrite = method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS';
-  let fetchOpts = options;
+  let fetchOpts = opts;
   let queuedHeaders = null;
   let idemKey = '';
 
@@ -1114,11 +1240,32 @@ function apiFetch(url, options) {
         const fallbackMsg = isTelegramAuthError(status, data)
           ? 'Telegram session expired or unauthorized. Reopen the Mini App from Telegram.'
           : 'Request failed';
+        let errorMessage = ok ? '' : extractApiErrorMessage(data, status, fallbackMsg);
+        if (!ok && status === 401) {
+          clearAuthSession();
+          if (!data || (!data.message && !data.error)) {
+            errorMessage = isTelegramAuthError(status, data)
+              ? fallbackMsg
+              : 'Session expired or API key revoked (HTTP 401). Please re-authenticate.';
+          }
+          if (typeof showToast === 'function') {
+            showToast(errorMessage, 'error');
+          }
+        } else if (!ok && status === 403) {
+          if (!data || (!data.message && !data.error)) {
+            errorMessage = isTelegramAuthError(status, data)
+              ? fallbackMsg
+              : 'Permission denied for your tenant or role (HTTP 403).';
+          }
+          if (typeof showToast === 'function') {
+            showToast(errorMessage, 'error');
+          }
+        }
         return {
           ok: ok,
           status: status,
           data: data,
-          errorMessage: ok ? '' : extractApiErrorMessage(data, status, fallbackMsg)
+          errorMessage: errorMessage
         };
       });
     })
@@ -1143,6 +1290,20 @@ function apiFetch(url, options) {
         errorMessage: msg
       };
     });
+}
+
+function parseIsoTimestamp(ts) {
+  if (!ts || typeof ts !== 'string') return NaN;
+  const parsed = Date.parse(ts);
+  return isNaN(parsed) ? NaN : parsed;
+}
+
+function isBrowserOnline() {
+  return !isBrowserOffline();
+}
+
+function hasIndexedDB() {
+  return typeof indexedDB !== 'undefined' && indexedDB !== null && typeof indexedDB.open === 'function';
 }
 
 function readOutboxMap() {
@@ -1175,6 +1336,10 @@ function readSyncMetaMap() {
   }
 }
 
+function loadSyncMeta() {
+  return readSyncMetaMap();
+}
+
 function writeSyncMetaMap(map) {
   try {
     window.localStorage.setItem(SYNC_META_STORAGE_KEY, JSON.stringify(map || {}));
@@ -1183,18 +1348,46 @@ function writeSyncMetaMap(map) {
   }
 }
 
+function saveSyncMeta(meta) {
+  writeSyncMetaMap(meta);
+}
+
 function getMatterSyncMeta(matterId) {
   const mid = matterId || activeMatterId();
   const map = readSyncMetaMap();
   const entry = map[mid];
-  return entry && typeof entry === 'object' ? entry : { updated_at: '', conflict: null };
+  if (!entry || typeof entry !== 'object') {
+    return { updated_at: '', conflict: null, lastSyncedAt: null, lastLocalEditAt: null };
+  }
+  return {
+    updated_at: entry.updated_at || entry.lastSyncedAt || '',
+    conflict: entry.conflict || null,
+    lastSyncedAt: entry.lastSyncedAt || entry.updated_at || null,
+    lastLocalEditAt: entry.lastLocalEditAt || null
+  };
 }
 
 function setMatterUpdatedAt(matterId, updatedAt) {
   if (!matterId || !updatedAt) return;
+  const ts = String(updatedAt);
   const map = readSyncMetaMap();
   const prev = map[matterId] && typeof map[matterId] === 'object' ? map[matterId] : {};
-  map[matterId] = Object.assign({}, prev, { updated_at: String(updatedAt) });
+  map[matterId] = Object.assign({}, prev, { updated_at: ts, lastSyncedAt: ts });
+  writeSyncMetaMap(map);
+}
+
+function recordMatterSyncedAt(matterId, isoTs) {
+  if (!matterId) return;
+  setMatterUpdatedAt(matterId, isoTs || new Date().toISOString());
+}
+
+function recordMatterLocalEditAt(matterId, isoTs) {
+  if (!matterId) return;
+  const map = readSyncMetaMap();
+  const prev = map[matterId] && typeof map[matterId] === 'object' ? map[matterId] : {};
+  map[matterId] = Object.assign({}, prev, {
+    lastLocalEditAt: isoTs || new Date().toISOString()
+  });
   writeSyncMetaMap(map);
 }
 
@@ -1336,15 +1529,17 @@ function subscribeSyncStatus(listener) {
 }
 
 function emitSyncStatusChange() {
-  if (!_syncStatusListeners.length) return;
-  const status = getSyncStatus(activeMatterId());
-  _syncStatusListeners.slice().forEach(function (fn) {
-    try {
-      fn(status);
-    } catch (_) {
-      console.warn('[flightdeck] sync status listener error:', _);
-    }
-  });
+  if (_syncStatusListeners.length) {
+    const status = getSyncStatus(activeMatterId());
+    _syncStatusListeners.slice().forEach(function (fn) {
+      try {
+        fn(status);
+      } catch (_) {
+        console.warn('[flightdeck] sync status listener error:', _);
+      }
+    });
+  }
+  notifySyncStatusChange();
 }
 
 function enqueueOutboxMutation(matterId, patch, eventMessage, previousSelectedStage) {
@@ -1642,15 +1837,138 @@ function flushOutbox(matterId, options) {
   return promise;
 }
 
+function _getAllOutboxEntries() {
+  const map = readOutboxMap();
+  const all = [];
+  Object.keys(map).forEach(function (mid) {
+    const list = map[mid];
+    if (!Array.isArray(list)) return;
+    list.forEach(function (entry) {
+      if (!entry || typeof entry !== 'object') return;
+      const payload = Object.assign({}, entry.patch || {}, { matter_id: entry.matter_id || mid });
+      if (entry.event) payload.event = entry.event;
+      all.push(Object.assign({}, entry, { matter_id: entry.matter_id || mid, payload: payload }));
+    });
+  });
+  all.sort(function (a, b) {
+    return (Number(a.queued_at) || 0) - (Number(b.queued_at) || 0);
+  });
+  return all;
+}
+
+function hasSynchronousPendingQueue(matterId) {
+  if (matterId) return hasPendingOutbox(matterId);
+  return _getAllOutboxEntries().length > 0;
+}
+
+function getSyncBadgeState() {
+  const online = isBrowserOnline();
+  const mid = activeMatterId();
+  const anySyncing = Object.keys(_activeSyncing).some(function (k) { return Boolean(_activeSyncing[k]); });
+  let status = 'online';
+  if (anySyncing) {
+    status = 'syncing';
+  } else if (!online) {
+    status = 'offline';
+  }
+  return {
+    status: status,
+    pendingCount: getPendingOutboxCount(mid),
+    online: online
+  };
+}
+
+function notifySyncStatusChange() {
+  if (!_syncBadgeListeners.length) return;
+  const snapshot = getSyncBadgeState();
+  _syncBadgeListeners.slice().forEach(function (fn) {
+    try {
+      fn(snapshot);
+    } catch (_) {
+      console.warn('[flightdeck]', _);
+    }
+  });
+}
+
+function onSyncStatusChange(fn) {
+  if (typeof fn !== 'function') return;
+  _syncBadgeListeners.push(fn);
+  try {
+    fn(getSyncBadgeState());
+  } catch (_) {
+    console.warn('[flightdeck]', _);
+  }
+}
+
+function getOfflineQueue() {
+  return Promise.resolve(_getAllOutboxEntries());
+}
+
+function getOfflineQueueCount(matterId) {
+  if (matterId) {
+    return Promise.resolve(getPendingOutboxCount(matterId));
+  }
+  return Promise.resolve(_getAllOutboxEntries().length);
+}
+
+function refreshOfflineQueueCount() {
+  const count = getPendingOutboxCount(activeMatterId());
+  notifySyncStatusChange();
+  return Promise.resolve(count);
+}
+
+function flushOfflineQueue() {
+  if (!isBrowserOnline()) {
+    return refreshOfflineQueueCount().then(function (count) {
+      return { flushed: 0, remaining: count, hadError: false, offline: true };
+    });
+  }
+  const map = readOutboxMap();
+  const mids = Object.keys(map).filter(function (k) { return Array.isArray(map[k]) && map[k].length > 0; });
+  const activeMid = activeMatterId();
+  if (mids.indexOf(activeMid) > 0) {
+    mids.splice(mids.indexOf(activeMid), 1);
+    mids.unshift(activeMid);
+  }
+  if (!mids.length) {
+    notifySyncStatusChange();
+    return Promise.resolve({ flushed: 0, remaining: 0, hadError: false });
+  }
+  const beforeCount = _getAllOutboxEntries().length;
+  let hadError = false;
+  let chain = Promise.resolve();
+  mids.forEach(function (mid) {
+    chain = chain.then(function () {
+      return flushOutbox(mid, { bypassBackoff: true }).then(function (res) {
+        if (res && res.status !== 'synced') {
+          hadError = true;
+        }
+      });
+    });
+  });
+  return chain.then(function () {
+    const remaining = _getAllOutboxEntries().length;
+    const flushed = Math.max(0, beforeCount - remaining);
+    notifySyncStatusChange();
+    return { flushed: flushed, remaining: remaining, hadError: hadError };
+  });
+}
+
+function registerServiceWorker() {
+  return registerFlightdeckServiceWorker();
+}
+
 function syncRemoteState(patch, eventMessage, previousSelectedStage) {
   const current = loadState();
   const mid = (patch && patch.matter_id) || current.matter_id;
   const prevStage = previousSelectedStage !== undefined ? previousSelectedStage : current.selectedStage;
+  recordMatterLocalEditAt(mid, new Date().toISOString());
   enqueueOutboxMutation(mid, patch, eventMessage, prevStage);
   return flushOutbox(mid).then(function (result) {
     return result.lastResponse || {
       ok: result.status === 'synced',
       status: result.status === 'synced' ? 200 : 0,
+      queued: result.remaining > 0,
       data: null,
       errorMessage: ''
     };
@@ -1675,6 +1993,9 @@ function wireOutboxWindowListeners() {
   window.addEventListener('online', function () {
     emitSyncStatusChange();
     flushOutbox(activeMatterId(), { bypassBackoff: true });
+    if (typeof replayOfflineQueue === 'function') {
+      replayOfflineQueue();
+    }
   });
 
   window.addEventListener('offline', function () {
@@ -2522,13 +2843,6 @@ if (typeof window !== 'undefined' && window) {
   window.getPendingMutationCount = getPendingMutationCount;
   window.replayOfflineQueue = replayOfflineQueue;
   window.registerFlightdeckServiceWorker = registerFlightdeckServiceWorker;
-
-  if (typeof window.addEventListener === 'function' && !window.__fdOfflineListenersBound) {
-    window.__fdOfflineListenersBound = true;
-    window.addEventListener('online', function () {
-      replayOfflineQueue();
-    });
-  }
   registerFlightdeckServiceWorker();
 }
 

@@ -445,63 +445,170 @@ function wireHeaderShell() {
   }
 
   hydrateDynamicMatterDOM(state);
+  mountSyncStatusBadge();
   mountHeaderSyncPill(classBtn);
   wireResponsiveHeader();
 
-  // Flush pending outbox entries before hydrating authoritative state from SQLite WAL
+  // Flush pending outbox entries before hydrating authoritative state from SQLite WAL,
+  // while guarding against overwriting newer local edits when the server also changed offline.
   const queryMid = state.matter_id ? ('?matter_id=' + encodeURIComponent(state.matter_id)) : '';
+  function parseRemoteStateResponse(r) {
+    if (r.ok) return r.json();
+    if ((r.status === 401 || r.status === 403) && typeof r.json === 'function') {
+      return r.json().catch(function () { return null; }).then(function (errData) {
+        if (errData && typeof errData.error === 'string' && errData.error.indexOf('TELEGRAM_') === 0) {
+          showToast(errData.message || 'Telegram session expired or unauthorized. Reopen the Mini App from Telegram.', 'error');
+        }
+        return null;
+      });
+    }
+    return null;
+  }
+
+  function applyRemoteSnapshot(remote) {
+    if (!remote || remote.matter_id !== activeMatterId()) return;
+    const merged = applyRemoteHydration({
+      matter_id: remote.matter_id,
+      revision: remote.revision || 'v1.1',
+      nickname: remote.nickname || '',
+      intake_summary: remote.intake_summary || '',
+      entity: remote.entity || state.entity,
+      isolated: typeof remote.isolated === 'boolean' ? remote.isolated : state.isolated,
+      selectedStage: remote.selectedStage || state.selectedStage,
+      frozenRelease: Boolean(remote.frozenRelease),
+      archived: Boolean(remote.archived),
+      pricing_tier: remote.pricing_tier || undefined,
+      full_value_usd: remote.full_value_usd != null ? remote.full_value_usd : undefined,
+      overhead_floor_usd: remote.overhead_floor_usd != null ? remote.overhead_floor_usd : undefined,
+      quote_usd: remote.quote_usd != null ? remote.quote_usd : undefined,
+      quote_breakdown: remote.quote_breakdown || '',
+      discovery_json: remote.discovery_json || '',
+      webhookQueueCount: remote.webhookQueueCount != null ? remote.webhookQueueCount : state.webhookQueueCount,
+      updated_at: remote.updated_at || undefined,
+      gates: remote.gates || {}
+    });
+    applyEntityVisuals(merged.entity);
+    if (classBtn) applyClassificationVisuals(classBtn, merged.isolated);
+    hydrateDynamicMatterDOM(merged);
+    if (typeof window.__fdSyncInspectorMeta === 'function') {
+      window.__fdSyncInspectorMeta(merged);
+    }
+    renderTriageStatusFromRemote(remote);
+  }
+
   function hydrateFromRemote() {
     const fetcher = typeof authFetch === 'function' ? authFetch : fetch;
     return fetcher('/api/state' + queryMid)
-      .then(function (r) {
-        if (r.ok) return r.json();
-        if ((r.status === 401 || r.status === 403) && typeof r.json === 'function') {
-          return r.json().catch(function () { return null; }).then(function (errData) {
-            if (errData && typeof errData.error === 'string' && errData.error.indexOf('TELEGRAM_') === 0) {
-              showToast(errData.message || 'Telegram session expired or unauthorized. Reopen the Mini App from Telegram.', 'error');
-            }
-            return null;
-          });
-        }
-        return null;
-      })
-      .then(function (remote) {
-        if (!remote || remote.matter_id !== activeMatterId()) return;
-        const merged = applyRemoteHydration({
-          matter_id: remote.matter_id,
-          revision: remote.revision || 'v1.1',
-          nickname: remote.nickname || '',
-          intake_summary: remote.intake_summary || '',
-          entity: remote.entity || state.entity,
-          isolated: typeof remote.isolated === 'boolean' ? remote.isolated : state.isolated,
-          selectedStage: remote.selectedStage || state.selectedStage,
-          frozenRelease: Boolean(remote.frozenRelease),
-          archived: Boolean(remote.archived),
-          pricing_tier: remote.pricing_tier || undefined,
-          full_value_usd: remote.full_value_usd != null ? remote.full_value_usd : undefined,
-          overhead_floor_usd: remote.overhead_floor_usd != null ? remote.overhead_floor_usd : undefined,
-          quote_usd: remote.quote_usd != null ? remote.quote_usd : undefined,
-          quote_breakdown: remote.quote_breakdown || '',
-          discovery_json: remote.discovery_json || '',
-          webhookQueueCount: remote.webhookQueueCount != null ? remote.webhookQueueCount : state.webhookQueueCount,
-          updated_at: remote.updated_at || undefined,
-          gates: remote.gates || {}
-        });
-        applyEntityVisuals(merged.entity);
-        if (classBtn) applyClassificationVisuals(classBtn, merged.isolated);
-        hydrateDynamicMatterDOM(merged);
-        if (typeof window.__fdSyncInspectorMeta === 'function') {
-          window.__fdSyncInspectorMeta(merged);
-        }
-        renderTriageStatusFromRemote(remote);
-      })
-      .catch(function (err) { console.warn("[flightdeck]", err); });
+      .then(parseRemoteStateResponse)
+      .then(applyRemoteSnapshot)
+      .catch(function (err) { console.warn('[flightdeck]', err); });
   }
 
-  if (typeof hasPendingOutbox === 'function' && hasPendingOutbox(state.matter_id) && typeof flushOutbox === 'function') {
-    flushOutbox(state.matter_id).then(hydrateFromRemote, hydrateFromRemote);
+  const hasPending = typeof hasPendingOutbox === 'function' && hasPendingOutbox(state.matter_id);
+  if (hasPending && typeof isBrowserOnline === 'function' && !isBrowserOnline()) {
+    return;
+  }
+
+  if (hasPending && typeof flushOutbox === 'function') {
+    const meta = typeof getMatterSyncMeta === 'function' ? getMatterSyncMeta(state.matter_id) : null;
+    const syncedTs = meta && typeof parseIsoTimestamp === 'function' ? parseIsoTimestamp(meta.lastSyncedAt) : NaN;
+    if (!isNaN(syncedTs)) {
+      const fetcher = typeof authFetch === 'function' ? authFetch : fetch;
+      fetcher('/api/state' + queryMid)
+        .then(parseRemoteStateResponse)
+        .then(function (remote) {
+          const remoteTs = remote && typeof parseIsoTimestamp === 'function'
+            ? parseIsoTimestamp(remote.updated_at)
+            : NaN;
+          if (!isNaN(remoteTs) && remoteTs > syncedTs) {
+            if (typeof showToast === 'function' && typeof document !== 'undefined' && document.body) {
+              showToast('Sync conflict: server updated while offline — local queued changes preserved', 'hold');
+            }
+            return;
+          }
+          return flushOutbox(state.matter_id).then(hydrateFromRemote, hydrateFromRemote);
+        })
+        .catch(function (err) { console.warn('[flightdeck]', err); });
+    } else {
+      flushOutbox(state.matter_id).then(hydrateFromRemote, hydrateFromRemote);
+    }
   } else {
     hydrateFromRemote();
+  }
+}
+
+function mountSyncStatusBadge() {
+  const header = document.querySelector('header');
+  if (!header || document.getElementById('fd-sync-status-badge')) return;
+  if (typeof document.createElement !== 'function') return;
+
+  const badge = document.createElement('button');
+  badge.type = 'button';
+  badge.id = 'fd-sync-status-badge';
+  badge.className = 'fd-sync-badge';
+  badge.setAttribute('role', 'status');
+  badge.setAttribute('aria-live', 'polite');
+  badge.dataset.syncState = 'online';
+  badge.dataset.pendingCount = '0';
+  badge.title = 'Connectivity and offline sync queue status';
+
+  const dot = document.createElement('span');
+  dot.className = 'fd-sync-dot';
+  dot.setAttribute('aria-hidden', 'true');
+
+  const label = document.createElement('span');
+  label.className = 'fd-sync-label';
+  label.textContent = 'ONLINE';
+
+  badge.appendChild(dot);
+  badge.appendChild(label);
+
+  const directChildren = Array.prototype.slice.call(header.children || []);
+  const leftGroup = directChildren[0] || null;
+  const entityNav = header.querySelector('nav[aria-label="Entity switcher"]');
+  const rightGroup = directChildren.find(function (el) {
+    return el !== leftGroup && el !== entityNav;
+  }) || null;
+
+  if (rightGroup) {
+    rightGroup.insertBefore(badge, rightGroup.firstChild);
+  } else {
+    header.appendChild(badge);
+  }
+
+  function renderBadge(info) {
+    const status = (info && info.status) || 'online';
+    const pending = Number(info && info.pendingCount) || 0;
+    badge.dataset.syncState = status;
+    badge.dataset.pendingCount = String(pending);
+    if (status === 'syncing') {
+      label.textContent = pending > 0 ? ('SYNCING · ' + pending) : 'SYNCING';
+      badge.title = 'Replaying ' + pending + ' queued offline update(s)';
+    } else if (status === 'offline') {
+      label.textContent = pending > 0 ? ('OFFLINE · ' + pending + ' QUEUED') : 'OFFLINE';
+      badge.title = pending > 0
+        ? ('Offline mode · ' + pending + ' update(s) queued for automatic sync')
+        : 'Offline mode · cached stages available';
+    } else if (pending > 0) {
+      label.textContent = 'ONLINE · ' + pending + ' PENDING';
+      badge.title = 'Click to retry syncing ' + pending + ' pending update(s)';
+    } else {
+      label.textContent = 'ONLINE';
+      badge.title = 'Online · state synced';
+    }
+  }
+
+  badge.addEventListener('click', function () {
+    if (typeof isBrowserOnline === 'function' && isBrowserOnline() && typeof flushOfflineQueue === 'function') {
+      flushOfflineQueue();
+    }
+  });
+
+  if (typeof onSyncStatusChange === 'function') {
+    onSyncStatusChange(renderBadge);
+  }
+  if (typeof refreshOfflineQueueCount === 'function') {
+    refreshOfflineQueueCount();
   }
 }
 
