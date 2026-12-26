@@ -67,45 +67,84 @@ def _resolve_matter_brand(
     state: Dict[str, Any],
     body: Dict[str, Any],
 ) -> Tuple[bool, Optional[Dict[str, str]], bool]:
-    """Validate matter entity and optional brand_override, failing closed on mismatch."""
-    raw_entity = state.get("entity")
+    """Validate matter entity and optional brand_override, failing closed on mismatch or white-label conflict."""
+    raw_state_entity = state.get("entity")
     try:
-        matter_entity_key = branding.resolve_entity_key(raw_entity)
-    except ValueError:
-        self._send_json(400, {"error": "invalid_entity", "entity": str(raw_entity)})
+        state_key = branding.resolve_entity_key(raw_state_entity, white_label=False)
+    except ValueError as exc:
+        self._send_json(422, {"status": "ERROR", "error": "invalid_brand", "detail": str(exc)})
         return False, None, False
 
     explicit_white_label = bool(body.get("white_label", False))
-    white_label = explicit_white_label or (matter_entity_key == "it_whitelabel")
+    req_entity = body.get("entity")
+    if req_entity is not None:
+        try:
+            req_key = branding.resolve_entity_key(str(req_entity), white_label=False)
+        except ValueError as exc:
+            self._send_json(422, {"status": "ERROR", "error": "invalid_brand", "detail": str(exc)})
+            return False, None, False
+        if state_key == "it_whitelabel" and req_key != "it_whitelabel":
+            self._send_json(
+                422,
+                {
+                    "status": "ERROR",
+                    "error": "invalid_brand",
+                    "detail": f"Entity {req_entity!r} conflicts with white-label lock for matter entity {raw_state_entity!r}",
+                },
+            )
+            return False, None, False
+        effective_base_key = req_key
+        effective_raw_entity = req_entity
+        locked_white_label = explicit_white_label or (state_key == "it_whitelabel") or (req_key == "it_whitelabel")
+    else:
+        effective_base_key = state_key
+        effective_raw_entity = raw_state_entity
+        locked_white_label = explicit_white_label or (state_key == "it_whitelabel")
 
     raw_override = body.get("brand_override")
     if raw_override is not None and str(raw_override).strip() != "":
         try:
-            override_key = branding.resolve_entity_key(str(raw_override))
-        except ValueError:
+            override_key = branding.resolve_entity_key(str(raw_override), white_label=False)
+        except ValueError as exc:
+            if locked_white_label:
+                self._send_json(422, {"status": "ERROR", "error": "invalid_brand", "detail": str(exc)})
+            else:
+                self._send_json(
+                    400,
+                    {"error": "invalid_brand_override", "brand_override": str(raw_override)},
+                )
+            return False, None, False
+        if locked_white_label and override_key != "it_whitelabel":
             self._send_json(
-                400,
-                {"error": "invalid_brand_override", "brand_override": str(raw_override)},
+                422,
+                {
+                    "status": "ERROR",
+                    "error": "invalid_brand",
+                    "detail": (
+                        f"Brand override {raw_override!r} conflicts with white-label lock "
+                        f"for entity {effective_raw_entity!r}"
+                    ),
+                },
             )
             return False, None, False
         allow_wl_downgrade = override_key == "it_whitelabel" and explicit_white_label
-        if override_key != matter_entity_key and not allow_wl_downgrade:
+        if override_key != effective_base_key and not allow_wl_downgrade:
             self._send_json(
                 403,
                 {
                     "error": "cross_entity_brand_override_forbidden",
                     "message": (
                         f"brand_override {str(raw_override)!r} ({override_key}) does not match "
-                        f"matter entity {str(raw_entity)!r} ({matter_entity_key})."
+                        f"matter entity {str(effective_raw_entity)!r} ({effective_base_key})."
                     ),
-                    "matter_entity": matter_entity_key,
+                    "matter_entity": effective_base_key,
                     "brand_override": override_key,
                 },
             )
             return False, None, False
 
-    brand = branding.load_brand(matter_entity_key, white_label=white_label)
-    return True, brand, white_label
+    brand = branding.load_brand(effective_base_key, white_label=locked_white_label)
+    return True, brand, locked_white_label
 
 
 def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
@@ -132,7 +171,6 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         ok_brand, brand, white_label = _resolve_matter_brand(self, state, body)
         if not ok_brand or brand is None:
             return True
-        brand_key_in = brand["entity"]
         classification = "CLIENT-ISOLATED" if state.get("isolated") else "INTERNAL"
         full_val = float(state.get("full_value_usd") or state.get("quote_usd") or 220.0)
         quote_val = float(state["quote_usd"]) if state.get("quote_usd") is not None else full_val
@@ -344,7 +382,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             cmd = branding.typst_compile_cmd(
                 typ_path,
                 pdf_path,
-                brand_key_in,
+                brand["entity"],
                 white_label=white_label,
                 creation_timestamp=build_ts_epoch,
             )
@@ -411,7 +449,6 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         ok_brand, brand, white_label = _resolve_matter_brand(self, state, body)
         if not ok_brand or brand is None:
             return True
-        brand_key_in = brand["entity"]
         classification = "CLIENT-ISOLATED" if state.get("isolated") else "INTERNAL"
         tier = str(body.get("pricing_tier") or state.get("pricing_tier", "PARTNER_25"))
         amount = float(body["quote_usd"]) if body.get("quote_usd") is not None else float(state.get("quote_usd", 165.0))
@@ -499,7 +536,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             cmd = branding.typst_compile_cmd(
                 typ_path,
                 pdf_path,
-                brand_key_in,
+                brand["entity"],
                 white_label=white_label,
                 creation_timestamp=build_ts_epoch,
             )

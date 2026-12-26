@@ -214,12 +214,16 @@ def test_push_two_tier_rejects_unknown_entity(
     bad_entity: str,
 ) -> None:
     monkeypatch.setenv("FLIGHTDECK_DATA_DIR", str(tmp_path / "data"))
-    with pytest.raises(ValueError, match="Unrecognized"):
-        integ.push_two_tier(
-            {"matter_slug": "bad_01", "entity": bad_entity, "qdrant_firewall": "ALLOWED"},
-            [{"id": "d1", "text": "Some technical notes"}],
-            {"isolated": False},
-        )
+    res = integ.push_two_tier(
+        {"matter_slug": "bad_01", "entity": bad_entity, "qdrant_firewall": "ALLOWED"},
+        [{"id": "d1", "text": "Some technical notes"}],
+        {"isolated": False},
+    )
+    assert res["status"] == "BLOCKED"
+    assert res["mode"] == "blocked_unknown_entity"
+    assert res["kb_collection"] is None
+    assert res["shared_collection"] is None
+    assert not (tmp_path / "data" / "qdrant_stage" / "bad_01").exists()
 
 
 class _DummyRouteHandler:

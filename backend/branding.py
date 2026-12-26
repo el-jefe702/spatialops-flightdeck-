@@ -36,6 +36,7 @@ _ENTITY_ALIASES: Dict[str, str] = {
     "defiant fungi (dba)": "defiant_fungi",
     "it whitelabel": "it_whitelabel",
     "it white label": "it_whitelabel",
+    "it field services": "it_whitelabel",
     "fieldit whitelabel": "it_whitelabel",
     "fieldit white label": "it_whitelabel",
     "fieldit (white label)": "it_whitelabel",
@@ -60,6 +61,36 @@ def resolve_entity_key(entity: Optional[str], white_label: bool = False) -> str:
     if white_label:
         return "it_whitelabel"
     return resolved
+
+
+def resolve_matter_brand(
+    entity: str,
+    brand_override: Optional[str] = None,
+    white_label: bool = False,
+) -> Tuple[Dict[str, str], bool]:
+    """Resolve a matter's brand config and enforce white-label isolation.
+
+    Resolves the matter's base entity first (failing closed on unknown entities)
+    and locks white_label=True whenever that base entity resolves to it_whitelabel.
+    Raises ValueError if brand_override is unrecognized or conflicts with the
+    white-label lock.
+    """
+    base_key = resolve_entity_key(entity, white_label=False)
+    locked_white_label = bool(white_label) or (base_key == "it_whitelabel")
+
+    override_raw = str(brand_override).strip() if brand_override is not None else ""
+    if override_raw:
+        override_key = resolve_entity_key(override_raw, white_label=False)
+        if locked_white_label and override_key != "it_whitelabel":
+            raise ValueError(
+                f"Brand override {brand_override!r} conflicts with white-label lock for entity {entity!r}"
+            )
+        effective_key = override_key
+    else:
+        effective_key = "it_whitelabel" if locked_white_label else base_key
+
+    effective_white_label = locked_white_label or (effective_key == "it_whitelabel")
+    return load_brand(effective_key, white_label=effective_white_label), effective_white_label
 
 
 def _to_typst_root_path(path: str) -> str:
