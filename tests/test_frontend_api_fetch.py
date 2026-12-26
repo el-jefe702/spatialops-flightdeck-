@@ -463,10 +463,13 @@ def test_stage02_disallowed_extension_and_files_retry() -> None:
   const saveTone = doc.getElementById('flightdeck-toast').dataset.tone;
   const saveReenabled = !saveBtn.disabled;
 
-  // Test New File 400 disallowed_file_extension
-  win.prompt = () => 'malware.exe';
+  // Test New File 400 disallowed_file_extension (via themed #fd-new-file-modal)
   const newBtn = doc.getElementById('fd-s02-new-file');
   newBtn.click();
+  const newFileInput = doc.getElementById('fd-new-file-modal-input');
+  newFileInput.value = 'malware.exe';
+  const newFileModal = doc.getElementById('fd-new-file-modal');
+  newFileModal.querySelector('.fd-modal-confirm').click();
   await new Promise(r => setTimeout(r, 20));
   const newToast = doc.getElementById('flightdeck-toast').textContent;
   const newReenabled = !newBtn.disabled;

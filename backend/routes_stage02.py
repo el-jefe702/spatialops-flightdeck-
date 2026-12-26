@@ -264,8 +264,18 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
             return True
         slug = mid
         entity = state.get("entity", "SpatialOps")
+        try:
+            entity_key = branding.resolve_entity_key(entity)
+            brand = branding.load_brand(entity_key)
+        except ValueError as exc:
+            self._send_json(422, {"status": "ERROR", "error": "invalid_brand", "detail": str(exc)})
+            return True
+        is_whitelabel = entity_key == "it_whitelabel"
+        display_name = brand["display_name"]
         nick = state.get("nickname") or mid
         brief = state.get("intake_summary") or nick
+        display_nick = branding.scrub_parent_brands(nick) if is_whitelabel else nick
+        display_brief = branding.scrub_parent_brands(brief) if is_whitelabel else brief
         full_val = float(state.get("full_value_usd") or 220.0)
         quote_val = float(state["quote_usd"]) if state.get("quote_usd") is not None else full_val
         floor_val = float(state.get("overhead_floor_usd") or 65.0)
@@ -285,22 +295,25 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 self._send_json(400, {"error": "invalid_path"})
                 return True
             qa_md = "\n".join(
-                f"- **{q.get('id', 'SPEC')} — {q.get('question', '')}**\n  - Locked Answer: {q.get('answer', '')}"
+                f"- **{q.get('id', 'SPEC')} — {branding.scrub_parent_brands(q.get('question', '')) if is_whitelabel else q.get('question', '')}**\n"
+                f"  - Locked Answer: {branding.scrub_parent_brands(q.get('answer', '')) if is_whitelabel else q.get('answer', '')}"
                 for q in questions
             )
             ai_prompt = (
                 f"Write a concise, practical fabrication/build specification and step-by-step assembly SOP in Markdown "
-                f"for '{nick}' ({entity}). Brief: {brief}.\n"
+                f"for '{display_nick}' ({display_name}). Brief: {display_brief}.\n"
                 f"Locked specs:\n{qa_md}\n"
                 "Do NOT include placeholder tokens, TODOs, or Google Drive paths. Keep it sharp, builder-ready, under 35 lines."
             )
             ai_text, spec_src = self._ollama_generate(ai_prompt, json_mode=False, num_predict=650, timeout=22)
             ai_text = strip_forbidden_markers(ai_text)
+            if is_whitelabel:
+                ai_text = branding.scrub_parent_brands(ai_text)
             if ai_text and spec_src == "ollama":
                 spec_md = (
-                    f"# {entity} Build Specification — {nick} ({mid} · {rev})\n\n"
+                    f"# {display_name} Build Specification — {display_nick} ({mid} · {rev})\n\n"
                     f"- **Matter ID:** `{mid}`\n"
-                    f"- **Entity:** {entity}\n"
+                    f"- **Entity:** {display_name}\n"
                     f"- **Classification:** {'[CLIENT-ISOLATED]' if state.get('isolated') else 'INTERNAL'}\n"
                     f"- **Commercial Parity:** Full Value ${full_val:,.2f} | Tier `{tier}` | Net Locked Quote ${quote_val:,.2f}\n\n"
                     f"## Locked Discovery Specifications\n\n{qa_md}\n\n"
@@ -308,11 +321,11 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 )
             else:
                 spec_md = (
-                    f"# {entity} Build Specification — {nick} ({mid} · {rev})\n\n"
+                    f"# {display_name} Build Specification — {display_nick} ({mid} · {rev})\n\n"
                     f"- **Matter ID:** `{mid}`\n"
-                    f"- **Entity:** {entity}\n"
+                    f"- **Entity:** {display_name}\n"
                     f"- **Classification:** {'[CLIENT-ISOLATED]' if state.get('isolated') else 'INTERNAL'}\n"
-                    f"- **Scope Brief:** {strip_forbidden_markers(brief)}\n"
+                    f"- **Scope Brief:** {strip_forbidden_markers(display_brief)}\n"
                     f"- **Commercial Parity:** Full Value ${full_val:,.2f} | Tier `{tier}` | Courtesy Credit -${credit_val:,.2f} | Net Due ${quote_val:,.2f}\n\n"
                     f"## 1. Locked Discovery Specifications\n\n{qa_md}\n\n"
                     "## 2. Fabrication & Tooling Checklist\n\n"
@@ -324,8 +337,11 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
                     "- Zero sharp edges, wobbles, or unsealed raw faces.\n"
                     "- Package Spec, BOM CSV, parametric CAD/SVG, and compiled Typst Deliverable PDF.\n"
                 )
+            final_spec_md = strip_forbidden_markers(spec_md)
+            if is_whitelabel:
+                final_spec_md = branding.scrub_parent_brands(final_spec_md)
             with open(spec_path, "w", encoding="utf-8") as sf:
-                sf.write(strip_forbidden_markers(spec_md))
+                sf.write(final_spec_md)
             generated.append(spec_name)
 
         if kind in ("bom", "all"):
@@ -388,13 +404,8 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 self._send_json(400, {"error": "invalid_path"})
                 return True
             brief_l = f"{brief} {nick}".lower()
-            try:
-                entity_key = branding.resolve_entity_key(entity)
-            except ValueError as exc:
-                self._send_json(422, {"status": "ERROR", "error": "invalid_brand", "detail": str(exc)})
-                return True
             pal = _svg_brand_palette(entity_key)
-            esc_nick = _svg_esc(nick)
+            esc_nick = _svg_esc(display_nick)
             esc_mid = _svg_esc(mid)
             esc_brand = _svg_esc(pal["label"])
             explicit_arch = str(body.get("cad_archetype") or disc.get("cad_archetype") or "").strip()
@@ -417,9 +428,11 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
             cad_archetype_used = resolved_cad["id"]
             if resolved_cad["id"] != "none":
                 header_comment = (
-                    f"{entity} — Parametric CAD ({resolved_cad['id']}) | "
-                    f"Matter: {mid} ({nick}) | Revision: {rev}"
+                    f"{display_name} — Parametric CAD ({resolved_cad['id']}) | "
+                    f"Matter: {mid} ({display_nick}) | Revision: {rev}"
                 )
+                if is_whitelabel:
+                    header_comment = branding.scrub_parent_brands(header_comment)
                 with tempfile.TemporaryDirectory(prefix="flightdeck_cad_") as job_dir:
                     rendered_path = cad_router.render_sandboxed_scad(
                         resolved_cad["id"],
@@ -513,12 +526,24 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
             return True
         slug = mid
         entity = state.get("entity", "SpatialOps")
+        try:
+            entity_key = branding.resolve_entity_key(entity)
+            brand = branding.load_brand(entity_key)
+        except ValueError as exc:
+            self._send_json(422, {"status": "ERROR", "error": "invalid_brand", "detail": str(exc)})
+            return True
+        is_whitelabel = entity_key == "it_whitelabel"
+        display_name = brand["display_name"]
         nick = state.get("nickname") or mid
         brief = state.get("intake_summary") or nick
+        display_nick = branding.scrub_parent_brands(nick) if is_whitelabel else nick
         feedback = str(body.get("feedback") or "").strip()
         if not feedback:
             self._send_json(400, {"error": "feedback is required"})
             return True
+        clean_feedback = strip_forbidden_markers(feedback)
+        if is_whitelabel:
+            clean_feedback = branding.scrub_parent_brands(clean_feedback)
 
         try:
             cur_rev = validate_revision(state.get("revision") or "v1.1")
@@ -578,16 +603,11 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
         rev_params: Dict[str, Any] = {}
         preserved_geometry = False
 
-        try:
-            entity_key = branding.resolve_entity_key(entity)
-        except ValueError as exc:
-            self._send_json(422, {"status": "ERROR", "error": "invalid_brand", "detail": str(exc)})
-            return True
         pal = _svg_brand_palette(entity_key)
-        esc_nick = _svg_esc(nick)
+        esc_nick = _svg_esc(display_nick)
         esc_mid = _svg_esc(mid)
         esc_brand = _svg_esc(pal["label"])
-        esc_feedback = _svg_esc(strip_forbidden_markers(feedback)[:76])
+        esc_feedback = _svg_esc(clean_feedback[:76])
         if is_tree_artifact:
             branchier = any(k in fb for k in ("branch", "twig", "fork", "fuller", "more hook", "organic", "dense", "tree"))
             taller = any(k in fb for k in ("tall", "high", "height", "crown", "longer"))
@@ -601,9 +621,9 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
             sub_forks = branchier
 
             scad_src = f"""// =====================================================================
-// {entity} — Parametric Jewelry Tree ({new_rev} · Client Revision)
-// Matter: {mid} ({nick}) | Previous: {cur_rev}
-// Feedback: {strip_forbidden_markers(feedback)}
+// {display_name} — Parametric Jewelry Tree ({new_rev} · Client Revision)
+// Matter: {mid} ({display_nick}) | Previous: {cur_rev}
+// Feedback: {clean_feedback}
 // Export 2D DXF/SVG for laser cutting by setting render_mode = "2d_laser_projection"
 // =====================================================================
 
@@ -762,8 +782,8 @@ translate([180, 0]) trunk_half_2d(true);
             # Non-tree / enclosure / general CAD artifact: preserve existing geometry or route via cad_router
             preserved_geometry = True
             rev_header = (
-                f"// Revision: {new_rev} (from {cur_rev}) | Matter: {mid} ({nick})\n"
-                f"// Feedback: {strip_forbidden_markers(feedback)}\n"
+                f"// Revision: {new_rev} (from {cur_rev}) | Matter: {mid} ({display_nick})\n"
+                f"// Feedback: {clean_feedback}\n"
             )
             cad_params = body.get("cad_params") if isinstance(body.get("cad_params"), dict) else {}
             if prev_scad_src:
@@ -777,6 +797,8 @@ translate([180, 0]) trunk_half_2d(true);
                             rev_header += f"{pk} = {pv};\n"
                         rev_params[pk] = pv
                 scad_src = rev_header + "\n" + updated_scad
+                if is_whitelabel:
+                    scad_src = branding.scrub_parent_brands(scad_src)
             else:
                 archetype_id = str(body.get("cad_archetype") or "").strip() or cad_router.select_template(f"{brief} {nick}")
                 allowed = cad_router.list_archetypes_for_entity(entity_key)
@@ -788,10 +810,12 @@ translate([180, 0]) trunk_half_2d(true);
                         entity_key,
                         cad_params,
                         job_dir=job_dir,
-                        header_comment=f"{entity} — {archetype_id} ({new_rev}) | Feedback: {strip_forbidden_markers(feedback)}",
+                        header_comment=f"{display_name} — {archetype_id} ({new_rev}) | Feedback: {clean_feedback}",
                     )
                     with open(rendered_path, "r", encoding="utf-8") as rf:
                         scad_src = rf.read()
+                if is_whitelabel:
+                    scad_src = branding.scrub_parent_brands(scad_src)
                 rev_params["cad_archetype"] = archetype_id
 
             svg_src = f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 300" width="640" height="300" role="img" aria-label="{esc_nick} {_svg_esc(new_rev)} CAD Revision Layout">

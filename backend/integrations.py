@@ -16,6 +16,7 @@ import json
 import os
 import re
 import shutil
+import sys
 import threading
 import time
 import urllib.error
@@ -30,19 +31,43 @@ except ImportError:
     from backend import branding  # type: ignore
 
 SHARED_REQUIRED_EMBED_MODEL = "models/gemini-embedding-001"
-_CIRCUIT_LOCK = threading.Lock()
-_OLLAMA_EMBED_TRIP_UNTIL = 0.0
-_GEMINI_EMBED_TRIP_UNTIL = 0.0
+_OTHER_INT_MOD = sys.modules.get("backend.integrations") if __name__ == "integrations" else sys.modules.get("integrations")
+_CIRCUIT_LOCK: threading.Lock = getattr(_OTHER_INT_MOD, "_CIRCUIT_LOCK", None) or threading.Lock()
+_EMBED_BREAKER_STATE: Dict[str, float] = getattr(_OTHER_INT_MOD, "_EMBED_BREAKER_STATE", None) or {
+    "ollama_trip_until": 0.0,
+    "gemini_trip_until": 0.0,
+}
+_OLLAMA_EMBED_TRIP_UNTIL = _EMBED_BREAKER_STATE["ollama_trip_until"]
+_GEMINI_EMBED_TRIP_UNTIL = _EMBED_BREAKER_STATE["gemini_trip_until"]
 _QDRANT_ENSURED_LOCK = threading.Lock()
 _QDRANT_ENSURED_COLLECTIONS: set[tuple[str, str]] = set()
 
 
+def _get_ollama_embed_trip_until() -> float:
+    return float(_EMBED_BREAKER_STATE["ollama_trip_until"])
+
+
+def _set_ollama_embed_trip_until(val: float) -> None:
+    global _OLLAMA_EMBED_TRIP_UNTIL
+    _EMBED_BREAKER_STATE["ollama_trip_until"] = float(val)
+    _OLLAMA_EMBED_TRIP_UNTIL = float(val)
+
+
+def _get_gemini_embed_trip_until() -> float:
+    return float(_EMBED_BREAKER_STATE["gemini_trip_until"])
+
+
+def _set_gemini_embed_trip_until(val: float) -> None:
+    global _GEMINI_EMBED_TRIP_UNTIL
+    _EMBED_BREAKER_STATE["gemini_trip_until"] = float(val)
+    _GEMINI_EMBED_TRIP_UNTIL = float(val)
+
+
 def reset_embed_circuit_breaker() -> None:
     """Reset the Ollama and Gemini embedding circuit breakers (used by unit tests)."""
-    global _OLLAMA_EMBED_TRIP_UNTIL, _GEMINI_EMBED_TRIP_UNTIL
     with _CIRCUIT_LOCK:
-        _OLLAMA_EMBED_TRIP_UNTIL = 0.0
-        _GEMINI_EMBED_TRIP_UNTIL = 0.0
+        _set_ollama_embed_trip_until(0.0)
+        _set_gemini_embed_trip_until(0.0)
 
 
 def reset_qdrant_collection_cache() -> None:
@@ -198,9 +223,8 @@ def embed_768(text: str) -> tuple[list, str]:
     """Local Ollama nomic-embed-text (768-D) for zero-egress client_<slug>_nomic_768d vaults.
     No hashed fallback: on failure/timeout returns ([], reason) so caller stages for retry.
     """
-    global _OLLAMA_EMBED_TRIP_UNTIL
     with _CIRCUIT_LOCK:
-        if time.monotonic() < _OLLAMA_EMBED_TRIP_UNTIL:
+        if time.monotonic() < _get_ollama_embed_trip_until():
             return [], "ollama_circuit_open"
 
     base = os.environ.get("OLLAMA_URL", "http://host.docker.internal:11434").rstrip("/")
@@ -222,21 +246,20 @@ def embed_768(text: str) -> tuple[list, str]:
                 return vec, "ollama"
     except Exception as _exc:
         with _CIRCUIT_LOCK:
-            _OLLAMA_EMBED_TRIP_UNTIL = time.monotonic() + cooldown
+            _set_ollama_embed_trip_until(time.monotonic() + cooldown)
         print(f"[flightdeck-integrations] ollama embed tripped circuit breaker ({cooldown:.0f}s): {_exc}", flush=True)
     return [], "ollama_unavailable"
 
 
 def embed_ollama_batch(texts: List[str]) -> List[Tuple[list, str]]:
     """Batch-embed texts with local Ollama /api/embed, falling back to /api/embeddings on older servers."""
-    global _OLLAMA_EMBED_TRIP_UNTIL
     if not texts:
         return []
     if embed_768 is not _ORIG_EMBED_768:
         return [embed_768(t) for t in texts]
 
     with _CIRCUIT_LOCK:
-        if time.monotonic() < _OLLAMA_EMBED_TRIP_UNTIL:
+        if time.monotonic() < _get_ollama_embed_trip_until():
             return [([], "ollama_circuit_open") for _ in texts]
 
     base = os.environ.get("OLLAMA_URL", "http://host.docker.internal:11434").rstrip("/")
@@ -265,24 +288,23 @@ def embed_ollama_batch(texts: List[str]) -> List[Tuple[list, str]]:
         if http_err.code in (404, 405):
             return [embed_768(t) for t in texts]
         with _CIRCUIT_LOCK:
-            _OLLAMA_EMBED_TRIP_UNTIL = time.monotonic() + cooldown
+            _set_ollama_embed_trip_until(time.monotonic() + cooldown)
         print(f"[flightdeck-integrations] ollama batch embed tripped circuit breaker ({cooldown:.0f}s): {http_err}", flush=True)
         return [([], "ollama_unavailable") for _ in texts]
     except Exception as _exc:
         with _CIRCUIT_LOCK:
-            _OLLAMA_EMBED_TRIP_UNTIL = time.monotonic() + cooldown
+            _set_ollama_embed_trip_until(time.monotonic() + cooldown)
         print(f"[flightdeck-integrations] ollama batch embed tripped circuit breaker ({cooldown:.0f}s): {_exc}", flush=True)
         return [([], "ollama_unavailable") for _ in texts]
 
 
 def embed_gemini_768(text: str) -> tuple[list, str]:
     """Embed text using models/gemini-embedding-001 (768-D) for shared collections."""
-    global _GEMINI_EMBED_TRIP_UNTIL
     api_key = (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or "").strip()
     if not api_key:
         return [], "gemini_key_unset"
     with _CIRCUIT_LOCK:
-        if time.monotonic() < _GEMINI_EMBED_TRIP_UNTIL:
+        if time.monotonic() < _get_gemini_embed_trip_until():
             return [], "gemini_circuit_open"
     timeout = float(os.environ.get("GEMINI_EMBED_TIMEOUT", "6.0"))
     cooldown = float(os.environ.get("GEMINI_CIRCUIT_COOLDOWN", "15.0"))
@@ -304,14 +326,13 @@ def embed_gemini_768(text: str) -> tuple[list, str]:
                 return vec, SHARED_REQUIRED_EMBED_MODEL
     except Exception as _exc:
         with _CIRCUIT_LOCK:
-            _GEMINI_EMBED_TRIP_UNTIL = time.monotonic() + cooldown
+            _set_gemini_embed_trip_until(time.monotonic() + cooldown)
         print(f"[flightdeck-integrations] gemini embed tripped circuit breaker ({cooldown:.0f}s): {_exc}", flush=True)
     return [], "gemini_error"
 
 
 def embed_gemini_batch(texts: List[str]) -> List[Tuple[list, str]]:
     """Batch-embed texts using models/gemini-embedding-001 :batchEmbedContents (768-D)."""
-    global _GEMINI_EMBED_TRIP_UNTIL
     if not texts:
         return []
     if embed_gemini_768 is not _ORIG_EMBED_GEMINI_768:
@@ -321,7 +342,7 @@ def embed_gemini_batch(texts: List[str]) -> List[Tuple[list, str]]:
     if not api_key:
         return [([], "gemini_key_unset") for _ in texts]
     with _CIRCUIT_LOCK:
-        if time.monotonic() < _GEMINI_EMBED_TRIP_UNTIL:
+        if time.monotonic() < _get_gemini_embed_trip_until():
             return [([], "gemini_circuit_open") for _ in texts]
 
     timeout = float(os.environ.get("GEMINI_EMBED_TIMEOUT", "6.0"))
@@ -331,7 +352,7 @@ def embed_gemini_batch(texts: List[str]) -> List[Tuple[list, str]]:
     for start in range(0, len(texts), batch_size):
         batch = texts[start : start + batch_size]
         with _CIRCUIT_LOCK:
-            if time.monotonic() < _GEMINI_EMBED_TRIP_UNTIL:
+            if time.monotonic() < _get_gemini_embed_trip_until():
                 results.extend([([], "gemini_circuit_open") for _ in batch])
                 continue
         payload = {
@@ -362,7 +383,7 @@ def embed_gemini_batch(texts: List[str]) -> List[Tuple[list, str]]:
                     results.append(([], "gemini_error"))
         except Exception as _exc:
             with _CIRCUIT_LOCK:
-                _GEMINI_EMBED_TRIP_UNTIL = time.monotonic() + cooldown
+                _set_gemini_embed_trip_until(time.monotonic() + cooldown)
             print(f"[flightdeck-integrations] gemini batch embed tripped circuit breaker ({cooldown:.0f}s): {_exc}", flush=True)
             results.extend([([], "gemini_error") for _ in batch])
     return results
@@ -445,25 +466,66 @@ def _qdrant_put(url: str, api_key: str, collection: str, points: list) -> Dict[s
         raise
 
 
-def push_two_tier(manifest: Dict[str, Any], docs: list, state: Dict[str, Any]) -> Dict[str, Any]:
+def _shared_qdrant_block_reason(
+    manifest: Dict[str, Any] | None,
+    state: Dict[str, Any] | None = None,
+) -> str | None:
+    """Return block mode ('blocked_client_isolated' or 'blocked_unknown_entity') if blocked, else None."""
+    m = manifest if isinstance(manifest, dict) else {}
+    s = state if isinstance(state, dict) else {}
+    unknown_entity = False
+
+    for source in (m, s):
+        indexing = source.get("qdrant_768d_indexing")
+        if indexing is False or (isinstance(indexing, str) and indexing.strip().lower() == "false"):
+            return "blocked_client_isolated"
+        if source.get("isolated") is True:
+            return "blocked_client_isolated"
+        if str(source.get("classification") or "").strip().upper() == "CLIENT-ISOLATED":
+            return "blocked_client_isolated"
+        if str(source.get("qdrant_firewall") or "").strip().upper() in {"BLOCKED", "ISOLATED"}:
+            return "blocked_client_isolated"
+        raw_entity = source.get("entity")
+        if raw_entity is not None and str(raw_entity).strip():
+            try:
+                if branding.resolve_entity_key(str(raw_entity)) == "it_whitelabel":
+                    return "blocked_client_isolated"
+            except ValueError:
+                unknown_entity = True
+
+    if unknown_entity:
+        return "blocked_unknown_entity"
+    return None
+
+
+def _is_shared_qdrant_blocked(
+    manifest: Dict[str, Any] | None,
+    state: Dict[str, Any] | None = None,
+) -> bool:
+    """Fail-closed Qdrant isolation guard shared by push_two_tier, push_qdrant_768d, and Stage 04."""
+    return _shared_qdrant_block_reason(manifest, state) is not None
+
+
+def push_two_tier(
+    manifest: Dict[str, Any],
+    docs: list,
+    state: Dict[str, Any] | None = None,
+) -> Dict[str, Any]:
     """
     One embedding model per collection:
-      - Hard isolation: when isolated=True (in manifest or state), classification is
-        CLIENT-ISOLATED, or qdrant_firewall is BLOCKED, short-circuit immediately with
-        zero Gemini API calls and zero Qdrant upserts.
+      - Hard isolation: when _is_shared_qdrant_blocked(manifest, state) triggers
+        (isolated=True, qdrant_768d_indexing=False, classification=CLIENT-ISOLATED,
+        qdrant_firewall in {BLOCKED, ISOLATED}, or entity resolves to it_whitelabel),
+        short-circuit immediately with zero Gemini API calls and zero Qdrant upserts.
       - Tier 1 (private zero-egress NDA vault): full text -> client_<slug>_nomic_768d (local Ollama nomic-embed-text).
         If Ollama fails, chunk is queued in vault_nomic_pending.json (never dummy hashed vectors).
-      - Tier 2 (internal KB): white-labeled text -> flightdeck_<entity>_768d (models/gemini-embedding-001 ONLY).
+      - Tier 2 (internal KB): ONLY when qdrant_firewall == ALLOWED; white-labeled text -> flightdeck_<entity>_768d (models/gemini-embedding-001 ONLY).
       - Shared Mirror: drive_knowledge_768d ONLY when ALLOWED and not it_whitelabel (models/gemini-embedding-001 ONLY).
         If Gemini fails/unset, sanitized chunks stage in shared_gemini_pending.json for retry.
     """
-    is_isolated = bool(
-        manifest.get("isolated") is True
-        or (isinstance(state, dict) and state.get("isolated") is True)
-        or str(manifest.get("classification") or "").strip().upper() == "CLIENT-ISOLATED"
-        or str(manifest.get("qdrant_firewall") or "").strip().upper() == "BLOCKED"
-    )
-    if is_isolated:
+    state_dict = state if isinstance(state, dict) else {}
+    block_mode = _shared_qdrant_block_reason(manifest, state_dict)
+    if block_mode == "blocked_client_isolated":
         return {
             "mode": "blocked_client_isolated",
             "status": "BLOCKED",
@@ -480,7 +542,7 @@ def push_two_tier(manifest: Dict[str, Any], docs: list, state: Dict[str, Any]) -
         }
 
     slug = re.sub(r"[^a-z0-9]+", "_", str(manifest.get("matter_slug") or manifest.get("slug") or "matter").lower()).strip("_") or "matter"
-    raw_entity = str(manifest.get("entity") or state.get("entity") or "").strip()
+    raw_entity = str(manifest.get("entity") or state_dict.get("entity") or "").strip()
     try:
         entity = branding.resolve_entity_key(raw_entity)
     except ValueError as exc:
@@ -498,14 +560,32 @@ def push_two_tier(manifest: Dict[str, Any], docs: list, state: Dict[str, Any]) -
             "pending_shared_chunks": 0,
             "embed_sources": [],
         }
-    allow_shared_mirror = manifest.get("qdrant_firewall") == "ALLOWED" and entity != "it_whitelabel"
+    if block_mode == "blocked_unknown_entity":
+        return {
+            "mode": "blocked_unknown_entity",
+            "status": "BLOCKED",
+            "reason": "Fail-closed entity resolution rejected unrecognized entity in manifest/state.",
+            "vault_collection": None,
+            "kb_collection": None,
+            "shared_collection": None,
+            "vault_chunks": 0,
+            "kb_chunks": 0,
+            "shared_chunks": 0,
+            "pending_vault_chunks": 0,
+            "pending_shared_chunks": 0,
+            "embed_sources": [],
+        }
+    allow_tier2 = str(manifest.get("qdrant_firewall") or "").strip().upper() == "ALLOWED"
+    allow_shared_mirror = allow_tier2 and entity != "it_whitelabel"
 
+    raw_denylist = manifest.get("client_denylist")
+    denylist = raw_denylist if isinstance(raw_denylist, list) else []
     client_terms = [
         manifest.get("client_name", ""),
         manifest.get("matter_slug", ""),
         manifest.get("matter_id", ""),
-        *(manifest.get("client_denylist") or []),
-        state.get("nickname", ""),
+        *denylist,
+        state_dict.get("nickname", ""),
     ]
     vault_col = f"client_{slug}_nomic_768d"
     kb_col = f"flightdeck_{entity}_768d"
@@ -529,17 +609,21 @@ def push_two_tier(manifest: Dict[str, Any], docs: list, state: Dict[str, Any]) -
         else:
             raw_text, doc_id = str(doc), f"{slug}_{idx}"
         for c_idx, ch in enumerate(chunk_text(str(raw_text))):
-            clean = white_label(ch, extra_terms=client_terms)
+            clean = white_label(ch, extra_terms=client_terms) if allow_tier2 else ""
             chunk_records.append((str(doc_id), c_idx, ch, clean))
 
     if chunk_records:
         raw_chunks = [rec[2] for rec in chunk_records]
-        clean_chunks = [rec[3] for rec in chunk_records]
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            fut_ollama = pool.submit(embed_ollama_batch, raw_chunks)
-            fut_gemini = pool.submit(embed_gemini_batch, clean_chunks)
-            ollama_results = fut_ollama.result()
-            gemini_results = fut_gemini.result()
+        if allow_tier2:
+            clean_chunks = [rec[3] for rec in chunk_records]
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                fut_ollama = pool.submit(embed_ollama_batch, raw_chunks)
+                fut_gemini = pool.submit(embed_gemini_batch, clean_chunks)
+                ollama_results = fut_ollama.result()
+                gemini_results = fut_gemini.result()
+        else:
+            ollama_results = embed_ollama_batch(raw_chunks)
+            gemini_results = [([], "")] * len(chunk_records)
 
         for (doc_id, c_idx, ch, clean), (vector, src), (shared_vec, shared_src) in zip(
             chunk_records, ollama_results, gemini_results
@@ -572,36 +656,37 @@ def push_two_tier(manifest: Dict[str, Any], docs: list, state: Dict[str, Any]) -
                     "text": ch,
                 })
 
-            # Tier 2 & Shared: white-labeled text embedded strictly with models/gemini-embedding-001
-            embed_srcs.add(shared_src)
-            if shared_src == SHARED_REQUIRED_EMBED_MODEL and len(shared_vec) == 768:
-                kb_id = str(uuid.UUID(hashlib.md5(f"{kb_col}:{doc_id}:{c_idx}:{clean}".encode()).hexdigest()))
-                kb_payload = {
-                    "tier": "internal_sanitized",
-                    "entity": entity,
-                    "doc_id": doc_id,
-                    "embedding_model": SHARED_REQUIRED_EMBED_MODEL,
-                    "dimensions": 768,
-                    "text": clean,
-                }
-                kb_pts.append({"id": kb_id, "vector": shared_vec, "payload": kb_payload})
-                if allow_shared_mirror:
-                    shared_pts.append({
-                        "id": str(uuid.UUID(hashlib.md5(f"{shared_col}:{doc_id}:{c_idx}:{clean}".encode()).hexdigest())),
-                        "vector": shared_vec,
-                        "payload": {**kb_payload, "source_scope": "two_tier_kb"},
+            # Tier 2 & Shared: ONLY when qdrant_firewall == "ALLOWED"
+            if allow_tier2:
+                embed_srcs.add(shared_src)
+                if shared_src == SHARED_REQUIRED_EMBED_MODEL and len(shared_vec) == 768:
+                    kb_id = str(uuid.UUID(hashlib.md5(f"{kb_col}:{doc_id}:{c_idx}:{clean}".encode()).hexdigest()))
+                    kb_payload = {
+                        "tier": "internal_sanitized",
+                        "entity": entity,
+                        "doc_id": doc_id,
+                        "embedding_model": SHARED_REQUIRED_EMBED_MODEL,
+                        "dimensions": 768,
+                        "text": clean,
+                    }
+                    kb_pts.append({"id": kb_id, "vector": shared_vec, "payload": kb_payload})
+                    if allow_shared_mirror:
+                        shared_pts.append({
+                            "id": str(uuid.UUID(hashlib.md5(f"{shared_col}:{doc_id}:{c_idx}:{clean}".encode()).hexdigest())),
+                            "vector": shared_vec,
+                            "payload": {**kb_payload, "source_scope": "two_tier_kb"},
+                        })
+                else:
+                    pending_shared.append({
+                        "entity": entity,
+                        "doc_id": doc_id,
+                        "chunk_index": c_idx,
+                        "mirror_shared": allow_shared_mirror,
+                        "required_model": SHARED_REQUIRED_EMBED_MODEL,
+                        "reason": shared_src,
+                        "text": clean,
                     })
-            else:
-                pending_shared.append({
-                    "entity": entity,
-                    "doc_id": doc_id,
-                    "chunk_index": c_idx,
-                    "mirror_shared": allow_shared_mirror,
-                    "required_model": SHARED_REQUIRED_EMBED_MODEL,
-                    "reason": shared_src,
-                    "text": clean,
-                })
-                shared_guard_note = f"staged_requires_{SHARED_REQUIRED_EMBED_MODEL} ({shared_src})"
+                    shared_guard_note = f"staged_requires_{SHARED_REQUIRED_EMBED_MODEL} ({shared_src})"
 
     stage_root = os.path.join(os.environ.get("FLIGHTDECK_DATA_DIR", "/app/data"), "qdrant_stage")
     stage_dir = os.path.join(stage_root, slug)
@@ -610,7 +695,7 @@ def push_two_tier(manifest: Dict[str, Any], docs: list, state: Dict[str, Any]) -
         json.dump(
             {
                 "vault_collection": vault_col,
-                "kb_collection": kb_col,
+                "kb_collection": kb_col if allow_tier2 else None,
                 "vault_count": len(vault_pts),
                 "kb_count": len(kb_pts),
                 "shared_count": len(shared_pts),
@@ -629,7 +714,7 @@ def push_two_tier(manifest: Dict[str, Any], docs: list, state: Dict[str, Any]) -
     result: Dict[str, Any] = {
         "mode": "local_staged",
         "vault_collection": vault_col,
-        "kb_collection": kb_col,
+        "kb_collection": kb_col if allow_tier2 else None,
         "shared_collection": shared_col if shared_pts else None,
         "vault_chunks": len(vault_pts),
         "kb_chunks": len(kb_pts),
@@ -650,11 +735,12 @@ def push_two_tier(manifest: Dict[str, Any], docs: list, state: Dict[str, Any]) -
         return result
 
     try:
-        upsert_targets = [
-            (col, pts)
-            for col, pts in ((vault_col, vault_pts), (kb_col, kb_pts), (shared_col, shared_pts))
-            if pts
-        ]
+        candidate_targets: List[Tuple[str, List[Dict[str, Any]]]] = [(vault_col, vault_pts)]
+        if allow_tier2:
+            candidate_targets.append((kb_col, kb_pts))
+        if allow_shared_mirror:
+            candidate_targets.append((shared_col, shared_pts))
+        upsert_targets = [(col, pts) for col, pts in candidate_targets if pts]
         if len(upsert_targets) > 1:
             with ThreadPoolExecutor(max_workers=len(upsert_targets)) as pool:
                 futs = [pool.submit(_qdrant_put, url, key, col, pts) for col, pts in upsert_targets]
@@ -663,7 +749,7 @@ def push_two_tier(manifest: Dict[str, Any], docs: list, state: Dict[str, Any]) -
         elif len(upsert_targets) == 1:
             col, pts = upsert_targets[0]
             _qdrant_put(url, key, col, pts)
-        state["two_tier_last_slug"] = slug
+        state_dict["two_tier_last_slug"] = slug
         result["mode"] = "qdrant_pushed"
         _purge = os.environ.get("QDRANT_PURGE_STAGED_ON_PUSH", "1").strip().lower() not in {"0", "false", "no"}
         _ttl = float(os.environ.get("QDRANT_STAGE_TTL_HOURS", "24"))
@@ -676,9 +762,15 @@ def push_two_tier(manifest: Dict[str, Any], docs: list, state: Dict[str, Any]) -
     return result
 
 
-def push_qdrant_768d(manifest: Dict[str, Any]) -> Dict[str, Any]:
-    # Hard [CLIENT-ISOLATED] firewall -- never touch Qdrant when isolated
-    if manifest.get("qdrant_firewall") != "ALLOWED":
+def push_qdrant_768d(
+    manifest: Dict[str, Any],
+    state: Dict[str, Any] | None = None,
+) -> Dict[str, Any]:
+    # Hard fail-closed Qdrant isolation firewall -- never touch Qdrant when blocked
+    if (
+        _is_shared_qdrant_blocked(manifest, state)
+        or str((manifest or {}).get("qdrant_firewall") or "").strip().upper() != "ALLOWED"
+    ):
         return {"status": "BLOCKED", "indexed": 0, "reason": "[CLIENT-ISOLATED] active"}
 
     qdrant_url = os.environ.get("QDRANT_URL", "").strip().rstrip("/")
