@@ -2,7 +2,7 @@
   "name": "SpatialOps, LLC — Flight Deck",
   "short_name": "Flight Deck",
   "description": "SpatialOps, LLC 6-Stage Pipeline Command & Recursive Self-Improvement Deck",
-  "start_url": "/spatialops_flight_deck/code.html",
+  "start_url": "/",
   "display": "standalone",
   "background_color": "#0B0A10",
   "theme_color": "#0B0A10",

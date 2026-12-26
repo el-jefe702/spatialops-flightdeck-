@@ -79,6 +79,61 @@ def _require_qdrant_api_key(api_key: str) -> str:
     return cleaned
 
 
+TENANT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+INTERNAL_TENANT_IDS = frozenset({
+    "spatialops",
+    "spatialops-llc",
+    "spatialops_llc",
+    "slcreations",
+    "slcreations-llc",
+    "slcreations_llc",
+    "defiant-fungi",
+    "defiant_fungi",
+    "defiantfungi",
+    "internal",
+})
+TENANT_ALLOWED_N8N_WORKFLOWS = frozenset({
+    "wf-00-intake",
+    "wf-00b-fieldit-wo",
+    "wf-01-lock-gate",
+    "wf-02c-docs",
+    "wf-03-quote",
+    "wf-04-catalog",
+    "wf-05-audit",
+    "flightdeck-doc-autodraft",
+    "spatialops-flightdeck-intake",
+})
+STATIC_N8N_CREDENTIAL_ID = "gXO4TxzGWO2SBo5R"
+
+
+def validate_tenant_id(tenant_id: Any) -> str:
+    """Validate and normalize tenant_id to safe [A-Za-z0-9_-]{1,64} characters."""
+    cleaned = str(tenant_id or "").strip()
+    if not cleaned or not TENANT_ID_RE.fullmatch(cleaned):
+        raise ValueError("tenant_id is required and must match ^[A-Za-z0-9_-]{1,64}$")
+    return cleaned
+
+
+def _is_fieldit_token(value: Any) -> bool:
+    norm = re.sub(r"[^a-z0-9]+", "", str(value or "").strip().lower())
+    return norm in {"fieldit", "fielditwhitelabel", "itwhitelabel", "itfieldservices"}
+
+
+def is_external_tenant(
+    tenant_id: Any = "",
+    entity: Any = "",
+    avenue: Any = "",
+    brand: Any = "",
+) -> bool:
+    """Return True when the workload belongs to FieldIT or a non-allowlisted external tenant."""
+    if _is_fieldit_token(entity) or _is_fieldit_token(avenue) or _is_fieldit_token(brand):
+        return True
+    cleaned = str(tenant_id or "").strip().lower()
+    if cleaned and cleaned not in INTERNAL_TENANT_IDS:
+        return True
+    return False
+
+
 def _n8n_webhook_allowed_hosts() -> List[str]:
     configured = [
         h.strip()
@@ -90,8 +145,13 @@ def _n8n_webhook_allowed_hosts() -> List[str]:
     return list(colab_cad_client.DEFAULT_N8N_ALLOWED_HOSTS)
 
 
-def _post_n8n_webhook(payload: Dict[str, Any]) -> Dict[str, Any]:
-    url = os.environ.get("N8N_PUSH_WEBHOOK_URL", "").strip()
+def _post_n8n_webhook(
+    payload: Dict[str, Any],
+    *,
+    target_url: str | None = None,
+    extra_headers: Dict[str, str] | None = None,
+) -> Dict[str, Any]:
+    url = str(target_url if target_url is not None else os.environ.get("N8N_PUSH_WEBHOOK_URL", "")).strip()
     if not url:
         return {}
     try:
@@ -120,14 +180,21 @@ def _post_n8n_webhook(payload: Dict[str, Any]) -> Dict[str, Any]:
             "n8n_error": "N8N_WEBHOOK_TOKEN or FLIGHTDECK_API_TOKEN is required for outbound n8n webhook requests",
         }
 
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Content-Type": "application/json",
+        "User-Agent": "SpatialOpsFlightDeck/1.2",
+        "X-FlightDeck-Proxy": "authenticated-api",
+    }
+    if extra_headers:
+        for k, v in extra_headers.items():
+            if k.lower() != "authorization":
+                headers[k] = str(v)
+
     req = urllib.request.Request(
         validated_url,
         data=json.dumps(payload).encode("utf-8"),
-        headers={
-            "Authorization": f"Bearer {token}",
-            "Content-Type": "application/json",
-            "User-Agent": "SpatialOpsFlightDeck/1.2",
-        },
+        headers=headers,
         method="POST",
     )
     try:
@@ -140,10 +207,70 @@ def _post_n8n_webhook(payload: Dict[str, Any]) -> Dict[str, Any]:
         }
 
 
+def dispatch_tenant_n8n_workflow(
+    workflow_slug: str,
+    tenant_id: str,
+    payload: Dict[str, Any],
+    *,
+    entity: str = "",
+    avenue: str = "",
+) -> Dict[str, Any]:
+    """API-mediated n8n ingress: validates tenant_id, enforces CLIENT-ISOLATED for external tenants,
+    and dispatches through FlightDeck's server-side n8n webhook allowlist without exposing static
+    n8n credentials to external callers.
+    """
+    validated_tenant = validate_tenant_id(tenant_id)
+    slug = str(workflow_slug or "").strip().lower().lstrip("/")
+    if slug not in TENANT_ALLOWED_N8N_WORKFLOWS:
+        raise ValueError(f"Unsupported n8n workflow slug: {workflow_slug!r}")
+
+    body = dict(payload) if isinstance(payload, dict) else {}
+    resolved_entity = str(entity or body.get("entity") or "").strip()
+    resolved_avenue = str(avenue or body.get("avenue") or "").strip()
+    resolved_brand = str(body.get("brand") or "").strip()
+    external = is_external_tenant(
+        validated_tenant,
+        entity=resolved_entity,
+        avenue=resolved_avenue,
+        brand=resolved_brand,
+    )
+
+    body["tenant_id"] = validated_tenant
+    body["is_external_tenant"] = external
+    body["internal_connectors_allowed"] = not external
+    if external:
+        body["isolation"] = "CLIENT-ISOLATED"
+        body["classification"] = "CLIENT-ISOLATED"
+        body["isolated"] = True
+        body["client_isolated"] = True
+        body["is_client_isolated"] = True
+        body["qdrant_768d_indexing"] = False
+        body["allow_qdrant_768d"] = False
+        body["qdrant_allowed"] = False
+        body["create_gmail_draft"] = False
+
+    base_url = (os.environ.get("N8N_BASE_URL") or "https://n8n.defiantfungi.com").strip().rstrip("/")
+    target_url = f"{base_url}/webhook/{slug}"
+    return _post_n8n_webhook(
+        body,
+        target_url=target_url,
+        extra_headers={
+            "X-Tenant-Id": validated_tenant,
+            "X-Tenant-Scope": "external" if external else "internal",
+        },
+    )
+
+
 def create_gmail_draft(draft_payload: Dict[str, Any], pdf_path: str, isolated: bool = False) -> Dict[str, Any]:
     payload = draft_payload if isinstance(draft_payload, dict) else {}
     classification = str(payload.get("classification") or "").strip().upper()
-    if isolated or bool(payload.get("isolated")) or classification == "CLIENT-ISOLATED":
+    external = bool(payload.get("is_external_tenant")) or is_external_tenant(
+        payload.get("tenant_id"),
+        entity=payload.get("entity"),
+        avenue=payload.get("avenue"),
+        brand=payload.get("brand"),
+    )
+    if isolated or external or bool(payload.get("isolated")) or classification == "CLIENT-ISOLATED":
         return {
             "mode": "blocked_client_isolated",
             "status": "BLOCKED",
@@ -195,8 +322,15 @@ def sync_drive_catalog(manifest: Dict[str, Any], manifest_path: str, isolated: b
     m = manifest if isinstance(manifest, dict) else {}
     classification = str(m.get("classification") or "").strip().upper()
     qdrant_firewall = str(m.get("qdrant_firewall") or "").strip().upper()
+    external = bool(m.get("is_external_tenant")) or is_external_tenant(
+        m.get("tenant_id"),
+        entity=m.get("entity"),
+        avenue=m.get("avenue"),
+        brand=m.get("brand"),
+    )
     if (
         isolated
+        or external
         or bool(m.get("isolated"))
         or classification == "CLIENT-ISOLATED"
         or qdrant_firewall in {"BLOCKED", "ISOLATED"}

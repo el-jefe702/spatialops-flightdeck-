@@ -1,0 +1,409 @@
+{
+  "id": "cPxWZBdZHekJDIgL",
+  "name": "Tier3 - Redis Concurrency Lock",
+  "active": true,
+  "settings": {
+    "binaryMode": "separate",
+    "executionOrder": "v1",
+    "availableInMCP": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "executionTimeout": 660,
+    "timeSavedMode": "fixed",
+    "errorWorkflow": "51wm6aCPgbnUSRSC"
+  },
+  "nodes": [
+    {
+      "name": "Execute Workflow Trigger",
+      "id": "trigger-sub",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1,
+      "position": [
+        160,
+        300
+      ],
+      "parameters": {}
+    },
+    {
+      "position": [
+        360,
+        300
+      ],
+      "id": "init-lock",
+      "name": "Init Lock State",
+      "typeVersion": 2,
+      "type": "n8n-nodes-base.code",
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const TENANT_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;\n\nreturn $input.all().map((item, index) => {\n  const input = item?.json ?? {};\n  const rawTenant =\n    input.tenant_id ??\n    input.tenantId ??\n    input.payload?.tenant_id ??\n    input.payload?.tenantId ??\n    '';\n  const tenantId = String(rawTenant).trim();\n  if (!TENANT_ID_RE.test(tenantId)) {\n    throw new Error(`Invalid or missing tenant_id for Tier3 Redis lock: must match ^[A-Za-z0-9_-]{1,64}$ (got ${JSON.stringify(tenantId)})`);\n  }\n  const now = Date.now();\n  const requestedWait = Number(input.max_wait_sec);\n  const maxWaitSec = Number.isFinite(requestedWait) && requestedWait > 0 ? Math.min(requestedWait, 230) : 200;\n  const lockKey = `tier3:lock:${tenantId}`;\n  const token = `${tenantId}:${input.job_id || $execution.id}:${now}`;\n  return {\n    json: {\n      ...input,\n      tenant_id: tenantId,\n      lock_key: lockKey,\n      lock_token: token,\n      lock_ttl: 240,\n      max_wait_sec: maxWaitSec,\n      attempt: 0,\n      deadline_ms: now + (maxWaitSec * 1000)\n    },\n    pairedItem: { item: index }\n  };\n});"
+      }
+    },
+    {
+      "typeVersion": 1,
+      "position": [
+        580,
+        300
+      ],
+      "type": "n8n-nodes-base.redis",
+      "id": "redis-acquire",
+      "parameters": {
+        "ttl": 240,
+        "expire": true,
+        "value": "={{ $('Init Lock State').item.json.lock_token }}",
+        "operation": "set",
+        "options": {
+          "nx": true
+        },
+        "keyType": "string",
+        "key": "={{ $('Init Lock State').item.json.lock_key }}"
+      },
+      "continueOnFail": true,
+      "name": "Redis Acquire Lock (SET NX EX)"
+    },
+    {
+      "type": "n8n-nodes-base.redis",
+      "position": [
+        800,
+        300
+      ],
+      "typeVersion": 1,
+      "name": "Verify Lock Ownership",
+      "id": "redis-verify",
+      "parameters": {
+        "keyType": "string",
+        "operation": "get",
+        "propertyName": "lock_holder",
+        "options": {},
+        "key": "={{ $('Init Lock State').item.json.lock_key }}"
+      }
+    },
+    {
+      "typeVersion": 1,
+      "id": "if-acquired",
+      "position": [
+        1020,
+        300
+      ],
+      "name": "Lock Acquired?",
+      "type": "n8n-nodes-base.if",
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "operation": "equal",
+              "value2": "={{ $('Init Lock State').item.json.lock_token }}",
+              "value1": "={{ $json.lock_holder }}"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "number": [
+            {
+              "operation": "smaller",
+              "value1": "={{ Date.now() }}",
+              "value2": "={{ $('Init Lock State').item.json.deadline_ms }}"
+            }
+          ]
+        }
+      },
+      "id": "if-retry",
+      "position": [
+        1020,
+        520
+      ],
+      "name": "Within 60s Retry Budget?",
+      "typeVersion": 1,
+      "type": "n8n-nodes-base.if"
+    },
+    {
+      "parameters": {
+        "amount": 2,
+        "unit": "seconds"
+      },
+      "id": "wait-backoff",
+      "webhookId": "e3c9770a-239b-45a7-b85a-4990db31ec44",
+      "typeVersion": 1.1,
+      "position": [
+        800,
+        520
+      ],
+      "name": "Wait 2s Backoff",
+      "type": "n8n-nodes-base.wait"
+    },
+    {
+      "typeVersion": 1,
+      "name": "Fail - Lock Timeout",
+      "id": "lock-timeout",
+      "type": "n8n-nodes-base.stopAndError",
+      "parameters": {
+        "errorMessage": "={{ 'Timed out waiting for ' + ($('Init Lock State').item.json.lock_key || 'tier3:lock:<tenant_id>') + ' after ' + ($('Init Lock State').item.json.max_wait_sec || 200) + ' seconds.' }}"
+      },
+      "position": [
+        1260,
+        580
+      ]
+    },
+    {
+      "typeVersion": 4.2,
+      "parameters": {
+        "jsonBody": "={{ JSON.stringify($('Execute Workflow Trigger').item.json.payload || {}) }}",
+        "specifyBody": "json",
+        "method": "={{ $('Execute Workflow Trigger').item.json.method || 'POST' }}",
+        "url": "={{ $('Execute Workflow Trigger').item.json.target_url }}",
+        "sendBody": true,
+        "options": {
+          "timeout": 180000
+        }
+      },
+      "position": [
+        1260,
+        260
+      ],
+      "type": "n8n-nodes-base.httpRequest",
+      "waitBetweenTries": 2000,
+      "id": "http-tier3",
+      "retryOnFail": true,
+      "continueOnFail": true,
+      "maxTries": 2,
+      "name": "Call Tier 3 Worker"
+    },
+    {
+      "typeVersion": 1,
+      "type": "n8n-nodes-base.redis",
+      "position": [
+        1500,
+        260
+      ],
+      "parameters": {
+        "operation": "delete",
+        "key": "={{ $('Init Lock State').item.json.lock_key }}"
+      },
+      "name": "Redis Release Lock (Guaranteed)",
+      "id": "redis-release"
+    },
+    {
+      "typeVersion": 2,
+      "parameters": {
+        "jsCode": "return $input.all().map((entry, index) => {\n  const item = entry?.json ?? {};\n  const errObj = item.error || null;\n  const hasError = Boolean(errObj) || (typeof item.statusCode === 'number' && item.statusCode >= 400);\n  const errMsg = typeof errObj === 'string'\n    ? errObj\n    : (errObj?.message || errObj?.description || item.message || (hasError ? `Tier 3 worker failed (HTTP ${item.statusCode || 500})` : null));\n  const errStatus = errObj?.httpCode || errObj?.statusCode || item.statusCode || (hasError ? 500 : 200);\n  return {\n    json: {\n      worker_ok: !hasError,\n      worker_error: errMsg,\n      worker_status: errStatus,\n      worker_response: item\n    },\n    pairedItem: { item: index }\n  };\n});",
+        "mode": "runOnceForAllItems"
+      },
+      "name": "Capture Worker Outcome",
+      "type": "n8n-nodes-base.code",
+      "id": "0a49534f-122b-4856-868a-326851bd23d0",
+      "position": [
+        1480,
+        260
+      ]
+    },
+    {
+      "position": [
+        1700,
+        260
+      ],
+      "id": "242ba68f-83af-41c2-9dc3-86747460d382",
+      "type": "n8n-nodes-base.redis",
+      "parameters": {
+        "key": "={{ $('Init Lock State').item.json.lock_key }}",
+        "keyType": "string",
+        "options": {},
+        "operation": "get",
+        "propertyName": "lock_holder_before_release"
+      },
+      "name": "Verify Lock Ownership Before Release",
+      "typeVersion": 1
+    },
+    {
+      "id": "9d19f154-71f0-4495-8d96-19d26398c457",
+      "position": [
+        1920,
+        260
+      ],
+      "name": "Still Owns Lock?",
+      "typeVersion": 1,
+      "type": "n8n-nodes-base.if",
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value2": "={{ $('Init Lock State').item.json.lock_token }}",
+              "operation": "equal",
+              "value1": "={{ $json.lock_holder_before_release }}"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return $('Capture Worker Outcome').all().map((entry, index) => {\n  const outcome = entry?.json ?? {};\n  if (!outcome.worker_ok) {\n    const err = new Error(outcome.worker_error || 'Tier 3 worker execution failed');\n    err.httpCode = outcome.worker_status || 500;\n    throw err;\n  }\n  return {\n    json: outcome.worker_response || { ok: true },\n    pairedItem: { item: index }\n  };\n});"
+      },
+      "type": "n8n-nodes-base.code",
+      "id": "d36407be-93b6-4f03-ab10-86c95e8ebd76",
+      "typeVersion": 2,
+      "position": [
+        2360,
+        260
+      ],
+      "name": "Propagate Worker Result"
+    }
+  ],
+  "connections": {
+    "Within 60s Retry Budget?": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Wait 2s Backoff",
+            "type": "main"
+          }
+        ],
+        [
+          {
+            "type": "main",
+            "node": "Fail - Lock Timeout",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify Lock Ownership Before Release": {
+      "main": [
+        [
+          {
+            "node": "Still Owns Lock?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Init Lock State": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "type": "main",
+            "node": "Redis Acquire Lock (SET NX EX)"
+          }
+        ]
+      ]
+    },
+    "Verify Lock Ownership": {
+      "main": [
+        [
+          {
+            "node": "Lock Acquired?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Execute Workflow Trigger": {
+      "main": [
+        [
+          {
+            "type": "main",
+            "index": 0,
+            "node": "Init Lock State"
+          }
+        ]
+      ]
+    },
+    "Call Tier 3 Worker": {
+      "main": [
+        [
+          {
+            "type": "main",
+            "node": "Capture Worker Outcome",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lock Acquired?": {
+      "main": [
+        [
+          {
+            "type": "main",
+            "node": "Call Tier 3 Worker",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "index": 0,
+            "node": "Within 60s Retry Budget?",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Wait 2s Backoff": {
+      "main": [
+        [
+          {
+            "type": "main",
+            "node": "Redis Acquire Lock (SET NX EX)",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Redis Release Lock (Guaranteed)": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Propagate Worker Result",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Still Owns Lock?": {
+      "main": [
+        [
+          {
+            "type": "main",
+            "node": "Redis Release Lock (Guaranteed)",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "type": "main",
+            "index": 0,
+            "node": "Propagate Worker Result"
+          }
+        ]
+      ]
+    },
+    "Redis Acquire Lock (SET NX EX)": {
+      "main": [
+        [
+          {
+            "type": "main",
+            "index": 0,
+            "node": "Verify Lock Ownership"
+          }
+        ]
+      ]
+    },
+    "Capture Worker Outcome": {
+      "main": [
+        [
+          {
+            "node": "Verify Lock Ownership Before Release",
+            "index": 0,
+            "type": "main"
+          }
+        ]
+      ]
+    }
+  }
+}
