@@ -377,7 +377,8 @@ def generate_cad(
     gemini_key = (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip()
     gemini_model = os.getenv("GEMINI_CAD_MODEL", "gemini-2.5-flash").strip()
     fallback_model = os.getenv("OLLAMA_FALLBACK_MODEL", os.getenv("OLLAMA_MODEL", "qwen2.5:3b-instruct")).strip()
-    ollama_timeout = float(os.getenv("OLLAMA_CAD_TIMEOUT", os.getenv("OLLAMA_MAX_TIMEOUT", "8.0")))
+    default_ollama_timeout = ollama_helpers.parse_positive_float_env("OLLAMA_MAX_TIMEOUT", 8.0)
+    ollama_timeout = ollama_helpers.parse_positive_float_env("OLLAMA_CAD_TIMEOUT", default_ollama_timeout)
 
     messages: List[Dict[str, str]] = [
         {"role": "system", "content": system_prompt},
