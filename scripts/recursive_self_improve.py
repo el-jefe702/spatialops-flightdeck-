@@ -294,7 +294,7 @@ def evaluate_fitness() -> Dict[str, Any]:
 
     # 1. Offline Sovereignty (max 20)
     fonts_css = os.path.join(DASHBOARD_DIR, "assets", "fonts", "fonts.css")
-    tw_js = os.path.join(DASHBOARD_DIR, "assets", "vendor", "tailwindcss.js")
+    tw_css = os.path.join(DASHBOARD_DIR, "assets", "vendor", "tailwind.min.css")
     woff2s = glob.glob(os.path.join(DASHBOARD_DIR, "assets", "fonts", "*.woff2"))
     off_pts = 0.0
     if os.path.exists(fonts_css):
@@ -313,7 +313,7 @@ def evaluate_fitness() -> Dict[str, Any]:
                     break
         if valid_magic:
             off_pts += 6.0
-    if os.path.exists(tw_js) and os.path.getsize(tw_js) > 100_000:
+    if os.path.exists(tw_css) and os.path.getsize(tw_css) > 5_000:
         off_pts += 4.0
 
     manifest_hash = hashlib.sha256()
@@ -627,7 +627,7 @@ def mutation_harden_nginx_delivery() -> Tuple[bool, str]:
             "    gzip on;\n"
             "    gzip_vary on;\n"
             "    gzip_min_length 512;\n"
-            "    gzip_types text/plain text/css application/json application/javascript image/svg+xml;\n"
+            "    gzip_types text/plain text/css application/json application/javascript text/javascript image/svg+xml;\n"
         )
         ng = ng.replace("    absolute_redirect off;\n", "    absolute_redirect off;\n\n" + gzip_block, 1)
         modifications.append("gzip compression")

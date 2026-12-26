@@ -5,7 +5,7 @@ Checks:
   1. Container / HTTP health endpoint (/healthz) and root redirect (/)
   2. All 8 FlightDeck HTML pages return 200 OK
   3. Favicon (/favicon.svg & /favicon.ico), shared nav controller (/assets/flightdeck-nav.js),
-     vendored Tailwind (/assets/vendor/tailwindcss.js), and fonts.css + every referenced .woff2 file return 200 OK
+     precompiled Tailwind CSS (/assets/vendor/tailwind.min.css), and fonts.css + every referenced .woff2 file return 200 OK
   4. fonts.css is pure CSS (no embedded <!DOCTYPE html> / HTTP 400 error pages) and declares all 4 required font families:
      Space Grotesk, Inter, JetBrains Mono, and Material Symbols Outlined, with valid WOFF2 magic bytes ('wOF2')
   5. Zero external CDN/font dependencies in HTML and every internal href/src resolves to HTTP 200 OK
@@ -52,7 +52,7 @@ REQUIRED_ASSETS = [
     "/favicon.svg",
     "/favicon.ico",
     "/assets/fonts/fonts.css",
-    "/assets/vendor/tailwindcss.js",
+    "/assets/vendor/tailwind.min.css",
     "/assets/flightdeck-nav.js",
 ]
 
@@ -138,7 +138,7 @@ def main() -> int:
             continue
 
         record("/assets/flightdeck-nav.js" in html or "/assets/flightdeck-core.js" in html, f"{page} loads flightdeck shell JS")
-        record("/assets/vendor/tailwindcss.js" in html, f"{page} loads local tailwindcss.js")
+        record("/assets/vendor/tailwind.min.css" in html, f"{page} loads local tailwind.min.css")
         record("/assets/fonts/fonts.css" in html, f"{page} loads local fonts.css")
 
         ext_hits = re.findall(r"https?://(?:cdn\.tailwindcss\.com|fonts\.googleapis\.com|fonts\.gstatic\.com)[^\s\"'<>]*", html)
