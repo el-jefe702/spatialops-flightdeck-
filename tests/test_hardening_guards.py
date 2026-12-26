@@ -155,9 +155,297 @@ def test_cf_tunnel_auth_guard_protects_api_routes(monkeypatch: pytest.MonkeyPatc
     # Omitting Cf-Ray must NOT bypass auth when REQUIRE_CF_ACCESS_JWT=true
     ok_no_ray, code_no_ray, err_no_ray = flightdeck_app.check_request_auth({}, "/api/events")
     assert (ok_no_ray, code_no_ray, err_no_ray["error"]) == (False, 403, "CF_ACCESS_REQUIRED")
-    # Explicit local/test opt-out allows unauthenticated local requests
+    # Explicit local/test opt-out allows unauthenticated local requests when bound to loopback
     monkeypatch.setenv("REQUIRE_CF_ACCESS_JWT", "false")
+    monkeypatch.setenv("FLIGHTDECK_API_HOST", "127.0.0.1")
     assert flightdeck_app.check_request_auth({}, "/api/events")[0] is True
+    # Non-loopback bind must still fail closed even when REQUIRE_CF_ACCESS_JWT=false
+    monkeypatch.setenv("FLIGHTDECK_API_HOST", "0.0.0.0")
+    ok_nonlocal, code_nonlocal, err_nonlocal = flightdeck_app.check_request_auth({}, "/api/events")
+    assert (ok_nonlocal, code_nonlocal, err_nonlocal["error"]) == (False, 403, "CF_ACCESS_REQUIRED")
+
+
+def _make_rs256_test_helpers() -> tuple[Any, Any]:
+    import base64
+    import hashlib
+
+    def _next_prime(start: int) -> int:
+        n = start | 1
+        while True:
+            d = n - 1
+            r = 0
+            while d % 2 == 0:
+                d //= 2
+                r += 1
+            is_prime = True
+            for a in (2, 3, 5, 7, 11, 13, 17, 19, 23):
+                x = pow(a, d, n)
+                if x == 1 or x == n - 1:
+                    continue
+                for _ in range(r - 1):
+                    x = pow(x, 2, n)
+                    if x == n - 1:
+                        break
+                else:
+                    is_prime = False
+                    break
+            if is_prime:
+                return n
+            n += 2
+
+    p = _next_prime((0xD4B5A7E9C3F1A2B3C4D5E6F708192A3B4C5D6E7F8091A2B3C4D5E6F708192A3B << 256) + 0x103)
+    q = _next_prime((0xE1F2A3B4C5D6E7F8091A2B3C4D5E6F708192A3B4C5D6E7F8091A2B3C4D5E6F70 << 256) + 0x209)
+    n = p * q
+    e = 65537
+    d = pow(e, -1, (p - 1) * (q - 1))
+
+    def _b64url(raw: bytes) -> str:
+        return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+    def _make_jwk(kid: str = "guard-kid-1", use: str = "sig") -> dict[str, Any]:
+        return {
+            "kty": "RSA",
+            "kid": kid,
+            "alg": "RS256",
+            "use": use,
+            "n": _b64url(n.to_bytes((n.bit_length() + 7) // 8, "big")),
+            "e": _b64url(e.to_bytes((e.bit_length() + 7) // 8, "big")),
+        }
+
+    def _sign_jwt(header: dict[str, Any], payload: dict[str, Any]) -> str:
+        h_b64 = _b64url(json.dumps(header, separators=(",", ":")).encode("utf-8"))
+        p_b64 = _b64url(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
+        signing_input = f"{h_b64}.{p_b64}".encode("ascii")
+        k = (n.bit_length() + 7) // 8
+        t = flightdeck_app._SHA256_DIGEST_INFO + hashlib.sha256(signing_input).digest()
+        em = b"\x00\x01" + (b"\xff" * (k - len(t) - 3)) + b"\x00" + t
+        sig = pow(int.from_bytes(em, "big"), d, n).to_bytes(k, "big")
+        return f"{h_b64}.{p_b64}.{_b64url(sig)}"
+
+    return _make_jwk, _sign_jwt
+
+
+def test_cf_access_jwt_crypto_verification_and_spoofed_header_rejection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import time
+
+    make_jwk, sign_jwt = _make_rs256_test_helpers()
+    flightdeck_app.reset_cf_jwks_cache()
+    monkeypatch.setenv("REQUIRE_CF_ACCESS_JWT", "true")
+    monkeypatch.setenv("CF_ACCESS_TEAM_DOMAIN", "spatialops.cloudflareaccess.com")
+    monkeypatch.setenv("CF_ACCESS_AUD", "guard-aud-726")
+    monkeypatch.delenv("FLIGHTDECK_API_TOKEN", raising=False)
+
+    jwks_calls = {"n": 0, "keys": [make_jwk("kid-v1")]}
+
+    def _fake_urlopen(req: Any, timeout: float = 5.0) -> Any:
+        jwks_calls["n"] += 1
+
+        class _Resp:
+            def read(self) -> bytes:
+                return json.dumps({"keys": jwks_calls["keys"]}).encode("utf-8")
+
+            def __enter__(self) -> "_Resp":
+                return self
+
+            def __exit__(self, *args: Any) -> bool:
+                return False
+
+        return _Resp()
+
+    monkeypatch.setattr(urllib.request, "urlopen", _fake_urlopen)
+    now = int(time.time())
+
+    # 1. Valid signed RS256 JWT succeeds and populates JWKS cache
+    valid_jwt = sign_jwt(
+        {"alg": "RS256", "kid": "kid-v1", "typ": "JWT"},
+        {
+            "aud": ["guard-aud-726"],
+            "iss": "https://spatialops.cloudflareaccess.com",
+            "sub": "operator@spatialops.llc",
+            "exp": now + 300,
+            "nbf": now - 10,
+        },
+    )
+    assert flightdeck_app.check_request_auth({"Cf-Access-Jwt-Assertion": valid_jwt}, "/api/matters") == (
+        True,
+        200,
+        {},
+    )
+    assert flightdeck_app.check_request_auth({"Cf-Access-Jwt-Assertion": valid_jwt}, "/api/matters")[0] is True
+    assert jwks_calls["n"] == 1  # cached in memory
+
+    # 2. Key rotation: unknown kid triggers automatic JWKS refresh
+    jwks_calls["keys"] = [make_jwk("kid-v2")]
+    rotated_jwt = sign_jwt(
+        {"alg": "RS256", "kid": "kid-v2", "typ": "JWT"},
+        {
+            "aud": ["guard-aud-726"],
+            "iss": "https://spatialops.cloudflareaccess.com",
+            "exp": now + 300,
+        },
+    )
+    assert flightdeck_app.check_request_auth({"Cf-Access-Jwt-Assertion": rotated_jwt}, "/api/matters")[0] is True
+    assert jwks_calls["n"] == 2
+
+    # 3. Wrong aud, wrong iss, expired exp, future nbf, malformed JWT -> 403
+    bad_cases = [
+        sign_jwt(
+            {"alg": "RS256", "kid": "kid-v2"},
+            {"aud": ["wrong-aud"], "iss": "https://spatialops.cloudflareaccess.com", "exp": now + 300},
+        ),
+        sign_jwt(
+            {"alg": "RS256", "kid": "kid-v2"},
+            {"aud": ["guard-aud-726"], "iss": "https://evil.cloudflareaccess.com", "exp": now + 300},
+        ),
+        sign_jwt(
+            {"alg": "RS256", "kid": "kid-v2"},
+            {"aud": ["guard-aud-726"], "iss": "https://spatialops.cloudflareaccess.com", "exp": now - 120},
+        ),
+        sign_jwt(
+            {"alg": "RS256", "kid": "kid-v2"},
+            {
+                "aud": ["guard-aud-726"],
+                "iss": "https://spatialops.cloudflareaccess.com",
+                "exp": now + 600,
+                "nbf": now + 300,
+            },
+        ),
+        "not-a-valid-jwt",
+    ]
+    for bad_tok in bad_cases:
+        ok, code, err = flightdeck_app.check_request_auth(
+            {"Cf-Ray": "verify-test-ray", "Cf-Access-Jwt-Assertion": bad_tok},
+            "/api/matters",
+        )
+        assert (ok, code, err["error"]) == (False, 403, "CF_ACCESS_INVALID_JWT")
+        assert bad_tok not in json.dumps(err)
+
+    # 4. Spoofed Cf-Access-Authenticated-User-Email alone is always rejected (token unset & token set)
+    ok_email_unset, code_email_unset, _ = flightdeck_app.check_request_auth(
+        {"Cf-Ray": "verify-test-ray", "Cf-Access-Authenticated-User-Email": "test@example.invalid"},
+        "/api/matters",
+    )
+    assert ok_email_unset is False
+    assert code_email_unset in (401, 403)
+
+    monkeypatch.setenv("FLIGHTDECK_API_TOKEN", "verify-configured-token-value")
+    ok_email_set, code_email_set, err_email_set = flightdeck_app.check_request_auth(
+        {"Cf-Ray": "verify-test-ray", "Cf-Access-Authenticated-User-Email": "test@example.invalid"},
+        "/api/matters",
+    )
+    assert (ok_email_set, code_email_set) == (False, 401)
+    assert "verify-configured-token-value" not in json.dumps(err_email_set)
+
+    ok_bad_jwt_set, code_bad_jwt_set, _ = flightdeck_app.check_request_auth(
+        {"Cf-Ray": "verify-test-ray", "Cf-Access-Jwt-Assertion": "not-a-valid-jwt"},
+        "/api/matters",
+    )
+    assert (ok_bad_jwt_set, code_bad_jwt_set) == (False, 403)
+
+
+def test_http_matters_auth_end_to_end(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    import http.client
+    import threading
+    import time
+    from http.server import ThreadingHTTPServer
+
+    make_jwk, sign_jwt = _make_rs256_test_helpers()
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(flightdeck_app.db, "DATA_DIR", str(data_dir))
+    monkeypatch.setattr(flightdeck_app.db, "DB_PATH", str(data_dir / "flightdeck.db"))
+    flightdeck_app.db.init_db()
+    flightdeck_app.reset_cf_jwks_cache()
+    monkeypatch.setenv("REQUIRE_CF_ACCESS_JWT", "true")
+    monkeypatch.setenv("CF_ACCESS_TEAM_DOMAIN", "spatialops.cloudflareaccess.com")
+    monkeypatch.setenv("CF_ACCESS_AUD", "http-aud-726")
+    monkeypatch.setattr(
+        flightdeck_app,
+        "_fetch_cf_jwks",
+        lambda url, force_refresh=False: [make_jwk("http-kid-1")],
+    )
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), flightdeck_app.FlightDeckAPIHandler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    def _get(path: str, headers: dict[str, str] | None = None) -> int:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            conn.request("GET", path, headers=headers or {})
+            resp = conn.getresponse()
+            resp.read()
+            return resp.status
+        finally:
+            conn.close()
+
+    try:
+        # /api/health remains unauthenticated
+        monkeypatch.delenv("FLIGHTDECK_API_TOKEN", raising=False)
+        assert _get("/api/health") == 200
+
+        # Case 2: FLIGHTDECK_API_TOKEN unset, REQUIRE_CF_ACCESS_JWT=true -> 403
+        assert _get("/api/matters") in (401, 403)
+
+        # Case 1: FLIGHTDECK_API_TOKEN set, spoofed email / malformed JWT -> 401/403
+        monkeypatch.setenv("FLIGHTDECK_API_TOKEN", "verify-configured-token-value")
+        assert (
+            _get(
+                "/api/matters",
+                {"Cf-Ray": "verify-test-ray", "Cf-Access-Authenticated-User-Email": "test@example.invalid"},
+            )
+            in (401, 403)
+        )
+        assert (
+            _get(
+                "/api/matters",
+                {"Cf-Ray": "verify-test-ray", "Cf-Access-Jwt-Assertion": "not-a-valid-jwt"},
+            )
+            in (401, 403)
+        )
+
+        # Valid X-FlightDeck-Token and Bearer token -> 200 OK
+        assert _get("/api/matters", {"X-FlightDeck-Token": "verify-configured-token-value"}) == 200
+        assert _get("/api/matters", {"Authorization": "Bearer verify-configured-token-value"}) == 200
+
+        # Valid signed RS256 JWT matching CF_ACCESS_AUD and CF_ACCESS_TEAM_DOMAIN -> 200 OK
+        now = int(time.time())
+        valid_jwt = sign_jwt(
+            {"alg": "RS256", "kid": "http-kid-1", "typ": "JWT"},
+            {
+                "aud": ["http-aud-726"],
+                "iss": "https://spatialops.cloudflareaccess.com",
+                "exp": now + 300,
+            },
+        )
+        assert _get("/api/matters", {"Cf-Access-Jwt-Assertion": valid_jwt}) == 200
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_nginx_strips_untrusted_cf_headers_on_api_proxy() -> None:
+    import re
+
+    nginx = (REPO_ROOT / "nginx.conf").read_text(encoding="utf-8")
+    assert "geo $cf_tunnel_trusted" in nginx
+    assert "map $cf_tunnel_trusted $proxy_cf_access_jwt" in nginx
+    assert "map $cf_tunnel_trusted $proxy_cf_ray" in nginx
+    assert "map $cf_tunnel_trusted $proxy_cf_connecting_ip" in nginx
+
+    api_match = re.search(r"location\s+/api/\s*\{([^}]*)\}", nginx, re.DOTALL)
+    assert api_match is not None
+    api_block = api_match.group(1)
+    assert "proxy_set_header Cf-Ray $proxy_cf_ray;" in api_block
+    assert "proxy_set_header Cf-Connecting-Ip $proxy_cf_connecting_ip;" in api_block
+    assert "proxy_set_header Cf-Access-Jwt-Assertion $proxy_cf_access_jwt;" in api_block
+    assert 'proxy_set_header Cf-Access-Authenticated-User-Email "";' in api_block
 
 
 def test_rsi_audit_only_does_not_mutate_and_splits_counters(
@@ -298,4 +586,67 @@ def test_material_symbols_woff2_subsetted_and_font_display_swap() -> None:
         return
     ok, missing = sms.verify_ligatures_in_font(font_path, icons)
     assert ok, f"Subsetted Material Symbols WOFF2 missing ligatures: {missing}"
+
+
+def test_split_dashboard_modules_replace_flightdeck_nav_stub(tmp_path: Path) -> None:
+    import re
+    import subprocess
+    import smoke_test
+
+    expected_modules = (
+        "flightdeck-core.js",
+        "flightdeck-shell.js",
+        "flightdeck-stages.js",
+        "flightdeck-stage02.js",
+        "flightdeck-actions.js",
+    )
+
+    # 1. Dead stub file is deleted
+    assets_dir = REPO_ROOT / "stitch_spatialops_flightdeck_dashboard" / "assets"
+    assert not (assets_dir / "flightdeck-nav.js").exists()
+
+    # 2. audit_inner_quality reports metrics for all 5 active modules and omits flightdeck-nav.js
+    iq = rsi.audit_inner_quality()
+    audited_files = {entry["file"]: entry for entry in iq["files"]}
+    assert "stitch_spatialops_flightdeck_dashboard/assets/flightdeck-nav.js" not in audited_files
+    for mod in expected_modules:
+        rel = f"stitch_spatialops_flightdeck_dashboard/assets/{mod}"
+        assert rel in audited_files, f"audit_inner_quality missing {rel}"
+        assert audited_files[rel]["lines"] > 10
+
+    # 3. smoke_test.REQUIRED_ASSETS lists all 5 active modules and omits flightdeck-nav.js
+    assert "/assets/flightdeck-nav.js" not in smoke_test.REQUIRED_ASSETS
+    for mod in expected_modules:
+        assert f"/assets/{mod}" in smoke_test.REQUIRED_ASSETS
+
+    # 4. self_repair.sh HTML repair snippet strips stale flightdeck-nav.js, injects all 5 modules in order, and is idempotent
+    self_repair_text = (REPO_ROOT / "scripts" / "self_repair.sh").read_text(encoding="utf-8")
+    m = re.search(r"REPAIRED_HTML=\$\(DASHBOARD_DIR=\"\$\{DASHBOARD_DIR\}\" python3 - <<'PY'\n(.*?)\nPY\n\)", self_repair_text, re.DOTALL)
+    assert m is not None, "Could not locate HTML repair python block in scripts/self_repair.sh"
+    repair_script = m.group(1)
+
+    stage_dir = tmp_path / "spatialops_flight_deck"
+    stage_dir.mkdir()
+    sample_html = stage_dir / "code.html"
+    sample_html.write_text(
+        '<!doctype html><html><head><link rel="icon" type="image/svg+xml" href="/favicon.svg">'
+        '<link href="/assets/fonts/fonts.css?v=2" rel="stylesheet"></head><body>\n'
+        '  <script src="/assets/flightdeck-nav.js?v=2"></script>\n'
+        '</body></html>\n',
+        encoding="utf-8",
+    )
+
+    env = {"DASHBOARD_DIR": str(tmp_path)}
+    first_run = subprocess.run([sys.executable, "-c", repair_script], env=env, capture_output=True, text=True, check=True)
+    assert first_run.stdout.strip() == "1"
+
+    repaired = sample_html.read_text(encoding="utf-8")
+    assert "flightdeck-nav.js" not in repaired
+    positions = [repaired.index(f'<script src="/assets/{mod}?v=2"></script>') for mod in expected_modules]
+    assert positions == sorted(positions), "Split modules must preserve canonical load order"
+
+    second_run = subprocess.run([sys.executable, "-c", repair_script], env=env, capture_output=True, text=True, check=True)
+    assert second_run.stdout.strip() == "0"
+    assert sample_html.read_text(encoding="utf-8") == repaired
+
 

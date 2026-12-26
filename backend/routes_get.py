@@ -124,9 +124,30 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         return
 
     if path == "/api/matters":
-        with STATE_LOCK:
-            matters = db.list_matters()
-        self._send_json(200, {"matters": matters}, send_body=send_body)
+        def _qs_first(name: str) -> Optional[str]:
+            vals = qs.get(name)
+            return vals[0] if vals else None
+
+        try:
+            with STATE_LOCK:
+                result = db.query_matters(
+                    q=_qs_first("q"),
+                    entity=_qs_first("entity"),
+                    stage=_qs_first("stage"),
+                    isolated=_qs_first("isolated"),
+                    archived=_qs_first("archived"),
+                    sort=_qs_first("sort"),
+                    limit=_qs_first("limit"),
+                    offset=_qs_first("offset"),
+                )
+        except ValueError as exc:
+            self._send_json(
+                400,
+                {"error": "invalid_query_param", "detail": str(exc)},
+                send_body=send_body,
+            )
+            return
+        self._send_json(200, result, send_body=send_body)
         return
 
     if path == "/api/state":
@@ -245,11 +266,12 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         force_download = qs.get("download", ["0"])[0] == "1" or ext not in safe_inline_exts
         disp = "attachment" if force_download else "inline"
         safe_hdr_name = sanitize_content_disposition_filename(req_name, fallback="download")
+        csp = "sandbox; default-src 'none'" if ctype == "image/svg+xml" else "sandbox"
         self.send_response(200)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Disposition", f'{disp}; filename="{safe_hdr_name}"')
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Content-Security-Policy", "sandbox")
+        self.send_header("Content-Security-Policy", csp)
         self.send_header("Content-Length", str(len(raw)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()

@@ -11,10 +11,12 @@ from backend import cad_router  # noqa: E402
 
 
 def test_registry_and_per_archetype_folders_exist() -> None:
+    templates_dir = REPO_ROOT / "cad" / "templates"
+    assert sorted(p.name for p in templates_dir.glob("*.scad")) == []
     reg = cad_router.load_registry()["archetypes"]
     for name in cad_router.ARCHETYPES:
         assert name in reg
-        folder = REPO_ROOT / "cad" / "templates" / name
+        folder = templates_dir / name
         assert (folder / "template.scad").is_file()
         assert (folder / "schema.json").is_file()
 
