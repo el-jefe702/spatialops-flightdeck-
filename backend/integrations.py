@@ -30,6 +30,11 @@ try:
 except ImportError:
     from backend import branding  # type: ignore
 
+try:
+    import colab_cad_client  # type: ignore
+except ImportError:
+    from backend import colab_cad_client  # type: ignore
+
 SHARED_REQUIRED_EMBED_MODEL = "models/gemini-embedding-001"
 _OTHER_INT_MOD = sys.modules.get("backend.integrations") if __name__ == "integrations" else sys.modules.get("integrations")
 _CIRCUIT_LOCK: threading.Lock = getattr(_OTHER_INT_MOD, "_CIRCUIT_LOCK", None) or threading.Lock()
@@ -83,14 +88,52 @@ def _require_qdrant_api_key(api_key: str) -> str:
     return cleaned
 
 
+def _n8n_webhook_allowed_hosts() -> List[str]:
+    configured = [
+        h.strip()
+        for h in os.environ.get("N8N_WEBHOOK_ALLOWED_HOSTS", "").split(",")
+        if h.strip()
+    ]
+    if configured:
+        return configured
+    return list(colab_cad_client.DEFAULT_N8N_ALLOWED_HOSTS)
+
+
 def _post_n8n_webhook(payload: Dict[str, Any]) -> Dict[str, Any]:
     url = os.environ.get("N8N_PUSH_WEBHOOK_URL", "").strip()
     if not url:
         return {}
+    try:
+        validated_url = colab_cad_client.validate_outbound_url(
+            url,
+            allowed_hosts=_n8n_webhook_allowed_hosts(),
+            require_allowlist=True,
+            allow_local_http=False,
+            allow_path=True,
+        )
+    except ValueError as e:
+        return {
+            "mode": "local_staged",
+            "status": "BLOCKED",
+            "n8n_error": colab_cad_client.sanitize_error_text(e),
+        }
+
+    token = (
+        os.environ.get("N8N_WEBHOOK_TOKEN", "").strip()
+        or os.environ.get("FLIGHTDECK_API_TOKEN", "").strip()
+    )
+    if not token:
+        return {
+            "mode": "local_staged",
+            "status": "BLOCKED",
+            "n8n_error": "N8N_WEBHOOK_TOKEN or FLIGHTDECK_API_TOKEN is required for outbound n8n webhook requests",
+        }
+
     req = urllib.request.Request(
-        url,
+        validated_url,
         data=json.dumps(payload).encode("utf-8"),
         headers={
+            "Authorization": f"Bearer {token}",
             "Content-Type": "application/json",
             "User-Agent": "SpatialOpsFlightDeck/1.2",
         },
@@ -100,10 +143,21 @@ def _post_n8n_webhook(payload: Dict[str, Any]) -> Dict[str, Any]:
         with urllib.request.urlopen(req, timeout=6) as resp:
             return {"mode": "n8n_webhook", "status": resp.status, "response": resp.read().decode("utf-8", errors="replace")[:300]}
     except Exception as e:
-        return {"mode": "local_staged", "n8n_error": str(e)}
+        return {
+            "mode": "local_staged",
+            "n8n_error": colab_cad_client.sanitize_error_text(e, secrets=[token]),
+        }
 
 
-def create_gmail_draft(draft_payload: Dict[str, Any], pdf_path: str) -> Dict[str, Any]:
+def create_gmail_draft(draft_payload: Dict[str, Any], pdf_path: str, isolated: bool = False) -> Dict[str, Any]:
+    payload = draft_payload if isinstance(draft_payload, dict) else {}
+    classification = str(payload.get("classification") or "").strip().upper()
+    if isolated or bool(payload.get("isolated")) or classification == "CLIENT-ISOLATED":
+        return {
+            "mode": "blocked_client_isolated",
+            "status": "BLOCKED",
+            "reason": "[CLIENT-ISOLATED] active; Gmail and webhook draft sync blocked (local draft staged only).",
+        }
     token = os.environ.get("GMAIL_ACCESS_TOKEN", "").strip()
     if not token:
         if os.environ.get("N8N_PUSH_WEBHOOK_URL", "").strip():
@@ -146,7 +200,21 @@ def create_gmail_draft(draft_payload: Dict[str, Any], pdf_path: str) -> Dict[str
         return {"mode": "local_staged", "error": str(e)}
 
 
-def sync_drive_catalog(manifest: Dict[str, Any], manifest_path: str) -> Dict[str, Any]:
+def sync_drive_catalog(manifest: Dict[str, Any], manifest_path: str, isolated: bool = False) -> Dict[str, Any]:
+    m = manifest if isinstance(manifest, dict) else {}
+    classification = str(m.get("classification") or "").strip().upper()
+    qdrant_firewall = str(m.get("qdrant_firewall") or "").strip().upper()
+    if (
+        isolated
+        or bool(m.get("isolated"))
+        or classification == "CLIENT-ISOLATED"
+        or qdrant_firewall in {"BLOCKED", "ISOLATED"}
+    ):
+        return {
+            "mode": "blocked_client_isolated",
+            "status": "BLOCKED",
+            "reason": "[CLIENT-ISOLATED] active; Google Drive and webhook catalog sync blocked (local manifest staged only).",
+        }
     token = os.environ.get("GDRIVE_ACCESS_TOKEN", "").strip()
     if not token:
         if os.environ.get("N8N_PUSH_WEBHOOK_URL", "").strip():
