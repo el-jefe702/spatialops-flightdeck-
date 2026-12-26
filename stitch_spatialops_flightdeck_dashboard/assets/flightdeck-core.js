@@ -984,6 +984,14 @@ function hasUnsavedChanges() {
       console.warn('[flightdeck] dirty guard error:', err);
     }
   }
+  if (
+    typeof window !== 'undefined' &&
+    window.fdDirtyRegistry &&
+    typeof window.fdDirtyRegistry.hasDirtyEditors === 'function' &&
+    window.fdDirtyRegistry.hasDirtyEditors(activeMatterId())
+  ) {
+    return true;
+  }
   return false;
 }
 
@@ -1004,7 +1012,8 @@ if (typeof window !== 'undefined') {
   window.clearDraft = clearDraft;
   window.registerDirtyGuard = registerDirtyGuard;
   window.hasUnsavedChanges = hasUnsavedChanges;
-  if (typeof window.addEventListener === 'function') {
+  if (typeof window.addEventListener === 'function' && !window.__fdBeforeUnloadBound) {
+    window.__fdBeforeUnloadBound = true;
     window.addEventListener('beforeunload', function (e) {
       if (!hasUnsavedChanges()) return;
       if (e && typeof e.preventDefault === 'function') {
@@ -2862,6 +2871,539 @@ function refreshStage03PricingUI(state) {
     window.__fdSyncStage03Builder(s);
   }
 }
+
+/* --- Shared Dirty-State Registry, Debounced Draft Autosave & Switch Guard --- */
+
+const FD_DRAFT_STORAGE_PREFIX = 'spatialops_flightdeck_draft_v1::';
+const CANONICAL_MATTER_ID_RE = /^MAT-\d{8}-\d{3}$/;
+const FD_LOCAL_DEBOUNCE_MS = 300;
+const FD_REMOTE_DEBOUNCE_MS = 1500;
+
+function isValidMatterId(mid) {
+  return typeof mid === 'string' && CANONICAL_MATTER_ID_RE.test(mid.trim());
+}
+
+function fdDraftKey(matterId, stage, target) {
+  const mid = String(matterId || activeMatterId() || '').trim();
+  const stg = String(stage || '00').trim();
+  const tgt = String(target || 'default').trim();
+  return FD_DRAFT_STORAGE_PREFIX + mid + '::' + stg + '::' + tgt;
+}
+
+function readLocalDraft(matterId, stage, target) {
+  const mid = String(matterId || '').trim();
+  if (!mid || !target) return null;
+  try {
+    const raw = window.localStorage.getItem(fdDraftKey(mid, stage, target));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || parsed.matter_id !== mid) return null;
+    return parsed;
+  } catch (_) {
+    return null;
+  }
+}
+
+function writeLocalDraft(matterId, stage, target, value) {
+  const mid = String(matterId || '').trim();
+  if (!mid || !target) return null;
+  const record = {
+    matter_id: mid,
+    stage: String(stage || '00'),
+    target: String(target),
+    value: value,
+    updated_at: Date.now()
+  };
+  try {
+    window.localStorage.setItem(fdDraftKey(mid, stage, target), JSON.stringify(record));
+  } catch (_) {
+    console.warn('[flightdeck] failed to write local draft', _);
+  }
+  return record;
+}
+
+function clearLocalDraft(matterId, stage, target) {
+  const mid = String(matterId || '').trim();
+  if (!mid || !target) return;
+  try {
+    window.localStorage.removeItem(fdDraftKey(mid, stage, target));
+  } catch (_) {
+    console.warn('[flightdeck] failed to clear local draft', _);
+  }
+}
+
+function isDraftNewerThanServer(draft, serverUpdatedAt) {
+  if (!draft || typeof draft.updated_at !== 'number') return false;
+  if (!serverUpdatedAt) return true;
+  const serverMs = typeof serverUpdatedAt === 'number' ? serverUpdatedAt : Date.parse(String(serverUpdatedAt));
+  if (isNaN(serverMs)) return true;
+  return draft.updated_at > serverMs;
+}
+
+function fdUpdateSaveBadge(el, status) {
+  if (!el) return;
+  const norm = status || 'saved';
+  const labels = {
+    saved: 'Saved',
+    unsaved: 'Unsaved',
+    saving: 'Saving...',
+    offline: 'Offline draft'
+  };
+  const label = labels[norm] || 'Saved';
+  el.textContent = label;
+  el.dataset.saveStatus = norm;
+  if (typeof el.setAttribute === 'function') {
+    el.setAttribute('role', 'status');
+    el.setAttribute('aria-live', 'polite');
+  }
+  el.className = 'fd-save-badge fd-save-badge--' + norm;
+}
+
+function fdClearDraftRecoveryBanner(hostEl) {
+  if (!hostEl || typeof hostEl.querySelector !== 'function') return;
+  const existing = hostEl.querySelector('.fd-draft-banner');
+  if (existing && existing.parentElement && typeof existing.parentElement.removeChild === 'function') {
+    existing.parentElement.removeChild(existing);
+  } else if (existing) {
+    existing.hidden = true;
+  }
+}
+
+function fdShowDraftRecoveryBanner(hostEl, options) {
+  if (!hostEl || typeof document === 'undefined' || typeof document.createElement !== 'function') return null;
+  const opts = options || {};
+  fdClearDraftRecoveryBanner(hostEl);
+  const banner = document.createElement('div');
+  banner.className = 'fd-draft-banner';
+  banner.setAttribute('role', 'status');
+  banner.setAttribute('aria-live', 'polite');
+
+  const msg = document.createElement('span');
+  msg.className = 'fd-draft-banner-msg';
+  const tsText = opts.updatedAt ? new Date(opts.updatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+  msg.textContent = opts.message || ('Restored unsynced local draft' + (tsText ? ' (' + tsText + ')' : '') + '.');
+
+  const actions = document.createElement('div');
+  actions.className = 'fd-draft-banner-actions';
+
+  const discardBtn = document.createElement('button');
+  discardBtn.type = 'button';
+  discardBtn.className = 'fd-draft-discard-btn';
+  discardBtn.textContent = 'Discard local copy';
+  discardBtn.addEventListener('click', function () {
+    fdClearDraftRecoveryBanner(hostEl);
+    if (typeof opts.onDiscard === 'function') opts.onDiscard();
+  });
+
+  const keepBtn = document.createElement('button');
+  keepBtn.type = 'button';
+  keepBtn.className = 'fd-draft-keep-btn';
+  keepBtn.textContent = 'Dismiss';
+  keepBtn.addEventListener('click', function () {
+    fdClearDraftRecoveryBanner(hostEl);
+    if (typeof opts.onKeep === 'function') opts.onKeep();
+  });
+
+  actions.appendChild(discardBtn);
+  actions.appendChild(keepBtn);
+  banner.appendChild(msg);
+  banner.appendChild(actions);
+
+  if (opts.insertBefore && opts.insertBefore.parentElement === hostEl && typeof hostEl.insertBefore === 'function') {
+    hostEl.insertBefore(banner, opts.insertBefore);
+  } else {
+    hostEl.appendChild(banner);
+  }
+  return banner;
+}
+
+function fdOpenUnsavedModal(options) {
+  const opts = options || {};
+  if (typeof document === 'undefined' || !document.body || typeof document.createElement !== 'function') {
+    if (typeof opts.onCancel === 'function') opts.onCancel();
+    return;
+  }
+
+  let backdrop = document.getElementById('fd-unsaved-modal-backdrop');
+  if (!backdrop) {
+    backdrop = document.createElement('div');
+    backdrop.id = 'fd-unsaved-modal-backdrop';
+    backdrop.className = 'fd-unsaved-modal-backdrop';
+    backdrop.hidden = true;
+
+    const dialog = document.createElement('div');
+    dialog.id = 'fd-unsaved-modal';
+    dialog.className = 'fd-unsaved-modal';
+    dialog.setAttribute('role', 'dialog');
+    dialog.setAttribute('aria-modal', 'true');
+    dialog.setAttribute('aria-labelledby', 'fd-unsaved-modal-title');
+    dialog.setAttribute('aria-describedby', 'fd-unsaved-modal-desc');
+
+    const titleEl = document.createElement('h2');
+    titleEl.id = 'fd-unsaved-modal-title';
+    titleEl.className = 'fd-unsaved-modal-title';
+
+    const descEl = document.createElement('p');
+    descEl.id = 'fd-unsaved-modal-desc';
+    descEl.className = 'fd-unsaved-modal-desc';
+
+    const actionsEl = document.createElement('div');
+    actionsEl.className = 'fd-unsaved-modal-actions';
+
+    const cancelBtn = document.createElement('button');
+    cancelBtn.type = 'button';
+    cancelBtn.id = 'fd-unsaved-cancel-btn';
+    cancelBtn.className = 'fd-unsaved-btn fd-unsaved-btn--cancel';
+    cancelBtn.textContent = 'Cancel';
+
+    const discardBtn = document.createElement('button');
+    discardBtn.type = 'button';
+    discardBtn.id = 'fd-unsaved-discard-btn';
+    discardBtn.className = 'fd-unsaved-btn fd-unsaved-btn--discard';
+    discardBtn.textContent = 'Discard and Switch';
+
+    const saveBtn = document.createElement('button');
+    saveBtn.type = 'button';
+    saveBtn.id = 'fd-unsaved-save-btn';
+    saveBtn.className = 'fd-unsaved-btn fd-unsaved-btn--save';
+    saveBtn.textContent = 'Save and Switch';
+
+    actionsEl.appendChild(cancelBtn);
+    actionsEl.appendChild(discardBtn);
+    actionsEl.appendChild(saveBtn);
+
+    dialog.appendChild(titleEl);
+    dialog.appendChild(descEl);
+    dialog.appendChild(actionsEl);
+    backdrop.appendChild(dialog);
+    document.body.appendChild(backdrop);
+  }
+
+  const titleEl = document.getElementById('fd-unsaved-modal-title');
+  const descEl = document.getElementById('fd-unsaved-modal-desc');
+  const cancelBtn = document.getElementById('fd-unsaved-cancel-btn');
+  const discardBtn = document.getElementById('fd-unsaved-discard-btn');
+  const saveBtn = document.getElementById('fd-unsaved-save-btn');
+  const prevFocus = document.activeElement;
+
+  if (titleEl) titleEl.textContent = opts.title || 'Unsaved changes';
+  if (descEl) descEl.textContent = opts.message || 'You have unsynced edits. Choose whether to save or discard them before switching.';
+  if (saveBtn) {
+    saveBtn.disabled = false;
+    saveBtn.textContent = opts.saveLabel || 'Save and Switch';
+  }
+  if (discardBtn) {
+    discardBtn.disabled = false;
+    discardBtn.textContent = opts.discardLabel || 'Discard and Switch';
+  }
+  if (cancelBtn) {
+    cancelBtn.disabled = false;
+    cancelBtn.textContent = opts.cancelLabel || 'Cancel';
+  }
+
+  function closeModal(restoreFocus) {
+    backdrop.hidden = true;
+    if (typeof document.removeEventListener === 'function') {
+      document.removeEventListener('keydown', onKeyDown);
+    }
+    if (restoreFocus && prevFocus && typeof prevFocus.focus === 'function') {
+      prevFocus.focus();
+    }
+  }
+
+  function onKeyDown(e) {
+    if (backdrop.hidden) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      closeModal(true);
+      if (typeof opts.onCancel === 'function') opts.onCancel();
+      return;
+    }
+    if (e.key === 'Tab') {
+      const focusables = [cancelBtn, discardBtn, saveBtn].filter(Boolean);
+      if (!focusables.length) return;
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    }
+  }
+
+  backdrop.onclick = function (e) {
+    if (e.target === backdrop) {
+      closeModal(true);
+      if (typeof opts.onCancel === 'function') opts.onCancel();
+    }
+  };
+  if (cancelBtn) {
+    cancelBtn.onclick = function () {
+      closeModal(true);
+      if (typeof opts.onCancel === 'function') opts.onCancel();
+    };
+  }
+  if (discardBtn) {
+    discardBtn.onclick = function () {
+      closeModal(false);
+      if (typeof opts.onDiscardAndSwitch === 'function') opts.onDiscardAndSwitch();
+    };
+  }
+  if (saveBtn) {
+    saveBtn.onclick = function () {
+      saveBtn.disabled = true;
+      if (discardBtn) discardBtn.disabled = true;
+      if (cancelBtn) cancelBtn.disabled = true;
+      saveBtn.textContent = 'Saving...';
+      Promise.resolve()
+        .then(function () {
+          return typeof opts.onSaveAndSwitch === 'function' ? opts.onSaveAndSwitch() : true;
+        })
+        .then(function (ok) {
+          if (ok === false) {
+            saveBtn.disabled = false;
+            if (discardBtn) discardBtn.disabled = false;
+            if (cancelBtn) cancelBtn.disabled = false;
+            saveBtn.textContent = opts.saveLabel || 'Save and Switch';
+            return;
+          }
+          closeModal(false);
+        })
+        .catch(function () {
+          saveBtn.disabled = false;
+          if (discardBtn) discardBtn.disabled = false;
+          if (cancelBtn) cancelBtn.disabled = false;
+          saveBtn.textContent = opts.saveLabel || 'Save and Switch';
+        });
+    };
+  }
+
+  backdrop.hidden = false;
+  if (typeof document.addEventListener === 'function') {
+    document.addEventListener('keydown', onKeyDown);
+  }
+  if (saveBtn && typeof saveBtn.focus === 'function') {
+    saveBtn.focus();
+  }
+}
+
+(function initDirtyStateRegistry() {
+  if (typeof window === 'undefined') return;
+  if (window.fdDirtyRegistry) return;
+
+  const editors = new Map();
+  let unloadListenerBound = false;
+
+  function onBeforeUnload(e) {
+    if (!hasDirtyEditors(activeMatterId())) return undefined;
+    if (e && typeof e.preventDefault === 'function') {
+      e.preventDefault();
+    }
+    if (e) {
+      e.returnValue = '';
+    }
+    return '';
+  }
+
+  function ensureUnloadListener() {
+    if (unloadListenerBound || window.__fdBeforeUnloadBound) return;
+    if (typeof window.addEventListener === 'function') {
+      window.__fdBeforeUnloadBound = true;
+      window.addEventListener('beforeunload', onBeforeUnload);
+      unloadListenerBound = true;
+    }
+  }
+
+  function getDirtyEditors(matterId) {
+    const filterMid = matterId != null ? String(matterId) : null;
+    const out = [];
+    editors.forEach(function (entry) {
+      if (!entry.dirty) return;
+      const entryMid = entry.matterId || entry.getMatterId();
+      if (filterMid && entryMid && entryMid !== filterMid) return;
+      out.push(entry);
+    });
+    return out;
+  }
+
+  function hasDirtyEditors(matterId) {
+    return getDirtyEditors(matterId).length > 0;
+  }
+
+  function isEditorDirty(id) {
+    const entry = editors.get(id);
+    return Boolean(entry && entry.dirty);
+  }
+
+  function cancelAllTimers() {
+    editors.forEach(function (entry) {
+      clearTimeout(entry.localTimer);
+      clearTimeout(entry.remoteTimer);
+      entry.localTimer = null;
+      entry.remoteTimer = null;
+    });
+  }
+
+  function flushAllDirty(matterId) {
+    const dirtyList = getDirtyEditors(matterId);
+    if (!dirtyList.length) return Promise.resolve(true);
+    return Promise.all(
+      dirtyList.map(function (entry) {
+        return entry.handle.flushSave();
+      })
+    ).then(function (results) {
+      return results.every(Boolean);
+    });
+  }
+
+  function discardAllDirty(matterId) {
+    const dirtyList = getDirtyEditors(matterId);
+    dirtyList.forEach(function (entry) {
+      entry.handle.discard();
+    });
+  }
+
+  function register(config) {
+    const cfg = config || {};
+    const id = String(cfg.id || ('editor-' + editors.size));
+    const localMs = typeof cfg.localDebounceMs === 'number' ? cfg.localDebounceMs : FD_LOCAL_DEBOUNCE_MS;
+    const remoteMs = typeof cfg.remoteDebounceMs === 'number' ? cfg.remoteDebounceMs : FD_REMOTE_DEBOUNCE_MS;
+
+    const entry = {
+      id: id,
+      label: cfg.label || id,
+      stage: String(cfg.stage || '00'),
+      getMatterId: typeof cfg.getMatterId === 'function' ? cfg.getMatterId : activeMatterId,
+      getTarget: typeof cfg.getTarget === 'function' ? cfg.getTarget : function () { return cfg.target || 'default'; },
+      getBadgeEl: typeof cfg.getBadgeEl === 'function' ? cfg.getBadgeEl : function () { return cfg.badgeEl || null; },
+      saveNow: typeof cfg.saveNow === 'function' ? cfg.saveNow : function () { return Promise.resolve(true); },
+      onDiscard: typeof cfg.onDiscard === 'function' ? cfg.onDiscard : null,
+      dirty: false,
+      status: 'saved',
+      matterId: null,
+      target: null,
+      localTimer: null,
+      remoteTimer: null,
+      handle: null
+    };
+
+    function setStatus(status) {
+      entry.status = status;
+      fdUpdateSaveBadge(entry.getBadgeEl(), status);
+    }
+
+    function cancelTimers() {
+      clearTimeout(entry.localTimer);
+      clearTimeout(entry.remoteTimer);
+      entry.localTimer = null;
+      entry.remoteTimer = null;
+    }
+
+    function markDirty(value, opts) {
+      const o = opts || {};
+      const mid = entry.getMatterId();
+      const target = entry.getTarget();
+      if (!mid || !target) return;
+      ensureUnloadListener();
+      entry.dirty = true;
+      entry.matterId = mid;
+      entry.target = target;
+      setStatus(o.status || 'unsaved');
+
+      clearTimeout(entry.localTimer);
+      entry.localTimer = setTimeout(function () {
+        entry.localTimer = null;
+        if (!entry.dirty) return;
+        writeLocalDraft(mid, entry.stage, target, value);
+      }, localMs);
+
+      clearTimeout(entry.remoteTimer);
+      if (!o.skipRemote) {
+        entry.remoteTimer = setTimeout(function () {
+          entry.remoteTimer = null;
+          if (!entry.dirty) return;
+          if (entry.getMatterId() !== mid || entry.getTarget() !== target) return;
+          handle.flushSave();
+        }, remoteMs);
+      }
+    }
+
+    function markClean(opts) {
+      const o = opts || {};
+      const mid = o.matterId || entry.matterId || entry.getMatterId();
+      const target = o.target || entry.target || entry.getTarget();
+      cancelTimers();
+      entry.dirty = false;
+      if (!o.keepDraft && mid && target) {
+        clearLocalDraft(mid, entry.stage, target);
+      }
+      setStatus(o.status || 'saved');
+    }
+
+    function flushSave() {
+      cancelTimers();
+      setStatus('saving');
+      return Promise.resolve()
+        .then(function () {
+          return entry.saveNow();
+        })
+        .then(function (ok) {
+          if (ok) {
+            return true;
+          }
+          setStatus('offline');
+          return false;
+        })
+        .catch(function () {
+          setStatus('offline');
+          return false;
+        });
+    }
+
+    function discard() {
+      const mid = entry.matterId || entry.getMatterId();
+      const target = entry.target || entry.getTarget();
+      cancelTimers();
+      entry.dirty = false;
+      if (mid && target) {
+        clearLocalDraft(mid, entry.stage, target);
+      }
+      setStatus('saved');
+      if (entry.onDiscard) {
+        entry.onDiscard();
+      }
+    }
+
+    const handle = {
+      id: id,
+      markDirty: markDirty,
+      markClean: markClean,
+      setStatus: setStatus,
+      cancelTimers: cancelTimers,
+      flushSave: flushSave,
+      discard: discard,
+      isDirty: function () { return entry.dirty; }
+    };
+    entry.handle = handle;
+    editors.set(id, entry);
+    setStatus('saved');
+    return handle;
+  }
+
+  window.fdDirtyRegistry = {
+    register: register,
+    getDirtyEditors: getDirtyEditors,
+    hasDirtyEditors: hasDirtyEditors,
+    isEditorDirty: isEditorDirty,
+    cancelAllTimers: cancelAllTimers,
+    flushAllDirty: flushAllDirty,
+    discardAllDirty: discardAllDirty,
+    _onBeforeUnload: onBeforeUnload
+  };
+})();
 
 const FD_FOCUSABLE_SELECTOR = [
   'a[href]',
