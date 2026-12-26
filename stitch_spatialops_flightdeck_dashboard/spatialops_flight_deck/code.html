@@ -515,19 +515,7 @@
       });
     });
 
-    document.querySelectorAll('.entity-chip').forEach(chip => {
-      chip.addEventListener('click', () => {
-        document.querySelectorAll('.entity-chip').forEach(c => {
-          c.setAttribute('aria-pressed', 'false');
-          c.classList.remove('bg-primary-container', 'text-on-primary-container', 'border-primary');
-          c.classList.add('bg-surface', 'text-on-surface-variant', 'border-outline-variant');
-        });
-        chip.setAttribute('aria-pressed', 'true');
-        chip.classList.add('bg-primary-container', 'text-on-primary-container', 'border-primary');
-        chip.classList.remove('bg-surface', 'text-on-surface-variant', 'border-outline-variant');
-        document.getElementById('active-entity-readout').textContent = chip.dataset.entity;
-      });
-    });
+    // Top entity switcher clicks are handled by flightdeck-shell.js to filter the Matter Portfolio Drawer without mutating active matter state.
 
     document.getElementById('classification-toggle').addEventListener('click', function () {
       const isIsolated = this.dataset.isolated === 'true';

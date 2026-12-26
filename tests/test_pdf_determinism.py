@@ -219,9 +219,9 @@ def test_dockerfile_pins_google_fonts_with_checksums_and_fail_fast() -> None:
     assert commit_match is not None, "GOOGLE_FONTS_COMMIT must be pinned to a full 40-char commit SHA"
 
     expected_font_args = (
-        "FONT_SPACE_GROTESK_SHA256",
-        "FONT_UNIFRAKTUR_MAGUNTIA_SHA256",
-        "FONT_UNIFRAKTUR_COOK_SHA256",
+        "FONT_SPACEGROTESK_SHA256",
+        "FONT_UNIFRAKTURMAGUNTIA_SHA256",
+        "FONT_UNIFRAKTURCOOK_SHA256",
         "FONT_BARLOW_REGULAR_SHA256",
         "FONT_BARLOW_BOLD_SHA256",
         "FONT_LORA_ITALIC_SHA256",

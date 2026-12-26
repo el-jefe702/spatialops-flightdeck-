@@ -444,7 +444,7 @@ function wireMatterSwitcher() {
   listBtn.type = 'button';
   listBtn.id = 'fd-matter-list-btn';
   listBtn.className = 'inline-flex items-center gap-xs px-sm py-xs rounded bg-surface text-on-surface-variant border border-outline-variant font-mono text-mono-sm hover:border-primary hover:text-primary cursor-pointer transition-colors duration-state-change ease-state-change';
-  listBtn.innerHTML = '<span>Open</span><span class="material-symbols-outlined text-body-sm" aria-hidden="true">folder_open</span>';
+  listBtn.innerHTML = '<span>Open Portfolio</span><span class="material-symbols-outlined text-body-sm" aria-hidden="true">folder_open</span>';
 
   const newBtn = document.createElement('button');
   newBtn.type = 'button';
@@ -458,37 +458,15 @@ function wireMatterSwitcher() {
   removeBtn.className = 'inline-flex items-center gap-xs px-sm py-xs rounded bg-surface text-error border border-outline-variant font-mono text-mono-sm hover:border-error cursor-pointer transition-colors duration-state-change ease-state-change';
   removeBtn.innerHTML = '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">delete</span><span>Remove</span>';
 
-  const dropdown = document.createElement('div');
-  dropdown.id = 'fd-matter-dropdown';
-  dropdown.hidden = true;
-  dropdown.className = 'absolute left-0 top-full mt-xs w-[min(20rem,calc(100vw-2rem))] max-h-96 overflow-y-auto rounded-md bg-surface-container border-2 border-primary shadow-xl z-50 p-sm flex flex-col gap-xs';
-
-  function clampDropdownToViewport() {
-    if (dropdown.hidden) return;
-    dropdown.style.left = '';
-    dropdown.style.right = '';
-    const margin = 16;
-    const wrapRect = wrap.getBoundingClientRect();
-    const dropRect = dropdown.getBoundingClientRect();
-    const maxRight = window.innerWidth - margin;
-    if (dropRect.right > maxRight) {
-      const clampedLeft = Math.max(margin - wrapRect.left, maxRight - dropRect.width - wrapRect.left);
-      dropdown.style.left = clampedLeft + 'px';
-    } else if (dropRect.left < margin) {
-      dropdown.style.left = (margin - wrapRect.left) + 'px';
-    }
-  }
-
   wrap.appendChild(listBtn);
   wrap.appendChild(newBtn);
   wrap.appendChild(removeBtn);
-  wrap.appendChild(dropdown);
   pillBox.parentElement.appendChild(wrap);
 
   function switchMatter(matter, forceStage00) {
     const targetStage = forceStage00 ? '00' : (matter.selectedStage || '00');
     const targetRoute = STAGE_ROUTES[targetStage] || STAGE_ROUTES.rail;
-    saveLocalOnly({
+    resetMatterState({
       matter_id: matter.matter_id,
       nickname: matter.nickname || '',
       intake_summary: matter.intake_summary || '',
@@ -496,12 +474,357 @@ function wireMatterSwitcher() {
       isolated: Boolean(matter.isolated),
       selectedStage: targetStage,
       frozenRelease: Boolean(matter.frozenRelease),
+      archived: Boolean(matter.archived),
       gates: matter.gates || {},
       lastRoute: targetRoute
     });
     const label = matter.nickname ? (matter.nickname + ' (' + matter.matter_id + ')') : matter.matter_id;
     navigateTo(targetRoute, 'Opened ' + label + ' → Stage ' + targetStage.toUpperCase());
   }
+
+  function formatRelativeTime(isoStr) {
+    if (!isoStr) return '—';
+    const ts = Date.parse(isoStr);
+    if (isNaN(ts)) return String(isoStr).slice(0, 10);
+    const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+    if (diffSec < 60) return 'just now';
+    if (diffSec < 3600) return Math.floor(diffSec / 60) + 'm ago';
+    if (diffSec < 86400) return Math.floor(diffSec / 3600) + 'h ago';
+    return Math.floor(diffSec / 86400) + 'd ago';
+  }
+
+  // Right-anchored Matter Portfolio Drawer (searchable, faceted, keyboard-navigable)
+  const backdrop = document.createElement('div');
+  backdrop.id = 'fd-matter-portfolio-backdrop';
+  backdrop.className = 'fd-portfolio-backdrop';
+  backdrop.hidden = true;
+
+  const drawer = document.createElement('aside');
+  drawer.id = 'fd-matter-portfolio-drawer';
+  drawer.setAttribute('role', 'dialog');
+  drawer.setAttribute('aria-modal', 'true');
+  drawer.setAttribute('aria-label', 'Matter Portfolio Drawer');
+  drawer.className = 'fd-portfolio-drawer w-[min(760px,100vw)]';
+  drawer.hidden = true;
+
+  drawer.innerHTML =
+    '<div class="fd-portfolio-header">' +
+      '<div class="fd-portfolio-title-wrap">' +
+        '<h2 class="fd-portfolio-title">Matter Portfolio</h2>' +
+        '<span id="fd-portfolio-count" class="fd-portfolio-count">0 of 0 matters</span>' +
+      '</div>' +
+      '<button type="button" id="fd-portfolio-close" aria-label="Close drawer" class="fd-portfolio-close">' +
+        '<span class="material-symbols-outlined" aria-hidden="true">close</span>' +
+      '</button>' +
+    '</div>' +
+    '<div class="fd-portfolio-filters">' +
+      '<div class="fd-portfolio-search-wrap">' +
+        '<svg class="fd-portfolio-search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>' +
+        '<input id="fd-portfolio-search" type="text" class="fd-portfolio-search" placeholder="Search by matter ID, nickname, or intake summary..." aria-label="Search matters" />' +
+        '<kbd class="fd-portfolio-kbd">/</kbd>' +
+      '</div>' +
+      '<div class="fd-portfolio-facets">' +
+        '<div id="fd-portfolio-entity-chips" class="fd-portfolio-chip-group" role="group" aria-label="Filter by operating entity">' +
+          '<button type="button" class="fd-portfolio-chip is-active" data-filter-entity="">All</button>' +
+          '<button type="button" class="fd-portfolio-chip" data-filter-entity="SpatialOps">SpatialOps</button>' +
+          '<button type="button" class="fd-portfolio-chip" data-filter-entity="SLCreations">SLCreations</button>' +
+          '<button type="button" class="fd-portfolio-chip" data-filter-entity="Defiant Fungi">Defiant Fungi</button>' +
+          '<button type="button" class="fd-portfolio-chip" data-filter-entity="FieldIT">FieldIT</button>' +
+        '</div>' +
+        '<div class="fd-portfolio-controls">' +
+          '<select id="fd-portfolio-stage" class="fd-portfolio-select" aria-label="Filter by stage">' +
+            '<option value="">Stage: All</option>' +
+            '<option value="00">Stage: 00</option>' +
+            '<option value="01">Stage: 01</option>' +
+            '<option value="01b">Stage: 01b</option>' +
+            '<option value="03-m1">Stage: 03-M1</option>' +
+            '<option value="02">Stage: 02</option>' +
+            '<option value="02b">Stage: 02b</option>' +
+            '<option value="02c">Stage: 02c</option>' +
+            '<option value="03-m2">Stage: 03-M2</option>' +
+            '<option value="04">Stage: 04</option>' +
+            '<option value="05">Stage: 05</option>' +
+          '</select>' +
+          '<button type="button" id="fd-portfolio-iso" class="fd-portfolio-chip" data-iso-mode="all" aria-label="Filter by isolation state">Isolation: All</button>' +
+          '<label class="fd-portfolio-switch-label">' +
+            '<input id="fd-portfolio-archived" type="checkbox" />' +
+            '<span>Show Archived</span>' +
+          '</label>' +
+          '<select id="fd-portfolio-sort" class="fd-portfolio-select" aria-label="Sort matters">' +
+            '<option value="updated_desc">Sort: Recently Updated</option>' +
+            '<option value="updated_asc">Sort: Oldest Updated</option>' +
+            '<option value="quote_desc">Sort: Quote Value</option>' +
+            '<option value="nickname_asc">Sort: Nickname (A-Z)</option>' +
+            '<option value="stage_asc">Sort: Stage (00-05)</option>' +
+          '</select>' +
+        '</div>' +
+      '</div>' +
+    '</div>' +
+    '<div id="fd-portfolio-list" class="fd-portfolio-list" role="listbox" aria-label="Matching matters"></div>' +
+    '<div class="fd-portfolio-footer">' +
+      '<div>Up/Down navigate · Enter open · Esc close</div>' +
+      '<div class="fd-portfolio-pager">' +
+        '<span id="fd-portfolio-page-info" class="tabular-nums">Page 1 of 1</span>' +
+        '<button type="button" id="fd-portfolio-prev" class="fd-portfolio-page-btn" disabled>Prev</button>' +
+        '<button type="button" id="fd-portfolio-next" class="fd-portfolio-page-btn" disabled>Next</button>' +
+      '</div>' +
+    '</div>';
+
+  document.body.appendChild(backdrop);
+  document.body.appendChild(drawer);
+
+  const searchInput = document.getElementById('fd-portfolio-search');
+  const countBadge = document.getElementById('fd-portfolio-count');
+  const stageSelect = document.getElementById('fd-portfolio-stage');
+  const isoFilterBtn = document.getElementById('fd-portfolio-iso');
+  const archivedCheckbox = document.getElementById('fd-portfolio-archived');
+  const sortSelect = document.getElementById('fd-portfolio-sort');
+  const listContainer = document.getElementById('fd-portfolio-list');
+  const pageInfo = document.getElementById('fd-portfolio-page-info');
+  const prevBtn = document.getElementById('fd-portfolio-prev');
+  const nextBtn = document.getElementById('fd-portfolio-next');
+  const closeBtn = document.getElementById('fd-portfolio-close');
+
+  const PAGE_SIZE = 10;
+  const portfolioState = {
+    q: '',
+    entity: '',
+    stage: '',
+    isolated: 'all',
+    archived: false,
+    sort: 'updated_desc',
+    offset: 0,
+    filteredCount: 0,
+    totalCount: 0,
+    items: [],
+    focusedIndex: -1,
+    triggerEl: null
+  };
+  let searchDebounce = null;
+  let fetchSeq = 0;
+
+  function syncEntityChipVisuals() {
+    drawer.querySelectorAll('#fd-portfolio-entity-chips button[data-filter-entity]').forEach(function (btn) {
+      const active = btn.dataset.filterEntity === portfolioState.entity;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', String(active));
+    });
+  }
+
+  function syncIsoBtnVisuals() {
+    isoFilterBtn.classList.remove('is-isolated', 'is-internal');
+    if (portfolioState.isolated === 'true') {
+      isoFilterBtn.textContent = '[CLIENT-ISOLATED]';
+      isoFilterBtn.classList.add('is-isolated');
+    } else if (portfolioState.isolated === 'false') {
+      isoFilterBtn.textContent = 'INTERNAL';
+      isoFilterBtn.classList.add('is-internal');
+    } else {
+      isoFilterBtn.textContent = 'Isolation: All';
+    }
+    isoFilterBtn.dataset.isoMode = portfolioState.isolated;
+  }
+
+  function updateFocusedRow(nextIndex) {
+    const rows = listContainer.querySelectorAll('.fd-portfolio-row');
+    if (!rows.length) {
+      portfolioState.focusedIndex = -1;
+      return;
+    }
+    const clamped = Math.max(0, Math.min(nextIndex, rows.length - 1));
+    portfolioState.focusedIndex = clamped;
+    rows.forEach(function (r, idx) {
+      r.classList.toggle('is-focused', idx === clamped);
+      r.setAttribute('aria-selected', String(idx === clamped));
+    });
+    rows[clamped].scrollIntoView({ block: 'nearest' });
+  }
+
+  function renderPortfolioRows() {
+    listContainer.textContent = '';
+    const activeId = activeMatterId();
+    const items = portfolioState.items || [];
+
+    countBadge.textContent = portfolioState.filteredCount + ' of ' + portfolioState.totalCount + ' matters';
+
+    const totalPages = Math.max(1, Math.ceil(portfolioState.filteredCount / PAGE_SIZE));
+    const currentPage = Math.min(totalPages, Math.floor(portfolioState.offset / PAGE_SIZE) + 1);
+    pageInfo.textContent = 'Page ' + currentPage + ' of ' + totalPages;
+    prevBtn.disabled = portfolioState.offset <= 0;
+    nextBtn.disabled = (portfolioState.offset + PAGE_SIZE) >= portfolioState.filteredCount;
+
+    if (!items.length) {
+      const empty = document.createElement('div');
+      empty.className = 'fd-portfolio-empty';
+      empty.textContent = 'No matters match the current search and filter criteria.';
+      listContainer.appendChild(empty);
+      portfolioState.focusedIndex = -1;
+      return;
+    }
+
+    items.forEach(function (m, idx) {
+      const row = document.createElement('button');
+      row.type = 'button';
+      row.setAttribute('role', 'option');
+      const isActive = m.matter_id === activeId;
+      row.className = 'fd-portfolio-row' + (isActive ? ' is-active' : '');
+      row.dataset.mid = m.matter_id;
+
+      const leftWrap = document.createElement('div');
+      leftWrap.className = 'fd-portfolio-row-left';
+
+      const idEl = document.createElement('span');
+      idEl.className = 'fd-portfolio-row-id';
+      idEl.textContent = String(m.matter_id || '');
+
+      const titleEl = document.createElement('span');
+      titleEl.className = 'fd-portfolio-row-title';
+      titleEl.textContent = String(m.nickname || 'Untitled Matter');
+
+      leftWrap.appendChild(idEl);
+      leftWrap.appendChild(titleEl);
+
+      if (isActive) {
+        const activePill = document.createElement('span');
+        activePill.className = 'fd-portfolio-pill-active';
+        activePill.textContent = 'Active';
+        leftWrap.appendChild(activePill);
+      }
+      if (m.archived) {
+        const archPill = document.createElement('span');
+        archPill.className = 'fd-portfolio-pill-archived';
+        archPill.textContent = 'ARCHIVED';
+        leftWrap.appendChild(archPill);
+      }
+
+      const rightWrap = document.createElement('div');
+      rightWrap.className = 'fd-portfolio-row-right';
+
+      const subEl = document.createElement('span');
+      subEl.className = 'fd-portfolio-entity';
+      subEl.textContent = String(m.entity || 'SpatialOps');
+
+      const stageEl = document.createElement('span');
+      stageEl.className = 'fd-portfolio-stage';
+      stageEl.textContent = String(m.selectedStage || '00').toUpperCase();
+
+      const badgeEl = document.createElement('span');
+      badgeEl.className = m.isolated ? 'fd-portfolio-badge-iso' : 'fd-portfolio-badge-int';
+      badgeEl.textContent = m.isolated ? '[CLIENT-ISOLATED]' : 'INTERNAL';
+
+      const quoteEl = document.createElement('span');
+      quoteEl.className = 'fd-portfolio-quote';
+      quoteEl.textContent = fmtUsd(m.quote_usd != null ? m.quote_usd : 0, 0);
+
+      const timeEl = document.createElement('span');
+      timeEl.className = 'fd-portfolio-time';
+      timeEl.textContent = formatRelativeTime(m.updated_at);
+      if (m.updated_at) timeEl.title = String(m.updated_at);
+
+      rightWrap.appendChild(subEl);
+      rightWrap.appendChild(stageEl);
+      rightWrap.appendChild(badgeEl);
+      rightWrap.appendChild(quoteEl);
+      rightWrap.appendChild(timeEl);
+
+      row.appendChild(leftWrap);
+      row.appendChild(rightWrap);
+
+      row.addEventListener('click', function () {
+        closePortfolioDrawer();
+        switchMatter(m, false);
+      });
+      row.addEventListener('mouseenter', function () {
+        updateFocusedRow(idx);
+      });
+      listContainer.appendChild(row);
+    });
+    portfolioState.focusedIndex = 0;
+    updateFocusedRow(0);
+  }
+
+  function fetchPortfolio() {
+    const seq = ++fetchSeq;
+    const params = new URLSearchParams();
+    if (portfolioState.q) params.set('q', portfolioState.q);
+    if (portfolioState.entity) params.set('entity', portfolioState.entity);
+    if (portfolioState.stage) params.set('stage', portfolioState.stage);
+    if (portfolioState.isolated === 'true' || portfolioState.isolated === 'false') {
+      params.set('isolated', portfolioState.isolated);
+    }
+    if (portfolioState.archived) {
+      params.set('archived', 'all');
+    }
+    params.set('sort', portfolioState.sort || 'updated_desc');
+    params.set('limit', String(PAGE_SIZE));
+    params.set('offset', String(portfolioState.offset));
+
+    listContainer.textContent = '';
+    const loading = document.createElement('div');
+    loading.className = 'fd-portfolio-empty';
+    loading.textContent = 'Querying /api/matters…';
+    listContainer.appendChild(loading);
+
+    fetch('/api/matters?' + params.toString())
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (data) {
+        if (seq !== fetchSeq) return;
+        if (!data) {
+          listContainer.textContent = '';
+          const err = document.createElement('div');
+          err.className = 'fd-portfolio-empty';
+          err.textContent = 'Failed to load /api/matters';
+          listContainer.appendChild(err);
+          return;
+        }
+        portfolioState.items = Array.isArray(data.matters) ? data.matters : [];
+        portfolioState.totalCount = typeof data.total_count === 'number' ? data.total_count : portfolioState.items.length;
+        portfolioState.filteredCount = typeof data.filtered_count === 'number' ? data.filtered_count : portfolioState.items.length;
+        renderPortfolioRows();
+      })
+      .catch(function () {
+        if (seq !== fetchSeq) return;
+        listContainer.textContent = '';
+        const err = document.createElement('div');
+        err.className = 'fd-portfolio-empty';
+        err.textContent = 'Failed to load /api/matters';
+        listContainer.appendChild(err);
+      });
+  }
+
+  function openPortfolioDrawer(opts) {
+    const o = opts || {};
+    portfolioState.triggerEl = o.triggerEl || document.activeElement;
+    if (typeof o.entity === 'string') {
+      portfolioState.entity = o.entity;
+      portfolioState.offset = 0;
+    }
+    if (typeof o.stage === 'string') {
+      portfolioState.stage = o.stage;
+      stageSelect.value = o.stage;
+      portfolioState.offset = 0;
+    }
+    syncEntityChipVisuals();
+    syncIsoBtnVisuals();
+    backdrop.hidden = false;
+    drawer.hidden = false;
+    fetchPortfolio();
+    setTimeout(function () {
+      searchInput.focus();
+    }, 0);
+  }
+
+  function closePortfolioDrawer() {
+    if (drawer.hidden) return;
+    drawer.hidden = true;
+    backdrop.hidden = true;
+    if (portfolioState.triggerEl && typeof portfolioState.triggerEl.focus === 'function') {
+      portfolioState.triggerEl.focus();
+    }
+  }
+
+  window.openMatterPortfolioDrawer = openPortfolioDrawer;
+  window.closeMatterPortfolioDrawer = closePortfolioDrawer;
 
   removeBtn.addEventListener('click', function () {
     const currentId = activeMatterId();
@@ -520,7 +843,7 @@ function wireMatterSwitcher() {
           showToast(res.data.error === 'cannot_delete_last_matter' ? 'Cannot remove the last remaining matter' : (res.data.error || 'Failed to remove matter'), 'hold');
           return;
         }
-        saveLocalOnly({
+        resetMatterState({
           matter_id: res.data.active_matter.matter_id,
           nickname: res.data.active_matter.nickname || '',
           intake_summary: res.data.active_matter.intake_summary || '',
@@ -541,67 +864,104 @@ function wireMatterSwitcher() {
 
   listBtn.addEventListener('click', function (e) {
     e.stopPropagation();
-    const willOpen = dropdown.hidden;
-    dropdown.hidden = !willOpen;
-    if (!willOpen) return;
-    clampDropdownToViewport();
-
-    dropdown.innerHTML = '<div class="p-sm font-mono text-mono-sm text-on-surface-variant">Loading matters...</div>';
-    fetch('/api/matters')
-      .then(function (r) { return r.ok ? r.json() : null; })
-      .then(function (data) {
-        const matters = (data && data.matters) || [];
-        if (!matters.length) {
-          dropdown.innerHTML = '<div class="p-sm font-mono text-mono-sm text-on-surface-variant">No matters found.</div>';
-          return;
-        }
-        dropdown.innerHTML = '';
-        const activeId = activeMatterId();
-        matters.forEach(function (m) {
-          const row = document.createElement('button');
-          row.type = 'button';
-          const isActive = m.matter_id === activeId;
-          row.className = 'w-full text-left p-sm rounded border flex items-center justify-between gap-sm cursor-pointer transition-colors ' +
-            (isActive ? 'bg-primary-container border-primary text-on-primary-container' : 'bg-surface border-outline-variant text-on-surface hover:border-primary');
-          const title = m.nickname ? m.nickname : m.matter_id;
-          const sub = (m.nickname ? (m.matter_id + ' · ') : '') + (m.entity || '') + ' · Stage ' + (m.selectedStage || '00').toUpperCase();
-          const infoWrap = document.createElement('div');
-          infoWrap.className = 'flex flex-col min-w-0';
-          const titleEl = document.createElement('span');
-          titleEl.className = 'font-mono text-mono-sm font-semibold truncate';
-          titleEl.textContent = String(title || '');
-          const subEl = document.createElement('span');
-          subEl.className = 'font-body text-body-sm text-on-surface-variant truncate';
-          subEl.textContent = String(sub || '');
-          infoWrap.appendChild(titleEl);
-          infoWrap.appendChild(subEl);
-
-          const badgeEl = document.createElement('span');
-          badgeEl.className = 'shrink-0 font-mono text-mono-sm px-xs py-0.5 rounded ' +
-            (m.isolated
-              ? 'bg-secondary-container text-on-secondary-container border border-secondary'
-              : 'bg-primary-container text-on-primary-container border border-primary');
-          badgeEl.textContent = m.isolated ? 'ISOLATED' : 'INTERNAL';
-
-          row.appendChild(infoWrap);
-          row.appendChild(badgeEl);
-          row.addEventListener('click', function () {
-            dropdown.hidden = true;
-            switchMatter(m, false);
-          });
-          dropdown.appendChild(row);
-        });
-      })
-      .catch(function () {
-        dropdown.innerHTML = '<div class="p-sm font-mono text-mono-sm text-error">Failed to load /api/matters</div>';
-      });
+    if (drawer.hidden) {
+      openPortfolioDrawer({ entity: '', triggerEl: listBtn });
+    } else {
+      closePortfolioDrawer();
+    }
   });
 
-  document.addEventListener('click', function (e) {
-    if (!wrap.contains(e.target)) dropdown.hidden = true;
+  closeBtn.addEventListener('click', closePortfolioDrawer);
+  backdrop.addEventListener('click', closePortfolioDrawer);
+
+  searchInput.addEventListener('input', function () {
+    clearTimeout(searchDebounce);
+    searchDebounce = setTimeout(function () {
+      portfolioState.q = searchInput.value.trim();
+      portfolioState.offset = 0;
+      fetchPortfolio();
+    }, 180);
   });
 
-  window.addEventListener('resize', clampDropdownToViewport);
+  drawer.querySelectorAll('#fd-portfolio-entity-chips button[data-filter-entity]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      portfolioState.entity = btn.dataset.filterEntity || '';
+      portfolioState.offset = 0;
+      syncEntityChipVisuals();
+      fetchPortfolio();
+    });
+  });
+
+  stageSelect.addEventListener('change', function () {
+    portfolioState.stage = stageSelect.value;
+    portfolioState.offset = 0;
+    fetchPortfolio();
+  });
+
+  isoFilterBtn.addEventListener('click', function () {
+    if (portfolioState.isolated === 'all') portfolioState.isolated = 'true';
+    else if (portfolioState.isolated === 'true') portfolioState.isolated = 'false';
+    else portfolioState.isolated = 'all';
+    portfolioState.offset = 0;
+    syncIsoBtnVisuals();
+    fetchPortfolio();
+  });
+
+  archivedCheckbox.addEventListener('change', function () {
+    portfolioState.archived = archivedCheckbox.checked;
+    portfolioState.offset = 0;
+    fetchPortfolio();
+  });
+
+  sortSelect.addEventListener('change', function () {
+    portfolioState.sort = sortSelect.value;
+    portfolioState.offset = 0;
+    fetchPortfolio();
+  });
+
+  prevBtn.addEventListener('click', function () {
+    portfolioState.offset = Math.max(0, portfolioState.offset - PAGE_SIZE);
+    fetchPortfolio();
+  });
+
+  nextBtn.addEventListener('click', function () {
+    if (portfolioState.offset + PAGE_SIZE < portfolioState.filteredCount) {
+      portfolioState.offset += PAGE_SIZE;
+      fetchPortfolio();
+    }
+  });
+
+  document.addEventListener('keydown', function (e) {
+    if (drawer.hidden) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      closePortfolioDrawer();
+      return;
+    }
+    if (e.key === '/' && document.activeElement !== searchInput) {
+      e.preventDefault();
+      searchInput.focus();
+      return;
+    }
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      updateFocusedRow(portfolioState.focusedIndex + 1);
+      return;
+    }
+    if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      updateFocusedRow(portfolioState.focusedIndex - 1);
+      return;
+    }
+    if (e.key === 'Enter' && document.activeElement !== closeBtn && document.activeElement !== prevBtn && document.activeElement !== nextBtn && document.activeElement.tagName !== 'SELECT') {
+      const target = portfolioState.items[portfolioState.focusedIndex];
+      if (target) {
+        e.preventDefault();
+        closePortfolioDrawer();
+        switchMatter(target, false);
+      }
+    }
+  });
 
   // + New Matter Modal (with Ollama Auto-Nickname & Stage 00 routing)
   newBtn.addEventListener('click', function () {
