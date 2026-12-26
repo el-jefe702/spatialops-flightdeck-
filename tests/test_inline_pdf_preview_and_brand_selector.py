@@ -82,12 +82,14 @@ def test_stage03m2_invoice_returns_pdf_url_and_supports_whitelabel(
 
     captured_cmds: List[List[str]] = []
 
-    def fake_check_call(cmd: List[str], *args: Any, **kwargs: Any) -> int:
+    def fake_run(cmd: List[str], *args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if len(cmd) >= 2 and cmd[1] == "--version":
+            return subprocess.CompletedProcess(cmd, 0, stdout="typst 0.15.1 (mock)\n", stderr="")
         captured_cmds.append(list(cmd))
         Path(cmd[-1]).write_bytes(MINIMAL_PDF)
-        return 0
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
-    monkeypatch.setattr(subprocess, "check_call", fake_check_call)
+    monkeypatch.setattr(subprocess, "run", fake_run)
     monkeypatch.setattr(
         routes_stage02c_04.integrations,
         "create_gmail_draft",

@@ -46,13 +46,13 @@ def _setup_db(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
 
 
 def _mock_typst(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(subprocess, "check_output", lambda *a, **kw: "typst 0.15.1\n")
-
-    def _fake_compile(cmd: list[str], *a: Any, **kw: Any) -> int:
+    def _fake_run(cmd: list[str], *a: Any, **kw: Any) -> subprocess.CompletedProcess[str]:
+        if len(cmd) >= 2 and cmd[1] == "--version":
+            return subprocess.CompletedProcess(cmd, 0, stdout="typst 0.15.1 (mock)\n", stderr="")
         Path(cmd[-1]).write_bytes(b"%PDF-1.4\n%mock\n")
-        return 0
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
-    monkeypatch.setattr(subprocess, "check_call", _fake_compile)
+    monkeypatch.setattr(subprocess, "run", _fake_run)
 
 
 def test_stage02c_blocks_enclosure_box_on_non_box_matter_persists_hold_and_writes_no_typ(
