@@ -163,12 +163,12 @@
         </div>
 
         <!-- Server-Backed Workspace Onboarding & FieldIT Billing Provisioning -->
-        <section id="launchpad-onboarding-card" aria-label="Workspace Onboarding and FieldIT Billing" class="fd-onboarding-card panel-elevation">
+        <section id="launchpad-onboarding-card" aria-label="Workspace Onboarding and FieldIT Billing" class="fd-onboarding-card panel-elevation w-full">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div class="flex flex-wrap items-center gap-2">
               <svg width="16" height="16" class="text-[#00F2FF] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M9 11l3 3L22 4" />
-                <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" />
+                <rect x="2" y="5" width="20" height="14" rx="2" />
+                <line x1="2" y1="10" x2="22" y2="10" />
               </svg>
               <h2 class="font-display text-sm font-bold tracking-tight text-[#F8FAFC]">Workspace Onboarding · FieldIT SaaS Provisioning</h2>
               <span id="onboarding-progress-pill" class="font-mono text-[10px] px-2 py-0.5 rounded bg-[#00363A] text-[#C4FAFF] border border-[#00F2FF]/60 tabular-nums">0 / 4 complete</span>
@@ -835,7 +835,7 @@
           <span class="material-symbols-outlined text-sm fd-arrow-icon" aria-hidden="true">arrow_forward</span>
         </a>
         <button type="button" id="onboarding-restore-btn" hidden class="text-[#7DD3FC] hover:text-[#00F2FF] underline underline-offset-4 cursor-pointer">
-          Show Setup Checklist
+          Show Billing &amp; Plans
         </button>
         <span data-brand-slot="footer-brand" hidden class="text-[#94A3B8]"></span>
       </div>
@@ -1000,7 +1000,7 @@
 
       // --- LAUNCHPAD COMMAND DECK STATE & PORTFOLIO ---
       const STORAGE_KEY_PREFIX = 'flightdeck_state_v2:';
-      const ONBOARDING_KEY = 'spatialops_flightdeck_onboarding_v1';
+      const BILLING_PANEL_HIDDEN_KEY = 'spatialops_flightdeck_billing_panel_hidden_v1';
       const DEMO_MATTER_ID = 'MAT-20261216-001';
       let inMemoryLocalState = {};
 
@@ -1082,70 +1082,10 @@
         return LP_STAGE_ROUTES[stg] || LP_STAGE_ROUTES.rail;
       }
 
-      // Onboarding Checklist State (localStorage-backed)
+      // Server-Backed FieldIT Onboarding, Billing, Stripe Checkout & Customer Portal
       const onboardingCard = document.getElementById('launchpad-onboarding-card');
       const onboardingDismissBtn = document.getElementById('onboarding-dismiss-btn');
       const onboardingRestoreBtn = document.getElementById('onboarding-restore-btn');
-      const onboardingProgressPill = document.getElementById('onboarding-progress-pill');
-      const onboardingStepKeys = ['entitySelected', 'templateUsed', 'firstRealMatterCreated', 'demoRemoved'];
-
-      function loadOnboarding() {
-        const defaults = {
-          dismissed: false,
-          entitySelected: false,
-          templateUsed: false,
-          firstRealMatterCreated: false,
-          demoRemoved: false
-        };
-        try {
-          const raw = localStorage.getItem(ONBOARDING_KEY);
-          return raw ? Object.assign(defaults, JSON.parse(raw)) : defaults;
-        } catch (_) {
-          return defaults;
-        }
-      }
-
-      function saveOnboarding(patch) {
-        const next = Object.assign(loadOnboarding(), patch || {});
-        try {
-          localStorage.setItem(ONBOARDING_KEY, JSON.stringify(next));
-        } catch (_) {}
-        renderOnboarding(next);
-        return next;
-      }
-
-      function renderOnboarding(state) {
-        const s = state || loadOnboarding();
-        if (onboardingCard) onboardingCard.hidden = Boolean(s.dismissed);
-        if (onboardingRestoreBtn) onboardingRestoreBtn.hidden = !s.dismissed;
-        let doneCount = 0;
-        onboardingStepKeys.forEach(function (key, idx) {
-          const done = Boolean(s[key]);
-          if (done) doneCount += 1;
-          const row = onboardingCard ? onboardingCard.querySelector('[data-onboarding-step="' + key + '"]') : null;
-          if (!row) return;
-          row.classList.toggle('is-done', done);
-          const checkEl = row.querySelector('.fd-onboarding-check');
-          if (checkEl) checkEl.textContent = done ? '✓' : String(idx + 1);
-        });
-        if (onboardingProgressPill) {
-          onboardingProgressPill.textContent = doneCount + ' / ' + onboardingStepKeys.length + ' complete';
-        }
-      }
-
-      if (onboardingDismissBtn) {
-        onboardingDismissBtn.addEventListener('click', function () {
-          saveOnboarding({ dismissed: true });
-        });
-      }
-      if (onboardingRestoreBtn) {
-        onboardingRestoreBtn.addEventListener('click', function () {
-          saveOnboarding({ dismissed: false });
-        });
-      }
-      renderOnboarding();
-
-      // Server-Backed FieldIT Billing, Stripe Checkout & Customer Portal
       const billingStatusPill = document.getElementById('billing-status-pill');
       const billingPlanNameEl = document.getElementById('billing-plan-name');
       const billingPeriodLabel = document.getElementById('billing-period-label');
@@ -1162,6 +1102,31 @@
 
       let billingPlansCache = [];
       let billingStatusCache = null;
+
+      function setBillingPanelHidden(hidden) {
+        const isHidden = Boolean(hidden);
+        if (onboardingCard) onboardingCard.hidden = isHidden;
+        if (onboardingRestoreBtn) onboardingRestoreBtn.hidden = !isHidden;
+        try {
+          localStorage.setItem(BILLING_PANEL_HIDDEN_KEY, isHidden ? '1' : '0');
+        } catch (_) {}
+      }
+
+      if (onboardingDismissBtn) {
+        onboardingDismissBtn.addEventListener('click', function () {
+          setBillingPanelHidden(true);
+        });
+      }
+      if (onboardingRestoreBtn) {
+        onboardingRestoreBtn.addEventListener('click', function () {
+          setBillingPanelHidden(false);
+        });
+      }
+      try {
+        setBillingPanelHidden(localStorage.getItem(BILLING_PANEL_HIDDEN_KEY) === '1');
+      } catch (_) {
+        setBillingPanelHidden(false);
+      }
 
       function setBillingFeedback(message, tone) {
         if (!billingFeedbackEl) return;
@@ -1302,12 +1267,13 @@
           const card = document.createElement('div');
           card.className = 'fd-billing-plan-card' + (isCurrent ? ' is-current' : '');
           card.dataset.planId = plan.plan_id;
+          if (plan.plan_code) card.dataset.planCode = plan.plan_code;
 
           const topRow = document.createElement('div');
           topRow.className = 'flex items-baseline justify-between gap-2';
           const nameEl = document.createElement('span');
           nameEl.className = 'font-display text-xs font-bold text-[#F8FAFC]';
-          nameEl.textContent = plan.name;
+          nameEl.textContent = plan.name || plan.display_name;
           const priceEl = document.createElement('span');
           priceEl.className = 'font-mono text-xs font-bold text-[#00F2FF] tabular-nums';
           priceEl.textContent = fmtPlanPrice(plan.monthly_price_cents, plan.currency);
@@ -1352,7 +1318,7 @@
         const usage = statusData.usage || {};
 
         if (billingPlanNameEl) {
-          billingPlanNameEl.textContent = plan ? plan.name : 'No Active Subscription';
+          billingPlanNameEl.textContent = plan ? (plan.name || plan.display_name) : 'No Active Subscription';
         }
         if (billingPeriodLabel) {
           billingPeriodLabel.textContent = statusData.billing_period ? ('· Period ' + statusData.billing_period) : '';
@@ -1365,7 +1331,7 @@
             billingStatusPill.textContent = statusData.provisioned ? 'ACTIVE · PROVISIONED' : 'ACTIVE';
             billingStatusPill.className = 'fd-billing-status-pill is-active';
           } else {
-            billingStatusPill.textContent = 'SUBSCRIPTION REQUIRED';
+            billingStatusPill.textContent = 'UNSUBSCRIBED · SUBSCRIPTION REQUIRED';
             billingStatusPill.className = 'fd-billing-status-pill is-required';
           }
         }
@@ -1417,6 +1383,9 @@
           }
         });
       }
+      function refreshBillingStatus() {
+        loadBillingOnboarding();
+      }
       loadBillingOnboarding();
 
       // Isolation Toggle for New Matter
@@ -1457,7 +1426,6 @@
                 briefTa.focus();
               }
               setIsolationState(tpl.isolated);
-              saveOnboarding({ templateUsed: true });
             }
           });
         }
@@ -1466,7 +1434,7 @@
       if (entitySelect) {
         entitySelect.addEventListener('change', function () {
           syncLaunchpadTemplates();
-          saveOnboarding({ entitySelected: true });
+          refreshBillingStatus(entitySelect.value);
         });
       }
       syncLaunchpadTemplates();
@@ -1553,7 +1521,6 @@
               }
               return;
             }
-            saveOnboarding({ demoRemoved: true });
             if (res.data && res.data.active_matter) {
               selectedMatter = res.data.active_matter;
               saveLocal({
@@ -1623,17 +1590,6 @@
             const filteredCount = data && typeof data.filtered_count === 'number' ? data.filtered_count : matters.length;
             latestTotalCount = totalCount;
             countBadgeEl.textContent = filteredCount + ' of ' + totalCount + ' matters';
-
-            const isUnfiltered = !lpState.q && !lpState.entity && !lpState.stage && lpState.isolated === 'all';
-            const hasRealMatter = totalCount > 1 || matters.some(function (m) { return m.matter_id !== DEMO_MATTER_ID; });
-            const obPatch = {};
-            if (hasRealMatter) obPatch.firstRealMatterCreated = true;
-            if (isUnfiltered && totalCount > 0 && filteredCount <= matters.length && !matters.some(function (m) { return m.matter_id === DEMO_MATTER_ID; })) {
-              obPatch.demoRemoved = true;
-            }
-            if (Object.keys(obPatch).length) {
-              saveOnboarding(obPatch);
-            }
 
             const local = loadLocal();
             listEl.textContent = '';
@@ -1895,7 +1851,7 @@
             if (!res.ok && (res.status === 402 || res.status === 403)) {
               newBtn.disabled = false;
               newBtnLabel.textContent = 'Initialize Matter & Enter Stage 00';
-              saveOnboarding({ dismissed: false });
+              setBillingPanelHidden(false);
               const errMsg = (res.data && (res.data.message || res.data.error)) || 'Active FieldIT subscription required to create matters.';
               setBillingFeedback(errMsg, 'error');
               loadBillingOnboarding();
@@ -1903,7 +1859,6 @@
             }
             const created = res.ok ? res.data : null;
             if (created && created.matter_id) {
-              saveOnboarding({ entitySelected: true, firstRealMatterCreated: true });
               saveLocal({
                 matter_id: created.matter_id,
                 nickname: created.nickname || '',
