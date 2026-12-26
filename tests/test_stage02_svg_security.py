@@ -81,6 +81,7 @@ def test_stage02_generate_escapes_nickname_in_svg_both_branches(
             "entity": entity,
             "nickname": poisoned_nick,
             "intake_summary": intake_summary,
+            "gates": {"03-m1": "APPROVED"},
         }
     )
     mid = state["matter_id"]
@@ -133,6 +134,7 @@ def test_stage02_revise_escapes_nickname_and_feedback_in_svg(
             "entity": entity,
             "nickname": poisoned_nick,
             "intake_summary": intake_summary,
+            "gates": {"03-m1": "APPROVED"},
         }
     )
     mid = state["matter_id"]
@@ -164,6 +166,7 @@ def test_stage02_save_sanitizes_svg_uploads_content_and_base64(
     """Path B: unsafe elements/attributes in uploaded SVGs are stripped for both text and base64."""
     data_dir = _init_temp_db(monkeypatch, tmp_path)
     mid = db.get_state()["matter_id"]
+    db.update_state({"matter_id": mid, "gates": {"03-m1": "APPROVED"}})
 
     unsafe_svg = (
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" '
@@ -230,6 +233,7 @@ def test_stage02_save_rejects_malformed_or_non_svg_uploads(
 ) -> None:
     _init_temp_db(monkeypatch, tmp_path)
     mid = db.get_state()["matter_id"]
+    db.update_state({"matter_id": mid, "gates": {"03-m1": "APPROVED"}})
 
     h = _DummyHandler("/api/stage02/save")
     routes_stage02.handle_post_stage02(
@@ -246,6 +250,7 @@ def test_stage02_save_enforces_upload_size_limit(
 ) -> None:
     _init_temp_db(monkeypatch, tmp_path)
     mid = db.get_state()["matter_id"]
+    db.update_state({"matter_id": mid, "gates": {"03-m1": "APPROVED"}})
     monkeypatch.setattr(routes_stage02, "MAX_STAGE02_UPLOAD_BYTES", 64)
 
     # Oversized text content -> 413
@@ -284,6 +289,7 @@ def test_stage02_generated_svg_round_trips_through_save_and_raw_and_download(
             "entity": "SLCreations",
             "nickname": "Walnut Jewelry Tree",
             "intake_summary": "Laser-cut walnut jewelry tree",
+            "gates": {"03-m1": "APPROVED"},
         }
     )
     mid = state["matter_id"]

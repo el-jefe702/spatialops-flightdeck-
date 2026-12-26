@@ -155,6 +155,7 @@ def test_quote_estimation_and_stage02_bom_share_identical_rates(
             "quote_usd": quote["partner_usd"],
             "overhead_floor_usd": quote["overhead_floor_usd"],
             "quote_breakdown": "",
+            "gates": {"03-m1": "APPROVED"},
         }
     )
     mid = state["matter_id"]
@@ -235,6 +236,7 @@ def test_stage02_bom_fails_closed_for_unknown_entity(
             "quote_usd": quote["partner_usd"],
             "overhead_floor_usd": quote["overhead_floor_usd"],
             "quote_breakdown": "",
+            "gates": {"03-m1": "APPROVED"},
         }
     )
     handler = _DummyHandler("/api/stage02/generate")
@@ -271,6 +273,7 @@ def test_single_profile_update_propagates_to_quote_and_bom(
             "quote_usd": quote["partner_usd"],
             "overhead_floor_usd": quote["overhead_floor_usd"],
             "quote_breakdown": "",
+            "gates": {"03-m1": "APPROVED"},
         }
     )
     mid = state["matter_id"]
@@ -291,3 +294,28 @@ def test_single_profile_update_propagates_to_quote_and_bom(
     assert float(row_map["CAD / Design / Engineering Labor"][3]) == 185.0
     assert "Materials & Consumables (BOM x1.35)" in row_map
     assert float(row_map["Full Custom Value Subtotal"][4]) == expected_full
+
+
+def test_stage02_bom_rejects_unknown_entity_fail_closed(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _init_temp_db(monkeypatch, tmp_path)
+    state = db.update_state(
+        {
+            "entity": "UnknownEntity",
+            "nickname": "Fail Closed Check",
+            "intake_summary": "Unknown entity must fail closed on Stage 02 BOM generation",
+            "gates": {"03-m1": "APPROVED"},
+        }
+    )
+    mid = state["matter_id"]
+
+    handler = _DummyHandler("/api/stage02/generate")
+    routes_stage02.handle_post_stage02(
+        handler,
+        "/api/stage02/generate",
+        {"matter_id": mid, "kind": "bom"},
+    )
+    assert handler.status_code == 422
+    assert handler.json_body["error"] == "invalid_brand"

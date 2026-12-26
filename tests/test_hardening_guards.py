@@ -512,12 +512,13 @@ def test_nginx_static_asset_caching_and_js_gzip() -> None:
     for hdr in ("X-Content-Type-Options", "Referrer-Policy", "X-Frame-Options", "Content-Security-Policy"):
         assert hdr in assets_block
 
-    # 4. HTML routes use no-cache revalidation for Service Worker precaching and allow Telegram framing via CSP, while /api/ keeps no-store
+    # 4. HTML routes use ETag revalidation (no-cache without no-store/expires -1) for SW precaching and allow Telegram framing via CSP, while /api/ keeps no-store
     html_match = re.search(r"location\s+~\*\s+\\\.\(\?:html\)\$\s*\{([^}]*)\}", nginx, re.DOTALL)
     assert html_match is not None
     html_block = html_match.group(1)
     assert 'Cache-Control "no-cache"' in html_block
     assert "no-store" not in html_block
+    assert "expires -1" not in html_block
     assert "X-Frame-Options" not in html_block
     assert (
         "frame-ancestors 'self' https://web.telegram.org https://*.web.telegram.org https://t.me;"
@@ -749,6 +750,12 @@ def test_http_matter_id_validation_blocks_db_and_cross_matter_root_file_disclosu
     mid_b = "MAT-20260401-002"
     backend_db.create_matter(mid_a, entity="SpatialOps", isolated=True)
     backend_db.create_matter(mid_b, entity="SLCreations", isolated=True)
+    backend_db.update_state(
+        {
+            "matter_id": mid_b,
+            "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS", "04": "COMMITTED_V1_1"},
+        }
+    )
 
     canary_name = f"{mid_a}_canary.txt"
     own_deliv = f"{mid_b}_Deliverable_v1.1.pdf"
