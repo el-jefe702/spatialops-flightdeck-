@@ -530,8 +530,14 @@ function wireStageFooters() {
             try { recognition.stop(); } catch (_) { console.warn("[flightdeck]", _); }
             recognition = null;
           }
-          const finalTranscript = (ta && ta.value.trim()) || liveTranscript || 'Keep CAD tolerance at ±0.15mm and route quote through Partner -25% tier.';
-          if (ta && !ta.value.trim()) ta.value = finalTranscript;
+          const finalTranscript = (ta && ta.value.trim()) || liveTranscript;
+          if (!finalTranscript) {
+            if (typeof showToast === 'function') {
+              showToast('Enter manual discovery notes below or use Re-inject Code / Spec.', 'hold');
+            }
+            if (ta && typeof ta.focus === 'function') ta.focus();
+            return;
+          }
           if (window.__fdStage01VoiceTracker) {
             window.__fdStage01VoiceTracker.cancelTimers();
             window.__fdStage01VoiceTracker.setStatus('saving');

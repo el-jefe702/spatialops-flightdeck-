@@ -103,7 +103,11 @@
           </div>
         </div>
 
-        <div class="flex items-center gap-md">
+        <div class="flex flex-wrap items-center gap-md">
+          <button type="button" id="fd-s01-reinject-btn" class="inline-flex items-center gap-xs px-md py-xs rounded bg-surface border border-primary font-mono text-mono-sm text-primary hover:bg-primary-container hover:text-on-primary-container cursor-pointer transition-colors">
+            <span aria-hidden="true">↻</span>
+            <span>Re-inject Code / Spec</span>
+          </button>
           <span class="font-label text-label-sm text-on-surface-variant">Pre-Work Lock Gate</span>
           <button id="planner-lock-switch" type="button" role="switch" aria-checked="true" aria-label="Pre-Work Lock Gate" class="relative inline-flex items-center w-10 h-6 rounded-full bg-primary-container border border-primary transition-colors duration-state-change ease-state-change">
             <span class="switch-thumb inline-block w-3.5 h-3.5 rounded-full bg-primary translate-x-5 transition-transform duration-state-change ease-state-change"></span>
@@ -133,11 +137,11 @@
 
         <article class="panel-elevation border border-outline-variant rounded-md p-lg flex flex-col justify-between gap-sm">
           <div class="flex items-center justify-between">
-            <span class="font-label text-label-sm text-on-surface-variant">VOICE INTERVIEW</span>
+            <span class="font-label text-label-sm text-on-surface-variant">VOICE / NOTES</span>
             <span class="material-symbols-outlined text-tertiary text-title-md" aria-hidden="true">mic</span>
           </div>
-          <span id="voice-metric-state" class="font-headline text-headline-md text-on-surface">Optional · Standby</span>
-          <span class="font-mono text-mono-sm text-tertiary">WHISPER-726 READY</span>
+          <span id="voice-metric-state" class="font-headline text-headline-md text-on-surface">Manual Notes</span>
+          <span class="font-mono text-mono-sm text-tertiary">MANUAL ENTRY OR REINJECT</span>
         </article>
 
         <article class="panel-elevation border border-tertiary rounded-md p-lg flex flex-col justify-between gap-sm">
@@ -279,28 +283,36 @@
     });
 
     document.getElementById('voice-interview-btn').addEventListener('click', function () {
-      const recording = this.dataset.recording === 'true';
-      const next = !recording;
-      this.dataset.recording = String(next);
       const label = document.getElementById('voice-btn-label');
-      const icon = document.getElementById('voice-btn-icon');
       const metric = document.getElementById('voice-metric-state');
       const box = document.getElementById('voice-transcript-box');
+      const notesInput = document.getElementById('fd-voice-textarea');
 
-      if (next) {
-        this.className = 'inline-flex items-center gap-xs px-md py-xs rounded bg-secondary-container text-on-secondary-container border border-secondary font-label text-label-sm transition-colors duration-state-change ease-state-change cursor-pointer';
-        icon.textContent = 'stop_circle';
-        label.textContent = 'Stop & Extract Facts';
-        metric.textContent = 'Recording · Live';
-        box.textContent = '[whisper-726] Listening... "Keep CAD tolerance at ±0.15mm and route quote through Partner -25% tier..."';
-      } else {
-        this.className = 'inline-flex items-center gap-xs px-md py-xs rounded bg-primary-container text-on-primary-container border border-primary font-label text-label-sm transition-colors duration-state-change ease-state-change cursor-pointer';
-        icon.textContent = 'mic';
-        label.textContent = 'Start Voice Interview';
-        metric.textContent = 'Optional · Standby';
-        box.textContent = 'Optional: capture founder voice notes to resolve OPEN items (FACT-015, FACT-016) directly into locked JSON.';
+      if (metric) metric.textContent = 'Manual Entry · Active';
+      if (label) label.textContent = 'Paste Notes / Re-inject';
+      if (box) {
+        box.textContent = 'Live browser voice transcription is unavailable here. Enter manual discovery notes below or open Re-inject Code / Spec to submit a validated JSON payload.';
+      }
+      if (notesInput && typeof notesInput.focus === 'function') {
+        notesInput.focus();
+      } else if (typeof openReinjectModal === 'function') {
+        openReinjectModal({ defaultStage: '02', triggerEl: this });
       }
     });
+
+    const s01ReinjectBtn = document.getElementById('fd-s01-reinject-btn');
+    if (s01ReinjectBtn) {
+      s01ReinjectBtn.addEventListener('click', function () {
+        if (typeof openReinjectModal === 'function') {
+          const notesEl = document.getElementById('fd-voice-textarea');
+          openReinjectModal({
+            defaultStage: '02',
+            triggerEl: s01ReinjectBtn,
+            initialSummary: notesEl && notesEl.value ? notesEl.value.trim() : undefined
+          });
+        }
+      });
+    }
 
     document.getElementById('planner-lock-switch').addEventListener('click', function () {
       const checked = this.getAttribute('aria-checked') === 'true';
@@ -329,6 +341,7 @@
   <script src="/assets/flightdeck-lightbox.js?v=2"></script>
   <script src="/assets/flightdeck-shell.js?v=2"></script>
   <script src="/assets/flightdeck-stages.js?v=2"></script>
+  <script src="/assets/flightdeck-upload.js?v=2"></script>
   <script src="/assets/flightdeck-stage02.js?v=2"></script>
   <script src="/assets/flightdeck-actions.js?v=2"></script>
 </body></html>

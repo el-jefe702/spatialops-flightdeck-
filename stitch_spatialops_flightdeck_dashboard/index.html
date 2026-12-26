@@ -710,6 +710,8 @@
           Upload a CSV or JSON file exported from HoneyBook or a spreadsheet (up to 100 rows, 512 KB). Stage 03-M1 quote gates and FieldIT-WhiteLabel isolation defaults are enforced automatically.
         </p>
 
+        <div id="import-dropzone-host"></div>
+
         <div class="flex flex-wrap items-center gap-3 p-3 rounded-[4px] bg-[#0B0A10] border border-[#334155]">
           <label class="flex flex-col gap-1 flex-1 min-w-[200px]">
             <span class="font-mono text-[11px] uppercase tracking-wider text-[#94A3B8]">Select CSV or JSON File</span>
@@ -2020,6 +2022,36 @@
         }
       });
 
+      window.addEventListener('DOMContentLoaded', function () {
+        const importDzHost = document.getElementById('import-dropzone-host');
+        if (!importDzHost || typeof createFlightDeckDropzone !== 'function') return;
+        createFlightDeckDropzone({
+          container: importDzHost,
+          id: 'fd-import-matters-dropzone',
+          compact: true,
+          multiple: false,
+          allowedExtensions: ['.csv', '.json'],
+          maxBytes: 512 * 1024,
+          titleHtml: 'Drop a <span class="fd-dropzone-accent">.csv</span> or <span class="fd-dropzone-accent">.json</span> export here or <span class="fd-dropzone-browse-link">browse</span> (max 512 KB)',
+          ariaLabel: 'Drop a CSV or JSON export file here or press Enter to browse',
+          onFilesAccepted: function (files, helpers) {
+            const file = files[0];
+            if (!file) return;
+            try {
+              if (typeof DataTransfer === 'function') {
+                const dt = new DataTransfer();
+                dt.items.add(file);
+                importFileInput.files = dt.files;
+              }
+            } catch (err) {
+              console.warn('[flightdeck-import] unable to assign DataTransfer to import-file-input:', err);
+            }
+            importFileInput.dispatchEvent(new Event('change', { bubbles: true }));
+            helpers.addStatusItem('Loaded ' + file.name + ' for row validation preview.', 'ok');
+          }
+        });
+      });
+
       importFileInput.addEventListener('change', function () {
         const file = importFileInput.files && importFileInput.files[0];
         importSummaryEl.hidden = true;
@@ -2363,5 +2395,6 @@
       }
     })();
   </script>
+  <script src="/assets/flightdeck-upload.js?v=2"></script>
 </body>
 </html>

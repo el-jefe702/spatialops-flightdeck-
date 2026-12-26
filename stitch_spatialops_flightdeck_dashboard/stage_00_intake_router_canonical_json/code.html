@@ -196,6 +196,7 @@
                 <span class="font-mono text-mono-sm text-on-secondary-container">FIREWALL: [CLIENT-ISOLATED] · QDRANT 768-D BLOCKED</span>
                 <span class="font-mono text-mono-sm text-on-secondary-container">ENFORCED</span>
               </div>
+              <div id="fd-stage00-dropzone-host"></div>
               <pre id="intake-canonical-json" tabindex="0" role="region" aria-label="Canonical intake JSON payload" class="p-lg rounded bg-surface border border-outline-variant font-mono text-mono-sm text-tertiary whitespace-pre-wrap break-words leading-relaxed">{
   &#34;matter_id&#34;: &#34;MAT-20261216-001&#34;,
   &#34;revision&#34;: &#34;v1.1&#34;,
@@ -288,17 +289,100 @@
         btn.classList.remove('bg-surface', 'text-on-surface-variant', 'border-outline-variant');
 
         const src = btn.dataset.source;
-        document.getElementById('drawer-source-endpoint').textContent = endpoints[src];
-        document.getElementById('intake-canonical-json').textContent = JSON.stringify({
-          matter_id: 'MAT-20261216-001',
-          revision: 'v1.1',
-          entity: 'SpatialOps, LLC',
+        const endpointEl = document.getElementById('drawer-source-endpoint');
+        if (endpointEl) endpointEl.textContent = endpoints[src] || endpoints.Webhook;
+
+        const canonicalEl = document.getElementById('intake-canonical-json');
+        const state = typeof loadState === 'function' ? loadState() : {};
+        const mid = typeof activeMatterId === 'function'
+          ? activeMatterId()
+          : (state.matter_id || '');
+        const entityMap = {
+          SpatialOps: 'SpatialOps, LLC',
+          SLCreations: 'SLCreations, LLC',
+          'Defiant Fungi': 'Defiant Fungi (DBA)',
+          FieldIT: 'IT Field Services (White-Label)',
+          'FieldIT-WhiteLabel': 'IT Field Services (White-Label)'
+        };
+        let existingPayload = null;
+        if (canonicalEl && canonicalEl.textContent) {
+          try {
+            existingPayload = JSON.parse(canonicalEl.textContent);
+          } catch (err) {
+            console.warn('[flightdeck-stage00] unable to parse existing canonical JSON:', err);
+          }
+        }
+        const resolvedMid = mid || (existingPayload && existingPayload.matter_id) || 'MAT-20261216-001';
+        const resolvedRev = state.revision || (existingPayload && existingPayload.revision) || 'v1.1';
+        const resolvedEntity = entityMap[state.entity] || state.entity || (existingPayload && existingPayload.entity) || 'SpatialOps, LLC';
+        const isIsolated = typeof state.isolated === 'boolean'
+          ? state.isolated
+          : (existingPayload ? existingPayload.classification !== 'INTERNAL' : true);
+
+        const nextPayload = Object.assign({}, existingPayload || {}, {
+          matter_id: resolvedMid,
+          revision: resolvedRev,
+          entity: resolvedEntity,
           trigger_source: src,
-          classification: 'CLIENT-ISOLATED',
-          qdrant_768d_indexing: false,
-          standing_constants_locked: 4,
-          next_stage: '01_BUILD_SOLUTION_PLANNER'
-        }, null, 2);
+          classification: isIsolated ? 'CLIENT-ISOLATED' : 'INTERNAL',
+          qdrant_768d_indexing: !isIsolated,
+          standing_constants_locked: (existingPayload && existingPayload.standing_constants_locked) || 4,
+          next_stage: (existingPayload && existingPayload.next_stage) || '01_BUILD_SOLUTION_PLANNER'
+        });
+        if (state.nickname) nextPayload.nickname = state.nickname;
+        if (state.intake_summary) nextPayload.intake_summary = state.intake_summary;
+        if (canonicalEl) {
+          canonicalEl.textContent = JSON.stringify(nextPayload, null, 2);
+        }
+        if (typeof updateStage00CanonicalViews === 'function') {
+          updateStage00CanonicalViews();
+        }
+      });
+    });
+
+    window.addEventListener('DOMContentLoaded', function () {
+      const dzHost = document.getElementById('fd-stage00-dropzone-host');
+      if (!dzHost || typeof createFlightDeckDropzone !== 'function') return;
+      createFlightDeckDropzone({
+        container: dzHost,
+        id: 'fd-stage00-json-dropzone',
+        compact: true,
+        multiple: false,
+        allowedExtensions: ['.json'],
+        maxBytes: typeof MAX_STAGE02_UPLOAD_BYTES !== 'undefined' ? MAX_STAGE02_UPLOAD_BYTES : 10 * 1024 * 1024,
+        titleHtml: 'Drop an intake <span class="fd-dropzone-accent">.json</span> payload here or <span class="fd-dropzone-browse-link">browse</span>',
+        ariaLabel: 'Drop a Stage 00 intake JSON file here or press Enter to browse',
+        onFilesAccepted: function (files, helpers) {
+          const f = files[0];
+          const reader = new FileReader();
+          reader.onload = function () {
+            try {
+              const parsed = JSON.parse(String(reader.result || ''));
+              if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+                helpers.addStatusItem(f.name + ': expected a JSON object.', 'error');
+                return;
+              }
+              const canonicalEl = document.getElementById('intake-canonical-json');
+              if (canonicalEl) {
+                canonicalEl.textContent = JSON.stringify(parsed, null, 2);
+              }
+              const scopeEl = document.getElementById('fd-stage00-scope');
+              const summaryText = parsed.intake_summary || parsed.brief || parsed.summary || '';
+              if (scopeEl && summaryText) {
+                scopeEl.value = String(summaryText);
+                scopeEl.dataset.fdUserTouched = 'true';
+              }
+              helpers.addStatusItem('Loaded intake JSON from ' + f.name, 'ok');
+              if (typeof showToast === 'function') {
+                showToast('Loaded intake JSON from ' + f.name, 'ok');
+              }
+            } catch (err) {
+              console.warn('[flightdeck-stage00] invalid intake JSON drop:', err);
+              helpers.addStatusItem(f.name + ': invalid JSON (' + (err && err.message ? err.message : 'parse error') + ')', 'error');
+            }
+          };
+          reader.readAsText(f);
+        }
       });
     });
 
@@ -327,6 +411,7 @@
   <script src="/assets/flightdeck-lightbox.js?v=2"></script>
   <script src="/assets/flightdeck-shell.js?v=2"></script>
   <script src="/assets/flightdeck-stages.js?v=2"></script>
+  <script src="/assets/flightdeck-upload.js?v=2"></script>
   <script src="/assets/flightdeck-stage02.js?v=2"></script>
   <script src="/assets/flightdeck-actions.js?v=2"></script>
 </body></html>
