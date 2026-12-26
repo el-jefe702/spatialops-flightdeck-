@@ -1,0 +1,44 @@
+{
+  "name": "WF_Common_Isolation_Guard",
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": "51wm6aCPgbnUSRSC"
+  },
+  "nodes": [
+    {
+      "id": "trig-wf-common-isolation-guard",
+      "name": "When Executed by Another Workflow",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [0, 96],
+      "parameters": {
+        "inputSource": "passthrough"
+      }
+    },
+    {
+      "id": "code-wf-common-isolation-guard",
+      "name": "Normalize & Enforce Fail-Closed Isolation",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [240, 96],
+      "parameters": {
+        "jsCode": "const items = $input.all();\n\nfunction parseTrueFlag(val) {\n  if (val === true || val === 1) return true;\n  if (typeof val === 'string') {\n    const s = val.trim().toLowerCase();\n    return s === 'true' || s === '1' || s === 'yes';\n  }\n  return false;\n}\n\nfunction parseFalseFlag(val) {\n  if (val === false || val === 0) return true;\n  if (typeof val === 'string') {\n    const s = val.trim().toLowerCase();\n    return s === 'false' || s === '0' || s === 'no';\n  }\n  return false;\n}\n\nfunction unwrapPayload(raw) {\n  if (!raw || typeof raw !== 'object') return {};\n  if (raw.body !== undefined && raw.body !== null) {\n    if (typeof raw.body === 'object' && !Array.isArray(raw.body)) {\n      return raw.body;\n    }\n    if (typeof raw.body === 'string') {\n      const trimmed = raw.body.trim();\n      if (trimmed.startsWith('{') && trimmed.endsWith('}')) {\n        try {\n          const parsed = JSON.parse(trimmed);\n          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {\n            return parsed;\n          }\n        } catch (_) {\n          return {};\n        }\n      }\n    }\n  }\n  return raw;\n}\n\nreturn items.map((item) => {\n  const raw = (item && item.json && typeof item.json === 'object') ? item.json : {};\n  const payload = unwrapPayload(raw);\n\n  let nestedPayload = null;\n  if (payload.payload !== undefined && payload.payload !== null) {\n    if (typeof payload.payload === 'object' && !Array.isArray(payload.payload)) {\n      nestedPayload = payload.payload;\n    } else if (typeof payload.payload === 'string') {\n      const t = payload.payload.trim();\n      if (t.startsWith('{') && t.endsWith('}')) {\n        try {\n          const parsed = JSON.parse(t);\n          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {\n            nestedPayload = parsed;\n          }\n        } catch (_) {\n          nestedPayload = null;\n        }\n      }\n    }\n  }\n\n  const pick = (key) => {\n    if (payload[key] !== undefined && payload[key] !== null && payload[key] !== '') return payload[key];\n    if (nestedPayload && nestedPayload[key] !== undefined && nestedPayload[key] !== null && nestedPayload[key] !== '') return nestedPayload[key];\n    return undefined;\n  };\n\n  const rawIsoVal = pick('isolation') !== undefined ? pick('isolation') : pick('classification');\n  const normalizedToken = (typeof rawIsoVal === 'string')\n    ? rawIsoVal.trim().replace(/^\\[|\\]$/g, '').trim().toUpperCase().replace(/[\\s-]+/g, '_')\n    : '';\n\n  const boolIsolated =\n    parseTrueFlag(pick('isolated')) ||\n    parseTrueFlag(pick('client_isolated')) ||\n    parseTrueFlag(pick('is_client_isolated'));\n\n  const isExplicitInternal = !boolIsolated && normalizedToken === 'INTERNAL';\n  const isolation = isExplicitInternal ? 'INTERNAL' : 'CLIENT-ISOLATED';\n  const isIsolated = isolation === 'CLIENT-ISOLATED';\n\n  const indexingOptOut =\n    parseFalseFlag(pick('qdrant_768d_indexing')) ||\n    parseFalseFlag(pick('allow_qdrant_768d'));\n\n  const allowQdrant = !isIsolated && !indexingOptOut;\n\n  return {\n    json: {\n      ...payload,\n      isolation,\n      classification: isolation,\n      isolated: isIsolated,\n      client_isolated: isIsolated,\n      is_client_isolated: isIsolated,\n      qdrant_768d_indexing: allowQdrant,\n      allow_qdrant_768d: allowQdrant,\n      qdrant_allowed: allowQdrant,\n      qdrant_collection: allowQdrant ? 'drive_knowledge_768d' : 'BLOCKED',\n      isolation_guard_applied: true,\n    },\n  };\n});"
+      }
+    }
+  ],
+  "connections": {
+    "When Executed by Another Workflow": {
+      "main": [
+        [
+          {
+            "node": "Normalize & Enforce Fail-Closed Isolation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}
