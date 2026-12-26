@@ -165,6 +165,12 @@ def test_quote_estimation_and_stage02_bom_share_identical_rates(
         "/api/stage02/generate",
         {"matter_id": mid, "kind": "bom"},
     )
+    if entity == "UnknownEntity":
+        # Fail-closed brand resolution rejects unrecognized entities on Stage 02 generation,
+        # while pricing profile lookup / quote estimation above falls back to SpatialOps.
+        assert handler.status_code == 422
+        assert handler.json_body["error"] == "invalid_brand"
+        return
     assert handler.status_code == 200
     bom_files = [f for f in handler.json_body["generated"] if f.endswith(".csv")]
     assert len(bom_files) == 1
