@@ -187,6 +187,7 @@ function wireHeaderShell() {
     chip.title = 'Filter Matter Portfolio by ' + (ENTITY_DISPLAY[entity] || entity) + ' (does not modify active matter)';
     chip.addEventListener('click', function (e) {
       e.preventDefault();
+      e.stopPropagation();
       if (typeof window.openMatterPortfolioDrawer === 'function') {
         window.openMatterPortfolioDrawer({ entity: entity, triggerEl: chip });
       }
@@ -410,7 +411,8 @@ function wireResponsiveHeader() {
     mobileMq.addListener(function (e) { syncHeaderSlotPlacement(e.matches); });
   }
 
-  actionsBtn.addEventListener('click', function () {
+  actionsBtn.addEventListener('click', function (e) {
+    e.stopPropagation();
     setPopoverOpen(popover.hidden, false);
   });
 

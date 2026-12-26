@@ -1,0 +1,118 @@
+name: Release Attested Tarball
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-verify:
+    name: Build, Checksum, and Verify Docker Image
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Package deterministic release tarball and SHA256SUMS
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          STAGE_DIR="dist/spatialops-flightdeck-${TAG}"
+          TARBALL="dist/spatialops-flightdeck-${TAG}.tar.gz"
+          SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+
+          rm -rf dist
+          mkdir -p "${STAGE_DIR}"
+
+          cp Dockerfile docker-compose.yml nginx.conf tailwind.config.js "${STAGE_DIR}/"
+          cp -R styles backend cad templates scripts stitch_spatialops_flightdeck_dashboard colab "${STAGE_DIR}/"
+
+          # Remove Python bytecode caches or stray OS metadata before archiving
+          find "${STAGE_DIR}" -type d -name '__pycache__' -exec rm -rf {} +
+          find "${STAGE_DIR}" -type f \( -name '*.pyc' -o -name '.DS_Store' \) -delete
+
+          tar \
+            --sort=name \
+            --mtime="@${SOURCE_DATE_EPOCH}" \
+            --owner=0 \
+            --group=0 \
+            --numeric-owner \
+            -cf - -C dist "spatialops-flightdeck-${TAG}" \
+            | gzip -n > "${TARBALL}"
+
+          (
+            cd dist
+            sha256sum "spatialops-flightdeck-${TAG}.tar.gz" > SHA256SUMS
+            sha256sum -c SHA256SUMS
+          )
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Verify Docker build from extracted release tarball
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          VERIFY_DIR="$(mktemp -d)"
+          trap 'rm -rf "${VERIFY_DIR}"' EXIT
+          tar -xzf "dist/spatialops-flightdeck-${TAG}.tar.gz" -C "${VERIFY_DIR}"
+          docker build \
+            -t "spatialops-flightdeck:release-verify" \
+            "${VERIFY_DIR}/spatialops-flightdeck-${TAG}"
+
+      - name: Upload release bundle artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-bundle-${{ github.ref_name }}
+          path: |
+            dist/spatialops-flightdeck-${{ github.ref_name }}.tar.gz
+            dist/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7
+
+  publish-release:
+    name: Attest Provenance and Publish GitHub Release
+    needs: build-and-verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download release bundle artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-bundle-${{ github.ref_name }}
+          path: dist
+
+      - name: Verify SHA256SUMS before attestation and publication
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum -c SHA256SUMS
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/spatialops-flightdeck-${{ github.ref_name }}.tar.gz
+            dist/SHA256SUMS
+
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          gh release create "${TAG}" \
+            "dist/spatialops-flightdeck-${TAG}.tar.gz" \
+            "dist/SHA256SUMS" \
+            --title "SpatialOps FlightDeck ${TAG}" \
+            --generate-notes
