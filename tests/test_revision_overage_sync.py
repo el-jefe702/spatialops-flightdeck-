@@ -112,7 +112,7 @@ def test_stage02_revise_carries_forward_spec_bom_and_syncs_overages_without_doub
         nickname="Walnut Jewelry Tree",
         intake_summary="Laser-cut walnut jewelry tree stand with ring dish base",
     )
-    db.update_state({"matter_id": mid, "gates": {"03-m1": "APPROVED"}})
+    db.update_state({"matter_id": mid, "gates": {"03-m1": "APPROVED"}}, allow_quote_approval=True)
 
     # Generate initial v1.1 Spec, BOM, SCAD, SVG
     gen = FakeHandler()
@@ -214,7 +214,7 @@ def test_stage02_revise_pilot_zero_keeps_quote_zero_and_updates_full_value(
         "full_value_usd": 220.0,
         "quote_usd": 0.0,
         "gates": {"03-m1": "PILOT_ZERO"},
-    })
+    }, allow_quote_approval=True)
 
     gen = FakeHandler()
     routes_stage02.handle_post_stage02(gen, "/api/stage02/generate", {"matter_id": mid, "kind": "all"})
@@ -248,7 +248,7 @@ def test_stage02_revise_skips_spec_and_bom_cleanly_when_missing(
     _init_temp_db(monkeypatch, tmp_path)
     mid = "MAT-20261225-204"
     db.create_matter(mid, entity="SpatialOps", nickname="Fresh Enclosure", intake_summary="Enclosure box")
-    db.update_state({"matter_id": mid, "gates": {"03-m1": "APPROVED"}})
+    db.update_state({"matter_id": mid, "gates": {"03-m1": "APPROVED"}}, allow_quote_approval=True)
 
     rev = FakeHandler()
     routes_stage02.handle_post_stage02(
@@ -271,7 +271,7 @@ def test_stage02c_and_stage03m2_compile_with_carried_forward_and_fallback_files(
     # Case A: Carried-forward v1.3 matter with +$40 overage
     mid_a = "MAT-20261225-205"
     db.create_matter(mid_a, entity="SLCreations", nickname="Synced Tree", intake_summary="Walnut jewelry tree")
-    db.update_state({"matter_id": mid_a, "gates": {"03-m1": "APPROVED"}})
+    db.update_state({"matter_id": mid_a, "gates": {"03-m1": "APPROVED"}}, allow_quote_approval=True)
     routes_stage02.handle_post_stage02(FakeHandler(), "/api/stage02/generate", {"matter_id": mid_a, "kind": "all"})
     routes_stage02.handle_post_stage02(FakeHandler(), "/api/stage02/revise", {"matter_id": mid_a, "feedback": "Round 1"})
     routes_stage02.handle_post_stage02(FakeHandler(), "/api/stage02/revise", {"matter_id": mid_a, "feedback": "Round 2 overage"})
@@ -301,7 +301,7 @@ def test_stage02c_and_stage03m2_compile_with_carried_forward_and_fallback_files(
     # Case B: Legacy revised matter at v1.3 where ONLY v1.1 Spec/BOM/SVG exist on disk
     mid_b = "MAT-20261225-206"
     db.create_matter(mid_b, entity="SLCreations", nickname="Legacy Revised Tree", intake_summary="Walnut jewelry tree")
-    db.update_state({"matter_id": mid_b, "gates": {"03-m1": "APPROVED"}})
+    db.update_state({"matter_id": mid_b, "gates": {"03-m1": "APPROVED"}}, allow_quote_approval=True)
     routes_stage02.handle_post_stage02(FakeHandler(), "/api/stage02/generate", {"matter_id": mid_b, "kind": "all"})
     db.update_state({"matter_id": mid_b, "revision": "v1.3", "gates": {"02": "REVISED_V1_3"}})
 
