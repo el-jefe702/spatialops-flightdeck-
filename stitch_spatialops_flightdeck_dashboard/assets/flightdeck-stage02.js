@@ -317,17 +317,11 @@ function mountStage02DeliverableWorkbench() {
             .then(function (r) { return r.json(); })
             .then(function (d) {
               if (d && d.status === 'failed_hard' && d.project_ended && d.selectedStage === '05') {
-                saveLocalOnly({
-                  matter_id: d.state.matter_id,
-                  nickname: d.state.nickname || '',
-                  intake_summary: d.state.intake_summary || '',
-                  entity: d.state.entity || 'SpatialOps',
-                  isolated: Boolean(d.state.isolated),
+                saveLocalOnly(buildMatterStatePatch(d.state, {
                   selectedStage: '05',
                   frozenRelease: true,
-                  gates: d.state.gates || {},
                   lastRoute: STAGE_ROUTES['05']
-                });
+                }));
                 isEditorDirty = false;
                 if (s02Tracker) s02Tracker.markClean({ matterId: mid, target: activeFileName });
                 hideEditorDraftBanner();

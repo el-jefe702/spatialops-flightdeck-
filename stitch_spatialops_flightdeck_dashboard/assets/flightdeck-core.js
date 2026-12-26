@@ -1000,8 +1000,9 @@ function buildMatterUrl(route, matterId) {
   return pathPart + '?' + pairs.join('&') + hashPart;
 }
 
-function loadState() {
-  const defaults = defaultState();
+function loadState(options) {
+  const includeDefaults = !options || options.includeDefaults !== false;
+  const defaults = includeDefaults ? defaultState() : {};
   const urlMid = getUrlMatterId();
   const key = getTenantStorageKey();
   let stored = null;
@@ -1010,13 +1011,18 @@ function loadState() {
   } else {
     try {
       const raw = window.localStorage.getItem(key);
-      if (raw) stored = JSON.parse(raw);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          stored = parsed;
+        }
+      }
     } catch (err) {
       console.warn('[flightdeck] loadState fallback:', err);
       stored = _inMemoryState || null;
     }
   }
-  if (urlMid) {
+  if (urlMid && includeDefaults) {
     if (stored && stored.matter_id === urlMid) {
       return Object.assign({}, defaults, stored, { matter_id: urlMid });
     }
@@ -1024,6 +1030,32 @@ function loadState() {
   }
   if (!stored) return defaults;
   return Object.assign({}, defaults, stored);
+}
+
+function readRawState() {
+  return loadState({ includeDefaults: false });
+}
+
+function buildMatterStatePatch(source, overrides, fallbackState) {
+  const src = source && typeof source === 'object' ? source : {};
+  const fb = fallbackState && typeof fallbackState === 'object' ? fallbackState : null;
+  const patch = {
+    matter_id: src.matter_id,
+    nickname: src.nickname || '',
+    intake_summary: src.intake_summary || '',
+    entity: src.entity || (fb && fb.entity) || 'SpatialOps',
+    isolated: typeof src.isolated === 'boolean'
+      ? src.isolated
+      : (fb && typeof fb.isolated === 'boolean' ? fb.isolated : Boolean(src.isolated)),
+    selectedStage: src.selectedStage || (fb && fb.selectedStage) || '00',
+    frozenRelease: Boolean(src.frozenRelease),
+    archived: Boolean(src.archived),
+    gates: src.gates && typeof src.gates === 'object' ? src.gates : {}
+  };
+  if (overrides && typeof overrides === 'object') {
+    Object.assign(patch, overrides);
+  }
+  return patch;
 }
 
 function resetMatterState(patch) {
@@ -2642,6 +2674,32 @@ function hydrateDynamicMatterDOM(state) {
   }
 }
 
+function computeTierQuoteDetails(fullVal, floorVal, tier) {
+  const full = Number(fullVal) || 0;
+  const floor = Number(floorVal) || 0;
+  const partner = Math.round(full * 0.75 * 100) / 100;
+  const ff = Math.round(full * 0.50 * 100) / 100;
+  const normalizedTier = String(tier || 'PARTNER_25').toUpperCase();
+  if (normalizedTier === 'FULL' || normalizedTier === 'FULL_VALUE') {
+    return { due: full, tierLabel: 'Full Value', partner: partner, ff: ff, tier: normalizedTier };
+  }
+  if (normalizedTier === 'FF' || normalizedTier === 'FF_50') {
+    return { due: ff, tierLabel: 'F&F Floor (-50%)', partner: partner, ff: ff, tier: normalizedTier };
+  }
+  if (normalizedTier === 'OVERHEAD' || normalizedTier === 'OVERHEAD_FLOOR') {
+    const overheadDue = full > 0 ? Math.min(full, floor) : 0;
+    return { due: overheadDue, tierLabel: '100% Overhead Recovery', partner: partner, ff: ff, tier: normalizedTier };
+  }
+  if (normalizedTier === 'PILOT_ZERO') {
+    return { due: 0, tierLabel: 'PILOT-ZERO', partner: partner, ff: ff, tier: normalizedTier };
+  }
+  return { due: partner, tierLabel: 'Partner (-25%)', partner: partner, ff: ff, tier: normalizedTier };
+}
+
+function computeTierQuote(fullVal, floorVal, tier) {
+  return computeTierQuoteDetails(fullVal, floorVal, tier).due;
+}
+
 function calculateDueDateClient(issueDate, paymentTerms, customDueDate) {
   const todayIso = new Date().toISOString().slice(0, 10);
   const rawIssue = String(issueDate || '').trim().slice(0, 10);
@@ -2752,11 +2810,7 @@ function computeQuoteTotalsClient(state) {
 
   const tier = String(s.pricing_tier || 'PARTNER_25').toUpperCase();
   const isLegacyUntouched = Boolean(s.entity && s.entity !== 'SpatialOps' && Number(s.full_value_usd) === 4800 && !s.quote_breakdown);
-  let discounted = Math.round(subtotal * 0.75 * 100) / 100;
-  if (tier === 'FULL' || tier === 'FULL_VALUE') discounted = subtotal;
-  else if (tier === 'FF' || tier === 'FF_50') discounted = Math.round(subtotal * 0.50 * 100) / 100;
-  else if (tier === 'OVERHEAD' || tier === 'OVERHEAD_FLOOR') discounted = subtotal > 0 ? Math.min(subtotal, floor) : 0;
-  else if (tier === 'PILOT_ZERO') discounted = 0;
+  let discounted = computeTierQuote(subtotal, floor, tier);
   if (!items.length && tier !== 'PILOT_ZERO' && s.quote_usd != null && Number.isFinite(Number(s.quote_usd)) && !isLegacyUntouched) {
     discounted = Math.round(Math.max(0, Number(s.quote_usd)) * 100) / 100;
   }
@@ -2814,22 +2868,15 @@ function resolveMatterPricing(state) {
   const totals = computeQuoteTotalsClient(s);
   const full = totals.subtotal;
   const floor = totals.floor;
-  const partner = Math.round(full * 0.75 * 100) / 100;
-  const ff = Math.round(full * 0.50 * 100) / 100;
-  const tier = s.pricing_tier || 'PARTNER_25';
-  let tierLabel = 'Partner (-25%)';
-  if (tier === 'FULL' || tier === 'FULL_VALUE') tierLabel = 'Full Value';
-  else if (tier === 'FF' || tier === 'FF_50') tierLabel = 'F&F Floor (-50%)';
-  else if (tier === 'OVERHEAD' || tier === 'OVERHEAD_FLOOR') tierLabel = 'Overhead';
-  else if (tier === 'PILOT_ZERO') tierLabel = 'PILOT-ZERO';
+  const q = computeTierQuoteDetails(full, floor, s.pricing_tier);
   return {
     full: full,
-    partner: partner,
-    ff: ff,
+    partner: q.partner,
+    ff: q.ff,
     floor: floor,
     due: totals.net_total,
-    tier: tier,
-    tierLabel: tierLabel,
+    tier: q.tier,
+    tierLabel: q.tierLabel,
     prof: prof,
     totals: totals
   };

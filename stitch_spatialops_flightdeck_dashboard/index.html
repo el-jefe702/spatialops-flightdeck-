@@ -921,36 +921,10 @@
       });
 
       // --- LAUNCHPAD COMMAND DECK STATE & PORTFOLIO ---
-      const STORAGE_KEY_PREFIX = 'flightdeck_state_v2:';
       const BILLING_PANEL_HIDDEN_KEY = 'spatialops_flightdeck_billing_panel_hidden_v1';
       const DEMO_MATTER_ID = 'MAT-20261216-001';
-      let inMemoryLocalState = {};
-
-      function scopedStorageKey() {
-        if (typeof window.getTenantStorageKey === 'function') {
-          return window.getTenantStorageKey();
-        }
-        const tid = (typeof window.__FLIGHTDECK_TENANT_ID__ === 'string' && window.__FLIGHTDECK_TENANT_ID__.trim())
-          || (document.documentElement && document.documentElement.dataset && document.documentElement.dataset.tenantId
-            ? String(document.documentElement.dataset.tenantId).trim()
-            : '');
-        return tid ? (STORAGE_KEY_PREFIX + tid) : null;
-      }
       const REMOVE_SAMPLE_DISABLED_TIP = 'Create at least one real matter before removing the seeded sample.';
       const REMOVE_SAMPLE_ENABLED_TIP = 'Remove seeded sample matter MAT-20261216-001';
-      const LP_STAGE_ROUTES = {
-        'rail': '/#pipeline-rail',
-        '00': '/stage_00_intake_router_canonical_json/code.html',
-        '01': '/stage_01_build_solution_planner_01b/code.html',
-        '01b': '/stage_01_build_solution_planner_01b/code.html#01b',
-        '02': '/stage_02_build_doc_executor_02b/code.html',
-        '02b': '/stage_02_build_doc_executor_02b/code.html#dossier-panel-02b',
-        '02c': '/stage_02c_pre_compile_qa_colab_status/code.html',
-        '03-m1': '/stage_03_rev_invoicer_mode_1_mode_2/code.html#mode-1',
-        '03-m2': '/stage_03_rev_invoicer_mode_1_mode_2/code.html#mode-2',
-        '04': '/stage_04_drive_catalog_architect/code.html',
-        '05': '/stage_05_self_improvement_architect/code.html'
-      };
       const STAGE_NAMES = {
         '00': 'Stage 00 · Intake Router',
         '01': 'Stage 01 · Build & Solution Planner',
@@ -965,73 +939,13 @@
         'rail': '6-Stage Pipeline Rail'
       };
 
-      function loadLocal() {
-        const key = scopedStorageKey();
-        if (!key) {
-          return Object.assign({}, inMemoryLocalState);
-        }
-        try {
-          const raw = localStorage.getItem(key);
-          return raw ? JSON.parse(raw) : {};
-        } catch (err) {
-          console.warn('[flightdeck] loadLocal failed:', err);
-          return Object.assign({}, inMemoryLocalState);
-        }
-      }
-
-      function saveLocal(patch) {
-        const next = Object.assign(loadLocal(), patch);
-        const key = scopedStorageKey();
-        if (!key) {
-          inMemoryLocalState = next;
-          return next;
-        }
-        try {
-          localStorage.setItem(key, JSON.stringify(next));
-          inMemoryLocalState = {};
-        } catch (err) {
-          console.warn('[flightdeck] saveLocal failed:', err);
-          inMemoryLocalState = next;
-        }
-        return next;
-      }
-
-      function getUrlMatterId() {
-        try {
-          const search = (window.location && window.location.search) || '';
-          if (!search) return '';
-          const val = new URLSearchParams(search).get('matter_id');
-          return val ? String(val).trim() : '';
-        } catch (err) {
-          console.warn('[flightdeck] getUrlMatterId failed:', err);
-          return '';
-        }
-      }
-
-      function buildMatterUrl(route, matterId) {
-        if (!route) return '';
-        const raw = String(route);
-        const hashIdx = raw.indexOf('#');
-        const beforeHash = hashIdx >= 0 ? raw.slice(0, hashIdx) : raw;
-        const hashPart = hashIdx >= 0 ? raw.slice(hashIdx) : '';
-        if (!beforeHash) return raw;
-        const mid = (matterId != null && String(matterId).trim()) ? String(matterId).trim() : '';
-        if (!mid) return raw;
-        const qIdx = beforeHash.indexOf('?');
-        const pathPart = qIdx >= 0 ? beforeHash.slice(0, qIdx) : beforeHash;
-        const queryPart = qIdx >= 0 ? beforeHash.slice(qIdx + 1) : '';
-        const params = new URLSearchParams(queryPart);
-        params.set('matter_id', mid);
-        return pathPart + '?' + params.toString() + hashPart;
-      }
-
       function routeForMatter(m, local) {
         let baseRoute = '';
         if (local && local.matter_id === m.matter_id && local.lastRoute && local.lastRoute !== '/' && local.lastRoute !== '/index.html') {
           baseRoute = local.lastRoute;
         } else {
           const stg = (m && m.selectedStage) || '00';
-          baseRoute = LP_STAGE_ROUTES[stg] || LP_STAGE_ROUTES.rail;
+          baseRoute = STAGE_ROUTES[stg] || STAGE_ROUTES.rail;
         }
         return buildMatterUrl(baseRoute, m && m.matter_id);
       }
@@ -1426,15 +1340,7 @@
             }
             if (res.data && res.data.active_matter) {
               selectedMatter = res.data.active_matter;
-              saveLocal({
-                matter_id: res.data.active_matter.matter_id,
-                nickname: res.data.active_matter.nickname || '',
-                intake_summary: res.data.active_matter.intake_summary || '',
-                entity: res.data.active_matter.entity || 'SpatialOps',
-                isolated: Boolean(res.data.active_matter.isolated),
-                selectedStage: res.data.active_matter.selectedStage || '00',
-                frozenRelease: Boolean(res.data.active_matter.frozenRelease)
-              });
+              saveLocalOnly(buildMatterStatePatch(res.data.active_matter));
             } else if (selectedMatter && selectedMatter.matter_id === DEMO_MATTER_ID) {
               selectedMatter = null;
             }
@@ -1498,7 +1404,7 @@
             latestTotalCount = totalCount;
             countBadgeEl.textContent = filteredCount + ' of ' + totalCount + ' matters';
 
-            const local = loadLocal();
+            const local = readRawState();
             listEl.textContent = '';
             if (!matters.length) {
               if (!selectedMatter) {
@@ -1619,7 +1525,7 @@
             selectMatterForResume(active);
           })
           .catch(function () {
-            const local = loadLocal();
+            const local = readRawState();
             nickEl.textContent = local.nickname || local.matter_id || 'Pipeline Rail';
             midEl.textContent = local.matter_id || 'LOCAL';
             descEl.textContent = 'Offline fallback — will resume from last browser route.';
@@ -1709,23 +1615,16 @@
 
       // Open Matter click -> save selection & navigate to exact stage
       document.getElementById('btn-open-matter').addEventListener('click', function () {
-        const local = loadLocal();
+        const local = readRawState();
         if (selectedMatter) {
           const target = routeForMatter(selectedMatter, local);
-          saveLocal({
-            matter_id: selectedMatter.matter_id,
-            nickname: selectedMatter.nickname || '',
-            intake_summary: selectedMatter.intake_summary || '',
-            entity: selectedMatter.entity || 'SpatialOps',
-            isolated: Boolean(selectedMatter.isolated),
-            selectedStage: selectedMatter.selectedStage || '00',
-            frozenRelease: Boolean(selectedMatter.frozenRelease),
+          saveLocalOnly(buildMatterStatePatch(selectedMatter, {
             lastRoute: target
-          });
+          }));
           window.location.href = target;
         } else {
           const fallbackMid = getUrlMatterId() || (local && local.matter_id) || '';
-          window.location.href = buildMatterUrl((local && local.lastRoute) || LP_STAGE_ROUTES.rail, fallbackMid);
+          window.location.href = buildMatterUrl((local && local.lastRoute) || STAGE_ROUTES.rail, fallbackMid);
         }
       });
 
@@ -1768,27 +1667,23 @@
             }
             const created = res.ok ? res.data : null;
             if (created && created.matter_id) {
-              const stage00Url = buildMatterUrl(LP_STAGE_ROUTES['00'], created.matter_id);
-              saveLocal({
-                matter_id: created.matter_id,
-                nickname: created.nickname || '',
+              const stage00Url = buildMatterUrl(STAGE_ROUTES['00'], created.matter_id);
+              saveLocalOnly(buildMatterStatePatch(created, {
                 intake_summary: created.intake_summary || brief,
                 entity: created.entity || entity,
-                isolated: Boolean(created.isolated),
                 selectedStage: '00',
                 frozenRelease: false,
-                gates: created.gates || {},
                 lastRoute: stage00Url
-              });
+              }));
               window.location.href = stage00Url;
               return;
             }
-            const fallbackUrl = buildMatterUrl(LP_STAGE_ROUTES['00'], getUrlMatterId() || loadLocal().matter_id);
+            const fallbackUrl = buildMatterUrl(STAGE_ROUTES['00'], getUrlMatterId() || readRawState().matter_id);
             window.location.href = fallbackUrl;
           })
           .catch(function () {
-            const fallbackUrl = buildMatterUrl(LP_STAGE_ROUTES['00'], getUrlMatterId() || loadLocal().matter_id);
-            saveLocal({ selectedStage: '00', lastRoute: fallbackUrl });
+            const fallbackUrl = buildMatterUrl(STAGE_ROUTES['00'], getUrlMatterId() || readRawState().matter_id);
+            saveLocalOnly({ selectedStage: '00', lastRoute: fallbackUrl });
             window.location.href = fallbackUrl;
           });
       }

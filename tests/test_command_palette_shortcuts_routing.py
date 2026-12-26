@@ -543,8 +543,10 @@ def test_stepper_links_preserve_matter_id_and_hash_fragments() -> None:
 
 def test_launchpad_hint_and_url_routing_in_index_html() -> None:
     index_html = (DASHBOARD_DIR / "index.html").read_text(encoding="utf-8")
+    core_js = (ASSETS_DIR / "flightdeck-core.js").read_text(encoding="utf-8")
     assert "Ctrl/Cmd+Enter</kbd>" in index_html
     assert "[ENTER] Launch" not in index_html
-    assert "function buildMatterUrl(" in index_html
-    assert "function getUrlMatterId(" in index_html
-    assert "buildMatterUrl(LP_STAGE_ROUTES['00'], created.matter_id)" in index_html
+    assert '<script src="/assets/flightdeck-core.js?v=2"></script>' in index_html
+    assert "function buildMatterUrl(" in core_js
+    assert "function getUrlMatterId(" in core_js
+    assert "buildMatterUrl(STAGE_ROUTES['00'], created.matter_id)" in index_html

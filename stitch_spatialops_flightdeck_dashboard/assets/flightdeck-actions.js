@@ -1277,18 +1277,10 @@ function wireMatterSwitcher() {
       const targetStage = forceStage00 ? '00' : (matter.selectedStage || '00');
       const baseRoute = STAGE_ROUTES[targetStage] || STAGE_ROUTES.rail;
       const targetRoute = buildMatterUrl(baseRoute, matter.matter_id);
-      resetMatterState({
-        matter_id: matter.matter_id,
-        nickname: matter.nickname || '',
-        intake_summary: matter.intake_summary || '',
-        entity: matter.entity || 'SpatialOps',
-        isolated: Boolean(matter.isolated),
+      resetMatterState(buildMatterStatePatch(matter, {
         selectedStage: targetStage,
-        frozenRelease: Boolean(matter.frozenRelease),
-        archived: Boolean(matter.archived),
-        gates: matter.gates || {},
         lastRoute: targetRoute
-      });
+      }));
       const label = matter.nickname ? (matter.nickname + ' (' + matter.matter_id + ')') : matter.matter_id;
       navigateTo(targetRoute, 'Opened ' + label + ' → Stage ' + targetStage.toUpperCase(), matter.matter_id);
     }
@@ -1704,17 +1696,9 @@ function wireMatterSwitcher() {
               showToast(res.data.error === 'cannot_delete_last_matter' ? 'Cannot remove the last remaining matter' : (res.data.error || 'Failed to remove matter'), 'hold');
               return;
             }
-            resetMatterState({
-              matter_id: res.data.active_matter.matter_id,
-              nickname: res.data.active_matter.nickname || '',
-              intake_summary: res.data.active_matter.intake_summary || '',
-              entity: res.data.active_matter.entity || 'SpatialOps',
-              isolated: Boolean(res.data.active_matter.isolated),
-              selectedStage: res.data.active_matter.selectedStage || '00',
-              frozenRelease: Boolean(res.data.active_matter.frozenRelease),
-              gates: res.data.active_matter.gates || {},
+            resetMatterState(buildMatterStatePatch(res.data.active_matter, {
               lastRoute: STAGE_ROUTES.landing
-            });
+            }));
             navigateTo(STAGE_ROUTES.landing, 'Removed ' + currentId + ' · opened ' + res.data.active_matter.matter_id);
           })
           .catch(function () {
