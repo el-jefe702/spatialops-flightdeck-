@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+
+{% block title %}{{ section.title | default(value=config.title) }} — {{ config.extra.brand.display_name }}{% endblock title %}
+
+{% block content %}
+<section class="fd-hero">
+  <h1 class="fd-hero-title font-display">{{ section.title | default(value=config.title) }}</h1>
+  {% if section.description %}
+  <p class="fd-hero-summary">{{ section.description }}</p>
+  {% endif %}
+</section>
+
+{% if section.content %}
+<article class="fd-panel fd-prose">
+  {{ section.content | safe }}
+</article>
+{% endif %}
+
+{% if section.pages %}
+<section class="fd-section" aria-label="Deliverable Sections">
+  <h2 class="fd-section-heading font-display">Included Documents</h2>
+  <div class="fd-card-grid">
+    {% for page in section.pages %}
+    <article class="fd-card">
+      <h3 class="fd-card-title font-display">
+        <a href="{{ page.permalink }}">{{ page.title }}</a>
+      </h3>
+      {% if page.description %}
+      <p class="fd-card-desc">{{ page.description }}</p>
+      {% endif %}
+      {% if page.date %}
+      <p class="fd-card-meta font-mono">{{ page.date }}</p>
+      {% endif %}
+    </article>
+    {% endfor %}
+  </div>
+</section>
+{% endif %}
+{% endblock content %}

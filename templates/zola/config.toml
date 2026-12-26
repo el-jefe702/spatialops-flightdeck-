@@ -1,0 +1,30 @@
+# Canonical zero-JS Zola site configuration for FlightDeck Stage 02c static builds.
+# Brand tokens under [extra.brand] mirror backend/brands/brand.schema.json.
+base_url = "https://example.invalid"
+title = "Operations Deliverable"
+description = "Deterministic static deliverable bundle"
+compile_sass = false
+build_search_index = false
+minify_html = false
+generate_feeds = false
+
+[extra.brand]
+entity = "it_whitelabel"
+display_name = "IT Field Services"
+tagline = "ON-SITE INFRASTRUCTURE · NETWORK & RACK DISPATCH"
+issuer_line = "IT Field Services · Technical Dispatch Operations"
+logo_path = ""
+logo_url = ""
+primary = "#38BDF8"
+background = "#0F172A"
+accent = "#64748B"
+panel = "#1E293B"
+masthead_text = "#F8FAFC"
+rule = "#38BDF8"
+muted = "#94A3B8"
+text = "#0F172A"
+font_heading = "Inter"
+font_body = "Inter"
+font_mono = "JetBrains Mono"
+font_caption = "Inter"
+white_label = true

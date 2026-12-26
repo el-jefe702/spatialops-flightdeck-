@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en" data-brand-entity="{{ config.extra.brand.entity }}">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="{{ config.extra.brand.background }}" />
+  <title>{% block title %}{{ config.title }} — {{ config.extra.brand.display_name }}{% endblock title %}</title>
+  <meta name="description" content="{{ config.description }}" />
+  <link rel="stylesheet" href="{{ get_url(path='brand.css') }}" />
+  <link rel="stylesheet" href="{{ get_url(path='site.css') }}" />
+</head>
+<body class="fd-zola-body">
+  <header class="fd-masthead" role="banner">
+    <div class="fd-container fd-masthead-inner">
+      <div class="fd-brand-lockup">
+        {% if config.extra.brand.logo_url %}
+        <img
+          src="{{ get_url(path=config.extra.brand.logo_url) }}"
+          alt="{{ config.extra.brand.display_name }}"
+          class="fd-brand-logo"
+          width="48"
+          height="48"
+        />
+        {% endif %}
+        <div class="fd-brand-copy">
+          <a href="{{ config.base_url }}" class="fd-brand-name font-display">{{ config.extra.brand.display_name }}</a>
+          {% if config.extra.brand.tagline %}
+          <p class="fd-brand-tagline">{{ config.extra.brand.tagline }}</p>
+          {% endif %}
+        </div>
+      </div>
+      <div class="fd-brand-badge font-mono">
+        <span>STATIC DELIVERABLE</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="fd-container fd-main" role="main">
+    {% block content %}{% endblock content %}
+  </main>
+
+  <footer class="fd-footer" role="contentinfo">
+    <div class="fd-container fd-footer-inner">
+      <p class="fd-issuer">{{ config.extra.brand.issuer_line }}</p>
+      <p class="fd-zero-js font-mono">ZERO-JS · DETERMINISTIC BUILD</p>
+    </div>
+  </footer>
+</body>
+</html>
