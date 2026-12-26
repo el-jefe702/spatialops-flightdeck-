@@ -191,6 +191,66 @@
               </div>
             </div>
           </div>
+
+          <!-- Generative Asset Staging & Human Review Gate -->
+          <div id="generative-staging-section" class="flex flex-col gap-3 pt-3 fd-hairline-t">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Generative Asset Staging (Human Review Gate)</span>
+              <span id="gen-consent-pill" class="fd-wcag-badge is-fail">ZERO-EGRESS BLOCKED</span>
+            </div>
+
+            <p id="gen-policy-notice" class="font-mono text-[10px] text-[#94A3B8]">
+              Fail-closed zero-egress default for CLIENT-ISOLATED / it_whitelabel tenants. Cloud Gemini generation is blocked until explicit consent is enabled; local SVG emblems and schematic backdrops remain active offline.
+            </p>
+
+            <label class="fd-gen-consent-row">
+              <input id="toggle-gen-consent" type="checkbox" class="fd-gen-checkbox" />
+              <span class="font-mono text-[11px] text-[#CBD5E1]">Enable opt-in cloud egress for generative draft evaluation (no PII or parent-brand terms)</span>
+            </label>
+
+            <div class="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
+              <label class="sm:col-span-3 flex flex-col gap-1">
+                <span class="font-mono text-[10px] uppercase tracking-wider text-[#94A3B8]">Target Slot</span>
+                <select id="gen-asset-slot" class="fd-input px-2.5 py-1.5 font-mono text-xs">
+                  <option value="mark">Brand Mark</option>
+                  <option value="logo">Primary Logo</option>
+                  <option value="hero_graphic">Hero Graphic</option>
+                </select>
+              </label>
+              <label class="sm:col-span-6 flex flex-col gap-1">
+                <span class="font-mono text-[10px] uppercase tracking-wider text-[#94A3B8]">Style Keywords</span>
+                <input id="gen-prompt-input" type="text" maxlength="400" placeholder="e.g., geometric avionics badge, crisp cyan vector" class="fd-input px-2.5 py-1.5 font-mono text-xs" />
+              </label>
+              <div class="sm:col-span-3 flex">
+                <button id="btn-gen-draft" type="button" class="fd-btn w-full px-3 py-1.5 rounded bg-[#0F172A] fd-hairline-border font-mono text-xs text-[#7DD3FC] hover:border-[#00F2FF] hover:text-[#F8FAFC] cursor-pointer">
+                  Generate Draft
+                </button>
+              </div>
+            </div>
+
+            <div id="gen-draft-review" hidden class="fd-gen-review-card">
+              <div class="fd-gen-preview-box">
+                <img id="gen-draft-preview-img" alt="Staged generative draft preview" class="fd-gen-preview-img" />
+              </div>
+              <div class="flex-1 min-w-0 flex flex-col gap-1.5">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span id="gen-provenance-badge" class="fd-wcag-badge is-pass">STAGED · GEMINI</span>
+                  <span id="gen-provenance-hash" class="font-mono text-[10px] text-[#94A3B8] truncate"></span>
+                </div>
+                <span id="gen-provenance-meta" class="font-mono text-[10px] text-[#CBD5E1]"></span>
+                <div class="flex flex-wrap items-center gap-2 pt-1">
+                  <button id="btn-gen-approve" type="button" class="fd-btn-primary px-3 py-1 font-display text-xs tracking-wide cursor-pointer">
+                    Approve &amp; Freeze
+                  </button>
+                  <button id="btn-gen-reject" type="button" class="fd-btn px-3 py-1 rounded bg-[#0F172A] fd-hairline-border font-mono text-xs text-[#FCA5A5] hover:border-[#FF5449] cursor-pointer">
+                    Reject Draft
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div id="gen-frozen-note" hidden class="font-mono text-[10px] text-[#4ADE80]"></div>
+          </div>
         </div>
 
         <!-- PANEL 3: THEME & COLOR TOKEN DERIVATION -->
