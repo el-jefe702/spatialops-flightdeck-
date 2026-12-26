@@ -1,0 +1,560 @@
+{
+  "id": "r8bbxVY8HSCuIl66",
+  "name": "Dynamic Intake Compiler (Tier 1 -> Tier 3)",
+  "active": true,
+  "settings": {
+    "errorWorkflow": "51wm6aCPgbnUSRSC",
+    "executionOrder": "v1",
+    "availableInMCP": true,
+    "binaryMode": "separate",
+    "executionTimeout": 900
+  },
+  "nodes": [
+    {
+      "name": "Page 1 - Tier 1 Baseline",
+      "notesInFlow": false,
+      "notes": "Public form route is gated by Cloudflare Access (spatialops.cloudflareaccess.com). Unauthenticated GET/POST requests are redirected to Cloudflare Access login.",
+      "type": "n8n-nodes-base.formTrigger",
+      "id": "form-tier1",
+      "parameters": {
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "Tenant ID",
+              "placeholder": "tenant-acme",
+              "requiredField": true
+            },
+            {
+              "requiredField": true,
+              "placeholder": "MAT-20261226-001",
+              "fieldLabel": "Job ID"
+            },
+            {
+              "fieldLabel": "Entity",
+              "fieldType": "dropdown",
+              "requiredField": true,
+              "fieldOptions": {
+                "values": [
+                  {
+                    "option": "SpatialOps, LLC"
+                  },
+                  {
+                    "option": "SLCreations, LLC"
+                  },
+                  {
+                    "option": "Defiant Fungi"
+                  },
+                  {
+                    "option": "FieldIT"
+                  }
+                ]
+              }
+            },
+            {
+              "fieldOptions": {
+                "values": [
+                  {
+                    "option": "CLIENT-ISOLATED"
+                  },
+                  {
+                    "option": "INTERNAL"
+                  }
+                ]
+              },
+              "requiredField": false,
+              "fieldType": "dropdown",
+              "fieldLabel": "Isolation Classification"
+            },
+            {
+              "requiredField": true,
+              "fieldLabel": "Project Title"
+            },
+            {
+              "requiredField": true,
+              "fieldLabel": "Scope Summary",
+              "fieldType": "textarea"
+            }
+          ]
+        },
+        "formTitle": "SpatialOps Dynamic Intake (Tier 1)",
+        "formDescription": "Baseline project parameters. Follow-up questions adapt automatically.",
+        "options": {}
+      },
+      "position": [
+        160,
+        304
+      ],
+      "typeVersion": 2.2,
+      "webhookId": "c987a604-7104-4d38-b7ac-b7bd4ab48a8d"
+    },
+    {
+      "name": "Page 2 - Dynamic Tier 2 Form",
+      "id": "form-tier2",
+      "parameters": {
+        "defineForm": "json",
+        "jsonOutput": "={{ $json.tier2_fields_json }}",
+        "options": {
+          "formTitle": "Tier 2 - Technical & Material Specs"
+        }
+      },
+      "position": [
+        880,
+        304
+      ],
+      "webhookId": "84af5486-0a32-471c-97c1-7754ef29024a",
+      "type": "n8n-nodes-base.form",
+      "typeVersion": 1
+    },
+    {
+      "name": "Merge Intake JSON",
+      "type": "n8n-nodes-base.code",
+      "parameters": {
+        "jsCode": "const SAFE_SEGMENT_RE = /^[A-Za-z0-9_-]{1,64}$/;\nconst ALLOWED_ENTITIES = new Set(['SpatialOps, LLC', 'SLCreations, LLC', 'Defiant Fungi', 'FieldIT']);\nconst INTERNAL_TENANT_IDS = new Set([\n  'spatialops',\n  'spatialops-llc',\n  'spatialops_llc',\n  'slcreations',\n  'slcreations-llc',\n  'slcreations_llc',\n  'defiant-fungi',\n  'defiant_fungi',\n  'defiantfungi',\n  'internal',\n]);\n\nreturn $input.all().map((item, index) => {\n  const t1 = $('Page 1 - Tier 1 Baseline').first()?.json ?? {};\n  const t2 = item?.json ?? {};\n  const tenantId = String(t1['Tenant ID'] ?? t1.tenant_id ?? t1.tenantId ?? t2.tenant_id ?? '').trim();\n  if (!SAFE_SEGMENT_RE.test(tenantId)) {\n    throw new Error(`Invalid Tenant ID: must match ^[A-Za-z0-9_-]{1,64}$ (got ${JSON.stringify(tenantId)})`);\n  }\n  const jobId = String(t1['Job ID'] ?? t1.job_id ?? t2.job_id ?? '').trim();\n  if (!SAFE_SEGMENT_RE.test(jobId)) {\n    throw new Error(`Invalid Job ID: must match ^[A-Za-z0-9_-]{1,64}$ (got ${JSON.stringify(jobId)})`);\n  }\n  const rawEntity = String(t1.Entity ?? t1.entity ?? '').trim();\n  if (!ALLOWED_ENTITIES.has(rawEntity)) {\n    throw new Error(`Invalid Entity \"${rawEntity}\". Allowed: SpatialOps, LLC, SLCreations, LLC, Defiant Fungi, FieldIT.`);\n  }\n  const isFieldIt = rawEntity === 'FieldIT';\n  const isExternalTenant = isFieldIt || !INTERNAL_TENANT_IDS.has(tenantId.toLowerCase());\n  const rawIsolation = String(t1['Isolation Classification'] ?? t1.Isolation ?? t1.isolation ?? '').trim().toUpperCase().replace(/-/g, '_');\n  const isolation = (!isExternalTenant && rawIsolation === 'INTERNAL') ? 'INTERNAL' : 'CLIENT_ISOLATED';\n  const compiledPdf = `/data/compiled/${tenantId}/${jobId}.pdf`;\n  if (!compiledPdf.startsWith('/data/compiled/') || compiledPdf.includes('..') || compiledPdf.includes('\\\\')) {\n    throw new Error(`Unsafe compiled PDF path rejected: ${compiledPdf}`);\n  }\n  return {\n    json: {\n      tenant_id: tenantId,\n      is_external_tenant: isExternalTenant,\n      job_id: jobId,\n      matter_id: jobId,\n      entity: rawEntity,\n      isolation_classification: isolation,\n      isolation,\n      title: t1['Project Title'],\n      tier1: t1,\n      tier2: t2,\n      compiled_pdf: compiledPdf,\n      target_url: 'http://host.docker.internal:8726/api/jobs/compile',\n      payload: {\n        tenant_id: tenantId,\n        is_external_tenant: isExternalTenant,\n        job_id: jobId,\n        matter_id: jobId,\n        entity: rawEntity,\n        isolation_classification: isolation,\n        isolation,\n        compiled_pdf: compiledPdf,\n        title: t1['Project Title'],\n        tier1: t1,\n        tier2: t2\n      }\n    },\n    pairedItem: { item: index }\n  };\n});",
+        "mode": "runOnceForAllItems"
+      },
+      "position": [
+        1120,
+        304
+      ],
+      "typeVersion": 2,
+      "id": "merge-intake"
+    },
+    {
+      "typeVersion": 1.4,
+      "type": "n8n-nodes-base.executeWorkflow",
+      "parameters": {
+        "workflowId": {
+          "mode": "id",
+          "value": "cPxWZBdZHekJDIgL",
+          "__rl": true
+        },
+        "source": "database",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "name": "Call Tier 3 Concurrency Lock",
+      "onError": "continueRegularOutput",
+      "id": "call-tier3-lock",
+      "position": [
+        1360,
+        304
+      ]
+    },
+    {
+      "id": "read-pdf",
+      "parameters": {
+        "fileSelector": "={{ $('Merge Intake JSON').first().json.compiled_pdf }}",
+        "options": {}
+      },
+      "typeVersion": 1,
+      "name": "Read Compiled PDF",
+      "type": "n8n-nodes-base.readWriteFile",
+      "position": [
+        1840,
+        224
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "form-ending",
+      "webhookId": "264ff66a-1a80-4b92-bd2a-0ec576af8cde",
+      "typeVersion": 1,
+      "type": "n8n-nodes-base.form",
+      "name": "Form Ending - Return PDF",
+      "parameters": {
+        "completionTitle": "Intake Compiled",
+        "inputDataFieldName": "data",
+        "options": {},
+        "operation": "completion",
+        "respondWith": "returnBinary",
+        "completionMessage": "=Your compiled PDF for {{ $('Merge Intake JSON').first().json.job_id }} is ready for download."
+      },
+      "position": [
+        2320,
+        144
+      ]
+    },
+    {
+      "typeVersion": 2.2,
+      "id": "check-compile-success",
+      "type": "n8n-nodes-base.if",
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              },
+              "rightValue": true,
+              "id": "cond-compile-ok",
+              "leftValue": "={{ !$json.error && $json.status !== 'error' && $json.ok !== false && $json.success !== false }}"
+            }
+          ],
+          "options": {
+            "typeValidation": "strict",
+            "leftValue": "",
+            "version": 2,
+            "caseSensitive": true
+          }
+        },
+        "options": {}
+      },
+      "name": "Compile Succeeded?",
+      "position": [
+        1600,
+        304
+      ]
+    },
+    {
+      "typeVersion": 2.2,
+      "name": "Compiled PDF Exists?",
+      "type": "n8n-nodes-base.if",
+      "position": [
+        2080,
+        224
+      ],
+      "id": "check-pdf-exists",
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "typeValidation": "strict",
+            "caseSensitive": true,
+            "leftValue": ""
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ Boolean($binary && $binary.data) && !$json.error }}",
+              "rightValue": true,
+              "id": "cond-pdf-binary",
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "typeVersion": 1,
+      "parameters": {
+        "options": {},
+        "completionMessage": "=Unable to return compiled PDF for {{ $('Merge Intake JSON').first().json.job_id }}. {{ $json.error ? (typeof $json.error === 'string' ? $json.error : ($json.error.message || 'Tier 3 compilation returned an error.')) : 'The compiled PDF file was not found.' }}",
+        "operation": "completion",
+        "respondWith": "text",
+        "completionTitle": "Intake Compilation Failed"
+      },
+      "id": "form-ending-error",
+      "name": "Form Ending - Compilation Failed",
+      "position": [
+        2320,
+        400
+      ],
+      "type": "n8n-nodes-base.form",
+      "webhookId": "6720e52f-70cb-4e03-bd12-02794056f03a"
+    },
+    {
+      "typeVersion": 2,
+      "id": "0b84c83d-9334-4a22-a800-2b6563186842",
+      "type": "n8n-nodes-base.code",
+      "parameters": {
+        "jsCode": "const SAFE_SEGMENT_RE = /^[A-Za-z0-9_-]{1,64}$/;\nconst INTERNAL_TENANT_IDS = new Set([\n  'spatialops',\n  'spatialops-llc',\n  'spatialops_llc',\n  'slcreations',\n  'slcreations-llc',\n  'slcreations_llc',\n  'defiant-fungi',\n  'defiant_fungi',\n  'defiantfungi',\n  'internal',\n]);\n\nreturn $input.all().map((item, index) => {\n  const t1 = item?.json ?? {};\n  const tenantId = String(t1['Tenant ID'] ?? t1.tenant_id ?? t1.tenantId ?? '').trim();\n  if (!SAFE_SEGMENT_RE.test(tenantId)) {\n    throw new Error(`Invalid Tenant ID: must match ^[A-Za-z0-9_-]{1,64}$ (got ${JSON.stringify(tenantId)})`);\n  }\n  const jobId = String(t1['Job ID'] ?? t1.job_id ?? '').trim();\n  if (!SAFE_SEGMENT_RE.test(jobId)) {\n    throw new Error(`Invalid Job ID: must match ^[A-Za-z0-9_-]{1,64}$ (got ${JSON.stringify(jobId)})`);\n  }\n  const rawEntity = String(t1.Entity ?? t1.entity ?? '').trim();\n  const isFieldIt = rawEntity.toLowerCase().replace(/[^a-z0-9]+/g, '') === 'fieldit';\n  const isExternalTenant = isFieldIt || !INTERNAL_TENANT_IDS.has(tenantId.toLowerCase());\n  const rawIso = String(t1['Isolation Classification'] ?? t1.Isolation ?? t1.isolation ?? '').trim().toUpperCase().replace(/-/g, '_');\n  const isolation = (!isExternalTenant && rawIso === 'INTERNAL') ? 'INTERNAL' : 'CLIENT_ISOLATED';\n  return {\n    json: {\n      ...t1,\n      tenant_id: tenantId,\n      is_external_tenant: isExternalTenant,\n      job_id: jobId,\n      isolation,\n      is_internal: isolation === 'INTERNAL'\n    },\n    pairedItem: { item: index }\n  };\n});",
+        "mode": "runOnceForAllItems"
+      },
+      "position": [
+        360,
+        304
+      ],
+      "name": "Normalize Tier 1 Isolation"
+    },
+    {
+      "parameters": {
+        "options": {},
+        "conditions": {
+          "options": {
+            "typeValidation": "strict",
+            "leftValue": "",
+            "version": 2,
+            "caseSensitive": true
+          },
+          "conditions": [
+            {
+              "rightValue": "INTERNAL",
+              "leftValue": "={{ $json.isolation }}",
+              "id": "tier1-internal-only",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "typeVersion": 2.2,
+      "id": "7d32f35c-b573-4a7c-ba54-9fa3b593948c",
+      "name": "Isolation Gate: INTERNAL Form?",
+      "type": "n8n-nodes-base.if",
+      "position": [
+        560,
+        304
+      ]
+    },
+    {
+      "maxTries": 3,
+      "retryOnFail": true,
+      "typeVersion": 4.2,
+      "position": [
+        760,
+        144
+      ],
+      "waitBetweenTries": 1000,
+      "name": "Generate 768-D Query Embedding",
+      "type": "n8n-nodes-base.httpRequest",
+      "parameters": {
+        "specifyBody": "json",
+        "sendBody": true,
+        "options": {
+          "timeout": 15000
+        },
+        "jsonBody": "={{ JSON.stringify({ model: 'nomic-embed-text', prompt: [String($('Page 1 - Tier 1 Baseline').first().json.Entity || ''), String($('Page 1 - Tier 1 Baseline').first().json['Project Title'] || ''), String($('Page 1 - Tier 1 Baseline').first().json['Scope Summary'] || '')].filter(Boolean).join(' - ').slice(0, 4000) }) }}",
+        "url": "http://host.docker.internal:11434/api/embeddings",
+        "method": "POST"
+      },
+      "id": "b62e9cfd-b4e1-44a0-ac13-d572f50f1c1f"
+    },
+    {
+      "typeVersion": 4.2,
+      "name": "Qdrant Domain Rules",
+      "maxTries": 3,
+      "type": "n8n-nodes-base.httpRequest",
+      "waitBetweenTries": 1000,
+      "parameters": {
+        "url": "http://qdrant:6333/collections/drive_knowledge_768d/points/search",
+        "method": "POST",
+        "options": {
+          "timeout": 15000
+        },
+        "specifyBody": "json",
+        "sendBody": true,
+        "jsonBody": "={{ JSON.stringify({ vector: $json.embedding, limit: 5, with_payload: true, filter: { must: [{ key: 'entity', match: { value: $('Page 1 - Tier 1 Baseline').first().json.Entity } }, { key: 'isolation', match: { value: 'INTERNAL' } }] } }) }}"
+      },
+      "retryOnFail": true,
+      "id": "180f7efb-69d1-4875-9a4f-d013c8e03773",
+      "position": [
+        960,
+        144
+      ]
+    },
+    {
+      "position": [
+        1160,
+        304
+      ],
+      "type": "n8n-nodes-base.httpRequest",
+      "name": "Ollama Tier 2 Gap Analysis",
+      "parameters": {
+        "jsonBody": "={{ JSON.stringify({ model: 'huihui_ai/qwen2.5-abliterate:1.5b', prompt: 'Return ONLY a JSON array of 3 to 5 n8n form field objects with keys fieldLabel (string), fieldType (\"text\" or \"textarea\" or \"number\"), and requiredField (boolean) for Tier 2 technical gap analysis based on: ' + JSON.stringify($('Page 1 - Tier 1 Baseline').first().json) + ($json.result ? ' Domain rules: ' + JSON.stringify($json.result).slice(0, 800) : ''), stream: false, format: 'json', options: { temperature: 0.2, num_predict: 400 } }) }}",
+        "specifyBody": "json",
+        "method": "POST",
+        "options": {
+          "timeout": 15000
+        },
+        "url": "http://host.docker.internal:11434/api/generate",
+        "sendBody": true
+      },
+      "id": "2a9ff78b-f714-4f63-8193-f4714836ac88",
+      "waitBetweenTries": 1000,
+      "maxTries": 3,
+      "retryOnFail": true,
+      "typeVersion": 4.2
+    },
+    {
+      "name": "Parse Tier 2 Form Fields",
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const raw = String($input.first()?.json?.response || '').trim();\nconst allowedTypes = new Set(['text', 'textarea', 'number', 'email', 'date', 'password']);\nlet fields = [];\ntry {\n  const cleaned = raw.replace(/<think>[\\s\\S]*?<\\/think>/gi, '').trim();\n  const parsed = JSON.parse(cleaned);\n  const arr = Array.isArray(parsed)\n    ? parsed\n    : (Array.isArray(parsed?.fields) ? parsed.fields : (Array.isArray(parsed?.formFields) ? parsed.formFields : []));\n  fields = arr\n    .filter(f => f && typeof f === 'object' && f.fieldLabel)\n    .slice(0, 6)\n    .map(f => ({\n      fieldLabel: String(f.fieldLabel).slice(0, 80),\n      fieldType: allowedTypes.has(String(f.fieldType || '').toLowerCase()) ? String(f.fieldType).toLowerCase() : 'text',\n      requiredField: Boolean(f.requiredField)\n    }));\n} catch (e) {\n  fields = [];\n}\nif (!fields.length) {\n  fields = [\n    { fieldLabel: 'Primary Material & Finish', fieldType: 'text', requiredField: true },\n    { fieldLabel: 'Target Dimensions & Tolerances', fieldType: 'text', requiredField: true },\n    { fieldLabel: 'Delivery Constraints', fieldType: 'textarea', requiredField: false }\n  ];\n}\nreturn [{ json: { tier2_fields_json: JSON.stringify(fields), fieldCount: fields.length } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "id": "8b36dcbc-a89c-4d67-92a1-e9a55e6135c4",
+      "typeVersion": 2,
+      "position": [
+        1360,
+        304
+      ]
+    }
+  ],
+  "connections": {
+    "Page 2 - Dynamic Tier 2 Form": {
+      "main": [
+        [
+          {
+            "type": "main",
+            "index": 0,
+            "node": "Merge Intake JSON"
+          }
+        ]
+      ]
+    },
+    "Ollama Tier 2 Gap Analysis": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Parse Tier 2 Form Fields",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Read Compiled PDF": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Compiled PDF Exists?",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Merge Intake JSON": {
+      "main": [
+        [
+          {
+            "type": "main",
+            "node": "Call Tier 3 Concurrency Lock",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Qdrant Domain Rules": {
+      "main": [
+        [
+          {
+            "type": "main",
+            "node": "Ollama Tier 2 Gap Analysis",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compile Succeeded?": {
+      "main": [
+        [
+          {
+            "type": "main",
+            "index": 0,
+            "node": "Read Compiled PDF"
+          }
+        ],
+        [
+          {
+            "index": 0,
+            "node": "Form Ending - Compilation Failed",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Isolation Gate: INTERNAL Form?": {
+      "main": [
+        [
+          {
+            "type": "main",
+            "node": "Generate 768-D Query Embedding",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "type": "main",
+            "index": 0,
+            "node": "Ollama Tier 2 Gap Analysis"
+          }
+        ]
+      ]
+    },
+    "Normalize Tier 1 Isolation": {
+      "main": [
+        [
+          {
+            "node": "Isolation Gate: INTERNAL Form?",
+            "index": 0,
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Page 1 - Tier 1 Baseline": {
+      "main": [
+        [
+          {
+            "type": "main",
+            "node": "Normalize Tier 1 Isolation",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate 768-D Query Embedding": {
+      "main": [
+        [
+          {
+            "type": "main",
+            "index": 0,
+            "node": "Qdrant Domain Rules"
+          }
+        ]
+      ]
+    },
+    "Parse Tier 2 Form Fields": {
+      "main": [
+        [
+          {
+            "type": "main",
+            "index": 0,
+            "node": "Page 2 - Dynamic Tier 2 Form"
+          }
+        ]
+      ]
+    },
+    "Call Tier 3 Concurrency Lock": {
+      "main": [
+        [
+          {
+            "type": "main",
+            "index": 0,
+            "node": "Compile Succeeded?"
+          }
+        ]
+      ]
+    },
+    "Compiled PDF Exists?": {
+      "main": [
+        [
+          {
+            "node": "Form Ending - Return PDF",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "index": 0,
+            "type": "main",
+            "node": "Form Ending - Compilation Failed"
+          }
+        ]
+      ]
+    }
+  }
+}
