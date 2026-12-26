@@ -667,6 +667,9 @@ function wireHeaderShell() {
   mountSyncStatusBadge();
   mountHeaderSyncPill(classBtn);
   wireResponsiveHeader();
+  if (typeof window.mountDeliverableLightbox === 'function') {
+    window.mountDeliverableLightbox();
+  }
   startLiveHealthPolling();
 
   // Fetch authoritative state for the active matter from SQLite WAL,
@@ -774,6 +777,9 @@ function wireHeaderShell() {
     applyEntityVisuals(merged.entity);
     if (classBtn) applyClassificationVisuals(classBtn, merged.isolated);
     hydrateDynamicMatterDOM(merged);
+    if (typeof window.clearDeliverableLightboxCache === 'function') {
+      window.clearDeliverableLightboxCache(merged.matter_id);
+    }
     if (typeof window.__fdSyncInspectorMeta === 'function') {
       window.__fdSyncInspectorMeta(merged);
     }
@@ -1648,16 +1654,35 @@ function renderInspectorArtifacts(files, matterId, errMsg) {
     const row = document.createElement('div');
     row.className = 'p-md rounded bg-surface border border-outline-variant flex items-center justify-between gap-sm';
     const link = document.createElement('a');
-    link.href = '/api/stage02/file?matter_id=' + encodeURIComponent(matterId) + '&name=' + encodeURIComponent(f.name || '');
+    link.href = withTenantUrl('/api/stage02/file?matter_id=' + encodeURIComponent(matterId) + '&name=' + encodeURIComponent(f.name || ''));
     link.target = '_blank';
     link.rel = 'noopener';
     link.className = 'font-mono text-mono-sm text-primary hover:underline truncate';
     link.textContent = String(f.name || '');
+    const rightWrap = document.createElement('div');
+    rightWrap.className = 'flex items-center gap-sm shrink-0';
     const meta = document.createElement('span');
     meta.className = 'font-mono text-mono-sm text-tertiary shrink-0 tabular-nums';
     meta.textContent = fmtBytes(f.bytes) + ' · ' + String(f.scope || 'workspace').toUpperCase();
+    const previewBtn = document.createElement('button');
+    previewBtn.type = 'button';
+    previewBtn.className = 'fd-preview-trigger-btn';
+    previewBtn.textContent = 'Preview';
+    previewBtn.setAttribute('aria-label', 'Preview ' + String(f.name || 'artifact'));
+    previewBtn.addEventListener('click', function () {
+      if (typeof window.openDeliverableLightbox === 'function') {
+        window.openDeliverableLightbox({
+          matterId: matterId,
+          files: files,
+          activeFileName: f.name,
+          triggerEl: previewBtn
+        });
+      }
+    });
+    rightWrap.appendChild(meta);
+    rightWrap.appendChild(previewBtn);
     row.appendChild(link);
-    row.appendChild(meta);
+    row.appendChild(rightWrap);
     panel.appendChild(row);
   });
 }
