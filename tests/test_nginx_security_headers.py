@@ -98,13 +98,19 @@ def test_nginx_conf_includes_shared_security_headers_in_server_and_every_locatio
         expected_include = HTML_INCLUDE_DIRECTIVE if loc in HTML_LOCATION_KEYS else INCLUDE_DIRECTIVE
         assert expected_include in loc_body, f"primary location {loc} is missing {expected_include}"
 
-    # Any additional server blocks (e.g. *.fieldit.app tenant portal) include the strict shared snippet everywhere
+    # Additional server blocks (e.g. *.fieldit.app tenant portal) allow Telegram framing on HTML routes and keep strict headers on non-HTML routes
+    tenant_html_locations = {"= /", "= /index.html", "= /portal/code.html", r"~* \.(?:html)$", "/"}
     for extra_server in server_blocks[1:]:
         extra_server_only = re.sub(r"location\s+[^{]+\{[^}]*\}", "", extra_server, flags=re.DOTALL)
-        assert INCLUDE_DIRECTIVE in extra_server_only
-        for raw_loc, loc_body in re.findall(r"location\s+([^{]+?)\s*\{([^}]*)\}", extra_server, flags=re.DOTALL):
-            loc = " ".join(raw_loc.split())
-            assert INCLUDE_DIRECTIVE in loc_body, f"tenant location {loc} is missing {INCLUDE_DIRECTIVE}"
+        assert HTML_INCLUDE_DIRECTIVE in extra_server_only
+        assert "if (!-f /usr/share/nginx/tenants/$tenant_slug/brand.css)" in extra_server_only
+        extra_locations = re.findall(r"location\s+([^{]+?)\s*\{([^}]*)\}", extra_server, flags=re.DOTALL)
+        loc_map = {" ".join(raw_loc.split()): loc_body for raw_loc, loc_body in extra_locations}
+        for loc, loc_body in loc_map.items():
+            expected_include = HTML_INCLUDE_DIRECTIVE if loc in tenant_html_locations else INCLUDE_DIRECTIVE
+            assert expected_include in loc_body, f"tenant location {loc} is missing {expected_include}"
+        assert "/api/" in loc_map
+        assert "proxy_set_header X-Telegram-Init-Data $http_x_telegram_init_data;" in loc_map["/api/"]
 
     # Existing Cache-Control rules remain intact (HTML & /sw.js use ETag no-cache for SW precaching; /api/ keeps no-store)
     assert 'add_header Cache-Control "no-store";' in nginx

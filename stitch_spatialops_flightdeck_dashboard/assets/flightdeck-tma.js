@@ -2,14 +2,62 @@
 (function (globalScope) {
   'use strict';
 
-  var FLIGHTDECK_BG_COLOR = '#0B0A10';
+  var DEFAULT_BG_COLOR = '#0B0A10';
+  var DEFAULT_PRIMARY_COLOR = '#00F2FF';
   var HUB_ROUTE = '/';
+  var STAGE_PARENT_ROUTES = [
+    { prefix: '/stage_05_self_improvement_architect', parent: '/stage_04_drive_catalog_architect/code.html' },
+    { prefix: '/stage_04_drive_catalog_architect', parent: '/stage_03_rev_invoicer_mode_1_mode_2/code.html' },
+    { prefix: '/stage_03_rev_invoicer_mode_1_mode_2', parent: '/stage_02c_pre_compile_qa_colab_status/code.html' },
+    { prefix: '/stage_02c_pre_compile_qa_colab_status', parent: '/stage_02_build_doc_executor_02b/code.html' },
+    { prefix: '/stage_02_build_doc_executor_02b', parent: '/stage_01_build_solution_planner_01b/code.html' },
+    { prefix: '/stage_01_build_solution_planner_01b', parent: '/stage_00_intake_router_canonical_json/code.html' },
+    { prefix: '/stage_00_intake_router_canonical_json', parent: HUB_ROUTE },
+    { prefix: '/branding.html', parent: HUB_ROUTE },
+  ];
   var backHandlerBound = null;
+  var mainButtonHandlerBound = null;
+  var activeWebAppRef = null;
+  var activeDocRef = null;
+  var activeWinRef = null;
 
   function logTmaWarn(context, err) {
     if (typeof console !== 'undefined' && typeof console.warn === 'function') {
       console.warn('[flightdeck-tma] ' + context + ':', err);
     }
+  }
+
+  function isValidHexColor(value) {
+    return typeof value === 'string' && /^#[0-9a-fA-F]{6}$/.test(value.trim());
+  }
+
+  function readBrandToken(doc, win, varName, fallback) {
+    var targetDoc = doc || (typeof document !== 'undefined' ? document : null);
+    var targetWin = win || (targetDoc && targetDoc.defaultView) || (typeof window !== 'undefined' ? window : null);
+    var raw = '';
+    try {
+      if (targetDoc && targetDoc.documentElement) {
+        if (targetWin && typeof targetWin.getComputedStyle === 'function') {
+          raw = String(targetWin.getComputedStyle(targetDoc.documentElement).getPropertyValue(varName) || '').trim();
+        }
+        if (!raw && targetDoc.documentElement.style && typeof targetDoc.documentElement.style.getPropertyValue === 'function') {
+          raw = String(targetDoc.documentElement.style.getPropertyValue(varName) || '').trim();
+        }
+      }
+    } catch (err) {
+      logTmaWarn('readBrandToken(' + varName + ') failed', err);
+    }
+    return isValidHexColor(raw) ? raw.toUpperCase() : fallback;
+  }
+
+  function pickContrastTextColor(bgHex) {
+    var clean = String(bgHex || '').replace('#', '').trim();
+    if (!/^[0-9a-fA-F]{6}$/.test(clean)) return '#0B0A10';
+    var r = parseInt(clean.slice(0, 2), 16) / 255;
+    var g = parseInt(clean.slice(2, 4), 16) / 255;
+    var b = parseInt(clean.slice(4, 6), 16) / 255;
+    var lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    return lum > 0.45 ? '#0B0A10' : '#F8FAFC';
   }
 
   function isActiveTelegramContext(tg) {
@@ -37,20 +85,38 @@
     if (path === '/' || path === '/index.html') {
       return null;
     }
+    var baseParent = HUB_ROUTE;
+    for (var i = 0; i < STAGE_PARENT_ROUTES.length; i += 1) {
+      var entry = STAGE_PARENT_ROUTES[i];
+      if (path === entry.prefix || path.indexOf(entry.prefix + '/') === 0) {
+        baseParent = entry.parent;
+        break;
+      }
+    }
+
     var query = '';
     if (typeof search === 'string' && search.length > 1) {
       try {
         var params = new URLSearchParams(search);
+        var preserved = new URLSearchParams();
         var matter = params.get('matter');
+        var tenant = params.get('tenant');
         if (matter) {
-          query = '?matter=' + encodeURIComponent(matter);
+          preserved.set('matter', matter);
+        }
+        if (tenant) {
+          preserved.set('tenant', tenant);
+        }
+        var qs = preserved.toString();
+        if (qs) {
+          query = '?' + qs;
         }
       } catch (err) {
         logTmaWarn('parse search params failed', err);
         query = '';
       }
     }
-    return HUB_ROUTE + query;
+    return baseParent + query;
   }
 
   function syncViewportHeight(tg, doc) {
@@ -66,6 +132,140 @@
     var px = Math.round(rawHeight) + 'px';
     targetDoc.documentElement.style.setProperty('--tg-viewport-stable-height', px);
     return px;
+  }
+
+  function syncBrandColors(tg, doc, win) {
+    var targetTg = tg || activeWebAppRef;
+    var targetDoc = doc || activeDocRef || (typeof document !== 'undefined' ? document : null);
+    var targetWin = win || activeWinRef || (typeof window !== 'undefined' ? window : null);
+    var bgColor = readBrandToken(targetDoc, targetWin, '--fd-brand-bg', DEFAULT_BG_COLOR);
+    var primaryColor = readBrandToken(targetDoc, targetWin, '--fd-brand-primary', DEFAULT_PRIMARY_COLOR);
+
+    if (!targetTg) {
+      return { bgColor: bgColor, primaryColor: primaryColor };
+    }
+
+    try {
+      if (typeof targetTg.setHeaderColor === 'function') {
+        targetTg.setHeaderColor(bgColor);
+      }
+    } catch (err) {
+      logTmaWarn('setHeaderColor() failed', err);
+    }
+
+    try {
+      if (typeof targetTg.setBackgroundColor === 'function') {
+        targetTg.setBackgroundColor(bgColor);
+      }
+    } catch (err) {
+      logTmaWarn('setBackgroundColor() failed', err);
+    }
+
+    try {
+      if (typeof targetTg.setBottomBarColor === 'function') {
+        targetTg.setBottomBarColor(bgColor);
+      }
+    } catch (err) {
+      logTmaWarn('setBottomBarColor() failed', err);
+    }
+
+    if (targetTg.MainButton && typeof targetTg.MainButton.setParams === 'function') {
+      try {
+        targetTg.MainButton.setParams({
+          color: primaryColor,
+          text_color: pickContrastTextColor(primaryColor),
+        });
+      } catch (err) {
+        logTmaWarn('MainButton.setParams() color sync failed', err);
+      }
+    }
+
+    return { bgColor: bgColor, primaryColor: primaryColor };
+  }
+
+  function resolvePrimaryActionElement(doc) {
+    if (!doc || typeof doc.querySelectorAll !== 'function') {
+      if (doc && typeof doc.querySelector === 'function') {
+        return doc.querySelector('[data-tma-primary-action]');
+      }
+      return null;
+    }
+    var candidates = doc.querySelectorAll('[data-tma-primary-action]');
+    if (!candidates || !candidates.length) return null;
+    for (var i = 0; i < candidates.length; i += 1) {
+      var el = candidates[i];
+      if (!el) continue;
+      if (el.hidden) continue;
+      if (typeof el.closest === 'function' && el.closest('[hidden]')) continue;
+      if (!el.disabled) return el;
+    }
+    return candidates[0] || null;
+  }
+
+  function wireMainButton(tg, doc, win) {
+    var targetTg = tg || activeWebAppRef;
+    var targetDoc = doc || activeDocRef || (typeof document !== 'undefined' ? document : null);
+    var targetWin = win || activeWinRef || (typeof window !== 'undefined' ? window : null);
+    if (!targetTg || !targetTg.MainButton) return false;
+
+    try {
+      if (mainButtonHandlerBound && typeof targetTg.MainButton.offClick === 'function') {
+        targetTg.MainButton.offClick(mainButtonHandlerBound);
+        mainButtonHandlerBound = null;
+      }
+
+      var actionEl = resolvePrimaryActionElement(targetDoc);
+      if (!actionEl) {
+        if (typeof targetTg.MainButton.hide === 'function') {
+          targetTg.MainButton.hide();
+        }
+        return false;
+      }
+
+      var attrLabel = typeof actionEl.getAttribute === 'function'
+        ? String(actionEl.getAttribute('data-tma-primary-action') || '').trim()
+        : '';
+      var label = (attrLabel && attrLabel.toLowerCase() !== 'true')
+        ? attrLabel
+        : String(actionEl.textContent || 'Continue').replace(/\s+/g, ' ').trim();
+      var primaryColor = readBrandToken(targetDoc, targetWin, '--fd-brand-primary', DEFAULT_PRIMARY_COLOR);
+      var textColor = pickContrastTextColor(primaryColor);
+
+      if (typeof targetTg.MainButton.setParams === 'function') {
+        targetTg.MainButton.setParams({
+          text: label,
+          color: primaryColor,
+          text_color: textColor,
+          is_active: !actionEl.disabled,
+          is_visible: true,
+        });
+      } else {
+        if (typeof targetTg.MainButton.setText === 'function') {
+          targetTg.MainButton.setText(label);
+        }
+        if (typeof targetTg.MainButton.show === 'function') {
+          targetTg.MainButton.show();
+        }
+      }
+
+      mainButtonHandlerBound = function () {
+        var liveTarget = resolvePrimaryActionElement(targetDoc) || actionEl;
+        if (liveTarget && !liveTarget.disabled && typeof liveTarget.click === 'function') {
+          liveTarget.click();
+        }
+      };
+
+      if (typeof targetTg.MainButton.onClick === 'function') {
+        targetTg.MainButton.onClick(mainButtonHandlerBound);
+      }
+      if (typeof targetTg.MainButton.show === 'function') {
+        targetTg.MainButton.show();
+      }
+      return true;
+    } catch (err) {
+      logTmaWarn('MainButton wiring failed', err);
+      return false;
+    }
   }
 
   function wireBackButton(tg, loc) {
@@ -114,6 +314,10 @@
       return { active: false };
     }
 
+    activeWebAppRef = tg;
+    activeDocRef = doc;
+    activeWinRef = win;
+
     if (doc && doc.documentElement && doc.documentElement.classList) {
       doc.documentElement.classList.add('fd-tma-active');
     }
@@ -134,30 +338,7 @@
       logTmaWarn('expand() failed', err);
     }
 
-    try {
-      if (typeof tg.setHeaderColor === 'function') {
-        tg.setHeaderColor(FLIGHTDECK_BG_COLOR);
-      }
-    } catch (err) {
-      logTmaWarn('setHeaderColor() failed', err);
-    }
-
-    try {
-      if (typeof tg.setBackgroundColor === 'function') {
-        tg.setBackgroundColor(FLIGHTDECK_BG_COLOR);
-      }
-    } catch (err) {
-      logTmaWarn('setBackgroundColor() failed', err);
-    }
-
-    try {
-      if (typeof tg.setBottomBarColor === 'function') {
-        tg.setBottomBarColor(FLIGHTDECK_BG_COLOR);
-      }
-    } catch (err) {
-      logTmaWarn('setBottomBarColor() failed', err);
-    }
-
+    var appliedColors = syncBrandColors(tg, doc, win);
     var appliedHeight = syncViewportHeight(tg, doc);
 
     try {
@@ -171,20 +352,28 @@
     }
 
     var backButtonShown = wireBackButton(tg, loc);
+    var mainButtonShown = wireMainButton(tg, doc, win);
 
     return {
       active: true,
+      bgColor: appliedColors.bgColor,
+      primaryColor: appliedColors.primaryColor,
       viewportStableHeight: appliedHeight,
       backButtonShown: backButtonShown,
+      mainButtonShown: mainButtonShown,
     };
   }
 
   var api = {
-    BG_COLOR: FLIGHTDECK_BG_COLOR,
+    BG_COLOR: DEFAULT_BG_COLOR,
+    PRIMARY_COLOR: DEFAULT_PRIMARY_COLOR,
     isActiveTelegramContext: isActiveTelegramContext,
+    readBrandToken: readBrandToken,
     resolveParentRoute: resolveParentRoute,
+    syncBrandColors: syncBrandColors,
     syncViewportHeight: syncViewportHeight,
     wireBackButton: wireBackButton,
+    wireMainButton: wireMainButton,
     init: initFlightDeckTMA,
   };
 

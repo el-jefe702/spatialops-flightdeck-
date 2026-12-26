@@ -11,6 +11,7 @@
   <link rel="preload" href="/assets/fonts/font_fd19e771c0.woff2" as="font" type="font/woff2" crossorigin>
   <link href="/assets/fonts/fonts.css?v=2" rel="stylesheet">
   <link href="/assets/flightdeck-polish.css" rel="stylesheet">
+  <link href="/brand.css" rel="stylesheet">
   <script src="/assets/vendor/telegram-web-app.js"></script>
   <script src="/assets/flightdeck-tma.js" defer></script>
   <style>
@@ -36,12 +37,12 @@
     <header class="sticky top-0 z-30 bg-surface-container border-b border-outline-variant px-2xl py-md flex flex-wrap items-center justify-between gap-lg">
       <div class="flex items-center gap-lg">
         <div class="flex items-center gap-sm pr-lg border-r border-outline-variant">
-          <div class="w-8 h-8 rounded bg-primary-container border border-primary flex items-center justify-center">
+          <div data-brand-slot="topbar-emblem" class="w-8 h-8 rounded bg-primary-container border border-primary flex items-center justify-center">
             <span class="material-symbols-outlined text-primary text-headline-md" aria-hidden="true">flight_takeoff</span>
           </div>
           <div class="flex flex-col">
-            <span class="font-headline text-headline-md text-on-surface tracking-tight" data-design-text-token="headline-md">SPATIALOPS // FLIGHT DECK</span>
-            <span class="font-mono text-mono-sm text-on-surface-variant" data-design-text-token="mono-sm">6-STAGE PIPELINE COMMAND</span>
+            <span data-brand-slot="topbar-title" class="font-headline text-headline-md text-on-surface tracking-tight" data-design-text-token="headline-md">SPATIALOPS // FLIGHT DECK</span>
+            <span data-brand-slot="topbar-subtitle" class="font-mono text-mono-sm text-on-surface-variant" data-design-text-token="mono-sm">6-STAGE PIPELINE COMMAND</span>
           </div>
         </div>
 
@@ -71,9 +72,9 @@
       </nav>
 
       <div class="flex items-center gap-md">
-        <button type="button" class="inline-flex items-center gap-xs px-md py-xs rounded bg-secondary-container text-on-secondary-container border-2 border-secondary font-mono text-mono-sm">
-          <span class="material-symbols-outlined text-body-md text-on-secondary-container" aria-hidden="true">shield_lock</span>
-          <span data-design-text-token="mono-sm">[CLIENT-ISOLATED] · RAG BLOCKED</span>
+        <button id="classification-toggle" type="button" data-isolated="true" class="inline-flex items-center gap-xs px-md py-xs rounded bg-secondary-container text-on-secondary-container border-2 border-secondary font-mono text-mono-sm cursor-pointer transition-colors duration-state-change ease-state-change">
+          <span id="classification-icon" class="material-symbols-outlined text-body-md text-on-secondary-container" aria-hidden="true">shield_lock</span>
+          <span id="classification-label" data-design-text-token="mono-sm">[CLIENT-ISOLATED] · RAG BLOCKED</span>
         </button>
 
         <div class="inline-flex items-center gap-sm px-md py-xs rounded bg-surface border border-outline-variant">
@@ -250,7 +251,7 @@
             <button type="button" data-component-id="button-secondary" data-component-type="button" data-component-variant="secondary" class="inline-flex items-center justify-center gap-sm px-lg py-sm rounded bg-surface-container text-on-secondary-container border border-secondary font-label text-label-lg hover:bg-secondary-container transition-colors duration-state-change ease-state-change">
               <span data-design-text-token="label-lg">Hold / Clarify Open Items</span>
             </button>
-            <button type="button" data-component-id="button-primary" data-component-type="button" data-component-variant="primary" class="flex-1 inline-flex items-center justify-center gap-sm px-lg py-sm rounded bg-primary text-on-primary border border-primary font-label text-label-lg hover:bg-on-primary-container transition-colors duration-state-change ease-state-change">
+            <button type="button" data-component-id="button-primary" data-component-type="button" data-component-variant="primary" data-tma-primary-action="Lock Pre-Work & Advance to 03-M1" class="flex-1 inline-flex items-center justify-center gap-sm px-lg py-sm rounded bg-primary text-on-primary border border-primary font-label text-label-lg hover:bg-on-primary-container transition-colors duration-state-change ease-state-change">
               <span data-design-text-token="label-lg">Lock Pre-Work &amp; Advance to 03-M1</span>
             </button>
           </footer>
@@ -322,6 +323,7 @@
 
 
   <script src="/assets/flightdeck-core.js?v=2"></script>
+  <script src="/assets/flightdeck-branding.js?v=1"></script>
   <script src="/assets/flightdeck-shell.js?v=2"></script>
   <script src="/assets/flightdeck-stages.js?v=2"></script>
   <script src="/assets/flightdeck-stage02.js?v=2"></script>

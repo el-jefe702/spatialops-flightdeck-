@@ -1189,6 +1189,7 @@ def test_infra_configs_hardened() -> None:
                 "frame-ancestors 'self';" in block or "frame-ancestors 'none';" in block
             ), f"Non-HTML location {loc!r} must retain strict frame-ancestors"
 
+    tenant_html_location_keys = {"= /", "= /index.html", "= /portal/code.html", r"~* \.(?:html)$", "/"}
     for extra_server in server_blocks[1:]:
         for raw_loc, block in re.findall(r"location\s+([^{]+?)\s*\{([^}]*)\}", extra_server, flags=re.DOTALL):
             loc = " ".join(raw_loc.split())
@@ -1196,10 +1197,14 @@ def test_infra_configs_hardened() -> None:
             assert "Referrer-Policy" in block
             assert "Content-Security-Policy" in block
             assert "frame-ancestors *" not in block
-            assert 'X-Frame-Options "SAMEORIGIN"' in block, f"Tenant location {loc!r} must retain X-Frame-Options SAMEORIGIN"
-            assert (
-                "frame-ancestors 'self';" in block or "frame-ancestors 'none';" in block
-            ), f"Tenant location {loc!r} must retain strict frame-ancestors"
+            if loc in tenant_html_location_keys:
+                assert "X-Frame-Options" not in block, f"Tenant HTML location {loc!r} must omit X-Frame-Options for Telegram WebView"
+                assert expected_tma_ancestors in block, f"Tenant HTML location {loc!r} must allow explicit Telegram frame-ancestors"
+            else:
+                assert 'X-Frame-Options "SAMEORIGIN"' in block, f"Tenant non-HTML location {loc!r} must retain X-Frame-Options SAMEORIGIN"
+                assert (
+                    "frame-ancestors 'self';" in block or "frame-ancestors 'none';" in block
+                ), f"Tenant non-HTML location {loc!r} must retain strict frame-ancestors"
 
 
 def test_dockerfile_typst_download_enforces_tls_and_sha256(tmp_path: Path) -> None:

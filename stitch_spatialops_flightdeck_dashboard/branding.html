@@ -2,7 +2,7 @@
 <html class="dark" lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="color-scheme" content="dark" />
   <meta name="theme-color" content="#0B0A10" />
   <title>White-Label Branding Studio — FlightDeck</title>
@@ -10,14 +10,21 @@
   <link rel="stylesheet" href="/assets/fonts/fonts.css?v=2" />
   <link rel="stylesheet" href="/assets/vendor/tailwind.min.css" />
   <link rel="stylesheet" href="/assets/flightdeck-polish.css" />
+  <link rel="stylesheet" href="/brand.css" />
   <link rel="stylesheet" href="/assets/flightdeck-branding.css" />
+  <script src="/assets/vendor/telegram-web-app.js"></script>
+  <script src="/assets/flightdeck-tma.js" defer></script>
   <style>
     body {
-      background-color: #0B0A10;
-      font-family: 'Inter', sans-serif;
+      background-color: var(--fd-bg-canvas, #0B0A10);
+      font-family: var(--fd-font-body, 'Inter', sans-serif);
+      padding-top: calc(1.25rem + var(--fd-safe-top, 0px));
+      padding-right: calc(1.25rem + var(--fd-safe-right, 0px));
+      padding-bottom: calc(1.25rem + var(--fd-safe-bottom, 0px));
+      padding-left: calc(1.25rem + var(--fd-safe-left, 0px));
     }
-    .font-display { font-family: 'Space Grotesk', sans-serif; }
-    .font-mono { font-family: 'JetBrains Mono', monospace; }
+    .font-display { font-family: var(--fd-font-heading, 'Space Grotesk', sans-serif); }
+    .font-mono { font-family: var(--fd-font-mono, 'JetBrains Mono', monospace); }
   </style>
 </head>
 <body data-branding-studio="true" class="min-h-screen schematic-grid text-[#F8FAFC] flex flex-col justify-between p-5 sm:p-8">
@@ -60,7 +67,7 @@
         <button id="btn-export-kit" type="button" class="fd-btn px-3 py-1.5 rounded bg-[#0F172A] fd-hairline-border font-mono text-xs text-[#7DD3FC] hover:border-[#00F2FF] hover:text-[#F8FAFC] cursor-pointer">
           Export Manifest JSON
         </button>
-        <button id="btn-save-kit" type="button" class="fd-btn-primary px-4 py-1.5 font-display text-xs tracking-wide cursor-pointer">
+        <button id="btn-save-kit" type="button" data-tma-primary-action="Save Brand Kit" class="fd-btn-primary px-4 py-1.5 font-display text-xs tracking-wide cursor-pointer">
           Save Brand Kit
         </button>
         <button id="btn-apply-launchpad" type="button" class="fd-btn-secondary px-4 py-1.5 font-display text-xs tracking-wide cursor-pointer">
@@ -333,6 +340,7 @@
     <span>SVG Sanitizer Active · WCAG 2.1 AA Verified</span>
   </footer>
 
+  <script src="/assets/flightdeck-core.js?v=2"></script>
   <script src="/assets/flightdeck-branding.js?v=1"></script>
   <script src="/assets/flightdeck-branding-ui.js?v=1"></script>
 </body>

@@ -21,7 +21,11 @@ TMA_BRIDGE_JS = ASSETS_DIR / "flightdeck-tma.js"
 TMA_SDK_JS = VENDOR_DIR / "telegram-web-app.js"
 TMA_SDK_META = VENDOR_DIR / "telegram-web-app.meta.json"
 
-ALL_HTML_FILES = [DASHBOARD_DIR / "index.html", *sorted(DASHBOARD_DIR.glob("*/code.html"))]
+ALL_HTML_FILES = [
+    DASHBOARD_DIR / "index.html",
+    DASHBOARD_DIR / "branding.html",
+    *sorted(DASHBOARD_DIR.glob("*/code.html")),
+]
 STAGE_AND_COCKPIT_HTML = sorted(DASHBOARD_DIR.glob("*/code.html"))
 
 EXPECTED_TMA_FRAME_ANCESTORS = (
@@ -116,7 +120,7 @@ def test_vendored_telegram_sdk_has_valid_metadata_and_sha256() -> None:
 
 
 def test_all_eight_html_pages_include_viewport_cover_and_tma_scripts() -> None:
-    assert len(ALL_HTML_FILES) == 8
+    assert len(ALL_HTML_FILES) == 9
     assert len(STAGE_AND_COCKPIT_HTML) == 7
 
     for page in ALL_HTML_FILES:
@@ -241,11 +245,22 @@ activeTg.viewportStableHeight = 790;
 events.viewportChanged();
 assert.strictEqual(props['--tg-viewport-stable-height'], '790px');
 
-// Simulate BackButton tap -> returns to Operations Hub preserving matter param
+// Simulate BackButton tap -> returns to previous stage (Stage 01) preserving matter param
 backCb();
-assert.strictEqual(navigatedTo, '/?matter=MAT-20261226-001');
+assert.strictEqual(navigatedTo, '/stage_01_build_solution_planner_01b/code.html?matter=MAT-20261226-001');
 
-// 3. Stage route without matter query returns to Operations Hub '/'
+// 2b. Stage route with both matter and tenant preserves both query params
+navigatedTo = null;
+tma.wireBackButton(activeTg, {
+  pathname: '/stage_00_intake_router_canonical_json/code.html',
+  search: '?matter=MAT-20261226-001&tenant=apex-field',
+  assign: (u) => { navigatedTo = u; },
+});
+assert.strictEqual(backVisible, true);
+backCb();
+assert.strictEqual(navigatedTo, '/?matter=MAT-20261226-001&tenant=apex-field');
+
+// 3. Stage 00 route without query returns to Operations Hub '/'
 navigatedTo = null;
 tma.wireBackButton(activeTg, { pathname: '/stage_00_intake_router_canonical_json/code.html', search: '', assign: (u) => { navigatedTo = u; } });
 assert.strictEqual(backVisible, true);
@@ -255,6 +270,71 @@ assert.strictEqual(navigatedTo, '/');
 // 4. Operations Hub route '/' hides BackButton
 tma.wireBackButton(activeTg, { pathname: '/', search: '', assign: () => {} });
 assert.strictEqual(backVisible, false);
+
+// 5. Computed tenant --fd-brand-bg / --fd-brand-primary tokens sync Telegram chrome & MainButton
+let mainClicked = 0;
+let mainCb = null;
+let mainParams = null;
+let mainVisible = false;
+const brandCalls = [];
+const mockActionEl = {
+  hidden: false,
+  disabled: false,
+  textContent: 'Lock Constants & Route to 01',
+  getAttribute: (k) => (k === 'data-tma-primary-action' ? 'Run Stage 00 Intake' : null),
+  closest: () => null,
+  click: () => { mainClicked += 1; },
+};
+const brandDoc = {
+  documentElement: {
+    style: { setProperty: () => {} },
+    classList: { add: () => {} },
+  },
+  querySelectorAll: (sel) => (sel === '[data-tma-primary-action]' ? [mockActionEl] : []),
+};
+const brandWin = {
+  getComputedStyle: () => ({
+    getPropertyValue: (name) => {
+      if (name === '--fd-brand-bg') return '#0B101B';
+      if (name === '--fd-brand-primary') return '#F59E0B';
+      return '';
+    },
+  }),
+};
+const brandTg = {
+  initData: 'user=%7B%22id%22%3A1%7D',
+  platform: 'ios',
+  ready: () => {},
+  expand: () => {},
+  setHeaderColor: (c) => brandCalls.push('header:' + c),
+  setBackgroundColor: (c) => brandCalls.push('bg:' + c),
+  setBottomBarColor: (c) => brandCalls.push('bottom:' + c),
+  BackButton: { show: () => {}, hide: () => {}, onClick: () => {}, offClick: () => {} },
+  MainButton: {
+    setParams: (p) => { mainParams = Object.assign({}, mainParams || {}, p); },
+    show: () => { mainVisible = true; },
+    hide: () => { mainVisible = false; },
+    onClick: (fn) => { mainCb = fn; },
+    offClick: () => { mainCb = null; },
+  },
+};
+const brandRes = tma.init({
+  webApp: brandTg,
+  window: brandWin,
+  document: brandDoc,
+  location: { pathname: '/stage_00_intake_router_canonical_json/code.html', search: '?tenant=apex-field', assign: () => {} },
+});
+assert.strictEqual(brandRes.active, true);
+assert.strictEqual(brandRes.bgColor, '#0B101B');
+assert.strictEqual(brandRes.primaryColor, '#F59E0B');
+assert.strictEqual(brandRes.mainButtonShown, true);
+assert.deepStrictEqual(brandCalls, ['header:#0B101B', 'bg:#0B101B', 'bottom:#0B101B']);
+assert.strictEqual(mainVisible, true);
+assert.strictEqual(mainParams.text, 'Run Stage 00 Intake');
+assert.strictEqual(mainParams.color, '#F59E0B');
+assert.strictEqual(mainParams.text_color, '#0B0A10');
+mainCb();
+assert.strictEqual(mainClicked, 1);
 
 console.log('OK: all flightdeck-tma.js assertions passed');
 """

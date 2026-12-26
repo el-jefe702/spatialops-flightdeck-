@@ -49,13 +49,13 @@ class _LaunchpadParser(HTMLParser):
 def test_polish_css_defines_flat_precision_tokens_and_removes_neon_pulses() -> None:
     css = POLISH_CSS.read_text(encoding="utf-8")
 
-    # Required flat precision surface, border, radius, and accent tokens
+    # Required flat precision surface, border, radius, and accent tokens (with --fd-brand-* overrides and dark palette fallbacks)
     for token in (
-        "--fd-bg-canvas: #0B0A10;",
-        "--fd-bg-panel: #0F172A;",
-        "--fd-border-hairline: #1E293B;",
-        "--fd-accent-cyan: #00F2FF;",
-        "--fd-accent-magenta: #D030F0;",
+        "--fd-bg-canvas: var(--fd-brand-bg, #0B0A10);",
+        "--fd-bg-panel: var(--fd-brand-panel, #0F172A);",
+        "--fd-border-hairline: var(--fd-brand-border, #1E293B);",
+        "--fd-accent-cyan: var(--fd-brand-primary, #00F2FF);",
+        "--fd-accent-magenta: var(--fd-brand-accent, #D030F0);",
         "--fd-accent-ice: #7DD3FC;",
         "--fd-radius-panel: 8px;",
     ):
