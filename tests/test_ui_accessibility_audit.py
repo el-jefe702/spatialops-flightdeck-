@@ -8,6 +8,8 @@ INDEX_HTML = DASHBOARD_DIR / "index.html"
 STAGE_HTML_FILES = sorted(DASHBOARD_DIR.glob("*/code.html"))
 ALL_DASHBOARD_HTML = [INDEX_HTML, *STAGE_HTML_FILES]
 ACTIONS_JS = DASHBOARD_DIR / "assets" / "flightdeck-actions.js"
+STAGES_JS = DASHBOARD_DIR / "assets" / "flightdeck-stages.js"
+POLISH_CSS = DASHBOARD_DIR / "assets" / "flightdeck-polish.css"
 
 FOCUSABLE_TAGS = {"a", "button", "input", "select", "textarea"}
 VOID_TAGS = {
@@ -28,6 +30,7 @@ class _LandmarkAuditParser(HTMLParser):
         self.h1_texts: list[str] = []
         self._in_h1 = False
         self._h1_buf: list[str] = []
+        self.pre_tags: list[dict[str, str]] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         tag_l = tag.lower()
@@ -61,6 +64,8 @@ class _LandmarkAuditParser(HTMLParser):
         elif tag_l == "h1":
             self._in_h1 = True
             self._h1_buf = []
+        elif tag_l == "pre":
+            self.pre_tags.append(attr_map)
 
     def handle_data(self, data: str) -> None:
         if self._in_h1:
@@ -143,3 +148,53 @@ def test_matter_switcher_dropdown_uses_responsive_viewport_width() -> None:
     class_list = match.group(1).split()
     assert "w-[min(20rem,calc(100vw-2rem))]" in class_list
     assert "w-80" not in class_list
+
+
+def test_scrollable_pre_regions_are_keyboard_focusable_and_named() -> None:
+    scrollable_pre_count = 0
+    for html_path in ALL_DASHBOARD_HTML:
+        rel = html_path.relative_to(REPO_ROOT)
+        parsed = _parse_html(html_path)
+        seen_labels: set[str] = set()
+        for attrs in parsed.pre_tags:
+            classes = set(attrs.get("class", "").split())
+            if "overflow-x-auto" not in classes:
+                continue
+            scrollable_pre_count += 1
+            assert attrs.get("tabindex") == "0", (
+                f"{rel}: scrollable <pre> (id={attrs.get('id', '<none>')}) must have tabindex=\"0\""
+            )
+            assert attrs.get("role") == "region", (
+                f"{rel}: scrollable <pre> (id={attrs.get('id', '<none>')}) must have role=\"region\""
+            )
+            label = attrs.get("aria-label", "").strip()
+            assert label, (
+                f"{rel}: scrollable <pre> (id={attrs.get('id', '<none>')}) must have a non-empty aria-label"
+            )
+            assert label not in seen_labels, (
+                f"{rel}: duplicate scrollable <pre> aria-label {label!r}"
+            )
+            seen_labels.add(label)
+
+    assert scrollable_pre_count == 7, (
+        f"Expected 7 horizontally scrollable <pre> blocks in HTML views, found {scrollable_pre_count}"
+    )
+
+    stages_js = STAGES_JS.read_text(encoding="utf-8")
+    rsi_match = re.search(r"<pre\s+[^>]*id=\"rsi-ledger-log\"[^>]*>", stages_js)
+    assert rsi_match is not None, "Could not locate #rsi-ledger-log <pre> in flightdeck-stages.js"
+    rsi_tag = rsi_match.group(0)
+    assert 'tabindex="0"' in rsi_tag
+    assert 'role="region"' in rsi_tag
+    assert 'overflow-x-auto' in rsi_tag
+    label_match = re.search(r'aria-label="([^"]+)"', rsi_tag)
+    assert label_match is not None and label_match.group(1).strip()
+
+
+def test_polish_css_styles_focusable_pre_and_region_focus_ring() -> None:
+    css = POLISH_CSS.read_text(encoding="utf-8")
+    assert 'pre[tabindex="0"]:focus-visible' in css
+    assert '[role="region"][tabindex="0"]:focus-visible' in css
+    assert "outline: 2px solid #00F2FF !important;" in css
+    assert re.search(r"pre\s*\{[^}]*overflow-x:\s*auto;", css, re.DOTALL) is not None
+
