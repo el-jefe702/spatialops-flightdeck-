@@ -20,6 +20,7 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from email.message import EmailMessage
@@ -167,6 +168,47 @@ def _n8n_webhook_allowed_hosts() -> list[str]:
     return list(colab_cad_client.DEFAULT_N8N_ALLOWED_HOSTS)
 
 
+_N8N_OAUTH_CACHE: dict[str, Any] = {"access_token": "", "expires_at": 0.0}
+
+
+def _acquire_n8n_oauth_jwt() -> str:
+    """Acquire and cache a short-lived OAuth2 client-credentials JWT for outbound n8n calls."""
+    token_url = os.environ.get("N8N_OIDC_TOKEN_URL", "").strip() or os.environ.get("OIDC_TOKEN_URL", "").strip()
+    client_id = os.environ.get("N8N_OIDC_CLIENT_ID", "").strip() or os.environ.get("OIDC_CLIENT_ID", "").strip()
+    client_secret = os.environ.get("N8N_OIDC_CLIENT_SECRET", "").strip() or os.environ.get("OIDC_CLIENT_SECRET", "").strip()
+    if not (token_url and client_id and client_secret):
+        return ""
+    now = time.time()
+    if _N8N_OAUTH_CACHE["access_token"] and now < (_N8N_OAUTH_CACHE["expires_at"] - 30.0):
+        return str(_N8N_OAUTH_CACHE["access_token"])
+    form: dict[str, str] = {
+        "grant_type": "client_credentials",
+        "client_id": client_id,
+        "client_secret": client_secret,
+    }
+    audience = os.environ.get("N8N_OIDC_AUDIENCE", "").strip() or os.environ.get("OIDC_AUDIENCE", "").strip()
+    if audience:
+        form["audience"] = audience
+    req = urllib.request.Request(
+        token_url,
+        data=urllib.parse.urlencode(form).encode("utf-8"),
+        headers={"Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=6) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    tok = str(data.get("access_token") or "").strip()
+    if not tok:
+        return ""
+    try:
+        ttl = max(30.0, min(float(data.get("expires_in", 900)), 900.0))
+    except (TypeError, ValueError):
+        ttl = 900.0
+    _N8N_OAUTH_CACHE["access_token"] = tok
+    _N8N_OAUTH_CACHE["expires_at"] = time.time() + ttl
+    return tok
+
+
 def _post_n8n_webhook(
     payload: dict[str, Any],
     tenant_id: str = "",
@@ -192,16 +234,26 @@ def _post_n8n_webhook(
             "n8n_error": colab_cad_client.sanitize_error_text(e),
         }
 
-    token = (
-        os.environ.get("N8N_INTERNAL_SERVICE_TOKEN", "").strip()
-        or os.environ.get("N8N_WEBHOOK_TOKEN", "").strip()
-        or os.environ.get("FLIGHTDECK_API_TOKEN", "").strip()
-    )
+    token = ""
+    try:
+        token = _acquire_n8n_oauth_jwt()
+    except Exception as exc:
+        return {
+            "mode": "local_staged",
+            "status": "BLOCKED",
+            "n8n_error": f"OAuth2 client-credentials token request failed: {colab_cad_client.sanitize_error_text(exc)}",
+        }
+    if not token:
+        token = (
+            os.environ.get("N8N_INTERNAL_SERVICE_TOKEN", "").strip()
+            or os.environ.get("N8N_WEBHOOK_TOKEN", "").strip()
+            or os.environ.get("FLIGHTDECK_API_TOKEN", "").strip()
+        )
     if not token:
         return {
             "mode": "local_staged",
             "status": "BLOCKED",
-            "n8n_error": "N8N_INTERNAL_SERVICE_TOKEN, N8N_WEBHOOK_TOKEN, or FLIGHTDECK_API_TOKEN is required for outbound n8n webhook requests",
+            "n8n_error": "OIDC client credentials, N8N_INTERNAL_SERVICE_TOKEN, N8N_WEBHOOK_TOKEN, or FLIGHTDECK_API_TOKEN is required for outbound n8n webhook requests",
         }
 
     headers = {

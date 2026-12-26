@@ -121,7 +121,7 @@
         496
       ],
       "parameters": {
-        "authentication": "headerAuth",
+        "authentication": "jwtAuth",
         "httpMethod": "POST",
         "responseMode": "responseNode",
         "path": "wf-03-quote"

@@ -12,6 +12,7 @@ import re
 import urllib.parse
 from typing import Any
 
+import auth
 import branding
 import db
 import doc_helpers
@@ -65,6 +66,30 @@ def _format_content_disposition(disposition: str, filename: str, fallback: str =
     disp = "attachment" if disposition == "attachment" else "inline"
     safe_name = sanitize_content_disposition_filename(filename, fallback=fallback)
     return f'{disp}; filename="{safe_name}"'
+
+
+def _load_authorized_state(
+    self: Any, matter_id: str | None, *, send_body: bool = True
+) -> dict[str, Any] | None:
+    """Fetch matter state while enforcing tenant_id ownership and allowed_avenues."""
+    if matter_id is not None:
+        existing = db.get_matter(matter_id)
+        if existing is not None and not auth.authorize_matter(self, existing, send_body=send_body):
+            return None
+    tid = auth.scoped_tenant_id(self)
+    try:
+        with STATE_LOCK:
+            state = db.get_state(matter_id, tenant_id=tid)
+    except LookupError:
+        self._send_json(
+            404,
+            {"error": "matter_not_found", "matter_id": matter_id or ""},
+            send_body=send_body,
+        )
+        return None
+    if not auth.authorize_matter(self, state, send_body=send_body):
+        return None
+    return state
 
 
 def handle_get(self: Any, send_body: bool = True) -> None:
@@ -286,11 +311,14 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         return
 
     if path == "/api/stage03m1/quote":
+        ok_access, scoped_mid = db.check_matter_access(self, matter_id, send_body=send_body)
+        if not ok_access:
+            return
         try:
             with STATE_LOCK:
-                state = db.get_state(matter_id)
+                state = db.get_state(scoped_mid)
         except LookupError:
-            self._send_json(404, {"error": "matter_not_found", "matter_id": matter_id}, send_body=send_body)
+            self._send_json(404, {"error": "matter_not_found", "matter_id": scoped_mid}, send_body=send_body)
             return
         self._send_json(
             200,

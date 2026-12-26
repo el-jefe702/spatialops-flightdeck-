@@ -46,7 +46,7 @@
         "path": "wf-01-lock-gate",
         "responseMode": "lastNode",
         "httpMethod": "POST",
-        "authentication": "headerAuth",
+        "authentication": "jwtAuth",
         "responseData": "firstEntryJson"
       }
     },
