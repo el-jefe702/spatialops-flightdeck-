@@ -10,6 +10,10 @@ ALL_DASHBOARD_HTML = [INDEX_HTML, *STAGE_HTML_FILES]
 ACTIONS_JS = DASHBOARD_DIR / "assets" / "flightdeck-actions.js"
 
 FOCUSABLE_TAGS = {"a", "button", "input", "select", "textarea"}
+VOID_TAGS = {
+    "area", "base", "br", "col", "embed", "hr", "img", "input",
+    "link", "meta", "param", "source", "track", "wbr",
+}
 
 
 class _LandmarkAuditParser(HTMLParser):
@@ -19,6 +23,8 @@ class _LandmarkAuditParser(HTMLParser):
         self.first_focusable: tuple[str, dict[str, str]] | None = None
         self.skip_links: list[dict[str, str]] = []
         self.main_tags: list[dict[str, str]] = []
+        self._aria_hidden_depth = 0
+        self._tag_stack: list[tuple[str, bool]] = []
         self.h1_texts: list[str] = []
         self._in_h1 = False
         self._h1_buf: list[str] = []
@@ -32,6 +38,12 @@ class _LandmarkAuditParser(HTMLParser):
         if not self.in_body:
             return
 
+        is_aria_hidden = attr_map.get("aria-hidden", "").lower() == "true"
+        if tag_l not in VOID_TAGS:
+            if is_aria_hidden:
+                self._aria_hidden_depth += 1
+            self._tag_stack.append((tag_l, is_aria_hidden))
+
         if self.first_focusable is None:
             is_focusable = (
                 (tag_l == "a" and "href" in attr_map)
@@ -44,6 +56,7 @@ class _LandmarkAuditParser(HTMLParser):
         if tag_l == "a" and attr_map.get("href") == "#main-content":
             self.skip_links.append(attr_map)
         elif tag_l == "main":
+            attr_map["_in_aria_hidden"] = "true" if self._aria_hidden_depth > 0 else "false"
             self.main_tags.append(attr_map)
         elif tag_l == "h1":
             self._in_h1 = True
@@ -60,6 +73,12 @@ class _LandmarkAuditParser(HTMLParser):
         elif tag_l == "h1" and self._in_h1:
             self.h1_texts.append("".join(self._h1_buf).strip())
             self._in_h1 = False
+        for i in range(len(self._tag_stack) - 1, -1, -1):
+            if self._tag_stack[i][0] == tag_l:
+                _, was_hidden = self._tag_stack.pop(i)
+                if was_hidden:
+                    self._aria_hidden_depth = max(0, self._aria_hidden_depth - 1)
+                break
 
 
 def _parse_html(path: Path) -> _LandmarkAuditParser:
@@ -93,6 +112,13 @@ def test_all_dashboard_views_have_skip_link_and_main_landmark() -> None:
         ]
         assert len(matching_mains) == 1, (
             f"{rel}: expected exactly one <main id=\"main-content\" tabindex=\"-1\">"
+        )
+        main_attrs = matching_mains[0]
+        assert main_attrs.get("aria-hidden", "").lower() != "true", (
+            f"{rel}: <main id=\"main-content\"> must not have aria-hidden=\"true\""
+        )
+        assert main_attrs.get("_in_aria_hidden") != "true", (
+            f"{rel}: <main id=\"main-content\"> must not be inside an aria-hidden=\"true\" element"
         )
 
 
