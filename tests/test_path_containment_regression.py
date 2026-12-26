@@ -191,7 +191,7 @@ def test_stage04_commit_skips_symlinked_spec_for_two_tier_indexing(
 
     captured_docs: List[Dict[str, str]] = []
     monkeypatch.setattr(integrations, "sync_drive_catalog", lambda manifest, path: {"status": "ok"})
-    monkeypatch.setattr(integrations, "push_qdrant_768d", lambda manifest: {"status": "ok"})
+    monkeypatch.setattr(integrations, "push_qdrant_768d", lambda manifest, state=None: {"status": "ok"})
 
     def _fake_push_two_tier(manifest: Dict[str, Any], docs: List[Dict[str, str]], state: Dict[str, Any]) -> Dict[str, Any]:
         captured_docs.extend(docs)
@@ -240,7 +240,7 @@ def test_normal_matter_id_and_revision_filenames_preserved(
     mdir = data_dir / mid
 
     monkeypatch.setattr(integrations, "sync_drive_catalog", lambda manifest, path: {"status": "ok"})
-    monkeypatch.setattr(integrations, "push_qdrant_768d", lambda manifest: {"status": "ok"})
+    monkeypatch.setattr(integrations, "push_qdrant_768d", lambda manifest, state=None: {"status": "ok"})
 
     h_gen = _DummyHandler("/api/stage02/generate")
     routes_stage02.handle_post_stage02(h_gen, "/api/stage02/generate", {"matter_id": mid, "kind": "all"})

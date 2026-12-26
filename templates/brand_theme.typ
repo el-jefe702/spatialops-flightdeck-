@@ -167,7 +167,7 @@
       meta_pill("MATTER", matter_id),
       meta_pill("REV", rev),
       meta_pill("SCOPE", classification),
-      meta_pill("ISSUER", upper(brand_entity.replace("_", "-"))),
+      meta_pill("ISSUER", brand_name),
     )
   ]
   v(7pt)

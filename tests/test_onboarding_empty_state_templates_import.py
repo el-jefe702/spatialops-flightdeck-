@@ -311,14 +311,26 @@ def test_import_csv_and_json_validation_id_generation_and_guardrails(
         assert cap_resp["error"] == "batch_size_exceeded"
 
         # 5. Payload size cap enforced (> 512 KiB -> 413)
-        oversized = "nickname,entity,brief\nBig,SpatialOps," + ("A" * (routes_stage01.MAX_IMPORT_PAYLOAD_BYTES + 1024))
-        code, size_resp = _http_req(
-            base_url,
-            "/api/matters/import",
-            method="POST",
-            payload=oversized,
-            content_type="text/csv",
-        )
+        import http.client
+        import urllib.parse
+
+        parsed_base = urllib.parse.urlsplit(base_url)
+        conn = http.client.HTTPConnection(parsed_base.hostname, parsed_base.port, timeout=5.0)
+        try:
+            oversized_len = routes_stage01.MAX_IMPORT_PAYLOAD_BYTES + 1024
+            conn.putrequest("POST", "/api/matters/import")
+            conn.putheader("Content-Type", "text/csv")
+            conn.putheader("Content-Length", str(oversized_len))
+            conn.endheaders()
+            try:
+                conn.send(b"nickname,entity,brief\nBig,SpatialOps,")
+            except OSError:
+                pass
+            http_resp = conn.getresponse()
+            code = http_resp.status
+            size_resp = json.loads(http_resp.read().decode("utf-8"))
+        finally:
+            conn.close()
         assert code == 413
         assert size_resp["error"] == "payload_too_large"
     finally:
