@@ -18,9 +18,12 @@ function mountPipelineStepper() {
   const left = document.createElement('div');
   left.className = 'flex items-center gap-xs overflow-x-auto no-scrollbar py-0.5 min-w-0 w-full xl:w-auto';
 
+  const activeMid = activeMatterId();
+
   // Launchpad (/) link
   const homeLink = document.createElement('a');
-  homeLink.href = STAGE_ROUTES.landing;
+  homeLink.href = buildMatterUrl(STAGE_ROUTES.landing, activeMid);
+  homeLink.dataset.stepKey = 'landing';
   homeLink.className = 'inline-flex items-center gap-1 px-sm py-1 rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface-variant hover:border-primary hover:text-primary transition-colors shrink-0';
   homeLink.title = 'Return to FlightDeck Launchpad (Alt+H)';
   homeLink.innerHTML = '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">home</span><span>Launchpad</span>';
@@ -29,7 +32,7 @@ function mountPipelineStepper() {
   // Rail anchor link (/#pipeline-rail)
   const currentView = detectCurrentViewKey();
   const railLink = document.createElement('a');
-  railLink.href = STAGE_ROUTES.rail;
+  railLink.href = buildMatterUrl(STAGE_ROUTES.rail, activeMid);
   railLink.dataset.stepKey = 'rail';
   railLink.title = '6-Stage Pipeline Command Rail (Alt+R)';
   railLink.className = 'inline-flex items-center gap-1 px-sm py-1 rounded border font-mono text-mono-sm transition-colors shrink-0 ' +
@@ -52,7 +55,7 @@ function mountPipelineStepper() {
       left.appendChild(conn);
     }
     const a = document.createElement('a');
-    a.href = STAGE_ROUTES[step.key];
+    a.href = buildMatterUrl(STAGE_ROUTES[step.key], activeMid);
     a.dataset.stepKey = step.key;
     a.className = 'fd-step-pill inline-flex items-center gap-1.5 px-sm py-1 rounded border font-mono text-mono-sm transition-colors shrink-0';
     const dot = document.createElement('span');
@@ -67,10 +70,24 @@ function mountPipelineStepper() {
   const right = document.createElement('div');
   right.className = 'hidden xl:flex items-center gap-sm font-mono text-mono-sm text-on-surface-variant';
   right.innerHTML =
+    '<button type="button" id="fd-cmdk-trigger" class="inline-flex items-center gap-1.5 px-sm py-1 rounded bg-surface border border-outline-variant text-on-surface-variant hover:border-primary hover:text-primary transition-colors cursor-pointer" title="Open Command Palette (Cmd+K / Ctrl+K)">' +
+      '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">search</span>' +
+      '<span>Command</span>' +
+      '<kbd class="px-1 rounded bg-surface-container border border-outline-variant text-[10px] text-primary">⌘K</kbd>' +
+    '</button>' +
     '<a href="/api/esp32/hud" target="_blank" rel="noopener" class="inline-flex items-center gap-1 px-sm py-1 rounded bg-surface border border-outline-variant text-tertiary hover:border-primary transition-colors" title="Compact JSON telemetry endpoint for ESP32-P4 MIPI-DSI HUD">' +
       '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">developer_board</span>' +
       '<span>ESP32-P4 HUD</span>' +
     '</a>';
+
+  const cmdkBtn = right.querySelector('#fd-cmdk-trigger');
+  if (cmdkBtn) {
+    cmdkBtn.addEventListener('click', function () {
+      if (typeof window.openCommandPalette === 'function') {
+        window.openCommandPalette(cmdkBtn);
+      }
+    });
+  }
 
   nav.appendChild(left);
   nav.appendChild(right);
@@ -88,6 +105,14 @@ function refreshStepperVisuals(state) {
   if (!stepper) return;
   const currentView = detectCurrentViewKey();
   const gates = (state && state.gates) || {};
+  const mid = (state && state.matter_id) || activeMatterId();
+
+  stepper.querySelectorAll('a[data-step-key]').forEach(function (link) {
+    const key = link.dataset.stepKey;
+    if (key && STAGE_ROUTES[key]) {
+      link.href = buildMatterUrl(STAGE_ROUTES[key], mid);
+    }
+  });
 
   stepper.querySelectorAll('.fd-step-pill').forEach(function (pill) {
     const key = pill.dataset.stepKey;
@@ -479,30 +504,16 @@ function wireHeaderShell() {
 
   const classBtn = findClassificationButton();
   if (classBtn) {
-    const hadInlineHandler = isMainFlightDeckPath() || ['stage_02_build_doc_executor_02b', 'stage_04_drive_catalog_architect']
-      .some(function (slug) { return window.location.pathname.includes(slug); });
-
     applyClassificationVisuals(classBtn, state.isolated);
 
-    if (!hadInlineHandler) {
-      classBtn.addEventListener('click', function () {
-        const current = classBtn.dataset.isolated === 'true';
-        const nextIso = !current;
-        const next = saveState({ isolated: nextIso }, 'Classification set to ' + (nextIso ? 'CLIENT-ISOLATED' : 'INTERNAL'));
-        applyClassificationVisuals(classBtn, nextIso);
-        hydrateDynamicMatterDOM(next);
-        showToast(nextIso ? 'Firewall: [CLIENT-ISOLATED] · RAG BLOCKED' : 'Classification: INTERNAL · 768-D RAG enabled', nextIso ? 'hold' : 'ok');
-      });
-    } else {
-      classBtn.addEventListener('click', function () {
-        setTimeout(function () {
-          const nowIsolated = classBtn.dataset.isolated === 'true';
-          const next = saveState({ isolated: nowIsolated }, 'Classification set to ' + (nowIsolated ? 'CLIENT-ISOLATED' : 'INTERNAL'));
-          applyClassificationVisuals(classBtn, nowIsolated);
-          hydrateDynamicMatterDOM(next);
-        }, 0);
-      });
-    }
+    classBtn.addEventListener('click', function () {
+      const current = classBtn.dataset.isolated === 'true';
+      const nextIso = !current;
+      const next = saveState({ isolated: nextIso }, 'Classification set to ' + (nextIso ? 'CLIENT-ISOLATED' : 'INTERNAL'));
+      applyClassificationVisuals(classBtn, nextIso);
+      hydrateDynamicMatterDOM(next);
+      showToast(nextIso ? 'Firewall: [CLIENT-ISOLATED] · RAG BLOCKED' : 'Classification: INTERNAL · 768-D RAG enabled', nextIso ? 'hold' : 'ok');
+    });
   }
 
   hydrateDynamicMatterDOM(state);
@@ -510,8 +521,9 @@ function wireHeaderShell() {
   mountHeaderSyncPill(classBtn);
   wireResponsiveHeader();
 
-  // Flush pending outbox entries before hydrating authoritative state from SQLite WAL,
-  // while guarding against overwriting newer local edits when the server also changed offline.
+  // Fetch authoritative state for the active matter from SQLite WAL,
+  // flushing any queued offline mutations first and guarding against overwriting newer local edits.
+  const urlMid = typeof getUrlMatterId === 'function' ? getUrlMatterId() : '';
   const queryMid = state.matter_id ? ('?matter_id=' + encodeURIComponent(state.matter_id)) : '';
   function parseRemoteStateResponse(r) {
     if (r.ok) return r.json();
@@ -526,9 +538,34 @@ function wireHeaderShell() {
     return null;
   }
 
-  function applyRemoteSnapshot(remote) {
-    if (!remote || remote.matter_id !== activeMatterId()) return;
-    const merged = applyRemoteHydration({
+  function applyRemoteStateIfSafe(remote, allowMismatch) {
+    if (!remote || (!allowMismatch && remote.matter_id !== activeMatterId())) return;
+
+    const syncMeta = typeof getMatterSyncMeta === 'function'
+      ? getMatterSyncMeta(remote.matter_id)
+      : { lastSyncedAt: null, lastLocalEditAt: null };
+    const remoteTs = typeof parseIsoTimestamp === 'function' ? parseIsoTimestamp(remote.updated_at) : NaN;
+    const syncedTs = typeof parseIsoTimestamp === 'function' ? parseIsoTimestamp(syncMeta.lastSyncedAt) : NaN;
+    const localEditTs = typeof parseIsoTimestamp === 'function' ? parseIsoTimestamp(syncMeta.lastLocalEditAt) : NaN;
+    const hasUnsyncedLocalEdit = !isNaN(localEditTs) && (isNaN(syncedTs) || localEditTs > syncedTs);
+    const trackedInOutbox = typeof applyRemoteHydration === 'function'
+      && typeof hasPendingOutbox === 'function'
+      && hasPendingOutbox(remote.matter_id);
+
+    if (hasUnsyncedLocalEdit) {
+      if (!isNaN(remoteTs) && !isNaN(syncedTs) && remoteTs > syncedTs) {
+        if (typeof showToast === 'function' && typeof document !== 'undefined' && document.body) {
+          showToast('Sync conflict: server updated while offline — local edits preserved', 'hold');
+        }
+        return;
+      }
+      if (!trackedInOutbox) {
+        return;
+      }
+    }
+
+    const hydrateFn = typeof applyRemoteHydration === 'function' ? applyRemoteHydration : saveLocalOnly;
+    const merged = hydrateFn({
       matter_id: remote.matter_id,
       revision: remote.revision || 'v1.1',
       nickname: remote.nickname || '',
@@ -543,6 +580,19 @@ function wireHeaderShell() {
       overhead_floor_usd: remote.overhead_floor_usd != null ? remote.overhead_floor_usd : undefined,
       quote_usd: remote.quote_usd != null ? remote.quote_usd : undefined,
       quote_breakdown: remote.quote_breakdown || '',
+      quote_line_items: Array.isArray(remote.quote_line_items) ? remote.quote_line_items : [],
+      tax_rate_pct: remote.tax_rate_pct != null ? remote.tax_rate_pct : 0,
+      tax_exempt: Boolean(remote.tax_exempt),
+      deposit_type: remote.deposit_type || 'percent',
+      deposit_value: remote.deposit_value != null ? remote.deposit_value : 0,
+      payment_terms: remote.payment_terms || 'Net 15',
+      issue_date: remote.issue_date || '',
+      due_date: remote.due_date || '',
+      client_name: remote.client_name || '',
+      client_company: remote.client_company || '',
+      client_email: remote.client_email || '',
+      client_address: remote.client_address || '',
+      quote_totals: remote.quote_totals || null,
       discovery_json: remote.discovery_json || '',
       webhookQueueCount: remote.webhookQueueCount != null ? remote.webhookQueueCount : state.webhookQueueCount,
       updated_at: remote.updated_at || undefined,
@@ -561,7 +611,57 @@ function wireHeaderShell() {
     const fetcher = typeof authFetch === 'function' ? authFetch : fetch;
     return fetcher('/api/state' + queryMid)
       .then(parseRemoteStateResponse)
-      .then(applyRemoteSnapshot)
+      .then(function (remote) {
+        if (!remote) return;
+        if (remote.matter_id !== activeMatterId()) {
+          // Unknown ?matter_id= in URL: fall back to localStorage matter or server default
+          if (!urlMid) return;
+          let fallbackMid = remote.matter_id;
+          try {
+            const raw = window.localStorage.getItem(STORAGE_KEY);
+            const stored = raw ? JSON.parse(raw) : null;
+            if (stored && stored.matter_id && stored.matter_id !== urlMid) {
+              fallbackMid = stored.matter_id;
+            }
+          } catch (err) {
+            console.warn('[flightdeck]', err);
+          }
+          if (window.history && typeof window.history.replaceState === 'function') {
+            const cleanUrl = buildMatterUrl(window.location.pathname + (window.location.hash || ''), fallbackMid);
+            window.history.replaceState(null, '', cleanUrl);
+          }
+          if (fallbackMid !== remote.matter_id) {
+            return authFetch('/api/state?matter_id=' + encodeURIComponent(fallbackMid))
+              .then(parseRemoteStateResponse)
+              .then(function (fallbackRemote) {
+                if (!fallbackRemote) return;
+                applyRemoteStateIfSafe(fallbackRemote, true);
+              })
+              .catch(function (err) { console.warn('[flightdeck]', err); });
+          }
+          applyRemoteStateIfSafe(remote, true);
+          return;
+        }
+        const trackedInOutbox = typeof applyRemoteHydration === 'function'
+          && typeof hasPendingOutbox === 'function'
+          && hasPendingOutbox(remote.matter_id);
+        if (!trackedInOutbox) {
+          if (typeof hasIndexedDB === 'function' && !hasIndexedDB()) {
+            if (typeof hasSynchronousPendingQueue === 'function' && hasSynchronousPendingQueue(remote.matter_id)) {
+              return;
+            }
+            applyRemoteStateIfSafe(remote);
+            return;
+          }
+          if (typeof getOfflineQueueCount === 'function') {
+            return getOfflineQueueCount(remote.matter_id).then(function (pendingCount) {
+              if (pendingCount > 0) return;
+              applyRemoteStateIfSafe(remote);
+            });
+          }
+        }
+        applyRemoteStateIfSafe(remote);
+      })
       .catch(function (err) { console.warn('[flightdeck]', err); });
   }
 
@@ -1038,7 +1138,7 @@ function wireMainFlightDeck() {
   if (drawerHeader && !openStageLink) {
     openStageLink = document.createElement('a');
     openStageLink.id = 'drawer-open-stage-link';
-    openStageLink.href = STAGE_ROUTES[activeStage] || STAGE_ROUTES['03-m1'];
+    openStageLink.href = buildMatterUrl(STAGE_ROUTES[activeStage] || STAGE_ROUTES['03-m1']);
     openStageLink.className = 'inline-flex items-center gap-xs px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary font-mono text-mono-sm hover:bg-primary hover:text-on-primary transition-colors duration-state-change ease-state-change';
     openStageLink.innerHTML = '<span>OPEN VIEW</span><span class="material-symbols-outlined text-body-sm" aria-hidden="true">open_in_new</span>';
     drawerHeader.appendChild(openStageLink);
@@ -1053,7 +1153,7 @@ function wireMainFlightDeck() {
     refreshRailGateBadges(next);
     setTimeout(function () { refreshRailDrawerJson(next); }, 0);
     if (openStageLink) {
-      openStageLink.href = STAGE_ROUTES[stageKey];
+      openStageLink.href = buildMatterUrl(STAGE_ROUTES[stageKey]);
     }
   }
 
@@ -1085,7 +1185,7 @@ function wireMainFlightDeck() {
     const header = card.querySelector('header');
     if (header && !card.querySelector('.stage-open-link')) {
       const link = document.createElement('a');
-      link.href = route;
+      link.href = buildMatterUrl(route);
       link.className = 'stage-open-link inline-flex items-center gap-0.5 px-xs py-0.5 rounded bg-surface border border-outline-variant font-mono text-mono-sm text-primary hover:border-primary';
       link.title = 'Open ' + titleText + ' workspace';
       link.innerHTML = '<span id="' + openSpanId + '">OPEN</span><span class="material-symbols-outlined text-body-sm fd-arrow-icon" aria-hidden="true">arrow_outward</span>';
@@ -1097,7 +1197,7 @@ function wireMainFlightDeck() {
       header.appendChild(link);
     } else if (!header && !card.querySelector('.stage-open-link')) {
       const link = document.createElement('a');
-      link.href = route;
+      link.href = buildMatterUrl(route);
       link.className = 'stage-open-link inline-flex items-center gap-0.5 px-xs py-0.5 rounded bg-surface border border-outline-variant font-mono text-mono-sm text-primary hover:border-primary shrink-0';
       link.title = 'Open ' + titleText + ' workspace';
       link.innerHTML = '<span id="' + openSpanId + '">OPEN</span>';
