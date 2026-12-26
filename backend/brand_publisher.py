@@ -152,7 +152,7 @@ def render_tenant_manifest(
         "name": f"{display_name} — Operations Portal",
         "short_name": short_name,
         "description": description,
-        "start_url": "/portal/code.html",
+        "start_url": "/",
         "display": "standalone",
         "background_color": brand["background"],
         "theme_color": brand["background"],
@@ -228,6 +228,12 @@ def render_tenant_index_html(
 
     # Populate brand slots pre-paint
     out = re.sub(
+        r'(<span[^>]*data-brand-slot="header_title"[^>]*>).*?(</span>)',
+        rf"\1{esc_upper_name} // OPERATIONS\2",
+        out,
+        flags=re.DOTALL,
+    )
+    out = re.sub(
         r'(<span[^>]*data-brand-slot="hub_label"[^>]*>).*?(</span>)',
         rf"\1{esc_upper_name}\2",
         out,
@@ -285,12 +291,20 @@ def render_tenant_index_html(
             out,
             flags=re.DOTALL,
         )
+        out = re.sub(
+            rf'\s*<button[^>]*data-entity="{re.escape(internal_val)}"[^>]*>.*?</button>',
+            "",
+            out,
+            flags=re.DOTALL,
+        )
 
     # Rewrite internal route/storage identifiers in tenant HTML to neutral portal paths
-    out = out.replace("/spatialops_flight_deck/code.html", "/portal/code.html")
+    out = out.replace("/spatialops_flight_deck/code.html", "/")
     out = out.replace("spatialops_flightdeck_state_v1", f"fieldit_portal_{slug}_state_v1")
     out = out.replace("spatialops_flightdeck_onboarding_v1", f"fieldit_portal_{slug}_onboarding_v1")
     out = out.replace("'SpatialOps'", "'FieldIT-WhiteLabel'")
+    out = out.replace("&quot;SpatialOps&quot;", "&quot;FieldIT-WhiteLabel&quot;")
+    out = out.replace(">SpatialOps, LLC<", f">{esc_name}<")
     out = out.replace(">SpatialOps<", f">{esc_name}<")
 
     # Neutralize any remaining aria-label references

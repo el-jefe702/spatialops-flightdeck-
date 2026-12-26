@@ -523,9 +523,14 @@ def typst_compile_cmd(
     root: Optional[str] = None,
     logo_path_override: Optional[str] = None,
     tenant_slug: Optional[str] = None,
+    extra_inputs: Optional[Dict[str, str]] = None,
 ) -> List[str]:
     """Build the full `typst compile` command with --root, --creation-timestamp, and brand --input flags."""
     scoped_root = _typst_root_dir(typ_path, root_override=root)
+    extra_args: List[str] = []
+    if extra_inputs:
+        for key in sorted(extra_inputs.keys()):
+            extra_args.extend(["--input", f"{key}={extra_inputs[key]}"])
     return [
         "typst",
         "compile",
@@ -540,6 +545,7 @@ def typst_compile_cmd(
             logo_path_override=logo_path_override,
             tenant_slug=tenant_slug,
         ),
+        *extra_args,
         typ_path,
         pdf_path,
     ]
@@ -554,6 +560,7 @@ def prepare_typst_compile(
     creation_timestamp: int = 0,
     assets: Optional[Dict[str, str]] = None,
     tenant_slug: Optional[str] = None,
+    extra_inputs: Optional[Dict[str, str]] = None,
 ) -> Iterator[List[str]]:
     """Yield a scoped `typst compile` argv, staging into a temp root if inputs or tenant logos lie outside _PROJECT_ROOT."""
     project_root = _typst_root_dir()
@@ -580,6 +587,7 @@ def prepare_typst_compile(
             creation_timestamp=creation_timestamp,
             root=project_root,
             tenant_slug=tenant_slug,
+            extra_inputs=extra_inputs,
         )
         return
 
@@ -612,7 +620,12 @@ def prepare_typst_compile(
             os.makedirs(os.path.dirname(dst_abs), exist_ok=True)
             shutil.copy2(src_abs_path, dst_abs)
 
-        staged_typ = os.path.join(stage_dir, os.path.basename(typ_path))
+        templates_dir = os.path.join(project_root, "templates")
+        if _is_within_dir(typ_path, templates_dir):
+            staged_typ = os.path.join(stage_dir, "templates", os.path.basename(typ_path))
+        else:
+            staged_typ = os.path.join(stage_dir, os.path.basename(typ_path))
+        os.makedirs(os.path.dirname(staged_typ), exist_ok=True)
         shutil.copy2(typ_path, staged_typ)
 
         yield typst_compile_cmd(
@@ -624,4 +637,5 @@ def prepare_typst_compile(
             root=stage_dir,
             logo_path_override=staged_logo,
             tenant_slug=tenant_slug,
+            extra_inputs=extra_inputs,
         )

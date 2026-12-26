@@ -6,7 +6,7 @@ const STORAGE_KEY = 'spatialops_flightdeck_state_v1';
 
 const STAGE_ROUTES = {
   'landing': '/',
-  'rail': '/spatialops_flight_deck/code.html',
+  'rail': '/#pipeline-rail',
   '00': '/stage_00_intake_router_canonical_json/code.html',
   '01': '/stage_01_build_solution_planner_01b/code.html',
   '01b': '/stage_01_build_solution_planner_01b/code.html#01b',
@@ -281,7 +281,7 @@ function profileForEntity(ent) {
 function detectCurrentViewKey() {
   const p = window.location.pathname || '';
   const h = window.location.hash || '';
-  if (p.includes('spatialops_flight_deck')) return 'rail';
+  if (p === '/' || p === '/index.html') return 'rail';
   if (p.includes('stage_00_')) return '00';
   if (p.includes('stage_01_')) return '01';
   if (p.includes('stage_02_build_doc')) return '02';
@@ -670,7 +670,7 @@ function openFlightdeckModal(options) {
     overlay.setAttribute('aria-labelledby', titleId);
 
     const panel = document.createElement('div');
-    panel.className = 'w-full max-w-md rounded-md bg-surface-container border-2 ' + panelBorderClass + ' p-xl flex flex-col gap-lg shadow-2xl fd-modal-panel';
+    panel.className = 'w-full max-w-md rounded-md bg-surface-container border-2 ' + panelBorderClass + ' p-xl flex flex-col gap-lg fd-modal-panel';
 
     const header = document.createElement('div');
     header.className = 'flex items-center justify-between pb-sm border-b border-outline-variant gap-sm';
