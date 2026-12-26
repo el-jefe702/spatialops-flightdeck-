@@ -51,6 +51,31 @@ pre[tabindex="0"]:focus-visible,
   box-shadow: 0 12px 28px -12px rgba(0, 242, 255, 0.25);
 }
 
+.stage-select-trigger {
+  appearance: none;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  line-height: inherit;
+  text-align: left;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  min-width: 24px;
+  min-height: 24px;
+  border-radius: 4px;
+  transition: text-decoration-color 140ms ease-out;
+}
+
+.stage-select-trigger:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
 .fd-stage-active {
   animation: fd-card-cyan-pulse 3.4s ease-in-out infinite;
 }
