@@ -376,11 +376,13 @@ def test_stage03m2_invoice_blocks_external_sync_when_isolated_or_missing_and_syn
     monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "flightdeck.db"))
     db.init_db()
 
-    def _fake_typst_compile(cmd: List[str], *args: Any, **kwargs: Any) -> int:
+    def _fake_typst_run(cmd: List[str], *args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if len(cmd) >= 2 and cmd[1] == "--version":
+            return subprocess.CompletedProcess(cmd, 0, stdout="typst 0.15.1 (mock)\n", stderr="")
         Path(cmd[-1]).write_bytes(b"%PDF-1.4\n%stub\n")
-        return 0
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
-    monkeypatch.setattr(subprocess, "check_call", _fake_typst_compile)
+    monkeypatch.setattr(subprocess, "run", _fake_typst_run)
 
     gmail_calls: List[Dict[str, Any]] = []
     urlopen_calls: List[Any] = []
