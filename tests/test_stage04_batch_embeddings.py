@@ -7,7 +7,7 @@ import sys
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any
 
 import pytest
 
@@ -21,7 +21,7 @@ from backend import integrations as integ  # noqa: E402
 
 
 class _FakeResponse:
-    def __init__(self, payload: Dict[str, Any], status: int = 200) -> None:
+    def __init__(self, payload: dict[str, Any], status: int = 200) -> None:
         self._raw = json.dumps(payload).encode("utf-8")
         self.status = status
 
@@ -48,7 +48,7 @@ def test_push_two_tier_uses_batch_endpoints_and_collection_cache(
     monkeypatch.setenv("OLLAMA_URL", "http://127.0.0.1:11434")
     monkeypatch.setenv("GEMINI_API_KEY", "test-gemini-key")
 
-    calls: List[tuple[str, str]] = []
+    calls: list[tuple[str, str]] = []
 
     def fake_urlopen(req: Any, timeout: float = 0) -> _FakeResponse:
         url = req.full_url
@@ -145,7 +145,7 @@ def test_ollama_batch_falls_back_to_legacy_embeddings_on_404(
 ) -> None:
     integ.reset_embed_circuit_breaker()
     monkeypatch.setenv("OLLAMA_URL", "http://127.0.0.1:11434")
-    seen_urls: List[str] = []
+    seen_urls: list[str] = []
 
     def fake_urlopen(req: Any, timeout: float = 0) -> _FakeResponse:
         url = req.full_url
@@ -167,7 +167,7 @@ def test_qdrant_put_invalidates_cache_and_retries_on_404(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     integ.reset_qdrant_collection_cache()
-    calls: List[str] = []
+    calls: list[str] = []
     upsert_attempts = {"n": 0}
 
     def fake_urlopen(req: Any, timeout: float = 0) -> _FakeResponse:
@@ -213,19 +213,19 @@ def test_stage04_commit_runs_drive_qdrant_and_two_tier_concurrently(
     db.update_state({"matter_id": mid, "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS"}}, allow_quote_approval=True)
 
     barrier = threading.Barrier(3, timeout=2.0)
-    ran: List[str] = []
+    ran: list[str] = []
 
-    def fake_drive(manifest: Dict[str, Any], manifest_path: str) -> Dict[str, Any]:
+    def fake_drive(manifest: dict[str, Any], manifest_path: str) -> dict[str, Any]:
         barrier.wait()
         ran.append("drive")
         return {"mode": "gdrive_api", "file_id": "f1"}
 
-    def fake_qdrant(manifest: Dict[str, Any], state: Dict[str, Any] | None = None) -> Dict[str, Any]:
+    def fake_qdrant(manifest: dict[str, Any], state: dict[str, Any] | None = None) -> dict[str, Any]:
         barrier.wait()
         ran.append("qdrant")
         return {"status": "INDEXED", "point_id": 1}
 
-    def fake_two_tier(manifest: Dict[str, Any], docs: list, state: Dict[str, Any]) -> Dict[str, Any]:
+    def fake_two_tier(manifest: dict[str, Any], docs: list, state: dict[str, Any]) -> dict[str, Any]:
         barrier.wait()
         ran.append("two_tier")
         return {"mode": "qdrant_pushed", "vault_chunks": 1, "kb_chunks": 1, "shared_chunks": 1}

@@ -31,7 +31,8 @@ import sys
 import threading
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
+from typing import Any
+from collections.abc import Iterator, Sequence
 
 _OTHER_DB_MOD = sys.modules.get("backend.db") if __name__ == "db" else sys.modules.get("db")
 STATE_LOCK: threading.Lock = getattr(_OTHER_DB_MOD, "STATE_LOCK", None) or threading.Lock()
@@ -40,7 +41,7 @@ _INITIALIZED_PATHS: set[str] = getattr(_OTHER_DB_MOD, "_INITIALIZED_PATHS", None
 if _INITIALIZED_PATHS is None:
     _INITIALIZED_PATHS = set()
 _PG_POOL_LOCK: threading.RLock = getattr(_OTHER_DB_MOD, "_PG_POOL_LOCK", None) or threading.RLock()
-_PG_POOLS: Dict[str, Any] = getattr(_OTHER_DB_MOD, "_PG_POOLS", None)
+_PG_POOLS: dict[str, Any] = getattr(_OTHER_DB_MOD, "_PG_POOLS", None)
 if _PG_POOLS is None:
     _PG_POOLS = {}
 
@@ -71,7 +72,7 @@ DEFAULT_GATES = {
     "05": "TRIAGE_OPEN",
 }
 
-ENTITY_PRICING_DEFAULTS: Dict[str, Dict[str, float]] = {
+ENTITY_PRICING_DEFAULTS: dict[str, dict[str, float]] = {
     "SpatialOps": {"full": 4800.0, "partner": 3600.0, "overhead": 1420.0},
     "SLCreations": {"full": 220.0, "partner": 165.0, "overhead": 65.0},
     "FieldIT": {"full": 520.0, "partner": 390.0, "overhead": 170.0},
@@ -80,11 +81,11 @@ ENTITY_PRICING_DEFAULTS: Dict[str, Dict[str, float]] = {
 }
 
 
-def entity_defaults(entity: str) -> Dict[str, float]:
+def entity_defaults(entity: str) -> dict[str, float]:
     return ENTITY_PRICING_DEFAULTS.get(entity, ENTITY_PRICING_DEFAULTS["SpatialOps"])
 
 
-PAYMENT_TERMS_DAYS: Dict[str, int] = {
+PAYMENT_TERMS_DAYS: dict[str, int] = {
     "Due on Receipt": 0,
     "Net 15": 15,
     "Net 30": 30,
@@ -94,7 +95,7 @@ VALID_PAYMENT_TERMS = ("Due on Receipt", "Net 15", "Net 30", "Net 45", "Custom")
 VALID_DEPOSIT_TYPES = ("percent", "flat")
 
 
-def _parse_iso_date(val: str) -> Optional[dt.date]:
+def _parse_iso_date(val: str) -> dt.date | None:
     raw = str(val or "").strip()[:10]
     if not raw:
         return None
@@ -106,7 +107,7 @@ def _parse_iso_date(val: str) -> Optional[dt.date]:
 
 def calculate_due_date(issue_date: str, payment_terms: str, custom_due_date: str = "") -> str:
     """Calculate ISO YYYY-MM-DD due date from issue_date and payment_terms."""
-    base = _parse_iso_date(issue_date) or dt.datetime.now(dt.timezone.utc).date()
+    base = _parse_iso_date(issue_date) or dt.datetime.now(dt.UTC).date()
     terms = str(payment_terms or "Net 15").strip()
     if terms == "Custom":
         parsed_custom = _parse_iso_date(custom_due_date)
@@ -115,7 +116,7 @@ def calculate_due_date(issue_date: str, payment_terms: str, custom_due_date: str
     return (base + dt.timedelta(days=days)).isoformat()
 
 
-def normalize_line_item(raw: Dict[str, Any], sort_order: int = 0) -> Dict[str, Any]:
+def normalize_line_item(raw: dict[str, Any], sort_order: int = 0) -> dict[str, Any]:
     """Sanitize and normalize a quote line item dict with deterministic line_total."""
     title = str(raw.get("title") or "").strip()[:200] or "Custom Line Item"
     category = str(raw.get("category") or "Services").strip()[:64] or "Services"
@@ -148,8 +149,8 @@ def normalize_line_item(raw: Dict[str, Any], sort_order: int = 0) -> Dict[str, A
 
 def default_line_items_for_entity(
     entity: str,
-    breakdown: Optional[Dict[str, Any]] = None,
-) -> List[Dict[str, Any]]:
+    breakdown: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
     """Build editable line items from entity pricing profiles or a legacy quote_breakdown dict."""
     ent = str(entity or "SpatialOps")
     if ent == "FieldIT-WhiteLabel":
@@ -162,7 +163,7 @@ def default_line_items_for_entity(
         m = max(0.0, float(breakdown.get("machine_hrs") or 0.0))
         f = max(0.0, float(breakdown.get("finish_hrs") or 0.0))
         b = max(0.0, float(breakdown.get("bom_usd") or 0.0))
-        items: List[Dict[str, Any]] = []
+        items: list[dict[str, Any]] = []
         if ent == "SLCreations":
             if d > 0:
                 items.append({"title": "CAD / Design", "category": "Engineering", "quantity": d, "unit_label": "hrs", "unit_rate": 75.0, "taxable": True})
@@ -219,7 +220,7 @@ def default_line_items_for_entity(
 
 
 def compute_quote_totals(
-    line_items: List[Dict[str, Any]],
+    line_items: list[dict[str, Any]],
     pricing_tier: str = "PARTNER_25",
     overhead_floor_usd: float = 0.0,
     tax_rate_pct: float = 0.0,
@@ -230,7 +231,7 @@ def compute_quote_totals(
     issue_date: str = "",
     payment_terms: str = "Net 15",
     custom_due_date: str = "",
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Deterministically compute subtotal, tier credit, tax, net total, deposit, and balance."""
     if line_items:
         subtotal = round(sum(round(max(0.0, float(it.get("quantity", 0.0))) * max(0.0, float(it.get("unit_rate", 0.0))), 2) for it in line_items), 2)
@@ -366,7 +367,7 @@ def tenant_scope(tenant_id: str) -> Iterator[str]:
         _CURRENT_TENANT_ID.reset(token)
 
 
-def _resolve_tenant(tenant_id: Optional[str] = None) -> str:
+def _resolve_tenant(tenant_id: str | None = None) -> str:
     if tenant_id is None or (isinstance(tenant_id, str) and not tenant_id.strip()):
         return get_current_tenant_id()
     return validate_tenant_id(tenant_id)
@@ -381,7 +382,7 @@ def validate_matter_id(matter_id: Any) -> str:
     return mid
 
 
-MATTER_SORT_CLAUSES: Dict[str, str] = {
+MATTER_SORT_CLAUSES: dict[str, str] = {
     "updated_desc": "updated_at DESC",
     "updated_asc": "updated_at ASC",
     "quote_desc": "quote_usd DESC, updated_at DESC",
@@ -396,7 +397,7 @@ DEFAULT_TRIAGE = [
     ("TRIAGE-P3-001", "P3", "Compress 04 Drive Catalog manifest snapshots", "Archive older v1.0 drafts after 30 days", "LOGGED"),
 ]
 
-_POSTGRES_SCHEMA_STATEMENTS: List[str] = [
+_POSTGRES_SCHEMA_STATEMENTS: list[str] = [
     """
     CREATE TABLE IF NOT EXISTS tenants (
         tenant_id TEXT PRIMARY KEY,
@@ -601,7 +602,7 @@ _RLS_TABLES = (
     "events",
 )
 
-DEFAULT_BILLING_PLANS: List[Dict[str, Any]] = [
+DEFAULT_BILLING_PLANS: list[dict[str, Any]] = [
     {
         "plan_code": "starter",
         "display_name": "FieldIT Starter",
@@ -647,7 +648,7 @@ DEFAULT_BILLING_PLANS: List[Dict[str, Any]] = [
 ]
 
 def utc_now() -> str:
-    return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 class StateConflictError(Exception):
@@ -655,7 +656,7 @@ class StateConflictError(Exception):
 
     def __init__(
         self,
-        server_state: Dict[str, Any],
+        server_state: dict[str, Any],
         base_updated_at: str,
         server_updated_at: str,
     ) -> None:
@@ -665,7 +666,7 @@ class StateConflictError(Exception):
         self.server_updated_at = server_updated_at
 
 
-def _parse_iso_utc(raw: Any) -> Optional[dt.datetime]:
+def _parse_iso_utc(raw: Any) -> dt.datetime | None:
     if not isinstance(raw, str):
         return None
     text = raw.strip()
@@ -676,8 +677,8 @@ def _parse_iso_utc(raw: Any) -> Optional[dt.datetime]:
             text = text[:-1] + "+00:00"
         parsed = dt.datetime.fromisoformat(text)
         if parsed.tzinfo is None:
-            parsed = parsed.replace(tzinfo=dt.timezone.utc)
-        return parsed.astimezone(dt.timezone.utc)
+            parsed = parsed.replace(tzinfo=dt.UTC)
+        return parsed.astimezone(dt.UTC)
     except ValueError:
         return None
 
@@ -719,7 +720,7 @@ def close_pg_pools() -> None:
         _PG_POOLS.clear()
 
 
-def _get_pg_pool(dsn: Optional[str] = None) -> Any:
+def _get_pg_pool(dsn: str | None = None) -> Any:
     target_dsn = (dsn or get_database_url()).strip()
     if not target_dsn:
         raise RuntimeError("DATABASE_URL is not configured")
@@ -743,7 +744,7 @@ def _get_pg_pool(dsn: Optional[str] = None) -> Any:
 
 
 @contextlib.contextmanager
-def pg_transaction(tenant_id: Optional[str] = None, *, dsn: Optional[str] = None) -> Iterator[Any]:
+def pg_transaction(tenant_id: str | None = None, *, dsn: str | None = None) -> Iterator[Any]:
     """Open a PostgreSQL transaction and bind SET LOCAL app.current_tenant_id before any query."""
     tid = _resolve_tenant(tenant_id)
     pool = _get_pg_pool(dsn=dsn)
@@ -1227,7 +1228,7 @@ def _ensure_tenant_pg(
     tenant_id: str,
     name: str = "",
     plan: str = "saas",
-    now: Optional[str] = None,
+    now: str | None = None,
 ) -> None:
     ts = now or utc_now()
     conn.execute(
@@ -1244,7 +1245,7 @@ def ensure_tenant(
     tenant_id: str,
     name: str = "",
     plan: str = "saas",
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Ensure a tenant row exists under the tenant's own RLS context."""
     tid = validate_tenant_id(tenant_id)
     _ensure_initialized()
@@ -1264,8 +1265,8 @@ def ensure_tenant(
 
 
 def next_matter_id(
-    tenant_id: Optional[str] = None,
-    date_ymd: Optional[str] = None,
+    tenant_id: str | None = None,
+    date_ymd: str | None = None,
 ) -> str:
     """Atomically allocate the next per-tenant MAT-YYYYMMDD-NNN identifier."""
     tid = _resolve_tenant(tenant_id)
@@ -1420,7 +1421,7 @@ def seed_matter(
     selected_stage: str = "00",
     nickname: str = "",
     intake_summary: str = "",
-    tenant_id: Optional[str] = None,
+    tenant_id: str | None = None,
     ignore_conflict: bool = False,
 ) -> None:
     tid = _resolve_tenant(tenant_id)
@@ -1491,7 +1492,7 @@ def _escape_like(term: str) -> str:
     return term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
-def _parse_bool_filter(raw: Any, param_name: str) -> Optional[int]:
+def _parse_bool_filter(raw: Any, param_name: str) -> int | None:
     if raw is None:
         return None
     if isinstance(raw, bool):
@@ -1506,7 +1507,7 @@ def _parse_bool_filter(raw: Any, param_name: str) -> Optional[int]:
     raise ValueError(f"invalid_{param_name}")
 
 
-def _parse_archived_filter(raw: Any) -> Optional[int]:
+def _parse_archived_filter(raw: Any) -> int | None:
     """Return 0 (hide archived, default), 1 (archived only), or None (all)."""
     if raw is None:
         return 0
@@ -1523,17 +1524,17 @@ def _parse_archived_filter(raw: Any) -> Optional[int]:
 
 
 def query_matters(
-    q: Optional[str] = None,
-    entity: Optional[str] = None,
-    stage: Optional[str] = None,
+    q: str | None = None,
+    entity: str | None = None,
+    stage: str | None = None,
     isolated: Any = None,
     archived: Any = None,
-    sort: Optional[str] = "updated_desc",
+    sort: str | None = "updated_desc",
     limit: Any = None,
     offset: Any = None,
-    tenant_id: Optional[str] = None,
-    allowed_avenues: Optional[Sequence[str]] = None,
-) -> Dict[str, Any]:
+    tenant_id: str | None = None,
+    allowed_avenues: Sequence[str] | None = None,
+) -> dict[str, Any]:
     """Query tenant-scoped matters with parameterized filtering, allowlisted sorting, and pagination."""
     tid = _resolve_tenant(tenant_id)
     sort_key = (str(sort).strip().lower() if sort is not None and str(sort).strip() != "" else "updated_desc")
@@ -1542,8 +1543,8 @@ def query_matters(
     order_clause = MATTER_SORT_CLAUSES[sort_key]
 
     ph = "%s" if is_postgres_enabled() else "?"
-    scope_clauses: List[str] = [f"tenant_id = {ph}"]
-    scope_params: List[Any] = [tid]
+    scope_clauses: list[str] = [f"tenant_id = {ph}"]
+    scope_params: list[Any] = [tid]
     if allowed_avenues is not None:
         avenue_list = [str(a).strip() for a in allowed_avenues if str(a).strip()]
         if "*" not in avenue_list:
@@ -1553,8 +1554,8 @@ def query_matters(
             scope_clauses.append(f"LOWER(entity) IN ({placeholders})")
             scope_params.extend(a.lower() for a in avenue_list)
 
-    where_clauses: List[str] = list(scope_clauses)
-    params: List[Any] = list(scope_params)
+    where_clauses: list[str] = list(scope_clauses)
+    params: list[Any] = list(scope_params)
 
     if q is not None:
         q_str = str(q).strip()
@@ -1591,7 +1592,7 @@ def query_matters(
         where_clauses.append(f"archived = {ph}")
         params.append(arch_val)
 
-    limit_int: Optional[int] = None
+    limit_int: int | None = None
     if limit is not None and str(limit).strip() != "":
         try:
             limit_int = int(limit)
@@ -1600,7 +1601,7 @@ def query_matters(
         if limit_int < 1 or limit_int > 500:
             raise ValueError("invalid_limit")
 
-    offset_int: Optional[int] = None
+    offset_int: int | None = None
     if offset is not None and str(offset).strip() != "":
         try:
             offset_int = int(offset)
@@ -1613,7 +1614,7 @@ def query_matters(
     where_sql = " WHERE " + " AND ".join(where_clauses)
     _ensure_initialized()
 
-    def _run(conn: Any) -> Dict[str, Any]:
+    def _run(conn: Any) -> dict[str, Any]:
         total_count = int(
             conn.execute(f"SELECT COUNT(*) AS c FROM matters{scope_where_sql}", scope_params).fetchone()["c"]
         )
@@ -1674,16 +1675,16 @@ def query_matters(
 
 
 def list_matters(
-    q: Optional[str] = None,
-    entity: Optional[str] = None,
-    stage: Optional[str] = None,
+    q: str | None = None,
+    entity: str | None = None,
+    stage: str | None = None,
     isolated: Any = None,
     archived: Any = None,
-    sort: Optional[str] = "updated_desc",
+    sort: str | None = "updated_desc",
     limit: Any = None,
     offset: Any = None,
-    tenant_id: Optional[str] = None,
-) -> List[Dict[str, Any]]:
+    tenant_id: str | None = None,
+) -> list[dict[str, Any]]:
     return query_matters(
         q=q,
         entity=entity,
@@ -1698,14 +1699,14 @@ def list_matters(
 
 
 def create_matter(
-    matter_id: Optional[str] = None,
+    matter_id: str | None = None,
     entity: str = "SpatialOps",
     isolated: bool = True,
     selected_stage: str = "00",
     nickname: str = "",
     intake_summary: str = "",
-    tenant_id: Optional[str] = None,
-) -> Dict[str, Any]:
+    tenant_id: str | None = None,
+) -> dict[str, Any]:
     tid = _resolve_tenant(tenant_id)
     validated_mid = validate_matter_id(matter_id) if matter_id is not None else None
     _ensure_initialized()
@@ -1798,7 +1799,7 @@ def create_matter(
         raise FileExistsError("matter_already_exists") from exc
 
 
-def delete_matter(matter_id: str, tenant_id: Optional[str] = None) -> Dict[str, Any]:
+def delete_matter(matter_id: str, tenant_id: str | None = None) -> dict[str, Any]:
     """Delete a tenant-scoped matter record and its dependent rows, never falling back cross-tenant."""
     tid = _resolve_tenant(tenant_id)
     _ensure_initialized()
@@ -1808,7 +1809,7 @@ def delete_matter(matter_id: str, tenant_id: Optional[str] = None) -> Dict[str, 
     is_pg = is_postgres_enabled()
     ph = "%s" if is_pg else "?"
 
-    def _run(conn: Any) -> Dict[str, Any]:
+    def _run(conn: Any) -> dict[str, Any]:
         if not is_pg:
             conn.execute("BEGIN IMMEDIATE")
         count = int(
@@ -1839,7 +1840,7 @@ def delete_matter(matter_id: str, tenant_id: Optional[str] = None) -> Dict[str, 
         return _run(conn)
 
 
-def record_hard_failure(matter_id: str, reason: str, tenant_id: Optional[str] = None) -> Dict[str, Any]:
+def record_hard_failure(matter_id: str, reason: str, tenant_id: str | None = None) -> dict[str, Any]:
     """Freeze a failed matter and enqueue its failure reason for Stage 05 triage."""
     tid = _resolve_tenant(tenant_id)
     _ensure_initialized()
@@ -1914,7 +1915,7 @@ def record_hard_failure(matter_id: str, reason: str, tenant_id: Optional[str] = 
     return state
 
 
-def _row_to_line_item(r: Any) -> Dict[str, Any]:
+def _row_to_line_item(r: Any) -> dict[str, Any]:
     return {
         "id": r["id"],
         "matter_id": r["matter_id"],
@@ -1935,8 +1936,8 @@ def _read_line_items(
     conn: Any,
     matter_id: str,
     *,
-    tenant_id: Optional[str] = None,
-) -> List[Dict[str, Any]]:
+    tenant_id: str | None = None,
+) -> list[dict[str, Any]]:
     tid = _resolve_tenant(tenant_id)
     is_pg = not isinstance(conn, sqlite3.Connection)
     ph = "%s" if is_pg else "?"
@@ -1955,11 +1956,11 @@ def _read_line_items(
 def _replace_line_items_conn(
     conn: Any,
     matter_id: str,
-    items: List[Dict[str, Any]],
+    items: list[dict[str, Any]],
     now: str,
     *,
-    tenant_id: Optional[str] = None,
-) -> List[Dict[str, Any]]:
+    tenant_id: str | None = None,
+) -> list[dict[str, Any]]:
     tid = _resolve_tenant(tenant_id)
     is_pg = not isinstance(conn, sqlite3.Connection)
     ph = "%s" if is_pg else "?"
@@ -1996,7 +1997,7 @@ def _replace_line_items_conn(
     return _read_line_items(conn, matter_id, tenant_id=tid)
 
 
-def list_quote_line_items(matter_id: str, tenant_id: Optional[str] = None) -> List[Dict[str, Any]]:
+def list_quote_line_items(matter_id: str, tenant_id: str | None = None) -> list[dict[str, Any]]:
     _ensure_initialized()
     tid = _resolve_tenant(tenant_id)
     if is_postgres_enabled():
@@ -2008,9 +2009,9 @@ def list_quote_line_items(matter_id: str, tenant_id: Optional[str] = None) -> Li
 
 def replace_quote_line_items(
     matter_id: str,
-    items: List[Dict[str, Any]],
-    tenant_id: Optional[str] = None,
-) -> List[Dict[str, Any]]:
+    items: list[dict[str, Any]],
+    tenant_id: str | None = None,
+) -> list[dict[str, Any]]:
     _ensure_initialized()
     tid = _resolve_tenant(tenant_id)
     now = utc_now()
@@ -2023,9 +2024,9 @@ def replace_quote_line_items(
 
 def add_quote_line_item(
     matter_id: str,
-    item: Dict[str, Any],
-    tenant_id: Optional[str] = None,
-) -> Dict[str, Any]:
+    item: dict[str, Any],
+    tenant_id: str | None = None,
+) -> dict[str, Any]:
     _ensure_initialized()
     tid = _resolve_tenant(tenant_id)
     now = utc_now()
@@ -2098,9 +2099,9 @@ def add_quote_line_item(
 def update_quote_line_item(
     matter_id: str,
     item_id: int,
-    patch: Dict[str, Any],
-    tenant_id: Optional[str] = None,
-) -> Optional[Dict[str, Any]]:
+    patch: dict[str, Any],
+    tenant_id: str | None = None,
+) -> dict[str, Any] | None:
     _ensure_initialized()
     tid = _resolve_tenant(tenant_id)
     now = utc_now()
@@ -2153,7 +2154,7 @@ def update_quote_line_item(
         return _row_to_line_item(row)
 
 
-def delete_quote_line_item(matter_id: str, item_id: int, tenant_id: Optional[str] = None) -> bool:
+def delete_quote_line_item(matter_id: str, item_id: int, tenant_id: str | None = None) -> bool:
     _ensure_initialized()
     tid = _resolve_tenant(tenant_id)
     ctx = pg_transaction(tid) if is_postgres_enabled() else get_conn()
@@ -2169,9 +2170,9 @@ def delete_quote_line_item(matter_id: str, item_id: int, tenant_id: Optional[str
 
 def reorder_quote_line_items(
     matter_id: str,
-    ordered_ids: List[int],
-    tenant_id: Optional[str] = None,
-) -> List[Dict[str, Any]]:
+    ordered_ids: list[int],
+    tenant_id: str | None = None,
+) -> list[dict[str, Any]]:
     _ensure_initialized()
     tid = _resolve_tenant(tenant_id)
     now = utc_now()
@@ -2189,16 +2190,16 @@ def reorder_quote_line_items(
 
 
 def save_quote_bundle(
-    matter_id: Optional[str],
-    body: Dict[str, Any],
-    tenant_id: Optional[str] = None,
-) -> Dict[str, Any]:
+    matter_id: str | None,
+    body: dict[str, Any],
+    tenant_id: str | None = None,
+) -> dict[str, Any]:
     """Atomically persist line items, commercial terms, Bill-To fields, and recomputed totals."""
     _ensure_initialized()
     tid = _resolve_tenant(tenant_id)
     now = utc_now()
     ctx = pg_transaction(tid) if is_postgres_enabled() else get_conn()
-    event_to_log: Optional[Tuple[str, str]] = None
+    event_to_log: tuple[str, str] | None = None
     with ctx as conn:
         is_pg = not isinstance(conn, sqlite3.Connection)
         ph = "%s" if is_pg else "?"
@@ -2323,10 +2324,10 @@ def save_quote_bundle(
 
 def _read_state(
     conn: Any,
-    matter_id: Optional[str] = None,
+    matter_id: str | None = None,
     *,
-    tenant_id: Optional[str] = None,
-) -> Dict[str, Any]:
+    tenant_id: str | None = None,
+) -> dict[str, Any]:
     tid = _resolve_tenant(tenant_id)
     is_pg = not isinstance(conn, sqlite3.Connection)
     ph = "%s" if is_pg else "?"
@@ -2443,7 +2444,7 @@ def _read_state(
 _QUOTE_APPROVAL_VERDICTS = frozenset({"APPROVED", "PILOT_ZERO"})
 
 
-def is_quote_gate_cleared(state: Dict[str, Any]) -> bool:
+def is_quote_gate_cleared(state: dict[str, Any]) -> bool:
     """Return True only when persisted server state clears the 03-M1 commercial quote brake."""
     gates = state.get("gates") if isinstance(state.get("gates"), dict) else {}
     m1_verdict = str(gates.get("03-m1") or "UNAPPROVED").strip().upper()
@@ -2452,10 +2453,10 @@ def is_quote_gate_cleared(state: Dict[str, Any]) -> bool:
 
 
 def quote_brake_error(
-    state: Dict[str, Any],
+    state: dict[str, Any],
     target_stage: str = "02",
-    detail: Optional[str] = None,
-) -> Dict[str, Any]:
+    detail: str | None = None,
+) -> dict[str, Any]:
     """Build a canonical HTTP 409 QUOTE_BRAKE_ENGAGED error payload from persisted state."""
     gates = dict(state.get("gates") or {}) if isinstance(state.get("gates"), dict) else {}
     m1_verdict = str(gates.get("03-m1") or "UNAPPROVED").strip()
@@ -2482,11 +2483,11 @@ def quote_brake_error(
 
 
 def get_matter(
-    matter_id: Optional[str],
-    tenant_id: Optional[str] = None,
+    matter_id: str | None,
+    tenant_id: str | None = None,
     *,
     unscoped: bool = False,
-) -> Optional[Dict[str, Any]]:
+) -> dict[str, Any] | None:
     """Look up an exact tenant-scoped matter row by matter_id without creating a DB or falling back."""
     mid = str(matter_id or "").strip()
     if not mid:
@@ -2574,7 +2575,7 @@ def get_matter(
         conn.close()
 
 
-def get_state(matter_id: Optional[str] = None, tenant_id: Optional[str] = None) -> Dict[str, Any]:
+def get_state(matter_id: str | None = None, tenant_id: str | None = None) -> dict[str, Any]:
     tid = _resolve_tenant(tenant_id)
     _ensure_initialized()
     if is_postgres_enabled():
@@ -2585,24 +2586,24 @@ def get_state(matter_id: Optional[str] = None, tenant_id: Optional[str] = None) 
 
 
 def update_state(
-    body: Dict[str, Any],
-    tenant_id: Optional[str] = None,
+    body: dict[str, Any],
+    tenant_id: str | None = None,
     *,
     allow_quote_approval: bool = False,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     tid = _resolve_tenant(tenant_id)
     raw_mid = body.get("matter_id")
     if raw_mid is None or (isinstance(raw_mid, str) and raw_mid.strip() == ""):
-        mid: Optional[str] = None
+        mid: str | None = None
     else:
         mid = validate_matter_id(raw_mid)
     _ensure_initialized()
     now = utc_now()
     is_pg = is_postgres_enabled()
     ph = "%s" if is_pg else "?"
-    event_msg: Optional[str] = None
+    event_msg: str | None = None
 
-    def _run(conn: Any) -> Dict[str, Any]:
+    def _run(conn: Any) -> dict[str, Any]:
         nonlocal body, mid, event_msg
         if not is_pg:
             conn.execute("BEGIN IMMEDIATE")
@@ -2676,7 +2677,7 @@ def update_state(
                         body["quote_usd"] = new_defs["partner"]
 
         updates = []
-        params: List[Any] = []
+        params: list[Any] = []
         mapping = {
             "nickname": ("nickname", str),
             "intake_summary": ("intake_summary", str),
@@ -2776,7 +2777,7 @@ def append_event_jsonl(
     ts: str,
     actor: str,
     msg: str,
-    tenant_id: Optional[str] = None,
+    tenant_id: str | None = None,
 ) -> None:
     """Append tenant-scoped event JSONL log (skipped on local disk when running stateless PG+S3)."""
     tid = _resolve_tenant(tenant_id)
@@ -2796,25 +2797,25 @@ def append_event_jsonl(
 
 
 def list_events(
-    matter_id: Optional[str] = None,
+    matter_id: str | None = None,
     limit: int = 200,
-    tenant_id: Optional[str] = None,
-    allowed_avenues: Optional[Sequence[str]] = None,
-) -> List[Dict[str, Any]]:
+    tenant_id: str | None = None,
+    allowed_avenues: Sequence[str] | None = None,
+) -> list[dict[str, Any]]:
     tid = _resolve_tenant(tenant_id)
     _ensure_initialized()
     lim = max(1, min(int(limit or 200), 2000))
     ph = "%s" if is_postgres_enabled() else "?"
 
-    def _run(conn: Any) -> List[Dict[str, Any]]:
+    def _run(conn: Any) -> list[dict[str, Any]]:
         if matter_id:
             rows = conn.execute(
                 f"SELECT id, tenant_id, matter_id, ts, actor, msg FROM events WHERE tenant_id = {ph} AND matter_id = {ph} ORDER BY id DESC LIMIT {ph}",
                 (tid, matter_id, lim),
             ).fetchall()
         elif allowed_avenues is not None:
-            clauses: List[str] = [f"e.tenant_id = {ph}", f"m.tenant_id = {ph}"]
-            params: List[Any] = [tid, tid]
+            clauses: list[str] = [f"e.tenant_id = {ph}", f"m.tenant_id = {ph}"]
+            params: list[Any] = [tid, tid]
             avenues = [str(a).strip() for a in allowed_avenues if str(a).strip()]
             if "*" not in avenues:
                 if not avenues:
@@ -2858,18 +2859,18 @@ def record_webhook(
     idem_key: str,
     payload_sha256: str,
     source: str,
-    matter_id: Optional[str] = None,
-    tenant_id: Optional[str] = None,
-) -> Dict[str, Any]:
+    matter_id: str | None = None,
+    tenant_id: str | None = None,
+) -> dict[str, Any]:
     tid = _resolve_tenant(tenant_id)
     _ensure_initialized()
     now = utc_now()
     is_pg = is_postgres_enabled()
     ph = "%s" if is_pg else "?"
-    event_msg: Optional[str] = None
-    resolved_mid: Optional[str] = None
+    event_msg: str | None = None
+    resolved_mid: str | None = None
 
-    def _run(conn: Any) -> Dict[str, Any]:
+    def _run(conn: Any) -> dict[str, Any]:
         nonlocal event_msg, resolved_mid
         if not is_pg:
             conn.execute("BEGIN IMMEDIATE")
@@ -2938,15 +2939,15 @@ def record_webhook(
     return result
 
 def get_latest_scoped_matter_id(
-    tenant_id: Optional[str] = None,
-    allowed_avenues: Optional[Sequence[str]] = None,
-) -> Optional[str]:
+    tenant_id: str | None = None,
+    allowed_avenues: Sequence[str] | None = None,
+) -> str | None:
     """Return the most recently updated matter_id visible to the given tenant/avenue scope."""
     tid = _resolve_tenant(tenant_id)
     _ensure_initialized()
     ph = "%s" if is_postgres_enabled() else "?"
-    clauses: List[str] = [f"tenant_id = {ph}"]
-    params: List[Any] = [tid]
+    clauses: list[str] = [f"tenant_id = {ph}"]
+    params: list[Any] = [tid]
     if allowed_avenues is not None:
         avenues = [str(a).strip() for a in allowed_avenues if str(a).strip()]
         if "*" not in avenues:
@@ -2976,7 +2977,7 @@ def hash_api_key(plaintext_key: str) -> str:
     return hashlib.sha256(str(plaintext_key).encode("utf-8")).hexdigest()
 
 
-def _parse_utc_iso(raw: Optional[str]) -> Optional[dt.datetime]:
+def _parse_utc_iso(raw: str | None) -> dt.datetime | None:
     if not raw or not str(raw).strip():
         return None
     text = str(raw).strip()
@@ -2984,18 +2985,18 @@ def _parse_utc_iso(raw: Optional[str]) -> Optional[dt.datetime]:
         text = text[:-1] + "+00:00"
     parsed = dt.datetime.fromisoformat(text)
     if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=dt.timezone.utc)
-    return parsed.astimezone(dt.timezone.utc)
+        parsed = parsed.replace(tzinfo=dt.UTC)
+    return parsed.astimezone(dt.UTC)
 
 
 def create_tenant_api_key(
     tenant_id: str,
     role: str = "tenant_operator",
-    allowed_avenues: Optional[Sequence[str]] = None,
+    allowed_avenues: Sequence[str] | None = None,
     label: str = "",
-    expires_at: Optional[str] = None,
-    plaintext_key: Optional[str] = None,
-) -> Dict[str, Any]:
+    expires_at: str | None = None,
+    plaintext_key: str | None = None,
+) -> dict[str, Any]:
     """Create a scoped tenant API key, storing only its SHA-256 digest and prefix.
 
     The plaintext ``api_key`` is returned once in the response dict and never persisted or logged.
@@ -3007,7 +3008,7 @@ def create_tenant_api_key(
     if norm_role not in VALID_ROLES:
         raise ValueError(f"invalid_role: {norm_role!r}")
 
-    avenues: List[str] = []
+    avenues: list[str] = []
     if allowed_avenues is not None:
         for av in allowed_avenues:
             av_str = str(av or "").strip()
@@ -3016,7 +3017,7 @@ def create_tenant_api_key(
     if norm_role == "internal_admin" and not avenues:
         avenues = sorted(ALLOWED_ENTITIES)
 
-    norm_expires: Optional[str] = None
+    norm_expires: str | None = None
     if expires_at is not None and str(expires_at).strip():
         parsed_exp = _parse_utc_iso(expires_at)
         assert parsed_exp is not None
@@ -3087,7 +3088,7 @@ def create_tenant_api_key(
     }
 
 
-def lookup_tenant_api_key(plaintext_key: str) -> Optional[Dict[str, Any]]:
+def lookup_tenant_api_key(plaintext_key: str) -> dict[str, Any] | None:
     """Verify a plaintext API key against tenant_api_keys using constant-time SHA-256 digest checks.
 
     Returns key metadata if valid, active (not revoked), and unexpired; otherwise None.
@@ -3143,7 +3144,7 @@ def lookup_tenant_api_key(plaintext_key: str) -> Optional[Dict[str, Any]]:
             exp_dt = _parse_utc_iso(exp_raw)
         except ValueError:
             return None
-        if exp_dt is not None and dt.datetime.now(dt.timezone.utc) >= exp_dt:
+        if exp_dt is not None and dt.datetime.now(dt.UTC) >= exp_dt:
             return None
     try:
         parsed_avenues = json.loads(matched["allowed_avenues"] or "[]")
@@ -3164,8 +3165,8 @@ def lookup_tenant_api_key(plaintext_key: str) -> Optional[Dict[str, Any]]:
 
 
 def revoke_tenant_api_key(
-    key_id: Optional[int] = None,
-    key_prefix: Optional[str] = None,
+    key_id: int | None = None,
+    key_prefix: str | None = None,
 ) -> bool:
     """Immediately revoke a tenant API key by id or key_prefix."""
     if key_id is None and not (key_prefix and str(key_prefix).strip()):
@@ -3194,12 +3195,12 @@ def revoke_tenant_api_key(
         return _run(conn)
 
 
-def list_tenant_api_keys(tenant_id: Optional[str] = None) -> List[Dict[str, Any]]:
+def list_tenant_api_keys(tenant_id: str | None = None) -> list[dict[str, Any]]:
     """List tenant API key metadata without exposing key_hash or plaintext secrets."""
     _ensure_initialized()
     ph = "%s" if is_postgres_enabled() else "?"
 
-    def _run(conn: Any) -> List[Any]:
+    def _run(conn: Any) -> list[Any]:
         if tenant_id is not None and str(tenant_id).strip():
             return conn.execute(
                 "SELECT id, key_prefix, tenant_id, role, allowed_avenues, label, "
@@ -3219,7 +3220,7 @@ def list_tenant_api_keys(tenant_id: Optional[str] = None) -> List[Dict[str, Any]
     else:
         with get_conn() as conn:
             rows = _run(conn)
-    out: List[Dict[str, Any]] = []
+    out: list[dict[str, Any]] = []
     for r in rows:
         try:
             av = json.loads(r["allowed_avenues"] or "[]")
@@ -3248,7 +3249,7 @@ def list_tenant_api_keys(tenant_id: Optional[str] = None) -> List[Dict[str, Any]
 ROLE_INTERNAL_ADMIN = "internal_admin"
 ROLE_TENANT_OPERATOR = "tenant_operator"
 ROLE_TENANT_VIEWER = "tenant_viewer"
-ALL_AVENUES: Tuple[str, ...] = tuple(sorted(ALLOWED_ENTITIES))
+ALL_AVENUES: tuple[str, ...] = tuple(sorted(ALLOWED_ENTITIES))
 
 
 @dataclass(frozen=True)
@@ -3258,7 +3259,7 @@ class AuthPrincipal:
     user_id: str
     tenant_id: str
     role: str
-    allowed_avenues: Tuple[str, ...] = ()
+    allowed_avenues: tuple[str, ...] = ()
     auth_method: str = "unknown"
     email: str = ""
     key_prefix: str = ""
@@ -3269,7 +3270,7 @@ class AuthPrincipal:
     def can_write(self) -> bool:
         return self.role in {ROLE_INTERNAL_ADMIN, ROLE_TENANT_OPERATOR}
 
-    def can_access_avenue(self, entity: Optional[str]) -> bool:
+    def can_access_avenue(self, entity: str | None) -> bool:
         if self.is_admin():
             return True
         if "*" in self.allowed_avenues:
@@ -3279,7 +3280,7 @@ class AuthPrincipal:
             return False
         return any(str(av).strip().lower() == ent for av in self.allowed_avenues)
 
-    def can_access_matter(self, matter: Dict[str, Any]) -> bool:
+    def can_access_matter(self, matter: dict[str, Any]) -> bool:
         if self.is_admin():
             return True
         if not self.can_access_avenue(matter.get("entity")):
@@ -3289,7 +3290,7 @@ class AuthPrincipal:
             return False
         return True
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "authenticated": True,
             "user_id": self.user_id,
@@ -3317,14 +3318,14 @@ class AuthResult(tuple):
     or comparing against (True, 200, {}), while exposing the resolved AuthPrincipal.
     """
 
-    principal: Optional[AuthPrincipal]
+    principal: AuthPrincipal | None
 
     def __new__(
         cls,
         ok: bool,
         status_code: int,
-        error: Dict[str, str],
-        principal: Optional[AuthPrincipal] = None,
+        error: dict[str, str],
+        principal: AuthPrincipal | None = None,
     ) -> "AuthResult":
         obj = super().__new__(cls, (ok, status_code, error))
         obj.principal = principal
@@ -3387,7 +3388,7 @@ def require_write(handler: Any) -> bool:
     return False
 
 
-def require_avenue_access(handler: Any, entity: Optional[str], send_body: bool = True) -> bool:
+def require_avenue_access(handler: Any, entity: str | None, send_body: bool = True) -> bool:
     """Enforce that the caller is permitted to access or target the given entity/avenue."""
     principal = get_handler_principal(handler)
     if principal.can_access_avenue(entity):
@@ -3407,11 +3408,11 @@ def require_avenue_access(handler: Any, entity: Optional[str], send_body: bool =
 
 def check_matter_access(
     handler: Any,
-    matter_id: Optional[str],
+    matter_id: str | None,
     *,
     send_body: bool = True,
     allow_missing: bool = False,
-) -> Tuple[bool, Optional[str]]:
+) -> tuple[bool, str | None]:
     """Verify the caller can access matter_id (or resolve latest scoped matter when omitted).
 
     Returns (allowed, resolved_matter_id). On denial, sends 403 or 404 and returns (False, None).
@@ -3463,7 +3464,7 @@ def check_matter_access(
     return True, scoped_mid
 
 
-def normalize_avenues(raw: Any) -> Tuple[str, ...]:
+def normalize_avenues(raw: Any) -> tuple[str, ...]:
     """Normalize a string or sequence of avenue names into a clean tuple."""
     if raw is None:
         return ()
@@ -3476,7 +3477,7 @@ def normalize_avenues(raw: Any) -> Tuple[str, ...]:
     return ()
 
 
-def _row_to_plan(r: Any) -> Dict[str, Any]:
+def _row_to_plan(r: Any) -> dict[str, Any]:
     raw_features = r["features_json"] or "[]"
     try:
         features = json.loads(raw_features)
@@ -3497,7 +3498,7 @@ def _row_to_plan(r: Any) -> Dict[str, Any]:
     }
 
 
-def _row_to_subscription(r: Any) -> Dict[str, Any]:
+def _row_to_subscription(r: Any) -> dict[str, Any]:
     return {
         "tenant_id": r["tenant_id"],
         "entity": r["entity"],
@@ -3513,11 +3514,11 @@ def _row_to_subscription(r: Any) -> Dict[str, Any]:
     }
 
 
-def list_plans(active_only: bool = True) -> List[Dict[str, Any]]:
+def list_plans(active_only: bool = True) -> list[dict[str, Any]]:
     """Return available SaaS billing plans."""
     _ensure_initialized()
 
-    def _run(conn: Any) -> List[Dict[str, Any]]:
+    def _run(conn: Any) -> list[dict[str, Any]]:
         if active_only:
             rows = conn.execute(
                 "SELECT * FROM plans WHERE active = 1 ORDER BY monthly_price_usd ASC, plan_code ASC"
@@ -3535,14 +3536,14 @@ def list_plans(active_only: bool = True) -> List[Dict[str, Any]]:
         return _run(conn)
 
 
-def get_plan(plan_code: str) -> Optional[Dict[str, Any]]:
+def get_plan(plan_code: str) -> dict[str, Any] | None:
     """Return a single plan row or None."""
     code = str(plan_code or "").strip().lower()
     if not code:
         return None
     _ensure_initialized()
 
-    def _run(conn: Any, ph: str) -> Optional[Dict[str, Any]]:
+    def _run(conn: Any, ph: str) -> dict[str, Any] | None:
         row = conn.execute(f"SELECT * FROM plans WHERE plan_code = {ph}", (code,)).fetchone()
         return _row_to_plan(row) if row else None
 
@@ -3553,12 +3554,12 @@ def get_plan(plan_code: str) -> Optional[Dict[str, Any]]:
         return _run(conn, "?")
 
 
-def get_subscription(tenant_id: str = "default") -> Optional[Dict[str, Any]]:
+def get_subscription(tenant_id: str = "default") -> dict[str, Any] | None:
     """Return the cached subscription record for tenant_id."""
     tid = str(tenant_id or "default").strip() or "default"
     _ensure_initialized()
 
-    def _run(conn: Any, ph: str) -> Optional[Dict[str, Any]]:
+    def _run(conn: Any, ph: str) -> dict[str, Any] | None:
         row = conn.execute(f"SELECT * FROM subscriptions WHERE tenant_id = {ph}", (tid,)).fetchone()
         return _row_to_subscription(row) if row else None
 
@@ -3575,9 +3576,9 @@ def apply_billing_sync_event(
     tenant_id: str,
     event_type: str,
     payload_sha256: str,
-    subscription_data: Dict[str, Any],
-    plan_data: Optional[Dict[str, Any]] = None,
-) -> Dict[str, Any]:
+    subscription_data: dict[str, Any],
+    plan_data: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Atomically deduplicate event_id and upsert plans + subscriptions."""
     eid = str(event_id or "").strip()
     tid = str(tenant_id or "default").strip() or "default"
@@ -3588,7 +3589,7 @@ def apply_billing_sync_event(
     _ensure_initialized()
     now = utc_now()
 
-    def _run(conn: Any, ph: str) -> Dict[str, Any]:
+    def _run(conn: Any, ph: str) -> dict[str, Any]:
         existing = conn.execute(
             f"SELECT event_id, received_at, status FROM billing_sync_events WHERE event_id = {ph}",
             (eid,),
@@ -3795,8 +3796,8 @@ def record_usage_event(
     stage_code: str = "",
     matter_id: str = "",
     quantity: int = 1,
-    metadata: Optional[Dict[str, Any]] = None,
-) -> Dict[str, Any]:
+    metadata: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Record a local metered usage event without external calls."""
     tid = str(tenant_id or "default").strip() or "default"
     etype = str(event_type or "stage_mutation").strip()
@@ -3839,14 +3840,14 @@ def record_usage_event(
     }
 
 
-def get_usage_summary(tenant_id: str = "default", month_prefix: Optional[str] = None) -> Dict[str, int]:
+def get_usage_summary(tenant_id: str = "default", month_prefix: str | None = None) -> dict[str, int]:
     """Return counts for active FieldIT matters and monthly compiles."""
     tid = str(tenant_id or "default").strip() or "default"
     ym = month_prefix or utc_now()[:7]
     like_month = f"{ym}%"
     _ensure_initialized()
 
-    def _run(conn: Any, ph: str) -> Dict[str, int]:
+    def _run(conn: Any, ph: str) -> dict[str, int]:
         matters_row = conn.execute(
             """
             SELECT COUNT(*) AS c FROM matters
@@ -3882,7 +3883,7 @@ def get_usage_summary(tenant_id: str = "default", month_prefix: Optional[str] = 
     with get_conn() as conn:
         return _run(conn, "?")
 
-def _row_to_tenant_brand(row: Any) -> Dict[str, Any]:
+def _row_to_tenant_brand(row: Any) -> dict[str, Any]:
     return {
         "subdomain_slug": row["subdomain_slug"],
         "tenant_id": row["subdomain_slug"],
@@ -3910,10 +3911,10 @@ def _row_to_tenant_brand(row: Any) -> Dict[str, Any]:
 
 
 def upsert_tenant_brand(
-    subdomain_slug: Optional[str],
-    brand_config: Dict[str, Any],
-    logo_mime: Optional[str] = None,
-) -> Dict[str, Any]:
+    subdomain_slug: str | None,
+    brand_config: dict[str, Any],
+    logo_mime: str | None = None,
+) -> dict[str, Any]:
     """Insert or update a schema-valid white-label tenant brand row."""
     slug = validate_tenant_id(subdomain_slug)
     if not isinstance(brand_config, dict):
@@ -3924,7 +3925,7 @@ def upsert_tenant_brand(
     if entity != "it_whitelabel":
         raise ValueError(f"Tenant brand entity must be 'it_whitelabel', got {entity!r}")
 
-    def _run(conn: Any, ph: str) -> Dict[str, Any]:
+    def _run(conn: Any, ph: str) -> dict[str, Any]:
         if ph == "?":
             conn.execute("BEGIN IMMEDIATE")
         existing = conn.execute(
@@ -4005,17 +4006,17 @@ def upsert_tenant_brand(
 
 
 def update_tenant_brand_logo(
-    tenant_id: Optional[str],
+    tenant_id: str | None,
     logo_path: str,
     logo_mime: str,
-    fallback_config: Optional[Dict[str, str]] = None,
-) -> Dict[str, Any]:
+    fallback_config: dict[str, str] | None = None,
+) -> dict[str, Any]:
     """Attach an uploaded logo reference to a tenant_brands row, seeding defaults if needed."""
     tid = validate_tenant_id(tenant_id)
     _ensure_initialized()
     now = utc_now()
 
-    def _update(conn: Any, ph: str) -> Optional[Dict[str, Any]]:
+    def _update(conn: Any, ph: str) -> dict[str, Any] | None:
         if ph == "?":
             conn.execute("BEGIN IMMEDIATE")
         existing = conn.execute(
@@ -4047,7 +4048,7 @@ def update_tenant_brand_logo(
     return upsert_tenant_brand(tid, seeded, logo_mime=logo_mime)
 
 
-def get_tenant_brand(subdomain_slug: Optional[str] = None) -> Optional[Dict[str, Any]]:
+def get_tenant_brand(subdomain_slug: str | None = None) -> dict[str, Any] | None:
     """Look up an exact tenant_brands row without creating a DB if DB_PATH does not exist."""
     try:
         slug = validate_tenant_id(subdomain_slug)
@@ -4080,7 +4081,7 @@ def get_tenant_brand(subdomain_slug: Optional[str] = None) -> Optional[Dict[str,
         conn.close()
 
 
-def list_tenant_brands() -> List[Dict[str, Any]]:
+def list_tenant_brands() -> list[dict[str, Any]]:
     """Return all configured tenant_brands rows ordered by subdomain_slug."""
     _ensure_initialized()
     if is_postgres_enabled():
@@ -4096,7 +4097,7 @@ def list_tenant_brands() -> List[Dict[str, Any]]:
         return [_row_to_tenant_brand(r) for r in rows]
 
 
-def delete_tenant_brand(subdomain_slug: Optional[str] = None) -> bool:
+def delete_tenant_brand(subdomain_slug: str | None = None) -> bool:
     """Delete a tenant_brands row by subdomain_slug/tenant_id; return True if a row was removed."""
     slug = validate_tenant_id(subdomain_slug)
     _ensure_initialized()

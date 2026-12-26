@@ -4,7 +4,6 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Optional
 from mcp.server.fastmcp import FastMCP
 
 PROJECT_ENV_FILE = Path(__file__).resolve().parents[1] / ".env"
@@ -80,7 +79,7 @@ def set_colab_url(url: str) -> dict:
     return {"status": "updated", "colab_url": cleaned}
 
 
-def _url_origin(url: str) -> tuple[str, str, Optional[int]]:
+def _url_origin(url: str) -> tuple[str, str, int | None]:
     parsed = urllib.parse.urlsplit(url)
     scheme = (parsed.scheme or "").lower()
     hostname = (parsed.hostname or "").strip().lower().rstrip(".")
@@ -95,8 +94,8 @@ def _url_origin(url: str) -> tuple[str, str, Optional[int]]:
 
 @mcp.tool()
 def sync_colab_url(
-    get_url: Optional[str] = None,
-    token: Optional[str] = None,
+    get_url: str | None = None,
+    token: str | None = None,
     timeout: float = 10.0,
 ) -> dict:
     """Fetch the latest stored Colab trycloudflare.com URL from n8n and sync in-process."""
@@ -183,9 +182,9 @@ def cad_generate(
     model_alias: str = "cad-14b",
     max_tokens: int = 2048,
     temperature: float = 0.25,
-    system_prompt: Optional[str] = None,
-    matter_id: Optional[str] = None,
-    isolated: Optional[bool] = None,
+    system_prompt: str | None = None,
+    matter_id: str | None = None,
+    isolated: bool | None = None,
 ) -> dict:
     """Generate CAD code via Colab/Gemini (verified INTERNAL matters only) or local Ollama."""
     kwargs: dict = {

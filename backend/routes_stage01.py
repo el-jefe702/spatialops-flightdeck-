@@ -8,7 +8,7 @@ import re
 import subprocess
 import sys
 import threading
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 import branding
 import db
@@ -27,7 +27,7 @@ PRE_QUOTE_STAGES = stage_guards.PRE_QUOTE_STAGES
 _UNTRUSTED_BYPASS_KEYS = stage_guards.UNTRUSTED_BYPASS_KEYS
 
 
-def _validate_optional_matter_id(self: Any, body: Dict[str, Any]) -> Tuple[bool, Optional[str]]:
+def _validate_optional_matter_id(self: Any, body: dict[str, Any]) -> tuple[bool, str | None]:
     raw = body.get("matter_id")
     if raw is None or (isinstance(raw, str) and raw.strip() == ""):
         return True, None
@@ -38,7 +38,7 @@ def _validate_optional_matter_id(self: Any, body: Dict[str, Any]) -> Tuple[bool,
         return False, None
 
 
-def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
+def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
     if path == "/api/matter/fail_hard":
         if not db.require_write(self):
             return True
@@ -265,7 +265,7 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
             except LookupError:
                 current = {}
             if not current or (scoped_mid is not None and current.get("matter_id") != scoped_mid):
-                persisted_state: Dict[str, Any] = {
+                persisted_state: dict[str, Any] = {
                     "matter_id": scoped_mid or "",
                     "pricing_tier": "PARTNER_25",
                     "gates": {"03-m1": "UNAPPROVED"},
@@ -397,7 +397,7 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 return f"Gen {entry.get('generation')} · score {entry.get('score_before')} -> {entry.get('score_after')}"
             return _step
 
-        def _finalize_rsi(ctx: job_runner.JobContext) -> Dict[str, Any]:
+        def _finalize_rsi(ctx: job_runner.JobContext) -> dict[str, Any]:
             status = rsi.get_rsi_status()
             with STATE_LOCK:
                 try:
@@ -546,7 +546,7 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 f"03-M1 Commercial Quote Gate APPROVED ({tier}, quote=${quote_val:,.2f}, "
                 f"full=${full_val:,.2f}, floor=${floor_val:,.2f})"
             )
-            update_payload: Dict[str, Any] = {
+            update_payload: dict[str, Any] = {
                 "matter_id": mid,
                 "pricing_tier": tier,
                 "full_value_usd": full_val,
@@ -684,7 +684,7 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
             '{"questions":[{"id":"SPEC-01","question":"...","answer":"..."},{"id":"SPEC-02",...},{"id":"SPEC-03",...},{"id":"SPEC-04",...}]}'
         )
         raw, source = self._ollama_generate(prompt, json_mode=True, num_predict=450, timeout=22)
-        questions: List[Dict[str, str]] = []
+        questions: list[dict[str, str]] = []
         if raw:
             try:
                 m_json = re.search(r"\{[\s\S]*\}", raw)

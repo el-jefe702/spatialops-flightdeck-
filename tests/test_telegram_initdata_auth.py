@@ -12,7 +12,6 @@ import sys
 import time
 import urllib.parse
 from pathlib import Path
-from typing import Dict
 
 import pytest
 
@@ -26,7 +25,7 @@ if str(REPO_ROOT) not in sys.path:
 from backend import app as flightdeck_app  # noqa: E402
 
 
-def _sign_telegram_init_data(bot_token: str, fields: Dict[str, str]) -> str:
+def _sign_telegram_init_data(bot_token: str, fields: dict[str, str]) -> str:
     """Build a valid Telegram WebApp initData query string signed with HMAC-SHA256."""
     data_check_string = "\n".join(
         f"{k}={fields[k]}" for k in sorted(fields.keys()) if k != "hash"
