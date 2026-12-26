@@ -28,6 +28,7 @@ sys.path.insert(0, os.path.join(PROJECT_DIR, "scripts"))
 import db  # noqa: E402
 import integrations  # noqa: E402
 import ollama_helpers  # noqa: E402
+import print_pack  # noqa: E402
 import routes_get  # noqa: E402
 import routes_stage01  # noqa: E402
 import routes_stage02  # noqa: E402
@@ -599,6 +600,8 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
             status_code, result = handle_ollama_tags(force_refresh=force_refresh)
             self._send_json(status_code, result, send_body=send_body)
             return
+        if print_pack.handle_get_print_pack(self, parsed.path, send_body=send_body):
+            return
         routes_get.handle_get(self, send_body=send_body)
 
     def do_POST(self) -> None:
@@ -725,6 +728,8 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
         if routes_stage02.handle_post_stage02(self, path, body) is not False:
             return
         if routes_stage02c_04.handle_post_stage02c_04(self, path, body) is not False:
+            return
+        if print_pack.handle_post_print_pack(self, path, body):
             return
 
         if path.startswith("/api/matters/") and path.endswith("/reinject"):

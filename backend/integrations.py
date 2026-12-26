@@ -631,11 +631,62 @@ def chunk_text(text: str, size: int = 900) -> list:
     return chunks[:24]  # hard cap per commit to bound embedding calls
 
 
+_TENANT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+_MATTER_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+
+
+def _validate_tenant_id(value: Any) -> str:
+    """Validate and normalize a FieldIT tenant identifier (fail-closed)."""
+    raw = str(value or "").strip()
+    if not raw or not _TENANT_ID_RE.fullmatch(raw):
+        raise ValueError(f"Invalid or missing tenant_id: {value!r}")
+    return raw.lower()
+
+
+def _validate_matter_id(value: Any) -> str:
+    """Validate a matter identifier for tenant-scoped Qdrant operations (fail-closed)."""
+    raw = str(value or "").strip()
+    if not raw or not _MATTER_ID_RE.fullmatch(raw):
+        raise ValueError(f"Invalid or missing matter_id: {value!r}")
+    return raw
+
+
+def tenant_collection_name(tenant_id: str) -> str:
+    """Return the canonical per-tenant Qdrant collection name."""
+    return f"tenant_{_validate_tenant_id(tenant_id)}_768d"
+
+
+def _ensure_qdrant_payload_index(
+    base_url: str,
+    headers: Dict[str, str],
+    collection: str,
+    field_name: str,
+    field_schema: str = "keyword",
+) -> None:
+    try:
+        with urllib.request.urlopen(
+            urllib.request.Request(
+                f"{base_url}/collections/{collection}/index?wait=true",
+                data=json.dumps({"field_name": field_name, "field_schema": field_schema}).encode("utf-8"),
+                headers=headers,
+                method="PUT",
+            ),
+            timeout=4,
+        ) as resp:
+            resp.read()
+    except urllib.error.HTTPError as http_err:
+        if http_err.code != 409:
+            print(f"[flightdeck-integrations] non-fatal index {collection}.{field_name}: {http_err}", flush=True)
+    except Exception as _exc:
+        print(f"[flightdeck-integrations] non-fatal index {collection}.{field_name}: {_exc}", flush=True)
+
+
 def _ensure_qdrant_collection(base_url: str, headers: Dict[str, str], collection: str) -> None:
     cache_key = (base_url, collection)
     with _QDRANT_ENSURED_LOCK:
         if cache_key in _QDRANT_ENSURED_COLLECTIONS:
             return
+    ensured = False
     try:
         with urllib.request.urlopen(
             urllib.request.Request(
@@ -647,16 +698,21 @@ def _ensure_qdrant_collection(base_url: str, headers: Dict[str, str], collection
             timeout=4,
         ) as resp:
             resp.read()
-        with _QDRANT_ENSURED_LOCK:
-            _QDRANT_ENSURED_COLLECTIONS.add(cache_key)
+        ensured = True
     except urllib.error.HTTPError as http_err:
         if http_err.code == 409:
-            with _QDRANT_ENSURED_LOCK:
-                _QDRANT_ENSURED_COLLECTIONS.add(cache_key)
+            ensured = True
         else:
             print(f"[flightdeck-integrations] non-fatal: {http_err}", flush=True)
     except Exception as _exc:
         print(f"[flightdeck-integrations] non-fatal: {_exc}", flush=True)
+
+    if ensured:
+        if collection.startswith("tenant_"):
+            _ensure_qdrant_payload_index(base_url, headers, collection, "tenant_id", "keyword")
+            _ensure_qdrant_payload_index(base_url, headers, collection, "matter_id", "keyword")
+        with _QDRANT_ENSURED_LOCK:
+            _QDRANT_ENSURED_COLLECTIONS.add(cache_key)
 
 
 def _qdrant_put(url: str, api_key: str, collection: str, points: list) -> Dict[str, Any]:
@@ -732,6 +788,35 @@ def _is_shared_qdrant_blocked(
     return _shared_qdrant_block_reason(manifest, state) is not None
 
 
+def _is_indexing_opted_out(
+    manifest: Dict[str, Any] | None,
+    state: Dict[str, Any] | None = None,
+) -> bool:
+    """Return True if either manifest or state explicitly disables Qdrant indexing."""
+    for source in (manifest if isinstance(manifest, dict) else {}, state if isinstance(state, dict) else {}):
+        indexing = source.get("qdrant_768d_indexing")
+        if indexing is False or (isinstance(indexing, str) and indexing.strip().lower() == "false"):
+            return True
+    return False
+
+
+def _blocked_two_tier_result(mode: str, reason: str) -> Dict[str, Any]:
+    return {
+        "mode": mode,
+        "status": "BLOCKED",
+        "reason": reason,
+        "vault_collection": None,
+        "kb_collection": None,
+        "shared_collection": None,
+        "vault_chunks": 0,
+        "kb_chunks": 0,
+        "shared_chunks": 0,
+        "pending_vault_chunks": 0,
+        "pending_shared_chunks": 0,
+        "embed_sources": [],
+    }
+
+
 def push_two_tier(
     manifest: Dict[str, Any],
     docs: list,
@@ -739,37 +824,27 @@ def push_two_tier(
 ) -> Dict[str, Any]:
     """
     One embedding model per collection:
-      - Hard isolation: when _is_shared_qdrant_blocked(manifest, state) triggers
+      - FieldIT (`it_whitelabel`): permanently blocked from `drive_knowledge_768d`,
+        `flightdeck_<entity>_768d`, and Gemini embeddings, but allowed Tier 1 local
+        `nomic-embed-text` upserts into `tenant_<tenant_id>_768d` when both a valid
+        `tenant_id` and `matter_id` are provided (fail-closed if either is missing).
+      - Hard isolation (internal avenues): when _is_shared_qdrant_blocked(manifest, state) triggers
         (isolated=True, qdrant_768d_indexing=False, classification=CLIENT-ISOLATED,
-        qdrant_firewall in {BLOCKED, ISOLATED}, or entity resolves to it_whitelabel),
-        short-circuit immediately with zero Gemini API calls and zero Qdrant upserts.
-      - Tier 1 (private zero-egress NDA vault): full text -> client_<slug>_nomic_768d (local Ollama nomic-embed-text).
+        qdrant_firewall in {BLOCKED, ISOLATED}), short-circuit immediately with zero
+        Gemini API calls and zero Qdrant upserts.
+      - Tier 1 (private zero-egress NDA vault): full text -> `tenant_<tenant_id>_768d`
+        (for `it_whitelabel`) or `client_<slug>_nomic_768d` (local Ollama nomic-embed-text).
         If Ollama fails, chunk is queued in vault_nomic_pending.json (never dummy hashed vectors).
-      - Tier 2 (internal KB): ONLY when qdrant_firewall == ALLOWED; white-labeled text -> flightdeck_<entity>_768d (models/gemini-embedding-001 ONLY).
+      - Tier 2 (internal KB): ONLY for non-it_whitelabel when qdrant_firewall == ALLOWED;
+        white-labeled text -> flightdeck_<entity>_768d (models/gemini-embedding-001 ONLY).
       - Shared Mirror: drive_knowledge_768d ONLY when ALLOWED and not it_whitelabel (models/gemini-embedding-001 ONLY).
         If Gemini fails/unset, sanitized chunks stage in shared_gemini_pending.json for retry.
     """
     state_dict = state if isinstance(state, dict) else {}
-    block_mode = _shared_qdrant_block_reason(manifest, state_dict)
-    if block_mode == "blocked_client_isolated":
-        return {
-            "mode": "blocked_client_isolated",
-            "status": "BLOCKED",
-            "reason": "[CLIENT-ISOLATED] active; short-circuited with zero Gemini API calls and zero Qdrant upserts.",
-            "vault_collection": None,
-            "kb_collection": None,
-            "shared_collection": None,
-            "vault_chunks": 0,
-            "kb_chunks": 0,
-            "shared_chunks": 0,
-            "pending_vault_chunks": 0,
-            "pending_shared_chunks": 0,
-            "embed_sources": [],
-        }
+    manifest_dict = manifest if isinstance(manifest, dict) else {}
 
-    slug = re.sub(r"[^a-z0-9]+", "_", str(manifest.get("matter_slug") or manifest.get("slug") or "matter").lower()).strip("_") or "matter"
-    if "entity" in manifest and manifest.get("entity") is not None:
-        raw_entity = str(manifest.get("entity")).strip()
+    if "entity" in manifest_dict and manifest_dict.get("entity") is not None:
+        raw_entity = str(manifest_dict.get("entity")).strip()
     elif "entity" in state_dict and state_dict.get("entity") is not None:
         raw_entity = str(state_dict.get("entity")).strip()
     else:
@@ -777,48 +852,77 @@ def push_two_tier(
     try:
         entity = branding.resolve_entity_key(raw_entity)
     except ValueError as exc:
-        return {
-            "mode": "blocked_unknown_entity",
-            "status": "BLOCKED",
-            "reason": f"Fail-closed entity resolution rejected {raw_entity!r}: {exc}",
-            "vault_collection": None,
-            "kb_collection": None,
-            "shared_collection": None,
-            "vault_chunks": 0,
-            "kb_chunks": 0,
-            "shared_chunks": 0,
-            "pending_vault_chunks": 0,
-            "pending_shared_chunks": 0,
-            "embed_sources": [],
-        }
-    if block_mode == "blocked_unknown_entity":
-        return {
-            "mode": "blocked_unknown_entity",
-            "status": "BLOCKED",
-            "reason": "Fail-closed entity resolution rejected unrecognized entity in manifest/state.",
-            "vault_collection": None,
-            "kb_collection": None,
-            "shared_collection": None,
-            "vault_chunks": 0,
-            "kb_chunks": 0,
-            "shared_chunks": 0,
-            "pending_vault_chunks": 0,
-            "pending_shared_chunks": 0,
-            "embed_sources": [],
-        }
-    allow_tier2 = str(manifest.get("qdrant_firewall") or "").strip().upper() == "ALLOWED"
-    allow_shared_mirror = allow_tier2 and entity != "it_whitelabel"
+        return _blocked_two_tier_result(
+            "blocked_unknown_entity",
+            f"Fail-closed entity resolution rejected {raw_entity!r}: {exc}",
+        )
 
-    raw_denylist = manifest.get("client_denylist")
+    block_mode = _shared_qdrant_block_reason(manifest_dict, state_dict)
+    if block_mode == "blocked_unknown_entity":
+        return _blocked_two_tier_result(
+            "blocked_unknown_entity",
+            "Fail-closed entity resolution rejected unrecognized entity in manifest/state.",
+        )
+
+    raw_tenant = manifest_dict.get("tenant_id")
+    if raw_tenant is None or not str(raw_tenant).strip():
+        raw_tenant = state_dict.get("tenant_id")
+    raw_matter = manifest_dict.get("matter_id")
+    if raw_matter is None or not str(raw_matter).strip():
+        raw_matter = state_dict.get("matter_id")
+
+    tenant_id: str | None = None
+    matter_id: str | None = None
+    is_fieldit = entity == "it_whitelabel"
+
+    if is_fieldit:
+        if _is_indexing_opted_out(manifest_dict, state_dict):
+            return _blocked_two_tier_result(
+                "blocked_client_isolated",
+                "[CLIENT-ISOLATED] indexing opted out; short-circuited with zero Gemini API calls and zero Qdrant upserts.",
+            )
+        try:
+            tenant_id = _validate_tenant_id(raw_tenant)
+            matter_id = _validate_matter_id(raw_matter)
+        except ValueError as exc:
+            return _blocked_two_tier_result(
+                "blocked_client_isolated",
+                f"FieldIT (it_whitelabel) Qdrant write failed closed: {exc}",
+            )
+    else:
+        if block_mode == "blocked_client_isolated":
+            return _blocked_two_tier_result(
+                "blocked_client_isolated",
+                "[CLIENT-ISOLATED] active; short-circuited with zero Gemini API calls and zero Qdrant upserts.",
+            )
+        if raw_tenant is not None and str(raw_tenant).strip():
+            try:
+                tenant_id = _validate_tenant_id(raw_tenant)
+            except ValueError as exc:
+                return _blocked_two_tier_result(
+                    "blocked_client_isolated",
+                    f"Invalid tenant_id rejected fail-closed: {exc}",
+                )
+        if raw_matter is not None and str(raw_matter).strip():
+            matter_id = str(raw_matter).strip()
+
+    slug = re.sub(r"[^a-z0-9]+", "_", str(manifest_dict.get("matter_slug") or manifest_dict.get("slug") or "matter").lower()).strip("_") or "matter"
+    payload_tenant_id = tenant_id if tenant_id is not None else entity
+    payload_matter_id = matter_id if matter_id is not None else slug
+
+    allow_tier2 = (not is_fieldit) and str(manifest_dict.get("qdrant_firewall") or "").strip().upper() == "ALLOWED"
+    allow_shared_mirror = allow_tier2 and (not is_fieldit)
+
+    raw_denylist = manifest_dict.get("client_denylist")
     denylist = raw_denylist if isinstance(raw_denylist, list) else []
     client_terms = [
-        manifest.get("client_name", ""),
-        manifest.get("matter_slug", ""),
-        manifest.get("matter_id", ""),
+        manifest_dict.get("client_name", ""),
+        manifest_dict.get("matter_slug", ""),
+        manifest_dict.get("matter_id", ""),
         *denylist,
         state_dict.get("nickname", ""),
     ]
-    vault_col = f"client_{slug}_nomic_768d"
+    vault_col = tenant_collection_name(tenant_id) if is_fieldit and tenant_id else f"client_{slug}_nomic_768d"
     kb_col = f"flightdeck_{entity}_768d"
     shared_col = os.environ.get("QDRANT_SHARED_COLLECTION", "drive_knowledge_768d").strip() or "drive_knowledge_768d"
 
@@ -868,6 +972,8 @@ def push_two_tier(
                     "vector": vector,
                     "payload": {
                         "tier": "client_isolated",
+                        "tenant_id": payload_tenant_id,
+                        "matter_id": payload_matter_id,
                         "matter_slug": slug,
                         "entity": entity,
                         "doc_id": doc_id,
@@ -878,6 +984,8 @@ def push_two_tier(
                 })
             else:
                 pending_vault.append({
+                    "tenant_id": payload_tenant_id,
+                    "matter_id": payload_matter_id,
                     "matter_slug": slug,
                     "entity": entity,
                     "doc_id": doc_id,
@@ -887,13 +995,15 @@ def push_two_tier(
                     "text": ch,
                 })
 
-            # Tier 2 & Shared: ONLY when qdrant_firewall == "ALLOWED"
+            # Tier 2 & Shared: ONLY when qdrant_firewall == "ALLOWED" and not it_whitelabel
             if allow_tier2:
                 embed_srcs.add(shared_src)
                 if shared_src == SHARED_REQUIRED_EMBED_MODEL and len(shared_vec) == 768:
                     kb_id = str(uuid.UUID(hashlib.md5(f"{kb_col}:{doc_id}:{c_idx}:{clean}".encode()).hexdigest()))
                     kb_payload = {
                         "tier": "internal_sanitized",
+                        "tenant_id": payload_tenant_id,
+                        "matter_id": payload_matter_id,
                         "entity": entity,
                         "doc_id": doc_id,
                         "embedding_model": SHARED_REQUIRED_EMBED_MODEL,
@@ -920,11 +1030,13 @@ def push_two_tier(
                     shared_guard_note = f"staged_requires_{SHARED_REQUIRED_EMBED_MODEL} ({shared_src})"
 
     stage_root = os.path.join(os.environ.get("FLIGHTDECK_DATA_DIR", "/app/data"), "qdrant_stage")
-    stage_dir = os.path.join(stage_root, slug)
+    stage_dir = os.path.join(stage_root, tenant_id, slug) if tenant_id else os.path.join(stage_root, slug)
     os.makedirs(stage_dir, exist_ok=True)
     with open(os.path.join(stage_dir, "two_tier_bundle.json"), "w", encoding="utf-8") as fh:
         json.dump(
             {
+                "tenant_id": payload_tenant_id,
+                "matter_id": payload_matter_id,
                 "vault_collection": vault_col,
                 "kb_collection": kb_col if allow_tier2 else None,
                 "vault_count": len(vault_pts),
@@ -985,12 +1097,106 @@ def push_two_tier(
         _purge = os.environ.get("QDRANT_PURGE_STAGED_ON_PUSH", "1").strip().lower() not in {"0", "false", "no"}
         _ttl = float(os.environ.get("QDRANT_STAGE_TTL_HOURS", "24"))
         if not pending_shared and not pending_vault:
-            result["staged_purged"] = cleanup_qdrant_stage(stage_root=stage_root, slug=slug, ttl_hours=_ttl, purge_slug=_purge)["removed"]
+            result["staged_purged"] = cleanup_qdrant_stage(
+                stage_root=stage_root,
+                slug=slug,
+                ttl_hours=_ttl,
+                purge_slug=_purge,
+                tenant_id=tenant_id,
+            )["removed"]
         else:
             result["staged_purged"] = []
     except Exception as e:
         result["error"] = str(e)[:200]
     return result
+
+
+def query_tenant_qdrant(
+    tenant_id: str,
+    matter_id: str,
+    query_vector: List[float] | None = None,
+    *,
+    query_text: str | None = None,
+    limit: int = 5,
+    extra_filter: Dict[str, Any] | None = None,
+    qdrant_url: str | None = None,
+    api_key: str | None = None,
+) -> Dict[str, Any]:
+    """Fail-closed Qdrant search wrapper scoped strictly to tenant_<tenant_id>_768d + (tenant_id, matter_id)."""
+    clean_tenant_id = _validate_tenant_id(tenant_id)
+    clean_matter_id = _validate_matter_id(matter_id)
+    checked_key = _require_qdrant_api_key(
+        api_key if api_key is not None else os.environ.get("QDRANT_API_KEY", "")
+    )
+    base_url = str(qdrant_url if qdrant_url is not None else os.environ.get("QDRANT_URL", "")).strip().rstrip("/")
+    if not base_url:
+        raise ValueError("QDRANT_URL is blank; refusing Qdrant query")
+
+    if query_vector is None:
+        if query_text is None or not str(query_text).strip():
+            raise ValueError("Either query_vector or non-empty query_text is required")
+        vec, src = embed_768(str(query_text))
+        if src != "ollama" or len(vec) != 768:
+            raise RuntimeError(f"Local Ollama embedding unavailable for tenant query: {src}")
+        vector = vec
+    else:
+        if not isinstance(query_vector, list) or len(query_vector) != 768:
+            raise ValueError("query_vector must be a 768-dimensional list")
+        vector = query_vector
+
+    mandatory_must = [
+        {"key": "tenant_id", "match": {"value": clean_tenant_id}},
+        {"key": "matter_id", "match": {"value": clean_matter_id}},
+    ]
+    scoped_filter: Dict[str, Any] = {}
+    if isinstance(extra_filter, dict):
+        for k, v in extra_filter.items():
+            if k != "must":
+                scoped_filter[k] = v
+        caller_must = extra_filter.get("must")
+        if isinstance(caller_must, list):
+            scoped_filter["must"] = [*mandatory_must, *caller_must]
+        else:
+            scoped_filter["must"] = list(mandatory_must)
+    else:
+        scoped_filter["must"] = list(mandatory_must)
+
+    collection = tenant_collection_name(clean_tenant_id)
+    body = {
+        "vector": vector,
+        "limit": max(1, int(limit)),
+        "with_payload": True,
+        "filter": scoped_filter,
+    }
+    req = urllib.request.Request(
+        f"{base_url}/collections/{collection}/points/search",
+        data=json.dumps(body).encode("utf-8"),
+        headers={"Content-Type": "application/json", "api-key": checked_key},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=6) as resp:
+        raw_res = json.loads(resp.read().decode("utf-8"))
+
+    raw_points = raw_res.get("result") if isinstance(raw_res, dict) else []
+    if not isinstance(raw_points, list):
+        raw_points = []
+    # Defense-in-depth: never return points whose payload does not match both tenant_id and matter_id
+    filtered_points = [
+        pt
+        for pt in raw_points
+        if isinstance(pt, dict)
+        and isinstance(pt.get("payload"), dict)
+        and str(pt["payload"].get("tenant_id") or "").strip().lower() == clean_tenant_id
+        and str(pt["payload"].get("matter_id") or "").strip() == clean_matter_id
+    ]
+    return {
+        "status": "OK",
+        "collection": collection,
+        "tenant_id": clean_tenant_id,
+        "matter_id": clean_matter_id,
+        "filter": scoped_filter,
+        "points": filtered_points,
+    }
 
 
 def push_qdrant_768d(
@@ -1054,18 +1260,21 @@ def push_qdrant_768d(
         return {"status": "ALLOWED_LOCAL_FALLBACK", "error": str(e)}
 
 
-def cleanup_qdrant_stage(stage_root="data/qdrant_stage", slug=None, ttl_hours=24.0, purge_slug=False):
+def cleanup_qdrant_stage(stage_root="data/qdrant_stage", slug=None, ttl_hours=24.0, purge_slug=False, tenant_id=None):
     removed = []
     if not os.path.isdir(stage_root):
         return {"removed": removed, "stage_root": stage_root}
+    scan_root = os.path.join(stage_root, tenant_id) if tenant_id else stage_root
+    if not os.path.isdir(scan_root):
+        return {"removed": removed, "stage_root": stage_root}
     if slug and purge_slug:
-        target = os.path.join(stage_root, slug)
+        target = os.path.join(scan_root, slug)
         if os.path.isdir(target):
             shutil.rmtree(target, ignore_errors=True)
             removed.append(target)
     cutoff = time.time() - max(0.0, float(ttl_hours)) * 3600.0
-    for entry in os.listdir(stage_root):
-        full_path = os.path.join(stage_root, entry)
+    for entry in os.listdir(scan_root):
+        full_path = os.path.join(scan_root, entry)
         if full_path in removed or not os.path.isdir(full_path):
             continue
         try:

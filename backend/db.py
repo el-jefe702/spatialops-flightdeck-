@@ -60,6 +60,35 @@ ALLOWED_ENTITIES = frozenset(ENTITY_PRICING_DEFAULTS.keys())
 ALLOWED_STAGES = frozenset({"00", "01", "01b", "03-m1", "02", "02b", "02c", "03-m2", "04", "05"})
 VALID_ROLES = frozenset({"internal_admin", "tenant_operator", "tenant_viewer"})
 CANONICAL_MATTER_ID_RE = re.compile(r"^MAT-\d{8}-\d{3}$")
+TENANT_SLUG_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+RESERVED_TENANT_SLUGS = frozenset({
+    "spatialops",
+    "slcreations",
+    "defiantfungi",
+    "defiant-fungi",
+    "www",
+    "api",
+    "admin",
+    "internal",
+    "default",
+    "localhost",
+    "root",
+    "system",
+})
+
+
+def validate_tenant_slug(slug: Any) -> str:
+    """Validate and normalize a tenant subdomain slug (fail-closed)."""
+    if not isinstance(slug, str):
+        raise ValueError("invalid_tenant_slug")
+    norm = slug.strip().lower()
+    if not TENANT_SLUG_RE.fullmatch(norm):
+        raise ValueError(f"invalid_tenant_slug: {slug!r}")
+    if norm in RESERVED_TENANT_SLUGS or any(
+        mark in norm for mark in ("spatialops", "slcreations", "defiant")
+    ):
+        raise ValueError(f"reserved_tenant_slug: {norm!r}")
+    return norm
 
 
 def validate_matter_id(matter_id: Any) -> str:
@@ -137,6 +166,7 @@ def init_db() -> None:
                     nickname TEXT NOT NULL DEFAULT '',
                     intake_summary TEXT NOT NULL DEFAULT '',
                     discovery_json TEXT NOT NULL DEFAULT '',
+                    cad_archetype TEXT NOT NULL DEFAULT '',
                     archived INTEGER NOT NULL DEFAULT 0,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
@@ -193,12 +223,36 @@ def init_db() -> None:
                     created_at TEXT NOT NULL
                 );
 
+                CREATE TABLE IF NOT EXISTS tenant_brands (
+                    subdomain_slug TEXT PRIMARY KEY,
+                    entity TEXT NOT NULL DEFAULT 'it_whitelabel',
+                    display_name TEXT NOT NULL,
+                    tagline TEXT NOT NULL DEFAULT '',
+                    issuer_line TEXT NOT NULL,
+                    logo_path TEXT NOT NULL DEFAULT '',
+                    primary_color TEXT NOT NULL,
+                    background_color TEXT NOT NULL,
+                    accent_color TEXT NOT NULL,
+                    panel_color TEXT NOT NULL,
+                    masthead_text_color TEXT NOT NULL,
+                    rule_color TEXT NOT NULL,
+                    muted_color TEXT NOT NULL,
+                    text_color TEXT NOT NULL,
+                    font_heading TEXT NOT NULL,
+                    font_body TEXT NOT NULL,
+                    font_mono TEXT NOT NULL,
+                    font_caption TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
                 CREATE INDEX IF NOT EXISTS idx_events_matter_id ON events(matter_id, id DESC);
                 CREATE INDEX IF NOT EXISTS idx_triage_items_matter_id ON triage_items(matter_id);
                 CREATE INDEX IF NOT EXISTS idx_matters_updated_at ON matters(updated_at DESC);
                 CREATE INDEX IF NOT EXISTS idx_webhook_idempotency_matter_id ON webhook_idempotency(matter_id);
                 CREATE INDEX IF NOT EXISTS idx_tenant_api_keys_hash ON tenant_api_keys(key_hash);
                 CREATE INDEX IF NOT EXISTS idx_tenant_api_keys_tenant ON tenant_api_keys(tenant_id);
+                CREATE INDEX IF NOT EXISTS idx_tenant_brands_updated_at ON tenant_brands(updated_at DESC);
                 """
             )
             cols = {r["name"] for r in conn.execute("PRAGMA table_info(matters)").fetchall()}
@@ -217,6 +271,8 @@ def init_db() -> None:
                 conn.execute("ALTER TABLE matters ADD COLUMN quote_breakdown TEXT NOT NULL DEFAULT ''")
             if "discovery_json" not in cols:
                 conn.execute("ALTER TABLE matters ADD COLUMN discovery_json TEXT NOT NULL DEFAULT ''")
+            if "cad_archetype" not in cols:
+                conn.execute("ALTER TABLE matters ADD COLUMN cad_archetype TEXT NOT NULL DEFAULT ''")
             if "archived" not in cols:
                 conn.execute("ALTER TABLE matters ADD COLUMN archived INTEGER NOT NULL DEFAULT 0")
             conn.execute(
@@ -616,6 +672,7 @@ def _read_state(conn: sqlite3.Connection, matter_id: Optional[str] = None) -> Di
         "nickname": m["nickname"] or "",
         "intake_summary": m["intake_summary"] or "",
         "discovery_json": m["discovery_json"] or "",
+        "cad_archetype": m["cad_archetype"] or "",
         "revision": m["revision"],
         "entity": m["entity"],
         "tenant_id": m["tenant_id"] if "tenant_id" in m.keys() and m["tenant_id"] else "",
@@ -650,7 +707,7 @@ def get_matter(matter_id: Optional[str]) -> Optional[Dict[str, Any]]:
     try:
         conn.row_factory = sqlite3.Row
         row = conn.execute(
-            "SELECT matter_id, nickname, intake_summary, revision, entity, tenant_id, isolated, "
+            "SELECT matter_id, nickname, intake_summary, cad_archetype, revision, entity, tenant_id, isolated, "
             "selected_stage, frozen_release, archived, pricing_tier, full_value_usd, "
             "overhead_floor_usd, quote_usd, created_at, updated_at "
             "FROM matters WHERE matter_id = ?",
@@ -662,6 +719,7 @@ def get_matter(matter_id: Optional[str]) -> Optional[Dict[str, Any]]:
             "matter_id": row["matter_id"],
             "nickname": row["nickname"] or "",
             "intake_summary": row["intake_summary"] or "",
+            "cad_archetype": row["cad_archetype"] or "",
             "revision": row["revision"],
             "entity": row["entity"],
             "tenant_id": row["tenant_id"] or "",
@@ -740,6 +798,7 @@ def update_state(body: Dict[str, Any]) -> Dict[str, Any]:
             "nickname": ("nickname", str),
             "intake_summary": ("intake_summary", str),
             "discovery_json": ("discovery_json", lambda v: json.dumps(v) if isinstance(v, (dict, list)) else str(v)),
+            "cad_archetype": ("cad_archetype", str),
             "entity": ("entity", str),
             "revision": ("revision", lambda v: re.sub(r"[\x00-\x1f\x7f]", "", str(v or "")).strip() or "v1.1"),
             "isolated": ("isolated", lambda v: 1 if v else 0),
@@ -1368,3 +1427,137 @@ def normalize_avenues(raw: Any) -> Tuple[str, ...]:
     return ()
 
 
+def _row_to_tenant_brand(row: sqlite3.Row) -> Dict[str, Any]:
+    return {
+        "subdomain_slug": row["subdomain_slug"],
+        "entity": row["entity"],
+        "display_name": row["display_name"],
+        "tagline": row["tagline"],
+        "issuer_line": row["issuer_line"],
+        "logo_path": row["logo_path"],
+        "primary": row["primary_color"],
+        "background": row["background_color"],
+        "accent": row["accent_color"],
+        "panel": row["panel_color"],
+        "masthead_text": row["masthead_text_color"],
+        "rule": row["rule_color"],
+        "muted": row["muted_color"],
+        "text": row["text_color"],
+        "font_heading": row["font_heading"],
+        "font_body": row["font_body"],
+        "font_mono": row["font_mono"],
+        "font_caption": row["font_caption"],
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
+
+
+def upsert_tenant_brand(subdomain_slug: str, brand_config: Dict[str, Any]) -> Dict[str, Any]:
+    """Insert or update a schema-valid white-label tenant brand row in SQLite."""
+    slug = validate_tenant_slug(subdomain_slug)
+    if not isinstance(brand_config, dict):
+        raise ValueError("brand_config must be a dict")
+    _ensure_initialized()
+    now = utc_now()
+    entity = str(brand_config.get("entity") or "it_whitelabel").strip()
+    if entity != "it_whitelabel":
+        raise ValueError(f"Tenant brand entity must be 'it_whitelabel', got {entity!r}")
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO tenant_brands (
+                subdomain_slug, entity, display_name, tagline, issuer_line, logo_path,
+                primary_color, background_color, accent_color, panel_color,
+                masthead_text_color, rule_color, muted_color, text_color,
+                font_heading, font_body, font_mono, font_caption,
+                created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(subdomain_slug) DO UPDATE SET
+                entity = excluded.entity,
+                display_name = excluded.display_name,
+                tagline = excluded.tagline,
+                issuer_line = excluded.issuer_line,
+                logo_path = excluded.logo_path,
+                primary_color = excluded.primary_color,
+                background_color = excluded.background_color,
+                accent_color = excluded.accent_color,
+                panel_color = excluded.panel_color,
+                masthead_text_color = excluded.masthead_text_color,
+                rule_color = excluded.rule_color,
+                muted_color = excluded.muted_color,
+                text_color = excluded.text_color,
+                font_heading = excluded.font_heading,
+                font_body = excluded.font_body,
+                font_mono = excluded.font_mono,
+                font_caption = excluded.font_caption,
+                updated_at = excluded.updated_at
+            """,
+            (
+                slug,
+                entity,
+                str(brand_config["display_name"]),
+                str(brand_config.get("tagline", "")),
+                str(brand_config["issuer_line"]),
+                str(brand_config.get("logo_path", "")),
+                str(brand_config["primary"]),
+                str(brand_config["background"]),
+                str(brand_config["accent"]),
+                str(brand_config["panel"]),
+                str(brand_config["masthead_text"]),
+                str(brand_config["rule"]),
+                str(brand_config["muted"]),
+                str(brand_config["text"]),
+                str(brand_config["font_heading"]),
+                str(brand_config["font_body"]),
+                str(brand_config["font_mono"]),
+                str(brand_config["font_caption"]),
+                now,
+                now,
+            ),
+        )
+        row = conn.execute(
+            "SELECT * FROM tenant_brands WHERE subdomain_slug = ?",
+            (slug,),
+        ).fetchone()
+        return _row_to_tenant_brand(row)
+
+
+def get_tenant_brand(subdomain_slug: Optional[str]) -> Optional[Dict[str, Any]]:
+    """Look up an exact tenant_brands row by subdomain_slug without fallback."""
+    if not subdomain_slug or not str(subdomain_slug).strip():
+        return None
+    try:
+        slug = validate_tenant_slug(str(subdomain_slug))
+    except ValueError:
+        return None
+    if not os.path.isfile(DB_PATH):
+        return None
+    _ensure_initialized()
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM tenant_brands WHERE subdomain_slug = ?",
+            (slug,),
+        ).fetchone()
+        return _row_to_tenant_brand(row) if row else None
+
+
+def list_tenant_brands() -> List[Dict[str, Any]]:
+    """Return all configured tenant_brands rows ordered by subdomain_slug."""
+    _ensure_initialized()
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT * FROM tenant_brands ORDER BY subdomain_slug ASC"
+        ).fetchall()
+        return [_row_to_tenant_brand(r) for r in rows]
+
+
+def delete_tenant_brand(subdomain_slug: str) -> bool:
+    """Delete a tenant_brands row by subdomain_slug; return True if a row was removed."""
+    slug = validate_tenant_slug(subdomain_slug)
+    _ensure_initialized()
+    with get_conn() as conn:
+        cur = conn.execute(
+            "DELETE FROM tenant_brands WHERE subdomain_slug = ?",
+            (slug,),
+        )
+        return cur.rowcount > 0

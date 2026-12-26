@@ -1,0 +1,70 @@
+{
+  "output_mode": "digital",
+  "page_size": "us-letter",
+  "white_label": false,
+  "doc_code": "BR-EXEC-DIG",
+  "rev": "v1.0",
+  "classification": "DIGITAL BROCHURE",
+  "cover": {
+    "eyebrow": "EXECUTIVE CAPABILITIES",
+    "title": "End-to-End Digital Fabrication & Systems Delivery",
+    "subtitle": "Parametric CAD, deterministic documentation, and commercial print packs built for zero-drift execution.",
+    "badge": "DIGITAL EDITION"
+  },
+  "flap": {
+    "eyebrow": "THE ADVANTAGE",
+    "heading": "Why Technical Teams Choose Us",
+    "quote": "One unified pipeline delivers verified hardware, BOM pricing, and press-ready collateral without handoff loss.",
+    "highlights": [
+      "Deterministic Typst 0.15.1 PDFs with SHA-256 sidecars",
+      "Strict client-isolated data & white-label brand separation",
+      "72-hour standard turnaround on commercial packs",
+      "Fixed-scope pricing tiers with transparent BOMs"
+    ]
+  },
+  "back": {
+    "eyebrow": "GET STARTED",
+    "heading": "Book a 15-Minute Scoping Call",
+    "address": "Salt Lake City / Orem, UT",
+    "email": "ops@example.com",
+    "phone": "+1 (801) 555-0194",
+    "website": "https://operations.example.com",
+    "qr_url": "https://operations.example.com/scoping",
+    "hours": "Mon-Fri · 08:00 - 18:00 MT"
+  },
+  "inside_panels": [
+    {
+      "num": "01",
+      "eyebrow": "PROBLEM",
+      "title": "Disconnected Deliverables Slow Launches",
+      "body": "Engineering specs, pricing sheets, and printed marketing collateral drift out of sync the moment a revision lands.",
+      "bullets": [
+        "Manual copy-paste errors across PDFs and BOMs",
+        "Print-shop rejections from missing bleed or fonts",
+        "Brand leakage across white-label partner engagements"
+      ]
+    },
+    {
+      "num": "02",
+      "eyebrow": "SOLUTION",
+      "title": "Single-Source Commercial Print Pack",
+      "body": "Feed one structured JSON payload to compile screen-ready digital PDFs and press-ready bleed/crop-marked print masters simultaneously.",
+      "bullets": [
+        "Datasheets, workbooks, card sheets & tri-fold brochures",
+        "Ink-safe light surfaces automatically enabled in print mode",
+        "Byte-identical reproducible builds with fixed timestamps"
+      ]
+    },
+    {
+      "num": "03",
+      "eyebrow": "TIERS",
+      "title": "Transparent Commercial Packages",
+      "body": "Select a single deliverable or license the complete 4-template suite with custom brand theming.",
+      "bullets": [
+        "Digital Starter — $650 (Datasheet + Workbook)",
+        "Commercial Print Pack — $1,450 (All 4 templates, Digital + Print)",
+        "White-Label Partner — Custom (Multi-tenant brand kits & API)"
+      ]
+    }
+  ]
+}
