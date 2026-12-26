@@ -1,0 +1,85 @@
+{
+  "id": "R0PI4j0zpjmTT4x3",
+  "name": "WF_01b_Viability_Gate",
+  "active": true,
+  "settings": {
+    "executionTimeout": 60,
+    "binaryMode": "separate",
+    "availableInMCP": true,
+    "executionOrder": "v1",
+    "errorWorkflow": "51wm6aCPgbnUSRSC",
+    "callerPolicy": "workflowsFromSameOwner",
+    "timeSavedMode": "fixed"
+  },
+  "nodes": [
+    {
+      "id": "trig-wf_01b_viability_gate",
+      "typeVersion": 1,
+      "parameters": {},
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "position": [
+        200,
+        300
+      ],
+      "name": "When Executed by Another Workflow"
+    },
+    {
+      "position": [
+        460,
+        300
+      ],
+      "type": "n8n-nodes-base.code",
+      "id": "guard-wf_01b_viability_gate",
+      "name": "Guardrail & Boundary Check",
+      "parameters": {
+        "jsCode": "return $input.all().map((item, index) => {\n  const inp = item?.json ?? {};\n  const isIsolated = (inp.isolation !== 'INTERNAL') || inp.isolated === true;\n  const isolation = isIsolated ? 'CLIENT-ISOLATED' : 'INTERNAL';\n  const qdrantIndexing = !isIsolated && inp.qdrant_768d_indexing !== false && inp.allow_qdrant_768d !== false;\n  const entity = inp.entity || 'SpatialOps, LLC';\n  const stage = 'WF_01b_Viability_Gate';\n\n  const marginVal = typeof inp.margin_pct === 'number' ? inp.margin_pct : 85;\n  const marginScore = Math.min(40, Math.round((marginVal / 100) * 40));\n\n  const compVal = String(inp.build_complexity || 'medium').toLowerCase();\n  const compScore = compVal === 'low' ? 30 : compVal === 'high' ? 15 : 25;\n\n  const demandVal = String(inp.demand_signal || 'strong').toLowerCase();\n  const demandScore = demandVal === 'strong' ? 30 : demandVal === 'moderate' ? 20 : 10;\n\n  const totalScore = marginScore + compScore + demandScore;\n  const subScores = { margin: marginScore, build_complexity: compScore, demand_signal: demandScore };\n\n  return {\n    json: {\n      ...inp,\n      ok: true,\n      stage,\n      entity,\n      isolation,\n      isolated: isIsolated,\n      qdrant_768d_indexing: qdrantIndexing,\n      allow_qdrant_768d: qdrantIndexing,\n      qdrant_allowed: qdrantIndexing,\n      qdrant_collection: qdrantIndexing ? 'drive_knowledge_768d' : 'BLOCKED',\n      matter_id: inp.matter_id || null,\n      total_score: totalScore,\n      sub_scores: subScores,\n      viability_pass: totalScore >= 70,\n      note: \"01b-million-o-meter: Weighted sub-scores (Margin, Build Complexity, Demand Signal) applied.\"\n    },\n    pairedItem: { item: index }\n  };\n});",
+        "mode": "runOnceForAllItems"
+      },
+      "typeVersion": 2
+    },
+    {
+      "typeVersion": 1.2,
+      "name": "Invoke Isolation Guard",
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "value": "HHsaJGvWPIAg0JIU",
+          "__rl": true,
+          "cachedResultName": "WF_Common_Isolation_Guard",
+          "mode": "id"
+        },
+        "options": {}
+      },
+      "id": "exec-isolation-guard-wf01b",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "position": [
+        340,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "When Executed by Another Workflow": {
+      "main": [
+        [
+          {
+            "type": "main",
+            "node": "Invoke Isolation Guard",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Invoke Isolation Guard": {
+      "main": [
+        [
+          {
+            "type": "main",
+            "index": 0,
+            "node": "Guardrail & Boundary Check"
+          }
+        ]
+      ]
+    }
+  }
+}

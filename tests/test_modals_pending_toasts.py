@@ -604,7 +604,7 @@ def test_header_callsign_modal_has_explicit_manual_and_ollama_modes() -> None:
     return { ok: true, status: 200, text: async () => '{}', json: async () => ({}) };
   };
 
-  const { sandbox, doc, body, createElement } = createEnv('/spatialops_flight_deck/code.html', fetchImpl);
+  const { sandbox, doc, body, createElement } = createEnv('/', fetchImpl);
   const realCreate = doc.createElement;
   doc.createElement = function(tag) {
     const el = realCreate(tag);

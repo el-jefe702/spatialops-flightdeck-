@@ -1,0 +1,158 @@
+{
+  "id": "WMStuQYXo6NEiHtb",
+  "name": "FlightDeck Colab URL Sync",
+  "active": true,
+  "settings": {
+    "errorWorkflow": "51wm6aCPgbnUSRSC",
+    "binaryMode": "separate",
+    "availableInMCP": true,
+    "executionOrder": "v1",
+    "timeSavedMode": "fixed",
+    "executionTimeout": 60,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "nodes": [
+    {
+      "name": "Receive Colab URL",
+      "type": "n8n-nodes-base.webhook",
+      "parameters": {
+        "authentication": "headerAuth",
+        "httpMethod": "POST",
+        "responseMode": "responseNode",
+        "options": {},
+        "path": "flightdeck-colab-url"
+      },
+      "position": [
+        240,
+        220
+      ],
+      "id": "5a8e62ec-6f1c-4c97-b7fb-8274860bff11",
+      "webhookId": "flightdeck-colab-url",
+      "typeVersion": 2.1
+    },
+    {
+      "type": "n8n-nodes-base.code",
+      "position": [
+        480,
+        220
+      ],
+      "name": "Authorize and Store URL",
+      "parameters": {
+        "jsCode": "const input = $input.first()?.json ?? {};\nconst payload = input.body ?? {};\nif (payload.service !== 'flightdeck-cad') {\n  return [{ json: { statusCode: 400, body: { error: 'service must be flightdeck-cad' } } }];\n}\nconst url = String(payload.url ?? '').trim().replace(/\\/$/, '');\nif (!/^https:\\/\\/[a-z0-9-]+\\.trycloudflare\\.com$/i.test(url)) {\n  return [{ json: { statusCode: 400, body: { error: 'A valid https://*.trycloudflare.com url is required' } } }];\n}\nconst data = $getWorkflowStaticData('global');\ndata.colabUrl = url;\ndata.updatedAt = new Date().toISOString();\nreturn [{ json: { statusCode: 200, body: { status: 'stored', url, updated_at: data.updatedAt } } }];"
+      },
+      "id": "20369277-2d67-4bc0-a094-93ee3348915f",
+      "typeVersion": 2
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json.body) }}",
+        "options": {
+          "responseCode": "={{ $json.statusCode }}"
+        }
+      },
+      "position": [
+        720,
+        220
+      ],
+      "typeVersion": 1.4,
+      "id": "409a404b-ec96-4a8c-bef4-8f721f7455eb",
+      "name": "POST Response",
+      "type": "n8n-nodes-base.respondToWebhook"
+    },
+    {
+      "typeVersion": 2.1,
+      "parameters": {
+        "path": "flightdeck-colab-url-get",
+        "responseMode": "responseNode",
+        "httpMethod": "GET",
+        "authentication": "headerAuth",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.webhook",
+      "position": [
+        240,
+        500
+      ],
+      "webhookId": "flightdeck-colab-url-get",
+      "id": "b305456d-98dd-4bb5-9da9-4f096e08350f",
+      "name": "Fetch Colab URL"
+    },
+    {
+      "typeVersion": 2,
+      "parameters": {
+        "jsCode": "const data = $getWorkflowStaticData('global');\nreturn [{ json: { statusCode: 200, body: { url: data.colabUrl ?? '' } } }];"
+      },
+      "name": "Authorize and Read URL",
+      "id": "e82cac00-9f20-46ef-9a60-e27b2a923b3e",
+      "type": "n8n-nodes-base.code",
+      "position": [
+        480,
+        500
+      ]
+    },
+    {
+      "typeVersion": 1.4,
+      "type": "n8n-nodes-base.respondToWebhook",
+      "name": "GET Response",
+      "parameters": {
+        "responseBody": "={{ JSON.stringify($json.body) }}",
+        "respondWith": "json",
+        "options": {
+          "responseCode": "={{ $json.statusCode }}"
+        }
+      },
+      "position": [
+        720,
+        500
+      ],
+      "id": "795af716-75f4-4a7a-90a4-73f8ff9c9d20"
+    }
+  ],
+  "connections": {
+    "Fetch Colab URL": {
+      "main": [
+        [
+          {
+            "type": "main",
+            "node": "Authorize and Read URL",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Receive Colab URL": {
+      "main": [
+        [
+          {
+            "type": "main",
+            "node": "Authorize and Store URL",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Authorize and Store URL": {
+      "main": [
+        [
+          {
+            "node": "POST Response",
+            "index": 0,
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Authorize and Read URL": {
+      "main": [
+        [
+          {
+            "node": "GET Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}

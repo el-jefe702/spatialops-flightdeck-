@@ -652,5 +652,6 @@ def test_n8n_checkout_portal_stripe_webhook_dunning_and_wf03_routing(
     assert fieldit_inv["is_fieldit_billing"] is True
     assert fieldit_inv["route_to_stripe_billing"] is True
     assert fieldit_inv["create_gmail_draft"] is False
+    assert fieldit_inv["gmail_draft_blocked"] is True
     assert fieldit_inv["billing_route"] == "STRIPE_BILLING_WORKFLOW"
-    assert fieldit_inv["email_policy"] == "STRIPE_MANAGED_BILLING"
+    assert fieldit_inv["email_policy"] == "EXTERNAL_TENANT_GMAIL_BLOCKED"

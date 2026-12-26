@@ -1,4 +1,5 @@
 {
+  "id": "WF_Billing_Dunning",
   "name": "WF_Billing_Dunning",
   "active": true,
   "settings": {

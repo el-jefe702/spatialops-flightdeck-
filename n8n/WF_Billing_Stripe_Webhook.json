@@ -1,4 +1,5 @@
 {
+  "id": "WF_Billing_Stripe_Webhook",
   "name": "WF_Billing_Stripe_Webhook",
   "active": true,
   "settings": {
