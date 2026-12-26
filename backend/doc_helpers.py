@@ -1,12 +1,13 @@
 """Pure file-path, Typst escaping, Markdown/CSV rendering & discovery helpers."""
 from __future__ import annotations
 import csv, datetime as dt, io, json, os, re
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 import db
 
 EDITABLE_EXTS = {".md", ".csv", ".scad", ".svg", ".txt", ".json", ".typ", ".py", ".xml", ".yaml", ".yml"}
 CANONICAL_MATTER_ID_RE = re.compile(r"^MAT-\d{8}-\d{3}$")
-SAFE_REVISION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$")
+SAFE_REVISION_RE = re.compile(r"^v\d+(?:\.\d+)?$")
 BLOCKED_DB_EXTS = {
     ".db",
     ".sqlite",
@@ -57,27 +58,32 @@ def validate_revision(revision: Any) -> str:
 
 
 def ensure_within_data_dir(target_path: str, base_dir: Optional[str] = None) -> str:
-    """Resolve target_path via os.path.realpath and ensure it stays strictly within base_dir (default: db.DATA_DIR)."""
-    root = os.path.realpath(base_dir or db.DATA_DIR)
-    resolved = os.path.realpath(target_path)
-    try:
-        common = os.path.commonpath([root, resolved])
-    except ValueError as exc:
-        raise ValueError("path_outside_data_dir") from exc
-    if common != root or resolved == root:
+    """Resolve target_path via Path.resolve() and ensure it stays strictly within base_dir (default: db.DATA_DIR)."""
+    root = Path(base_dir or db.DATA_DIR).resolve()
+    resolved = Path(target_path).resolve()
+    if resolved == root or not resolved.is_relative_to(root):
         raise ValueError("path_outside_data_dir")
-    return resolved
+    return str(resolved)
 
 
 def safe_join(base_dir: str, *parts: str) -> str:
-    """Join path parts under base_dir and enforce canonical containment via os.path.realpath."""
+    """Join path parts under base_dir and enforce canonical containment via Path.resolve()."""
     if not base_dir or not parts:
         raise ValueError("path_outside_data_dir")
     for part in parts:
-        if not isinstance(part, str) or not part or "\x00" in part:
+        if (
+            not isinstance(part, str)
+            or not part
+            or "\x00" in part
+            or Path(part).is_absolute()
+            or part.startswith(("/", "\\"))
+        ):
             raise ValueError("path_outside_data_dir")
-    target = os.path.join(base_dir, *parts)
-    return ensure_within_data_dir(target, base_dir=base_dir)
+    root = Path(base_dir).resolve()
+    resolved = root.joinpath(*parts).resolve()
+    if resolved == root or not resolved.is_relative_to(root):
+        raise ValueError("path_outside_data_dir")
+    return str(resolved)
 
 
 def safe_revision(val: str) -> str:
@@ -105,7 +111,7 @@ def matches_matter_root_file(filename: str, matter_id: str) -> bool:
     mid = validate_matter_id(matter_id)
     raw = str(filename or "")
     base = os.path.basename(raw)
-    if not base or base != raw or is_blocked_db_file(base):
+    if not base or base != raw or base.lower() == "pipeline_state.json" or is_blocked_db_file(base):
         return False
     return base.startswith((f"{mid}_", f"INV-{mid}_", f"{mid}."))
 
@@ -134,7 +140,7 @@ def safe_slug_filename(name: str) -> str:
 
 def matter_dir(matter_id: str) -> str:
     mid = validate_matter_id(matter_id)
-    d = ensure_within_data_dir(os.path.join(db.DATA_DIR, mid))
+    d = safe_join(db.DATA_DIR, safe_slug(mid))
     os.makedirs(d, exist_ok=True)
     return ensure_within_data_dir(d)
 
@@ -197,7 +203,7 @@ def list_matter_files(matter_id: str) -> List[Dict[str, Any]]:
     results: List[Dict[str, Any]] = []
     seen = set()
 
-    mdir = ensure_within_data_dir(os.path.join(db.DATA_DIR, mid))
+    mdir = safe_join(db.DATA_DIR, safe_slug(mid))
     if os.path.isdir(mdir):
         ws_results: List[Dict[str, Any]] = []
         with os.scandir(mdir) as entries:
@@ -228,12 +234,11 @@ def list_matter_files(matter_id: str) -> List[Dict[str, Any]]:
         results.extend(ws_results)
 
     if os.path.isdir(db.DATA_DIR):
-        root_prefixes = (f"{mid}_", f"INV-{mid}_", f"{mid}.")
         root_results: List[Dict[str, Any]] = []
         with os.scandir(db.DATA_DIR) as entries:
             for entry in entries:
                 fname = entry.name
-                if not fname.startswith(root_prefixes) or fname in seen or is_blocked_db_file(fname):
+                if fname in seen or not matches_matter_root_file(fname, mid):
                     continue
                 try:
                     ensure_within_data_dir(entry.path)

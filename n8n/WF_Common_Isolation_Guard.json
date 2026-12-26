@@ -4,7 +4,8 @@
   "settings": {
     "executionOrder": "v1",
     "callerPolicy": "workflowsFromSameOwner",
-    "errorWorkflow": "51wm6aCPgbnUSRSC"
+    "errorWorkflow": "51wm6aCPgbnUSRSC",
+    "executionTimeout": 60
   },
   "nodes": [
     {

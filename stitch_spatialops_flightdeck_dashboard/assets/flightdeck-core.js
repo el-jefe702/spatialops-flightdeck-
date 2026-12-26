@@ -51,6 +51,150 @@ const ENTITY_DISPLAY = {
   'FieldIT-WhiteLabel': 'FieldIT (White-Label)'
 };
 
+const ENTITY_STARTER_TEMPLATES = {
+  'SpatialOps': [
+    {
+      id: 'spatialops-esp32-hud',
+      label: 'ESP32-P4 Telemetry Rig',
+      brief: 'Design CNC 6061 aluminum enclosure, PoE carrier board, and LVGL telemetry dashboard for ESP32-P4 MIPI-DSI desk HUD (+/-0.15mm tolerance).',
+      isolated: true
+    },
+    {
+      id: 'spatialops-n8n-qdrant',
+      label: 'n8n + Qdrant Pipeline',
+      brief: 'Internal automation pipeline integrating n8n webhook router, SQLite WAL state store, and 768-D Qdrant RAG ingestion with deterministic QA gates.',
+      isolated: false
+    },
+    {
+      id: 'spatialops-typst-dossier',
+      label: 'Typst Dossier Automation',
+      brief: 'Automated client engineering dossier and quote/invoice PDF pipeline using Typst 0.15.1 templates with pre-compile QA verification.',
+      isolated: true
+    }
+  ],
+  'SLCreations': [
+    {
+      id: 'slcreations-cnc-bracket',
+      label: 'Custom CNC Bracket',
+      brief: 'Custom 6061-T6 aluminum mounting bracket — CAD modeling, 3-axis CNC machining, deburr/anodize finish, and +/-0.15mm dimensional inspection.',
+      isolated: true
+    },
+    {
+      id: 'slcreations-laser-enclosure',
+      label: 'Laser-Cut Enclosure',
+      brief: 'Precision laser-cut acrylic and birch ply instrument enclosure with engraved faceplate, brass standoffs, and bench assembly.',
+      isolated: true
+    },
+    {
+      id: 'slcreations-prototype-kit',
+      label: 'Short-Run Fixture Kit',
+      brief: 'Internal studio fixture and test jig fabrication run: 3D CAD, laser/CNC tooling, surface finishing, and BOM cost breakdown.',
+      isolated: false
+    }
+  ],
+  'Defiant Fungi': [
+    {
+      id: 'defiant-fruiting-sensors',
+      label: 'Fruiting Chamber Sensors',
+      brief: 'Environmental telemetry retrofit for fruiting chamber — RH/CO2 sensor array, intake fan automation, and batch yield logging.',
+      isolated: false
+    },
+    {
+      id: 'defiant-substrate-batch',
+      label: 'Substrate Batch Run',
+      brief: 'Client cultivation batch specification: sterilized hardwood/soy-hull substrate prep, autoclave cycle log, inoculation QA, and pack-out.',
+      isolated: true
+    },
+    {
+      id: 'defiant-spawn-sop',
+      label: 'Spawn Culture SOP',
+      brief: 'Standard operating procedure and lab prep checklist for liquid culture expansion, grain spawn colonization, and contamination triage.',
+      isolated: false
+    }
+  ],
+  'FieldIT': [
+    {
+      id: 'fieldit-poe-switch',
+      label: 'On-Site PoE Switch Roll',
+      brief: 'On-site network dispatch: rack-mount 24-port PoE+ switch installation, Cat6A patch verification, VLAN segmentation, and handoff report.',
+      isolated: true
+    },
+    {
+      id: 'fieldit-edge-gateway',
+      label: 'Edge Telemetry Gateway',
+      brief: 'Field deployment of ruggedized LTE/PoE edge gateway, UPS backup wiring, remote VPN tunnel validation, and site labeling.',
+      isolated: true
+    },
+    {
+      id: 'fieldit-rack-audit',
+      label: 'Rack & Cabling Audit',
+      brief: 'Internal field bench diagnostic and structured cabling audit: port mapping, thermal check, firmware baseline, and parts BOM.',
+      isolated: false
+    }
+  ],
+  'FieldIT-WhiteLabel': [
+    {
+      id: 'fieldit-wl-msp-dispatch',
+      label: 'White-Label MSP Dispatch',
+      brief: 'Partner-branded on-site network and workstation dispatch (zero SpatialOps/FieldIT marks) — rack cleanup, AP swap, and neutral client sign-off.',
+      isolated: true
+    },
+    {
+      id: 'fieldit-wl-site-survey',
+      label: 'Neutral Site Survey',
+      brief: 'Unbranded wireless and MDF site survey for MSP partner: heat-map assessment, PoE budget audit, and white-label remediation brief.',
+      isolated: true
+    },
+    {
+      id: 'fieldit-wl-hardware-swap',
+      label: 'Partner Hardware Swap',
+      brief: 'White-label firewall and switch cutover during maintenance window with neutral deliverables, photo verification, and partner escalation notes.',
+      isolated: true
+    }
+  ]
+};
+
+function getStarterTemplatesForEntity(entity) {
+  return ENTITY_STARTER_TEMPLATES[entity] || ENTITY_STARTER_TEMPLATES['SpatialOps'];
+}
+
+function renderStarterTemplateChips(container, entity, options) {
+  if (!container) return;
+  const opts = options || {};
+  const templates = getStarterTemplatesForEntity(entity);
+  container.textContent = '';
+
+  templates.forEach(function (tpl) {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'fd-template-chip';
+    chip.dataset.templateId = tpl.id;
+    chip.dataset.templateEntity = entity;
+    chip.setAttribute('aria-pressed', 'false');
+    chip.title = tpl.brief;
+    chip.textContent = '+ ' + tpl.label;
+
+    chip.addEventListener('click', function () {
+      container.querySelectorAll('.fd-template-chip').forEach(function (b) {
+        const active = b === chip;
+        b.classList.toggle('is-active', active);
+        b.setAttribute('aria-pressed', String(active));
+      });
+      if (typeof opts.onSelect === 'function') {
+        opts.onSelect(tpl);
+      }
+    });
+
+    container.appendChild(chip);
+  });
+}
+
+if (typeof window !== 'undefined') {
+  window.ENTITY_STARTER_TEMPLATES = ENTITY_STARTER_TEMPLATES;
+  window.getStarterTemplatesForEntity = getStarterTemplatesForEntity;
+  window.renderStarterTemplateChips = renderStarterTemplateChips;
+}
+
 const ENTITY_PRICING_PROFILES = {
   'SLCreations': {
     badge: 'STUDIO FABRICATION · $75/hr CAD · $40/hr Laser/CNC · $50/hr Finish · BOM ×1.4',
@@ -301,7 +445,18 @@ function saveState(patch, eventMessage) {
   return next;
 }
 
-function showToast(message, tone) {
+const PENDING_TOAST_KEY = 'spatialops_flightdeck_pending_toast_v1';
+
+function hideToast() {
+  const host = document.getElementById('flightdeck-toast');
+  if (!host) return;
+  clearTimeout(host._timer);
+  host._timer = null;
+  host.dataset.persist = 'false';
+  host.hidden = true;
+}
+
+function showToast(message, tone, options) {
   let host = document.getElementById('flightdeck-toast');
   if (!host) {
     host = document.createElement('div');
@@ -310,35 +465,437 @@ function showToast(message, tone) {
     host.setAttribute('aria-live', 'polite');
     document.body.appendChild(host);
   }
+  const opts = options && typeof options === 'object'
+    ? options
+    : (options === true ? { persist: true } : {});
   const isError = tone === 'error';
+  const persist = Boolean(opts.persist);
+  const duration = typeof opts.duration === 'number' && opts.duration > 0 ? opts.duration : 4500;
   host.setAttribute('role', isError ? 'alert' : 'status');
   host.setAttribute('aria-live', isError ? 'assertive' : 'polite');
   host.dataset.tone = tone || 'ok';
+  host.dataset.persist = String(persist);
   let borderClass = 'border-primary bg-primary-container text-on-primary-container';
   if (isError) {
     borderClass = 'border-error bg-surface-container text-error';
   } else if (tone === 'hold') {
     borderClass = 'border-secondary bg-secondary-container text-on-secondary-container';
   }
-  host.className = 'fixed bottom-5 right-5 z-50 px-md py-sm rounded border-2 font-mono text-mono-sm shadow-lg transition-opacity duration-150 max-w-md ' + borderClass;
-  host.textContent = message;
+  host.className = 'fixed bottom-5 right-5 z-50 px-md py-sm rounded border-2 font-mono text-mono-sm shadow-lg transition-opacity duration-150 max-w-md flex items-center justify-between gap-sm ' + borderClass;
+  host.textContent = String(message == null ? '' : message);
+  const dismissBtn = document.createElement('button');
+  dismissBtn.type = 'button';
+  dismissBtn.className = 'fd-toast-dismiss';
+  dismissBtn.setAttribute('aria-label', 'Dismiss notification');
+  dismissBtn.textContent = '×';
+  dismissBtn.addEventListener('click', function () {
+    hideToast();
+  });
+  host.appendChild(dismissBtn);
   host.hidden = false;
   clearTimeout(host._timer);
-  host._timer = setTimeout(function () {
-    host.hidden = true;
-  }, isError ? 4500 : 2800);
+  host._timer = null;
+  if (!persist) {
+    host._timer = setTimeout(function () {
+      host.hidden = true;
+    }, duration);
+  }
 }
 
-function navigateTo(route, toastMessage) {
+function replayPendingToast() {
+  try {
+    if (!window.sessionStorage) return;
+    const raw = window.sessionStorage.getItem(PENDING_TOAST_KEY);
+    if (!raw) return;
+    window.sessionStorage.removeItem(PENDING_TOAST_KEY);
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed.message === 'string' && parsed.message.trim()) {
+      showToast(parsed.message, parsed.tone || 'ok');
+    }
+  } catch (_) {
+    console.warn('[flightdeck] replayPendingToast failed:', _);
+  }
+}
+
+function navigateTo(route, toastMessage, tone) {
   if (!route) return;
   if (toastMessage) {
-    showToast(toastMessage, 'ok');
-    setTimeout(function () {
-      window.location.href = route;
-    }, 180);
-  } else {
-    window.location.href = route;
+    try {
+      if (window.sessionStorage) {
+        window.sessionStorage.setItem(
+          PENDING_TOAST_KEY,
+          JSON.stringify({ message: String(toastMessage), tone: tone || 'ok', ts: Date.now() })
+        );
+      }
+    } catch (_) {
+      console.warn('[flightdeck] sessionStorage unavailable for pending toast:', _);
+    }
   }
+  window.location.href = route;
+}
+
+function withPendingButton(button, options, asyncFn) {
+  let opts = options;
+  let task = asyncFn;
+  if (typeof options === 'function') {
+    task = options;
+    opts = {};
+  } else if (typeof options === 'string') {
+    opts = { pendingLabel: options };
+  } else {
+    opts = options && typeof options === 'object' ? options : {};
+  }
+  if (typeof task !== 'function') {
+    return Promise.resolve();
+  }
+  if (!button) {
+    if (opts.toastMessage) {
+      showToast(opts.toastMessage, opts.toastTone || 'ok', { persist: true });
+    }
+    return Promise.resolve().then(task);
+  }
+  if ((button.dataset && button.dataset.fdPending === 'true') || button.disabled) {
+    return Promise.resolve();
+  }
+
+  const origAriaBusy = typeof button.getAttribute === 'function' ? button.getAttribute('aria-busy') : null;
+  const savedChildNodes = button.childNodes && button.childNodes.length ? Array.prototype.slice.call(button.childNodes) : null;
+  const savedChildren = !savedChildNodes && button.children && button.children.length ? button.children.slice() : null;
+  const origText = button.textContent || '';
+
+  if (button.dataset) button.dataset.fdPending = 'true';
+  button.disabled = true;
+  if (typeof button.setAttribute === 'function') button.setAttribute('aria-busy', 'true');
+  if (button.classList && typeof button.classList.add === 'function') button.classList.add('fd-btn-pending');
+
+  button.textContent = '';
+  const spinner = document.createElement('span');
+  spinner.className = 'fd-spinner';
+  spinner.setAttribute('aria-hidden', 'true');
+  const labelSpan = document.createElement('span');
+  labelSpan.textContent = opts.pendingLabel || 'Working…';
+  button.appendChild(spinner);
+  button.appendChild(labelSpan);
+
+  if (opts.toastMessage) {
+    showToast(opts.toastMessage, opts.toastTone || 'ok', { persist: true });
+  }
+
+  function restoreButton() {
+    if (button.dataset) delete button.dataset.fdPending;
+    button.disabled = false;
+    if (origAriaBusy !== null && typeof button.setAttribute === 'function') {
+      button.setAttribute('aria-busy', origAriaBusy);
+    } else if (typeof button.removeAttribute === 'function') {
+      button.removeAttribute('aria-busy');
+    } else if (typeof button.setAttribute === 'function') {
+      button.setAttribute('aria-busy', 'false');
+    }
+    if (button.classList && typeof button.classList.remove === 'function') {
+      button.classList.remove('fd-btn-pending');
+    }
+    button.textContent = '';
+    if (savedChildNodes) {
+      savedChildNodes.forEach(function (node) { button.appendChild(node); });
+    } else if (savedChildren && savedChildren.length) {
+      savedChildren.forEach(function (child) { button.appendChild(child); });
+    } else {
+      button.textContent = origText;
+    }
+  }
+
+  return Promise.resolve()
+    .then(task)
+    .then(function (result) {
+      restoreButton();
+      return result;
+    }, function (err) {
+      restoreButton();
+      throw err;
+    });
+}
+
+function getModalFocusableElements(container) {
+  if (!container || typeof container.querySelectorAll !== 'function') return [];
+  const selector = 'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+  let nodes = [];
+  try {
+    nodes = Array.prototype.slice.call(container.querySelectorAll(selector));
+  } catch (_) {
+    nodes = [];
+  }
+  return nodes.filter(function (el) {
+    return el && !el.hidden && !el.disabled;
+  });
+}
+
+function openFlightdeckModal(options) {
+  const opts = options && typeof options === 'object' ? options : {};
+  const previousFocus = opts.triggerEl || (document && document.activeElement) || null;
+  const tone = opts.tone || 'primary';
+  let panelBorderClass = 'border-primary';
+  let confirmBtnClass = 'px-lg py-sm rounded bg-primary text-on-primary border border-primary font-label text-label-lg hover:bg-on-primary-container cursor-pointer inline-flex items-center gap-xs';
+  if (tone === 'error') {
+    panelBorderClass = 'border-error';
+    confirmBtnClass = 'px-lg py-sm rounded bg-error text-on-error border border-error font-label text-label-lg hover:opacity-90 cursor-pointer inline-flex items-center gap-xs';
+  } else if (tone === 'secondary') {
+    panelBorderClass = 'border-secondary';
+    confirmBtnClass = 'px-lg py-sm rounded bg-secondary-container text-on-secondary-container border border-secondary font-label text-label-lg hover:opacity-90 cursor-pointer inline-flex items-center gap-xs';
+  }
+
+  const existing = document.getElementById(opts.id || 'fd-shared-modal');
+  if (existing && existing.parentElement && typeof existing.parentElement.removeChild === 'function') {
+    existing.parentElement.removeChild(existing);
+  }
+
+  return new Promise(function (resolve) {
+    let settled = false;
+    const modalId = opts.id || 'fd-shared-modal';
+    const titleId = modalId + '-title';
+
+    const overlay = document.createElement('div');
+    overlay.id = modalId;
+    overlay.className = 'fixed inset-0 z-50 bg-surface/85 flex items-center justify-center p-lg fd-modal-backdrop';
+    overlay.setAttribute('role', 'dialog');
+    overlay.setAttribute('aria-modal', 'true');
+    overlay.setAttribute('aria-labelledby', titleId);
+
+    const panel = document.createElement('div');
+    panel.className = 'w-full max-w-md rounded-md bg-surface-container border-2 ' + panelBorderClass + ' p-xl flex flex-col gap-lg shadow-2xl fd-modal-panel';
+
+    const header = document.createElement('div');
+    header.className = 'flex items-center justify-between pb-sm border-b border-outline-variant gap-sm';
+
+    const titleEl = document.createElement('h2');
+    titleEl.id = titleId;
+    titleEl.className = 'font-headline text-headline-md text-on-surface';
+    titleEl.textContent = opts.title || 'Confirm Action';
+
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'text-on-surface-variant hover:text-primary cursor-pointer fd-modal-close';
+    closeBtn.setAttribute('aria-label', 'Close dialog');
+    const closeIcon = document.createElement('span');
+    closeIcon.className = 'material-symbols-outlined';
+    closeIcon.setAttribute('aria-hidden', 'true');
+    closeIcon.textContent = 'close';
+    closeBtn.appendChild(closeIcon);
+
+    header.appendChild(titleEl);
+    header.appendChild(closeBtn);
+    panel.appendChild(header);
+
+    const body = document.createElement('div');
+    body.className = 'flex flex-col gap-md fd-modal-body';
+    if (opts.message) {
+      const msgEl = document.createElement('p');
+      msgEl.className = 'font-body text-body-md text-on-surface-variant leading-relaxed';
+      msgEl.textContent = String(opts.message);
+      body.appendChild(msgEl);
+    }
+    if (opts.bodyNode) {
+      body.appendChild(opts.bodyNode);
+    }
+    panel.appendChild(body);
+
+    const footer = document.createElement('div');
+    footer.className = 'flex items-center justify-end gap-sm pt-sm border-t border-outline-variant';
+
+    let cancelBtn = null;
+    if (opts.cancelLabel !== null) {
+      cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className = 'px-md py-sm rounded bg-surface text-on-surface-variant border border-outline-variant font-label text-label-lg hover:border-outline cursor-pointer fd-modal-cancel';
+      cancelBtn.textContent = opts.cancelLabel || 'Cancel';
+      footer.appendChild(cancelBtn);
+    }
+
+    let confirmBtn = null;
+    if (!opts.hideConfirm) {
+      confirmBtn = document.createElement('button');
+      confirmBtn.type = 'button';
+      confirmBtn.className = confirmBtnClass + ' fd-modal-confirm';
+      confirmBtn.textContent = opts.confirmLabel || 'Confirm';
+      footer.appendChild(confirmBtn);
+    }
+
+    panel.appendChild(footer);
+    overlay.appendChild(panel);
+    document.body.appendChild(overlay);
+
+    function finish(value) {
+      if (settled) return;
+      settled = true;
+      if (typeof document.removeEventListener === 'function') {
+        document.removeEventListener('keydown', onKeyDown, true);
+      }
+      if (overlay.parentElement && typeof overlay.parentElement.removeChild === 'function') {
+        overlay.parentElement.removeChild(overlay);
+      } else {
+        overlay.hidden = true;
+      }
+      if (previousFocus && typeof previousFocus.focus === 'function') {
+        try { previousFocus.focus(); } catch (_) {}
+      }
+      resolve(value);
+    }
+
+    const ctx = {
+      overlay: overlay,
+      panel: panel,
+      body: body,
+      confirmBtn: confirmBtn,
+      cancelBtn: cancelBtn,
+      closeBtn: closeBtn,
+      close: finish
+    };
+
+    function handleCancel() {
+      finish(opts.cancelValue !== undefined ? opts.cancelValue : null);
+    }
+
+    function handleConfirm() {
+      if (typeof opts.onConfirm === 'function') {
+        const res = opts.onConfirm(ctx);
+        if (res === false) return;
+        if (res && typeof res.then === 'function') {
+          res.then(function (resolvedVal) {
+            if (resolvedVal !== false) finish(resolvedVal);
+          });
+          return;
+        }
+        finish(res);
+      } else {
+        finish(true);
+      }
+    }
+
+    function onKeyDown(e) {
+      if (settled) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        if (typeof e.stopPropagation === 'function') e.stopPropagation();
+        handleCancel();
+        return;
+      }
+      if (e.key === 'Tab') {
+        const focusables = getModalFocusableElements(panel);
+        if (!focusables.length) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const active = document.activeElement;
+        if (e.shiftKey) {
+          if (active === first || !panel.contains || (typeof panel.contains === 'function' && !panel.contains(active))) {
+            e.preventDefault();
+            last.focus();
+          }
+        } else if (active === last) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    }
+
+    closeBtn.addEventListener('click', handleCancel);
+    if (cancelBtn) cancelBtn.addEventListener('click', handleCancel);
+    if (confirmBtn) confirmBtn.addEventListener('click', handleConfirm);
+    if (opts.closeOnBackdrop !== false) {
+      overlay.addEventListener('click', function (e) {
+        if (e && e.target === overlay) handleCancel();
+      });
+    }
+    if (typeof document.addEventListener === 'function') {
+      document.addEventListener('keydown', onKeyDown, true);
+    }
+
+    if (typeof opts.onOpen === 'function') {
+      opts.onOpen(ctx);
+    }
+    const initialTarget = opts.initialFocus || confirmBtn || cancelBtn || closeBtn;
+    if (initialTarget && typeof initialTarget.focus === 'function') {
+      try { initialTarget.focus(); } catch (_) {}
+    }
+  });
+}
+
+function openConfirmModal(options) {
+  const opts = options && typeof options === 'object' ? options : {};
+  return openFlightdeckModal({
+    id: opts.id || 'fd-confirm-modal',
+    title: opts.title || 'Confirm Action',
+    message: opts.message || '',
+    confirmLabel: opts.confirmLabel || 'Confirm',
+    cancelLabel: opts.cancelLabel || 'Cancel',
+    cancelValue: false,
+    tone: opts.tone || 'primary',
+    triggerEl: opts.triggerEl || null,
+    onConfirm: function () { return true; }
+  }).then(function (res) {
+    return Boolean(res);
+  });
+}
+
+function openPromptModal(options) {
+  const opts = options && typeof options === 'object' ? options : {};
+  const wrap = document.createElement('div');
+  wrap.className = 'flex flex-col gap-xs';
+
+  if (opts.label) {
+    const lbl = document.createElement('label');
+    lbl.className = 'font-label text-label-sm text-on-surface-variant';
+    lbl.textContent = String(opts.label);
+    wrap.appendChild(lbl);
+  }
+
+  const inputEl = document.createElement(opts.multiline ? 'textarea' : 'input');
+  if (!opts.multiline) inputEl.type = 'text';
+  if (opts.multiline) inputEl.rows = opts.rows || 3;
+  inputEl.id = (opts.id || 'fd-prompt-modal') + '-input';
+  inputEl.className = 'w-full px-md py-sm rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface focus:border-primary focus:outline-none fd-modal-input';
+  if (opts.placeholder) inputEl.placeholder = String(opts.placeholder);
+  inputEl.value = opts.defaultValue != null ? String(opts.defaultValue) : '';
+  wrap.appendChild(inputEl);
+
+  const errorEl = document.createElement('span');
+  errorEl.className = 'font-mono text-mono-sm text-error fd-modal-error';
+  errorEl.hidden = true;
+  wrap.appendChild(errorEl);
+
+  return openFlightdeckModal({
+    id: opts.id || 'fd-prompt-modal',
+    title: opts.title || 'Enter Value',
+    message: opts.message || '',
+    bodyNode: wrap,
+    confirmLabel: opts.confirmLabel || 'Submit',
+    cancelLabel: opts.cancelLabel || 'Cancel',
+    cancelValue: null,
+    tone: opts.tone || 'primary',
+    triggerEl: opts.triggerEl || null,
+    initialFocus: inputEl,
+    onOpen: function (ctx) {
+      if (!opts.multiline) {
+        inputEl.addEventListener('keydown', function (e) {
+          if (e.key === 'Enter' && ctx.confirmBtn) {
+            e.preventDefault();
+            ctx.confirmBtn.click();
+          }
+        });
+      }
+      if (typeof inputEl.select === 'function' && inputEl.value) {
+        try { inputEl.select(); } catch (_) {}
+      }
+    },
+    onConfirm: function () {
+      const val = String(inputEl.value || '').trim();
+      if (opts.required && !val) {
+        errorEl.textContent = opts.requiredMessage || 'This field is required.';
+        errorEl.hidden = false;
+        if (typeof inputEl.focus === 'function') inputEl.focus();
+        return false;
+      }
+      return val;
+    }
+  });
 }
 
 function activeMatterId() {
