@@ -241,6 +241,24 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
         except ValueError:
             self._send_json(400, {"error": "invalid_revision", "revision": str(state.get("revision"))})
             return True
+        if (req_mid is not None and state.get("matter_id") != req_mid) or not db.is_quote_gate_cleared(state):
+            brake_state = (
+                {"matter_id": req_mid, "pricing_tier": "PARTNER_25", "gates": {"03-m1": "UNAPPROVED"}}
+                if (req_mid is not None and state.get("matter_id") != req_mid)
+                else state
+            )
+            self._send_json(
+                409,
+                db.quote_brake_error(
+                    brake_state,
+                    target_stage="02",
+                    detail=(
+                        "03-M1 Commercial Quote Gate must be APPROVED (or persisted pricing_tier PILOT_ZERO) "
+                        "before running Stage 02 generation."
+                    ),
+                ),
+            )
+            return True
         slug = mid
         entity = state.get("entity", "SpatialOps")
         nick = state.get("nickname") or mid

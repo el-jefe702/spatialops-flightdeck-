@@ -191,6 +191,7 @@ def test_stage02_generate_uses_cad_router_and_enforces_schema(
         return orig_render(archetype_id, entity, params, job_dir, header_comment)
 
     monkeypatch.setattr(cad_router, "render_sandboxed_scad", spy_render)
+    db.update_state({"matter_id": "MAT-20261225-010", "gates": {"03-m1": "APPROVED"}}, allow_quote_approval=True)
 
     handler = FakeHandler()
     routes_stage02.handle_post_stage02(
@@ -244,6 +245,7 @@ def test_stage02_revise_preserves_non_tree_geometry(
         nickname="Telemetry Enclosure",
         intake_summary="Rugged waterproof enclosure box with M3 mounts",
     )
+    db.update_state({"matter_id": "MAT-20261225-011", "gates": {"03-m1": "APPROVED"}}, allow_quote_approval=True)
 
     gen_handler = FakeHandler()
     routes_stage02.handle_post_stage02(

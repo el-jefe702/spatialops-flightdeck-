@@ -543,29 +543,48 @@ def test_post_state_allows_transition_after_03m1_approved_or_pilot_zero_gate(
     _init_temp_db(monkeypatch, tmp_path)
     mid = db.get_state()["matter_id"]
 
-    # Approving 03-m1 unlocks Stage 02 and subsequent stages
-    h_approve = _DummyHandler("/api/state")
+    # Inline self-approval in POST /api/state must be rejected
+    h_inline = _DummyHandler("/api/state")
     routes_stage01.handle_post_stage01(
-        h_approve,
+        h_inline,
         "/api/state",
         {"matter_id": mid, "selectedStage": "02", "gates": {"03-m1": "APPROVED"}},
     )
+    assert h_inline.status_code == 409
+    assert h_inline.json_body["error"] == "QUOTE_BRAKE_ENGAGED"
+
+    # Explicit POST /api/stage03m1/approve unlocks Stage 02 and subsequent stages
+    h_approve = _DummyHandler("/api/stage03m1/approve")
+    routes_stage01.handle_post_stage01(h_approve, "/api/stage03m1/approve", {"matter_id": mid})
     assert h_approve.status_code == 200
-    assert h_approve.json_body["selectedStage"] == "02"
+    assert h_approve.json_body["state"]["gates"]["03-m1"] == "APPROVED"
+
+    h_s02 = _DummyHandler("/api/state")
+    routes_stage01.handle_post_stage01(h_s02, "/api/state", {"matter_id": mid, "selectedStage": "02"})
+    assert h_s02.status_code == 200
+    assert h_s02.json_body["selectedStage"] == "02"
 
     h_next = _DummyHandler("/api/state")
     routes_stage01.handle_post_stage01(h_next, "/api/state", {"matter_id": mid, "selectedStage": "04"})
     assert h_next.status_code == 200
     assert h_next.json_body["selectedStage"] == "04"
 
-    # PILOT_ZERO gate sign-off on a new matter also unlocks execution stages
+    # Persisted PILOT_ZERO pricing_tier on a new matter also unlocks execution stages
     mid2 = "MAT-20261225-002"
     db.create_matter(mid2)
+    h_set_pz = _DummyHandler("/api/state")
+    routes_stage01.handle_post_stage01(
+        h_set_pz,
+        "/api/state",
+        {"matter_id": mid2, "pricing_tier": "PILOT_ZERO", "quote_usd": 0.0},
+    )
+    assert h_set_pz.status_code == 200
+
     h_pz = _DummyHandler("/api/state")
     routes_stage01.handle_post_stage01(
         h_pz,
         "/api/state",
-        {"matter_id": mid2, "selectedStage": "02", "gates": {"03-m1": "PILOT_ZERO"}},
+        {"matter_id": mid2, "selectedStage": "02"},
     )
     assert h_pz.status_code == 200
     assert h_pz.json_body["selectedStage"] == "02"

@@ -407,7 +407,13 @@ def test_stage02_svg_uses_per_avenue_branding(monkeypatch: pytest.MonkeyPatch, t
 
     # FieldIT -> it_whitelabel branding (no SpatialOps colors or marks)
     st_fit = db.update_state(
-        {"entity": "FieldIT", "nickname": "Rack Switch", "intake_summary": "Rack mount plate"}
+        {
+            "entity": "FieldIT",
+            "nickname": "Rack Switch",
+            "intake_summary": "Rack mount plate",
+            "gates": {"03-m1": "APPROVED"},
+        },
+        allow_quote_approval=True,
     )
     h = _DummyHandler("/api/stage02/generate")
     routes_stage02.handle_post_stage02(h, "/api/stage02/generate", {"matter_id": st_fit["matter_id"], "kind": "cad"})

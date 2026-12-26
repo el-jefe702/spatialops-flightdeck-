@@ -209,6 +209,7 @@ def test_write_target_symlink_escape_returns_400_without_overwriting_outside_fil
 ) -> None:
     data_dir = _init_temp_db(monkeypatch, tmp_path)
     mid = db.get_state()["matter_id"]
+    db.update_state({"matter_id": mid, "gates": {"03-m1": "APPROVED"}}, allow_quote_approval=True)
     mdir = Path(doc_helpers.matter_dir(mid))
 
     outside_target = tmp_path / "protected_outside.txt"
@@ -236,6 +237,7 @@ def test_normal_matter_id_and_revision_filenames_preserved(
 ) -> None:
     data_dir = _init_temp_db(monkeypatch, tmp_path)
     mid = "MAT-20261216-001"
+    db.update_state({"matter_id": mid, "gates": {"03-m1": "APPROVED"}}, allow_quote_approval=True)
     mdir = data_dir / mid
 
     monkeypatch.setattr(integrations, "sync_drive_catalog", lambda manifest, path: {"status": "ok"})

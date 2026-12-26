@@ -216,27 +216,40 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
 
         with STATE_LOCK:
             current = db.get_state(valid_mid)
+            if valid_mid is not None and current.get("matter_id") != valid_mid:
+                persisted_state: Dict[str, Any] = {
+                    "matter_id": valid_mid,
+                    "pricing_tier": "PARTNER_25",
+                    "gates": {"03-m1": "UNAPPROVED"},
+                }
+            else:
+                persisted_state = current
+
             raw_target_stage = sanitized_body.get("selectedStage")
             target_stage = str(raw_target_stage).strip() if raw_target_stage is not None else None
             incoming_gates = sanitized_body.get("gates") if isinstance(sanitized_body.get("gates"), dict) else {}
-            m1_verdict = str(
-                incoming_gates.get("03-m1", current.get("gates", {}).get("03-m1", "UNAPPROVED")) or "UNAPPROVED"
-            ).strip()
-            # Never trust caller-supplied pilot_zero/bypass flags; enforce 03-M1 / PILOT-ZERO gate on all post-quote stages.
-            if target_stage is not None and target_stage not in PRE_QUOTE_STAGES:
-                if m1_verdict not in ("APPROVED", "PILOT_ZERO"):
+
+            # Block inline 03-M1 approval through generic POST /api/state updates.
+            if "03-m1" in incoming_gates:
+                requested_m1 = str(incoming_gates.get("03-m1") or "").strip().upper()
+                if requested_m1 in ("APPROVED", "PILOT_ZERO"):
                     self._send_json(
                         409,
-                        {
-                            "error": "QUOTE_BRAKE_ENGAGED",
-                            "message": (
-                                "03-M1 Commercial Quote Gate must be APPROVED (or PILOT_ZERO signed off) "
-                                f"before transitioning to Stage {target_stage}."
+                        db.quote_brake_error(
+                            persisted_state,
+                            target_stage=target_stage or "02",
+                            detail=(
+                                "03-M1 Commercial Quote Gate cannot be approved inline via POST /api/state; "
+                                "use POST /api/stage03m1/approve."
                             ),
-                            "target_stage": target_stage,
-                            "current_03_m1": m1_verdict,
-                        },
+                        ),
                     )
+                    return True
+
+            # Never trust caller-supplied pilot_zero/bypass flags or inline gates; enforce from persisted SQLite state.
+            if target_stage is not None and target_stage not in PRE_QUOTE_STAGES:
+                if not db.is_quote_gate_cleared(persisted_state):
+                    self._send_json(409, db.quote_brake_error(persisted_state, target_stage=target_stage))
                     return True
             state = db.update_state(sanitized_body)
         self._send_json(200, state)
@@ -330,6 +343,66 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 }
             )
         self._send_json(200, {"score": score, "verdict": verdict, "state": state})
+        return True
+
+    if path == "/api/stage03m1/approve":
+        ok_mid, valid_mid = _validate_optional_matter_id(self, body)
+        if not ok_mid:
+            return True
+        with STATE_LOCK:
+            cur = db.get_state(valid_mid)
+            if valid_mid is not None and cur.get("matter_id") != valid_mid:
+                self._send_json(404, {"error": "matter_not_found", "matter_id": valid_mid})
+                return True
+            mid = cur["matter_id"]
+            tier = str(body.get("pricing_tier") or cur.get("pricing_tier") or "PARTNER_25").strip()
+            try:
+                full_val = (
+                    float(body["full_value_usd"])
+                    if body.get("full_value_usd") is not None
+                    else float(cur.get("full_value_usd") or 0.0)
+                )
+                floor_val = (
+                    float(body["overhead_floor_usd"])
+                    if body.get("overhead_floor_usd") is not None
+                    else float(cur.get("overhead_floor_usd") or 0.0)
+                )
+                quote_val = (
+                    float(body["quote_usd"])
+                    if body.get("quote_usd") is not None
+                    else float(cur.get("quote_usd") or 0.0)
+                )
+            except (TypeError, ValueError):
+                self._send_json(400, {"error": "invalid_pricing_value"})
+                return True
+            audit_event = str(body.get("event") or "").strip() or (
+                f"03-M1 Commercial Quote Gate APPROVED ({tier}, quote=${quote_val:,.2f}, "
+                f"full=${full_val:,.2f}, floor=${floor_val:,.2f})"
+            )
+            update_payload: Dict[str, Any] = {
+                "matter_id": mid,
+                "pricing_tier": tier,
+                "full_value_usd": full_val,
+                "overhead_floor_usd": floor_val,
+                "quote_usd": quote_val,
+                "gates": {"03-m1": "APPROVED"},
+                "event": audit_event,
+            }
+            if body.get("quote_breakdown") is not None:
+                update_payload["quote_breakdown"] = body["quote_breakdown"]
+            state = db.update_state(update_payload, allow_quote_approval=True)
+        self._send_json(
+            200,
+            {
+                "status": "APPROVED",
+                "matter_id": mid,
+                "pricing_tier": tier,
+                "full_value_usd": full_val,
+                "overhead_floor_usd": floor_val,
+                "quote_usd": quote_val,
+                "state": state,
+            },
+        )
         return True
 
     if path == "/api/stage03m1/estimate":

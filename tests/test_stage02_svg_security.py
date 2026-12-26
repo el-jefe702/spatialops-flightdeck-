@@ -80,7 +80,9 @@ def test_stage02_generate_escapes_nickname_in_svg_both_branches(
             "entity": entity,
             "nickname": poisoned_nick,
             "intake_summary": intake_summary,
-        }
+            "gates": {"03-m1": "APPROVED"},
+        },
+        allow_quote_approval=True,
     )
     mid = state["matter_id"]
 
@@ -283,7 +285,9 @@ def test_stage02_generated_svg_round_trips_through_save_and_raw_and_download(
             "entity": "SLCreations",
             "nickname": "Walnut Jewelry Tree",
             "intake_summary": "Laser-cut walnut jewelry tree",
-        }
+            "gates": {"03-m1": "APPROVED"},
+        },
+        allow_quote_approval=True,
     )
     mid = state["matter_id"]
 

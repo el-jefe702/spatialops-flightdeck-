@@ -614,3 +614,86 @@ def test_stage05_rsi_status_inline_retry_and_run_error() -> None:
     assert out["runReenabled"] is True
     assert "connection reset" in out["runToast"]
     assert out["runTone"] == "error"
+
+
+@pytest.mark.skipif(NODE_BIN is None, reason="node runtime not available")
+def test_stage03m1_approve_button_calls_dedicated_endpoint_before_advancing() -> None:
+    script = _DOM_HARNESS_PREFIX + """
+(async () => {
+  async function runCase(mode) {
+    const calls = [];
+    const fetchImpl = async (url, opts) => {
+      const body = opts && opts.body ? JSON.parse(opts.body) : null;
+      calls.push({ url, body });
+      if (url === '/api/stage03m1/approve') {
+        if (mode === 'fail_approve') {
+          return { ok: false, status: 500, text: async () => JSON.stringify({ error: 'approval_failed' }) };
+        }
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({
+            status: 'APPROVED',
+            state: {
+              matter_id: body.matter_id,
+              pricing_tier: body.pricing_tier,
+              full_value_usd: body.full_value_usd,
+              overhead_floor_usd: body.overhead_floor_usd,
+              quote_usd: body.quote_usd,
+              gates: { '03-m1': 'APPROVED' }
+            }
+          })
+        };
+      }
+      if (url === '/api/state') {
+        return { ok: true, status: 200, text: async () => JSON.stringify({ selectedStage: body.selectedStage }) };
+      }
+      return { ok: true, status: 200, text: async () => '{}' };
+    };
+
+    const { sandbox, doc, win, main } = createEnv('/stage_03_rev_invoicer_mode_1_mode_2/code.html', fetchImpl);
+    const btn = createElement('button');
+    btn.textContent = 'Approve Quote & Unlock 02';
+    main.appendChild(btn);
+    loadScript(sandbox, 'flightdeck-core.js');
+    sandbox.saveLocalOnly({ selectedStage: '03-m1', gates: { '03-m1': 'UNAPPROVED' } });
+    loadScript(sandbox, 'flightdeck-actions.js');
+
+    const startHref = win.location.href;
+    btn.click();
+    await new Promise(r => setTimeout(r, 320));
+    const toast = doc.getElementById('flightdeck-toast');
+    return {
+      calls,
+      navigatedTo: win.location.href,
+      stayedOnPage: win.location.href === startHref,
+      state: sandbox.loadState(),
+      btnDisabled: btn.disabled,
+      toastTone: toast ? toast.dataset.tone : '',
+      toastText: toast ? toast.textContent : ''
+    };
+  }
+
+  const okRes = await runCase('ok');
+  const failRes = await runCase('fail_approve');
+  process.stdout.write(JSON.stringify({ okRes, failRes }) + '\\n');
+})();
+"""
+    out = _run_node(script)
+    ok_res = out["okRes"]
+    assert [c["url"] for c in ok_res["calls"]] == ["/api/stage03m1/approve", "/api/state"]
+    assert "gates" not in ok_res["calls"][1]["body"]
+    assert ok_res["calls"][1]["body"]["selectedStage"] == "02"
+    assert ok_res["state"]["gates"]["03-m1"] == "APPROVED"
+    assert ok_res["state"]["selectedStage"] == "02"
+    assert "stage_02_build_doc_executor_02b" in ok_res["navigatedTo"]
+    assert ok_res["btnDisabled"] is False
+
+    fail_res = out["failRes"]
+    assert [c["url"] for c in fail_res["calls"]] == ["/api/stage03m1/approve"]
+    assert fail_res["stayedOnPage"] is True
+    assert fail_res["state"]["selectedStage"] == "03-m1"
+    assert fail_res["state"]["gates"]["03-m1"] == "UNAPPROVED"
+    assert fail_res["btnDisabled"] is False
+    assert fail_res["toastTone"] == "error"
+
