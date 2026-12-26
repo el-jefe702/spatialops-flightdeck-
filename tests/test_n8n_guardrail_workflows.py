@@ -41,8 +41,9 @@ def _run_code_node(js_code: str, items: List[Dict[str, Any]]) -> List[Dict[str, 
     harness = (
         "const inputItems = JSON.parse(process.argv[1]).map(j => ({ json: j }));\n"
         "const $input = { all: () => inputItems, first: () => inputItems[0] };\n"
-        "const fn = new Function('$input', " + json.dumps(js_code) + ");\n"
-        "const out = fn($input);\n"
+        "const $getWorkflowStaticData = () => ({});\n"
+        "const fn = new Function('$input', '$getWorkflowStaticData', " + json.dumps(js_code) + ");\n"
+        "const out = fn($input, $getWorkflowStaticData);\n"
         "process.stdout.write(JSON.stringify(out.map(x => x.json)));\n"
     )
     proc = subprocess.run(
@@ -258,7 +259,7 @@ def test_telegram_router_sends_snake_case_matter_id_for_lock_and_quote() -> None
     parse_js = _get_node(wf, "Parse Command")["parameters"]["jsCode"]
     [parsed] = _run_code_node(
         parse_js,
-        [{"message": {"chat": {"id": 123}, "from": {"id": 456, "username": "op"}, "text": "/quote MAT-20261225-099 1200"}}],
+        [{"message": {"chat": {"id": 7935209535}, "from": {"id": 7935209535, "username": "op"}, "text": "/quote MAT-20261225-099 1200"}}],
     )
     assert parsed["matter_id"] == "MAT-20261225-099"
     assert parsed["command"] == "/quote"
