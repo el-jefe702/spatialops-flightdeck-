@@ -567,7 +567,7 @@ a:hover .fd-arrow-icon {
   height: 100%;
   background: #0F172A;
   border-left: 1px solid #334155;
-  box-shadow: -12px 0 36px rgba(0, 0, 0, 0.75);
+  box-shadow: none;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -1656,7 +1656,7 @@ pre {
   border-color: rgba(208, 48, 240, 0.72);
   color: #C4FAFF;
   font-weight: 600;
-  box-shadow: 0 0 14px -4px rgba(208, 48, 240, 0.45);
+  box-shadow: none;
 }
 
 .fd-s03-tab.fd-s03-tab-locked:not(.fd-s03-tab-active) {
@@ -1711,7 +1711,7 @@ pre {
 }
 
 .fd-s03-quote-panel {
-  box-shadow: 0 0 28px -10px rgba(208, 48, 240, 0.32), 0 1px 0 0 rgba(255, 255, 255, 0.05) inset;
+  box-shadow: none;
 }
 
 .fd-s03-primary-btn:disabled {

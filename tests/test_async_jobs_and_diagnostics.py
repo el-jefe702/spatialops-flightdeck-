@@ -220,7 +220,10 @@ def test_stage02_async_202_and_sync_200(monkeypatch: pytest.MonkeyPatch, tmp_pat
     ollama_helpers.trip_ollama_circuit_breaker(RuntimeError("offline"))
 
     # Async mode -> HTTP 202
-    db.update_state({"matter_id": "MAT-20261225-010", "entity": "SpatialOps", "gates": {"03-m1": "APPROVED"}})
+    db.update_state(
+        {"matter_id": "MAT-20261225-010", "entity": "SpatialOps", "gates": {"03-m1": "APPROVED"}},
+        allow_quote_approval=True,
+    )
     body_async = {"matter_id": "MAT-20261225-010", "async": True, "entity": "SpatialOps", "cad_archetype": "enclosure_box"}
     h_async = _FakeHandler("/api/stage02/generate", body_async)
     routes_stage02.handle_post_stage02(h_async, "/api/stage02/generate", body_async)
@@ -236,7 +239,10 @@ def test_stage02_async_202_and_sync_200(monkeypatch: pytest.MonkeyPatch, tmp_pat
     )
 
     # Sync mode (async omitted) -> HTTP 200
-    db.update_state({"matter_id": "MAT-20261225-011", "entity": "SpatialOps", "gates": {"03-m1": "APPROVED"}})
+    db.update_state(
+        {"matter_id": "MAT-20261225-011", "entity": "SpatialOps", "gates": {"03-m1": "APPROVED"}},
+        allow_quote_approval=True,
+    )
     body_sync = {"matter_id": "MAT-20261225-011", "entity": "SpatialOps", "cad_archetype": "enclosure_box"}
     h_sync = _FakeHandler("/api/stage02/generate", body_sync)
     routes_stage02.handle_post_stage02(h_sync, "/api/stage02/generate", body_sync)
@@ -255,7 +261,8 @@ def test_stage04_async_202_and_retry_from_failed_step(
             "entity": "SpatialOps",
             "isolated": False,
             "gates": {"03-m1": "APPROVED", "02c": "PASS"},
-        }
+        },
+        allow_quote_approval=True,
     )
     calls = {"drive": 0, "qdrant": 0}
     should_fail = {"drive": True}
