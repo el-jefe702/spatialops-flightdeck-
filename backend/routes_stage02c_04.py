@@ -115,6 +115,10 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         except ValueError as exc:
             self._send_json(422, {"status": "ERROR", "error": "invalid_brand", "detail": str(exc)})
             return True
+        display_nick = branding.scrub_parent_brands(nick) if white_label else nick
+        clean_brief = strip_forbidden_markers(brief)
+        if white_label:
+            clean_brief = branding.scrub_parent_brands(clean_brief)
         classification = "CLIENT-ISOLATED" if state.get("isolated") else "INTERNAL"
         full_val = float(state.get("full_value_usd") or state.get("quote_usd") or 220.0)
         quote_val = float(state["quote_usd"]) if state.get("quote_usd") is not None else full_val
@@ -140,6 +144,8 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         if spec_cand and os.path.isfile(spec_cand):
             with open(spec_cand, "r", encoding="utf-8", errors="replace") as sf:
                 spec_text = strip_forbidden_markers(sf.read()).strip()
+                if white_label:
+                    spec_text = branding.scrub_parent_brands(spec_text).strip()
 
         bom_lines = ""
         try:
@@ -149,6 +155,8 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         if bom_cand and os.path.isfile(bom_cand):
             with open(bom_cand, "r", encoding="utf-8", errors="replace") as bf:
                 bom_lines = strip_forbidden_markers(bf.read()).strip()
+                if white_label:
+                    bom_lines = branding.scrub_parent_brands(bom_lines).strip()
 
         # Check for latest schematic SVG (exact rev first, else newest)
         svg_rel_typst = ""
@@ -171,11 +179,13 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         )
 
         qa_block = '#section_bar("01", "Project Scope & Locked Discovery Specifications")\n'
-        if brief:
-            qa_block += f'#callout_box("SCOPE BRIEF", {typst_str(strip_forbidden_markers(brief))})\n#v(4pt)\n'
+        if clean_brief:
+            qa_block += f'#callout_box("SCOPE BRIEF", {typst_str(clean_brief)})\n#v(4pt)\n'
         if questions:
             q_rows = ",\n    ".join(
-                f"({typst_str(q.get('id', 'SPEC'))}, {typst_str(strip_forbidden_markers(q.get('question', '')))}, {typst_str(strip_forbidden_markers(q.get('answer', '')))},)"
+                f"({typst_str(q.get('id', 'SPEC'))}, "
+                f"{typst_str(branding.scrub_parent_brands(strip_forbidden_markers(q.get('question', ''))) if white_label else strip_forbidden_markers(q.get('question', '')))}, "
+                f"{typst_str(branding.scrub_parent_brands(strip_forbidden_markers(q.get('answer', ''))) if white_label else strip_forbidden_markers(q.get('answer', '')))},)"
                 for q in questions
             )
             qa_block += (
@@ -185,8 +195,8 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 f"  rows: (\n    {q_rows},\n  ),\n"
                 ")\n"
             )
-        elif not brief:
-            qa_block += f"{typst_escape(nick or mid)}\n"
+        elif not clean_brief:
+            qa_block += f"{typst_escape(display_nick or mid)}\n"
 
         spec_block = ""
         if spec_text:
@@ -257,7 +267,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             f'#show: brand_page_setup.with(doc_code: {typst_str(f"{mid} DELIVERABLE")}, classification: {typst_str(classification)}, rev: {typst_str(rev)})\n\n'
             f'#doc_masthead(\n'
             f'  "STAGE 02C · DELIVERABLE PACKAGE",\n'
-            f'  {typst_str(nick or mid)},\n'
+            f'  {typst_str(display_nick or mid)},\n'
             f'  subtitle: {typst_str(f"Matter {mid}")},\n'
             f'  matter_id: {typst_str(mid)},\n'
             f'  rev: {typst_str(rev)},\n'
@@ -395,6 +405,9 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         except ValueError as exc:
             self._send_json(422, {"status": "ERROR", "error": "invalid_brand", "detail": str(exc)})
             return True
+        if white_label:
+            summary = branding.scrub_parent_brands(summary)
+        display_nick = branding.scrub_parent_brands(nick) if white_label else nick
         classification = "CLIENT-ISOLATED" if state.get("isolated") else "INTERNAL"
         tier = str(body.get("pricing_tier") or state.get("pricing_tier", "PARTNER_25"))
         amount = float(body["quote_usd"]) if body.get("quote_usd") is not None else float(state.get("quote_usd", 165.0))
@@ -412,7 +425,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
 
         issuer = brand["issuer_line"]
         display_name = brand["display_name"]
-        project_line = f"{nick} ({mid})" if nick else mid
+        project_line = f"{display_nick} ({mid})" if display_nick else mid
         ts_override = body.get("creation_timestamp")
         if ts_override is None or (isinstance(ts_override, str) and not ts_override.strip()):
             ts_override = body.get("build_timestamp")
@@ -430,7 +443,10 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         bom_table_markup = ""
         if bom_cand and os.path.isfile(bom_cand):
             with open(bom_cand, "r", encoding="utf-8", errors="replace") as bf:
-                bom_table_markup = csv_bom_to_typst_table(strip_forbidden_markers(bf.read()))
+                bom_raw = strip_forbidden_markers(bf.read())
+                if white_label:
+                    bom_raw = branding.scrub_parent_brands(bom_raw)
+                bom_table_markup = csv_bom_to_typst_table(bom_raw)
         if not bom_table_markup:
             inv_rows = [
                 f'({typst_str(f"Project Execution — {project_line}")}, "Services", "1 lot", "${full_val:,.2f}", "${full_val:,.2f}",)',
@@ -493,20 +509,25 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             return
 
         credit_line = f"Courtesy / Tier Credit ({tier}): -${credit_val:,.2f}\n" if credit_val > 0 else f"Tier: {tier}\n"
+        draft_subject = f"[{display_name}] Invoice {inv_name} — {project_line}"
+        draft_body = (
+            f"Hello,\n\n"
+            f"Attached is invoice {inv_name}.pdf for {project_line} ({rev}).\n\n"
+            f"Full Custom Value: ${full_val:,.2f}\n"
+            f"{credit_line}"
+            f"Net Amount Due: ${amount:,.2f}\n\n"
+            f"Thank you,\n{issuer}"
+        )
+        if white_label:
+            draft_subject = branding.scrub_parent_brands(draft_subject)
+            draft_body = branding.scrub_parent_brands(draft_body)
         draft_payload = {
             "mode": "PLAIN_TEXT",
             "auto_send": False,
             "messages_send_disabled": True,
             "brand": brand["entity"],
-            "subject": f"[{display_name}] Invoice {inv_name} — {project_line}",
-            "body": (
-                f"Hello,\n\n"
-                f"Attached is invoice {inv_name}.pdf for {project_line} ({rev}).\n\n"
-                f"Full Custom Value: ${full_val:,.2f}\n"
-                f"{credit_line}"
-                f"Net Amount Due: ${amount:,.2f}\n\n"
-                f"Thank you,\n{issuer}"
-            ),
+            "subject": draft_subject,
+            "body": draft_body,
             "attachment": f"{inv_name}.pdf",
             "attachment_bytes": pdf_bytes,
             "staged_at": staged_at_now,
@@ -527,14 +548,17 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             )
 
         gmail_result = integrations.create_gmail_draft(draft_payload, pdf_path)
+        pdf_name = f"{inv_name}.pdf"
+        pdf_url = f"/api/stage02/file?matter_id={urllib.parse.quote(mid)}&name={urllib.parse.quote(pdf_name)}"
 
         self._send_json(
             200,
             {
                 "status": "DRAFT_STAGED",
                 "brand": brand["entity"],
-                "invoice_pdf": f"{inv_name}.pdf",
+                "invoice_pdf": pdf_name,
                 "pdf_bytes": pdf_bytes,
+                "pdf_url": pdf_url,
                 "draft": draft_payload,
                 "gmail": gmail_result,
                 "state": state,
@@ -596,21 +620,47 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 sha = hashlib.sha256(af.read()).hexdigest()[:16]
             artifacts.append({"file": fname, "sha256_prefix": sha, "bytes": os.path.getsize(fpath)})
 
-        # Hard Qdrant 768-D [CLIENT-ISOLATED] firewall
-        qdrant_firewall = "BLOCKED" if isolated else "ALLOWED"
-        qdrant_indexed = 0 if isolated else len(artifacts)
+        # Hard Qdrant 768-D fail-closed isolation firewall
+        raw_entity = str(state.get("entity", "SpatialOps"))
+        resolved_entity_key: Optional[str] = None
+        entity_resolve_err: Optional[str] = None
+        try:
+            resolved_entity_key = branding.resolve_entity_key(raw_entity)
+        except ValueError as exc:
+            entity_resolve_err = str(exc)
+
+        raw_indexing = (
+            body.get("qdrant_768d_indexing")
+            if isinstance(body, dict) and "qdrant_768d_indexing" in body and body.get("qdrant_768d_indexing") is not None
+            else state.get("qdrant_768d_indexing")
+        )
+        if raw_indexing is False or (isinstance(raw_indexing, str) and raw_indexing.strip().lower() == "false"):
+            qdrant_768d_indexing = False
+        elif raw_indexing is True or (isinstance(raw_indexing, str) and raw_indexing.strip().lower() == "true"):
+            qdrant_768d_indexing = True
+        else:
+            qdrant_768d_indexing = not isolated
 
         manifest = {
             "matter_id": mid,
             "revision": rev,
+            "entity": resolved_entity_key if resolved_entity_key is not None else raw_entity,
+            "isolated": isolated,
+            "qdrant_768d_indexing": qdrant_768d_indexing,
             "drive_path": drive_path,
             "classification": "CLIENT-ISOLATED" if isolated else "INTERNAL",
             "qdrant_collection": "drive_knowledge_768d",
-            "qdrant_firewall": qdrant_firewall,
-            "qdrant_chunks_indexed": qdrant_indexed,
+            "qdrant_firewall": "ALLOWED",
+            "qdrant_chunks_indexed": 0,
             "artifacts": artifacts,
             "committed_at": db.utc_now(),
         }
+        qdrant_block_mode = integrations._shared_qdrant_block_reason(manifest, state)
+        qdrant_blocked = qdrant_block_mode is not None or entity_resolve_err is not None
+        qdrant_firewall = "BLOCKED" if qdrant_blocked else "ALLOWED"
+        qdrant_indexed = 0 if qdrant_blocked else len(artifacts)
+        manifest["qdrant_firewall"] = qdrant_firewall
+        manifest["qdrant_chunks_indexed"] = qdrant_indexed
         try:
             manifest_path = safe_join(db.DATA_DIR, f"{mid}_catalog_manifest.json")
         except ValueError:
@@ -629,9 +679,9 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             )
 
         # Two-tier Qdrant routing (private vault + sanitized entity KB + optional shared mirror)
-        # Hard isolation: when isolated=True, short-circuit completely with zero Gemini calls or shared Qdrant upserts.
+        # Hard isolation: when Qdrant guard blocks, short-circuit completely with zero Gemini calls or shared Qdrant upserts.
         two_tier_docs: List[Dict[str, str]] = []
-        if not isolated:
+        if not qdrant_blocked:
             if state.get("intake_summary"):
                 two_tier_docs.append({"id": f"{slug}_intake", "text": str(state["intake_summary"])})
             try:
@@ -644,35 +694,41 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 if spec_txt:
                     two_tier_docs.append({"id": f"{slug}_spec_{rev}", "text": spec_txt})
 
-        resolved_two_tier_entity: Optional[str] = None
-        two_tier_entity_err: Optional[str] = None
-        if not isolated and two_tier_docs:
-            try:
-                resolved_two_tier_entity = branding.resolve_entity_key(str(state.get("entity", "SpatialOps")))
-            except ValueError as exc:
-                two_tier_entity_err = str(exc)
+        client_name = str(
+            (body.get("client_name") if isinstance(body, dict) else None)
+            or state.get("client_name")
+            or ""
+        ).strip()
+        body_denylist = body.get("client_denylist") if isinstance(body, dict) and isinstance(body.get("client_denylist"), list) else []
+        state_denylist = state.get("client_denylist") if isinstance(state.get("client_denylist"), list) else []
+        client_denylist = list(
+            dict.fromkeys(
+                str(term).strip()
+                for term in (*state_denylist, *body_denylist)
+                if str(term).strip()
+            )
+        )
 
         with ThreadPoolExecutor(max_workers=3) as pool:
             fut_drive = pool.submit(integrations.sync_drive_catalog, manifest, manifest_path)
-            fut_qdrant = pool.submit(integrations.push_qdrant_768d, manifest)
+            fut_qdrant = pool.submit(integrations.push_qdrant_768d, manifest, state)
             fut_two_tier = None
-            if not isolated and two_tier_docs and resolved_two_tier_entity is not None:
+            if not qdrant_blocked and two_tier_docs and resolved_entity_key is not None:
                 two_tier_manifest = {
                     **manifest,
                     "matter_slug": slug,
-                    "isolated": False,
-                    "entity": resolved_two_tier_entity,
-                    "qdrant_firewall": "ALLOWED",
+                    "isolated": isolated,
+                    "entity": resolved_entity_key,
+                    "qdrant_firewall": qdrant_firewall,
+                    "qdrant_768d_indexing": qdrant_768d_indexing,
+                    "client_name": client_name,
+                    "client_denylist": client_denylist,
                 }
-                if state.get("client_name"):
-                    two_tier_manifest["client_name"] = state["client_name"]
-                if state.get("client_denylist"):
-                    two_tier_manifest["client_denylist"] = state["client_denylist"]
                 fut_two_tier = pool.submit(integrations.push_two_tier, two_tier_manifest, two_tier_docs, state)
 
             drive_result = fut_drive.result()
             qdrant_result = fut_qdrant.result()
-            if isolated:
+            if qdrant_block_mode == "blocked_client_isolated":
                 two_tier_res = {
                     "mode": "blocked_client_isolated",
                     "status": "BLOCKED",
@@ -687,11 +743,11 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
                     "pending_shared_chunks": 0,
                     "embed_sources": [],
                 }
-            elif two_tier_entity_err is not None:
+            elif entity_resolve_err is not None or qdrant_block_mode == "blocked_unknown_entity":
                 two_tier_res = {
                     "mode": "blocked_unknown_entity",
                     "status": "BLOCKED",
-                    "reason": f"Fail-closed entity resolution rejected matter entity: {two_tier_entity_err}",
+                    "reason": f"Fail-closed entity resolution rejected matter entity: {entity_resolve_err or raw_entity}",
                     "vault_collection": None,
                     "kb_collection": None,
                     "shared_collection": None,
