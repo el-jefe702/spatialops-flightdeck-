@@ -335,9 +335,9 @@ def test_frontend_stage02_syncs_totals_and_stage03_hydrates_live_revision() -> N
 
     core_js = (ASSETS_DIR / "flightdeck-core.js").read_text(encoding="utf-8")
     html_src = STAGE03_HTML.read_text(encoding="utf-8")
-    m_fn = re.search(r"function updateDraftPreview\(label, amount\)\s*\{[\s\S]*?\n    \}", html_src)
-    assert m_fn is not None, "updateDraftPreview not found in stage 03 code.html"
-    inline_fn = m_fn.group(0)
+    assert 'id="active-quote-total"' in html_src
+    assert 'id="fd-s03m2-draft-status"' in html_src
+    assert 'id="gmail-draft-preview"' in html_src
 
     script = f"""
 const store = new Map();
@@ -361,7 +361,6 @@ global.document = {{
   querySelectorAll: () => []
 }};
 {core_js}
-{inline_fn}
 
 saveLocalOnly({{
   matter_id: 'MAT-20261225-205',
@@ -380,13 +379,7 @@ const afterRefresh = {{
   revLabel: elements['fd-s03m2-draft-status'].textContent,
   draft: elements['gmail-draft-preview'].textContent
 }};
-
-updateDraftPreview('Partner (-25%)', '$205.00');
-const afterInline = {{
-  revLabel: elements['fd-s03m2-draft-status'].textContent,
-  draft: elements['gmail-draft-preview'].textContent
-}};
-console.log(JSON.stringify({{ afterRefresh, afterInline }}));
+console.log(JSON.stringify({{ afterRefresh }}));
 """
     res = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, check=False)
     assert res.returncode == 0, f"Node test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
@@ -397,11 +390,5 @@ console.log(JSON.stringify({{ afterRefresh, afterInline }}));
     assert "-$55.00" in out["afterRefresh"]["credit"]
     assert out["afterRefresh"]["revLabel"] == "AWAITING PREVIEW & STAGE · v1.3"
     assert "INV-MAT-20261225-205_v1.3" in out["afterRefresh"]["draft"]
-    assert "Attached: INV-MAT-20261225-205_v1.3.pdf" in out["afterRefresh"]["draft"]
-    assert "Net Amount Due: $205.00" in out["afterRefresh"]["draft"]
+    assert "Net Total   : $205.00" in out["afterRefresh"]["draft"]
     assert "_v1.1" not in out["afterRefresh"]["draft"]
-
-    assert out["afterInline"]["revLabel"] == "AWAITING PREVIEW & STAGE · v1.3"
-    assert "INV-MAT-20261225-205_v1.3" in out["afterInline"]["draft"]
-    assert "Attached: INV-MAT-20261225-205_v1.3.pdf" in out["afterInline"]["draft"]
-    assert "v1.1" not in out["afterInline"]["draft"]

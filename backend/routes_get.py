@@ -240,6 +240,36 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         self._send_json(200, state, send_body=send_body)
         return
 
+    if path == "/api/stage03m1/quote":
+        with STATE_LOCK:
+            state = db.get_state(matter_id)
+        self._send_json(
+            200,
+            {
+                "matter_id": state["matter_id"],
+                "entity": state["entity"],
+                "pricing_tier": state["pricing_tier"],
+                "overhead_floor_usd": state["overhead_floor_usd"],
+                "line_items": state.get("quote_line_items") or [],
+                "commercial": {
+                    "tax_rate_pct": state.get("tax_rate_pct", 0.0),
+                    "tax_exempt": state.get("tax_exempt", False),
+                    "deposit_type": state.get("deposit_type", "percent"),
+                    "deposit_value": state.get("deposit_value", 0.0),
+                    "payment_terms": state.get("payment_terms", "Net 15"),
+                    "issue_date": state.get("issue_date", ""),
+                    "due_date": state.get("due_date", ""),
+                    "client_name": state.get("client_name", ""),
+                    "client_company": state.get("client_company", ""),
+                    "client_email": state.get("client_email", ""),
+                    "client_address": state.get("client_address", ""),
+                },
+                "totals": state.get("quote_totals") or {},
+            },
+            send_body=send_body,
+        )
+        return
+
     if path == "/api/rsi/status":
         if not db.require_admin(self, send_body=send_body):
             return

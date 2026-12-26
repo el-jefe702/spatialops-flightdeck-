@@ -542,6 +542,9 @@ function wireStageFooters() {
       showToast('03-M1 Commercial Quote Gate held · Stage 02 remains locked', 'hold');
     });
     bindButtonByText('Approve Quote & Unlock 02', function () {
+      if (typeof window.__fdFlushStage03Quote === 'function') {
+        window.__fdFlushStage03Quote();
+      }
       const p = resolveMatterPricing(loadState());
       saveState({
         selectedStage: '02',
@@ -555,6 +558,9 @@ function wireStageFooters() {
     });
     bindButtonByText('Preview & Stage Invoice', function (e) {
       const triggerBtn = e && e.currentTarget ? e.currentTarget : null;
+      if (typeof window.__fdFlushStage03Quote === 'function') {
+        window.__fdFlushStage03Quote();
+      }
       const p = resolveMatterPricing(loadState());
       const brandSel = s03BrandCtrl.getSelection();
       withPendingButton(triggerBtn, {
@@ -568,6 +574,7 @@ function wireStageFooters() {
             matter_id: activeMatterId(),
             pricing_tier: p.tier,
             full_value_usd: p.full,
+            overhead_floor_usd: p.floor,
             quote_usd: p.due,
             brand_override: brandSel.brand_override,
             white_label: brandSel.white_label
