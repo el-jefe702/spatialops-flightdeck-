@@ -1,41 +1,98 @@
-/* Interactive controller for White-Label Branding Onboarding Studio (/branding.html) */
+/* Interactive 5-step wizard controller for White-Label Branding Onboarding Studio (/branding.html) */
 (function () {
   'use strict';
 
   const FB = window.FlightDeckBranding;
   if (!FB) return;
 
-  const state = {
-    slug: 'apex-field',
-    identity: {
-      brand_name: 'Apex Field Systems',
-      workspace_title: 'OPERATIONS COMMAND',
-      tagline: 'Deterministic Field Engineering · Isolated Partner Dispatch',
-      domain: 'ops.apexfield.example',
-      footer_label: 'Apex Field Systems · Private White-Label Workspace',
-      support_label: 'noc@apexfield.example'
-    },
-    theme: {
-      preset_id: 'arctic-telemetry',
-      canvas: '#0B0D14',
-      surface: '#111827',
-      primary: '#38BDF8',
-      secondary: '#818CF8',
-      font_display: 'Space Grotesk',
-      font_body: 'Inter',
-      font_mono: 'JetBrains Mono'
-    },
-    visuals: {
-      emblem_style: 'compass-grid',
-      backdrop_style: 'coordinate-grid'
-    },
-    latestKit: null,
-    presets: [],
-    emblemStyles: ['compass-grid', 'hex-frame', 'precision-monogram', 'orbital-aperture', 'isometric-cube'],
-    backdropStyles: ['coordinate-grid', 'blueprint-datum', 'circuit-matrix']
-  };
+  const MAX_SVG_BYTES = 512 * 1024;
+  const MAX_RASTER_BYTES = 2 * 1024 * 1024;
+  const SLUG_RE = /^[a-z0-9][a-z0-9-]{1,47}$/;
+  const HEX_RE = /^#[0-9A-Fa-f]{6}$/;
+  const DOMAIN_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/;
 
+  const STEP_TITLES = [
+    '',
+    'Step 1 of 5 — Business Profile',
+    'Step 2 of 5 — Brand Kit & Logos',
+    'Step 3 of 5 — Theme & Typography',
+    'Step 4 of 5 — Website & Document Schemas',
+    'Step 5 of 5 — Review & Publish'
+  ];
+
+  const DEFAULT_DOCUMENT_SCHEMAS = [
+    { id: 'discovery_brief', label: 'Discovery Brief', category: 'Intake' },
+    { id: 'quote_sow', label: 'Quote & Statement of Work', category: 'Commercial' },
+    { id: 'field_runsheet', label: 'Field Runsheet', category: 'Operations' },
+    { id: 'handoff_signoff', label: 'Handoff & Sign-Off', category: 'Closeout' },
+    { id: 'qa_audit_certificate', label: 'QA Audit Certificate', category: 'Quality' },
+    { id: 'letterhead', label: 'Branded Letterhead', category: 'Identity' },
+    { id: 'whitelabel_brand_kit', label: 'White-Label Brand Kit Spec', category: 'Identity' },
+    { id: 'print_pack_brochure', label: 'Print Pack — Brochure', category: 'Print Pack' },
+    { id: 'print_pack_datasheet', label: 'Print Pack — Datasheet', category: 'Print Pack' },
+    { id: 'print_pack_cards', label: 'Print Pack — Business Cards', category: 'Print Pack' },
+    { id: 'print_pack_workbook', label: 'Print Pack — Field Workbook', category: 'Print Pack' }
+  ];
+
+  const DEFAULT_SELECTED_SCHEMAS = ['discovery_brief', 'quote_sow', 'field_runsheet', 'handoff_signoff'];
+
+  function makeDefaultState() {
+    return {
+      currentStep: 1,
+      slug: 'apex-field',
+      identity: {
+        brand_name: 'Apex Field Systems',
+        workspace_title: 'OPERATIONS COMMAND',
+        tagline: 'Deterministic Field Engineering · Isolated Partner Dispatch',
+        domain: 'ops.apexfield.example',
+        footer_label: 'Apex Field Systems · Private White-Label Workspace',
+        support_label: 'noc@apexfield.example',
+        legal_entity: '',
+        street_address: '',
+        phone: '',
+        industry: '',
+        core_services: '',
+        brand_tone: 'Technical & Precise'
+      },
+      theme: {
+        preset_id: 'arctic-telemetry',
+        canvas: '#0B0D14',
+        surface: '#111827',
+        primary: '#38BDF8',
+        secondary: '#818CF8',
+        font_display: 'Space Grotesk',
+        font_body: 'Inter',
+        font_mono: 'JetBrains Mono'
+      },
+      visuals: {
+        emblem_style: 'compass-grid',
+        backdrop_style: 'coordinate-grid',
+        custom_assets: {}
+      },
+      website: {
+        enabled: false,
+        site_title: '',
+        base_url: '',
+        description: '',
+        contact_email: ''
+      },
+      document_schemas: DEFAULT_SELECTED_SCHEMAS.slice(),
+      latestKit: null,
+      presets: [],
+      fonts: {
+        display: ['Space Grotesk', 'Inter', 'Barlow', 'Lora'],
+        body: ['Inter', 'Barlow', 'Lora'],
+        mono: ['JetBrains Mono', 'IBM Plex Mono', 'Fira Code', 'Source Code Pro']
+      },
+      availableSchemas: DEFAULT_DOCUMENT_SCHEMAS.slice(),
+      emblemStyles: ['compass-grid', 'hex-frame', 'precision-monogram', 'orbital-aperture', 'isometric-cube'],
+      backdropStyles: ['coordinate-grid', 'blueprint-datum', 'circuit-matrix']
+    };
+  }
+
+  const state = makeDefaultState();
   let previewTimer = null;
+  let draftSaveTimer = null;
 
   function $(id) {
     return document.getElementById(id);
@@ -73,20 +130,21 @@
     if (banner) banner.hidden = true;
   }
 
-  function wireTabs() {
-    const tabs = Array.from(document.querySelectorAll('.fd-brand-tab[data-tab]'));
-    tabs.forEach(function (tab) {
-      tab.addEventListener('click', function () {
-        const target = tab.dataset.tab;
-        tabs.forEach(function (t) {
-          const active = t.dataset.tab === target;
-          t.classList.toggle('is-active', active);
-          t.setAttribute('aria-selected', String(active));
-          const panel = $('panel-' + t.dataset.tab);
-          if (panel) panel.hidden = !active;
-        });
-      });
-    });
+  function showStepError(msg) {
+    const box = $('wizard-step-error');
+    if (box) {
+      box.hidden = false;
+      box.textContent = msg;
+    }
+    showStatus(msg, true);
+  }
+
+  function clearStepError() {
+    const box = $('wizard-step-error');
+    if (box) {
+      box.hidden = true;
+      box.textContent = '';
+    }
   }
 
   function readFormIntoState() {
@@ -97,12 +155,132 @@
     state.identity.tagline = ($('input-tagline').value || '').trim();
     state.identity.footer_label = ($('input-footer-label').value || '').trim();
     state.identity.support_label = ($('input-support-label').value || '').trim();
+    state.identity.legal_entity = ($('input-legal-entity').value || '').trim();
+    state.identity.street_address = ($('input-street-address').value || '').trim();
+    state.identity.phone = ($('input-phone').value || '').trim();
+    state.identity.industry = ($('input-industry').value || '').trim();
+    state.identity.core_services = ($('input-core-services').value || '').trim();
+    state.identity.brand_tone = ($('input-brand-tone').value || '').trim();
+
     state.theme.primary = ($('hex-primary').value || '#38BDF8').trim().toUpperCase();
     state.theme.secondary = ($('hex-secondary').value || '#818CF8').trim().toUpperCase();
     state.theme.canvas = ($('hex-canvas').value || '#0B0D14').trim().toUpperCase();
     state.theme.surface = ($('hex-surface').value || '#111827').trim().toUpperCase();
     state.theme.font_display = $('select-font-display').value || 'Space Grotesk';
     state.theme.font_body = $('select-font-body').value || 'Inter';
+    state.theme.font_mono = $('select-font-mono').value || 'JetBrains Mono';
+
+    const zolaToggle = $('toggle-zola-website');
+    state.website.enabled = Boolean(zolaToggle && zolaToggle.checked);
+    state.website.site_title = ($('input-site-title').value || '').trim();
+    state.website.base_url = ($('input-site-base-url').value || '').trim();
+    state.website.description = ($('input-site-description').value || '').trim();
+    state.website.contact_email = ($('input-site-contact-email').value || '').trim();
+
+    const schemaChecks = Array.from(document.querySelectorAll('input[data-schema-id]'));
+    if (schemaChecks.length > 0) {
+      state.document_schemas = schemaChecks
+        .filter(function (cb) { return cb.checked; })
+        .map(function (cb) { return cb.dataset.schemaId; });
+    }
+  }
+
+  function syncColorInputs(key, hex) {
+    const clean = HEX_RE.test(hex || '') ? hex.toUpperCase() : '#38BDF8';
+    const picker = $('color-' + key);
+    const text = $('hex-' + key);
+    if (picker) picker.value = clean;
+    if (text) text.value = clean;
+  }
+
+  function populateFontSelect(selectId, fontList, selectedVal) {
+    const sel = $(selectId);
+    if (!sel || !Array.isArray(fontList) || fontList.length === 0) return;
+    sel.textContent = '';
+    fontList.forEach(function (fontName) {
+      const opt = document.createElement('option');
+      opt.value = fontName;
+      opt.textContent = fontName;
+      if (fontName === selectedVal) opt.selected = true;
+      sel.appendChild(opt);
+    });
+    if (selectedVal && fontList.indexOf(selectedVal) === -1) {
+      sel.value = fontList[0];
+    }
+  }
+
+  function updateAssetSlotLabels() {
+    const customAssets = (state.visuals && state.visuals.custom_assets) || {};
+    const defaults = {
+      mark: 'Using generated geometric SVG emblem',
+      logo: 'Using generated SVG wordmark',
+      hero_graphic: 'Using generated schematic SVG backdrop'
+    };
+    ['mark', 'logo', 'hero_graphic'].forEach(function (slot) {
+      const stEl = $('asset-status-' + slot);
+      if (!stEl) return;
+      const meta = customAssets[slot];
+      if (meta && meta.filename) {
+        stEl.textContent = 'Uploaded & sanitized: ' + meta.filename + (meta.bytes ? ' (' + meta.bytes + ' B)' : '');
+      } else {
+        stEl.textContent = defaults[slot];
+      }
+    });
+  }
+
+  function syncZolaFieldsVisibility() {
+    const toggle = $('toggle-zola-website');
+    const fields = $('zola-site-fields');
+    if (fields && toggle) {
+      fields.hidden = !toggle.checked;
+    }
+  }
+
+  function renderSchemaCheckboxes() {
+    const grid = $('document-schemas-grid');
+    if (!grid) return;
+    grid.textContent = '';
+    const selectedSet = new Set(state.document_schemas || []);
+    state.availableSchemas.forEach(function (schema) {
+      const lbl = document.createElement('label');
+      lbl.className = 'fd-schema-item';
+
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.dataset.schemaId = schema.id;
+      cb.checked = selectedSet.has(schema.id);
+      cb.className = 'mt-0.5';
+      cb.addEventListener('change', function () {
+        readFormIntoState();
+        updateSchemaCount();
+        scheduleDraftSave();
+      });
+
+      const textWrap = document.createElement('span');
+      textWrap.className = 'flex flex-col gap-0.5';
+
+      const nameEl = document.createElement('span');
+      nameEl.className = 'font-mono text-xs text-[#F8FAFC]';
+      nameEl.textContent = schema.label;
+
+      const catEl = document.createElement('span');
+      catEl.className = 'font-mono text-[10px] text-[#94A3B8]';
+      catEl.textContent = schema.category + ' · ' + schema.id + '.typ';
+
+      textWrap.appendChild(nameEl);
+      textWrap.appendChild(catEl);
+      lbl.appendChild(cb);
+      lbl.appendChild(textWrap);
+      grid.appendChild(lbl);
+    });
+    updateSchemaCount();
+  }
+
+  function updateSchemaCount() {
+    const el = $('schemas-selected-count');
+    if (!el) return;
+    const count = (state.document_schemas || []).length;
+    el.textContent = count + ' selected';
   }
 
   function writeStateIntoForm() {
@@ -113,24 +291,248 @@
     $('input-tagline').value = state.identity.tagline || '';
     $('input-footer-label').value = state.identity.footer_label || '';
     $('input-support-label').value = state.identity.support_label || '';
+    $('input-legal-entity').value = state.identity.legal_entity || '';
+    $('input-street-address').value = state.identity.street_address || '';
+    $('input-phone').value = state.identity.phone || '';
+    $('input-industry').value = state.identity.industry || '';
+    $('input-core-services').value = state.identity.core_services || '';
+    $('input-brand-tone').value = state.identity.brand_tone || '';
 
     syncColorInputs('primary', state.theme.primary);
     syncColorInputs('secondary', state.theme.secondary);
     syncColorInputs('canvas', state.theme.canvas);
     syncColorInputs('surface', state.theme.surface);
 
-    $('select-font-display').value = state.theme.font_display || 'Space Grotesk';
-    $('select-font-body').value = state.theme.font_body || 'Inter';
+    populateFontSelect('select-font-display', state.fonts.display, state.theme.font_display || 'Space Grotesk');
+    populateFontSelect('select-font-body', state.fonts.body, state.theme.font_body || 'Inter');
+    populateFontSelect('select-font-mono', state.fonts.mono, state.theme.font_mono || 'JetBrains Mono');
+
+    const zolaToggle = $('toggle-zola-website');
+    if (zolaToggle) zolaToggle.checked = Boolean(state.website && state.website.enabled);
+    $('input-site-title').value = (state.website && state.website.site_title) || '';
+    $('input-site-base-url').value = (state.website && state.website.base_url) || '';
+    $('input-site-description').value = (state.website && state.website.description) || '';
+    $('input-site-contact-email').value = (state.website && state.website.contact_email) || '';
+    syncZolaFieldsVisibility();
+
     renderStyleChips();
     renderPresetCards();
+    renderSchemaCheckboxes();
+    updateAssetSlotLabels();
   }
 
-  function syncColorInputs(key, hex) {
-    const clean = /^#[0-9A-Fa-f]{6}$/.test(hex || '') ? hex.toUpperCase() : '#38BDF8';
-    const picker = $('color-' + key);
-    const text = $('hex-' + key);
-    if (picker) picker.value = clean;
-    if (text) text.value = clean;
+  function validateStep(stepNum) {
+    readFormIntoState();
+
+    if (stepNum === 1) {
+      if (!state.identity.brand_name) {
+        return 'Brand / Company Name is required before continuing.';
+      }
+      if (!state.slug) {
+        return 'Tenant Slug is required before continuing.';
+      }
+      if (!SLUG_RE.test(state.slug)) {
+        return 'Tenant Slug must be 2–48 lowercase letters, numbers, or hyphens (starting with a letter or number).';
+      }
+      if (state.identity.domain && !DOMAIN_RE.test(state.identity.domain)) {
+        return 'Custom Domain format is invalid (expected e.g. ops.partner.example).';
+      }
+      if (FB.containsParentBrand(state.slug.replace(/-/g, ' ')) || FB.containsParentBrand(state.slug)) {
+        return 'Tenant Slug contains a restricted parent-brand identifier. Use an independent white-label slug.';
+      }
+      const step1Fields = [
+        ['Brand / Company Name', state.identity.brand_name],
+        ['Workspace Title', state.identity.workspace_title],
+        ['Custom Domain', state.identity.domain],
+        ['Workspace Tagline', state.identity.tagline],
+        ['Footer Label', state.identity.footer_label],
+        ['Support Contact', state.identity.support_label],
+        ['Legal Entity', state.identity.legal_entity],
+        ['Street Address', state.identity.street_address],
+        ['Phone', state.identity.phone],
+        ['Industry', state.identity.industry],
+        ['Core Services', state.identity.core_services],
+        ['Brand Tone', state.identity.brand_tone]
+      ];
+      for (let i = 0; i < step1Fields.length; i++) {
+        if (FB.containsParentBrand(step1Fields[i][1])) {
+          return step1Fields[i][0] + ' contains a restricted parent-brand identifier and cannot be used.';
+        }
+      }
+      return '';
+    }
+
+    if (stepNum === 2) {
+      return '';
+    }
+
+    if (stepNum === 3) {
+      const hexPairs = [
+        ['Primary Accent', state.theme.primary],
+        ['Secondary Accent', state.theme.secondary],
+        ['Canvas Background', state.theme.canvas],
+        ['Panel Surface', state.theme.surface]
+      ];
+      for (let i = 0; i < hexPairs.length; i++) {
+        if (!HEX_RE.test(hexPairs[i][1])) {
+          return hexPairs[i][0] + ' must be a valid 6-digit hex color (#RRGGBB).';
+        }
+      }
+      return '';
+    }
+
+    if (stepNum === 4) {
+      if (state.website.enabled) {
+        const siteTitle = state.website.site_title || state.identity.brand_name;
+        if (!siteTitle) {
+          return 'Site Title is required when Zola Website provisioning is enabled.';
+        }
+        const siteFields = [
+          ['Site Title', state.website.site_title],
+          ['Site Base URL', state.website.base_url],
+          ['Site Description', state.website.description],
+          ['Site Contact Email', state.website.contact_email]
+        ];
+        for (let i = 0; i < siteFields.length; i++) {
+          if (FB.containsParentBrand(siteFields[i][1])) {
+            return siteFields[i][0] + ' contains a restricted parent-brand identifier.';
+          }
+        }
+      }
+      return '';
+    }
+
+    return '';
+  }
+
+  function validateAllSteps() {
+    for (let s = 1; s <= 4; s++) {
+      const err = validateStep(s);
+      if (err) return { step: s, error: err };
+    }
+    return { step: 0, error: '' };
+  }
+
+  function renderReviewSummary() {
+    readFormIntoState();
+    const host = $('wizard-review-summary');
+    if (!host) return;
+    host.textContent = '';
+
+    function buildCard(titleText, rows) {
+      const card = document.createElement('div');
+      card.className = 'fd-review-card';
+
+      const heading = document.createElement('span');
+      heading.className = 'font-mono text-[10px] uppercase tracking-wider text-[#7DD3FC] font-semibold pb-1 fd-hairline-b';
+      heading.textContent = titleText;
+      card.appendChild(heading);
+
+      rows.forEach(function (pair) {
+        const row = document.createElement('div');
+        row.className = 'fd-review-kv';
+        const k = document.createElement('span');
+        k.className = 'text-[#94A3B8] shrink-0';
+        k.textContent = pair[0];
+        const v = document.createElement('span');
+        v.className = 'text-[#F8FAFC] text-right truncate';
+        v.textContent = pair[1] || '—';
+        row.appendChild(k);
+        row.appendChild(v);
+        card.appendChild(row);
+      });
+      return card;
+    }
+
+    host.appendChild(buildCard('Identity & Dossier', [
+      ['Brand', state.identity.brand_name],
+      ['Slug', state.slug],
+      ['Legal Entity', state.identity.legal_entity],
+      ['Industry', state.identity.industry],
+      ['Brand Tone', state.identity.brand_tone],
+      ['Phone', state.identity.phone],
+      ['Address', state.identity.street_address],
+      ['Support', state.identity.support_label]
+    ]));
+
+    const wcagPass = state.latestKit && state.latestKit.wcag_contrast
+      ? (state.latestKit.wcag_contrast.passes_aa ? 'PASS (WCAG 2.1 AA)' : 'WARNING')
+      : 'PENDING PREVIEW';
+
+    host.appendChild(buildCard('Theme & Typography', [
+      ['WCAG Status', wcagPass],
+      ['Primary / Sec', state.theme.primary + ' / ' + state.theme.secondary],
+      ['Canvas / Surf', state.theme.canvas + ' / ' + state.theme.surface],
+      ['Display Font', state.theme.font_display],
+      ['Body Font', state.theme.font_body],
+      ['Mono Font', state.theme.font_mono]
+    ]));
+
+    const customAssets = (state.visuals && state.visuals.custom_assets) || {};
+    host.appendChild(buildCard('Brand Kit & Assets', [
+      ['Emblem Style', state.visuals.emblem_style],
+      ['Backdrop', state.visuals.backdrop_style],
+      ['Mark Slot', customAssets.mark ? customAssets.mark.filename : 'Generated SVG'],
+      ['Logo Slot', customAssets.logo ? customAssets.logo.filename : 'Generated SVG'],
+      ['Hero Slot', customAssets.hero_graphic ? customAssets.hero_graphic.filename : 'Generated SVG']
+    ]));
+
+    host.appendChild(buildCard('Website & Schemas', [
+      ['Zola Website', state.website.enabled ? 'Enabled' : 'Disabled'],
+      ['Site Title', state.website.enabled ? (state.website.site_title || state.identity.brand_name) : '—'],
+      ['Typst Schemas', String((state.document_schemas || []).length) + ' enabled'],
+      ['Selected', (state.document_schemas || []).join(', ') || 'None']
+    ]));
+  }
+
+  function goToStep(targetStep, skipValidation) {
+    const step = Math.max(1, Math.min(5, Number(targetStep) || 1));
+    if (!skipValidation && step > state.currentStep) {
+      for (let s = state.currentStep; s < step; s++) {
+        const err = validateStep(s);
+        if (err) {
+          showStepError(err);
+          return false;
+        }
+      }
+    }
+    clearStepError();
+    state.currentStep = step;
+
+    const tabs = Array.from(document.querySelectorAll('.fd-brand-tab[data-step]'));
+    tabs.forEach(function (t) {
+      const tabStep = Number(t.dataset.step);
+      const active = tabStep === step;
+      t.classList.toggle('is-active', active);
+      t.classList.toggle('is-complete', tabStep < step);
+      t.setAttribute('aria-selected', String(active));
+    });
+
+    const panels = Array.from(document.querySelectorAll('[data-step-panel]'));
+    panels.forEach(function (p) {
+      p.hidden = Number(p.dataset.stepPanel) !== step;
+    });
+
+    const pct = Math.round((step / 5) * 100);
+    const fill = $('wizard-progress-fill');
+    if (fill) fill.style.width = pct + '%';
+    const bar = $('wizard-progress-bar');
+    if (bar) bar.setAttribute('aria-valuenow', String(step));
+    const lbl = $('wizard-step-label');
+    if (lbl) lbl.textContent = STEP_TITLES[step] || '';
+    const pctEl = $('wizard-progress-pct');
+    if (pctEl) pctEl.textContent = pct + '%';
+
+    const backBtn = $('btn-wizard-back');
+    if (backBtn) backBtn.disabled = step <= 1;
+    const nextBtn = $('btn-wizard-next');
+    if (nextBtn) nextBtn.hidden = step >= 5;
+
+    if (step === 5) {
+      renderReviewSummary();
+    }
+    saveDraftNow(true);
+    return true;
   }
 
   function renderPresetCards() {
@@ -165,6 +567,7 @@
       btn.appendChild(desc);
 
       btn.addEventListener('click', function () {
+        readFormIntoState();
         state.theme.preset_id = preset.id;
         state.theme.canvas = preset.canvas;
         state.theme.surface = preset.surface;
@@ -174,6 +577,7 @@
         state.visuals.backdrop_style = preset.backdrop_style;
         writeStateIntoForm();
         schedulePreview();
+        scheduleDraftSave();
       });
 
       grid.appendChild(btn);
@@ -194,6 +598,7 @@
           state.visuals.emblem_style = st;
           renderStyleChips();
           schedulePreview();
+          scheduleDraftSave();
         });
         embWrap.appendChild(btn);
       });
@@ -212,6 +617,7 @@
           state.visuals.backdrop_style = st;
           renderStyleChips();
           schedulePreview();
+          scheduleDraftSave();
         });
         bgWrap.appendChild(btn);
       });
@@ -308,6 +714,9 @@
     if (kit.wcag_contrast) {
       renderWcagChecks(kit.wcag_contrast);
     }
+    if (state.currentStep === 5) {
+      renderReviewSummary();
+    }
   }
 
   function buildRequestPayload() {
@@ -316,8 +725,88 @@
       slug: state.slug || 'partner-preview',
       identity: Object.assign({}, state.identity),
       theme: Object.assign({}, state.theme),
-      visuals: Object.assign({}, state.visuals)
+      visuals: {
+        emblem_style: state.visuals.emblem_style,
+        backdrop_style: state.visuals.backdrop_style,
+        custom_assets: Object.assign({}, state.visuals.custom_assets || {})
+      },
+      website: Object.assign({}, state.website),
+      document_schemas: (state.document_schemas || []).slice(),
+      current_step: state.currentStep
     };
+  }
+
+  function saveDraftNow(silent) {
+    const payload = buildRequestPayload();
+    const targetSlug = state.slug || FB.getActiveTenantSlug() || 'new-tenant';
+    FB.saveLocalDraft(payload, targetSlug);
+    if (!silent) {
+      showStatus('Saved tenant draft for "' + targetSlug + '" to browser local storage.', false);
+    }
+  }
+
+  function scheduleDraftSave() {
+    if (draftSaveTimer) clearTimeout(draftSaveTimer);
+    draftSaveTimer = setTimeout(function () {
+      saveDraftNow(true);
+    }, 250);
+  }
+
+  function applyDraftToState(draft) {
+    if (!draft || typeof draft !== 'object') return false;
+    if (draft.slug) state.slug = String(draft.slug).trim().toLowerCase();
+    if (draft.identity && typeof draft.identity === 'object') {
+      state.identity = Object.assign({}, makeDefaultState().identity, draft.identity);
+    }
+    if (draft.theme && typeof draft.theme === 'object') {
+      state.theme = Object.assign({}, makeDefaultState().theme, draft.theme);
+    }
+    if (draft.visuals && typeof draft.visuals === 'object') {
+      state.visuals = {
+        emblem_style: draft.visuals.emblem_style || 'compass-grid',
+        backdrop_style: draft.visuals.backdrop_style || 'coordinate-grid',
+        custom_assets: Object.assign({}, draft.visuals.custom_assets || {})
+      };
+    }
+    if (draft.website && typeof draft.website === 'object') {
+      state.website = Object.assign({}, makeDefaultState().website, draft.website);
+    }
+    if (Array.isArray(draft.document_schemas)) {
+      state.document_schemas = draft.document_schemas.slice();
+    }
+    if (draft.current_step) {
+      state.currentStep = Math.max(1, Math.min(5, Number(draft.current_step) || 1));
+    }
+    return true;
+  }
+
+  function resetWizardState(clearSlug, statusMsg) {
+    const slugToClear = clearSlug !== undefined ? clearSlug : state.slug;
+    FB.clearLocalDraft(slugToClear);
+    const fresh = makeDefaultState();
+    state.currentStep = 1;
+    state.slug = fresh.slug;
+    state.identity = fresh.identity;
+    state.theme = fresh.theme;
+    state.visuals = fresh.visuals;
+    state.website = fresh.website;
+    state.document_schemas = fresh.document_schemas;
+    state.latestKit = null;
+
+    const aiSum = $('input-ai-summary');
+    if (aiSum) aiSum.value = '';
+    const aiStat = $('ai-autofill-status');
+    if (aiStat) aiStat.textContent = '';
+
+    ['mark', 'logo', 'hero_graphic'].forEach(function (slot) {
+      const inp = $('upload-' + slot);
+      if (inp) inp.value = '';
+    });
+
+    writeStateIntoForm();
+    goToStep(1, true);
+    fetchPreview();
+    if (statusMsg) showStatus(statusMsg, false);
   }
 
   function fetchPreview() {
@@ -326,7 +815,6 @@
       showStatus('Restricted parent-brand name detected. White-label tenants must use independent brand names.', true);
       return;
     }
-    hideStatus();
 
     apiFetch('/api/tenants/preview', {
       method: 'POST',
@@ -357,11 +845,13 @@
   }
 
   function saveBrandKit() {
-    const payload = buildRequestPayload();
-    if (!payload.slug) {
-      showStatus('Tenant slug is required before saving.', true);
+    const check = validateAllSteps();
+    if (check.error) {
+      goToStep(check.step, true);
+      showStepError(check.error);
       return Promise.resolve(null);
     }
+    const payload = buildRequestPayload();
     return apiFetch('/api/tenants/' + encodeURIComponent(payload.slug) + '/brand', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -371,7 +861,7 @@
         if (!res || !res.ok) {
           if (res && res.status === 0) {
             showStatus('Unable to reach backend API; saved locally as draft instead.', true);
-            if (state.latestKit) FB.saveLocalDraft(state.latestKit);
+            FB.saveLocalDraft(payload, payload.slug);
             return null;
           }
           showStatus((res && res.data && res.data.message) || (res && res.errorMessage) || 'Failed to save brand kit.', true);
@@ -383,23 +873,53 @@
           return null;
         }
         renderLivePreview(kit);
-        FB.saveLocalDraft(kit);
+        FB.setActiveTenantSlug(kit.slug);
+        FB.saveLocalDraft(payload, kit.slug);
+        FB.hydrateBrandingStudioChrome(kit);
         showStatus('Saved white-label brand kit for "' + kit.slug + '".', false);
         loadSavedTenantsList(kit.slug);
         return kit;
       })
       .catch(function () {
         showStatus('Unable to reach backend API; saved locally as draft instead.', true);
-        if (state.latestKit) FB.saveLocalDraft(state.latestKit);
+        FB.saveLocalDraft(payload, payload.slug);
         return null;
       });
   }
 
+  function validateClientAssetFile(file) {
+    if (!file) return 'No file selected.';
+    const name = String(file.name || '').toLowerCase();
+    const type = String(file.type || '').toLowerCase();
+    const isSvg = type === 'image/svg+xml' || name.endsWith('.svg');
+    const isPng = type === 'image/png' || name.endsWith('.png');
+    const isWebp = type === 'image/webp' || name.endsWith('.webp');
+
+    if (!isSvg && !isPng && !isWebp) {
+      return 'Unsupported file type. Allowed formats: SVG, PNG, WebP.';
+    }
+    if (isSvg && file.size > MAX_SVG_BYTES) {
+      return 'SVG file exceeds the 512 KiB limit (' + Math.round(file.size / 1024) + ' KiB).';
+    }
+    if ((isPng || isWebp) && file.size > MAX_RASTER_BYTES) {
+      return 'Raster image exceeds the 2 MiB limit (' + (file.size / (1024 * 1024)).toFixed(2) + ' MiB).';
+    }
+    return '';
+  }
+
   function uploadAsset(slot, file) {
     if (!file) return;
+    const validationErr = validateClientAssetFile(file);
+    if (validationErr) {
+      showStatus(validationErr, true);
+      const inp = $('upload-' + slot);
+      if (inp) inp.value = '';
+      return;
+    }
+
     readFormIntoState();
-    if (!state.slug) {
-      showStatus('Enter a valid tenant slug before uploading custom assets.', true);
+    if (!state.slug || !SLUG_RE.test(state.slug)) {
+      showStatus('Enter a valid tenant slug in Step 1 before uploading custom assets.', true);
       return;
     }
     const reader = new FileReader();
@@ -424,22 +944,130 @@
             showStatus((res && res.data && res.data.message) || (res && res.errorMessage) || ('Asset upload rejected for ' + slot), true);
             return;
           }
-          const stEl = $('asset-status-' + slot);
-          if (stEl && res.data && res.data.asset) {
-            stEl.textContent = 'Uploaded & sanitized: ' + res.data.asset.filename + ' (' + res.data.asset.bytes + ' B)';
+          if (res.data && res.data.asset) {
+            state.visuals.custom_assets = state.visuals.custom_assets || {};
+            state.visuals.custom_assets[slot] = res.data.asset;
+            updateAssetSlotLabels();
+            if (state.latestKit && state.latestKit.visuals) {
+              state.latestKit.visuals.asset_urls = state.latestKit.visuals.asset_urls || {};
+              state.latestKit.visuals.asset_urls[slot] = res.data.asset.url + '?t=' + Date.now();
+              renderLivePreview(state.latestKit);
+            }
+            scheduleDraftSave();
           }
           showStatus('Uploaded and sanitized custom "' + slot + '" asset for "' + state.slug + '".', false);
-          if (state.latestKit && state.latestKit.visuals && res.data && res.data.asset) {
-            state.latestKit.visuals.asset_urls = state.latestKit.visuals.asset_urls || {};
-            state.latestKit.visuals.asset_urls[slot] = res.data.asset.url + '?t=' + Date.now();
-            renderLivePreview(state.latestKit);
-          }
         })
         .catch(function () {
           showStatus('Asset upload failed due to network error.', true);
         });
     };
     reader.readAsDataURL(file);
+  }
+
+  function removeAsset(slot) {
+    readFormIntoState();
+    const inp = $('upload-' + slot);
+    if (inp) inp.value = '';
+    if (state.visuals && state.visuals.custom_assets) {
+      delete state.visuals.custom_assets[slot];
+    }
+    if (state.latestKit && state.latestKit.visuals && state.latestKit.visuals.asset_urls) {
+      delete state.latestKit.visuals.asset_urls[slot];
+      renderLivePreview(state.latestKit);
+    }
+    updateAssetSlotLabels();
+    scheduleDraftSave();
+
+    if (state.slug && SLUG_RE.test(state.slug)) {
+      apiFetch('/api/tenants/' + encodeURIComponent(state.slug) + '/assets', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ slot: slot, action: 'remove' })
+      }).catch(function () {});
+    }
+    showStatus('Reverted "' + slot + '" slot to generated geometric SVG.', false);
+  }
+
+  function runAiAutofill() {
+    readFormIntoState();
+    const summaryEl = $('input-ai-summary');
+    const summary = (summaryEl && summaryEl.value || '').trim();
+    const statusEl = $('ai-autofill-status');
+    const btn = $('btn-ai-autofill');
+
+    if (FB.containsParentBrand(summary) || FB.containsParentBrand(state.identity.brand_name)) {
+      showStepError('AI Autofill input contains a restricted parent-brand name. Please remove it and try again.');
+      return;
+    }
+
+    const targetSlug = (state.slug && SLUG_RE.test(state.slug)) ? state.slug : 'partner-ops';
+    if (btn) btn.disabled = true;
+    if (statusEl) statusEl.textContent = 'Querying local Ollama…';
+    clearStepError();
+
+    apiFetch('/api/tenants/' + encodeURIComponent(targetSlug) + '/onboarding/assist', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        summary: summary,
+        brand_name: state.identity.brand_name,
+        industry: state.identity.industry
+      })
+    })
+      .then(function (res) {
+        if (!res || !res.ok || !res.data || !res.data.suggestions) {
+          const msg = (res && res.data && res.data.message) || 'Local AI assist unavailable.';
+          if (statusEl) statusEl.textContent = msg;
+          showStatus(msg, true);
+          return;
+        }
+        const sug = res.data.suggestions;
+        const fields = [
+          'brand_name', 'workspace_title', 'tagline', 'footer_label',
+          'support_label', 'legal_entity', 'industry', 'core_services', 'brand_tone'
+        ];
+        let blocked = 0;
+        fields.forEach(function (k) {
+          const val = sug[k];
+          if (typeof val === 'string' && val.trim()) {
+            if (FB.containsParentBrand(val)) {
+              blocked += 1;
+            } else {
+              state.identity[k] = val.trim();
+            }
+          }
+        });
+        if (sug.recommended_preset && state.presets.some(function (p) { return p.id === sug.recommended_preset; })) {
+          const matched = state.presets.find(function (p) { return p.id === sug.recommended_preset; });
+          if (matched) {
+            state.theme.preset_id = matched.id;
+            state.theme.canvas = matched.canvas;
+            state.theme.surface = matched.surface;
+            state.theme.primary = matched.primary;
+            state.theme.secondary = matched.secondary;
+          }
+        }
+        if (Array.isArray(sug.recommended_schemas) && sug.recommended_schemas.length > 0) {
+          state.document_schemas = sug.recommended_schemas.slice();
+        }
+        writeStateIntoForm();
+        schedulePreview();
+        scheduleDraftSave();
+
+        const note = res.data.source === 'ollama'
+          ? 'Applied local Ollama suggestions for review.'
+          : 'Ollama offline — applied deterministic local suggestions.';
+        const finalMsg = blocked > 0 ? note + ' (' + blocked + ' restricted term(s) filtered)' : note;
+        if (statusEl) statusEl.textContent = finalMsg;
+        showStatus(finalMsg, false);
+      })
+      .catch(function () {
+        if (statusEl) statusEl.textContent = 'AI assist request failed.';
+        showStatus('AI assist request failed.', true);
+      })
+      .finally(function () {
+        if (btn) btn.disabled = false;
+      });
   }
 
   function exportBrandKit() {
@@ -507,12 +1135,19 @@
       .then(function (kit) {
         if (!kit) return;
         state.slug = kit.slug;
-        state.identity = Object.assign({}, kit.identity);
-        state.theme = Object.assign({}, kit.theme);
+        state.identity = Object.assign({}, makeDefaultState().identity, kit.identity || {});
+        state.theme = Object.assign({}, makeDefaultState().theme, kit.theme || {});
         state.visuals = {
           emblem_style: (kit.visuals && kit.visuals.emblem_style) || 'compass-grid',
-          backdrop_style: (kit.visuals && kit.visuals.backdrop_style) || 'coordinate-grid'
+          backdrop_style: (kit.visuals && kit.visuals.backdrop_style) || 'coordinate-grid',
+          custom_assets: Object.assign({}, (kit.visuals && kit.visuals.custom_assets) || {})
         };
+        state.website = Object.assign({}, makeDefaultState().website, kit.website || {});
+        if (Array.isArray(kit.document_schemas)) {
+          state.document_schemas = kit.document_schemas.slice();
+        }
+        FB.setActiveTenantSlug(kit.slug);
+        FB.hydrateBrandingStudioChrome(kit);
         writeStateIntoForm();
         renderLivePreview(kit);
         showStatus('Loaded saved white-label brand kit "' + kit.slug + '".', false);
@@ -520,15 +1155,89 @@
       .catch(function () {});
   }
 
+  function applyAndOpenLaunchpad() {
+    saveBrandKit().then(function (kit) {
+      if (!kit) return;
+      const targetSlug = kit.slug || state.slug;
+      if (targetSlug) {
+        FB.setActiveTenantSlug(targetSlug);
+        const mid = getActiveMatterParam();
+        const matterSuffix = mid ? ('&matter_id=' + encodeURIComponent(mid)) : '';
+        window.location.href = '/?tenant=' + encodeURIComponent(targetSlug) + matterSuffix;
+      }
+    });
+  }
+
+  function wireWizardNavigation() {
+    const tabs = Array.from(document.querySelectorAll('.fd-brand-tab[data-step]'));
+    tabs.forEach(function (tab) {
+      tab.addEventListener('click', function () {
+        const target = Number(tab.dataset.step);
+        goToStep(target, false);
+      });
+    });
+
+    const backBtn = $('btn-wizard-back');
+    if (backBtn) {
+      backBtn.addEventListener('click', function () {
+        if (state.currentStep > 1) {
+          goToStep(state.currentStep - 1, true);
+        }
+      });
+    }
+
+    const nextBtn = $('btn-wizard-next');
+    if (nextBtn) {
+      nextBtn.addEventListener('click', function () {
+        if (state.currentStep < 5) {
+          goToStep(state.currentStep + 1, false);
+        }
+      });
+    }
+
+    const resetBtn = $('btn-reset-draft');
+    if (resetBtn) {
+      resetBtn.addEventListener('click', function () {
+        const activeSlug = state.slug || FB.getActiveTenantSlug() || 'new-tenant';
+        resetWizardState(activeSlug, 'Cleared draft for "' + activeSlug + '" and reset wizard inputs.');
+      });
+    }
+  }
+
   function wireInputs() {
     [
       'input-brand-name', 'input-slug', 'input-workspace-title',
       'input-domain', 'input-tagline', 'input-footer-label', 'input-support-label',
-      'select-font-display', 'select-font-body'
+      'input-legal-entity', 'input-street-address', 'input-phone',
+      'input-industry', 'input-core-services', 'input-brand-tone',
+      'select-font-display', 'select-font-body', 'select-font-mono',
+      'input-site-title', 'input-site-base-url', 'input-site-description', 'input-site-contact-email'
     ].forEach(function (id) {
       const el = $(id);
-      if (el) el.addEventListener('input', schedulePreview);
+      if (el) {
+        el.addEventListener('input', function () {
+          clearStepError();
+          schedulePreview();
+          scheduleDraftSave();
+        });
+        if (el.tagName === 'SELECT') {
+          el.addEventListener('change', function () {
+            clearStepError();
+            schedulePreview();
+            scheduleDraftSave();
+          });
+        }
+      }
     });
+
+    const zolaToggle = $('toggle-zola-website');
+    if (zolaToggle) {
+      zolaToggle.addEventListener('change', function () {
+        syncZolaFieldsVisibility();
+        readFormIntoState();
+        scheduleDraftSave();
+      });
+    }
 
     ['primary', 'secondary', 'canvas', 'surface'].forEach(function (key) {
       const picker = $('color-' + key);
@@ -539,14 +1248,16 @@
           state.theme.preset_id = '';
           renderPresetCards();
           schedulePreview();
+          scheduleDraftSave();
         });
         text.addEventListener('input', function () {
           const v = text.value.trim();
-          if (/^#[0-9A-Fa-f]{6}$/.test(v)) {
+          if (HEX_RE.test(v)) {
             picker.value = v.toUpperCase();
             state.theme.preset_id = '';
             renderPresetCards();
             schedulePreview();
+            scheduleDraftSave();
           }
         });
       }
@@ -561,44 +1272,64 @@
           }
         });
       }
+      const removeBtn = $('btn-remove-' + slot);
+      if (removeBtn) {
+        removeBtn.addEventListener('click', function () {
+          removeAsset(slot);
+        });
+      }
     });
 
-    $('btn-save-draft').addEventListener('click', function () {
-      const payload = buildRequestPayload();
-      FB.saveLocalDraft(state.latestKit || payload);
-      showStatus('Saved brand kit draft to browser local storage.', false);
+    const aiBtn = $('btn-ai-autofill');
+    if (aiBtn) {
+      aiBtn.addEventListener('click', runAiAutofill);
+    }
+
+    ['btn-save-draft', 'btn-review-save-draft'].forEach(function (id) {
+      const btn = $(id);
+      if (btn) btn.addEventListener('click', function () { saveDraftNow(false); });
     });
 
-    $('btn-save-kit').addEventListener('click', function () {
-      saveBrandKit();
+    ['btn-save-kit', 'btn-review-save-kit'].forEach(function (id) {
+      const btn = $(id);
+      if (btn) btn.addEventListener('click', function () { saveBrandKit(); });
     });
 
-    $('btn-export-kit').addEventListener('click', function () {
-      exportBrandKit();
+    ['btn-export-kit', 'btn-review-export-kit'].forEach(function (id) {
+      const btn = $(id);
+      if (btn) btn.addEventListener('click', exportBrandKit);
     });
 
-    $('btn-apply-launchpad').addEventListener('click', function () {
-      saveBrandKit().then(function (kit) {
-        const targetSlug = (kit && kit.slug) || state.slug;
-        if (targetSlug) {
-          FB.setActiveTenantSlug(targetSlug);
-          const mid = getActiveMatterParam();
-          const matterSuffix = mid ? ('&matter_id=' + encodeURIComponent(mid)) : '';
-          window.location.href = '/?tenant=' + encodeURIComponent(targetSlug) + matterSuffix;
-        }
-      });
+    ['btn-apply-launchpad', 'btn-review-apply-launchpad'].forEach(function (id) {
+      const btn = $(id);
+      if (btn) btn.addEventListener('click', applyAndOpenLaunchpad);
     });
 
     $('saved-tenants-select').addEventListener('change', function (e) {
-      const val = e.target.value;
-      if (val) loadTenantBySlug(val);
+      const val = (e.target.value || '').trim();
+      if (val) {
+        const savedDraft = FB.loadLocalDraft(val);
+        if (savedDraft) {
+          applyDraftToState(savedDraft);
+          writeStateIntoForm();
+          goToStep(state.currentStep, true);
+          fetchPreview();
+          showStatus('Restored local draft for tenant "' + val + '".', false);
+        } else {
+          loadTenantBySlug(val);
+        }
+      } else {
+        FB.setActiveTenantSlug('');
+        resetWizardState('new-tenant', 'Started new white-label tenant onboarding draft.');
+      }
     });
   }
 
   function init() {
-    wireTabs();
+    wireWizardNavigation();
     wireInputs();
     renderStyleChips();
+    renderSchemaCheckboxes();
     syncMatterNavLinks();
 
     apiFetch('/api/branding/presets')
@@ -608,8 +1339,15 @@
           state.presets = data.presets || [];
           state.emblemStyles = data.emblem_styles || state.emblemStyles;
           state.backdropStyles = data.backdrop_styles || state.backdropStyles;
-          renderPresetCards();
-          renderStyleChips();
+          if (data.fonts && typeof data.fonts === 'object') {
+            if (Array.isArray(data.fonts.display)) state.fonts.display = data.fonts.display;
+            if (Array.isArray(data.fonts.body)) state.fonts.body = data.fonts.body;
+            if (Array.isArray(data.fonts.mono)) state.fonts.mono = data.fonts.mono;
+          }
+          if (Array.isArray(data.document_schemas) && data.document_schemas.length > 0) {
+            state.availableSchemas = data.document_schemas;
+          }
+          writeStateIntoForm();
         }
       })
       .catch(function () {})
@@ -617,9 +1355,18 @@
         const params = new URLSearchParams(window.location.search);
         const slugParam = (params.get('tenant') || FB.getActiveTenantSlug() || '').trim().toLowerCase();
         loadSavedTenantsList(slugParam);
-        if (slugParam) {
+
+        const localDraft = FB.loadLocalDraft(slugParam || state.slug);
+        if (localDraft && typeof localDraft === 'object') {
+          applyDraftToState(localDraft);
+          writeStateIntoForm();
+          goToStep(state.currentStep, true);
+          showStatus('Restored saved draft for "' + (state.slug || slugParam || 'new-tenant') + '" from local storage.', false);
+          fetchPreview();
+        } else if (slugParam) {
           loadTenantBySlug(slugParam);
         } else {
+          goToStep(1, true);
           fetchPreview();
         }
       });

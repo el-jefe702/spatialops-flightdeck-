@@ -57,8 +57,14 @@ def _css_string_escape(val: str) -> str:
     return str(val or "").replace("\\", "\\\\").replace('"', '\\"').replace("\n", " ").replace("\r", "")
 
 
+_PUBLISHED_PARENT_BRAND_RE = re.compile(
+    r"SpatialOps(?:\s*,?\s*LLC)?|SLCreations(?:\s*,?\s*LLC)?|Defiant[\s_-]*Fungi",
+    re.IGNORECASE,
+)
+
+
 def _assert_clean_output(content: str, label: str) -> None:
-    if branding._PARENT_BRAND_RE.search(content):
+    if _PUBLISHED_PARENT_BRAND_RE.search(content):
         raise ValueError(
             f"Refusing to publish {label}: detected forbidden parent brand mark in rendered output"
         )

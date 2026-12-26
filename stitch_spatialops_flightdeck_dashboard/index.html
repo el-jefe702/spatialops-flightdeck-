@@ -281,7 +281,7 @@
           aria-haspopup="dialog"
           aria-controls="onboarding-billing-modal"
           aria-expanded="false"
-          title="First-Run Onboarding Checklist and FieldIT Billing Quotas"
+          title="First-Run Onboarding Checklist and Workspace Billing Quotas"
         >
           <span>Onboarding &amp; Billing</span>
         </button>
@@ -302,11 +302,11 @@
             <span aria-hidden="true">▾</span>
           </button>
           <div id="lp-more-menu" class="fd-overflow-menu" role="menu" hidden>
-            <a id="fd-tma-link" href="/tma.html" class="fd-overflow-item" role="menuitem" title="Open FlightDeck Telegram Mini App">
+            <a id="fd-tma-link" href="/tma.html" class="fd-overflow-item" role="menuitem" title="Open Telegram Mini App">
               <span class="material-symbols-outlined text-body-sm" aria-hidden="true">open_in_new</span>
               <span>Mini App</span>
             </a>
-            <a id="fd-hud-link" href="/api/esp32/hud?tenant_id=internal" target="_blank" rel="noopener" class="fd-overflow-item" role="menuitem" title="Compact JSON telemetry feed for ESP32-P4 HUD">
+            <a id="fd-hud-link" href="/api/esp32/hud" target="_blank" rel="noopener" class="fd-overflow-item" role="menuitem" title="Compact JSON telemetry feed for ESP32-P4 HUD">
               <span class="material-symbols-outlined text-body-sm" aria-hidden="true">developer_board</span>
               <span>ESP32-P4 HUD</span>
             </a>
@@ -317,7 +317,7 @@
 
     <!-- SINGLE-PLANE LAUNCHPAD WORKSPACE -->
     <main id="main-content" tabindex="-1" class="flex-1 flex flex-col justify-center">
-      <section id="launchpad-deck" aria-label="FlightDeck Launchpad" class="mx-auto px-4 sm:px-6 py-4 flex flex-col items-center gap-4">
+      <section id="launchpad-deck" aria-label="Operations Launchpad" class="mx-auto px-4 sm:px-6 py-4 flex flex-col items-center gap-4">
 
         <!-- Dual Entry Panels: New Matter (Stage 00) vs Open Matter (Exact Resume) -->
         <section aria-label="Matter Launchpad" class="w-full grid grid-cols-1 lg:grid-cols-2 gap-5 items-stretch">
@@ -560,7 +560,7 @@
       </section>
     </main>
 
-    <!-- CONSOLIDATED DISMISSIBLE ONBOARDING & FIELDIT BILLING MODAL -->
+    <!-- CONSOLIDATED DISMISSIBLE ONBOARDING & BILLING MODAL -->
     <div id="onboarding-billing-modal" class="fd-import-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="onboarding-modal-title">
       <div class="fd-onboarding-dialog">
         <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#334155]">
@@ -569,7 +569,7 @@
               <rect x="2" y="5" width="20" height="14" rx="2" />
               <line x1="2" y1="10" x2="22" y2="10" />
             </svg>
-            <h2 id="onboarding-modal-title" class="font-display text-base font-bold tracking-tight text-[#F8FAFC]">Workspace Onboarding &amp; FieldIT Billing</h2>
+            <h2 id="onboarding-modal-title" class="font-display text-base font-bold tracking-tight text-[#F8FAFC]">Workspace Onboarding &amp; Billing</h2>
             <span id="onboarding-progress-pill" class="font-mono text-[10px] px-2 py-0.5 rounded bg-[#00363A] text-[#C4FAFF] border border-[#00F2FF]/60 tabular-nums">0 / 4 complete</span>
             <span id="billing-status-pill" class="fd-billing-status-pill is-required">CHECKING BILLING…</span>
           </div>
@@ -606,8 +606,8 @@
             <button type="button" id="checklist-step-template" class="fd-checklist-step">
               <span class="material-symbols-outlined text-[#00F2FF] text-base" aria-hidden="true">auto_awesome</span>
               <span class="flex flex-col gap-0.5">
-                <span class="font-display text-xs font-bold text-[#F8FAFC]">Pick an Entity Template</span>
-                <span class="font-mono text-[11px] text-[#94A3B8]">Pre-fill scope brief &amp; RAG isolation for any of the 5 entities.</span>
+                <span class="font-display text-xs font-bold text-[#F8FAFC]">Pick a Starter Template</span>
+                <span class="font-mono text-[11px] text-[#94A3B8]">Pre-fill scope brief &amp; RAG isolation for your active workspace.</span>
               </span>
             </button>
             <button type="button" id="checklist-step-import" class="fd-checklist-step">
@@ -627,12 +627,12 @@
           </div>
         </section>
 
-        <!-- Server-Backed Workspace Onboarding & FieldIT Billing Provisioning -->
-        <section id="launchpad-onboarding-card" aria-label="Workspace Onboarding and FieldIT Billing" class="fd-onboarding-card panel-elevation w-full">
+        <!-- Server-Backed Workspace Onboarding & Billing Provisioning -->
+        <section id="launchpad-onboarding-card" aria-label="Workspace Onboarding and Billing" class="fd-onboarding-card panel-elevation w-full">
           <div id="onboarding-steps-list" class="fd-onboarding-steps">
             <div class="fd-onboarding-step" data-onboarding-step="entitySelected">
               <span class="fd-onboarding-check" aria-hidden="true">1</span>
-              <span>Choose an operating entity (including FieldIT White-Label)</span>
+              <span>Confirm your operating workspace profile</span>
             </div>
             <div class="fd-onboarding-step" data-onboarding-step="templateUsed">
               <span class="fd-onboarding-check" aria-hidden="true">2</span>
@@ -648,16 +648,16 @@
             </div>
           </div>
 
-          <!-- Server-Backed FieldIT Subscription, Quotas & Stripe Checkout -->
-          <div id="billing-onboarding-panel" class="fd-billing-section" aria-label="FieldIT Plan and Quota Status">
+          <!-- Server-Backed Workspace Subscription, Quotas & Stripe Checkout -->
+          <div id="billing-onboarding-panel" class="fd-billing-section" aria-label="Workspace Plan and Quota Status">
             <div class="flex flex-wrap items-center justify-between gap-2 text-left">
               <div class="flex flex-wrap items-center gap-2 font-mono text-[11px]">
-                <span class="text-[#94A3B8] uppercase tracking-wider">FieldIT Plan:</span>
+                <span class="text-[#94A3B8] uppercase tracking-wider">Workspace Plan:</span>
                 <span id="billing-plan-name" class="text-[#F8FAFC] font-semibold">Loading…</span>
                 <span id="billing-period-label" class="text-[#7DD3FC] tabular-nums"></span>
               </div>
               <span data-internal-only="true" class="font-mono text-[10px] text-[#94A3B8]">
-                Internal avenues (SpatialOps, SLCreations, Defiant Fungi) bypass Stripe gates
+                Internal workspaces bypass subscription billing gates
               </span>
             </div>
 
@@ -687,7 +687,7 @@
               </div>
             </div>
 
-            <div id="billing-plans-grid" class="fd-billing-plans-grid" role="group" aria-label="FieldIT Subscription Plans"></div>
+            <div id="billing-plans-grid" class="fd-billing-plans-grid" role="group" aria-label="Workspace Subscription Plans"></div>
           </div>
         </section>
       </div>
@@ -707,7 +707,7 @@
         </div>
 
         <p class="font-mono text-xs text-[#CBD5E1]">
-          Upload a CSV or JSON file exported from HoneyBook or a spreadsheet (up to 100 rows, 512 KB). Stage 03-M1 quote gates and FieldIT-WhiteLabel isolation defaults are enforced automatically.
+          Upload a CSV or JSON file exported from HoneyBook or a spreadsheet (up to 100 rows, 512 KB). Stage 03-M1 quote gates and white-label tenant isolation defaults are enforced automatically.
         </p>
 
         <div id="import-dropzone-host"></div>
@@ -836,7 +836,7 @@
         return buildMatterUrl(baseRoute, m && m.matter_id);
       }
 
-      // Consolidated Onboarding & FieldIT Billing Modal Controls
+      // Consolidated Onboarding & Billing Modal Controls
       const onboardingModal = document.getElementById('onboarding-billing-modal');
       const openOnboardingBtn = document.getElementById('btn-open-onboarding-modal');
       const onboardingDismissBtn = document.getElementById('onboarding-dismiss-btn');
@@ -1133,7 +1133,7 @@
           setBillingFeedback('Stripe Checkout completed — syncing verified workspace entitlements…', 'success');
         } else if (checkoutFlag === 'canceled') {
           setBillingPanelHidden(false);
-          setBillingFeedback('Stripe Checkout was canceled. Select a FieldIT plan below whenever you are ready.', '');
+          setBillingFeedback('Stripe Checkout was canceled. Select a workspace plan below whenever you are ready.', '');
         }
         Promise.all([
           fetch('/api/billing/plans').then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }),
@@ -2199,7 +2199,7 @@
               newBtn.disabled = false;
               newBtnLabel.textContent = 'Initialize Matter & Enter Stage 00';
               setBillingPanelHidden(false);
-              const errMsg = (res.data && (res.data.message || res.data.error)) || 'Active FieldIT subscription required to create matters.';
+              const errMsg = (res.data && (res.data.message || res.data.error)) || 'Active workspace subscription required to create matters.';
               setBillingFeedback(errMsg, 'error');
               loadBillingOnboarding();
               return;

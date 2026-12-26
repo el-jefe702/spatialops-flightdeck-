@@ -37,13 +37,15 @@ _RESERVED_PARENT_SLUGS = frozenset({
     "slcreations-llc",
     "defiant-fungi",
     "defiantfungi",
+    "flightdeck",
+    "fieldit",
     "default",
     "system",
     "admin",
 })
 
 _PARENT_BRAND_LEAK_RE = re.compile(
-    r"SpatialOps(?:\s*,?\s*LLC)?|SLCreations(?:\s*,?\s*LLC)?|Defiant[\s_-]*Fungi",
+    r"SpatialOps(?:\s*,?\s*LLC)?|SLCreations(?:\s*,?\s*LLC)?|Defiant[\s_-]*Fungi|FlightDeck|FieldIT",
     re.IGNORECASE,
 )
 
@@ -54,8 +56,24 @@ ALLOWED_BACKDROP_STYLES = ("coordinate-grid", "blueprint-datum", "circuit-matrix
 ALLOWED_FONTS = {
     "display": ("Space Grotesk", "Inter", "Barlow", "Lora"),
     "body": ("Inter", "Barlow", "Lora"),
-    "mono": ("JetBrains Mono",),
+    "mono": ("JetBrains Mono", "IBM Plex Mono", "Fira Code", "Source Code Pro"),
 }
+
+RENDERABLE_DOCUMENT_SCHEMAS: tuple[dict[str, str], ...] = (
+    {"id": "discovery_brief", "label": "Discovery Brief", "category": "Intake"},
+    {"id": "quote_sow", "label": "Quote & Statement of Work", "category": "Commercial"},
+    {"id": "field_runsheet", "label": "Field Runsheet", "category": "Operations"},
+    {"id": "handoff_signoff", "label": "Handoff & Sign-Off", "category": "Closeout"},
+    {"id": "qa_audit_certificate", "label": "QA Audit Certificate", "category": "Quality"},
+    {"id": "letterhead", "label": "Branded Letterhead", "category": "Identity"},
+    {"id": "whitelabel_brand_kit", "label": "White-Label Brand Kit Spec", "category": "Identity"},
+    {"id": "print_pack_brochure", "label": "Print Pack — Brochure", "category": "Print Pack"},
+    {"id": "print_pack_datasheet", "label": "Print Pack — Datasheet", "category": "Print Pack"},
+    {"id": "print_pack_cards", "label": "Print Pack — Business Cards", "category": "Print Pack"},
+    {"id": "print_pack_workbook", "label": "Print Pack — Field Workbook", "category": "Print Pack"},
+)
+ALLOWED_DOCUMENT_SCHEMA_IDS = frozenset(item["id"] for item in RENDERABLE_DOCUMENT_SCHEMAS)
+DEFAULT_DOCUMENT_SCHEMAS = ("discovery_brief", "quote_sow", "field_runsheet", "handoff_signoff")
 
 MAX_SVG_UPLOAD_BYTES = 512 * 1024  # 512 KiB
 MAX_RASTER_UPLOAD_BYTES = 2 * 1024 * 1024  # 2 MiB
@@ -249,7 +267,7 @@ def _hex_to_rgb(hex_color: str) -> tuple[int, int, int]:
     return int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
 
 
-def _rgb_to_hex(r: int, g: int, b: int) -> str:
+def _rgb_to_hex(r: float | int, g: float | int, b: float | int) -> str:
     return f"#{max(0, min(255, int(round(r)))):02X}{max(0, min(255, int(round(g)))):02X}{max(0, min(255, int(round(b)))):02X}"
 
 
@@ -770,7 +788,8 @@ def build_brand_kit_payload(
     """Validate inputs, derive WCAG-checked tokens, and assemble a complete white-label brand kit."""
     clean_slug = validate_tenant_slug(slug)
 
-    raw_id = raw_payload.get("identity") if isinstance(raw_payload.get("identity"), dict) else raw_payload
+    raw_id_candidate = raw_payload.get("identity")
+    raw_id: dict[str, Any] = raw_id_candidate if isinstance(raw_id_candidate, dict) else raw_payload
     brand_name = assert_no_parent_brands(
         raw_id.get("brand_name") or raw_payload.get("brand_name") or "", "brand_name"
     )
@@ -802,6 +821,30 @@ def build_brand_kit_payload(
         raw_id.get("support_label") or raw_payload.get("support_label") or "",
         "support_label",
     )[:120]
+    legal_entity = assert_no_parent_brands(
+        raw_id.get("legal_entity") or raw_payload.get("legal_entity") or "",
+        "legal_entity",
+    )[:120]
+    street_address = assert_no_parent_brands(
+        raw_id.get("street_address") or raw_payload.get("street_address") or "",
+        "street_address",
+    )[:200]
+    phone = assert_no_parent_brands(
+        raw_id.get("phone") or raw_payload.get("phone") or "",
+        "phone",
+    )[:40]
+    industry = assert_no_parent_brands(
+        raw_id.get("industry") or raw_payload.get("industry") or "",
+        "industry",
+    )[:80]
+    core_services = assert_no_parent_brands(
+        raw_id.get("core_services") or raw_payload.get("core_services") or "",
+        "core_services",
+    )[:300]
+    brand_tone = assert_no_parent_brands(
+        raw_id.get("brand_tone") or raw_payload.get("brand_tone") or "",
+        "brand_tone",
+    )[:80]
 
     identity = {
         "brand_name": brand_name,
@@ -810,9 +853,53 @@ def build_brand_kit_payload(
         "domain": domain,
         "footer_label": footer_label,
         "support_label": support_label,
+        "legal_entity": legal_entity,
+        "street_address": street_address,
+        "phone": phone,
+        "industry": industry,
+        "core_services": core_services,
+        "brand_tone": brand_tone,
     }
 
-    raw_theme = raw_payload.get("theme") if isinstance(raw_payload.get("theme"), dict) else raw_payload
+    raw_website_candidate = raw_payload.get("website")
+    raw_website: dict[str, Any] = raw_website_candidate if isinstance(raw_website_candidate, dict) else {}
+    website_enabled = bool(raw_website.get("enabled", False))
+    site_title = assert_no_parent_brands(
+        raw_website.get("site_title") or (brand_name if website_enabled else ""),
+        "website.site_title",
+    )[:80]
+    site_base_url = assert_no_parent_brands(
+        raw_website.get("base_url") or (f"https://{domain}" if domain else ""),
+        "website.base_url",
+    )[:160]
+    site_description = assert_no_parent_brands(
+        raw_website.get("description") or (tagline if website_enabled else ""),
+        "website.description",
+    )[:200]
+    site_contact_email = assert_no_parent_brands(
+        raw_website.get("contact_email") or support_label,
+        "website.contact_email",
+    )[:120]
+    website = {
+        "enabled": website_enabled,
+        "site_title": site_title,
+        "base_url": site_base_url,
+        "description": site_description,
+        "contact_email": site_contact_email,
+    }
+
+    raw_schemas = raw_payload.get("document_schemas")
+    if isinstance(raw_schemas, list):
+        document_schemas = [
+            str(s).strip()
+            for s in raw_schemas
+            if isinstance(s, str) and str(s).strip() in ALLOWED_DOCUMENT_SCHEMA_IDS
+        ]
+    else:
+        document_schemas = list(DEFAULT_DOCUMENT_SCHEMAS)
+
+    raw_theme_candidate = raw_payload.get("theme")
+    raw_theme: dict[str, Any] = raw_theme_candidate if isinstance(raw_theme_candidate, dict) else raw_payload
     preset_id = str(raw_theme.get("preset_id") or "").strip()
     preset_match = next((p for p in CURATED_PRESETS if p["id"] == preset_id), None)
 
@@ -836,7 +923,8 @@ def build_brand_kit_payload(
     wcag = evaluate_wcag_contrast(tokens)
     css_vars = tokens_to_css_vars(tokens)
 
-    raw_visuals = raw_payload.get("visuals") if isinstance(raw_payload.get("visuals"), dict) else raw_payload
+    raw_visuals_candidate = raw_payload.get("visuals")
+    raw_visuals: dict[str, Any] = raw_visuals_candidate if isinstance(raw_visuals_candidate, dict) else raw_payload
     emblem_style = str(
         raw_visuals.get("emblem_style")
         or (preset_match["emblem_style"] if preset_match else "compass-grid")
@@ -894,6 +982,8 @@ def build_brand_kit_payload(
             "asset_urls": asset_urls,
             "generated_urls": generated_urls,
         },
+        "website": website,
+        "document_schemas": document_schemas,
         "generated_svgs": svg_pack,
         "updated_at": now_iso,
     }
@@ -1056,6 +1146,133 @@ def resolve_tenant_asset(slug: str, slot: str, generated: bool = False) -> tuple
     raise LookupError(f"Asset '{clean_slot}' not uploaded for tenant '{clean_slug}'.")
 
 
+def remove_tenant_asset(slug: str, slot: str) -> dict[str, Any]:
+    """Remove a tenant's uploaded asset for a slot so it reverts to generated SVG."""
+    clean_slug = validate_tenant_slug(slug)
+    clean_slot = str(slot or "").strip().lower()
+    if clean_slot not in ALLOWED_ASSET_SLOTS:
+        raise ValueError(f"Invalid asset slot {slot!r}. Allowed: {', '.join(sorted(ALLOWED_ASSET_SLOTS))}.")
+
+    tdir = _tenant_dir(clean_slug)
+    assets_dir = safe_join(tdir, "assets")
+    removed_files = 0
+    if os.path.isdir(assets_dir):
+        for ext in (".svg", ".png", ".webp"):
+            cand = safe_join(assets_dir, f"{clean_slot}{ext}")
+            if os.path.isfile(cand):
+                os.remove(cand)
+                removed_files += 1
+
+    brand_path = safe_join(tdir, "brand.json")
+    if os.path.isfile(brand_path):
+        try:
+            kit = load_tenant_brand(clean_slug)
+            visuals = kit.get("visuals")
+            if isinstance(visuals, dict):
+                custom_assets = visuals.get("custom_assets")
+                if isinstance(custom_assets, dict):
+                    custom_assets.pop(clean_slot, None)
+                asset_urls = visuals.get("asset_urls")
+                if isinstance(asset_urls, dict):
+                    asset_urls.pop(clean_slot, None)
+                tmp_path = brand_path + ".tmp"
+                with open(tmp_path, "w", encoding="utf-8") as fh:
+                    json.dump(kit, fh, indent=2)
+                os.replace(tmp_path, brand_path)
+        except (LookupError, ValueError, OSError, json.JSONDecodeError) as exc:
+            print(f"[tenant-branding] failed syncing asset removal into brand.json: {exc}", flush=True)
+
+    return {"slot": clean_slot, "removed": True, "files_removed": removed_files}
+
+
+def build_onboarding_assist_fallback(
+    slug: str,
+    summary: str = "",
+    brand_name: str = "",
+    industry: str = "",
+) -> dict[str, Any]:
+    """Return deterministic, parent-brand-free onboarding dossier suggestions."""
+    clean_slug = validate_tenant_slug(slug)
+    derived_name = brand_name.strip() or " ".join(part.capitalize() for part in clean_slug.split("-") if part)
+    if not derived_name or contains_parent_brand(derived_name):
+        derived_name = "Operations Partner"
+    clean_industry = industry.strip() if industry and not contains_parent_brand(industry) else "Field Engineering & Managed Infrastructure"
+    summary_clean = summary.strip()
+    if summary_clean and not contains_parent_brand(summary_clean):
+        services_text = summary_clean[:240]
+    else:
+        services_text = "On-site technical dispatch, infrastructure commissioning, and compliance documentation"
+
+    return {
+        "brand_name": derived_name[:80],
+        "workspace_title": "OPERATIONS COMMAND",
+        "tagline": f"{clean_industry[:60]} · Isolated Partner Dispatch"[:140],
+        "footer_label": f"{derived_name[:70]} · Private White-Label Workspace"[:120],
+        "support_label": f"support@{clean_slug}.example"[:120],
+        "legal_entity": f"{derived_name[:80]}, LLC"[:120],
+        "industry": clean_industry[:80],
+        "core_services": services_text[:300],
+        "brand_tone": "Technical & Precise",
+        "recommended_preset": "arctic-telemetry",
+        "recommended_schemas": list(DEFAULT_DOCUMENT_SCHEMAS),
+    }
+
+
+def sanitize_onboarding_suggestions(
+    raw_suggestions: dict[str, Any],
+    fallback: dict[str, Any],
+) -> tuple[dict[str, Any], list[str]]:
+    """Fail-closed sanitizer for LLM-generated onboarding suggestions.
+
+    Any field containing a restricted parent-brand identifier is rejected and replaced
+    with its clean fallback value.
+    """
+    string_limits: dict[str, int] = {
+        "brand_name": 80,
+        "workspace_title": 64,
+        "tagline": 140,
+        "footer_label": 120,
+        "support_label": 120,
+        "legal_entity": 120,
+        "street_address": 200,
+        "phone": 40,
+        "industry": 80,
+        "core_services": 300,
+        "brand_tone": 80,
+    }
+    cleaned: dict[str, Any] = dict(fallback)
+    rejected_fields: list[str] = []
+
+    for key, max_len in string_limits.items():
+        val = raw_suggestions.get(key)
+        if not isinstance(val, str):
+            continue
+        text = val.strip()[:max_len]
+        if not text:
+            continue
+        if contains_parent_brand(text):
+            rejected_fields.append(key)
+            continue
+        cleaned[key] = text
+
+    preset_ids = {p["id"] for p in CURATED_PRESETS}
+    raw_preset = raw_suggestions.get("recommended_preset")
+    if isinstance(raw_preset, str) and raw_preset.strip() in preset_ids:
+        cleaned["recommended_preset"] = raw_preset.strip()
+
+    raw_schemas = raw_suggestions.get("recommended_schemas")
+    if isinstance(raw_schemas, list):
+        valid_schemas = [
+            str(s).strip()
+            for s in raw_schemas
+            if isinstance(s, str) and str(s).strip() in ALLOWED_DOCUMENT_SCHEMA_IDS
+        ]
+        if valid_schemas:
+            cleaned["recommended_schemas"] = valid_schemas
+
+    return cleaned, rejected_fields
+
+
 def build_export_manifest(slug: str) -> dict[str, Any]:
     """Build a portable, parent-brand-free white-label brand kit manifest JSON."""
     kit = load_tenant_brand(slug)
@@ -1070,10 +1287,13 @@ def build_export_manifest(slug: str) -> dict[str, Any]:
         "css_variables": kit["css_variables"],
         "wcag_contrast": kit["wcag_contrast"],
         "visuals": kit["visuals"],
+        "website": kit.get("website", {"enabled": False}),
+        "document_schemas": kit.get("document_schemas", list(DEFAULT_DOCUMENT_SCHEMAS)),
         "generated_svgs": kit["generated_svgs"],
         "exported_at": dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
-    serialized = json.dumps(manifest)
+    audit_payload = {k: v for k, v in manifest.items() if k != "manifest_type"}
+    serialized = json.dumps(audit_payload)
     if contains_parent_brand(serialized):
         raise ValueError("Refusing to export white-label manifest containing parent-brand identifiers.")
     return manifest

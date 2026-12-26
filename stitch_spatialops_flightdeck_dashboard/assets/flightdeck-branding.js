@@ -2,9 +2,27 @@
 (function () {
   'use strict';
 
-  const ACTIVE_TENANT_KEY = 'flightdeck_active_tenant_v1';
-  const DRAFT_BRAND_KEY = 'flightdeck_brand_draft_v1';
-  const PARENT_BRAND_RE = /SpatialOps(?:\s*,?\s*LLC)?|SLCreations(?:\s*,?\s*LLC)?|Defiant[\s_-]*Fungi/i;
+  const ACTIVE_TENANT_PREFIX = 'flightdeck_active_tenant_v1:';
+  const DRAFT_BRAND_PREFIX = 'flightdeck_brand_draft_v1:';
+  const PARENT_BRAND_RE = /SpatialOps(?:\s*,?\s*LLC)?|SLCreations(?:\s*,?\s*LLC)?|Defiant[\s_-]*Fungi|FlightDeck|FieldIT/i;
+
+  function _hostScope() {
+    try {
+      const host = (window.location && window.location.host ? window.location.host : 'local').toLowerCase();
+      return host.replace(/[^a-z0-9.-]/g, '_') || 'local';
+    } catch (_) {
+      return 'local';
+    }
+  }
+
+  function activeTenantStorageKey() {
+    return ACTIVE_TENANT_PREFIX + _hostScope();
+  }
+
+  function draftStorageKey(slug) {
+    const clean = String(slug || '').trim().toLowerCase().replace(/[^a-z0-9-]/g, '');
+    return DRAFT_BRAND_PREFIX + (clean || 'new-tenant');
+  }
 
   function containsParentBrand(text) {
     return PARENT_BRAND_RE.test(String(text || ''));
@@ -371,7 +389,7 @@
       if (hostMatch && hostMatch[1]) return hostMatch[1];
     } catch (_) {}
     try {
-      return (localStorage.getItem(ACTIVE_TENANT_KEY) || '').trim().toLowerCase();
+      return (localStorage.getItem(activeTenantStorageKey()) || '').trim().toLowerCase();
     } catch (_) {
       return '';
     }
@@ -380,26 +398,58 @@
   function setActiveTenantSlug(slug) {
     try {
       if (slug) {
-        localStorage.setItem(ACTIVE_TENANT_KEY, String(slug).trim().toLowerCase());
+        localStorage.setItem(activeTenantStorageKey(), String(slug).trim().toLowerCase());
       } else {
-        localStorage.removeItem(ACTIVE_TENANT_KEY);
+        localStorage.removeItem(activeTenantStorageKey());
       }
     } catch (_) {}
   }
 
-  function loadLocalDraft() {
+  function loadLocalDraft(slug) {
     try {
-      const raw = localStorage.getItem(DRAFT_BRAND_KEY);
+      const targetSlug = String(slug !== undefined && slug !== null ? slug : getActiveTenantSlug()).trim().toLowerCase();
+      const raw = localStorage.getItem(draftStorageKey(targetSlug));
       return raw ? JSON.parse(raw) : null;
     } catch (_) {
       return null;
     }
   }
 
-  function saveLocalDraft(draft) {
+  function saveLocalDraft(draft, slug) {
     try {
-      localStorage.setItem(DRAFT_BRAND_KEY, JSON.stringify(draft));
+      const targetSlug = String(
+        slug !== undefined && slug !== null
+          ? slug
+          : ((draft && draft.slug) || getActiveTenantSlug())
+      ).trim().toLowerCase();
+      localStorage.setItem(draftStorageKey(targetSlug), JSON.stringify(draft));
     } catch (_) {}
+  }
+
+  function clearLocalDraft(slug) {
+    try {
+      const targetSlug = String(slug !== undefined && slug !== null ? slug : getActiveTenantSlug()).trim().toLowerCase();
+      localStorage.removeItem(draftStorageKey(targetSlug));
+    } catch (_) {}
+  }
+
+  function hydrateBrandingStudioChrome(kit) {
+    if (!kit || !kit.identity) return;
+    applyBrandTokens(kit);
+    const ident = kit.identity;
+    const svgs = kit.generated_svgs || {};
+    const brandName = ident.brand_name || 'Partner Workspace';
+    document.title = 'Branding Studio — ' + brandName;
+    if (svgs.favicon) applyFavicon(svgs.favicon);
+
+    const studioTitle = document.querySelector('[data-brand-slot="studio-title"]');
+    if (studioTitle) {
+      studioTitle.textContent = brandName.toUpperCase() + ' BRAND STUDIO';
+    }
+    const studioFooter = document.querySelector('[data-brand-slot="studio-footer"]');
+    if (studioFooter) {
+      studioFooter.textContent = ident.footer_label || (brandName + ' · Isolated White-Label Workspace');
+    }
   }
 
   function normalizePublicBrandJson(meta, fallbackSlug) {
@@ -435,6 +485,8 @@
 
   function hydrateActiveTenantIfPresent() {
     const slug = getActiveTenantSlug();
+    const isStudio = Boolean(document.body && document.body.dataset && document.body.dataset.brandingStudio);
+    const applyFn = isStudio ? hydrateBrandingStudioChrome : hydrateWhiteLabelLaunchpad;
     if (!slug) return Promise.resolve(null);
     const requestKit = typeof window.apiFetch === 'function'
       ? window.apiFetch('/api/tenants/' + encodeURIComponent(slug) + '/brand')
@@ -445,7 +497,7 @@
     return requestKit
       .then(function (kit) {
         if (kit && kit.white_label) {
-          hydrateWhiteLabelLaunchpad(kit);
+          applyFn(kit);
           return kit;
         }
         return fetch('/brand.json')
@@ -453,7 +505,7 @@
           .then(function (meta) {
             const normalized = normalizePublicBrandJson(meta, slug);
             if (normalized && normalized.white_label) {
-              hydrateWhiteLabelLaunchpad(normalized);
+              applyFn(normalized);
               return normalized;
             }
             return null;
@@ -461,9 +513,9 @@
           .catch(function () { return null; });
       })
       .catch(function () {
-        const draft = loadLocalDraft();
+        const draft = loadLocalDraft(slug);
         if (draft && draft.slug === slug && draft.white_label) {
-          hydrateWhiteLabelLaunchpad(draft);
+          applyFn(draft);
           return draft;
         }
         return null;
@@ -471,8 +523,10 @@
   }
 
   window.FlightDeckBranding = {
-    ACTIVE_TENANT_KEY: ACTIVE_TENANT_KEY,
-    DRAFT_BRAND_KEY: DRAFT_BRAND_KEY,
+    ACTIVE_TENANT_PREFIX: ACTIVE_TENANT_PREFIX,
+    DRAFT_BRAND_PREFIX: DRAFT_BRAND_PREFIX,
+    activeTenantStorageKey: activeTenantStorageKey,
+    draftStorageKey: draftStorageKey,
     containsParentBrand: containsParentBrand,
     svgToDataUri: svgToDataUri,
     contrastRatio: contrastRatio,
@@ -481,20 +535,20 @@
     applyBrandTokens: applyBrandTokens,
     applyFavicon: applyFavicon,
     hydrateWhiteLabelLaunchpad: hydrateWhiteLabelLaunchpad,
+    hydrateBrandingStudioChrome: hydrateBrandingStudioChrome,
     getActiveTenantSlug: getActiveTenantSlug,
     setActiveTenantSlug: setActiveTenantSlug,
     loadLocalDraft: loadLocalDraft,
     saveLocalDraft: saveLocalDraft,
+    clearLocalDraft: clearLocalDraft,
     hydrateActiveTenantIfPresent: hydrateActiveTenantIfPresent
   };
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', function () {
-      if (!document.body.dataset.brandingStudio) {
-        hydrateActiveTenantIfPresent();
-      }
+      hydrateActiveTenantIfPresent();
     });
-  } else if (!document.body.dataset.brandingStudio) {
+  } else {
     hydrateActiveTenantIfPresent();
   }
 })();
