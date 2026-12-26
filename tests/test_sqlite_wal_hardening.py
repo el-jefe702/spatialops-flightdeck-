@@ -44,6 +44,7 @@ def test_get_conn_closes_on_normal_exit_and_exception(
 ) -> None:
     _setup_isolated_db(monkeypatch, tmp_path)
     db.init_db()
+    db.seed_demo_matter()
 
     with db.get_conn() as conn:
         assert conn.execute("SELECT 1").fetchone()[0] == 1
