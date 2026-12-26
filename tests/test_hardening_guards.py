@@ -86,7 +86,7 @@ def test_push_two_tier_fails_fast_on_blank_qdrant_key(
 
     with pytest.raises(ValueError, match="QDRANT_API_KEY is blank"):
         integ.push_two_tier(
-            {"matter_slug": "blank_01", "entity": "spatialops", "qdrant_firewall": "ISOLATED"},
+            {"matter_slug": "blank_01", "entity": "spatialops", "qdrant_firewall": "ALLOWED"},
             [{"id": "d1", "text": "hello"}],
             {},
         )
