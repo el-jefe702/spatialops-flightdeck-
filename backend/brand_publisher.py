@@ -1,0 +1,527 @@
+#!/usr/bin/env python3
+"""
+Atomic static brand bundle generator for FieldIT wildcard subdomains (*.fieldit.app).
+Validates tenant_brands SQLite rows against backend/brands/brand.schema.json,
+rejects unknown keys or parent-brand marks, and atomically publishes per-tenant
+brand.css, site.webmanifest, favicon.svg, index.html, brand.json, and logo assets.
+"""
+from __future__ import annotations
+
+import hashlib
+import html
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from typing import Any, Dict, List, Optional, Tuple
+
+_SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+_PROJECT_ROOT = os.environ.get("FLIGHTDECK_ROOT", os.path.dirname(_SCRIPT_DIR))
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+
+import branding  # noqa: E402
+import db  # noqa: E402
+
+DEFAULT_TENANTS_OUTPUT_DIR = os.environ.get(
+    "FLIGHTDECK_TENANTS_DIR", "/usr/share/nginx/tenants"
+)
+DEFAULT_DASHBOARD_DIR = os.environ.get(
+    "FLIGHTDECK_DASHBOARD_DIR",
+    os.path.join(_PROJECT_ROOT, "stitch_spatialops_flightdeck_dashboard"),
+)
+
+_ALLOWED_LOGO_EXTS = frozenset({".png", ".svg", ".jpg", ".jpeg", ".webp", ".ico"})
+_MIME_BY_EXT = {
+    ".png": "image/png",
+    ".svg": "image/svg+xml",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".ico": "image/x-icon",
+}
+_SAFE_CSS_FONT_RE = re.compile(r"^[A-Za-z0-9 _-]+$")
+
+
+def _css_font_token(font_name: str, fallback: str) -> str:
+    cleaned = str(font_name or "").strip()
+    if not cleaned or not _SAFE_CSS_FONT_RE.fullmatch(cleaned):
+        return fallback
+    return f"'{cleaned}', {fallback}"
+
+
+def _css_string_escape(val: str) -> str:
+    return str(val or "").replace("\\", "\\\\").replace('"', '\\"').replace("\n", " ").replace("\r", "")
+
+
+def _assert_clean_output(content: str, label: str) -> None:
+    if branding._PARENT_BRAND_RE.search(content):
+        raise ValueError(
+            f"Refusing to publish {label}: detected forbidden parent brand mark in rendered output"
+        )
+
+
+def render_tenant_brand_css(
+    slug: str,
+    brand: Dict[str, str],
+    logo_url: str = "",
+) -> str:
+    """Render per-tenant CSS variable overrides loaded before body paint."""
+    heading_font = _css_font_token(brand["font_heading"], "sans-serif")
+    body_font = _css_font_token(brand["font_body"], "sans-serif")
+    mono_font = _css_font_token(brand["font_mono"], "monospace")
+    caption_font = _css_font_token(brand["font_caption"], "sans-serif")
+    logo_css = f'url("{_css_string_escape(logo_url)}")' if logo_url else "none"
+
+    css = (
+        f"/* Pre-rendered white-label brand variables for tenant: {slug} */\n"
+        ":root {\n"
+        f"  --fd-bg-canvas: {brand['background']};\n"
+        f"  --fd-bg-panel: {brand['panel']};\n"
+        f"  --fd-accent-cyan: {brand['primary']};\n"
+        f"  --fd-accent-magenta: {brand['accent']};\n"
+        f"  --fd-accent-ice: {brand['rule']};\n"
+        f"  --fd-text-primary: {brand['masthead_text']};\n"
+        f"  --fd-text-muted: {brand['muted']};\n"
+        f"  --fd-brand-primary: {brand['primary']};\n"
+        f"  --fd-brand-bg: {brand['background']};\n"
+        f"  --fd-brand-accent: {brand['accent']};\n"
+        f"  --fd-brand-panel: {brand['panel']};\n"
+        f"  --fd-brand-masthead-text: {brand['masthead_text']};\n"
+        f"  --fd-brand-rule: {brand['rule']};\n"
+        f"  --fd-brand-muted: {brand['muted']};\n"
+        f"  --fd-brand-text: {brand['text']};\n"
+        f"  --fd-font-heading: {heading_font};\n"
+        f"  --fd-font-body: {body_font};\n"
+        f"  --fd-font-mono: {mono_font};\n"
+        f"  --fd-font-caption: {caption_font};\n"
+        f'  --fd-tenant-slug: "{_css_string_escape(slug)}";\n'
+        f'  --fd-tenant-name: "{_css_string_escape(brand["display_name"])}";\n'
+        f"  --fd-tenant-logo-url: {logo_css};\n"
+        "}\n\n"
+        "body {\n"
+        "  background-color: var(--fd-bg-canvas);\n"
+        "  font-family: var(--fd-font-body);\n"
+        "}\n\n"
+        ".font-display,\n"
+        ".fd-hero-title {\n"
+        "  font-family: var(--fd-font-heading);\n"
+        "}\n\n"
+        ".font-mono {\n"
+        "  font-family: var(--fd-font-mono);\n"
+        "}\n\n"
+        '[data-internal-only="true"] {\n'
+        "  display: none !important;\n"
+        "}\n"
+    )
+    _assert_clean_output(css, f"{slug}/brand.css")
+    return css
+
+
+def render_tenant_manifest(
+    slug: str,
+    brand: Dict[str, str],
+    logo_url: str = "",
+) -> str:
+    """Render pre-rendered site.webmanifest for the tenant subdomain."""
+    display_name = brand["display_name"].strip()
+    short_name = display_name[:24].strip() or "Operations Portal"
+    description = (brand.get("tagline") or f"{display_name} Operations Portal").strip()
+    icons: List[Dict[str, str]] = []
+    if logo_url:
+        ext = os.path.splitext(logo_url)[1].lower()
+        icons.append(
+            {
+                "src": logo_url,
+                "sizes": "any" if ext == ".svg" else "512x512",
+                "type": _MIME_BY_EXT.get(ext, "image/png"),
+                "purpose": "any",
+            }
+        )
+    icons.append(
+        {
+            "src": "/favicon.svg",
+            "sizes": "any",
+            "type": "image/svg+xml",
+        }
+    )
+    manifest = {
+        "name": f"{display_name} — Operations Portal",
+        "short_name": short_name,
+        "description": description,
+        "start_url": "/",
+        "display": "standalone",
+        "background_color": brand["background"],
+        "theme_color": brand["background"],
+        "icons": icons,
+    }
+    raw = json.dumps(manifest, indent=2) + "\n"
+    _assert_clean_output(raw, f"{slug}/site.webmanifest")
+    return raw
+
+
+def render_tenant_favicon_svg(slug: str, brand: Dict[str, str]) -> str:
+    """Render a neutral geometric tenant emblem SVG colored with tenant tokens."""
+    esc_name = html.escape(brand["display_name"], quote=True)
+    svg = (
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="{esc_name} Emblem">\n'
+        f'  <rect width="64" height="64" rx="14" fill="{brand["background"]}"/>\n'
+        f'  <circle cx="32" cy="32" r="24" fill="none" stroke="{brand["panel"]}" stroke-width="2"/>\n'
+        f'  <circle cx="32" cy="32" r="16" fill="none" stroke="{brand["rule"]}" stroke-width="1.5" stroke-dasharray="4 3"/>\n'
+        f'  <polygon points="32,10 38,32 32,27 26,32" fill="{brand["primary"]}"/>\n'
+        f'  <polygon points="32,54 38,32 32,37 26,32" fill="none" stroke="{brand["accent"]}" stroke-width="1.5"/>\n'
+        f'  <circle cx="32" cy="32" r="3" fill="{brand["masthead_text"]}"/>\n'
+        "</svg>\n"
+    )
+    _assert_clean_output(svg, f"{slug}/favicon.svg")
+    return svg
+
+
+def render_tenant_index_html(
+    slug: str,
+    brand: Dict[str, str],
+    template_html: str,
+    logo_url: str = "",
+) -> str:
+    """Pre-render index.html for a tenant subdomain with zero parent-brand marks."""
+    esc_slug = html.escape(slug, quote=True)
+    esc_name = html.escape(brand["display_name"], quote=True)
+    esc_upper_name = html.escape(brand["display_name"].upper(), quote=True)
+    esc_tagline = html.escape(
+        (brand.get("tagline") or "OPERATIONS PORTAL · VERIFIED DELIVERY").strip(),
+        quote=True,
+    )
+    esc_bg = html.escape(brand["background"], quote=True)
+    esc_logo = html.escape(logo_url or "/favicon.svg", quote=True)
+
+    out = template_html
+
+    # Inject tenant metadata attributes on <html> before any JS runs
+    out = re.sub(
+        r"<html\b([^>]*)>",
+        (
+            f'<html\\1 data-tenant-slug="{esc_slug}" '
+            f'data-tenant-name="{esc_name}" '
+            f'data-tenant-logo="{esc_logo}">'
+        ),
+        out,
+        count=1,
+    )
+
+    # Update theme-color and <title>
+    out = re.sub(
+        r'<meta\s+name="theme-color"\s+content="[^"]*"\s*/?>',
+        f'<meta name="theme-color" content="{esc_bg}" />',
+        out,
+        count=1,
+    )
+    out = re.sub(
+        r"<title[^>]*>.*?</title>",
+        f"<title>{esc_name} — Operations Portal</title>",
+        out,
+        count=1,
+        flags=re.DOTALL,
+    )
+
+    # Populate brand slots pre-paint
+    out = re.sub(
+        r'(<span[^>]*data-brand-slot="header_title"[^>]*>).*?(</span>)',
+        rf"\1{esc_upper_name} // OPERATIONS\2",
+        out,
+        flags=re.DOTALL,
+    )
+    out = re.sub(
+        r'(<span[^>]*data-brand-slot="hub_label"[^>]*>).*?(</span>)',
+        rf"\1{esc_upper_name}\2",
+        out,
+        flags=re.DOTALL,
+    )
+    out = re.sub(
+        r'(<span[^>]*data-brand-slot="display_name"[^>]*>).*?(</span>)',
+        rf"\1{esc_upper_name}\2",
+        out,
+        flags=re.DOTALL,
+    )
+    out = re.sub(
+        r'(<h1[^>]*data-brand-slot="hero_title"[^>]*>).*?(</h1>)',
+        rf"\1{esc_name}\2",
+        out,
+        flags=re.DOTALL,
+    )
+    out = re.sub(
+        r'(<span[^>]*data-brand-slot="hero_subtitle"[^>]*>).*?(</span>)',
+        r"\1OPERATIONS PORTAL\2",
+        out,
+        flags=re.DOTALL,
+    )
+    out = re.sub(
+        r'(<p[^>]*data-brand-slot="tagline"[^>]*>).*?(</p>)',
+        rf"\1{esc_tagline}\2",
+        out,
+        flags=re.DOTALL,
+    )
+
+    if logo_url:
+        emblem_img = (
+            f'<img src="{esc_logo}" alt="{esc_name}" '
+            'class="fd-hero-compass object-contain rounded-full" width="64" height="64" />'
+        )
+        out = re.sub(
+            r'(<div[^>]*id="brand-hero-emblem"[^>]*>).*?(</div>)',
+            rf"\1{emblem_img}\2",
+            out,
+            count=1,
+            flags=re.DOTALL,
+        )
+
+    # Strip internal entity options and filter chips so raw HTML has zero parent marks
+    for internal_val in ("SpatialOps", "SLCreations", "Defiant Fungi"):
+        out = re.sub(
+            rf'\s*<option\s+value="{re.escape(internal_val)}"[^>]*>.*?</option>',
+            "",
+            out,
+            flags=re.DOTALL,
+        )
+        out = re.sub(
+            rf'\s*<button[^>]*data-lp-entity="{re.escape(internal_val)}"[^>]*>.*?</button>',
+            "",
+            out,
+            flags=re.DOTALL,
+        )
+        out = re.sub(
+            rf'\s*<button[^>]*data-entity="{re.escape(internal_val)}"[^>]*>.*?</button>',
+            "",
+            out,
+            flags=re.DOTALL,
+        )
+
+    # Rewrite internal route/storage identifiers in tenant HTML to neutral portal paths
+    out = out.replace("/spatialops_flight_deck/code.html", "/")
+    out = out.replace("spatialops_flightdeck_state_v1", f"fieldit_portal_{slug}_state_v1")
+    out = out.replace("spatialops_flightdeck_onboarding_v1", f"fieldit_portal_{slug}_onboarding_v1")
+    out = out.replace(
+        "['SpatialOps', 'SLCreations', 'Defiant Fungi', 'FieldIT', 'FieldIT-WhiteLabel']",
+        "['FieldIT', 'FieldIT-WhiteLabel']",
+    )
+    out = out.replace("'SpatialOps'", "'FieldIT-WhiteLabel'")
+    out = out.replace("&quot;SpatialOps&quot;", "&quot;FieldIT-WhiteLabel&quot;")
+    out = out.replace(">SpatialOps, LLC<", f">{esc_name}<")
+    out = out.replace(">SpatialOps<", f">{esc_name}<")
+
+    # Neutralize any remaining aria-label references
+    out = re.sub(
+        r'aria-label="[^"]*(?:SpatialOps|SLCreations|Defiant\s+Fungi)[^"]*"',
+        f'aria-label="{esc_name} Portal"',
+        out,
+        flags=re.IGNORECASE,
+    )
+
+    _assert_clean_output(out, f"{slug}/index.html")
+    return out
+
+
+def _atomic_swap_symlink(target_dir: str, release_dir: str) -> None:
+    """Atomically point target_dir symlink to release_dir (POSIX rename)."""
+    parent = os.path.dirname(os.path.abspath(target_dir))
+    rel_target = os.path.relpath(release_dir, parent)
+    tmp_link = os.path.join(
+        parent,
+        f".swap-{os.path.basename(target_dir)}-{os.getpid()}-{hashlib.sha256(release_dir.encode('utf-8')).hexdigest()[:8]}",
+    )
+    try:
+        if os.path.lexists(tmp_link):
+            os.unlink(tmp_link)
+        os.symlink(rel_target, tmp_link)
+        if os.path.isdir(target_dir) and not os.path.islink(target_dir):
+            backup_dir = f"{target_dir}.legacy-{os.getpid()}"
+            os.replace(target_dir, backup_dir)
+            try:
+                os.replace(tmp_link, target_dir)
+            except Exception:
+                os.replace(backup_dir, target_dir)
+                raise
+            shutil.rmtree(backup_dir, ignore_errors=True)
+        else:
+            os.replace(tmp_link, target_dir)
+    finally:
+        if os.path.lexists(tmp_link):
+            try:
+                os.unlink(tmp_link)
+            except OSError as exc:
+                print(
+                    f"[brand-publisher] Failed to remove temp symlink {tmp_link}: {exc}",
+                    file=sys.stderr,
+                    flush=True,
+                )
+
+
+def _prune_old_releases(releases_dir: str, slug: str, keep_name: str) -> None:
+    if not os.path.isdir(releases_dir):
+        return
+    prefix = f"{slug}-"
+    for entry in os.listdir(releases_dir):
+        if entry.startswith(prefix) and entry != keep_name:
+            shutil.rmtree(os.path.join(releases_dir, entry), ignore_errors=True)
+
+
+def publish_tenant_brand(
+    subdomain_slug: str,
+    *,
+    output_dir: Optional[str] = None,
+    dashboard_dir: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Validate a tenant_brands row and atomically publish its static Nginx bundle."""
+    slug = db.validate_tenant_slug(subdomain_slug)
+    row = db.get_tenant_brand(slug)
+    if row is None:
+        raise LookupError(f"Tenant brand not found in database: {slug!r}")
+
+    validated = branding.validate_tenant_brand_config(
+        slug, row, source=f"tenant_brands:{slug}"
+    )
+    resolved_logo = branding._resolve_logo_path(validated["logo_path"], tenant_slug=slug)
+    if validated["logo_path"] and not resolved_logo:
+        raise ValueError(
+            f"Configured tenant logo {validated['logo_path']!r} not found inside tenant upload store"
+        )
+
+    tenants_root = os.path.abspath(output_dir or DEFAULT_TENANTS_OUTPUT_DIR)
+    releases_root = os.path.join(tenants_root, ".releases")
+    os.makedirs(releases_root, exist_ok=True)
+
+    dash_root = os.path.abspath(dashboard_dir or DEFAULT_DASHBOARD_DIR)
+    template_index_path = os.path.join(dash_root, "index.html")
+    with open(template_index_path, "r", encoding="utf-8") as fh:
+        template_html = fh.read()
+
+    stage_dir = tempfile.mkdtemp(prefix=f".staging-{slug}-", dir=releases_root)
+    release_dir = ""
+    try:
+        logo_url = ""
+        if resolved_logo:
+            ext = os.path.splitext(resolved_logo)[1].lower()
+            if ext not in _ALLOWED_LOGO_EXTS:
+                raise ValueError(f"Unsupported tenant logo extension: {ext!r}")
+            logo_name = f"logo{ext}"
+            brand_assets_dir = os.path.join(stage_dir, "brand")
+            os.makedirs(brand_assets_dir, exist_ok=True)
+            shutil.copy2(resolved_logo, os.path.join(brand_assets_dir, logo_name))
+            logo_url = f"/brand/{logo_name}"
+
+        css_content = render_tenant_brand_css(slug, validated, logo_url=logo_url)
+        manifest_content = render_tenant_manifest(slug, validated, logo_url=logo_url)
+        favicon_svg = render_tenant_favicon_svg(slug, validated)
+        index_html = render_tenant_index_html(
+            slug, validated, template_html, logo_url=logo_url
+        )
+        public_meta = {
+            "subdomain_slug": slug,
+            "entity": "it_whitelabel",
+            "white_label": True,
+            "display_name": validated["display_name"],
+            "tagline": validated["tagline"],
+            "issuer_line": validated["issuer_line"],
+            "logo_url": logo_url or "/favicon.svg",
+            "primary": validated["primary"],
+            "background": validated["background"],
+            "accent": validated["accent"],
+            "panel": validated["panel"],
+            "masthead_text": validated["masthead_text"],
+            "rule": validated["rule"],
+            "muted": validated["muted"],
+            "text": validated["text"],
+            "font_heading": validated["font_heading"],
+            "font_body": validated["font_body"],
+            "font_mono": validated["font_mono"],
+            "font_caption": validated["font_caption"],
+        }
+        meta_json = json.dumps(public_meta, indent=2) + "\n"
+        _assert_clean_output(meta_json, f"{slug}/brand.json")
+
+        files_to_write = {
+            "brand.css": css_content,
+            "site.webmanifest": manifest_content,
+            "favicon.svg": favicon_svg,
+            "index.html": index_html,
+            "brand.json": meta_json,
+        }
+        bundle_hash = hashlib.sha256()
+        for rel_name, text in sorted(files_to_write.items()):
+            encoded = text.encode("utf-8")
+            bundle_hash.update(rel_name.encode("utf-8"))
+            bundle_hash.update(encoded)
+            out_path = os.path.join(stage_dir, rel_name)
+            with open(out_path, "wb") as out_fh:
+                out_fh.write(encoded)
+                out_fh.flush()
+                os.fsync(out_fh.fileno())
+
+        release_name = f"{slug}-{bundle_hash.hexdigest()[:12]}-{os.getpid()}"
+        release_dir = os.path.join(releases_root, release_name)
+        os.chmod(stage_dir, 0o755)
+        os.rename(stage_dir, release_dir)
+        stage_dir = ""
+
+        target_link = os.path.join(tenants_root, slug)
+        _atomic_swap_symlink(target_link, release_dir)
+        _prune_old_releases(releases_root, slug, release_name)
+
+        return {
+            "subdomain_slug": slug,
+            "bundle_path": target_link,
+            "release_path": release_dir,
+            "logo_url": logo_url or "/favicon.svg",
+            "files": sorted(files_to_write.keys()) + ([logo_url.lstrip("/")] if logo_url else []),
+            "sha256": bundle_hash.hexdigest(),
+        }
+    except Exception:
+        if stage_dir and os.path.isdir(stage_dir):
+            shutil.rmtree(stage_dir, ignore_errors=True)
+        if release_dir and os.path.isdir(release_dir):
+            shutil.rmtree(release_dir, ignore_errors=True)
+        raise
+
+
+def publish_all_tenant_brands(
+    *,
+    output_dir: Optional[str] = None,
+    dashboard_dir: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    """Publish static bundles for all rows currently stored in tenant_brands."""
+    results: List[Dict[str, Any]] = []
+    for row in db.list_tenant_brands():
+        results.append(
+            publish_tenant_brand(
+                row["subdomain_slug"],
+                output_dir=output_dir,
+                dashboard_dir=dashboard_dir,
+            )
+        )
+    return results
+
+
+def reload_nginx() -> Tuple[bool, str]:
+    """Validate Nginx config and trigger a graceful reload."""
+    try:
+        subprocess.run(
+            ["nginx", "-t"],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        subprocess.run(
+            ["nginx", "-s", "reload"],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        return True, "nginx reloaded"
+    except FileNotFoundError:
+        return False, "nginx binary not found"
+    except subprocess.CalledProcessError as exc:
+        return False, (exc.stderr or exc.stdout or str(exc)).strip()

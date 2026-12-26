@@ -139,7 +139,7 @@ def test_stage02_revise_ignores_symlinked_scad_outside_mdir(
     routes_stage02.handle_post_stage02(
         h,
         "/api/stage02/revise",
-        {"matter_id": mid, "feedback": "make it taller"},
+        {"matter_id": mid, "feedback": "make it taller", "cad_archetype": "enclosure_box"},
     )
     assert h.status_code == 200
     new_scad = mdir / f"{mid}_Parametric_v1.2.scad"
@@ -173,7 +173,21 @@ def test_stage02c_compile_skips_symlinked_inputs_and_qa_scads(
     assert h.status_code == 422
     assert any("CAD_TEMPLATE_MISMATCH" in issue for issue in h.json_body["issues"])
 
+    # Blocked QA runs must not write a .typ file to disk
     typ_file = data_dir / f"{mid}_Deliverable_v1.1.typ"
+    assert not typ_file.exists()
+
+    # Even when CAD check is waived, symlinked Spec/BOM/SVG inputs must still be skipped
+    import subprocess
+    monkeypatch.setattr(subprocess, "check_output", lambda *a, **kw: "typst 0.15.1\n")
+    monkeypatch.setattr(subprocess, "check_call", lambda cmd, *a, **kw: Path(cmd[-1]).write_bytes(b"%PDF-1.4\n") and 0)
+    h_waived = _DummyHandler("/api/stage02c/compile")
+    routes_stage02c_04.handle_post_stage02c_04(
+        h_waived,
+        "/api/stage02c/compile",
+        {"matter_id": mid, "waive_cad_check": True},
+    )
+    assert h_waived.status_code == 200
     assert typ_file.is_file()
     assert "TOP_SECRET_LEAK_TOKEN" not in typ_file.read_text(encoding="utf-8")
 
@@ -244,7 +258,11 @@ def test_normal_matter_id_and_revision_filenames_preserved(
     monkeypatch.setattr(integrations, "push_qdrant_768d", lambda manifest, state=None: {"status": "ok"})
 
     h_gen = _DummyHandler("/api/stage02/generate")
-    routes_stage02.handle_post_stage02(h_gen, "/api/stage02/generate", {"matter_id": mid, "kind": "all"})
+    routes_stage02.handle_post_stage02(
+        h_gen,
+        "/api/stage02/generate",
+        {"matter_id": mid, "kind": "all", "cad_archetype": "enclosure_box"},
+    )
     assert h_gen.status_code == 200
     assert f"{mid}_Spec_v1.1.md" in h_gen.json_body["generated"]
     assert f"{mid}_BOM_Pricing_v1.1.csv" in h_gen.json_body["generated"]

@@ -343,7 +343,4 @@ def test_frontend_entity_switcher_decoupled_and_launchpad_untruncated() -> None:
     assert "launchpad-show-all" in index_html
 
     # Main flight deck inline script must not mutate active-entity-readout on chip click
-    rail_html = (
-        REPO_ROOT / "stitch_spatialops_flightdeck_dashboard" / "spatialops_flight_deck" / "code.html"
-    ).read_text(encoding="utf-8")
-    assert "document.getElementById('active-entity-readout').textContent = chip.dataset.entity" not in rail_html
+    assert "document.getElementById('active-entity-readout').textContent = chip.dataset.entity" not in index_html

@@ -20,8 +20,9 @@ import db
 import integrations
 import ollama_helpers
 import recursive_self_improve as rsi
+from whitelabel import routes as routes_branding
 from doc_helpers import (
-    safe_slug, safe_slug_filename, matter_dir, list_matter_files,
+    safe_slug, safe_slug_filename, matter_dir, list_matter_files, list_typst_templates,
     typst_escape, typst_str, _inline_md_to_typst, md_to_typst,
     csv_bom_to_typst_table, strip_forbidden_markers, parse_discovery,
     fallback_discovery_questions, validate_matter_id, safe_join,
@@ -161,6 +162,17 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         self._send_json(200, result, send_body=send_body)
         return
 
+    if path == "/api/templates":
+        self._send_json(
+            200,
+            {
+                "templates": list_typst_templates(),
+                "brands": ["spatialops", "slcreations", "defiant_fungi", "it_whitelabel"],
+            },
+            send_body=send_body,
+        )
+        return
+
     if path == "/api/state":
         with STATE_LOCK:
             state = db.get_state(matter_id)
@@ -171,6 +183,42 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         with STATE_LOCK:
             status = rsi.get_rsi_status()
         self._send_json(200, status, send_body=send_body)
+        return
+
+    if path == "/api/brand":
+        headers = getattr(self, "headers", None)
+        raw_slug = ""
+        if headers is not None:
+            raw_slug = str(headers.get("X-Tenant-Slug") or headers.get("x-tenant-slug") or "").strip().lower()
+        if not raw_slug:
+            self._send_json(404, {"error": "tenant_not_configured"}, send_body=send_body)
+            return
+        try:
+            brand = branding.load_brand("it_whitelabel", white_label=True, tenant_slug=raw_slug)
+        except (ValueError, LookupError):
+            self._send_json(404, {"error": "tenant_not_found", "tenant_slug": raw_slug}, send_body=send_body)
+            return
+        safe_payload = {
+            "subdomain_slug": raw_slug,
+            "entity": brand["entity"],
+            "white_label": True,
+            "display_name": brand["display_name"],
+            "tagline": brand["tagline"],
+            "issuer_line": brand["issuer_line"],
+            "primary": brand["primary"],
+            "background": brand["background"],
+            "accent": brand["accent"],
+            "panel": brand["panel"],
+            "masthead_text": brand["masthead_text"],
+            "rule": brand["rule"],
+            "muted": brand["muted"],
+            "text": brand["text"],
+            "font_heading": brand["font_heading"],
+            "font_body": brand["font_body"],
+            "font_mono": brand["font_mono"],
+            "font_caption": brand["font_caption"],
+        }
+        self._send_json(200, safe_payload, send_body=send_body)
         return
 
     if path == "/api/stage02/files":
@@ -198,7 +246,7 @@ def handle_get(self: Any, send_body: bool = True) -> None:
             {
                 "empty": False,
                 "matter_id": mid,
-                "host_folder": f"C:\\spatialops-flightdeck\\data\\{safe_slug(mid)}",
+                "host_folder": f"data/{safe_slug(mid)}",
                 "files": list_matter_files(mid),
             },
             send_body=send_body,
@@ -362,6 +410,9 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         self.end_headers()
         if send_body:
             self.wfile.write(raw)
+        return
+
+    if routes_branding.handle_get_branding(self, path, qs, send_body=send_body):
         return
 
     self._send_json(404, {"error": "not_found", "path": path}, send_body=send_body)

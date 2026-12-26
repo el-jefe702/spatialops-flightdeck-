@@ -17,7 +17,9 @@ import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
 
 import branding
+import cad_router
 import db
+import doc_helpers
 import integrations
 import ollama_helpers
 import recursive_self_improve as rsi
@@ -27,6 +29,7 @@ from doc_helpers import (
     csv_bom_to_typst_table, strip_forbidden_markers, parse_discovery,
     fallback_discovery_questions, validate_matter_id, validate_revision,
     ensure_within_data_dir, is_blocked_db_file, matches_matter_root_file,
+    sanitize_letterhead_payload, resolve_letterhead_asset_path,
 )
 
 STATE_LOCK = db.STATE_LOCK
@@ -51,6 +54,23 @@ MIME_MAP = {
 }
 
 
+def _has_valid_image_magic(path: str, ext: str) -> bool:
+    """Validate image magic bytes using standard file I/O (reads at most first 12 bytes)."""
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(12)
+    except OSError:
+        return False
+    ext_l = ext.lower()
+    if ext_l == ".png":
+        return head.startswith(b"\x89PNG\r\n\x1a\n")
+    if ext_l in (".jpg", ".jpeg"):
+        return head.startswith(b"\xff\xd8\xff")
+    if ext_l == ".webp":
+        return len(head) >= 12 and head[:4] == b"RIFF" and head[8:12] == b"WEBP"
+    return False
+
+
 def _sha256_file(path: str) -> str:
     """Return the full lowercase hex SHA-256 digest of the file at path."""
     h = hashlib.sha256()
@@ -71,12 +91,22 @@ def _validate_optional_matter_id(self: Any, body: Dict[str, Any]) -> Tuple[bool,
         return False, None
 
 
+def _request_tenant_slug(self: Any) -> Optional[str]:
+    headers = getattr(self, "headers", None)
+    if headers is None:
+        return None
+    raw = headers.get("X-Tenant-Slug") or headers.get("x-tenant-slug") or ""
+    slug = str(raw).strip().lower()
+    return slug or None
+
+
 def _resolve_matter_brand(
     self: Any,
     state: Dict[str, Any],
     body: Dict[str, Any],
 ) -> Tuple[bool, Optional[Dict[str, str]], bool]:
     """Validate matter entity and optional brand_override, failing closed on mismatch or white-label conflict."""
+    tenant_slug = _request_tenant_slug(self)
     raw_state_entity = state.get("entity")
     try:
         state_key = branding.resolve_entity_key(raw_state_entity, white_label=False)
@@ -84,7 +114,7 @@ def _resolve_matter_brand(
         self._send_json(422, {"status": "ERROR", "error": "invalid_brand", "detail": str(exc)})
         return False, None, False
 
-    explicit_white_label = bool(body.get("white_label", False))
+    explicit_white_label = bool(body.get("white_label", False)) or bool(tenant_slug)
     req_entity = body.get("entity")
     if req_entity is not None:
         try:
@@ -92,7 +122,7 @@ def _resolve_matter_brand(
         except ValueError as exc:
             self._send_json(422, {"status": "ERROR", "error": "invalid_brand", "detail": str(exc)})
             return False, None, False
-        if state_key == "it_whitelabel" and req_key != "it_whitelabel":
+        if (state_key == "it_whitelabel" or tenant_slug) and req_key != "it_whitelabel":
             self._send_json(
                 422,
                 {
@@ -152,7 +182,18 @@ def _resolve_matter_brand(
             )
             return False, None, False
 
-    brand = branding.load_brand(effective_base_key, white_label=locked_white_label)
+    try:
+        brand = branding.load_brand(
+            effective_base_key,
+            white_label=locked_white_label,
+            tenant_slug=tenant_slug,
+        )
+    except LookupError as exc:
+        self._send_json(404, {"status": "ERROR", "error": "tenant_not_found", "detail": str(exc)})
+        return False, None, False
+    except ValueError as exc:
+        self._send_json(422, {"status": "ERROR", "error": "invalid_brand", "detail": str(exc)})
+        return False, None, False
     return True, brand, locked_white_label
 
 
@@ -352,23 +393,34 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             f')\n\n'
             f'{kpi_block}\n{qa_block}\n{spec_block}\n{bom_block}\n{manifest_block}\n'
         )
-        with open(typ_path, "w", encoding="utf-8") as f:
-            f.write(typ_source)
-
-        # Pre-compile QA scan
+        # Pre-compile QA scan (runs BEFORE writing typ_path to disk)
         qa_issues = []
         for marker in ("TODO", "PLACEHOLDER", "/content/drive/"):
             if marker in typ_source:
                 qa_issues.append(f"Detected forbidden marker: {marker}")
 
+        waiver_flags: List[str] = []
+        if bool(body.get("waive_cad_check", False)):
+            waiver_flags.append("waive_cad_check=true")
+        if body.get("cad_required") is False:
+            waiver_flags.append("cad_required=false")
+        if bool(body.get("waive_reference_photo", False)):
+            waiver_flags.append("waive_reference_photo=true")
+        if body.get("reference_photo_required") is False:
+            waiver_flags.append("reference_photo_required=false")
+
         # Hard CAD template mismatch gate (bypassed when waive_cad_check=true or cad_required=false)
         waive_cad = bool(body.get("waive_cad_check", False)) or (body.get("cad_required") is False)
         non_box_ctx = f"{brief} {nick}".lower()
         is_non_box = any(k in non_box_ctx for k in ("mustang", "balsa", "aircraft", "glider", "flyer", "tree", "jewelry", "p35", "p-35"))
-        if is_non_box and not waive_cad and os.path.isdir(mdir):
+        locked_arch = str(state.get("cad_archetype") or disc.get("cad_archetype") or "").strip().lower()
+        if not waive_cad and locked_arch != "none" and os.path.isdir(mdir):
             scads = [f for f in os.listdir(mdir) if f.lower().endswith(".scad")]
             if scads:
-                has_real_cad = False
+                registry = cad_router.load_registry().get("archetypes", {})
+                active_entity = str(brand.get("entity") or "").strip().lower()
+                has_valid_cad = False
+                found_arches: List[str] = []
                 for sf_name in scads:
                     try:
                         sf_path = safe_join(mdir, sf_name)
@@ -377,11 +429,36 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
                     if not os.path.isfile(sf_path):
                         continue
                     with open(sf_path, "r", encoding="utf-8", errors="replace") as sf:
-                        if "Parametric Enclosure / Mounting Plate" not in sf.read(400):
-                            has_real_cad = True
-                            break
-                if not has_real_cad:
-                    qa_issues.append("CAD_TEMPLATE_MISMATCH: only generic enclosure box .scad found for non-box project (pass waive_cad_check=true to override)")
+                        parsed_arch = cad_router.parse_scad_archetype(sf.read(16384))
+                    if not parsed_arch:
+                        found_arches.append(f"{sf_name}:<missing>")
+                        continue
+                    found_arches.append(f"{sf_name}:{parsed_arch}")
+                    meta = registry.get(parsed_arch)
+                    if not meta:
+                        continue
+                    allowed_tags = [str(t).strip().lower() for t in meta.get("entity_tags", [])]
+                    if active_entity not in allowed_tags:
+                        continue
+                    if locked_arch and parsed_arch != locked_arch:
+                        continue
+                    if is_non_box and parsed_arch == "enclosure_box":
+                        continue
+                    has_valid_cad = True
+                    break
+                if not has_valid_cad:
+                    detail_parts = []
+                    if is_non_box:
+                        detail_parts.append("non-box project")
+                    if locked_arch:
+                        detail_parts.append(f"expected archetype '{locked_arch}'")
+                    detail_parts.append(f"entity='{active_entity}'")
+                    if found_arches:
+                        detail_parts.append(f"found={', '.join(found_arches)}")
+                    qa_issues.append(
+                        f"CAD_TEMPLATE_MISMATCH: no valid matching .scad archetype ({'; '.join(detail_parts)}; "
+                        "pass waive_cad_check=true to override)"
+                    )
 
         # Reference-photo gate: enforce when explicitly required or on revision round 2+ (unless waived)
         waive_ref = bool(body.get("waive_reference_photo", False)) or (body.get("reference_photo_required") is False)
@@ -393,19 +470,48 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         )
         if (explicit_ref_req or is_revised_round) and not waive_ref:
             ref_exts = (".png", ".jpg", ".jpeg", ".webp")
-            valid_refs = [
-                f for f in cur_files
-                if str(f.get("name", "")).lower().endswith(ref_exts) and int(f.get("bytes", 0) or 0) > 0
-            ]
+            valid_refs = []
+            for f in cur_files:
+                fname = str(f.get("name", ""))
+                fext = os.path.splitext(fname)[1].lower()
+                if fext not in ref_exts or int(f.get("bytes", 0) or 0) <= 0:
+                    continue
+                base_dir = mdir if f.get("scope") == "workspace" else db.DATA_DIR
+                try:
+                    fpath = safe_join(base_dir, fname)
+                except ValueError:
+                    continue
+                if os.path.isfile(fpath) and _has_valid_image_magic(fpath, fext):
+                    valid_refs.append(f)
             if not valid_refs:
                 qa_issues.append(
-                    "REFERENCE_PHOTO_REQUIRED: at least one non-empty reference photo (.png/.jpg/.jpeg/.webp) "
+                    "REFERENCE_PHOTO_REQUIRED: at least one valid non-empty reference photo (.png/.jpg/.jpeg/.webp) "
                     "must be attached before Stage 02c compile (pass waive_reference_photo=true to override)"
                 )
 
+        if waiver_flags:
+            with STATE_LOCK:
+                state = db.update_state(
+                    {
+                        "matter_id": mid,
+                        "event": f"Stage 02c QA waiver applied: {', '.join(waiver_flags)}",
+                    }
+                )
+
         if qa_issues:
+            with STATE_LOCK:
+                db.update_state(
+                    {
+                        "matter_id": mid,
+                        "gates": {"02c": "HOLD"},
+                        "event": f"Stage 02c HOLD ({len(qa_issues)} QA issue(s)): {'; '.join(qa_issues)}"[:240],
+                    }
+                )
             self._send_json(422, {"status": "HOLD", "exit_code": 1, "issues": qa_issues})
-            return
+            return True
+
+        with open(typ_path, "w", encoding="utf-8") as f:
+            f.write(typ_source)
 
         try:
             ver = subprocess.check_output(["typst", "--version"], text=True).strip()
@@ -421,6 +527,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 white_label=white_label,
                 creation_timestamp=build_ts_epoch,
                 assets=compile_assets,
+                tenant_slug=brand.get("tenant_slug"),
             ) as cmd:
                 subprocess.check_call(cmd)
             copied_pdf = safe_join(mdir, os.path.basename(pdf_path))
@@ -604,6 +711,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 brand["entity"],
                 white_label=white_label,
                 creation_timestamp=build_ts_epoch,
+                tenant_slug=brand.get("tenant_slug"),
             ) as cmd:
                 subprocess.check_call(cmd)
             pdf_bytes = os.path.getsize(pdf_path)
@@ -770,12 +878,23 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             if isinstance(body, dict) and "qdrant_768d_indexing" in body and body.get("qdrant_768d_indexing") is not None
             else state.get("qdrant_768d_indexing")
         )
-        if raw_indexing is False or (isinstance(raw_indexing, str) and raw_indexing.strip().lower() == "false"):
+        explicit_indexing_opt_out = (
+            raw_indexing is False
+            or (isinstance(raw_indexing, str) and raw_indexing.strip().lower() == "false")
+        )
+        if explicit_indexing_opt_out:
             qdrant_768d_indexing = False
         elif raw_indexing is True or (isinstance(raw_indexing, str) and raw_indexing.strip().lower() == "true"):
             qdrant_768d_indexing = True
         else:
             qdrant_768d_indexing = not isolated
+
+        raw_tenant_id = (
+            body.get("tenant_id")
+            if isinstance(body, dict) and body.get("tenant_id") is not None and str(body.get("tenant_id")).strip()
+            else state.get("tenant_id")
+        )
+        tenant_id = str(raw_tenant_id).strip() if raw_tenant_id is not None and str(raw_tenant_id).strip() else None
 
         manifest = {
             "matter_id": mid,
@@ -791,12 +910,21 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             "artifacts": artifacts,
             "committed_at": db.utc_now(),
         }
+        if tenant_id is not None:
+            manifest["tenant_id"] = tenant_id
         qdrant_block_mode = integrations._shared_qdrant_block_reason(manifest, state)
         qdrant_blocked = qdrant_block_mode is not None or entity_resolve_err is not None
         qdrant_firewall = "BLOCKED" if qdrant_blocked else "ALLOWED"
         qdrant_indexed = 0 if qdrant_blocked else len(artifacts)
         manifest["qdrant_firewall"] = qdrant_firewall
         manifest["qdrant_chunks_indexed"] = qdrant_indexed
+        allow_fieldit_tenant_vault = (
+            resolved_entity_key == "it_whitelabel"
+            and entity_resolve_err is None
+            and qdrant_block_mode != "blocked_unknown_entity"
+            and tenant_id is not None
+            and not explicit_indexing_opt_out
+        )
         try:
             manifest_path = safe_join(db.DATA_DIR, f"{mid}_catalog_manifest.json")
         except ValueError:
@@ -815,9 +943,9 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             )
 
         # Two-tier Qdrant routing (private vault + sanitized entity KB + optional shared mirror)
-        # Hard isolation: when Qdrant guard blocks, short-circuit completely with zero Gemini calls or shared Qdrant upserts.
+        # Hard isolation: when Qdrant guard blocks (except FieldIT tenant-scoped local vault), short-circuit completely.
         two_tier_docs: List[Dict[str, str]] = []
-        if not qdrant_blocked:
+        if (not qdrant_blocked) or allow_fieldit_tenant_vault:
             if state.get("intake_summary"):
                 two_tier_docs.append({"id": f"{slug}_intake", "text": str(state["intake_summary"])})
             try:
@@ -851,17 +979,19 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 fut_drive = pool.submit(integrations.sync_drive_catalog, manifest, manifest_path)
             fut_qdrant = pool.submit(integrations.push_qdrant_768d, manifest, state)
             fut_two_tier = None
-            if not qdrant_blocked and two_tier_docs and resolved_entity_key is not None:
+            if ((not qdrant_blocked) or allow_fieldit_tenant_vault) and two_tier_docs and resolved_entity_key is not None:
                 two_tier_manifest = {
                     **manifest,
                     "matter_slug": slug,
                     "isolated": isolated,
                     "entity": resolved_entity_key,
                     "qdrant_firewall": qdrant_firewall,
-                    "qdrant_768d_indexing": qdrant_768d_indexing,
+                    "qdrant_768d_indexing": (not explicit_indexing_opt_out) if allow_fieldit_tenant_vault else qdrant_768d_indexing,
                     "client_name": client_name,
                     "client_denylist": client_denylist,
                 }
+                if tenant_id is not None:
+                    two_tier_manifest["tenant_id"] = tenant_id
                 fut_two_tier = pool.submit(integrations.push_two_tier, two_tier_manifest, two_tier_docs, state)
 
             if isolated or fut_drive is None:
@@ -873,7 +1003,9 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             else:
                 drive_result = fut_drive.result()
             qdrant_result = fut_qdrant.result()
-            if qdrant_block_mode == "blocked_client_isolated":
+            if fut_two_tier is not None:
+                two_tier_res = fut_two_tier.result()
+            elif qdrant_block_mode == "blocked_client_isolated":
                 two_tier_res = {
                     "mode": "blocked_client_isolated",
                     "status": "BLOCKED",
@@ -903,8 +1035,6 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
                     "pending_shared_chunks": 0,
                     "embed_sources": [],
                 }
-            elif fut_two_tier is not None:
-                two_tier_res = fut_two_tier.result()
             else:
                 two_tier_res = {"mode": "skipped", "note": "No text docs to embed."}
 
@@ -919,6 +1049,509 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 "state": state,
             },
         )
-        return
+        return True
+
+    if path == "/api/templates/letterhead/compile":
+        import subprocess
+        _LETTERHEAD_CONTROL_KEYS = {
+            "matter_id",
+            "entity",
+            "brand_override",
+            "white_label",
+            "creation_timestamp",
+            "build_timestamp",
+            "filename",
+            "payload",
+            "revision",
+        }
+        ok_mid, req_mid = _validate_optional_matter_id(self, body)
+        if not ok_mid:
+            return True
+
+        matter_scoped = req_mid is not None
+        state: Dict[str, Any] = {}
+        mid = ""
+        rev = "v1.0"
+        if matter_scoped:
+            with STATE_LOCK:
+                state = db.get_state(req_mid)
+            try:
+                mid = validate_matter_id(state["matter_id"])
+            except ValueError:
+                self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))})
+                return True
+            raw_rev = body.get("revision") or state.get("revision", "v1.1")
+            try:
+                rev = validate_revision(raw_rev)
+            except ValueError:
+                self._send_json(400, {"error": "invalid_revision", "revision": str(raw_rev)})
+                return True
+            ok_brand, brand, white_label = _resolve_matter_brand(self, state, body)
+            if not ok_brand or brand is None:
+                return True
+        else:
+            raw_rev = body.get("revision") or "v1.0"
+            try:
+                rev = validate_revision(raw_rev)
+            except ValueError:
+                self._send_json(400, {"error": "invalid_revision", "revision": str(raw_rev)})
+                return True
+            explicit_wl = bool(body.get("white_label", False))
+            raw_entity = body.get("entity")
+            if (raw_entity is None or not str(raw_entity).strip()) and explicit_wl:
+                raw_entity = "it_whitelabel"
+            try:
+                brand, white_label = branding.resolve_matter_brand(
+                    str(raw_entity or ""),
+                    brand_override=body.get("brand_override"),
+                    white_label=explicit_wl,
+                )
+            except ValueError as exc:
+                self._send_json(422, {"status": "ERROR", "error": "invalid_brand", "detail": str(exc)})
+                return True
+
+        nested_payload = body.get("payload")
+        if nested_payload is not None and not isinstance(nested_payload, dict):
+            self._send_json(400, {"error": "invalid_payload", "detail": "payload must be a JSON object"})
+            return True
+        raw_payload: Dict[str, Any] = {
+            k: v for k, v in body.items() if k not in _LETTERHEAD_CONTROL_KEYS
+        }
+        if isinstance(nested_payload, dict):
+            raw_payload.update(nested_payload)
+
+        try:
+            sanitized_payload = sanitize_letterhead_payload(raw_payload, white_label=white_label)
+        except ValueError as exc:
+            self._send_json(400, {"error": "invalid_payload", "detail": str(exc)})
+            return True
+
+        if matter_scoped:
+            sanitized_payload.setdefault("matter_id", mid)
+            sanitized_payload.setdefault(
+                "classification",
+                "CLIENT-ISOLATED" if state.get("isolated") else "INTERNAL",
+            )
+            sanitized_payload.setdefault("rev", rev)
+        else:
+            sanitized_payload.setdefault("rev", rev)
+
+        project_root = branding._typst_root_dir()
+        template_path = os.path.join(project_root, "templates", "letterhead.typ")
+        if not os.path.isfile(template_path):
+            self._send_json(500, {"status": "ERROR", "error": "template_not_found", "template": "letterhead.typ"})
+            return True
+
+        mdir = matter_dir(mid) if matter_scoped else ""
+        allowed_asset_roots = [project_root] + ([mdir] if mdir else [])
+        compile_assets: Dict[str, str] = {}
+        for asset_field in ("signature_image", "watermark_image", "stamp_image"):
+            raw_asset = sanitized_payload.get(asset_field)
+            if raw_asset is None or not str(raw_asset).strip():
+                continue
+            try:
+                resolved_asset = resolve_letterhead_asset_path(raw_asset, allowed_asset_roots)
+            except ValueError as exc:
+                self._send_json(400, {"error": "invalid_asset_path", "field": asset_field, "detail": str(exc)})
+                return True
+            if branding.is_within_typst_root(resolved_asset):
+                rel_asset = branding.typst_asset_path(resolved_asset)
+            else:
+                rel_asset = f"/assets/{asset_field}_{os.path.basename(resolved_asset)}"
+            compile_assets[rel_asset] = resolved_asset
+            sanitized_payload[asset_field] = rel_asset
+
+        ts_override = body.get("creation_timestamp")
+        if ts_override is None or (isinstance(ts_override, str) and not ts_override.strip()):
+            ts_override = body.get("build_timestamp")
+        build_ts_iso, build_ts_epoch = branding.resolve_build_timestamp(
+            state.get("created_at") if matter_scoped else None,
+            override=ts_override,
+        )
+
+        raw_fname = str(body.get("filename") or "").strip()
+        if matter_scoped:
+            stem = safe_slug(os.path.splitext(raw_fname)[0]) if raw_fname else f"{mid}_Letterhead_{rev}"
+            if not stem.startswith(f"{mid}_"):
+                stem = f"{mid}_{stem}"
+            out_dir = db.DATA_DIR
+        else:
+            out_dir = safe_join(db.DATA_DIR, "letterheads")
+            os.makedirs(out_dir, exist_ok=True)
+            stem = safe_slug(os.path.splitext(raw_fname)[0]) if raw_fname else f"letterhead_{brand['entity']}_{rev}"
+
+        try:
+            payload_path = safe_join(out_dir, f"{stem}.payload.json")
+            pdf_path = safe_join(out_dir, f"{stem}.pdf")
+            meta_path = safe_join(out_dir, f"{stem}.meta.json")
+        except ValueError:
+            self._send_json(400, {"error": "invalid_path"})
+            return True
+
+        with open(payload_path, "w", encoding="utf-8") as pf:
+            json.dump(sanitized_payload, pf, indent=2, sort_keys=True)
+
+        if branding.is_within_typst_root(template_path) and branding.is_within_typst_root(payload_path):
+            payload_typst_path = branding.typst_asset_path(payload_path)
+        else:
+            payload_typst_path = f"/assets/{os.path.basename(payload_path)}"
+        compile_assets[payload_typst_path] = payload_path
+
+        try:
+            ver = subprocess.check_output(["typst", "--version"], text=True).strip()
+            with branding.prepare_typst_compile(
+                template_path,
+                pdf_path,
+                brand["entity"],
+                white_label=white_label,
+                creation_timestamp=build_ts_epoch,
+                assets=compile_assets,
+                extra_inputs={
+                    "payload_file": payload_typst_path,
+                    "white_label": "true" if white_label else "false",
+                },
+            ) as cmd:
+                proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+            if proc.returncode != 0:
+                self._send_json(
+                    500,
+                    {
+                        "status": "ERROR",
+                        "exit_code": proc.returncode,
+                        "error": (proc.stderr or proc.stdout or "typst compile failed").strip(),
+                    },
+                )
+                return True
+
+            warnings = [
+                line.strip()
+                for line in (proc.stderr or "").splitlines()
+                if "warning:" in line.lower()
+            ]
+            pdf_bytes = os.path.getsize(pdf_path)
+            pdf_sha256 = _sha256_file(pdf_path)
+            compiled_at = db.utc_now()
+            pdf_name = os.path.basename(pdf_path)
+            meta_name = os.path.basename(meta_path)
+
+            meta_payload: Dict[str, Any] = {
+                "template": "letterhead",
+                "matter_id": mid or None,
+                "revision": rev,
+                "brand": brand["entity"],
+                "white_label": white_label,
+                "pdf": pdf_name,
+                "pdf_file": pdf_name,
+                "pdf_bytes": pdf_bytes,
+                "pdf_sha256": pdf_sha256,
+                "compiled_at": compiled_at,
+                "build_timestamp": build_ts_iso,
+                "creation_timestamp": build_ts_epoch,
+                "typst_version": ver,
+            }
+            with open(meta_path, "w", encoding="utf-8") as mf:
+                json.dump(meta_payload, mf, indent=2)
+
+            pdf_url = ""
+            if matter_scoped and mdir:
+                shutil.copy2(pdf_path, safe_join(mdir, pdf_name))
+                shutil.copy2(meta_path, safe_join(mdir, meta_name))
+                pdf_url = f"/api/stage02/file?matter_id={urllib.parse.quote(mid)}&name={urllib.parse.quote(pdf_name)}"
+                with STATE_LOCK:
+                    state = db.update_state(
+                        {
+                            "matter_id": mid,
+                            "event": f"Compiled letterhead {pdf_name} ({pdf_bytes} bytes · brand={brand['entity']})",
+                        }
+                    )
+
+            resp_body: Dict[str, Any] = {
+                "status": "PASS",
+                "exit_code": 0,
+                "template": "letterhead",
+                "typst_version": ver,
+                "brand": brand["entity"],
+                "white_label": white_label,
+                "pdf_file": pdf_name,
+                "meta_file": meta_name,
+                "pdf_bytes": pdf_bytes,
+                "pdf_sha256": pdf_sha256,
+                "compiled_at": compiled_at,
+                "build_timestamp": build_ts_iso,
+                "creation_timestamp": build_ts_epoch,
+                "warnings": warnings,
+            }
+            if matter_scoped:
+                resp_body["matter_id"] = mid
+                resp_body["pdf_url"] = pdf_url
+                resp_body["state"] = state
+            self._send_json(200, resp_body)
+        except Exception as exc:
+            self._send_json(500, {"status": "ERROR", "exit_code": 1, "error": str(exc)})
+        return True
+
+    if path == "/api/templates/compile":
+        template_name = str(body.get("template") or "").strip()
+        if template_name not in branding.DYNAMIC_TEMPLATES:
+            self._send_json(
+                400,
+                {
+                    "status": "ERROR",
+                    "error": "unknown_template",
+                    "template": template_name,
+                    "allowed": sorted(branding.DYNAMIC_TEMPLATES.keys()),
+                },
+            )
+            return True
+
+        ok_mid, req_mid = _validate_optional_matter_id(self, body)
+        if not ok_mid:
+            return True
+        with STATE_LOCK:
+            state = db.get_state(req_mid)
+        try:
+            mid = validate_matter_id(state["matter_id"])
+        except ValueError:
+            self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))})
+            return True
+        try:
+            rev = validate_revision(body.get("revision") or state.get("revision", "v1.1"))
+        except ValueError:
+            self._send_json(400, {"error": "invalid_revision", "revision": str(body.get("revision") or state.get("revision"))})
+            return True
+
+        ok_brand, brand, white_label = _resolve_matter_brand(self, state, body)
+        if not ok_brand or brand is None:
+            return True
+
+        raw_payload = body.get("payload")
+        if raw_payload is not None and not isinstance(raw_payload, dict):
+            self._send_json(400, {"status": "ERROR", "error": "invalid_payload", "detail": "payload must be a JSON object"})
+            return True
+
+        raw_payload_file = body.get("payload_file")
+        resolved_payload_file: Optional[str] = None
+        if raw_payload_file is not None and str(raw_payload_file).strip():
+            cand_pf = str(raw_payload_file).strip()
+            examples_dir = os.path.join(branding._PROJECT_ROOT, "templates", "examples")
+            try:
+                if os.path.isabs(cand_pf):
+                    if branding._is_within_dir(cand_pf, examples_dir):
+                        resolved_payload_file = os.path.realpath(cand_pf)
+                    else:
+                        resolved_payload_file = ensure_within_data_dir(cand_pf)
+                else:
+                    cand_in_examples = os.path.join(branding._PROJECT_ROOT, cand_pf.lstrip("/"))
+                    if os.path.isfile(cand_in_examples) and branding._is_within_dir(cand_in_examples, examples_dir):
+                        resolved_payload_file = os.path.realpath(cand_in_examples)
+                    else:
+                        resolved_payload_file = safe_join(matter_dir(mid), os.path.basename(cand_pf))
+            except ValueError:
+                self._send_json(400, {"status": "ERROR", "error": "invalid_payload_file"})
+                return True
+            if not resolved_payload_file or not os.path.isfile(resolved_payload_file):
+                self._send_json(404, {"status": "ERROR", "error": "payload_file_not_found"})
+                return True
+
+        spec = branding.DYNAMIC_TEMPLATES[template_name]
+        stem = spec["output_stem"]
+        pdf_name = f"{mid}_{stem}_{rev}.pdf"
+        meta_name = f"{pdf_name}.meta.json"
+        mdir = matter_dir(mid)
+        try:
+            pdf_path = safe_join(db.DATA_DIR, pdf_name)
+            meta_path = safe_join(db.DATA_DIR, meta_name)
+        except ValueError:
+            self._send_json(400, {"error": "invalid_path"})
+            return True
+
+        ts_override = body.get("creation_timestamp")
+        if ts_override is None or (isinstance(ts_override, str) and not ts_override.strip()):
+            ts_override = body.get("build_timestamp")
+
+        try:
+            result = branding.compile_dynamic_template(
+                template_name,
+                pdf_path,
+                brand["entity"],
+                payload=raw_payload,
+                payload_file=resolved_payload_file,
+                white_label=white_label,
+                created_at=state.get("created_at"),
+                creation_timestamp=ts_override,
+                matter_id=mid,
+                meta_path=meta_path,
+                use_payload_file_input=bool(body.get("use_payload_file_input", False)),
+            )
+            shutil.copy2(pdf_path, safe_join(mdir, pdf_name))
+            shutil.copy2(meta_path, safe_join(mdir, meta_name))
+        except ValueError as exc:
+            self._send_json(422, {"status": "ERROR", "error": "invalid_brand", "detail": str(exc)})
+            return True
+        except Exception as exc:
+            self._send_json(500, {"status": "ERROR", "exit_code": 1, "error": str(exc)})
+            return True
+
+        pdf_url = f"/api/stage02/file?matter_id={urllib.parse.quote(mid)}&name={urllib.parse.quote(pdf_name)}"
+        self._send_json(
+            200,
+            {
+                "status": "PASS",
+                "exit_code": 0,
+                "template": result["template"],
+                "template_name": template_name,
+                "matter_id": mid,
+                "revision": rev,
+                "brand": result["brand"],
+                "white_label": result["white_label"],
+                "pdf": pdf_name,
+                "pdf_file": pdf_name,
+                "meta_file": meta_name,
+                "pdf_bytes": result["pdf_bytes"],
+                "pdf_sha256": result["pdf_sha256"],
+                "compiled_at": result["compiled_at"],
+                "build_timestamp": result["build_timestamp"],
+                "creation_timestamp": result["creation_timestamp"],
+                "warnings": result["warnings"],
+                "pdf_url": pdf_url,
+            },
+        )
+        return True
+
+    _lifecycle_route_map = {
+        "/api/stage01/discovery_brief": "discovery_brief",
+        "/api/stage03m1/quote_sow": "quote_sow",
+        "/api/stage04/handoff_signoff": "handoff_signoff",
+    }
+    if path in _lifecycle_route_map:
+        template_name = _lifecycle_route_map[path]
+
+        ok_mid, req_mid = _validate_optional_matter_id(self, body)
+        if not ok_mid:
+            return True
+        with STATE_LOCK:
+            state = db.get_state(req_mid)
+        try:
+            mid = validate_matter_id(state["matter_id"])
+        except ValueError:
+            self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))})
+            return True
+        raw_rev = body.get("rev") if body.get("rev") is not None else state.get("revision", "v1.1")
+        try:
+            rev = validate_revision(raw_rev)
+        except ValueError:
+            self._send_json(400, {"error": "invalid_revision", "revision": str(raw_rev)})
+            return True
+
+        ok_brand, brand, white_label = _resolve_matter_brand(self, state, body)
+        if not ok_brand or brand is None:
+            return True
+
+        raw_payload_file = body.get("payload_file")
+        validated_payload_file: Optional[str] = None
+        if raw_payload_file is not None and str(raw_payload_file).strip() != "":
+            cand_pf = str(raw_payload_file).strip()
+            project_root = branding._typst_root_dir()
+            examples_dir = os.path.join(project_root, "templates", "examples")
+            if not os.path.isabs(cand_pf):
+                cand_pf = os.path.join(project_root, cand_pf.lstrip("/"))
+            cand_real = os.path.realpath(os.path.abspath(cand_pf))
+            in_examples = branding._is_within_dir(cand_real, examples_dir)
+            in_data = branding._is_within_dir(cand_real, db.DATA_DIR)
+            if not (in_examples or in_data) or not os.path.isfile(cand_real):
+                self._send_json(
+                    400,
+                    {"error": "invalid_payload_file", "payload_file": str(raw_payload_file)},
+                )
+                return True
+            validated_payload_file = cand_real
+
+        spec = doc_helpers.LIFECYCLE_TEMPLATES[template_name]
+        pdf_filename = f"{mid}_{spec['filename_prefix']}_{rev}.pdf"
+        try:
+            pdf_path = safe_join(db.DATA_DIR, pdf_filename)
+            mdir = matter_dir(mid)
+        except ValueError:
+            self._send_json(400, {"error": "invalid_path"})
+            return True
+
+        payload_overrides = body.get("payload") if isinstance(body.get("payload"), dict) else body
+        if template_name == "discovery_brief":
+            built_payload = doc_helpers.build_discovery_brief_payload(
+                state, payload_overrides, white_label=white_label
+            )
+        elif template_name == "quote_sow":
+            built_payload = doc_helpers.build_quote_sow_payload(
+                state, payload_overrides, white_label=white_label
+            )
+        else:
+            built_payload = doc_helpers.build_handoff_signoff_payload(
+                state, payload_overrides, white_label=white_label
+            )
+
+        ts_override = body.get("creation_timestamp")
+        if ts_override is None or (isinstance(ts_override, str) and not ts_override.strip()):
+            ts_override = body.get("build_timestamp")
+
+        input_mode = str(
+            body.get("input_mode")
+            or ("payload_file" if validated_payload_file and "payload" not in body else "payload")
+        )
+        try:
+            result = doc_helpers.compile_lifecycle_template(
+                template_name,
+                pdf_path,
+                entity=brand["entity"],
+                white_label=white_label,
+                payload=None if (input_mode == "payload_file" and validated_payload_file) else built_payload,
+                payload_file=validated_payload_file,
+                created_at=state.get("created_at"),
+                creation_timestamp_override=ts_override,
+                matter_id=mid,
+                rev=rev,
+                copy_to_dir=mdir,
+                input_mode=input_mode,
+                stamp_image=body.get("stamp_image"),
+            )
+        except ValueError as exc:
+            self._send_json(422, {"status": "ERROR", "error": "invalid_brand", "detail": str(exc)})
+            return True
+        except Exception as exc:
+            self._send_json(500, {"status": "ERROR", "exit_code": 1, "error": str(exc)})
+            return True
+
+        with STATE_LOCK:
+            updated_state = db.update_state(
+                {
+                    "matter_id": mid,
+                    "event": (
+                        f"Stage {spec['stage']} compiled {result['pdf_file']} "
+                        f"({result['pdf_bytes']} bytes · brand={result['brand']})"
+                    ),
+                }
+            )
+        pdf_url = f"/api/stage02/file?matter_id={urllib.parse.quote(mid)}&name={urllib.parse.quote(result['pdf_file'])}"
+        self._send_json(
+            200,
+            {
+                "status": "PASS",
+                "exit_code": 0,
+                "template": result["template"],
+                "stage": result["stage"],
+                "brand": result["brand"],
+                "white_label": result["white_label"],
+                "pdf_file": result["pdf_file"],
+                "meta_file": result["meta_file"],
+                "pdf_bytes": result["pdf_bytes"],
+                "pdf_sha256": result["pdf_sha256"],
+                "compiled_at": result["compiled_at"],
+                "build_timestamp": result["build_timestamp"],
+                "creation_timestamp": result["creation_timestamp"],
+                "warnings": result["warnings"],
+                "pdf_url": pdf_url,
+                "state": updated_state,
+            },
+        )
+        return True
 
     return False
