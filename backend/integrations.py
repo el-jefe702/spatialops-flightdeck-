@@ -610,7 +610,12 @@ def push_two_tier(
         }
 
     slug = re.sub(r"[^a-z0-9]+", "_", str(manifest.get("matter_slug") or manifest.get("slug") or "matter").lower()).strip("_") or "matter"
-    raw_entity = str(manifest.get("entity") or state_dict.get("entity") or "").strip()
+    if "entity" in manifest and manifest.get("entity") is not None:
+        raw_entity = str(manifest.get("entity")).strip()
+    elif "entity" in state_dict and state_dict.get("entity") is not None:
+        raw_entity = str(state_dict.get("entity")).strip()
+    else:
+        raw_entity = ""
     try:
         entity = branding.resolve_entity_key(raw_entity)
     except ValueError as exc:
