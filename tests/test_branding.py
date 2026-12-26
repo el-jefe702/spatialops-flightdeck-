@@ -58,11 +58,26 @@ def test_entity_alias_and_white_label_resolution() -> None:
 
 
 def test_unknown_entity_fails_closed() -> None:
-    for bad in ("Unknown-Avenue-Typo", "nonexistent_brand", "", "   "):
+    for bad in ("Unknown-Avenue-Typo", "nonexistent_brand", "Field-IT", "", "   "):
         with pytest.raises(ValueError):
             branding.resolve_entity_key(bad)
         with pytest.raises(ValueError):
             branding.load_brand(bad)
+
+
+def test_scrub_parent_brands_strips_parent_marks_case_insensitively() -> None:
+    raw = (
+        "Dispatch from SpatialOps, LLC and spatialops with SLCreations, LLC, "
+        "slcreations, and Defiant Fungi / DEFIANT FUNGI for IT Field Services."
+    )
+    scrubbed = branding.scrub_parent_brands(raw)
+    assert "IT Field Services" in scrubbed
+    for forbidden in ("spatialops", "slcreations", "defiant fungi"):
+        assert forbidden not in scrubbed.lower()
+
+    multiline = "  - Locked Answer: SpatialOps, LLC rack mount\n  - Vendor: Defiant Fungi"
+    cleaned_multi = branding.scrub_parent_brands(multiline)
+    assert cleaned_multi == "  - Locked Answer: rack mount\n  - Vendor:"
 
 
 def test_resolve_matter_brand_enforces_white_label_lock() -> None:
