@@ -26,6 +26,7 @@ import job_runner
 import ollama_helpers
 import recursive_self_improve as rsi
 import routes_stage02
+import stage_guards
 from whitelabel import routes as routes_branding
 from doc_helpers import (
     safe_slug, safe_slug_filename, matter_dir, list_matter_files, list_typst_templates,
@@ -278,6 +279,36 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         self._send_json(200, state, send_body=send_body)
         return
 
+    if path == "/api/stage03m1/quote":
+        with STATE_LOCK:
+            state = db.get_state(matter_id)
+        self._send_json(
+            200,
+            {
+                "matter_id": state["matter_id"],
+                "entity": state["entity"],
+                "pricing_tier": state["pricing_tier"],
+                "overhead_floor_usd": state["overhead_floor_usd"],
+                "line_items": state.get("quote_line_items") or [],
+                "commercial": {
+                    "tax_rate_pct": state.get("tax_rate_pct", 0.0),
+                    "tax_exempt": state.get("tax_exempt", False),
+                    "deposit_type": state.get("deposit_type", "percent"),
+                    "deposit_value": state.get("deposit_value", 0.0),
+                    "payment_terms": state.get("payment_terms", "Net 15"),
+                    "issue_date": state.get("issue_date", ""),
+                    "due_date": state.get("due_date", ""),
+                    "client_name": state.get("client_name", ""),
+                    "client_company": state.get("client_company", ""),
+                    "client_email": state.get("client_email", ""),
+                    "client_address": state.get("client_address", ""),
+                },
+                "totals": state.get("quote_totals") or {},
+            },
+            send_body=send_body,
+        )
+        return
+
     if path == "/api/rsi/status":
         if not db.require_admin(self, send_body=send_body):
             return
@@ -432,11 +463,17 @@ def handle_get(self: Any, send_body: bool = True) -> None:
             return
         with STATE_LOCK:
             state = db.get_state(scoped_mid)
-        try:
-            mid = validate_matter_id(state["matter_id"])
-        except ValueError:
-            self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))}, send_body=send_body)
-            return
+            try:
+                mid = validate_matter_id(state["matter_id"])
+            except ValueError:
+                self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))}, send_body=send_body)
+                return
+            ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
+                "GET /api/stage05/bundle", state, matter_id=mid
+            )
+            if not ok_guard:
+                self._send_json(guard_code, guard_err, send_body=send_body)
+                return
         slug = safe_slug(mid)
         rev = str(state.get("revision") or "v1.1")
         buf = io.BytesIO()

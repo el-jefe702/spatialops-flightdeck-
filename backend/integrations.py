@@ -314,7 +314,7 @@ def create_gmail_draft(draft_payload: Dict[str, Any], pdf_path: str, isolated: b
 
     msg = EmailMessage()
     msg["Subject"] = draft_payload["subject"]
-    msg["To"] = os.environ.get("GMAIL_DEFAULT_TO", "")
+    msg["To"] = str(draft_payload.get("to") or "").strip() or os.environ.get("GMAIL_DEFAULT_TO", "")
     msg.set_content(draft_payload["body"])
 
     if os.path.exists(pdf_path):
