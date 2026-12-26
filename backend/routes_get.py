@@ -235,6 +235,42 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         self._send_json(200, status, send_body=send_body)
         return
 
+    if path == "/api/brand":
+        headers = getattr(self, "headers", None)
+        raw_slug = ""
+        if headers is not None:
+            raw_slug = str(headers.get("X-Tenant-Slug") or headers.get("x-tenant-slug") or "").strip().lower()
+        if not raw_slug:
+            self._send_json(404, {"error": "tenant_not_configured"}, send_body=send_body)
+            return
+        try:
+            brand = branding.load_brand("it_whitelabel", white_label=True, tenant_slug=raw_slug)
+        except (ValueError, LookupError):
+            self._send_json(404, {"error": "tenant_not_found", "tenant_slug": raw_slug}, send_body=send_body)
+            return
+        safe_payload = {
+            "subdomain_slug": raw_slug,
+            "entity": brand["entity"],
+            "white_label": True,
+            "display_name": brand["display_name"],
+            "tagline": brand["tagline"],
+            "issuer_line": brand["issuer_line"],
+            "primary": brand["primary"],
+            "background": brand["background"],
+            "accent": brand["accent"],
+            "panel": brand["panel"],
+            "masthead_text": brand["masthead_text"],
+            "rule": brand["rule"],
+            "muted": brand["muted"],
+            "text": brand["text"],
+            "font_heading": brand["font_heading"],
+            "font_body": brand["font_body"],
+            "font_mono": brand["font_mono"],
+            "font_caption": brand["font_caption"],
+        }
+        self._send_json(200, safe_payload, send_body=send_body)
+        return
+
     if path == "/api/stage02/files":
         state = _load_authorized_state(self, matter_id, send_body=send_body)
         if state is None:
@@ -248,7 +284,7 @@ def handle_get(self: Any, send_body: bool = True) -> None:
             200,
             {
                 "matter_id": mid,
-                "host_folder": f"C:\\spatialops-flightdeck\\data\\{safe_slug(mid)}",
+                "host_folder": f"data/{safe_slug(mid)}",
                 "files": list_matter_files(mid),
             },
             send_body=send_body,
