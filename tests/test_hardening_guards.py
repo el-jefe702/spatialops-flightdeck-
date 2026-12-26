@@ -668,6 +668,171 @@ def test_split_dashboard_modules_replace_flightdeck_nav_stub(tmp_path: Path) -> 
     assert sample_html.read_text(encoding="utf-8") == repaired
 
 
+def test_quote_brake_enforced_from_persisted_state_across_api_and_stage02(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    import http.client
+    import threading
+    from http.server import ThreadingHTTPServer
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(flightdeck_app.db, "DATA_DIR", str(data_dir))
+    monkeypatch.setattr(flightdeck_app.db, "DB_PATH", str(data_dir / "flightdeck.db"))
+    flightdeck_app.db.reset_init_state()
+    flightdeck_app.db.init_db()
+    monkeypatch.setenv("REQUIRE_CF_ACCESS_JWT", "false")
+    monkeypatch.setenv("FLIGHTDECK_API_HOST", "127.0.0.1")
+    monkeypatch.delenv("FLIGHTDECK_API_TOKEN", raising=False)
+    monkeypatch.setattr(
+        flightdeck_app.FlightDeckAPIHandler,
+        "_ollama_generate",
+        staticmethod(lambda *args, **kwargs: ("", "fallback")),
+    )
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), flightdeck_app.FlightDeckAPIHandler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    def _post(path: str, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            body = json.dumps(payload).encode("utf-8")
+            conn.request("POST", path, body=body, headers={"Content-Type": "application/json"})
+            resp = conn.getresponse()
+            raw = resp.read().decode("utf-8")
+            return resp.status, json.loads(raw) if raw else {}
+        finally:
+            conn.close()
+
+    try:
+        mid = "MAT-20261216-001"
+        mid_skip = "MAT-20261225-101"
+        mid_inline = "MAT-20261225-102"
+        mid_pz = "MAT-20261225-103"
+        mid_fail = "MAT-20261225-104"
+        flightdeck_app.db.seed_demo_matter()
+        flightdeck_app.db.create_matter(mid_skip)
+        flightdeck_app.db.create_matter(mid_inline)
+        flightdeck_app.db.create_matter(mid_pz)
+        flightdeck_app.db.create_matter(mid_fail)
+
+        # 1. Spoofed pilot_zero=True on a PARTNER_25 matter -> 409 QUOTE_BRAKE_ENGAGED
+        code, res = _post("/api/state", {"matter_id": mid, "selectedStage": "02", "pilot_zero": True})
+        assert (code, res["error"]) == (409, "QUOTE_BRAKE_ENGAGED")
+        assert flightdeck_app.db.get_state(mid)["selectedStage"] == "03-m1"
+
+        # 2. Direct jumps to 02c, 03-m2, 04, 05 -> 409 QUOTE_BRAKE_ENGAGED
+        for stage in ("02", "02c", "03-m2", "04", "05"):
+            code_skip, res_skip = _post("/api/state", {"matter_id": mid_skip, "selectedStage": stage})
+            assert (code_skip, res_skip["error"]) == (409, "QUOTE_BRAKE_ENGAGED")
+
+        # 3. Inline self-approval in POST /api/state (with or without selectedStage) -> 409 QUOTE_BRAKE_ENGAGED
+        code_in1, res_in1 = _post(
+            "/api/state",
+            {"matter_id": mid_inline, "selectedStage": "02", "gates": {"03-m1": "APPROVED"}},
+        )
+        assert (code_in1, res_in1["error"]) == (409, "QUOTE_BRAKE_ENGAGED")
+        assert flightdeck_app.db.get_state(mid_inline)["gates"]["03-m1"] == "UNAPPROVED"
+
+        code_in2, res_in2 = _post(
+            "/api/state",
+            {"matter_id": mid_inline, "gates": {"03-m1": "APPROVED"}},
+        )
+        assert (code_in2, res_in2["error"]) == (409, "QUOTE_BRAKE_ENGAGED")
+        assert flightdeck_app.db.get_state(mid_inline)["gates"]["03-m1"] == "UNAPPROVED"
+
+        # Direct db.update_state without allow_quote_approval also refuses to set 03-m1=APPROVED
+        st_direct = flightdeck_app.db.update_state({"matter_id": mid_inline, "gates": {"03-m1": "APPROVED"}})
+        assert st_direct["gates"]["03-m1"] == "UNAPPROVED"
+
+        # Inline pricing_tier=PILOT_ZERO combined with Stage 02 jump in same request -> still 409
+        code_combo, res_combo = _post(
+            "/api/state",
+            {"matter_id": mid_inline, "pricing_tier": "PILOT_ZERO", "selectedStage": "02"},
+        )
+        assert (code_combo, res_combo["error"]) == (409, "QUOTE_BRAKE_ENGAGED")
+        assert flightdeck_app.db.get_state(mid_inline)["pricing_tier"] == "PARTNER_25"
+
+        # 4. Stage 02 execution route (/api/stage02/generate) also enforces 03-m1 quote brake
+        code_gen_blocked, res_gen_blocked = _post(
+            "/api/stage02/generate",
+            {"matter_id": mid, "kind": "spec"},
+        )
+        assert (code_gen_blocked, res_gen_blocked["error"]) == (409, "QUOTE_BRAKE_ENGAGED")
+        assert not (data_dir / mid / f"{mid}_Spec_v1.1.md").exists()
+
+        # 5. Pre-quote transitions and HELD verdict remain allowed via POST /api/state
+        for pre_stage in ("00", "01", "01b", "03-m1"):
+            code_pre, _ = _post("/api/state", {"matter_id": mid, "selectedStage": pre_stage})
+            assert code_pre == 200
+        code_held, st_held = _post("/api/state", {"matter_id": mid, "gates": {"03-m1": "HELD"}})
+        assert code_held == 200
+        assert st_held["gates"]["03-m1"] == "HELD"
+
+        # 6. Dedicated POST /api/stage03m1/approve records pricing parity, sets APPROVED, logs audit event
+        code_app, res_app = _post(
+            "/api/stage03m1/approve",
+            {
+                "matter_id": mid,
+                "pricing_tier": "PARTNER_25",
+                "full_value_usd": 4800.0,
+                "overhead_floor_usd": 1420.0,
+                "quote_usd": 3600.0,
+            },
+        )
+        assert code_app == 200
+        assert res_app["status"] == "APPROVED"
+        assert res_app["state"]["gates"]["03-m1"] == "APPROVED"
+        assert res_app["state"]["quote_usd"] == 3600.0
+        assert any("03-M1 Commercial Quote Gate APPROVED" in ev["msg"] for ev in res_app["state"]["events"])
+
+        # After explicit approval, POST /api/state to Stage 02 and /api/stage02/generate succeed
+        code_s02, st_s02 = _post("/api/state", {"matter_id": mid, "selectedStage": "02"})
+        assert code_s02 == 200
+        assert st_s02["selectedStage"] == "02"
+
+        code_gen_ok, res_gen_ok = _post("/api/stage02/generate", {"matter_id": mid, "kind": "spec"})
+        assert code_gen_ok == 200
+        assert f"{mid}_Spec_v1.1.md" in res_gen_ok["generated"]
+
+        # An unseeded brand-new matter must NOT inherit approval from the approved matter above
+        code_new_blocked, res_new_blocked = _post(
+            "/api/state",
+            {"matter_id": "MAT-20261225-999", "selectedStage": "02"},
+        )
+        assert (code_new_blocked, res_new_blocked["error"]) == (409, "QUOTE_BRAKE_ENGAGED")
+
+        # 7. Persisted pricing_tier == PILOT_ZERO unlocks Stage 02 and /api/stage02/generate
+        code_set_pz, st_pz = _post(
+            "/api/state",
+            {"matter_id": mid_pz, "pricing_tier": "PILOT_ZERO", "quote_usd": 0.0},
+        )
+        assert code_set_pz == 200
+        assert st_pz["pricing_tier"] == "PILOT_ZERO"
+
+        code_pz_s02, st_pz_s02 = _post("/api/state", {"matter_id": mid_pz, "selectedStage": "02"})
+        assert code_pz_s02 == 200
+        assert st_pz_s02["selectedStage"] == "02"
+
+        code_pz_gen, _ = _post("/api/stage02/generate", {"matter_id": mid_pz, "kind": "spec"})
+        assert code_pz_gen == 200
+
+        # 8. POST /api/matter/fail_hard still transitions directly to Stage 05 even when 03-m1 is UNAPPROVED
+        code_fail, res_fail = _post(
+            "/api/matter/fail_hard",
+            {"matter_id": mid_fail, "reason": "Unrecoverable mechanical interference"},
+        )
+        assert code_fail == 200
+        assert res_fail["selectedStage"] == "05"
+        assert res_fail["state"]["gates"]["03-m1"] == "UNAPPROVED"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 def test_db_create_and_update_state_enforce_canonical_matter_id_and_preserve_legacy_reads(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -754,7 +919,8 @@ def test_http_matter_id_validation_blocks_db_and_cross_matter_root_file_disclosu
         {
             "matter_id": mid_b,
             "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS", "04": "COMMITTED_V1_1"},
-        }
+        },
+        allow_quote_approval=True,
     )
 
     canary_name = f"{mid_a}_canary.txt"

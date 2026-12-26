@@ -67,7 +67,8 @@ def _seed_matter(
             "full_value_usd": 240.0,
             "quote_usd": 180.0,
             "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS"},
-        }
+        },
+        allow_quote_approval=True,
     )
     mdir = tmp_path / "data" / mid
     mdir.mkdir(parents=True, exist_ok=True)

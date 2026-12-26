@@ -30,7 +30,9 @@ sys.path.insert(0, os.path.join(PROJECT_DIR, "scripts"))
 
 import branding  # noqa: E402
 import db  # noqa: E402
+import health_diagnostics  # noqa: E402
 import integrations  # noqa: E402
+import job_runner  # noqa: E402
 import ollama_helpers  # noqa: E402
 import print_pack  # noqa: E402
 import routes_get  # noqa: E402
@@ -1684,6 +1686,46 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
 
         if routes_branding.handle_post_branding(self, path, body):
             return
+
+        if path == "/api/diagnostics/replay-pending":
+            from doc_helpers import validate_matter_id
+            raw_mid = body.get("matter_id") if isinstance(body, dict) else None
+            valid_mid: Optional[str] = None
+            if raw_mid is not None and str(raw_mid).strip() != "":
+                try:
+                    valid_mid = validate_matter_id(raw_mid)
+                except ValueError:
+                    self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(raw_mid)})
+                    return
+            res = health_diagnostics.replay_pending_queues(matter_id=valid_mid)
+            self._send_json(200, res)
+            return
+
+        if path.startswith("/api/jobs/"):
+            parts = path.strip("/").split("/")
+            if len(parts) == 4 and parts[0] == "api" and parts[1] == "jobs":
+                job_id = parts[2]
+                action = parts[3]
+                if action == "cancel":
+                    job = job_runner.cancel_job(job_id)
+                    if job is None:
+                        self._send_json(404, {"error": "job_not_found", "job_id": job_id})
+                        return
+                    self._send_json(200, job)
+                    return
+                if action == "retry":
+                    job, err_code = job_runner.retry_job(job_id)
+                    if err_code == "job_not_found":
+                        self._send_json(404, {"error": "job_not_found", "job_id": job_id})
+                        return
+                    if err_code == "invalid_matter_id":
+                        self._send_json(400, {"error": "invalid_matter_id", "job_id": job_id})
+                        return
+                    if err_code is not None or job is None:
+                        self._send_json(409, {"error": err_code or "retry_rejected", "job_id": job_id})
+                        return
+                    self._send_json(202, job)
+                    return
 
         # Local SQLite entitlement & quota check for billable Stage 00-05 mutations
         # (zero runtime HTTP calls to n8n or Stripe; internal avenues always exempt).

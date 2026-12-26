@@ -246,7 +246,7 @@ def test_stage02_save_enforces_extension_allowlist(monkeypatch: pytest.MonkeyPat
     db.init_db()
     state = db.seed_demo_matter()
     mid = state["matter_id"]
-    db.update_state({"matter_id": mid, "gates": {"03-m1": "APPROVED"}})
+    db.update_state({"matter_id": mid, "gates": {"03-m1": "APPROVED"}}, allow_quote_approval=True)
 
     # Disallowed extensions must return 400
     for bad_name in ("evil.html", "payload.js", "shell.sh", "script.py", "noext", "bad.exe"):
@@ -275,7 +275,7 @@ def test_stage02_file_serves_svg_with_csp_sandbox_and_nosniff(
     db.init_db()
     state = db.seed_demo_matter()
     mid = state["matter_id"]
-    db.update_state({"matter_id": mid, "gates": {"03-m1": "APPROVED"}})
+    db.update_state({"matter_id": mid, "gates": {"03-m1": "APPROVED"}}, allow_quote_approval=True)
 
     h_save = _DummyHandler("/api/stage02/save")
     routes_stage02.handle_post_stage02(
@@ -351,7 +351,8 @@ def test_stage04_commit_isolated_matter_makes_zero_gemini_or_qdrant_calls(
             "isolated": True,
             "intake_summary": "Top secret client prototype under strict NDA",
             "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS"},
-        }
+        },
+        allow_quote_approval=True,
     )
     mid = state["matter_id"]
 
@@ -404,7 +405,7 @@ def test_stage03m2_invoice_blocks_external_sync_when_isolated_or_missing_and_syn
 
     # Case A: isolated=True -> local draft staged, zero outbound Gmail/webhook calls
     st_iso = db.create_matter("MAT-20261225-301", entity="SpatialOps", isolated=True, intake_summary="NDA invoice")
-    db.update_state({"matter_id": st_iso["matter_id"], "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS"}})
+    db.update_state({"matter_id": st_iso["matter_id"], "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS"}}, allow_quote_approval=True)
     h_iso = _DummyHandler("/api/stage03m2/invoice")
     routes_stage02c_04.handle_post_stage02c_04(h_iso, "/api/stage03m2/invoice", {"matter_id": st_iso["matter_id"]})
     assert h_iso.status_code == 200
@@ -440,7 +441,7 @@ def test_stage03m2_invoice_blocks_external_sync_when_isolated_or_missing_and_syn
 
     # Case C: isolated=False -> invokes create_gmail_draft normally
     st_open = db.create_matter("MAT-20261225-302", entity="SpatialOps", isolated=False, intake_summary="Internal invoice")
-    db.update_state({"matter_id": st_open["matter_id"], "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS"}})
+    db.update_state({"matter_id": st_open["matter_id"], "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS"}}, allow_quote_approval=True)
     h_open = _DummyHandler("/api/stage03m2/invoice")
     routes_stage02c_04.handle_post_stage02c_04(h_open, "/api/stage03m2/invoice", {"matter_id": st_open["matter_id"]})
     assert h_open.status_code == 200
@@ -489,7 +490,7 @@ def test_stage04_commit_blocks_drive_sync_when_isolated_and_syncs_when_internal(
 
     # Isolated matter: zero sync_drive_catalog calls, local manifest still staged
     st_iso = db.create_matter("MAT-20261225-401", entity="SpatialOps", isolated=True, intake_summary="Secret client NDA")
-    db.update_state({"matter_id": st_iso["matter_id"], "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS"}})
+    db.update_state({"matter_id": st_iso["matter_id"], "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS"}}, allow_quote_approval=True)
     h_iso = _DummyHandler("/api/stage04/commit")
     routes_stage02c_04.handle_post_stage02c_04(h_iso, "/api/stage04/commit", {"matter_id": st_iso["matter_id"]})
     assert h_iso.status_code == 200
@@ -501,7 +502,7 @@ def test_stage04_commit_blocks_drive_sync_when_isolated_and_syncs_when_internal(
 
     # Non-isolated matter: sync_drive_catalog called normally
     st_open = db.create_matter("MAT-20261225-402", entity="SpatialOps", isolated=False, intake_summary="Internal R&D")
-    db.update_state({"matter_id": st_open["matter_id"], "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS"}})
+    db.update_state({"matter_id": st_open["matter_id"], "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS"}}, allow_quote_approval=True)
     h_open = _DummyHandler("/api/stage04/commit")
     routes_stage02c_04.handle_post_stage02c_04(h_open, "/api/stage04/commit", {"matter_id": st_open["matter_id"]})
     assert h_open.status_code == 200
@@ -708,7 +709,8 @@ def test_stage02_svg_uses_per_avenue_branding(monkeypatch: pytest.MonkeyPatch, t
             "nickname": "Rack Switch",
             "intake_summary": "Rack mount plate",
             "gates": {"03-m1": "APPROVED"},
-        }
+        },
+        allow_quote_approval=True,
     )
     h = _DummyHandler("/api/stage02/generate")
     routes_stage02.handle_post_stage02(h, "/api/stage02/generate", {"matter_id": st_fit["matter_id"], "kind": "cad"})
@@ -731,7 +733,8 @@ def test_stage02_svg_uses_per_avenue_branding(monkeypatch: pytest.MonkeyPatch, t
             "nickname": "Walnut Jewelry Tree",
             "intake_summary": "Laser-cut walnut jewelry tree",
             "gates": {"03-m1": "APPROVED"},
-        }
+        },
+        allow_quote_approval=True,
     )
     h2 = _DummyHandler("/api/stage02/generate")
     routes_stage02.handle_post_stage02(h2, "/api/stage02/generate", {"matter_id": st_slc["matter_id"], "kind": "cad"})
@@ -770,7 +773,8 @@ def test_unknown_entity_fails_closed_across_integrations_and_routes(
             "intake_summary": "Rack install",
             "isolated": False,
             "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS"},
-        }
+        },
+        allow_quote_approval=True,
     )
     mid = st_bad["matter_id"]
 
@@ -831,7 +835,8 @@ def test_stage02_generate_and_revise_use_display_name_and_scrub_parent_brands_fo
                     ]
                 }
             ),
-        }
+        },
+        allow_quote_approval=True,
     )
     mid = st_fit["matter_id"]
 
@@ -892,7 +897,8 @@ def test_stage02_generate_and_revise_use_display_name_and_scrub_parent_brands_fo
             "nickname": "SpatialOps Sensor Mount",
             "intake_summary": "SpatialOps, LLC sensor bracket",
             "gates": {"03-m1": "APPROVED"},
-        }
+        },
+        allow_quote_approval=True,
     )
     h_so = _DummyHandler("/api/stage02/generate")
     routes_stage02.handle_post_stage02(h_so, "/api/stage02/generate", {"matter_id": st_so["matter_id"], "kind": "spec"})
@@ -940,7 +946,8 @@ def test_fieldit_locks_whitelabel_and_scrubs_stage02c_and_stage03m2(
                     ]
                 }
             ),
-        }
+        },
+        allow_quote_approval=True,
     )
     mid = st_fit["matter_id"]
     rev = st_fit["revision"]
@@ -1017,7 +1024,8 @@ def test_fieldit_locks_whitelabel_and_scrubs_stage02c_and_stage03m2(
             "nickname": "SpatialOps Custom Part",
             "intake_summary": "SpatialOps, LLC custom fabrication",
             "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED"},
-        }
+        },
+        allow_quote_approval=True,
     )
     h_so_cross = _DummyHandler("/api/stage02c/compile")
     routes_stage02c_04.handle_post_stage02c_04(
