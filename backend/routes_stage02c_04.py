@@ -8,6 +8,7 @@ import json
 import os
 import re
 import shutil
+import sys
 import urllib.parse
 from typing import Any
 
@@ -21,6 +22,7 @@ import job_runner
 import stage_guards
 import tempfile
 import typst_runner
+import zola_runner
 from doc_helpers import (
     safe_slug, safe_join, tenant_dir, matter_dir, list_matter_files,
     typst_escape, typst_str, md_to_typst,
@@ -208,6 +210,108 @@ def _load_authorized_state(self: Any, matter_id: str | None) -> dict[str, Any] |
     return state
 
 
+def _parse_bool_flag(raw: Any, default: bool = False) -> bool:
+    if raw is None:
+        return default
+    if isinstance(raw, str):
+        return raw.strip().lower() in ("1", "true", "yes", "on")
+    return bool(raw)
+
+
+def _assemble_stage02c_payload(
+    *,
+    tenant_id: str,
+    mid: str,
+    slug: str,
+    rev: str,
+    state: dict[str, Any],
+    white_label: bool,
+    self_generated_names: set[str],
+    ts_override: Any = None,
+) -> dict[str, Any]:
+    """Assemble and scrub the shared Stage 02c payload consumed by both Typst and Zola."""
+    nick = state.get("nickname") or ""
+    brief = state.get("intake_summary") or ""
+    display_nick = branding.scrub_parent_brands(nick) if white_label else nick
+    clean_brief = strip_forbidden_markers(brief)
+    if white_label:
+        clean_brief = branding.scrub_parent_brands(clean_brief)
+
+    classification = "CLIENT-ISOLATED" if state.get("isolated") else "INTERNAL"
+    full_val = float(state.get("full_value_usd") or state.get("quote_usd") or 220.0)
+    quote_val = float(state["quote_usd"]) if state.get("quote_usd") is not None else full_val
+    credit_val = max(0.0, round(full_val - quote_val, 2))
+    tier = str(state.get("pricing_tier", "PARTNER_25"))
+
+    disc = parse_discovery(state)
+    raw_questions = disc.get("questions") or []
+    scrubbed_questions: list[dict[str, str]] = []
+    for q in raw_questions:
+        q_text = strip_forbidden_markers(q.get("question", ""))
+        a_text = strip_forbidden_markers(q.get("answer", ""))
+        if white_label:
+            q_text = branding.scrub_parent_brands(q_text)
+            a_text = branding.scrub_parent_brands(a_text)
+        scrubbed_questions.append(
+            {
+                "id": str(q.get("id", "SPEC")),
+                "question": q_text,
+                "answer": a_text,
+            }
+        )
+
+    # Read produced Spec & BOM from tenant-scoped object storage if present (exact rev first, else highest rev)
+    spec_name_found = doc_helpers.resolve_matter_artifact_name(mid, slug, "Spec", ".md", rev=rev) or ""
+    spec_raw = (doc_helpers.get_matter_text(mid, spec_name_found) or "") if spec_name_found else ""
+    spec_text = strip_forbidden_markers(spec_raw).strip()
+    if white_label and spec_text:
+        spec_text = branding.scrub_parent_brands(spec_text).strip()
+
+    bom_name_found = doc_helpers.resolve_matter_artifact_name(mid, slug, "BOM_Pricing", ".csv", rev=rev) or ""
+    bom_raw_text = (doc_helpers.get_matter_text(mid, bom_name_found) or "") if bom_name_found else ""
+    bom_lines = strip_forbidden_markers(bom_raw_text).strip()
+    if white_label and bom_lines:
+        bom_lines = branding.scrub_parent_brands(bom_lines).strip()
+
+    # Check for latest schematic SVG in tenant-scoped object storage (exact rev first, else highest rev)
+    svg_name_found = doc_helpers.resolve_matter_artifact_name(mid, slug, "LaserLayout", ".svg", rev=rev) or ""
+    svg_bytes = doc_helpers.get_matter_bytes(mid, svg_name_found) if svg_name_found else None
+    svg_rel_typst = f"/assets/{svg_name_found}" if svg_bytes else ""
+
+    cur_files = [
+        fi for fi in list_matter_files(tenant_id, mid)
+        if fi.get("name") not in self_generated_names
+    ]
+
+    build_ts_iso, build_ts_epoch = branding.resolve_build_timestamp(
+        state.get("created_at"), override=ts_override
+    )
+
+    return {
+        "matter_id": mid,
+        "slug": slug,
+        "revision": rev,
+        "display_nick": display_nick,
+        "intake_summary": clean_brief,
+        "classification": classification,
+        "full_val": full_val,
+        "quote_val": quote_val,
+        "credit_val": credit_val,
+        "tier": tier,
+        "questions": scrubbed_questions,
+        "spec_name": spec_name_found,
+        "spec_text": spec_text,
+        "bom_name": bom_name_found,
+        "bom_lines": bom_lines,
+        "svg_name": svg_name_found,
+        "svg_bytes": svg_bytes,
+        "svg_rel_typst": svg_rel_typst,
+        "cur_files": cur_files,
+        "build_ts_iso": build_ts_iso,
+        "build_ts_epoch": build_ts_epoch,
+    }
+
+
 def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
     if path == "/api/stage02c/compile":
         if not db.require_write(self):
@@ -252,24 +356,20 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
         ok_brand, brand, white_label = _resolve_matter_brand(self, state, body)
         if not ok_brand or brand is None:
             return True
-        display_nick = branding.scrub_parent_brands(nick) if white_label else nick
-        clean_brief = strip_forbidden_markers(brief)
-        if white_label:
-            clean_brief = branding.scrub_parent_brands(clean_brief)
-        classification = "CLIENT-ISOLATED" if state.get("isolated") else "INTERNAL"
-        full_val = float(state.get("full_value_usd") or state.get("quote_usd") or 220.0)
-        quote_val = float(state["quote_usd"]) if state.get("quote_usd") is not None else full_val
-        credit_val = max(0.0, round(full_val - quote_val, 2))
-        tier = str(state.get("pricing_tier", "PARTNER_25"))
         typ_name = f"{slug}_Deliverable_{rev}.typ"
         pdf_name = f"{slug}_Deliverable_{rev}.pdf"
         meta_name = f"{slug}_Deliverable_{rev}.meta.json"
         disc = parse_discovery(state)
-        questions = disc.get("questions") or []
         is_async = bool(body.get("async", False))
+        include_static_site = _parse_bool_flag(body.get("include_static_site", False))
         build_log_name = f"{slug}_Deliverable_{rev}_build_log.json"
+        site_zip_name = f"{slug}_Site_{rev}.zip"
+        site_build_log_name = f"{slug}_Site_{rev}_build_log.json"
+        out_names = [typ_name, pdf_name, meta_name, build_log_name]
+        if include_static_site:
+            out_names.extend([site_zip_name, site_build_log_name])
         try:
-            for _out_name in (typ_name, pdf_name, meta_name, build_log_name):
+            for _out_name in out_names:
                 doc_helpers.matter_object_key(mid, _out_name, tenant_id=tenant_id)
             if not doc_helpers.is_s3_enabled():
                 tdir = tenant_dir(tenant_id, create=True)
@@ -280,6 +380,9 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                 safe_join(local_mdir, pdf_name)
                 safe_join(local_mdir, meta_name)
                 safe_join(local_mdir, build_log_name)
+                if include_static_site:
+                    safe_join(local_mdir, site_zip_name)
+                    safe_join(local_mdir, site_build_log_name)
         except ValueError:
             self._send_json(400, {"error": "invalid_path"})
             return True
@@ -291,25 +394,40 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
 
         def _step_prepare_typst(ctx: job_runner.JobContext) -> str:
             ctx.check_canceled()
-            # Read produced Spec & BOM from tenant-scoped object storage if present (exact rev first, else highest rev)
-            spec_name_found = doc_helpers.resolve_matter_artifact_name(mid, slug, "Spec", ".md", rev=rev)
-            spec_raw = (doc_helpers.get_matter_text(mid, spec_name_found) or "") if spec_name_found else ""
-            spec_text = strip_forbidden_markers(spec_raw).strip()
-            if white_label and spec_text:
-                spec_text = branding.scrub_parent_brands(spec_text).strip()
-
-            bom_name_found = doc_helpers.resolve_matter_artifact_name(mid, slug, "BOM_Pricing", ".csv", rev=rev)
-            bom_raw_text = (doc_helpers.get_matter_text(mid, bom_name_found) or "") if bom_name_found else ""
-            bom_lines = strip_forbidden_markers(bom_raw_text).strip()
-            if white_label and bom_lines:
-                bom_lines = branding.scrub_parent_brands(bom_lines).strip()
-
-            # Check for latest schematic SVG in tenant-scoped object storage (exact rev first, else highest rev)
-            svg_name_found = doc_helpers.resolve_matter_artifact_name(mid, slug, "LaserLayout", ".svg", rev=rev) or ""
-            svg_rel_typst = ""
-            svg_bytes = doc_helpers.get_matter_bytes(mid, svg_name_found) if svg_name_found else None
-            if svg_bytes:
-                svg_rel_typst = f"/assets/{svg_name_found}"
+            self_generated_names = {
+                typ_name,
+                pdf_name,
+                meta_name,
+                build_log_name,
+                site_zip_name,
+                site_build_log_name,
+            }
+            payload = _assemble_stage02c_payload(
+                tenant_id=tenant_id,
+                mid=mid,
+                slug=slug,
+                rev=rev,
+                state=state,
+                white_label=white_label,
+                self_generated_names=self_generated_names,
+                ts_override=ts_override,
+            )
+            display_nick = payload["display_nick"]
+            clean_brief = payload["intake_summary"]
+            classification = payload["classification"]
+            full_val = payload["full_val"]
+            quote_val = payload["quote_val"]
+            credit_val = payload["credit_val"]
+            tier = payload["tier"]
+            scrubbed_questions = payload["questions"]
+            spec_text = payload["spec_text"]
+            bom_lines = payload["bom_lines"]
+            svg_rel_typst = payload["svg_rel_typst"]
+            svg_name_found = payload["svg_name"]
+            svg_bytes = payload["svg_bytes"]
+            cur_files = payload["cur_files"]
+            build_ts_iso = payload["build_ts_iso"]
+            build_ts_epoch = payload["build_ts_epoch"]
 
             kpi_block = (
                 "#kpi_grid((\n"
@@ -323,12 +441,10 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             qa_block = '#section_bar("01", "Project Scope & Locked Discovery Specifications")\n'
             if clean_brief:
                 qa_block += f'#callout_box("SCOPE BRIEF", {typst_str(clean_brief)})\n#v(4pt)\n'
-            if questions:
+            if scrubbed_questions:
                 q_rows = ",\n    ".join(
-                    f"({typst_str(q.get('id', 'SPEC'))}, "
-                    f"{typst_str(branding.scrub_parent_brands(strip_forbidden_markers(q.get('question', ''))) if white_label else strip_forbidden_markers(q.get('question', '')))}, "
-                    f"{typst_str(branding.scrub_parent_brands(strip_forbidden_markers(q.get('answer', ''))) if white_label else strip_forbidden_markers(q.get('answer', '')))},)"
-                    for q in questions
+                    f"({typst_str(q['id'])}, {typst_str(q['question'])}, {typst_str(q['answer'])},)"
+                    for q in scrubbed_questions
                 )
                 qa_block += (
                     "#brand_table(\n"
@@ -378,11 +494,6 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                     "]\n"
                 )
 
-            self_generated_names = {typ_name, pdf_name, meta_name, build_log_name}
-            cur_files = [
-                fi for fi in list_matter_files(tenant_id, mid)
-                if fi.get("name") not in self_generated_names
-            ]
             manifest_block = '\n#section_bar("04", "Produced Project Files & CAD Artifacts")\n'
             if cur_files:
                 f_rows = ",\n    ".join(
@@ -401,9 +512,6 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                 manifest_block += "#callout_box(\"ARTIFACTS\", \"No additional workspace files attached yet.\")\n"
 
             theme_import = branding.typst_template_import_path()
-            build_ts_iso, build_ts_epoch = branding.resolve_build_timestamp(
-                state.get("created_at"), override=ts_override
-            )
             typ_source = (
                 f'#import "{theme_import}": *\n'
                 f'#show: brand_page_setup.with(doc_code: {typst_str(f"{mid} DELIVERABLE")}, classification: {typst_str(classification)}, rev: {typst_str(rev)})\n\n'
@@ -420,6 +528,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             )
             ctx.data.update(
                 {
+                    "stage02c_payload": payload,
                     "typ_source": typ_source,
                     "cur_files": cur_files,
                     "spec_text": spec_text,
@@ -643,11 +752,12 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                 f"/api/stage02/file?tenant_id={urllib.parse.quote(tenant_id)}"
                 f"&matter_id={urllib.parse.quote(mid)}&name={urllib.parse.quote(pdf_name)}"
             )
+            q_count = len((ctx.data.get("stage02c_payload") or {}).get("questions") or [])
             stdout = (
                 f"$ typst --version -> {result.typst_version}\n"
                 f"[BRAND] entity={brand['entity']} display='{brand['display_name']}' logo={'yes' if brand['logo_path'] else 'none'}\n"
                 f"[QA] scanning {typ_name} for forbidden tokens & raw Drive path leaks... PASS\n"
-                f"[INFO] embedded {len(questions)} locked specs, spec={bool(ctx.data.get('spec_text'))}, bom={bool(ctx.data.get('bom_lines'))}, svg={bool(ctx.data.get('svg_rel_typst'))}, files={len(ctx.data.get('cur_files') or [])}\n"
+                f"[INFO] embedded {q_count} locked specs, spec={bool(ctx.data.get('spec_text'))}, bom={bool(ctx.data.get('bom_lines'))}, svg={bool(ctx.data.get('svg_rel_typst'))}, files={len(ctx.data.get('cur_files') or [])}\n"
                 f"$ typst compile --creation-timestamp {build_ts_epoch} {typ_name} {pdf_name}\n"
                 f"[OK] compiled {pdf_name} ({pdf_bytes} bytes · sha256={pdf_sha256} · warnings={result.warning_count}) · EXIT CODE: 0 (PASS)"
             )
@@ -689,8 +799,115 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             ctx.data["state"] = updated_state
             return "Gate 02c -> PASS"
 
+        def _step_zola_site_build(ctx: job_runner.JobContext) -> str:
+            ctx.check_canceled()
+            payload = dict(ctx.data.get("stage02c_payload") or {})
+            try:
+                with tempfile.TemporaryDirectory(prefix="flightdeck_zola_02c_") as tmp_dir:
+                    tmp_out_dir = os.path.join(tmp_dir, "public")
+                    tmp_zip_path = os.path.join(tmp_dir, site_zip_name)
+                    tmp_log_path = os.path.join(tmp_dir, site_build_log_name)
+                    result = zola_runner.compile_zola_site(
+                        payload,
+                        brand,
+                        tmp_out_dir,
+                        white_label=white_label,
+                        build_log_path=tmp_log_path,
+                        run_cmd=ctx.run_subprocess_cancellable if is_async else None,
+                    )
+                    zip_bytes, zip_sha256 = zola_runner.archive_site_dir(tmp_out_dir, tmp_zip_path)
+                    with open(tmp_zip_path, "rb") as zf:
+                        zip_raw = zf.read()
+                    site_log_raw = ""
+                    if os.path.isfile(tmp_log_path):
+                        with open(tmp_log_path, "r", encoding="utf-8") as lf:
+                            site_log_raw = lf.read()
+                doc_helpers.put_matter_bytes(
+                    mid,
+                    site_zip_name,
+                    zip_raw,
+                    tenant_id=tenant_id,
+                    content_type="application/zip",
+                    scope="workspace",
+                )
+                if site_log_raw:
+                    doc_helpers.put_matter_text(
+                        mid,
+                        site_build_log_name,
+                        site_log_raw,
+                        tenant_id=tenant_id,
+                        content_type="application/json; charset=utf-8",
+                        scope="workspace",
+                    )
+                built_at = db.utc_now()
+                site_url = (
+                    f"/api/stage02/file?tenant_id={urllib.parse.quote(tenant_id)}"
+                    f"&matter_id={urllib.parse.quote(mid)}&name={urllib.parse.quote(site_zip_name)}"
+                )
+                with STATE_LOCK:
+                    updated_state = db.update_state(
+                        tenant_id,
+                        {
+                            "matter_id": mid,
+                            "event": (
+                                f"Stage 02c compiled static site {site_zip_name} "
+                                f"({result.file_count} files · {zip_bytes} bytes · brand={brand['entity']} "
+                                f"· sha256={zip_sha256})"
+                            ),
+                        },
+                    )
+                ctx.data["state"] = updated_state
+                ctx.data["site_build"] = {
+                    "status": "PASS",
+                    "exit_code": result.exit_code,
+                    "zola_version": result.zola_version,
+                    "brand": brand["entity"],
+                    "site_file": site_zip_name,
+                    "site_bytes": zip_bytes,
+                    "site_sha256": zip_sha256,
+                    "site_url": site_url,
+                    "file_count": result.file_count,
+                    "total_bytes": result.total_bytes,
+                    "index_sha256": result.index_sha256,
+                    "built_at": built_at,
+                    "build_log": site_build_log_name,
+                }
+                return f"Compiled static site {site_zip_name} ({result.file_count} files)"
+            except job_runner.JobCanceledError:
+                raise
+            except Exception as exc:
+                print(
+                    f"[stage02c] optional Zola static site build failed for {mid}: {exc}",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                err_exit = int(getattr(exc, "exit_code", 1))
+                err_stderr = str(getattr(exc, "stderr", "") or str(exc))
+                err_zola_ver = str(getattr(exc, "zola_version", "") or "")
+                with STATE_LOCK:
+                    updated_state = db.update_state(
+                        tenant_id,
+                        {
+                            "matter_id": mid,
+                            "event": (
+                                f"Stage 02c WARNING: static site build failed "
+                                f"(brand={brand['entity']} · exit_code={err_exit}): {exc}"
+                            )[:240],
+                        },
+                    )
+                ctx.data["state"] = updated_state
+                ctx.data["site_build"] = {
+                    "status": "ERROR",
+                    "exit_code": err_exit,
+                    "error": str(exc),
+                    "stderr": err_stderr,
+                    "zola_version": err_zola_ver,
+                    "brand": brand["entity"],
+                }
+                return f"Static site build failed (non-blocking): {exc}"
+
         def _finalize_02c(ctx: job_runner.JobContext) -> dict[str, Any]:
-            return {
+            resp: dict[str, Any] = {
                 "status": "PASS",
                 "exit_code": ctx.data.get("exit_code", 0),
                 "typst_version": ctx.data["ver"],
@@ -706,6 +923,9 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                 "stdout": ctx.data["stdout"],
                 "state": ctx.data["state"],
             }
+            if include_static_site:
+                resp["site_build"] = ctx.data.get("site_build")
+            return resp
 
         steps = [
             ("prepare_typst", "Assemble Typst Deliverable Source", _step_prepare_typst),
@@ -713,6 +933,8 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             ("typst_compile", "Compile PDF with Typst", _step_typst_compile),
             ("state_update", "Record Gate 02c PASS", _step_state_update),
         ]
+        if include_static_site:
+            steps.append(("zola_site_build", "Compile Branded Static Site with Zola", _step_zola_site_build))
 
         if is_async:
             job = job_runner.start_job(
@@ -744,6 +966,8 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
         try:
             _step_typst_compile(sync_ctx)
             _step_state_update(sync_ctx)
+            if include_static_site:
+                _step_zola_site_build(sync_ctx)
             self._send_json(200, _finalize_02c(sync_ctx))
         except LookupError:
             self._send_json(404, {"error": "matter_not_found", "matter_id": mid})
