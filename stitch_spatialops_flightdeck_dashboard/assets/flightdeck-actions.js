@@ -332,8 +332,11 @@ function wireStageFooters() {
     bindButtonByText('Lock Constants & Route to 01', function () {
       const scopeTa = document.getElementById('fd-stage00-scope');
       const patch = { selectedStage: '01', gates: { '00': 'LOCKED' } };
-      if (scopeTa && scopeTa.value.trim()) {
+      if (scopeTa) {
         patch.intake_summary = scopeTa.value.trim();
+      }
+      if (window.__fdStage00ScopeTracker) {
+        window.__fdStage00ScopeTracker.markClean();
       }
       saveState(patch, 'Stage 00 locked 4 constants');
       navigateTo(STAGE_ROUTES['01'], '4 standing constants locked · routing to Stage 01');
@@ -356,25 +359,120 @@ function wireStageFooters() {
       formWrap.id = 'fd-voice-form';
       formWrap.className = 'mt-sm flex flex-col gap-xs';
       formWrap.innerHTML =
-        '<div class="flex flex-wrap items-center gap-xs">' +
-          '<span class="font-mono text-mono-sm text-on-surface-variant">PROMPTS:</span>' +
-          '<button type="button" class="fd-prompt-chip px-xs py-0.5 rounded bg-surface border border-outline-variant font-mono text-mono-sm text-tertiary hover:border-primary cursor-pointer">+ CAD Tolerance (±0.15mm)</button>' +
-          '<button type="button" class="fd-prompt-chip px-xs py-0.5 rounded bg-surface border border-outline-variant font-mono text-mono-sm text-tertiary hover:border-primary cursor-pointer">+ Partner -25% Tier</button>' +
-          '<button type="button" class="fd-prompt-chip px-xs py-0.5 rounded bg-surface border border-outline-variant font-mono text-mono-sm text-tertiary hover:border-primary cursor-pointer">+ ESP32-P4 MIPI-DSI</button>' +
+        '<div class="flex flex-wrap items-center justify-between gap-xs">' +
+          '<div class="flex flex-wrap items-center gap-xs">' +
+            '<span class="font-mono text-mono-sm text-on-surface-variant">PROMPTS:</span>' +
+            '<button type="button" class="fd-prompt-chip px-xs py-0.5 rounded bg-surface border border-outline-variant font-mono text-mono-sm text-tertiary hover:border-primary cursor-pointer">+ CAD Tolerance (±0.15mm)</button>' +
+            '<button type="button" class="fd-prompt-chip px-xs py-0.5 rounded bg-surface border border-outline-variant font-mono text-mono-sm text-tertiary hover:border-primary cursor-pointer">+ Partner -25% Tier</button>' +
+            '<button type="button" class="fd-prompt-chip px-xs py-0.5 rounded bg-surface border border-outline-variant font-mono text-mono-sm text-tertiary hover:border-primary cursor-pointer">+ ESP32-P4 MIPI-DSI</button>' +
+          '</div>' +
+          '<span id="fd-s01-voice-status" class="fd-save-badge fd-save-badge--saved" role="status" aria-live="polite">Saved</span>' +
         '</div>' +
         '<label for="fd-voice-textarea" class="font-label text-label-sm text-on-surface-variant">Voice interview notes</label>' +
         '<textarea id="fd-voice-textarea" rows="3" placeholder="Speak into mic or type/edit interview notes here..." class="w-full p-sm rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface focus:border-primary focus:outline-none"></textarea>';
       transcriptBox.parentElement.appendChild(formWrap);
 
       const ta = document.getElementById('fd-voice-textarea');
-      const savedSummary = loadState().intake_summary;
-      if (savedSummary && !ta.value) ta.value = savedSummary;
+      const initState = loadState();
+      const initDisc = typeof parseLocalDiscovery === 'function' ? parseLocalDiscovery(initState) : { questions: [], voice_prompt: '', notes: '' };
+      let serverVoiceNotes = initDisc.notes || initState.intake_summary || '';
+      if (serverVoiceNotes && !ta.value) ta.value = serverVoiceNotes;
+
+      const voiceTracker = window.fdDirtyRegistry
+        ? window.fdDirtyRegistry.register({
+            id: 'stage01:voice',
+            label: 'Stage 01 Voice Notes',
+            stage: '01',
+            target: 'voice',
+            getBadgeEl: function () { return document.getElementById('fd-s01-voice-status'); },
+            saveNow: function () {
+              const savingMid = activeMatterId();
+              const notesToSave = ta.value;
+              const baseDisc = typeof parseLocalDiscovery === 'function' ? parseLocalDiscovery(loadState()) : { questions: [], voice_prompt: '', notes: '' };
+              const collected = typeof window.__fdCollectStage01Specs === 'function' ? window.__fdCollectStage01Specs() : null;
+              const payload = {
+                questions: (collected && collected.questions && collected.questions.length) ? collected.questions : (baseDisc.questions || []),
+                voice_prompt: (collected && collected.voice_prompt) ? collected.voice_prompt : (baseDisc.voice_prompt || ''),
+                notes: notesToSave
+              };
+              // Persist voice draft notes via /api/state without flipping gate 01 or locking facts
+              return syncRemoteState({ discovery_json: payload }).then(function (res) {
+                if (!res || !res.ok) return false;
+                serverVoiceNotes = notesToSave;
+                if (activeMatterId() === savingMid && ta.value === notesToSave) {
+                  saveLocalOnly({ discovery_json: JSON.stringify(payload) });
+                  voiceTracker.markClean({ matterId: savingMid, target: 'voice' });
+                  fdClearDraftRecoveryBanner(formWrap);
+                }
+                return true;
+              });
+            },
+            onDiscard: function () {
+              ta.value = serverVoiceNotes;
+              fdClearDraftRecoveryBanner(formWrap);
+            }
+          })
+        : null;
+
+      window.__fdStage01VoiceTracker = voiceTracker;
+
+      const initialVoiceDraft = typeof readLocalDraft === 'function' ? readLocalDraft(activeMatterId(), '01', 'voice') : null;
+      if (initialVoiceDraft && typeof initialVoiceDraft.value === 'string' && initialVoiceDraft.value !== serverVoiceNotes) {
+        ta.value = initialVoiceDraft.value;
+        if (voiceTracker) voiceTracker.markDirty(initialVoiceDraft.value, { skipRemote: true });
+      }
+
+      window.__fdHydrateStage01Voice = function (remote) {
+        if (!remote || (remote.matter_id && remote.matter_id !== activeMatterId())) return;
+        const mid = activeMatterId();
+        const remoteDisc = typeof parseLocalDiscovery === 'function' ? parseLocalDiscovery(remote) : { notes: '' };
+        const remoteNotes = typeof remoteDisc.notes === 'string' && remoteDisc.notes ? remoteDisc.notes : (remote.intake_summary || '');
+        serverVoiceNotes = remoteNotes;
+        const draft = typeof readLocalDraft === 'function' ? readLocalDraft(mid, '01', 'voice') : null;
+        if (draft && typeof draft.value === 'string' && isDraftNewerThanServer(draft, remote.updated_at) && draft.value !== remoteNotes) {
+          if (document.activeElement !== ta) {
+            ta.value = draft.value;
+          }
+          if (voiceTracker) voiceTracker.markDirty(ta.value, { skipRemote: true });
+          if (typeof fdShowDraftRecoveryBanner === 'function') {
+            fdShowDraftRecoveryBanner(formWrap, {
+              updatedAt: draft.updated_at,
+              insertBefore: ta,
+              onDiscard: function () {
+                if (voiceTracker) {
+                  voiceTracker.discard();
+                } else {
+                  clearLocalDraft(mid, '01', 'voice');
+                  ta.value = remoteNotes;
+                }
+              }
+            });
+          }
+          return;
+        }
+        if (draft && !isDraftNewerThanServer(draft, remote.updated_at)) {
+          clearLocalDraft(mid, '01', 'voice');
+        }
+        if (document.activeElement !== ta && (!voiceTracker || !voiceTracker.isDirty())) {
+          ta.value = remoteNotes;
+          fdClearDraftRecoveryBanner(formWrap);
+        }
+      };
+
+      ta.addEventListener('input', function () {
+        if (voiceTracker) {
+          voiceTracker.markDirty(ta.value);
+        }
+      });
 
       formWrap.querySelectorAll('.fd-prompt-chip').forEach(function (chip) {
         chip.addEventListener('click', function () {
           const snippet = chip.textContent.replace(/^\+\s*/, '').trim();
           ta.value = (ta.value ? ta.value.trim() + ' | ' : '') + snippet;
           ta.focus();
+          if (voiceTracker) {
+            voiceTracker.markDirty(ta.value);
+          }
         });
       });
     }
@@ -398,7 +496,12 @@ function wireStageFooters() {
                   text += event.results[i][0].transcript + ' ';
                 }
                 liveTranscript = text.trim();
-                if (ta) ta.value = liveTranscript;
+                if (ta) {
+                  ta.value = liveTranscript;
+                  if (window.__fdStage01VoiceTracker) {
+                    window.__fdStage01VoiceTracker.markDirty(liveTranscript);
+                  }
+                }
               };
               recognition.onerror = function () {};
               recognition.start();
@@ -411,6 +514,10 @@ function wireStageFooters() {
           }
           const finalTranscript = (ta && ta.value.trim()) || liveTranscript || 'Keep CAD tolerance at ±0.15mm and route quote through Partner -25% tier.';
           if (ta && !ta.value.trim()) ta.value = finalTranscript;
+          if (window.__fdStage01VoiceTracker) {
+            window.__fdStage01VoiceTracker.cancelTimers();
+            window.__fdStage01VoiceTracker.setStatus('saving');
+          }
           authFetch('/api/stage01/voice', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -418,7 +525,13 @@ function wireStageFooters() {
           })
             .then(function (r) { return r.ok ? r.json() : null; })
             .then(function (res) {
-              if (!res) return;
+              if (!res) {
+                if (window.__fdStage01VoiceTracker) window.__fdStage01VoiceTracker.setStatus('offline');
+                return;
+              }
+              if (window.__fdStage01VoiceTracker) window.__fdStage01VoiceTracker.markClean();
+              const formWrapEl = document.getElementById('fd-voice-form');
+              if (formWrapEl) fdClearDraftRecoveryBanner(formWrapEl);
               document.querySelectorAll('.fact-row[data-status="OPEN"]').forEach(function (row) {
                 row.dataset.status = 'LOCKED';
                 const badge = row.querySelector('span:last-child');
@@ -429,7 +542,10 @@ function wireStageFooters() {
               });
               showToast('Interview extracted & locked FACT-015, FACT-016', 'ok');
             })
-            .catch(function (err) { console.warn("[flightdeck]", err); });
+            .catch(function (err) {
+              if (window.__fdStage01VoiceTracker) window.__fdStage01VoiceTracker.setStatus('offline');
+              console.warn("[flightdeck]", err);
+            });
         }
       });
     }
@@ -439,14 +555,18 @@ function wireStageFooters() {
         lockSwitch.click();
       }
       const collected = typeof window.__fdCollectStage01Specs === 'function' ? window.__fdCollectStage01Specs() : null;
+      const voiceTa = document.getElementById('fd-voice-textarea');
+      const voiceNotes = voiceTa ? voiceTa.value : '';
+      if (window.__fdStage01DiscTracker) window.__fdStage01DiscTracker.markClean();
+      if (window.__fdStage01VoiceTracker) window.__fdStage01VoiceTracker.markClean();
       if (collected && collected.questions && collected.questions.length) {
         authFetch('/api/stage01/lock_specs', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ matter_id: activeMatterId(), questions: collected.questions, voice_prompt: collected.voice_prompt }),
+          body: JSON.stringify({ matter_id: activeMatterId(), questions: collected.questions, voice_prompt: collected.voice_prompt, notes: voiceNotes }),
           keepalive: true
         }).catch(function (err) { console.warn("[flightdeck]", err); });
-        saveLocalOnly({ discovery_json: JSON.stringify({ questions: collected.questions, voice_prompt: collected.voice_prompt, notes: '' }) });
+        saveLocalOnly({ discovery_json: JSON.stringify({ questions: collected.questions, voice_prompt: collected.voice_prompt, notes: voiceNotes }) });
       }
       saveState({ selectedStage: '03-m1', gates: { '01': 'PREWORK_LOCKED' } }, 'Stage 01 locked Pre-Work');
       navigateTo(STAGE_ROUTES['03-m1'], 'Pre-Work locked · advancing to 03-M1 Commercial Gate');
@@ -1069,23 +1189,61 @@ function wireMatterSwitcher() {
   pillBox.parentElement.appendChild(wrap);
 
   function switchMatter(matter, forceStage00) {
-    const targetStage = forceStage00 ? '00' : (matter.selectedStage || '00');
-    const baseRoute = STAGE_ROUTES[targetStage] || STAGE_ROUTES.rail;
-    const targetRoute = buildMatterUrl(baseRoute, matter.matter_id);
-    resetMatterState({
-      matter_id: matter.matter_id,
-      nickname: matter.nickname || '',
-      intake_summary: matter.intake_summary || '',
-      entity: matter.entity || 'SpatialOps',
-      isolated: Boolean(matter.isolated),
-      selectedStage: targetStage,
-      frozenRelease: Boolean(matter.frozenRelease),
-      archived: Boolean(matter.archived),
-      gates: matter.gates || {},
-      lastRoute: targetRoute
-    });
-    const label = matter.nickname ? (matter.nickname + ' (' + matter.matter_id + ')') : matter.matter_id;
-    navigateTo(targetRoute, 'Opened ' + label + ' → Stage ' + targetStage.toUpperCase(), matter.matter_id);
+    function commitSwitch() {
+      if (window.fdDirtyRegistry) {
+        window.fdDirtyRegistry.cancelAllTimers();
+      }
+      const targetStage = forceStage00 ? '00' : (matter.selectedStage || '00');
+      const baseRoute = STAGE_ROUTES[targetStage] || STAGE_ROUTES.rail;
+      const targetRoute = buildMatterUrl(baseRoute, matter.matter_id);
+      resetMatterState({
+        matter_id: matter.matter_id,
+        nickname: matter.nickname || '',
+        intake_summary: matter.intake_summary || '',
+        entity: matter.entity || 'SpatialOps',
+        isolated: Boolean(matter.isolated),
+        selectedStage: targetStage,
+        frozenRelease: Boolean(matter.frozenRelease),
+        archived: Boolean(matter.archived),
+        gates: matter.gates || {},
+        lastRoute: targetRoute
+      });
+      const label = matter.nickname ? (matter.nickname + ' (' + matter.matter_id + ')') : matter.matter_id;
+      navigateTo(targetRoute, 'Opened ' + label + ' → Stage ' + targetStage.toUpperCase(), matter.matter_id);
+    }
+
+    const curMid = activeMatterId();
+    if (
+      window.fdDirtyRegistry &&
+      window.fdDirtyRegistry.hasDirtyEditors(curMid) &&
+      matter &&
+      matter.matter_id &&
+      matter.matter_id !== curMid
+    ) {
+      const targetLabel = matter.nickname ? (matter.nickname + ' (' + matter.matter_id + ')') : matter.matter_id;
+      fdOpenUnsavedModal({
+        title: 'Unsaved changes in ' + curMid,
+        message: 'You have unsynced edits in ' + curMid + '. Save or discard them before switching to ' + targetLabel + '?',
+        onSaveAndSwitch: function () {
+          return window.fdDirtyRegistry.flushAllDirty(curMid).then(function (ok) {
+            if (!ok) {
+              showToast('Could not sync all pending edits · switch cancelled', 'error');
+              return false;
+            }
+            commitSwitch();
+            return true;
+          });
+        },
+        onDiscardAndSwitch: function () {
+          window.fdDirtyRegistry.discardAllDirty(curMid);
+          commitSwitch();
+        },
+        onCancel: function () {}
+      });
+      return;
+    }
+
+    commitSwitch();
   }
   window.__fdSwitchMatter = switchMatter;
 

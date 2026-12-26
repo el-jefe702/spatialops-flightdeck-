@@ -6,7 +6,7 @@ import sqlite3
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, List, Optional
 
 import pytest
 
@@ -316,6 +316,12 @@ def test_stage03m2_invoice_typst_sanitization_and_gmail_draft(
 ) -> None:
     mid = "MAT-20261225-303"
     db.create_matter(mid, entity="SpatialOps", nickname="Warehouse Twin")
+    db.update_state(
+        {
+            "matter_id": mid,
+            "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS"},
+        }
+    )
     db.save_quote_bundle(
         mid,
         {
@@ -350,7 +356,6 @@ def test_stage03m2_invoice_typst_sanitization_and_gmail_draft(
             "client_address": "450 Industrial Pkwy, Reno, NV",
         },
     )
-    db.update_state({"matter_id": mid, "gates": {"03-m1": "APPROVED", "02c": "PASS"}})
 
     # Mock typst compile subprocess to create a valid dummy PDF
     def fake_run(cmd: List[str], *args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
@@ -443,7 +448,7 @@ def test_stage03m2_invoice_backward_compatibility_legacy_breakdown(
                 "finish_hrs": 0.0,
                 "bom_usd": 200.0,
             },
-            "gates": {"03-m1": "APPROVED", "02c": "PASS"},
+            "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS"},
         }
     )
     assert db.list_quote_line_items(mid) == []

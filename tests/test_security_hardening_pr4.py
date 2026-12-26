@@ -224,7 +224,7 @@ def test_invalid_revision_rejected_before_filesystem_ops(
 def test_realpath_containment_blocks_symlink_escape(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    data_dir = _init_temp_db(monkeypatch, tmp_path)
+    _init_temp_db(monkeypatch, tmp_path)
     outside_secret = tmp_path / "outside_secret.txt"
     outside_secret.write_text("TOP_SECRET", encoding="utf-8")
 
