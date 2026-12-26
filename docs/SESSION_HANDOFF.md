@@ -18,7 +18,7 @@
 2. **Executive Multi-Avenue Typst Engine (`templates/brand_theme.typ`, `backend/branding.py`, `Dockerfile`):**
    - All 7 brand fonts installed in container (`Space Grotesk`, `Inter`, `JetBrains Mono`, `UnifrakturMaguntia`, `UnifrakturCook`, `Barlow`, `Lora`).
    - All 3 brand logos converted to PNG and wired (`spatialops-compass-emblem.png`, `slcreations-emblem.png`, `defiant-fungi-logo.png`), plus `slcreations-plaque.png` archived.
-   - `FieldIT` defaults to `spatialops`; `FieldIT-WhiteLabel` (`white_label: true`) emits zero SpatialOps marks.
+   - `FieldIT` and `FieldIT-WhiteLabel` (`white_label: true`) resolve to `it_whitelabel` and emit zero SpatialOps marks.
    - Fixed Typst 0.15.1 `upper(...)`, literal `\$` in KPI strings, crisp `body_stack` KPI numerals, and 1-page executive rhythm (`40a435c`).
 3. **Verification:**
    - `pytest -v`: **9/9 passed** (`test_branding.py` + `test_integrations_qdrant.py`, ~0.14s).

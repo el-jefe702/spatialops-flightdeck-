@@ -67,7 +67,7 @@ subprocess.run([
 
 ## 4. Live Wiring in Flight Deck
 
-- **Loader & CLI builder:** `backend/branding.py` resolves UI aliases (`SpatialOps`, `SLCreations`, `Defiant Fungi`, `FieldIT` → `spatialops`, `FieldIT-WhiteLabel` / `white_label: true` → `it_whitelabel`) and builds the full `typst compile --root ... --input ...` command.
+- **Loader & CLI builder:** `backend/branding.py` resolves UI aliases (`SpatialOps` → `spatialops`, `SLCreations` → `slcreations`, `Defiant Fungi` → `defiant_fungi`, `FieldIT` / `FieldIT-WhiteLabel` / `white_label: true` → `it_whitelabel` with zero SpatialOps marks) and builds the full `typst compile --root ... --input ...` command.
 - **Stage 02c Deliverable PDFs:** `/api/stage02c/compile` renders a full executive package using `templates/brand_theme.typ` (dark masthead, logo, KPI grid, locked discovery table, parsed Markdown spec, formatted BOM table, embedded `LaserLayout` SVG, and workspace artifact table).
 - **Stage 03-M2 Commercial Invoices:** `/api/stage03m2/invoice` renders an executive invoice with the avenue's exact `issuer_line` and itemized BOM. Passing `entity: "FieldIT-WhiteLabel"` (or `"white_label": true`) omits all SpatialOps marks from both the PDF and the staged Gmail draft.
 - **Why this scales:** Changing a logo, font, or hex color in one JSON file updates every future Deliverable and Invoice PDF for that avenue with zero hardcoded drift.
