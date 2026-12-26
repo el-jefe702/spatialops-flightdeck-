@@ -106,6 +106,8 @@ def _ledger_mtime_ns(path: str) -> Optional[int]:
         return None
 
 _GIT_BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]*$")
+_STAGE_BRANCH_RE = re.compile(r"^rsi/[A-Za-z0-9._-]+$")
+_PROTECTED_BRANCHES = frozenset({"main", "master", "develop", "release", "production", "prod", "head"})
 
 
 def validate_git_branch_name(branch: str) -> str:
@@ -120,6 +122,31 @@ def validate_git_branch_name(branch: str) -> str:
     if ".." in clean or "//" in clean or "@{" in clean or clean.endswith("/") or clean.endswith(".") or clean.endswith(".lock"):
         raise ValueError(f"Invalid git branch name '{clean}': disallowed sequence or suffix.")
     return clean
+
+
+def validate_stage_branch(branch: str) -> str:
+    """Validate an optional RSI stage branch against a strict rsi/ allowlist."""
+    if branch is None:
+        return ""
+    raw = str(branch)
+    if raw == "":
+        return ""
+    if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in raw):
+        raise ValueError(f"Invalid stage branch '{raw}': whitespace and control characters are not allowed.")
+    if raw.startswith("-"):
+        raise ValueError(f"Invalid stage branch '{raw}': leading hyphen is not allowed.")
+    if ".." in raw or "//" in raw or "@{" in raw or raw.endswith("/") or raw.endswith(".") or raw.endswith(".lock"):
+        raise ValueError(f"Invalid stage branch '{raw}': disallowed git ref sequence.")
+    if raw.lower() in _PROTECTED_BRANCHES:
+        raise ValueError(f"Invalid stage branch '{raw}': protected branch name is not allowed.")
+    if len(raw) > 128 or not _STAGE_BRANCH_RE.fullmatch(raw):
+        raise ValueError(
+            f"Invalid stage branch '{raw}': must match ^rsi/[A-Za-z0-9._-]+$ and be <= 128 chars."
+        )
+    suffix = raw[len("rsi/"):]
+    if suffix.startswith(".") or suffix.startswith("-"):
+        raise ValueError(f"Invalid stage branch '{raw}': branch suffix must not start with '.' or '-'.")
+    return raw
 
 
 def utc_now() -> str:
@@ -796,6 +823,7 @@ def run_single_generation(
 ) -> Dict[str, Any]:
     """Runs one RSI audit cycle. Defaults to read-only audit/proposal mode; mutations require explicit approval or a git branch."""
     import subprocess
+    stage_branch = validate_stage_branch(stage_branch)
     ensure_data_dir()
     ledger = load_ledger()
     before = evaluate_fitness()
@@ -824,8 +852,21 @@ def run_single_generation(
                 },
             )
     else:
-        stage_branch = validate_git_branch_name(stage_branch)
+        stage_branch = validate_stage_branch(stage_branch)
         if stage_branch and os.path.isdir(os.path.join(PROJECT_DIR, ".git")):
+            try:
+                subprocess.run(
+                    ["git", "check-ref-format", "--branch", stage_branch],
+                    cwd=PROJECT_DIR,
+                    check=True,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+            except subprocess.CalledProcessError as exc:
+                raise ValueError(
+                    f"Invalid stage branch '{stage_branch}': rejected by git check-ref-format."
+                ) from exc
             subprocess.check_call(["git", "checkout", "-B", stage_branch, "--"], cwd=PROJECT_DIR)
             mode = f"branch:{stage_branch}"
         else:
@@ -942,6 +983,11 @@ def main() -> int:
     if args.status:
         print(json.dumps(get_rsi_status(), indent=2))
         return 0
+
+    try:
+        args.stage_branch = validate_stage_branch(args.stage_branch)
+    except ValueError as exc:
+        parser.error(str(exc))
 
     allow_mut = (
         bool(args.approve_mutations or args.stage_branch or os.environ.get("RSI_MODE", "audit").lower() == "mutate")

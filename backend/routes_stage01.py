@@ -10,6 +10,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import threading
 import urllib.parse
 import urllib.request
@@ -249,25 +250,52 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
         cycles = max(1, min(int(body.get("cycles", 1) or 1), 5))
         max_mut = max(1, min(int(body.get("max_mutations", 2) or 2), 5))
         approve_mut = bool(body.get("approve_mutations", False))
-        stage_branch = str(body.get("stage_branch") or "").strip()
+        raw_stage_branch = body.get("stage_branch")
+        if raw_stage_branch is not None and not isinstance(raw_stage_branch, str):
+            self._send_json(400, {"error": "invalid_stage_branch", "message": "stage_branch must be a string."})
+            return True
         try:
-            stage_branch = rsi.validate_git_branch_name(stage_branch)
+            stage_branch = rsi.validate_stage_branch(raw_stage_branch or "")
         except ValueError as exc:
             self._send_json(400, {"error": "invalid_stage_branch", "message": str(exc)})
             return True
+        rsi_mode = os.environ.get("RSI_MODE", "audit").strip().lower() or "audit"
+        if (approve_mut or stage_branch) and rsi_mode != "mutate":
+            self._send_json(
+                403,
+                {
+                    "error": "RSI_MUTATIONS_DISABLED",
+                    "message": "Server-side RSI_MODE must be 'mutate' to approve mutations or specify a stage_branch.",
+                    "rsi_mode": rsi_mode,
+                },
+            )
+            return True
         runs = []
-        with STATE_LOCK:
-            for _ in range(cycles):
-                entry = rsi.run_single_generation(
-                    max_mutations_per_gen=max_mut,
-                    allow_mutations=approve_mut,
-                    stage_branch=stage_branch,
-                )
-                runs.append(entry)
-                if not entry["applied_mutations"] and cycles > 1:
-                    break
-            status = rsi.get_rsi_status()
-            state = db.get_state(valid_mid)
+        try:
+            with STATE_LOCK:
+                for _ in range(cycles):
+                    entry = rsi.run_single_generation(
+                        max_mutations_per_gen=max_mut,
+                        allow_mutations=approve_mut,
+                        stage_branch=stage_branch,
+                    )
+                    runs.append(entry)
+                    if not entry["applied_mutations"] and cycles > 1:
+                        break
+                status = rsi.get_rsi_status()
+                state = db.get_state(valid_mid)
+        except ValueError as exc:
+            self._send_json(400, {"error": "invalid_stage_branch", "message": str(exc)})
+            return True
+        except subprocess.CalledProcessError as exc:
+            self._send_json(
+                500,
+                {
+                    "error": "rsi_git_error",
+                    "message": f"Git command failed during RSI staging (exit code {exc.returncode}).",
+                },
+            )
+            return True
         self._send_json(200, {"runs": runs, "rsi": status, "state": state})
         return True
 
