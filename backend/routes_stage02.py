@@ -540,14 +540,19 @@ def _sync_bom_csv_for_revision(
 
 def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
     if path == "/api/stage02/generate":
+        if not db.require_write(self):
+            return True
         ok_mid, req_mid = _validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
+        ok_access, scoped_mid = db.check_matter_access(self, req_mid)
+        if not ok_access:
+            return True
         try:
             with STATE_LOCK:
-                state = db.get_state(req_mid)
+                state = db.get_state(scoped_mid)
         except LookupError:
-            self._send_json(404, {"error": "matter_not_found", "matter_id": req_mid})
+            self._send_json(404, {"error": "matter_not_found", "matter_id": scoped_mid})
             return True
         try:
             mid = validate_matter_id(state["matter_id"])
@@ -814,14 +819,19 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
         return True
 
     if path == "/api/stage02/revise":
+        if not db.require_write(self):
+            return True
         ok_mid, req_mid = _validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
+        ok_access, scoped_mid = db.check_matter_access(self, req_mid)
+        if not ok_access:
+            return True
         try:
             with STATE_LOCK:
-                state = db.get_state(req_mid)
+                state = db.get_state(scoped_mid)
         except LookupError:
-            self._send_json(404, {"error": "matter_not_found", "matter_id": req_mid})
+            self._send_json(404, {"error": "matter_not_found", "matter_id": scoped_mid})
             return True
         try:
             mid = validate_matter_id(state["matter_id"])
@@ -1167,14 +1177,19 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
         return
 
     if path == "/api/stage02/save":
+        if not db.require_write(self):
+            return True
         ok_mid, req_mid = _validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
+        ok_access, scoped_mid = db.check_matter_access(self, req_mid)
+        if not ok_access:
+            return True
         try:
             with STATE_LOCK:
-                state = db.get_state(req_mid)
+                state = db.get_state(scoped_mid)
         except LookupError:
-            self._send_json(404, {"error": "matter_not_found", "matter_id": req_mid})
+            self._send_json(404, {"error": "matter_not_found", "matter_id": scoped_mid})
             return True
         try:
             mid = validate_matter_id(state["matter_id"])
