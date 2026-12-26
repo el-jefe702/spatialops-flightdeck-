@@ -54,7 +54,7 @@ def test_single_source_of_truth_for_constants_storage_and_helpers() -> None:
     assert "loadLocal(" not in index_html
     assert "saveLocal(" not in index_html
     assert "readRawState()" in index_html
-    assert index_html.count("buildMatterStatePatch(") == 2
+    assert index_html.count("buildMatterStatePatch(") == 3
 
     # Pricing tier switch exists only in flightdeck-core.js
     for name, src in (
@@ -74,11 +74,11 @@ def test_single_source_of_truth_for_constants_storage_and_helpers() -> None:
     assert len(re.findall(r"\*\s*0\.75\s*\*\s*100", core_js + shell_js + stages_js)) == 1
     assert len(re.findall(r"\*\s*0\.50?\s*\*\s*100", core_js + shell_js + stages_js)) == 1
 
-    # All six matter-state mapping call sites delegate to buildMatterStatePatch
+    # All seven matter-state mapping call sites delegate to buildMatterStatePatch
     assert shell_js.count("buildMatterStatePatch(") == 1
     assert stage02_js.count("buildMatterStatePatch(") == 1
     assert actions_js.count("buildMatterStatePatch(") == 2
-    assert index_html.count("buildMatterStatePatch(") == 2
+    assert index_html.count("buildMatterStatePatch(") == 3
 
 
 @pytest.mark.skipif(NODE_BIN is None, reason="node runtime not available")
