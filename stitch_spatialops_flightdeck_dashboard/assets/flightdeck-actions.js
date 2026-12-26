@@ -482,7 +482,7 @@ function wireMatterSwitcher() {
   function switchMatter(matter, forceStage00) {
     const targetStage = forceStage00 ? '00' : (matter.selectedStage || '00');
     const targetRoute = STAGE_ROUTES[targetStage] || STAGE_ROUTES.rail;
-    saveLocalOnly({
+    resetMatterState({
       matter_id: matter.matter_id,
       nickname: matter.nickname || '',
       intake_summary: matter.intake_summary || '',
@@ -514,7 +514,7 @@ function wireMatterSwitcher() {
           showToast(res.data.error === 'cannot_delete_last_matter' ? 'Cannot remove the last remaining matter' : (res.data.error || 'Failed to remove matter'), 'hold');
           return;
         }
-        saveLocalOnly({
+        resetMatterState({
           matter_id: res.data.active_matter.matter_id,
           nickname: res.data.active_matter.nickname || '',
           intake_summary: res.data.active_matter.intake_summary || '',

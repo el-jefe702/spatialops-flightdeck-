@@ -83,6 +83,11 @@ function mountStage02DeliverableWorkbench() {
   telemetry.insertAdjacentElement('afterend', section);
 
   let activeFileName = '';
+  let activeFileEditable = false;
+  let isEditorDirty = false;
+  let openFileSeq = 0;
+  let activeSvgName = '';
+  let latestFiles = [];
   const fileListEl = document.getElementById('fd-s02-file-list');
   const editorEl = document.getElementById('fd-stage02-editor');
   const editorNameEl = document.getElementById('fd-s02-editor-name');
@@ -91,6 +96,12 @@ function mountStage02DeliverableWorkbench() {
   const svgWrap = document.getElementById('fd-stage02-svg-wrap');
   const svgImg = document.getElementById('fd-stage02-svg-preview');
   const hostPathEl = document.getElementById('fd-s02-host-path');
+
+  editorEl.addEventListener('input', function () {
+    if (activeFileName && activeFileEditable) {
+      isEditorDirty = true;
+    }
+  });
   const failHardBtn = document.getElementById('fd-s02-fail-hard-btn');
   if (failHardBtn) {
     failHardBtn.addEventListener('click', function () {
@@ -157,15 +168,24 @@ function mountStage02DeliverableWorkbench() {
     });
   }
 
-  function openFile(fileObj) {
+  function openFile(fileObj, options) {
+    if (!fileObj) return false;
     const mid = activeMatterId();
     const name = fileObj.name;
+    if (isEditorDirty && !(options && options.force)) {
+      const discard = window.confirm('You have unsaved edits in "' + activeFileName + '". Discard unsaved changes and open "' + name + '"?');
+      if (!discard) return false;
+    }
+    const reqId = ++openFileSeq;
     activeFileName = name;
+    activeFileEditable = Boolean(fileObj.editable);
+    isEditorDirty = false;
     editorNameEl.textContent = name + ' (' + (fileObj.bytes / 1024).toFixed(1) + ' KB)';
     dlLink.href = '/api/stage02/file?matter_id=' + encodeURIComponent(mid) + '&name=' + encodeURIComponent(name) + '&download=1';
     dlLink.hidden = false;
 
     if (name.toLowerCase().endsWith('.svg')) {
+      activeSvgName = name;
       svgImg.src = '/api/stage02/file?matter_id=' + encodeURIComponent(mid) + '&name=' + encodeURIComponent(name) + '&t=' + Date.now();
       svgWrap.hidden = false;
     }
@@ -173,16 +193,20 @@ function mountStage02DeliverableWorkbench() {
     if (!fileObj.editable) {
       editorEl.value = 'Binary asset (' + name + ', ' + fileObj.bytes + ' bytes). Use Download to inspect locally.';
       saveBtn.disabled = true;
-      return;
+      return true;
     }
+    saveBtn.disabled = true;
     fetch('/api/stage02/file?matter_id=' + encodeURIComponent(mid) + '&name=' + encodeURIComponent(name) + '&raw=1')
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (res) {
+        if (reqId !== openFileSeq || activeFileName !== name) return;
         if (!res) return;
         editorEl.value = res.content || '';
+        isEditorDirty = false;
         saveBtn.disabled = false;
       })
       .catch(function (err) { console.warn("[flightdeck]", err); });
+    return true;
   }
 
   function updateRevisionBadges(files) {
@@ -215,37 +239,72 @@ function mountStage02DeliverableWorkbench() {
   }
 
   function renderFileList(files) {
-    updateRevisionBadges(files);
-    syncChecklistFromFiles(files);
-    if (!files.length) {
+    latestFiles = Array.isArray(files) ? files : [];
+    updateRevisionBadges(latestFiles);
+    syncChecklistFromFiles(latestFiles);
+    if (!latestFiles.length) {
+      activeSvgName = '';
+      svgWrap.hidden = true;
+      svgImg.removeAttribute('src');
       fileListEl.innerHTML = '<div class="p-md rounded bg-surface border border-dashed border-outline-variant font-mono text-mono-sm text-on-surface-variant">No deliverables written yet for this matter. Click <strong>Draft All Starter Files</strong> above to generate your Spec, BOM CSV, parametric OpenSCAD &amp; SVG layout.</div>';
       return;
     }
     const mid = activeMatterId();
-    fileListEl.innerHTML = '';
-    files.forEach(function (f) {
-      const row = document.createElement('div');
-      row.className = 'p-sm rounded bg-surface border ' + (f.name === activeFileName ? 'border-primary' : 'border-outline-variant') + ' flex items-center justify-between gap-xs';
-      const kb = (f.bytes / 1024).toFixed(1) + ' KB';
-      row.innerHTML =
-        '<div class="flex flex-col min-w-0">' +
-          '<span class="font-mono text-mono-sm text-on-surface truncate" title="' + escapeHtml(f.name) + '">' + escapeHtml(f.name) + '</span>' +
-          '<span class="font-mono text-[10px] text-on-surface-variant">' + kb + ' · ' + escapeHtml(f.scope) + '</span>' +
-        '</div>' +
-        '<div class="flex items-center gap-1 shrink-0">' +
-          '<button type="button" class="fd-open-file px-xs py-0.5 rounded bg-primary-container text-on-primary-container border border-primary font-mono text-[10px] cursor-pointer">' + (f.editable ? 'Edit' : 'View') + '</button>' +
-          '<a href="/api/stage02/file?matter_id=' + encodeURIComponent(mid) + '&name=' + encodeURIComponent(f.name) + '&download=1" class="px-xs py-0.5 rounded bg-surface-container text-tertiary border border-outline-variant font-mono text-[10px] hover:border-primary">DL</a>' +
-        '</div>';
-      row.querySelector('.fd-open-file').addEventListener('click', function () {
-        openFile(f);
-        renderFileList(files);
-      });
-      fileListEl.appendChild(row);
-    });
+    const existingRows = Array.from(fileListEl.querySelectorAll('.fd-s02-file-row'));
+    const sameFileNames =
+      existingRows.length === latestFiles.length &&
+      latestFiles.every(function (f, idx) { return existingRows[idx].dataset.fileName === f.name; });
 
-    const firstSvg = files.find(function (f) { return f.name.toLowerCase().endsWith('.svg'); });
-    if (firstSvg) {
+    if (sameFileNames) {
+      latestFiles.forEach(function (f, idx) {
+        const row = existingRows[idx];
+        const isActive = f.name === activeFileName;
+        row.classList.toggle('border-primary', isActive);
+        row.classList.toggle('border-outline-variant', !isActive);
+        const metaEl = row.querySelector('.fd-s02-file-meta');
+        if (metaEl) metaEl.textContent = (f.bytes / 1024).toFixed(1) + ' KB · ' + f.scope;
+        const openBtn = row.querySelector('.fd-open-file');
+        if (openBtn) openBtn.textContent = f.editable ? 'Edit' : 'View';
+        const dlEl = row.querySelector('.fd-s02-file-dl');
+        if (dlEl) dlEl.href = '/api/stage02/file?matter_id=' + encodeURIComponent(mid) + '&name=' + encodeURIComponent(f.name) + '&download=1';
+      });
+    } else {
+      fileListEl.innerHTML = '';
+      latestFiles.forEach(function (f) {
+        const row = document.createElement('div');
+        row.dataset.fileName = f.name;
+        row.className = 'fd-s02-file-row p-sm rounded bg-surface border ' + (f.name === activeFileName ? 'border-primary' : 'border-outline-variant') + ' flex items-center justify-between gap-xs';
+        const kb = (f.bytes / 1024).toFixed(1) + ' KB';
+        row.innerHTML =
+          '<div class="flex flex-col min-w-0">' +
+            '<span class="font-mono text-mono-sm text-on-surface truncate" title="' + escapeHtml(f.name) + '">' + escapeHtml(f.name) + '</span>' +
+            '<span class="fd-s02-file-meta font-mono text-[10px] text-on-surface-variant">' + kb + ' · ' + escapeHtml(f.scope) + '</span>' +
+          '</div>' +
+          '<div class="flex items-center gap-1 shrink-0">' +
+            '<button type="button" class="fd-open-file px-xs py-0.5 rounded bg-primary-container text-on-primary-container border border-primary font-mono text-[10px] cursor-pointer">' + (f.editable ? 'Edit' : 'View') + '</button>' +
+            '<a href="/api/stage02/file?matter_id=' + encodeURIComponent(mid) + '&name=' + encodeURIComponent(f.name) + '&download=1" class="fd-s02-file-dl px-xs py-0.5 rounded bg-surface-container text-tertiary border border-outline-variant font-mono text-[10px] hover:border-primary">DL</a>' +
+          '</div>';
+        row.querySelector('.fd-open-file').addEventListener('click', function () {
+          const currentFile = latestFiles.find(function (item) { return item.name === f.name; }) || f;
+          if (openFile(currentFile)) {
+            renderFileList(latestFiles);
+          }
+        });
+        fileListEl.appendChild(row);
+      });
+    }
+
+    const svgFiles = latestFiles.filter(function (f) { return f.name.toLowerCase().endsWith('.svg'); });
+    if (!svgFiles.length) {
+      activeSvgName = '';
+      svgWrap.hidden = true;
+      svgImg.removeAttribute('src');
+    } else if (!activeSvgName || !svgFiles.some(function (f) { return f.name === activeSvgName; })) {
+      const firstSvg = svgFiles[0];
+      activeSvgName = firstSvg.name;
       svgImg.src = '/api/stage02/file?matter_id=' + encodeURIComponent(mid) + '&name=' + encodeURIComponent(firstSvg.name) + '&t=' + Date.now();
+      svgWrap.hidden = false;
+    } else {
       svgWrap.hidden = false;
     }
   }
@@ -260,10 +319,10 @@ function mountStage02DeliverableWorkbench() {
         renderFileList(files);
         if (autoOpenName) {
           const target = files.find(function (f) { return f.name === autoOpenName; });
-          if (target) openFile(target);
+          if (target && openFile(target)) renderFileList(files);
         } else if (!activeFileName && files.length) {
           const pref = files.find(function (f) { return f.name.endsWith('_Spec_v1.1.md'); }) || files.find(function (f) { return f.editable; }) || files[0];
-          if (pref) openFile(pref);
+          if (pref && openFile(pref)) renderFileList(files);
         }
       })
       .catch(function (err) { console.warn("[flightdeck]", err); });
@@ -305,16 +364,24 @@ function mountStage02DeliverableWorkbench() {
 
   saveBtn.addEventListener('click', function () {
     if (!activeFileName) return;
+    const savingFile = activeFileName;
+    const savedContent = editorEl.value;
     saveBtn.disabled = true;
     fetch('/api/stage02/save', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ matter_id: activeMatterId(), name: activeFileName, content: editorEl.value })
+      body: JSON.stringify({ matter_id: activeMatterId(), name: savingFile, content: savedContent })
     })
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (res) {
         saveBtn.disabled = false;
         if (!res) return;
+        if (activeFileName === savingFile && editorEl.value === savedContent) {
+          isEditorDirty = false;
+        }
+        if (savingFile === activeSvgName) {
+          svgImg.src = '/api/stage02/file?matter_id=' + encodeURIComponent(activeMatterId()) + '&name=' + encodeURIComponent(activeSvgName) + '&t=' + Date.now();
+        }
         renderFileList(res.files || []);
         showToast('Saved ' + res.saved + ' (' + res.bytes + ' bytes)', 'ok');
       })

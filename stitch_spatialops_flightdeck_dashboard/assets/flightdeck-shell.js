@@ -229,7 +229,7 @@ function wireHeaderShell() {
   fetch('/api/state' + queryMid)
     .then(function (r) { return r.ok ? r.json() : null; })
     .then(function (remote) {
-      if (!remote) return;
+      if (!remote || remote.matter_id !== activeMatterId()) return;
       const merged = saveLocalOnly({
         matter_id: remote.matter_id,
         nickname: remote.nickname || '',
@@ -238,12 +238,12 @@ function wireHeaderShell() {
         isolated: typeof remote.isolated === 'boolean' ? remote.isolated : state.isolated,
         selectedStage: remote.selectedStage || state.selectedStage,
         frozenRelease: Boolean(remote.frozenRelease),
-        pricing_tier: remote.pricing_tier || state.pricing_tier || 'PARTNER_25',
-        full_value_usd: remote.full_value_usd != null ? remote.full_value_usd : state.full_value_usd,
-        overhead_floor_usd: remote.overhead_floor_usd != null ? remote.overhead_floor_usd : state.overhead_floor_usd,
-        quote_usd: remote.quote_usd != null ? remote.quote_usd : state.quote_usd,
+        pricing_tier: remote.pricing_tier || undefined,
+        full_value_usd: remote.full_value_usd != null ? remote.full_value_usd : undefined,
+        overhead_floor_usd: remote.overhead_floor_usd != null ? remote.overhead_floor_usd : undefined,
+        quote_usd: remote.quote_usd != null ? remote.quote_usd : undefined,
         quote_breakdown: remote.quote_breakdown || '',
-        discovery_json: remote.discovery_json || state.discovery_json || '',
+        discovery_json: remote.discovery_json || '',
         webhookQueueCount: remote.webhookQueueCount != null ? remote.webhookQueueCount : state.webhookQueueCount,
         gates: remote.gates || {}
       });

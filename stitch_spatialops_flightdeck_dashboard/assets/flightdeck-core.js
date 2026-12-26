@@ -139,8 +139,8 @@ function detectCurrentViewKey() {
   return 'rail';
 }
 
-function loadState() {
-  const defaults = {
+function defaultState() {
+  return {
     matter_id: 'MAT-20261216-001',
     nickname: '',
     intake_summary: '',
@@ -151,6 +151,10 @@ function loadState() {
     webhookQueueCount: 4,
     gates: {}
   };
+}
+
+function loadState() {
+  const defaults = defaultState();
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) return defaults;
@@ -158,6 +162,28 @@ function loadState() {
   } catch (_) {
     return defaults;
   }
+}
+
+function resetMatterState(patch) {
+  const src = patch && typeof patch === 'object' ? patch : {};
+  const next = Object.assign({}, defaultState(), src, {
+    gates: src.gates && typeof src.gates === 'object' ? Object.assign({}, src.gates) : {}
+  });
+  [
+    'pricing_tier',
+    'full_value_usd',
+    'overhead_floor_usd',
+    'quote_usd',
+    'quote_breakdown',
+    'discovery_json',
+    'revision'
+  ].forEach(function (key) {
+    delete next[key];
+  });
+  try {
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+  } catch (_) { console.warn("[flightdeck]", _); }
+  return next;
 }
 
 function saveLocalOnly(patch) {
