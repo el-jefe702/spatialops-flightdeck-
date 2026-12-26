@@ -134,7 +134,7 @@ def test_estimate_entity_quote_does_not_mutate_shared_defaults(
 
 @pytest.mark.parametrize(
     "entity",
-    ["SLCreations", "FieldIT", "FieldIT-WhiteLabel", "Defiant Fungi", "SpatialOps"],
+    ["SLCreations", "FieldIT", "FieldIT-WhiteLabel", "Defiant Fungi", "SpatialOps", "UnknownEntity"],
 )
 def test_quote_estimation_and_stage02_bom_share_identical_rates(
     monkeypatch: pytest.MonkeyPatch,
@@ -164,6 +164,10 @@ def test_quote_estimation_and_stage02_bom_share_identical_rates(
         "/api/stage02/generate",
         {"matter_id": mid, "kind": "bom"},
     )
+    if entity == "UnknownEntity":
+        assert handler.status_code == 422
+        assert handler.json_body["error"] == "invalid_brand"
+        return
     assert handler.status_code == 200
     bom_files = [f for f in handler.json_body["generated"] if f.endswith(".csv")]
     assert len(bom_files) == 1
