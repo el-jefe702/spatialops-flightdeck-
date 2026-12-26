@@ -378,26 +378,30 @@ def test_fieldit_and_it_whitelabel_isolated_from_spatialops_qdrant(
     monkeypatch.setenv("QDRANT_API_KEY", "test-key")
 
     puts: List[str] = []
+    gemini_calls: List[str] = []
     monkeypatch.setattr(integ, "_qdrant_put", lambda u, k, c, p: puts.append(c) or {"status": "ok"})
     monkeypatch.setattr(integ, "embed_768", lambda text: ([0.0] * 768, "ollama"))
     monkeypatch.setattr(
         integ,
         "embed_gemini_768",
-        lambda text: ([0.1] * 768, integ.SHARED_REQUIRED_EMBED_MODEL),
+        lambda text: gemini_calls.append(text) or ([0.1] * 768, integ.SHARED_REQUIRED_EMBED_MODEL),
     )
 
     for entity_in in ("fieldit", "FieldIT", "FieldIT-WhiteLabel", "it_whitelabel"):
         puts.clear()
+        gemini_calls.clear()
         res = integ.push_two_tier(
             {"matter_slug": "rack_dispatch", "entity": entity_in, "qdrant_firewall": "ALLOWED"},
             [{"id": "d1", "text": "Cat6A patch panel rack layout"}],
             {"isolated": False},
         )
-        assert res["kb_collection"] == "flightdeck_it_whitelabel_768d"
-        assert "flightdeck_it_whitelabel_768d" in puts
-        assert "flightdeck_spatialops_768d" not in puts
-        assert "drive_knowledge_768d" not in puts
+        assert res["status"] == "BLOCKED"
+        assert res["mode"] == "blocked_client_isolated"
+        assert res["vault_collection"] is None
+        assert res["kb_collection"] is None
         assert res["shared_collection"] is None
+        assert puts == []
+        assert gemini_calls == []
 
 
 def test_stage02_svg_uses_per_avenue_branding(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
