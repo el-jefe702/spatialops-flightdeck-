@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import branding
 import db
+import job_runner
 import recursive_self_improve as rsi
 import stage_guards
 from doc_helpers import (
@@ -342,45 +343,92 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
             except LookupError:
                 self._send_json(404, {"error": "matter_not_found", "matter_id": valid_mid})
                 return True
-        runs = []
-        with RSI_LOCK:
-            for cycle_idx in range(cycles):
-                try:
+        is_async = bool(body.get("async", False))
+        if not is_async:
+            runs = []
+            with RSI_LOCK:
+                for cycle_idx in range(cycles):
+                    # Do NOT hold STATE_LOCK across multi-cycle RSI runs so /api/health,
+                    # job polling, and cancel requests remain non-blocking.
+                    try:
+                        entry = rsi.run_single_generation(
+                            max_mutations_per_gen=max_mut,
+                            allow_mutations=approve_mut,
+                            stage_branch=stage_branch,
+                            reuse_current_branch=(cycle_idx > 0),
+                        )
+                    except ValueError as exc:
+                        self._send_json(400, {"error": "invalid_stage_branch", "message": str(exc)})
+                        return True
+                    except rsi.StageBranchExistsError as exc:
+                        self._send_json(409, {"error": "stage_branch_exists", "message": str(exc)})
+                        return True
+                    except rsi.StageBranchError as exc:
+                        self._send_json(500, {"error": "stage_branch_checkout_failed", "message": str(exc)})
+                        return True
+                    except subprocess.CalledProcessError as exc:
+                        self._send_json(
+                            500,
+                            {
+                                "error": "rsi_git_error",
+                                "message": f"Git command failed during RSI staging (exit code {exc.returncode}).",
+                            },
+                        )
+                        return True
+                    runs.append(entry)
+                    if not entry["applied_mutations"] and cycles > 1:
+                        break
+                status = rsi.get_rsi_status()
+            try:
+                with STATE_LOCK:
+                    state = db.get_state(valid_mid)
+            except LookupError:
+                self._send_json(404, {"error": "matter_not_found", "matter_id": valid_mid})
+                return True
+            self._send_json(200, {"runs": runs, "rsi": status, "state": state})
+            return True
+
+        # Async multi-cycle job: one step per cycle + final status sync
+        def _make_cycle_step(cycle_idx: int):
+            def _step(ctx: job_runner.JobContext) -> str:
+                ctx.check_canceled()
+                if ctx.data.get("converged"):
+                    return "Skipped (already converged)"
+                with RSI_LOCK:
                     entry = rsi.run_single_generation(
                         max_mutations_per_gen=max_mut,
                         allow_mutations=approve_mut,
                         stage_branch=stage_branch,
                         reuse_current_branch=(cycle_idx > 0),
                     )
-                except ValueError as exc:
-                    self._send_json(400, {"error": "invalid_stage_branch", "message": str(exc)})
-                    return True
-                except rsi.StageBranchExistsError as exc:
-                    self._send_json(409, {"error": "stage_branch_exists", "message": str(exc)})
-                    return True
-                except rsi.StageBranchError as exc:
-                    self._send_json(500, {"error": "stage_branch_checkout_failed", "message": str(exc)})
-                    return True
-                except subprocess.CalledProcessError as exc:
-                    self._send_json(
-                        500,
-                        {
-                            "error": "rsi_git_error",
-                            "message": f"Git command failed during RSI staging (exit code {exc.returncode}).",
-                        },
-                    )
-                    return True
-                runs.append(entry)
-                if not entry["applied_mutations"] and cycles > 1:
-                    break
+                ctx.data.setdefault("runs", []).append(entry)
+                if not entry.get("applied_mutations") and cycles > 1:
+                    ctx.data["converged"] = True
+                return f"Gen {entry.get('generation')} · score {entry.get('score_before')} -> {entry.get('score_after')}"
+            return _step
+
+        def _finalize_rsi(ctx: job_runner.JobContext) -> Dict[str, Any]:
             status = rsi.get_rsi_status()
-        try:
             with STATE_LOCK:
                 state = db.get_state(valid_mid)
-        except LookupError:
-            self._send_json(404, {"error": "matter_not_found", "matter_id": valid_mid})
+            return {"runs": ctx.data.get("runs", []), "rsi": status, "state": state}
+
+        steps = [
+            (f"rsi_cycle_{i + 1}", f"RSI Generation Cycle {i + 1}/{cycles}", _make_cycle_step(i))
+            for i in range(cycles)
+        ]
+        try:
+            job = job_runner.start_job(
+                matter_id=valid_mid,
+                stage="05",
+                steps=steps,
+                finalize_fn=_finalize_rsi,
+                initial_data={"runs": [], "converged": False},
+            )
+        except ValueError:
+            self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(valid_mid)})
             return True
-        self._send_json(200, {"runs": runs, "rsi": status, "state": state})
+        self._send_json(202, job)
         return True
 
     if path == "/api/webhook/intake":
@@ -469,6 +517,75 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
             self._send_json(404, {"error": "matter_not_found", "matter_id": scoped_mid})
             return True
         self._send_json(200, {"score": score, "verdict": verdict, "state": state})
+        return True
+
+    if path == "/api/stage03m1/approve":
+        if not db.require_write(self):
+            return True
+        ok_mid, valid_mid = _validate_optional_matter_id(self, body)
+        if not ok_mid:
+            return True
+        ok_access, scoped_mid = db.check_matter_access(self, valid_mid)
+        if not ok_access:
+            return True
+        try:
+            with STATE_LOCK:
+                cur = db.get_state(scoped_mid)
+                if scoped_mid is not None and cur.get("matter_id") != scoped_mid:
+                    self._send_json(404, {"error": "matter_not_found", "matter_id": scoped_mid})
+                    return True
+                mid = cur["matter_id"]
+                tier = str(body.get("pricing_tier") or cur.get("pricing_tier") or "PARTNER_25").strip()
+                try:
+                    full_val = (
+                        float(body["full_value_usd"])
+                        if body.get("full_value_usd") is not None
+                        else float(cur.get("full_value_usd") or 0.0)
+                    )
+                    floor_val = (
+                        float(body["overhead_floor_usd"])
+                        if body.get("overhead_floor_usd") is not None
+                        else float(cur.get("overhead_floor_usd") or 0.0)
+                    )
+                    quote_val = (
+                        float(body["quote_usd"])
+                        if body.get("quote_usd") is not None
+                        else float(cur.get("quote_usd") or 0.0)
+                    )
+                except (TypeError, ValueError):
+                    self._send_json(400, {"error": "invalid_pricing_value"})
+                    return True
+                audit_event = str(body.get("event") or "").strip() or (
+                    f"03-M1 Commercial Quote Gate APPROVED ({tier}, quote=${quote_val:,.2f}, "
+                    f"full=${full_val:,.2f}, floor=${floor_val:,.2f})"
+                )
+                update_payload: Dict[str, Any] = {
+                    "matter_id": mid,
+                    "pricing_tier": tier,
+                    "full_value_usd": full_val,
+                    "overhead_floor_usd": floor_val,
+                    "quote_usd": quote_val,
+                    "gates": {"03-m1": "APPROVED"},
+                    "event": audit_event,
+                }
+                if body.get("quote_breakdown") is not None:
+                    update_payload["quote_breakdown"] = body["quote_breakdown"]
+                state = db.update_state(update_payload, allow_quote_approval=True)
+        except LookupError:
+            self._send_json(404, {"error": "matter_not_found", "matter_id": scoped_mid})
+            return True
+        self._send_json(
+            200,
+            {
+                "status": "APPROVED",
+                "matter_id": mid,
+                "pricing_tier": tier,
+                "full_value_usd": full_val,
+                "overhead_floor_usd": floor_val,
+                "quote_usd": quote_val,
+                "state": state,
+            },
+        )
         return True
 
     if path == "/api/stage03m1/quote":

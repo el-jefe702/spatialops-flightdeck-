@@ -174,7 +174,8 @@ def test_compile_and_invoice_reject_unknown_entity_and_whitelabel_override_422(
             "nickname": "Bad Entity",
             "intake_summary": "Test",
             "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS"},
-        }
+        },
+        allow_quote_approval=True,
     )
     h1 = _DummyHandler(route)
     routes_stage02c_04.handle_post_stage02c_04(h1, route, {"matter_id": st_unknown["matter_id"]})
@@ -191,7 +192,8 @@ def test_compile_and_invoice_reject_unknown_entity_and_whitelabel_override_422(
                 "nickname": "Rack Dispatch",
                 "intake_summary": "White-label dispatch",
                 "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS"},
-            }
+            },
+            allow_quote_approval=True,
         )
         h2 = _DummyHandler(route)
         routes_stage02c_04.handle_post_stage02c_04(
@@ -211,7 +213,8 @@ def test_compile_and_invoice_reject_unknown_entity_and_whitelabel_override_422(
             "nickname": "Base Matter",
             "intake_summary": "Test",
             "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS"},
-        }
+        },
+        allow_quote_approval=True,
     )
     h3 = _DummyHandler(route)
     routes_stage02c_04.handle_post_stage02c_04(

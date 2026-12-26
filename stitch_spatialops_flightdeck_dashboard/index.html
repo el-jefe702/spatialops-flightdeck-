@@ -118,17 +118,33 @@
             <span id="brand-org-label" data-brand-slot="display_name" class="font-display font-semibold tracking-wider" style="color: var(--fd-accent-cyan);">FLIGHTDECK</span>
           </div>
           <div class="flex flex-wrap items-center gap-sm">
-            <span id="health-pill" class="tabular-nums px-2 py-0.5 rounded fd-hairline-border bg-[#0F172A] text-[#CBD5E1]">PROBING /API/HEALTH…</span>
+            <span id="health-pill" class="tabular-nums px-2 py-0.5 rounded fd-hairline-border bg-[#0F172A] text-[#CBD5E1]">Checking system status…</span>
             <a href="/branding.html" class="fd-btn px-2.5 py-0.5 rounded bg-[#0F172A] fd-hairline-border text-[#CBD5E1] hover:border-[#00F2FF] hover:text-[#F8FAFC]" title="White-Label Branding Onboarding & Visual Asset Studio">
               Brand Studio
             </a>
-            <a href="#pipeline-rail" class="fd-btn px-2.5 py-0.5 rounded bg-[#0F172A] fd-hairline-border text-[#00F2FF] hover:border-[#00F2FF] hover:text-[#F8FAFC] inline-flex items-center gap-xs">
-              <span>Pipeline Rail</span>
-              <span class="material-symbols-outlined text-xs fd-arrow-icon" aria-hidden="true">arrow_forward</span>
-            </a>
-            <a href="/api/esp32/hud" target="_blank" rel="noopener" class="fd-btn px-2.5 py-0.5 rounded bg-[#0F172A] fd-hairline-border text-[#7DD3FC] hover:border-[#00F2FF] hover:text-[#F8FAFC]" title="Compact JSON telemetry feed for ESP32-P4 LVGL HUD">
-              ESP32-P4 HUD JSON
-            </a>
+            <div class="fd-overflow-wrap">
+              <button
+                id="lp-more-menu-btn"
+                type="button"
+                class="fd-overflow-trigger"
+                aria-haspopup="menu"
+                aria-expanded="false"
+                aria-controls="lp-more-menu"
+              >
+                <span>More</span>
+                <span aria-hidden="true">▾</span>
+              </button>
+              <div id="lp-more-menu" class="fd-overflow-menu" role="menu" hidden>
+                <a href="#pipeline-rail" class="fd-overflow-item" role="menuitem">
+                  <span class="material-symbols-outlined text-body-sm" aria-hidden="true">view_kanban</span>
+                  <span>Pipeline Rail</span>
+                </a>
+                <a href="/api/esp32/hud" target="_blank" rel="noopener" class="fd-overflow-item" role="menuitem" title="Compact JSON telemetry feed for ESP32-P4 HUD">
+                  <span class="material-symbols-outlined text-body-sm" aria-hidden="true">developer_board</span>
+                  <span>ESP32-P4 HUD</span>
+                </a>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -159,7 +175,7 @@
             </div>
 
             <p data-brand-slot="tagline" class="font-mono text-xs uppercase tracking-[0.18em] text-[#CBD5E1]">
-              Deterministic 6-Stage Pipeline · Typst 0.15.1 · SQLite WAL · Local Ollama Callsigns
+              6-Stage Engineering &amp; Commercial Operations Pipeline
             </p>
           </div>
         </div>
@@ -203,8 +219,8 @@
           </div>
 
           <div id="billing-status-summary" class="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-[#CBD5E1] pt-1">
-            <span id="billing-plan-meta">Checking local SQLite entitlement cache…</span>
-            <span id="billing-usage-meta" class="tabular-nums text-[#7DD3FC]">SQLite WAL · Offline-Ready</span>
+            <span id="billing-plan-meta">Checking local entitlement cache…</span>
+            <span id="billing-usage-meta" class="tabular-nums text-[#7DD3FC]">Local Cache · Offline-Ready</span>
           </div>
 
           <p id="billing-action-msg" role="status" aria-live="polite" hidden class="font-mono text-[11px] px-2.5 py-1.5 rounded bg-[#0F172A] border border-[#00F2FF]/50 text-[#C4FAFF]"></p>
@@ -235,7 +251,7 @@
               </div>
 
               <label class="flex flex-col gap-1.5 text-left">
-                <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Matter Scope / Brief (Ollama Auto-Nicknames)</span>
+                <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Matter Scope / Brief</span>
                 <textarea
                   id="new-matter-brief"
                   rows="2"
@@ -260,7 +276,7 @@
                 </label>
 
                 <div class="flex flex-col gap-1">
-                  <span id="new-matter-iso-heading" class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">RAG Firewall</span>
+                  <span id="new-matter-iso-heading" class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Client Isolation</span>
                   <button
                     id="new-matter-iso-btn"
                     type="button"
@@ -307,7 +323,7 @@
                   <span id="resume-matter-id" class="font-mono text-xs text-[#7DD3FC] tabular-nums shrink-0">MAT-…</span>
                 </div>
                 <p id="resume-desc" class="font-mono text-xs text-[#CBD5E1]">
-                  Synchronizing saved checkpoint from SQLite WAL store…
+                  Loading saved matter checkpoint…
                 </p>
                 <div id="resume-sample-actions" hidden class="flex flex-wrap items-center justify-between gap-2 pt-2 mt-1 border-t border-[#1E293B]">
                   <span id="resume-sample-note" class="font-mono text-[11px] text-[#FDE68A]">Seeded demo record — create a real matter to unlock removal.</span>
@@ -326,7 +342,7 @@
               <!-- Searchable & Filterable Matters Portfolio List -->
               <div class="flex flex-col gap-2 text-left">
                 <div class="flex items-center justify-between gap-2">
-                  <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Matter Portfolio (SQLite WAL)</span>
+                  <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Matter Portfolio</span>
                   <span id="launchpad-count-badge" class="font-mono text-[11px] px-2 py-0.5 rounded bg-[#0B0A10] fd-hairline-border text-[#7DD3FC] tabular-nums">Loading…</span>
                 </div>
 
@@ -376,7 +392,7 @@
                 </div>
 
                 <div id="recent-matters-list" style="max-height:17rem; overflow-y:auto;" class="flex flex-col gap-1.5 pr-1">
-                  <div class="font-mono text-xs text-[#94A3B8] py-1">Fetching /api/matters…</div>
+                  <div class="font-mono text-xs text-[#94A3B8] py-1">Loading matters…</div>
                 </div>
                 <div id="launchpad-pagination" hidden class="flex items-center justify-between gap-2 pt-1 font-mono text-[11px] text-[#94A3B8]">
                   <span id="launchpad-showing-text" class="tabular-nums"></span>
@@ -905,36 +921,10 @@
       });
 
       // --- LAUNCHPAD COMMAND DECK STATE & PORTFOLIO ---
-      const STORAGE_KEY_PREFIX = 'flightdeck_state_v2:';
       const BILLING_PANEL_HIDDEN_KEY = 'spatialops_flightdeck_billing_panel_hidden_v1';
       const DEMO_MATTER_ID = 'MAT-20261216-001';
-      let inMemoryLocalState = {};
-
-      function scopedStorageKey() {
-        if (typeof window.getTenantStorageKey === 'function') {
-          return window.getTenantStorageKey();
-        }
-        const tid = (typeof window.__FLIGHTDECK_TENANT_ID__ === 'string' && window.__FLIGHTDECK_TENANT_ID__.trim())
-          || (document.documentElement && document.documentElement.dataset && document.documentElement.dataset.tenantId
-            ? String(document.documentElement.dataset.tenantId).trim()
-            : '');
-        return tid ? (STORAGE_KEY_PREFIX + tid) : null;
-      }
       const REMOVE_SAMPLE_DISABLED_TIP = 'Create at least one real matter before removing the seeded sample.';
       const REMOVE_SAMPLE_ENABLED_TIP = 'Remove seeded sample matter MAT-20261216-001';
-      const LP_STAGE_ROUTES = {
-        'rail': '/#pipeline-rail',
-        '00': '/stage_00_intake_router_canonical_json/code.html',
-        '01': '/stage_01_build_solution_planner_01b/code.html',
-        '01b': '/stage_01_build_solution_planner_01b/code.html#01b',
-        '02': '/stage_02_build_doc_executor_02b/code.html',
-        '02b': '/stage_02_build_doc_executor_02b/code.html#dossier-panel-02b',
-        '02c': '/stage_02c_pre_compile_qa_colab_status/code.html',
-        '03-m1': '/stage_03_rev_invoicer_mode_1_mode_2/code.html#mode-1',
-        '03-m2': '/stage_03_rev_invoicer_mode_1_mode_2/code.html#mode-2',
-        '04': '/stage_04_drive_catalog_architect/code.html',
-        '05': '/stage_05_self_improvement_architect/code.html'
-      };
       const STAGE_NAMES = {
         '00': 'Stage 00 · Intake Router',
         '01': 'Stage 01 · Build & Solution Planner',
@@ -949,73 +939,13 @@
         'rail': '6-Stage Pipeline Rail'
       };
 
-      function loadLocal() {
-        const key = scopedStorageKey();
-        if (!key) {
-          return Object.assign({}, inMemoryLocalState);
-        }
-        try {
-          const raw = localStorage.getItem(key);
-          return raw ? JSON.parse(raw) : {};
-        } catch (err) {
-          console.warn('[flightdeck] loadLocal failed:', err);
-          return Object.assign({}, inMemoryLocalState);
-        }
-      }
-
-      function saveLocal(patch) {
-        const next = Object.assign(loadLocal(), patch);
-        const key = scopedStorageKey();
-        if (!key) {
-          inMemoryLocalState = next;
-          return next;
-        }
-        try {
-          localStorage.setItem(key, JSON.stringify(next));
-          inMemoryLocalState = {};
-        } catch (err) {
-          console.warn('[flightdeck] saveLocal failed:', err);
-          inMemoryLocalState = next;
-        }
-        return next;
-      }
-
-      function getUrlMatterId() {
-        try {
-          const search = (window.location && window.location.search) || '';
-          if (!search) return '';
-          const val = new URLSearchParams(search).get('matter_id');
-          return val ? String(val).trim() : '';
-        } catch (err) {
-          console.warn('[flightdeck] getUrlMatterId failed:', err);
-          return '';
-        }
-      }
-
-      function buildMatterUrl(route, matterId) {
-        if (!route) return '';
-        const raw = String(route);
-        const hashIdx = raw.indexOf('#');
-        const beforeHash = hashIdx >= 0 ? raw.slice(0, hashIdx) : raw;
-        const hashPart = hashIdx >= 0 ? raw.slice(hashIdx) : '';
-        if (!beforeHash) return raw;
-        const mid = (matterId != null && String(matterId).trim()) ? String(matterId).trim() : '';
-        if (!mid) return raw;
-        const qIdx = beforeHash.indexOf('?');
-        const pathPart = qIdx >= 0 ? beforeHash.slice(0, qIdx) : beforeHash;
-        const queryPart = qIdx >= 0 ? beforeHash.slice(qIdx + 1) : '';
-        const params = new URLSearchParams(queryPart);
-        params.set('matter_id', mid);
-        return pathPart + '?' + params.toString() + hashPart;
-      }
-
       function routeForMatter(m, local) {
         let baseRoute = '';
         if (local && local.matter_id === m.matter_id && local.lastRoute && local.lastRoute !== '/' && local.lastRoute !== '/index.html') {
           baseRoute = local.lastRoute;
         } else {
           const stg = (m && m.selectedStage) || '00';
-          baseRoute = LP_STAGE_ROUTES[stg] || LP_STAGE_ROUTES.rail;
+          baseRoute = STAGE_ROUTES[stg] || STAGE_ROUTES.rail;
         }
         return buildMatterUrl(baseRoute, m && m.matter_id);
       }
@@ -1144,8 +1074,8 @@
           const cCount = Number(usage.compiles_this_month || 0);
           const cMax = Number(usage.max_compiles_per_month || 0);
           billingUsageMeta.textContent = mMax > 0
-            ? ('Matters ' + mCount + '/' + mMax + ' · Compiles ' + cCount + '/' + cMax + ' · SQLite WAL')
-            : ('FieldIT Matters: ' + mCount + ' · Compiles: ' + cCount + ' · SQLite WAL');
+            ? ('Matters ' + mCount + '/' + mMax + ' · Compiles ' + cCount + '/' + cMax + ' · Local Cache')
+            : ('FieldIT Matters: ' + mCount + ' · Compiles: ' + cCount + ' · Local Cache');
         }
 
         if (billingPortalBtn) {
@@ -1410,15 +1340,7 @@
             }
             if (res.data && res.data.active_matter) {
               selectedMatter = res.data.active_matter;
-              saveLocal({
-                matter_id: res.data.active_matter.matter_id,
-                nickname: res.data.active_matter.nickname || '',
-                intake_summary: res.data.active_matter.intake_summary || '',
-                entity: res.data.active_matter.entity || 'SpatialOps',
-                isolated: Boolean(res.data.active_matter.isolated),
-                selectedStage: res.data.active_matter.selectedStage || '00',
-                frozenRelease: Boolean(res.data.active_matter.frozenRelease)
-              });
+              saveLocalOnly(buildMatterStatePatch(res.data.active_matter));
             } else if (selectedMatter && selectedMatter.matter_id === DEMO_MATTER_ID) {
               selectedMatter = null;
             }
@@ -1482,7 +1404,7 @@
             latestTotalCount = totalCount;
             countBadgeEl.textContent = filteredCount + ' of ' + totalCount + ' matters';
 
-            const local = loadLocal();
+            const local = readRawState();
             listEl.textContent = '';
             if (!matters.length) {
               if (!selectedMatter) {
@@ -1603,7 +1525,7 @@
             selectMatterForResume(active);
           })
           .catch(function () {
-            const local = loadLocal();
+            const local = readRawState();
             nickEl.textContent = local.nickname || local.matter_id || 'Pipeline Rail';
             midEl.textContent = local.matter_id || 'LOCAL';
             descEl.textContent = 'Offline fallback — will resume from last browser route.';
@@ -1693,23 +1615,16 @@
 
       // Open Matter click -> save selection & navigate to exact stage
       document.getElementById('btn-open-matter').addEventListener('click', function () {
-        const local = loadLocal();
+        const local = readRawState();
         if (selectedMatter) {
           const target = routeForMatter(selectedMatter, local);
-          saveLocal({
-            matter_id: selectedMatter.matter_id,
-            nickname: selectedMatter.nickname || '',
-            intake_summary: selectedMatter.intake_summary || '',
-            entity: selectedMatter.entity || 'SpatialOps',
-            isolated: Boolean(selectedMatter.isolated),
-            selectedStage: selectedMatter.selectedStage || '00',
-            frozenRelease: Boolean(selectedMatter.frozenRelease),
+          saveLocalOnly(buildMatterStatePatch(selectedMatter, {
             lastRoute: target
-          });
+          }));
           window.location.href = target;
         } else {
           const fallbackMid = getUrlMatterId() || (local && local.matter_id) || '';
-          window.location.href = buildMatterUrl((local && local.lastRoute) || LP_STAGE_ROUTES.rail, fallbackMid);
+          window.location.href = buildMatterUrl((local && local.lastRoute) || STAGE_ROUTES.rail, fallbackMid);
         }
       });
 
@@ -1724,7 +1639,7 @@
         const isolated = isoBtn.dataset.isolated === 'true';
 
         newBtn.disabled = true;
-        newBtnLabel.textContent = brief ? 'Minting Matter & Calling Local Ollama…' : 'Initializing Matter…';
+        newBtnLabel.textContent = brief ? 'Creating matter & generating callsign…' : 'Initializing matter…';
 
         authFetch('/api/matters', {
           method: 'POST',
@@ -1752,27 +1667,23 @@
             }
             const created = res.ok ? res.data : null;
             if (created && created.matter_id) {
-              const stage00Url = buildMatterUrl(LP_STAGE_ROUTES['00'], created.matter_id);
-              saveLocal({
-                matter_id: created.matter_id,
-                nickname: created.nickname || '',
+              const stage00Url = buildMatterUrl(STAGE_ROUTES['00'], created.matter_id);
+              saveLocalOnly(buildMatterStatePatch(created, {
                 intake_summary: created.intake_summary || brief,
                 entity: created.entity || entity,
-                isolated: Boolean(created.isolated),
                 selectedStage: '00',
                 frozenRelease: false,
-                gates: created.gates || {},
                 lastRoute: stage00Url
-              });
+              }));
               window.location.href = stage00Url;
               return;
             }
-            const fallbackUrl = buildMatterUrl(LP_STAGE_ROUTES['00'], getUrlMatterId() || loadLocal().matter_id);
+            const fallbackUrl = buildMatterUrl(STAGE_ROUTES['00'], getUrlMatterId() || readRawState().matter_id);
             window.location.href = fallbackUrl;
           })
           .catch(function () {
-            const fallbackUrl = buildMatterUrl(LP_STAGE_ROUTES['00'], getUrlMatterId() || loadLocal().matter_id);
-            saveLocal({ selectedStage: '00', lastRoute: fallbackUrl });
+            const fallbackUrl = buildMatterUrl(STAGE_ROUTES['00'], getUrlMatterId() || readRawState().matter_id);
+            saveLocalOnly({ selectedStage: '00', lastRoute: fallbackUrl });
             window.location.href = fallbackUrl;
           });
       }
@@ -1792,6 +1703,31 @@
           briefInput.focus();
         }
       });
+
+      // Compact "More" overflow menu
+      const lpMoreBtn = document.getElementById('lp-more-menu-btn');
+      const lpMoreMenu = document.getElementById('lp-more-menu');
+      if (lpMoreBtn && lpMoreMenu) {
+        function setLpMoreOpen(open) {
+          lpMoreMenu.hidden = !open;
+          lpMoreBtn.setAttribute('aria-expanded', String(open));
+        }
+        lpMoreBtn.addEventListener('click', function (e) {
+          e.stopPropagation();
+          setLpMoreOpen(lpMoreMenu.hidden);
+        });
+        document.addEventListener('click', function (e) {
+          if (!lpMoreMenu.hidden && !lpMoreMenu.contains(e.target) && !lpMoreBtn.contains(e.target)) {
+            setLpMoreOpen(false);
+          }
+        });
+        document.addEventListener('keydown', function (e) {
+          if (e.key === 'Escape' && !lpMoreMenu.hidden) {
+            setLpMoreOpen(false);
+            lpMoreBtn.focus();
+          }
+        });
+      }
 
       // Live Tenant Brand Hydration (/api/tenant/brand)
       function applyTenantBrandToLaunchpad(brand) {
@@ -1865,7 +1801,7 @@
         .then(function (d) {
           const pill = document.getElementById('health-pill');
           if (pill && d && d.status === 'ok') {
-            pill.textContent = 'ONLINE · SQLITE-WAL · RSI GEN ' + d.rsi_generation + ' · FITNESS ' + d.fitness_score;
+            pill.textContent = 'System Online · Gen ' + d.rsi_generation + ' · Fitness ' + d.fitness_score;
             pill.className = 'tabular-nums px-2 py-0.5 rounded border border-[#22C55E]/40 bg-[#0F172A] text-[#22C55E]';
           }
         })

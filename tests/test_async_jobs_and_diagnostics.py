@@ -1,0 +1,744 @@
+"""Tests for async background job runner, cooperative cancellation, step-level retry,
+truthful /api/health dependency telemetry, pending queue replay firewall, redacted
+diagnostics export, and frontend job runner / diagnostics drawer behavior.
+"""
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT / "backend") not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT / "backend"))
+if str(REPO_ROOT / "scripts") not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT / "scripts"))
+
+import db  # noqa: E402
+import health_diagnostics as hd  # noqa: E402
+import integrations  # noqa: E402
+import job_runner as jr  # noqa: E402
+import ollama_helpers  # noqa: E402
+import recursive_self_improve as rsi  # noqa: E402
+import routes_get  # noqa: E402
+import routes_stage01  # noqa: E402
+import routes_stage02  # noqa: E402
+import routes_stage02c_04  # noqa: E402
+
+ASSETS_DIR = REPO_ROOT / "stitch_spatialops_flightdeck_dashboard" / "assets"
+
+
+class _FakeHandler:
+    def __init__(self, path: str, body: dict[str, Any] | None = None) -> None:
+        self.path = path
+        self._body = body or {}
+        self.status_code: int | None = None
+        self.payload: Any = None
+        self.raw_headers: dict[str, str] = {}
+        self.raw_body: bytes = b""
+
+    def _read_json(self) -> dict[str, Any]:
+        return dict(self._body)
+
+    def _send_json(self, status_code: int, payload: Any, send_body: bool = True) -> None:
+        self.status_code = status_code
+        self.payload = payload
+
+    def _ollama_generate(self, prompt: str, *args: Any, **kwargs: Any) -> tuple[str | None, str]:
+        return ("# Stub Artifact\nGenerated deterministically for test.", "stub")
+
+    def send_response(self, status_code: int) -> None:
+        self.status_code = status_code
+
+    def send_header(self, k: str, v: str) -> None:
+        self.raw_headers[k.lower()] = v
+
+    def end_headers(self) -> None:
+        pass
+
+    @property
+    def wfile(self) -> Any:
+        parent = self
+
+        class _Buf:
+            def write(self, data: bytes) -> int:
+                parent.raw_body += data
+                return len(data)
+
+        return _Buf()
+
+
+def _init_temp_db(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    db.reset_init_state()
+    jr.reset_job_runner()
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    db_path = data_dir / "flightdeck.db"
+    monkeypatch.setattr(db, "DATA_DIR", str(data_dir))
+    monkeypatch.setattr(db, "DB_PATH", str(db_path))
+    monkeypatch.setattr(rsi, "DATA_DIR", str(data_dir))
+    monkeypatch.setattr(rsi, "LEDGER_PATH", str(data_dir / "rsi_ledger.json"))
+    monkeypatch.setattr(rsi, "STATE_PATH", str(data_dir / "pipeline_state.json"))
+    db.init_db()
+    return data_dir
+
+
+def _wait_for_job_terminal(job_id: str, timeout: float = 5.0) -> dict[str, Any]:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        snap = jr.get_job(job_id)
+        if snap and snap["status"] in ("succeeded", "failed", "canceled"):
+            return snap
+        time.sleep(0.02)
+    raise AssertionError(f"Job {job_id} did not reach terminal state within {timeout}s")
+
+
+# ---------------------------------------------------------------------------
+# 1. Core JobRunner: async execution, cancellation, subprocess termination, retry
+# ---------------------------------------------------------------------------
+
+
+def test_job_runner_cancel_halts_subsequent_steps() -> None:
+    jr.reset_job_runner()
+    step1_started = threading.Event()
+    allow_step1_finish = threading.Event()
+    executed: list[str] = []
+
+    def step1(ctx: jr.JobContext) -> dict[str, Any]:
+        executed.append("s1")
+        step1_started.set()
+        allow_step1_finish.wait(timeout=2.0)
+        return {"ok": True}
+
+    def step2(ctx: jr.JobContext) -> dict[str, Any]:
+        executed.append("s2")
+        return {"ok": True}
+
+    snap = jr.start_job(
+        stage="02",
+        matter_id="MAT-20261225-001",
+        steps=[("s1", "Step 1", step1), ("s2", "Step 2", step2)],
+    )
+    assert step1_started.wait(timeout=2.0)
+    canceled = jr.cancel_job(snap["job_id"])
+    assert canceled is not None
+    assert canceled["status"] == "canceled"
+    allow_step1_finish.set()
+
+    final = _wait_for_job_terminal(snap["job_id"])
+    assert final["status"] == "canceled"
+    assert executed == ["s1"]
+    assert final["steps"][1]["status"] == "canceled"
+
+
+def test_job_runner_subprocess_cancellable_terminates_cleanly() -> None:
+    jr.reset_job_runner()
+    started = threading.Event()
+
+    def slow_subproc(ctx: jr.JobContext) -> dict[str, Any]:
+        started.set()
+        res = ctx.run_subprocess_cancellable(
+            [sys.executable, "-c", "import time; time.sleep(30)"],
+            timeout=30.0,
+        )
+        return {"rc": res.returncode}
+
+    snap = jr.start_job(
+        stage="02c",
+        matter_id="MAT-20261225-002",
+        steps=[("typst_compile", "Compile Typst", slow_subproc)],
+    )
+    assert started.wait(timeout=2.0)
+    time.sleep(0.15)
+    t0 = time.monotonic()
+    jr.cancel_job(snap["job_id"])
+    final = _wait_for_job_terminal(snap["job_id"], timeout=3.0)
+    elapsed = time.monotonic() - t0
+    assert final["status"] == "canceled"
+    assert elapsed < 2.5
+
+
+def test_job_runner_retry_resumes_from_failed_step_without_repeating_succeeded() -> None:
+    jr.reset_job_runner()
+    counts = {"spec": 0, "bom": 0, "cad": 0}
+    fail_bom = {"should_fail": True}
+
+    def run_spec(ctx: jr.JobContext) -> dict[str, Any]:
+        counts["spec"] += 1
+        ctx.data["spec_done"] = True
+        return {"spec": True}
+
+    def run_bom(ctx: jr.JobContext) -> dict[str, Any]:
+        counts["bom"] += 1
+        if fail_bom["should_fail"]:
+            raise RuntimeError("Simulated BOM failure")
+        return {"bom": True}
+
+    def run_cad(ctx: jr.JobContext) -> dict[str, Any]:
+        counts["cad"] += 1
+        assert ctx.data.get("spec_done") is True
+        return {"cad": True}
+
+    snap = jr.start_job(
+        stage="02",
+        matter_id="MAT-20261225-003",
+        steps=[
+            ("spec", "Spec", run_spec),
+            ("bom", "BOM", run_bom),
+            ("cad", "CAD", run_cad),
+        ],
+    )
+    failed = _wait_for_job_terminal(snap["job_id"])
+    assert failed["status"] == "failed"
+    assert counts == {"spec": 1, "bom": 1, "cad": 0}
+
+    # Retry succeeds and does NOT re-run spec
+    fail_bom["should_fail"] = False
+    retried, err = jr.retry_job(snap["job_id"])
+    assert err is None
+    assert retried is not None
+    succeeded = _wait_for_job_terminal(snap["job_id"])
+    assert succeeded["status"] == "succeeded"
+    assert counts == {"spec": 1, "bom": 2, "cad": 1}
+
+
+# ---------------------------------------------------------------------------
+# 2. Stage Routes: Async HTTP 202 + Sync HTTP 200 compatibility
+# ---------------------------------------------------------------------------
+
+
+def test_stage02_async_202_and_sync_200(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    data_dir = _init_temp_db(monkeypatch, tmp_path)
+    # Trip Ollama circuit breaker so Stage 02 uses fast deterministic fallback without network calls
+    ollama_helpers.trip_ollama_circuit_breaker(RuntimeError("offline"))
+
+    # Async mode -> HTTP 202
+    db.create_matter("MAT-20261225-010", entity="SpatialOps")
+    db.update_state(
+        {"matter_id": "MAT-20261225-010", "entity": "SpatialOps", "gates": {"03-m1": "APPROVED"}},
+        allow_quote_approval=True,
+    )
+    body_async = {"matter_id": "MAT-20261225-010", "async": True, "entity": "SpatialOps", "cad_archetype": "enclosure_box"}
+    h_async = _FakeHandler("/api/stage02/generate", body_async)
+    routes_stage02.handle_post_stage02(h_async, "/api/stage02/generate", body_async)
+    assert h_async.status_code == 202
+    assert h_async.payload["job_id"]
+    assert len(h_async.payload["steps"]) == 4
+
+    final = _wait_for_job_terminal(h_async.payload["job_id"])
+    assert final["status"] == "succeeded"
+    assert len(final["result"]["generated"]) >= 1
+    assert any((data_dir / "matters" / "mat_20261225_010").glob("*Spec*.md")) or any(
+        data_dir.rglob("*Spec*.md")
+    )
+
+    # Sync mode (async omitted) -> HTTP 200
+    db.create_matter("MAT-20261225-011", entity="SpatialOps")
+    db.update_state(
+        {"matter_id": "MAT-20261225-011", "entity": "SpatialOps", "gates": {"03-m1": "APPROVED"}},
+        allow_quote_approval=True,
+    )
+    body_sync = {"matter_id": "MAT-20261225-011", "entity": "SpatialOps", "cad_archetype": "enclosure_box"}
+    h_sync = _FakeHandler("/api/stage02/generate", body_sync)
+    routes_stage02.handle_post_stage02(h_sync, "/api/stage02/generate", body_sync)
+    assert h_sync.status_code == 200
+    assert len(h_sync.payload["generated"]) >= 1
+    ollama_helpers.reset_ollama_circuit_breaker()
+
+
+def test_stage04_async_202_and_retry_from_failed_step(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _init_temp_db(monkeypatch, tmp_path)
+    db.create_matter("MAT-20261225-040", entity="SpatialOps", isolated=False)
+    db.update_state(
+        {
+            "matter_id": "MAT-20261225-040",
+            "entity": "SpatialOps",
+            "isolated": False,
+            "gates": {"03-m1": "APPROVED", "02c": "PASS"},
+        },
+        allow_quote_approval=True,
+    )
+    calls = {"drive": 0, "qdrant": 0}
+    should_fail = {"drive": True}
+
+    def fake_drive(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        calls["drive"] += 1
+        if should_fail["drive"]:
+            raise RuntimeError("Drive transient timeout")
+        return {"status": "synced", "file": "ok"}
+
+    def fake_qdrant(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        calls["qdrant"] += 1
+        return {"status": "upserted", "collection": "spatialops_vault_nomic"}
+
+    monkeypatch.setattr(integrations, "sync_drive_catalog", fake_drive)
+    monkeypatch.setattr(integrations, "push_qdrant_768d", fake_qdrant)
+
+    body = {"matter_id": "MAT-20261225-040", "entity": "SpatialOps", "isolated": False, "async": True}
+    h = _FakeHandler("/api/stage04/commit", body)
+    routes_stage02c_04.handle_post_stage02c_04(h, "/api/stage04/commit", body)
+    assert h.status_code == 202
+    job_id = h.payload["job_id"]
+
+    failed = _wait_for_job_terminal(job_id)
+    assert failed["status"] == "failed"
+    assert calls == {"drive": 1, "qdrant": 0}
+
+    should_fail["drive"] = False
+    retried, err = jr.retry_job(job_id)
+    assert err is None
+    assert retried is not None
+    succeeded = _wait_for_job_terminal(job_id)
+    assert succeeded["status"] == "succeeded"
+    assert calls == {"drive": 2, "qdrant": 1}
+
+
+def test_stage05_rsi_async_does_not_hold_state_lock_across_cycles(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _init_temp_db(monkeypatch, tmp_path)
+    cycle_started = threading.Event()
+    allow_cycle = threading.Event()
+    gen_counter = {"n": 0}
+
+    def fake_gen(**kwargs: Any) -> dict[str, Any]:
+        gen_counter["n"] += 1
+        if gen_counter["n"] == 1:
+            cycle_started.set()
+            allow_cycle.wait(timeout=2.0)
+        return {
+            "generation": gen_counter["n"],
+            "score_before": 97.5,
+            "score_after": 98.0 + gen_counter["n"] * 0.1,
+            "applied_mutations": ["mut1"],
+        }
+
+    monkeypatch.setattr(rsi, "run_single_generation", fake_gen)
+
+    db.create_matter("MAT-20261225-050", entity="SpatialOps")
+    body = {"cycles": 2, "async": True, "matter_id": "MAT-20261225-050"}
+    h = _FakeHandler("/api/rsi/run", body)
+    routes_stage01.handle_post_stage01(h, "/api/rsi/run", body)
+    assert h.status_code == 202
+    job_id = h.payload["job_id"]
+
+    assert cycle_started.wait(timeout=2.0)
+    # STATE_LOCK must be free while RSI cycle executes
+    acquired = routes_stage01.STATE_LOCK.acquire(timeout=0.5)
+    assert acquired, "STATE_LOCK was held during RSI cycle execution"
+    routes_stage01.STATE_LOCK.release()
+
+    allow_cycle.set()
+    final = _wait_for_job_terminal(job_id)
+    assert final["status"] == "succeeded"
+    assert len(final["result"]["runs"]) == 2
+
+
+# ---------------------------------------------------------------------------
+# 3. Truthful /api/health, Pending Queue Replay Firewall, Redacted Exports
+# ---------------------------------------------------------------------------
+
+
+def test_health_exposes_breakers_queues_and_fast_cached_response(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    data_dir = _init_temp_db(monkeypatch, tmp_path)
+    (data_dir / "rsi_ledger.json").write_text(
+        json.dumps({"generation": 2, "current_score": 95.0}), encoding="utf-8"
+    )
+    stage_sub = data_dir / "qdrant_stage" / "mat_20261225_060"
+    stage_sub.mkdir(parents=True, exist_ok=True)
+    (stage_sub / "vault_nomic_pending.json").write_text(
+        json.dumps([{"doc_id": "d1", "chunk_index": 0, "text": "v1"}]),
+        encoding="utf-8",
+    )
+    (stage_sub / "shared_gemini_pending.json").write_text(
+        json.dumps([{"doc_id": "d2", "chunk_index": 0, "text": "s1"}]),
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(
+        ollama_helpers,
+        "get_ollama_gen_breaker_state",
+        lambda: {
+            "circuit_open": True,
+            "cooldown_remaining_s": 42.5,
+            "model": "qwen2.5:3b-instruct",
+            "cached_models_count": 1,
+            "tags_cache_age_s": 1.0,
+        },
+    )
+    monkeypatch.setattr(
+        integrations,
+        "get_embed_breaker_state",
+        lambda: {
+            "ollama_embed": {"circuit_open": False, "cooldown_remaining_s": 0.0, "model": "nomic-embed-text"},
+            "gemini_embed": {
+                "circuit_open": True,
+                "cooldown_remaining_s": 18.0,
+                "model": "models/gemini-embedding-001",
+                "configured": True,
+            },
+        },
+    )
+
+    # Warm cache once
+    hd.get_health_telemetry(refresh_sync=False)
+
+    t0 = time.monotonic()
+    h = _FakeHandler("/api/health")
+    routes_get.handle_get(h)
+    elapsed_ms = (time.monotonic() - t0) * 1000.0
+
+    assert h.status_code == 200
+    assert elapsed_ms < 100.0, f"Cached /api/health took {elapsed_ms:.1f}ms (expected <100ms)"
+    assert h.payload["status"] == "ok"
+    assert h.payload["dependencies_status"] == "degraded"
+    assert h.payload["dependencies"]["ollama_generate"]["cooldown_remaining_s"] == 42.5
+    assert h.payload["dependencies"]["gemini_embed"]["cooldown_remaining_s"] == 18.0
+    pq = h.payload["dependencies"]["pending_queues"]
+    assert pq["vault_nomic_pending"] == 1
+    assert pq["shared_gemini_pending"] == 1
+    assert pq["total_pending"] == 2
+
+
+def test_replay_pending_enforces_client_isolated_firewall(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    data_dir = _init_temp_db(monkeypatch, tmp_path)
+    # Seed one isolated matter and one internal matter in DB
+    db.create_matter("MAT-20261225-081", entity="SpatialOps", isolated=True)
+    db.create_matter("MAT-20261225-082", entity="SpatialOps", isolated=False)
+
+    # Stage shared_gemini_pending.json for BOTH matters — isolated one MUST be blocked!
+    iso_dir = data_dir / "qdrant_stage" / "mat_20261225_081"
+    int_dir = data_dir / "qdrant_stage" / "mat_20261225_082"
+    iso_dir.mkdir(parents=True, exist_ok=True)
+    int_dir.mkdir(parents=True, exist_ok=True)
+
+    (iso_dir / "shared_gemini_pending.json").write_text(
+        json.dumps([{"doc_id": "iso_doc", "chunk_index": 0, "text": "Top secret client data"}]),
+        encoding="utf-8",
+    )
+    (int_dir / "shared_gemini_pending.json").write_text(
+        json.dumps([{"doc_id": "int_doc", "chunk_index": 0, "text": "Internal reference template"}]),
+        encoding="utf-8",
+    )
+
+    monkeypatch.setenv("QDRANT_URL", "http://127.0.0.1:6333")
+    monkeypatch.setenv("QDRANT_API_KEY", "test-key")
+    upserted_texts: list[str] = []
+
+    monkeypatch.setattr(
+        integrations,
+        "embed_gemini_batch",
+        lambda texts: [([0.1] * 768, integrations.SHARED_REQUIRED_EMBED_MODEL) for _ in texts],
+    )
+    monkeypatch.setattr(integrations, "_ensure_qdrant_collection", lambda *a, **kw: True)
+
+    def fake_qdrant_put(qdrant_url: str, qdrant_key: str, col: str, pts: list[dict[str, Any]]) -> None:
+        for pt in pts:
+            upserted_texts.append(str(pt.get("payload", {}).get("text", "")))
+
+    monkeypatch.setattr(integrations, "_qdrant_put", fake_qdrant_put)
+
+    result = hd.replay_pending_queues()
+    assert "Internal reference template" in upserted_texts
+    assert "Top secret client data" not in upserted_texts
+    assert "mat_20261225_081" in result["blocked_isolated_matters"]
+    assert result["replayed_shared"] == 1
+
+
+def test_diagnostics_export_and_jsonl_events_are_redacted(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _init_temp_db(monkeypatch, tmp_path)
+    db.create_matter("MAT-20261225-070", entity="SpatialOps")
+    db.update_state(
+        {
+            "matter_id": "MAT-20261225-070",
+            "entity": "SpatialOps",
+            "event": "Contact alice@example.com or 555-123-4567 with Bearer sk-secret-token-1234567890 api_key=AIzaSySuperSecretKey123456789",
+        }
+    )
+
+    # 1. GET /api/diagnostics/export
+    h_exp = _FakeHandler("/api/diagnostics/export")
+    routes_get.handle_get(h_exp)
+    assert h_exp.status_code == 200
+    dumped = h_exp.raw_body.decode("utf-8") if h_exp.raw_body else json.dumps(h_exp.payload)
+    assert "AIzaSySuperSecretKey123456789" not in dumped
+    assert "sk-secret-token-1234567890" not in dumped
+    assert "alice@example.com" not in dumped
+    assert "555-123-4567" not in dumped
+    assert "[REDACTED" in dumped
+
+    # 2. GET /api/events?format=jsonl
+    h_jsonl = _FakeHandler("/api/events?format=jsonl")
+    routes_get.handle_get(h_jsonl)
+    assert h_jsonl.status_code == 200
+    assert "ndjson" in h_jsonl.raw_headers.get("content-type", "")
+    text = h_jsonl.raw_body.decode("utf-8")
+    assert "alice@example.com" not in text
+    assert "sk-secret-token-1234567890" not in text
+    lines = [ln for ln in text.strip().splitlines() if ln.strip()]
+    assert len(lines) >= 1
+    parsed = json.loads(lines[0])
+    assert "msg" in parsed and "matter_id" in parsed
+
+
+# ---------------------------------------------------------------------------
+# 4. Frontend Node DOM Tests: JobRunner timeline, Health Badges, Diagnostics Drawer
+# ---------------------------------------------------------------------------
+
+
+def _run_node_json(script: str) -> dict[str, Any]:
+    node_bin = shutil.which("node")
+    if not node_bin:
+        pytest.skip("node not available in PATH")
+    res = subprocess.run([node_bin], input=script, capture_output=True, text=True, check=False)
+    assert res.returncode == 0, f"Node failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    return json.loads(res.stdout.strip().splitlines()[-1])
+
+
+def test_frontend_job_runner_health_badges_and_diagnostics_drawer() -> None:
+    core_js = (ASSETS_DIR / "flightdeck-core.js").read_text(encoding="utf-8")
+    shell_js = (ASSETS_DIR / "flightdeck-shell.js").read_text(encoding="utf-8")
+    stage02c_html = (
+        REPO_ROOT
+        / "stitch_spatialops_flightdeck_dashboard"
+        / "stage_02c_pre_compile_qa_colab_status"
+        / "code.html"
+    ).read_text(encoding="utf-8")
+
+    # Verify Stage 02c HTML no longer hardcodes green Connected / HEARTBEAT: 12ms
+    assert "T4 GPU · Connected" not in stage02c_html
+    assert "HEARTBEAT: 12ms" not in stage02c_html
+    assert 'id="colab-runtime-status"' in stage02c_html
+    assert 'id="colab-runtime-heartbeat"' in stage02c_html
+
+    script = f"""
+function makeEl(tag, id) {{
+  const el = {{
+    tagName: String(tag || 'DIV').toUpperCase(),
+    id: id || '',
+    className: '',
+    textContent: '',
+    innerHTML: '',
+    disabled: false,
+    hidden: false,
+    dataset: {{}},
+    attrs: {{}},
+    children: [],
+    listeners: {{}},
+    classList: {{
+      _set: new Set(),
+      add(...cls) {{ cls.forEach(c => this._set.add(c)); el.className = Array.from(this._set).join(' '); }},
+      remove(...cls) {{ cls.forEach(c => this._set.delete(c)); el.className = Array.from(this._set).join(' '); }},
+      contains(c) {{ return this._set.has(c); }},
+      toggle(c, f) {{ if (f === undefined ? !this._set.has(c) : f) this._set.add(c); else this._set.delete(c); el.className = Array.from(this._set).join(' '); }}
+    }},
+    setAttribute(k, v) {{ this.attrs[k] = String(v); }},
+    getAttribute(k) {{ return this.attrs[k] || null; }},
+    addEventListener(ev, fn) {{ (this.listeners[ev] = this.listeners[ev] || []).push(fn); }},
+    click() {{ (this.listeners.click || []).forEach(fn => fn({{ target: this, preventDefault() {{}}, stopPropagation() {{}} }})); }},
+    focus() {{}},
+    remove() {{}},
+    appendChild(child) {{ this.children.push(child); return child; }},
+    querySelector(sel) {{
+      if (sel.startsWith('#')) {{
+        const targetId = sel.slice(1);
+        const found = findById(this, targetId);
+        if (found) return found;
+      }}
+      if (sel === '[data-fd-job-cancel]') return this._cancelBtn || null;
+      if (sel === '[data-fd-job-retry]') return this._retryBtn || null;
+      return null;
+    }},
+    querySelectorAll() {{ return []; }},
+    closest() {{ return null; }}
+  }};
+  return el;
+}}
+
+const byId = new Map();
+function register(el) {{ if (el.id) byId.set(el.id, el); return el; }}
+function findById(root, id) {{
+  if (root.id === id) return root;
+  for (const c of (root.children || [])) {{
+    const f = findById(c, id);
+    if (f) return f;
+  }}
+  return null;
+}}
+
+const beaconDot = register(makeEl('span', 'fd-health-beacon-dot'));
+const healthPill = register(makeEl('button', 'fd-health-pill-btn'));
+const colabCard = register(makeEl('div', 'colab-runtime-card'));
+const colabIcon = register(makeEl('span', 'colab-runtime-icon'));
+const colabStatus = register(makeEl('span', 'colab-runtime-status'));
+const colabHeartbeat = register(makeEl('span', 'colab-runtime-heartbeat'));
+const bodyEl = makeEl('body', '');
+
+const store = new Map();
+global.window = {{
+  location: {{ pathname: '/stage_02c_pre_compile_qa_colab_status/code.html', hash: '' }},
+  localStorage: {{
+    getItem: k => store.has(k) ? store.get(k) : null,
+    setItem: (k, v) => store.set(k, String(v)),
+    removeItem: k => store.delete(k)
+  }},
+  addEventListener() {{}},
+  setTimeout,
+  clearTimeout
+}};
+global.document = {{
+  body: bodyEl,
+  hidden: false,
+  activeElement: healthPill,
+  createElement: tag => makeEl(tag, ''),
+  getElementById: id => byId.get(id) || findById(bodyEl, id) || null,
+  querySelector: sel => sel.startsWith('#') ? (byId.get(sel.slice(1)) || null) : null,
+  querySelectorAll: () => [],
+  addEventListener() {{}}
+}};
+
+const fetchLog = [];
+let jobPollCount = 0;
+global.fetch = async (url, opts) => {{
+  const method = (opts && opts.method) || 'GET';
+  fetchLog.push(method + ' ' + url);
+  if (url === '/api/stage02/generate' && method === 'POST') {{
+    return {{
+      ok: true,
+      status: 202,
+      text: async () => JSON.stringify({{
+        job_id: 'job-test-1',
+        status: 'running',
+        steps: [
+          {{ id: 'spec', label: 'Spec', status: 'running' }},
+          {{ id: 'bom', label: 'BOM', status: 'queued' }}
+        ]
+      }})
+    }};
+  }}
+  if (url === '/api/jobs/job-test-1' && method === 'GET') {{
+    jobPollCount += 1;
+    const status = jobPollCount >= 2 ? 'succeeded' : 'running';
+    return {{
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({{
+        job_id: 'job-test-1',
+        status,
+        steps: [
+          {{ id: 'spec', label: 'Spec', status: 'succeeded' }},
+          {{ id: 'bom', label: 'BOM', status: status === 'succeeded' ? 'succeeded' : 'running' }}
+        ],
+        result: status === 'succeeded' ? {{ status: 'generated' }} : null
+      }})
+    }};
+  }}
+  if (url.startsWith('/api/health')) {{
+    return {{
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({{
+        status: 'ok',
+        dependencies_status: 'degraded',
+        checked_at: '2026-12-25T23:00:00Z',
+        dependencies: {{
+          n8n: {{ status: 'offline', detail: 'Connection refused' }},
+          colab: {{ status: 'degraded', gpu: 'T4 GPU', latency_ms: 420 }},
+          ollama_generate: {{ status: 'degraded', cooldown_remaining_s: 30 }},
+          ollama_embed: {{ status: 'ok', cooldown_remaining_s: 0 }},
+          gemini_embed: {{ status: 'ok', cooldown_remaining_s: 0 }}
+        }},
+        pending_queues: {{
+          total_pending: 3,
+          vault_nomic: {{ pending_count: 1 }},
+          shared_gemini: {{ pending_count: 2 }}
+        }}
+      }})
+    }};
+  }}
+  return {{ ok: true, status: 200, text: async () => '{{}}' }};
+}};
+
+{core_js}
+{shell_js}
+
+(async () => {{
+  // 1. Apply degraded health telemetry and verify truthful badges
+  applyHealthTelemetryToUI({{
+    status: 'ok',
+    dependencies_status: 'degraded',
+    dependencies: {{
+      n8n: {{ status: 'offline', detail: 'Refused' }},
+      colab: {{ status: 'degraded', gpu: 'T4 GPU', latency_ms: 420 }}
+    }}
+  }});
+  const beaconClass = beaconDot.className;
+  const colabStatusText = colabStatus.textContent;
+  const colabHbText = colabHeartbeat.textContent;
+
+  // 2. Run async job and verify polling to succeeded + duplicate-click lock
+  const btn = makeEl('button', 'gen-btn');
+  const host = makeEl('div', 'timeline-host');
+  let onSuccessResult = null;
+  const p1 = runAsyncStageJob({{
+    stageKey: '02',
+    url: '/api/stage02/generate',
+    body: {{ matter_id: 'MAT-20261225-099' }},
+    triggerBtn: btn,
+    mountAnchor: host,
+    mountPosition: 'append',
+    pollMs: 10,
+    onSuccess: (r) => {{ onSuccessResult = r; }}
+  }});
+  // Second concurrent call on same stage should be ignored while active
+  const p2 = runAsyncStageJob({{
+    stageKey: '02',
+    url: '/api/stage02/generate',
+    body: {{ matter_id: 'MAT-20261225-099' }},
+    triggerBtn: btn,
+    mountAnchor: host,
+    mountPosition: 'append',
+    pollMs: 10
+  }});
+  await Promise.all([p1, p2]);
+  await new Promise(r => setTimeout(r, 80));
+
+  // 3. Open System Diagnostics drawer
+  openSystemDiagnosticsDrawer(healthPill);
+  await new Promise(r => setTimeout(r, 20));
+  const drawerExists = Boolean(document.getElementById('fd-diagnostics-backdrop'));
+
+  console.log(JSON.stringify({{
+    beaconClass,
+    colabStatusText,
+    colabHbText,
+    onSuccessResult,
+    postCount: fetchLog.filter(x => x === 'POST /api/stage02/generate').length,
+    pollCount: jobPollCount,
+    drawerExists
+  }}));
+}})();
+"""
+    out = _run_node_json(script)
+    assert "fd-dot-offline" in out["beaconClass"] or "fd-dot-degraded" in out["beaconClass"]
+    assert "Degraded" in out["colabStatusText"]
+    assert "DEGRADED" in out["colabHbText"] or "420ms" in out["colabHbText"]
+    assert out["onSuccessResult"] == {"status": "generated"}
+    assert out["postCount"] == 1
+    assert out["pollCount"] >= 2
+    assert out["drawerExists"] is True

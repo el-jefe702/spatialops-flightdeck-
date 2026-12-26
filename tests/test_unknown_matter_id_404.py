@@ -178,8 +178,10 @@ def test_post_state_unknown_matter_id_returns_404_and_cannot_bypass_quote_brake(
     [
         ("/api/matter/nickname", {"matter_id": UNKNOWN_MID, "content": "Custom aluminum bracket"}),
         ("/api/rsi/run", {"matter_id": UNKNOWN_MID, "cycles": 1}),
+        ("/api/rsi/run", {"matter_id": UNKNOWN_MID, "cycles": 1, "async": True}),
         ("/api/stage01/voice", {"matter_id": UNKNOWN_MID, "transcript": "Tolerance +-0.1mm"}),
         ("/api/stage01b/score", {"matter_id": UNKNOWN_MID, "margin": 85, "repeatability": 80, "speed": 75}),
+        ("/api/stage03m1/approve", {"matter_id": UNKNOWN_MID, "pricing_tier": "PARTNER_25"}),
         ("/api/stage03m1/quote", {"matter_id": UNKNOWN_MID, "pricing_tier": "PARTNER_25"}),
         ("/api/stage03m1/quote", {"matter_id": UNKNOWN_MID, "reset_defaults": True}),
         ("/api/stage03m1/estimate", {"matter_id": UNKNOWN_MID, "entity": "SpatialOps"}),
