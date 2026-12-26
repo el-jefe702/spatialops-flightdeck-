@@ -856,3 +856,337 @@ def test_stage04_commit_propagates_client_name_and_denylist_to_push_two_tier(
     assert h2.status_code == 200
     put_map2 = dict(puts)
     assert "Helios Robotics" not in put_map2["drive_knowledge_768d"][0]["payload"]["text"]
+
+
+def test_fieldit_push_two_tier_writes_tenant_vault_and_creates_payload_indexes(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    import io
+    import json
+    import urllib.request
+
+    integ.reset_qdrant_collection_cache()
+    monkeypatch.setenv("FLIGHTDECK_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("QDRANT_URL", "http://127.0.0.1:6333")
+    monkeypatch.setenv("QDRANT_API_KEY", "tenant-secret-key")
+
+    http_calls: list[tuple[str, str, dict[str, str], dict[str, Any]]] = []
+    gemini_calls: list[str] = []
+
+    class _FakeResp(io.BytesIO):
+        def __enter__(self) -> "_FakeResp":
+            return self
+
+        def __exit__(self, *args: Any) -> None:
+            pass
+
+    def fake_urlopen(req: urllib.request.Request, timeout: float = 6) -> _FakeResp:
+        body = json.loads(req.data.decode("utf-8")) if req.data else {}
+        hdrs = {k.lower(): v for k, v in req.header_items()}
+        http_calls.append((req.get_method(), req.full_url, hdrs, body))
+        return _FakeResp(b'{"status":"ok"}')
+
+    def fail_gemini(text: str) -> tuple[list[float], str]:
+        gemini_calls.append(text)
+        raise AssertionError("Gemini must never be called for FieldIT/it_whitelabel")
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(integ, "embed_768", lambda text: ([0.25] * 768, "ollama"))
+    monkeypatch.setattr(integ, "embed_gemini_768", fail_gemini)
+
+    manifest = {
+        "entity": "FieldIT",
+        "tenant_id": "Acme_IT",
+        "matter_id": "MAT-20261226-301",
+        "matter_slug": "rack_upgrade_01",
+        "isolated": True,
+        "classification": "CLIENT-ISOLATED",
+        "qdrant_firewall": "BLOCKED",
+    }
+    res = integ.push_two_tier(
+        manifest,
+        [{"id": "doc_rack", "text": "Tenant Acme MDF switch rack elevation and fiber patch map."}],
+        {"isolated": True},
+    )
+
+    assert res["mode"] == "qdrant_pushed"
+    assert res["vault_collection"] == "tenant_acme_it_768d"
+    assert res["kb_collection"] is None
+    assert res["shared_collection"] is None
+    assert res["vault_chunks"] == 1
+    assert res["kb_chunks"] == 0
+    assert res["shared_chunks"] == 0
+    assert res["embed_sources"] == ["ollama"]
+    assert gemini_calls == []
+
+    # Verify collection creation, keyword payload indexes on tenant_id & matter_id, and points upsert
+    urls = [u for _, u, _, _ in http_calls]
+    assert "http://127.0.0.1:6333/collections/tenant_acme_it_768d" in urls
+    assert all("drive_knowledge_768d" not in u and "flightdeck_" not in u for u in urls)
+
+    index_calls = [body for _, u, _, body in http_calls if u.endswith("/collections/tenant_acme_it_768d/index?wait=true")]
+    assert {"field_name": "tenant_id", "field_schema": "keyword"} in index_calls
+    assert {"field_name": "matter_id", "field_schema": "keyword"} in index_calls
+
+    point_calls = [
+        (hdrs, body)
+        for _, u, hdrs, body in http_calls
+        if u.endswith("/collections/tenant_acme_it_768d/points?wait=true")
+    ]
+    assert len(point_calls) == 1
+    hdrs, body = point_calls[0]
+    assert hdrs.get("api-key") == "tenant-secret-key"
+    assert len(body["points"]) == 1
+    pt = body["points"][0]
+    assert len(pt["vector"]) == 768
+    assert pt["payload"]["tenant_id"] == "acme_it"
+    assert pt["payload"]["matter_id"] == "MAT-20261226-301"
+    assert pt["payload"]["entity"] == "it_whitelabel"
+    assert pt["payload"]["embedding_model"] == "nomic-embed-text"
+
+    # push_qdrant_768d remains permanently blocked for FieldIT even with tenant_id + ALLOWED
+    res_shared = integ.push_qdrant_768d(
+        {
+            **manifest,
+            "qdrant_firewall": "ALLOWED",
+            "classification": "INTERNAL",
+            "isolated": False,
+            "drive_path": "/INTERNAL/MAT-20261226-301/",
+            "committed_at": "2026-12-26T00:00:00Z",
+        },
+        {"isolated": False},
+    )
+    assert res_shared["status"] == "BLOCKED"
+    assert res_shared["indexed"] == 0
+
+
+@pytest.mark.parametrize(
+    ("tenant_id", "matter_id"),
+    [
+        (None, "MAT-20261226-302"),
+        ("", "MAT-20261226-302"),
+        ("../escape", "MAT-20261226-302"),
+        ("acme/evil", "MAT-20261226-302"),
+        ("acme_it", None),
+        ("acme_it", ""),
+        ("acme_it", "../bad"),
+    ],
+)
+def test_fieldit_push_two_tier_missing_or_invalid_identifiers_fails_closed(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    tenant_id: str | None,
+    matter_id: str | None,
+) -> None:
+    monkeypatch.setenv("FLIGHTDECK_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("QDRANT_URL", "http://127.0.0.1:6333")
+    monkeypatch.setenv("QDRANT_API_KEY", "tenant-secret-key")
+
+    puts: list[str] = []
+    monkeypatch.setattr(integ, "_qdrant_put", lambda u, k, c, p: puts.append(c) or {"status": "ok"})
+    monkeypatch.setattr(integ, "embed_768", lambda text: ([0.1] * 768, "ollama"))
+
+    manifest: dict[str, Any] = {
+        "entity": "it_whitelabel",
+        "matter_slug": "missing_id_case",
+        "qdrant_firewall": "ALLOWED",
+    }
+    if tenant_id is not None:
+        manifest["tenant_id"] = tenant_id
+    if matter_id is not None:
+        manifest["matter_id"] = matter_id
+
+    res = integ.push_two_tier(manifest, [{"id": "d1", "text": "Rack diagram"}], {})
+    assert res["status"] == "BLOCKED"
+    assert res["mode"] == "blocked_client_isolated"
+    assert res["vault_collection"] is None
+    assert res["vault_chunks"] == 0
+    assert puts == []
+    assert not (tmp_path / "data" / "qdrant_stage").exists()
+
+
+def test_fieldit_local_staging_partitions_by_tenant_and_cleans_only_target_tenant(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setenv("FLIGHTDECK_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("QDRANT_URL", "http://127.0.0.1:6333")
+    monkeypatch.setenv("QDRANT_API_KEY", "tenant-secret-key")
+
+    # 1) Offline Ollama: stages two_tier_bundle.json + vault_nomic_pending.json under data/qdrant_stage/<tenant_id>/<slug>/
+    monkeypatch.setattr(integ, "embed_768", lambda text: ([], "ollama_unavailable"))
+    monkeypatch.setattr(integ, "_qdrant_put", lambda u, k, c, p: {"status": "ok"})
+
+    res_a = integ.push_two_tier(
+        {
+            "entity": "FieldIT",
+            "tenant_id": "tenant_alpha",
+            "matter_id": "MAT-20261226-401",
+            "matter_slug": "site_a",
+        },
+        [{"id": "d1", "text": "Alpha MDF cabinet"}],
+        {},
+    )
+    assert res_a["pending_vault_chunks"] == 1
+    alpha_dir = tmp_path / "data" / "qdrant_stage" / "tenant_alpha" / "site_a"
+    assert (alpha_dir / "two_tier_bundle.json").is_file()
+    assert (alpha_dir / "vault_nomic_pending.json").is_file()
+
+    # Pre-seed another tenant's staging directory with the same slug
+    beta_dir = tmp_path / "data" / "qdrant_stage" / "tenant_beta" / "site_a"
+    beta_dir.mkdir(parents=True)
+    (beta_dir / "vault_nomic_pending.json").write_text("[]", encoding="utf-8")
+
+    # 2) Online Ollama push for tenant_alpha cleans up ONLY tenant_alpha/site_a, leaving tenant_beta/site_a intact
+    monkeypatch.setattr(integ, "embed_768", lambda text: ([0.2] * 768, "ollama"))
+    res_a2 = integ.push_two_tier(
+        {
+            "entity": "FieldIT",
+            "tenant_id": "tenant_alpha",
+            "matter_id": "MAT-20261226-401",
+            "matter_slug": "site_a",
+        },
+        [{"id": "d1", "text": "Alpha MDF cabinet"}],
+        {},
+    )
+    assert res_a2["mode"] == "qdrant_pushed"
+    assert not alpha_dir.exists()
+    assert (beta_dir / "vault_nomic_pending.json").is_file()
+
+
+def test_query_tenant_qdrant_enforces_auth_filters_and_cross_tenant_isolation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import io
+    import json
+    import urllib.request
+
+    monkeypatch.setenv("QDRANT_URL", "http://127.0.0.1:6333")
+    monkeypatch.setenv("QDRANT_API_KEY", "qdrant-secret-xyz")
+
+    captured_requests: list[tuple[str, dict[str, str], dict[str, Any]]] = []
+
+    # Simulated multi-tenant Qdrant store
+    store: dict[str, list[dict[str, Any]]] = {
+        "tenant_alpha_768d": [
+            {"id": "p1", "score": 0.99, "payload": {"tenant_id": "alpha", "matter_id": "MAT-20261226-501", "text": "Alpha M1 secret"}},
+            {"id": "p2", "score": 0.98, "payload": {"tenant_id": "alpha", "matter_id": "MAT-20261226-502", "text": "Alpha M2 secret"}},
+            {"id": "p_leak", "score": 0.97, "payload": {"tenant_id": "beta", "matter_id": "MAT-20261226-501", "text": "Beta leaked point"}},
+        ],
+        "tenant_beta_768d": [
+            {"id": "p3", "score": 0.99, "payload": {"tenant_id": "beta", "matter_id": "MAT-20261226-501", "text": "Beta M1 secret"}},
+        ],
+    }
+
+    class _FakeResp(io.BytesIO):
+        def __enter__(self) -> "_FakeResp":
+            return self
+
+        def __exit__(self, *args: Any) -> None:
+            pass
+
+    def fake_urlopen(req: urllib.request.Request, timeout: float = 6) -> _FakeResp:
+        body = json.loads(req.data.decode("utf-8"))
+        hdrs = {k.lower(): v for k, v in req.header_items()}
+        captured_requests.append((req.full_url, hdrs, body))
+        col = req.full_url.split("/collections/")[1].split("/points/search")[0]
+        # Return all points in collection matching filter.must PLUS simulate a misbehaving server leak to test defense-in-depth
+        must = body.get("filter", {}).get("must", [])
+        matched = []
+        for pt in store.get(col, []):
+            if all(pt["payload"].get(c["key"]) == c["match"]["value"] for c in must):
+                matched.append(pt)
+        # Inject cross-tenant/cross-matter points to verify defense-in-depth post-filter strips them
+        matched.append(store["tenant_alpha_768d"][1])
+        matched.append(store["tenant_alpha_768d"][2])
+        return _FakeResp(json.dumps({"result": matched}).encode("utf-8"))
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+
+    # 1) Reject missing/invalid tenant_id, matter_id, or QDRANT_API_KEY with ZERO HTTP calls
+    for bad_kwargs in (
+        {"tenant_id": "", "matter_id": "MAT-20261226-501", "query_vector": [0.1] * 768},
+        {"tenant_id": "../bad", "matter_id": "MAT-20261226-501", "query_vector": [0.1] * 768},
+        {"tenant_id": "alpha", "matter_id": "", "query_vector": [0.1] * 768},
+        {"tenant_id": "alpha", "matter_id": "MAT-20261226-501", "query_vector": [0.1] * 768, "api_key": ""},
+    ):
+        with pytest.raises(ValueError):
+            integ.query_tenant_qdrant(**bad_kwargs)
+    assert captured_requests == []
+
+    # 2) Valid scoped query targets tenant_alpha_768d, sends api-key, injects filter.must, and returns zero foreign points
+    res = integ.query_tenant_qdrant(
+        tenant_id="Alpha",
+        matter_id="MAT-20261226-501",
+        query_vector=[0.1] * 768,
+        limit=5,
+    )
+    assert res["status"] == "OK"
+    assert res["collection"] == "tenant_alpha_768d"
+    assert len(captured_requests) == 1
+    url, hdrs, body = captured_requests[0]
+    assert url == "http://127.0.0.1:6333/collections/tenant_alpha_768d/points/search"
+    assert hdrs.get("api-key") == "qdrant-secret-xyz"
+    assert {"key": "tenant_id", "match": {"value": "alpha"}} in body["filter"]["must"]
+    assert {"key": "matter_id", "match": {"value": "MAT-20261226-501"}} in body["filter"]["must"]
+    assert len(res["points"]) == 1
+    assert res["points"][0]["id"] == "p1"
+    assert res["points"][0]["payload"]["tenant_id"] == "alpha"
+    assert res["points"][0]["payload"]["matter_id"] == "MAT-20261226-501"
+
+
+def test_stage04_commit_fieldit_with_tenant_id_writes_tenant_vault_and_blocks_shared(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    backend_dir = str(REPO_ROOT / "backend")
+    if backend_dir not in sys.path:
+        sys.path.insert(0, backend_dir)
+    import db
+    import routes_stage02c_04
+
+    db.reset_init_state()
+    monkeypatch.setattr(db, "DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "data" / "flightdeck.db"))
+    monkeypatch.setenv("FLIGHTDECK_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("QDRANT_URL", "http://127.0.0.1:6333")
+    monkeypatch.setenv("QDRANT_API_KEY", "test-qdrant-key")
+    db.init_db()
+
+    mid = "MAT-20261226-601"
+    db.create_matter(mid, entity="FieldIT", isolated=True, intake_summary="Tenant rack wiring schedule")
+    db.update_state({"matter_id": mid, "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS"}})
+
+    puts: list[tuple[str, list[dict[str, Any]]]] = []
+    gemini_calls: list[str] = []
+    monkeypatch.setattr(
+        routes_stage02c_04.integrations,
+        "_qdrant_put",
+        lambda u, k, c, p: puts.append((c, p)) or {"status": "ok"},
+    )
+    monkeypatch.setattr(routes_stage02c_04.integrations, "embed_768", lambda text: ([0.3] * 768, "ollama"))
+    monkeypatch.setattr(
+        routes_stage02c_04.integrations,
+        "embed_gemini_768",
+        lambda text: gemini_calls.append(text) or ([0.1] * 768, integ.SHARED_REQUIRED_EMBED_MODEL),
+    )
+
+    h = _DummyRouteHandler()
+    routes_stage02c_04.handle_post_stage02c_04(
+        h,
+        "/api/stage04/commit",
+        {"matter_id": mid, "tenant_id": "acme_field"},
+    )
+    assert h.status_code == 200
+    assert h.json_body["manifest"]["qdrant_firewall"] == "BLOCKED"
+    assert h.json_body["qdrant"]["status"] == "BLOCKED"
+    assert h.json_body["qdrant_two_tier"]["mode"] == "qdrant_pushed"
+    assert h.json_body["qdrant_two_tier"]["vault_collection"] == "tenant_acme_field_768d"
+    assert h.json_body["qdrant_two_tier"]["kb_collection"] is None
+    assert h.json_body["qdrant_two_tier"]["shared_collection"] is None
+    assert gemini_calls == []
+    assert [col for col, _ in puts] == ["tenant_acme_field_768d"]
+    assert puts[0][1][0]["payload"]["tenant_id"] == "acme_field"
+    assert puts[0][1][0]["payload"]["matter_id"] == mid
+

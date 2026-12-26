@@ -93,7 +93,7 @@ def _parse_html(path: Path) -> _LandmarkAuditParser:
 
 
 def test_all_dashboard_views_have_skip_link_and_main_landmark() -> None:
-    assert len(STAGE_HTML_FILES) == 8, f"Expected 8 stage views, found {len(STAGE_HTML_FILES)}"
+    assert len(STAGE_HTML_FILES) == 7, f"Expected 7 stage views, found {len(STAGE_HTML_FILES)}"
 
     for html_path in ALL_DASHBOARD_HTML:
         rel = html_path.relative_to(REPO_ROOT)
@@ -251,7 +251,7 @@ class _StageCardAuditParser(HTMLParser):
 
 
 def test_flight_deck_stage_cards_use_native_title_buttons() -> None:
-    flight_deck_html = DASHBOARD_DIR / "spatialops_flight_deck" / "code.html"
+    flight_deck_html = INDEX_HTML
     content = flight_deck_html.read_text(encoding="utf-8")
     parser = _StageCardAuditParser()
     parser.feed(content)

@@ -1,0 +1,16 @@
+/* Default brand CSS variables (overridden per-tenant by Nginx on *.fieldit.app) */
+:root {
+  --fd-brand-primary: var(--fd-accent-cyan, #00F2FF);
+  --fd-brand-bg: var(--fd-bg-canvas, #0B0A10);
+  --fd-brand-accent: var(--fd-accent-magenta, #D030F0);
+  --fd-brand-panel: var(--fd-bg-panel, #0F172A);
+  --fd-brand-masthead-text: var(--fd-text-primary, #F8FAFC);
+  --fd-brand-rule: var(--fd-accent-cyan, #00F2FF);
+  --fd-brand-muted: var(--fd-text-muted, #94A3B8);
+  --fd-brand-text: var(--fd-text-primary, #F8FAFC);
+  --fd-font-heading: 'Space Grotesk', sans-serif;
+  --fd-font-body: 'Inter', sans-serif;
+  --fd-font-mono: 'JetBrains Mono', monospace;
+  --fd-font-caption: 'Inter', sans-serif;
+  --fd-tenant-logo-url: none;
+}

@@ -838,7 +838,11 @@ def test_stage02_generate_and_revise_use_display_name_and_scrub_parent_brands_fo
             )
 
     h_gen = _OllamaHandler("/api/stage02/generate")
-    routes_stage02.handle_post_stage02(h_gen, "/api/stage02/generate", {"matter_id": mid, "kind": "all"})
+    routes_stage02.handle_post_stage02(
+        h_gen,
+        "/api/stage02/generate",
+        {"matter_id": mid, "kind": "all", "cad_archetype": "enclosure_box"},
+    )
     assert h_gen.status_code == 200
 
     spec_file = next(f for f in h_gen.json_body["generated"] if f.endswith(".md"))
