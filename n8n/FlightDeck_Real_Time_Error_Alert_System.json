@@ -1,0 +1,173 @@
+{
+  "id": "51wm6aCPgbnUSRSC",
+  "name": "FlightDeck Real-Time Error Alert System",
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "availableInMCP": true,
+    "executionTimeout": 60
+  },
+  "nodes": [
+    {
+      "id": "1b19d9dd-40d8-4d97-af59-e633d1159b61",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "code-classify-tenant-error-alert",
+      "name": "Classify Tenant Error Context",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        224,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const INTERNAL_TENANT_IDS = new Set([\n  'spatialops',\n  'spatialops-llc',\n  'spatialops_llc',\n  'slcreations',\n  'slcreations-llc',\n  'slcreations_llc',\n  'defiant-fungi',\n  'defiant_fungi',\n  'defiantfungi',\n  'internal',\n]);\n\nfunction isFieldItToken(val) {\n  if (val === undefined || val === null) return false;\n  const norm = String(val).trim().toLowerCase().replace(/[^a-z0-9]+/g, '');\n  return norm === 'fieldit' || norm === 'fielditwhitelabel' || norm === 'itwhitelabel' || norm === 'itfieldservices' || norm.includes('fieldit');\n}\n\nfunction esc(v) {\n  return String(v ?? '')\n    .replace(/&/g, '&amp;')\n    .replace(/</g, '&lt;')\n    .replace(/>/g, '&gt;')\n    .replace(/\"/g, '&quot;');\n}\n\nfunction clip(v, n) {\n  const s = String(v ?? '');\n  return s.length > n ? s.slice(0, n) + '...' : s;\n}\n\nreturn $input.all().map((item, index) => {\n  const inp = item?.json ?? {};\n  const execution = (inp.execution && typeof inp.execution === 'object') ? inp.execution : {};\n  const workflow = (inp.workflow && typeof inp.workflow === 'object') ? inp.workflow : {};\n  const execCustom = (execution.customData && typeof execution.customData === 'object') ? execution.customData : {};\n  const errCtx = (execution.error && typeof execution.error === 'object' && execution.error.context && typeof execution.error.context === 'object')\n    ? execution.error.context\n    : {};\n\n  const rawTenant =\n    inp.tenant_id ??\n    inp.tenantId ??\n    execution.tenant_id ??\n    execCustom.tenant_id ??\n    errCtx.tenant_id ??\n    '';\n  const tenantId = String(rawTenant || '').trim();\n  const safeTenantId = /^[A-Za-z0-9_-]{1,64}$/.test(tenantId) ? tenantId : (tenantId ? 'redacted-tenant' : null);\n\n  const isolationRaw = String(\n    inp.isolation ?? execution.isolation ?? execCustom.isolation ?? errCtx.isolation ?? ''\n  ).trim().toUpperCase().replace(/[\\s-]+/g, '_');\n\n  const isFieldIt =\n    isFieldItToken(inp.avenue) ||\n    isFieldItToken(inp.entity) ||\n    isFieldItToken(execution.avenue) ||\n    isFieldItToken(execution.entity) ||\n    isFieldItToken(execCustom.avenue) ||\n    isFieldItToken(execCustom.entity) ||\n    isFieldItToken(workflow.name);\n\n  const isExternalTenant =\n    inp.is_external_tenant === true ||\n    execution.is_external_tenant === true ||\n    execCustom.is_external_tenant === true ||\n    inp.internal_connectors_allowed === false ||\n    isFieldIt ||\n    isolationRaw === 'CLIENT_ISOLATED' ||\n    (Boolean(tenantId) && !INTERNAL_TENANT_IDS.has(tenantId.toLowerCase()));\n\n  if (isExternalTenant) {\n    return {\n      json: {\n        is_external_tenant: true,\n        allow_internal_telegram: false,\n        tenant_id: safeTenantId,\n        alertText: '',\n        redacted_event: {\n          event_type: 'tenant_workflow_error',\n          tenant_id: safeTenantId || 'unknown-external-tenant',\n          workflow_id: String(workflow.id || 'N/A').slice(0, 64),\n          workflow_name: clip(workflow.name || 'Unknown', 160),\n          execution_id: String(execution.id || 'N/A').slice(0, 64),\n          last_node: clip(execution.lastNodeExecuted || 'Unknown', 160),\n          error_code: 'EXTERNAL_TENANT_EXECUTION_FAILED',\n          raw_payload_redacted: true,\n          internal_telegram_suppressed: true,\n          recorded_at: new Date().toISOString(),\n        },\n      },\n      pairedItem: { item: index },\n    };\n  }\n\n  const rawUrl = String(execution.url ?? '').trim();\n  const linkLine = /^https?:\\/\\//i.test(rawUrl)\n    ? `\\n\\n<a href=\"${esc(rawUrl)}\">Inspect Failure in n8n</a>`\n    : '';\n  const header = `\\uD83D\\uDEA8 <b>Workflow Execution Failed</b>\\n\\n<b>Workflow:</b> ${esc(clip(workflow.name || 'Unknown', 160))} (ID: <code>${esc(clip(workflow.id || 'N/A', 64))}</code>)\\n<b>Execution ID:</b> <code>${esc(clip(execution.id || 'N/A', 64))}</code>\\n<b>Last Node:</b> ${esc(clip(execution.lastNodeExecuted || 'Unknown', 160))}\\n<b>Error:</b> <code>`;\n  const suffix = `</code>${linkLine}`;\n  const budget = Math.max(0, 4000 - header.length - suffix.length);\n  const rawErr = String(execution.error?.message || 'No details');\n  let errHtml = esc(rawErr);\n  if (errHtml.length > budget) {\n    const marker = '... [truncated]';\n    let lo = 0;\n    let hi = rawErr.length;\n    while (lo < hi) {\n      const mid = (lo + hi + 1) >> 1;\n      if (esc(rawErr.slice(0, mid) + marker).length <= budget) lo = mid;\n      else hi = mid - 1;\n    }\n    errHtml = esc(rawErr.slice(0, lo) + marker);\n  }\n\n  return {\n    json: {\n      is_external_tenant: false,\n      allow_internal_telegram: true,\n      tenant_id: safeTenantId || 'internal',\n      alertText: header + errHtml + suffix,\n    },\n    pairedItem: { item: index },\n  };\n});"
+      }
+    },
+    {
+      "id": "if-internal-telegram-alert-allowed",
+      "name": "Internal Alert Allowed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        448,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "options": {
+            "version": 2,
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "cond-internal-telegram-only",
+              "leftValue": "={{ $json.allow_internal_telegram === true && $json.is_external_tenant !== true }}",
+              "rightValue": true,
+              "operator": {
+                "operation": "equals",
+                "type": "boolean"
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "5a990e67-9dac-49ef-a308-ac54d2394478",
+      "name": "Send Telegram Alert",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        688,
+        -96
+      ],
+      "webhookId": "3473a373-bf52-40ad-9811-963f6bc5fd5f",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000,
+      "parameters": {
+        "additionalFields": {
+          "parse_mode": "HTML",
+          "appendAttribution": false
+        },
+        "chatId": "7935209535",
+        "operation": "sendMessage",
+        "text": "={{ $json.alertText }}",
+        "resource": "message"
+      }
+    },
+    {
+      "id": "set-record-redacted-tenant-error",
+      "name": "Record Redacted Tenant Error Event",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        688,
+        120
+      ],
+      "parameters": {
+        "mode": "manual",
+        "assignments": {
+          "assignments": [
+            {
+              "id": "err-suppressed",
+              "name": "internal_telegram_suppressed",
+              "type": "boolean",
+              "value": true
+            },
+            {
+              "id": "err-tenant-id",
+              "name": "tenant_id",
+              "type": "string",
+              "value": "={{ $json.tenant_id || 'unknown-external-tenant' }}"
+            },
+            {
+              "id": "err-redacted-event",
+              "name": "redacted_event",
+              "type": "object",
+              "value": "={{ $json.redacted_event }}"
+            }
+          ]
+        },
+        "options": {}
+      }
+    }
+  ],
+  "connections": {
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Classify Tenant Error Context",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Classify Tenant Error Context": {
+      "main": [
+        [
+          {
+            "node": "Internal Alert Allowed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Internal Alert Allowed?": {
+      "main": [
+        [
+          {
+            "node": "Send Telegram Alert",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Record Redacted Tenant Error Event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "description": "Trigger when there is an error in another workflow, as long as that workflow is set up to do so. More info"
+}

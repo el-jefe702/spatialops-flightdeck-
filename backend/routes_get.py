@@ -21,7 +21,7 @@ import integrations
 import ollama_helpers
 import recursive_self_improve as rsi
 from doc_helpers import (
-    safe_slug, safe_slug_filename, matter_dir, list_matter_files,
+    safe_slug, safe_slug_filename, matter_dir, list_matter_files, list_typst_templates,
     typst_escape, typst_str, _inline_md_to_typst, md_to_typst,
     csv_bom_to_typst_table, strip_forbidden_markers, parse_discovery,
     fallback_discovery_questions, validate_matter_id, safe_join,
@@ -156,6 +156,17 @@ def handle_get(self: Any, send_body: bool = True) -> None:
             )
             return
         self._send_json(200, result, send_body=send_body)
+        return
+
+    if path == "/api/templates":
+        self._send_json(
+            200,
+            {
+                "templates": list_typst_templates(),
+                "brands": ["spatialops", "slcreations", "defiant_fungi", "it_whitelabel"],
+            },
+            send_body=send_body,
+        )
         return
 
     if path == "/api/state":

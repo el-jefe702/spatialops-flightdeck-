@@ -1,0 +1,536 @@
+{
+  "id": "f0w1yNOJCJuRaUic",
+  "name": "WF_04_Drive_Catalog",
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "errorWorkflow": "51wm6aCPgbnUSRSC",
+    "executionTimeout": 840,
+    "callerPolicy": "workflowsFromSameOwner",
+    "availableInMCP": true,
+    "binaryMode": "separate",
+    "timeSavedMode": "fixed"
+  },
+  "nodes": [
+    {
+      "name": "When Executed by Another Workflow",
+      "parameters": {},
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "position": [
+        200,
+        300
+      ],
+      "typeVersion": 1,
+      "id": "trig-wf_04_drive_catalog"
+    },
+    {
+      "typeVersion": 2,
+      "name": "Guardrail & Boundary Check",
+      "type": "n8n-nodes-base.code",
+      "parameters": {
+        "jsCode": "const CANONICAL_MATTER_ID_RE = /^MAT-\\d{8}-\\d{3}$/;\nconst INTERNAL_TENANT_IDS = new Set([\n  'spatialops',\n  'spatialops-llc',\n  'spatialops_llc',\n  'slcreations',\n  'slcreations-llc',\n  'slcreations_llc',\n  'defiant-fungi',\n  'defiant_fungi',\n  'defiantfungi',\n  'internal',\n]);\n\nfunction isFieldItToken(val) {\n  if (val === undefined || val === null) return false;\n  const norm = String(val).trim().toLowerCase().replace(/[^a-z0-9]+/g, '');\n  return norm === 'fieldit' || norm === 'fielditwhitelabel' || norm === 'itwhitelabel' || norm === 'itfieldservices';\n}\n\nreturn $input.all().map((item, index) => {\n  const inp = item?.json ?? {};\n  const tenantId = String(inp.tenant_id || inp.tenantId || '').trim();\n  const isFieldIt =\n    isFieldItToken(inp.avenue) ||\n    isFieldItToken(inp.entity) ||\n    isFieldItToken(inp.brand);\n  const isExternalTenant =\n    inp.is_external_tenant === true ||\n    inp.internal_connectors_allowed === false ||\n    isFieldIt ||\n    (Boolean(tenantId) && !INTERNAL_TENANT_IDS.has(tenantId.toLowerCase()));\n\n  const isIsolated = isExternalTenant || (inp.isolation !== 'INTERNAL') || inp.isolated === true;\n  const isolation = isIsolated ? 'CLIENT-ISOLATED' : 'INTERNAL';\n  const qdrantIndexing = !isIsolated && !isExternalTenant && inp.qdrant_768d_indexing !== false && inp.allow_qdrant_768d !== false;\n  const entity = inp.entity || 'SpatialOps, LLC';\n  const stage = 'WF_04_Drive_Catalog';\n\n  const rawMatterId = String(inp.matter_id || inp.matterId || '').trim();\n  const normalizedMatterId = rawMatterId ? rawMatterId.toUpperCase() : null;\n  const invalidMatterId = Boolean(normalizedMatterId) && !CANONICAL_MATTER_ID_RE.test(normalizedMatterId);\n\n  return {\n    json: {\n      ...inp,\n      ok: !invalidMatterId,\n      invalid_matter_id: invalidMatterId,\n      ...(invalidMatterId ? { error: 'invalid_matter_id' } : {}),\n      stage,\n      entity,\n      tenant_id: tenantId || null,\n      is_external_tenant: isExternalTenant,\n      internal_connectors_allowed: !isExternalTenant,\n      isolation,\n      isolated: isIsolated,\n      qdrant_768d_indexing: qdrantIndexing,\n      allow_qdrant_768d: qdrantIndexing,\n      qdrant_allowed: qdrantIndexing,\n      qdrant_collection: qdrantIndexing ? 'drive_knowledge_768d' : 'BLOCKED',\n      matter_id: normalizedMatterId,\n      note: \"04-drive-catalog-architect: Drive org, dedup, RAG-safe copies. Never send unsolicited emails; update existing Gmail draft only.\"\n    },\n    pairedItem: { item: index }\n  };\n});",
+        "mode": "runOnceForAllItems"
+      },
+      "position": [
+        460,
+        300
+      ],
+      "id": "guard-wf_04_drive_catalog"
+    },
+    {
+      "type": "n8n-nodes-base.code",
+      "position": [
+        700,
+        300
+      ],
+      "typeVersion": 2,
+      "id": "be6ddbb0-375d-4a89-81fe-ca4b01832a8c",
+      "name": "Drive Org & Dedup Engine",
+      "parameters": {
+        "jsCode": "const INTERNAL_TENANT_IDS = new Set([\n  'spatialops',\n  'spatialops-llc',\n  'spatialops_llc',\n  'slcreations',\n  'slcreations-llc',\n  'slcreations_llc',\n  'defiant-fungi',\n  'defiant_fungi',\n  'defiantfungi',\n  'internal',\n]);\n\nfunction isFieldItToken(val) {\n  if (val === undefined || val === null) return false;\n  const norm = String(val).trim().toLowerCase().replace(/[^a-z0-9]+/g, '');\n  return norm === 'fieldit' || norm === 'fielditwhitelabel' || norm === 'itwhitelabel' || norm === 'itfieldservices';\n}\n\nreturn $input.all().map((item, index) => {\n  const inp = item?.json ?? {};\n  const entity = inp.entity || 'SpatialOps, LLC';\n  const rawTenant = String(inp.tenant_id || inp.tenantId || '').trim();\n  const safeTenant = /^[A-Za-z0-9_-]{1,64}$/.test(rawTenant) ? rawTenant : 'external-tenant';\n  const isFieldIt =\n    isFieldItToken(inp.avenue) ||\n    isFieldItToken(entity) ||\n    isFieldItToken(inp.brand);\n  const isExternalTenant =\n    inp.is_external_tenant === true ||\n    inp.internal_connectors_allowed === false ||\n    isFieldIt ||\n    (Boolean(rawTenant) && !INTERNAL_TENANT_IDS.has(rawTenant.toLowerCase()));\n\n  const isIsolated = isExternalTenant || (inp.isolation !== 'INTERNAL') || inp.isolated === true;\n  const isolation = isIsolated ? 'CLIENT-ISOLATED' : 'INTERNAL';\n  const qdrantIndexing = !isIsolated && !isExternalTenant && inp.qdrant_768d_indexing !== false && inp.allow_qdrant_768d !== false;\n  const matterId = String(inp.matter_id || inp.matterId || 'MAT-UNASSIGNED').trim();\n\n  let driveBase;\n  if (isExternalTenant) {\n    driveBase = `tenants/${safeTenant}/matters/${matterId}`;\n  } else if (isIsolated) {\n    driveBase = `G:\\\\My Drive\\\\SpatialOps_Client_Isolated\\\\${matterId}`;\n  } else {\n    driveBase = `G:\\\\My Drive\\\\SpatialOps_Internal\\\\${matterId}`;\n  }\n\n  const rawFiles = Array.isArray(inp.files) ? inp.files : (inp.content || inp.args || inp.rawText ? [String(inp.content || inp.args || inp.rawText).trim()] : []);\n  const seen = new Set();\n  const uniqueFiles = [];\n  const duplicates = [];\n  for (const f of rawFiles) {\n    const key = (typeof f === 'string' ? f : (f.sha256 || f.name || JSON.stringify(f))).toString().trim().toLowerCase();\n    if (!key) continue;\n    if (seen.has(key)) {\n      duplicates.push(f);\n    } else {\n      seen.add(key);\n      uniqueFiles.push(f);\n    }\n  }\n\n  return {\n    json: {\n      ok: true,\n      stage: 'WF_04_Drive_Catalog',\n      entity,\n      tenant_id: rawTenant || null,\n      is_external_tenant: isExternalTenant,\n      internal_connectors_allowed: !isExternalTenant,\n      drive_search_allowed: !isExternalTenant,\n      matter_id: matterId,\n      isolation,\n      isolated: isIsolated,\n      qdrant_768d_indexing: qdrantIndexing,\n      allow_qdrant_768d: qdrantIndexing,\n      qdrant_collection: qdrantIndexing ? 'drive_knowledge_768d' : 'BLOCKED',\n      rag_copy_allowed: qdrantIndexing && uniqueFiles.length > 0,\n      drive_base_path: driveBase,\n      unique_count: uniqueFiles.length,\n      duplicate_count: duplicates.length,\n      unique_files: uniqueFiles,\n      duplicates,\n      email_policy: 'UPDATE_EXISTING_GMAIL_DRAFT_ONLY'\n    },\n    pairedItem: { item: index }\n  };\n});",
+        "mode": "runOnceForAllItems"
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "options": {
+            "version": 2,
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "cond-rag-allowed",
+              "leftValue": "={{ $json.isolation === 'INTERNAL' && $json.is_external_tenant !== true && $json.qdrant_768d_indexing !== false && $json.allow_qdrant_768d === true && ($json.unique_count || 0) > 0 }}",
+              "rightValue": true,
+              "operator": {
+                "operation": "equals",
+                "type": "boolean"
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "typeVersion": 2.2,
+      "type": "n8n-nodes-base.if",
+      "id": "23cb4475-1403-4831-bf2a-ef2868df5092",
+      "name": "Allow RAG-Safe Copy?",
+      "position": [
+        940,
+        300
+      ]
+    },
+    {
+      "type": "n8n-nodes-base.httpRequest",
+      "onError": "continueErrorOutput",
+      "parameters": {
+        "sendBody": true,
+        "jsonBody": "={{ JSON.stringify({\n  model: 'nomic-embed-text:latest',\n  prompt: ($json.unique_files || []).map(f => typeof f === 'string' ? f : (f.text || f.summary || f.name || JSON.stringify(f))).join('\\n\\n')\n}) }}",
+        "genericAuthType": "httpHeaderAuth",
+        "contentType": "json",
+        "authentication": "genericCredentialType",
+        "options": {
+          "timeout": 10000
+        },
+        "specifyBody": "json",
+        "url": "http://host.docker.internal:8726/api/ollama/embeddings",
+        "method": "POST"
+      },
+      "id": "http-embed-ollama-768d",
+      "retryOnFail": false,
+      "waitBetweenTries": 1000,
+      "maxTries": 3,
+      "typeVersion": 4.2,
+      "name": "Embed (Ollama 768-D)",
+      "position": [
+        1168,
+        208
+      ]
+    },
+    {
+      "position": [
+        1392,
+        208
+      ],
+      "type": "n8n-nodes-base.httpRequest",
+      "maxTries": 3,
+      "waitBetweenTries": 1000,
+      "retryOnFail": false,
+      "onError": "continueErrorOutput",
+      "parameters": {
+        "contentType": "json",
+        "specifyBody": "json",
+        "method": "PUT",
+        "options": {
+          "timeout": 15000
+        },
+        "url": "http://qdrant:6333/collections/drive_knowledge_768d/points?wait=true",
+        "sendBody": true,
+        "authentication": "none",
+        "jsonBody": "={{ JSON.stringify({\n  points: [\n    {\n      id: Date.now(),\n      vector: $json.embedding,\n      payload: {\n        matter_id: $('Drive Org & Dedup Engine').item.json.matter_id,\n        entity: $('Drive Org & Dedup Engine').item.json.entity,\n        isolation: 'INTERNAL',\n        source: 'n8n:wf-04-catalog',\n        drive_base_path: $('Drive Org & Dedup Engine').item.json.drive_base_path,\n        unique_count: $('Drive Org & Dedup Engine').item.json.unique_count,\n        indexed_at: new Date().toISOString()\n      }\n    }\n  ]\n}) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "value": "application/json",
+              "name": "Content-Type"
+            }
+          ]
+        },
+        "specifyHeaders": "keypair"
+      },
+      "id": "http-upsert-qdrant-768d",
+      "name": "Upsert Qdrant drive_knowledge_768d",
+      "typeVersion": 4.2
+    },
+    {
+      "id": "5a0ee850-338a-40a9-8e7b-256a43f9f5d6",
+      "position": [
+        1200,
+        400
+      ],
+      "name": "Block RAG Copy (CLIENT_ISOLATED)",
+      "typeVersion": 3.4,
+      "type": "n8n-nodes-base.set",
+      "parameters": {
+        "options": {},
+        "assignments": {
+          "assignments": [
+            {
+              "value": "CATALOGED_CLIENT_ISOLATED_NO_RAG",
+              "id": "rb-1",
+              "type": "string",
+              "name": "status"
+            },
+            {
+              "type": "string",
+              "name": "rag_target",
+              "value": "BLOCKED",
+              "id": "rb-2"
+            },
+            {
+              "value": false,
+              "type": "boolean",
+              "id": "rb-3",
+              "name": "allow_qdrant_768d"
+            },
+            {
+              "type": "boolean",
+              "name": "qdrant_768d_indexing",
+              "value": false,
+              "id": "rb-4"
+            },
+            {
+              "type": "string",
+              "name": "isolation",
+              "id": "rb-5",
+              "value": "={{ $json.isolation }}"
+            },
+            {
+              "type": "boolean",
+              "id": "rb-6",
+              "name": "isolated",
+              "value": "={{ $json.isolated }}"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "retryOnFail": true,
+      "type": "n8n-nodes-base.googleDrive",
+      "id": "2b191c42-a893-4857-bc0a-7f2f874cd8ba",
+      "position": [
+        940,
+        480
+      ],
+      "waitBetweenTries": 1000,
+      "typeVersion": 3,
+      "parameters": {
+        "queryString": "={{ $json.matter_id }}",
+        "operation": "search",
+        "filter": {},
+        "options": {},
+        "resource": "fileFolder",
+        "searchMethod": "name",
+        "returnAll": false
+      },
+      "maxTries": 3,
+      "name": "Drive Search Matter Folder"
+    },
+    {
+      "type": "n8n-nodes-base.webhook",
+      "position": [
+        272,
+        496
+      ],
+      "typeVersion": 2,
+      "name": "Webhook Trigger",
+      "webhookId": "d45e6789-0123-4def-1234-567890123def",
+      "id": "webhook-wf_04_catalog",
+      "parameters": {
+        "responseMode": "responseNode",
+        "path": "wf-04-catalog",
+        "authentication": "headerAuth",
+        "httpMethod": "POST"
+      }
+    },
+    {
+      "typeVersion": 2.2,
+      "position": [
+        580,
+        300
+      ],
+      "id": "02e6845e-38f1-4283-96c9-9d3affdce1a0",
+      "type": "n8n-nodes-base.if",
+      "name": "Valid Matter ID?",
+      "parameters": {
+        "conditions": {
+          "conditions": [
+            {
+              "rightValue": true,
+              "leftValue": "={{ $json.invalid_matter_id !== true }}",
+              "operator": {
+                "operation": "equals",
+                "type": "boolean"
+              },
+              "id": "cond-wf04-mid"
+            }
+          ],
+          "combinator": "and",
+          "options": {
+            "version": 2,
+            "typeValidation": "strict",
+            "leftValue": "",
+            "caseSensitive": true
+          }
+        },
+        "options": {}
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: false, status: \"INVALID_MATTER_ID\", error: \"invalid_matter_id\", http_code: 400, stage: \"WF_04_Drive_Catalog\", matter_id: $json.matter_id, message: \"matter_id must match ^MAT-\\\\d{8}-\\\\d{3}$\" }) }}",
+        "options": {
+          "responseCode": 400
+        }
+      },
+      "typeVersion": 1.5,
+      "type": "n8n-nodes-base.respondToWebhook",
+      "name": "Respond Invalid Matter ID (400)",
+      "id": "04402b8e-c4bc-41bc-b9a2-368fa4f6a253",
+      "position": [
+        820,
+        640
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "firstIncomingItem",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "typeVersion": 1.5,
+      "name": "Respond Catalog OK (200)",
+      "position": [
+        1640,
+        320
+      ],
+      "id": "fb4c760f-c52c-43c1-bc3f-abac6c833b27",
+      "type": "n8n-nodes-base.respondToWebhook"
+    },
+    {
+      "id": "13adad62-8ab8-4c8d-b18a-60130c952438",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "name": "Respond Catalog Error (502)",
+      "typeVersion": 1.5,
+      "parameters": {
+        "options": {
+          "responseCode": 502
+        },
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: false, status: \"ERROR\", http_code: 502, stage: \"WF_04_Drive_Catalog\", error: \"CATALOG_UPSTREAM_ERROR\", message: String($json.error?.message ?? $json.message ?? \"Ollama/Qdrant indexing failed\") }) }}"
+      },
+      "position": [
+        1640,
+        120
+      ]
+    },
+    {
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "name": "Invoke Isolation Guard",
+      "id": "exec-isolation-guard-wf04",
+      "parameters": {
+        "workflowId": {
+          "value": "HHsaJGvWPIAg0JIU",
+          "mode": "id",
+          "__rl": true,
+          "cachedResultName": "WF_Common_Isolation_Guard"
+        },
+        "options": {},
+        "source": "database"
+      },
+      "position": [
+        340,
+        360
+      ]
+    },
+    {
+      "id": "gate-internal-drive-search-wf04",
+      "name": "Allow Internal Drive Search?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        940,
+        520
+      ],
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "options": {
+            "version": 2,
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "cond-internal-drive-only",
+              "leftValue": "={{ $json.is_external_tenant !== true && $json.internal_connectors_allowed !== false && $json.drive_search_allowed !== false }}",
+              "rightValue": true,
+              "operator": {
+                "operation": "equals",
+                "type": "boolean"
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    }
+  ],
+  "connections": {
+    "Webhook Trigger": {
+      "main": [
+        [
+          {
+            "type": "main",
+            "node": "Invoke Isolation Guard",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "When Executed by Another Workflow": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Invoke Isolation Guard",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Block RAG Copy (CLIENT_ISOLATED)": {
+      "main": [
+        [
+          {
+            "type": "main",
+            "node": "Respond Catalog OK (200)",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Guardrail & Boundary Check": {
+      "main": [
+        [
+          {
+            "node": "Valid Matter ID?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upsert Qdrant drive_knowledge_768d": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Respond Catalog OK (200)",
+            "type": "main"
+          }
+        ],
+        [
+          {
+            "type": "main",
+            "node": "Respond Catalog Error (502)",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Embed (Ollama 768-D)": {
+      "main": [
+        [
+          {
+            "type": "main",
+            "node": "Upsert Qdrant drive_knowledge_768d",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "type": "main",
+            "index": 0,
+            "node": "Respond Catalog Error (502)"
+          }
+        ]
+      ]
+    },
+    "Drive Org & Dedup Engine": {
+      "main": [
+        [
+          {
+            "node": "Allow RAG-Safe Copy?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Allow Internal Drive Search?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Invoke Isolation Guard": {
+      "main": [
+        [
+          {
+            "type": "main",
+            "index": 0,
+            "node": "Guardrail & Boundary Check"
+          }
+        ]
+      ]
+    },
+    "Valid Matter ID?": {
+      "main": [
+        [
+          {
+            "node": "Drive Org & Dedup Engine",
+            "index": 0,
+            "type": "main"
+          }
+        ],
+        [
+          {
+            "type": "main",
+            "index": 0,
+            "node": "Respond Invalid Matter ID (400)"
+          }
+        ]
+      ]
+    },
+    "Allow RAG-Safe Copy?": {
+      "main": [
+        [
+          {
+            "node": "Embed (Ollama 768-D)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "index": 0,
+            "type": "main",
+            "node": "Block RAG Copy (CLIENT_ISOLATED)"
+          }
+        ]
+      ]
+    },
+    "Allow Internal Drive Search?": {
+      "main": [
+        [
+          {
+            "node": "Drive Search Matter Folder",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    }
+  }
+}
