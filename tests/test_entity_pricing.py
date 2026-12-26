@@ -134,7 +134,7 @@ def test_estimate_entity_quote_does_not_mutate_shared_defaults(
 
 @pytest.mark.parametrize(
     "entity",
-    ["SLCreations", "FieldIT", "FieldIT-WhiteLabel", "Defiant Fungi", "SpatialOps", "UnknownEntity"],
+    ["SLCreations", "FieldIT", "FieldIT-WhiteLabel", "Defiant Fungi", "SpatialOps"],
 )
 def test_quote_estimation_and_stage02_bom_share_identical_rates(
     monkeypatch: pytest.MonkeyPatch,
@@ -211,6 +211,33 @@ def test_quote_estimation_and_stage02_bom_share_identical_rates(
     line_sum += float(mat_row[4])
 
     assert round(line_sum, 2) == quote["full_value_usd"]
+
+
+def test_stage02_bom_fails_closed_for_unknown_entity(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _init_temp_db(monkeypatch, tmp_path)
+    quote = ollama_helpers._estimate_entity_quote("UnknownEntity", "")
+    state = db.update_state(
+        {
+            "entity": "UnknownEntity",
+            "nickname": "Parity Test UnknownEntity",
+            "intake_summary": "Pricing fail-closed check",
+            "full_value_usd": quote["full_value_usd"],
+            "quote_usd": quote["partner_usd"],
+            "overhead_floor_usd": quote["overhead_floor_usd"],
+            "quote_breakdown": "",
+        }
+    )
+    handler = _DummyHandler("/api/stage02/generate")
+    routes_stage02.handle_post_stage02(
+        handler,
+        "/api/stage02/generate",
+        {"matter_id": state["matter_id"], "kind": "bom"},
+    )
+    assert handler.status_code == 422
+    assert handler.json_body["error"] == "invalid_brand"
 
 
 def test_single_profile_update_propagates_to_quote_and_bom(
