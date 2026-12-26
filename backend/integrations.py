@@ -147,6 +147,7 @@ def _n8n_webhook_allowed_hosts() -> List[str]:
 
 def _post_n8n_webhook(
     payload: Dict[str, Any],
+    tenant_id: str = "",
     *,
     target_url: str | None = None,
     extra_headers: Dict[str, str] | None = None,
@@ -170,14 +171,15 @@ def _post_n8n_webhook(
         }
 
     token = (
-        os.environ.get("N8N_WEBHOOK_TOKEN", "").strip()
+        os.environ.get("N8N_INTERNAL_SERVICE_TOKEN", "").strip()
+        or os.environ.get("N8N_WEBHOOK_TOKEN", "").strip()
         or os.environ.get("FLIGHTDECK_API_TOKEN", "").strip()
     )
     if not token:
         return {
             "mode": "local_staged",
             "status": "BLOCKED",
-            "n8n_error": "N8N_WEBHOOK_TOKEN or FLIGHTDECK_API_TOKEN is required for outbound n8n webhook requests",
+            "n8n_error": "N8N_INTERNAL_SERVICE_TOKEN, N8N_WEBHOOK_TOKEN, or FLIGHTDECK_API_TOKEN is required for outbound n8n webhook requests",
         }
 
     headers = {
@@ -186,6 +188,8 @@ def _post_n8n_webhook(
         "User-Agent": "SpatialOpsFlightDeck/1.2",
         "X-FlightDeck-Proxy": "authenticated-api",
     }
+    if tenant_id:
+        headers["X-FlightDeck-Tenant-Id"] = str(tenant_id).strip()
     if extra_headers:
         for k, v in extra_headers.items():
             if k.lower() != "authorization":

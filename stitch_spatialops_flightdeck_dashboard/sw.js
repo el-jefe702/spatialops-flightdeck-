@@ -1,4 +1,4 @@
-/* SpatialOps, LLC FlightDeck — App-Shell Service Worker
+/* SpatialOps, LLC FlightDeck — Static & App-Shell Service Worker
  * Precaches all app-shell HTML routes, shared JS modules, local CSS, icons,
  * and .woff2 fonts in a versioned Cache Storage bucket while strictly excluding
  * /api/, /healthz, and /sw.js so tenant API data never leaks across sessions.
@@ -8,6 +8,8 @@
 const CACHE_VERSION = 'v1';
 const CACHE_PREFIX = 'flightdeck-static-';
 const CACHE_NAME = CACHE_PREFIX + CACHE_VERSION;
+const STATIC_CACHE = CACHE_NAME;
+const LEGACY_CACHE_PREFIXES = ['flightdeck-static-', 'flightdeck-app-shell-', 'flightdeck-shell-'];
 
 const PRECACHE_URLS = [
   /* 8 HTML app-shell routes */
@@ -31,6 +33,7 @@ const PRECACHE_URLS = [
   '/assets/vendor/telegram-web-app.js',
 
   /* Local stylesheets */
+  '/brand.css',
   '/assets/vendor/tailwind.min.css',
   '/assets/fonts/fonts.css',
   '/assets/flightdeck-polish.css',
@@ -66,6 +69,7 @@ const PRECACHE_URLS = [
 ];
 
 const ROOT_STATIC_PATHS = new Set([
+  '/brand.css',
   '/site.webmanifest',
   '/favicon.ico',
   '/favicon.svg',
@@ -74,11 +78,36 @@ const ROOT_STATIC_PATHS = new Set([
   '/icon-512.png'
 ]);
 
+function precacheIndividually(cache) {
+  return Promise.all(
+    PRECACHE_URLS.map(function (url) {
+      return fetch(new Request(url, { cache: 'reload' }))
+        .then(function (response) {
+          if (response && response.ok) {
+            return cache.put(url, response);
+          }
+          return null;
+        })
+        .catch(function () {
+          return null;
+        });
+    })
+  );
+}
+
 self.addEventListener('install', function (event) {
   event.waitUntil(
-    caches.open(CACHE_NAME)
+    caches.open(STATIC_CACHE)
       .then(function (cache) {
-        return cache.addAll(PRECACHE_URLS);
+        if (typeof cache.addAll === 'function') {
+          return cache.addAll(PRECACHE_URLS).catch(function (err) {
+            if (typeof console !== 'undefined' && console && typeof console.warn === 'function') {
+              console.warn('[flightdeck-sw] cache.addAll fallback to per-URL precache:', err);
+            }
+            return precacheIndividually(cache);
+          });
+        }
+        return precacheIndividually(cache);
       })
       .then(function () {
         if (typeof self.skipWaiting === 'function') {
@@ -87,7 +116,9 @@ self.addEventListener('install', function (event) {
         return undefined;
       })
       .catch(function (err) {
-        console.warn('[flightdeck-sw] precache failed:', err);
+        if (typeof console !== 'undefined' && console && typeof console.warn === 'function') {
+          console.warn('[flightdeck-sw] precache failed:', err);
+        }
       })
   );
 });
@@ -99,7 +130,10 @@ self.addEventListener('activate', function (event) {
         return Promise.all(
           keys
             .filter(function (key) {
-              return key !== CACHE_NAME;
+              if (key === STATIC_CACHE) return false;
+              return LEGACY_CACHE_PREFIXES.some(function (prefix) {
+                return key.indexOf(prefix) === 0;
+              });
             })
             .map(function (key) {
               return caches.delete(key);
@@ -113,7 +147,9 @@ self.addEventListener('activate', function (event) {
         return undefined;
       })
       .catch(function (err) {
-        console.warn('[flightdeck-sw] activate cleanup failed:', err);
+        if (typeof console !== 'undefined' && console && typeof console.warn === 'function') {
+          console.warn('[flightdeck-sw] activate cleanup failed:', err);
+        }
       })
   );
 });
@@ -147,21 +183,23 @@ function isStaticAsset(url) {
 }
 
 function cachePutSafe(cacheKey, response) {
-  if (!response || !(response.ok || response.status === 200) || response.type !== 'basic') {
+  if (!response || !(response.ok || response.status === 200) || (response.type && response.type !== 'basic')) {
     return Promise.resolve();
   }
   const clone = response.clone();
-  return caches.open(CACHE_NAME)
+  return caches.open(STATIC_CACHE)
     .then(function (cache) {
       return cache.put(cacheKey, clone);
     })
     .catch(function (err) {
-      console.warn('[flightdeck-sw] cache.put failed:', err);
+      if (typeof console !== 'undefined' && console && typeof console.warn === 'function') {
+        console.warn('[flightdeck-sw] cache.put failed:', err);
+      }
     });
 }
 
 function matchNavigationFallback(request, url) {
-  return caches.open(CACHE_NAME).then(function (cache) {
+  return caches.open(STATIC_CACHE).then(function (cache) {
     return cache.match(request, { ignoreSearch: true }).then(function (hit) {
       if (hit) {
         return hit;
@@ -175,7 +213,12 @@ function matchNavigationFallback(request, url) {
       if (url.pathname.endsWith('/')) {
         return cache.match(url.pathname + 'code.html');
       }
-      return cache.match(url.pathname);
+      return cache.match(url.pathname, { ignoreSearch: true }).then(function (byPath) {
+        if (byPath) {
+          return byPath;
+        }
+        return cache.match('/index.html');
+      });
     });
   });
 }
@@ -190,7 +233,9 @@ self.addEventListener('fetch', function (event) {
   try {
     url = new URL(request.url);
   } catch (err) {
-    console.warn('[flightdeck-sw] invalid request URL:', err);
+    if (typeof console !== 'undefined' && console && typeof console.warn === 'function') {
+      console.warn('[flightdeck-sw] invalid request URL:', err);
+    }
     return;
   }
 
@@ -217,7 +262,7 @@ self.addEventListener('fetch', function (event) {
     event.respondWith(
       fetch(request)
         .then(function (networkResponse) {
-          if (networkResponse && (networkResponse.ok || networkResponse.status === 200) && networkResponse.type === 'basic') {
+          if (networkResponse && (networkResponse.ok || networkResponse.status === 200) && (!networkResponse.type || networkResponse.type === 'basic')) {
             const putPromise = cachePutSafe(url.pathname, networkResponse);
             if (typeof event.waitUntil === 'function') {
               event.waitUntil(putPromise);
@@ -240,19 +285,24 @@ self.addEventListener('fetch', function (event) {
   /* Cache-first for /assets/ and static icon/manifest/font files */
   if (isStaticAsset(url)) {
     event.respondWith(
-      caches.open(CACHE_NAME).then(function (cache) {
-        return cache.match(request, { ignoreSearch: true }).then(function (cached) {
-          if (cached) {
-            return cached;
+      caches.open(STATIC_CACHE).then(function (cache) {
+        return cache.match(request).then(function (exact) {
+          if (exact) {
+            return exact;
           }
-          return fetch(request).then(function (networkResponse) {
-            if (networkResponse && (networkResponse.ok || networkResponse.status === 200) && networkResponse.type === 'basic') {
-              const putPromise = cachePutSafe(url.pathname, networkResponse);
-              if (typeof event.waitUntil === 'function') {
-                event.waitUntil(putPromise);
-              }
+          return cache.match(request, { ignoreSearch: true }).then(function (cached) {
+            if (cached) {
+              return cached;
             }
-            return networkResponse;
+            return fetch(request).then(function (networkResponse) {
+              if (networkResponse && (networkResponse.ok || networkResponse.status === 200) && (!networkResponse.type || networkResponse.type === 'basic')) {
+                const putPromise = cachePutSafe(url.pathname, networkResponse);
+                if (typeof event.waitUntil === 'function') {
+                  event.waitUntil(putPromise);
+                }
+              }
+              return networkResponse;
+            });
           });
         });
       })
