@@ -303,6 +303,7 @@ def test_stage02_bom_rejects_unknown_entity_fail_closed(
             "entity": "UnknownEntity",
             "nickname": "Fail Closed Check",
             "intake_summary": "Unknown entity must fail closed on Stage 02 BOM generation",
+            "gates": {"03-m1": "APPROVED"},
         }
     )
     mid = state["matter_id"]
