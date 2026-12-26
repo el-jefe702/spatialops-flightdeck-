@@ -153,33 +153,74 @@ function mountStage05RSIPanel() {
     }
   }
 
-  fetch('/api/rsi/status')
-    .then(function (r) { return r.ok ? r.json() : null; })
-    .then(renderRSI)
-    .catch(function (err) { console.warn("[flightdeck]", err); });
+  function renderRSIStatusError(errorMessage) {
+    const logEl = document.getElementById('rsi-ledger-log');
+    if (!logEl) return;
+    logEl.classList.remove('border-outline-variant');
+    logEl.classList.add('border-error');
+    logEl.textContent = '';
+    const box = document.createElement('div');
+    box.className = 'flex flex-col gap-sm whitespace-pre-wrap';
+    const msg = document.createElement('span');
+    msg.className = 'text-error';
+    msg.textContent = 'Failed to load /api/rsi/status: ' + (errorMessage || 'Unknown error');
+    const retryBtn = document.createElement('button');
+    retryBtn.type = 'button';
+    retryBtn.id = 'rsi-status-retry';
+    retryBtn.className = 'self-start inline-flex items-center gap-1 px-sm py-xs rounded bg-error text-on-error border border-error font-mono text-mono-sm font-semibold hover:opacity-90 cursor-pointer transition-colors';
+    retryBtn.textContent = 'Retry';
+    retryBtn.addEventListener('click', function () {
+      loadRSIStatus();
+    });
+    box.appendChild(msg);
+    box.appendChild(retryBtn);
+    logEl.appendChild(box);
+  }
+
+  function loadRSIStatus() {
+    const logEl = document.getElementById('rsi-ledger-log');
+    if (logEl) {
+      logEl.classList.remove('border-error');
+      logEl.classList.add('border-outline-variant');
+      logEl.textContent = 'Loading /api/rsi/status...';
+    }
+    return apiFetch('/api/rsi/status').then(function (res) {
+      if (!res.ok) {
+        renderRSIStatusError(res.errorMessage);
+        return;
+      }
+      renderRSI(res.data);
+    });
+  }
+
+  loadRSIStatus();
 
   const runBtn = document.getElementById('rsi-run-btn');
   if (runBtn) {
     runBtn.addEventListener('click', function () {
       runBtn.disabled = true;
       showToast('Running Recursive Self-Improvement generation...', 'ok');
-      fetch('/api/rsi/run', {
+      apiFetch('/api/rsi/run', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ matter_id: activeMatterId(), cycles: 3, max_mutations: 2 })
-      })
-        .then(function (r) { return r.ok ? r.json() : null; })
-        .then(function (res) {
-          runBtn.disabled = false;
-          if (!res) return;
-          renderRSI(res.rsi);
-          renderTriageStatusFromRemote(res.state);
-          showToast('RSI converged at Fitness ' + res.rsi.current_score + ' / 100 (Gen ' + res.rsi.generation + ')', 'ok');
-        })
-        .catch(function () {
-          runBtn.disabled = false;
-          showToast('RSI endpoint unreachable', 'hold');
-        });
+      }).then(function (res) {
+        runBtn.disabled = false;
+        if (!res.ok) {
+          showToast(res.errorMessage || 'RSI endpoint unreachable', 'error');
+          return;
+        }
+        const data = res.data;
+        if (!data) return;
+        const logEl = document.getElementById('rsi-ledger-log');
+        if (logEl) {
+          logEl.classList.remove('border-error');
+          logEl.classList.add('border-outline-variant');
+        }
+        renderRSI(data.rsi);
+        renderTriageStatusFromRemote(data.state);
+        showToast('RSI converged at Fitness ' + data.rsi.current_score + ' / 100 (Gen ' + data.rsi.generation + ')', 'ok');
+      });
     });
   }
 }
@@ -223,7 +264,7 @@ function mountStage03QuoteCalculator() {
       '<span id="fd-courtesy-credit-readout" class="text-tertiary tabular-nums"></span>' +
       '<label class="inline-flex items-center gap-xs">' +
         '<span class="text-on-surface-variant">Direct Full $:</span>' +
-        '<input id="fd-in-full-override" type="number" step="5" min="0" class="w-24 px-sm py-0.5 rounded bg-surface-container border border-outline-variant text-primary font-semibold tabular-nums focus:border-primary focus:outline-none">' +
+        '<input id="fd-in-full-override" type="number" step="5" min="0" class="w-32 min-w-[8rem] px-sm py-0.5 rounded bg-surface-container border border-outline-variant text-primary font-semibold tabular-nums focus:border-primary focus:outline-none">' +
       '</label>' +
     '</div>';
 
