@@ -5,6 +5,11 @@ Implements JSON-RPC 2.0 over stdin/stdout (MCP protocolVersion 2024-11-05).
 
 Environment variables:
   FLIGHTDECK_URL            Base URL (default: http://127.0.0.1:8726)
+  OIDC_TOKEN_URL            Optional OAuth2 token endpoint for M2M client credentials JWT
+  OIDC_CLIENT_ID            Optional OAuth2 M2M client ID
+  OIDC_CLIENT_SECRET        Optional OAuth2 M2M client secret
+  OIDC_AUDIENCE             Optional OAuth2 audience (resource/API identifier)
+  OIDC_SCOPE                Optional OAuth2 space-delimited scopes
   CF_ACCESS_CLIENT_ID       Optional Cloudflare Access Service Token Client ID (for https://fd.defiantfungi.com)
   CF_ACCESS_CLIENT_SECRET   Optional Cloudflare Access Service Token Client Secret
 """
@@ -13,14 +18,99 @@ from __future__ import annotations
 import json
 import os
 import sys
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 BASE_URL = os.environ.get("FLIGHTDECK_URL", "http://127.0.0.1:8726").rstrip("/")
 CF_ID = os.environ.get("CF_ACCESS_CLIENT_ID", "").strip()
 CF_SECRET = os.environ.get("CF_ACCESS_CLIENT_SECRET", "").strip()
+OIDC_TOKEN_URL = os.environ.get("OIDC_TOKEN_URL", "").strip()
+OIDC_CLIENT_ID = os.environ.get("OIDC_CLIENT_ID", "").strip()
+OIDC_CLIENT_SECRET = os.environ.get("OIDC_CLIENT_SECRET", "").strip()
+OIDC_AUDIENCE = os.environ.get("OIDC_AUDIENCE", "").strip()
+OIDC_SCOPE = os.environ.get("OIDC_SCOPE", "").strip()
+
+_TOKEN_CACHE_LOCK = threading.Lock()
+_TOKEN_CACHE: Dict[str, Any] = {"access_token": "", "expires_at": 0.0, "cache_key": ""}
+_MAX_TOKEN_TTL_SECONDS = 900.0
+_TOKEN_SKEW_SECONDS = 30.0
+
+
+def reset_oidc_token_cache() -> None:
+    """Clear the cached M2M OAuth2 bearer token (used by unit tests)."""
+    with _TOKEN_CACHE_LOCK:
+        _TOKEN_CACHE["access_token"] = ""
+        _TOKEN_CACHE["expires_at"] = 0.0
+        _TOKEN_CACHE["cache_key"] = ""
+
+
+def _resolve_oidc_m2m_config() -> Tuple[str, str, str, str, str]:
+    token_url = (os.environ.get("OIDC_TOKEN_URL", "") or OIDC_TOKEN_URL).strip()
+    client_id = (os.environ.get("OIDC_CLIENT_ID", "") or OIDC_CLIENT_ID).strip()
+    client_secret = (os.environ.get("OIDC_CLIENT_SECRET", "") or OIDC_CLIENT_SECRET).strip()
+    audience = (os.environ.get("OIDC_AUDIENCE", "") or OIDC_AUDIENCE).strip()
+    scope = (os.environ.get("OIDC_SCOPE", "") or OIDC_SCOPE).strip()
+    return token_url, client_id, client_secret, audience, scope
+
+
+def _get_oidc_access_token(force_refresh: bool = False) -> Optional[str]:
+    """Acquire and cache a short-lived OAuth2 client-credentials JWT from OIDC_TOKEN_URL."""
+    token_url, client_id, client_secret, audience, scope = _resolve_oidc_m2m_config()
+    if not (token_url and client_id and client_secret):
+        return None
+
+    cache_key = f"{token_url}|{client_id}|{audience}|{scope}"
+    now = time.time()
+    with _TOKEN_CACHE_LOCK:
+        if (
+            not force_refresh
+            and _TOKEN_CACHE["access_token"]
+            and _TOKEN_CACHE["cache_key"] == cache_key
+            and now < (_TOKEN_CACHE["expires_at"] - _TOKEN_SKEW_SECONDS)
+        ):
+            return str(_TOKEN_CACHE["access_token"])
+
+    form: Dict[str, str] = {
+        "grant_type": "client_credentials",
+        "client_id": client_id,
+        "client_secret": client_secret,
+    }
+    if audience:
+        form["audience"] = audience
+    if scope:
+        form["scope"] = scope
+
+    req = urllib.request.Request(
+        token_url,
+        data=urllib.parse.urlencode(form).encode("utf-8"),
+        headers={
+            "Content-Type": "application/x-www-form-urlencoded",
+            "Accept": "application/json",
+            "User-Agent": "SpatialOpsFlightDeck-MCP/1.0",
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        payload = json.loads(resp.read().decode("utf-8"))
+
+    access_token = str(payload.get("access_token") or "").strip()
+    if not access_token:
+        raise ValueError("OIDC token endpoint response missing access_token")
+    try:
+        raw_ttl = float(payload.get("expires_in", _MAX_TOKEN_TTL_SECONDS))
+    except (TypeError, ValueError):
+        raw_ttl = _MAX_TOKEN_TTL_SECONDS
+    ttl = max(30.0, min(raw_ttl, _MAX_TOKEN_TTL_SECONDS))
+    expires_at = time.time() + ttl
+    with _TOKEN_CACHE_LOCK:
+        _TOKEN_CACHE["access_token"] = access_token
+        _TOKEN_CACHE["expires_at"] = expires_at
+        _TOKEN_CACHE["cache_key"] = cache_key
+    return access_token
 
 TOOLS: List[Dict[str, Any]] = [
     {
@@ -117,27 +207,47 @@ TOOLS: List[Dict[str, Any]] = [
 ]
 
 
-def _http(method: str, path: str, body: Optional[Dict[str, Any]] = None, extra_headers: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
-    headers = {
-        "Content-Type": "application/json",
-        "User-Agent": "SpatialOpsFlightDeck-MCP/1.0",
-    }
-    if CF_ID and CF_SECRET:
-        headers["CF-Access-Client-Id"] = CF_ID
-        headers["CF-Access-Client-Secret"] = CF_SECRET
-    if extra_headers:
-        headers.update(extra_headers)
+def _http(
+    method: str,
+    path: str,
+    body: Optional[Dict[str, Any]] = None,
+    extra_headers: Optional[Dict[str, str]] = None,
+) -> Dict[str, Any]:
+    base_url = (os.environ.get("FLIGHTDECK_URL", "") or BASE_URL).rstrip("/")
+    cf_id = (os.environ.get("CF_ACCESS_CLIENT_ID", "") or CF_ID).strip()
+    cf_secret = (os.environ.get("CF_ACCESS_CLIENT_SECRET", "") or CF_SECRET).strip()
     data = json.dumps(body).encode("utf-8") if body is not None else None
-    req = urllib.request.Request(f"{BASE_URL}{path}", data=data, headers=headers, method=method)
-    try:
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            return json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as e:
-        raw = e.read().decode("utf-8", errors="replace")
+
+    for attempt in range(2):
+        headers = {
+            "Content-Type": "application/json",
+            "User-Agent": "SpatialOpsFlightDeck-MCP/1.0",
+        }
+        if cf_id and cf_secret:
+            headers["CF-Access-Client-Id"] = cf_id
+            headers["CF-Access-Client-Secret"] = cf_secret
         try:
-            return {"http_status": e.code, **json.loads(raw)}
-        except Exception:
-            return {"http_status": e.code, "error": raw}
+            bearer = _get_oidc_access_token(force_refresh=(attempt > 0))
+        except Exception as exc:
+            return {"http_status": 401, "error": "oidc_token_error", "message": str(exc)}
+        if bearer:
+            headers["Authorization"] = f"Bearer {bearer}"
+        if extra_headers:
+            headers.update(extra_headers)
+        req = urllib.request.Request(f"{base_url}{path}", data=data, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            if e.code == 401 and attempt == 0 and bearer:
+                reset_oidc_token_cache()
+                continue
+            raw = e.read().decode("utf-8", errors="replace")
+            try:
+                return {"http_status": e.code, **json.loads(raw)}
+            except Exception:
+                return {"http_status": e.code, "error": raw}
+    return {"http_status": 401, "error": "oidc_unauthorized"}
 
 
 def call_tool(name: str, args: Dict[str, Any]) -> Dict[str, Any]:

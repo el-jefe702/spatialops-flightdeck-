@@ -133,6 +133,7 @@ def init_db() -> None:
                     intake_summary TEXT NOT NULL DEFAULT '',
                     discovery_json TEXT NOT NULL DEFAULT '',
                     archived INTEGER NOT NULL DEFAULT 0,
+                    tenant_id TEXT NOT NULL DEFAULT 'spatialops-internal',
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
@@ -195,6 +196,9 @@ def init_db() -> None:
                 conn.execute("ALTER TABLE matters ADD COLUMN discovery_json TEXT NOT NULL DEFAULT ''")
             if "archived" not in cols:
                 conn.execute("ALTER TABLE matters ADD COLUMN archived INTEGER NOT NULL DEFAULT 0")
+            if "tenant_id" not in cols:
+                conn.execute("ALTER TABLE matters ADD COLUMN tenant_id TEXT NOT NULL DEFAULT 'spatialops-internal'")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_matters_tenant_id ON matters(tenant_id, updated_at DESC)")
             conn.execute(
                 "UPDATE matters SET nickname = '726 Telemetry Rig' WHERE matter_id = 'MAT-20261216-001' AND (nickname IS NULL OR nickname = '')"
             )
@@ -226,17 +230,19 @@ def seed_matter(
     selected_stage: str = "00",
     nickname: str = "",
     intake_summary: str = "",
+    tenant_id: str = "spatialops-internal",
 ) -> None:
     matter_id = validate_matter_id(matter_id)
     defs = entity_defaults(entity)
+    norm_tenant = str(tenant_id or "spatialops-internal").strip() or "spatialops-internal"
     conn.execute(
         """
         INSERT OR IGNORE INTO matters (
             matter_id, revision, entity, isolated, selected_stage, frozen_release,
             pricing_tier, full_value_usd, overhead_floor_usd, quote_usd, quote_breakdown,
             webhook_queue_count, idempotency_locked,
-            nickname, intake_summary, created_at, updated_at
-        ) VALUES (?, 'v1.1', ?, ?, ?, 0, 'PARTNER_25', ?, ?, ?, '', 4, 1, ?, ?, ?, ?)
+            nickname, intake_summary, tenant_id, created_at, updated_at
+        ) VALUES (?, 'v1.1', ?, ?, ?, 0, 'PARTNER_25', ?, ?, ?, '', 4, 1, ?, ?, ?, ?, ?)
         """,
         (
             matter_id,
@@ -248,6 +254,7 @@ def seed_matter(
             defs["partner"],
             nickname,
             intake_summary,
+            norm_tenant,
             now,
             now,
         ),
@@ -313,6 +320,8 @@ def query_matters(
     sort: Optional[str] = "updated_desc",
     limit: Any = None,
     offset: Any = None,
+    tenant_id: Optional[str] = None,
+    allowed_entities: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """Query matters with parameterized filtering, allowlisted sorting, and pagination."""
     sort_key = (str(sort).strip().lower() if sort is not None and str(sort).strip() != "" else "updated_desc")
@@ -322,6 +331,24 @@ def query_matters(
 
     where_clauses: List[str] = []
     params: List[Any] = []
+    scope_clauses: List[str] = []
+    scope_params: List[Any] = []
+
+    if tenant_id is not None:
+        scope_clauses.append("tenant_id = ?")
+        scope_params.append(str(tenant_id).strip())
+        where_clauses.append("tenant_id = ?")
+        params.append(str(tenant_id).strip())
+
+    if allowed_entities is not None:
+        clean_allowed = [e for e in allowed_entities if e in ALLOWED_ENTITIES]
+        if not clean_allowed:
+            return {"total_count": 0, "filtered_count": 0, "matters": []}
+        placeholders = ",".join("?" for _ in clean_allowed)
+        scope_clauses.append(f"entity IN ({placeholders})")
+        scope_params.extend(clean_allowed)
+        where_clauses.append(f"entity IN ({placeholders})")
+        params.extend(clean_allowed)
 
     if q is not None:
         q_str = str(q).strip()
@@ -377,17 +404,20 @@ def query_matters(
             raise ValueError("invalid_offset")
 
     where_sql = (" WHERE " + " AND ".join(where_clauses)) if where_clauses else ""
+    scope_sql = (" WHERE " + " AND ".join(scope_clauses)) if scope_clauses else ""
 
     _ensure_initialized()
     with get_conn() as conn:
-        total_count = int(conn.execute("SELECT COUNT(*) AS c FROM matters").fetchone()["c"])
+        total_count = int(
+            conn.execute(f"SELECT COUNT(*) AS c FROM matters{scope_sql}", scope_params).fetchone()["c"]
+        )
         filtered_count = int(
             conn.execute(f"SELECT COUNT(*) AS c FROM matters{where_sql}", params).fetchone()["c"]
         )
         sql = (
             "SELECT matter_id, nickname, intake_summary, revision, entity, isolated, "
             "selected_stage, frozen_release, archived, pricing_tier, full_value_usd, "
-            f"overhead_floor_usd, quote_usd, updated_at FROM matters{where_sql} ORDER BY {order_clause}"
+            f"overhead_floor_usd, quote_usd, tenant_id, updated_at FROM matters{where_sql} ORDER BY {order_clause}"
         )
         query_params = list(params)
         if limit_int is not None:
@@ -416,6 +446,7 @@ def query_matters(
                 "full_value_usd": r["full_value_usd"],
                 "overhead_floor_usd": r["overhead_floor_usd"],
                 "quote_usd": r["quote_usd"],
+                "tenant_id": r["tenant_id"] or "spatialops-internal",
                 "updated_at": r["updated_at"],
             }
             for r in rows
@@ -456,6 +487,7 @@ def create_matter(
     selected_stage: str = "00",
     nickname: str = "",
     intake_summary: str = "",
+    tenant_id: str = "spatialops-internal",
 ) -> Dict[str, Any]:
     mid = validate_matter_id(matter_id)
     _ensure_initialized()
@@ -470,6 +502,7 @@ def create_matter(
             selected_stage=selected_stage,
             nickname=nickname,
             intake_summary=intake_summary,
+            tenant_id=tenant_id,
         )
         return _read_state(conn, mid)
 
@@ -532,13 +565,30 @@ def record_hard_failure(matter_id: str, reason: str) -> Dict[str, Any]:
     return state
 
 
-def _read_state(conn: sqlite3.Connection, matter_id: Optional[str] = None) -> Dict[str, Any]:
-    if matter_id:
-        m = conn.execute("SELECT * FROM matters WHERE matter_id = ?", (matter_id,)).fetchone()
+def _read_state(
+    conn: sqlite3.Connection,
+    matter_id: Optional[str] = None,
+    tenant_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    if tenant_id is not None:
+        tid = str(tenant_id).strip()
+        if matter_id:
+            m = conn.execute(
+                "SELECT * FROM matters WHERE matter_id = ? AND tenant_id = ?", (matter_id, tid)
+            ).fetchone()
+        else:
+            m = conn.execute(
+                "SELECT * FROM matters WHERE tenant_id = ? ORDER BY updated_at DESC LIMIT 1", (tid,)
+            ).fetchone()
+        if not m:
+            raise LookupError("matter_not_found")
     else:
-        m = conn.execute("SELECT * FROM matters ORDER BY updated_at DESC LIMIT 1").fetchone()
-    if not m:
-        m = conn.execute("SELECT * FROM matters ORDER BY updated_at DESC LIMIT 1").fetchone()
+        if matter_id:
+            m = conn.execute("SELECT * FROM matters WHERE matter_id = ?", (matter_id,)).fetchone()
+        else:
+            m = conn.execute("SELECT * FROM matters ORDER BY updated_at DESC LIMIT 1").fetchone()
+        if not m:
+            m = conn.execute("SELECT * FROM matters ORDER BY updated_at DESC LIMIT 1").fetchone()
     mid = m["matter_id"]
 
     gates = {
@@ -583,6 +633,7 @@ def _read_state(conn: sqlite3.Connection, matter_id: Optional[str] = None) -> Di
         "gates": gates,
         "triage": triage,
         "events": events,
+        "tenant_id": m["tenant_id"] if "tenant_id" in m.keys() and m["tenant_id"] else "spatialops-internal",
         "created_at": m["created_at"],
         "updated_at": m["updated_at"],
         "storage": "sqlite-wal",
@@ -599,10 +650,13 @@ def get_matter(matter_id: Optional[str]) -> Optional[Dict[str, Any]]:
     conn = sqlite3.connect(DB_PATH, timeout=10.0)
     try:
         conn.row_factory = sqlite3.Row
+        cols = {r["name"] for r in conn.execute("PRAGMA table_info(matters)").fetchall()}
+        has_tenant = "tenant_id" in cols
+        tenant_col = ", tenant_id" if has_tenant else ""
         row = conn.execute(
             "SELECT matter_id, nickname, intake_summary, revision, entity, isolated, "
             "selected_stage, frozen_release, archived, pricing_tier, full_value_usd, "
-            "overhead_floor_usd, quote_usd, created_at, updated_at "
+            f"overhead_floor_usd, quote_usd, created_at, updated_at{tenant_col} "
             "FROM matters WHERE matter_id = ?",
             (mid,),
         ).fetchone()
@@ -622,6 +676,7 @@ def get_matter(matter_id: Optional[str]) -> Optional[Dict[str, Any]]:
             "full_value_usd": row["full_value_usd"],
             "overhead_floor_usd": row["overhead_floor_usd"],
             "quote_usd": row["quote_usd"],
+            "tenant_id": (row["tenant_id"] or "spatialops-internal") if has_tenant else "spatialops-internal",
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
         }
@@ -629,13 +684,13 @@ def get_matter(matter_id: Optional[str]) -> Optional[Dict[str, Any]]:
         conn.close()
 
 
-def get_state(matter_id: Optional[str] = None) -> Dict[str, Any]:
+def get_state(matter_id: Optional[str] = None, tenant_id: Optional[str] = None) -> Dict[str, Any]:
     _ensure_initialized()
     with get_conn() as conn:
-        return _read_state(conn, matter_id)
+        return _read_state(conn, matter_id, tenant_id=tenant_id)
 
 
-def update_state(body: Dict[str, Any]) -> Dict[str, Any]:
+def update_state(body: Dict[str, Any], tenant_id: Optional[str] = None) -> Dict[str, Any]:
     raw_mid = body.get("matter_id")
     if raw_mid is None or (isinstance(raw_mid, str) and raw_mid.strip() == ""):
         mid: Optional[str] = None
@@ -645,11 +700,28 @@ def update_state(body: Dict[str, Any]) -> Dict[str, Any]:
     now = utc_now()
     with get_conn() as conn:
         if mid:
-            m = conn.execute("SELECT matter_id FROM matters WHERE matter_id = ?", (mid,)).fetchone()
+            m = conn.execute("SELECT matter_id, tenant_id FROM matters WHERE matter_id = ?", (mid,)).fetchone()
             if not m:
-                seed_matter(conn, mid, body.get("entity", "SpatialOps"), bool(body.get("isolated", True)), now)
+                seed_matter(
+                    conn,
+                    mid,
+                    body.get("entity", "SpatialOps"),
+                    bool(body.get("isolated", True)),
+                    now,
+                    tenant_id=tenant_id or "spatialops-internal",
+                )
+            elif tenant_id is not None and (m["tenant_id"] or "spatialops-internal") != str(tenant_id).strip():
+                raise PermissionError("tenant_forbidden")
         else:
-            m = conn.execute("SELECT matter_id FROM matters ORDER BY updated_at DESC LIMIT 1").fetchone()
+            if tenant_id is not None:
+                m = conn.execute(
+                    "SELECT matter_id FROM matters WHERE tenant_id = ? ORDER BY updated_at DESC LIMIT 1",
+                    (str(tenant_id).strip(),),
+                ).fetchone()
+                if not m:
+                    raise LookupError("matter_not_found")
+            else:
+                m = conn.execute("SELECT matter_id FROM matters ORDER BY updated_at DESC LIMIT 1").fetchone()
             mid = m["matter_id"]
 
         # When switching entity on a matter without a custom quote override, adopt the new entity's baseline pricing
@@ -737,11 +809,31 @@ def append_event_jsonl(matter_id: str, ts: str, actor: str, msg: str) -> None:
         print(f"[flightdeck-db] jsonl log write failed: {_exc}", flush=True)
 
 
-def list_events(matter_id: Optional[str] = None, limit: int = 200) -> List[Dict[str, Any]]:
+def list_events(
+    matter_id: Optional[str] = None,
+    limit: int = 200,
+    tenant_id: Optional[str] = None,
+) -> List[Dict[str, Any]]:
     _ensure_initialized()
     lim = max(1, min(int(limit or 200), 2000))
     with get_conn() as conn:
-        if matter_id:
+        if tenant_id is not None:
+            tid = str(tenant_id).strip()
+            if matter_id:
+                rows = conn.execute(
+                    "SELECT e.id, e.matter_id, e.ts, e.actor, e.msg "
+                    "FROM events e JOIN matters m ON e.matter_id = m.matter_id "
+                    "WHERE e.matter_id = ? AND m.tenant_id = ? ORDER BY e.id DESC LIMIT ?",
+                    (matter_id, tid, lim),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT e.id, e.matter_id, e.ts, e.actor, e.msg "
+                    "FROM events e JOIN matters m ON e.matter_id = m.matter_id "
+                    "WHERE m.tenant_id = ? ORDER BY e.id DESC LIMIT ?",
+                    (tid, lim),
+                ).fetchall()
+        elif matter_id:
             rows = conn.execute(
                 "SELECT id, matter_id, ts, actor, msg FROM events WHERE matter_id = ? ORDER BY id DESC LIMIT ?",
                 (matter_id, lim),
@@ -763,7 +855,13 @@ def list_events(matter_id: Optional[str] = None, limit: int = 200) -> List[Dict[
         ]
 
 
-def record_webhook(idem_key: str, payload_sha256: str, source: str, matter_id: Optional[str] = None) -> Dict[str, Any]:
+def record_webhook(
+    idem_key: str,
+    payload_sha256: str,
+    source: str,
+    matter_id: Optional[str] = None,
+    tenant_id: Optional[str] = None,
+) -> Dict[str, Any]:
     _ensure_initialized()
     now = utc_now()
     with get_conn() as conn:
@@ -778,7 +876,15 @@ def record_webhook(idem_key: str, payload_sha256: str, source: str, matter_id: O
             }
         mid = matter_id
         if not mid:
-            m = conn.execute("SELECT matter_id FROM matters ORDER BY updated_at DESC LIMIT 1").fetchone()
+            if tenant_id is not None:
+                m = conn.execute(
+                    "SELECT matter_id FROM matters WHERE tenant_id = ? ORDER BY updated_at DESC LIMIT 1",
+                    (str(tenant_id).strip(),),
+                ).fetchone()
+                if not m:
+                    raise LookupError("matter_not_found")
+            else:
+                m = conn.execute("SELECT matter_id FROM matters ORDER BY updated_at DESC LIMIT 1").fetchone()
             mid = m["matter_id"]
         conn.execute(
             "INSERT INTO webhook_idempotency (idempotency_key, matter_id, payload_sha256, source, received_at) VALUES (?, ?, ?, ?, ?)",

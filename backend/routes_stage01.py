@@ -16,6 +16,7 @@ import urllib.parse
 import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
 
+import auth
 import branding
 import db
 import integrations
@@ -64,8 +65,30 @@ def _validate_optional_matter_id(self: Any, body: Dict[str, Any]) -> Tuple[bool,
         return False, None
 
 
+def _load_authorized_state(self: Any, matter_id: Optional[str]) -> Optional[Dict[str, Any]]:
+    """Fetch matter state while enforcing write permission, tenant ownership, and allowed_avenues."""
+    if not auth.authorize_write(self):
+        return None
+    if matter_id is not None:
+        existing = db.get_matter(matter_id)
+        if existing is not None and not auth.authorize_matter(self, existing, require_write=True):
+            return None
+    tid = auth.scoped_tenant_id(self)
+    try:
+        with STATE_LOCK:
+            state = db.get_state(matter_id, tenant_id=tid)
+    except LookupError:
+        self._send_json(404, {"error": "matter_not_found", "matter_id": matter_id or ""})
+        return None
+    if not auth.authorize_matter(self, state, require_write=True):
+        return None
+    return state
+
+
 def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
     if path == "/api/matter/fail_hard":
+        if not auth.authorize_write(self):
+            return True
         raw_mid = body.get("matter_id")
         if raw_mid is None or (isinstance(raw_mid, str) and not raw_mid.strip()):
             self._send_json(400, {"error": "matter_id is required"})
@@ -74,6 +97,9 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
             matter_id = validate_matter_id(raw_mid)
         except ValueError:
             self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(raw_mid)})
+            return True
+        existing = db.get_matter(matter_id)
+        if existing is not None and not auth.authorize_matter(self, existing, require_write=True):
             return True
         reason = str(body.get("reason") or body.get("notes") or "").strip()
         if not reason:
@@ -121,10 +147,16 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
         return True
 
     if path == "/api/matter/nickname":
+        if not auth.authorize_write(self):
+            return True
         content = str(body.get("content") or body.get("summary") or body.get("intake_summary") or "").strip()
         ok_mid, matter_id = _validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
+        if matter_id:
+            existing = db.get_matter(matter_id)
+            if existing is not None and not auth.authorize_matter(self, existing, require_write=True):
+                return True
         if not content:
             self._send_json(400, {"error": "content is required"})
             return True
@@ -138,12 +170,15 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
                         "nickname": nickname,
                         "intake_summary": content,
                         "event": f"Matter nicknamed '{nickname}' via {source}",
-                    }
+                    },
+                    tenant_id=auth.scoped_tenant_id(self),
                 )
         self._send_json(200, {"nickname": nickname, "source": source, "state": state})
         return True
 
     if path == "/api/matter/remove":
+        if not auth.authorize_write(self):
+            return True
         raw_mid = body.get("matter_id")
         if raw_mid is None or (isinstance(raw_mid, str) and not raw_mid.strip()):
             self._send_json(400, {"error": "matter_id is required"})
@@ -152,6 +187,9 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
             mid = validate_matter_id(raw_mid)
         except ValueError:
             self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(raw_mid)})
+            return True
+        existing = db.get_matter(mid)
+        if existing is not None and not auth.authorize_matter(self, existing, require_write=True):
             return True
         try:
             with STATE_LOCK:
@@ -166,14 +204,24 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
         return True
 
     if path == "/api/matters":
+        if not auth.authorize_write(self):
+            return True
         raw_mid = body.get("matter_id")
         if raw_mid is None or (isinstance(raw_mid, str) and not raw_mid.strip()):
-            mid = f"MAT-{db.utc_now()[:10].replace('-', '')}-{len(db.list_matters(archived='all')) + 1:03d}"
+            seq = len(db.list_matters(archived="all")) + 1
+            today = db.utc_now()[:10].replace("-", "")
+            mid = f"MAT-{today}-{seq:03d}"
+            while db.get_matter(mid) is not None:
+                seq += 1
+                mid = f"MAT-{today}-{seq:03d}"
         else:
             try:
                 mid = validate_matter_id(raw_mid)
             except ValueError:
                 self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(raw_mid)})
+                return True
+            existing = db.get_matter(mid)
+            if existing is not None and not auth.authorize_matter(self, existing, require_write=True):
                 return True
         if "entity" in body:
             raw_entity = body.get("entity")
@@ -184,12 +232,20 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 return True
             entity_val = str(raw_entity).strip()
         else:
-            entity_val = "SpatialOps"
+            principal = auth.get_handler_principal(self)
+            if principal is not None and not principal.is_internal_admin():
+                allowed_ents = principal.allowed_entity_names(db.ALLOWED_ENTITIES)
+                entity_val = allowed_ents[0] if allowed_ents else "FieldIT"
+            else:
+                entity_val = "SpatialOps"
+        if not auth.authorize_avenue(self, entity_val):
+            return True
         intake_summary = str(body.get("intake_summary") or body.get("content") or "").strip()
         nickname = str(body.get("nickname") or "").strip()
         nick_source = "manual" if nickname else "none"
         if not nickname and intake_summary:
             nickname, nick_source = self._generate_nickname(intake_summary)
+        owner_tenant = auth.scoped_tenant_id(self) or auth.DEFAULT_INTERNAL_TENANT_ID
         with STATE_LOCK:
             state = db.create_matter(
                 mid,
@@ -198,12 +254,15 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 selected_stage=str(body.get("selectedStage", "00")),
                 nickname=nickname,
                 intake_summary=intake_summary,
+                tenant_id=owner_tenant,
             )
         state["nickname_source"] = nick_source
         self._send_json(201, state)
         return True
 
     if path == "/api/state":
+        if not auth.authorize_write(self):
+            return True
         ok_mid, valid_mid = _validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
@@ -225,13 +284,26 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 self._send_json(400, {"error": "invalid_entity", "entity": str(raw_entity)})
                 return True
             sanitized_body["entity"] = str(raw_entity).strip()
+            if not auth.authorize_avenue(self, sanitized_body["entity"]):
+                return True
         if valid_mid is not None:
             sanitized_body["matter_id"] = valid_mid
+            existing = db.get_matter(valid_mid)
+            if existing is not None and not auth.authorize_matter(self, existing, require_write=True):
+                return True
         if valid_rev is not None:
             sanitized_body["revision"] = valid_rev
 
+        tid = auth.scoped_tenant_id(self)
         with STATE_LOCK:
-            current = db.get_state(valid_mid)
+            try:
+                current = db.get_state(valid_mid, tenant_id=tid)
+            except LookupError:
+                if valid_mid is not None and "entity" in sanitized_body:
+                    current = {"gates": {}}
+                else:
+                    self._send_json(404, {"error": "matter_not_found", "matter_id": valid_mid or ""})
+                    return True
             raw_target_stage = sanitized_body.get("selectedStage")
             target_stage = str(raw_target_stage).strip() if raw_target_stage is not None else None
             incoming_gates = sanitized_body.get("gates") if isinstance(sanitized_body.get("gates"), dict) else {}
@@ -254,11 +326,20 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
                         },
                     )
                     return True
-            state = db.update_state(sanitized_body)
+            try:
+                state = db.update_state(sanitized_body, tenant_id=tid)
+            except PermissionError:
+                self._send_json(403, {"error": "TENANT_FORBIDDEN", "message": "Access to another tenant's matter is forbidden."})
+                return True
+            except LookupError:
+                self._send_json(404, {"error": "matter_not_found", "matter_id": valid_mid or ""})
+                return True
         self._send_json(200, state)
         return True
 
     if path == "/api/rsi/run":
+        if not auth.require_internal_admin(self):
+            return True
         ok_mid, valid_mid = _validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
@@ -295,19 +376,30 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
         return True
 
     if path == "/api/webhook/intake":
+        if not auth.authorize_write(self):
+            return True
         ok_mid, valid_mid = _validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
+        if valid_mid is not None:
+            existing = db.get_matter(valid_mid)
+            if existing is not None and not auth.authorize_matter(self, existing, require_write=True):
+                return True
         canonical = json.dumps(body, sort_keys=True)
         payload_sha = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
         idem_key = self.headers.get("Idempotency-Key") or payload_sha[:24]
-        with STATE_LOCK:
-            result = db.record_webhook(
-                idem_key=idem_key,
-                payload_sha256=payload_sha,
-                source=str(body.get("source", "n8n")),
-                matter_id=valid_mid,
-            )
+        try:
+            with STATE_LOCK:
+                result = db.record_webhook(
+                    idem_key=idem_key,
+                    payload_sha256=payload_sha,
+                    source=str(body.get("source", "n8n")),
+                    matter_id=valid_mid,
+                    tenant_id=auth.scoped_tenant_id(self),
+                )
+        except LookupError:
+            self._send_json(404, {"error": "matter_not_found", "matter_id": valid_mid or ""})
+            return True
         self._send_json(200, result)
         return True
 
@@ -315,14 +407,18 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
         ok_mid, valid_mid = _validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
+        cur = _load_authorized_state(self, valid_mid)
+        if cur is None:
+            return True
         transcript = str(body.get("transcript") or "Keep CAD tolerance at ±0.15mm and route quote through Partner -25% tier.").strip()
         with STATE_LOCK:
             state = db.update_state(
                 {
-                    "matter_id": valid_mid,
+                    "matter_id": cur["matter_id"],
                     "gates": {"01": "FACTS_EXTRACTED"},
                     "event": f"Stage 01 Voice Interview extracted facts from transcript: {transcript[:100]}",
-                }
+                },
+                tenant_id=auth.scoped_tenant_id(self),
             )
         self._send_json(
             200,
@@ -339,6 +435,9 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
         ok_mid, valid_mid = _validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
+        cur = _load_authorized_state(self, valid_mid)
+        if cur is None:
+            return True
         margin = float(body.get("margin", 82))
         repeatability = float(body.get("repeatability", 78))
         speed = float(body.get("speed", 60))
@@ -347,10 +446,11 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
         with STATE_LOCK:
             state = db.update_state(
                 {
-                    "matter_id": valid_mid,
+                    "matter_id": cur["matter_id"],
                     "gates": {"01b": verdict},
                     "event": f"Stage 01b Million-O-Meter scored {score}/100 ({verdict})",
-                }
+                },
+                tenant_id=auth.scoped_tenant_id(self),
             )
         self._send_json(200, {"score": score, "verdict": verdict, "state": state})
         return True
@@ -359,8 +459,9 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
         ok_mid, valid_mid = _validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
-        with STATE_LOCK:
-            cur = db.get_state(valid_mid)
+        cur = _load_authorized_state(self, valid_mid)
+        if cur is None:
+            return True
         if "entity" in body and body.get("entity") is not None:
             raw_ent = body.get("entity")
             try:
@@ -369,6 +470,8 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 self._send_json(400, {"error": "invalid_entity", "entity": str(raw_ent)})
                 return True
             ent = str(raw_ent).strip()
+            if not auth.authorize_avenue(self, ent):
+                return True
         else:
             ent = str(cur.get("entity") or "SpatialOps")
         content = str(body.get("content") or cur.get("intake_summary") or cur.get("nickname") or "").strip()
@@ -406,8 +509,9 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
         ok_mid, valid_mid = _validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
-        with STATE_LOCK:
-            state = db.get_state(valid_mid)
+        state = _load_authorized_state(self, valid_mid)
+        if state is None:
+            return True
         mid = state["matter_id"]
         nick = state.get("nickname") or ""
         entity = state.get("entity", "SpatialOps")
@@ -480,8 +584,9 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
         ok_mid, valid_mid = _validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
-        with STATE_LOCK:
-            state = db.get_state(valid_mid)
+        state = _load_authorized_state(self, valid_mid)
+        if state is None:
+            return True
         mid = state["matter_id"]
         existing = parse_discovery(state)
         questions = body.get("questions") if isinstance(body.get("questions"), list) else existing.get("questions", [])

@@ -25,6 +25,7 @@ PROJECT_DIR = os.environ.get("FLIGHTDECK_ROOT", os.path.dirname(SCRIPT_DIR))
 sys.path.insert(0, SCRIPT_DIR)
 sys.path.insert(0, os.path.join(PROJECT_DIR, "scripts"))
 
+import auth  # noqa: E402
 import db  # noqa: E402
 import integrations  # noqa: E402
 import ollama_helpers  # noqa: E402
@@ -33,19 +34,27 @@ import routes_stage01  # noqa: E402
 import routes_stage02  # noqa: E402
 import routes_stage02c_04  # noqa: E402
 
+AuthPrincipal = auth.AuthPrincipal
 STATE_LOCK = db.STATE_LOCK
 _JWKS_LOCK = threading.Lock()
 _JWKS_CACHE: Dict[str, Any] = {"url": "", "expires_at": 0.0, "keys": []}
+_JWKS_CACHE_BY_URL: Dict[str, Dict[str, Any]] = {}
 _SHA256_DIGEST_INFO = bytes.fromhex("3031300d060960864801650304020105000420")
 MAX_JSON_BODY_BYTES = 20_971_520
 
 
-def reset_cf_jwks_cache() -> None:
-    """Clear the cached Cloudflare Access JWKS (used by unit tests)."""
+def reset_jwks_cache() -> None:
+    """Clear all cached JWKS entries (Cloudflare Access and OIDC)."""
     with _JWKS_LOCK:
         _JWKS_CACHE["url"] = ""
         _JWKS_CACHE["expires_at"] = 0.0
         _JWKS_CACHE["keys"] = []
+        _JWKS_CACHE_BY_URL.clear()
+
+
+def reset_cf_jwks_cache() -> None:
+    """Clear the cached Cloudflare Access and OIDC JWKS (used by unit tests)."""
+    reset_jwks_cache()
 
 
 def _get_header(headers: Any, name: str) -> str:
@@ -77,34 +86,59 @@ def _normalize_cf_team_domain(raw: str) -> str:
     return dom.rstrip("/")
 
 
-def _fetch_cf_jwks(jwks_url: str, force_refresh: bool = False) -> List[Dict[str, Any]]:
+def _fetch_jwks(
+    jwks_url: str,
+    force_refresh: bool = False,
+    *,
+    ttl_env: str = "OIDC_JWKS_TTL",
+    timeout_env: str = "OIDC_JWKS_TIMEOUT",
+    provider_label: str = "OIDC",
+) -> List[Dict[str, Any]]:
     now = time.time()
-    ttl = float(os.environ.get("CF_ACCESS_JWKS_TTL", "300"))
+    ttl = float(os.environ.get(ttl_env, os.environ.get("CF_ACCESS_JWKS_TTL", "300")))
     with _JWKS_LOCK:
-        if (
-            not force_refresh
-            and _JWKS_CACHE["url"] == jwks_url
-            and now < _JWKS_CACHE["expires_at"]
-            and _JWKS_CACHE["keys"]
-        ):
-            return list(_JWKS_CACHE["keys"])
+        cached = _JWKS_CACHE_BY_URL.get(jwks_url)
+        if not force_refresh and cached and now < cached["expires_at"] and cached["keys"]:
+            return list(cached["keys"])
 
     req = urllib.request.Request(
         jwks_url,
         headers={"Accept": "application/json", "User-Agent": "SpatialOpsFlightDeck/1.2"},
         method="GET",
     )
-    timeout = float(os.environ.get("CF_ACCESS_JWKS_TIMEOUT", "5.0"))
+    timeout = float(os.environ.get(timeout_env, os.environ.get("CF_ACCESS_JWKS_TIMEOUT", "5.0")))
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         data = json.loads(resp.read().decode("utf-8"))
     keys = data.get("keys") if isinstance(data, dict) else None
     if not isinstance(keys, list):
-        raise ValueError("Invalid JWKS payload from Cloudflare Access")
+        raise ValueError(f"Invalid JWKS payload from {provider_label}")
+    expires_at = time.time() + max(10.0, ttl)
     with _JWKS_LOCK:
+        _JWKS_CACHE_BY_URL[jwks_url] = {"expires_at": expires_at, "keys": keys}
         _JWKS_CACHE["url"] = jwks_url
-        _JWKS_CACHE["expires_at"] = time.time() + max(10.0, ttl)
+        _JWKS_CACHE["expires_at"] = expires_at
         _JWKS_CACHE["keys"] = keys
     return list(keys)
+
+
+def _fetch_cf_jwks(jwks_url: str, force_refresh: bool = False) -> List[Dict[str, Any]]:
+    return _fetch_jwks(
+        jwks_url,
+        force_refresh=force_refresh,
+        ttl_env="CF_ACCESS_JWKS_TTL",
+        timeout_env="CF_ACCESS_JWKS_TIMEOUT",
+        provider_label="Cloudflare Access",
+    )
+
+
+def _fetch_oidc_jwks(jwks_url: str, force_refresh: bool = False) -> List[Dict[str, Any]]:
+    return _fetch_jwks(
+        jwks_url,
+        force_refresh=force_refresh,
+        ttl_env="OIDC_JWKS_TTL",
+        timeout_env="OIDC_JWKS_TIMEOUT",
+        provider_label="OIDC",
+    )
 
 
 def _verify_rs256_jwk(signing_input: bytes, signature: bytes, jwk: Dict[str, Any]) -> bool:
@@ -145,16 +179,13 @@ def _verify_rs256_jwk(signing_input: bytes, signature: bytes, jwk: Dict[str, Any
     return hmac.compare_digest(em, expected)
 
 
-def verify_cf_access_jwt(token: str, now: Optional[float] = None) -> Tuple[bool, str]:
-    """Cryptographically verify a Cloudflare Access JWT (RS256, exp/nbf, aud, iss).
+def verify_cf_access_jwt_with_principal(
+    token: str, now: Optional[float] = None
+) -> Tuple[bool, Optional[AuthPrincipal], str]:
+    """Cryptographically verify a Cloudflare Access JWT and return (valid, principal, reason).
 
     Requires CF_ACCESS_AUD and either CF_ACCESS_TEAM_DOMAIN or CF_ACCESS_JWKS_URL.
     """
-    raw_tok = str(token or "").strip()
-    parts = raw_tok.split(".")
-    if len(parts) != 3 or not all(parts):
-        return False, "Malformed Cloudflare Access JWT."
-
     team_domain = _normalize_cf_team_domain(os.environ.get("CF_ACCESS_TEAM_DOMAIN", ""))
     jwks_url = os.environ.get("CF_ACCESS_JWKS_URL", "").strip()
     if not jwks_url and team_domain:
@@ -165,108 +196,144 @@ def verify_cf_access_jwt(token: str, now: Optional[float] = None) -> Tuple[bool,
     if not jwks_url or not expected_auds:
         return (
             False,
+            None,
             "Cloudflare Access JWT verification is not configured (set CF_ACCESS_TEAM_DOMAIN and CF_ACCESS_AUD).",
         )
-
-    try:
-        header = json.loads(_b64url_decode(parts[0]).decode("utf-8"))
-        payload = json.loads(_b64url_decode(parts[1]).decode("utf-8"))
-        sig_bytes = _b64url_decode(parts[2])
-    except Exception:
-        return False, "Failed to decode Cloudflare Access JWT."
-
-    if not isinstance(header, dict) or not isinstance(payload, dict):
-        return False, "Invalid Cloudflare Access JWT structure."
-    if header.get("alg") != "RS256":
-        return False, "Unsupported Cloudflare Access JWT algorithm."
-
-    ts = time.time() if now is None else float(now)
     leeway = float(os.environ.get("CF_ACCESS_JWT_LEEWAY", "30"))
-
-    exp = payload.get("exp")
-    if not isinstance(exp, (int, float)) or isinstance(exp, bool):
-        return False, "Cloudflare Access JWT missing exp claim."
-    if ts > float(exp) + leeway:
-        return False, "Cloudflare Access JWT has expired."
-
-    nbf = payload.get("nbf")
-    if nbf is not None:
-        if not isinstance(nbf, (int, float)) or isinstance(nbf, bool):
-            return False, "Cloudflare Access JWT has invalid nbf claim."
-        if ts + leeway < float(nbf):
-            return False, "Cloudflare Access JWT is not yet valid."
-
-    aud_claim = payload.get("aud")
-    if isinstance(aud_claim, str):
-        aud_list = [aud_claim]
-    elif isinstance(aud_claim, list):
-        aud_list = [str(a) for a in aud_claim]
-    else:
-        aud_list = []
-    if not any(a in expected_auds for a in aud_list):
-        return False, "Cloudflare Access JWT audience mismatch."
-
-    if team_domain:
-        expected_iss = f"https://{team_domain}"
-        iss_claim = str(payload.get("iss") or "").rstrip("/")
-        if iss_claim != expected_iss:
-            return False, "Cloudflare Access JWT issuer mismatch."
-
-    kid = header.get("kid")
-    try:
-        keys = _fetch_cf_jwks(jwks_url, force_refresh=False)
-    except Exception as exc:
-        return False, f"Unable to fetch Cloudflare Access JWKS: {exc}"
-
-    candidates = [k for k in keys if isinstance(k, dict) and (not kid or k.get("kid") == kid)]
-    if not candidates and kid:
-        try:
-            keys = _fetch_cf_jwks(jwks_url, force_refresh=True)
-            candidates = [k for k in keys if isinstance(k, dict) and k.get("kid") == kid]
-        except Exception as exc:
-            return False, f"Unable to refresh Cloudflare Access JWKS: {exc}"
-
-    signing_input = f"{parts[0]}.{parts[1]}".encode("ascii")
-    for jwk in candidates:
-        if _verify_rs256_jwk(signing_input, sig_bytes, jwk):
-            return True, ""
-    return False, "Cloudflare Access JWT signature verification failed."
+    expected_iss = f"https://{team_domain}" if team_domain else ""
+    valid, payload, reason = auth.verify_rs256_jwt(
+        token,
+        jwks_url=jwks_url,
+        expected_auds=expected_auds,
+        expected_issuer=expected_iss,
+        leeway=leeway,
+        max_lifetime_seconds=None,
+        fetch_jwks_fn=_fetch_cf_jwks,
+        verify_sig_fn=_verify_rs256_jwk,
+        now=now,
+        label="Cloudflare Access JWT",
+    )
+    if not valid or payload is None:
+        return False, None, reason
+    return True, auth.extract_cf_access_principal(payload), ""
 
 
-def check_request_auth(headers: Any, path: str) -> Tuple[bool, int, Dict[str, str]]:
-    """Fail-closed authentication guard for /api/* routes.
+def verify_cf_access_jwt(token: str, now: Optional[float] = None) -> Tuple[bool, str]:
+    """Cryptographically verify a Cloudflare Access JWT (RS256, exp/nbf, aud, iss)."""
+    valid, _principal, reason = verify_cf_access_jwt_with_principal(token, now=now)
+    return valid, reason
 
-    Authentication succeeds when any of the following holds:
-      1. Path is /api/health (unauthenticated liveness check).
-      2. FLIGHTDECK_API_TOKEN is configured and matches X-FlightDeck-Token or
-         Authorization: Bearer <token> (timing-safe comparison).
-      3. Cf-Access-Jwt-Assertion header contains a cryptographically verified
-         Cloudflare Access RS256 JWT matching CF_ACCESS_TEAM_DOMAIN and CF_ACCESS_AUD.
-      4. Explicit local/test opt-out: REQUIRE_CF_ACCESS_JWT is false/0/no AND
-         FLIGHTDECK_API_TOKEN is unset (and no invalid JWT header was supplied).
 
-    Never relies on header-presence-only checks or spoofable Cf-Ray /
-    Cf-Connecting-Ip / Cf-Access-Authenticated-User-Email headers.
+def verify_oidc_jwt(
+    token: str, now: Optional[float] = None
+) -> Tuple[bool, Optional[AuthPrincipal], str]:
+    """Cryptographically verify an OIDC RS256 JWT and extract AuthPrincipal.
+
+    Requires OIDC_AUDIENCE and either OIDC_JWKS_URL or OIDC_ISSUER.
+    Enforces RS256 signature, exp/nbf, issuer, audience, short-lived max lifetime
+    (default 900s / 15 min), and tenant/role/avenue claims.
+    """
+    issuer = os.environ.get("OIDC_ISSUER", "").strip().rstrip("/")
+    jwks_url = os.environ.get("OIDC_JWKS_URL", "").strip()
+    if not jwks_url and issuer:
+        jwks_url = f"{issuer}/.well-known/jwks.json"
+    expected_auds = [
+        a.strip() for a in os.environ.get("OIDC_AUDIENCE", "").split(",") if a.strip()
+    ]
+    if not jwks_url or not expected_auds:
+        return (
+            False,
+            None,
+            "OIDC JWT verification is not configured (set OIDC_ISSUER/OIDC_JWKS_URL and OIDC_AUDIENCE).",
+        )
+    leeway = float(os.environ.get("OIDC_JWT_LEEWAY", "30"))
+    raw_max_life = os.environ.get("OIDC_MAX_TOKEN_LIFETIME", str(int(auth.DEFAULT_MAX_OIDC_TOKEN_LIFETIME))).strip()
+    max_lifetime = float(raw_max_life) if raw_max_life else auth.DEFAULT_MAX_OIDC_TOKEN_LIFETIME
+
+    valid, payload, reason = auth.verify_rs256_jwt(
+        token,
+        jwks_url=jwks_url,
+        expected_auds=expected_auds,
+        expected_issuer=issuer,
+        leeway=leeway,
+        max_lifetime_seconds=max_lifetime if max_lifetime > 0 else None,
+        fetch_jwks_fn=_fetch_oidc_jwks,
+        verify_sig_fn=_verify_rs256_jwk,
+        now=now,
+        label="OIDC JWT",
+    )
+    if not valid or payload is None:
+        return False, None, reason
+    principal, claim_err = auth.extract_oidc_principal(payload)
+    if principal is None:
+        return False, None, claim_err
+    return True, principal, ""
+
+
+def authenticate_request(
+    headers: Any, path: str
+) -> Tuple[bool, int, Dict[str, str], Optional[AuthPrincipal]]:
+    """Fail-closed authentication & route-level RBAC guard for /api/* routes.
+
+    Returns (allowed, http_status, error_payload, AuthPrincipal_or_None).
     """
     clean_path = (path or "").split("?", 1)[0]
-    if clean_path == "/api/health":
-        return True, 200, {}
+    if clean_path in {"/api/health", "/api/auth/config"}:
+        return True, 200, {}, None
+
+    def _enforce_route_rbac(principal: AuthPrincipal) -> Tuple[bool, int, Dict[str, str], Optional[AuthPrincipal]]:
+        if auth.is_internal_admin_path(clean_path) and not principal.is_internal_admin():
+            return (
+                False,
+                403,
+                {
+                    "error": "FORBIDDEN",
+                    "message": f"Route '{clean_path}' requires role=internal_admin.",
+                    "role": principal.role,
+                },
+                principal,
+            )
+        return True, 200, {}, principal
+
+    req_tok = _get_header(headers, "X-FlightDeck-Token")
+    auth_hdr = _get_header(headers, "Authorization")
+    bearer_tok = auth_hdr[7:].strip() if auth_hdr.startswith("Bearer ") else ""
 
     expected_tok = os.environ.get("FLIGHTDECK_API_TOKEN", "").strip()
     if expected_tok:
-        req_tok = _get_header(headers, "X-FlightDeck-Token")
-        auth_hdr = _get_header(headers, "Authorization")
-        bearer_tok = auth_hdr[7:].strip() if auth_hdr.startswith("Bearer ") else ""
         if (req_tok and hmac.compare_digest(req_tok, expected_tok)) or (
             bearer_tok and hmac.compare_digest(bearer_tok, expected_tok)
         ):
-            return True, 200, {}
+            return _enforce_route_rbac(
+                AuthPrincipal(
+                    user_id="api-token",
+                    tenant_id=auth.DEFAULT_INTERNAL_TENANT_ID,
+                    role="internal_admin",
+                    allowed_avenues=("*",),
+                    auth_source="api_token",
+                )
+            )
+
+    oidc_configured = auth.is_oidc_configured()
+    if bearer_tok and oidc_configured:
+        valid, principal, reason = verify_oidc_jwt(bearer_tok)
+        if valid and principal is not None:
+            return _enforce_route_rbac(principal)
+        return (
+            False,
+            401,
+            {
+                "error": "OIDC_INVALID_JWT",
+                "message": reason,
+            },
+            None,
+        )
 
     cf_jwt = _get_header(headers, "Cf-Access-Jwt-Assertion")
     if cf_jwt:
-        valid, reason = verify_cf_access_jwt(cf_jwt)
-        if valid:
-            return True, 200, {}
+        valid, principal, reason = verify_cf_access_jwt_with_principal(cf_jwt)
+        if valid and principal is not None:
+            return _enforce_route_rbac(principal)
         return (
             False,
             403,
@@ -274,6 +341,18 @@ def check_request_auth(headers: Any, path: str) -> Tuple[bool, int, Dict[str, st
                 "error": "CF_ACCESS_INVALID_JWT",
                 "message": reason,
             },
+            None,
+        )
+
+    if oidc_configured:
+        return (
+            False,
+            401,
+            {
+                "error": "OIDC_REQUIRED",
+                "message": "Valid Authorization: Bearer OIDC JWT required for /api/* requests.",
+            },
+            None,
         )
 
     if expected_tok:
@@ -284,6 +363,7 @@ def check_request_auth(headers: Any, path: str) -> Tuple[bool, int, Dict[str, st
                 "error": "UNAUTHORIZED",
                 "message": "Valid X-FlightDeck-Token, Bearer token, or Cloudflare Access JWT required.",
             },
+            None,
         )
 
     require_cf = os.environ.get("REQUIRE_CF_ACCESS_JWT", "true").strip().lower() not in {
@@ -297,14 +377,23 @@ def check_request_auth(headers: Any, path: str) -> Tuple[bool, int, Dict[str, st
             403,
             {
                 "error": "CF_ACCESS_REQUIRED",
-                "message": "Verified Cloudflare Access JWT or FLIGHTDECK_API_TOKEN required for /api/* requests.",
+                "message": "Verified OIDC JWT, Cloudflare Access JWT, or FLIGHTDECK_API_TOKEN required for /api/* requests.",
             },
+            None,
         )
 
     bind_host = os.environ.get("FLIGHTDECK_API_HOST", "127.0.0.1").strip().lower()
     if bind_host in {"127.0.0.1", "::1", "localhost"}:
-        # Explicit local/test opt-out (REQUIRE_CF_ACCESS_JWT=false, no FLIGHTDECK_API_TOKEN, loopback-only)
-        return True, 200, {}
+        # Explicit local/test opt-out (REQUIRE_CF_ACCESS_JWT=false, no OIDC/FLIGHTDECK_API_TOKEN, loopback-only)
+        return _enforce_route_rbac(
+            AuthPrincipal(
+                user_id="local-dev",
+                tenant_id=auth.DEFAULT_INTERNAL_TENANT_ID,
+                role="internal_admin",
+                allowed_avenues=("*",),
+                auth_source="local_dev",
+            )
+        )
     return (
         False,
         403,
@@ -312,7 +401,14 @@ def check_request_auth(headers: Any, path: str) -> Tuple[bool, int, Dict[str, st
             "error": "CF_ACCESS_REQUIRED",
             "message": "Local auth opt-out is only permitted when bound to loopback.",
         },
+        None,
     )
+
+
+def check_request_auth(headers: Any, path: str) -> Tuple[bool, int, Dict[str, str]]:
+    """Fail-closed authentication & RBAC guard for /api/* routes."""
+    ok, code, err, _principal = authenticate_request(headers, path)
+    return ok, code, err
 
 
 class FlightDeckAPIHandler(BaseHTTPRequestHandler):
@@ -402,12 +498,24 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
         self._handle_get(send_body=True)
 
     def _handle_get(self, send_body: bool = True) -> None:
-        ok, code, err = check_request_auth(self.headers, self.path)
+        ok, code, err, principal = authenticate_request(self.headers, self.path)
+        self.auth_principal = principal
         if not ok:
             self._send_json(code, err, send_body=send_body)
             return
         parsed = urllib.parse.urlsplit(self.path)
+        if parsed.path == "/api/auth/config":
+            self._send_json(200, auth.get_public_oidc_config(), send_body=send_body)
+            return
+        if parsed.path == "/api/auth/me":
+            if principal is None:
+                self._send_json(401, {"error": "UNAUTHORIZED", "message": "Authentication required."}, send_body=send_body)
+                return
+            self._send_json(200, principal.to_public_dict(), send_body=send_body)
+            return
         if parsed.path == "/api/ollama/tags":
+            if not auth.require_internal_admin(self, send_body=send_body):
+                return
             qs = urllib.parse.parse_qs(parsed.query)
             force_refresh = (qs.get("refresh", ["0"])[0] or "0").strip() in {"1", "true", "yes"}
             status_code, result = handle_ollama_tags(force_refresh=force_refresh)
@@ -418,7 +526,8 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         parsed = urllib.parse.urlsplit(self.path)
         path = parsed.path
-        ok, code, err = check_request_auth(self.headers, path)
+        ok, code, err, principal = authenticate_request(self.headers, path)
+        self.auth_principal = principal
         if not ok:
             self._send_json(code, err)
             return
@@ -427,10 +536,14 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/ollama/embeddings":
+            if not auth.require_internal_admin(self):
+                return
             status_code, result = handle_ollama_embeddings(body)
             self._send_json(status_code, result)
             return
         if path == "/api/ollama/chat":
+            if not auth.require_internal_admin(self):
+                return
             status_code, result = handle_ollama_chat(body)
             self._send_json(status_code, result)
             return
@@ -445,15 +558,32 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
         if path.startswith("/api/matters/") and path.endswith("/reinject"):
             parts = path.strip("/").split("/")
             if len(parts) == 4:
+                if not auth.authorize_write(self):
+                    return
                 matter_id = parts[2]
                 payload = body if isinstance(body, dict) else {}
-                status_code, result = handle_reinject(matter_id, payload)
+                existing = db.get_matter(matter_id)
+                if existing is not None and not auth.authorize_matter(self, existing, require_write=True):
+                    return
+                req_entity = str(payload.get("entity") or (existing["entity"] if existing else "SpatialOps"))
+                if not auth.authorize_avenue(self, req_entity):
+                    return
+                status_code, result = handle_reinject(
+                    matter_id,
+                    payload,
+                    tenant_id=auth.scoped_tenant_id(self),
+                )
                 self._send_json(status_code, result)
                 return
         self._send_json(404, {"error": "not_found", "path": path})
 
 
-def handle_reinject(matter_id: str, payload: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+def handle_reinject(
+    matter_id: str,
+    payload: Dict[str, Any],
+    *,
+    tenant_id: Optional[str] = None,
+) -> Tuple[int, Dict[str, Any]]:
     """Upsert a Stage 01 inference payload into a matter and advance it to the next stage."""
     import re
     from doc_helpers import validate_matter_id, validate_revision
@@ -491,7 +621,7 @@ def handle_reinject(matter_id: str, payload: Dict[str, Any]) -> Tuple[int, Dict[
         "event": f"Re-injected Stage {payload.get('source_stage', '01')} inference -> {payload.get('next_stage', next_code)}.",
     }
     with STATE_LOCK:
-        state = db.update_state(update)
+        state = db.update_state(update, tenant_id=tenant_id)
     return 200, {"ok": True, "matter_id": mid, "selectedStage": next_code, "state": state}
 
 

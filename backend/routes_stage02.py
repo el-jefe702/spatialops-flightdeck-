@@ -20,6 +20,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+import auth
 import branding
 import cad_router
 import db
@@ -454,13 +455,34 @@ def _validate_optional_matter_id(self: Any, body: Dict[str, Any]) -> Tuple[bool,
         return False, None
 
 
+def _load_authorized_state(self: Any, matter_id: Optional[str]) -> Optional[Dict[str, Any]]:
+    """Fetch matter state while enforcing write permission, tenant ownership, and allowed_avenues."""
+    if not auth.authorize_write(self):
+        return None
+    if matter_id is not None:
+        existing = db.get_matter(matter_id)
+        if existing is not None and not auth.authorize_matter(self, existing, require_write=True):
+            return None
+    tid = auth.scoped_tenant_id(self)
+    try:
+        with STATE_LOCK:
+            state = db.get_state(matter_id, tenant_id=tid)
+    except LookupError:
+        self._send_json(404, {"error": "matter_not_found", "matter_id": matter_id or ""})
+        return None
+    if not auth.authorize_matter(self, state, require_write=True):
+        return None
+    return state
+
+
 def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
     if path == "/api/stage02/generate":
         ok_mid, req_mid = _validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
-        with STATE_LOCK:
-            state = db.get_state(req_mid)
+        state = _load_authorized_state(self, req_mid)
+        if state is None:
+            return True
         try:
             mid = validate_matter_id(state["matter_id"])
         except ValueError:
@@ -722,8 +744,9 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
         ok_mid, req_mid = _validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
-        with STATE_LOCK:
-            state = db.get_state(req_mid)
+        state = _load_authorized_state(self, req_mid)
+        if state is None:
+            return True
         try:
             mid = validate_matter_id(state["matter_id"])
         except ValueError:
@@ -960,8 +983,9 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
         ok_mid, req_mid = _validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
-        with STATE_LOCK:
-            state = db.get_state(req_mid)
+        state = _load_authorized_state(self, req_mid)
+        if state is None:
+            return True
         try:
             mid = validate_matter_id(state["matter_id"])
         except ValueError:

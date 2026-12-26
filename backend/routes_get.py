@@ -15,6 +15,7 @@ import urllib.parse
 import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
 
+import auth
 import branding
 import db
 import integrations
@@ -57,6 +58,30 @@ def _format_content_disposition(disposition: str, filename: str, fallback: str =
     return f'{disp}; filename="{safe_name}"'
 
 
+def _load_authorized_state(
+    self: Any, matter_id: Optional[str], *, send_body: bool = True
+) -> Optional[Dict[str, Any]]:
+    """Fetch matter state while enforcing tenant_id ownership and allowed_avenues."""
+    if matter_id is not None:
+        existing = db.get_matter(matter_id)
+        if existing is not None and not auth.authorize_matter(self, existing, send_body=send_body):
+            return None
+    tid = auth.scoped_tenant_id(self)
+    try:
+        with STATE_LOCK:
+            state = db.get_state(matter_id, tenant_id=tid)
+    except LookupError:
+        self._send_json(
+            404,
+            {"error": "matter_not_found", "matter_id": matter_id or ""},
+            send_body=send_body,
+        )
+        return None
+    if not auth.authorize_matter(self, state, send_body=send_body):
+        return None
+    return state
+
+
 def handle_get(self: Any, send_body: bool = True) -> None:
     parsed = urllib.parse.urlsplit(self.path)
     path = parsed.path
@@ -86,6 +111,8 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         return
 
     if path == "/api/esp32/hud":
+        if not auth.require_internal_admin(self, send_body=send_body):
+            return
         with STATE_LOCK:
             state = db.get_state(matter_id)
         status = rsi.get_rsi_summary()
@@ -112,10 +139,18 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         return
 
     if path == "/api/events":
+        if matter_id is not None:
+            existing = db.get_matter(matter_id)
+            if existing is not None and not auth.authorize_matter(self, existing, send_body=send_body):
+                return
         lim = int(qs.get("limit", ["200"])[0] or "200")
         fmt = (qs.get("format", ["json"])[0] or "json").lower()
         with STATE_LOCK:
-            events = db.list_events(matter_id=matter_id, limit=lim)
+            events = db.list_events(
+                matter_id=matter_id,
+                limit=lim,
+                tenant_id=auth.scoped_tenant_id(self),
+            )
         if fmt == "jsonl":
             raw = "\n".join(json.dumps(e) for e in events).encode("utf-8") + (b"\n" if events else b"")
             self.send_response(200)
@@ -136,17 +171,33 @@ def handle_get(self: Any, send_body: bool = True) -> None:
             vals = qs.get(name)
             return vals[0] if vals else None
 
+        principal = auth.get_handler_principal(self)
+        req_entity = _qs_first("entity")
+        if (
+            principal is not None
+            and not principal.is_internal_admin()
+            and req_entity
+            and req_entity.strip().lower() != "all"
+            and not auth.authorize_avenue(self, req_entity, send_body=send_body)
+        ):
+            return
+        allowed_ents: Optional[List[str]] = None
+        if principal is not None and not principal.is_internal_admin():
+            allowed_ents = list(principal.allowed_entity_names(db.ALLOWED_ENTITIES))
+
         try:
             with STATE_LOCK:
                 result = db.query_matters(
                     q=_qs_first("q"),
-                    entity=_qs_first("entity"),
+                    entity=req_entity,
                     stage=_qs_first("stage"),
                     isolated=_qs_first("isolated"),
                     archived=_qs_first("archived"),
                     sort=_qs_first("sort"),
                     limit=_qs_first("limit"),
                     offset=_qs_first("offset"),
+                    tenant_id=auth.scoped_tenant_id(self),
+                    allowed_entities=allowed_ents,
                 )
         except ValueError as exc:
             self._send_json(
@@ -159,20 +210,24 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         return
 
     if path == "/api/state":
-        with STATE_LOCK:
-            state = db.get_state(matter_id)
+        state = _load_authorized_state(self, matter_id, send_body=send_body)
+        if state is None:
+            return
         self._send_json(200, state, send_body=send_body)
         return
 
     if path == "/api/rsi/status":
+        if not auth.require_internal_admin(self, send_body=send_body):
+            return
         with STATE_LOCK:
             status = rsi.get_rsi_status()
         self._send_json(200, status, send_body=send_body)
         return
 
     if path == "/api/stage02/files":
-        with STATE_LOCK:
-            state = db.get_state(matter_id)
+        state = _load_authorized_state(self, matter_id, send_body=send_body)
+        if state is None:
+            return
         try:
             mid = validate_matter_id(state["matter_id"])
         except ValueError:
@@ -190,8 +245,9 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         return
 
     if path == "/api/stage02/file":
-        with STATE_LOCK:
-            state = db.get_state(matter_id)
+        state = _load_authorized_state(self, matter_id, send_body=send_body)
+        if state is None:
+            return
         try:
             mid = validate_matter_id(state["matter_id"])
         except ValueError:
@@ -269,8 +325,9 @@ def handle_get(self: Any, send_body: bool = True) -> None:
 
     if path == "/api/stage05/bundle":
         import zipfile
-        with STATE_LOCK:
-            state = db.get_state(matter_id)
+        state = _load_authorized_state(self, matter_id, send_body=send_body)
+        if state is None:
+            return
         try:
             mid = validate_matter_id(state["matter_id"])
         except ValueError:
