@@ -133,31 +133,111 @@ def test_ollama_generate_circuit_breaker_trips_on_tags_timeout(
     ollama_helpers.reset_ollama_circuit_breaker()
 
 
-def test_cf_tunnel_auth_guard_protects_api_routes(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("REQUIRE_CF_ACCESS_JWT", "true")
-    monkeypatch.delenv("FLIGHTDECK_API_TOKEN", raising=False)
-    monkeypatch.delenv("CF_ACCESS_TEAM_DOMAIN", raising=False)
-    monkeypatch.delenv("CF_ACCESS_AUD", raising=False)
-    monkeypatch.delenv("CF_ACCESS_JWKS_URL", raising=False)
-    flightdeck_app.reset_cf_jwks_cache()
+def test_api_token_auth_guard_is_fail_closed_and_ignores_cf_headers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import importlib.util
+    import subprocess
 
-    assert flightdeck_app.check_request_auth({"Cf-Ray": "abc"}, "/api/health")[0] is True
-    ok, code, err = flightdeck_app.check_request_auth({"Cf-Ray": "abc"}, "/api/events")
-    assert (ok, code, err["error"]) == (False, 403, "CF_ACCESS_REQUIRED")
-    ok2, code2, _ = flightdeck_app.check_request_auth({"Cf-Ray": "abc"}, "/api/stage04/commit")
-    assert (ok2, code2) == (False, 403)
-    # Unverified/forged JWT header must be rejected
-    ok_fake, code_fake, err_fake = flightdeck_app.check_request_auth(
-        {"Cf-Ray": "abc", "Cf-Access-Jwt-Assertion": "eyJhbGciOiJSUzI1NiJ9.test.sig"},
-        "/api/events",
-    )
-    assert (ok_fake, code_fake, err_fake["error"]) == (False, 403, "CF_ACCESS_INVALID_JWT")
-    # Omitting Cf-Ray must NOT bypass auth when REQUIRE_CF_ACCESS_JWT=true
-    ok_no_ray, code_no_ray, err_no_ray = flightdeck_app.check_request_auth({}, "/api/events")
-    assert (ok_no_ray, code_no_ray, err_no_ray["error"]) == (False, 403, "CF_ACCESS_REQUIRED")
-    # Explicit local/test opt-out allows unauthenticated local requests
+    spec = importlib.util.spec_from_file_location("flightdeck_mcp_server", REPO_ROOT / "mcp" / "server.py")
+    assert spec is not None and spec.loader is not None
+    mcp_server = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mcp_server)
+
+    # Case 1: FLIGHTDECK_API_TOKEN configured -> only matching token succeeds
+    monkeypatch.setenv("FLIGHTDECK_API_TOKEN", "marker-api-token-value")
     monkeypatch.setenv("REQUIRE_CF_ACCESS_JWT", "false")
-    assert flightdeck_app.check_request_auth({}, "/api/events")[0] is True
+
+    # /api/health remains unauthenticated for Docker healthchecks
+    assert flightdeck_app.check_request_auth({}, "/api/health") == (True, 200, {})
+    assert flightdeck_app.check_request_auth({}, "/api/health?probe=1") == (True, 200, {})
+
+    # Missing credentials -> 401 UNAUTHORIZED
+    ok, code, err = flightdeck_app.check_request_auth({}, "/api/matters")
+    assert (ok, code, err["error"]) == (False, 401, "UNAUTHORIZED")
+
+    # Forged Cloudflare Access headers must NEVER bypass token auth
+    ok_jwt, code_jwt, err_jwt = flightdeck_app.check_request_auth(
+        {"Cf-Ray": "marker-value", "Cf-Access-Jwt-Assertion": "marker-value"},
+        "/api/matters",
+    )
+    assert (ok_jwt, code_jwt, err_jwt["error"]) == (False, 401, "UNAUTHORIZED")
+
+    ok_email, code_email, err_email = flightdeck_app.check_request_auth(
+        {"Cf-Ray": "marker-value", "Cf-Access-Authenticated-User-Email": "marker-value"},
+        "/api/matters",
+    )
+    assert (ok_email, code_email, err_email["error"]) == (False, 401, "UNAUTHORIZED")
+
+    ok_ip, code_ip, err_ip = flightdeck_app.check_request_auth(
+        {"Cf-Connecting-Ip": "1.2.3.4", "Cf-Access-Jwt-Assertion": "eyJhbGciOiJSUzI1NiJ9.test.sig"},
+        "/api/stage04/commit",
+    )
+    assert (ok_ip, code_ip, err_ip["error"]) == (False, 401, "UNAUTHORIZED")
+
+    # Wrong token -> 401 UNAUTHORIZED
+    ok_wrong, code_wrong, err_wrong = flightdeck_app.check_request_auth(
+        {"X-FlightDeck-Token": "wrong-token"}, "/api/matters"
+    )
+    assert (ok_wrong, code_wrong, err_wrong["error"]) == (False, 401, "UNAUTHORIZED")
+
+    # Valid X-FlightDeck-Token and Authorization: Bearer succeed
+    assert flightdeck_app.check_request_auth(
+        {"X-FlightDeck-Token": "marker-api-token-value"}, "/api/matters"
+    ) == (True, 200, {})
+    assert flightdeck_app.check_request_auth(
+        {"Authorization": "Bearer marker-api-token-value"}, "/api/matters"
+    ) == (True, 200, {})
+
+    # Case 2: FLIGHTDECK_API_TOKEN unset or blank -> fail closed with 401 UNAUTHORIZED
+    for blank_val in (None, "", "   "):
+        if blank_val is None:
+            monkeypatch.delenv("FLIGHTDECK_API_TOKEN", raising=False)
+        else:
+            monkeypatch.setenv("FLIGHTDECK_API_TOKEN", blank_val)
+        assert flightdeck_app.check_request_auth({}, "/api/health") == (True, 200, {})
+        ok_unset, code_unset, err_unset = flightdeck_app.check_request_auth({}, "/api/matters")
+        assert (ok_unset, code_unset, err_unset["error"]) == (False, 401, "UNAUTHORIZED")
+        ok_cf_unset, code_cf_unset, err_cf_unset = flightdeck_app.check_request_auth(
+            {"Cf-Ray": "marker-value", "Cf-Access-Jwt-Assertion": "marker-value"},
+            "/api/events",
+        )
+        assert (ok_cf_unset, code_cf_unset, err_cf_unset["error"]) == (False, 401, "UNAUTHORIZED")
+
+    # scripts/entrypoint.sh fails fast when FLIGHTDECK_API_TOKEN is blank
+    env_missing_tok = {"PATH": "/usr/bin:/bin", "QDRANT_API_KEY": "test-qdrant-key"}
+    res = subprocess.run(
+        ["/bin/sh", str(REPO_ROOT / "scripts" / "entrypoint.sh")],
+        env=env_missing_tok,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode != 0
+    assert "FLIGHTDECK_API_TOKEN is blank" in res.stderr
+
+    # mcp/server.py attaches X-FlightDeck-Token when FLIGHTDECK_API_TOKEN is configured
+    captured_headers: dict[str, str] = {}
+
+    class _FakeResp:
+        def __enter__(self) -> "_FakeResp":
+            return self
+
+        def __exit__(self, *args: Any) -> None:
+            return None
+
+        def read(self) -> bytes:
+            return b'{"matters": []}'
+
+    def _fake_urlopen(req: urllib.request.Request, timeout: int = 15) -> _FakeResp:
+        captured_headers.update(dict(req.header_items()))
+        return _FakeResp()
+
+    monkeypatch.setenv("FLIGHTDECK_API_TOKEN", "mcp-secret-token")
+    monkeypatch.setattr(urllib.request, "urlopen", _fake_urlopen)
+    out = mcp_server._http("GET", "/api/matters")
+    assert out == {"matters": []}
+    assert captured_headers.get("X-flightdeck-token") == "mcp-secret-token"
 
 
 def test_rsi_audit_only_does_not_mutate_and_splits_counters(

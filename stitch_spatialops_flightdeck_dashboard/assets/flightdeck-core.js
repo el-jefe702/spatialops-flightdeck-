@@ -3,6 +3,76 @@
 
 
 const STORAGE_KEY = 'spatialops_flightdeck_state_v1';
+const API_TOKEN_STORAGE_KEY = 'flightdeck_api_token';
+
+function getFlightDeckApiToken() {
+  try {
+    if (typeof window !== 'undefined') {
+      if (window.FLIGHTDECK_API_TOKEN && String(window.FLIGHTDECK_API_TOKEN).trim()) {
+        return String(window.FLIGHTDECK_API_TOKEN).trim();
+      }
+      const sessTok = window.sessionStorage && window.sessionStorage.getItem(API_TOKEN_STORAGE_KEY);
+      if (sessTok && sessTok.trim()) return sessTok.trim();
+      const localTok = window.localStorage && window.localStorage.getItem(API_TOKEN_STORAGE_KEY);
+      if (localTok && localTok.trim()) return localTok.trim();
+    }
+  } catch (err) {
+    console.warn('[flightdeck] unable to read API token from storage', err);
+  }
+  return '';
+}
+
+function setFlightDeckApiToken(token, persistLocal) {
+  const clean = String(token || '').trim();
+  try {
+    if (typeof window !== 'undefined') {
+      if (window.sessionStorage) {
+        if (clean) window.sessionStorage.setItem(API_TOKEN_STORAGE_KEY, clean);
+        else window.sessionStorage.removeItem(API_TOKEN_STORAGE_KEY);
+      }
+      if (persistLocal && window.localStorage) {
+        if (clean) window.localStorage.setItem(API_TOKEN_STORAGE_KEY, clean);
+        else window.localStorage.removeItem(API_TOKEN_STORAGE_KEY);
+      }
+    }
+  } catch (err) {
+    console.warn('[flightdeck] unable to persist API token', err);
+  }
+  return clean;
+}
+
+(function installApiTokenFetchWrapper() {
+  if (typeof window === 'undefined' || typeof window.fetch !== 'function' || window.__fdAuthFetchInstalled) {
+    return;
+  }
+  const origFetch = window.fetch.bind(window);
+  window.__fdAuthFetchInstalled = true;
+  window.fetch = function (input, init) {
+    const rawUrl = typeof input === 'string' ? input : (input && input.url) || '';
+    let isSameOriginApi = false;
+    try {
+      const origin = (window.location && window.location.origin) || 'http://127.0.0.1';
+      const parsed = new URL(rawUrl, origin);
+      isSameOriginApi = parsed.origin === origin && parsed.pathname.startsWith('/api/');
+    } catch (err) {
+      console.warn('[flightdeck] URL parse skipped for fetch auth wrapper', err);
+    }
+    if (!isSameOriginApi) {
+      return origFetch(input, init);
+    }
+    const token = getFlightDeckApiToken();
+    if (!token) {
+      return origFetch(input, init);
+    }
+    const nextInit = Object.assign({}, init || {});
+    const hdrs = new Headers(nextInit.headers || (typeof input !== 'string' && input && input.headers) || undefined);
+    if (!hdrs.has('X-FlightDeck-Token') && !hdrs.has('Authorization')) {
+      hdrs.set('X-FlightDeck-Token', token);
+    }
+    nextInit.headers = hdrs;
+    return origFetch(input, nextInit);
+  };
+})();
 
 const STAGE_ROUTES = {
   'landing': '/',

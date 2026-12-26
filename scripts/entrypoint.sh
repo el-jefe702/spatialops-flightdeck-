@@ -11,6 +11,11 @@ if [ -z "${QDRANT_API_KEY:-}" ]; then
   exit 1
 fi
 
+if [ -z "$(printf '%s' "${FLIGHTDECK_API_TOKEN:-}" | tr -d '[:space:]')" ]; then
+  echo "[flightdeck-entrypoint] FATAL: FLIGHTDECK_API_TOKEN is blank -- refusing to start." >&2
+  exit 1
+fi
+
 mkdir -p "${FLIGHTDECK_DATA_DIR}"
 
 # Start live Telemetry & RSI HTTP API on 127.0.0.1:8081

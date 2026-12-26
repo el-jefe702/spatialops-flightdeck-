@@ -375,7 +375,22 @@
         });
       }
 
-      fetch('/api/matters')
+      function getApiHeaders(base) {
+        const headers = Object.assign({}, base || {});
+        try {
+          const tok = (window.FLIGHTDECK_API_TOKEN && String(window.FLIGHTDECK_API_TOKEN).trim()) ||
+            (window.sessionStorage && window.sessionStorage.getItem('flightdeck_api_token')) ||
+            (window.localStorage && window.localStorage.getItem('flightdeck_api_token')) || '';
+          if (tok.trim()) {
+            headers['X-FlightDeck-Token'] = tok.trim();
+          }
+        } catch (err) {
+          console.warn('[flightdeck] unable to read API token', err);
+        }
+        return headers;
+      }
+
+      fetch('/api/matters', { headers: getApiHeaders() })
         .then(function (r) { return r.ok ? r.json() : null; })
         .then(function (data) {
           const matters = (data && data.matters) || [];
@@ -451,7 +466,7 @@
 
         fetch('/api/matters', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: getApiHeaders({ 'Content-Type': 'application/json' }),
           body: JSON.stringify({
             entity: entity,
             isolated: isolated,

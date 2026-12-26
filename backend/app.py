@@ -2,22 +2,17 @@
 """
 SpatialOps Flight Deck -- Live Telemetry, Multi-Matter SQLite WAL & RSI Control API
 Listens on 127.0.0.1:8081 inside the FlightDeck container (reverse-proxied by Nginx at /api/*).
-Enforces defense-in-depth Cloudflare Access JWT assertion check on tunnel requests.
+Enforces fail-closed API token authentication (FLIGHTDECK_API_TOKEN) on all non-health /api/* routes.
 """
 from __future__ import annotations
 
-import base64
-import hashlib
 import hmac
 import json
 import os
 import sys
-import threading
-import time
 import urllib.parse
-import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Tuple
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 PROJECT_DIR = os.environ.get("FLIGHTDECK_ROOT", os.path.dirname(SCRIPT_DIR))
@@ -32,17 +27,6 @@ import routes_stage02  # noqa: E402
 import routes_stage02c_04  # noqa: E402
 
 STATE_LOCK = db.STATE_LOCK
-_JWKS_LOCK = threading.Lock()
-_JWKS_CACHE: Dict[str, Any] = {"url": "", "expires_at": 0.0, "keys": []}
-_SHA256_DIGEST_INFO = bytes.fromhex("3031300d060960864801650304020105000420")
-
-
-def reset_cf_jwks_cache() -> None:
-    """Clear the cached Cloudflare Access JWKS (used by unit tests)."""
-    with _JWKS_LOCK:
-        _JWKS_CACHE["url"] = ""
-        _JWKS_CACHE["expires_at"] = 0.0
-        _JWKS_CACHE["keys"] = []
 
 
 def _get_header(headers: Any, name: str) -> str:
@@ -60,182 +44,13 @@ def _get_header(headers: Any, name: str) -> str:
     return ""
 
 
-def _b64url_decode(segment: str) -> bytes:
-    pad = "=" * (-len(segment) % 4)
-    return base64.urlsafe_b64decode((segment + pad).encode("ascii"))
-
-
-def _normalize_cf_team_domain(raw: str) -> str:
-    dom = str(raw or "").strip()
-    if dom.startswith("https://"):
-        dom = dom[len("https://"):]
-    elif dom.startswith("http://"):
-        dom = dom[len("http://"):]
-    return dom.rstrip("/")
-
-
-def _fetch_cf_jwks(jwks_url: str, force_refresh: bool = False) -> List[Dict[str, Any]]:
-    now = time.time()
-    ttl = float(os.environ.get("CF_ACCESS_JWKS_TTL", "300"))
-    with _JWKS_LOCK:
-        if (
-            not force_refresh
-            and _JWKS_CACHE["url"] == jwks_url
-            and now < _JWKS_CACHE["expires_at"]
-            and _JWKS_CACHE["keys"]
-        ):
-            return list(_JWKS_CACHE["keys"])
-
-    req = urllib.request.Request(
-        jwks_url,
-        headers={"Accept": "application/json", "User-Agent": "SpatialOpsFlightDeck/1.2"},
-        method="GET",
-    )
-    timeout = float(os.environ.get("CF_ACCESS_JWKS_TIMEOUT", "5.0"))
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
-    keys = data.get("keys") if isinstance(data, dict) else None
-    if not isinstance(keys, list):
-        raise ValueError("Invalid JWKS payload from Cloudflare Access")
-    with _JWKS_LOCK:
-        _JWKS_CACHE["url"] = jwks_url
-        _JWKS_CACHE["expires_at"] = time.time() + max(10.0, ttl)
-        _JWKS_CACHE["keys"] = keys
-    return list(keys)
-
-
-def _verify_rs256_jwk(signing_input: bytes, signature: bytes, jwk: Dict[str, Any]) -> bool:
-    """Verify an RS256 (RSASSA-PKCS1-v1_5 + SHA-256) signature using a JWK in pure stdlib."""
-    if jwk.get("kty") != "RSA" or not jwk.get("n") or not jwk.get("e"):
-        return False
-    try:
-        n_bytes = _b64url_decode(str(jwk["n"]))
-        e_bytes = _b64url_decode(str(jwk["e"]))
-    except Exception:
-        return False
-    n = int.from_bytes(n_bytes, "big")
-    e = int.from_bytes(e_bytes, "big")
-    if n <= 0 or e < 3 or (e % 2) == 0:
-        return False
-    k = (n.bit_length() + 7) // 8
-    if len(signature) != k:
-        return False
-    digest = hashlib.sha256(signing_input).digest()
-    t = _SHA256_DIGEST_INFO + digest
-    # RFC 8017 Section 9.2 requires at least 8 octets of 0xFF padding
-    ps_len = k - len(t) - 3
-    if ps_len < 8:
-        return False
-    s = int.from_bytes(signature, "big")
-    if s >= n:
-        return False
-    em = pow(s, e, n).to_bytes(k, "big")
-    expected = b"\x00\x01" + (b"\xff" * ps_len) + b"\x00" + t
-    return hmac.compare_digest(em, expected)
-
-
-def verify_cf_access_jwt(token: str, now: Optional[float] = None) -> Tuple[bool, str]:
-    """Cryptographically verify a Cloudflare Access JWT (RS256, exp/nbf, aud, iss).
-
-    Requires CF_ACCESS_AUD and either CF_ACCESS_TEAM_DOMAIN or CF_ACCESS_JWKS_URL.
-    """
-    raw_tok = str(token or "").strip()
-    parts = raw_tok.split(".")
-    if len(parts) != 3 or not all(parts):
-        return False, "Malformed Cloudflare Access JWT."
-
-    team_domain = _normalize_cf_team_domain(os.environ.get("CF_ACCESS_TEAM_DOMAIN", ""))
-    jwks_url = os.environ.get("CF_ACCESS_JWKS_URL", "").strip()
-    if not jwks_url and team_domain:
-        jwks_url = f"https://{team_domain}/cdn-cgi/access/certs"
-    expected_auds = [
-        a.strip() for a in os.environ.get("CF_ACCESS_AUD", "").split(",") if a.strip()
-    ]
-    if not jwks_url or not expected_auds:
-        return (
-            False,
-            "Cloudflare Access JWT verification is not configured (set CF_ACCESS_TEAM_DOMAIN and CF_ACCESS_AUD).",
-        )
-
-    try:
-        header = json.loads(_b64url_decode(parts[0]).decode("utf-8"))
-        payload = json.loads(_b64url_decode(parts[1]).decode("utf-8"))
-        sig_bytes = _b64url_decode(parts[2])
-    except Exception:
-        return False, "Failed to decode Cloudflare Access JWT."
-
-    if not isinstance(header, dict) or not isinstance(payload, dict):
-        return False, "Invalid Cloudflare Access JWT structure."
-    if header.get("alg") != "RS256":
-        return False, "Unsupported Cloudflare Access JWT algorithm."
-
-    ts = time.time() if now is None else float(now)
-    leeway = float(os.environ.get("CF_ACCESS_JWT_LEEWAY", "30"))
-
-    exp = payload.get("exp")
-    if not isinstance(exp, (int, float)) or isinstance(exp, bool):
-        return False, "Cloudflare Access JWT missing exp claim."
-    if ts > float(exp) + leeway:
-        return False, "Cloudflare Access JWT has expired."
-
-    nbf = payload.get("nbf")
-    if nbf is not None:
-        if not isinstance(nbf, (int, float)) or isinstance(nbf, bool):
-            return False, "Cloudflare Access JWT has invalid nbf claim."
-        if ts + leeway < float(nbf):
-            return False, "Cloudflare Access JWT is not yet valid."
-
-    aud_claim = payload.get("aud")
-    if isinstance(aud_claim, str):
-        aud_list = [aud_claim]
-    elif isinstance(aud_claim, list):
-        aud_list = [str(a) for a in aud_claim]
-    else:
-        aud_list = []
-    if not any(a in expected_auds for a in aud_list):
-        return False, "Cloudflare Access JWT audience mismatch."
-
-    if team_domain:
-        expected_iss = f"https://{team_domain}"
-        iss_claim = str(payload.get("iss") or "").rstrip("/")
-        if iss_claim != expected_iss:
-            return False, "Cloudflare Access JWT issuer mismatch."
-
-    kid = header.get("kid")
-    try:
-        keys = _fetch_cf_jwks(jwks_url, force_refresh=False)
-    except Exception as exc:
-        return False, f"Unable to fetch Cloudflare Access JWKS: {exc}"
-
-    candidates = [k for k in keys if isinstance(k, dict) and (not kid or k.get("kid") == kid)]
-    if not candidates and kid:
-        try:
-            keys = _fetch_cf_jwks(jwks_url, force_refresh=True)
-            candidates = [k for k in keys if isinstance(k, dict) and k.get("kid") == kid]
-        except Exception as exc:
-            return False, f"Unable to refresh Cloudflare Access JWKS: {exc}"
-
-    signing_input = f"{parts[0]}.{parts[1]}".encode("ascii")
-    for jwk in candidates:
-        if _verify_rs256_jwk(signing_input, sig_bytes, jwk):
-            return True, ""
-    return False, "Cloudflare Access JWT signature verification failed."
-
-
 def check_request_auth(headers: Any, path: str) -> Tuple[bool, int, Dict[str, str]]:
-    """Fail-closed authentication guard for /api/* routes.
+    """Fail-closed API token authentication guard for /api/* routes.
 
-    Authentication succeeds when any of the following holds:
-      1. Path is /api/health (unauthenticated liveness check).
-      2. FLIGHTDECK_API_TOKEN is configured and matches X-FlightDeck-Token or
-         Authorization: Bearer <token> (timing-safe comparison).
-      3. Cf-Access-Jwt-Assertion header contains a cryptographically verified
-         Cloudflare Access RS256 JWT matching CF_ACCESS_TEAM_DOMAIN and CF_ACCESS_AUD.
-      4. Explicit local/test opt-out: REQUIRE_CF_ACCESS_JWT is false/0/no AND
-         FLIGHTDECK_API_TOKEN is unset (and no invalid JWT header was supplied).
-
-    Never relies on header-presence-only checks or spoofable Cf-Ray /
-    Cf-Connecting-Ip / Cf-Access-Authenticated-User-Email headers.
+    Allows unauthenticated access only to /api/health (for Docker healthchecks).
+    All other routes require FLIGHTDECK_API_TOKEN to be configured and matched
+    via X-FlightDeck-Token or Authorization: Bearer <token> using constant-time
+    comparison. All Cloudflare headers (Cf-*) are ignored.
     """
     clean_path = (path or "").split("?", 1)[0]
     if clean_path == "/api/health":
@@ -245,53 +60,20 @@ def check_request_auth(headers: Any, path: str) -> Tuple[bool, int, Dict[str, st
     if expected_tok:
         req_tok = _get_header(headers, "X-FlightDeck-Token")
         auth_hdr = _get_header(headers, "Authorization")
-        bearer_tok = auth_hdr[7:].strip() if auth_hdr.startswith("Bearer ") else ""
+        bearer_tok = auth_hdr[7:].strip() if auth_hdr[:7].lower() == "bearer " else ""
         if (req_tok and hmac.compare_digest(req_tok, expected_tok)) or (
             bearer_tok and hmac.compare_digest(bearer_tok, expected_tok)
         ):
             return True, 200, {}
 
-    cf_jwt = _get_header(headers, "Cf-Access-Jwt-Assertion")
-    if cf_jwt:
-        valid, reason = verify_cf_access_jwt(cf_jwt)
-        if valid:
-            return True, 200, {}
-        return (
-            False,
-            403,
-            {
-                "error": "CF_ACCESS_INVALID_JWT",
-                "message": reason,
-            },
-        )
-
-    if expected_tok:
-        return (
-            False,
-            401,
-            {
-                "error": "UNAUTHORIZED",
-                "message": "Valid X-FlightDeck-Token, Bearer token, or Cloudflare Access JWT required.",
-            },
-        )
-
-    require_cf = os.environ.get("REQUIRE_CF_ACCESS_JWT", "true").strip().lower() not in {
-        "0",
-        "false",
-        "no",
-    }
-    if require_cf:
-        return (
-            False,
-            403,
-            {
-                "error": "CF_ACCESS_REQUIRED",
-                "message": "Verified Cloudflare Access JWT or FLIGHTDECK_API_TOKEN required for /api/* requests.",
-            },
-        )
-
-    # Explicit local/test opt-out (REQUIRE_CF_ACCESS_JWT=false and no FLIGHTDECK_API_TOKEN)
-    return True, 200, {}
+    return (
+        False,
+        401,
+        {
+            "error": "UNAUTHORIZED",
+            "message": "Valid X-FlightDeck-Token or Authorization: Bearer token required.",
+        },
+    )
 
 
 class FlightDeckAPIHandler(BaseHTTPRequestHandler):

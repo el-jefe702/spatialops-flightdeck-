@@ -39,7 +39,7 @@ Single source of truth in `backend/brands/*.json` wired through `backend/brandin
 - **No fake vectors:** `push_qdrant_768d` never writes placeholder `[0.01]*768` or `hashed` vectors into `drive_knowledge_768d`.
 - **Fail-fast Qdrant key:** `docker-compose.yml` uses `${QDRANT_API_KEY:?...}`, `entrypoint.sh` exits if blank, and `_qdrant_put` rejects blank keys.
 - **Ollama stability:** Strict timeouts (`OLLAMA_EMBED_TIMEOUT=3.5`, `OLLAMA_MAX_TIMEOUT=8.0`), cached `/api/tags` (60s), and 15s cooldown circuit breakers prevent stalls under n8n load.
-- **Tunnel Zero Trust defense-in-depth:** `backend/app.py` rejects Cloudflare Tunnel requests (`Cf-Ray` / `Cf-Connecting-Ip`) to `/api/*` (except `/api/health`) unless `Cf-Access-Jwt-Assertion` or `FLIGHTDECK_API_TOKEN` is present.
+- **Fail-closed API token authentication:** `docker-compose.yml` requires `${FLIGHTDECK_API_TOKEN:?...}`, `entrypoint.sh` exits if blank, and `backend/app.py` enforces constant-time (`hmac.compare_digest`) validation of `X-FlightDeck-Token` or `Authorization: Bearer <token>` on all `/api/*` routes (except `/api/health`), ignoring all `Cf-*` headers.
 - Staged bundles live in `<FLIGHTDECK_DATA_DIR>/qdrant_stage/<slug>/two_tier_bundle.json` and are purged on successful push (unless `shared_gemini_pending.json` is waiting for Gemini embeddings).
 
 ## Logging, RSI & Quality Gates

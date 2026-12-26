@@ -5,6 +5,7 @@ Implements JSON-RPC 2.0 over stdin/stdout (MCP protocolVersion 2024-11-05).
 
 Environment variables:
   FLIGHTDECK_URL            Base URL (default: http://127.0.0.1:8726)
+  FLIGHTDECK_API_TOKEN      Required FlightDeck API token (sent via X-FlightDeck-Token)
   CF_ACCESS_CLIENT_ID       Optional Cloudflare Access Service Token Client ID (for https://fd.defiantfungi.com)
   CF_ACCESS_CLIENT_SECRET   Optional Cloudflare Access Service Token Client Secret
 """
@@ -19,6 +20,7 @@ import urllib.request
 from typing import Any, Dict, List, Optional
 
 BASE_URL = os.environ.get("FLIGHTDECK_URL", "http://127.0.0.1:8726").rstrip("/")
+API_TOKEN = os.environ.get("FLIGHTDECK_API_TOKEN", "").strip()
 CF_ID = os.environ.get("CF_ACCESS_CLIENT_ID", "").strip()
 CF_SECRET = os.environ.get("CF_ACCESS_CLIENT_SECRET", "").strip()
 
@@ -122,6 +124,9 @@ def _http(method: str, path: str, body: Optional[Dict[str, Any]] = None, extra_h
         "Content-Type": "application/json",
         "User-Agent": "SpatialOpsFlightDeck-MCP/1.0",
     }
+    api_token = os.environ.get("FLIGHTDECK_API_TOKEN", API_TOKEN).strip()
+    if api_token:
+        headers["X-FlightDeck-Token"] = api_token
     if CF_ID and CF_SECRET:
         headers["CF-Access-Client-Id"] = CF_ID
         headers["CF-Access-Client-Secret"] = CF_SECRET
