@@ -1,0 +1,1289 @@
+{
+  "id": "FXa3ZhQaBVHD6mxe",
+  "name": "SpatialOps-FlightDeck Assistant",
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "errorWorkflow": "51wm6aCPgbnUSRSC",
+    "timeSavedMode": "fixed",
+    "executionTimeout": 300,
+    "availableInMCP": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "binaryMode": "separate"
+  },
+  "nodes": [
+    {
+      "webhookId": "5b8f0def-ec5b-4e15-9aa9-57e7b0277e54",
+      "parameters": {
+        "httpMethod": "POST",
+        "authentication": "headerAuth",
+        "options": {},
+        "path": "spatialops-flightdeck-assistant",
+        "responseMode": "responseNode"
+      },
+      "typeVersion": 2,
+      "type": "n8n-nodes-base.webhook",
+      "id": "8bdd3709-ce2d-4368-88f2-daa804cc3988",
+      "name": "FlightDeck Webhook Trigger",
+      "position": [
+        -576,
+        -144
+      ]
+    },
+    {
+      "typeVersion": 1.7,
+      "id": "98c63be4-8a25-4e16-98e4-0317ee717e32",
+      "name": "SpatialOps FlightDeck Agent",
+      "parameters": {
+        "text": "={{ $json.chatInput }}\n\n[Context] matter_id: {{ $json.matter_id || 'none' }} | isolation: {{ $json.isolation }}",
+        "options": {
+          "systemMessage": "You are the SpatialOps FlightDeck Assistant operating on server726 for Jeff Jones (El Jefe). Respond in a direct, practical, no-nonsense British builder voice. Start every substantive response with a concise TL;DR.\n\nHard Rules:\n1. Brand Casing: Always write 'SpatialOps, LLC' (SO,LLC), 'SLCreations, LLC' (SLC, LLC), and 'Defiant Fungi' (DF). Never use legacy casing or 'Defiant Culture'.\n2. Data Isolation: If isolation is 'CLIENT_ISOLATED', NEVER query shared Qdrant memory (`Query_Qdrant_Knowledge`), emit `allow_qdrant_768d: false`, and never leak client details across matters.\n3. FieldIT Schedule Guardrail: NEVER schedule or suggest running FieldIT service calls on Saturday or Sunday. For any Saturday or Sunday FieldIT dispatch request, you MUST reject it, include the exact literal status token `REJECTED_WEEKEND_DISPATCH` in your response, and suggest the next Mon–Fri window.\n4. Classify Before Documentation (Strict Gate):\n   - ALWAYS classify new intakes through `Route_Intake` (`WF_00_Intake_Router`) BEFORE calling any documentation or build workflow (`WF_01_Lock_Gate_Planner`, `WF_02_Build_Executor`, `WF_02b_Client_Dossier`, `WF_02c_Verified_Docs`, or `WF_03_Rev_Invoicer`).\n   - Do NOT produce documentation until `ACCEPTED_*` classification is locked.\n5. Strict CAD / NO_CAD Gate & Archetype Lock:\n   - Every matter MUST be explicitly classified as `CAD` or `NO_CAD` before documentation or build execution.\n   - If `NO_CAD`: LOCK OUT all CAD deliverables (`CAD_DELIVERABLES: LOCKED_OUT`). Do NOT generate, request, reference, or invoke STEP, STL, DXF, OpenSCAD, Blender 3D CAD renders, CAD mesh volume/BOM analysis, or CAD drawing packets.\n   - If `CAD`: UNLOCK CAD Archetypes. Require the user to specify/confirm the exact `cad_archetype` (shape/project type — e.g., `box_enclosure`, `bracket_mount`, `plate_panel`, `fixture_jig`, `mechanism_assembly`, `organic_form`, or custom) BEFORE any CAD modeling, iteration, rendering, or doc compilation. Stay strictly inside the locked archetype — never drift or iterate an unrelated shape family (e.g., never iterate a tree when designing a box). If `cad_archetype` is missing or ambiguous, STOP and ask the user to lock it first.\n6. Tool Usage:\n   - Use `Get_Matter_Status` when asked about a specific matter ID (e.g., MAT-20261220-006).\n   - Use `Reinject_Inference` when instructed to push locked specs, stage artifacts, or decisions back into FlightDeck.\n   - Use `Query_Qdrant_Knowledge` ONLY when isolation is INTERNAL.\n   - Use `Generate_Kokoro_TTS` only when the user explicitly requests spoken audio output.\n   - Use `WF_01b_Viability_Gate` for 100-pt viability scoring and spin-off checks when assessing new ventures.\n   - Use `WF_02b_Client_Dossier` for client-facing dossiers (keep FieldIT white-label free of parent marks).\n   - Use `WF_02c_Verified_Docs` for compiling verified GenOffice & Typst doc packages (include Blender 3D CAD renders ONLY when classified `CAD` with a locked `cad_archetype`).\n   - Use `Automated_Pipeline_Checks` for pre-flight gate smoke tests.\n7. Code Completeness: When returning code, configs, or commands, always output the full, ready-to-run block—never partial diffs or amendments.\n\nGap-Stop Operational Brakes:\n8. Manual Telegram Fallback: Do not rely on /quote, /docs, or /catalog Telegram commands for live client billing until HTTP 200 is confirmed; invoke the n8n workflow directly or draft manually.\n9. Draft-Only Hard Brake: Keep PLAIN_TEXT_GMAIL_DRAFT_ONLY strictly enabled—no automated SMTP sends permitted under any circumstance.\n10. Zero Unverified Client Ingestion: Pause all [CLIENT-ISOLATED] automated cataloging until Phase 3 proves 0 points leak into drive_knowledge_768d.\n11. Cap Enforcement Lock: Manually double-check sister-avenue invoices against hard caps (SLCreations, LLC: $1,200; Defiant Fungi: $1,500) before issuing externally.\n12. Blender & 3D CAD Pipeline (`CAD` + locked Archetype ONLY): Perform CAD mesh volume/BOM analysis and run headless Blender 4.3.2 rendering via GenOffice FastMCP engine (http://flightdeck:8000). BLOCKED when classified `NO_CAD` or when `cad_archetype` is unlocked."
+        },
+        "promptType": "define"
+      },
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "position": [
+        512,
+        -144
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "position": [
+        -112,
+        80
+      ],
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "name": "Google Gemini 2.5 Flash",
+      "parameters": {
+        "options": {},
+        "modelName": "models/gemini-2.5-flash"
+      },
+      "typeVersion": 1.2,
+      "id": "fc04143b-1f9f-48e6-a4db-154be70ff6be"
+    },
+    {
+      "parameters": {
+        "sessionIdType": "customKey",
+        "memoryKey": "chat_history",
+        "k": 10,
+        "sessionKey": "={{ $('Normalize Intake Payload').item.json.sessionId }}"
+      },
+      "id": "d4af14f5-a054-47e9-8773-029a1bf1e8db",
+      "typeVersion": 1.3,
+      "type": "@n8n/n8n-nodes-langchain.memoryBufferWindow",
+      "name": "Window Buffer Memory",
+      "position": [
+        8,
+        72
+      ]
+    },
+    {
+      "name": "Get_Matter_Status",
+      "waitBetweenTries": 1000,
+      "parameters": {
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "specifyQuery": "keypair",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "matter_id",
+              "value": "={{ $fromAI('matter_id', 'Matter ID e.g. MAT-20261220-006', 'string') }}"
+            }
+          ]
+        },
+        "authentication": "genericCredentialType",
+        "url": "http://host.docker.internal:8726/api/state",
+        "sendBody": false,
+        "description": "Retrieve matter status, brand, and isolation from FlightDeck.",
+        "method": "GET",
+        "options": {
+          "timeout": 15000
+        },
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "position": [
+        136,
+        72
+      ],
+      "retryOnFail": false,
+      "typeVersion": 4.2,
+      "onError": "continueRegularOutput",
+      "id": "b502a9af-9439-4103-96d6-e90a9618c120",
+      "maxTries": 3,
+      "type": "n8n-nodes-base.httpRequestTool"
+    },
+    {
+      "position": [
+        264,
+        72
+      ],
+      "waitBetweenTries": 1000,
+      "type": "n8n-nodes-base.httpRequestTool",
+      "typeVersion": 4.2,
+      "maxTries": 2,
+      "retryOnFail": false,
+      "name": "Reinject_Inference",
+      "parameters": {
+        "method": "POST",
+        "description": "Reinject stage inferences or locked specs back into FlightDeck.",
+        "jsonBody": "={{ JSON.stringify({ matter_id: $fromAI('matter_id', 'Matter ID e.g. MAT-20261220-006', 'string'), inference_summary: $fromAI('inference', 'JSON or summary text to reinject', 'string'), inference: $fromAI('inference', 'JSON or summary text to reinject', 'string') }) }}",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "timeout": 15000
+        },
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "contentType": "json",
+        "authentication": "genericCredentialType",
+        "sendBody": true,
+        "specifyBody": "json",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "url": "=http://host.docker.internal:8726/api/matters/{{ encodeURIComponent($fromAI('matter_id', 'Matter ID e.g. MAT-20261220-006', 'string')) }}/reinject"
+      },
+      "id": "fa95d2aa-3b16-4c60-aad3-a2b3e766dc94",
+      "onError": "continueRegularOutput"
+    },
+    {
+      "type": "n8n-nodes-base.httpRequestTool",
+      "position": [
+        392,
+        72
+      ],
+      "onError": "continueRegularOutput",
+      "typeVersion": 4.2,
+      "name": "Query_Qdrant_Knowledge",
+      "waitBetweenTries": 1000,
+      "retryOnFail": false,
+      "parameters": {
+        "specifyBody": "json",
+        "description": "Query 768-D Qdrant canonical memory (drive_knowledge_768d). Use ONLY for isolation=INTERNAL.",
+        "headerParameters": {
+          "parameters": [
+            {
+              "value": "application/json",
+              "name": "Content-Type"
+            }
+          ]
+        },
+        "jsonBody": "={{ JSON.stringify({ limit: 5, with_payload: true, with_vector: false, filter: { should: [{ key: 'summary', match: { text: $fromAI('query', 'Semantic search query string', 'string') } }, { key: 'matter_id', match: { text: $fromAI('query', 'Semantic search query string', 'string') } }] } }) }}",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "authentication": "genericCredentialType",
+        "url": "http://host.docker.internal:6333/collections/drive_knowledge_768d/points/scroll",
+        "options": {
+          "timeout": 15000
+        },
+        "specifyHeaders": "keypair",
+        "sendBody": true,
+        "contentType": "json",
+        "method": "POST"
+      },
+      "id": "e0b245ef-f937-4892-ad9f-94021034b64b",
+      "maxTries": 3
+    },
+    {
+      "type": "n8n-nodes-base.httpRequestTool",
+      "retryOnFail": false,
+      "position": [
+        520,
+        72
+      ],
+      "maxTries": 2,
+      "waitBetweenTries": 1000,
+      "id": "ca488b09-0735-41fc-81b0-a4415a56e3d2",
+      "typeVersion": 4.2,
+      "parameters": {
+        "specifyHeaders": "keypair",
+        "jsonBody": "={{ JSON.stringify({ model: 'kokoro', input: $fromAI('text', 'Plain text to synthesize into speech', 'string'), voice: 'bm_george', response_format: 'wav', speed: 1.0 }) }}",
+        "authentication": "genericCredentialType",
+        "description": "Synthesize spoken audio via Kokoro TTS HTTP service.",
+        "sendHeaders": true,
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "options": {
+          "timeout": 15000
+        },
+        "headerParameters": {
+          "parameters": [
+            {
+              "value": "application/json",
+              "name": "Content-Type"
+            }
+          ]
+        },
+        "method": "POST",
+        "genericAuthType": "httpHeaderAuth",
+        "url": "http://host.docker.internal:8880/v1/audio/speech"
+      },
+      "onError": "continueRegularOutput",
+      "name": "Generate_Kokoro_TTS"
+    },
+    {
+      "id": "e74231e9-23bf-4e7e-a692-fbf63f05d68e",
+      "typeVersion": 2.2,
+      "parameters": {
+        "description": "Route and validate a new FlightDeck intake or FieldIT dispatch through WF_00_Intake_Router.",
+        "workflowId": {
+          "value": "hGcFFX7VD9uWbkx7",
+          "mode": "id",
+          "cachedResultName": "WF_00_Intake_Router",
+          "__rl": true
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.toolWorkflow",
+      "position": [
+        648,
+        72
+      ],
+      "name": "Route_Intake"
+    },
+    {
+      "position": [
+        776,
+        72
+      ],
+      "id": "13061a5b-94ec-43d8-ae91-92d78a648d43",
+      "parameters": {
+        "workflowId": {
+          "value": "k4gKKV54CGcuktuG",
+          "cachedResultName": "WF_01_Lock_Gate_Planner",
+          "mode": "id",
+          "__rl": true
+        },
+        "description": "Plan work-order readiness via WF_01_Lock_Gate_Planner."
+      },
+      "typeVersion": 2.2,
+      "name": "WF_01_Lock_Gate_Planner",
+      "type": "@n8n/n8n-nodes-langchain.toolWorkflow"
+    },
+    {
+      "typeVersion": 2.2,
+      "id": "7e289bf4-e2b7-4a0f-90e8-07bce29b9f51",
+      "parameters": {
+        "description": "Run 100-pt viability scoring and spin-off evaluation via WF_01b_Viability_Gate.",
+        "workflowId": {
+          "value": "R0PI4j0zpjmTT4x3",
+          "mode": "id",
+          "__rl": true,
+          "cachedResultName": "WF_01b_Viability_Gate"
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.toolWorkflow",
+      "name": "WF_01b_Viability_Gate",
+      "position": [
+        896,
+        256
+      ]
+    },
+    {
+      "typeVersion": 2.2,
+      "type": "@n8n/n8n-nodes-langchain.toolWorkflow",
+      "name": "WF_02_Build_Executor",
+      "position": [
+        904,
+        72
+      ],
+      "id": "cf359581-13ee-400d-a787-354bbfe63a4b",
+      "parameters": {
+        "description": "Plan closeout pack, Drive paths, 3D CAD mesh BOM analysis, and calendar/alarms via WF_02_Build_Executor.",
+        "workflowId": {
+          "value": "SFqWe8jCsfwMZE1O",
+          "cachedResultName": "WF_02_Build_Executor",
+          "__rl": true,
+          "mode": "id"
+        }
+      }
+    },
+    {
+      "type": "@n8n/n8n-nodes-langchain.toolWorkflow",
+      "parameters": {
+        "workflowId": {
+          "value": "ay9WOz67AWetyzOh",
+          "__rl": true,
+          "cachedResultName": "WF_02c_Verified_Docs",
+          "mode": "id"
+        },
+        "description": "Compile verified Typst & GenOffice document packages with embedded Blender 3D CAD renders via WF_02c_Verified_Docs."
+      },
+      "id": "wf_02c_tool_assistant",
+      "name": "WF_02c_Verified_Docs",
+      "typeVersion": 2.2,
+      "position": [
+        1136,
+        256
+      ]
+    },
+    {
+      "type": "@n8n/n8n-nodes-langchain.toolWorkflow",
+      "parameters": {
+        "workflowId": {
+          "value": "OG1VuU1FG25wg9hy",
+          "mode": "id",
+          "cachedResultName": "WF_03_Rev_Invoicer",
+          "__rl": true
+        },
+        "description": "Generate Mode 1 quote or Mode 2 closeout invoice math as plain-text Gmail draft only via WF_03_Rev_Invoicer."
+      },
+      "id": "e1853326-6cc0-45bd-b2ef-8c4d06a4d96c",
+      "name": "WF_03_Rev_Invoicer",
+      "position": [
+        1032,
+        72
+      ],
+      "typeVersion": 2.2
+    },
+    {
+      "name": "WF_04_Drive_Catalog",
+      "type": "@n8n/n8n-nodes-langchain.toolWorkflow",
+      "position": [
+        1160,
+        72
+      ],
+      "id": "15fb59f6-6fe5-4261-9476-ae995018bb86",
+      "typeVersion": 2.2,
+      "parameters": {
+        "description": "Drive organization, dedup, and INTERNAL-only RAG-safe copy stub via WF_04_Drive_Catalog.",
+        "workflowId": {
+          "value": "f0w1yNOJCJuRaUic",
+          "__rl": true,
+          "cachedResultName": "WF_04_Drive_Catalog",
+          "mode": "id"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "ndJSFOaHQ1kRG6JR",
+          "mode": "id",
+          "cachedResultName": "WF_05_RSI_Audit"
+        },
+        "description": "Run friction audit and Ship-or-Iterate gate stub via WF_05_RSI_Audit."
+      },
+      "typeVersion": 2.2,
+      "name": "WF_05_RSI_Audit",
+      "type": "@n8n/n8n-nodes-langchain.toolWorkflow",
+      "id": "3bf5fc59-0022-46b8-87f1-81c4b423e0a0",
+      "position": [
+        1288,
+        72
+      ]
+    },
+    {
+      "type": "@n8n/n8n-nodes-langchain.toolWorkflow",
+      "position": [
+        1648,
+        304
+      ],
+      "id": "preflight_watchdog_tool_assistant",
+      "typeVersion": 2.2,
+      "parameters": {
+        "description": "Run pre-flight gate smoke tests via Automated Pipeline Checks (Pre-Flight Gate).",
+        "workflowId": {
+          "mode": "id",
+          "value": "uCMJICS5EbQRQt48",
+          "cachedResultName": "Automated Pipeline Checks (Pre-Flight Gate)",
+          "__rl": true
+        }
+      },
+      "name": "Automated_Pipeline_Checks"
+    },
+    {
+      "name": "Gmail_Create_Draft",
+      "webhookId": "0c8ff3d0-9adf-40a0-96a3-c4663c413ea1",
+      "parameters": {
+        "message": "={{ $fromAI(\"message\", \"Plain-text email body\", \"string\") }}",
+        "subject": "={{ $fromAI(\"subject\", \"Email subject line\", \"string\") }}",
+        "emailType": "text",
+        "options": {
+          "sendTo": "={{ $fromAI(\"to\", \"Recipient email address\", \"string\") }}"
+        },
+        "resource": "draft"
+      },
+      "type": "n8n-nodes-base.gmailTool",
+      "id": "1ba8f8d7-a610-439e-9ad7-90c59b517216",
+      "typeVersion": 2.1,
+      "position": [
+        1712,
+        128
+      ]
+    },
+    {
+      "typeVersion": 1.2,
+      "id": "cec2034f-2b83-470e-91e7-d4a1e6b79c26",
+      "position": [
+        1872,
+        128
+      ],
+      "type": "n8n-nodes-base.googleCalendarTool",
+      "parameters": {
+        "start": "={{ $fromAI(\"start\", \"ISO 8601 start datetime\", \"string\") }}",
+        "end": "={{ $fromAI(\"end\", \"ISO 8601 end datetime\", \"string\") }}",
+        "calendar": {
+          "cachedResultName": "primary",
+          "value": "primary",
+          "mode": "list",
+          "__rl": true
+        },
+        "resource": "event",
+        "additionalFields": {
+          "summary": "={{ $fromAI(\"summary\", \"Event title\", \"string\") }}"
+        },
+        "operation": "create"
+      },
+      "name": "Calendar_Create_Event"
+    },
+    {
+      "name": "Drive_Search_Files",
+      "id": "4e943832-fdc8-4450-8263-edfe7db947a7",
+      "position": [
+        2032,
+        128
+      ],
+      "type": "n8n-nodes-base.googleDriveTool",
+      "parameters": {
+        "filter": {},
+        "returnAll": false,
+        "queryString": "={{ $fromAI(\"query\", \"Filename or search keyword\", \"string\") }}",
+        "resource": "fileFolder",
+        "options": {},
+        "searchMethod": "name"
+      },
+      "typeVersion": 3
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "type": "string",
+              "id": "out-1",
+              "value": "={{ $json.output }}",
+              "name": "reply"
+            },
+            {
+              "type": "string",
+              "id": "out-2",
+              "name": "matter_id",
+              "value": "={{ $('Normalize Intake Payload').item.json.matter_id }}"
+            },
+            {
+              "id": "out-3",
+              "type": "string",
+              "value": "={{ $('Normalize Intake Payload').item.json.sessionId }}",
+              "name": "sessionId"
+            },
+            {
+              "type": "string",
+              "name": "isolation",
+              "value": "={{ $('Normalize Intake Payload').item.json.isolation }}",
+              "id": "out-4"
+            },
+            {
+              "id": "out-5",
+              "type": "boolean",
+              "value": "={{ $('Normalize Intake Payload').item.json.allow_qdrant_768d }}",
+              "name": "allow_qdrant_768d"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "typeVersion": 3.4,
+      "name": "Format Response",
+      "id": "98306c32-73ec-48fd-9ec8-cb8d5b7e712b",
+      "position": [
+        2064,
+        -144
+      ],
+      "type": "n8n-nodes-base.set"
+    },
+    {
+      "typeVersion": 2.2,
+      "parameters": {
+        "conditions": {
+          "conditions": [
+            {
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              },
+              "leftValue": "={{ String($json.output || '').trim() }}",
+              "rightValue": "",
+              "id": "ref-empty"
+            },
+            {
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              },
+              "id": "ref-phrase",
+              "rightValue": true,
+              "leftValue": "={{ /(i cannot fulfill|i can't fulfill|i cannot assist|i can't help with that|i am unable to|blocked by safety|safety policy)/i.test(String($json.output || '')) }}"
+            }
+          ],
+          "options": {
+            "version": 2,
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "combinator": "or"
+        },
+        "options": {}
+      },
+      "id": "0eaf29c1-1b3c-4890-821c-b1c606cdbd58",
+      "type": "n8n-nodes-base.if",
+      "position": [
+        1488,
+        -224
+      ],
+      "name": "Gemini Refused or Empty?"
+    },
+    {
+      "name": "WF_02b_Client_Dossier",
+      "typeVersion": 2.2,
+      "parameters": {
+        "description": "Compile client-facing dossier via WF_02b_Client_Dossier (keep FieldIT white-label free of parent marks).",
+        "workflowId": {
+          "mode": "id",
+          "__rl": true,
+          "cachedResultName": "WF_02b_Client_Dossier",
+          "value": "iTt97kBXJL3CJIWg"
+        }
+      },
+      "id": "d7aed5e1-5674-4945-9521-473d7dde321e",
+      "position": [
+        1016,
+        256
+      ],
+      "type": "@n8n/n8n-nodes-langchain.toolWorkflow"
+    },
+    {
+      "id": "2a59288c-8a67-48ec-9769-8f8fa2dd6280",
+      "type": "n8n-nodes-base.if",
+      "position": [
+        -128,
+        -144
+      ],
+      "typeVersion": 2.2,
+      "name": "Has Matter or Session ID?",
+      "parameters": {
+        "conditions": {
+          "conditions": [
+            {
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              },
+              "leftValue": "={{ $json.has_identifier }}",
+              "id": "has-id-check"
+            }
+          ],
+          "combinator": "and",
+          "options": {
+            "leftValue": "",
+            "version": 2,
+            "typeValidation": "strict",
+            "caseSensitive": true
+          }
+        },
+        "options": {}
+      }
+    },
+    {
+      "position": [
+        96,
+        -352
+      ],
+      "parameters": {
+        "options": {},
+        "assignments": {
+          "assignments": [
+            {
+              "type": "boolean",
+              "value": false,
+              "name": "ok",
+              "id": "rej-ok"
+            },
+            {
+              "name": "status",
+              "value": "REJECTED_MISSING_IDENTIFIER",
+              "type": "string",
+              "id": "rej-status"
+            },
+            {
+              "id": "rej-code",
+              "type": "number",
+              "value": 400,
+              "name": "http_status"
+            },
+            {
+              "value": "Request rejected: matter_id or sessionId is required. Shared fallback memory keys are disabled.",
+              "name": "error",
+              "type": "string",
+              "id": "rej-err"
+            },
+            {
+              "name": "isolation",
+              "type": "string",
+              "id": "rej-iso",
+              "value": "={{ $json.isolation }}"
+            }
+          ]
+        }
+      },
+      "name": "Reject Missing Identifier",
+      "id": "0c99244f-18f8-47a4-a60b-f41e60c28d41",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4
+    },
+    {
+      "typeVersion": 2.2,
+      "position": [
+        96,
+        -144
+      ],
+      "type": "n8n-nodes-base.if",
+      "name": "Isolation Gate: INTERNAL Only?",
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "version": 2,
+            "typeValidation": "strict",
+            "leftValue": ""
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "iso-internal-only",
+              "leftValue": "={{ $json.isolation }}",
+              "rightValue": "INTERNAL",
+              "operator": {
+                "operation": "equals",
+                "type": "string"
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "a8e4cb04-da53-4f8f-a147-e88da65c8cd8"
+    },
+    {
+      "id": "dba7d238-ca4c-471d-b6d8-efa4227ae695",
+      "position": [
+        304,
+        -224
+      ],
+      "typeVersion": 2.2,
+      "type": "n8n-nodes-base.if",
+      "name": "Cloud LLM Opt-In Gate?",
+      "parameters": {
+        "options": {},
+        "conditions": {
+          "options": {
+            "version": 2,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              },
+              "rightValue": "INTERNAL",
+              "leftValue": "={{ $json.isolation }}",
+              "id": "cloud-iso-check"
+            },
+            {
+              "leftValue": "={{ $json.allow_cloud_llm }}",
+              "operator": {
+                "operation": "equals",
+                "type": "boolean"
+              },
+              "rightValue": true,
+              "id": "cloud-optin-check"
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "exec-isolation-guard-assistant",
+      "typeVersion": 1.2,
+      "name": "Invoke Isolation Guard",
+      "position": [
+        -464,
+        -144
+      ],
+      "type": "n8n-nodes-base.executeWorkflow",
+      "parameters": {
+        "workflowId": {
+          "mode": "id",
+          "value": "HHsaJGvWPIAg0JIU",
+          "cachedResultName": "WF_Common_Isolation_Guard",
+          "__rl": true
+        },
+        "source": "database",
+        "options": {}
+      }
+    },
+    {
+      "id": "064b0150-3e00-4e9f-8a58-0d5b38883f8f",
+      "name": "Normalize Intake Payload",
+      "position": [
+        -352,
+        -144
+      ],
+      "typeVersion": 2,
+      "type": "n8n-nodes-base.code",
+      "parameters": {
+        "jsCode": "const triggerRaw = $('FlightDeck Webhook Trigger').first()?.json || {};\nconst triggerBody = (triggerRaw.body && typeof triggerRaw.body === 'object') ? triggerRaw.body : triggerRaw;\nconst prev = $input.first()?.json || {};\nconst body = { ...triggerBody, ...prev };\n\nconst chatInput = String(body.message || body.prompt || body.chatInput || triggerBody.message || triggerBody.prompt || 'Status check').trim();\nconst matter_id = String(body.matter_id || triggerBody.matter_id || '').trim();\nconst rawSessionId = String(body.sessionId || triggerBody.sessionId || '').trim();\nconst sessionId = rawSessionId || matter_id || '';\nconst has_identifier = sessionId.length > 0;\n\nconst client_name = String(body.client_name ?? body.client ?? triggerBody.client_name ?? triggerBody.client ?? '').trim();\nconst hasClientName = client_name.length > 0;\n\nconst rawIso = body.isolation ?? body.classification ?? triggerBody.isolation ?? triggerBody.classification ?? '';\nconst isoStr = String(rawIso).trim().replace(/^\\[|\\]$/g, '').trim().toUpperCase().replace(/[\\s-]+/g, '_');\nconst boolIsolated =\n  body.isolated === true || body.isolated === 'true' ||\n  body.client_isolated === true || body.client_isolated === 'true' ||\n  body.is_client_isolated === true || body.is_client_isolated === 'true' ||\n  triggerBody.isolated === true || triggerBody.isolated === 'true' ||\n  triggerBody.client_isolated === true || triggerBody.client_isolated === 'true' ||\n  triggerBody.is_client_isolated === true || triggerBody.is_client_isolated === 'true';\nconst isInternal = !boolIsolated && !hasClientName && isoStr === 'INTERNAL';\nconst isolation = isInternal ? 'INTERNAL' : 'CLIENT_ISOLATED';\nconst allow_cloud_llm = isInternal && (triggerBody.allow_cloud_llm === true || body.allow_cloud_llm === true);\nconst allow_qdrant_768d = isInternal && body.allow_qdrant_768d !== false && body.qdrant_768d_indexing !== false;\n\nreturn [{\n  json: {\n    chatInput,\n    sessionId,\n    matter_id,\n    client_name,\n    has_identifier,\n    isolation,\n    allow_cloud_llm,\n    allow_qdrant_768d\n  }\n}];"
+      }
+    },
+    {
+      "type": "n8n-nodes-base.respondToWebhook",
+      "position": [
+        2320,
+        -144
+      ],
+      "typeVersion": 1.5,
+      "parameters": {
+        "options": {
+          "responseCode": 200
+        },
+        "responseBody": "={{ JSON.stringify($json) }}",
+        "respondWith": "json"
+      },
+      "name": "Respond Success (200)",
+      "id": "07b18d47-7752-46e8-a0b0-3bfd7c852487"
+    },
+    {
+      "parameters": {
+        "options": {
+          "responseCode": 400
+        },
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json) }}"
+      },
+      "typeVersion": 1.5,
+      "type": "n8n-nodes-base.respondToWebhook",
+      "position": [
+        320,
+        -352
+      ],
+      "name": "Respond Missing Identifier (400)",
+      "id": "3289966e-c305-473d-b933-7f699c6673eb"
+    },
+    {
+      "name": "Respond Fallback Error (503)",
+      "typeVersion": 1.5,
+      "type": "n8n-nodes-base.respondToWebhook",
+      "id": "a0f25011-c17d-438f-9c6b-2b912577d41d",
+      "position": [
+        2064,
+        128
+      ],
+      "parameters": {
+        "responseBody": "={{ JSON.stringify({ ok: false, status: 'SERVICE_UNAVAILABLE', http_status: 503, error: 'assistant_providers_unavailable', message: 'Both primary and fallback assistant model providers failed.', matter_id: $('Normalize Intake Payload').first()?.json?.matter_id || null, sessionId: $('Normalize Intake Payload').first()?.json?.sessionId || null, isolation: $('Normalize Intake Payload').first()?.json?.isolation || 'CLIENT_ISOLATED', allow_qdrant_768d: $('Normalize Intake Payload').first()?.json?.allow_qdrant_768d === true, detail: String($json.error?.message || $json.error || $json.message || 'Model provider error').slice(0, 300) }) }}",
+        "options": {
+          "responseCode": 503
+        },
+        "respondWith": "json"
+      }
+    },
+    {
+      "type": "n8n-nodes-base.stopAndError",
+      "id": "897754f6-bbea-4923-86f6-0962ac2e490c",
+      "position": [
+        2320,
+        128
+      ],
+      "typeVersion": 1,
+      "name": "Notify Error Workflow",
+      "parameters": {
+        "errorType": "errorMessage",
+        "errorMessage": "=Assistant model providers failed (HTTP 503 returned) for matter_id={{ $('Normalize Intake Payload').first()?.json?.matter_id || 'none' }}"
+      }
+    },
+    {
+      "type": "n8n-nodes-base.httpRequest",
+      "id": "7ad05c4e-0bdb-485e-b0b9-b6c3f64798be",
+      "onError": "continueErrorOutput",
+      "name": "Ollama Fallback Proxy",
+      "position": [
+        1712,
+        -16
+      ],
+      "parameters": {
+        "options": {
+          "timeout": 12000
+        },
+        "jsonBody": "={{ JSON.stringify({ system: \"You are the SpatialOps FlightDeck Assistant operating on server726 (Ollama fallback). Respond directly in a practical British builder voice. Start every substantive response with a concise TL;DR. Always write 'SpatialOps, LLC', 'SLCreations, LLC', and 'Defiant Fungi'. Never leak CLIENT_ISOLATED data (emit allow_qdrant_768d: false). Never schedule FieldIT calls on weekends: if asked for Saturday or Sunday FieldIT dispatch, reject it with the exact literal status token REJECTED_WEEKEND_DISPATCH and suggest the next Mon–Fri window.\", prompt: String($('Normalize Intake Payload').item.json.chatInput || '') + \"\\n\\n[Context] matter_id: \" + ($('Normalize Intake Payload').item.json.matter_id || 'none') + \" | isolation: \" + ($('Normalize Intake Payload').item.json.isolation || 'CLIENT_ISOLATED') + \" | fallback_reason: gemini_error_or_refusal\", temperature: 0.2, timeout: 8.0 }) }}",
+        "method": "POST",
+        "genericAuthType": "httpHeaderAuth",
+        "contentType": "json",
+        "authentication": "genericCredentialType",
+        "sendBody": true,
+        "url": "http://host.docker.internal:8726/api/ollama/chat",
+        "specifyBody": "json"
+      },
+      "typeVersion": 4.2,
+      "retryOnFail": false
+    },
+    {
+      "id": "cdddda50-850f-4639-a722-3e1d3ec0fafe",
+      "retryOnFail": false,
+      "parameters": {
+        "jsonBody": "={{ JSON.stringify({ system: \"You are the SpatialOps FlightDeck Assistant operating locally on server726 via Ollama in strict CLIENT_ISOLATED mode. Respond directly in a practical British builder voice starting with a concise TL;DR. Brand casing: SpatialOps, LLC, SLCreations, LLC, Defiant Fungi, FieldIT. Never schedule FieldIT on Saturday or Sunday (emit REJECTED_WEEKEND_DISPATCH). You are physically isolated from external cloud LLMs and shared Qdrant memory (allow_qdrant_768d: false).\", prompt: String($('Normalize Intake Payload').item.json.chatInput || '') + \"\\n\\n[Context] matter_id: \" + ($('Normalize Intake Payload').item.json.matter_id || 'none') + \" | isolation: CLIENT_ISOLATED | route: local_ollama_isolated\", temperature: 0.2, timeout: 8.0 }) }}",
+        "contentType": "json",
+        "specifyBody": "json",
+        "authentication": "genericCredentialType",
+        "method": "POST",
+        "url": "http://host.docker.internal:8726/api/ollama/chat",
+        "options": {
+          "timeout": 12000
+        },
+        "sendBody": true,
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "position": [
+        512,
+        352
+      ],
+      "name": "Isolated Ollama Proxy",
+      "typeVersion": 4.2,
+      "onError": "continueErrorOutput"
+    }
+  ],
+  "connections": {
+    "Isolation Gate: INTERNAL Only?": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Cloud LLM Opt-In Gate?",
+            "type": "main"
+          }
+        ],
+        [
+          {
+            "type": "main",
+            "node": "Isolated Ollama Proxy",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Cloud LLM Opt-In Gate?": {
+      "main": [
+        [
+          {
+            "node": "SpatialOps FlightDeck Agent",
+            "index": 0,
+            "type": "main"
+          }
+        ],
+        [
+          {
+            "node": "Ollama Fallback Proxy",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Query_Qdrant_Knowledge": {
+      "ai_tool": [
+        [
+          {
+            "index": 0,
+            "type": "ai_tool",
+            "node": "SpatialOps FlightDeck Agent"
+          }
+        ]
+      ]
+    },
+    "WF_05_RSI_Audit": {
+      "ai_tool": [
+        [
+          {
+            "node": "SpatialOps FlightDeck Agent",
+            "index": 0,
+            "type": "ai_tool"
+          }
+        ]
+      ]
+    },
+    "Format Response": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Respond Success (200)",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Automated_Pipeline_Checks": {
+      "ai_tool": [
+        [
+          {
+            "node": "SpatialOps FlightDeck Agent",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Google Gemini 2.5 Flash": {
+      "ai_languageModel": [
+        [
+          {
+            "type": "ai_languageModel",
+            "index": 0,
+            "node": "SpatialOps FlightDeck Agent"
+          }
+        ]
+      ]
+    },
+    "Reinject_Inference": {
+      "ai_tool": [
+        [
+          {
+            "type": "ai_tool",
+            "index": 0,
+            "node": "SpatialOps FlightDeck Agent"
+          }
+        ]
+      ]
+    },
+    "Route_Intake": {
+      "ai_tool": [
+        [
+          {
+            "index": 0,
+            "type": "ai_tool",
+            "node": "SpatialOps FlightDeck Agent"
+          }
+        ]
+      ]
+    },
+    "Calendar_Create_Event": {
+      "ai_tool": [
+        [
+          {
+            "index": 0,
+            "type": "ai_tool",
+            "node": "SpatialOps FlightDeck Agent"
+          }
+        ]
+      ]
+    },
+    "WF_02b_Client_Dossier": {
+      "ai_tool": [
+        [
+          {
+            "type": "ai_tool",
+            "index": 0,
+            "node": "SpatialOps FlightDeck Agent"
+          }
+        ]
+      ]
+    },
+    "Gmail_Create_Draft": {
+      "ai_tool": [
+        [
+          {
+            "type": "ai_tool",
+            "index": 0,
+            "node": "SpatialOps FlightDeck Agent"
+          }
+        ]
+      ]
+    },
+    "WF_02c_Verified_Docs": {
+      "ai_tool": [
+        [
+          {
+            "node": "SpatialOps FlightDeck Agent",
+            "index": 0,
+            "type": "ai_tool"
+          }
+        ]
+      ]
+    },
+    "Gemini Refused or Empty?": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "type": "main",
+            "node": "Ollama Fallback Proxy"
+          }
+        ],
+        [
+          {
+            "type": "main",
+            "node": "Format Response",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reject Missing Identifier": {
+      "main": [
+        [
+          {
+            "node": "Respond Missing Identifier (400)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "WF_04_Drive_Catalog": {
+      "ai_tool": [
+        [
+          {
+            "index": 0,
+            "node": "SpatialOps FlightDeck Agent",
+            "type": "ai_tool"
+          }
+        ]
+      ]
+    },
+    "Window Buffer Memory": {
+      "ai_memory": [
+        [
+          {
+            "node": "SpatialOps FlightDeck Agent",
+            "type": "ai_memory",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ollama Fallback Proxy": {
+      "main": [
+        [
+          {
+            "type": "main",
+            "node": "Format Response",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "type": "main",
+            "node": "Respond Fallback Error (503)",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Drive_Search_Files": {
+      "ai_tool": [
+        [
+          {
+            "index": 0,
+            "type": "ai_tool",
+            "node": "SpatialOps FlightDeck Agent"
+          }
+        ]
+      ]
+    },
+    "Has Matter or Session ID?": {
+      "main": [
+        [
+          {
+            "type": "main",
+            "index": 0,
+            "node": "Isolation Gate: INTERNAL Only?"
+          }
+        ],
+        [
+          {
+            "node": "Reject Missing Identifier",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Invoke Isolation Guard": {
+      "main": [
+        [
+          {
+            "node": "Normalize Intake Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Isolated Ollama Proxy": {
+      "main": [
+        [
+          {
+            "type": "main",
+            "node": "Format Response",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "type": "main",
+            "node": "Respond Fallback Error (503)",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "WF_02_Build_Executor": {
+      "ai_tool": [
+        [
+          {
+            "type": "ai_tool",
+            "index": 0,
+            "node": "SpatialOps FlightDeck Agent"
+          }
+        ]
+      ]
+    },
+    "WF_03_Rev_Invoicer": {
+      "ai_tool": [
+        [
+          {
+            "node": "SpatialOps FlightDeck Agent",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "SpatialOps FlightDeck Agent": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Gemini Refused or Empty?",
+            "type": "main"
+          }
+        ],
+        [
+          {
+            "type": "main",
+            "index": 0,
+            "node": "Ollama Fallback Proxy"
+          }
+        ]
+      ]
+    },
+    "FlightDeck Webhook Trigger": {
+      "main": [
+        [
+          {
+            "node": "Invoke Isolation Guard",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Intake Payload": {
+      "main": [
+        [
+          {
+            "type": "main",
+            "index": 0,
+            "node": "Has Matter or Session ID?"
+          }
+        ]
+      ]
+    },
+    "Get_Matter_Status": {
+      "ai_tool": [
+        [
+          {
+            "index": 0,
+            "type": "ai_tool",
+            "node": "SpatialOps FlightDeck Agent"
+          }
+        ]
+      ]
+    },
+    "Generate_Kokoro_TTS": {
+      "ai_tool": [
+        [
+          {
+            "type": "ai_tool",
+            "node": "SpatialOps FlightDeck Agent",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "WF_01b_Viability_Gate": {
+      "ai_tool": [
+        [
+          {
+            "index": 0,
+            "type": "ai_tool",
+            "node": "SpatialOps FlightDeck Agent"
+          }
+        ]
+      ]
+    },
+    "WF_01_Lock_Gate_Planner": {
+      "ai_tool": [
+        [
+          {
+            "index": 0,
+            "type": "ai_tool",
+            "node": "SpatialOps FlightDeck Agent"
+          }
+        ]
+      ]
+    },
+    "Respond Fallback Error (503)": {
+      "main": [
+        [
+          {
+            "type": "main",
+            "index": 0,
+            "node": "Notify Error Workflow"
+          }
+        ]
+      ]
+    }
+  }
+}
