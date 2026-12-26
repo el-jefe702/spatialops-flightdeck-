@@ -121,6 +121,7 @@ def test_db_blank_or_omitted_matter_id_resolves_latest_and_errors_when_empty(
     [
         f"/api/esp32/hud?matter_id={UNKNOWN_MID}",
         f"/api/state?matter_id={UNKNOWN_MID}",
+        f"/api/stage03m1/quote?matter_id={UNKNOWN_MID}",
         f"/api/stage02/files?matter_id={UNKNOWN_MID}",
         f"/api/stage02/file?matter_id={UNKNOWN_MID}&name=spec.md",
         f"/api/stage05/bundle?matter_id={UNKNOWN_MID}",
@@ -179,6 +180,8 @@ def test_post_state_unknown_matter_id_returns_404_and_cannot_bypass_quote_brake(
         ("/api/rsi/run", {"matter_id": UNKNOWN_MID, "cycles": 1}),
         ("/api/stage01/voice", {"matter_id": UNKNOWN_MID, "transcript": "Tolerance +-0.1mm"}),
         ("/api/stage01b/score", {"matter_id": UNKNOWN_MID, "margin": 85, "repeatability": 80, "speed": 75}),
+        ("/api/stage03m1/quote", {"matter_id": UNKNOWN_MID, "pricing_tier": "PARTNER_25"}),
+        ("/api/stage03m1/quote", {"matter_id": UNKNOWN_MID, "reset_defaults": True}),
         ("/api/stage03m1/estimate", {"matter_id": UNKNOWN_MID, "entity": "SpatialOps"}),
         ("/api/stage01/discover", {"matter_id": UNKNOWN_MID, "brief": "CNC bracket"}),
         ("/api/stage01/lock_specs", {"matter_id": UNKNOWN_MID, "questions": []}),
