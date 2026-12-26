@@ -144,7 +144,7 @@
                   <button type="button" id="toggle-json-00" class="font-mono text-mono-sm text-primary hover:underline" onclick="toggleJsonPreview();">Canonical JSON</button>
                 </div>
 
-                <pre id="json-preview-00" hidden class="p-sm rounded bg-surface border border-outline-variant font-mono text-mono-sm text-tertiary overflow-x-auto">{
+                <pre id="json-preview-00" hidden tabindex="0" role="region" aria-label="Stage 00 canonical JSON preview" class="p-sm rounded bg-surface border border-outline-variant font-mono text-mono-sm text-tertiary overflow-x-auto">{
   &#34;matter_id&#34;: &#34;MAT-20261216-001&#34;,
   &#34;entity&#34;: &#34;SpatialOps&#34;,
   &#34;isolated&#34;: true
@@ -399,7 +399,7 @@
 
             <!-- Tab Panel: Locked Facts / JSON -->
             <div id="panel-json" role="tabpanel" hidden class="drawer-panel flex flex-col gap-sm">
-              <pre id="drawer-json-content" class="p-md rounded bg-surface border border-outline-variant font-mono text-mono-sm text-tertiary overflow-x-auto">{
+              <pre id="drawer-json-content" tabindex="0" role="region" aria-label="Stage inspector locked facts JSON" class="p-md rounded bg-surface border border-outline-variant font-mono text-mono-sm text-tertiary overflow-x-auto">{
   &#34;stage&#34;: &#34;03-M1&#34;,
   &#34;matter_id&#34;: &#34;MAT-20261216-001&#34;,
   &#34;classification&#34;: &#34;CLIENT-ISOLATED&#34;,

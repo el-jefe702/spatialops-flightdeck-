@@ -1340,9 +1340,33 @@ function wireMatterSwitcher() {
     }
   });
 
-  // + New Matter Modal (with Ollama Auto-Nickname & Stage 00 routing)
+  // + New Matter Modal (with Ollama Auto-Nickname, Starter Templates & Stage 00 routing)
   newBtn.addEventListener('click', function () {
     let modal = document.getElementById('fd-new-matter-modal');
+    function syncModalTemplates() {
+      const entitySel = document.getElementById('fd-new-matter-entity');
+      const chipsWrap = document.getElementById('fd-modal-template-chips');
+      const entityLbl = document.getElementById('fd-modal-template-entity');
+      const briefTa = document.getElementById('fd-new-matter-brief');
+      const isoCheck = document.getElementById('fd-new-matter-isolated');
+      if (!entitySel || !chipsWrap) return;
+      const entityVal = entitySel.value || 'SpatialOps';
+      if (entityLbl) entityLbl.textContent = entityVal;
+      if (typeof window.renderStarterTemplateChips === 'function') {
+        window.renderStarterTemplateChips(chipsWrap, entityVal, {
+          onSelect: function (tpl) {
+            if (briefTa) {
+              briefTa.value = tpl.brief;
+              briefTa.focus();
+            }
+            if (isoCheck) {
+              isoCheck.checked = Boolean(tpl.isolated);
+            }
+          }
+        });
+      }
+    }
+
     if (!modal) {
       modal = document.createElement('div');
       modal.id = 'fd-new-matter-modal';
@@ -1354,6 +1378,13 @@ function wireMatterSwitcher() {
             '<button type="button" id="fd-modal-close" class="text-on-surface-variant hover:text-primary cursor-pointer"><span class="material-symbols-outlined">close</span></button>' +
           '</div>' +
           '<div class="flex flex-col gap-md">' +
+            '<div class="flex flex-col gap-xs">' +
+              '<div class="flex items-center justify-between gap-xs">' +
+                '<span class="font-label text-label-sm text-on-surface-variant">STARTER TEMPLATES</span>' +
+                '<span id="fd-modal-template-entity" class="font-mono text-mono-sm text-primary">SpatialOps</span>' +
+              '</div>' +
+              '<div id="fd-modal-template-chips" class="fd-template-chips" role="group" aria-label="Starter brief templates"></div>' +
+            '</div>' +
             '<label class="flex flex-col gap-xs">' +
               '<span class="font-label text-label-sm text-on-surface-variant">SCOPE BRIEF (LOCAL OLLAMA AUTO-NICKNAMES)</span>' +
               '<textarea id="fd-new-matter-brief" rows="2" placeholder="e.g., ESP32-P4 PoE enclosure + LVGL telemetry dashboard" class="px-md py-sm rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface focus:border-primary focus:outline-none"></textarea>' +
@@ -1364,7 +1395,7 @@ function wireMatterSwitcher() {
                 '<option value="SpatialOps">SpatialOps, LLC</option>' +
                 '<option value="SLCreations">SLCreations</option>' +
                 '<option value="Defiant Fungi">Defiant Fungi (DBA)</option>' +
-                '<option value="FieldIT">FieldIT (SpatialOps, LLC)</option>' +
+                '<option value="FieldIT">FieldIT</option>' +
                 '<option value="FieldIT-WhiteLabel">FieldIT (White-Label · No Marks)</option>' +
               '</select>' +
             '</label>' +
@@ -1382,6 +1413,7 @@ function wireMatterSwitcher() {
 
       document.getElementById('fd-modal-close').addEventListener('click', function () { modal.hidden = true; });
       document.getElementById('fd-modal-cancel').addEventListener('click', function () { modal.hidden = true; });
+      document.getElementById('fd-new-matter-entity').addEventListener('change', syncModalTemplates);
       document.getElementById('fd-modal-create').addEventListener('click', function () {
         const createBtn = document.getElementById('fd-modal-create');
         const brief = (document.getElementById('fd-new-matter-brief').value || '').trim();
@@ -1399,7 +1431,16 @@ function wireMatterSwitcher() {
             createBtn.disabled = false;
             createBtn.textContent = 'Create & Enter Stage 00';
             modal.hidden = true;
-            if (created) switchMatter(created, true);
+            if (created) {
+              try {
+                const obKey = 'spatialops_flightdeck_onboarding_v1';
+                const obRaw = window.localStorage.getItem(obKey);
+                const ob = obRaw ? JSON.parse(obRaw) : {};
+                ob.firstRealMatterCreated = true;
+                window.localStorage.setItem(obKey, JSON.stringify(ob));
+              } catch (_) {}
+              switchMatter(created, true);
+            }
           })
           .catch(function () {
             createBtn.disabled = false;
@@ -1409,6 +1450,7 @@ function wireMatterSwitcher() {
       });
     }
     modal.hidden = false;
+    syncModalTemplates();
     const briefEl = document.getElementById('fd-new-matter-brief');
     if (briefEl) {
       briefEl.value = '';
