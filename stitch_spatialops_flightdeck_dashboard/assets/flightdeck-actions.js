@@ -26,41 +26,48 @@ function wireStage02cCompiler() {
   const exitBadge = document.getElementById('qa-exit-code-badge');
 
   window.__fdCompile02c = function (onDone) {
-    compileBtn.disabled = true;
-    showToast('Compiling multi-section Deliverable PDF with Typst…', 'ok');
-    fetch('/api/stage02c/compile', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ matter_id: activeMatterId() })
-    })
-      .then(function (r) { return r.json().then(function (j) { return { ok: r.ok, data: j }; }); })
-      .then(function (res) {
-        compileBtn.disabled = false;
-        if (!res.ok || res.data.status !== 'PASS') {
+    runAsyncStageJob({
+      stageKey: 'stage02c-compile',
+      title: 'STAGE 02C · PRE-COMPILE QA & TYPST BUILD',
+      url: '/api/stage02c/compile',
+      body: { matter_id: activeMatterId() },
+      lockButtons: [compileBtn],
+      triggerBtn: compileBtn,
+      timelineId: 'fd-s02c-job-timeline',
+      mountAnchor: actions,
+      startToast: 'Compiling multi-section Deliverable PDF with Typst…',
+      onSuccess: function (data) {
+        if (!data || data.status !== 'PASS') {
           if (exitBadge) {
             exitBadge.textContent = 'EXIT CODE: 1 (HOLD)';
             exitBadge.className = 'font-mono text-mono-sm px-sm py-xs rounded bg-secondary-container text-on-secondary-container border border-secondary';
           }
-          if (stdoutLog) stdoutLog.textContent = JSON.stringify(res.data, null, 2);
+          if (stdoutLog) stdoutLog.textContent = JSON.stringify(data || {}, null, 2);
           showToast('Typst compile returned HOLD/ERROR', 'hold');
           return;
         }
-        if (stdoutLog) stdoutLog.textContent = res.data.stdout || 'Compiled successfully.';
+        if (stdoutLog) stdoutLog.textContent = data.stdout || 'Compiled successfully.';
         if (exitBadge) {
           exitBadge.textContent = 'EXIT CODE: 0 (PASS)';
           exitBadge.className = 'font-mono text-mono-sm px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary';
         }
-        if (openPdfLink && res.data.pdf_url) {
-          openPdfLink.href = res.data.pdf_url;
+        if (openPdfLink && data.pdf_url) {
+          openPdfLink.href = data.pdf_url;
           openPdfLink.hidden = false;
         }
-        showToast('Compiled ' + res.data.pdf_file + ' (' + res.data.pdf_bytes + ' bytes)', 'ok');
-        if (typeof onDone === 'function') onDone(res.data);
-      })
-      .catch(function () {
-        compileBtn.disabled = false;
-        showToast('Compile endpoint unreachable', 'hold');
-      });
+        showToast('Compiled ' + data.pdf_file + ' (' + data.pdf_bytes + ' bytes)', 'ok');
+        if (typeof onDone === 'function') onDone(data);
+      },
+      onFailure: function (errMsg, jobOrRes) {
+        const detail = jobOrRes && jobOrRes.result ? jobOrRes.result : (jobOrRes && jobOrRes.data ? jobOrRes.data : { error: errMsg });
+        if (exitBadge) {
+          exitBadge.textContent = 'EXIT CODE: 1 (HOLD)';
+          exitBadge.className = 'font-mono text-mono-sm px-sm py-xs rounded bg-secondary-container text-on-secondary-container border border-secondary';
+        }
+        if (stdoutLog) stdoutLog.textContent = JSON.stringify(detail, null, 2);
+        showToast(errMsg || 'Typst compile returned HOLD/ERROR', 'error');
+      }
+    });
   };
 
   compileBtn.addEventListener('click', function () { window.__fdCompile02c(); });
@@ -297,25 +304,30 @@ function wireStageFooters() {
     });
     bindButtonByText('Commit Catalog & Advance to 05', function (e) {
       const triggerBtn = e && e.currentTarget ? e.currentTarget : null;
-      if (triggerBtn) triggerBtn.disabled = true;
-      apiFetch('/api/stage04/commit', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ matter_id: activeMatterId() })
-      }).then(function (res) {
-        if (triggerBtn) triggerBtn.disabled = false;
-        if (!res.ok) {
-          showToast(res.errorMessage || 'Failed to commit catalog', 'error');
-          return;
+      const mountAnchor = (triggerBtn && triggerBtn.parentElement) || document.querySelector('main');
+      runAsyncStageJob({
+        stageKey: 'stage04-commit',
+        title: 'STAGE 04 · CATALOG COMMIT & VECTOR ROUTING',
+        url: '/api/stage04/commit',
+        body: { matter_id: activeMatterId() },
+        lockButtons: [triggerBtn],
+        triggerBtn: triggerBtn,
+        timelineId: 'fd-s04-job-timeline',
+        mountAnchor: mountAnchor,
+        mountPosition: 'append',
+        startToast: 'Committing Stage 04 Catalog & Qdrant routing…',
+        onSuccess: function (data) {
+          const toggle = document.getElementById('catalog-version-toggle');
+          if (toggle && toggle.dataset.mode === 'DRAFT') {
+            toggle.click();
+          }
+          const fw = data && data.manifest ? data.manifest.qdrant_firewall : 'BLOCKED';
+          saveState({ selectedStage: '05', gates: { '04': 'COMMITTED_V1_1' } }, 'Stage 04 Catalog v1.1 committed · Qdrant ' + fw);
+          navigateTo(STAGE_ROUTES['05'], 'Catalog v1.1 committed (Qdrant 768-D: ' + fw + ') · advancing to Stage 05');
+        },
+        onFailure: function (errMsg) {
+          showToast(errMsg || 'Failed to commit catalog', 'error');
         }
-        const toggle = document.getElementById('catalog-version-toggle');
-        if (toggle && toggle.dataset.mode === 'DRAFT') {
-          toggle.click();
-        }
-        const data = res.data;
-        const fw = data && data.manifest ? data.manifest.qdrant_firewall : 'BLOCKED';
-        saveState({ selectedStage: '05', gates: { '04': 'COMMITTED_V1_1' } }, 'Stage 04 Catalog v1.1 committed · Qdrant ' + fw);
-        navigateTo(STAGE_ROUTES['05'], 'Catalog v1.1 committed (Qdrant 768-D: ' + fw + ') · advancing to Stage 05');
       });
     });
   }

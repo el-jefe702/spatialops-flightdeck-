@@ -1,0 +1,667 @@
+#!/usr/bin/env python3
+"""Truthful dependency health probes, pending vector queue replay, and redacted diagnostics export."""
+from __future__ import annotations
+
+import copy
+import json
+import os
+import re
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any, Dict, List, Optional, Tuple
+
+try:
+    import branding
+    import colab_cad_client
+    import db
+    import integrations
+    import job_runner
+    import ollama_helpers
+    import recursive_self_improve as rsi
+    from doc_helpers import validate_matter_id
+except ImportError:
+    from backend import branding  # type: ignore[no-redef]
+    from backend import colab_cad_client  # type: ignore[no-redef]
+    from backend import db  # type: ignore[no-redef]
+    from backend import integrations  # type: ignore[no-redef]
+    from backend import job_runner  # type: ignore[no-redef]
+    from backend import ollama_helpers  # type: ignore[no-redef]
+    import recursive_self_improve as rsi  # type: ignore[no-redef]
+    from backend.doc_helpers import validate_matter_id  # type: ignore[no-redef]
+
+
+_OTHER_HD_MOD = (
+    sys.modules.get("backend.health_diagnostics")
+    if __name__ == "health_diagnostics"
+    else sys.modules.get("health_diagnostics")
+)
+_PROBE_LOCK: threading.Lock = getattr(_OTHER_HD_MOD, "_PROBE_LOCK", None) or threading.Lock()
+_PROBE_STATE: Dict[str, Any] = getattr(_OTHER_HD_MOD, "_PROBE_STATE", None) or {
+    "cached_at": 0.0,
+    "refresh_in_flight": False,
+    "probes": {},
+}
+
+_SENSITIVE_KEY_RE = re.compile(
+    r"(?:api[_-]?key|token|secret|password|passwd|authorization|cookie|credential|client_email|email|phone)",
+    re.IGNORECASE,
+)
+
+
+def reset_health_probe_cache() -> None:
+    """Clear cached dependency probe results (used by unit tests)."""
+    with _PROBE_LOCK:
+        _PROBE_STATE["cached_at"] = 0.0
+        _PROBE_STATE["refresh_in_flight"] = False
+        _PROBE_STATE["probes"] = {}
+
+
+def _probe_timeout() -> float:
+    raw = float(os.environ.get("FLIGHTDECK_HEALTH_PROBE_TIMEOUT", "0.8"))
+    return max(0.1, min(raw, 1.4))
+
+
+def _probe_ttl() -> float:
+    raw = float(os.environ.get("FLIGHTDECK_HEALTH_PROBE_TTL", "10.0"))
+    return max(1.0, min(raw, 60.0))
+
+
+def _redact_string(text: str) -> str:
+    cleaned = colab_cad_client.sanitize_error_text(text)
+    cleaned = integrations._WL_EMAIL_RE.sub("[EMAIL]", cleaned)
+    cleaned = integrations._WL_PHONE_RE.sub("[PHONE]", cleaned)
+    cleaned = integrations._WL_ADDR_RE.sub("[ADDRESS]", cleaned)
+    return cleaned
+
+
+def redact_diagnostics_payload(obj: Any) -> Any:
+    """Recursively redact API keys, tokens, secrets, and client PII from diagnostics payloads."""
+    if isinstance(obj, str):
+        return _redact_string(obj)
+    if isinstance(obj, list):
+        return [redact_diagnostics_payload(item) for item in obj]
+    if isinstance(obj, tuple):
+        return [redact_diagnostics_payload(item) for item in obj]
+    if isinstance(obj, dict):
+        out: Dict[str, Any] = {}
+        for k, v in obj.items():
+            key_str = str(k)
+            if _SENSITIVE_KEY_RE.search(key_str) and v not in (None, "", False, True):
+                out[key_str] = "[REDACTED]"
+            else:
+                out[key_str] = redact_diagnostics_payload(v)
+        return out
+    return obj
+
+
+def _http_probe(url: str, *, timeout: float, headers: Optional[Dict[str, str]] = None) -> Tuple[str, Optional[int], Optional[str], Optional[Dict[str, Any]]]:
+    """Perform a short-timeout HTTP GET probe. Returns (status, latency_ms, error, json_body)."""
+    req_headers = {"Accept": "application/json", "User-Agent": "SpatialOpsFlightDeckHealth/1.2"}
+    if headers:
+        req_headers.update(headers)
+    req = urllib.request.Request(url, headers=req_headers, method="GET")
+    t0 = time.monotonic()
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            latency_ms = max(1, int((time.monotonic() - t0) * 1000))
+            raw = resp.read(8192).decode("utf-8", errors="replace")
+            parsed: Optional[Dict[str, Any]] = None
+            try:
+                j = json.loads(raw)
+                if isinstance(j, dict):
+                    parsed = j
+            except Exception:
+                parsed = None
+            code = getattr(resp, "status", 200)
+            if 200 <= int(code) < 400:
+                return "ok", latency_ms, None, parsed
+            return "degraded", latency_ms, f"HTTP {code}", parsed
+    except urllib.error.HTTPError as http_err:
+        latency_ms = max(1, int((time.monotonic() - t0) * 1000))
+        # A 401/403/404/405 from a webhook root still proves the host responded; treat 5xx as degraded
+        if http_err.code in (401, 403, 404, 405):
+            return "ok", latency_ms, None, None
+        return "degraded", latency_ms, _redact_string(f"HTTP {http_err.code}"), None
+    except Exception as exc:
+        latency_ms = max(1, int((time.monotonic() - t0) * 1000))
+        return "offline", latency_ms, _redact_string(str(exc))[:180], None
+
+
+def _probe_ollama() -> Dict[str, Any]:
+    base = ollama_helpers._ollama_base_url()
+    if not base:
+        return {"status": "unconfigured", "latency_ms": None, "error": None, "checked_at": db.utc_now()}
+    if ollama_helpers.is_ollama_circuit_open():
+        return {
+            "status": "degraded",
+            "latency_ms": None,
+            "error": "Circuit breaker open",
+            "checked_at": db.utc_now(),
+        }
+    st, lat, err, data = _http_probe(f"{base}/api/tags", timeout=_probe_timeout())
+    models_count = len((data or {}).get("models") or []) if isinstance(data, dict) else None
+    return {
+        "status": st,
+        "latency_ms": lat,
+        "error": err,
+        "models_count": models_count,
+        "checked_at": db.utc_now(),
+    }
+
+
+def _resolve_n8n_probe_url() -> str:
+    for env_name in ("N8N_URL", "FLIGHTDECK_N8N_GET_URL", "FLIGHTDECK_N8N_WEBHOOK_URL", "N8N_PUSH_WEBHOOK_URL"):
+        raw = os.environ.get(env_name, "").strip()
+        if raw:
+            parsed = urllib.parse.urlsplit(raw)
+            if parsed.scheme in ("http", "https") and parsed.netloc:
+                if env_name == "N8N_URL":
+                    return f"{parsed.scheme}://{parsed.netloc}/healthz"
+                return f"{parsed.scheme}://{parsed.netloc}/"
+    return ""
+
+
+def _probe_n8n() -> Dict[str, Any]:
+    url = _resolve_n8n_probe_url()
+    if not url:
+        return {
+            "status": "unconfigured",
+            "configured": False,
+            "latency_ms": None,
+            "error": None,
+            "checked_at": db.utc_now(),
+        }
+    st, lat, err, _ = _http_probe(url, timeout=_probe_timeout())
+    return {
+        "status": st,
+        "configured": True,
+        "latency_ms": lat,
+        "error": err,
+        "checked_at": db.utc_now(),
+    }
+
+
+def _probe_colab() -> Dict[str, Any]:
+    colab_url = os.environ.get("FLIGHTDECK_COLAB_URL", "").strip().rstrip("/")
+    if not colab_url:
+        return {
+            "status": "unconfigured",
+            "configured": False,
+            "gpu": None,
+            "latency_ms": None,
+            "error": None,
+            "checked_at": db.utc_now(),
+        }
+    st, lat, err, data = _http_probe(f"{colab_url}/health", timeout=_probe_timeout())
+    gpu = None
+    if isinstance(data, dict):
+        gpu = data.get("gpu") or data.get("device") or data.get("runtime")
+    return {
+        "status": st,
+        "configured": True,
+        "gpu": str(gpu) if gpu else ("GPU Runtime" if st == "ok" else None),
+        "latency_ms": lat,
+        "error": err,
+        "checked_at": db.utc_now(),
+    }
+
+
+def _run_all_probes() -> Dict[str, Any]:
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        f_ollama = pool.submit(_probe_ollama)
+        f_n8n = pool.submit(_probe_n8n)
+        f_colab = pool.submit(_probe_colab)
+        return {
+            "ollama": f_ollama.result(),
+            "n8n": f_n8n.result(),
+            "colab": f_colab.result(),
+        }
+
+
+def _trigger_async_probe_refresh() -> None:
+    with _PROBE_LOCK:
+        if _PROBE_STATE["refresh_in_flight"]:
+            return
+        _PROBE_STATE["refresh_in_flight"] = True
+
+    def _worker() -> None:
+        try:
+            res = _run_all_probes()
+            with _PROBE_LOCK:
+                _PROBE_STATE["probes"] = res
+                _PROBE_STATE["cached_at"] = time.monotonic()
+        finally:
+            with _PROBE_LOCK:
+                _PROBE_STATE["refresh_in_flight"] = False
+
+    threading.Thread(target=_worker, name="fd-health-probe", daemon=True).start()
+
+
+def scan_pending_vector_queues(matter_id: Optional[str] = None) -> Dict[str, Any]:
+    """Scan disk-staged vault_nomic_pending.json and shared_gemini_pending.json queues."""
+    stage_root = os.path.join(db.DATA_DIR, "qdrant_stage")
+    target_slug: Optional[str] = None
+    if matter_id:
+        valid_mid = validate_matter_id(matter_id)
+        target_slug = re.sub(r"[^a-z0-9]+", "_", valid_mid.lower()).strip("_")
+
+    vault_total = 0
+    shared_total = 0
+    matters: List[Dict[str, Any]] = []
+
+    if os.path.isdir(stage_root):
+        for entry in sorted(os.listdir(stage_root)):
+            if target_slug and entry != target_slug:
+                continue
+            sub = os.path.join(stage_root, entry)
+            if not os.path.isdir(sub):
+                continue
+            v_path = os.path.join(sub, "vault_nomic_pending.json")
+            s_path = os.path.join(sub, "shared_gemini_pending.json")
+            v_count = 0
+            s_count = 0
+            if os.path.isfile(v_path):
+                try:
+                    data = json.loads(open(v_path, "r", encoding="utf-8").read())
+                    if isinstance(data, list):
+                        v_count = len(data)
+                except Exception:
+                    v_count = 0
+            if os.path.isfile(s_path):
+                try:
+                    data = json.loads(open(s_path, "r", encoding="utf-8").read())
+                    if isinstance(data, list):
+                        s_count = len(data)
+                except Exception:
+                    s_count = 0
+            if v_count > 0 or s_count > 0:
+                vault_total += v_count
+                shared_total += s_count
+                matters.append(
+                    {
+                        "slug": entry,
+                        "vault_nomic_pending": v_count,
+                        "shared_gemini_pending": s_count,
+                    }
+                )
+
+    return {
+        "vault_nomic_pending": vault_total,
+        "shared_gemini_pending": shared_total,
+        "total_pending": vault_total + shared_total,
+        "matters": matters,
+    }
+
+
+def get_health_telemetry(*, refresh_sync: bool = False) -> Dict[str, Any]:
+    """Return structured, non-blocking dependency telemetry for /api/health."""
+    now_mono = time.monotonic()
+    ttl = _probe_ttl()
+
+    probes: Dict[str, Any]
+    if refresh_sync:
+        probes = _run_all_probes()
+        with _PROBE_LOCK:
+            _PROBE_STATE["probes"] = copy.deepcopy(probes)
+            _PROBE_STATE["cached_at"] = time.monotonic()
+    else:
+        with _PROBE_LOCK:
+            cached_at = float(_PROBE_STATE.get("cached_at") or 0.0)
+            probes = copy.deepcopy(_PROBE_STATE.get("probes") or {})
+        stale = (not probes) or ((now_mono - cached_at) > ttl)
+        if stale:
+            _trigger_async_probe_refresh()
+
+    ollama_gen_breaker = ollama_helpers.get_ollama_gen_breaker_state()
+    embed_breakers = integrations.get_embed_breaker_state()
+    ollama_embed_breaker = embed_breakers["ollama_embed"]
+    gemini_embed_breaker = embed_breakers["gemini_embed"]
+    pending_queues = scan_pending_vector_queues()
+
+    ollama_probe = probes.get("ollama") or {
+        "status": "degraded" if ollama_gen_breaker["circuit_open"] else "unknown",
+        "latency_ms": None,
+        "error": "Circuit breaker open" if ollama_gen_breaker["circuit_open"] else None,
+        "checked_at": None,
+    }
+    n8n_probe = probes.get("n8n") or (
+        {"status": "unconfigured", "configured": False, "latency_ms": None, "error": None, "checked_at": None}
+        if not _resolve_n8n_probe_url()
+        else {"status": "unknown", "configured": True, "latency_ms": None, "error": None, "checked_at": None}
+    )
+    colab_probe = probes.get("colab") or (
+        {"status": "unconfigured", "configured": False, "gpu": None, "latency_ms": None, "error": None, "checked_at": None}
+        if not os.environ.get("FLIGHTDECK_COLAB_URL", "").strip()
+        else {"status": "unknown", "configured": True, "gpu": None, "latency_ms": None, "error": None, "checked_at": None}
+    )
+
+    ollama_gen_status = "degraded" if ollama_gen_breaker["circuit_open"] else ollama_probe.get("status", "unknown")
+    ollama_embed_status = "degraded" if ollama_embed_breaker["circuit_open"] else ollama_probe.get("status", "unknown")
+    if not gemini_embed_breaker["configured"]:
+        gemini_embed_status = "unconfigured"
+    elif gemini_embed_breaker["circuit_open"]:
+        gemini_embed_status = "degraded"
+    else:
+        gemini_embed_status = "ok"
+
+    dependencies = {
+        "ollama_generate": {
+            "status": ollama_gen_status,
+            "circuit_open": ollama_gen_breaker["circuit_open"],
+            "cooldown_remaining_s": ollama_gen_breaker["cooldown_remaining_s"],
+            "model": ollama_gen_breaker["model"],
+            "latency_ms": ollama_probe.get("latency_ms"),
+            "error": "Circuit breaker open" if ollama_gen_breaker["circuit_open"] else ollama_probe.get("error"),
+            "checked_at": ollama_probe.get("checked_at"),
+        },
+        "ollama_embed": {
+            "status": ollama_embed_status,
+            "circuit_open": ollama_embed_breaker["circuit_open"],
+            "cooldown_remaining_s": ollama_embed_breaker["cooldown_remaining_s"],
+            "model": ollama_embed_breaker["model"],
+            "latency_ms": ollama_probe.get("latency_ms"),
+            "error": "Circuit breaker open" if ollama_embed_breaker["circuit_open"] else ollama_probe.get("error"),
+            "checked_at": ollama_probe.get("checked_at"),
+        },
+        "gemini_embed": {
+            "status": gemini_embed_status,
+            "configured": gemini_embed_breaker["configured"],
+            "circuit_open": gemini_embed_breaker["circuit_open"],
+            "cooldown_remaining_s": gemini_embed_breaker["cooldown_remaining_s"],
+            "model": gemini_embed_breaker["model"],
+        },
+        "n8n": n8n_probe,
+        "colab": colab_probe,
+        "pending_queues": pending_queues,
+    }
+
+    # Compute rolled-up dependency health status
+    degraded_reasons: List[str] = []
+    if ollama_gen_breaker["circuit_open"]:
+        degraded_reasons.append(f"ollama_generate breaker open ({ollama_gen_breaker['cooldown_remaining_s']}s)")
+    if ollama_embed_breaker["circuit_open"]:
+        degraded_reasons.append(f"ollama_embed breaker open ({ollama_embed_breaker['cooldown_remaining_s']}s)")
+    if gemini_embed_breaker["circuit_open"]:
+        degraded_reasons.append(f"gemini_embed breaker open ({gemini_embed_breaker['cooldown_remaining_s']}s)")
+    if pending_queues["total_pending"] > 0:
+        degraded_reasons.append(f"{pending_queues['total_pending']} pending vector chunk(s)")
+    if ollama_gen_status == "offline":
+        degraded_reasons.append("ollama unreachable")
+    if n8n_probe.get("status") in ("offline", "degraded"):
+        degraded_reasons.append(f"n8n {n8n_probe.get('status')}")
+    if colab_probe.get("status") in ("offline", "degraded"):
+        degraded_reasons.append(f"colab {colab_probe.get('status')}")
+
+    if ollama_gen_status == "offline" and n8n_probe.get("status") == "offline":
+        deps_status = "offline"
+    elif degraded_reasons:
+        deps_status = "degraded"
+    elif n8n_probe.get("status") == "unconfigured" and ollama_gen_status == "unknown":
+        deps_status = "ok"
+    else:
+        deps_status = "ok"
+
+    return {
+        "dependencies_status": deps_status,
+        "degraded_reasons": degraded_reasons,
+        "dependencies": dependencies,
+        "active_jobs": job_runner.active_job_count(),
+    }
+
+
+def _is_slug_client_isolated(slug: str) -> bool:
+    """Fail-closed check: return True if the matter matching slug is [CLIENT-ISOLATED] or unknown."""
+    try:
+        with db.STATE_LOCK:
+            matters = db.list_matters(archived="all")
+    except Exception:
+        return True
+    norm_slug = re.sub(r"[^a-z0-9]+", "_", str(slug or "").lower()).strip("_")
+    for m in matters:
+        mid = str(m.get("matter_id") or "")
+        m_slug = re.sub(r"[^a-z0-9]+", "_", mid.lower()).strip("_")
+        if m_slug == norm_slug:
+            return bool(m.get("isolated", True))
+    # Fail closed if no matching matter record exists in SQLite
+    return True
+
+
+def replay_pending_queues(*, matter_id: Optional[str] = None) -> Dict[str, Any]:
+    """Replay staged vault_nomic_pending.json and shared_gemini_pending.json queues.
+
+    Strictly enforces [CLIENT-ISOLATED] firewall: isolated matters are NEVER replayed
+    into shared Gemini/Qdrant collections.
+    """
+    target_slug: Optional[str] = None
+    if matter_id is not None and str(matter_id).strip() != "":
+        valid_mid = validate_matter_id(matter_id)
+        target_slug = re.sub(r"[^a-z0-9]+", "_", valid_mid.lower()).strip("_")
+
+    stage_root = os.path.join(db.DATA_DIR, "qdrant_stage")
+    replayed_vault = 0
+    replayed_shared = 0
+    remaining_vault = 0
+    remaining_shared = 0
+    blocked_isolated_matters: List[str] = []
+    matter_summaries: List[Dict[str, Any]] = []
+
+    qdrant_url = os.environ.get("QDRANT_URL", "").strip().rstrip("/")
+    qdrant_key = os.environ.get("QDRANT_API_KEY", "").strip()
+    shared_col = os.environ.get("QDRANT_SHARED_COLLECTION", "drive_knowledge_768d").strip() or "drive_knowledge_768d"
+
+    if not os.path.isdir(stage_root):
+        return {
+            "replayed_vault": 0,
+            "replayed_shared": 0,
+            "remaining_vault": 0,
+            "remaining_shared": 0,
+            "blocked_isolated_matters": [],
+            "matters": [],
+        }
+
+    import hashlib
+    import uuid as uuid_mod
+
+    for entry in sorted(os.listdir(stage_root)):
+        if target_slug and entry != target_slug:
+            continue
+        sub = os.path.join(stage_root, entry)
+        if not os.path.isdir(sub):
+            continue
+
+        isolated = _is_slug_client_isolated(entry)
+        v_path = os.path.join(sub, "vault_nomic_pending.json")
+        s_path = os.path.join(sub, "shared_gemini_pending.json")
+        m_replayed_v = 0
+        m_replayed_s = 0
+        m_rem_v = 0
+        m_rem_s = 0
+        m_blocked = False
+        m_error: Optional[str] = None
+
+        # Replay Tier 1 private vault (local Ollama nomic-embed-text)
+        if os.path.isfile(v_path):
+            try:
+                v_items = json.loads(open(v_path, "r", encoding="utf-8").read())
+            except Exception:
+                v_items = []
+            if isinstance(v_items, list) and v_items:
+                texts = [str(it.get("text") or "") for it in v_items]
+                emb_results = integrations.embed_ollama_batch(texts)
+                vault_col = f"client_{entry}_nomic_768d"
+                pts: List[Dict[str, Any]] = []
+                still_pending: List[Dict[str, Any]] = []
+                for item, (vec, src) in zip(v_items, emb_results):
+                    if src == "ollama" and len(vec) == 768:
+                        doc_id = str(item.get("doc_id") or "doc")
+                        c_idx = int(item.get("chunk_index") or 0)
+                        ch = str(item.get("text") or "")
+                        pid = str(uuid_mod.UUID(hashlib.md5(f"{vault_col}:{doc_id}:{c_idx}:{ch}".encode()).hexdigest()))
+                        pts.append(
+                            {
+                                "id": pid,
+                                "vector": vec,
+                                "payload": {
+                                    "tier": "client_isolated",
+                                    "matter_slug": entry,
+                                    "entity": str(item.get("entity") or "spatialops"),
+                                    "doc_id": doc_id,
+                                    "embedding_model": "nomic-embed-text",
+                                    "dimensions": 768,
+                                    "text": ch,
+                                },
+                            }
+                        )
+                    else:
+                        updated_item = dict(item)
+                        updated_item["reason"] = src
+                        still_pending.append(updated_item)
+
+                if pts:
+                    if qdrant_url and qdrant_key:
+                        try:
+                            integrations._qdrant_put(qdrant_url, qdrant_key, vault_col, pts)
+                            m_replayed_v += len(pts)
+                        except Exception as exc:
+                            m_error = _redact_string(str(exc))[:180]
+                            still_pending = list(v_items)
+                    else:
+                        m_replayed_v += len(pts)
+
+                m_rem_v = len(still_pending)
+                if still_pending:
+                    with open(v_path, "w", encoding="utf-8") as fh:
+                        json.dump(still_pending, fh, indent=2)
+                else:
+                    try:
+                        os.remove(v_path)
+                    except OSError:
+                        pass
+
+        # Replay Tier 2 / Shared Gemini queue (STRICTLY BLOCKED for [CLIENT-ISOLATED] matters)
+        if os.path.isfile(s_path):
+            try:
+                s_items = json.loads(open(s_path, "r", encoding="utf-8").read())
+            except Exception:
+                s_items = []
+            if isinstance(s_items, list) and s_items:
+                if isolated:
+                    m_blocked = True
+                    m_rem_s = len(s_items)
+                    blocked_isolated_matters.append(entry)
+                else:
+                    texts = [str(it.get("text") or "") for it in s_items]
+                    emb_results = integrations.embed_gemini_batch(texts)
+                    kb_by_col: Dict[str, List[Dict[str, Any]]] = {}
+                    shared_pts: List[Dict[str, Any]] = []
+                    still_pending_s: List[Dict[str, Any]] = []
+                    succeeded_count = 0
+                    for item, (vec, src) in zip(s_items, emb_results):
+                        if src == integrations.SHARED_REQUIRED_EMBED_MODEL and len(vec) == 768:
+                            raw_ent = str(item.get("entity") or "spatialops")
+                            ent_key = branding.resolve_entity_key(raw_ent)
+                            if ent_key not in {"spatialops", "slcreations", "defiant_fungi", "it_whitelabel"}:
+                                ent_key = "spatialops"
+                            kb_col = f"flightdeck_{ent_key}_768d"
+                            doc_id = str(item.get("doc_id") or "doc")
+                            c_idx = int(item.get("chunk_index") or 0)
+                            clean = str(item.get("text") or "")
+                            kb_id = str(uuid_mod.UUID(hashlib.md5(f"{kb_col}:{doc_id}:{c_idx}:{clean}".encode()).hexdigest()))
+                            kb_payload = {
+                                "tier": "internal_sanitized",
+                                "entity": ent_key,
+                                "doc_id": doc_id,
+                                "embedding_model": integrations.SHARED_REQUIRED_EMBED_MODEL,
+                                "dimensions": 768,
+                                "text": clean,
+                            }
+                            kb_by_col.setdefault(kb_col, []).append({"id": kb_id, "vector": vec, "payload": kb_payload})
+                            if item.get("mirror_shared") and ent_key != "it_whitelabel":
+                                shared_id = str(uuid_mod.UUID(hashlib.md5(f"{shared_col}:{doc_id}:{c_idx}:{clean}".encode()).hexdigest()))
+                                shared_pts.append({"id": shared_id, "vector": vec, "payload": {**kb_payload, "source_scope": "two_tier_kb"}})
+                            succeeded_count += 1
+                        else:
+                            updated_item = dict(item)
+                            updated_item["reason"] = src
+                            still_pending_s.append(updated_item)
+
+                    if succeeded_count > 0:
+                        if qdrant_url and qdrant_key:
+                            try:
+                                for kb_col, pts in kb_by_col.items():
+                                    integrations._qdrant_put(qdrant_url, qdrant_key, kb_col, pts)
+                                if shared_pts:
+                                    integrations._qdrant_put(qdrant_url, qdrant_key, shared_col, shared_pts)
+                                m_replayed_s += succeeded_count
+                            except Exception as exc:
+                                m_error = _redact_string(str(exc))[:180]
+                                still_pending_s = list(s_items)
+                        else:
+                            m_replayed_s += succeeded_count
+
+                    m_rem_s = len(still_pending_s)
+                    if still_pending_s:
+                        with open(s_path, "w", encoding="utf-8") as fh:
+                            json.dump(still_pending_s, fh, indent=2)
+                    else:
+                        try:
+                            os.remove(s_path)
+                        except OSError:
+                            pass
+
+        replayed_vault += m_replayed_v
+        replayed_shared += m_replayed_s
+        remaining_vault += m_rem_v
+        remaining_shared += m_rem_s
+        if any((m_replayed_v, m_replayed_s, m_rem_v, m_rem_s, m_blocked, m_error)):
+            matter_summaries.append(
+                {
+                    "slug": entry,
+                    "isolated": isolated,
+                    "blocked_isolated": m_blocked,
+                    "replayed_vault": m_replayed_v,
+                    "replayed_shared": m_replayed_s,
+                    "remaining_vault": m_rem_v,
+                    "remaining_shared": m_rem_s,
+                    "error": m_error,
+                }
+            )
+
+    return {
+        "replayed_vault": replayed_vault,
+        "replayed_shared": replayed_shared,
+        "remaining_vault": remaining_vault,
+        "remaining_shared": remaining_shared,
+        "blocked_isolated_matters": blocked_isolated_matters,
+        "matters": matter_summaries,
+    }
+
+
+def build_diagnostics_export(*, matter_id: Optional[str] = None, event_limit: int = 200) -> Dict[str, Any]:
+    """Build a redacted JSON diagnostics bundle for one-click operator export."""
+    valid_mid: Optional[str] = None
+    if matter_id is not None and str(matter_id).strip() != "":
+        valid_mid = validate_matter_id(matter_id)
+
+    rsi_summary = rsi.get_rsi_summary()
+    telemetry = get_health_telemetry(refresh_sync=False)
+    with db.STATE_LOCK:
+        events = db.list_events(matter_id=valid_mid, limit=max(1, min(int(event_limit), 500)))
+    jobs = job_runner.list_jobs(matter_id=valid_mid, limit=50)
+
+    bundle = {
+        "exported_at": db.utc_now(),
+        "service": "spatialops-flightdeck-api",
+        "matter_id": valid_mid,
+        "rsi_summary": rsi_summary,
+        "health": telemetry,
+        "jobs": jobs,
+        "events_count": len(events),
+        "events": events,
+    }
+    return redact_diagnostics_payload(bundle)

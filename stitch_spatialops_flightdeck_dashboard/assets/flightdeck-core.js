@@ -441,7 +441,7 @@ function hydrateDynamicMatterDOM(state) {
       : 'Click to set or auto-generate callsign via local Ollama';
   }
 
-  // Update live server726 / n8n queue pill + live beacon dot
+  // Update live server726 / n8n queue pill + truthful health beacon dot (driven by /api/health)
   const header = document.querySelector('header');
   if (header) {
     header.querySelectorAll('span').forEach(function (sp) {
@@ -449,13 +449,42 @@ function hydrateDynamicMatterDOM(state) {
       if (/^\d+\s+QUEUED$/.test(txt) && state.webhookQueueCount != null) {
         sp.textContent = state.webhookQueueCount + ' QUEUED';
       }
-      if (txt === 'server726 / n8n' && !sp.parentElement.querySelector('.fd-live-dot')) {
-        const dot = document.createElement('span');
-        dot.className = 'fd-live-dot bg-success mr-1';
-        dot.setAttribute('aria-hidden', 'true');
-        sp.parentElement.insertBefore(dot, sp);
+      if (txt === 'server726 / n8n') {
+        const pill = sp.parentElement && sp.parentElement.parentElement ? sp.parentElement.parentElement : sp.parentElement;
+        if (pill && !pill.dataset.fdHealthWired) {
+          pill.dataset.fdHealthWired = 'true';
+          pill.id = pill.id || 'fd-health-pill-btn';
+          pill.classList.add('fd-health-pill');
+          pill.setAttribute('role', 'button');
+          pill.setAttribute('tabindex', '0');
+          pill.setAttribute('aria-haspopup', 'dialog');
+          pill.setAttribute('aria-label', 'System Diagnostics and Dependency Health');
+          pill.title = 'Click to open System Diagnostics (breakers, pending queues, JSONL export)';
+          const openDiag = function () {
+            if (typeof window.openSystemDiagnosticsDrawer === 'function') {
+              window.openSystemDiagnosticsDrawer(pill);
+            }
+          };
+          pill.addEventListener('click', openDiag);
+          pill.addEventListener('keydown', function (ev) {
+            if (ev.key === 'Enter' || ev.key === ' ') {
+              ev.preventDefault();
+              openDiag();
+            }
+          });
+        }
+        if (!sp.parentElement.querySelector('.fd-live-dot')) {
+          const dot = document.createElement('span');
+          dot.id = 'fd-health-beacon-dot';
+          dot.className = 'fd-live-dot fd-dot-unknown mr-1';
+          dot.setAttribute('aria-hidden', 'true');
+          sp.parentElement.insertBefore(dot, sp);
+        }
       }
     });
+  }
+  if (window.__fdLastHealth) {
+    applyHealthTelemetryToUI(window.__fdLastHealth);
   }
 
   const p = resolveMatterPricing(state);
@@ -660,4 +689,394 @@ function refreshStage03PricingUI(state) {
       'Net Amount Due: ' + fmtUsd(p.due, 2);
   }
 }
+
+/* =========================================================================
+   Truthful Health Telemetry Hydration (Header Pill + Stage 02c Colab Card)
+   ========================================================================= */
+
+function normalizeHealthStatus(raw) {
+  const s = String(raw || 'unknown').toLowerCase();
+  if (s === 'ok' || s === 'degraded' || s === 'offline' || s === 'unconfigured') return s;
+  return 'unknown';
+}
+
+function applyHealthTelemetryToUI(health) {
+  if (!health || typeof health !== 'object') return;
+  window.__fdLastHealth = health;
+  const deps = health.dependencies || {};
+  const n8n = deps.n8n || {};
+  const colab = deps.colab || {};
+  const pending = deps.pending_queues || {};
+  const overall = normalizeHealthStatus(health.dependencies_status || health.status || 'unknown');
+  const reasons = Array.isArray(health.degraded_reasons) ? health.degraded_reasons : [];
+
+  // Update header health pill dot, dns icon, and tooltip
+  const pill = document.getElementById('fd-health-pill-btn');
+  const dot = document.getElementById('fd-health-beacon-dot') || (pill ? pill.querySelector('.fd-live-dot') : null);
+  let headerTone = overall;
+  if (n8n.status === 'offline' || overall === 'offline') {
+    headerTone = 'offline';
+  } else if (overall === 'degraded' || n8n.status === 'degraded' || (pending.total_pending || 0) > 0) {
+    headerTone = 'degraded';
+  } else if (n8n.status === 'unconfigured' && overall === 'ok') {
+    headerTone = 'unconfigured';
+  }
+
+  if (dot) {
+    dot.className = 'fd-live-dot fd-dot-' + headerTone + ' mr-1';
+    dot.dataset.healthStatus = headerTone;
+  }
+  if (pill) {
+    pill.dataset.healthStatus = headerTone;
+    pill.classList.remove('fd-card-ok', 'fd-card-degraded', 'fd-card-offline', 'fd-card-unconfigured');
+    if (headerTone === 'degraded') pill.classList.add('fd-card-degraded');
+    else if (headerTone === 'offline') pill.classList.add('fd-card-offline');
+    const dnsIcon = pill.querySelector('.material-symbols-outlined');
+    if (dnsIcon) {
+      dnsIcon.classList.remove('text-success', 'text-on-surface-variant', 'fd-tone-ok', 'fd-tone-degraded', 'fd-tone-offline', 'fd-tone-unconfigured', 'fd-tone-unknown');
+      dnsIcon.classList.add('fd-tone-' + headerTone);
+    }
+    const summaryText = reasons.length
+      ? ('System Diagnostics (' + headerTone.toUpperCase() + ': ' + reasons.join('; ') + ')')
+      : ('System Diagnostics (' + headerTone.toUpperCase() + ')');
+    pill.title = summaryText;
+    pill.setAttribute('aria-label', summaryText);
+  }
+
+  // Update Stage 02c Colab Runtime Card
+  const colabCard = document.getElementById('colab-runtime-card');
+  const colabStatusEl = document.getElementById('colab-runtime-status');
+  const colabHbEl = document.getElementById('colab-runtime-heartbeat');
+  const colabIconEl = document.getElementById('colab-runtime-icon');
+  if (colabCard && colabStatusEl && colabHbEl) {
+    const cStatus = normalizeHealthStatus(colab.status);
+    colabCard.dataset.healthStatus = cStatus;
+    colabCard.classList.remove('border-primary', 'border-outline-variant', 'fd-card-ok', 'fd-card-degraded', 'fd-card-offline', 'fd-card-unconfigured');
+    colabCard.classList.add('fd-card-' + (cStatus === 'unknown' ? 'unconfigured' : cStatus));
+    if (colabIconEl) {
+      colabIconEl.classList.remove('text-primary', 'text-success', 'text-on-surface-variant', 'fd-tone-ok', 'fd-tone-degraded', 'fd-tone-offline', 'fd-tone-unconfigured', 'fd-tone-unknown');
+      colabIconEl.classList.add('fd-tone-' + cStatus);
+    }
+    colabHbEl.classList.remove('text-success', 'text-on-surface-variant', 'fd-tone-ok', 'fd-tone-degraded', 'fd-tone-offline', 'fd-tone-unconfigured', 'fd-tone-unknown');
+    colabHbEl.classList.add('fd-tone-' + cStatus);
+
+    if (cStatus === 'ok') {
+      colabStatusEl.textContent = (colab.gpu || 'GPU Runtime') + ' · Connected';
+      colabHbEl.textContent = colab.latency_ms != null ? ('HEARTBEAT: ' + colab.latency_ms + 'ms') : 'HEARTBEAT: OK';
+    } else if (cStatus === 'degraded') {
+      colabStatusEl.textContent = 'Colab · Degraded';
+      colabHbEl.textContent = colab.error ? ('DEGRADED: ' + String(colab.error).slice(0, 48)) : 'HEARTBEAT: DEGRADED';
+    } else if (cStatus === 'offline') {
+      colabStatusEl.textContent = 'Colab · Offline';
+      colabHbEl.textContent = 'HEARTBEAT: UNREACHABLE';
+    } else if (cStatus === 'unconfigured') {
+      colabStatusEl.textContent = 'Colab · Unconfigured';
+      colabHbEl.textContent = 'LOCAL TYPST FALLBACK';
+    } else {
+      colabStatusEl.textContent = 'Colab · Probing…';
+      colabHbEl.textContent = 'HEARTBEAT: --';
+    }
+  }
+}
+
+/* =========================================================================
+   Shared Live Step Timeline & Async Job Runner (Stages 02, 02c, 04, 05)
+   ========================================================================= */
+
+const _ACTIVE_STAGE_JOBS = {};
+
+function _fmtElapsed(ms) {
+  const secs = Math.max(0, Number(ms || 0)) / 1000;
+  return secs < 10 ? (secs.toFixed(1) + 's') : (Math.round(secs) + 's');
+}
+
+function _stepStatusLabel(status) {
+  const s = String(status || 'pending').toLowerCase();
+  if (s === 'running') return 'RUNNING';
+  if (s === 'succeeded') return 'DONE';
+  if (s === 'failed') return 'FAILED';
+  if (s === 'canceled') return 'CANCELED';
+  return 'PENDING';
+}
+
+function _stepToneClass(status) {
+  const s = String(status || 'pending').toLowerCase();
+  if (s === 'succeeded') return 'fd-tone-ok';
+  if (s === 'failed') return 'fd-tone-offline';
+  if (s === 'canceled') return 'fd-tone-degraded';
+  if (s === 'running') return 'text-primary';
+  return 'text-on-surface-variant';
+}
+
+function _renderJobTimelineDOM(host, job, opts) {
+  if (!host || !job) return;
+  host.hidden = false;
+  host.dataset.jobId = job.job_id || '';
+  host.dataset.jobStatus = job.status || 'pending';
+  host.textContent = '';
+
+  const header = document.createElement('div');
+  header.className = 'flex flex-wrap items-center justify-between gap-xs pb-xs border-b border-outline-variant';
+
+  const left = document.createElement('div');
+  left.className = 'flex items-center gap-xs flex-wrap';
+  const title = document.createElement('span');
+  title.className = 'font-label text-label-sm text-on-surface';
+  title.textContent = (opts.title || ('STAGE ' + String(job.stage || '').toUpperCase() + ' RUN'));
+  const badge = document.createElement('span');
+  badge.className = 'font-mono text-[10px] px-xs py-0.5 rounded border border-outline-variant bg-surface tabular-nums ' + _stepToneClass(job.status);
+  badge.textContent = String(job.status || 'pending').toUpperCase() + ' · ' + _fmtElapsed(job.elapsed_ms);
+  const idSpan = document.createElement('span');
+  idSpan.className = 'font-mono text-[10px] text-on-surface-variant tabular-nums';
+  idSpan.textContent = job.job_id || '';
+  left.appendChild(title);
+  left.appendChild(badge);
+  left.appendChild(idSpan);
+
+  const actions = document.createElement('div');
+  actions.className = 'flex items-center gap-xs';
+  const isRunning = job.status === 'pending' || job.status === 'running';
+  const isRetryable = job.status === 'failed' || job.status === 'canceled';
+
+  if (isRunning) {
+    const cancelBtn = document.createElement('button');
+    cancelBtn.type = 'button';
+    cancelBtn.className = 'fd-job-cancel-btn px-sm py-0.5 rounded bg-surface-container text-on-secondary-container border border-secondary font-mono text-[10px] font-semibold hover:bg-secondary-container cursor-pointer';
+    cancelBtn.textContent = 'Cancel Run';
+    cancelBtn.addEventListener('click', function () {
+      cancelBtn.disabled = true;
+      cancelBtn.textContent = 'Canceling…';
+      if (typeof opts.onCancelClick === 'function') opts.onCancelClick(job.job_id);
+    });
+    actions.appendChild(cancelBtn);
+  }
+  if (isRetryable) {
+    const retryBtn = document.createElement('button');
+    retryBtn.type = 'button';
+    retryBtn.className = 'fd-job-retry-btn px-sm py-0.5 rounded bg-primary text-on-primary border border-primary font-mono text-[10px] font-semibold hover:bg-on-primary-container cursor-pointer';
+    retryBtn.textContent = 'Retry from Failed Step';
+    retryBtn.addEventListener('click', function () {
+      retryBtn.disabled = true;
+      retryBtn.textContent = 'Retrying…';
+      if (typeof opts.onRetryClick === 'function') opts.onRetryClick(job.job_id);
+    });
+    actions.appendChild(retryBtn);
+  }
+
+  header.appendChild(left);
+  header.appendChild(actions);
+  host.appendChild(header);
+
+  const list = document.createElement('div');
+  list.className = 'flex flex-col gap-1';
+  const steps = Array.isArray(job.steps) ? job.steps : [];
+  steps.forEach(function (st, idx) {
+    const row = document.createElement('div');
+    row.className = 'fd-job-step-row';
+    row.dataset.stepId = st.id || String(idx);
+    row.dataset.stepStatus = st.status || 'pending';
+
+    const info = document.createElement('div');
+    info.className = 'flex flex-col gap-0.5 min-w-0';
+    const lbl = document.createElement('span');
+    lbl.className = 'font-mono text-mono-sm text-on-surface';
+    lbl.textContent = (idx + 1) + '. ' + (st.label || st.id || 'Step');
+    info.appendChild(lbl);
+
+    if (st.detail) {
+      const det = document.createElement('span');
+      det.className = 'font-mono text-[10px] text-on-surface-variant break-words';
+      det.textContent = st.detail;
+      info.appendChild(det);
+    }
+    if (st.error) {
+      const errEl = document.createElement('span');
+      errEl.className = 'font-mono text-[10px] fd-tone-offline break-words';
+      errEl.textContent = 'Error: ' + st.error;
+      info.appendChild(errEl);
+    }
+
+    const meta = document.createElement('span');
+    meta.className = 'font-mono text-[10px] tabular-nums shrink-0 ' + _stepToneClass(st.status);
+    meta.textContent = _stepStatusLabel(st.status) + (st.elapsed_ms ? (' · ' + _fmtElapsed(st.elapsed_ms)) : '');
+
+    row.appendChild(info);
+    row.appendChild(meta);
+    list.appendChild(row);
+  });
+  host.appendChild(list);
+
+  if (job.error && job.status === 'failed') {
+    const errBanner = document.createElement('div');
+    errBanner.className = 'font-mono text-[11px] fd-tone-offline pt-xs border-t border-outline-variant break-words';
+    errBanner.textContent = job.error;
+    host.appendChild(errBanner);
+  }
+}
+
+function runAsyncStageJob(options) {
+  const opts = options || {};
+  const stageKey = opts.stageKey || opts.url || 'stage';
+  if (_ACTIVE_STAGE_JOBS[stageKey]) {
+    showToast('A run is already active for this stage.', 'hold');
+    return Promise.resolve(null);
+  }
+
+  const buttons = (Array.isArray(opts.lockButtons) ? opts.lockButtons : [opts.triggerBtn]).filter(Boolean);
+  function setLocked(locked) {
+    _ACTIVE_STAGE_JOBS[stageKey] = Boolean(locked);
+    buttons.forEach(function (b) { b.disabled = Boolean(locked); });
+  }
+
+  function ensureTimelineHost() {
+    if (opts.timelineId) {
+      const existing = document.getElementById(opts.timelineId);
+      if (existing) return existing;
+    }
+    if (!opts.mountAnchor) return null;
+    const host = document.createElement('div');
+    if (opts.timelineId) host.id = opts.timelineId;
+    host.className = 'fd-job-timeline mt-sm';
+    host.setAttribute('role', 'region');
+    host.setAttribute('aria-live', 'polite');
+    host.setAttribute('aria-label', (opts.title || 'Stage Run Progress'));
+    if (opts.mountPosition === 'append' && typeof opts.mountAnchor.appendChild === 'function') {
+      opts.mountAnchor.appendChild(host);
+    } else if (typeof opts.mountAnchor.insertAdjacentElement === 'function') {
+      opts.mountAnchor.insertAdjacentElement('afterend', host);
+    } else if (opts.mountAnchor.parentElement && typeof opts.mountAnchor.parentElement.appendChild === 'function') {
+      opts.mountAnchor.parentElement.appendChild(host);
+    }
+    return host;
+  }
+
+  setLocked(true);
+  if (opts.startToast) {
+    showToast(opts.startToast, 'ok');
+  }
+
+  const payload = Object.assign({}, opts.body || {}, { async: true });
+  return apiFetch(opts.url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  }).then(function (res) {
+    if (!res.ok) {
+      setLocked(false);
+      if (typeof opts.onFailure === 'function') {
+        opts.onFailure(res.errorMessage || 'Request failed', res);
+      } else {
+        showToast(res.errorMessage || 'Stage request failed', 'error');
+      }
+      return null;
+    }
+
+    const data = res.data;
+    // Backward-compatible synchronous fallback when server/mock returns 200 without job_id
+    if (!data || !data.job_id) {
+      setLocked(false);
+      if (typeof opts.onSuccess === 'function') opts.onSuccess(data, null);
+      return data;
+    }
+
+    const host = ensureTimelineHost();
+    let pollTimer = null;
+
+    function stopPolling() {
+      if (pollTimer) {
+        clearTimeout(pollTimer);
+        pollTimer = null;
+      }
+    }
+
+    function handleCancel(jobId) {
+      apiFetch('/api/jobs/' + encodeURIComponent(jobId) + '/cancel', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}'
+      }).then(function (cRes) {
+        if (cRes.ok && cRes.data) {
+          stopPolling();
+          setLocked(false);
+          _renderJobTimelineDOM(host, cRes.data, renderCallbacks);
+          showToast('Run canceled (' + jobId + ')', 'hold');
+          if (typeof opts.onCanceled === 'function') opts.onCanceled(cRes.data);
+        }
+      });
+    }
+
+    function handleRetry(jobId) {
+      setLocked(true);
+      apiFetch('/api/jobs/' + encodeURIComponent(jobId) + '/retry', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}'
+      }).then(function (rRes) {
+        if (!rRes.ok || !rRes.data) {
+          setLocked(false);
+          showToast(rRes.errorMessage || 'Retry failed', 'error');
+          return;
+        }
+        showToast('Retrying from failed step (' + jobId + ')…', 'ok');
+        _renderJobTimelineDOM(host, rRes.data, renderCallbacks);
+        pollJob(rRes.data.job_id);
+      });
+    }
+
+    const renderCallbacks = {
+      title: opts.title,
+      onCancelClick: handleCancel,
+      onRetryClick: handleRetry
+    };
+
+    function pollJob(jobId) {
+      stopPolling();
+      apiFetch('/api/jobs/' + encodeURIComponent(jobId)).then(function (pRes) {
+        if (!pRes.ok || !pRes.data) {
+          setLocked(false);
+          showToast(pRes.errorMessage || 'Lost connection while polling job status', 'error');
+          return;
+        }
+        const job = pRes.data;
+        _renderJobTimelineDOM(host, job, renderCallbacks);
+        if (job.status === 'pending' || job.status === 'running') {
+          pollTimer = setTimeout(function () { pollJob(jobId); }, Number(opts.pollMs || 350));
+          return;
+        }
+        setLocked(false);
+        if (job.status === 'succeeded') {
+          if (typeof opts.onSuccess === 'function') opts.onSuccess(job.result, job);
+        } else if (job.status === 'canceled') {
+          showToast('Run canceled', 'hold');
+          if (typeof opts.onCanceled === 'function') opts.onCanceled(job);
+        } else {
+          const msg = job.error || 'Stage job failed';
+          if (typeof opts.onFailure === 'function') {
+            opts.onFailure(msg, job);
+          } else {
+            showToast(msg, 'error');
+          }
+        }
+      });
+    }
+
+    _renderJobTimelineDOM(host, data, renderCallbacks);
+    if (data.status === 'pending' || data.status === 'running') {
+      pollTimer = setTimeout(function () { pollJob(data.job_id); }, Number(opts.pollMs || 250));
+    } else {
+      setLocked(false);
+      if (data.status === 'succeeded' && typeof opts.onSuccess === 'function') {
+        opts.onSuccess(data.result, data);
+      } else if (data.status === 'failed' && typeof opts.onFailure === 'function') {
+        opts.onFailure(data.error || 'Stage job failed', data);
+      }
+    }
+    return data;
+  });
+}
+
+window.FlightDeckJobRunner = {
+  run: runAsyncStageJob,
+  applyHealthTelemetryToUI: applyHealthTelemetryToUI
+};
 

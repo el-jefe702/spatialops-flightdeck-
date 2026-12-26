@@ -384,18 +384,23 @@ function mountStage02DeliverableWorkbench() {
   }
 
   function runGenerate(kind, triggerBtn) {
-    if (triggerBtn) triggerBtn.disabled = true;
-    showToast('Drafting ' + kind.toUpperCase() + ' deliverables into matter folder…', 'ok');
-    fetch('/api/stage02/generate', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ matter_id: activeMatterId(), kind: kind })
-    })
-      .then(function (r) { return r.ok ? r.json() : null; })
-      .then(function (res) {
-        if (triggerBtn) triggerBtn.disabled = false;
+    const genButtons = [document.getElementById('fd-s02-gen-all')].concat(
+      Array.from(section.querySelectorAll('.fd-s02-gen-btn'))
+    );
+    const anchor = document.getElementById('fd-s02-gen-all') ? document.getElementById('fd-s02-gen-all').parentElement : section;
+    runAsyncStageJob({
+      stageKey: 'stage02-generate',
+      title: 'STAGE 02 · DELIVERABLE GENERATION (' + kind.toUpperCase() + ')',
+      url: '/api/stage02/generate',
+      body: { matter_id: activeMatterId(), kind: kind },
+      lockButtons: genButtons,
+      triggerBtn: triggerBtn,
+      timelineId: 'fd-s02-job-timeline',
+      mountAnchor: anchor,
+      startToast: 'Drafting ' + kind.toUpperCase() + ' deliverables into matter folder…',
+      onSuccess: function (res) {
         if (!res) {
-          showToast('Generation failed', 'hold');
+          showToast('Generation completed with empty response', 'hold');
           return;
         }
         const gen = res.generated || [];
@@ -405,11 +410,11 @@ function mountStage02DeliverableWorkbench() {
           if (found) openFile(found);
         }
         showToast('Generated ' + gen.length + ' file(s): ' + gen.join(', '), 'ok');
-      })
-      .catch(function () {
-        if (triggerBtn) triggerBtn.disabled = false;
-        showToast('Generator unreachable', 'hold');
-      });
+      },
+      onFailure: function (errMsg) {
+        showToast(errMsg || 'Generation failed', 'error');
+      }
+    });
   }
 
   document.getElementById('fd-s02-gen-all').addEventListener('click', function () { runGenerate('all', this); });

@@ -64,6 +64,21 @@ def is_ollama_circuit_open() -> bool:
     return time.monotonic() < float(_BREAKER_STATE["trip_until"])
 
 
+def get_ollama_gen_breaker_state() -> Dict[str, Any]:
+    """Return structured Ollama generate circuit-breaker telemetry."""
+    now = time.monotonic()
+    trip_until = float(_BREAKER_STATE.get("trip_until") or 0.0)
+    remaining = max(0.0, round(trip_until - now, 1))
+    cached_at, cached_names = _BREAKER_STATE.get("tags_cache", (0.0, []))
+    return {
+        "circuit_open": remaining > 0.0,
+        "cooldown_remaining_s": remaining,
+        "model": os.environ.get("OLLAMA_MODEL", "qwen2.5:3b-instruct").strip(),
+        "cached_models_count": len(cached_names) if isinstance(cached_names, list) else 0,
+        "tags_cache_age_s": round(max(0.0, now - float(cached_at)), 1) if cached_at else None,
+    }
+
+
 def trip_ollama_circuit_breaker(exc: Exception, source: str = "ollama generate") -> None:
     """Trip the shared Ollama circuit breaker for OLLAMA_CIRCUIT_COOLDOWN seconds (default 15s)."""
     cooldown = float(os.environ.get("OLLAMA_CIRCUIT_COOLDOWN", "15.0"))

@@ -45,6 +45,29 @@ def reset_embed_circuit_breaker() -> None:
         _GEMINI_EMBED_TRIP_UNTIL = 0.0
 
 
+def get_embed_breaker_state() -> Dict[str, Dict[str, Any]]:
+    """Return structured circuit-breaker telemetry for Ollama and Gemini embeddings."""
+    now = time.monotonic()
+    with _CIRCUIT_LOCK:
+        ollama_until = float(_OLLAMA_EMBED_TRIP_UNTIL)
+        gemini_until = float(_GEMINI_EMBED_TRIP_UNTIL)
+    ollama_rem = max(0.0, round(ollama_until - now, 1))
+    gemini_rem = max(0.0, round(gemini_until - now, 1))
+    return {
+        "ollama_embed": {
+            "circuit_open": ollama_rem > 0.0,
+            "cooldown_remaining_s": ollama_rem,
+            "model": os.environ.get("OLLAMA_EMBED_MODEL", "nomic-embed-text"),
+        },
+        "gemini_embed": {
+            "circuit_open": gemini_rem > 0.0,
+            "cooldown_remaining_s": gemini_rem,
+            "model": SHARED_REQUIRED_EMBED_MODEL,
+            "configured": bool((os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or "").strip()),
+        },
+    }
+
+
 def reset_qdrant_collection_cache() -> None:
     """Clear the cached ensured Qdrant collections (used by unit tests)."""
     with _QDRANT_ENSURED_LOCK:
