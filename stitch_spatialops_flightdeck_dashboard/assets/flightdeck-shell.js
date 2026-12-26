@@ -121,11 +121,16 @@ function refreshRailGateBadges(state) {
   document.querySelectorAll('.stage-card[data-stage]').forEach(function (card) {
     const stg = card.dataset.stage;
     const verdict = (gates[stg] || '').toUpperCase();
+    const isActive = state.selectedStage === stg;
     card.classList.remove('fd-stage-active', 'fd-stage-brake');
-    if (state.selectedStage === stg) {
+    if (isActive) {
       card.classList.add('fd-stage-active');
     } else if (stg === '03-m1' && verdict !== 'APPROVED') {
       card.classList.add('fd-stage-brake');
+    }
+    const trigger = card.querySelector('.stage-select-trigger');
+    if (trigger) {
+      trigger.setAttribute('aria-pressed', String(isActive));
     }
   });
 }
@@ -469,33 +474,44 @@ function wireMainFlightDeck() {
     const route = STAGE_ROUTES[stageKey];
     if (!route) return;
 
-    card.addEventListener('click', function () {
-      syncActiveStage(stageKey);
-    });
-    card.addEventListener('dblclick', function () {
-      navigateTo(route);
-    });
+    const trigger = card.querySelector('.stage-select-trigger');
+    if (trigger) {
+      trigger.addEventListener('click', function () {
+        syncActiveStage(stageKey);
+      });
+      trigger.addEventListener('dblclick', function () {
+        navigateTo(route);
+      });
+    }
+
+    const openSpanId = 'stage-open-' + stageKey;
+    const titleId = trigger && trigger.id;
+    const titleText = trigger ? trigger.textContent.trim() : stageKey;
 
     const header = card.querySelector('header');
     if (header && !card.querySelector('.stage-open-link')) {
       const link = document.createElement('a');
       link.href = route;
       link.className = 'stage-open-link inline-flex items-center gap-0.5 px-xs py-0.5 rounded bg-surface border border-outline-variant font-mono text-mono-sm text-primary hover:border-primary';
-      link.title = 'Open dedicated stage workspace';
-      link.innerHTML = '<span>OPEN</span><span class="material-symbols-outlined text-body-sm" aria-hidden="true">arrow_outward</span>';
-      link.addEventListener('click', function (e) {
-        e.stopPropagation();
-      });
+      link.title = 'Open ' + titleText + ' workspace';
+      link.innerHTML = '<span id="' + openSpanId + '">OPEN</span><span class="material-symbols-outlined text-body-sm" aria-hidden="true">arrow_outward</span>';
+      if (titleId) {
+        link.setAttribute('aria-labelledby', openSpanId + ' ' + titleId);
+      } else {
+        link.setAttribute('aria-label', 'Open ' + titleText);
+      }
       header.appendChild(link);
     } else if (!header && !card.querySelector('.stage-open-link')) {
       const link = document.createElement('a');
       link.href = route;
       link.className = 'stage-open-link inline-flex items-center gap-0.5 px-xs py-0.5 rounded bg-surface border border-outline-variant font-mono text-mono-sm text-primary hover:border-primary shrink-0';
-      link.title = 'Open dedicated stage workspace';
-      link.innerHTML = '<span>OPEN</span>';
-      link.addEventListener('click', function (e) {
-        e.stopPropagation();
-      });
+      link.title = 'Open ' + titleText + ' workspace';
+      link.innerHTML = '<span id="' + openSpanId + '">OPEN</span>';
+      if (titleId) {
+        link.setAttribute('aria-labelledby', openSpanId + ' ' + titleId);
+      } else {
+        link.setAttribute('aria-label', 'Open ' + titleText);
+      }
       card.appendChild(link);
     }
   });
