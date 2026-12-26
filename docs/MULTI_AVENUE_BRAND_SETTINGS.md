@@ -6,9 +6,9 @@ Canonical brand configuration across **SpatialOps, LLC**, **SLCreations, LLC**, 
 
 | Avenue | Entity Key | Config File | Container `logo_path` | Primary | Background | Accent |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **SpatialOps, LLC** | `spatialops` | `backend/brands/spatialops.json` | `/usr/share/nginx/html/assets/brand/spatialops-compass-emblem.png` | `#00F2FF` | `#0B0A10` | `#D030F0` |
-| **SLCreations, LLC** | `slcreations` | `backend/brands/slcreations.json` | `/usr/share/nginx/html/assets/brand/slcreations-emblem.png` | `#D4AF37` | `#121212` | `#D97736` |
-| **Defiant Fungi** | `defiant_fungi` | `backend/brands/defiant_fungi.json` | `/usr/share/nginx/html/assets/brand/defiant-fungi-logo.png` | `#1C3A2A` | `#0B0B0B` | `#E06A26` |
+| **SpatialOps, LLC** | `spatialops` | `backend/brands/spatialops.json` | `templates/assets/brand/spatialops-compass-emblem.png` | `#00F2FF` | `#0B0A10` | `#D030F0` |
+| **SLCreations, LLC** | `slcreations` | `backend/brands/slcreations.json` | `templates/assets/brand/slcreations-emblem.png` | `#D4AF37` | `#121212` | `#D97736` |
+| **Defiant Fungi** | `defiant_fungi` | `backend/brands/defiant_fungi.json` | `templates/assets/brand/defiant-fungi-logo.png` | `#1C3A2A` | `#0B0B0B` | `#E06A26` |
 | **IT Field Services (White-Label)** | `it_whitelabel` | `backend/brands/it_whitelabel.json` | `""` (no logo) | `#38BDF8` | `#0F172A` | `#64748B` |
 
 > **Fallback behavior:** If any logo file is absent at container build/runtime, `logo_path` remains `""` and `templates/brand_theme.typ` compiles safely with text fallback.
@@ -21,7 +21,7 @@ Canonical brand configuration across **SpatialOps, LLC**, **SLCreations, LLC**, 
 * **Entity Key:** `spatialops`
 * **Config:** `backend/brands/spatialops.json`
 * **Logo File (Repo):** `stitch_spatialops_flightdeck_dashboard/assets/brand/spatialops-compass-emblem.png`
-* **Logo Path (Container):** `/usr/share/nginx/html/assets/brand/spatialops-compass-emblem.png`
+* **Logo Path (Container):** `/app/templates/assets/brand/spatialops-compass-emblem.png`
 * **Mark:** Transparent-background compass rose emblem (Electric Cyan and Signal Magenta) with Blueprint Alabaster `SpatialOps` and Metallic Chrome `LLC` wordmark for dark backgrounds.
 
 ### Color Palette
@@ -55,7 +55,7 @@ Canonical brand configuration across **SpatialOps, LLC**, **SLCreations, LLC**, 
 * **Studio:** `663 W 100 S, STE A1, SLC, UT 84104`
 * **Established:** `EST. 2023`
 * **Logo File (Repo):** `stitch_spatialops_flightdeck_dashboard/assets/brand/slcreations-emblem.png`
-* **Logo Path (Container):** `/usr/share/nginx/html/assets/brand/slcreations-emblem.png`
+* **Logo Path (Container):** `/app/templates/assets/brand/slcreations-emblem.png`
 * **Mark:** Colorized circular bas-relief engraving emblem with an ornate Antique Gold baroque border, arched `SLCreations, LLC` and `EST. 2023` Old German blackletter lettering, setting sun over mountain peaks, meandering river, pine valley, and three ivory lilies on a transparent background.
 
 ### Color Palette
@@ -84,7 +84,7 @@ Canonical brand configuration across **SpatialOps, LLC**, **SLCreations, LLC**, 
 * **Config:** `backend/brands/defiant_fungi.json`
 * **Brand Promise:** Strength grows in the dark.
 * **Logo File (Repo):** `stitch_spatialops_flightdeck_dashboard/assets/brand/defiant-fungi-logo.png`
-* **Logo Path (Container):** `/usr/share/nginx/html/assets/brand/defiant-fungi-logo.png`
+* **Logo Path (Container):** `/app/templates/assets/brand/defiant-fungi-logo.png`
 * **Mark:** Circular hand-engraved woodcut badge with arched Bone Cream blackletter `DEFIANT FUNGI` wordmark, double metallic Gold Ring border, Oyster (*Pleurotus ostreatus*), Golden Oyster (*Pleurotus citrinopileatus*), and Lion's Mane (*Hericium erinaceus*) clusters over moonlit snow-capped peaks, dark pines, white trillium flowers, and radiating mycelial roots on a transparent background.
 
 ### Color Palette

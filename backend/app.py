@@ -7,6 +7,7 @@ Enforces defense-in-depth Cloudflare Access JWT assertion check on tunnel reques
 from __future__ import annotations
 
 import base64
+import binascii
 import hashlib
 import hmac
 import json
@@ -36,6 +37,7 @@ STATE_LOCK = db.STATE_LOCK
 _JWKS_LOCK = threading.Lock()
 _JWKS_CACHE: Dict[str, Any] = {"url": "", "expires_at": 0.0, "keys": []}
 _SHA256_DIGEST_INFO = bytes.fromhex("3031300d060960864801650304020105000420")
+MAX_JSON_BODY_BYTES = 20_971_520
 
 
 def reset_cf_jwks_cache() -> None:
@@ -114,7 +116,13 @@ def _verify_rs256_jwk(signing_input: bytes, signature: bytes, jwk: Dict[str, Any
     try:
         n_bytes = _b64url_decode(str(jwk["n"]))
         e_bytes = _b64url_decode(str(jwk["e"]))
-    except Exception:
+    except (binascii.Error, ValueError, TypeError) as exc:
+        kid = jwk.get("kid") or "unknown"
+        print(
+            f"[flightdeck-api] JWK RSA key decode failed (kid={kid}): {type(exc).__name__}",
+            file=sys.stderr,
+            flush=True,
+        )
         return False
     n = int.from_bytes(n_bytes, "big")
     e = int.from_bytes(e_bytes, "big")
@@ -330,16 +338,65 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
     def do_HEAD(self) -> None:
         self._handle_get(send_body=False)
 
-    def _read_json_body(self) -> Dict[str, Any]:
-        length = int(self.headers.get("Content-Length", "0") or "0")
-        if length <= 0:
+    def _read_json_body(self) -> Optional[Dict[str, Any]]:
+        raw_len = (self.headers.get("Content-Length") or "").strip()
+        if not raw_len:
             return {}
-        raw = self.rfile.read(min(length, 20_971_520))
+        try:
+            length = int(raw_len)
+        except ValueError:
+            print(
+                f"[flightdeck-api] POST {self.path} rejected (400): invalid Content-Length header {raw_len!r}",
+                file=sys.stderr,
+                flush=True,
+            )
+            self._send_json(400, {"error": "invalid_content_length", "message": "Invalid Content-Length header."})
+            return None
+        if length < 0:
+            print(
+                f"[flightdeck-api] POST {self.path} rejected (400): negative Content-Length {length}",
+                file=sys.stderr,
+                flush=True,
+            )
+            self._send_json(400, {"error": "invalid_content_length", "message": "Content-Length must be non-negative."})
+            return None
+        if length == 0:
+            return {}
+        if length > MAX_JSON_BODY_BYTES:
+            print(
+                f"[flightdeck-api] POST {self.path} rejected (413): Content-Length {length} exceeds {MAX_JSON_BODY_BYTES} bytes",
+                file=sys.stderr,
+                flush=True,
+            )
+            self._send_json(
+                413,
+                {
+                    "error": "payload_too_large",
+                    "message": f"Request body exceeds maximum size of {MAX_JSON_BODY_BYTES} bytes.",
+                    "max_bytes": MAX_JSON_BODY_BYTES,
+                },
+            )
+            return None
+        raw = self.rfile.read(length)
         try:
             data = json.loads(raw.decode("utf-8"))
-            return data if isinstance(data, dict) else {}
-        except Exception:
-            return {}
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            print(
+                f"[flightdeck-api] POST {self.path} rejected (400): {type(exc).__name__}: {exc}",
+                file=sys.stderr,
+                flush=True,
+            )
+            self._send_json(400, {"error": "invalid_json", "message": "Request body must be valid UTF-8 JSON."})
+            return None
+        if not isinstance(data, dict):
+            print(
+                f"[flightdeck-api] POST {self.path} rejected (400): expected JSON object, got {type(data).__name__}",
+                file=sys.stderr,
+                flush=True,
+            )
+            self._send_json(400, {"error": "invalid_json_object", "message": "Request body must be a JSON object."})
+            return None
+        return data
 
     def do_GET(self) -> None:
         self._handle_get(send_body=True)
@@ -366,6 +423,8 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
             self._send_json(code, err)
             return
         body = self._read_json_body()
+        if body is None:
+            return
 
         if path == "/api/ollama/embeddings":
             status_code, result = handle_ollama_embeddings(body)
@@ -373,6 +432,10 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/ollama/chat":
             status_code, result = handle_ollama_chat(body)
+            self._send_json(status_code, result)
+            return
+        if path == "/api/n8n/dispatch":
+            status_code, result = handle_n8n_dispatch(self.headers, body)
             self._send_json(status_code, result)
             return
 
@@ -467,7 +530,7 @@ def handle_ollama_embeddings(payload: Dict[str, Any]) -> Tuple[int, Dict[str, An
             "dimensions": 768,
             "embedding": vec,
         }
-    circuit_open = src == "ollama_circuit_open"
+    circuit_open = src == "ollama_circuit_open" or ollama_helpers.is_ollama_circuit_open()
     return 503, {
         "ok": False,
         "degraded": True,
@@ -476,7 +539,7 @@ def handle_ollama_embeddings(payload: Dict[str, Any]) -> Tuple[int, Dict[str, An
         "error": src,
         "message": (
             "Ollama embedding circuit breaker open (cooldown active)."
-            if circuit_open
+            if src == "ollama_circuit_open"
             else "Ollama embedding service unavailable."
         ),
         "embedding": [],
@@ -533,6 +596,97 @@ def handle_ollama_chat(payload: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
         source="api/ollama/chat",
     )
     return (200 if res.get("ok") else 503), res
+
+
+def handle_n8n_dispatch(headers: Any, payload: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+    """Authenticated API-mediated n8n ingress for multi-tenant SaaS workloads.
+
+    Validates tenant_id, rejects direct static n8n webhook credential ID passthrough
+    (gXO4TxzGWO2SBo5R), enforces CLIENT-ISOLATED mode for external/FieldIT tenants,
+    and dispatches server-side via integrations.dispatch_tenant_n8n_workflow.
+    """
+    body = payload if isinstance(payload, dict) else {}
+
+    # Reject callers attempting to authenticate or pass through the legacy static n8n credential ID
+    static_cred = integrations.STATIC_N8N_CREDENTIAL_ID
+    for hdr_name in ("Authorization", "X-N8N-Credential-Id", "X-Webhook-Credential"):
+        hdr_val = _get_header(headers, hdr_name)
+        if static_cred in hdr_val:
+            return 403, {
+                "ok": False,
+                "error": "static_n8n_credential_forbidden",
+                "message": "Direct static n8n webhook credentials are not permitted; authenticate via FlightDeck API.",
+            }
+    if static_cred in str(body.get("credential_id") or "") or static_cred in str(body.get("webhook_credential") or ""):
+        return 403, {
+            "ok": False,
+            "error": "static_n8n_credential_forbidden",
+            "message": "Direct static n8n webhook credentials are not permitted; authenticate via FlightDeck API.",
+        }
+
+    header_tenant = _get_header(headers, "X-Tenant-Id")
+    body_tenant = str(body.get("tenant_id") or body.get("tenantId") or "").strip()
+    if header_tenant and body_tenant and header_tenant != body_tenant:
+        return 403, {
+            "ok": False,
+            "error": "tenant_id_mismatch",
+            "message": "X-Tenant-Id header does not match payload tenant_id.",
+        }
+    raw_tenant = header_tenant or body_tenant
+    try:
+        tenant_id = integrations.validate_tenant_id(raw_tenant)
+    except ValueError as exc:
+        return 400, {
+            "ok": False,
+            "error": "invalid_tenant_id",
+            "message": str(exc),
+        }
+
+    workflow_slug = str(body.get("workflow") or body.get("workflow_slug") or "").strip()
+    if not workflow_slug:
+        return 400, {
+            "ok": False,
+            "error": "missing_workflow",
+            "message": "Request body must specify 'workflow' (allowlisted n8n webhook slug).",
+        }
+
+    nested_payload = body.get("payload")
+    dispatch_payload: Dict[str, Any] = dict(nested_payload) if isinstance(nested_payload, dict) else {
+        k: v for k, v in body.items() if k not in {"workflow", "workflow_slug", "credential_id", "webhook_credential"}
+    }
+    entity = str(body.get("entity") or dispatch_payload.get("entity") or "").strip()
+    avenue = str(body.get("avenue") or dispatch_payload.get("avenue") or "").strip()
+
+    try:
+        result = integrations.dispatch_tenant_n8n_workflow(
+            workflow_slug,
+            tenant_id,
+            dispatch_payload,
+            entity=entity,
+            avenue=avenue,
+        )
+    except ValueError as exc:
+        return 400, {
+            "ok": False,
+            "error": "invalid_workflow",
+            "message": str(exc),
+        }
+
+    if result.get("mode") == "n8n_webhook":
+        return 200, {
+            "ok": True,
+            "workflow": workflow_slug,
+            "tenant_id": tenant_id,
+            "is_external_tenant": integrations.is_external_tenant(tenant_id, entity=entity, avenue=avenue),
+            "dispatch": result,
+        }
+    return 502, {
+        "ok": False,
+        "error": "n8n_dispatch_failed",
+        "workflow": workflow_slug,
+        "tenant_id": tenant_id,
+        "dispatch": result,
+    }
 
 
 def main() -> None:

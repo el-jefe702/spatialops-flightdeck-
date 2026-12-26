@@ -16,12 +16,6 @@
         0,
         96
       ],
-      "credentials": {
-        "telegramApi": {
-          "id": "JD5zSp6ecQFXD9UP",
-          "name": "Telegram account"
-        }
-      },
       "typeVersion": 1.1,
       "type": "n8n-nodes-base.telegramTrigger",
       "name": "Telegram Trigger"
@@ -289,12 +283,6 @@
       "waitBetweenTries": 2000,
       "typeVersion": 4.2,
       "onError": "continueRegularOutput",
-      "credentials": {
-        "httpHeaderAuth": {
-          "name": "Header Auth account",
-          "id": "gXO4TxzGWO2SBo5R"
-        }
-      },
       "parameters": {
         "authentication": "genericCredentialType",
         "options": {
@@ -329,12 +317,6 @@
         896,
         -864
       ],
-      "credentials": {
-        "telegramApi": {
-          "id": "JD5zSp6ecQFXD9UP",
-          "name": "Telegram account"
-        }
-      },
       "type": "n8n-nodes-base.telegram"
     },
     {
@@ -361,22 +343,10 @@
       "onError": "continueRegularOutput",
       "id": "c20bbed5-8a9c-429e-856f-7ef58f6910b3",
       "name": "HTTP /wo",
-      "type": "n8n-nodes-base.httpRequest",
-      "credentials": {
-        "httpHeaderAuth": {
-          "name": "Header Auth account",
-          "id": "gXO4TxzGWO2SBo5R"
-        }
-      }
+      "type": "n8n-nodes-base.httpRequest"
     },
     {
       "type": "n8n-nodes-base.telegram",
-      "credentials": {
-        "telegramApi": {
-          "id": "JD5zSp6ecQFXD9UP",
-          "name": "Telegram account"
-        }
-      },
       "parameters": {
         "additionalFields": {
           "parse_mode": "Markdown"
@@ -432,12 +402,6 @@
       "webhookId": "9022702f-d580-40f8-bff0-542b4a691e90",
       "type": "n8n-nodes-base.telegram",
       "name": "Reply /status",
-      "credentials": {
-        "telegramApi": {
-          "name": "Telegram account",
-          "id": "JD5zSp6ecQFXD9UP"
-        }
-      },
       "typeVersion": 1.2,
       "id": "3185c550-ddca-4542-88d3-9bbdf5143f7f"
     },
@@ -462,12 +426,6 @@
       "maxTries": 2,
       "onError": "continueRegularOutput",
       "typeVersion": 4.2,
-      "credentials": {
-        "httpHeaderAuth": {
-          "name": "Header Auth account",
-          "id": "gXO4TxzGWO2SBo5R"
-        }
-      },
       "name": "HTTP /lock",
       "type": "n8n-nodes-base.httpRequest",
       "id": "09ef50d6-32cc-486e-bc4c-ba61a394138c",
@@ -479,12 +437,6 @@
         896,
         -288
       ],
-      "credentials": {
-        "telegramApi": {
-          "id": "JD5zSp6ecQFXD9UP",
-          "name": "Telegram account"
-        }
-      },
       "webhookId": "edc7197f-58c8-45bb-b4e9-cca5fc12e307",
       "typeVersion": 1.2,
       "parameters": {
@@ -522,12 +474,6 @@
       "typeVersion": 4.2,
       "retryOnFail": true,
       "maxTries": 2,
-      "credentials": {
-        "httpHeaderAuth": {
-          "name": "Header Auth account",
-          "id": "gXO4TxzGWO2SBo5R"
-        }
-      },
       "onError": "continueRegularOutput",
       "name": "HTTP /quote"
     },
@@ -549,21 +495,9 @@
         896,
         -96
       ],
-      "id": "136d5503-2c9e-4a27-8165-dca4ecb62385",
-      "credentials": {
-        "telegramApi": {
-          "id": "JD5zSp6ecQFXD9UP",
-          "name": "Telegram account"
-        }
-      }
+      "id": "136d5503-2c9e-4a27-8165-dca4ecb62385"
     },
     {
-      "credentials": {
-        "httpHeaderAuth": {
-          "id": "gXO4TxzGWO2SBo5R",
-          "name": "Header Auth account"
-        }
-      },
       "id": "e609132f-0b57-4b1e-a46b-3567f48e63c4",
       "retryOnFail": true,
       "position": [
@@ -597,12 +531,6 @@
       "id": "6bafe692-360b-41da-98a5-297c5a05a205",
       "typeVersion": 1.2,
       "name": "Reply /docs",
-      "credentials": {
-        "telegramApi": {
-          "name": "Telegram account",
-          "id": "JD5zSp6ecQFXD9UP"
-        }
-      },
       "webhookId": "2faf1576-a55f-4a87-9ba5-2d63fe4693a0",
       "type": "n8n-nodes-base.telegram",
       "parameters": {
@@ -634,12 +562,6 @@
         288
       ],
       "type": "n8n-nodes-base.httpRequest",
-      "credentials": {
-        "httpHeaderAuth": {
-          "name": "Header Auth account",
-          "id": "gXO4TxzGWO2SBo5R"
-        }
-      },
       "maxTries": 2,
       "typeVersion": 4.2,
       "id": "872bd479-df4b-47aa-b6df-7dcc9b51ed08",
@@ -658,12 +580,6 @@
         "resource": "message"
       },
       "typeVersion": 1.2,
-      "credentials": {
-        "telegramApi": {
-          "name": "Telegram account",
-          "id": "JD5zSp6ecQFXD9UP"
-        }
-      },
       "webhookId": "958887e9-3db6-4a1b-b3a9-2059eb41b142",
       "id": "19a35308-63de-4370-97af-b52004617a6b",
       "position": [
@@ -680,12 +596,6 @@
         480
       ],
       "name": "HTTP /catalog",
-      "credentials": {
-        "httpHeaderAuth": {
-          "id": "gXO4TxzGWO2SBo5R",
-          "name": "Header Auth account"
-        }
-      },
       "parameters": {
         "url": "http://n8n:5678/webhook/wf-04-catalog",
         "authentication": "genericCredentialType",
@@ -713,12 +623,6 @@
       "id": "ab95df20-c63c-4702-956b-b1ba7263e258",
       "typeVersion": 1.2,
       "webhookId": "9528baa4-33e6-4a5a-926e-385dcd859cd3",
-      "credentials": {
-        "telegramApi": {
-          "name": "Telegram account",
-          "id": "JD5zSp6ecQFXD9UP"
-        }
-      },
       "parameters": {
         "resource": "message",
         "text": "={{ $json.error ? '❌ */catalog failed:* ' + ($json.error.message || 'Upstream request failed') : '✅ */catalog complete:*\\n```json\\n' + JSON.stringify($json, null, 2).slice(0, 1500) + '\\n```' }}",
@@ -755,12 +659,6 @@
       "waitBetweenTries": 2000,
       "type": "n8n-nodes-base.httpRequest",
       "onError": "continueRegularOutput",
-      "credentials": {
-        "httpHeaderAuth": {
-          "name": "Header Auth account",
-          "id": "gXO4TxzGWO2SBo5R"
-        }
-      },
       "maxTries": 2
     },
     {
@@ -775,12 +673,6 @@
       },
       "id": "b35bb829-8f60-4270-ad0d-f4e5cc5bbf50",
       "name": "Reply /audit",
-      "credentials": {
-        "telegramApi": {
-          "name": "Telegram account",
-          "id": "JD5zSp6ecQFXD9UP"
-        }
-      },
       "type": "n8n-nodes-base.telegram",
       "position": [
         896,
@@ -805,23 +697,11 @@
         "resource": "message",
         "operation": "sendMessage"
       },
-      "credentials": {
-        "telegramApi": {
-          "id": "JD5zSp6ecQFXD9UP",
-          "name": "Telegram account"
-        }
-      },
       "webhookId": "e17fcc46-0cf5-4048-8d42-ee9311e56b39",
       "type": "n8n-nodes-base.telegram",
       "name": "Reply /help"
     },
     {
-      "credentials": {
-        "telegramApi": {
-          "name": "Telegram account",
-          "id": "JD5zSp6ecQFXD9UP"
-        }
-      },
       "typeVersion": 1.2,
       "position": [
         672,
@@ -904,12 +784,6 @@
         896,
         384
       ],
-      "credentials": {
-        "telegramApi": {
-          "id": "JD5zSp6ecQFXD9UP",
-          "name": "Telegram account"
-        }
-      },
       "parameters": {
         "chatId": "={{ $('Parse Command').item.json.chatId }}",
         "additionalFields": {

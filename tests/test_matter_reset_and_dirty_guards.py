@@ -43,7 +43,7 @@ def test_reset_matter_state_clears_all_prior_matter_fields() -> None:
     script = f"""
 const store = new Map();
 global.window = {{
-  location: {{ pathname: '/spatialops_flight_deck/code.html', hash: '' }},
+  location: {{ pathname: '/', hash: '' }},
   localStorage: {{
     getItem: (k) => (store.has(k) ? store.get(k) : null),
     setItem: (k, v) => store.set(k, String(v)),
@@ -140,7 +140,7 @@ def test_wire_header_shell_discards_mismatched_matter_and_drops_local_fallbacks(
 const store = new Map();
 const noop = () => {{}};
 global.window = {{
-  location: {{ pathname: '/spatialops_flight_deck/code.html', hash: '' }},
+  location: {{ pathname: '/', hash: '' }},
   localStorage: {{
     getItem: (k) => (store.has(k) ? store.get(k) : null),
     setItem: (k, v) => store.set(k, String(v)),
@@ -233,7 +233,8 @@ def test_stage02_dirty_guard_request_ordering_and_in_place_list_update() -> None
     assert "isEditorDirty" in body
     assert "openFileSeq" in body
     assert "activeSvgName" in body
-    assert "window.confirm(" in body
+    assert "openConfirmModal(" in body
+    assert "window.confirm(" not in body
     assert "reqId !== openFileSeq" in body
     assert "sameFileNames" in body
     assert "row.classList.toggle('border-primary', isActive)" in body

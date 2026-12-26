@@ -14,7 +14,6 @@ TELEGRAM_ROUTER_PATH = REPO_ROOT / "n8n" / "SpatialOps_FlightDeck_Telegram_Route
 INTAKE_COMPILER_PATH = REPO_ROOT / "n8n" / "Dynamic_Intake_Compiler.json"
 SMOKE_TEST_PATH = REPO_ROOT / "scripts" / "n8n_webhook_smoke_test.py"
 
-EXPECTED_HEADER_AUTH_CRED_ID = "gXO4TxzGWO2SBo5R"
 EXPECTED_ERROR_WORKFLOW_ID = "51wm6aCPgbnUSRSC"
 AUTHORIZED_OPERATOR_ID = 7935209535
 
@@ -72,7 +71,8 @@ def test_telegram_router_workflow_auth_and_structure() -> None:
     assert wf["id"] == "DZxpSzSI3BSRl6LW"
     assert wf["settings"]["errorWorkflow"] == EXPECTED_ERROR_WORKFLOW_ID
 
-    # All outbound webhook HTTP nodes must send Header Auth account (gXO4TxzGWO2SBo5R)
+    # All outbound webhook HTTP nodes must enforce generic httpHeaderAuth
+    # without committing live credential blocks/IDs to Git.
     expected_auth_nodes = [
         "HTTP /intake",
         "HTTP /wo",
@@ -87,7 +87,7 @@ def test_telegram_router_workflow_auth_and_structure() -> None:
         node = _get_node(wf, node_name)
         assert node["parameters"]["authentication"] == "genericCredentialType"
         assert node["parameters"]["genericAuthType"] == "httpHeaderAuth"
-        assert node["credentials"]["httpHeaderAuth"]["id"] == EXPECTED_HEADER_AUTH_CRED_ID
+        assert "credentials" not in node
 
     # /reinject branch must pass through Valid Reinject Matter ID? before HTTP /reinject
     router_outputs = wf["connections"]["Command Router"]["main"]
@@ -203,6 +203,7 @@ def test_dynamic_intake_compiler_rejects_traversal_job_id(bad_job_id: str) -> No
     merge_js = _get_node(wf, "Merge Intake JSON")["parameters"]["jsCode"]
 
     tier1 = {
+        "Tenant ID": "spatialops",
         "Job ID": bad_job_id,
         "Entity": "SpatialOps, LLC",
         "Isolation Classification": "CLIENT-ISOLATED",
@@ -226,6 +227,7 @@ def test_dynamic_intake_compiler_accepts_safe_job_id() -> None:
     wf = _load_json(INTAKE_COMPILER_PATH)
     merge_js = _get_node(wf, "Merge Intake JSON")["parameters"]["jsCode"]
     tier1 = {
+        "Tenant ID": "spatialops",
         "Job ID": "MAT-20261226-001",
         "Entity": "SpatialOps, LLC",
         "Isolation Classification": "CLIENT-ISOLATED",
@@ -238,8 +240,9 @@ def test_dynamic_intake_compiler_accepts_safe_job_id() -> None:
     )
     assert proc.returncode == 0, proc.stderr
     [out] = json.loads(proc.stdout)
+    assert out["tenant_id"] == "spatialops"
     assert out["job_id"] == "MAT-20261226-001"
-    assert out["compiled_pdf"] == "/data/compiled/MAT-20261226-001.pdf"
+    assert out["compiled_pdf"] == "/data/compiled/spatialops/MAT-20261226-001.pdf"
 
 
 def test_webhook_smoke_test_covers_all_five_stage_webhooks() -> None:
