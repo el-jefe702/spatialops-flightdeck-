@@ -888,6 +888,7 @@ function mountStage01DiscoveryWorkbench() {
     '<div id="fd-discovery-list" class="flex flex-col gap-xs"></div>' +
     '<details id="fd-voice-prompt-details" class="rounded bg-surface-container border border-outline-variant p-sm">' +
       '<summary class="font-mono text-mono-sm text-tertiary cursor-pointer select-none">Live Voice Chat Prompt Snippet (click to expand)</summary>' +
+      '<label for="fd-voice-prompt-box" class="block mt-sm font-label text-label-sm text-on-surface-variant">Live voice chat prompt</label>' +
       '<textarea id="fd-voice-prompt-box" rows="5" readonly class="mt-xs w-full p-sm rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface-variant focus:border-primary focus:outline-none"></textarea>' +
     '</details>' +
     '<div class="flex items-center justify-end gap-xs pt-xs border-t border-outline-variant">' +
