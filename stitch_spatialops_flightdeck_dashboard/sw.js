@@ -25,6 +25,7 @@ const PRECACHE_URLS = [
 
   /* Shared FlightDeck JS modules & Telegram Mini App SDK */
   '/assets/flightdeck-core.js',
+  '/assets/flightdeck-lightbox.js',
   '/assets/flightdeck-shell.js',
   '/assets/flightdeck-stages.js',
   '/assets/flightdeck-stage02.js',
