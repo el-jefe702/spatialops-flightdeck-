@@ -904,58 +904,6 @@
         });
       });
 
-      const classToggleBtn = document.getElementById('classification-toggle');
-      if (classToggleBtn) {
-        classToggleBtn.addEventListener('click', function () {
-          const isIsolated = this.dataset.isolated === 'true';
-          const next = !isIsolated;
-          this.dataset.isolated = String(next);
-          const label = document.getElementById('classification-label');
-          const icon = document.getElementById('classification-icon');
-          const badge02b = document.getElementById('badge-02b');
-          const driveRoute = document.getElementById('drive-route-preview');
-          const qdrant04 = document.getElementById('qdrant-status-04');
-          const banner = document.getElementById('drawer-warning-banner');
-          const mid = (document.getElementById('active-matter-id') && document.getElementById('active-matter-id').textContent.trim()) || 'MAT-20261216-001';
-
-          if (next) {
-            this.className = 'inline-flex items-center gap-xs px-md py-xs rounded bg-secondary-container text-on-secondary-container border-2 border-secondary font-mono text-mono-sm transition-colors duration-state-change ease-state-change cursor-pointer';
-            if (icon) {
-              icon.textContent = 'shield_lock';
-              icon.className = 'material-symbols-outlined text-body-md text-secondary';
-            }
-            if (label) label.textContent = '[CLIENT-ISOLATED] · RAG BLOCKED';
-            if (badge02b) badge02b.hidden = false;
-            if (driveRoute) {
-              driveRoute.textContent = '/[CLIENT-ISOLATED]/' + mid + '/';
-              driveRoute.className = 'font-mono text-mono-sm px-xs py-0.5 rounded bg-secondary-container text-on-secondary-container border border-secondary text-balance';
-            }
-            if (qdrant04) {
-              qdrant04.textContent = 'BLOCKED';
-              qdrant04.className = 'px-xs py-0.5 rounded bg-secondary-container text-on-secondary-container border border-secondary';
-            }
-            if (banner) banner.hidden = false;
-          } else {
-            this.className = 'inline-flex items-center gap-xs px-md py-xs rounded bg-primary-container text-on-primary-container border border-primary font-mono text-mono-sm transition-colors duration-state-change ease-state-change cursor-pointer';
-            if (icon) {
-              icon.textContent = 'hub';
-              icon.className = 'material-symbols-outlined text-body-md text-primary';
-            }
-            if (label) label.textContent = 'INTERNAL · 768-D RAG';
-            if (badge02b) badge02b.hidden = true;
-            if (driveRoute) {
-              driveRoute.textContent = '/INTERNAL/' + mid + '/';
-              driveRoute.className = 'font-mono text-mono-sm text-tertiary';
-            }
-            if (qdrant04) {
-              qdrant04.textContent = 'INDEXED · 768-D';
-              qdrant04.className = 'text-success';
-            }
-            if (banner) banner.hidden = true;
-          }
-        });
-      }
-
       // --- LAUNCHPAD COMMAND DECK STATE & PORTFOLIO ---
       const STORAGE_KEY_PREFIX = 'flightdeck_state_v2:';
       const BILLING_PANEL_HIDDEN_KEY = 'spatialops_flightdeck_billing_panel_hidden_v1';
