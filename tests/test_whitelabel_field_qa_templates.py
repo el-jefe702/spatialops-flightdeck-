@@ -10,7 +10,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any
 
 import pytest
 
@@ -45,14 +45,14 @@ class _FakeHandler:
     def __init__(self, path: str = "") -> None:
         self.path = path
         self.status_code: int = 0
-        self.payload: Dict[str, Any] = {}
+        self.payload: dict[str, Any] = {}
 
-    def _send_json(self, code: int, payload: Dict[str, Any], send_body: bool = True) -> None:
+    def _send_json(self, code: int, payload: dict[str, Any], send_body: bool = True) -> None:
         self.status_code = code
         self.payload = payload
 
 
-def _font_paths_from_env() -> List[str]:
+def _font_paths_from_env() -> list[str]:
     raw = os.environ.get("TYPST_FONT_PATHS", "").strip()
     if not raw:
         return []
@@ -156,9 +156,9 @@ def test_compile_dynamic_template_mocked_scoped_root_timestamp_and_meta_sidecar(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    recorded: List[List[str]] = []
+    recorded: list[list[str]] = []
 
-    def fake_run(cmd: List[str], *a: Any, **kw: Any) -> subprocess.CompletedProcess[str]:
+    def fake_run(cmd: list[str], *a: Any, **kw: Any) -> subprocess.CompletedProcess[str]:
         recorded.append(list(cmd))
         root_idx = cmd.index("--root")
         assert cmd[root_idx + 1] != "/"
@@ -240,7 +240,7 @@ def test_api_templates_list_and_compile_routes(
     assert bad_brand.status_code == 422
 
     # Mock typst subprocess and verify successful compile + workspace copy + sidecar
-    def fake_run(cmd: List[str], *a: Any, **kw: Any) -> subprocess.CompletedProcess[str]:
+    def fake_run(cmd: list[str], *a: Any, **kw: Any) -> subprocess.CompletedProcess[str]:
         Path(cmd[-1]).write_bytes(b"%PDF-1.4\nmock-field-runsheet")
         return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
@@ -276,7 +276,7 @@ def test_live_typst_standalone_default_inline_and_payload_file(
 ) -> None:
     typ_path = REPO_ROOT / "templates" / f"{template_name}.typ"
     example_path = REPO_ROOT / "templates" / "examples" / f"{template_name}.json"
-    font_args: List[str] = []
+    font_args: list[str] = []
     for fp in _font_paths_from_env():
         font_args.extend(["--font-path", fp])
 

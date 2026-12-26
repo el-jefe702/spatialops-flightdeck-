@@ -5,7 +5,7 @@ import json
 import shutil
 import subprocess
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 import pytest
 
@@ -18,11 +18,11 @@ EXPECTED_ERROR_WORKFLOW_ID = "51wm6aCPgbnUSRSC"
 AUTHORIZED_OPERATOR_ID = 7935209535
 
 
-def _load_json(path: Path) -> Dict[str, Any]:
+def _load_json(path: Path) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def _get_node(wf: Dict[str, Any], name: str) -> Dict[str, Any]:
+def _get_node(wf: dict[str, Any], name: str) -> dict[str, Any]:
     for node in wf["nodes"]:
         if node.get("name") == name:
             return node
@@ -31,10 +31,10 @@ def _get_node(wf: Dict[str, Any], name: str) -> Dict[str, Any]:
 
 def _run_code_node(
     js_code: str,
-    items: List[Dict[str, Any]],
+    items: list[dict[str, Any]],
     *,
-    static_data: Optional[Dict[str, Any]] = None,
-    node_refs: Optional[Dict[str, List[Dict[str, Any]]]] = None,
+    static_data: dict[str, Any] | None = None,
+    node_refs: dict[str, list[dict[str, Any]]] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     node_bin = shutil.which("node")
     if not node_bin:
@@ -120,7 +120,7 @@ def test_telegram_router_workflow_auth_and_structure() -> None:
         {},
     ],
 )
-def test_telegram_parse_command_drops_unlisted_senders(message: Dict[str, Any]) -> None:
+def test_telegram_parse_command_drops_unlisted_senders(message: dict[str, Any]) -> None:
     wf = _load_json(TELEGRAM_ROUTER_PATH)
     parse_js = _get_node(wf, "Parse Command")["parameters"]["jsCode"]
     proc = _run_code_node(parse_js, [{"message": message}])

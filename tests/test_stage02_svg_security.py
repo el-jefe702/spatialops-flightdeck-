@@ -7,7 +7,7 @@ import sys
 import urllib.parse
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from typing import Any, Dict, Tuple
+from typing import Any
 
 import pytest
 
@@ -27,9 +27,9 @@ from backend import routes_stage02  # noqa: E402
 class _DummyHandler:
     def __init__(self, path: str = "") -> None:
         self.path = path
-        self.headers: Dict[str, str] = {}
+        self.headers: dict[str, str] = {}
         self.status_code: int = 0
-        self.headers_out: Dict[str, str] = {}
+        self.headers_out: dict[str, str] = {}
         self.json_body: Any = None
         self.wfile = io.BytesIO()
 
@@ -46,7 +46,7 @@ class _DummyHandler:
     def end_headers(self) -> None:
         pass
 
-    def _ollama_generate(self, *args: Any, **kwargs: Any) -> Tuple[str, str]:
+    def _ollama_generate(self, *args: Any, **kwargs: Any) -> tuple[str, str]:
         return "", "fallback"
 
 

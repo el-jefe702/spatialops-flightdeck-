@@ -9,7 +9,7 @@ import re
 import sys
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Any
 
 import pytest
 
@@ -85,7 +85,7 @@ def _int_to_b64url(val: int) -> str:
     return _b64url_encode(val.to_bytes(length, "big"))
 
 
-def _make_test_jwk(kid: str = "test-kid-1") -> Dict[str, Any]:
+def _make_test_jwk(kid: str = "test-kid-1") -> dict[str, Any]:
     return {
         "kty": "RSA",
         "kid": kid,
@@ -96,7 +96,7 @@ def _make_test_jwk(kid: str = "test-kid-1") -> Dict[str, Any]:
     }
 
 
-def _sign_rs256_jwt(header: Dict[str, Any], payload: Dict[str, Any]) -> str:
+def _sign_rs256_jwt(header: dict[str, Any], payload: dict[str, Any]) -> str:
     h_b64 = _b64url_encode(json.dumps(header, separators=(",", ":")).encode("utf-8"))
     p_b64 = _b64url_encode(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
     signing_input = f"{h_b64}.{p_b64}".encode("ascii")
@@ -214,7 +214,7 @@ class _DummyHandler:
     def __init__(self, path: str = "") -> None:
         self.path = path
         self.status_code: int = 0
-        self.headers_out: Dict[str, str] = {}
+        self.headers_out: dict[str, str] = {}
         self.json_body: Any = None
         self.wfile = io.BytesIO()
 
@@ -231,7 +231,7 @@ class _DummyHandler:
     def end_headers(self) -> None:
         pass
 
-    def _ollama_generate(self, *args: Any, **kwargs: Any) -> Tuple[str, str]:
+    def _ollama_generate(self, *args: Any, **kwargs: Any) -> tuple[str, str]:
         return "", "fallback"
 
 
@@ -307,9 +307,9 @@ def test_push_two_tier_short_circuits_when_isolated_true(
     monkeypatch.setenv("QDRANT_API_KEY", "test-key")
     monkeypatch.setenv("GEMINI_API_KEY", "test-gemini-key")
 
-    gemini_calls: List[str] = []
-    ollama_calls: List[str] = []
-    qdrant_puts: List[str] = []
+    gemini_calls: list[str] = []
+    ollama_calls: list[str] = []
+    qdrant_puts: list[str] = []
 
     monkeypatch.setattr(integ, "embed_gemini_768", lambda text: gemini_calls.append(text) or ([0.1] * 768, integ.SHARED_REQUIRED_EMBED_MODEL))
     monkeypatch.setattr(integ, "embed_768", lambda text: ollama_calls.append(text) or ([0.1] * 768, "ollama"))
@@ -355,8 +355,8 @@ def test_stage04_commit_isolated_matter_makes_zero_gemini_or_qdrant_calls(
     )
     mid = state["matter_id"]
 
-    gemini_calls: List[str] = []
-    qdrant_puts: List[str] = []
+    gemini_calls: list[str] = []
+    qdrant_puts: list[str] = []
     monkeypatch.setattr(integ, "embed_gemini_768", lambda text: gemini_calls.append(text) or ([0.1] * 768, integ.SHARED_REQUIRED_EMBED_MODEL))
     monkeypatch.setattr(integ, "_qdrant_put", lambda u, k, c, p: qdrant_puts.append(c) or {"status": "ok"})
 
@@ -380,7 +380,7 @@ def test_stage03m2_invoice_blocks_external_sync_when_isolated_or_missing_and_syn
     monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "flightdeck.db"))
     db.init_db()
 
-    def _fake_typst_run(cmd: List[str], *args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+    def _fake_typst_run(cmd: list[str], *args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
         if len(cmd) >= 2 and cmd[1] == "--version":
             return subprocess.CompletedProcess(cmd, 0, stdout="typst 0.15.1 (mock)\n", stderr="")
         Path(cmd[-1]).write_bytes(b"%PDF-1.4\n%stub\n")
@@ -388,8 +388,8 @@ def test_stage03m2_invoice_blocks_external_sync_when_isolated_or_missing_and_syn
 
     monkeypatch.setattr(subprocess, "run", _fake_typst_run)
 
-    gmail_calls: List[Dict[str, Any]] = []
-    urlopen_calls: List[Any] = []
+    gmail_calls: list[dict[str, Any]] = []
+    urlopen_calls: list[Any] = []
     monkeypatch.setattr(
         routes_stage02c_04.integrations,
         "create_gmail_draft",
@@ -422,7 +422,7 @@ def test_stage03m2_invoice_blocks_external_sync_when_isolated_or_missing_and_syn
     # Case B: missing 'isolated' key in state -> fails closed (treated as isolated=True)
     orig_get_state = db.get_state
 
-    def _state_without_isolated(req_mid: Any = None) -> Dict[str, Any]:
+    def _state_without_isolated(req_mid: Any = None) -> dict[str, Any]:
         st = dict(orig_get_state(req_mid))
         st.pop("isolated", None)
         return st
@@ -463,8 +463,8 @@ def test_stage04_commit_blocks_drive_sync_when_isolated_and_syncs_when_internal(
     monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "flightdeck.db"))
     db.init_db()
 
-    drive_calls: List[Dict[str, Any]] = []
-    urlopen_calls: List[Any] = []
+    drive_calls: list[dict[str, Any]] = []
+    urlopen_calls: list[Any] = []
     monkeypatch.setattr(
         routes_stage02c_04.integrations,
         "sync_drive_catalog",
@@ -521,7 +521,7 @@ def test_create_gmail_draft_and_sync_drive_catalog_enforce_isolation_guards(
     monkeypatch.setenv("N8N_PUSH_WEBHOOK_URL", "https://n8n.defiantfungi.com/webhook/push")
     monkeypatch.setenv("N8N_WEBHOOK_TOKEN", "live-webhook-token")
 
-    urlopen_calls: List[Any] = []
+    urlopen_calls: list[Any] = []
     monkeypatch.setattr(
         urllib.request,
         "urlopen",
@@ -573,7 +573,7 @@ def test_post_n8n_webhook_enforces_allowlist_bearer_auth_and_error_redaction(
         ],
     )
 
-    sent_requests: List[urllib.request.Request] = []
+    sent_requests: list[urllib.request.Request] = []
 
     class _FakeResp:
         status = 200
@@ -668,8 +668,8 @@ def test_fieldit_and_it_whitelabel_isolated_from_spatialops_qdrant(
     monkeypatch.setenv("QDRANT_URL", "http://127.0.0.1:6333")
     monkeypatch.setenv("QDRANT_API_KEY", "test-key")
 
-    puts: List[str] = []
-    gemini_calls: List[str] = []
+    puts: list[str] = []
+    gemini_calls: list[str] = []
     monkeypatch.setattr(integ, "_qdrant_put", lambda u, k, c, p: puts.append(c) or {"status": "ok"})
     monkeypatch.setattr(integ, "embed_768", lambda text: ([0.0] * 768, "ollama"))
     monkeypatch.setattr(
@@ -837,7 +837,7 @@ def test_stage02_generate_and_revise_use_display_name_and_scrub_parent_brands_fo
     mid = st_fit["matter_id"]
 
     class _OllamaHandler(_DummyHandler):
-        def _ollama_generate(self, *args: Any, **kwargs: Any) -> Tuple[str, str]:
+        def _ollama_generate(self, *args: Any, **kwargs: Any) -> tuple[str, str]:
             return (
                 "1. Mount rack bracket from SpatialOps, LLC.\n"
                 "2. Label cables per SLCreations and Defiant Fungi SOP.",
@@ -912,9 +912,9 @@ def test_fieldit_locks_whitelabel_and_scrubs_stage02c_and_stage03m2(
     monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "flightdeck.db"))
     db.init_db()
 
-    captured_cmds: List[List[str]] = []
+    captured_cmds: list[list[str]] = []
 
-    def _fake_run(cmd: List[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+    def _fake_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
         if len(cmd) >= 2 and cmd[1] == "--version":
             return subprocess.CompletedProcess(cmd, 0, stdout="typst 0.15.1 (mock)\n", stderr="")
         captured_cmds.append(list(cmd))
@@ -1278,7 +1278,7 @@ def test_dockerfile_typst_download_enforces_tls_and_sha256(tmp_path: Path) -> No
 
     # Strip retry flags when running curl locally against expected error endpoints
     # so --retry-all-errors does not sleep/timeout on intentional exit codes 60 / 1.
-    local_curl_flags: List[str] = []
+    local_curl_flags: list[str] = []
     idx = 0
     while idx < len(curl_flags):
         flag = curl_flags[idx]

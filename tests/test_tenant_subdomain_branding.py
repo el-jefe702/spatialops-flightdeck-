@@ -5,7 +5,7 @@ import io
 import json
 import sys
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any
 
 import pytest
 
@@ -32,9 +32,9 @@ _SAMPLE_PNG_BYTES = (
 
 
 class _DummyHandler:
-    def __init__(self, path: str = "", headers: Dict[str, str] | None = None) -> None:
+    def __init__(self, path: str = "", headers: dict[str, str] | None = None) -> None:
         self.path = path
-        self.headers: Dict[str, str] = headers or {}
+        self.headers: dict[str, str] = headers or {}
         self.status_code: int = 0
         self.json_body: Any = None
         self.wfile = io.BytesIO()
@@ -49,7 +49,7 @@ def _sample_tenant_config(
     primary: str = "#10B981",
     accent: str = "#F59E0B",
     logo_path: str = "",
-) -> Dict[str, str]:
+) -> dict[str, str]:
     return {
         "entity": "it_whitelabel",
         "display_name": display_name,

@@ -8,7 +8,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Tuple
+from typing import Any
 
 import pytest
 
@@ -27,7 +27,7 @@ import routes_stage02c_04  # noqa: E402
 import typst_runner  # noqa: E402
 import verify_typst_parity  # noqa: E402
 
-ALL_ENTITIES: Tuple[Tuple[str, bool, str], ...] = (
+ALL_ENTITIES: tuple[tuple[str, bool, str], ...] = (
     ("SpatialOps", False, "spatialops"),
     ("SLCreations", False, "slcreations"),
     ("Defiant Fungi", False, "defiant_fungi"),

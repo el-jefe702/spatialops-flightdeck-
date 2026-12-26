@@ -7,7 +7,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Any
 
 import pytest
 
@@ -26,11 +26,11 @@ import routes_stage02  # noqa: E402
 class _CapturingHandler(backend_app.FlightDeckAPIHandler):
     """Minimal FlightDeckAPIHandler harness for unit-testing _read_json_body and do_POST."""
 
-    def __init__(self, path: str, headers: Dict[str, str], rfile: Any) -> None:
+    def __init__(self, path: str, headers: dict[str, str], rfile: Any) -> None:
         self.path = path
         self.headers = headers  # type: ignore[assignment]
         self.rfile = rfile
-        self.sent: List[Tuple[int, Any]] = []
+        self.sent: list[tuple[int, Any]] = []
 
     def _send_json(self, code: int, payload: Any, send_body: bool = True) -> None:
         self.sent.append((code, payload))
@@ -185,9 +185,9 @@ def test_stage01_discover_invalid_ollama_json_logs_and_falls_back(
 
     class _Stage01Handler:
         def __init__(self) -> None:
-            self.sent: List[Tuple[int, Any]] = []
+            self.sent: list[tuple[int, Any]] = []
 
-        def _ollama_generate(self, *args: Any, **kwargs: Any) -> Tuple[str, str]:
+        def _ollama_generate(self, *args: Any, **kwargs: Any) -> tuple[str, str]:
             return "{malformed json from llm", "ollama"
 
         def _send_json(self, code: int, payload: Any) -> None:
@@ -230,7 +230,7 @@ def test_stage02_bom_invalid_quote_breakdown_logs_and_falls_back(
 
     class _Stage02Handler:
         def __init__(self) -> None:
-            self.sent: List[Tuple[int, Any]] = []
+            self.sent: list[tuple[int, Any]] = []
 
         def _send_json(self, code: int, payload: Any) -> None:
             self.sent.append((code, payload))

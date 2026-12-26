@@ -7,7 +7,7 @@ import io
 import json
 import sys
 from pathlib import Path
-from typing import Any, Dict, Tuple
+from typing import Any
 
 import pytest
 
@@ -27,9 +27,9 @@ from backend import routes_stage02  # noqa: E402
 class _DummyHandler:
     def __init__(self, path: str = "") -> None:
         self.path = path
-        self.headers: Dict[str, str] = {}
+        self.headers: dict[str, str] = {}
         self.status_code: int = 0
-        self.headers_out: Dict[str, str] = {}
+        self.headers_out: dict[str, str] = {}
         self.json_body: Any = None
         self.wfile = io.BytesIO()
 
@@ -37,7 +37,7 @@ class _DummyHandler:
         self.status_code = code
         self.json_body = payload
 
-    def _ollama_generate(self, *args: Any, **kwargs: Any) -> Tuple[str, str]:
+    def _ollama_generate(self, *args: Any, **kwargs: Any) -> tuple[str, str]:
         return "", "fallback"
 
 
@@ -77,8 +77,8 @@ def _init_temp_db(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
 )
 def test_get_entity_pricing_profile_known_entities(
     entity: str,
-    expected_rates: Tuple[float, float, float, float, float],
-    expected_defaults: Dict[str, float],
+    expected_rates: tuple[float, float, float, float, float],
+    expected_defaults: dict[str, float],
 ) -> None:
     prof = ollama_helpers.get_entity_pricing_profile(entity)
     assert prof is ollama_helpers.ENTITY_PRICING_PROFILES[entity]

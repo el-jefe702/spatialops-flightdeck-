@@ -5,7 +5,7 @@ import json
 import shutil
 import subprocess
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any
 
 import pytest
 
@@ -13,7 +13,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 GUARD_WORKFLOW_PATH = REPO_ROOT / "n8n" / "WF_Common_Isolation_Guard.json"
 
 
-def _load_guard_workflow() -> Dict[str, Any]:
+def _load_guard_workflow() -> dict[str, Any]:
     return json.loads(GUARD_WORKFLOW_PATH.read_text(encoding="utf-8"))
 
 
@@ -25,7 +25,7 @@ def _get_guard_js_code() -> str:
     raise AssertionError("Code node not found in WF_Common_Isolation_Guard.json")
 
 
-def _run_guard_js(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def _run_guard_js(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     node_bin = shutil.which("node")
     if not node_bin:
         pytest.skip("node binary not available in PATH")
@@ -94,7 +94,7 @@ def test_guard_workflow_structure_and_constraints() -> None:
         {"body": "{malformed json"},
     ],
 )
-def test_guard_fails_closed_to_client_isolated(payload: Dict[str, Any]) -> None:
+def test_guard_fails_closed_to_client_isolated(payload: dict[str, Any]) -> None:
     [res] = _run_guard_js([payload])
     assert res["isolation"] == "CLIENT-ISOLATED"
     assert res["classification"] == "CLIENT-ISOLATED"
@@ -219,7 +219,7 @@ def test_guard_preserves_unwrapped_webhook_body_fields() -> None:
         {"body": {"avenue": "FieldIT", "isolation": "INTERNAL", "tenant_id": "acme_it"}},
     ],
 )
-def test_guard_forces_fieldit_to_client_isolated_unconditionally(payload: Dict[str, Any]) -> None:
+def test_guard_forces_fieldit_to_client_isolated_unconditionally(payload: dict[str, Any]) -> None:
     [res] = _run_guard_js([payload])
     assert res["is_fieldit"] is True
     assert res["isolation"] == "CLIENT-ISOLATED"
@@ -238,7 +238,7 @@ def test_guard_forces_fieldit_to_client_isolated_unconditionally(payload: Dict[s
     [None, "", "   ", "../evil", "bad/tenant", "space tenant"],
 )
 def test_guard_rejects_missing_or_invalid_tenant_id_for_fieldit(bad_tenant: Any) -> None:
-    payload: Dict[str, Any] = {"avenue": "FieldIT", "isolation": "INTERNAL"}
+    payload: dict[str, Any] = {"avenue": "FieldIT", "isolation": "INTERNAL"}
     if bad_tenant is not None:
         payload["tenant_id"] = bad_tenant
     [res] = _run_guard_js([payload])
