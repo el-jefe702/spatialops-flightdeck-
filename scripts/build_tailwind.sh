@@ -15,7 +15,7 @@ CACHE_BIN="${TAILWIND_BIN:-/tmp/tailwindcss-v${TAILWIND_VERSION}-linux-x64}"
 
 mkdir -p "$(dirname "${OUT_CSS}")"
 
-if [[ -x "${CACHE_BIN}" ]]; then
+if [[ -x "${CACHE_BIN}" ]] && echo "${TAILWIND_SHA256}  ${CACHE_BIN}" | sha256sum -c - >/dev/null 2>&1; then
   TW_CMD="${CACHE_BIN}"
 elif command -v tailwindcss >/dev/null 2>&1; then
   TW_CMD="$(command -v tailwindcss)"
