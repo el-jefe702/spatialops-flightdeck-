@@ -2196,27 +2196,30 @@ def handle_reinject(
     }
     if payload.get("tenant_id"):
         update["tenant_id"] = str(payload["tenant_id"]).strip()
-    with STATE_LOCK:
-        existing_row = db.get_matter(mid)
-        if existing_row is not None:
-            if tenant_id is not None and str(existing_row.get("tenant_id") or "") != str(tenant_id).strip():
-                return 403, {"error": "TENANT_FORBIDDEN", "message": "Access to another tenant's matter is forbidden."}
+    try:
+        with STATE_LOCK:
+            existing_row = db.get_matter(mid)
+            if (
+                existing_row is not None
+                and tenant_id is not None
+                and str(existing_row.get("tenant_id") or "") != str(tenant_id).strip()
+            ):
+                return 403, {
+                    "error": "TENANT_FORBIDDEN",
+                    "message": "Access to another tenant's matter is forbidden.",
+                }
             current_state = db.get_state(mid, tenant_id=tenant_id)
-        else:
-            current_state = {
-                "matter_id": mid,
-                "frozenRelease": False,
-                "gates": dict(db.DEFAULT_GATES),
-            }
-        ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
-            "POST /api/matters/<id>/reinject",
-            current_state,
-            matter_id=mid,
-            target_stage=next_code,
-        )
-        if not ok_guard:
-            return guard_code, guard_err
-        state = db.update_state(update, tenant_id=tenant_id)
+            ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
+                "POST /api/matters/<id>/reinject",
+                current_state,
+                matter_id=mid,
+                target_stage=next_code,
+            )
+            if not ok_guard:
+                return guard_code, guard_err
+            state = db.update_state(update, tenant_id=tenant_id)
+    except LookupError:
+        return 404, {"error": "matter_not_found", "matter_id": mid}
     return 200, {"ok": True, "matter_id": mid, "selectedStage": next_code, "state": state}
 
 

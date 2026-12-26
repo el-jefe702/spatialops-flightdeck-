@@ -549,32 +549,28 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
         ok_access, scoped_mid = db.check_matter_access(self, req_mid)
         if not ok_access:
             return True
-        with STATE_LOCK:
-            state = db.get_state(scoped_mid)
-            try:
-                mid = validate_matter_id(state["matter_id"])
-            except ValueError:
-                self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))})
-                return True
-            try:
-                rev = validate_revision(state.get("revision", "v1.1"))
-            except ValueError:
-                self._send_json(400, {"error": "invalid_revision", "revision": str(state.get("revision"))})
-                return True
-            unseeded_req = req_mid is not None and state.get("matter_id") != req_mid
-            guard_state = (
-                {"matter_id": req_mid, "pricing_tier": "PARTNER_25", "gates": {"03-m1": "UNAPPROVED"}}
-                if unseeded_req
-                else state
-            )
-            ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
-                "POST /api/stage02/generate",
-                guard_state,
-                matter_id=str(req_mid if unseeded_req else mid),
-            )
-            if not ok_guard:
-                self._send_json(guard_code, guard_err)
-                return True
+        try:
+            with STATE_LOCK:
+                state = db.get_state(scoped_mid)
+                try:
+                    mid = validate_matter_id(state["matter_id"])
+                except ValueError:
+                    self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))})
+                    return True
+                try:
+                    rev = validate_revision(state.get("revision", "v1.1"))
+                except ValueError:
+                    self._send_json(400, {"error": "invalid_revision", "revision": str(state.get("revision"))})
+                    return True
+                ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
+                    "POST /api/stage02/generate", state, matter_id=mid
+                )
+                if not ok_guard:
+                    self._send_json(guard_code, guard_err)
+                    return True
+        except LookupError:
+            self._send_json(404, {"error": "matter_not_found", "matter_id": scoped_mid})
+            return True
         slug = mid
         entity = state.get("entity", "SpatialOps")
         tenant_slug = _request_tenant_slug(self)
@@ -863,6 +859,9 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
         for step_id, _label, step_fn in steps:
             try:
                 step_fn(sync_ctx)
+            except LookupError:
+                self._send_json(404, {"error": "matter_not_found", "matter_id": mid})
+                return True
             except ValueError as exc:
                 if step_id == "cad":
                     self._send_json(400, {"error": "CAD_ROUTER_REJECTED", "detail": str(exc)})
@@ -882,19 +881,23 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
         ok_access, scoped_mid = db.check_matter_access(self, req_mid)
         if not ok_access:
             return True
-        with STATE_LOCK:
-            state = db.get_state(scoped_mid)
-            try:
-                mid = validate_matter_id(state["matter_id"])
-            except ValueError:
-                self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))})
-                return True
-            ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
-                "POST /api/stage02/revise", state, matter_id=mid
-            )
-            if not ok_guard:
-                self._send_json(guard_code, guard_err)
-                return True
+        try:
+            with STATE_LOCK:
+                state = db.get_state(scoped_mid)
+                try:
+                    mid = validate_matter_id(state["matter_id"])
+                except ValueError:
+                    self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))})
+                    return True
+                ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
+                    "POST /api/stage02/revise", state, matter_id=mid
+                )
+                if not ok_guard:
+                    self._send_json(guard_code, guard_err)
+                    return True
+        except LookupError:
+            self._send_json(404, {"error": "matter_not_found", "matter_id": scoped_mid})
+            return True
         slug = mid
         entity = state.get("entity", "SpatialOps")
         tenant_slug = _request_tenant_slug(self)
@@ -1188,8 +1191,12 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
             rev_state_update["quote_usd"] = new_quote_val
         if cad_archetype_used:
             rev_state_update["cad_archetype"] = cad_archetype_used
-        with STATE_LOCK:
-            state = db.update_state(rev_state_update)
+        try:
+            with STATE_LOCK:
+                state = db.update_state(rev_state_update)
+        except LookupError:
+            self._send_json(404, {"error": "matter_not_found", "matter_id": mid})
+            return True
         self._send_json(
             200,
             {
@@ -1222,19 +1229,23 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
         ok_access, scoped_mid = db.check_matter_access(self, req_mid)
         if not ok_access:
             return True
-        with STATE_LOCK:
-            state = db.get_state(scoped_mid)
-            try:
-                mid = validate_matter_id(state["matter_id"])
-            except ValueError:
-                self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))})
-                return True
-            ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
-                "POST /api/stage02/save", state, matter_id=mid
-            )
-            if not ok_guard:
-                self._send_json(guard_code, guard_err)
-                return True
+        try:
+            with STATE_LOCK:
+                state = db.get_state(scoped_mid)
+                try:
+                    mid = validate_matter_id(state["matter_id"])
+                except ValueError:
+                    self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))})
+                    return True
+                ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
+                    "POST /api/stage02/save", state, matter_id=mid
+                )
+                if not ok_guard:
+                    self._send_json(guard_code, guard_err)
+                    return True
+        except LookupError:
+            self._send_json(404, {"error": "matter_not_found", "matter_id": scoped_mid})
+            return True
         safe_name = safe_slug_filename(str(body.get("name") or ""))
         if not safe_name:
             self._send_json(400, {"error": "valid filename is required"})
@@ -1309,18 +1320,22 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
                 self._send_json(400, {"error": "invalid_path"})
                 return True
         size = int(put_info["bytes"])
-        with STATE_LOCK:
-            db.update_state(
-                {
-                    "matter_id": mid,
-                    "gates": {"02": "FILES_PRODUCED"},
-                    "event": f"Stage 02 saved {safe_name} ({size} bytes)",
-                }
-            )
+        try:
+            with STATE_LOCK:
+                db.update_state(
+                    {
+                        "matter_id": mid,
+                        "gates": {"02": "FILES_PRODUCED"},
+                        "event": f"Stage 02 saved {safe_name} ({size} bytes)",
+                    }
+                )
+        except LookupError:
+            self._send_json(404, {"error": "matter_not_found", "matter_id": mid})
+            return True
         self._send_json(
             200,
             {"saved": safe_name, "bytes": size, "key": put_info["key"], "files": list_matter_files(mid)},
         )
-        return
+        return True
 
     return False

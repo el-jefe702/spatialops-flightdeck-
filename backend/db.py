@@ -2515,20 +2515,19 @@ def _read_state(
     tid = _resolve_tenant(tenant_id)
     is_pg = not isinstance(conn, sqlite3.Connection)
     ph = "%s" if is_pg else "?"
-    if matter_id:
+    mid_arg = str(matter_id).strip() if matter_id is not None else ""
+    if mid_arg:
         m = conn.execute(
             f"SELECT * FROM matters WHERE tenant_id = {ph} AND matter_id = {ph}",
-            (tid, matter_id),
+            (tid, mid_arg),
         ).fetchone()
-        if not m:
-            raise LookupError(f"matter_not_found: {matter_id}")
     else:
         m = conn.execute(
             f"SELECT * FROM matters WHERE tenant_id = {ph} ORDER BY updated_at DESC LIMIT 1",
             (tid,),
         ).fetchone()
-        if not m:
-            raise LookupError("matter_not_found")
+    if not m:
+        raise LookupError("matter_not_found")
     mid = m["matter_id"]
 
     gates = {
@@ -2797,14 +2796,7 @@ def update_state(
                 (tid, mid),
             ).fetchone()
             if not m:
-                seed_matter(
-                    conn,
-                    mid,
-                    body.get("entity", "SpatialOps"),
-                    bool(body.get("isolated", True)),
-                    now,
-                    tenant_id=tid,
-                )
+                raise LookupError("matter_not_found")
         else:
             m = conn.execute(
                 f"SELECT matter_id FROM matters WHERE tenant_id = {ph} ORDER BY updated_at DESC LIMIT 1",

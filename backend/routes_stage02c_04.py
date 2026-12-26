@@ -212,24 +212,28 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             return True
         if body.get("entity") is not None and not db.require_avenue_access(self, str(body.get("entity"))):
             return True
-        with STATE_LOCK:
-            state = db.get_state(scoped_mid)
-            try:
-                mid = validate_matter_id(state["matter_id"])
-            except ValueError:
-                self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))})
-                return True
-            try:
-                rev = validate_revision(state.get("revision", "v1.1"))
-            except ValueError:
-                self._send_json(400, {"error": "invalid_revision", "revision": str(state.get("revision"))})
-                return True
-            ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
-                "POST /api/stage02c/compile", state, matter_id=mid
-            )
-            if not ok_guard:
-                self._send_json(guard_code, guard_err)
-                return True
+        try:
+            with STATE_LOCK:
+                state = db.get_state(scoped_mid)
+                try:
+                    mid = validate_matter_id(state["matter_id"])
+                except ValueError:
+                    self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))})
+                    return True
+                try:
+                    rev = validate_revision(state.get("revision", "v1.1"))
+                except ValueError:
+                    self._send_json(400, {"error": "invalid_revision", "revision": str(state.get("revision"))})
+                    return True
+                ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
+                    "POST /api/stage02c/compile", state, matter_id=mid
+                )
+                if not ok_guard:
+                    self._send_json(guard_code, guard_err)
+                    return True
+        except LookupError:
+            self._send_json(404, {"error": "matter_not_found", "matter_id": scoped_mid})
+            return True
         slug = mid
         nick = state.get("nickname") or ""
         brief = state.get("intake_summary") or ""
@@ -705,6 +709,9 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
         try:
             _step_prepare_typst(sync_ctx)
             _step_qa_scan(sync_ctx)
+        except LookupError:
+            self._send_json(404, {"error": "matter_not_found", "matter_id": mid})
+            return True
         except RuntimeError:
             if sync_ctx.data.get("qa_issues"):
                 err_payload = sync_ctx.data.get("error_result") or {
@@ -719,6 +726,8 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             _step_typst_compile(sync_ctx)
             _step_state_update(sync_ctx)
             self._send_json(200, _finalize_02c(sync_ctx))
+        except LookupError:
+            self._send_json(404, {"error": "matter_not_found", "matter_id": mid})
         except typst_runner.TypstError as e:
             self._send_json(500, e.to_error_payload())
         except Exception as e:
@@ -737,24 +746,28 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             return True
         if body.get("entity") is not None and not db.require_avenue_access(self, str(body.get("entity"))):
             return True
-        with STATE_LOCK:
-            state = db.get_state(scoped_mid)
-            try:
-                mid = validate_matter_id(state["matter_id"])
-            except ValueError:
-                self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))})
-                return True
-            try:
-                rev = validate_revision(state.get("revision", "v1.1"))
-            except ValueError:
-                self._send_json(400, {"error": "invalid_revision", "revision": str(state.get("revision"))})
-                return True
-            ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
-                "POST /api/stage03m2/invoice", state, matter_id=mid
-            )
-            if not ok_guard:
-                self._send_json(guard_code, guard_err)
-                return True
+        try:
+            with STATE_LOCK:
+                state = db.get_state(scoped_mid)
+                try:
+                    mid = validate_matter_id(state["matter_id"])
+                except ValueError:
+                    self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))})
+                    return True
+                try:
+                    rev = validate_revision(state.get("revision", "v1.1"))
+                except ValueError:
+                    self._send_json(400, {"error": "invalid_revision", "revision": str(state.get("revision"))})
+                    return True
+                ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
+                    "POST /api/stage03m2/invoice", state, matter_id=mid
+                )
+                if not ok_guard:
+                    self._send_json(guard_code, guard_err)
+                    return True
+        except LookupError:
+            self._send_json(404, {"error": "matter_not_found", "matter_id": scoped_mid})
+            return True
         slug = mid
         nick = state.get("nickname") or ""
         summary = strip_forbidden_markers(state.get("intake_summary") or "")
@@ -1121,22 +1134,26 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             mid, inv_draft_name, json.dumps(draft_payload, indent=2), content_type="application/json; charset=utf-8", scope="root"
         )
 
-        with STATE_LOCK:
-            state = db.update_state(
-                {
-                    "matter_id": mid,
-                    "pricing_tier": tier,
-                    "full_value_usd": full_val,
-                    "quote_usd": net_total,
-                    "gates": {"03-m2": "DRAFT_STAGED"},
-                    "event": (
-                        f"Stage 03-M2 compiled {inv_pdf_name} (Full ${full_val:,.2f}, Net ${net_total:,.2f}, "
-                        f"Tax ${tax_amount:,.2f}, Due {due_date}, brand={brand['entity']}, "
-                        f"sha256={result.pdf_sha256}, warnings={result.warning_count}) "
-                        f"& staged PLAIN_TEXT draft."
-                    ),
-                }
-            )
+        try:
+            with STATE_LOCK:
+                state = db.update_state(
+                    {
+                        "matter_id": mid,
+                        "pricing_tier": tier,
+                        "full_value_usd": full_val,
+                        "quote_usd": net_total,
+                        "gates": {"03-m2": "DRAFT_STAGED"},
+                        "event": (
+                            f"Stage 03-M2 compiled {inv_pdf_name} (Full ${full_val:,.2f}, Net ${net_total:,.2f}, "
+                            f"Tax ${tax_amount:,.2f}, Due {due_date}, brand={brand['entity']}, "
+                            f"sha256={result.pdf_sha256}, warnings={result.warning_count}) "
+                            f"& staged PLAIN_TEXT draft."
+                        ),
+                    }
+                )
+        except LookupError:
+            self._send_json(404, {"error": "matter_not_found", "matter_id": mid})
+            return True
 
         if not isolated:
             gmail_result = integrations.create_gmail_draft(draft_payload, inv_put["uri"])
@@ -1181,24 +1198,28 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
         ok_access, scoped_mid = db.check_matter_access(self, req_mid)
         if not ok_access:
             return True
-        with STATE_LOCK:
-            state = db.get_state(scoped_mid)
-            try:
-                mid = validate_matter_id(state["matter_id"])
-            except ValueError:
-                self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))})
-                return True
-            try:
-                rev = validate_revision(state.get("revision", "v1.1"))
-            except ValueError:
-                self._send_json(400, {"error": "invalid_revision", "revision": str(state.get("revision"))})
-                return True
-            ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
-                "POST /api/stage04/commit", state, matter_id=mid
-            )
-            if not ok_guard:
-                self._send_json(guard_code, guard_err)
-                return True
+        try:
+            with STATE_LOCK:
+                state = db.get_state(scoped_mid)
+                try:
+                    mid = validate_matter_id(state["matter_id"])
+                except ValueError:
+                    self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))})
+                    return True
+                try:
+                    rev = validate_revision(state.get("revision", "v1.1"))
+                except ValueError:
+                    self._send_json(400, {"error": "invalid_revision", "revision": str(state.get("revision"))})
+                    return True
+                ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
+                    "POST /api/stage04/commit", state, matter_id=mid
+                )
+                if not ok_guard:
+                    self._send_json(guard_code, guard_err)
+                    return True
+        except LookupError:
+            self._send_json(404, {"error": "matter_not_found", "matter_id": scoped_mid})
+            return True
         isolated = bool(state.get("isolated", True))
         route_prefix = "/[CLIENT-ISOLATED]/" if isolated else "/INTERNAL/"
         drive_path = f"{route_prefix}{mid}/"
@@ -1477,7 +1498,11 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
 
         sync_ctx = job_runner.JobContext(job_runner.RUNNER, "sync", mid, {})
         _step_build_manifest(sync_ctx)
-        _step_catalog_commit(sync_ctx)
+        try:
+            _step_catalog_commit(sync_ctx)
+        except LookupError:
+            self._send_json(404, {"error": "matter_not_found", "matter_id": mid})
+            return True
         with ThreadPoolExecutor(max_workers=2) as pool:
             f_drive = pool.submit(contextvars.copy_context().run, _step_sync_drive, sync_ctx)
             f_qdrant = pool.submit(contextvars.copy_context().run, _step_qdrant_push, sync_ctx)
@@ -1513,8 +1538,12 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             ok_access, scoped_mid = db.check_matter_access(self, req_mid)
             if not ok_access:
                 return True
-            with STATE_LOCK:
-                state = db.get_state(scoped_mid)
+            try:
+                with STATE_LOCK:
+                    state = db.get_state(scoped_mid)
+            except LookupError:
+                self._send_json(404, {"error": "matter_not_found", "matter_id": scoped_mid})
+                return True
             try:
                 mid = validate_matter_id(state["matter_id"])
             except ValueError:
@@ -1699,13 +1728,17 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                 shutil.copy2(pdf_path, safe_join(mdir, pdf_name))
                 shutil.copy2(meta_path, safe_join(mdir, meta_name))
                 pdf_url = f"/api/stage02/file?matter_id={urllib.parse.quote(mid)}&name={urllib.parse.quote(pdf_name)}"
-                with STATE_LOCK:
-                    state = db.update_state(
-                        {
-                            "matter_id": mid,
-                            "event": f"Compiled letterhead {pdf_name} ({pdf_bytes} bytes · brand={brand['entity']})",
-                        }
-                    )
+                try:
+                    with STATE_LOCK:
+                        state = db.update_state(
+                            {
+                                "matter_id": mid,
+                                "event": f"Compiled letterhead {pdf_name} ({pdf_bytes} bytes · brand={brand['entity']})",
+                            }
+                        )
+                except LookupError:
+                    self._send_json(404, {"error": "matter_not_found", "matter_id": mid})
+                    return True
 
             resp_body: dict[str, Any] = {
                 "status": "PASS",
@@ -1756,8 +1789,12 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             return True
         if body.get("entity") is not None and not db.require_avenue_access(self, str(body.get("entity"))):
             return True
-        with STATE_LOCK:
-            state = db.get_state(scoped_mid)
+        try:
+            with STATE_LOCK:
+                state = db.get_state(scoped_mid)
+        except LookupError:
+            self._send_json(404, {"error": "matter_not_found", "matter_id": scoped_mid})
+            return True
         try:
             mid = validate_matter_id(state["matter_id"])
         except ValueError:
@@ -1885,8 +1922,12 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             return True
         if body.get("entity") is not None and not db.require_avenue_access(self, str(body.get("entity"))):
             return True
-        with STATE_LOCK:
-            state = db.get_state(scoped_mid)
+        try:
+            with STATE_LOCK:
+                state = db.get_state(scoped_mid)
+        except LookupError:
+            self._send_json(404, {"error": "matter_not_found", "matter_id": scoped_mid})
+            return True
         try:
             mid = validate_matter_id(state["matter_id"])
         except ValueError:
@@ -1976,16 +2017,20 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             self._send_json(500, {"status": "ERROR", "exit_code": 1, "error": str(exc)})
             return True
 
-        with STATE_LOCK:
-            updated_state = db.update_state(
-                {
-                    "matter_id": mid,
-                    "event": (
-                        f"Stage {spec['stage']} compiled {result['pdf_file']} "
-                        f"({result['pdf_bytes']} bytes · brand={result['brand']})"
-                    ),
-                }
-            )
+        try:
+            with STATE_LOCK:
+                updated_state = db.update_state(
+                    {
+                        "matter_id": mid,
+                        "event": (
+                            f"Stage {spec['stage']} compiled {result['pdf_file']} "
+                            f"({result['pdf_bytes']} bytes · brand={result['brand']})"
+                        ),
+                    }
+                )
+        except LookupError:
+            self._send_json(404, {"error": "matter_not_found", "matter_id": mid})
+            return True
         pdf_url = f"/api/stage02/file?matter_id={urllib.parse.quote(mid)}&name={urllib.parse.quote(result['pdf_file'])}"
         self._send_json(
             200,
