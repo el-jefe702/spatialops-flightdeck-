@@ -90,7 +90,7 @@ def _n8n_webhook_allowed_hosts() -> List[str]:
     return list(colab_cad_client.DEFAULT_N8N_ALLOWED_HOSTS)
 
 
-def _post_n8n_webhook(payload: Dict[str, Any]) -> Dict[str, Any]:
+def _post_n8n_webhook(payload: Dict[str, Any], tenant_id: str = "") -> Dict[str, Any]:
     url = os.environ.get("N8N_PUSH_WEBHOOK_URL", "").strip()
     if not url:
         return {}
@@ -110,24 +110,29 @@ def _post_n8n_webhook(payload: Dict[str, Any]) -> Dict[str, Any]:
         }
 
     token = (
-        os.environ.get("N8N_WEBHOOK_TOKEN", "").strip()
+        os.environ.get("N8N_INTERNAL_SERVICE_TOKEN", "").strip()
+        or os.environ.get("N8N_WEBHOOK_TOKEN", "").strip()
         or os.environ.get("FLIGHTDECK_API_TOKEN", "").strip()
     )
     if not token:
         return {
             "mode": "local_staged",
             "status": "BLOCKED",
-            "n8n_error": "N8N_WEBHOOK_TOKEN or FLIGHTDECK_API_TOKEN is required for outbound n8n webhook requests",
+            "n8n_error": "N8N_INTERNAL_SERVICE_TOKEN, N8N_WEBHOOK_TOKEN, or FLIGHTDECK_API_TOKEN is required for outbound n8n webhook requests",
         }
+
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Content-Type": "application/json",
+        "User-Agent": "SpatialOpsFlightDeck/1.2",
+    }
+    if tenant_id:
+        headers["X-FlightDeck-Tenant-Id"] = str(tenant_id).strip()
 
     req = urllib.request.Request(
         validated_url,
         data=json.dumps(payload).encode("utf-8"),
-        headers={
-            "Authorization": f"Bearer {token}",
-            "Content-Type": "application/json",
-            "User-Agent": "SpatialOpsFlightDeck/1.2",
-        },
+        headers=headers,
         method="POST",
     )
     try:

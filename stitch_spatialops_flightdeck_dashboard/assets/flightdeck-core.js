@@ -369,10 +369,136 @@ function extractApiErrorMessage(data, status, fallback) {
   return fallback || 'Network error · backend unreachable';
 }
 
+const AUTH_TOKEN_STORAGE_KEY = 'spatialops_flightdeck_auth_token_v1';
+const AUTH_SESSION_STORAGE_KEY = 'spatialops_flightdeck_auth_session_v1';
+let _memoryAuthToken = '';
+let _memoryAuthSession = null;
+
+function _safeSessionStorage() {
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      return window.sessionStorage;
+    }
+  } catch (_) {
+    return null;
+  }
+  return null;
+}
+
+function getAuthToken() {
+  if (_memoryAuthToken) return _memoryAuthToken;
+  if (typeof window !== 'undefined' && typeof window.FLIGHTDECK_AUTH_TOKEN === 'string' && window.FLIGHTDECK_AUTH_TOKEN.trim()) {
+    return window.FLIGHTDECK_AUTH_TOKEN.trim();
+  }
+  const ss = _safeSessionStorage();
+  if (ss) {
+    try {
+      const tok = ss.getItem(AUTH_TOKEN_STORAGE_KEY);
+      if (tok && tok.trim()) return tok.trim();
+    } catch (_) { /* ignore storage errors */ }
+  }
+  return '';
+}
+
+function setAuthToken(token) {
+  const cleaned = String(token || '').trim();
+  _memoryAuthToken = cleaned;
+  const ss = _safeSessionStorage();
+  if (ss) {
+    try {
+      if (cleaned) {
+        ss.setItem(AUTH_TOKEN_STORAGE_KEY, cleaned);
+      } else {
+        ss.removeItem(AUTH_TOKEN_STORAGE_KEY);
+      }
+    } catch (_) { /* ignore storage errors */ }
+  }
+  return cleaned;
+}
+
+function getAuthSession() {
+  if (_memoryAuthSession) return _memoryAuthSession;
+  const ss = _safeSessionStorage();
+  if (ss) {
+    try {
+      const raw = ss.getItem(AUTH_SESSION_STORAGE_KEY);
+      if (raw) {
+        _memoryAuthSession = JSON.parse(raw);
+        return _memoryAuthSession;
+      }
+    } catch (_) { /* ignore storage errors */ }
+  }
+  return null;
+}
+
+function clearAuthSession() {
+  _memoryAuthToken = '';
+  _memoryAuthSession = null;
+  if (typeof window !== 'undefined' && 'FLIGHTDECK_AUTH_TOKEN' in window) {
+    window.FLIGHTDECK_AUTH_TOKEN = '';
+  }
+  const ss = _safeSessionStorage();
+  if (ss) {
+    try {
+      ss.removeItem(AUTH_TOKEN_STORAGE_KEY);
+      ss.removeItem(AUTH_SESSION_STORAGE_KEY);
+    } catch (_) { /* ignore storage errors */ }
+  }
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.removeItem(STORAGE_KEY);
+    }
+  } catch (_) { /* ignore storage errors */ }
+}
+
+function _buildAuthFetchOptions(options) {
+  const opts = options && typeof options === 'object' ? Object.assign({}, options) : {};
+  const token = getAuthToken();
+  if (token) {
+    const mergedHeaders = Object.assign({}, opts.headers || {});
+    const hasAuthHeader = Object.keys(mergedHeaders).some(function (k) {
+      const lower = String(k).toLowerCase();
+      return lower === 'authorization' || lower === 'x-flightdeck-token';
+    });
+    if (!hasAuthHeader) {
+      mergedHeaders['Authorization'] = 'Bearer ' + token;
+    }
+    opts.headers = mergedHeaders;
+  }
+  if (!opts.credentials) {
+    opts.credentials = 'same-origin';
+  }
+  return opts;
+}
+
+function fetchWhoAmI() {
+  return apiFetch('/api/auth/whoami').then(function (res) {
+    if (res.ok && res.data && typeof res.data === 'object') {
+      _memoryAuthSession = res.data;
+      const ss = _safeSessionStorage();
+      if (ss) {
+        try {
+          ss.setItem(AUTH_SESSION_STORAGE_KEY, JSON.stringify(res.data));
+        } catch (_) { /* ignore storage errors */ }
+      }
+    }
+    return res;
+  });
+}
+
+if (typeof window !== 'undefined') {
+  window.getAuthToken = getAuthToken;
+  window.setAuthToken = setAuthToken;
+  window.getAuthSession = getAuthSession;
+  window.clearAuthSession = clearAuthSession;
+  window.fetchWhoAmI = fetchWhoAmI;
+}
+
 function apiFetch(url, options) {
+  const reqOptions = _buildAuthFetchOptions(options);
   return Promise.resolve()
     .then(function () {
-      return fetch(url, options);
+      return fetch(url, reqOptions);
     })
     .then(function (r) {
       const readBody = typeof r.text === 'function'
@@ -391,11 +517,28 @@ function apiFetch(url, options) {
         }
         const ok = Boolean(r.ok);
         const status = Number(r.status) || 0;
+        let errorMessage = ok ? '' : extractApiErrorMessage(data, status, 'Request failed');
+        if (!ok && status === 401) {
+          clearAuthSession();
+          if (!data || (!data.message && !data.error)) {
+            errorMessage = 'Session expired or API key revoked (HTTP 401). Please re-authenticate.';
+          }
+          if (typeof showToast === 'function') {
+            showToast(errorMessage, 'error');
+          }
+        } else if (!ok && status === 403) {
+          if (!data || (!data.message && !data.error)) {
+            errorMessage = 'Permission denied for your tenant or role (HTTP 403).';
+          }
+          if (typeof showToast === 'function') {
+            showToast(errorMessage, 'error');
+          }
+        }
         return {
           ok: ok,
           status: status,
           data: data,
-          errorMessage: ok ? '' : extractApiErrorMessage(data, status, 'Request failed')
+          errorMessage: errorMessage
         };
       });
     })
