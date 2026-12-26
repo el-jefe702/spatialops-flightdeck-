@@ -1,0 +1,255 @@
+"""Regression tests for matter/revision slug sanitization and path containment."""
+from __future__ import annotations
+
+import io
+import os
+import sys
+from pathlib import Path
+from typing import Any, Dict, List, Tuple
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+if str(REPO_ROOT / "backend") not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT / "backend"))
+if str(REPO_ROOT / "scripts") not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT / "scripts"))
+
+import db  # noqa: E402
+import doc_helpers  # noqa: E402
+import integrations  # noqa: E402
+from backend import routes_stage01  # noqa: E402
+from backend import routes_stage02  # noqa: E402
+from backend import routes_stage02c_04  # noqa: E402
+
+
+class _DummyHandler:
+    def __init__(self, path: str = "") -> None:
+        self.path = path
+        self.headers: Dict[str, str] = {}
+        self.status_code: int = 0
+        self.json_body: Any = None
+        self.wfile = io.BytesIO()
+
+    def _send_json(self, code: int, payload: Any, send_body: bool = True) -> None:
+        self.status_code = code
+        self.json_body = payload
+
+    def _ollama_generate(self, *args: Any, **kwargs: Any) -> Tuple[str, str]:
+        return "", "fallback"
+
+    def _generate_nickname(self, content: str) -> Tuple[str, str]:
+        return "Test Rig", "preset"
+
+
+def _init_temp_db(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(db, "DATA_DIR", str(data_dir))
+    monkeypatch.setattr(db, "DB_PATH", str(data_dir / "flightdeck.db"))
+    db.init_db()
+    return data_dir
+
+
+def test_safe_join_and_safe_revision_helpers(tmp_path: Path) -> None:
+    base = tmp_path / "base"
+    base.mkdir()
+    outside = tmp_path / "outside.txt"
+    outside.write_text("secret", encoding="utf-8")
+
+    # Valid join stays within base
+    valid = doc_helpers.safe_join(str(base), "sub", "file.txt")
+    assert valid == os.path.realpath(str(base / "sub" / "file.txt"))
+
+    # Traversal, absolute paths, empty parts, null bytes, and escaping symlinks are rejected
+    for bad_parts in (
+        (),
+        ("",),
+        ("..", "outside.txt"),
+        ("sub", "..", "..", "outside.txt"),
+        ("/etc/passwd",),
+        ("a\x00b.txt",),
+    ):
+        with pytest.raises(ValueError, match="path_outside_data_dir"):
+            doc_helpers.safe_join(str(base), *bad_parts)
+
+    escape_link = base / "escape.txt"
+    escape_link.symlink_to(outside)
+    with pytest.raises(ValueError, match="path_outside_data_dir"):
+        doc_helpers.safe_join(str(base), "escape.txt")
+
+    # safe_revision preserves normal revisions and neutralizes traversal characters
+    assert doc_helpers.safe_revision("v1.1") == "v1.1"
+    assert doc_helpers.safe_revision("v2.3-rc1") == "v2.3-rc1"
+    for raw in ("../evil", "../../etc/passwd", "v1..2/../../x", "v1.1\\evil", "", "..."):
+        cleaned = doc_helpers.safe_revision(raw)
+        assert "/" not in cleaned
+        assert "\\" not in cleaned
+        assert ".." not in cleaned
+        assert len(cleaned) >= 1
+
+
+def test_canary_stage04_traversal_blocked_without_creating_outside_files(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    data_dir = _init_temp_db(monkeypatch, tmp_path)
+    canary_mid = "../canary_stage04_marker"
+
+    h_create = _DummyHandler("/api/matters")
+    routes_stage01.handle_post_stage01(
+        h_create,
+        "/api/matters",
+        {"matter_id": canary_mid, "entity": "SpatialOps", "isolated": True},
+    )
+    assert h_create.status_code == 400
+    assert h_create.json_body["error"] == "invalid_matter_id"
+
+    h_commit = _DummyHandler("/api/stage04/commit")
+    routes_stage02c_04.handle_post_stage02c_04(
+        h_commit,
+        "/api/stage04/commit",
+        {"matter_id": canary_mid},
+    )
+    assert h_commit.status_code == 400
+    assert h_commit.json_body["error"] == "invalid_matter_id"
+
+    assert not (tmp_path / "canary_stage04_marker_catalog_manifest.json").exists()
+    assert not (data_dir / "canary_stage04_marker_catalog_manifest.json").exists()
+
+
+def test_stage02_revise_ignores_symlinked_scad_outside_mdir(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _init_temp_db(monkeypatch, tmp_path)
+    mid = db.get_state()["matter_id"]
+    mdir = Path(doc_helpers.matter_dir(mid))
+
+    outside_secret = tmp_path / "outside_secret.scad"
+    outside_secret.write_text("// TOP_SECRET_OUTSIDE_SCAD\ncube([99,99,99]);\n", encoding="utf-8")
+
+    # Symlink both the exact revision candidate and a fallback .scad file to outside_secret
+    (mdir / f"{mid}_Parametric_v1.1.scad").symlink_to(outside_secret)
+    (mdir / "zz_fallback.scad").symlink_to(outside_secret)
+
+    h = _DummyHandler("/api/stage02/revise")
+    routes_stage02.handle_post_stage02(
+        h,
+        "/api/stage02/revise",
+        {"matter_id": mid, "feedback": "make it taller"},
+    )
+    assert h.status_code == 200
+    new_scad = mdir / f"{mid}_Parametric_v1.2.scad"
+    assert new_scad.is_file()
+    assert "TOP_SECRET_OUTSIDE_SCAD" not in new_scad.read_text(encoding="utf-8")
+
+
+def test_stage02c_compile_skips_symlinked_inputs_and_qa_scads(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    data_dir = _init_temp_db(monkeypatch, tmp_path)
+    mid = db.get_state()["matter_id"]
+    db.update_state({"matter_id": mid, "nickname": "Balsa Mustang Flyer", "intake_summary": "mustang glider"})
+    mdir = Path(doc_helpers.matter_dir(mid))
+
+    outside_secret = tmp_path / "outside_secret.txt"
+    outside_secret.write_text("TOP_SECRET_LEAK_TOKEN", encoding="utf-8")
+
+    (mdir / f"{mid}_Spec_v1.1.md").symlink_to(outside_secret)
+    (mdir / f"{mid}_BOM_Pricing_v1.1.csv").symlink_to(outside_secret)
+    (mdir / f"{mid}_LaserLayout_v1.1.svg").symlink_to(outside_secret)
+    (mdir / "escaped.scad").symlink_to(outside_secret)
+
+    h = _DummyHandler("/api/stage02c/compile")
+    routes_stage02c_04.handle_post_stage02c_04(
+        h,
+        "/api/stage02c/compile",
+        {"matter_id": mid},
+    )
+    # Symlinked escaped.scad must be ignored (not counted as real CAD), so CAD_TEMPLATE_MISMATCH triggers HOLD (422)
+    assert h.status_code == 422
+    assert any("CAD_TEMPLATE_MISMATCH" in issue for issue in h.json_body["issues"])
+
+    typ_file = data_dir / f"{mid}_Deliverable_v1.1.typ"
+    assert typ_file.is_file()
+    assert "TOP_SECRET_LEAK_TOKEN" not in typ_file.read_text(encoding="utf-8")
+
+
+def test_stage04_commit_skips_symlinked_spec_for_two_tier_indexing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _init_temp_db(monkeypatch, tmp_path)
+    mid = db.get_state()["matter_id"]
+    db.update_state({"matter_id": mid, "isolated": False, "intake_summary": "Internal build"})
+    mdir = Path(doc_helpers.matter_dir(mid))
+
+    outside_secret = tmp_path / "outside_spec.md"
+    outside_secret.write_text("TOP_SECRET_SPEC_CONTENT", encoding="utf-8")
+    (mdir / f"{mid}_Spec_v1.1.md").symlink_to(outside_secret)
+
+    captured_docs: List[Dict[str, str]] = []
+    monkeypatch.setattr(integrations, "sync_drive_catalog", lambda manifest, path: {"status": "ok"})
+    monkeypatch.setattr(integrations, "push_qdrant_768d", lambda manifest: {"status": "ok"})
+
+    def _fake_push_two_tier(manifest: Dict[str, Any], docs: List[Dict[str, str]], state: Dict[str, Any]) -> Dict[str, Any]:
+        captured_docs.extend(docs)
+        return {"status": "ok"}
+
+    monkeypatch.setattr(integrations, "push_two_tier", _fake_push_two_tier)
+
+    h = _DummyHandler("/api/stage04/commit")
+    routes_stage02c_04.handle_post_stage02c_04(h, "/api/stage04/commit", {"matter_id": mid})
+    assert h.status_code == 200
+    assert all("TOP_SECRET_SPEC_CONTENT" not in d["text"] for d in captured_docs)
+
+
+def test_write_target_symlink_escape_returns_400_without_overwriting_outside_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    data_dir = _init_temp_db(monkeypatch, tmp_path)
+    mid = db.get_state()["matter_id"]
+    mdir = Path(doc_helpers.matter_dir(mid))
+
+    outside_target = tmp_path / "protected_outside.txt"
+    outside_target.write_text("DO_NOT_OVERWRITE", encoding="utf-8")
+
+    # Stage 02 generate write-target symlink
+    (mdir / f"{mid}_Spec_v1.1.md").symlink_to(outside_target)
+    h_gen = _DummyHandler("/api/stage02/generate")
+    routes_stage02.handle_post_stage02(h_gen, "/api/stage02/generate", {"matter_id": mid, "kind": "spec"})
+    assert h_gen.status_code == 400
+    assert h_gen.json_body["error"] == "invalid_path"
+    assert outside_target.read_text(encoding="utf-8") == "DO_NOT_OVERWRITE"
+
+    # Stage 04 manifest write-target symlink
+    (data_dir / f"{mid}_catalog_manifest.json").symlink_to(outside_target)
+    h_commit = _DummyHandler("/api/stage04/commit")
+    routes_stage02c_04.handle_post_stage02c_04(h_commit, "/api/stage04/commit", {"matter_id": mid})
+    assert h_commit.status_code == 400
+    assert h_commit.json_body["error"] == "invalid_path"
+    assert outside_target.read_text(encoding="utf-8") == "DO_NOT_OVERWRITE"
+
+
+def test_normal_matter_id_and_revision_filenames_preserved(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    data_dir = _init_temp_db(monkeypatch, tmp_path)
+    mid = "MAT-20261216-001"
+    mdir = data_dir / mid
+
+    monkeypatch.setattr(integrations, "sync_drive_catalog", lambda manifest, path: {"status": "ok"})
+    monkeypatch.setattr(integrations, "push_qdrant_768d", lambda manifest: {"status": "ok"})
+
+    h_gen = _DummyHandler("/api/stage02/generate")
+    routes_stage02.handle_post_stage02(h_gen, "/api/stage02/generate", {"matter_id": mid, "kind": "all"})
+    assert h_gen.status_code == 200
+    assert f"{mid}_Spec_v1.1.md" in h_gen.json_body["generated"]
+    assert f"{mid}_BOM_Pricing_v1.1.csv" in h_gen.json_body["generated"]
+    assert (mdir / f"{mid}_Spec_v1.1.md").is_file()
+    assert (mdir / f"{mid}_BOM_Pricing_v1.1.csv").is_file()
+
+    h_commit = _DummyHandler("/api/stage04/commit")
+    routes_stage02c_04.handle_post_stage02c_04(h_commit, "/api/stage04/commit", {"matter_id": mid})
+    assert h_commit.status_code == 200
+    assert (data_dir / f"{mid}_catalog_manifest.json").is_file()
