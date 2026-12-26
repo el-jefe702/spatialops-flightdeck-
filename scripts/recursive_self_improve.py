@@ -58,10 +58,16 @@ DASHBOARD_DIR = os.environ.get(
 )
 NGINX_CONF = os.environ.get("FLIGHTDECK_NGINX_CONF", os.path.join(PROJECT_DIR, "nginx.conf"))
 NGINX_SECURITY_HEADERS_INCLUDE = "include /etc/nginx/snippets/security-headers.conf;"
+NGINX_SECURITY_HEADERS_HTML_INCLUDE = "include /etc/nginx/snippets/security-headers-html.conf;"
 _REQUIRED_SECURITY_HEADERS: Tuple[str, ...] = (
     "X-Content-Type-Options",
     "Referrer-Policy",
     "X-Frame-Options",
+    "Content-Security-Policy",
+)
+_REQUIRED_HTML_SECURITY_HEADERS: Tuple[str, ...] = (
+    "X-Content-Type-Options",
+    "Referrer-Policy",
     "Content-Security-Policy",
 )
 _DEFAULT_SECURITY_HEADERS_SNIPPET = (
@@ -757,6 +763,21 @@ def _resolve_nginx_security_headers_path() -> str:
     return sibling
 
 
+def _resolve_nginx_html_security_headers_path() -> str:
+    env_path = os.environ.get("FLIGHTDECK_NGINX_HTML_SECURITY_HEADERS")
+    if env_path:
+        return env_path
+    sibling = os.path.join(os.path.dirname(os.path.abspath(NGINX_CONF)), "nginx-security-headers-html.conf")
+    if os.path.exists(sibling):
+        return sibling
+    if os.path.exists("/etc/nginx/snippets/security-headers-html.conf"):
+        return "/etc/nginx/snippets/security-headers-html.conf"
+    project_path = os.path.join(PROJECT_DIR, "nginx-security-headers-html.conf")
+    if os.path.exists(project_path):
+        return project_path
+    return sibling
+
+
 def _nginx_security_snippet_valid(snippet_path: Optional[str] = None) -> bool:
     path = snippet_path or _resolve_nginx_security_headers_path()
     if not os.path.exists(path):
@@ -772,19 +793,41 @@ def _nginx_security_snippet_valid(snippet_path: Optional[str] = None) -> bool:
     )
 
 
+def _nginx_html_security_snippet_valid(snippet_path: Optional[str] = None) -> bool:
+    path = snippet_path or _resolve_nginx_html_security_headers_path()
+    if not os.path.exists(path):
+        return False
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            text = f.read()
+    except OSError:
+        return False
+    return all(
+        re.search(rf'add_header\s+{re.escape(hdr)}\s+(?:"[^"]*"|\S+)\s+always\s*;', text)
+        for hdr in _REQUIRED_HTML_SECURITY_HEADERS
+    )
+
+
 def _nginx_has_shared_security_headers(ng: str) -> bool:
-    """Verify server and all location blocks include the shared security-headers snippet (or inline headers)."""
+    """Verify server and all location blocks include a valid shared security-headers snippet (or inline headers)."""
     snippet_ok = _nginx_security_snippet_valid()
+    html_snippet_ok = _nginx_html_security_snippet_valid()
     location_blocks = re.findall(r"location\s+[^{]+\{([^}]*)\}", ng, flags=re.DOTALL)
     if not location_blocks:
         return False
     server_only = re.sub(r"location\s+[^{]+\{[^}]*\}", "", ng, flags=re.DOTALL)
-    server_has_include = NGINX_SECURITY_HEADERS_INCLUDE in server_only and snippet_ok
+    server_has_include = (
+        (NGINX_SECURITY_HEADERS_INCLUDE in server_only and snippet_ok)
+        or (NGINX_SECURITY_HEADERS_HTML_INCLUDE in server_only and html_snippet_ok)
+    )
     server_has_inline = all(hdr in server_only for hdr in _REQUIRED_SECURITY_HEADERS)
     if not (server_has_include or server_has_inline):
         return False
     for block in location_blocks:
-        has_include = NGINX_SECURITY_HEADERS_INCLUDE in block and snippet_ok
+        has_include = (
+            (NGINX_SECURITY_HEADERS_INCLUDE in block and snippet_ok)
+            or (NGINX_SECURITY_HEADERS_HTML_INCLUDE in block and html_snippet_ok)
+        )
         has_inline = all(hdr in block for hdr in _REQUIRED_SECURITY_HEADERS)
         if has_include or has_inline:
             continue
@@ -821,7 +864,10 @@ def mutation_harden_nginx_delivery() -> Tuple[bool, str]:
 
     sec_changed = snippet_updated
     server_only = re.sub(r"location\s+[^{]+\{[^}]*\}", "", ng, flags=re.DOTALL)
-    if NGINX_SECURITY_HEADERS_INCLUDE not in server_only:
+    if (
+        NGINX_SECURITY_HEADERS_INCLUDE not in server_only
+        and NGINX_SECURITY_HEADERS_HTML_INCLUDE not in server_only
+    ):
         if "    absolute_redirect off;\n" in ng:
             ng = ng.replace(
                 "    absolute_redirect off;\n",
@@ -840,7 +886,10 @@ def mutation_harden_nginx_delivery() -> Tuple[bool, str]:
     def _ensure_location_include(match: re.Match[str]) -> str:
         nonlocal sec_changed
         header, body, tail = match.group(1), match.group(2), match.group(3)
-        if NGINX_SECURITY_HEADERS_INCLUDE in body:
+        if (
+            NGINX_SECURITY_HEADERS_INCLUDE in body
+            or NGINX_SECURITY_HEADERS_HTML_INCLUDE in body
+        ):
             return match.group(0)
         sec_changed = True
         return f"{header}        {NGINX_SECURITY_HEADERS_INCLUDE}\n{body}{tail}"
