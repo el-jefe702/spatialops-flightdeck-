@@ -517,14 +517,10 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
         if not db.require_write(self):
             return True
         principal = db.get_handler_principal(self)
-        raw_mid = body.get("matter_id")
-        mid: Optional[str] = None
-        if raw_mid is not None and (not isinstance(raw_mid, str) or raw_mid.strip()):
-            try:
-                mid = validate_matter_id(raw_mid)
-            except ValueError:
-                self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(raw_mid)})
-                return True
+        ok_mid, mid = _validate_optional_matter_id(self, body)
+        if not ok_mid:
+            return True
+        if mid is not None:
             ok_access, _ = db.check_matter_access(self, mid, allow_missing=True)
             if not ok_access:
                 return True
@@ -572,16 +568,23 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
         nick_source = "manual" if nickname else "none"
         if not nickname and intake_summary:
             nickname, nick_source = self._generate_nickname(intake_summary)
-        with STATE_LOCK:
-            state = db.create_matter(
-                mid,
-                entity=entity,
-                isolated=isolated,
-                selected_stage=selected_stage,
-                nickname=nickname,
-                intake_summary=intake_summary,
-                tenant_id=matter_tenant_id,
-            )
+        try:
+            with STATE_LOCK:
+                state = db.create_matter(
+                    mid,
+                    entity=entity,
+                    isolated=isolated,
+                    selected_stage=selected_stage,
+                    nickname=nickname,
+                    intake_summary=intake_summary,
+                    tenant_id=matter_tenant_id,
+                )
+        except FileExistsError:
+            self._send_json(409, {"error": "matter_already_exists", "matter_id": mid})
+            return True
+        except OverflowError:
+            self._send_json(409, {"error": "matter_sequence_exhausted"})
+            return True
         state["nickname_source"] = nick_source
         self._send_json(201, state)
         return True
