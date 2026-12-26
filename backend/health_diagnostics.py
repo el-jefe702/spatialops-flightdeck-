@@ -563,10 +563,14 @@ def replay_pending_queues(*, matter_id: Optional[str] = None) -> Dict[str, Any]:
                     succeeded_count = 0
                     for item, (vec, src) in zip(s_items, emb_results):
                         if src == integrations.SHARED_REQUIRED_EMBED_MODEL and len(vec) == 768:
-                            raw_ent = str(item.get("entity") or "spatialops")
-                            ent_key = branding.resolve_entity_key(raw_ent)
-                            if ent_key not in {"spatialops", "slcreations", "defiant_fungi", "it_whitelabel"}:
-                                ent_key = "spatialops"
+                            raw_ent = str(item.get("entity") or "spatialops").strip()
+                            try:
+                                ent_key = branding.resolve_entity_key(raw_ent)
+                            except ValueError as exc:
+                                updated_item = dict(item)
+                                updated_item["reason"] = f"blocked_unknown_entity: {exc}"
+                                still_pending_s.append(updated_item)
+                                continue
                             kb_col = f"flightdeck_{ent_key}_768d"
                             doc_id = str(item.get("doc_id") or "doc")
                             c_idx = int(item.get("chunk_index") or 0)

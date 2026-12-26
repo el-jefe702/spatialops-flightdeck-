@@ -126,7 +126,10 @@ MIME_MAP = {
 
 def _svg_brand_palette(entity: str) -> Dict[str, str]:
     """Return SVG colors and display label driven by backend/branding.py per avenue."""
-    brand = branding.load_brand(entity)
+    try:
+        brand = branding.load_brand(entity)
+    except ValueError:
+        brand = branding.load_brand("it_whitelabel", white_label=True)
     return {
         "label": brand["display_name"].upper(),
         "bg": brand["background"],
@@ -274,6 +277,14 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
             self._send_json(400, {"error": "invalid_path"})
             return True
 
+        entity_key: Optional[str] = None
+        if kind in ("all", "cad"):
+            try:
+                entity_key = branding.resolve_entity_key(entity)
+            except ValueError as exc:
+                self._send_json(422, {"status": "ERROR", "error": "invalid_brand", "detail": str(exc)})
+                return True
+
         def _step_spec(ctx: job_runner.JobContext) -> str:
             ctx.check_canceled()
             qa_md = "\n".join(
@@ -374,21 +385,21 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
         def _step_cad(ctx: job_runner.JobContext) -> str:
             ctx.check_canceled()
             brief_l = f"{brief} {nick}".lower()
-            pal = _svg_brand_palette(entity)
+            resolved_entity_key = entity_key if entity_key is not None else branding.resolve_entity_key(entity)
+            pal = _svg_brand_palette(resolved_entity_key)
             esc_nick = _svg_esc(nick)
             esc_mid = _svg_esc(mid)
             esc_brand = _svg_esc(pal["label"])
-            entity_key = branding.resolve_entity_key(entity)
 
             if explicit_arch:
                 archetype_id = explicit_arch
             else:
                 archetype_id = cad_router.select_template(f"{brief} {nick}")
-                allowed = cad_router.list_archetypes_for_entity(entity_key)
+                allowed = cad_router.list_archetypes_for_entity(resolved_entity_key)
                 if allowed and archetype_id not in allowed:
                     archetype_id = allowed[0]
 
-            resolved_cad = cad_router.validate_and_resolve(archetype_id, entity_key, cad_params)
+            resolved_cad = cad_router.validate_and_resolve(archetype_id, resolved_entity_key, cad_params)
             ctx.data["cad_archetype_used"] = resolved_cad["id"]
             if resolved_cad["id"] != "none":
                 header_comment = (
@@ -398,7 +409,7 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 with tempfile.TemporaryDirectory(prefix="flightdeck_cad_") as job_dir:
                     rendered_path = cad_router.render_sandboxed_scad(
                         resolved_cad["id"],
-                        entity_key,
+                        resolved_entity_key,
                         resolved_cad["params"],
                         job_dir=job_dir,
                         header_comment=header_comment,
@@ -603,7 +614,12 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
         rev_params: Dict[str, Any] = {}
         preserved_geometry = False
 
-        pal = _svg_brand_palette(entity)
+        try:
+            entity_key = branding.resolve_entity_key(entity)
+        except ValueError as exc:
+            self._send_json(422, {"status": "ERROR", "error": "invalid_brand", "detail": str(exc)})
+            return True
+        pal = _svg_brand_palette(entity_key)
         esc_nick = _svg_esc(nick)
         esc_mid = _svg_esc(mid)
         esc_brand = _svg_esc(pal["label"])
@@ -798,7 +814,6 @@ translate([180, 0]) trunk_half_2d(true);
                         rev_params[pk] = pv
                 scad_src = rev_header + "\n" + updated_scad
             else:
-                entity_key = branding.resolve_entity_key(entity)
                 archetype_id = str(body.get("cad_archetype") or "").strip() or cad_router.select_template(f"{brief} {nick}")
                 allowed = cad_router.list_archetypes_for_entity(entity_key)
                 if allowed and archetype_id not in allowed:
