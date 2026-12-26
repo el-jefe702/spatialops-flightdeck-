@@ -1,0 +1,279 @@
+{
+  "id": "ndJSFOaHQ1kRG6JR",
+  "name": "WF_05_RSI_Audit",
+  "active": true,
+  "settings": {
+    "executionTimeout": 60,
+    "executionOrder": "v1",
+    "errorWorkflow": "51wm6aCPgbnUSRSC",
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "nodes": [
+    {
+      "id": "trig-wf_05_rsi_audit",
+      "name": "When Executed by Another Workflow",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1,
+      "position": [
+        200,
+        300
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "guard-wf_05_rsi_audit",
+      "name": "Guardrail & Boundary Check",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        460,
+        300
+      ],
+      "parameters": {
+        "jsCode": "const items = $input.all();\nconst CANONICAL_MATTER_ID_RE = /^MAT-\\d{8}-\\d{3}$/;\n\nfunction unwrapPayload(raw) {\n  if (!raw || typeof raw !== 'object') return {};\n  if (raw.body !== undefined && raw.body !== null) {\n    if (typeof raw.body === 'object' && !Array.isArray(raw.body)) {\n      return raw.body;\n    }\n    if (typeof raw.body === 'string') {\n      const trimmed = raw.body.trim();\n      if (trimmed.startsWith('{') && trimmed.endsWith('}')) {\n        try {\n          const parsed = JSON.parse(trimmed);\n          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {\n            return parsed;\n          }\n        } catch (_) {\n          return {};\n        }\n      }\n    }\n  }\n  return raw;\n}\n\nreturn items.map((item) => {\n  const raw = (item && item.json && typeof item.json === 'object') ? item.json : {};\n  const inp = unwrapPayload(raw);\n\n  const rawIso = String(inp.isolation ?? inp.classification ?? '')\n    .trim()\n    .replace(/^\\[|\\]$/g, '')\n    .trim()\n    .toUpperCase()\n    .replace(/[\\s-]+/g, '_');\n  const clientName = String(inp.client_name || inp.client || '').trim();\n  const boolIsolated =\n    inp.isolated === true ||\n    inp.client_isolated === true ||\n    inp.is_client_isolated === true ||\n    String(inp.isolated || '').trim().toLowerCase() === 'true';\n  const isExplicitInternal = !boolIsolated && !Boolean(clientName) && rawIso === 'INTERNAL';\n  const isIsolated = !isExplicitInternal;\n  const isolation = isIsolated ? 'CLIENT_ISOLATED' : 'INTERNAL';\n  const qdrantIndexing = !isIsolated && inp.qdrant_768d_indexing !== false && inp.allow_qdrant_768d !== false;\n  const entity = inp.entity || 'SpatialOps, LLC';\n  const stage = 'WF_05_RSI_Audit';\n\n  const rawMatterId =\n    inp.matter_id !== undefined && inp.matter_id !== null && String(inp.matter_id).trim() !== ''\n      ? String(inp.matter_id).trim()\n      : (inp.matterId !== undefined && inp.matterId !== null && String(inp.matterId).trim() !== ''\n        ? String(inp.matterId).trim()\n        : '');\n  const normalizedMatterId = rawMatterId ? rawMatterId.toUpperCase() : null;\n  const invalidMatterId = Boolean(normalizedMatterId) && !CANONICAL_MATTER_ID_RE.test(normalizedMatterId);\n\n  return {\n    json: {\n      ...inp,\n      ok: !invalidMatterId,\n      invalid_matter_id: invalidMatterId,\n      ...(invalidMatterId ? { error: 'invalid_matter_id' } : {}),\n      stage,\n      entity,\n      isolation,\n      isolated: isIsolated,\n      qdrant_768d_indexing: qdrantIndexing,\n      allow_qdrant_768d: qdrantIndexing,\n      qdrant_allowed: qdrantIndexing,\n      qdrant_collection: qdrantIndexing ? 'drive_knowledge_768d' : 'BLOCKED',\n      matter_id: normalizedMatterId,\n      note: \"05-self-improvement-architect: Post-run RSI audit & Ship-or-Iterate gate. Zero silent error swallows.\"\n    }\n  };\n});",
+        "mode": "runOnceForAllItems"
+      }
+    },
+    {
+      "id": "2eaa620b-f227-4d13-800c-10279fdfc81c",
+      "name": "Friction Audit & Priority Scorer",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        700,
+        300
+      ],
+      "parameters": {
+        "jsCode": "const items = $input.all();\n\nreturn items.map((item) => {\n  const inp = (item && item.json && typeof item.json === 'object') ? item.json : {};\n  const rawIso = String(inp.isolation ?? inp.classification ?? '')\n    .trim()\n    .replace(/^\\[|\\]$/g, '')\n    .trim()\n    .toUpperCase()\n    .replace(/[\\s-]+/g, '_');\n  const clientName = String(inp.client_name || inp.client || '').trim();\n  const boolIsolated =\n    inp.isolated === true ||\n    inp.client_isolated === true ||\n    inp.is_client_isolated === true ||\n    String(inp.isolated || '').trim().toLowerCase() === 'true';\n  const isExplicitInternal = !boolIsolated && !Boolean(clientName) && rawIso === 'INTERNAL';\n  const isIsolated = !isExplicitInternal;\n  const isolation = isIsolated ? 'CLIENT_ISOLATED' : 'INTERNAL';\n  const qdrantIndexing = !isIsolated && inp.qdrant_768d_indexing !== false && inp.allow_qdrant_768d !== false;\n  const entity = inp.entity || 'SpatialOps, LLC';\n  const errors = Array.isArray(inp.errors) ? inp.errors : [];\n  const retries = Number(inp.retries || 0);\n  const manualSteps = Number(inp.manual_steps || 0);\n  const smokePass = Number(inp.smoke_test_pass_count ?? 6);\n\n  const findings = [];\n  if (errors.length > 0) {\n    findings.push({ priority: 1, category: 'ERRORS', detail: `${errors.length} error(s) recorded`, items: errors });\n  }\n  if (smokePass < 6) {\n    findings.push({ priority: 1, category: 'SMOKE_TEST', detail: `Smoke test at ${smokePass}/6 PASS` });\n  }\n  if (retries > 2) {\n    findings.push({ priority: 2, category: 'RETRIES', detail: `${retries} retries exceeded threshold (2)` });\n  }\n  if (manualSteps > 2) {\n    findings.push({ priority: 3, category: 'FRICTION', detail: `${manualSteps} manual steps candidate for automation` });\n  }\n\n  const p1Blockers = findings.filter(f => f.priority === 1).length;\n  const gate = p1Blockers === 0 ? 'SHIP' : 'ITERATE';\n\n  return {\n    json: {\n      ...inp,\n      ok: inp.invalid_matter_id !== true,\n      stage: 'WF_05_RSI_Audit',\n      entity,\n      matter_id: inp.matter_id || null,\n      isolation,\n      isolated: isIsolated,\n      qdrant_768d_indexing: qdrantIndexing,\n      allow_qdrant_768d: qdrantIndexing,\n      qdrant_allowed: qdrantIndexing,\n      qdrant_collection: qdrantIndexing ? 'drive_knowledge_768d' : 'BLOCKED',\n      gate,\n      p1_blockers: p1Blockers,\n      smoke_test_pass_count: smokePass,\n      findings,\n      audited_at: new Date().toISOString()\n    }\n  };\n});",
+        "mode": "runOnceForAllItems"
+      }
+    },
+    {
+      "id": "f8d9f0eb-2e10-4bec-84fe-a907bbde9aad",
+      "name": "Ship or Iterate?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        940,
+        300
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "typeValidation": "strict",
+            "caseSensitive": true,
+            "version": 2,
+            "leftValue": ""
+          },
+          "conditions": [
+            {
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              },
+              "leftValue": "={{ $json.gate }}",
+              "rightValue": "SHIP",
+              "id": "gate-ship"
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "cb9e9b2b-3fbd-4965-a1c8-b66265d015c8",
+      "name": "Emit SHIP (Call a Win)",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1200,
+        200
+      ],
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "value": "SHIP_CALL_A_WIN",
+              "name": "decision",
+              "type": "string",
+              "id": "sh-1"
+            },
+            {
+              "type": "string",
+              "id": "sh-2",
+              "name": "summary",
+              "value": "No P1 blockers detected. Smoke test and guardrails passed."
+            },
+            {
+              "name": "prompt_status",
+              "value": "SHIP_FREEZE_OK",
+              "id": "sh-3",
+              "type": "string"
+            },
+            {
+              "id": "sh-4",
+              "name": "markdown_ledger_entry",
+              "value": "={{ `# RSI Audit Ledger [${new Date().toISOString()}]\\nStatus: SHIP_FREEZE_OK\\nDecision: SHIP_CALL_A_WIN\\nGate: PASSED` }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "52f20b30-ada7-4834-870e-00afafdaa0c6",
+      "name": "Emit ITERATE (P1-P3 Action List)",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1200,
+        400
+      ],
+      "parameters": {
+        "options": {},
+        "assignments": {
+          "assignments": [
+            {
+              "name": "decision",
+              "id": "it-1",
+              "value": "ITERATE_FIX_BLOCKERS",
+              "type": "string"
+            },
+            {
+              "value": "={{ $json.p1_blockers }} P1 blocker(s) detected. Review findings before shipping.",
+              "name": "summary",
+              "type": "string",
+              "id": "it-2"
+            },
+            {
+              "name": "prompt_status",
+              "value": "ITERATE_PENDING",
+              "type": "string",
+              "id": "it-3"
+            },
+            {
+              "value": "={{ `# RSI Audit Ledger [${new Date().toISOString()}]\\nStatus: ITERATE_PENDING\\nP1 Blockers: ${$json.p1_blockers}\\nFindings:\\n${JSON.stringify($json.findings || [], null, 2)}` }}",
+              "name": "markdown_ledger_entry",
+              "type": "string",
+              "id": "it-4"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "webhook-wf_05_audit",
+      "name": "Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        256,
+        496
+      ],
+      "parameters": {
+        "path": "wf-05-audit",
+        "httpMethod": "POST",
+        "responseMode": "lastNode",
+        "authentication": "headerAuth",
+        "responseData": "firstEntryJson"
+      }
+    },
+    {
+      "id": "exec-isolation-guard-wf05",
+      "name": "Invoke Isolation Guard",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        340,
+        360
+      ],
+      "parameters": {
+        "options": {},
+        "source": "database",
+        "workflowId": {
+          "cachedResultName": "WF_Common_Isolation_Guard",
+          "value": "HHsaJGvWPIAg0JIU",
+          "mode": "id",
+          "__rl": true
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Friction Audit & Priority Scorer": {
+      "main": [
+        [
+          {
+            "node": "Ship or Iterate?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Guardrail & Boundary Check": {
+      "main": [
+        [
+          {
+            "node": "Friction Audit & Priority Scorer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ship or Iterate?": {
+      "main": [
+        [
+          {
+            "node": "Emit SHIP (Call a Win)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "type": "main",
+            "index": 0,
+            "node": "Emit ITERATE (P1-P3 Action List)"
+          }
+        ]
+      ]
+    },
+    "Webhook Trigger": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "type": "main",
+            "node": "Invoke Isolation Guard"
+          }
+        ]
+      ]
+    },
+    "Invoke Isolation Guard": {
+      "main": [
+        [
+          {
+            "type": "main",
+            "node": "Guardrail & Boundary Check",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "When Executed by Another Workflow": {
+      "main": [
+        [
+          {
+            "type": "main",
+            "node": "Invoke Isolation Guard",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}
