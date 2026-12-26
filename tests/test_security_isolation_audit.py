@@ -555,6 +555,21 @@ def test_dockerfile_typst_download_enforces_tls_and_sha256(tmp_path: Path) -> No
     ctx.load_cert_chain(certfile=str(cert_file), keyfile=str(key_file))
     server.socket = ctx.wrap_socket(server.socket, server_side=True)
 
+    # Strip retry flags when running curl locally against expected error endpoints
+    # so --retry-all-errors does not sleep/timeout on intentional exit codes 60 / 1.
+    local_curl_flags: List[str] = []
+    idx = 0
+    while idx < len(curl_flags):
+        flag = curl_flags[idx]
+        if flag in ("--retry", "--retry-delay"):
+            idx += 2
+            continue
+        if flag == "--retry-all-errors" or flag.startswith(("--retry=", "--retry-delay=")):
+            idx += 1
+            continue
+        local_curl_flags.append(flag)
+        idx += 1
+
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
@@ -562,7 +577,7 @@ def test_dockerfile_typst_download_enforces_tls_and_sha256(tmp_path: Path) -> No
         res_https = subprocess.run(
             [
                 curl_bin,
-                *curl_flags,
+                *local_curl_flags,
                 f"https://127.0.0.1:{port}/typst-x86_64-unknown-linux-musl.tar.xz",
                 "-o",
                 str(out_https),
@@ -582,7 +597,7 @@ def test_dockerfile_typst_download_enforces_tls_and_sha256(tmp_path: Path) -> No
         res_http = subprocess.run(
             [
                 curl_bin,
-                *curl_flags,
+                *local_curl_flags,
                 f"http://127.0.0.1:{port}/typst-x86_64-unknown-linux-musl.tar.xz",
                 "-o",
                 str(out_http),
