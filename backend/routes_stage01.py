@@ -24,10 +24,13 @@ from doc_helpers import (
     safe_slug, safe_slug_filename, matter_dir, list_matter_files,
     typst_escape, typst_str, _inline_md_to_typst, md_to_typst,
     csv_bom_to_typst_table, strip_forbidden_markers, parse_discovery,
-    fallback_discovery_questions,
+    fallback_discovery_questions, validate_matter_id, validate_revision,
+    ensure_within_data_dir,
 )
 
 STATE_LOCK = threading.Lock()
+PRE_QUOTE_STAGES = {"00", "01", "01b", "03-m1"}
+_UNTRUSTED_BYPASS_KEYS = {"pilot_zero", "bypass_quote_brake", "skip_quote_brake", "force"}
 EDITABLE_EXTS = {".md", ".csv", ".scad", ".svg", ".txt", ".json", ".typ", ".py", ".xml", ".yaml", ".yml"}
 MIME_MAP = {
     ".pdf": "application/pdf",
@@ -49,20 +52,43 @@ MIME_MAP = {
 }
 
 
+def _validate_optional_matter_id(self: Any, body: Dict[str, Any]) -> Tuple[bool, Optional[str]]:
+    raw = body.get("matter_id")
+    if raw is None or (isinstance(raw, str) and raw.strip() == ""):
+        return True, None
+    try:
+        return True, validate_matter_id(raw)
+    except ValueError:
+        self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(raw)})
+        return False, None
+
+
 def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
     if path == "/api/matter/fail_hard":
-        matter_id = str(body.get("matter_id") or "").strip()
-        if not matter_id:
+        raw_mid = body.get("matter_id")
+        if raw_mid is None or (isinstance(raw_mid, str) and not raw_mid.strip()):
             self._send_json(400, {"error": "matter_id is required"})
-            return
+            return True
+        try:
+            matter_id = validate_matter_id(raw_mid)
+        except ValueError:
+            self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(raw_mid)})
+            return True
         reason = str(body.get("reason") or body.get("notes") or "").strip()
         if not reason:
             self._send_json(400, {"error": "failure reason is required"})
-            return
+            return True
         ts = db.utc_now()
-        lessons_dir = os.path.join(db.DATA_DIR, "lessons")
-        os.makedirs(lessons_dir, exist_ok=True)
-        lesson_file = os.path.join(lessons_dir, f"Lessons_{safe_slug(matter_id)}.md")
+        try:
+            lessons_dir = ensure_within_data_dir(os.path.join(db.DATA_DIR, "lessons"))
+            os.makedirs(lessons_dir, exist_ok=True)
+            lesson_file = ensure_within_data_dir(
+                os.path.join(lessons_dir, f"Lessons_{matter_id}.md"),
+                base_dir=lessons_dir,
+            )
+        except ValueError:
+            self._send_json(400, {"error": "invalid_path"})
+            return True
         entry = (
             f"\n## FAILED_HARD Entry — {ts}\n\n"
             f"- **Matter ID:** `{matter_id}`\n"
@@ -79,7 +105,7 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 state = db.record_hard_failure(matter_id, reason)
         except LookupError:
             self._send_json(404, {"error": "matter_not_found", "matter_id": matter_id})
-            return
+            return True
         self._send_json(
             200,
             {
@@ -94,50 +120,63 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 "state": state,
             },
         )
-        return
+        return True
 
     if path == "/api/matter/nickname":
         content = str(body.get("content") or body.get("summary") or body.get("intake_summary") or "").strip()
-        matter_id = body.get("matter_id")
+        ok_mid, matter_id = _validate_optional_matter_id(self, body)
+        if not ok_mid:
+            return True
         if not content:
             self._send_json(400, {"error": "content is required"})
-            return
+            return True
         nickname, source = self._generate_nickname(content)
         state = None
         if matter_id:
             with STATE_LOCK:
                 state = db.update_state(
                     {
-                        "matter_id": str(matter_id),
+                        "matter_id": matter_id,
                         "nickname": nickname,
                         "intake_summary": content,
                         "event": f"Matter nicknamed '{nickname}' via {source}",
                     }
                 )
         self._send_json(200, {"nickname": nickname, "source": source, "state": state})
-        return
+        return True
 
     if path == "/api/matter/remove":
-        mid = str(body.get("matter_id") or "").strip()
-        if not mid:
+        raw_mid = body.get("matter_id")
+        if raw_mid is None or (isinstance(raw_mid, str) and not raw_mid.strip()):
             self._send_json(400, {"error": "matter_id is required"})
-            return
+            return True
+        try:
+            mid = validate_matter_id(raw_mid)
+        except ValueError:
+            self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(raw_mid)})
+            return True
         try:
             with STATE_LOCK:
                 state = db.delete_matter(mid)
         except LookupError:
             self._send_json(404, {"error": "matter_not_found", "matter_id": mid})
-            return
+            return True
         except ValueError as exc:
             self._send_json(409, {"error": str(exc)})
-            return
+            return True
         self._send_json(200, {"status": "removed", "removed_matter_id": mid, "active_matter": state})
-        return
+        return True
 
     if path == "/api/matters":
-        mid = str(body.get("matter_id") or "").strip()
-        if not mid:
+        raw_mid = body.get("matter_id")
+        if raw_mid is None or (isinstance(raw_mid, str) and not raw_mid.strip()):
             mid = f"MAT-{db.utc_now()[:10].replace('-', '')}-{len(db.list_matters()) + 1:03d}"
+        else:
+            try:
+                mid = validate_matter_id(raw_mid)
+            except ValueError:
+                self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(raw_mid)})
+                return True
         intake_summary = str(body.get("intake_summary") or body.get("content") or "").strip()
         nickname = str(body.get("nickname") or "").strip()
         nick_source = "manual" if nickname else "none"
@@ -154,30 +193,59 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
             )
         state["nickname_source"] = nick_source
         self._send_json(201, state)
-        return
+        return True
 
     if path == "/api/state":
+        ok_mid, valid_mid = _validate_optional_matter_id(self, body)
+        if not ok_mid:
+            return True
+        if "revision" in body and body.get("revision") is not None:
+            try:
+                valid_rev = validate_revision(body.get("revision"))
+            except ValueError:
+                self._send_json(400, {"error": "invalid_revision", "revision": str(body.get("revision"))})
+                return True
+        else:
+            valid_rev = None
+
+        sanitized_body = {k: v for k, v in body.items() if k not in _UNTRUSTED_BYPASS_KEYS}
+        if valid_mid is not None:
+            sanitized_body["matter_id"] = valid_mid
+        if valid_rev is not None:
+            sanitized_body["revision"] = valid_rev
+
         with STATE_LOCK:
-            current = db.get_state(body.get("matter_id"))
-            target_stage = body.get("selectedStage")
-            incoming_gates = body.get("gates") if isinstance(body.get("gates"), dict) else {}
-            m1_verdict = incoming_gates.get("03-m1", current.get("gates", {}).get("03-m1"))
-            pilot_zero = bool(body.get("pilot_zero", False))
-            if target_stage == "02" and m1_verdict != "APPROVED" and not pilot_zero:
-                self._send_json(
-                    409,
-                    {
-                        "error": "QUOTE_BRAKE_ENGAGED",
-                        "message": "03-M1 Commercial Quote Gate must be APPROVED (or PILOT-ZERO signed off) before Stage 02 execution.",
-                        "current_03_m1": m1_verdict,
-                    },
-                )
-                return
-            state = db.update_state(body)
+            current = db.get_state(valid_mid)
+            raw_target_stage = sanitized_body.get("selectedStage")
+            target_stage = str(raw_target_stage).strip() if raw_target_stage is not None else None
+            incoming_gates = sanitized_body.get("gates") if isinstance(sanitized_body.get("gates"), dict) else {}
+            m1_verdict = str(
+                incoming_gates.get("03-m1", current.get("gates", {}).get("03-m1", "UNAPPROVED")) or "UNAPPROVED"
+            ).strip()
+            # Never trust caller-supplied pilot_zero/bypass flags; enforce 03-M1 / PILOT-ZERO gate on all post-quote stages.
+            if target_stage is not None and target_stage not in PRE_QUOTE_STAGES:
+                if m1_verdict not in ("APPROVED", "PILOT_ZERO"):
+                    self._send_json(
+                        409,
+                        {
+                            "error": "QUOTE_BRAKE_ENGAGED",
+                            "message": (
+                                "03-M1 Commercial Quote Gate must be APPROVED (or PILOT_ZERO signed off) "
+                                f"before transitioning to Stage {target_stage}."
+                            ),
+                            "target_stage": target_stage,
+                            "current_03_m1": m1_verdict,
+                        },
+                    )
+                    return True
+            state = db.update_state(sanitized_body)
         self._send_json(200, state)
-        return
+        return True
 
     if path == "/api/rsi/run":
+        ok_mid, valid_mid = _validate_optional_matter_id(self, body)
+        if not ok_mid:
+            return True
         cycles = max(1, min(int(body.get("cycles", 1) or 1), 5))
         max_mut = max(1, min(int(body.get("max_mutations", 2) or 2), 5))
         approve_mut = bool(body.get("approve_mutations", False))
@@ -194,11 +262,14 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 if not entry["applied_mutations"] and cycles > 1:
                     break
             status = rsi.get_rsi_status()
-            state = db.get_state(body.get("matter_id"))
+            state = db.get_state(valid_mid)
         self._send_json(200, {"runs": runs, "rsi": status, "state": state})
-        return
+        return True
 
     if path == "/api/webhook/intake":
+        ok_mid, valid_mid = _validate_optional_matter_id(self, body)
+        if not ok_mid:
+            return True
         canonical = json.dumps(body, sort_keys=True)
         payload_sha = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
         idem_key = self.headers.get("Idempotency-Key") or payload_sha[:24]
@@ -207,17 +278,20 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 idem_key=idem_key,
                 payload_sha256=payload_sha,
                 source=str(body.get("source", "n8n")),
-                matter_id=body.get("matter_id"),
+                matter_id=valid_mid,
             )
         self._send_json(200, result)
-        return
+        return True
 
     if path == "/api/stage01/voice":
+        ok_mid, valid_mid = _validate_optional_matter_id(self, body)
+        if not ok_mid:
+            return True
         transcript = str(body.get("transcript") or "Keep CAD tolerance at ±0.15mm and route quote through Partner -25% tier.").strip()
         with STATE_LOCK:
             state = db.update_state(
                 {
-                    "matter_id": body.get("matter_id"),
+                    "matter_id": valid_mid,
                     "gates": {"01": "FACTS_EXTRACTED"},
                     "event": f"Stage 01 Voice Interview extracted facts from transcript: {transcript[:100]}",
                 }
@@ -231,9 +305,12 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 "state": state,
             },
         )
-        return
+        return True
 
     if path == "/api/stage01b/score":
+        ok_mid, valid_mid = _validate_optional_matter_id(self, body)
+        if not ok_mid:
+            return True
         margin = float(body.get("margin", 82))
         repeatability = float(body.get("repeatability", 78))
         speed = float(body.get("speed", 60))
@@ -242,17 +319,20 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
         with STATE_LOCK:
             state = db.update_state(
                 {
-                    "matter_id": body.get("matter_id"),
+                    "matter_id": valid_mid,
                     "gates": {"01b": verdict},
                     "event": f"Stage 01b Million-O-Meter scored {score}/100 ({verdict})",
                 }
             )
         self._send_json(200, {"score": score, "verdict": verdict, "state": state})
-        return
+        return True
 
     if path == "/api/stage03m1/estimate":
+        ok_mid, valid_mid = _validate_optional_matter_id(self, body)
+        if not ok_mid:
+            return True
         with STATE_LOCK:
-            cur = db.get_state(body.get("matter_id"))
+            cur = db.get_state(valid_mid)
         ent = str(body.get("entity") or cur.get("entity") or "SpatialOps")
         content = str(body.get("content") or cur.get("intake_summary") or cur.get("nickname") or "").strip()
         est = self._estimate_entity_quote(ent, content)
@@ -283,11 +363,14 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
         est["quote_usd"] = chosen
         est["state"] = state
         self._send_json(200, est)
-        return
+        return True
 
     if path == "/api/stage01/discover":
+        ok_mid, valid_mid = _validate_optional_matter_id(self, body)
+        if not ok_mid:
+            return True
         with STATE_LOCK:
-            state = db.get_state(body.get("matter_id"))
+            state = db.get_state(valid_mid)
         mid = state["matter_id"]
         nick = state.get("nickname") or ""
         entity = state.get("entity", "SpatialOps")
@@ -352,8 +435,11 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
         return
 
     if path == "/api/stage01/lock_specs":
+        ok_mid, valid_mid = _validate_optional_matter_id(self, body)
+        if not ok_mid:
+            return True
         with STATE_LOCK:
-            state = db.get_state(body.get("matter_id"))
+            state = db.get_state(valid_mid)
         mid = state["matter_id"]
         existing = parse_discovery(state)
         questions = body.get("questions") if isinstance(body.get("questions"), list) else existing.get("questions", [])
