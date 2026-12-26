@@ -745,10 +745,23 @@ def test_infra_configs_hardened() -> None:
     assert "sha256sum -c" in dockerfile
 
     nginx = (REPO_ROOT / "nginx.conf").read_text(encoding="utf-8")
-    location_blocks = re.findall(r"location\s+[^{]+\{([^}]*)\}", nginx, flags=re.DOTALL)
-    assert len(location_blocks) >= 7
-    for block in location_blocks:
+    location_entries = re.findall(r"location\s+([^{]+?)\s*\{([^}]*)\}", nginx, flags=re.DOTALL)
+    assert len(location_entries) >= 7
+    html_location_keys = {"= /", r"~* \.(?:html)$", "/"}
+    expected_tma_ancestors = (
+        "frame-ancestors 'self' https://web.telegram.org https://*.web.telegram.org https://t.me;"
+    )
+    for raw_loc, block in location_entries:
+        loc = " ".join(raw_loc.split())
         assert "X-Content-Type-Options" in block
         assert "Referrer-Policy" in block
-        assert "X-Frame-Options" in block
         assert "Content-Security-Policy" in block
+        assert "frame-ancestors *" not in block
+        if loc in html_location_keys:
+            assert "X-Frame-Options" not in block, f"HTML location {loc!r} must omit X-Frame-Options for Telegram WebView"
+            assert expected_tma_ancestors in block, f"HTML location {loc!r} must allow explicit Telegram frame-ancestors"
+        else:
+            assert 'X-Frame-Options "SAMEORIGIN"' in block, f"Non-HTML location {loc!r} must retain X-Frame-Options SAMEORIGIN"
+            assert (
+                "frame-ancestors 'self';" in block or "frame-ancestors 'none';" in block
+            ), f"Non-HTML location {loc!r} must retain strict frame-ancestors"

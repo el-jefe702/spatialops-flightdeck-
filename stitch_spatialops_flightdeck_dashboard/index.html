@@ -2,7 +2,7 @@
 <html class="dark" lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="color-scheme" content="dark" />
   <meta name="theme-color" content="#0B0A10" />
   <title>SpatialOps, LLC — Flightdeck Command</title>
@@ -14,6 +14,8 @@
   <link rel="stylesheet" href="/assets/fonts/fonts.css?v=2" />
   <link rel="stylesheet" href="/assets/flightdeck-polish.css" />
   <link rel="stylesheet" href="/assets/vendor/tailwind.min.css" />
+  <script src="/assets/vendor/telegram-web-app.js"></script>
+  <script src="/assets/flightdeck-tma.js" defer></script>
   <style>
     body {
       background-color: #0B0A10;
@@ -48,7 +50,7 @@
       0% { transform: translateY(-100%); opacity: 0; }
       15% { opacity: 0.45; }
       85% { opacity: 0.45; }
-      100% { transform: translateY(100vh); opacity: 0; }
+      100% { transform: translateY(var(--tg-viewport-stable-height, 100dvh)); opacity: 0; }
     }
     .fd-reticle-outer {
       animation: fd-reticle-ccw 44s linear infinite;
@@ -102,7 +104,7 @@
     }
   </style>
 </head>
-<body class="min-h-screen schematic-grid text-[#F8FAFC] flex flex-col justify-between p-5 sm:p-8 selection:bg-[#00F2FF] selection:text-[#002022]">
+<body class="min-h-[100dvh] schematic-grid text-[#F8FAFC] flex flex-col justify-between p-5 sm:p-8 selection:bg-[#00F2FF] selection:text-[#002022]">
   <a href="#main-content" class="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[100] focus:px-4 focus:py-2 focus:rounded focus:bg-[#00F2FF] focus:text-[#002022] focus:border-2 focus:border-[#0B0A10] focus:font-mono focus:text-xs focus:font-bold focus:tracking-wide focus:shadow-[0_0_20px_rgba(0,242,255,0.55)]">Skip to main content</a>
   <div class="fd-scanline-bar" aria-hidden="true"></div>
 

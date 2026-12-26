@@ -1,0 +1,196 @@
+/* SpatialOps, LLC — FlightDeck Telegram Mini App (TMA) Lifecycle Bridge */
+(function (globalScope) {
+  'use strict';
+
+  var FLIGHTDECK_BG_COLOR = '#0B0A10';
+  var RAIL_ROUTE = '/spatialops_flight_deck/code.html';
+  var LAUNCHPAD_ROUTE = '/';
+  var backHandlerBound = null;
+
+  function isActiveTelegramContext(tg) {
+    if (!tg || typeof tg !== 'object') return false;
+    if (typeof tg.initData === 'string' && tg.initData.length > 0) return true;
+    if (
+      tg.initDataUnsafe &&
+      typeof tg.initDataUnsafe === 'object' &&
+      Object.keys(tg.initDataUnsafe).length > 0
+    ) {
+      return true;
+    }
+    if (
+      typeof tg.platform === 'string' &&
+      tg.platform.length > 0 &&
+      tg.platform !== 'unknown'
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  function resolveParentRoute(pathname, search) {
+    var path = String(pathname || '/');
+    if (path === '/' || path === '/index.html') {
+      return null;
+    }
+    if (
+      path === RAIL_ROUTE ||
+      path === '/spatialops_flight_deck/' ||
+      path === '/spatialops_flight_deck'
+    ) {
+      return LAUNCHPAD_ROUTE;
+    }
+    var query = '';
+    if (typeof search === 'string' && search.length > 1) {
+      try {
+        var params = new URLSearchParams(search);
+        var matter = params.get('matter');
+        if (matter) {
+          query = '?matter=' + encodeURIComponent(matter);
+        }
+      } catch (_err) {
+        query = '';
+      }
+    }
+    return RAIL_ROUTE + query;
+  }
+
+  function syncViewportHeight(tg, doc) {
+    var targetDoc = doc || (typeof document !== 'undefined' ? document : null);
+    if (!tg || !targetDoc || !targetDoc.documentElement) return null;
+    var rawHeight =
+      typeof tg.viewportStableHeight === 'number' && isFinite(tg.viewportStableHeight) && tg.viewportStableHeight > 0
+        ? tg.viewportStableHeight
+        : (typeof tg.viewportHeight === 'number' && isFinite(tg.viewportHeight) && tg.viewportHeight > 0
+            ? tg.viewportHeight
+            : null);
+    if (rawHeight === null) return null;
+    var px = Math.round(rawHeight) + 'px';
+    targetDoc.documentElement.style.setProperty('--tg-viewport-stable-height', px);
+    return px;
+  }
+
+  function wireBackButton(tg, loc) {
+    if (!tg || !tg.BackButton) return false;
+    var locationObj = loc || (typeof window !== 'undefined' ? window.location : null);
+    if (!locationObj) return false;
+
+    var parentRoute = resolveParentRoute(locationObj.pathname, locationObj.search);
+    try {
+      if (backHandlerBound && typeof tg.BackButton.offClick === 'function') {
+        tg.BackButton.offClick(backHandlerBound);
+        backHandlerBound = null;
+      }
+      if (!parentRoute) {
+        if (typeof tg.BackButton.hide === 'function') {
+          tg.BackButton.hide();
+        }
+        return false;
+      }
+      backHandlerBound = function () {
+        locationObj.assign(parentRoute);
+      };
+      if (typeof tg.BackButton.onClick === 'function') {
+        tg.BackButton.onClick(backHandlerBound);
+      }
+      if (typeof tg.BackButton.show === 'function') {
+        tg.BackButton.show();
+      }
+      return true;
+    } catch (_err) {
+      return false;
+    }
+  }
+
+  function initFlightDeckTMA(options) {
+    var opts = options || {};
+    var win = opts.window || globalScope;
+    var doc = opts.document || (win && win.document) || null;
+    var loc = opts.location || (win && win.location) || null;
+    var tg =
+      opts.webApp ||
+      (win && win.Telegram && win.Telegram.WebApp ? win.Telegram.WebApp : null);
+
+    if (!isActiveTelegramContext(tg)) {
+      return { active: false };
+    }
+
+    if (doc && doc.documentElement && doc.documentElement.classList) {
+      doc.documentElement.classList.add('fd-tma-active');
+    }
+
+    try {
+      if (typeof tg.ready === 'function') {
+        tg.ready();
+      }
+    } catch (_err) {}
+
+    try {
+      if (typeof tg.expand === 'function') {
+        tg.expand();
+      }
+    } catch (_err) {}
+
+    try {
+      if (typeof tg.setHeaderColor === 'function') {
+        tg.setHeaderColor(FLIGHTDECK_BG_COLOR);
+      }
+    } catch (_err) {}
+
+    try {
+      if (typeof tg.setBackgroundColor === 'function') {
+        tg.setBackgroundColor(FLIGHTDECK_BG_COLOR);
+      }
+    } catch (_err) {}
+
+    try {
+      if (typeof tg.setBottomBarColor === 'function') {
+        tg.setBottomBarColor(FLIGHTDECK_BG_COLOR);
+      }
+    } catch (_err) {}
+
+    var appliedHeight = syncViewportHeight(tg, doc);
+
+    try {
+      if (typeof tg.onEvent === 'function') {
+        tg.onEvent('viewportChanged', function () {
+          syncViewportHeight(tg, doc);
+        });
+      }
+    } catch (_err) {}
+
+    var backButtonShown = wireBackButton(tg, loc);
+
+    return {
+      active: true,
+      viewportStableHeight: appliedHeight,
+      backButtonShown: backButtonShown,
+    };
+  }
+
+  var api = {
+    BG_COLOR: FLIGHTDECK_BG_COLOR,
+    isActiveTelegramContext: isActiveTelegramContext,
+    resolveParentRoute: resolveParentRoute,
+    syncViewportHeight: syncViewportHeight,
+    wireBackButton: wireBackButton,
+    init: initFlightDeckTMA,
+  };
+
+  if (globalScope) {
+    globalScope.FlightDeckTMA = api;
+  }
+
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = api;
+  }
+
+  if (typeof document !== 'undefined') {
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', function () {
+        initFlightDeckTMA();
+      });
+    } else {
+      initFlightDeckTMA();
+    }
+  }
+})(typeof window !== 'undefined' ? window : globalThis);

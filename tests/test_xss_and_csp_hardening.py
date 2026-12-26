@@ -110,11 +110,16 @@ def test_nginx_csp_headers_enforced_on_html_locations() -> None:
     assert len(html_csp_lines) >= 4
     html_policies = [p for p in html_csp_lines if "base-uri 'self'" in p]
     assert len(html_policies) >= 4, "Expected server, /, *.html, and fallback / CSP policies"
+    expected_ancestors = (
+        "frame-ancestors 'self' https://web.telegram.org https://*.web.telegram.org https://t.me"
+    )
     for policy in html_policies:
         assert "default-src 'self'" in policy
+        assert "script-src 'self' 'unsafe-inline'" in policy
         assert "object-src 'none'" in policy
         assert "base-uri 'self'" in policy
-        assert "frame-ancestors 'self'" in policy
+        assert expected_ancestors in policy
+        assert "frame-ancestors *" not in policy
 
 
 def _extract_html_csp_from_nginx() -> str:

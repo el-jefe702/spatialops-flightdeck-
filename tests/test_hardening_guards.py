@@ -505,10 +505,16 @@ def test_nginx_static_asset_caching_and_js_gzip() -> None:
     for hdr in ("X-Content-Type-Options", "Referrer-Policy", "X-Frame-Options", "Content-Security-Policy"):
         assert hdr in assets_block
 
-    # 4. HTML routes keep no-store revalidation
+    # 4. HTML routes keep no-store revalidation and allow explicit Telegram framing via CSP
     html_match = re.search(r"location\s+~\*\s+\\\.\(\?:html\)\$\s*\{([^}]*)\}", nginx, re.DOTALL)
     assert html_match is not None
-    assert "no-store" in html_match.group(1)
+    html_block = html_match.group(1)
+    assert "no-store" in html_block
+    assert "X-Frame-Options" not in html_block
+    assert (
+        "frame-ancestors 'self' https://web.telegram.org https://*.web.telegram.org https://t.me;"
+        in html_block
+    )
 
     # 5. RSI fitness evaluation maintains full delivery_hardening & offline_sovereignty scores
     fitness = rsi.evaluate_fitness()
