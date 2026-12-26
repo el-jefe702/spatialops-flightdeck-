@@ -162,15 +162,45 @@ function defaultState() {
   };
 }
 
-function loadState() {
-  const defaults = defaultState();
+function loadState(options) {
+  const includeDefaults = !options || options.includeDefaults !== false;
+  const defaults = includeDefaults ? defaultState() : {};
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) return defaults;
-    return Object.assign({}, defaults, JSON.parse(raw));
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? Object.assign({}, defaults, parsed)
+      : defaults;
   } catch (_) {
     return defaults;
   }
+}
+
+function readRawState() {
+  return loadState({ includeDefaults: false });
+}
+
+function buildMatterStatePatch(source, overrides, fallbackState) {
+  const src = source && typeof source === 'object' ? source : {};
+  const fb = fallbackState && typeof fallbackState === 'object' ? fallbackState : null;
+  const patch = {
+    matter_id: src.matter_id,
+    nickname: src.nickname || '',
+    intake_summary: src.intake_summary || '',
+    entity: src.entity || (fb && fb.entity) || 'SpatialOps',
+    isolated: typeof src.isolated === 'boolean'
+      ? src.isolated
+      : (fb && typeof fb.isolated === 'boolean' ? fb.isolated : Boolean(src.isolated)),
+    selectedStage: src.selectedStage || (fb && fb.selectedStage) || '00',
+    frozenRelease: Boolean(src.frozenRelease),
+    archived: Boolean(src.archived),
+    gates: src.gates && typeof src.gates === 'object' ? src.gates : {}
+  };
+  if (overrides && typeof overrides === 'object') {
+    Object.assign(patch, overrides);
+  }
+  return patch;
 }
 
 function resetMatterState(patch) {
@@ -501,6 +531,31 @@ function hydrateDynamicMatterDOM(state) {
   refreshRailGateBadges(state);
 }
 
+function computeTierQuoteDetails(fullVal, floorVal, tier) {
+  const full = Number(fullVal) || 0;
+  const floor = Number(floorVal) || 0;
+  const partner = Math.round(full * 0.75 * 100) / 100;
+  const ff = Math.round(full * 0.50 * 100) / 100;
+  const normalizedTier = tier || 'PARTNER_25';
+  if (normalizedTier === 'FULL' || normalizedTier === 'FULL_VALUE') {
+    return { due: full, tierLabel: 'Full Value', partner: partner, ff: ff, tier: normalizedTier };
+  }
+  if (normalizedTier === 'FF' || normalizedTier === 'FF_50') {
+    return { due: ff, tierLabel: 'F&F Floor (-50%)', partner: partner, ff: ff, tier: normalizedTier };
+  }
+  if (normalizedTier === 'OVERHEAD' || normalizedTier === 'OVERHEAD_FLOOR') {
+    return { due: floor, tierLabel: '100% Overhead Recovery', partner: partner, ff: ff, tier: normalizedTier };
+  }
+  if (normalizedTier === 'PILOT_ZERO') {
+    return { due: 0, tierLabel: 'PILOT-ZERO', partner: partner, ff: ff, tier: normalizedTier };
+  }
+  return { due: partner, tierLabel: 'Partner (-25%)', partner: partner, ff: ff, tier: normalizedTier };
+}
+
+function computeTierQuote(fullVal, floorVal, tier) {
+  return computeTierQuoteDetails(fullVal, floorVal, tier).due;
+}
+
 function resolveMatterPricing(state) {
   const s = state || loadState();
   const prof = profileForEntity(s.entity || 'SpatialOps');
@@ -514,16 +569,8 @@ function resolveMatterPricing(state) {
   if (!floor || floor > full) {
     floor = Math.min(prof.floorDefault, full);
   }
-  const partner = Math.round(full * 0.75 * 100) / 100;
-  const ff = Math.round(full * 0.50 * 100) / 100;
-  const tier = s.pricing_tier || 'PARTNER_25';
-  let due = partner;
-  let tierLabel = 'Partner (-25%)';
-  if (tier === 'FULL' || tier === 'FULL_VALUE') { due = full; tierLabel = 'Full Value'; }
-  else if (tier === 'FF' || tier === 'FF_50') { due = ff; tierLabel = 'F&F Floor (-50%)'; }
-  else if (tier === 'OVERHEAD' || tier === 'OVERHEAD_FLOOR') { due = floor; tierLabel = '100% Overhead Recovery'; }
-  else if (tier === 'PILOT_ZERO') { due = 0; tierLabel = 'PILOT-ZERO'; }
-  return { full: full, partner: partner, ff: ff, floor: floor, due: due, tier: tier, tierLabel: tierLabel, prof: prof };
+  const q = computeTierQuoteDetails(full, floor, s.pricing_tier);
+  return { full: full, partner: q.partner, ff: q.ff, floor: floor, due: q.due, tier: q.tier, tierLabel: q.tierLabel, prof: prof };
 }
 
 function refreshRailDrawerJson(state) {

@@ -328,23 +328,10 @@
     <span class="text-[11px] text-[#64748B]">KEYBOARD: [N] Focus New Brief · [ENTER] Launch</span>
   </footer>
 
+  <script src="/assets/flightdeck-core.js?v=2"></script>
   <script>
     (function () {
       'use strict';
-      const STORAGE_KEY = 'spatialops_flightdeck_state_v1';
-      const STAGE_ROUTES = {
-        'rail': '/spatialops_flight_deck/code.html',
-        '00': '/stage_00_intake_router_canonical_json/code.html',
-        '01': '/stage_01_build_solution_planner_01b/code.html',
-        '01b': '/stage_01_build_solution_planner_01b/code.html#01b',
-        '02': '/stage_02_build_doc_executor_02b/code.html',
-        '02b': '/stage_02_build_doc_executor_02b/code.html#dossier-panel-02b',
-        '02c': '/stage_02c_pre_compile_qa_colab_status/code.html',
-        '03-m1': '/stage_03_rev_invoicer_mode_1_mode_2/code.html#mode-1',
-        '03-m2': '/stage_03_rev_invoicer_mode_1_mode_2/code.html#mode-2',
-        '04': '/stage_04_drive_catalog_architect/code.html',
-        '05': '/stage_05_self_improvement_architect/code.html'
-      };
       const STAGE_NAMES = {
         '00': 'Stage 00 · Intake Router',
         '01': 'Stage 01 · Build & Solution Planner',
@@ -358,23 +345,6 @@
         '05': 'Stage 05 · Self-Improvement & Ship',
         'rail': '6-Stage Pipeline Rail'
       };
-
-      function loadLocal() {
-        try {
-          const raw = localStorage.getItem(STORAGE_KEY);
-          return raw ? JSON.parse(raw) : {};
-        } catch (_) {
-          return {};
-        }
-      }
-
-      function saveLocal(patch) {
-        const next = Object.assign(loadLocal(), patch);
-        try {
-          localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-        } catch (_) {}
-        return next;
-      }
 
       function routeForMatter(m, local) {
         if (local && local.matter_id === m.matter_id && local.lastRoute && local.lastRoute !== '/' && local.lastRoute !== '/index.html') {
@@ -474,7 +444,7 @@
             const filteredCount = data && typeof data.filtered_count === 'number' ? data.filtered_count : matters.length;
             countBadgeEl.textContent = filteredCount + ' of ' + totalCount + ' matters';
 
-            const local = loadLocal();
+            const local = readRawState();
             listEl.textContent = '';
             if (!matters.length) {
               if (!selectedMatter) {
@@ -563,7 +533,7 @@
             selectMatterForResume(active);
           })
           .catch(function () {
-            const local = loadLocal();
+            const local = readRawState();
             nickEl.textContent = local.nickname || local.matter_id || 'Pipeline Rail';
             midEl.textContent = local.matter_id || 'LOCAL';
             descEl.textContent = 'Offline fallback — will resume from last browser route.';
@@ -631,19 +601,12 @@
 
       // Open Matter click -> save selection & navigate to exact stage
       document.getElementById('btn-open-matter').addEventListener('click', function () {
-        const local = loadLocal();
+        const local = readRawState();
         if (selectedMatter) {
           const target = routeForMatter(selectedMatter, local);
-          saveLocal({
-            matter_id: selectedMatter.matter_id,
-            nickname: selectedMatter.nickname || '',
-            intake_summary: selectedMatter.intake_summary || '',
-            entity: selectedMatter.entity || 'SpatialOps',
-            isolated: Boolean(selectedMatter.isolated),
-            selectedStage: selectedMatter.selectedStage || '00',
-            frozenRelease: Boolean(selectedMatter.frozenRelease),
+          saveLocalOnly(buildMatterStatePatch(selectedMatter, {
             lastRoute: target
-          });
+          }));
           window.location.href = target;
         } else {
           window.location.href = (local && local.lastRoute) || STAGE_ROUTES.rail;
@@ -676,22 +639,18 @@
           .then(function (r) { return r.ok ? r.json() : null; })
           .then(function (created) {
             if (created && created.matter_id) {
-              saveLocal({
-                matter_id: created.matter_id,
-                nickname: created.nickname || '',
+              saveLocalOnly(buildMatterStatePatch(created, {
                 intake_summary: created.intake_summary || brief,
                 entity: created.entity || entity,
-                isolated: Boolean(created.isolated),
                 selectedStage: '00',
                 frozenRelease: false,
-                gates: created.gates || {},
                 lastRoute: STAGE_ROUTES['00']
-              });
+              }));
             }
             window.location.href = STAGE_ROUTES['00'];
           })
           .catch(function () {
-            saveLocal({ selectedStage: '00', lastRoute: STAGE_ROUTES['00'] });
+            saveLocalOnly({ selectedStage: '00', lastRoute: STAGE_ROUTES['00'] });
             window.location.href = STAGE_ROUTES['00'];
           });
       }

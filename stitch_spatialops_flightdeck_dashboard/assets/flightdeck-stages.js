@@ -272,12 +272,7 @@ function mountStage03QuoteCalculator() {
 
   function applyCalculatedValues(fullVal, floorVal, breakdownObj) {
     const s = loadState();
-    const tier = s.pricing_tier || 'PARTNER_25';
-    let due = Math.round(fullVal * 0.75 * 100) / 100;
-    if (tier === 'FULL' || tier === 'FULL_VALUE') due = fullVal;
-    else if (tier === 'FF' || tier === 'FF_50') due = Math.round(fullVal * 0.50 * 100) / 100;
-    else if (tier === 'OVERHEAD' || tier === 'OVERHEAD_FLOOR') due = floorVal;
-    else if (tier === 'PILOT_ZERO') due = 0;
+    const due = computeTierQuote(fullVal, floorVal, s.pricing_tier);
 
     const patch = {
       full_value_usd: fullVal,

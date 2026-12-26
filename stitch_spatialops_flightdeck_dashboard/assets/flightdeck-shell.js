@@ -231,24 +231,15 @@ function wireHeaderShell() {
     .then(function (r) { return r.ok ? r.json() : null; })
     .then(function (remote) {
       if (!remote || remote.matter_id !== activeMatterId()) return;
-      const merged = saveLocalOnly({
-        matter_id: remote.matter_id,
-        nickname: remote.nickname || '',
-        intake_summary: remote.intake_summary || '',
-        entity: remote.entity || state.entity,
-        isolated: typeof remote.isolated === 'boolean' ? remote.isolated : state.isolated,
-        selectedStage: remote.selectedStage || state.selectedStage,
-        frozenRelease: Boolean(remote.frozenRelease),
-        archived: Boolean(remote.archived),
+      const merged = saveLocalOnly(buildMatterStatePatch(remote, {
         pricing_tier: remote.pricing_tier || undefined,
         full_value_usd: remote.full_value_usd != null ? remote.full_value_usd : undefined,
         overhead_floor_usd: remote.overhead_floor_usd != null ? remote.overhead_floor_usd : undefined,
         quote_usd: remote.quote_usd != null ? remote.quote_usd : undefined,
         quote_breakdown: remote.quote_breakdown || '',
         discovery_json: remote.discovery_json || '',
-        webhookQueueCount: remote.webhookQueueCount != null ? remote.webhookQueueCount : state.webhookQueueCount,
-        gates: remote.gates || {}
-      });
+        webhookQueueCount: remote.webhookQueueCount != null ? remote.webhookQueueCount : state.webhookQueueCount
+      }, state));
       applyEntityVisuals(merged.entity);
       if (classBtn) applyClassificationVisuals(classBtn, merged.isolated);
       hydrateDynamicMatterDOM(merged);
@@ -824,12 +815,7 @@ function mountInspectorEntityMetadata() {
       const newProf = profileForEntity(newEntity);
       patch.full_value_usd = newProf.fullDefault;
       patch.overhead_floor_usd = newProf.floorDefault;
-      const tier = cur.pricing_tier || 'PARTNER_25';
-      if (tier === 'FULL' || tier === 'FULL_VALUE') newQuote = newProf.fullDefault;
-      else if (tier === 'FF' || tier === 'FF_50') newQuote = Math.round(newProf.fullDefault * 0.5 * 100) / 100;
-      else if (tier === 'OVERHEAD' || tier === 'OVERHEAD_FLOOR') newQuote = newProf.floorDefault;
-      else if (tier === 'PILOT_ZERO') newQuote = 0;
-      else newQuote = Math.round(newProf.fullDefault * 0.75 * 100) / 100;
+      newQuote = computeTierQuote(newProf.fullDefault, newProf.floorDefault, cur.pricing_tier);
       patch.quote_usd = newQuote;
       rateCardChanges = (oldProf.fullDefault !== newProf.fullDefault || oldProf.floorDefault !== newProf.floorDefault);
     }
