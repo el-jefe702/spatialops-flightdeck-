@@ -1795,9 +1795,41 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
                 else:
                     routes_get.handle_upload_tenant_logo(self, path, qs, json_body=None)
             return
-        body = self._read_json_body()
-        if body is None:
-            return
+        if path == "/api/matters/import":
+            max_bytes = routes_stage01.MAX_IMPORT_PAYLOAD_BYTES
+            try:
+                length = int(self.headers.get("Content-Length", "0") or "0")
+            except ValueError:
+                self._send_json(400, {"error": "invalid_content_length"})
+                return
+            if length > max_bytes:
+                self._send_json(413, {"error": "payload_too_large", "max_bytes": max_bytes})
+                return
+            raw = self.rfile.read(min(max(length, 0), max_bytes + 1)) if length > 0 else b""
+            if len(raw) > max_bytes:
+                self._send_json(413, {"error": "payload_too_large", "max_bytes": max_bytes})
+                return
+            ctype = _get_header(self.headers, "Content-Type").lower()
+            text = raw.decode("utf-8-sig", errors="replace")
+            if "text/csv" in ctype or "text/plain" in ctype:
+                body: dict[str, Any] = {"format": "csv", "csv": text}
+            else:
+                try:
+                    parsed_body = json.loads(text) if text.strip() else {}
+                except Exception:
+                    self._send_json(400, {"error": "invalid_json_payload"})
+                    return
+                if isinstance(parsed_body, list):
+                    body = {"format": "json", "rows": parsed_body}
+                elif isinstance(parsed_body, dict):
+                    body = parsed_body
+                else:
+                    self._send_json(400, {"error": "invalid_import_payload"})
+                    return
+        else:
+            body = self._read_json_body()
+            if body is None:
+                return
 
         with db.tenant_scope(scope_tenant_id):
             if path == "/api/auth/keys":

@@ -433,6 +433,9 @@ function wireHeaderShell() {
         return null;
       });
     }
+    if (typeof r.text === 'function') {
+      return r.text().catch(function () { return null; }).then(function () { return null; });
+    }
     return null;
   }
 

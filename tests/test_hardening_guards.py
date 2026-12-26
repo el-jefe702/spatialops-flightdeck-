@@ -718,6 +718,7 @@ def test_quote_brake_enforced_from_persisted_state_across_api_and_stage02(
         mid_inline = "MAT-20261225-102"
         mid_pz = "MAT-20261225-103"
         mid_fail = "MAT-20261225-104"
+        flightdeck_app.db.seed_demo_matter("internal")
         flightdeck_app.db.create_matter("internal", mid_skip)
         flightdeck_app.db.create_matter("internal", mid_inline)
         flightdeck_app.db.create_matter("internal", mid_pz)
@@ -861,8 +862,9 @@ def test_db_create_and_update_state_enforce_canonical_matter_id_and_preserve_leg
         with pytest.raises(ValueError, match="invalid_matter_id"):
             backend_db.update_state("internal", {"matter_id": bad_id, "entity": "SpatialOps"})
 
-    # Updating an existing matter by explicit matter_id succeeds
-    updated = backend_db.update_state("internal", {"matter_id": backend_db.DEFAULT_MATTER_ID, "nickname": "Latest Rig"})
+    # None / blank matter_id in update_state continues to target the latest matter
+    backend_db.seed_demo_matter("internal")
+    updated = backend_db.update_state("internal", {"nickname": "Latest Rig"})
     assert updated["nickname"] == "Latest Rig"
 
     # Malformed IDs were never inserted into SQLite

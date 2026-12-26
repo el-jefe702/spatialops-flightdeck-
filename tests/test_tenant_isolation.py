@@ -322,14 +322,20 @@ def test_empty_tenant_has_no_global_latest_matter_fallback(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     _init_temp_db(monkeypatch, tmp_path)
-    # 'internal' has seeded matter MAT-20261216-001, but 'tenant-empty' has none
-    with pytest.raises(LookupError):
-        db.get_state("tenant-empty")
+    # 'internal' has a seeded demo matter, but 'tenant-empty' has none and must NEVER fall back to 'internal'
+    seeded = db.seed_demo_matter("internal")
+    empty_state = db.get_state("tenant-empty")
+    assert empty_state["empty"] is True
+    assert empty_state["matter_id"] is None
+    assert empty_state["tenant_id"] == "tenant-empty"
+    assert empty_state["matter_id"] != seeded["matter_id"]
 
     h = _DummyHandler("/api/state", tenant_id="tenant-empty")
     routes_get.handle_get(h)
-    assert h.status_code == 404
-    assert h.json_body["error"] == "matter_not_found"
+    assert h.status_code == 200
+    assert h.json_body["empty"] is True
+    assert h.json_body["matter_id"] is None
+    assert h.json_body["tenant_id"] == "tenant-empty"
 
 
 def test_cross_tenant_matter_and_file_access_returns_404(

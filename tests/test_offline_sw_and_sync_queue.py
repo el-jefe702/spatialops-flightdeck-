@@ -500,6 +500,7 @@ def test_playwright_sw_precache_offline_navigation_and_sync_replay(
     monkeypatch.delenv("CF_ACCESS_TEAM_DOMAIN", raising=False)
     monkeypatch.delenv("CF_ACCESS_AUD", raising=False)
     db.init_db()
+    db.seed_demo_matter("internal")
 
     class _TestSWHandler(flightdeck_app.FlightDeckAPIHandler):
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002

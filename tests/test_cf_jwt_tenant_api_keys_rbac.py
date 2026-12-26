@@ -279,6 +279,7 @@ def test_http_rbac_admin_routes_and_tenant_isolation(
 ) -> None:
     make_jwk, sign_jwt = _make_rs256_test_helpers()
     _init_temp_db(monkeypatch, tmp_path)
+    db.seed_demo_matter()
     flightdeck_app.reset_cf_jwks_cache()
     monkeypatch.setenv("REQUIRE_CF_ACCESS_JWT", "true")
     monkeypatch.delenv("FLIGHTDECK_API_TOKEN", raising=False)

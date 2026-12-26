@@ -69,6 +69,7 @@ def _init_temp_db(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     monkeypatch.setattr(db, "DB_PATH", str(data_dir / "flightdeck.db"))
     db.reset_init_state()
     db.init_db()
+    db.create_matter("internal", "MAT-20261216-001", entity="SpatialOps", nickname="Seeded Matter")
     return data_dir
 
 
@@ -106,14 +107,20 @@ def test_db_blank_or_omitted_matter_id_resolves_latest_and_errors_when_empty(
     assert updated["matter_id"] == latest["matter_id"]
     assert updated["nickname"] == "Whitespace Omitted"
 
-    # Empty matters table raises LookupError("matter_not_found")
+    # Empty matters table returns empty_state for omitted matter_id,
+    # fails closed on explicit unknown matter_id, and errors on update_state
     with db.get_conn() as conn:
         conn.execute("DELETE FROM matters")
 
+    empty = db.get_state("internal")
+    assert empty["empty"] is True
+    assert empty["matter_id"] is None
     with pytest.raises(LookupError, match="matter_not_found"):
-        db.get_state("internal")
-    with pytest.raises(LookupError, match="matter_not_found"):
+        db.get_state("internal", UNKNOWN_MID)
+    with pytest.raises(LookupError, match="no_matters_exist|matter_not_found"):
         db.update_state("internal", {"nickname": "Empty Table"})
+    with pytest.raises(LookupError, match="matter_not_found"):
+        db.update_state("internal", {"matter_id": UNKNOWN_MID, "nickname": "Empty Table"})
 
 
 @pytest.mark.parametrize(

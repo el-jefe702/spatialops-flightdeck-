@@ -363,7 +363,8 @@ def test_rsi_evaluate_fitness_reads_sqlite_and_scans_routes_and_js(
     monkeypatch.setattr(rsi, "STATE_PATH", str(data_dir / "pipeline_state.json"))
 
     db.init_db()
-    # Default seeded SQLite DB has P1 & P2 HARDENED and idempotency_locked=1 -> full 15/15 triage_closure
+    db.seed_demo_matter()
+    # Seeded SQLite DB has P1 & P2 HARDENED and idempotency_locked=1 -> full 15/15 triage_closure
     ev_clean = rsi.evaluate_fitness()
     assert ev_clean["breakdown"]["triage_closure"] == 15.0
     assert not (data_dir / "pipeline_state.json").exists()

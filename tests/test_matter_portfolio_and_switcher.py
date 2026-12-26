@@ -34,13 +34,20 @@ def _setup_temp_db(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
 
 
 def _seed_portfolio() -> None:
-    # Default seeded matter MAT-20261216-001: SpatialOps, isolated=True, stage=03-m1, quote=3600.0
+    # Seed MAT-20261216-001: SpatialOps, isolated=True, stage=03-m1, quote=3600.0
+    db.create_matter(
+        "internal",
+        "MAT-20261216-001",
+        entity="SpatialOps",
+        isolated=True,
+        selected_stage="03-m1",
+        nickname="726 Telemetry Rig",
+        intake_summary="ESP32-P4 MIPI-DSI telemetry enclosure for server726",
+    )
     db.update_state(
         "internal",
         {
             "matter_id": "MAT-20261216-001",
-            "nickname": "726 Telemetry Rig",
-            "intake_summary": "ESP32-P4 MIPI-DSI telemetry enclosure for server726",
             "quote_usd": 3600.0,
         },
     )

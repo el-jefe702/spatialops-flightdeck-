@@ -38,6 +38,7 @@ def test_init_db_runs_once_per_path_and_reruns_on_path_change_or_reset(
     db.get_state("internal")
     db.list_matters("internal")
     db.list_events("internal")
+    db.create_matter("internal", "MAT-20261216-001", entity="SpatialOps")
     db.update_state("internal", {"matter_id": "MAT-20261216-001", "nickname": "Updated Rig"})
     db.create_matter("internal", "MAT-20261225-101", entity="SLCreations")
     db.delete_matter("internal", "MAT-20261225-101")
@@ -140,7 +141,8 @@ def test_write_helpers_reuse_single_connection_without_second_get_state(
 
     conn_opens["n"] = 0
     s4 = db.delete_matter("internal", "MAT-20261225-102")
-    assert s4["matter_id"] == "MAT-20261216-001"
+    assert s4["matter_id"] is None
+    assert s4["empty"] is True
     assert conn_opens["n"] == 1
 
 
@@ -168,7 +170,8 @@ def test_failed_init_db_does_not_cache_path(
     with pytest.raises(RuntimeError, match="transient disk error"):
         db.get_state("internal")
 
-    # Second attempt must retry and succeed
+    # Second attempt must retry and succeed (returning empty state on fresh DB)
     state = db.get_state("internal")
-    assert state["matter_id"] == "MAT-20261216-001"
+    assert state["matter_id"] is None
+    assert state["empty"] is True
     assert attempts["n"] == 2

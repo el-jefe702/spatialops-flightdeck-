@@ -167,6 +167,7 @@ def test_compile_and_invoice_reject_unknown_entity_and_whitelabel_override_422(
     monkeypatch.setattr(db, "DATA_DIR", str(tmp_path))
     monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "flightdeck.db"))
     db.init_db()
+    db.seed_demo_matter()
 
     # Case 1: Unknown entity in matter state -> HTTP 422, no PDF/TYP written
     st_unknown = db.update_state(

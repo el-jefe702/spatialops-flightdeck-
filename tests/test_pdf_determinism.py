@@ -46,11 +46,18 @@ class FakeHandler:
         self.payload = payload
 
 
-def _seed_matter(tmp_path: Path, mid: str, entity: str, rev: str = "v1.1") -> dict[str, Any]:
+def _seed_matter(
+    tmp_path: Path,
+    mid: str,
+    entity: str,
+    rev: str = "v1.1",
+    isolated: bool = True,
+) -> dict[str, Any]:
     created = db.create_matter(
         "internal",
         mid,
         entity=entity,
+        isolated=isolated,
         nickname=f"{entity} Determinism Check",
         intake_summary="Deterministic Typst build metadata verification.",
     )
@@ -174,8 +181,7 @@ def test_stage03m2_preserves_created_at_writes_sidecar_and_excludes_meta_from_gm
 
     mid = "MAT-20261225-211"
     rev = "v1.1"
-    created = _seed_matter(tmp_path, mid, "FieldIT-WhiteLabel", rev=rev)
-    db.update_state("internal", {"matter_id": mid, "isolated": False})
+    created = _seed_matter(tmp_path, mid, "FieldIT-WhiteLabel", rev=rev, isolated=False)
     expected_iso, expected_epoch = branding.resolve_build_timestamp(created["created_at"])
 
     current_ts = {"value": "2026-12-25T11:00:00Z"}

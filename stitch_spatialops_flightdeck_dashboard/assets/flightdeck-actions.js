@@ -1608,6 +1608,12 @@ function wireMatterSwitcher() {
         archPill.textContent = 'ARCHIVED';
         leftWrap.appendChild(archPill);
       }
+      if (m.is_demo) {
+        const demoPill = document.createElement('span');
+        demoPill.className = 'fd-portfolio-pill-demo';
+        demoPill.textContent = 'DEMO';
+        leftWrap.appendChild(demoPill);
+      }
 
       const rightWrap = document.createElement('div');
       rightWrap.className = 'fd-portfolio-row-right';
@@ -1770,6 +1776,19 @@ function wireMatterSwitcher() {
               showToast(res.data.error === 'cannot_delete_last_matter' ? 'Cannot remove the last remaining matter' : (res.data.error || 'Failed to remove matter'), 'hold');
               return;
             }
+            if (!res.data.active_matter || !res.data.active_matter.matter_id) {
+              try {
+                if (typeof clearTenantState === 'function') {
+                  clearTenantState();
+                } else {
+                  window.localStorage.removeItem(STORAGE_KEY);
+                }
+              } catch (err) {
+                console.warn('[flightdeck-actions] Failed to clear localStorage on empty workspace:', err);
+              }
+              navigateTo(STAGE_ROUTES.landing, 'Removed ' + currentId + ' · workspace is now empty');
+              return;
+            }
             resetMatterState(buildMatterStatePatch(res.data.active_matter, {
               lastRoute: STAGE_ROUTES.landing
             }));
@@ -1903,10 +1922,13 @@ function wireMatterSwitcher() {
               briefTa.focus();
             }
             if (isoCheck) {
-              isoCheck.checked = Boolean(tpl.isolated);
+              isoCheck.checked = entityVal === 'FieldIT-WhiteLabel' ? true : Boolean(tpl.isolated);
             }
           }
         });
+      }
+      if (isoCheck && entityVal === 'FieldIT-WhiteLabel') {
+        isoCheck.checked = true;
       }
     }
 
@@ -1922,17 +1944,6 @@ function wireMatterSwitcher() {
             '<button type="button" id="fd-modal-close" aria-label="Close new matter dialog" class="text-on-surface-variant hover:text-primary cursor-pointer"><span class="material-symbols-outlined" aria-hidden="true">close</span></button>' +
           '</div>' +
           '<div class="flex flex-col gap-md">' +
-            '<div class="flex flex-col gap-xs">' +
-              '<div class="flex items-center justify-between gap-xs">' +
-                '<span class="font-label text-label-sm text-on-surface-variant">STARTER TEMPLATES</span>' +
-                '<span id="fd-modal-template-entity" class="font-mono text-mono-sm text-primary">SpatialOps</span>' +
-              '</div>' +
-              '<div id="fd-modal-template-chips" class="fd-template-chips" role="group" aria-label="Starter brief templates"></div>' +
-            '</div>' +
-            '<label class="flex flex-col gap-xs">' +
-              '<span class="font-label text-label-sm text-on-surface-variant">SCOPE BRIEF (LOCAL OLLAMA AUTO-NICKNAMES)</span>' +
-              '<textarea id="fd-new-matter-brief" rows="2" placeholder="e.g., ESP32-P4 PoE enclosure + LVGL telemetry dashboard" class="px-md py-sm rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface focus:border-primary focus:outline-none"></textarea>' +
-            '</label>' +
             '<label class="flex flex-col gap-xs">' +
               '<span class="font-label text-label-sm text-on-surface-variant">ENTITY</span>' +
               '<select id="fd-new-matter-entity" class="px-md py-sm rounded bg-surface border border-outline-variant font-body text-body-md text-on-surface focus:border-primary focus:outline-none">' +
@@ -1942,6 +1953,17 @@ function wireMatterSwitcher() {
                 '<option value="FieldIT">FieldIT</option>' +
                 '<option value="FieldIT-WhiteLabel">FieldIT (White-Label · No Marks)</option>' +
               '</select>' +
+            '</label>' +
+            '<div id="fd-new-matter-templates" class="flex flex-col gap-xs">' +
+              '<div class="flex items-center justify-between gap-xs">' +
+                '<span class="font-label text-label-sm text-on-surface-variant">STARTER TEMPLATES</span>' +
+                '<span id="fd-modal-template-entity" class="font-mono text-mono-sm text-primary">SpatialOps</span>' +
+              '</div>' +
+              '<div id="fd-modal-template-chips" class="fd-template-chips" role="group" aria-label="Starter brief templates"></div>' +
+            '</div>' +
+            '<label class="flex flex-col gap-xs">' +
+              '<span class="font-label text-label-sm text-on-surface-variant">SCOPE BRIEF (LOCAL OLLAMA AUTO-NICKNAMES)</span>' +
+              '<textarea id="fd-new-matter-brief" rows="3" placeholder="e.g., ESP32-P4 PoE enclosure + LVGL telemetry dashboard" class="px-md py-sm rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface focus:border-primary focus:outline-none"></textarea>' +
             '</label>' +
             '<label class="flex items-center gap-sm cursor-pointer">' +
               '<input id="fd-new-matter-isolated" type="checkbox" checked class="rounded border-outline-variant bg-surface text-secondary focus:ring-secondary">' +
@@ -1972,7 +1994,7 @@ function wireMatterSwitcher() {
         const createBtn = document.getElementById('fd-modal-create');
         const brief = (document.getElementById('fd-new-matter-brief').value || '').trim();
         const entity = document.getElementById('fd-new-matter-entity').value;
-        const isolated = document.getElementById('fd-new-matter-isolated').checked;
+        const isolated = entity === 'FieldIT-WhiteLabel' ? true : document.getElementById('fd-new-matter-isolated').checked;
         createBtn.disabled = true;
         createBtn.textContent = brief ? 'Nicknaming via Ollama…' : 'Creating…';
         authFetch('/api/matters', {
