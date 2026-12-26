@@ -134,11 +134,11 @@ def _request_tenant_slug(self: Any) -> Optional[str]:
     return slug or None
 
 
-def _hex_to_scad_rgba(hex_color: str, alpha: float = 0.9) -> str:
+def _hex_to_scad_rgba(hex_color: str, alpha: float = 0.9, fallback: str = "#38BDF8") -> str:
     """Convert a #RRGGBB hex string into an OpenSCAD [r, g, b, alpha] vector."""
     raw = str(hex_color or "").strip().lstrip("#")
-    if len(raw) != 6:
-        raw = "38BDF8"
+    if not re.fullmatch(r"[0-9A-Fa-f]{6}", raw):
+        raw = str(fallback or "38BDF8").strip().lstrip("#")
     try:
         r = round(int(raw[0:2], 16) / 255.0, 2)
         g = round(int(raw[2:4], 16) / 255.0, 2)
@@ -194,9 +194,9 @@ def _build_jewelry_tree_scad(
 ) -> str:
     """Build parametric OpenSCAD source for the interlocking jewelry tree stand."""
     pal = brand_palette or _svg_brand_palette("it_whitelabel")
-    scad_primary = _hex_to_scad_rgba(pal.get("primary", "#38BDF8"), 0.9)
-    scad_accent = _hex_to_scad_rgba(pal.get("accent", "#64748B"), 0.9)
-    scad_muted = _hex_to_scad_rgba(pal.get("muted", "#94A3B8"), 0.9)
+    scad_primary = _hex_to_scad_rgba(pal.get("primary", "#38BDF8"), 0.9, "#38BDF8")
+    scad_accent = _hex_to_scad_rgba(pal.get("accent", "#64748B"), 0.9, "#64748B")
+    scad_muted = _hex_to_scad_rgba(pal.get("muted", "#94A3B8"), 0.9, "#94A3B8")
     header_block = "\n".join(f"// {line}" for line in header_lines)
     earring_block = ""
     if include_earring_holes:
