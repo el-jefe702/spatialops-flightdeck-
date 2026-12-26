@@ -124,9 +124,30 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         return
 
     if path == "/api/matters":
-        with STATE_LOCK:
-            matters = db.list_matters()
-        self._send_json(200, {"matters": matters}, send_body=send_body)
+        def _qs_first(name: str) -> Optional[str]:
+            vals = qs.get(name)
+            return vals[0] if vals else None
+
+        try:
+            with STATE_LOCK:
+                result = db.query_matters(
+                    q=_qs_first("q"),
+                    entity=_qs_first("entity"),
+                    stage=_qs_first("stage"),
+                    isolated=_qs_first("isolated"),
+                    archived=_qs_first("archived"),
+                    sort=_qs_first("sort"),
+                    limit=_qs_first("limit"),
+                    offset=_qs_first("offset"),
+                )
+        except ValueError as exc:
+            self._send_json(
+                400,
+                {"error": "invalid_query_param", "detail": str(exc)},
+                send_body=send_body,
+            )
+            return
+        self._send_json(200, result, send_body=send_body)
         return
 
     if path == "/api/state":

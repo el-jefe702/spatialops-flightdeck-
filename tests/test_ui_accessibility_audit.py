@@ -135,11 +135,11 @@ def test_index_html_has_h1_and_safe_recent_matters_dom_rendering() -> None:
 def test_matter_switcher_dropdown_uses_responsive_viewport_width() -> None:
     js = ACTIONS_JS.read_text(encoding="utf-8")
     match = re.search(
-        r"dropdown\.id\s*=\s*['\"]fd-matter-dropdown['\"].*?dropdown\.className\s*=\s*['\"]([^'\"]+)['\"]",
+        r"drawer\.id\s*=\s*['\"]fd-matter-portfolio-drawer['\"].*?drawer\.className\s*=\s*['\"]([^'\"]+)['\"]",
         js,
         re.DOTALL,
     )
-    assert match is not None, "Could not locate fd-matter-dropdown className assignment"
+    assert match is not None, "Could not locate fd-matter-portfolio-drawer className assignment"
     class_list = match.group(1).split()
-    assert "w-[min(20rem,calc(100vw-2rem))]" in class_list
+    assert "w-[min(760px,100vw)]" in class_list
     assert "w-80" not in class_list

@@ -51,6 +51,17 @@ ENTITY_PRICING_DEFAULTS: Dict[str, Dict[str, float]] = {
 def entity_defaults(entity: str) -> Dict[str, float]:
     return ENTITY_PRICING_DEFAULTS.get(entity, ENTITY_PRICING_DEFAULTS["SpatialOps"])
 
+
+ALLOWED_ENTITIES = frozenset(ENTITY_PRICING_DEFAULTS.keys())
+ALLOWED_STAGES = frozenset({"00", "01", "01b", "03-m1", "02", "02b", "02c", "03-m2", "04", "05"})
+MATTER_SORT_CLAUSES: Dict[str, str] = {
+    "updated_desc": "updated_at DESC",
+    "updated_asc": "updated_at ASC",
+    "quote_desc": "quote_usd DESC, updated_at DESC",
+    "nickname_asc": "LOWER(CASE WHEN nickname != '' THEN nickname ELSE matter_id END) ASC, matter_id ASC",
+    "stage_asc": "selected_stage ASC, updated_at DESC",
+}
+
 DEFAULT_TRIAGE = [
     ("TRIAGE-P1-001", "P1", "Lock 03-M1 webhook retry idempotency on server726", "Prevents duplicate quote-brake triggers on n8n replay", "HARDENED"),
     ("TRIAGE-P2-001", "P2", "Cache Typst 0.15.1 font-subsetting in Colab worker", "Cuts 02c compile latency from 1.42s to ~0.65s", "HARDENED"),
@@ -110,6 +121,7 @@ def init_db() -> None:
                     nickname TEXT NOT NULL DEFAULT '',
                     intake_summary TEXT NOT NULL DEFAULT '',
                     discovery_json TEXT NOT NULL DEFAULT '',
+                    archived INTEGER NOT NULL DEFAULT 0,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
@@ -170,6 +182,8 @@ def init_db() -> None:
                 conn.execute("ALTER TABLE matters ADD COLUMN quote_breakdown TEXT NOT NULL DEFAULT ''")
             if "discovery_json" not in cols:
                 conn.execute("ALTER TABLE matters ADD COLUMN discovery_json TEXT NOT NULL DEFAULT ''")
+            if "archived" not in cols:
+                conn.execute("ALTER TABLE matters ADD COLUMN archived INTEGER NOT NULL DEFAULT 0")
             conn.execute(
                 "UPDATE matters SET nickname = '726 Telemetry Rig' WHERE matter_id = 'MAT-20261216-001' AND (nickname IS NULL OR nickname = '')"
             )
@@ -243,13 +257,139 @@ def seed_matter(
     )
 
 
-def list_matters() -> List[Dict[str, Any]]:
+def _escape_like(term: str) -> str:
+    return term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _parse_bool_filter(raw: Any, param_name: str) -> Optional[int]:
+    if raw is None:
+        return None
+    if isinstance(raw, bool):
+        return 1 if raw else 0
+    s = str(raw).strip().lower()
+    if s in ("", "all"):
+        return None
+    if s in ("true", "1", "yes"):
+        return 1
+    if s in ("false", "0", "no"):
+        return 0
+    raise ValueError(f"invalid_{param_name}")
+
+
+def _parse_archived_filter(raw: Any) -> Optional[int]:
+    """Return 0 (hide archived, default), 1 (archived only), or None (all)."""
+    if raw is None:
+        return 0
+    if isinstance(raw, bool):
+        return 1 if raw else 0
+    s = str(raw).strip().lower()
+    if s in ("", "false", "0", "no"):
+        return 0
+    if s in ("true", "1", "yes"):
+        return 1
+    if s == "all":
+        return None
+    raise ValueError("invalid_archived")
+
+
+def query_matters(
+    q: Optional[str] = None,
+    entity: Optional[str] = None,
+    stage: Optional[str] = None,
+    isolated: Any = None,
+    archived: Any = None,
+    sort: Optional[str] = "updated_desc",
+    limit: Any = None,
+    offset: Any = None,
+) -> Dict[str, Any]:
+    """Query matters with parameterized filtering, allowlisted sorting, and pagination."""
+    sort_key = (str(sort).strip().lower() if sort is not None and str(sort).strip() != "" else "updated_desc")
+    if sort_key not in MATTER_SORT_CLAUSES:
+        raise ValueError("invalid_sort")
+    order_clause = MATTER_SORT_CLAUSES[sort_key]
+
+    where_clauses: List[str] = []
+    params: List[Any] = []
+
+    if q is not None:
+        q_str = str(q).strip()
+        if q_str:
+            like_val = f"%{_escape_like(q_str.lower())}%"
+            where_clauses.append(
+                "(LOWER(matter_id) LIKE ? ESCAPE '\\' OR LOWER(nickname) LIKE ? ESCAPE '\\' OR LOWER(intake_summary) LIKE ? ESCAPE '\\')"
+            )
+            params.extend([like_val, like_val, like_val])
+
+    if entity is not None:
+        ent_str = str(entity).strip()
+        if ent_str and ent_str.lower() != "all":
+            if ent_str not in ALLOWED_ENTITIES:
+                raise ValueError("invalid_entity")
+            where_clauses.append("entity = ?")
+            params.append(ent_str)
+
+    if stage is not None:
+        stg_str = str(stage).strip().lower()
+        if stg_str and stg_str != "all":
+            if stg_str not in ALLOWED_STAGES:
+                raise ValueError("invalid_stage")
+            where_clauses.append("LOWER(selected_stage) = ?")
+            params.append(stg_str)
+
+    iso_val = _parse_bool_filter(isolated, "isolated")
+    if iso_val is not None:
+        where_clauses.append("isolated = ?")
+        params.append(iso_val)
+
+    arch_val = _parse_archived_filter(archived)
+    if arch_val is not None:
+        where_clauses.append("archived = ?")
+        params.append(arch_val)
+
+    limit_int: Optional[int] = None
+    if limit is not None and str(limit).strip() != "":
+        try:
+            limit_int = int(limit)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("invalid_limit") from exc
+        if limit_int < 1 or limit_int > 500:
+            raise ValueError("invalid_limit")
+
+    offset_int: Optional[int] = None
+    if offset is not None and str(offset).strip() != "":
+        try:
+            offset_int = int(offset)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("invalid_offset") from exc
+        if offset_int < 0:
+            raise ValueError("invalid_offset")
+
+    where_sql = (" WHERE " + " AND ".join(where_clauses)) if where_clauses else ""
+
     _ensure_initialized()
     with get_conn() as conn:
-        rows = conn.execute(
-            "SELECT matter_id, nickname, intake_summary, revision, entity, isolated, selected_stage, frozen_release, pricing_tier, full_value_usd, overhead_floor_usd, quote_usd, updated_at FROM matters ORDER BY updated_at DESC"
-        ).fetchall()
-        return [
+        total_count = int(conn.execute("SELECT COUNT(*) AS c FROM matters").fetchone()["c"])
+        filtered_count = int(
+            conn.execute(f"SELECT COUNT(*) AS c FROM matters{where_sql}", params).fetchone()["c"]
+        )
+        sql = (
+            "SELECT matter_id, nickname, intake_summary, revision, entity, isolated, "
+            "selected_stage, frozen_release, archived, pricing_tier, full_value_usd, "
+            f"overhead_floor_usd, quote_usd, updated_at FROM matters{where_sql} ORDER BY {order_clause}"
+        )
+        query_params = list(params)
+        if limit_int is not None:
+            sql += " LIMIT ?"
+            query_params.append(limit_int)
+            if offset_int is not None:
+                sql += " OFFSET ?"
+                query_params.append(offset_int)
+        elif offset_int is not None:
+            sql += " LIMIT -1 OFFSET ?"
+            query_params.append(offset_int)
+
+        rows = conn.execute(sql, query_params).fetchall()
+        matters = [
             {
                 "matter_id": r["matter_id"],
                 "nickname": r["nickname"] or "",
@@ -259,6 +399,7 @@ def list_matters() -> List[Dict[str, Any]]:
                 "isolated": bool(r["isolated"]),
                 "selectedStage": r["selected_stage"],
                 "frozenRelease": bool(r["frozen_release"]),
+                "archived": bool(r["archived"]),
                 "pricing_tier": r["pricing_tier"],
                 "full_value_usd": r["full_value_usd"],
                 "overhead_floor_usd": r["overhead_floor_usd"],
@@ -267,6 +408,33 @@ def list_matters() -> List[Dict[str, Any]]:
             }
             for r in rows
         ]
+        return {
+            "total_count": total_count,
+            "filtered_count": filtered_count,
+            "matters": matters,
+        }
+
+
+def list_matters(
+    q: Optional[str] = None,
+    entity: Optional[str] = None,
+    stage: Optional[str] = None,
+    isolated: Any = None,
+    archived: Any = None,
+    sort: Optional[str] = "updated_desc",
+    limit: Any = None,
+    offset: Any = None,
+) -> List[Dict[str, Any]]:
+    return query_matters(
+        q=q,
+        entity=entity,
+        stage=stage,
+        isolated=isolated,
+        archived=archived,
+        sort=sort,
+        limit=limit,
+        offset=offset,
+    )["matters"]
 
 
 def create_matter(
@@ -391,6 +559,7 @@ def _read_state(conn: sqlite3.Connection, matter_id: Optional[str] = None) -> Di
         "isolated": bool(m["isolated"]),
         "selectedStage": m["selected_stage"],
         "frozenRelease": bool(m["frozen_release"]),
+        "archived": bool(m["archived"]),
         "pricing_tier": m["pricing_tier"],
         "full_value_usd": m["full_value_usd"],
         "overhead_floor_usd": m["overhead_floor_usd"],
@@ -460,6 +629,7 @@ def update_state(body: Dict[str, Any]) -> Dict[str, Any]:
             "isolated": ("isolated", lambda v: 1 if v else 0),
             "selectedStage": ("selected_stage", str),
             "frozenRelease": ("frozen_release", lambda v: 1 if v else 0),
+            "archived": ("archived", lambda v: 1 if v else 0),
             "pricing_tier": ("pricing_tier", str),
             "full_value_usd": ("full_value_usd", float),
             "overhead_floor_usd": ("overhead_floor_usd", float),
