@@ -2,7 +2,7 @@
 <html class="dark" lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="color-scheme" content="dark" />
   <meta name="theme-color" content="#0B0A10" />
   <title data-brand-slot="title">Operations Hub — Flightdeck Command</title>
@@ -15,6 +15,8 @@
   <link rel="stylesheet" href="/assets/vendor/tailwind.min.css" />
   <link rel="stylesheet" href="/assets/flightdeck-polish.css" />
   <link rel="stylesheet" href="/brand.css" />
+  <script src="/assets/vendor/telegram-web-app.js"></script>
+  <script src="/assets/flightdeck-tma.js" defer></script>
   <style>
     body {
       background-color: var(--fd-bg-canvas, #0B0A10);
@@ -42,7 +44,7 @@
 <body class="bg-surface text-on-surface font-body antialiased selection:bg-primary selection:text-on-primary">
   <a href="#main-content" class="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[100] focus:px-4 focus:py-2 focus:rounded focus:bg-[#00F2FF] focus:text-[#0B0A10] focus:border-2 focus:border-[#0B0A10] focus:font-mono focus:text-xs focus:font-bold focus:tracking-wide">Skip to main content</a>
 
-  <div class="min-h-screen flex flex-col bg-surface schematic-grid">
+  <div class="min-h-[100dvh] flex flex-col bg-surface schematic-grid">
 
     <!-- UNIFIED TOP COMMAND BAR -->
     <header class="sticky top-0 z-30 bg-surface-container border-b border-outline-variant px-2xl py-md flex flex-wrap items-center justify-between gap-lg">
@@ -457,7 +459,7 @@
                     <button type="button" id="toggle-json-00" class="font-mono text-mono-sm text-primary hover:underline" onclick="toggleJsonPreview();">Canonical JSON</button>
                   </div>
 
-                  <pre id="json-preview-00" hidden tabindex="0" role="region" aria-label="Stage 00 canonical JSON preview" class="p-sm rounded bg-surface border border-outline-variant font-mono text-mono-sm text-tertiary overflow-x-auto">{
+                  <pre id="json-preview-00" hidden tabindex="0" role="region" aria-label="Stage 00 canonical JSON preview" class="p-sm rounded bg-surface border border-outline-variant font-mono text-mono-sm text-tertiary whitespace-pre-wrap break-words">{
   &quot;matter_id&quot;: &quot;MAT-20261216-001&quot;,
   &quot;entity&quot;: &quot;SpatialOps&quot;,
   &quot;isolated&quot;: true
@@ -725,7 +727,7 @@
 
               <!-- Tab Panel: Locked Facts / JSON -->
               <div id="panel-json" role="tabpanel" hidden class="drawer-panel flex flex-col gap-sm">
-                <pre id="drawer-json-content" tabindex="0" role="region" aria-label="Stage inspector locked facts JSON" class="p-md rounded bg-surface border border-outline-variant font-mono text-mono-sm text-tertiary overflow-x-auto">{
+                <pre id="drawer-json-content" tabindex="0" role="region" aria-label="Stage inspector locked facts JSON" class="p-md rounded bg-surface border border-outline-variant font-mono text-mono-sm text-tertiary whitespace-pre-wrap break-words">{
   &quot;stage&quot;: &quot;03-M1&quot;,
   &quot;matter_id&quot;: &quot;MAT-20261216-001&quot;,
   &quot;classification&quot;: &quot;CLIENT-ISOLATED&quot;,
@@ -1421,13 +1423,27 @@
         });
       }
 
+      function authFetch(url, options) {
+        const opts = options ? Object.assign({}, options) : {};
+        try {
+          const raw = window && window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initData;
+          const initData = typeof raw === 'string' ? raw.trim() : '';
+          if (initData) {
+            const hdrs = Object.assign({}, opts.headers || {});
+            hdrs['X-Telegram-Init-Data'] = initData;
+            opts.headers = hdrs;
+          }
+        } catch (_) {}
+        return fetch(url, opts);
+      }
+
       function removeSampleMatter(triggerBtn) {
         if (latestTotalCount <= 1) return;
         const buttons = [resumeRemoveSampleBtn].concat(Array.from(listEl.querySelectorAll('button[data-remove-sample]'))).filter(Boolean);
         buttons.forEach(function (b) { b.disabled = true; });
         if (triggerBtn) triggerBtn.textContent = 'Removing…';
 
-        fetch('/api/matter/remove', {
+        authFetch('/api/matter/remove', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ matter_id: DEMO_MATTER_ID })
@@ -1508,7 +1524,7 @@
         params.set('sort', lpState.sort || 'updated_desc');
         if (!lpState.showAll) params.set('limit', String(lpState.limit));
 
-        fetch('/api/matters?' + params.toString())
+        authFetch('/api/matters?' + params.toString())
           .then(function (r) { return r.ok ? r.json() : null; })
           .then(function (data) {
             if (seq !== lpFetchSeq) return;
@@ -1762,7 +1778,7 @@
         newBtn.disabled = true;
         newBtnLabel.textContent = brief ? 'Minting Matter & Calling Local Ollama…' : 'Initializing Matter…';
 
-        fetch('/api/matters', {
+        authFetch('/api/matters', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -1828,6 +1844,15 @@
           briefInput.focus();
         }
       });
+
+      // Register root-scoped Service Worker for offline app-shell precaching
+      if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator && typeof navigator.serviceWorker.register === 'function') {
+        window.addEventListener('load', function () {
+          navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(function (err) {
+            console.warn('[flightdeck] SW registration failed:', err);
+          });
+        });
+      }
 
       // Live Health Probe
       fetch('/api/health')

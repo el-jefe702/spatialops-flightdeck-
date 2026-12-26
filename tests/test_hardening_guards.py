@@ -476,7 +476,12 @@ def test_nginx_static_asset_caching_and_js_gzip() -> None:
 
     nginx_raw = (REPO_ROOT / "nginx.conf").read_text(encoding="utf-8")
     sec_snippet = (REPO_ROOT / "nginx-security-headers.conf").read_text(encoding="utf-8")
-    nginx = nginx_raw.replace("include /etc/nginx/snippets/security-headers.conf;", sec_snippet)
+    html_sec_snippet = (REPO_ROOT / "nginx-security-headers-html.conf").read_text(encoding="utf-8")
+    nginx = nginx_raw.replace(
+        "include /etc/nginx/snippets/security-headers.conf;", sec_snippet
+    ).replace(
+        "include /etc/nginx/snippets/security-headers-html.conf;", html_sec_snippet
+    )
 
     # 1. text/javascript included alongside application/javascript in gzip_types
     gzip_match = re.search(r"gzip_types\s+([^;]+);", nginx)
@@ -507,10 +512,20 @@ def test_nginx_static_asset_caching_and_js_gzip() -> None:
     for hdr in ("X-Content-Type-Options", "Referrer-Policy", "X-Frame-Options", "Content-Security-Policy"):
         assert hdr in assets_block
 
-    # 4. HTML routes keep no-store revalidation
+    # 4. HTML routes use no-cache revalidation for Service Worker precaching and allow Telegram framing via CSP, while /api/ keeps no-store
     html_match = re.search(r"location\s+~\*\s+\\\.\(\?:html\)\$\s*\{([^}]*)\}", nginx, re.DOTALL)
     assert html_match is not None
-    assert "no-store" in html_match.group(1)
+    html_block = html_match.group(1)
+    assert 'Cache-Control "no-cache"' in html_block
+    assert "no-store" not in html_block
+    assert "X-Frame-Options" not in html_block
+    assert (
+        "frame-ancestors 'self' https://web.telegram.org https://*.web.telegram.org https://t.me;"
+        in html_block
+    )
+    api_match = re.search(r"location\s+/api/\s*\{([^}]*)\}", nginx, re.DOTALL)
+    assert api_match is not None
+    assert 'Cache-Control "no-store"' in api_match.group(1)
 
     # 5. RSI fitness evaluation maintains full delivery_hardening & offline_sovereignty scores
     fitness = rsi.evaluate_fitness()
@@ -814,4 +829,177 @@ def test_http_matter_id_validation_blocks_db_and_cross_matter_root_file_disclosu
         server.server_close()
 
 
+@pytest.mark.parametrize(
+    "bad_branch",
+    [
+        "main",
+        "master",
+        "HEAD",
+        "--help",
+        "-f",
+        "../bad",
+        "rsi/../main",
+        "rsi/foo..bar",
+        "rsi/foo bar",
+        "rsi/foo\nbar",
+        "rsi/.hidden",
+        "rsi/-flag",
+        "rsi/foo.lock",
+        "rsi/foo.",
+        "feature/not-rsi",
+        "rsi/",
+    ],
+)
+def test_validate_stage_branch_rejects_unsafe_names(bad_branch: str) -> None:
+    with pytest.raises(ValueError):
+        rsi.validate_stage_branch(bad_branch)
+
+
+def test_validate_stage_branch_accepts_valid_rsi_branches() -> None:
+    assert rsi.validate_stage_branch("") == ""
+    assert rsi.validate_stage_branch("rsi/auto-stage") == "rsi/auto-stage"
+    assert rsi.validate_stage_branch("rsi/gen_01.v2") == "rsi/gen_01.v2"
+
+
+def test_rsi_run_enforces_server_side_mode_and_validates_stage_branch(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    import http.client
+    import subprocess
+    import threading
+    from http.server import ThreadingHTTPServer
+
+    # Set up an isolated temporary git repository so no real repo state is mutated
+    repo_dir = tmp_path / "repo"
+    repo_dir.mkdir()
+    subprocess.run(["git", "init", "-b", "main"], cwd=repo_dir, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=repo_dir, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.name", "Test User"], cwd=repo_dir, check=True, capture_output=True)
+    (repo_dir / "README.md").write_text("seed\n", encoding="utf-8")
+    subprocess.run(["git", "add", "README.md"], cwd=repo_dir, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "initial"], cwd=repo_dir, check=True, capture_output=True)
+    initial_main_sha = subprocess.check_output(
+        ["git", "rev-parse", "main"], cwd=repo_dir, text=True
+    ).strip()
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(flightdeck_app.db, "DATA_DIR", str(data_dir))
+    monkeypatch.setattr(flightdeck_app.db, "DB_PATH", str(data_dir / "flightdeck.db"))
+    flightdeck_app.db.reset_init_state()
+    flightdeck_app.db.init_db()
+
+    monkeypatch.setattr(rsi, "PROJECT_DIR", str(repo_dir))
+    monkeypatch.setattr(rsi, "DASHBOARD_DIR", str(repo_dir / "dashboard"))
+    monkeypatch.setattr(rsi, "NGINX_CONF", str(repo_dir / "nginx.conf"))
+    monkeypatch.setattr(rsi, "DATA_DIR", str(data_dir))
+    monkeypatch.setattr(rsi, "LEDGER_PATH", str(data_dir / "rsi_ledger.json"))
+    monkeypatch.setattr(rsi, "STATE_PATH", str(data_dir / "pipeline_state.json"))
+    monkeypatch.setattr(rsi, "MUTATION_PIPELINE", [])
+    monkeypatch.setattr(rsi, "verify_invariants", lambda: (True, "ok"))
+    monkeypatch.setattr(
+        rsi,
+        "evaluate_fitness",
+        lambda: {
+            "score": 100.0,
+            "findings": [],
+            "manifest_digest": "deadbeef",
+            "breakdown": {},
+        },
+    )
+    monkeypatch.setenv("REQUIRE_CF_ACCESS_JWT", "false")
+    monkeypatch.setenv("FLIGHTDECK_API_HOST", "127.0.0.1")
+    monkeypatch.delenv("FLIGHTDECK_API_TOKEN", raising=False)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), flightdeck_app.FlightDeckAPIHandler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    def _post(payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        try:
+            body = json.dumps(payload).encode("utf-8")
+            conn.request("POST", "/api/rsi/run", body=body, headers={"Content-Type": "application/json"})
+            resp = conn.getresponse()
+            raw = resp.read().decode("utf-8")
+            return resp.status, json.loads(raw)
+        finally:
+            conn.close()
+
+    try:
+        # 1. RSI_MODE=audit blocks approve_mutations=True and valid stage_branch with HTTP 403
+        monkeypatch.setenv("RSI_MODE", "audit")
+        status, data = _post({"cycles": 1, "max_mutations": 1, "approve_mutations": True})
+        assert status == 403
+        assert data["error"] == "RSI_MUTATIONS_DISABLED"
+
+        status, data = _post({"cycles": 1, "max_mutations": 1, "stage_branch": "rsi/auto-stage"})
+        assert status == 403
+        assert data["error"] == "RSI_MUTATIONS_DISABLED"
+
+        # Default UI audit-only request still succeeds under RSI_MODE=audit
+        status, data = _post({"cycles": 1, "max_mutations": 1})
+        assert status == 200
+        assert data["runs"][0]["mode"] == "audit_only"
+
+        # 2. Protected branch names and git flag injection are rejected with HTTP 400
+        for bad_branch in ("main", "--help", "../bad"):
+            status, data = _post(
+                {"cycles": 1, "max_mutations": 1, "approve_mutations": True, "stage_branch": bad_branch}
+            )
+            assert status == 400
+            assert data["error"] == "invalid_stage_branch"
+
+        # Verify main branch was never moved or overwritten
+        assert (
+            subprocess.check_output(["git", "rev-parse", "main"], cwd=repo_dir, text=True).strip()
+            == initial_main_sha
+        )
+
+        # 3. RSI_MODE=mutate accepts valid rsi/auto-stage branch and checks it out
+        monkeypatch.setenv("RSI_MODE", "mutate")
+        status, data = _post(
+            {"cycles": 1, "max_mutations": 1, "approve_mutations": True, "stage_branch": "rsi/auto-stage"}
+        )
+        assert status == 200
+        assert data["runs"][0]["mode"] == "branch:rsi/auto-stage"
+        active_branch = subprocess.check_output(
+            ["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=repo_dir, text=True
+        ).strip()
+        assert active_branch == "rsi/auto-stage"
+
+        # 4. Invalid branch still rejected with 400 even under RSI_MODE=mutate
+        status, data = _post(
+            {"cycles": 1, "max_mutations": 1, "approve_mutations": True, "stage_branch": "main"}
+        )
+        assert status == 400
+        assert data["error"] == "invalid_stage_branch"
+
+        # 5. Subprocess git failure returns clean HTTP 500 JSON error instead of crashing
+        def fail_run(*args: Any, **kwargs: Any) -> Any:
+            raise subprocess.CalledProcessError(128, ["git", "checkout"])
+
+        monkeypatch.setattr(rsi, "run_single_generation", fail_run)
+        status, data = _post(
+            {"cycles": 1, "max_mutations": 1, "approve_mutations": True, "stage_branch": "rsi/auto-stage"}
+        )
+        assert status == 500
+        assert data["error"] == "rsi_git_error"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_rsi_cli_rejects_invalid_stage_branch() -> None:
+    import subprocess
+
+    proc = subprocess.run(
+        [sys.executable, str(REPO_ROOT / "scripts" / "recursive_self_improve.py"), "--once", "--stage-branch", "main"],
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 2
+    assert "Invalid stage_branch" in proc.stderr
 

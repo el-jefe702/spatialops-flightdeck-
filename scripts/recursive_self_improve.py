@@ -58,10 +58,16 @@ DASHBOARD_DIR = os.environ.get(
 )
 NGINX_CONF = os.environ.get("FLIGHTDECK_NGINX_CONF", os.path.join(PROJECT_DIR, "nginx.conf"))
 NGINX_SECURITY_HEADERS_INCLUDE = "include /etc/nginx/snippets/security-headers.conf;"
+NGINX_SECURITY_HEADERS_HTML_INCLUDE = "include /etc/nginx/snippets/security-headers-html.conf;"
 _REQUIRED_SECURITY_HEADERS: Tuple[str, ...] = (
     "X-Content-Type-Options",
     "Referrer-Policy",
     "X-Frame-Options",
+    "Content-Security-Policy",
+)
+_REQUIRED_HTML_SECURITY_HEADERS: Tuple[str, ...] = (
+    "X-Content-Type-Options",
+    "Referrer-Policy",
     "Content-Security-Policy",
 )
 _DEFAULT_SECURITY_HEADERS_SNIPPET = (
@@ -159,6 +165,8 @@ def validate_stage_branch(branch: Optional[str]) -> str:
         return ""
     if not isinstance(branch, str):
         raise ValueError("Invalid stage_branch: must be a string.")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in branch):
+        raise ValueError(f"Invalid stage_branch '{branch!r}': control characters are not allowed.")
     clean = branch.strip()
     if not clean:
         return ""
@@ -181,6 +189,22 @@ def validate_stage_branch(branch: Optional[str]) -> str:
 def _checkout_stage_branch(stage_branch: str, reuse_current_branch: bool = False) -> None:
     """Safely create and check out a new rsi/ stage branch without resetting existing refs."""
     import subprocess
+
+    try:
+        subprocess.run(
+            ["git", "check-ref-format", "--branch", stage_branch],
+            cwd=PROJECT_DIR,
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+    except subprocess.CalledProcessError as exc:
+        raise ValueError(
+            f"Invalid stage_branch '{stage_branch}': rejected by git check-ref-format."
+        ) from exc
+    except OSError as exc:
+        raise StageBranchCheckoutError(f"Failed to validate git ref format for '{stage_branch}': {exc}") from exc
 
     ref_name = f"refs/heads/{stage_branch}"
     try:
@@ -250,11 +274,27 @@ def load_json(path: str, default: Any) -> Any:
 
 
 def save_json_atomic(path: str, payload: Any) -> None:
-    ensure_data_dir()
-    tmp_path = f"{path}.tmp.{os.getpid()}"
-    with open(tmp_path, "w", encoding="utf-8") as f:
-        json.dump(payload, f, indent=2)
-    os.replace(tmp_path, path)
+    target_dir = os.path.dirname(os.path.abspath(path))
+    os.makedirs(target_dir, exist_ok=True)
+    tmp_path: Optional[str] = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=target_dir,
+            prefix=f".{os.path.basename(path)}.tmp.",
+            delete=False,
+        ) as f:
+            tmp_path = f.name
+            json.dump(payload, f, indent=2)
+        os.replace(tmp_path, path)
+    except BaseException:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+        raise
 
 
 def html_files() -> List[str]:
@@ -388,12 +428,14 @@ def _read_sqlite_pipeline_state() -> Optional[Dict[str, Any]]:
         return None
 
 
-def get_pipeline_state() -> Dict[str, Any]:
-    ensure_data_dir()
+def get_pipeline_state(read_only: bool = False) -> Dict[str, Any]:
+    if not read_only:
+        ensure_data_dir()
     state = load_json(STATE_PATH, None)
     if not state:
         state = default_pipeline_state()
-        save_json_atomic(STATE_PATH, state)
+        if not read_only:
+            save_json_atomic(STATE_PATH, state)
     return state
 
 
@@ -548,7 +590,7 @@ def evaluate_fitness() -> Dict[str, Any]:
     breakdown["stage_continuity"] = round(cont_pts, 2)
 
     # 6. Telemetry & Triage Closure (max 15)
-    state = _read_sqlite_pipeline_state() or get_pipeline_state()
+    state = _read_sqlite_pipeline_state() or get_pipeline_state(read_only=True)
     triage_items = state.get("triage", [])
     p1_open = sum(1 for t in triage_items if t.get("priority") == "P1" and t.get("status") not in ("RESOLVED", "HARDENED"))
     p2_open = sum(1 for t in triage_items if t.get("priority") == "P2" and t.get("status") not in ("RESOLVED", "HARDENED"))
@@ -757,6 +799,21 @@ def _resolve_nginx_security_headers_path() -> str:
     return sibling
 
 
+def _resolve_nginx_html_security_headers_path() -> str:
+    env_path = os.environ.get("FLIGHTDECK_NGINX_HTML_SECURITY_HEADERS")
+    if env_path:
+        return env_path
+    sibling = os.path.join(os.path.dirname(os.path.abspath(NGINX_CONF)), "nginx-security-headers-html.conf")
+    if os.path.exists(sibling):
+        return sibling
+    if os.path.exists("/etc/nginx/snippets/security-headers-html.conf"):
+        return "/etc/nginx/snippets/security-headers-html.conf"
+    project_path = os.path.join(PROJECT_DIR, "nginx-security-headers-html.conf")
+    if os.path.exists(project_path):
+        return project_path
+    return sibling
+
+
 def _nginx_security_snippet_valid(snippet_path: Optional[str] = None) -> bool:
     path = snippet_path or _resolve_nginx_security_headers_path()
     if not os.path.exists(path):
@@ -772,19 +829,41 @@ def _nginx_security_snippet_valid(snippet_path: Optional[str] = None) -> bool:
     )
 
 
+def _nginx_html_security_snippet_valid(snippet_path: Optional[str] = None) -> bool:
+    path = snippet_path or _resolve_nginx_html_security_headers_path()
+    if not os.path.exists(path):
+        return False
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            text = f.read()
+    except OSError:
+        return False
+    return all(
+        re.search(rf'add_header\s+{re.escape(hdr)}\s+(?:"[^"]*"|\S+)\s+always\s*;', text)
+        for hdr in _REQUIRED_HTML_SECURITY_HEADERS
+    )
+
+
 def _nginx_has_shared_security_headers(ng: str) -> bool:
-    """Verify server and all location blocks include the shared security-headers snippet (or inline headers)."""
+    """Verify server and all location blocks include a valid shared security-headers snippet (or inline headers)."""
     snippet_ok = _nginx_security_snippet_valid()
+    html_snippet_ok = _nginx_html_security_snippet_valid()
     location_blocks = re.findall(r"location\s+[^{]+\{([^}]*)\}", ng, flags=re.DOTALL)
     if not location_blocks:
         return False
     server_only = re.sub(r"location\s+[^{]+\{[^}]*\}", "", ng, flags=re.DOTALL)
-    server_has_include = NGINX_SECURITY_HEADERS_INCLUDE in server_only and snippet_ok
+    server_has_include = (
+        (NGINX_SECURITY_HEADERS_INCLUDE in server_only and snippet_ok)
+        or (NGINX_SECURITY_HEADERS_HTML_INCLUDE in server_only and html_snippet_ok)
+    )
     server_has_inline = all(hdr in server_only for hdr in _REQUIRED_SECURITY_HEADERS)
     if not (server_has_include or server_has_inline):
         return False
     for block in location_blocks:
-        has_include = NGINX_SECURITY_HEADERS_INCLUDE in block and snippet_ok
+        has_include = (
+            (NGINX_SECURITY_HEADERS_INCLUDE in block and snippet_ok)
+            or (NGINX_SECURITY_HEADERS_HTML_INCLUDE in block and html_snippet_ok)
+        )
         has_inline = all(hdr in block for hdr in _REQUIRED_SECURITY_HEADERS)
         if has_include or has_inline:
             continue
@@ -821,7 +900,10 @@ def mutation_harden_nginx_delivery() -> Tuple[bool, str]:
 
     sec_changed = snippet_updated
     server_only = re.sub(r"location\s+[^{]+\{[^}]*\}", "", ng, flags=re.DOTALL)
-    if NGINX_SECURITY_HEADERS_INCLUDE not in server_only:
+    if (
+        NGINX_SECURITY_HEADERS_INCLUDE not in server_only
+        and NGINX_SECURITY_HEADERS_HTML_INCLUDE not in server_only
+    ):
         if "    absolute_redirect off;\n" in ng:
             ng = ng.replace(
                 "    absolute_redirect off;\n",
@@ -840,7 +922,10 @@ def mutation_harden_nginx_delivery() -> Tuple[bool, str]:
     def _ensure_location_include(match: re.Match[str]) -> str:
         nonlocal sec_changed
         header, body, tail = match.group(1), match.group(2), match.group(3)
-        if NGINX_SECURITY_HEADERS_INCLUDE in body:
+        if (
+            NGINX_SECURITY_HEADERS_INCLUDE in body
+            or NGINX_SECURITY_HEADERS_HTML_INCLUDE in body
+        ):
             return match.group(0)
         sec_changed = True
         return f"{header}        {NGINX_SECURITY_HEADERS_INCLUDE}\n{body}{tail}"
@@ -1020,6 +1105,7 @@ def run_single_generation(
     applied: List[Dict[str, str]] = []
     pending_proposals: List[Dict[str, str]] = []
     rolled_back = False
+    invariants_ok = True
     verify_note = "Read-only audit mode (no live file mutations applied)"
     mode = "audit_only"
     after = before
@@ -1054,6 +1140,7 @@ def run_single_generation(
                     applied.append({"id": mut_id, "summary": summary})
 
             ok, verify_note = verify_invariants()
+            invariants_ok = bool(ok)
             after = evaluate_fitness()
 
             # Monotonic fitness ratchet: rollback if verification failed or score regressed
@@ -1078,6 +1165,7 @@ def run_single_generation(
         "applied_mutations": applied,
         "pending_proposals": pending_proposals,
         "rolled_back": rolled_back,
+        "invariants_ok": invariants_ok,
         "verification": verify_note,
         "remaining_findings": len(after["findings"]),
         "manifest_digest": after["manifest_digest"],
@@ -1179,20 +1267,27 @@ def main() -> int:
                     stage_branch=stage_branch,
                     reuse_current_branch=(daemon_iter > 0),
                 )
+                daemon_iter += 1
+                print(
+                    f"[rsi-daemon] Audit {entry['audit_cycle']} Gen {entry['generation']} [{entry['mode']}]: "
+                    f"score {entry['score_before']} -> {entry['score_after']} "
+                    f"(delta={entry['delta']:+0.2f}, mutations={len(entry['applied_mutations'])}, "
+                    f"proposals={len(entry['pending_proposals'])}, findings={entry['remaining_findings']})",
+                    flush=True,
+                )
             except StageBranchError as exc:
-                print(f"[rsi-daemon] {exc}", file=sys.stderr)
+                print(f"[rsi-daemon] {exc}", file=sys.stderr, flush=True)
                 return 1
-            daemon_iter += 1
-            print(
-                f"[rsi-daemon] Audit {entry['audit_cycle']} Gen {entry['generation']} [{entry['mode']}]: "
-                f"score {entry['score_before']} -> {entry['score_after']} "
-                f"(delta={entry['delta']:+0.2f}, mutations={len(entry['applied_mutations'])}, "
-                f"proposals={len(entry['pending_proposals'])}, findings={entry['remaining_findings']})",
-                flush=True,
-            )
+            except Exception as exc:
+                print(
+                    f"[rsi-daemon] ERROR in audit iteration: {exc!r} — retrying after sleep",
+                    file=sys.stderr,
+                    flush=True,
+                )
             time.sleep(max(15, args.daemon))
 
     cycles = args.cycles if args.cycles > 0 else (1 if args.once else 3)
+    had_failure = False
     for cycle_idx in range(cycles):
         try:
             entry = run_single_generation(
@@ -1209,9 +1304,11 @@ def main() -> int:
             f"[RSI Audit {entry['audit_cycle']:02d} / Gen {entry['generation']:02d}] Fitness {entry['score_before']:0.2f} -> {entry['score_after']:0.2f} "
             f"({entry['delta']:+0.2f}) | {mut_names} | digest={entry['manifest_digest']}"
         )
+        if entry.get("rolled_back") or entry.get("invariants_ok") is False:
+            had_failure = True
         if not entry["applied_mutations"] and args.cycles == 0 and not args.once:
             break
-    return 0
+    return 1 if had_failure else 0
 
 
 if __name__ == "__main__":
