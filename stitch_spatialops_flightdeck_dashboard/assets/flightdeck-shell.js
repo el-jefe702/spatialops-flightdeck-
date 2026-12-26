@@ -158,6 +158,63 @@ function refreshRailGateBadges(state) {
   }
 }
 
+function isFieldItWhiteLabelState(state, tenantBrand) {
+  const ent = String((state && state.entity) || '').trim().toLowerCase();
+  if (ent === 'fieldit' || ent === 'fieldit-whitelabel' || ent === 'it_whitelabel' || ent === 'it field services') {
+    return true;
+  }
+  return Boolean(tenantBrand && (tenantBrand.white_label_mode || tenantBrand.configured));
+}
+
+function applyTenantBrandToShell(brand) {
+  if (!brand || typeof brand !== 'object') return;
+  window.__fdTenantBrand = brand;
+  const rootStyle = document.documentElement.style;
+  if (brand.primary) rootStyle.setProperty('--fd-brand-primary', brand.primary);
+  if (brand.accent) rootStyle.setProperty('--fd-brand-accent', brand.accent);
+  if (brand.background) rootStyle.setProperty('--fd-brand-bg', brand.background);
+  if (brand.panel) rootStyle.setProperty('--fd-brand-panel', brand.panel);
+  if (brand.masthead_text) rootStyle.setProperty('--fd-brand-text', brand.masthead_text);
+
+  const displayName = String(brand.display_name || 'White-Label Operations').trim();
+  const emblem = document.querySelector('.fd-brand-compass');
+  if (emblem) {
+    emblem.alt = displayName;
+    if (brand.logo_url) {
+      emblem.src = brand.logo_url;
+      emblem.hidden = false;
+    }
+  }
+  const brandTitleEl = document.querySelector('.fd-brand-lockup h1, .fd-brand-lockup .font-display');
+  if (brandTitleEl && isFieldItWhiteLabelState(loadState(), brand)) {
+    brandTitleEl.textContent = displayName;
+  }
+
+  if (isFieldItWhiteLabelState(loadState(), brand)) {
+    const internalEntities = ['SpatialOps', 'SLCreations', 'Defiant Fungi'];
+    document.querySelectorAll('nav[aria-label="Entity switcher"] button[data-entity]').forEach(function (chip) {
+      if (internalEntities.indexOf(chip.dataset.entity) !== -1) {
+        chip.hidden = true;
+      }
+    });
+  }
+
+  if (typeof window.__fdSyncInspectorMeta === 'function') {
+    window.__fdSyncInspectorMeta(loadState());
+  }
+}
+
+function hydrateTenantBrandForShell() {
+  if (window.__fdTenantBrandRequested) return;
+  window.__fdTenantBrandRequested = true;
+  fetch('/api/tenant/brand')
+    .then(function (r) { return r.ok ? r.json() : null; })
+    .then(function (brand) {
+      if (brand) applyTenantBrandToShell(brand);
+    })
+    .catch(function (err) { console.warn('[flightdeck] tenant brand fetch skipped:', err); });
+}
+
 function wireHeaderShell() {
   const state = loadState();
   try {
@@ -176,8 +233,8 @@ function wireHeaderShell() {
       brandContainer.classList.add('cursor-pointer', 'fd-brand-lockup');
       brandContainer.title = 'Click for Pipeline Rail · Double-click for Flightdeck Launchpad (/)';
       const emblem = document.createElement('img');
-      emblem.src = '/assets/brand/spatialops-compass-icon.png';
-      emblem.alt = 'SpatialOps, LLC';
+      emblem.src = '/favicon.svg';
+      emblem.alt = 'Operations Flight Deck';
       emblem.className = 'fd-brand-compass';
       emblem.width = 32;
       emblem.height = 32;
@@ -195,6 +252,8 @@ function wireHeaderShell() {
       });
     }
   }
+
+  hydrateTenantBrandForShell();
 
   applyEntityVisuals(state.entity);
   const entityNav = document.querySelector('nav[aria-label="Entity switcher"]');
@@ -787,18 +846,32 @@ function mountInspectorEntityMetadata() {
   select.id = 'fd-inspector-entity-select';
   select.setAttribute('aria-label', 'Reassign matter operating entity');
   select.className = 'flex-1 px-sm py-xs rounded bg-surface-container border border-outline-variant font-mono text-mono-sm text-on-surface focus:border-primary focus:outline-none';
-  [
-    ['SpatialOps', 'SpatialOps, LLC'],
-    ['SLCreations', 'SLCreations'],
-    ['Defiant Fungi', 'Defiant Fungi (DBA)'],
-    ['FieldIT', 'FieldIT'],
-    ['FieldIT-WhiteLabel', 'FieldIT (White-Label)']
-  ].forEach(function (pair) {
-    const opt = document.createElement('option');
-    opt.value = pair[0];
-    opt.textContent = pair[1];
-    select.appendChild(opt);
-  });
+
+  function populateEntityOptions(state) {
+    const tenantBrand = window.__fdTenantBrand || null;
+    const wlMode = isFieldItWhiteLabelState(state, tenantBrand);
+    const tenantLabel = (tenantBrand && tenantBrand.display_name) ? String(tenantBrand.display_name) : 'White-Label Operations';
+    const options = wlMode
+      ? [
+          ['FieldIT', tenantLabel],
+          ['FieldIT-WhiteLabel', tenantLabel + ' (White-Label)']
+        ]
+      : [
+          ['SpatialOps', 'SpatialOps, LLC'],
+          ['SLCreations', 'SLCreations'],
+          ['Defiant Fungi', 'Defiant Fungi (DBA)'],
+          ['FieldIT', 'FieldIT'],
+          ['FieldIT-WhiteLabel', 'FieldIT (White-Label)']
+        ];
+    select.textContent = '';
+    options.forEach(function (pair) {
+      const opt = document.createElement('option');
+      opt.value = pair[0];
+      opt.textContent = pair[1];
+      select.appendChild(opt);
+    });
+  }
+  populateEntityOptions(loadState());
 
   const applyBtn = document.createElement('button');
   applyBtn.type = 'button';
@@ -867,7 +940,10 @@ function mountInspectorEntityMetadata() {
 
   function syncMeta(state) {
     const s = state || loadState();
-    select.value = s.entity || 'SpatialOps';
+    populateEntityOptions(s);
+    const targetVal = s.entity || 'SpatialOps';
+    const hasOpt = Array.from(select.options).some(function (o) { return o.value === targetVal; });
+    select.value = hasOpt ? targetVal : (select.options[0] ? select.options[0].value : 'FieldIT-WhiteLabel');
     archiveBtn.textContent = s.archived ? 'Unarchive' : 'Archive';
     archiveBtn.title = s.archived ? 'Restore archived matter to active portfolio' : 'Archive this matter (hidden by default in portfolio)';
     confirmBox.hidden = true;

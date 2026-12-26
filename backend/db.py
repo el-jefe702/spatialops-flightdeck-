@@ -174,10 +174,35 @@ def init_db() -> None:
                     FOREIGN KEY (matter_id) REFERENCES matters(matter_id) ON DELETE CASCADE
                 );
 
+                CREATE TABLE IF NOT EXISTS tenant_brands (
+                    tenant_id TEXT PRIMARY KEY,
+                    entity TEXT NOT NULL DEFAULT 'it_whitelabel',
+                    display_name TEXT NOT NULL,
+                    tagline TEXT NOT NULL DEFAULT '',
+                    issuer_line TEXT NOT NULL,
+                    logo_path TEXT NOT NULL DEFAULT '',
+                    logo_mime TEXT NOT NULL DEFAULT '',
+                    primary_color TEXT NOT NULL,
+                    background TEXT NOT NULL,
+                    accent TEXT NOT NULL,
+                    panel TEXT NOT NULL,
+                    masthead_text TEXT NOT NULL,
+                    rule TEXT NOT NULL,
+                    muted TEXT NOT NULL,
+                    text_color TEXT NOT NULL,
+                    font_heading TEXT NOT NULL,
+                    font_body TEXT NOT NULL,
+                    font_mono TEXT NOT NULL,
+                    font_caption TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
                 CREATE INDEX IF NOT EXISTS idx_events_matter_id ON events(matter_id, id DESC);
                 CREATE INDEX IF NOT EXISTS idx_triage_items_matter_id ON triage_items(matter_id);
                 CREATE INDEX IF NOT EXISTS idx_matters_updated_at ON matters(updated_at DESC);
                 CREATE INDEX IF NOT EXISTS idx_webhook_idempotency_matter_id ON webhook_idempotency(matter_id);
+                CREATE INDEX IF NOT EXISTS idx_tenant_brands_updated_at ON tenant_brands(updated_at DESC);
                 """
             )
             cols = {r["name"] for r in conn.execute("PRAGMA table_info(matters)").fetchall()}
@@ -801,3 +826,188 @@ def record_webhook(idem_key: str, payload_sha256: str, source: str, matter_id: O
             "matter_id": mid,
             "queue_depth": q["webhook_queue_count"] if q else 1,
         }
+
+
+TENANT_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+
+
+def validate_tenant_id(tenant_id: Any = None) -> str:
+    """Validate and normalize a tenant identifier (defaults to 'default')."""
+    if tenant_id is None:
+        env_tid = os.environ.get("FLIGHTDECK_TENANT_ID", "default").strip().lower()
+        tid = env_tid or "default"
+    else:
+        if not isinstance(tenant_id, str):
+            raise ValueError("invalid_tenant_id")
+        tid = tenant_id.strip().lower()
+        if not tid:
+            tid = os.environ.get("FLIGHTDECK_TENANT_ID", "default").strip().lower() or "default"
+    if not TENANT_ID_RE.fullmatch(tid):
+        raise ValueError(f"invalid_tenant_id: {tid!r}")
+    return tid
+
+
+def _row_to_tenant_brand(row: sqlite3.Row) -> Dict[str, Any]:
+    return {
+        "tenant_id": row["tenant_id"],
+        "entity": row["entity"],
+        "display_name": row["display_name"],
+        "tagline": row["tagline"],
+        "issuer_line": row["issuer_line"],
+        "logo_path": row["logo_path"],
+        "logo_mime": row["logo_mime"],
+        "primary": row["primary_color"],
+        "background": row["background"],
+        "accent": row["accent"],
+        "panel": row["panel"],
+        "masthead_text": row["masthead_text"],
+        "rule": row["rule"],
+        "muted": row["muted"],
+        "text": row["text_color"],
+        "font_heading": row["font_heading"],
+        "font_body": row["font_body"],
+        "font_mono": row["font_mono"],
+        "font_caption": row["font_caption"],
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
+
+
+def get_tenant_brand(tenant_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """Fetch a tenant_brands row without creating a DB if DB_PATH does not exist."""
+    tid = validate_tenant_id(tenant_id)
+    if not os.path.isfile(DB_PATH):
+        return None
+    conn = sqlite3.connect(DB_PATH, timeout=10.0)
+    try:
+        conn.row_factory = sqlite3.Row
+        has_tbl = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'tenant_brands'"
+        ).fetchone()
+        if not has_tbl:
+            return None
+        row = conn.execute(
+            "SELECT * FROM tenant_brands WHERE tenant_id = ?", (tid,)
+        ).fetchone()
+        return _row_to_tenant_brand(row) if row else None
+    finally:
+        conn.close()
+
+
+def upsert_tenant_brand(
+    tenant_id: Optional[str],
+    config: Dict[str, str],
+    logo_mime: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Insert or update a schema-validated tenant brand profile in tenant_brands."""
+    tid = validate_tenant_id(tenant_id)
+    _ensure_initialized()
+    now = utc_now()
+    with get_conn() as conn:
+        existing = conn.execute(
+            "SELECT logo_mime FROM tenant_brands WHERE tenant_id = ?", (tid,)
+        ).fetchone()
+        eff_mime = (
+            str(logo_mime)
+            if logo_mime is not None
+            else (str(existing["logo_mime"]) if existing and config.get("logo_path") else "")
+        )
+        conn.execute(
+            """
+            INSERT INTO tenant_brands (
+                tenant_id, entity, display_name, tagline, issuer_line,
+                logo_path, logo_mime,
+                primary_color, background, accent, panel, masthead_text,
+                rule, muted, text_color,
+                font_heading, font_body, font_mono, font_caption,
+                created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(tenant_id) DO UPDATE SET
+                entity = excluded.entity,
+                display_name = excluded.display_name,
+                tagline = excluded.tagline,
+                issuer_line = excluded.issuer_line,
+                logo_path = excluded.logo_path,
+                logo_mime = excluded.logo_mime,
+                primary_color = excluded.primary_color,
+                background = excluded.background,
+                accent = excluded.accent,
+                panel = excluded.panel,
+                masthead_text = excluded.masthead_text,
+                rule = excluded.rule,
+                muted = excluded.muted,
+                text_color = excluded.text_color,
+                font_heading = excluded.font_heading,
+                font_body = excluded.font_body,
+                font_mono = excluded.font_mono,
+                font_caption = excluded.font_caption,
+                updated_at = excluded.updated_at
+            """,
+            (
+                tid,
+                config["entity"],
+                config["display_name"],
+                config["tagline"],
+                config["issuer_line"],
+                config["logo_path"],
+                eff_mime,
+                config["primary"],
+                config["background"],
+                config["accent"],
+                config["panel"],
+                config["masthead_text"],
+                config["rule"],
+                config["muted"],
+                config["text"],
+                config["font_heading"],
+                config["font_body"],
+                config["font_mono"],
+                config["font_caption"],
+                now,
+                now,
+            ),
+        )
+        row = conn.execute(
+            "SELECT * FROM tenant_brands WHERE tenant_id = ?", (tid,)
+        ).fetchone()
+        return _row_to_tenant_brand(row)
+
+
+def update_tenant_brand_logo(
+    tenant_id: Optional[str],
+    logo_path: str,
+    logo_mime: str,
+    fallback_config: Optional[Dict[str, str]] = None,
+) -> Dict[str, Any]:
+    """Attach an uploaded logo reference to a tenant_brands row, seeding defaults if needed."""
+    tid = validate_tenant_id(tenant_id)
+    _ensure_initialized()
+    now = utc_now()
+    with get_conn() as conn:
+        existing = conn.execute(
+            "SELECT * FROM tenant_brands WHERE tenant_id = ?", (tid,)
+        ).fetchone()
+        if existing:
+            conn.execute(
+                "UPDATE tenant_brands SET logo_path = ?, logo_mime = ?, updated_at = ? WHERE tenant_id = ?",
+                (logo_path, logo_mime, now, tid),
+            )
+            row = conn.execute(
+                "SELECT * FROM tenant_brands WHERE tenant_id = ?", (tid,)
+            ).fetchone()
+            return _row_to_tenant_brand(row)
+    if fallback_config is None:
+        raise LookupError(f"tenant_brand_not_found: {tid}")
+    seeded = dict(fallback_config)
+    seeded["logo_path"] = logo_path
+    return upsert_tenant_brand(tid, seeded, logo_mime=logo_mime)
+
+
+def delete_tenant_brand(tenant_id: Optional[str] = None) -> bool:
+    """Remove a tenant_brands row by tenant_id."""
+    tid = validate_tenant_id(tenant_id)
+    _ensure_initialized()
+    with get_conn() as conn:
+        cur = conn.execute("DELETE FROM tenant_brands WHERE tenant_id = ?", (tid,))
+        return cur.rowcount > 0
+

@@ -145,6 +145,17 @@ def _svg_esc(value: Any) -> str:
     return html.escape(str(value or ""), quote=True)
 
 
+def _hex_to_scad_rgba(hex_color: str, alpha: float = 0.9, fallback: str = "#38BDF8") -> str:
+    """Convert a #RRGGBB hex string into an OpenSCAD [r, g, b, alpha] vector."""
+    raw = str(hex_color or "").strip()
+    if not re.fullmatch(r"#[0-9A-Fa-f]{6}", raw):
+        raw = fallback
+    r = round(int(raw[1:3], 16) / 255.0, 3)
+    g = round(int(raw[3:5], 16) / 255.0, 3)
+    b = round(int(raw[5:7], 16) / 255.0, 3)
+    return f"[{r}, {g}, {b}, {alpha}]"
+
+
 def _build_jewelry_tree_scad(
     header_lines: Sequence[str],
     *,
@@ -162,8 +173,13 @@ def _build_jewelry_tree_scad(
     trunk_top_width_mm: float = 14,
     earring_hole_d_mm: float = 2.6,
     geometry_section_label: str = "Geometry Parameters",
+    brand_palette: Optional[Dict[str, str]] = None,
 ) -> str:
     """Build parametric OpenSCAD source for the interlocking jewelry tree stand."""
+    pal = brand_palette or {}
+    base_rgba = _hex_to_scad_rgba(pal.get("primary", "#38BDF8"), 0.9, "#38BDF8")
+    trunk_a_rgba = _hex_to_scad_rgba(pal.get("accent", "#64748B"), 0.9, "#64748B")
+    trunk_b_rgba = _hex_to_scad_rgba(pal.get("muted", "#94A3B8"), 0.9, "#94A3B8")
     header_block = "\n".join(f"// {line}" for line in header_lines)
     earring_block = ""
     if include_earring_holes:
@@ -267,11 +283,11 @@ difference() {{
 }}
 
 if (render_mode == "3d_assembly") {{
-color([0.0, 0.95, 1.0, 0.9]) ring_dish_base();
-color([0.82, 0.19, 0.94, 0.9])
+color({base_rgba}) ring_dish_base();
+color({trunk_a_rgba})
     translate([0, -stock_thickness_mm / 2, base_thickness_mm])
         rotate([90, 0, 0]) linear_extrude(stock_thickness_mm) trunk_half_2d(false);
-color([0.49, 0.83, 0.99, 0.9])
+color({trunk_b_rgba})
     translate([stock_thickness_mm / 2, 0, base_thickness_mm])
         rotate([90, 0, 90]) linear_extrude(stock_thickness_mm) trunk_half_2d(true);
 }} else {{
@@ -840,6 +856,7 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 include_earring_holes=False,
                 include_2d_base_cutout=False,
                 geometry_section_label="Revised Geometry Parameters",
+                brand_palette=pal,
             )
             svg_src = _build_jewelry_tree_svg(
                 pal,

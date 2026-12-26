@@ -152,7 +152,8 @@ def _resolve_matter_brand(
             )
             return False, None, False
 
-    brand = branding.load_brand(effective_base_key, white_label=locked_white_label)
+    tenant_id = body.get("tenant_id") if isinstance(body, dict) else None
+    brand = branding.load_brand(effective_base_key, white_label=locked_white_label, tenant_id=tenant_id)
     return True, brand, locked_white_label
 
 
@@ -421,6 +422,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 white_label=white_label,
                 creation_timestamp=build_ts_epoch,
                 assets=compile_assets,
+                tenant_id=body.get("tenant_id") if isinstance(body, dict) else None,
             ) as cmd:
                 subprocess.check_call(cmd)
             copied_pdf = safe_join(mdir, os.path.basename(pdf_path))
@@ -604,6 +606,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 brand["entity"],
                 white_label=white_label,
                 creation_timestamp=build_ts_epoch,
+                tenant_id=body.get("tenant_id") if isinstance(body, dict) else None,
             ) as cmd:
                 subprocess.check_call(cmd)
             pdf_bytes = os.path.getsize(pdf_path)

@@ -415,12 +415,48 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
             return
         routes_get.handle_get(self, send_body=send_body)
 
-    def do_POST(self) -> None:
+    def do_PUT(self) -> None:
         parsed = urllib.parse.urlsplit(self.path)
         path = parsed.path
+        qs = urllib.parse.parse_qs(parsed.query)
         ok, code, err = check_request_auth(self.headers, path)
         if not ok:
             self._send_json(code, err)
+            return
+        if path == "/api/tenant/brand/logo":
+            ctype = str(self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+            if ctype == "application/json" or not ctype:
+                body = self._read_json_body()
+                if body is None:
+                    return
+                routes_get.handle_upload_tenant_logo(self, path, qs, json_body=body)
+            else:
+                routes_get.handle_upload_tenant_logo(self, path, qs, json_body=None)
+            return
+        body = self._read_json_body()
+        if body is None:
+            return
+        if routes_get.handle_put_tenant_brand(self, path, qs, body) is not False:
+            return
+        self._send_json(404, {"error": "not_found", "path": path})
+
+    def do_POST(self) -> None:
+        parsed = urllib.parse.urlsplit(self.path)
+        path = parsed.path
+        qs = urllib.parse.parse_qs(parsed.query)
+        ok, code, err = check_request_auth(self.headers, path)
+        if not ok:
+            self._send_json(code, err)
+            return
+        if path == "/api/tenant/brand/logo":
+            ctype = str(self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+            if ctype == "application/json" or not ctype:
+                body = self._read_json_body()
+                if body is None:
+                    return
+                routes_get.handle_upload_tenant_logo(self, path, qs, json_body=body)
+            else:
+                routes_get.handle_upload_tenant_logo(self, path, qs, json_body=None)
             return
         body = self._read_json_body()
         if body is None:

@@ -4,8 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="color-scheme" content="dark" />
-  <meta name="theme-color" content="#0B0A10" />
-  <title>SpatialOps, LLC — Flightdeck Command</title>
+  <meta name="theme-color" content="#0F172A" />
+  <title>Operations Hub — Flightdeck Command</title>
   <link rel="icon" href="/favicon.ico" sizes="any" />
   <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
   <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
@@ -15,12 +15,19 @@
   <link rel="stylesheet" href="/assets/vendor/tailwind.min.css" />
   <link rel="stylesheet" href="/assets/flightdeck-polish.css" />
   <style>
-    body {
-      background-color: #0B0A10;
-      font-family: 'Inter', sans-serif;
+    :root {
+      --fd-brand-primary: #38BDF8;
+      --fd-brand-accent: #94A3B8;
+      --fd-brand-bg: #0F172A;
+      --fd-brand-panel: #1E293B;
+      --fd-brand-text: #F8FAFC;
     }
-    .font-display { font-family: 'Space Grotesk', sans-serif; }
-    .font-mono { font-family: 'JetBrains Mono', monospace; }
+    body {
+      background-color: var(--fd-brand-bg, #0F172A);
+      font-family: var(--fd-brand-font-body, 'Inter'), sans-serif;
+    }
+    .font-display { font-family: var(--fd-brand-font-heading, 'Inter'), sans-serif; }
+    .font-mono { font-family: var(--fd-brand-font-mono, 'JetBrains Mono'), monospace; }
     .material-symbols-outlined {
       display: inline-block;
       width: 1em;
@@ -41,9 +48,9 @@
   <header class="w-full max-w-5xl mx-auto flex flex-wrap items-center justify-between gap-3 pb-3 fd-hairline-b font-mono text-[11px] text-[#CBD5E1]">
     <div class="flex items-center gap-2.5">
       <span class="fd-live-dot bg-[#22C55E]" aria-hidden="true"></span>
-      <span class="font-display font-semibold tracking-wider text-[#F8FAFC]">726 OPERATIONS HUB</span>
+      <span id="brand-hub-label" class="font-display font-semibold tracking-wider text-[#F8FAFC]">OPERATIONS HUB</span>
       <span class="text-[#334155]">/</span>
-      <span class="font-display font-semibold tracking-wider text-[#00F2FF]">SPATIALOPS, LLC</span>
+      <span id="brand-org-label" class="font-display font-semibold tracking-wider text-[#38BDF8]">WHITE-LABEL OPERATIONS</span>
     </div>
     <div class="flex flex-wrap items-center gap-3">
       <span id="health-pill" class="tabular-nums px-2 py-0.5 rounded fd-hairline-border bg-[#0F172A] text-[#CBD5E1]">PROBING /API/HEALTH…</span>
@@ -56,27 +63,28 @@
   <!-- Center Hero & Dual Command Deck -->
   <main id="main-content" tabindex="-1" class="w-full max-w-5xl mx-auto my-auto py-8 flex flex-col items-center gap-8">
     <!-- Flat Precision Geometric Compass Bezel & Wordmark -->
-    <section aria-label="SpatialOps Flightdeck Identity" class="fd-reveal-hero flex flex-col items-center text-center gap-3">
+    <section aria-label="Operations Flightdeck Identity" class="fd-reveal-hero flex flex-col items-center text-center gap-3">
       <div class="fd-hero-bezel relative">
-        <svg aria-label="SpatialOps Geometric Compass" class="fd-hero-compass" fill="none" viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg">
+        <img id="brand-hero-logo" hidden alt="Tenant Brand Logo" class="fd-hero-compass object-contain rounded" width="64" height="64" />
+        <svg id="brand-hero-compass" aria-label="Operations Geometric Compass" class="fd-hero-compass" fill="none" viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg">
           <circle cx="32" cy="32" r="28" stroke="#1E293B" stroke-dasharray="3 3" stroke-width="1"></circle>
           <circle cx="32" cy="32" r="20" stroke="#334155" stroke-width="1"></circle>
-          <line stroke="#00F2FF" stroke-width="1.5" x1="32" x2="32" y1="2" y2="7"></line>
-          <line stroke="#00F2FF" stroke-width="1.5" x1="32" x2="32" y1="57" y2="62"></line>
-          <line stroke="#D030F0" stroke-width="1.5" x1="2" x2="7" y1="32" y2="32"></line>
-          <line stroke="#D030F0" stroke-width="1.5" x1="57" x2="62" y1="32" y2="32"></line>
-          <polygon fill="#00F2FF" points="32,8 37,32 32,28 27,32"></polygon>
-          <polygon fill="none" points="32,56 37,32 32,36 27,32" stroke="#00F2FF" stroke-width="1.25"></polygon>
-          <polygon fill="#D030F0" points="56,32 32,37 36,32 32,27"></polygon>
-          <polygon fill="none" points="8,32 32,37 28,32 32,27" stroke="#D030F0" stroke-width="1.25"></polygon>
-          <circle cx="32" cy="32" fill="#0B0A10" r="2.5" stroke="#F8FAFC" stroke-width="1.5"></circle>
+          <line stroke="var(--fd-brand-primary, #38BDF8)" stroke-width="1.5" x1="32" x2="32" y1="2" y2="7"></line>
+          <line stroke="var(--fd-brand-primary, #38BDF8)" stroke-width="1.5" x1="32" x2="32" y1="57" y2="62"></line>
+          <line stroke="var(--fd-brand-accent, #94A3B8)" stroke-width="1.5" x1="2" x2="7" y1="32" y2="32"></line>
+          <line stroke="var(--fd-brand-accent, #94A3B8)" stroke-width="1.5" x1="57" x2="62" y1="32" y2="32"></line>
+          <polygon fill="var(--fd-brand-primary, #38BDF8)" points="32,8 37,32 32,28 27,32"></polygon>
+          <polygon fill="none" points="32,56 37,32 32,36 27,32" stroke="var(--fd-brand-primary, #38BDF8)" stroke-width="1.25"></polygon>
+          <polygon fill="var(--fd-brand-accent, #94A3B8)" points="56,32 32,37 36,32 32,27"></polygon>
+          <polygon fill="none" points="8,32 32,37 28,32 32,27" stroke="var(--fd-brand-accent, #94A3B8)" stroke-width="1.25"></polygon>
+          <circle cx="32" cy="32" fill="var(--fd-brand-bg, #0F172A)" r="2.5" stroke="#F8FAFC" stroke-width="1.5"></circle>
         </svg>
       </div>
 
-      <h1 class="fd-hero-title">SpatialOps</h1>
+      <h1 id="brand-hero-title" class="fd-hero-title">White-Label Operations</h1>
       <div class="flex items-center gap-3">
         <span aria-hidden="true" class="fd-hero-divider"></span>
-        <span class="font-display text-xs sm:text-sm font-semibold tracking-[0.3em] text-[#00F2FF] uppercase">FLIGHTDECK</span>
+        <span id="brand-hero-subtitle" class="font-display text-xs sm:text-sm font-semibold tracking-[0.3em] text-[#38BDF8] uppercase">FLIGHTDECK</span>
         <span aria-hidden="true" class="fd-hero-divider"></span>
       </div>
 
@@ -941,6 +949,71 @@
           briefInput.focus();
         }
       });
+
+      // Live Tenant Brand Hydration (/api/tenant/brand)
+      function applyTenantBrandToLaunchpad(brand) {
+        if (!brand || typeof brand !== 'object') return;
+        const rootStyle = document.documentElement.style;
+        if (brand.primary) rootStyle.setProperty('--fd-brand-primary', brand.primary);
+        if (brand.accent) rootStyle.setProperty('--fd-brand-accent', brand.accent);
+        if (brand.background) rootStyle.setProperty('--fd-brand-bg', brand.background);
+        if (brand.panel) rootStyle.setProperty('--fd-brand-panel', brand.panel);
+        if (brand.masthead_text) rootStyle.setProperty('--fd-brand-text', brand.masthead_text);
+        if (brand.font_heading) rootStyle.setProperty('--fd-brand-font-heading', "'" + brand.font_heading + "', sans-serif");
+        if (brand.font_body) rootStyle.setProperty('--fd-brand-font-body', "'" + brand.font_body + "', sans-serif");
+        if (brand.font_mono) rootStyle.setProperty('--fd-brand-font-mono', "'" + brand.font_mono + "', monospace");
+
+        const displayName = String(brand.display_name || 'White-Label Operations').trim();
+        document.title = displayName + ' — Flightdeck Command';
+        const orgEl = document.getElementById('brand-org-label');
+        if (orgEl) {
+          orgEl.textContent = displayName.toUpperCase();
+          if (brand.primary) orgEl.style.color = brand.primary;
+        }
+        const heroTitle = document.getElementById('brand-hero-title');
+        if (heroTitle) heroTitle.textContent = displayName;
+        const heroSub = document.getElementById('brand-hero-subtitle');
+        if (heroSub && brand.primary) heroSub.style.color = brand.primary;
+
+        const logoImg = document.getElementById('brand-hero-logo');
+        const compassSvg = document.getElementById('brand-hero-compass');
+        if (brand.logo_url && logoImg) {
+          logoImg.src = brand.logo_url;
+          logoImg.alt = displayName;
+          logoImg.hidden = false;
+          if (compassSvg) compassSvg.style.display = 'none';
+        }
+
+        const isWhiteLabelMode = Boolean(brand.white_label_mode || brand.configured);
+        if (isWhiteLabelMode) {
+          const internalEntities = ['SpatialOps', 'SLCreations', 'Defiant Fungi'];
+          if (entitySelect) {
+            Array.from(entitySelect.options).forEach(function (opt) {
+              if (internalEntities.indexOf(opt.value) !== -1) {
+                opt.remove();
+              } else if (opt.value === 'FieldIT-WhiteLabel') {
+                opt.textContent = displayName + ' (White-Label)';
+              } else if (opt.value === 'FieldIT') {
+                opt.textContent = displayName;
+              }
+            });
+            entitySelect.value = 'FieldIT-WhiteLabel';
+            syncLaunchpadTemplates();
+          }
+          document.querySelectorAll('#launchpad-entity-chips button[data-lp-entity]').forEach(function (btn) {
+            if (internalEntities.indexOf(btn.dataset.lpEntity) !== -1) {
+              btn.hidden = true;
+            }
+          });
+        }
+      }
+
+      fetch('/api/tenant/brand')
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (brand) {
+          if (brand) applyTenantBrandToLaunchpad(brand);
+        })
+        .catch(function () {});
 
       // Live Health Probe
       fetch('/api/health')
