@@ -7,7 +7,7 @@ import re
 import shutil
 import subprocess
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any
 
 import pytest
 
@@ -22,18 +22,18 @@ GUARDRAIL_WORKFLOWS = (
 )
 
 
-def _load_workflow(filename: str) -> Dict[str, Any]:
+def _load_workflow(filename: str) -> dict[str, Any]:
     return json.loads((N8N_DIR / filename).read_text(encoding="utf-8"))
 
 
-def _get_node(wf: Dict[str, Any], name: str) -> Dict[str, Any]:
+def _get_node(wf: dict[str, Any], name: str) -> dict[str, Any]:
     for node in wf["nodes"]:
         if node.get("name") == name:
             return node
     raise AssertionError(f"Node {name!r} not found in {wf.get('name')}")
 
 
-def _run_code_node(js_code: str, items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def _run_code_node(js_code: str, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     node_bin = shutil.which("node")
     if not node_bin:
         pytest.skip("node binary not available in PATH")
@@ -55,7 +55,7 @@ def _run_code_node(js_code: str, items: List[Dict[str, Any]]) -> List[Dict[str, 
     return json.loads(proc.stdout)
 
 
-def _run_each_item_code_node(js_code: str, item: Dict[str, Any]) -> Dict[str, Any]:
+def _run_each_item_code_node(js_code: str, item: dict[str, Any]) -> dict[str, Any]:
     node_bin = shutil.which("node")
     if not node_bin:
         pytest.skip("node binary not available in PATH")
@@ -383,7 +383,7 @@ def test_print_batch_encode_payload_b_accepts_valid_payloads_and_enforces_isolat
     ],
 )
 def test_print_batch_encode_payload_b_rejects_malformed_and_non_canonical_inputs(
-    bad_input: Dict[str, Any],
+    bad_input: dict[str, Any],
 ) -> None:
     wf = _load_workflow("SpatialOps_FlightDeck_Typst_Print_Batch.json")
     js_code = _get_node(wf, "Encode Payload B")["parameters"]["jsCode"]

@@ -5,7 +5,7 @@ import io
 import sys
 import zipfile
 from pathlib import Path
-from typing import Any, Dict, Tuple
+from typing import Any
 
 import pytest
 
@@ -30,9 +30,9 @@ import stage_guards  # noqa: E402
 class _DummyHandler:
     def __init__(self, path: str = "") -> None:
         self.path = path
-        self.headers: Dict[str, str] = {"X-Tenant-Id": "internal"}
+        self.headers: dict[str, str] = {"X-Tenant-Id": "internal"}
         self.status_code: int = 0
-        self.headers_out: Dict[str, str] = {}
+        self.headers_out: dict[str, str] = {}
         self.json_body: Any = None
         self.wfile = io.BytesIO()
 
@@ -49,10 +49,10 @@ class _DummyHandler:
     def end_headers(self) -> None:
         pass
 
-    def _ollama_generate(self, *args: Any, **kwargs: Any) -> Tuple[str, str]:
+    def _ollama_generate(self, *args: Any, **kwargs: Any) -> tuple[str, str]:
         return "", "fallback"
 
-    def _generate_nickname(self, content: str) -> Tuple[str, str]:
+    def _generate_nickname(self, content: str) -> tuple[str, str]:
         return "Guard Test Rig", "preset"
 
 
@@ -66,7 +66,7 @@ def _init_temp_db(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     return data_dir
 
 
-def _assert_structured_error(payload: Dict[str, Any], expected_error: str, expected_mid: str) -> None:
+def _assert_structured_error(payload: dict[str, Any], expected_error: str, expected_mid: str) -> None:
     assert payload["error"] == expected_error
     assert isinstance(payload.get("message"), str) and payload["message"]
     assert payload.get("matter_id") == expected_mid

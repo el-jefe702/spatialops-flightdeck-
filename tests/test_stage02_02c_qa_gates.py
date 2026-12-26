@@ -4,7 +4,7 @@ from __future__ import annotations
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Dict, Tuple
+from typing import Any
 
 import pytest
 
@@ -24,15 +24,15 @@ import routes_stage02c_04  # noqa: E402
 
 class _FakeHandler:
     def __init__(self) -> None:
-        self.headers: Dict[str, str] = {"X-Tenant-Id": "internal"}
+        self.headers: dict[str, str] = {"X-Tenant-Id": "internal"}
         self.status_code = 0
-        self.payload: Dict[str, Any] = {}
+        self.payload: dict[str, Any] = {}
 
-    def _send_json(self, code: int, payload: Dict[str, Any]) -> None:
+    def _send_json(self, code: int, payload: dict[str, Any]) -> None:
         self.status_code = code
         self.payload = payload
 
-    def _ollama_generate(self, *args: Any, **kwargs: Any) -> Tuple[str, str]:
+    def _ollama_generate(self, *args: Any, **kwargs: Any) -> tuple[str, str]:
         return "", "fallback"
 
 
@@ -363,7 +363,7 @@ def test_stage02c_reference_photo_magic_bytes(
 def test_stage02c_waivers_allow_compile_and_record_audit_event(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
-    body_flags: Dict[str, Any],
+    body_flags: dict[str, Any],
     expected_token: str,
 ) -> None:
     _setup_db(monkeypatch, tmp_path)
@@ -383,7 +383,7 @@ def test_stage02c_waivers_allow_compile_and_record_audit_event(
     if "waive_reference_photo" not in body_flags and "reference_photo_required" not in body_flags:
         (mdir / "ref.png").write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
 
-    req_body: Dict[str, Any] = {"matter_id": mid, **body_flags}
+    req_body: dict[str, Any] = {"matter_id": mid, **body_flags}
     h = _FakeHandler()
     routes_stage02c_04.handle_post_stage02c_04(h, "/api/stage02c/compile", req_body)
     assert h.status_code == 200

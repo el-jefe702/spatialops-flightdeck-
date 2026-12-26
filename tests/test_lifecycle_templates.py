@@ -9,7 +9,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Any
 
 import pytest
 
@@ -27,7 +27,7 @@ import routes_get  # noqa: E402
 import routes_stage02c_04  # noqa: E402
 
 TEMPLATES = ("discovery_brief", "quote_sow", "handoff_signoff")
-AVENUES: List[Tuple[str, str]] = [
+AVENUES: list[tuple[str, str]] = [
     ("MAT-20261225-301", "SpatialOps"),
     ("MAT-20261225-302", "SLCreations"),
     ("MAT-20261225-303", "Defiant Fungi"),
@@ -43,11 +43,11 @@ _HAS_TYPST = shutil.which("typst") is not None
 class FakeHandler:
     def __init__(self, path: str = "") -> None:
         self.path = path
-        self.headers: Dict[str, str] = {"X-Tenant-Id": "internal"}
+        self.headers: dict[str, str] = {"X-Tenant-Id": "internal"}
         self.status_code: int | None = None
-        self.payload: Dict[str, Any] = {}
+        self.payload: dict[str, Any] = {}
 
-    def _send_json(self, code: int, payload: Dict[str, Any], send_body: bool = True) -> None:
+    def _send_json(self, code: int, payload: dict[str, Any], send_body: bool = True) -> None:
         self.status_code = code
         self.payload = payload
 
@@ -65,10 +65,10 @@ def _init_temp_db(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     return data_dir
 
 
-def _install_mock_typst(monkeypatch: pytest.MonkeyPatch) -> List[List[str]]:
-    recorded: List[List[str]] = []
+def _install_mock_typst(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    recorded: list[list[str]] = []
 
-    def fake_run(cmd: List[str], *args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+    def fake_run(cmd: list[str], *args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
         recorded.append(list(cmd))
         # Ensure scoped --root is never filesystem root '/'
         root_idx = cmd.index("--root")
@@ -408,7 +408,7 @@ def test_typst_determinism_all_brands_and_white_label_isolation(
 ) -> None:
     _init_temp_db(monkeypatch, tmp_path)
 
-    first_hashes: Dict[Tuple[str, str], str] = {}
+    first_hashes: dict[tuple[str, str], str] = {}
     for template_name in TEMPLATES:
         sample_path = REPO_ROOT / "templates" / "examples" / f"{template_name}.sample.json"
         base_payload = json.loads(sample_path.read_text(encoding="utf-8"))
@@ -478,7 +478,7 @@ def test_quote_sow_status_stamps_with_png_asset_and_vector_fallback(
     sample_png = REPO_ROOT / "stitch_spatialops_flightdeck_dashboard" / "assets" / "brand" / "spatialops-compass-icon.png"
     assert sample_png.is_file()
 
-    hashes_by_status: Dict[str, str] = {}
+    hashes_by_status: dict[str, str] = {}
     for status in ("DRAFT", "VERIFIED", "APPROVED", "ACCEPTED"):
         p = dict(base_payload, status=status)
         out_pdf = tmp_path / f"quote_{status.lower()}.pdf"

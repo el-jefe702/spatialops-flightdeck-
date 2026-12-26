@@ -5,7 +5,7 @@ import importlib.util
 import sys
 import types
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any
 
 import pytest
 
@@ -43,7 +43,7 @@ class FakeHandler:
         return "", "fallback"
 
 
-def _load_colab_module(monkeypatch: pytest.MonkeyPatch, env_vars: Dict[str, str | None]) -> Any:
+def _load_colab_module(monkeypatch: pytest.MonkeyPatch, env_vars: dict[str, str | None]) -> Any:
     fake_fastapi = types.ModuleType("fastapi")
 
     class _FakeApp:
@@ -183,7 +183,7 @@ def test_stage02_generate_uses_cad_router_and_enforces_schema(
     )
     db.update_state("internal", {"matter_id": "MAT-20261225-010", "gates": {"03-m1": "APPROVED"}}, allow_quote_approval=True)
 
-    called: Dict[str, Any] = {}
+    called: dict[str, Any] = {}
     orig_render = cad_router.render_sandboxed_scad
 
     def spy_render(archetype_id: str, entity: str, params: Any, job_dir: str, header_comment: str = "") -> str:
@@ -397,7 +397,7 @@ def test_colab_cad_client_reuses_shared_ollama_circuit_breaker(
 
     calls = {"n": 0}
 
-    def fail_post(*args: Any, **kwargs: Any) -> Dict[str, Any]:
+    def fail_post(*args: Any, **kwargs: Any) -> dict[str, Any]:
         calls["n"] += 1
         raise TimeoutError("ollama down")
 

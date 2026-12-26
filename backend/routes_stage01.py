@@ -8,8 +8,9 @@ import re
 import subprocess
 import sys
 import threading
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
+import auth
 import branding
 import db
 import doc_helpers
@@ -27,7 +28,7 @@ PRE_QUOTE_STAGES = stage_guards.PRE_QUOTE_STAGES
 _UNTRUSTED_BYPASS_KEYS = stage_guards.UNTRUSTED_BYPASS_KEYS
 
 
-def _validate_optional_matter_id(self: Any, body: Dict[str, Any]) -> Tuple[bool, Optional[str]]:
+def _validate_optional_matter_id(self: Any, body: dict[str, Any]) -> tuple[bool, str | None]:
     raw = body.get("matter_id")
     if raw is None or (isinstance(raw, str) and raw.strip() == ""):
         return True, None
@@ -38,7 +39,7 @@ def _validate_optional_matter_id(self: Any, body: Dict[str, Any]) -> Tuple[bool,
         return False, None
 
 
-def _resolve_tenant_or_400(self: Any, body: Dict[str, Any]) -> Optional[str]:
+def _resolve_tenant_or_400(self: Any, body: dict[str, Any]) -> str | None:
     try:
         return db.resolve_request_tenant_id(self, body=body)
     except ValueError as exc:
@@ -47,7 +48,7 @@ def _resolve_tenant_or_400(self: Any, body: Dict[str, Any]) -> Optional[str]:
         return None
 
 
-def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
+def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
     if path == "/api/matter/fail_hard":
         if not db.require_write(self):
             return True
@@ -201,7 +202,8 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 return True
             entity_val = str(raw_entity).strip()
         elif not principal.is_admin() and principal.allowed_avenues:
-            entity_val = principal.allowed_avenues[0]
+            allowed_ents = principal.allowed_entity_names(sorted(db.ALLOWED_ENTITIES))
+            entity_val = allowed_ents[0] if allowed_ents else principal.allowed_avenues[0]
         else:
             entity_val = "SpatialOps"
         if not db.require_avenue_access(self, entity_val):
@@ -280,7 +282,8 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
             if not principal.allowed_avenues:
                 self._send_json(403, {"error": "FORBIDDEN_AVENUE", "message": "No allowed avenues configured."})
                 return True
-            sanitized_body["entity"] = principal.allowed_avenues[0]
+            allowed_ents = principal.allowed_entity_names(sorted(db.ALLOWED_ENTITIES))
+            sanitized_body["entity"] = allowed_ents[0] if allowed_ents else principal.allowed_avenues[0]
         if not principal.is_admin():
             sanitized_body["tenant_id"] = principal.tenant_id
         if scoped_mid is not None:
@@ -305,6 +308,9 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
                     self._send_json(guard_code, guard_err)
                     return True
                 state = db.update_state(tenant_id, sanitized_body)
+        except PermissionError:
+            self._send_json(403, {"error": "TENANT_FORBIDDEN", "message": "Access to another tenant's matter is forbidden."})
+            return True
         except LookupError:
             self._send_json(404, {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": scoped_mid})
             return True
@@ -314,7 +320,7 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
     if path == "/api/rsi/run":
         if not db.require_admin(self):
             return True
-        tenant_id: Optional[str] = None
+        tenant_id: str | None = None
         has_tenant_hint = bool(
             (isinstance(body, dict) and (body.get("tenant_id") is not None or body.get("tenantId") is not None))
             or (getattr(self, "headers", None) is not None and (self.headers.get("X-Tenant-Id") or self.headers.get("X-Tenant-ID")))
@@ -412,7 +418,7 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 return f"Gen {entry.get('generation')} · score {entry.get('score_before')} -> {entry.get('score_after')}"
             return _step
 
-        def _finalize_rsi(ctx: job_runner.JobContext) -> Dict[str, Any]:
+        def _finalize_rsi(ctx: job_runner.JobContext) -> dict[str, Any]:
             status = rsi.get_rsi_status()
             state = None
             if tenant_id is not None:
@@ -581,7 +587,7 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
                     f"03-M1 Commercial Quote Gate APPROVED ({tier}, quote=${quote_val:,.2f}, "
                     f"full=${full_val:,.2f}, floor=${floor_val:,.2f})"
                 )
-                update_payload: Dict[str, Any] = {
+                update_payload: dict[str, Any] = {
                     "matter_id": mid,
                     "pricing_tier": tier,
                     "full_value_usd": full_val,
@@ -743,7 +749,7 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
             '{"questions":[{"id":"SPEC-01","question":"...","answer":"..."},{"id":"SPEC-02",...},{"id":"SPEC-03",...},{"id":"SPEC-04",...}]}'
         )
         raw, source = self._ollama_generate(prompt, json_mode=True, num_predict=450, timeout=22)
-        questions: List[Dict[str, str]] = []
+        questions: list[dict[str, str]] = []
         if raw:
             try:
                 m_json = re.search(r"\{[\s\S]*\}", raw)

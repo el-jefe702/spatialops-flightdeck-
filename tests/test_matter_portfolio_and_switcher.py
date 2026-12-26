@@ -9,7 +9,7 @@ import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Dict, Tuple
+from typing import Any
 
 import pytest
 
@@ -280,7 +280,7 @@ def test_http_get_api_matters_query_parsing_and_validation(
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
 
-    def _get(path: str) -> Tuple[int, Dict[str, Any]]:
+    def _get(path: str) -> tuple[int, dict[str, Any]]:
         url = f"http://127.0.0.1:{port}{path}"
         req = urllib.request.Request(url, headers={"X-Tenant-Id": "internal"})
         try:

@@ -787,18 +787,9 @@
                     <p class="font-body text-body-sm text-on-surface-variant" data-design-text-token="body-sm">Scope decomposition &amp; standing-fact lock verification.</p>
                   </div>
 
-                  <div class="flex items-center justify-between gap-sm">
-                    <button type="button" data-component-id="button-with-icon" data-component-type="button" data-component-variant="with-icon" onclick="selectStage('01');" class="inline-flex items-center gap-xs px-sm py-xs rounded bg-surface text-on-surface border border-outline-variant font-label text-label-sm hover:border-primary hover:text-primary transition-colors duration-state-change ease-state-change">
-                      <span class="material-symbols-outlined text-body-md text-primary" aria-hidden="true">mic</span>
-                      <span data-design-text-token="label-sm">Voice Interview</span>
-                    </button>
-                  </div>
-
                   <footer class="pt-sm border-t border-outline-variant flex items-center justify-between gap-sm">
                     <span class="font-label text-label-sm text-on-surface" data-design-text-token="label-sm">Pre-Work Lock Gate</span>
-                    <button id="prework-lock-switch" type="button" role="switch" aria-checked="true" aria-label="Pre-Work Lock Gate" onclick="toggleSwitch(this);" class="relative inline-flex items-center w-10 h-5 rounded-full bg-primary-container border border-primary transition-colors duration-state-change ease-state-change">
-                      <span class="switch-thumb inline-block w-3.5 h-3.5 rounded-full bg-primary translate-x-5 transition-transform duration-state-change ease-state-change"></span>
-                    </button>
+                    <span id="prework-lock-pill" data-status-pill="prework-lock" class="inline-flex items-center px-sm py-0.5 rounded-full bg-primary-container text-on-primary-container border border-primary font-mono text-mono-sm tracking-wide">LOCKED · STAGE 01</span>
                   </footer>
                 </article>
 
@@ -839,9 +830,7 @@
 
                   <footer class="pt-sm border-t border-outline-variant flex items-center justify-between gap-sm">
                     <span class="font-mono text-mono-sm text-on-surface-variant" data-design-text-token="mono-sm">PILOT-ZERO</span>
-                    <button id="pilot-zero-switch" type="button" role="switch" aria-checked="false" aria-label="PILOT-ZERO toggle" onclick="toggleSwitch(this);" class="relative inline-flex items-center w-10 h-5 rounded-full bg-surface border border-outline-variant transition-colors duration-state-change ease-state-change">
-                      <span class="switch-thumb inline-block w-3.5 h-3.5 rounded-full bg-outline translate-x-0.5 transition-transform duration-state-change ease-state-change"></span>
-                    </button>
+                    <span id="pilot-zero-pill" data-status-pill="pilot-zero" class="inline-flex items-center px-sm py-0.5 rounded-full bg-surface text-on-surface-variant border border-outline-variant font-mono text-mono-sm tracking-wide">STANDARD · PARTNER -25%</span>
                   </footer>
                 </article>
               </div>
@@ -965,9 +954,7 @@
                 </div>
                 <footer class="pt-sm border-t border-outline-variant flex items-center justify-between gap-sm">
                   <span class="font-label text-label-sm text-on-surface" data-design-text-token="label-sm">Freeze v1.x &amp; Ship</span>
-                  <button id="freeze-ship-switch" type="button" role="switch" aria-checked="false" aria-label="Freeze v1.x and Ship" onclick="toggleSwitch(this);" class="relative inline-flex items-center w-10 h-5 rounded-full bg-surface border border-outline-variant transition-colors duration-state-change ease-state-change">
-                    <span class="switch-thumb inline-block w-3.5 h-3.5 rounded-full bg-outline translate-x-0.5 transition-transform duration-state-change ease-state-change"></span>
-                  </button>
+                  <span id="freeze-ship-pill" data-status-pill="freeze-ship" class="inline-flex items-center px-sm py-0.5 rounded-full bg-surface text-on-surface-variant border border-outline-variant font-mono text-mono-sm tracking-wide">UNFROZEN · DRAFT</span>
                 </footer>
               </article>
 
@@ -998,15 +985,15 @@
 
             <!-- Tabbed Body -->
             <div data-component-id="tabs-horizontal" data-component-type="tabs" data-component-variant="horizontal" class="p-lg flex flex-col gap-lg">
-              <div role="tablist" aria-label="Inspector sections" class="flex items-center border-b border-outline-variant gap-xs overflow-x-auto no-scrollbar">
+              <div role="tablist" aria-label="Inspector sections" class="flex items-center justify-between border-b border-outline-variant gap-xs overflow-x-auto no-scrollbar">
                 <button type="button" role="tab" data-tab="checklist" aria-selected="true" aria-controls="panel-checklist" tabindex="0" class="drawer-tab px-xs py-sm border-b-2 border-primary text-primary font-label text-label-sm whitespace-nowrap shrink-0 transition-colors duration-state-change ease-state-change">
                   <span data-design-text-token="label-sm">Checklist</span>
                 </button>
-                <button type="button" role="tab" data-tab="json" aria-selected="false" aria-controls="panel-json" tabindex="-1" class="drawer-tab px-xs py-sm border-b-2 border-transparent text-on-surface-variant hover:text-on-surface font-label text-label-sm whitespace-nowrap shrink-0 transition-colors duration-state-change ease-state-change">
-                  <span data-design-text-token="label-sm">Locked Facts / JSON</span>
+                <button type="button" role="tab" data-tab="json" aria-selected="false" aria-controls="panel-json" tabindex="-1" title="Locked Facts / JSON" class="drawer-tab px-xs py-sm border-b-2 border-transparent text-on-surface-variant hover:text-on-surface font-label text-label-sm whitespace-nowrap shrink-0 transition-colors duration-state-change ease-state-change">
+                  <span data-design-text-token="label-sm">JSON</span>
                 </button>
-                <button type="button" role="tab" data-tab="artifacts" aria-selected="false" aria-controls="panel-artifacts" tabindex="-1" class="drawer-tab px-xs py-sm border-b-2 border-transparent text-on-surface-variant hover:text-on-surface font-label text-label-sm whitespace-nowrap shrink-0 transition-colors duration-state-change ease-state-change">
-                  <span data-design-text-token="label-sm">Artifacts &amp; Parity</span>
+                <button type="button" role="tab" data-tab="artifacts" aria-selected="false" aria-controls="panel-artifacts" tabindex="-1" title="Artifacts &amp; Parity" class="drawer-tab px-xs py-sm border-b-2 border-transparent text-on-surface-variant hover:text-on-surface font-label text-label-sm whitespace-nowrap shrink-0 transition-colors duration-state-change ease-state-change">
+                  <span data-design-text-token="label-sm">Artifacts</span>
                 </button>
                 <button type="button" role="tab" data-tab="logs" aria-selected="false" aria-controls="panel-logs" tabindex="-1" class="drawer-tab px-xs py-sm border-b-2 border-transparent text-on-surface-variant hover:text-on-surface font-label text-label-sm whitespace-nowrap shrink-0 transition-colors duration-state-change ease-state-change">
                   <span data-design-text-token="label-sm">Gate Logs</span>
@@ -1156,27 +1143,11 @@
           const key = trigger.dataset.stage || (card && card.dataset.stage);
           trigger.setAttribute('aria-pressed', String(key === stageKey));
         });
-      }
-      window.selectStage = selectStage;
-
-      function toggleSwitch(btn) {
-        const checked = btn.getAttribute('aria-checked') === 'true';
-        const next = !checked;
-        btn.setAttribute('aria-checked', String(next));
-        const thumb = btn.querySelector('.switch-thumb');
-        if (next) {
-          btn.classList.remove('bg-surface', 'border-outline-variant');
-          btn.classList.add('bg-primary-container', 'border-primary');
-          thumb.classList.remove('bg-outline', 'translate-x-0.5');
-          thumb.classList.add('bg-primary', 'translate-x-5');
-        } else {
-          btn.classList.add('bg-surface', 'border-outline-variant');
-          btn.classList.remove('bg-primary-container', 'border-primary');
-          thumb.classList.add('bg-outline', 'translate-x-0.5');
-          thumb.classList.remove('bg-primary', 'translate-x-5');
+        if (typeof window.__fdHydrateRailInspector === 'function') {
+          window.__fdHydrateRailInspector(stageKey);
         }
       }
-      window.toggleSwitch = toggleSwitch;
+      window.selectStage = selectStage;
 
       function toggleJsonPreview() {
         const el = document.getElementById('json-preview-00');

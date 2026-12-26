@@ -11,7 +11,7 @@ import threading
 import urllib.parse
 from http.server import ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, List
+from typing import Any
 
 import pytest
 
@@ -554,7 +554,7 @@ def test_playwright_sw_precache_offline_navigation_and_sync_replay(
             context = browser.new_context(viewport={"width": 1280, "height": 840})
             page = context.new_page()
 
-            page_errors: List[str] = []
+            page_errors: list[str] = []
             page.on("pageerror", lambda err: page_errors.append(str(err)))
 
             # 1. Load app online -> install & activate /sw.js and populate cache

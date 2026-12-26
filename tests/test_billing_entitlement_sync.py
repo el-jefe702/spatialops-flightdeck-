@@ -12,7 +12,7 @@ import sys
 import time
 import urllib.request
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Any
 
 import pytest
 
@@ -30,13 +30,13 @@ billing = backend_app
 class _CapturingHandler(backend_app.FlightDeckAPIHandler):
     """Minimal in-memory FlightDeckAPIHandler harness for testing GET and POST routes."""
 
-    def __init__(self, path: str, headers: Dict[str, str], raw_body: bytes = b"") -> None:
+    def __init__(self, path: str, headers: dict[str, str], raw_body: bytes = b"") -> None:
         self.path = path
         self.headers = dict(headers)  # type: ignore[assignment]
         if raw_body and "Content-Length" not in self.headers:
             self.headers["Content-Length"] = str(len(raw_body))
         self.rfile = io.BytesIO(raw_body)
-        self.sent: List[Tuple[int, Any]] = []
+        self.sent: list[tuple[int, Any]] = []
         self._last_status_code = 0
 
     def _send_json(self, code: int, payload: Any, send_body: bool = True) -> None:
@@ -58,7 +58,7 @@ def _setup_isolated_db(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     return db_path
 
 
-def _post(path: str, payload: Dict[str, Any], headers: Dict[str, str] | None = None) -> Tuple[int, Dict[str, Any]]:
+def _post(path: str, payload: dict[str, Any], headers: dict[str, str] | None = None) -> tuple[int, dict[str, Any]]:
     raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
     hdrs = {"Content-Type": "application/json", "Content-Length": str(len(raw))}
     if headers:
@@ -69,14 +69,14 @@ def _post(path: str, payload: Dict[str, Any], headers: Dict[str, str] | None = N
     return h.sent[-1]
 
 
-def _get(path: str, headers: Dict[str, str] | None = None) -> Tuple[int, Dict[str, Any]]:
+def _get(path: str, headers: dict[str, str] | None = None) -> tuple[int, dict[str, Any]]:
     h = _CapturingHandler(path, headers or {})
     h.do_GET()
     assert h.sent, f"No response sent for GET {path}"
     return h.sent[-1]
 
 
-def _run_code_node(js_code: str, items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def _run_code_node(js_code: str, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     node_bin = shutil.which("node")
     if not node_bin:
         pytest.skip("node binary not available in PATH")
@@ -96,11 +96,11 @@ def _run_code_node(js_code: str, items: List[Dict[str, Any]]) -> List[Dict[str, 
     return json.loads(proc.stdout)
 
 
-def _load_wf(filename: str) -> Dict[str, Any]:
+def _load_wf(filename: str) -> dict[str, Any]:
     return json.loads((N8N_DIR / filename).read_text(encoding="utf-8"))
 
 
-def _get_node(wf: Dict[str, Any], name: str) -> Dict[str, Any]:
+def _get_node(wf: dict[str, Any], name: str) -> dict[str, Any]:
     for node in wf["nodes"]:
         if node.get("name") == name:
             return node
@@ -317,7 +317,7 @@ def test_offline_entitlement_quota_grace_and_internal_exemptions(
     assert status_res["usage"]["max_matters"] == 1
 
     # 7. Payment failure pushes past_due with future grace_until -> mutations allowed during grace
-    future_grace = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    future_grace = (dt.datetime.now(dt.UTC) + dt.timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M:%SZ")
     past_due_ok = {
         "event_id": "evt_dunning_001",
         "event_type": "invoice.payment_failed",
@@ -344,7 +344,7 @@ def test_offline_entitlement_quota_grace_and_internal_exemptions(
     assert voice_ok["status"] == "extracted"
 
     # 8. Expired grace_until blocks billable mutations with 402
-    expired_grace = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    expired_grace = (dt.datetime.now(dt.UTC) - dt.timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
     past_due_exp = {
         "event_id": "evt_dunning_002",
         "event_type": "invoice.payment_failed",
@@ -372,7 +372,7 @@ def test_offline_entitlement_quota_grace_and_internal_exemptions(
 
     # 9. Stale sync timestamp beyond FLIGHTDECK_BILLING_STALE_GRACE_HOURS blocks with 402
     monkeypatch.setenv("FLIGHTDECK_BILLING_STALE_GRACE_HOURS", "12")
-    stale_ts = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    stale_ts = (dt.datetime.now(dt.UTC) - dt.timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M:%SZ")
     stale_active = {
         "event_id": "evt_stale_001",
         "event_type": "invoice.paid",

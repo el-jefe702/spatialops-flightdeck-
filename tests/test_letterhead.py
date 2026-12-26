@@ -10,7 +10,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Any, List
+from typing import Any
 
 import pytest
 
@@ -155,9 +155,9 @@ def test_letterhead_api_compile_matter_scoped_mocked_typst_determinism_and_sidec
     monkeypatch.setattr(db, "utc_now", lambda: current_ts["value"])
     monkeypatch.setattr(subprocess, "check_output", lambda *a, **kw: "typst 0.15.1\n")
 
-    recorded_cmds: List[List[str]] = []
+    recorded_cmds: list[list[str]] = []
 
-    def fake_run(cmd: List[str], *a: Any, **kw: Any) -> subprocess.CompletedProcess[str]:
+    def fake_run(cmd: list[str], *a: Any, **kw: Any) -> subprocess.CompletedProcess[str]:
         recorded_cmds.append(list(cmd))
         ts_idx = cmd.index("--creation-timestamp")
         root_dir = Path(cmd[cmd.index("--root") + 1])
@@ -280,9 +280,9 @@ def test_letterhead_api_enforces_white_label_fail_closed_and_asset_containment(
 
     # White-label standalone run scrubs parent marks from payload and omits parent logo
     monkeypatch.setattr(subprocess, "check_output", lambda *a, **kw: "typst 0.15.1\n")
-    captured_cmd: List[str] = []
+    captured_cmd: list[str] = []
 
-    def fake_run(cmd: List[str], *a: Any, **kw: Any) -> subprocess.CompletedProcess[str]:
+    def fake_run(cmd: list[str], *a: Any, **kw: Any) -> subprocess.CompletedProcess[str]:
         captured_cmd.extend(cmd)
         Path(cmd[-1]).write_bytes(b"%PDF-1.4\nwhitelabel-ok\n")
         return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")

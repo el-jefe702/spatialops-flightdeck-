@@ -13,7 +13,7 @@ import os
 import shutil
 import subprocess
 import tempfile
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 import branding
 import db
@@ -33,7 +33,7 @@ VALID_OUTPUT_MODES = ("digital", "print")
 VALID_PAGE_SIZES = ("us-letter", "a4")
 VALID_CARD_MODES = ("business_card", "rack_card", "reference_card")
 
-PRINT_PACK_TEMPLATES: Dict[str, Dict[str, Any]] = {
+PRINT_PACK_TEMPLATES: dict[str, dict[str, Any]] = {
     "datasheet": {
         "key": "datasheet",
         "template_file": "templates/print_pack_datasheet.typ",
@@ -99,7 +99,7 @@ PRINT_PACK_TEMPLATES: Dict[str, Dict[str, Any]] = {
     },
 }
 
-_TEMPLATE_ALIASES: Dict[str, str] = {
+_TEMPLATE_ALIASES: dict[str, str] = {
     "datasheet": "datasheet",
     "print_pack_datasheet": "datasheet",
     "print_pack_datasheet.typ": "datasheet",
@@ -115,12 +115,12 @@ _TEMPLATE_ALIASES: Dict[str, str] = {
 }
 
 
-def list_print_pack_templates() -> List[Dict[str, Any]]:
+def list_print_pack_templates() -> list[dict[str, Any]]:
     """Return metadata for all registered Commercial Print Pack templates."""
     return [copy.deepcopy(spec) for spec in PRINT_PACK_TEMPLATES.values()]
 
 
-def resolve_template_entry(template_key: str) -> Dict[str, Any]:
+def resolve_template_entry(template_key: str) -> dict[str, Any]:
     """Resolve a template key or filename to its registry metadata (fail-closed)."""
     raw = str(template_key or "").strip().lower()
     if raw.startswith("templates/"):
@@ -152,11 +152,11 @@ def _sanitize_value(value: Any, *, white_label: bool, escape_typst: bool) -> Any
 
 
 def sanitize_print_pack_payload(
-    payload: Optional[Dict[str, Any]],
+    payload: dict[str, Any] | None,
     *,
     white_label: bool = False,
     escape_typst: bool = False,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Recursively sanitize a print-pack JSON payload for safe compilation.
 
     - Strips forbidden markers (TODO, PLACEHOLDER, /content/drive/).
@@ -173,7 +173,7 @@ def sanitize_print_pack_payload(
     return sanitized
 
 
-def escape_typst_payload(payload: Optional[Dict[str, Any]], *, white_label: bool = False) -> Dict[str, Any]:
+def escape_typst_payload(payload: dict[str, Any] | None, *, white_label: bool = False) -> dict[str, Any]:
     """Sanitize and Typst-escape all string fields using doc_helpers.typst_escape."""
     return sanitize_print_pack_payload(payload, white_label=white_label, escape_typst=True)
 
@@ -186,8 +186,8 @@ def _sha256_file(path: str) -> str:
     return h.hexdigest()
 
 
-def _extract_warnings(stderr_text: str) -> List[str]:
-    warnings: List[str] = []
+def _extract_warnings(stderr_text: str) -> list[str]:
+    warnings: list[str] = []
     for line in str(stderr_text or "").splitlines():
         s = line.strip()
         if s.lower().startswith("warning:") or "unknown font family" in s.lower():
@@ -197,19 +197,19 @@ def _extract_warnings(stderr_text: str) -> List[str]:
 
 def compile_print_pack(
     template_key: str,
-    payload: Optional[Dict[str, Any]],
+    payload: dict[str, Any] | None,
     output_pdf: str,
     *,
     entity: str = "SpatialOps",
-    brand_override: Optional[str] = None,
+    brand_override: str | None = None,
     white_label: bool = False,
-    output_mode: Optional[str] = None,
-    page_size: Optional[str] = None,
-    creation_timestamp: Optional[Any] = None,
-    created_at: Optional[Any] = None,
+    output_mode: str | None = None,
+    page_size: str | None = None,
+    creation_timestamp: Any | None = None,
+    created_at: Any | None = None,
     typst_bin: str = "typst",
-    project_root: Optional[str] = None,
-) -> Dict[str, Any]:
+    project_root: str | None = None,
+) -> dict[str, Any]:
     """Deterministically compile a Commercial Print Pack template to PDF + .meta.json sidecar."""
     entry = resolve_template_entry(template_key)
     root_dir = os.path.abspath(project_root or _PROJECT_ROOT)
@@ -304,7 +304,7 @@ def compile_print_pack(
     warnings = _extract_warnings(proc.stderr)
     pdf_bytes = os.path.getsize(out_pdf_abs)
     pdf_sha256 = _sha256_file(out_pdf_abs)
-    compiled_at = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    compiled_at = dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     pdf_name = os.path.basename(out_pdf_abs)
 
     meta_payload = {
@@ -348,23 +348,23 @@ def compile_print_pack(
 
 
 def compile_print_pack_batch(
-    items: List[Dict[str, Any]],
+    items: list[dict[str, Any]],
     output_dir: str,
     *,
     entity: str = "SpatialOps",
-    brand_override: Optional[str] = None,
+    brand_override: str | None = None,
     white_label: bool = False,
-    creation_timestamp: Optional[Any] = None,
-    created_at: Optional[Any] = None,
+    creation_timestamp: Any | None = None,
+    created_at: Any | None = None,
     typst_bin: str = "typst",
-    project_root: Optional[str] = None,
-) -> Dict[str, Any]:
+    project_root: str | None = None,
+) -> dict[str, Any]:
     """Compile a batch of Commercial Print Pack templates into output_dir."""
     if not isinstance(items, list) or not items:
         raise ValueError("Batch items must be a non-empty list")
 
     os.makedirs(output_dir, exist_ok=True)
-    results: List[Dict[str, Any]] = []
+    results: list[dict[str, Any]] = []
     for idx, item in enumerate(items):
         if not isinstance(item, dict):
             raise ValueError(f"Batch item {idx} must be a JSON object")
@@ -418,7 +418,7 @@ def handle_get_print_pack(handler: Any, path: str, send_body: bool = True) -> bo
     return False
 
 
-def _resolve_output_target(handler: Any, body: Dict[str, Any]) -> Tuple[str, str, Optional[str]]:
+def _resolve_output_target(handler: Any, body: dict[str, Any]) -> tuple[str, str, str | None]:
     """Resolve (output_dir, entity, created_at) from optional matter_id or standalone request."""
     raw_mid = body.get("matter_id")
     if raw_mid is not None and str(raw_mid).strip() != "":
@@ -436,7 +436,7 @@ def _resolve_output_target(handler: Any, body: Dict[str, Any]) -> Tuple[str, str
     return out_dir, entity, None
 
 
-def handle_post_print_pack(handler: Any, path: str, body: Dict[str, Any]) -> bool:
+def handle_post_print_pack(handler: Any, path: str, body: dict[str, Any]) -> bool:
     """Handle POST /api/print-pack/compile and POST /api/print-pack/batch."""
     if path not in ("/api/print-pack/compile", "/api/print-pack/batch"):
         return False

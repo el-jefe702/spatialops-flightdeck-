@@ -284,6 +284,8 @@ function wireStage02cCompiler() {
       startToast: 'Compiling multi-section Deliverable PDF with Typst…',
       onSuccess: function (data) {
         if (!data || data.status !== 'PASS') {
+          const nextHold = saveLocalOnly({ gates: { '02c': 'HOLD' } });
+          if (typeof refreshStage02cVerdictBadge === 'function') refreshStage02cVerdictBadge(nextHold);
           if (exitBadge) {
             exitBadge.textContent = 'EXIT CODE: 1 (HOLD)';
             exitBadge.className = 'font-mono text-mono-sm px-sm py-xs rounded bg-secondary-container text-on-secondary-container border border-secondary';
@@ -293,6 +295,8 @@ function wireStage02cCompiler() {
           return;
         }
         if (stdoutLog) stdoutLog.textContent = data.stdout || 'Compiled successfully.';
+        const nextPass = saveLocalOnly({ gates: { '02c': 'PASS' } });
+        if (typeof refreshStage02cVerdictBadge === 'function') refreshStage02cVerdictBadge(nextPass);
         if (exitBadge) {
           exitBadge.textContent = 'EXIT CODE: 0 (PASS)';
           exitBadge.className = 'font-mono text-mono-sm px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary';
@@ -310,6 +314,8 @@ function wireStage02cCompiler() {
       },
       onFailure: function (errMsg, jobOrRes) {
         const detail = jobOrRes && jobOrRes.result ? jobOrRes.result : (jobOrRes && jobOrRes.data ? jobOrRes.data : { error: errMsg });
+        const nextHold = saveLocalOnly({ gates: { '02c': 'HOLD' } });
+        if (typeof refreshStage02cVerdictBadge === 'function') refreshStage02cVerdictBadge(nextHold);
         if (exitBadge) {
           exitBadge.textContent = 'EXIT CODE: 1 (HOLD)';
           exitBadge.className = 'font-mono text-mono-sm px-sm py-xs rounded bg-secondary-container text-on-secondary-container border border-secondary';
@@ -606,8 +612,8 @@ function wireStageFooters() {
     });
     bindButtonByText('Approve 02c QA & Release to 03-M2', function (e) {
       const triggerBtn = e && e.currentTarget ? e.currentTarget : null;
-      const verdictBtn = document.getElementById('qa-verdict-toggle');
-      if (verdictBtn && verdictBtn.dataset.status === 'HOLD') {
+      const verdictBadge = document.getElementById('qa-verdict-badge');
+      if (verdictBadge && verdictBadge.dataset.status === 'HOLD') {
         showToast('Cannot release while COLAB QA is on HOLD', 'hold');
         return;
       }
@@ -840,9 +846,63 @@ function wireStageFooters() {
   }
 
   if (path.includes('stage_04_drive_catalog_architect')) {
-    bindButtonByText('Purge & Re-Scan Tree', function () {
-      showToast('Drive tree re-scanned · 0 new duplicates detected', 'ok');
+    function refreshStage04FileTree(showFeedback, triggerBtn) {
+      const listEl = document.getElementById('stage04-folder-preview-list');
+      const countEl = document.getElementById('metric-canonical-index-count');
+      const mid = activeMatterId();
+      if (triggerBtn) triggerBtn.disabled = true;
+      return apiFetch('/api/stage02/files?matter_id=' + encodeURIComponent(mid)).then(function (res) {
+        if (triggerBtn) triggerBtn.disabled = false;
+        if (!res.ok || !res.data) {
+          if (showFeedback) {
+            showToast(res.errorMessage || 'Failed to refresh file tree from /api/stage02/files', 'error');
+          }
+          return;
+        }
+        const files = Array.isArray(res.data.files) ? res.data.files : [];
+        if (countEl) {
+          countEl.textContent = files.length + ' Artifact' + (files.length === 1 ? '' : 's');
+        }
+        if (listEl) {
+          listEl.textContent = '';
+          if (!files.length) {
+            const empty = document.createElement('div');
+            empty.className = 'p-md rounded bg-surface border border-outline-variant text-on-surface-variant';
+            empty.textContent = 'No files found yet for ' + mid + '. Generate deliverables in Stage 02 Build first.';
+            listEl.appendChild(empty);
+          } else {
+            files.forEach(function (f) {
+              const row = document.createElement('div');
+              const isDossier = String(f.name || '').toLowerCase().includes('dossier');
+              row.className = isDossier
+                ? 'p-md rounded bg-secondary-container border border-secondary flex items-center justify-between gap-sm'
+                : 'p-md rounded bg-surface border border-outline-variant flex items-center justify-between gap-sm';
+              const link = document.createElement('a');
+              link.href = '/api/stage02/file?matter_id=' + encodeURIComponent(mid) + '&name=' + encodeURIComponent(f.name || '');
+              link.target = '_blank';
+              link.rel = 'noopener';
+              link.className = (isDossier ? 'text-on-secondary-container' : 'text-tertiary') + ' hover:underline truncate';
+              link.textContent = String(f.name || '');
+              const meta = document.createElement('span');
+              meta.className = (isDossier ? 'text-on-secondary-container' : 'text-success') + ' shrink-0 tabular-nums';
+              meta.textContent = String(f.scope || 'workspace').toUpperCase() + ' · ' + fmtBytes(f.bytes);
+              row.appendChild(link);
+              row.appendChild(meta);
+              listEl.appendChild(row);
+            });
+          }
+        }
+        if (showFeedback) {
+          showToast('File tree refreshed · ' + files.length + ' file' + (files.length === 1 ? '' : 's') + ' loaded', 'ok');
+        }
+      });
+    }
+
+    bindButtonByText('Refresh File Tree', function (e) {
+      const btn = e && e.currentTarget ? e.currentTarget : null;
+      refreshStage04FileTree(true, btn);
     });
+    refreshStage04FileTree(false, null);
     bindButtonByText('Commit Catalog & Advance to 05', function (e) {
       const triggerBtn = e && e.currentTarget ? e.currentTarget : null;
       const mountAnchor = (triggerBtn && triggerBtn.parentElement) || document.querySelector('main');

@@ -10,7 +10,7 @@ import sys
 import time
 import zlib
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any
 
 import pytest
 
@@ -44,9 +44,9 @@ EXAMPLE_TEMPLATE_MAP = [
 class _FakeHandler:
     def __init__(self) -> None:
         self.status_code: int | None = None
-        self.payload: Dict[str, Any] = {}
+        self.payload: dict[str, Any] = {}
 
-    def _send_json(self, code: int, payload: Dict[str, Any], send_body: bool = True) -> None:
+    def _send_json(self, code: int, payload: dict[str, Any], send_body: bool = True) -> None:
         self.status_code = code
         self.payload = payload
 
@@ -58,7 +58,7 @@ def _sha256_file(path: Path) -> str:
 def _extract_pdf_searchable_text(pdf_path: Path) -> str:
     """Decompress FlateDecode PDF streams + raw PDF bytes to inspect for leaked brand text."""
     raw = pdf_path.read_bytes()
-    chunks: List[bytes] = [raw]
+    chunks: list[bytes] = [raw]
     for match in re.finditer(rb"stream\r?\n(.*?)\r?\nendstream", raw, flags=re.DOTALL):
         stream_data = match.group(1)
         try:

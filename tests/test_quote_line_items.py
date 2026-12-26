@@ -6,7 +6,7 @@ import sqlite3
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, List, Optional
+from typing import Any
 
 import pytest
 
@@ -32,7 +32,7 @@ class FakeHandler:
         self.path = path
         self.headers: dict[str, str] = {"X-Tenant-Id": "internal"}
         self.payload: Any = None
-        self.status_code: Optional[int] = None
+        self.status_code: int | None = None
 
     def _send_json(self, status_code: int, payload: Any, send_body: bool = True) -> None:
         self.status_code = status_code
@@ -360,9 +360,10 @@ def test_stage03m2_invoice_typst_sanitization_and_gmail_draft(
             "client_address": "450 Industrial Pkwy, Reno, NV",
         },
     )
+    db.update_state("internal", {"matter_id": mid, "gates": {"03-m1": "APPROVED", "02c": "PASS"}})
 
     # Mock typst compile subprocess to create a valid dummy PDF
-    def fake_run(cmd: List[str], *args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+    def fake_run(cmd: list[str], *args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
         if "--version" in cmd:
             return subprocess.CompletedProcess(cmd, 0, stdout="typst 0.15.1\n", stderr="")
         if "compile" in cmd:
@@ -450,19 +451,19 @@ def test_stage03m2_invoice_backward_compatibility_legacy_breakdown(
             "pricing_tier": "FULL",
             "full_value_usd": 895.0,
             "quote_usd": 895.0,
+            "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS"},
             "quote_breakdown": {
                 "design_hrs": 4.0,
                 "machine_hrs": 0.0,
                 "finish_hrs": 0.0,
                 "bom_usd": 200.0,
             },
-            "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS"},
         },
         allow_quote_approval=True,
     )
     assert db.list_quote_line_items("internal", mid) == []
 
-    def fake_run(cmd: List[str], *args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+    def fake_run(cmd: list[str], *args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
         if "--version" in cmd:
             return subprocess.CompletedProcess(cmd, 0, stdout="typst 0.15.1\n", stderr="")
         if "compile" in cmd:
