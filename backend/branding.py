@@ -6,13 +6,21 @@ FieldIT-WhiteLabel) to locked brand JSON specs and Typst CLI arguments.
 """
 from __future__ import annotations
 
+import datetime as dt
 import json
+import logging
 import os
-from typing import Dict, List, Optional, Tuple
+import re
+from typing import Any, Dict, List, Optional, Tuple
+
+_LOGGER = logging.getLogger(__name__)
+_EPOCH_ZERO_ISO = "1970-01-01T00:00:00Z"
 
 _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 _PROJECT_ROOT = os.environ.get("FLIGHTDECK_ROOT", os.path.dirname(_SCRIPT_DIR))
 _BRANDS_DIR = os.path.join(_SCRIPT_DIR, "brands")
+_SCHEMA_PATH = os.path.join(_SCRIPT_DIR, "brands", "brand.schema.json")
+_BRAND_SCHEMA_CACHE: Optional[Dict[str, Any]] = None
 _ASSETS_BRAND_DIR = os.path.join(
     _PROJECT_ROOT, "stitch_spatialops_flightdeck_dashboard", "assets", "brand"
 )
@@ -121,29 +129,87 @@ def _resolve_logo_path(configured_logo: str) -> str:
     return ""
 
 
+def _load_brand_schema() -> Dict[str, Any]:
+    """Load and cache the canonical brand JSON schema using Python stdlib only."""
+    global _BRAND_SCHEMA_CACHE
+    if _BRAND_SCHEMA_CACHE is None:
+        with open(_SCHEMA_PATH, "r", encoding="utf-8") as fh:
+            _BRAND_SCHEMA_CACHE = json.load(fh)
+    return _BRAND_SCHEMA_CACHE
+
+
+def validate_brand_config(data: Any, source: str = "<brand>") -> Dict[str, str]:
+    """Validate a brand config dict against backend/brands/brand.schema.json."""
+    if not isinstance(data, dict):
+        raise ValueError(f"Brand config in {source} must be a JSON object")
+
+    schema = _load_brand_schema()
+    properties: Dict[str, Dict[str, Any]] = schema.get("properties", {})
+    required = list(schema.get("required", []))
+    allow_additional = schema.get("additionalProperties", True)
+
+    if allow_additional is False:
+        unknown = sorted(set(data.keys()) - set(properties.keys()))
+        if unknown:
+            raise ValueError(
+                f"Unknown brand config key(s) in {source}: {', '.join(unknown)}"
+            )
+
+    missing = sorted(set(required) - set(data.keys()))
+    if missing:
+        raise ValueError(
+            f"Missing required brand config key(s) in {source}: {', '.join(missing)}"
+        )
+
+    validated: Dict[str, str] = {}
+    for key, spec in properties.items():
+        if key not in data:
+            continue
+        val = data[key]
+        if spec.get("type") == "string" and not isinstance(val, str):
+            raise ValueError(
+                f"Invalid type for brand config key '{key}' in {source}: expected string, got {type(val).__name__}"
+            )
+        min_length = spec.get("minLength")
+        if min_length is not None and len(val.strip()) < int(min_length):
+            raise ValueError(
+                f"Brand config key '{key}' in {source} must be a non-empty string"
+            )
+        pattern = spec.get("pattern")
+        if pattern is not None and re.fullmatch(pattern, val) is None:
+            raise ValueError(
+                f"Invalid value for brand config key '{key}' in {source}: {val!r} does not match {pattern}"
+            )
+        validated[key] = val
+
+    return validated
+
+
 def load_brand(entity: str, white_label: bool = False) -> Dict[str, str]:
     key = resolve_entity_key(entity, white_label=white_label)
     path = os.path.join(_BRANDS_DIR, f"{key}.json")
     with open(path, "r", encoding="utf-8") as fh:
         data = json.load(fh)
-    logo = _resolve_logo_path(data.get("logo_path", ""))
+    validated = validate_brand_config(data, source=path)
+    logo = _resolve_logo_path(validated["logo_path"])
     return {
         "entity": key,
-        "display_name": str(data.get("display_name", "SpatialOps, LLC")),
-        "tagline": str(data.get("tagline", "")),
-        "issuer_line": str(data.get("issuer_line", data.get("display_name", "SpatialOps, LLC"))),
+        "display_name": validated["display_name"],
+        "tagline": validated["tagline"],
+        "issuer_line": validated["issuer_line"],
         "logo_path": logo,
-        "primary": str(data.get("primary", "#00F2FF")),
-        "background": str(data.get("background", "#0B0A10")),
-        "accent": str(data.get("accent", "#D030F0")),
-        "panel": str(data.get("panel", "#0F172A")),
-        "masthead_text": str(data.get("masthead_text", "#F8FAFC")),
-        "rule": str(data.get("rule", data.get("primary", "#00F2FF"))),
-        "muted": str(data.get("muted", "#94A3B8")),
-        "text": str(data.get("text", "#0F172A")),
-        "font_heading": str(data.get("font_heading", "Space Grotesk")),
-        "font_body": str(data.get("font_body", "Inter")),
-        "font_mono": str(data.get("font_mono", "JetBrains Mono")),
+        "primary": validated["primary"],
+        "background": validated["background"],
+        "accent": validated["accent"],
+        "panel": validated["panel"],
+        "masthead_text": validated["masthead_text"],
+        "rule": validated["rule"],
+        "muted": validated["muted"],
+        "text": validated["text"],
+        "font_heading": validated["font_heading"],
+        "font_body": validated["font_body"],
+        "font_mono": validated["font_mono"],
+        "font_caption": validated["font_caption"],
     }
 
 
@@ -180,18 +246,79 @@ def typst_brand_args(entity: str, white_label: bool = False) -> List[str]:
         "--input", f"brand_font_heading={brand['font_heading']}",
         "--input", f"brand_font_body={brand['font_body']}",
         "--input", f"brand_font_mono={brand['font_mono']}",
+        "--input", f"brand_font_caption={brand['font_caption']}",
     ]
 
 
+def resolve_build_timestamp(
+    created_at: Optional[Any], override: Optional[Any] = None
+) -> Tuple[str, int]:
+    """Resolve a deterministic (ISO-8601 UTC string, Unix epoch seconds) build timestamp.
+
+    Uses ``override`` when provided and non-empty, otherwise ``created_at``.
+    Falls back to Unix epoch 0 (``1970-01-01T00:00:00Z``) with a logged warning
+    only when the timestamp is missing or malformed.
+    """
+    raw: Any = override
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        raw = created_at
+
+    if raw is None or isinstance(raw, bool):
+        _LOGGER.warning(
+            "Missing or invalid matter creation timestamp (%r); falling back to epoch 0 (%s).",
+            raw,
+            _EPOCH_ZERO_ISO,
+        )
+        return _EPOCH_ZERO_ISO, 0
+
+    try:
+        if isinstance(raw, (int, float)):
+            epoch = int(raw)
+            iso_utc = dt.datetime.fromtimestamp(epoch, tz=dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            return iso_utc, epoch
+
+        text = str(raw).strip()
+        if not text:
+            raise ValueError("empty timestamp")
+
+        if text.isdigit():
+            epoch = int(text)
+            iso_utc = dt.datetime.fromtimestamp(epoch, tz=dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            return iso_utc, epoch
+
+        normalized = text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text
+        parsed = dt.datetime.fromisoformat(normalized)
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=dt.timezone.utc)
+        parsed_utc = parsed.astimezone(dt.timezone.utc)
+        epoch = int(parsed_utc.timestamp())
+        iso_utc = parsed_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+        return iso_utc, epoch
+    except (ValueError, TypeError, OverflowError, OSError) as exc:
+        _LOGGER.warning(
+            "Malformed matter creation timestamp (%r: %s); falling back to epoch 0 (%s).",
+            raw,
+            exc,
+            _EPOCH_ZERO_ISO,
+        )
+        return _EPOCH_ZERO_ISO, 0
+
+
 def typst_compile_cmd(
-    typ_path: str, pdf_path: str, entity: str, white_label: bool = False
+    typ_path: str,
+    pdf_path: str,
+    entity: str,
+    white_label: bool = False,
+    creation_timestamp: int = 0,
 ) -> List[str]:
-    """Build the full `typst compile` command with --root and brand --input flags."""
+    """Build the full `typst compile` command with --root, --creation-timestamp, and brand --input flags."""
     return [
         "typst",
         "compile",
         "--root",
         _typst_root_dir(typ_path),
+        "--creation-timestamp",
+        str(int(creation_timestamp)),
         *typst_brand_args(entity, white_label=white_label),
         typ_path,
         pdf_path,
