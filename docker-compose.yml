@@ -1,4 +1,36 @@
 services:
+  postgres:
+    image: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
+    container_name: spatialops-flightdeck-postgres
+    environment:
+      - POSTGRES_DB=${POSTGRES_DB:-flightdeck}
+      - POSTGRES_USER=${POSTGRES_USER:-postgres}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./deploy/postgres/init-rls.sql:/docker-entrypoint-initdb.d/01-init-rls.sql:ro
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-flightdeck}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  minio:
+    image: rustfs/rustfs@sha256:2b7ab5b97481d4670de29826b09999ec809ad94e1825cec39642023477742620
+    container_name: spatialops-flightdeck-s3
+    ports:
+      - "127.0.0.1:${S3_PORT:-9000}:9000"
+      - "127.0.0.1:${S3_CONSOLE_PORT:-9001}:9001"
+    environment:
+      - RUSTFS_ACCESS_KEY=${S3_ACCESS_KEY_ID:?S3_ACCESS_KEY_ID must be set in .env}
+      - RUSTFS_SECRET_KEY=${S3_SECRET_ACCESS_KEY:?S3_SECRET_ACCESS_KEY must be set in .env}
+      - RUSTFS_VOLUMES=/data
+    volumes:
+      - s3_data:/data
+    restart: unless-stopped
+
   spatialops-flightdeck:
     build:
       context: .
@@ -7,6 +39,14 @@ services:
     ports:
       - "127.0.0.1:${FLIGHTDECK_PORT:-8726}:8080"
     environment:
+      - DATABASE_URL=${DATABASE_URL:-postgresql://flightdeck_app:flightdeck_app_dev@postgres:5432/flightdeck}
+      - FLIGHTDECK_DEFAULT_TENANT_ID=${FLIGHTDECK_DEFAULT_TENANT_ID:-internal}
+      - S3_ENDPOINT_URL=${S3_ENDPOINT_URL:-http://minio:9000}
+      - S3_BUCKET=${S3_BUCKET:-flightdeck-artifacts}
+      - S3_REGION=${S3_REGION:-us-east-1}
+      - S3_ACCESS_KEY_ID=${S3_ACCESS_KEY_ID:?S3_ACCESS_KEY_ID must be set in .env}
+      - S3_SECRET_ACCESS_KEY=${S3_SECRET_ACCESS_KEY:?S3_SECRET_ACCESS_KEY must be set in .env}
+      - S3_FORCE_PATH_STYLE=${S3_FORCE_PATH_STYLE:-true}
       - RSI_DAEMON_ENABLED=${RSI_DAEMON_ENABLED:-true}
       - RSI_INTERVAL_SECONDS=${RSI_INTERVAL_SECONDS:-7200}
       - RSI_MODE=${RSI_MODE:-audit}
@@ -28,6 +68,11 @@ services:
       - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN:-}
       - TELEGRAM_ALLOWED_USER_IDS=${TELEGRAM_ALLOWED_USER_IDS:-}
       - TELEGRAM_INIT_DATA_MAX_AGE_SECONDS=${TELEGRAM_INIT_DATA_MAX_AGE_SECONDS:-3600}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      minio:
+        condition: service_started
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
@@ -48,3 +93,7 @@ services:
       spatialops-flightdeck:
         condition: service_healthy
     restart: unless-stopped
+
+volumes:
+  postgres_data:
+  s3_data:
