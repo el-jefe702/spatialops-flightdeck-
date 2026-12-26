@@ -1,0 +1,200 @@
+{
+  "doc_code": "FIELD-RUNSHEET-2026-02",
+  "matter_id": "MAT-20261226-102",
+  "rev": "v1.0",
+  "classification": "CLIENT-ISOLATED",
+  "timestamp": "2026-12-26T00:00:00Z",
+  "dispatch_title": "Core IDF PoE+ Switch Cutover & Cabling Runsheet",
+  "site_name": "Wasatch Medical Plaza — Building B",
+  "site_code": "WMP-IDF-2B",
+  "site_address": "1250 E 3900 S, Suite 210, Salt Lake City, UT 84124",
+  "closet_location": "Floor 2 · East Telecom Closet (IDF-2E)",
+  "rack_position": "Rack R02 · Units U14–U20 (4-Post Enclosed Cabinet)",
+  "access_instructions": "Badge in at West Lobby Security Desk; present work order #WO-88412. Keycard #IDF-2E issued with facilities escort.",
+  "maintenance_window": "Sunday 01:00 – 05:00 MST (4h approved window)",
+  "power_ups_notes": "Dual 20A circuits on APC Smart-UPS 3000VA (41% load, 59% headroom). Verify rear fan clearance and PDU surge strip labeling.",
+  "contacts": [
+    {
+      "role": "Lead Field Engineer",
+      "name": "Jordan Reyes",
+      "phone": "+1 (801) 555-0142",
+      "channel": "NOC-Bridge #401",
+      "tier": "L1 On-Site"
+    },
+    {
+      "role": "Remote Network Ops",
+      "name": "Priya Nair",
+      "phone": "+1 (801) 555-0198",
+      "channel": "noc@itfieldservices.example",
+      "tier": "L2 Escalation"
+    },
+    {
+      "role": "Facilities Security",
+      "name": "Marcus Holt",
+      "phone": "+1 (801) 555-0117",
+      "channel": "Security Desk Ext. 440",
+      "tier": "Site Access"
+    },
+    {
+      "role": "Incident Commander",
+      "name": "Elena Vance",
+      "phone": "+1 (801) 555-0101",
+      "channel": "Pager #09",
+      "tier": "L3 Rollback"
+    }
+  ],
+  "vlans": [
+    {
+      "vlan_id": "10",
+      "name": "MGMT_INFRA",
+      "subnet": "10.30.10.0/24",
+      "gateway": "10.30.10.1",
+      "allocation": "Static",
+      "purpose": "Switch, AP, PDU & UPS management interfaces"
+    },
+    {
+      "vlan_id": "20",
+      "name": "CLINIC_DATA",
+      "subnet": "10.30.20.0/23",
+      "gateway": "10.30.20.1",
+      "allocation": "DHCP",
+      "purpose": "Workstations, charting terminals & network printers"
+    },
+    {
+      "vlan_id": "30",
+      "name": "VOICE_SIP",
+      "subnet": "10.30.30.0/24",
+      "gateway": "10.30.30.1",
+      "allocation": "DHCP + LLDP",
+      "purpose": "VoIP phones & paging intercoms (DSCP EF)"
+    },
+    {
+      "vlan_id": "40",
+      "name": "SEC_CAM_IOT",
+      "subnet": "10.30.40.0/24",
+      "gateway": "10.30.40.1",
+      "allocation": "Static",
+      "purpose": "PoE+ security cameras & door access controllers"
+    }
+  ],
+  "poe_ports": [
+    {
+      "port": "Gi1/0/1",
+      "drop": "PP2-01",
+      "device": "AP-2E-WAITING (Wi-Fi 6E)",
+      "vlans": "10(U), 20(T)",
+      "poe_w": "22.5 W",
+      "speed": "2.5G / Full"
+    },
+    {
+      "port": "Gi1/0/2",
+      "drop": "PP2-02",
+      "device": "AP-2E-HALLWAY (Wi-Fi 6E)",
+      "vlans": "10(U), 20(T)",
+      "poe_w": "22.5 W",
+      "speed": "2.5G / Full"
+    },
+    {
+      "port": "Gi1/0/3",
+      "drop": "PP2-03",
+      "device": "CAM-2E-ENTRY (4K Dome)",
+      "vlans": "40(U)",
+      "poe_w": "14.2 W",
+      "speed": "1G / Full"
+    },
+    {
+      "port": "Gi1/0/4",
+      "drop": "PP2-04",
+      "device": "VOIP-DESK-201",
+      "vlans": "20(U), 30(V)",
+      "poe_w": "6.8 W",
+      "speed": "1G / Full"
+    },
+    {
+      "port": "Te1/1/1",
+      "drop": "FO-MDF-1",
+      "device": "MDF Core Uplink (10G-SR)",
+      "vlans": "Trunk 10,20,30,40",
+      "poe_w": "0.0 W",
+      "speed": "10G / Full"
+    }
+  ],
+  "cutover_steps": [
+    {
+      "done": true,
+      "step": "CUT-01",
+      "target_time": "01:00",
+      "action": "Snapshot legacy MAC/ARP tables, LLDP neighbors & pre-cutover rack photos",
+      "owner": "On-Site Tech",
+      "verify": "Baseline logs archived"
+    },
+    {
+      "done": true,
+      "step": "CUT-02",
+      "target_time": "01:20",
+      "action": "Confirm staged switch SHA-256 config hash and dual PSU UPS power",
+      "owner": "Remote NOC",
+      "verify": "Config hash matched"
+    },
+    {
+      "done": false,
+      "step": "CUT-03",
+      "target_time": "01:45",
+      "action": "Mount PoE+ switch in U16, seat 10G-SR SFP+ optic & bring up trunk",
+      "owner": "On-Site Tech",
+      "verify": "Te1/1/1 up, STP clean"
+    },
+    {
+      "done": false,
+      "step": "CUT-04",
+      "target_time": "02:15",
+      "action": "Repatch Cat6A drops PP2-01..PP2-24 with printed heat-shrink labels",
+      "owner": "On-Site Tech",
+      "verify": "PoE+ load < 65% budget"
+    },
+    {
+      "done": false,
+      "step": "CUT-05",
+      "target_time": "03:00",
+      "action": "Validate DHCP leases, VoIP test calls, Wi-Fi roaming & camera NVR streams",
+      "owner": "On-Site + NOC",
+      "verify": "100% endpoints verified"
+    },
+    {
+      "done": false,
+      "step": "CUT-06",
+      "target_time": "03:45",
+      "action": "Capture final rack dressing photos & collect client site lead sign-off",
+      "owner": "Lead Engineer",
+      "verify": "Runsheet signed"
+    }
+  ],
+  "rollback_trigger": "Trigger rollback immediately if 10G uplink fails to negotiate within 15 min, PoE+ thermal/power fault occurs, or >10% of endpoints remain offline at 03:30 MST.",
+  "rollback_steps": [
+    {
+      "done": false,
+      "step": "RB-01",
+      "action": "Announce rollback on NOC-Bridge #401 and log UTC timestamp with Incident Commander."
+    },
+    {
+      "done": false,
+      "step": "RB-02",
+      "action": "Return 10G fiber uplink (FO-MDF-1) to legacy switch in U18."
+    },
+    {
+      "done": false,
+      "step": "RB-03",
+      "action": "Move Cat6A patch cords PP2-01..PP2-24 back to legacy ports per baseline photo log."
+    },
+    {
+      "done": false,
+      "step": "RB-04",
+      "action": "Verify management ping, DHCP renewals, VoIP dial tone & camera feeds."
+    },
+    {
+      "done": false,
+      "step": "RB-05",
+      "action": "Power down new switch cleanly and file incident debrief before departing site."
+    }
+  ]
+}

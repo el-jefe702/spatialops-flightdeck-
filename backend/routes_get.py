@@ -20,6 +20,7 @@ import db
 import integrations
 import ollama_helpers
 import recursive_self_improve as rsi
+from whitelabel import routes as routes_branding
 from doc_helpers import (
     safe_slug, safe_slug_filename, matter_dir, list_matter_files, list_typst_templates,
     typst_escape, typst_str, _inline_md_to_typst, md_to_typst,
@@ -427,6 +428,9 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         self.end_headers()
         if send_body:
             self.wfile.write(raw)
+        return
+
+    if routes_branding.handle_get_branding(self, path, qs, send_body=send_body):
         return
 
     self._send_json(404, {"error": "not_found", "path": path}, send_body=send_body)
