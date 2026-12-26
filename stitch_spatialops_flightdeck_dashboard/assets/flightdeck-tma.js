@@ -34,14 +34,14 @@
 
   function resolveParentRoute(pathname, search) {
     var path = String(pathname || '/');
-    if (path === '/' || path === '/index.html') {
+    if (path === '/' || path === '/index.html' || path === '/tma' || path === '/tma.html') {
       return null;
     }
     var query = '';
     if (typeof search === 'string' && search.length > 1) {
       try {
         var params = new URLSearchParams(search);
-        var matter = params.get('matter');
+        var matter = params.get('matter') || params.get('matter_id');
         if (matter) {
           query = '?matter=' + encodeURIComponent(matter);
         }
@@ -51,6 +51,29 @@
       }
     }
     return HUB_ROUTE + query;
+  }
+
+  function applyThemeParams(tg, doc) {
+    var targetDoc = doc || (typeof document !== 'undefined' ? document : null);
+    if (!tg || !tg.themeParams || !targetDoc || !targetDoc.documentElement || !targetDoc.documentElement.style) {
+      return;
+    }
+    var tp = tg.themeParams;
+    var map = {
+      bg_color: '--tg-theme-bg-color',
+      secondary_bg_color: '--tg-theme-secondary-bg-color',
+      section_bg_color: '--tg-theme-section-bg-color',
+      text_color: '--tg-theme-text-color',
+      hint_color: '--tg-theme-hint-color',
+      link_color: '--tg-theme-link-color',
+      button_color: '--tg-theme-button-color',
+      button_text_color: '--tg-theme-button-text-color'
+    };
+    Object.keys(map).forEach(function (k) {
+      if (typeof tp[k] === 'string' && tp[k]) {
+        targetDoc.documentElement.style.setProperty(map[k], tp[k]);
+      }
+    });
   }
 
   function syncViewportHeight(tg, doc) {
@@ -159,6 +182,7 @@
     }
 
     var appliedHeight = syncViewportHeight(tg, doc);
+    applyThemeParams(tg, doc);
 
     try {
       if (typeof tg.onEvent === 'function') {

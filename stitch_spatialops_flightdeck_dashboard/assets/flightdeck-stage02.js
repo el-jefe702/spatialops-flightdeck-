@@ -426,9 +426,17 @@ function mountStage02DeliverableWorkbench() {
     }
 
     if (!fileObj.editable) {
-      editorEl.value = 'Binary asset (' + name + ', ' + fileObj.bytes + ' bytes). Use Download to inspect locally.';
+      editorEl.value = 'Binary asset (' + name + ', ' + fileObj.bytes + ' bytes). Use Preview for inline inspection or Download to inspect locally.';
       saveBtn.disabled = true;
       if (s02Tracker) s02Tracker.markClean({ keepDraft: true });
+      if (typeof window.openDeliverableLightbox === 'function' && (!options || options.openLightbox !== false)) {
+        window.openDeliverableLightbox({
+          matterId: mid,
+          files: latestFiles,
+          activeFileName: name,
+          triggerEl: options && options.triggerEl ? options.triggerEl : null
+        });
+      }
       return true;
     }
     saveBtn.disabled = true;
@@ -563,12 +571,26 @@ function mountStage02DeliverableWorkbench() {
             '<span class="fd-s02-file-meta font-mono text-[10px] text-on-surface-variant">' + kb + ' · ' + escapeHtml(f.scope) + '</span>' +
           '</div>' +
           '<div class="flex items-center gap-1 shrink-0">' +
+            '<button type="button" class="fd-preview-file px-xs py-0.5 rounded bg-surface-container text-primary border border-primary font-mono text-[10px] cursor-pointer">Preview</button>' +
             '<button type="button" class="fd-open-file px-xs py-0.5 rounded bg-primary-container text-on-primary-container border border-primary font-mono text-[10px] cursor-pointer">' + (f.editable ? 'Edit' : 'View') + '</button>' +
             '<a href="' + withTenantUrl('/api/stage02/file?matter_id=' + encodeURIComponent(mid) + '&name=' + encodeURIComponent(f.name) + '&download=1') + '" class="fd-s02-file-dl px-xs py-0.5 rounded bg-surface-container text-tertiary border border-outline-variant font-mono text-[10px] hover:border-primary">DL</a>' +
           '</div>';
-        row.querySelector('.fd-open-file').addEventListener('click', function () {
+        const previewBtn = row.querySelector('.fd-preview-file');
+        if (previewBtn) {
+          previewBtn.addEventListener('click', function (ev) {
+            if (typeof window.openDeliverableLightbox === 'function') {
+              window.openDeliverableLightbox({
+                matterId: mid,
+                files: latestFiles,
+                activeFileName: f.name,
+                triggerEl: ev && ev.currentTarget ? ev.currentTarget : null
+              });
+            }
+          });
+        }
+        row.querySelector('.fd-open-file').addEventListener('click', function (ev) {
           const currentFile = latestFiles.find(function (item) { return item.name === f.name; }) || f;
-          if (openFile(currentFile)) {
+          if (openFile(currentFile, { triggerEl: ev && ev.currentTarget ? ev.currentTarget : null })) {
             renderFileList(latestFiles);
           }
         });

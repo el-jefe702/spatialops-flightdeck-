@@ -420,6 +420,9 @@ def resolve_request_tenant_id(
         if not isinstance(raw_body_tid, str) or raw_body_tid.strip() != "":
             candidates.append(raw_body_tid)  # type: ignore[arg-type]
 
+    if not candidates and principal.auth_method == "telegram_init_data" and principal.tenant_id:
+        candidates.append(principal.tenant_id)
+
     if not candidates:
         raise ValueError("missing_tenant_id")
 

@@ -41,6 +41,38 @@
     return document.getElementById(id);
   }
 
+  function brandingFetch(url, options) {
+    if (typeof window.authFetch === 'function') {
+      return window.authFetch(url, options);
+    }
+    const opts = Object.assign({}, options || {});
+    const headers = Object.assign({}, opts.headers || {});
+    const tg = window.Telegram && window.Telegram.WebApp;
+    if (tg && typeof tg.initData === 'string' && tg.initData.length > 0) {
+      headers['X-Telegram-Init-Data'] = tg.initData;
+    }
+    opts.headers = headers;
+    return fetch(url, opts);
+  }
+
+  function getActiveMatterParam() {
+    try {
+      const params = new URLSearchParams(window.location.search || '');
+      return (params.get('matter_id') || params.get('matter') || '').trim();
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function syncMatterNavLinks() {
+    const mid = getActiveMatterParam();
+    if (!mid) return;
+    const ret = $('btn-return-launchpad');
+    if (ret) ret.href = '/?matter_id=' + encodeURIComponent(mid);
+    const tma = $('btn-open-tma');
+    if (tma) tma.href = '/tma.html?matter=' + encodeURIComponent(mid);
+  }
+
   function showStatus(msg, isError) {
     const banner = $('brand-status-banner');
     if (!banner) return;
@@ -310,7 +342,7 @@
     }
     hideStatus();
 
-    fetch('/api/tenants/preview', {
+    brandingFetch('/api/tenants/preview', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
@@ -343,7 +375,7 @@
       showStatus('Tenant slug is required before saving.', true);
       return Promise.resolve(null);
     }
-    return fetch('/api/tenants/' + encodeURIComponent(payload.slug) + '/brand', {
+    return brandingFetch('/api/tenants/' + encodeURIComponent(payload.slug) + '/brand', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
@@ -380,7 +412,7 @@
     const reader = new FileReader();
     reader.onload = function () {
       const dataUrl = String(reader.result || '');
-      fetch('/api/tenants/' + encodeURIComponent(state.slug) + '/assets', {
+      brandingFetch('/api/tenants/' + encodeURIComponent(state.slug) + '/assets', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -419,7 +451,7 @@
   function exportBrandKit() {
     readFormIntoState();
     if (state.slug) {
-      fetch('/api/tenants/' + encodeURIComponent(state.slug) + '/brand/export')
+      brandingFetch('/api/tenants/' + encodeURIComponent(state.slug) + '/brand/export')
         .then(function (r) {
           if (!r.ok) throw new Error('not_saved');
           return r.blob();
@@ -452,7 +484,7 @@
   function loadSavedTenantsList(selectedSlug) {
     const sel = $('saved-tenants-select');
     if (!sel) return;
-    fetch('/api/tenants')
+    brandingFetch('/api/tenants')
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (data) {
         if (!data || !Array.isArray(data.tenants)) return;
@@ -475,7 +507,7 @@
 
   function loadTenantBySlug(slug) {
     if (!slug) return;
-    fetch('/api/tenants/' + encodeURIComponent(slug) + '/brand')
+    brandingFetch('/api/tenants/' + encodeURIComponent(slug) + '/brand')
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (kit) {
         if (!kit) return;
@@ -555,7 +587,9 @@
         const targetSlug = (kit && kit.slug) || state.slug;
         if (targetSlug) {
           FB.setActiveTenantSlug(targetSlug);
-          window.location.href = '/?tenant=' + encodeURIComponent(targetSlug);
+          const mid = getActiveMatterParam();
+          const matterSuffix = mid ? ('&matter_id=' + encodeURIComponent(mid)) : '';
+          window.location.href = '/?tenant=' + encodeURIComponent(targetSlug) + matterSuffix;
         }
       });
     });
@@ -570,8 +604,9 @@
     wireTabs();
     wireInputs();
     renderStyleChips();
+    syncMatterNavLinks();
 
-    fetch('/api/branding/presets')
+    brandingFetch('/api/branding/presets')
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (data) {
         if (data) {
