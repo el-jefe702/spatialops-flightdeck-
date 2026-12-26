@@ -15,7 +15,7 @@ import threading
 import time
 from http.server import ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 import pytest
 
@@ -34,7 +34,7 @@ import db  # noqa: E402
 from backend import app as flightdeck_app  # noqa: E402
 
 
-def _make_rs256_test_helpers() -> Tuple[Any, Any]:
+def _make_rs256_test_helpers() -> tuple[Any, Any]:
     def _next_prime(start: int) -> int:
         n = start | 1
         while True:
@@ -68,7 +68,7 @@ def _make_rs256_test_helpers() -> Tuple[Any, Any]:
     def _b64url(raw: bytes) -> str:
         return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
 
-    def _make_jwk(kid: str = "rbac-kid-1", use: str = "sig") -> Dict[str, Any]:
+    def _make_jwk(kid: str = "rbac-kid-1", use: str = "sig") -> dict[str, Any]:
         return {
             "kty": "RSA",
             "kid": kid,
@@ -78,7 +78,7 @@ def _make_rs256_test_helpers() -> Tuple[Any, Any]:
             "e": _b64url(e.to_bytes((e.bit_length() + 7) // 8, "big")),
         }
 
-    def _sign_jwt(header: Dict[str, Any], payload: Dict[str, Any]) -> str:
+    def _sign_jwt(header: dict[str, Any], payload: dict[str, Any]) -> str:
         h_b64 = _b64url(json.dumps(header, separators=(",", ":")).encode("utf-8"))
         p_b64 = _b64url(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
         signing_input = f"{h_b64}.{p_b64}".encode("ascii")
@@ -101,7 +101,7 @@ def _init_temp_db(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     return data_dir
 
 
-def _start_test_server() -> Tuple[ThreadingHTTPServer, int]:
+def _start_test_server() -> tuple[ThreadingHTTPServer, int]:
     server = ThreadingHTTPServer(("127.0.0.1", 0), flightdeck_app.FlightDeckAPIHandler)
     port = int(server.server_address[1])
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -113,9 +113,9 @@ def _http_req(
     port: int,
     method: str,
     path: str,
-    body: Optional[Dict[str, Any]] = None,
-    headers: Optional[Dict[str, str]] = None,
-) -> Tuple[int, Any]:
+    body: dict[str, Any] | None = None,
+    headers: dict[str, str] | None = None,
+) -> tuple[int, Any]:
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
     hdrs = dict(headers or {})
     raw_body = None
@@ -477,7 +477,7 @@ def test_http_rbac_admin_routes_and_tenant_isolation(
         assert viewer_err["error"] == "FORBIDDEN_READ_ONLY"
 
         # /api/n8n/dispatch routes external tenant callers through FlightDeck auth and blocks cross-avenue
-        dispatched_calls: List[Tuple[Dict[str, Any], str]] = []
+        dispatched_calls: list[tuple[dict[str, Any], str]] = []
         monkeypatch.setattr(
             flightdeck_app.integrations,
             "_post_n8n_webhook",

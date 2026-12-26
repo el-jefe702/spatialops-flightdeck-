@@ -21,7 +21,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 PROJECT_DIR = os.environ.get("FLIGHTDECK_ROOT", os.path.dirname(SCRIPT_DIR))
@@ -47,11 +47,11 @@ AuthResult = db.AuthResult
 
 STATE_LOCK = db.STATE_LOCK
 _JWKS_LOCK = threading.Lock()
-_JWKS_CACHE: Dict[str, Any] = {"url": "", "expires_at": 0.0, "keys": []}
+_JWKS_CACHE: dict[str, Any] = {"url": "", "expires_at": 0.0, "keys": []}
 _SHA256_DIGEST_INFO = bytes.fromhex("3031300d060960864801650304020105000420")
 MAX_JSON_BODY_BYTES = 20_971_520
 
-_BILLABLE_STAGE_ROUTES: Dict[str, Tuple[str, str, str]] = {
+_BILLABLE_STAGE_ROUTES: dict[str, tuple[str, str, str]] = {
     "/api/matters": ("matter_create", "00", "matter_created"),
     "/api/stage01/voice": ("mutation", "01", "stage01_voice"),
     "/api/stage01/discover": ("mutation", "01", "stage01_discover"),
@@ -75,7 +75,7 @@ DEFAULT_STALE_SYNC_GRACE_HOURS = 72.0
 DEFAULT_HMAC_MAX_SKEW_SECONDS = 300.0
 
 
-def _parse_iso_utc(raw: str) -> Optional[dt.datetime]:
+def _parse_iso_utc(raw: str) -> dt.datetime | None:
     text = str(raw or "").strip()
     if not text:
         return None
@@ -86,14 +86,14 @@ def _parse_iso_utc(raw: str) -> Optional[dt.datetime]:
     except ValueError:
         return None
     if parsed.tzinfo is None:
-        return parsed.replace(tzinfo=dt.timezone.utc)
-    return parsed.astimezone(dt.timezone.utc)
+        return parsed.replace(tzinfo=dt.UTC)
+    return parsed.astimezone(dt.UTC)
 
 
-def _now_utc(now: Optional[float] = None) -> dt.datetime:
+def _now_utc(now: float | None = None) -> dt.datetime:
     if now is None:
-        return dt.datetime.now(dt.timezone.utc)
-    return dt.datetime.fromtimestamp(float(now), tz=dt.timezone.utc)
+        return dt.datetime.now(dt.UTC)
+    return dt.datetime.fromtimestamp(float(now), tz=dt.UTC)
 
 
 def is_billing_exempt_entity(entity: Any) -> bool:
@@ -124,7 +124,7 @@ def stale_sync_grace_hours() -> float:
         return DEFAULT_STALE_SYNC_GRACE_HOURS
 
 
-def build_billing_hmac_header(secret: str, raw_body: bytes, timestamp: Optional[int] = None) -> str:
+def build_billing_hmac_header(secret: str, raw_body: bytes, timestamp: int | None = None) -> str:
     """Compute X-Billing-Signature header value `t=<ts>,v1=<hex>`."""
     ts = int(time.time()) if timestamp is None else int(timestamp)
     signing_input = f"{ts}.".encode("utf-8") + raw_body
@@ -135,8 +135,8 @@ def build_billing_hmac_header(secret: str, raw_body: bytes, timestamp: Optional[
 def verify_billing_hmac_signature(
     headers: Any,
     raw_body: bytes,
-    now: Optional[float] = None,
-) -> Tuple[bool, int, Dict[str, Any]]:
+    now: float | None = None,
+) -> tuple[bool, int, dict[str, Any]]:
     """Verify dedicated HMAC-SHA256 signature for POST /api/internal/billing/sync."""
     secret = os.environ.get("FLIGHTDECK_BILLING_HMAC_SECRET", "").strip()
     if not secret:
@@ -232,9 +232,9 @@ def verify_billing_hmac_signature(
 def handle_internal_billing_sync(
     headers: Any,
     raw_body: bytes,
-    payload: Dict[str, Any],
-    now: Optional[float] = None,
-) -> Tuple[int, Dict[str, Any]]:
+    payload: dict[str, Any],
+    now: float | None = None,
+) -> tuple[int, dict[str, Any]]:
     """Validate HMAC signature and atomically apply an idempotent billing sync event."""
     ok, code, err = verify_billing_hmac_signature(headers, raw_body, now=now)
     if not ok:
@@ -268,7 +268,7 @@ def handle_internal_billing_sync(
         )
 
     plan_data = payload.get("plan") if isinstance(payload.get("plan"), dict) else None
-    sub_data: Dict[str, Any] = {
+    sub_data: dict[str, Any] = {
         "entity": str(sub_in.get("entity") or payload.get("entity") or "FieldIT").strip(),
         "plan_code": str(sub_in.get("plan_code") or payload.get("plan_code") or "starter").strip().lower(),
         "status": status,
@@ -326,8 +326,8 @@ def evaluate_billing_entitlement(
     entity: Any,
     tenant_id: str = DEFAULT_BILLING_TENANT_ID,
     action: str = "mutation",
-    now: Optional[float] = None,
-) -> Dict[str, Any]:
+    now: float | None = None,
+) -> dict[str, Any]:
     """Evaluate local SQLite subscription status, grace windows, and usage quotas."""
     ent_str = str(entity or "SpatialOps").strip() or "SpatialOps"
     if is_billing_exempt_entity(ent_str):
@@ -472,8 +472,8 @@ def evaluate_billing_entitlement(
 def get_billing_status(
     tenant_id: str = DEFAULT_BILLING_TENANT_ID,
     entity: str = "FieldIT",
-    now: Optional[float] = None,
-) -> Dict[str, Any]:
+    now: float | None = None,
+) -> dict[str, Any]:
     """Build local SQLite billing status payload for GET /api/billing/status."""
     tid = str(tenant_id or DEFAULT_BILLING_TENANT_ID).strip() or DEFAULT_BILLING_TENANT_ID
     ent = str(entity or "FieldIT").strip() or "FieldIT"
@@ -530,8 +530,8 @@ def get_billing_status(
 
 def request_n8n_billing_session(
     action: str,
-    payload: Dict[str, Any],
-) -> Tuple[int, Dict[str, Any]]:
+    payload: dict[str, Any],
+) -> tuple[int, dict[str, Any]]:
     """Forward user-initiated Checkout or Customer Portal requests to n8n WF_Billing_Checkout_Portal."""
     act = str(action or "").strip().lower()
     if act not in ("checkout", "portal"):
@@ -587,7 +587,7 @@ def request_n8n_billing_session(
         "return_url": str(payload.get("return_url") or "").strip(),
     }
     raw_bytes = json.dumps(req_body, separators=(",", ":"), sort_keys=True).encode("utf-8")
-    headers: Dict[str, str] = {
+    headers: dict[str, str] = {
         "Content-Type": "application/json",
         "Accept": "application/json",
         "User-Agent": "SpatialOpsFlightDeck/1.2",
@@ -670,7 +670,7 @@ def _normalize_cf_team_domain(raw: str) -> str:
     return dom.rstrip("/")
 
 
-def _fetch_cf_jwks(jwks_url: str, force_refresh: bool = False) -> List[Dict[str, Any]]:
+def _fetch_cf_jwks(jwks_url: str, force_refresh: bool = False) -> list[dict[str, Any]]:
     now = time.time()
     ttl = float(os.environ.get("CF_ACCESS_JWKS_TTL", "300"))
     with _JWKS_LOCK:
@@ -700,7 +700,7 @@ def _fetch_cf_jwks(jwks_url: str, force_refresh: bool = False) -> List[Dict[str,
     return list(keys)
 
 
-def _verify_rs256_jwk(signing_input: bytes, signature: bytes, jwk: Dict[str, Any]) -> bool:
+def _verify_rs256_jwk(signing_input: bytes, signature: bytes, jwk: dict[str, Any]) -> bool:
     """Verify an RS256 (RSASSA-PKCS1-v1_5 + SHA-256) signature using a JWK in pure stdlib."""
     if jwk.get("kty") != "RSA" or not jwk.get("n") or not jwk.get("e"):
         return False
@@ -739,8 +739,8 @@ def _verify_rs256_jwk(signing_input: bytes, signature: bytes, jwk: Dict[str, Any
 
 
 def verify_cf_access_jwt(
-    token: str, now: Optional[float] = None
-) -> Tuple[bool, str, Optional[Dict[str, Any]]]:
+    token: str, now: float | None = None
+) -> tuple[bool, str, dict[str, Any] | None]:
     """Cryptographically verify a Cloudflare Access JWT (RS256, exp/nbf, aud, iss).
 
     Requires CF_ACCESS_AUD and either CF_ACCESS_TEAM_DOMAIN or CF_ACCESS_JWKS_URL.
@@ -830,7 +830,7 @@ def verify_cf_access_jwt(
     return False, "Cloudflare Access JWT signature verification failed.", None
 
 
-def _resolve_cf_jwt_principal(claims: Dict[str, Any]) -> Tuple[Optional[AuthPrincipal], str]:
+def _resolve_cf_jwt_principal(claims: dict[str, Any]) -> tuple[AuthPrincipal | None, str]:
     """Map verified Cloudflare Access JWT claims to a structured AuthPrincipal."""
     sub = str(claims.get("sub") or "").strip()
     email = str(claims.get("email") or "").strip().lower()
@@ -838,7 +838,7 @@ def _resolve_cf_jwt_principal(claims: Dict[str, Any]) -> Tuple[Optional[AuthPrin
 
     # 1. Server-side explicit identity map (CF_ACCESS_IDENTITY_MAP JSON)
     raw_map = os.environ.get("CF_ACCESS_IDENTITY_MAP", "").strip()
-    identity_map: Dict[str, Any] = {}
+    identity_map: dict[str, Any] = {}
     if raw_map:
         try:
             parsed_map = json.loads(raw_map)
@@ -947,7 +947,7 @@ def _resolve_cf_jwt_principal(claims: Dict[str, Any]) -> Tuple[Optional[AuthPrin
     )
 
 
-def _extract_jwt_tenant_id(token: str) -> Optional[str]:
+def _extract_jwt_tenant_id(token: str) -> str | None:
     """Read optional tenant_id claim from an already-verified Cloudflare Access JWT."""
     parts = str(token or "").strip().split(".")
     if len(parts) != 3:
@@ -973,8 +973,8 @@ def _extract_jwt_tenant_id(token: str) -> Optional[str]:
 
 def resolve_request_tenant_id(
     headers: Any,
-    principal: Optional[AuthPrincipal] = None,
-) -> Tuple[bool, str, Dict[str, str]]:
+    principal: AuthPrincipal | None = None,
+) -> tuple[bool, str, dict[str, str]]:
     """Resolve and validate the caller's tenant_id from authenticated request context."""
     if principal is not None and not principal.is_admin():
         raw_tenant = str(principal.tenant_id or "").strip()
@@ -1017,7 +1017,7 @@ def _parse_telegram_allowed_user_ids(raw: str) -> set[int]:
     return allowed
 
 
-def verify_telegram_init_data(init_data: str, now: Optional[float] = None) -> Tuple[bool, int, str, str]:
+def verify_telegram_init_data(init_data: str, now: float | None = None) -> tuple[bool, int, str, str]:
     """Verify Telegram Mini App initData HMAC-SHA256 signature, replay window, and user allowlist.
 
     Uses only Python standard library modules (hmac, hashlib, urllib.parse, json).
@@ -1078,7 +1078,7 @@ def verify_telegram_init_data(init_data: str, now: Optional[float] = None) -> Tu
             "Malformed Telegram Mini App initData. Reopen FlightDeck from Telegram.",
         )
 
-    fields: Dict[str, str] = {}
+    fields: dict[str, str] = {}
     for k, v in pairs:
         if k in fields:
             return (
@@ -1371,7 +1371,7 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
     def do_HEAD(self) -> None:
         self._handle_get(send_body=False)
 
-    def _read_raw_body(self) -> Optional[bytes]:
+    def _read_raw_body(self) -> bytes | None:
         raw_len = (self.headers.get("Content-Length") or "").strip()
         if not raw_len:
             return b""
@@ -1412,7 +1412,7 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
             return None
         return self.rfile.read(length)
 
-    def _parse_json_object(self, raw: bytes) -> Optional[Dict[str, Any]]:
+    def _parse_json_object(self, raw: bytes) -> dict[str, Any] | None:
         if not raw:
             return {}
         try:
@@ -1435,13 +1435,13 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
             return None
         return data
 
-    def _read_json_body(self) -> Optional[Dict[str, Any]]:
+    def _read_json_body(self) -> dict[str, Any] | None:
         raw = self._read_raw_body()
         if raw is None:
             return None
         return self._parse_json_object(raw)
 
-    def _resolve_billable_route(self, path: str) -> Optional[Tuple[str, str, str]]:
+    def _resolve_billable_route(self, path: str) -> tuple[str, str, str] | None:
         if path in _BILLABLE_STAGE_ROUTES:
             return _BILLABLE_STAGE_ROUTES[path]
         if path.startswith("/api/matters/") and path.endswith("/reinject"):
@@ -1450,7 +1450,7 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
                 return ("mutation", "05", "stage05_reinject")
         return None
 
-    def _resolve_entity_and_matter(self, path: str, body: Dict[str, Any]) -> Tuple[str, str]:
+    def _resolve_entity_and_matter(self, path: str, body: dict[str, Any]) -> tuple[str, str]:
         req_entity = body.get("entity")
         req_mid = str(body.get("matter_id") or "").strip()
         if not req_mid and path.startswith("/api/matters/") and path.endswith("/reinject"):
@@ -1617,7 +1617,7 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
             ctype = _get_header(self.headers, "Content-Type").lower()
             text = raw.decode("utf-8-sig", errors="replace")
             if "text/csv" in ctype or "text/plain" in ctype:
-                body: Dict[str, Any] = {"format": "csv", "csv": text}
+                body: dict[str, Any] = {"format": "csv", "csv": text}
             else:
                 try:
                     parsed_body = json.loads(text) if text.strip() else {}
@@ -1762,7 +1762,7 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
             if path == "/api/diagnostics/replay-pending":
                 from doc_helpers import validate_matter_id
                 raw_mid = body.get("matter_id") if isinstance(body, dict) else None
-                valid_mid: Optional[str] = None
+                valid_mid: str | None = None
                 if raw_mid is not None and str(raw_mid).strip() != "":
                     try:
                         valid_mid = validate_matter_id(raw_mid)
@@ -1802,7 +1802,7 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
             # Local entitlement & quota check for billable Stage 00-05 mutations
             # (zero runtime HTTP calls to n8n or Stripe; internal avenues always exempt).
             billable = self._resolve_billable_route(path)
-            usage_ctx: Optional[Tuple[str, str, str, str]] = None
+            usage_ctx: tuple[str, str, str, str] | None = None
             if billable is not None:
                 action_kind, stage_code, usage_event_type = billable
                 entity_val, resolved_mid = self._resolve_entity_and_matter(path, body)
@@ -1879,7 +1879,7 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
             self._send_json(404, {"error": "not_found", "path": path})
 
 
-def handle_reinject(matter_id: str, payload: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+def handle_reinject(matter_id: str, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
     """Upsert a Stage 01 inference payload into a matter and advance it to the next stage."""
     import re
     from doc_helpers import validate_matter_id, validate_revision
@@ -1910,7 +1910,7 @@ def handle_reinject(matter_id: str, payload: Dict[str, Any]) -> Tuple[int, Dict[
     summary = str(sanitized_payload.get("inference_summary") or "")
     if specs:
         summary = summary + "\n\nLocked specs:\n" + "\n".join(f"- {s}" for s in specs)
-    update: Dict[str, Any] = {
+    update: dict[str, Any] = {
         "matter_id": mid,
         "entity": str(sanitized_payload.get("entity") or "SpatialOps"),
         "nickname": str(sanitized_payload.get("nickname") or ""),
@@ -1945,13 +1945,13 @@ def handle_reinject(matter_id: str, payload: Dict[str, Any]) -> Tuple[int, Dict[
     return 200, {"ok": True, "matter_id": mid, "selectedStage": next_code, "state": state}
 
 
-def handle_ollama_tags(force_refresh: bool = False) -> Tuple[int, Dict[str, Any]]:
+def handle_ollama_tags(force_refresh: bool = False) -> tuple[int, dict[str, Any]]:
     """Proxy GET /api/ollama/tags through the shared 15s circuit breaker."""
     res = ollama_helpers.get_ollama_tags(force_refresh=force_refresh)
     return (200 if res.get("ok") else 503), res
 
 
-def handle_ollama_embeddings(payload: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+def handle_ollama_embeddings(payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
     """Proxy POST /api/ollama/embeddings through integrations.embed_768 (zero-egress, 15s breaker)."""
     raw_text = payload.get("prompt")
     if raw_text is None:
@@ -1992,10 +1992,10 @@ def handle_ollama_embeddings(payload: Dict[str, Any]) -> Tuple[int, Dict[str, An
     }
 
 
-def handle_ollama_chat(payload: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+def handle_ollama_chat(payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
     """Proxy POST /api/ollama/chat through ollama_helpers.ollama_chat (zero-egress, 15s breaker)."""
     raw_messages = payload.get("messages")
-    messages: List[Dict[str, Any]] = []
+    messages: list[dict[str, Any]] = []
     if isinstance(raw_messages, list) and raw_messages:
         for item in raw_messages:
             if isinstance(item, dict) and item.get("role") and item.get("content") is not None:
@@ -2044,7 +2044,7 @@ def handle_ollama_chat(payload: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
     return (200 if res.get("ok") else 503), res
 
 
-def handle_n8n_dispatch(headers: Any, payload: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+def handle_n8n_dispatch(headers: Any, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
     """Authenticated API-mediated n8n ingress for multi-tenant SaaS workloads.
 
     Validates tenant_id, rejects direct static n8n webhook credential ID passthrough
@@ -2097,7 +2097,7 @@ def handle_n8n_dispatch(headers: Any, payload: Dict[str, Any]) -> Tuple[int, Dic
         }
 
     nested_payload = body.get("payload")
-    dispatch_payload: Dict[str, Any] = dict(nested_payload) if isinstance(nested_payload, dict) else {
+    dispatch_payload: dict[str, Any] = dict(nested_payload) if isinstance(nested_payload, dict) else {
         k: v for k, v in body.items() if k not in {"workflow", "workflow_slug", "credential_id", "webhook_credential"}
     }
     entity = str(body.get("entity") or dispatch_payload.get("entity") or "").strip()

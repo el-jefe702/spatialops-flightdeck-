@@ -5,14 +5,14 @@ from __future__ import annotations
 import json
 import os
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 _PROJECT_ROOT = os.environ.get("FLIGHTDECK_ROOT", os.path.dirname(_SCRIPT_DIR))
 TEMPLATES_DIR = os.path.join(_PROJECT_ROOT, "cad", "templates")
 REGISTRY_PATH = os.path.join(TEMPLATES_DIR, "registry.json")
 
-ARCHETYPES: Dict[str, tuple[str, ...]] = {
+ARCHETYPES: dict[str, tuple[str, ...]] = {
     "angled_console": ("console", "soac", "trapezoid", "wedge", "sloped", "kiosk", "desk"),
     "l_bracket": ("bracket", "l-bracket", "mount", "flange", "clamp", "wall mount"),
     "bas_relief_frame": ("relief", "bas-relief", "frame", "bezel", "shadowbox", "border"),
@@ -22,12 +22,12 @@ ARCHETYPES: Dict[str, tuple[str, ...]] = {
 }
 
 
-def load_registry() -> Dict[str, Any]:
+def load_registry() -> dict[str, Any]:
     with open(REGISTRY_PATH, "r", encoding="utf-8") as fh:
         return json.load(fh)
 
 
-def load_schema(archetype_id: str) -> Dict[str, Any]:
+def load_schema(archetype_id: str) -> dict[str, Any]:
     reg = load_registry()["archetypes"]
     if archetype_id not in reg:
         raise ValueError(f"Unknown cad_archetype '{archetype_id}'")
@@ -36,13 +36,13 @@ def load_schema(archetype_id: str) -> Dict[str, Any]:
         return json.load(fh)
 
 
-def list_archetypes_for_entity(entity: str) -> List[str]:
+def list_archetypes_for_entity(entity: str) -> list[str]:
     ent = str(entity or "").strip().lower()
     reg = load_registry()["archetypes"]
     return [aid for aid, meta in reg.items() if ent in meta.get("entity_tags", [])]
 
 
-def select_template(brief: str, entity: Optional[str] = None) -> Optional[str]:
+def select_template(brief: str, entity: str | None = None) -> str | None:
     """Pick the closest entity-allowed parametric .scad archetype from project brief text.
     Returns None if no keyword matches (no silent fallback to enclosure_box).
     """
@@ -56,7 +56,7 @@ def select_template(brief: str, entity: Optional[str] = None) -> Optional[str]:
     return None
 
 
-def parse_scad_archetype(scad_text: str, max_chars: int = 16384) -> Optional[str]:
+def parse_scad_archetype(scad_text: str, max_chars: int = 16384) -> str | None:
     """Extract normalized archetype ID from a `// Archetype: <id>` header line."""
     header_region = str(scad_text or "")[:max_chars]
     match = re.search(
@@ -72,8 +72,8 @@ def parse_scad_archetype(scad_text: str, max_chars: int = 16384) -> Optional[str
 def validate_and_resolve(
     archetype_id: str,
     entity: str,
-    params: Dict[str, Any] | None = None,
-) -> Dict[str, Any]:
+    params: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Strict 3-step router gate:
     1) Require explicit archetype_id (no silent fallback to enclosure_box).
     2) Match entity_tags against active brand avenue.
@@ -94,7 +94,7 @@ def validate_and_resolve(
         )
 
     bounds = schema.get("bounds", {})
-    clean_params: Dict[str, float] = {}
+    clean_params: dict[str, float] = {}
     for k, v in (params or {}).items():
         if k not in bounds:
             raise ValueError(f"Unknown parameter '{k}' for archetype '{aid}'")
@@ -118,7 +118,7 @@ def validate_and_resolve(
 def render_sandboxed_scad(
     archetype_id: str,
     entity: str,
-    params: Dict[str, Any] | None,
+    params: dict[str, Any] | None,
     job_dir: str,
     header_comment: str = "",
 ) -> str:
@@ -128,7 +128,7 @@ def render_sandboxed_scad(
         raise ValueError("Cannot render OpenSCAD for cad_archetype='none'")
     with open(resolved["template_path"], "r", encoding="utf-8") as fh:
         src = fh.read()
-    lines: List[str] = []
+    lines: list[str] = []
     if header_comment:
         lines.append(f"// {header_comment}")
     for k, v in resolved["params"].items():
@@ -140,9 +140,9 @@ def render_sandboxed_scad(
     return out_path
 
 
-def openscad_d_flags(params: Dict[str, float] | None = None) -> List[str]:
+def openscad_d_flags(params: dict[str, float] | None = None) -> list[str]:
     """Build safe OpenSCAD `-D key=val` flags for headless validation/rendering."""
-    flags: List[str] = []
+    flags: list[str] = []
     for k, v in (params or {}).items():
         if k.startswith(("dim_", "tol_", "hole_", "mount_")) and isinstance(v, (int, float)):
             flags.extend(["-D", f"{k}={v}"])

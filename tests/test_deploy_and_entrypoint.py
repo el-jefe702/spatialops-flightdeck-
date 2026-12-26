@@ -11,7 +11,6 @@ import subprocess
 import threading
 import time
 from pathlib import Path
-from typing import List
 
 import pytest
 
@@ -58,7 +57,7 @@ def _init_bare_repo_with_commits(tmp_path: Path, smoke_script_v1: str, smoke_scr
 class _HealthServer:
     def __init__(self, fail_first_n: int = 0) -> None:
         self.fail_first_n = fail_first_n
-        self.requests: List[str] = []
+        self.requests: list[str] = []
         outer = self
 
         class Handler(http.server.BaseHTTPRequestHandler):

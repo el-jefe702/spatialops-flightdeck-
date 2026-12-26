@@ -3,9 +3,8 @@ from __future__ import annotations
 
 import ast
 import sys
-from typing import List, Set
 
-_LOG_OR_REPORT_FUNC_NAMES: Set[str] = {
+_LOG_OR_REPORT_FUNC_NAMES: set[str] = {
     "print",
     "record",
     "emit_flare",
@@ -14,7 +13,7 @@ _LOG_OR_REPORT_FUNC_NAMES: Set[str] = {
     "_trip_breaker",
 }
 
-_LOG_OR_REPORT_ATTR_NAMES: Set[str] = {
+_LOG_OR_REPORT_ATTR_NAMES: set[str] = {
     "debug",
     "info",
     "warning",
@@ -66,10 +65,10 @@ class SilentSwallowVisitor(ast.NodeVisitor):
     """AST visitor flagging broad except handlers that neither re-raise nor log/surface errors."""
 
     def __init__(self) -> None:
-        self.swallow_lines: List[int] = []
-        self._active_exc_names: List[str] = []
+        self.swallow_lines: list[int] = []
+        self._active_exc_names: list[str] = []
 
-    def _handler_surfaces_error(self, node: ast.ExceptHandler, active_names: Set[str]) -> bool:
+    def _handler_surfaces_error(self, node: ast.ExceptHandler, active_names: set[str]) -> bool:
         for sub in ast.walk(node):
             if sub is node:
                 continue

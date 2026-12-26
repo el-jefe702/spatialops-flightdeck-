@@ -8,7 +8,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any
 
 import pytest
 
@@ -38,9 +38,9 @@ _SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 class FakeHandler:
     def __init__(self) -> None:
         self.status_code: int | None = None
-        self.payload: Dict[str, Any] = {}
+        self.payload: dict[str, Any] = {}
 
-    def _send_json(self, code: int, payload: Dict[str, Any]) -> None:
+    def _send_json(self, code: int, payload: dict[str, Any]) -> None:
         self.status_code = code
         self.payload = payload
 
@@ -51,7 +51,7 @@ def _seed_matter(
     entity: str,
     rev: str = "v1.1",
     isolated: bool = True,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     created = db.create_matter(
         mid,
         entity=entity,
@@ -103,9 +103,9 @@ def test_stage02c_preserves_created_at_excludes_sidecar_from_manifest_and_writes
     current_ts = {"value": "2026-12-25T10:00:00Z"}
     monkeypatch.setattr(db, "utc_now", lambda: current_ts["value"])
 
-    recorded_cmds: List[List[str]] = []
+    recorded_cmds: list[list[str]] = []
 
-    def fake_run(cmd: List[str], *a: Any, **kw: Any) -> subprocess.CompletedProcess[str]:
+    def fake_run(cmd: list[str], *a: Any, **kw: Any) -> subprocess.CompletedProcess[str]:
         if len(cmd) >= 2 and cmd[1] == "--version":
             return subprocess.CompletedProcess(cmd, 0, stdout="typst 0.15.1\n", stderr="")
         recorded_cmds.append(list(cmd))
@@ -183,9 +183,9 @@ def test_stage03m2_preserves_created_at_writes_sidecar_and_excludes_meta_from_gm
     current_ts = {"value": "2026-12-25T11:00:00Z"}
     monkeypatch.setattr(db, "utc_now", lambda: current_ts["value"])
 
-    recorded_cmds: List[List[str]] = []
+    recorded_cmds: list[list[str]] = []
 
-    def fake_run(cmd: List[str], *a: Any, **kw: Any) -> subprocess.CompletedProcess[str]:
+    def fake_run(cmd: list[str], *a: Any, **kw: Any) -> subprocess.CompletedProcess[str]:
         if len(cmd) >= 2 and cmd[1] == "--version":
             return subprocess.CompletedProcess(cmd, 0, stdout="typst 0.15.1\n", stderr="")
         recorded_cmds.append(list(cmd))
@@ -198,9 +198,9 @@ def test_stage03m2_preserves_created_at_writes_sidecar_and_excludes_meta_from_gm
 
     monkeypatch.setattr(subprocess, "run", fake_run)
 
-    gmail_attachments: List[str] = []
+    gmail_attachments: list[str] = []
 
-    def fake_create_gmail_draft(draft_payload: Dict[str, Any], pdf_path: str) -> Dict[str, Any]:
+    def fake_create_gmail_draft(draft_payload: dict[str, Any], pdf_path: str) -> dict[str, Any]:
         gmail_attachments.append(pdf_path)
         return {"mode": "local_staged"}
 
@@ -284,12 +284,12 @@ def test_stage02c_live_typst_deterministic_across_all_avenues(
     db.init_db()
 
     rev = "v1.1"
-    expected_ts: Dict[str, tuple[str, int]] = {}
+    expected_ts: dict[str, tuple[str, int]] = {}
     for entity, mid in ALL_AVENUES:
         created = _seed_matter(tmp_path, mid, entity, rev=rev)
         expected_ts[mid] = branding.resolve_build_timestamp(created["created_at"])
 
-    first_pass: Dict[str, Dict[str, Any]] = {}
+    first_pass: dict[str, dict[str, Any]] = {}
     for entity, mid in ALL_AVENUES:
         h = FakeHandler()
         routes_stage02c_04.handle_post_stage02c_04(h, "/api/stage02c/compile", {"matter_id": mid})
@@ -345,12 +345,12 @@ def test_stage03m2_live_typst_deterministic_across_all_avenues(
     monkeypatch.setattr(integrations, "create_gmail_draft", lambda draft, pdf: {"mode": "local_staged"})
 
     rev = "v1.1"
-    expected_ts: Dict[str, tuple[str, int]] = {}
+    expected_ts: dict[str, tuple[str, int]] = {}
     for entity, mid in ALL_AVENUES:
         created = _seed_matter(tmp_path, mid, entity, rev=rev)
         expected_ts[mid] = branding.resolve_build_timestamp(created["created_at"])
 
-    first_pass: Dict[str, Dict[str, Any]] = {}
+    first_pass: dict[str, dict[str, Any]] = {}
     for entity, mid in ALL_AVENUES:
         h = FakeHandler()
         routes_stage02c_04.handle_post_stage02c_04(h, "/api/stage03m2/invoice", {"matter_id": mid})

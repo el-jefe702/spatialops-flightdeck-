@@ -16,7 +16,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 _PROJECT_ROOT = os.environ.get("FLIGHTDECK_ROOT", os.path.dirname(_SCRIPT_DIR))
@@ -66,7 +66,7 @@ def _assert_clean_output(content: str, label: str) -> None:
 
 def render_tenant_brand_css(
     slug: str,
-    brand: Dict[str, str],
+    brand: dict[str, str],
     logo_url: str = "",
 ) -> str:
     """Render per-tenant CSS variable overrides loaded before body paint."""
@@ -123,14 +123,14 @@ def render_tenant_brand_css(
 
 def render_tenant_manifest(
     slug: str,
-    brand: Dict[str, str],
+    brand: dict[str, str],
     logo_url: str = "",
 ) -> str:
     """Render pre-rendered site.webmanifest for the tenant subdomain."""
     display_name = brand["display_name"].strip()
     short_name = display_name[:24].strip() or "Operations Portal"
     description = (brand.get("tagline") or f"{display_name} Operations Portal").strip()
-    icons: List[Dict[str, str]] = []
+    icons: list[dict[str, str]] = []
     if logo_url:
         ext = os.path.splitext(logo_url)[1].lower()
         icons.append(
@@ -163,7 +163,7 @@ def render_tenant_manifest(
     return raw
 
 
-def render_tenant_favicon_svg(slug: str, brand: Dict[str, str]) -> str:
+def render_tenant_favicon_svg(slug: str, brand: dict[str, str]) -> str:
     """Render a neutral geometric tenant emblem SVG colored with tenant tokens."""
     esc_name = html.escape(brand["display_name"], quote=True)
     svg = (
@@ -182,7 +182,7 @@ def render_tenant_favicon_svg(slug: str, brand: Dict[str, str]) -> str:
 
 def render_tenant_index_html(
     slug: str,
-    brand: Dict[str, str],
+    brand: dict[str, str],
     template_html: str,
     logo_url: str = "",
 ) -> str:
@@ -374,9 +374,9 @@ def _prune_old_releases(releases_dir: str, slug: str, keep_name: str) -> None:
 def publish_tenant_brand(
     subdomain_slug: str,
     *,
-    output_dir: Optional[str] = None,
-    dashboard_dir: Optional[str] = None,
-) -> Dict[str, Any]:
+    output_dir: str | None = None,
+    dashboard_dir: str | None = None,
+) -> dict[str, Any]:
     """Validate a tenant_brands row and atomically publish its static Nginx bundle."""
     slug = db.validate_tenant_slug(subdomain_slug)
     row = db.get_tenant_brand(slug)
@@ -491,11 +491,11 @@ def publish_tenant_brand(
 
 def publish_all_tenant_brands(
     *,
-    output_dir: Optional[str] = None,
-    dashboard_dir: Optional[str] = None,
-) -> List[Dict[str, Any]]:
+    output_dir: str | None = None,
+    dashboard_dir: str | None = None,
+) -> list[dict[str, Any]]:
     """Publish static bundles for all rows currently stored in tenant_brands."""
-    results: List[Dict[str, Any]] = []
+    results: list[dict[str, Any]] = []
     for row in db.list_tenant_brands():
         results.append(
             publish_tenant_brand(
@@ -507,7 +507,7 @@ def publish_all_tenant_brands(
     return results
 
 
-def reload_nginx() -> Tuple[bool, str]:
+def reload_nginx() -> tuple[bool, str]:
     """Validate Nginx config and trigger a graceful reload."""
     try:
         subprocess.run(

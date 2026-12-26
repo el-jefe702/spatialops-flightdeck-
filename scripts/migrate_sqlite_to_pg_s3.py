@@ -17,7 +17,7 @@ import re
 import sqlite3
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
@@ -72,7 +72,7 @@ def _sqlite_table_exists(conn: sqlite3.Connection, table: str) -> bool:
     return row is not None
 
 
-def _sqlite_columns(conn: sqlite3.Connection, table: str) -> List[str]:
+def _sqlite_columns(conn: sqlite3.Connection, table: str) -> list[str]:
     rows = conn.execute(f"PRAGMA table_info({table})").fetchall()
     return [str(r[1]) for r in rows]
 
@@ -81,7 +81,7 @@ def migrate_sqlite_to_postgres(
     sqlite_path: Path,
     tenant_id: str,
     dry_run: bool = False,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Import rows from SQLite flightdeck.db into PostgreSQL under tenant_id."""
     if not sqlite_path.is_file():
         raise FileNotFoundError(f"SQLite database not found: {sqlite_path}")
@@ -89,7 +89,7 @@ def migrate_sqlite_to_postgres(
         raise RuntimeError("DATABASE_URL must be set to a postgresql:// DSN before migrating.")
 
     tid = db.validate_tenant_id(tenant_id)
-    counts: Dict[str, int] = {
+    counts: dict[str, int] = {
         "matters": 0,
         "stage_gates": 0,
         "triage_items": 0,
@@ -97,7 +97,7 @@ def migrate_sqlite_to_postgres(
         "events": 0,
         "matter_sequences": 0,
     }
-    migrated_matter_ids: List[str] = []
+    migrated_matter_ids: list[str] = []
 
     src = sqlite3.connect(str(sqlite_path))
     src.row_factory = sqlite3.Row
@@ -148,7 +148,7 @@ def migrate_sqlite_to_postgres(
     with db.tenant_scope(tid):
         db.ensure_tenant(tid, name="Internal Operations" if tid == "internal" else tid)
         with db.pg_transaction(tid) as conn, conn.cursor() as cur:
-            seq_max: Dict[str, int] = {}
+            seq_max: dict[str, int] = {}
 
             for r in matters_rows:
                 mid = str(r.get("matter_id") or "").strip()
@@ -338,9 +338,9 @@ def migrate_sqlite_to_postgres(
     }
 
 
-def discover_local_files(data_dir: Path) -> List[Tuple[str, Path]]:
+def discover_local_files(data_dir: Path) -> list[tuple[str, Path]]:
     """Discover local artifacts in data_dir and map them to tenant-relative object keys."""
-    discovered: List[Tuple[str, Path]] = []
+    discovered: list[tuple[str, Path]] = []
     if not data_dir.is_dir():
         return discovered
 
@@ -384,14 +384,14 @@ def migrate_files_to_s3(
     data_dir: Path,
     tenant_id: str,
     dry_run: bool = False,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Upload discovered local artifacts to S3/MinIO under tenants/<tenant_id>/ and verify SHA-256."""
     if not doc_helpers.is_s3_enabled():
         raise RuntimeError("S3_BUCKET must be set before migrating local artifacts to S3/MinIO.")
 
     tid = db.validate_tenant_id(tenant_id)
     discovered = discover_local_files(data_dir)
-    results: List[Dict[str, Any]] = []
+    results: list[dict[str, Any]] = []
     verified_count = 0
     total_bytes = 0
 
@@ -446,10 +446,10 @@ def migrate_files_to_s3(
 
 def run_migration(
     data_dir: Path,
-    sqlite_path: Optional[Path] = None,
+    sqlite_path: Path | None = None,
     tenant_id: str = "internal",
     dry_run: bool = False,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Run full SQLite -> PostgreSQL and local disk -> S3/MinIO migration with SHA-256 verification."""
     db_file = sqlite_path or (data_dir / "flightdeck.db")
     db_report = migrate_sqlite_to_postgres(db_file, tenant_id=tenant_id, dry_run=dry_run)
@@ -463,7 +463,7 @@ def run_migration(
     }
 
 
-def main(argv: Optional[List[str]] = None) -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Migrate SpatialOps FlightDeck SQLite DB and local data/ files into PostgreSQL (RLS) and S3/MinIO."
     )

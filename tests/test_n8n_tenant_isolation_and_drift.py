@@ -10,7 +10,7 @@ import subprocess
 import sys
 import urllib.request
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any
 
 import pytest
 
@@ -25,11 +25,11 @@ import check_n8n_drift  # noqa: E402
 import integrations  # noqa: E402
 
 
-def _load_wf(filename: str) -> Dict[str, Any]:
+def _load_wf(filename: str) -> dict[str, Any]:
     return json.loads((N8N_DIR / filename).read_text(encoding="utf-8"))
 
 
-def _get_node(wf: Dict[str, Any], name: str) -> Dict[str, Any]:
+def _get_node(wf: dict[str, Any], name: str) -> dict[str, Any]:
     for node in wf["nodes"]:
         if node.get("name") == name:
             return node
@@ -38,11 +38,11 @@ def _get_node(wf: Dict[str, Any], name: str) -> Dict[str, Any]:
 
 def _run_code_node(
     js_code: str,
-    items: List[Dict[str, Any]],
+    items: list[dict[str, Any]],
     *,
-    named_nodes: Dict[str, List[Dict[str, Any]]] | None = None,
+    named_nodes: dict[str, list[dict[str, Any]]] | None = None,
     execution_id: str = "exec-test-001",
-) -> List[Dict[str, Any]]:
+) -> list[dict[str, Any]]:
     node_bin = shutil.which("node")
     if not node_bin:
         pytest.skip("node binary not available in PATH")
@@ -307,7 +307,7 @@ def test_api_n8n_dispatch_enforces_tenant_isolation_and_blocks_static_credential
     monkeypatch.setenv("N8N_WEBHOOK_TOKEN", "server-side-token-only")
     monkeypatch.setenv("N8N_BASE_URL", "https://n8n.defiantfungi.com")
 
-    sent: List[urllib.request.Request] = []
+    sent: list[urllib.request.Request] = []
 
     class _FakeResp:
         status = 200

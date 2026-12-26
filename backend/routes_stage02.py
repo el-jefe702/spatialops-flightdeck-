@@ -12,7 +12,8 @@ import re
 import sys
 import tempfile
 import xml.etree.ElementTree as ET
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any
+from collections.abc import Sequence
 
 import branding
 import cad_router
@@ -40,7 +41,7 @@ MAX_STAGE02_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MiB
 _SVG_NS = "http://www.w3.org/2000/svg"
 ET.register_namespace("", _SVG_NS)
 
-_SAFE_SVG_TAGS: Dict[str, str] = {
+_SAFE_SVG_TAGS: dict[str, str] = {
     "svg": "svg",
     "g": "g",
     "rect": "rect",
@@ -81,7 +82,7 @@ _SAFE_SVG_ATTRS = {
     "patternunits",
 }
 
-_SAFE_SVG_ATTR_CANONICAL: Dict[str, str] = {
+_SAFE_SVG_ATTR_CANONICAL: dict[str, str] = {
     "viewbox": "viewBox",
     "preserveaspectratio": "preserveAspectRatio",
     "gradientunits": "gradientUnits",
@@ -100,7 +101,7 @@ _XML_PROLOG_RE = re.compile(r"^\s*<\?xml(?=\s)[^>]*\?>\s*", re.IGNORECASE)
 _UNSAFE_ATTR_VAL_RE = re.compile(r"(?:javascript|vbscript|data)\s*:|expression\s*\(|url\s*\(", re.IGNORECASE)
 
 
-def _request_tenant_slug(self: Any) -> Optional[str]:
+def _request_tenant_slug(self: Any) -> str | None:
     headers = getattr(self, "headers", None)
     if headers is None:
         return None
@@ -123,7 +124,7 @@ def _hex_to_scad_rgba(hex_color: str, alpha: float = 0.9, fallback: str = "#38BD
     return f"[{r}, {g}, {b}, {round(float(alpha), 2)}]"
 
 
-def _svg_brand_palette(entity: str, tenant_slug: Optional[str] = None) -> Dict[str, str]:
+def _svg_brand_palette(entity: str, tenant_slug: str | None = None) -> dict[str, str]:
     """Return SVG/CAD colors and display label driven by backend/branding.py per avenue or tenant."""
     try:
         brand = branding.load_brand(
@@ -165,7 +166,7 @@ def _build_jewelry_tree_scad(
     trunk_top_width_mm: float = 14,
     earring_hole_d_mm: float = 2.6,
     geometry_section_label: str = "Geometry Parameters",
-    brand_palette: Optional[Dict[str, str]] = None,
+    brand_palette: dict[str, str] | None = None,
 ) -> str:
     """Build parametric OpenSCAD source for the interlocking jewelry tree stand."""
     pal = brand_palette or _svg_brand_palette("it_whitelabel")
@@ -324,19 +325,19 @@ def _build_tree_svg_paths(
 
 
 def _build_jewelry_tree_svg(
-    pal: Dict[str, str],
+    pal: dict[str, str],
     aria_label: str,
     header_text: str,
     *,
     branch_tiers: int = 3,
     sub_forks: bool = False,
     base_diameter: int = 130,
-    feedback_text: Optional[str] = None,
+    feedback_text: str | None = None,
     height: int = 340,
-    panel_a_offset: Tuple[int, int] = (130, 300),
-    panel_b_offset: Tuple[int, int] = (335, 300),
-    base_dish_offset: Tuple[int, int] = (530, 185),
-    label_offset: Tuple[int, int] = (-48, 22),
+    panel_a_offset: tuple[int, int] = (130, 300),
+    panel_b_offset: tuple[int, int] = (335, 300),
+    base_dish_offset: tuple[int, int] = (530, 185),
+    label_offset: tuple[int, int] = (-48, 22),
 ) -> str:
     """Build the 640px laser-layout preview SVG for the jewelry tree panels and base dish."""
     esc_aria = _svg_esc(aria_label)
@@ -379,7 +380,7 @@ def _build_jewelry_tree_svg(
 </svg>"""
 
 
-def _split_xml_tag(tag: Any) -> Tuple[str, str]:
+def _split_xml_tag(tag: Any) -> tuple[str, str]:
     if not isinstance(tag, str):
         return "", ""
     if tag.startswith("{"):
@@ -389,7 +390,7 @@ def _split_xml_tag(tag: Any) -> Tuple[str, str]:
     return "", tag
 
 
-def _sanitize_svg_element(elem: ET.Element) -> Optional[ET.Element]:
+def _sanitize_svg_element(elem: ET.Element) -> ET.Element | None:
     ns, local = _split_xml_tag(elem.tag)
     if ns not in ("", _SVG_NS):
         return None
@@ -397,7 +398,7 @@ def _sanitize_svg_element(elem: ET.Element) -> Optional[ET.Element]:
     if not canonical_tag:
         return None
 
-    clean_attrs: Dict[str, str] = {}
+    clean_attrs: dict[str, str] = {}
     for attr_name, attr_val in elem.attrib.items():
         attr_ns, attr_local = _split_xml_tag(attr_name)
         if attr_ns:
@@ -451,7 +452,7 @@ def sanitize_svg(raw_svg: str) -> str:
     return ET.tostring(clean_root, encoding="unicode")
 
 
-def _validate_optional_matter_id(self: Any, body: Dict[str, Any]) -> Tuple[bool, Optional[str]]:
+def _validate_optional_matter_id(self: Any, body: dict[str, Any]) -> tuple[bool, str | None]:
     raw = body.get("matter_id")
     if raw is None or (isinstance(raw, str) and raw.strip() == ""):
         return True, None
@@ -477,8 +478,8 @@ def _sync_bom_csv_text_for_revision(
         return src_text
 
     header = rows[0]
-    item_rows: List[List[str]] = []
-    memo_rows: List[List[str]] = []
+    item_rows: list[list[str]] = []
+    memo_rows: list[list[str]] = []
     for row in rows[1:]:
         padded = [c.strip() for c in row[:5]] + [""] * max(0, 5 - len(row))
         label_l = padded[0].lower()
@@ -492,7 +493,7 @@ def _sync_bom_csv_text_for_revision(
             continue
         item_rows.append(padded)
 
-    out_rows: List[List[str]] = [header] + item_rows
+    out_rows: list[list[str]] = [header] + item_rows
     if overage_count > 0:
         out_rows.append(
             ["Client Revision Overage", "Revision", f"{overage_count} rev", "40.00", f"{extra_fee_usd:.2f}"]
@@ -535,7 +536,7 @@ def _sync_bom_csv_for_revision(
         df.write(out_text)
 
 
-def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
+def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
     if path == "/api/stage02/generate":
         if not db.require_write(self):
             return True
@@ -677,7 +678,7 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
         def _step_bom(ctx: job_runner.JobContext) -> str:
             ctx.check_canceled()
             bd_raw = state.get("quote_breakdown") or ""
-            bd: Dict[str, Any] = {}
+            bd: dict[str, Any] = {}
             if isinstance(bd_raw, str) and bd_raw.strip():
                 try:
                     parsed_bd = json.loads(bd_raw)
@@ -813,7 +814,7 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
             ctx.check_canceled()
             gen = ctx.data.get("generated", [])
             cad_used = ctx.data.get("cad_archetype_used")
-            state_update: Dict[str, Any] = {
+            state_update: dict[str, Any] = {
                 "matter_id": mid,
                 "gates": {"02": "FILES_PRODUCED"},
                 "event": f"Stage 02 generated {', '.join(gen)}" + (f" [archetype={cad_used}]" if cad_used else ""),
@@ -825,8 +826,8 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
             ctx.data["state"] = updated_state
             return f"Gate 02 -> FILES_PRODUCED ({len(gen)} file(s))"
 
-        def _finalize_stage02(ctx: job_runner.JobContext) -> Dict[str, Any]:
-            resp_payload: Dict[str, Any] = {
+        def _finalize_stage02(ctx: job_runner.JobContext) -> dict[str, Any]:
+            resp_payload: dict[str, Any] = {
                 "generated": list(ctx.data.get("generated", [])),
                 "files": list_matter_files(mid),
                 "state": ctx.data.get("state"),
@@ -835,7 +836,7 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 resp_payload["cad_archetype"] = ctx.data["cad_archetype_used"]
             return resp_payload
 
-        steps: List[Tuple[str, str, Any]] = []
+        steps: list[tuple[str, str, Any]] = []
         if kind in ("spec", "all"):
             steps.append(("spec", "Generate Build Specification (.md)", _step_spec))
         if kind in ("bom", "all"):
@@ -952,9 +953,9 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
             is_tree_artifact = any(w in brief_l for w in ("tree", "jewelry", "earring"))
 
         fb = feedback.lower()
-        rev_params: Dict[str, Any] = {}
+        rev_params: dict[str, Any] = {}
         preserved_geometry = False
-        cad_archetype_used: Optional[str] = None
+        cad_archetype_used: str | None = None
         cad_params = body.get("cad_params") if isinstance(body.get("cad_params"), dict) else {}
 
         pal = _svg_brand_palette(entity_key, tenant_slug=tenant_slug)
@@ -1094,7 +1095,7 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
             self._send_json(400, {"error": "invalid_path"})
             return True
 
-        generated: List[str] = [scad_name, svg_name]
+        generated: list[str] = [scad_name, svg_name]
 
         # Compute revision cap / overage & incremental fee delta
         included_revs = 1
@@ -1174,7 +1175,7 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
         has_ref = any(f["name"].lower().endswith((".png", ".jpg", ".jpeg", ".webp")) for f in cur_files)
         fee_note = f" | OVERAGE +${extra_fee_usd:.2f}" if overage_count > 0 else ""
 
-        rev_state_update: Dict[str, Any] = {
+        rev_state_update: dict[str, Any] = {
             "matter_id": mid,
             "revision": new_rev,
             "gates": {"02": "REVISED_" + new_rev.upper().replace(".", "_")},

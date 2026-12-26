@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Any
+from collections.abc import Callable
 
 PRE_QUOTE_STAGES = frozenset({"00", "01", "01b", "03-m1"})
 APPROVED_QUOTE_VERDICTS = frozenset({"APPROVED", "PILOT_ZERO"})
@@ -10,7 +11,7 @@ UNTRUSTED_BYPASS_KEYS = frozenset({"pilot_zero", "bypass_quote_brake", "skip_quo
 STAGE02_OUTPUT_VERDICTS = frozenset({"FILES_PRODUCED", "PASS", "COMPLETE"})
 
 
-def strip_untrusted_bypass_keys(body: Any) -> Dict[str, Any]:
+def strip_untrusted_bypass_keys(body: Any) -> dict[str, Any]:
     """Return a shallow copy of a request body with all client-supplied bypass keys removed."""
     if not isinstance(body, dict):
         return {}
@@ -43,7 +44,7 @@ class PredecessorCheck:
     predicate: Callable[[str], bool]
 
 
-PREDECESSOR_CHECKS: Dict[str, PredecessorCheck] = {
+PREDECESSOR_CHECKS: dict[str, PredecessorCheck] = {
     "02": PredecessorCheck(
         gate="02",
         required_description="Stage 02 output (FILES_PRODUCED or REVISED_*)",
@@ -61,7 +62,7 @@ PREDECESSOR_CHECKS: Dict[str, PredecessorCheck] = {
     ),
 }
 
-STAGE_TARGET_PREDECESSORS: Dict[str, Tuple[str, ...]] = {
+STAGE_TARGET_PREDECESSORS: dict[str, tuple[str, ...]] = {
     "02c": ("02",),
     "03-m2": ("02c",),
     "04": ("02c",),
@@ -77,12 +78,12 @@ class RoutePrecondition:
     block_frozen: bool = True
     require_quote: bool = False
     require_quote_when_post_quote: bool = False
-    required_predecessors: Tuple[str, ...] = ()
+    required_predecessors: tuple[str, ...] = ()
     check_target_stage_predecessors: bool = False
 
 
 # Declarative precondition table covering all ten backend stage routes.
-STAGE_ROUTE_PRECONDITIONS: Dict[str, RoutePrecondition] = {
+STAGE_ROUTE_PRECONDITIONS: dict[str, RoutePrecondition] = {
     "POST /api/matters": RoutePrecondition(
         route_key="POST /api/matters",
         stage_label="00",
@@ -154,12 +155,12 @@ STAGE_ROUTE_PRECONDITIONS: Dict[str, RoutePrecondition] = {
 
 def check_route_preconditions(
     route_key: str,
-    state: Optional[Dict[str, Any]],
+    state: dict[str, Any] | None,
     *,
     matter_id: str = "",
-    target_stage: Optional[str] = None,
-    incoming_gates: Optional[Dict[str, Any]] = None,
-) -> Tuple[bool, int, Dict[str, Any]]:
+    target_stage: str | None = None,
+    incoming_gates: dict[str, Any] | None = None,
+) -> tuple[bool, int, dict[str, Any]]:
     """Evaluate declarative stage-gate preconditions for a route.
 
     Returns ``(ok, http_status, error_payload)``. When ``ok`` is True, ``http_status`` is 200

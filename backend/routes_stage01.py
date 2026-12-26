@@ -10,7 +10,7 @@ import re
 import subprocess
 import sys
 import threading
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 import branding
 import db
@@ -29,7 +29,7 @@ PRE_QUOTE_STAGES = stage_guards.PRE_QUOTE_STAGES
 _UNTRUSTED_BYPASS_KEYS = stage_guards.UNTRUSTED_BYPASS_KEYS
 MAX_IMPORT_PAYLOAD_BYTES = 512 * 1024  # 512 KiB
 MAX_IMPORT_BATCH_SIZE = 100
-_IMPORT_FIELD_ALIASES: Dict[str, str] = {
+_IMPORT_FIELD_ALIASES: dict[str, str] = {
     "matter_id": "matter_id",
     "matterid": "matter_id",
     "id": "matter_id",
@@ -61,7 +61,7 @@ _IMPORT_FIELD_ALIASES: Dict[str, str] = {
 }
 
 
-def _parse_import_bool(raw: Any) -> Tuple[bool, Optional[bool]]:
+def _parse_import_bool(raw: Any) -> tuple[bool, bool | None]:
     """Parse optional boolean field for matter import. Returns (is_valid, parsed_or_None)."""
     if raw is None:
         return True, None
@@ -79,8 +79,8 @@ def _parse_import_bool(raw: Any) -> Tuple[bool, Optional[bool]]:
     return False, None
 
 
-def _normalize_import_row(raw_row: Dict[str, Any], column_map: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
-    normalized: Dict[str, Any] = {}
+def _normalize_import_row(raw_row: dict[str, Any], column_map: dict[str, str] | None = None) -> dict[str, Any]:
+    normalized: dict[str, Any] = {}
     cmap = {str(k).strip().lower(): str(v).strip() for k, v in (column_map or {}).items() if v}
     for k, v in raw_row.items():
         if k is None:
@@ -95,7 +95,7 @@ def _normalize_import_row(raw_row: Dict[str, Any], column_map: Optional[Dict[str
     return normalized
 
 
-def _extract_import_rows(body: Dict[str, Any]) -> Tuple[Optional[List[Dict[str, Any]]], Optional[Tuple[int, Dict[str, Any]]]]:
+def _extract_import_rows(body: dict[str, Any]) -> tuple[list[dict[str, Any]] | None, tuple[int, dict[str, Any]] | None]:
     fmt = str(body.get("format") or "").strip().lower()
     raw_csv = body.get("csv")
     raw_rows = body.get("rows")
@@ -134,7 +134,7 @@ def _extract_import_rows(body: Dict[str, Any]) -> Tuple[Optional[List[Dict[str, 
             return None, (413, {"error": "payload_too_large", "max_bytes": MAX_IMPORT_PAYLOAD_BYTES})
         if not raw_rows:
             return None, (400, {"error": "no_rows_to_import"})
-        rows_out: List[Dict[str, Any]] = []
+        rows_out: list[dict[str, Any]] = []
         for item in raw_rows:
             rows_out.append(item if isinstance(item, dict) else {"__non_dict__": True})
         return rows_out, None
@@ -142,7 +142,7 @@ def _extract_import_rows(body: Dict[str, Any]) -> Tuple[Optional[List[Dict[str, 
     return None, (400, {"error": "no_rows_to_import", "message": "Provide 'csv' string or 'rows' JSON array."})
 
 
-def _validate_optional_matter_id(self: Any, body: Dict[str, Any]) -> Tuple[bool, Optional[str]]:
+def _validate_optional_matter_id(self: Any, body: dict[str, Any]) -> tuple[bool, str | None]:
     raw = body.get("matter_id")
     if raw is None or (isinstance(raw, str) and raw.strip() == ""):
         return True, None
@@ -153,7 +153,7 @@ def _validate_optional_matter_id(self: Any, body: Dict[str, Any]) -> Tuple[bool,
         return False, None
 
 
-def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
+def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
     if path == "/api/matter/fail_hard":
         if not db.require_write(self):
             return True
@@ -303,8 +303,8 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
             return True
 
         column_map = body.get("column_map") if isinstance(body.get("column_map"), dict) else None
-        errors: List[Dict[str, Any]] = []
-        validated_rows: List[Dict[str, Any]] = []
+        errors: list[dict[str, Any]] = []
+        validated_rows: list[dict[str, Any]] = []
         seen_ids: set[str] = set()
 
         for idx, raw_row in enumerate(raw_rows, start=1):
@@ -315,7 +315,7 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
 
             # Validate optional matter_id
             raw_mid = row.get("matter_id")
-            mid: Optional[str] = None
+            mid: str | None = None
             if raw_mid is not None and str(raw_mid).strip() != "":
                 try:
                     mid = validate_matter_id(raw_mid)
@@ -423,7 +423,7 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 }
             )
 
-        created: List[Dict[str, Any]] = []
+        created: list[dict[str, Any]] = []
         now = db.utc_now()
         with STATE_LOCK:
             db._ensure_initialized()
@@ -603,7 +603,7 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
             except LookupError:
                 current = {}
             if not current or (scoped_mid is not None and current.get("matter_id") != scoped_mid):
-                persisted_state: Dict[str, Any] = {
+                persisted_state: dict[str, Any] = {
                     "matter_id": scoped_mid or "",
                     "pricing_tier": "PARTNER_25",
                     "gates": {"03-m1": "UNAPPROVED"},
@@ -722,7 +722,7 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 return f"Gen {entry.get('generation')} · score {entry.get('score_before')} -> {entry.get('score_after')}"
             return _step
 
-        def _finalize_rsi(ctx: job_runner.JobContext) -> Dict[str, Any]:
+        def _finalize_rsi(ctx: job_runner.JobContext) -> dict[str, Any]:
             status = rsi.get_rsi_status()
             with STATE_LOCK:
                 try:
@@ -874,7 +874,7 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 f"03-M1 Commercial Quote Gate APPROVED ({tier}, quote=${quote_val:,.2f}, "
                 f"full=${full_val:,.2f}, floor=${floor_val:,.2f})"
             )
-            update_payload: Dict[str, Any] = {
+            update_payload: dict[str, Any] = {
                 "matter_id": mid,
                 "pricing_tier": tier,
                 "full_value_usd": full_val,
@@ -1012,7 +1012,7 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
             '{"questions":[{"id":"SPEC-01","question":"...","answer":"..."},{"id":"SPEC-02",...},{"id":"SPEC-03",...},{"id":"SPEC-04",...}]}'
         )
         raw, source = self._ollama_generate(prompt, json_mode=True, num_predict=450, timeout=22)
-        questions: List[Dict[str, str]] = []
+        questions: list[dict[str, str]] = []
         if raw:
             try:
                 m_json = re.search(r"\{[\s\S]*\}", raw)

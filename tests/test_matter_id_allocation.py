@@ -10,7 +10,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from http.server import ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Dict, Tuple
+from typing import Any
 
 import pytest
 
@@ -38,20 +38,20 @@ def _setup_temp_db(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
 class _FakeHandler:
     def __init__(self, nickname_fn: Any = None) -> None:
         self.status_code: int | None = None
-        self.payload: Dict[str, Any] | None = None
+        self.payload: dict[str, Any] | None = None
         self._nickname_fn = nickname_fn
 
-    def _generate_nickname(self, content: str) -> Tuple[str, str]:
+    def _generate_nickname(self, content: str) -> tuple[str, str]:
         if self._nickname_fn is not None:
             return self._nickname_fn(content)
         return (f"Auto-{content[:12]}", "preset")
 
-    def _send_json(self, status_code: int, payload: Dict[str, Any]) -> None:
+    def _send_json(self, status_code: int, payload: dict[str, Any]) -> None:
         self.status_code = status_code
         self.payload = payload
 
 
-def _http_post_json(base_url: str, path: str, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+def _http_post_json(base_url: str, path: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
     data = json.dumps(body).encode("utf-8")
     req = urllib.request.Request(
         f"{base_url}{path}",
@@ -79,7 +79,7 @@ def test_concurrent_post_matters_allocate_unique_monotonic_ids(
     worker_count = 6
     barrier = threading.Barrier(worker_count, timeout=5.0)
 
-    def slow_nickname(self: Any, content: str) -> Tuple[str, str]:
+    def slow_nickname(self: Any, content: str) -> tuple[str, str]:
         # All workers reach _generate_nickname concurrently, proving it executes outside STATE_LOCK.
         barrier.wait()
         return (f"Callsign-{content}", "ollama")
@@ -94,7 +94,7 @@ def test_concurrent_post_matters_allocate_unique_monotonic_ids(
     try:
         entities = ["SpatialOps", "SLCreations", "FieldIT", "FieldIT-WhiteLabel", "Defiant Fungi", "SpatialOps"]
 
-        def submit(idx: int) -> Tuple[int, Dict[str, Any]]:
+        def submit(idx: int) -> tuple[int, dict[str, Any]]:
             return _http_post_json(
                 base_url,
                 "/api/matters",
@@ -137,7 +137,7 @@ def test_concurrent_db_create_matter_direct_calls_are_atomic(
     worker_count = 8
     barrier = threading.Barrier(worker_count, timeout=5.0)
 
-    def create_one(idx: int) -> Dict[str, Any]:
+    def create_one(idx: int) -> dict[str, Any]:
         barrier.wait()
         return db.create_matter(None, entity="SpatialOps", nickname=f"Direct-{idx}")
 

@@ -20,7 +20,7 @@ import urllib.request
 import zipfile
 from pathlib import Path
 import sys
-from typing import Any, Dict, Tuple
+from typing import Any
 
 import pytest
 
@@ -48,8 +48,8 @@ def _http_json(
     method: str,
     path: str,
     tenant_id: str,
-    payload: Dict[str, Any] | None = None,
-) -> Tuple[int, Dict[str, Any]]:
+    payload: dict[str, Any] | None = None,
+) -> tuple[int, dict[str, Any]]:
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
     headers = {"X-Tenant-Id": tenant_id}
     if data is not None:
@@ -71,7 +71,7 @@ def _http_bytes(
     base_url: str,
     path: str,
     tenant_id: str,
-) -> Tuple[int, bytes, Dict[str, str]]:
+) -> tuple[int, bytes, dict[str, str]]:
     req = urllib.request.Request(
         f"{base_url}{path}",
         headers={"X-Tenant-Id": tenant_id},

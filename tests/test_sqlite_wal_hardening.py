@@ -13,7 +13,8 @@ import urllib.error
 import urllib.request
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Iterator, List
+from typing import Any
+from collections.abc import Iterator
 
 import pytest
 
@@ -80,12 +81,12 @@ def test_write_helpers_execute_begin_immediate(
     _setup_isolated_db(monkeypatch, tmp_path)
     db.init_db()
 
-    traced_batches: List[List[str]] = []
+    traced_batches: list[list[str]] = []
     orig_get_conn = db.get_conn
 
     @contextmanager
     def tracing_get_conn() -> Iterator[sqlite3.Connection]:
-        batch: List[str] = []
+        batch: list[str] = []
         traced_batches.append(batch)
         with orig_get_conn() as conn:
             conn.set_trace_callback(batch.append)
@@ -240,7 +241,7 @@ def test_webhook_idempotency_fk_cascade_fresh_and_migrated_db(
         assert idx is not None
 
     # Repeated init_db() skips table rebuild
-    traced: List[str] = []
+    traced: list[str] = []
     orig_get_conn = db.get_conn
 
     @contextmanager

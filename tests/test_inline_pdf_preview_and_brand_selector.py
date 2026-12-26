@@ -8,7 +8,7 @@ import subprocess
 import sys
 import urllib.parse
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any
 
 import pytest
 
@@ -35,9 +35,9 @@ MINIMAL_PDF = b"%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n"
 class _DummyHandler:
     def __init__(self, path: str = "") -> None:
         self.path = path
-        self.headers: Dict[str, str] = {}
+        self.headers: dict[str, str] = {}
         self.status_code: int = 0
-        self.headers_out: Dict[str, str] = {}
+        self.headers_out: dict[str, str] = {}
         self.json_body: Any = None
         self.wfile = io.BytesIO()
 
@@ -82,9 +82,9 @@ def test_stage03m2_invoice_returns_pdf_url_and_supports_whitelabel(
     mid = state["matter_id"]
     rev = state.get("revision", "v1.1")
 
-    captured_cmds: List[List[str]] = []
+    captured_cmds: list[list[str]] = []
 
-    def fake_run(cmd: List[str], *args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+    def fake_run(cmd: list[str], *args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
         if len(cmd) >= 2 and cmd[1] == "--version":
             return subprocess.CompletedProcess(cmd, 0, stdout="typst 0.15.1 (mock)\n", stderr="")
         captured_cmds.append(list(cmd))

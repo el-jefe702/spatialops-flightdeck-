@@ -4,7 +4,7 @@ from __future__ import annotations
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any
 
 import pytest
 
@@ -76,7 +76,7 @@ def _patch_isolated_rsi_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, rep
     monkeypatch.setattr(rsi, "NGINX_CONF", str(repo_dir / "nginx.conf"))
     monkeypatch.setattr(rsi, "DASHBOARD_DIR", str(repo_dir / "dashboard"))
 
-    dummy_eval: Dict[str, Any] = {
+    dummy_eval: dict[str, Any] = {
         "score": 95.0,
         "max_score": 100.0,
         "breakdown": {},

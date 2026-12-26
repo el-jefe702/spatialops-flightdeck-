@@ -5,7 +5,7 @@ import io
 import os
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Any
 
 import pytest
 
@@ -29,7 +29,7 @@ from backend import routes_stage02c_04  # noqa: E402
 class _DummyHandler:
     def __init__(self, path: str = "") -> None:
         self.path = path
-        self.headers: Dict[str, str] = {}
+        self.headers: dict[str, str] = {}
         self.status_code: int = 0
         self.json_body: Any = None
         self.wfile = io.BytesIO()
@@ -38,10 +38,10 @@ class _DummyHandler:
         self.status_code = code
         self.json_body = payload
 
-    def _ollama_generate(self, *args: Any, **kwargs: Any) -> Tuple[str, str]:
+    def _ollama_generate(self, *args: Any, **kwargs: Any) -> tuple[str, str]:
         return "", "fallback"
 
-    def _generate_nickname(self, content: str) -> Tuple[str, str]:
+    def _generate_nickname(self, content: str) -> tuple[str, str]:
         return "Test Rig", "preset"
 
 
@@ -227,11 +227,11 @@ def test_stage04_commit_skips_symlinked_spec_for_two_tier_indexing(
     outside_secret.write_text("TOP_SECRET_SPEC_CONTENT", encoding="utf-8")
     (mdir / f"{mid}_Spec_v1.1.md").symlink_to(outside_secret)
 
-    captured_docs: List[Dict[str, str]] = []
+    captured_docs: list[dict[str, str]] = []
     monkeypatch.setattr(integrations, "sync_drive_catalog", lambda manifest, path: {"status": "ok"})
     monkeypatch.setattr(integrations, "push_qdrant_768d", lambda manifest, state=None: {"status": "ok"})
 
-    def _fake_push_two_tier(manifest: Dict[str, Any], docs: List[Dict[str, str]], state: Dict[str, Any]) -> Dict[str, Any]:
+    def _fake_push_two_tier(manifest: dict[str, Any], docs: list[dict[str, str]], state: dict[str, Any]) -> dict[str, Any]:
         captured_docs.extend(docs)
         return {"status": "ok"}
 

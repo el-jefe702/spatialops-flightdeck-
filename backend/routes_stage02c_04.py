@@ -9,7 +9,7 @@ import os
 import re
 import shutil
 import urllib.parse
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 import branding
 import cad_router
@@ -59,7 +59,7 @@ def _sha256_file(path: str) -> str:
 
 
 
-def _validate_optional_matter_id(self: Any, body: Dict[str, Any]) -> Tuple[bool, Optional[str]]:
+def _validate_optional_matter_id(self: Any, body: dict[str, Any]) -> tuple[bool, str | None]:
     raw = body.get("matter_id")
     if raw is None or (isinstance(raw, str) and raw.strip() == ""):
         return True, None
@@ -70,7 +70,7 @@ def _validate_optional_matter_id(self: Any, body: Dict[str, Any]) -> Tuple[bool,
         return False, None
 
 
-def _request_tenant_slug(self: Any) -> Optional[str]:
+def _request_tenant_slug(self: Any) -> str | None:
     headers = getattr(self, "headers", None)
     if headers is None:
         return None
@@ -81,9 +81,9 @@ def _request_tenant_slug(self: Any) -> Optional[str]:
 
 def _resolve_matter_brand(
     self: Any,
-    state: Dict[str, Any],
-    body: Dict[str, Any],
-) -> Tuple[bool, Optional[Dict[str, str]], bool]:
+    state: dict[str, Any],
+    body: dict[str, Any],
+) -> tuple[bool, dict[str, str] | None, bool]:
     """Validate matter entity and optional brand_override, failing closed on mismatch or white-label conflict."""
     tenant_slug = _request_tenant_slug(self)
     raw_state_entity = state.get("entity")
@@ -178,7 +178,7 @@ def _resolve_matter_brand(
     return True, brand, locked_white_label
 
 
-def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
+def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
     if path == "/api/stage02c/compile":
         if not db.require_write(self):
             return True
@@ -400,12 +400,12 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             typ_source = str(ctx.data.get("typ_source") or "")
             cur_files = list(ctx.data.get("cur_files") or [])
             # Pre-compile QA scan (runs BEFORE persisting typ_source)
-            qa_issues: List[str] = []
+            qa_issues: list[str] = []
             for marker in ("TODO", "PLACEHOLDER", "/content/drive/"):
                 if marker in typ_source:
                     qa_issues.append(f"Detected forbidden marker: {marker}")
 
-            waiver_flags: List[str] = []
+            waiver_flags: list[str] = []
             if bool(body.get("waive_cad_check", False)):
                 waiver_flags.append("waive_cad_check=true")
             if body.get("cad_required") is False:
@@ -435,7 +435,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
                     registry = cad_router.load_registry().get("archetypes", {})
                     active_entity = str(brand.get("entity") or "").strip().lower()
                     has_valid_cad = False
-                    found_arches: List[str] = []
+                    found_arches: list[str] = []
                     for sf_name in scads:
                         scad_text = doc_helpers.get_matter_text(mid, sf_name)
                         if scad_text is None:
@@ -542,7 +542,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 tmp_build_log = os.path.join(tmp_dir, build_log_name)
                 with open(tmp_typ, "w", encoding="utf-8") as tf:
                     tf.write(typ_source)
-                compile_assets: Optional[Dict[str, str]] = None
+                compile_assets: dict[str, str] | None = None
                 if svg_rel_typst and svg_bytes:
                     tmp_svg = os.path.join(tmp_dir, svg_name_found)
                     with open(tmp_svg, "wb") as sf:
@@ -645,7 +645,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             ctx.data["state"] = updated_state
             return "Gate 02c -> PASS"
 
-        def _finalize_02c(ctx: job_runner.JobContext) -> Dict[str, Any]:
+        def _finalize_02c(ctx: job_runner.JobContext) -> dict[str, Any]:
             return {
                 "status": "PASS",
                 "exit_code": ctx.data.get("exit_code", 0),
@@ -746,7 +746,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         isolated = bool(state.get("isolated", True))
         classification = "CLIENT-ISOLATED" if isolated else "INTERNAL"
         tier = str(body.get("pricing_tier") or state.get("pricing_tier", "PARTNER_25"))
-        line_items: List[Dict[str, Any]] = list(state.get("quote_line_items") or [])
+        line_items: list[dict[str, Any]] = list(state.get("quote_line_items") or [])
         if isinstance(body.get("line_items"), list):
             line_items = [db.normalize_line_item(it, idx) for idx, it in enumerate(body["line_items"]) if isinstance(it, dict)]
 
@@ -872,7 +872,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         if line_items:
             if source_mode == "lump_sum":
                 source_mode = "sqlite_line_items"
-            inv_rows: List[str] = []
+            inv_rows: list[str] = []
             for it in line_items:
                 clean_title = strip_forbidden_markers(it.get("title") or "Line Item").strip() or "Line Item"
                 clean_cat = strip_forbidden_markers(it.get("category") or "Services").strip() or "Services"
@@ -1209,8 +1209,8 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
 
             # Hard Qdrant 768-D fail-closed isolation firewall
             raw_entity = str(state.get("entity", "SpatialOps"))
-            resolved_entity_key: Optional[str] = None
-            entity_resolve_err: Optional[str] = None
+            resolved_entity_key: str | None = None
+            entity_resolve_err: str | None = None
             try:
                 resolved_entity_key = branding.resolve_entity_key(raw_entity)
             except ValueError as exc:
@@ -1344,7 +1344,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
 
             # Two-tier Qdrant routing (private vault + sanitized entity KB + optional shared mirror)
             # Hard isolation: when Qdrant guard blocks (except FieldIT tenant-scoped local vault), short-circuit completely.
-            two_tier_docs: List[Dict[str, str]] = []
+            two_tier_docs: list[dict[str, str]] = []
             if (not qdrant_blocked) or allow_fieldit_tenant_vault:
                 if cur_state.get("intake_summary"):
                     two_tier_docs.append({"id": f"{slug}_intake", "text": str(cur_state["intake_summary"])})
@@ -1426,7 +1426,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             ctx.data["two_tier_res"] = two_tier_res
             return f"Qdrant: {qdrant_result.get('status', 'done')} · two-tier: {two_tier_res.get('mode', 'done')}"
 
-        def _finalize_04(ctx: job_runner.JobContext) -> Dict[str, Any]:
+        def _finalize_04(ctx: job_runner.JobContext) -> dict[str, Any]:
             return {
                 "status": "COMMITTED",
                 "manifest": ctx.data["manifest"],
@@ -1484,7 +1484,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             return True
 
         matter_scoped = req_mid is not None
-        state: Dict[str, Any] = {}
+        state: dict[str, Any] = {}
         mid = ""
         rev = "v1.0"
         if matter_scoped:
@@ -1534,7 +1534,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         if nested_payload is not None and not isinstance(nested_payload, dict):
             self._send_json(400, {"error": "invalid_payload", "detail": "payload must be a JSON object"})
             return True
-        raw_payload: Dict[str, Any] = {
+        raw_payload: dict[str, Any] = {
             k: v for k, v in body.items() if k not in _LETTERHEAD_CONTROL_KEYS
         }
         if isinstance(nested_payload, dict):
@@ -1564,7 +1564,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
 
         mdir = matter_dir(mid) if matter_scoped else ""
         allowed_asset_roots = [project_root] + ([mdir] if mdir else [])
-        compile_assets: Dict[str, str] = {}
+        compile_assets: dict[str, str] = {}
         for asset_field in ("signature_image", "watermark_image", "stamp_image"):
             raw_asset = sanitized_payload.get(asset_field)
             if raw_asset is None or not str(raw_asset).strip():
@@ -1654,7 +1654,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             pdf_name = os.path.basename(pdf_path)
             meta_name = os.path.basename(meta_path)
 
-            meta_payload: Dict[str, Any] = {
+            meta_payload: dict[str, Any] = {
                 "template": "letterhead",
                 "matter_id": mid or None,
                 "revision": rev,
@@ -1685,7 +1685,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
                         }
                     )
 
-            resp_body: Dict[str, Any] = {
+            resp_body: dict[str, Any] = {
                 "status": "PASS",
                 "exit_code": 0,
                 "template": "letterhead",
@@ -1757,7 +1757,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             return True
 
         raw_payload_file = body.get("payload_file")
-        resolved_payload_file: Optional[str] = None
+        resolved_payload_file: str | None = None
         if raw_payload_file is not None and str(raw_payload_file).strip():
             cand_pf = str(raw_payload_file).strip()
             examples_dir = os.path.join(branding._PROJECT_ROOT, "templates", "examples")
@@ -1882,7 +1882,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             return True
 
         raw_payload_file = body.get("payload_file")
-        validated_payload_file: Optional[str] = None
+        validated_payload_file: str | None = None
         if raw_payload_file is not None and str(raw_payload_file).strip() != "":
             cand_pf = str(raw_payload_file).strip()
             project_root = branding._typst_root_dir()
