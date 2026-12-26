@@ -57,13 +57,13 @@ def _read_csv(path: Path) -> List[List[str]]:
 
 
 def _mock_typst(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(subprocess, "check_output", lambda *a, **kw: "typst 0.15.1\n")
-
-    def fake_check_call(cmd: list[str], *a: Any, **kw: Any) -> int:
+    def fake_run(cmd: list[str], *a: Any, **kw: Any) -> subprocess.CompletedProcess[str]:
+        if len(cmd) >= 2 and cmd[1] == "--version":
+            return subprocess.CompletedProcess(cmd, 0, stdout="typst 0.15.1 (mock)\n", stderr="")
         Path(cmd[-1]).write_bytes(b"%PDF-1.4\n%mock\n")
-        return 0
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
-    monkeypatch.setattr(subprocess, "check_call", fake_check_call)
+    monkeypatch.setattr(subprocess, "run", fake_run)
     monkeypatch.setattr(integrations, "create_gmail_draft", lambda payload, pdf_path: {"mode": "mock", "ok": True})
 
 
