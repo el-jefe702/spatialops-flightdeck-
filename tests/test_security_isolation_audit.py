@@ -1095,11 +1095,62 @@ def test_infra_configs_hardened() -> None:
 
     nginx = (REPO_ROOT / "nginx.conf").read_text(encoding="utf-8")
     sec_snippet = (REPO_ROOT / "nginx-security-headers.conf").read_text(encoding="utf-8")
-    nginx_expanded = nginx.replace("include /etc/nginx/snippets/security-headers.conf;", sec_snippet)
-    location_blocks = re.findall(r"location\s+[^{]+\{([^}]*)\}", nginx_expanded, flags=re.DOTALL)
-    assert len(location_blocks) >= 7
-    for block in location_blocks:
+    html_sec_snippet = (REPO_ROOT / "nginx-security-headers-html.conf").read_text(encoding="utf-8")
+    nginx_expanded = nginx.replace(
+        "include /etc/nginx/snippets/security-headers.conf;", sec_snippet
+    ).replace(
+        "include /etc/nginx/snippets/security-headers-html.conf;", html_sec_snippet
+    )
+    server_blocks: list[str] = []
+    scan_idx = 0
+    while True:
+        start = nginx_expanded.find("server {", scan_idx)
+        if start == -1:
+            break
+        depth = 0
+        for pos in range(start, len(nginx_expanded)):
+            ch = nginx_expanded[pos]
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    server_blocks.append(nginx_expanded[start : pos + 1])
+                    scan_idx = pos + 1
+                    break
+        else:
+            raise AssertionError("Unclosed server {} block in nginx.conf")
+    assert server_blocks, "Expected at least one server {} block in nginx.conf"
+
+    primary_entries = re.findall(r"location\s+([^{]+?)\s*\{([^}]*)\}", server_blocks[0], flags=re.DOTALL)
+    assert len(primary_entries) >= 7
+    html_location_keys = {"= /", r"~* \.(?:html)$", "/"}
+    expected_tma_ancestors = (
+        "frame-ancestors 'self' https://web.telegram.org https://*.web.telegram.org https://t.me;"
+    )
+    for raw_loc, block in primary_entries:
+        loc = " ".join(raw_loc.split())
         assert "X-Content-Type-Options" in block
         assert "Referrer-Policy" in block
-        assert "X-Frame-Options" in block
         assert "Content-Security-Policy" in block
+        assert "frame-ancestors *" not in block
+        if loc in html_location_keys:
+            assert "X-Frame-Options" not in block, f"HTML location {loc!r} must omit X-Frame-Options for Telegram WebView"
+            assert expected_tma_ancestors in block, f"HTML location {loc!r} must allow explicit Telegram frame-ancestors"
+        else:
+            assert 'X-Frame-Options "SAMEORIGIN"' in block, f"Non-HTML location {loc!r} must retain X-Frame-Options SAMEORIGIN"
+            assert (
+                "frame-ancestors 'self';" in block or "frame-ancestors 'none';" in block
+            ), f"Non-HTML location {loc!r} must retain strict frame-ancestors"
+
+    for extra_server in server_blocks[1:]:
+        for raw_loc, block in re.findall(r"location\s+([^{]+?)\s*\{([^}]*)\}", extra_server, flags=re.DOTALL):
+            loc = " ".join(raw_loc.split())
+            assert "X-Content-Type-Options" in block
+            assert "Referrer-Policy" in block
+            assert "Content-Security-Policy" in block
+            assert "frame-ancestors *" not in block
+            assert 'X-Frame-Options "SAMEORIGIN"' in block, f"Tenant location {loc!r} must retain X-Frame-Options SAMEORIGIN"
+            assert (
+                "frame-ancestors 'self';" in block or "frame-ancestors 'none';" in block
+            ), f"Tenant location {loc!r} must retain strict frame-ancestors"

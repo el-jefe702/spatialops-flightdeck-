@@ -2,7 +2,7 @@
 <html class="dark" lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="color-scheme" content="dark" />
   <meta name="theme-color" content="#0B0A10" />
   <title data-brand-slot="title">Operations Hub — Flightdeck Command</title>
@@ -15,6 +15,8 @@
   <link rel="stylesheet" href="/assets/vendor/tailwind.min.css" />
   <link rel="stylesheet" href="/assets/flightdeck-polish.css" />
   <link rel="stylesheet" href="/brand.css" />
+  <script src="/assets/vendor/telegram-web-app.js"></script>
+  <script src="/assets/flightdeck-tma.js" defer></script>
   <style>
     body {
       background-color: var(--fd-bg-canvas, #0B0A10);
@@ -42,7 +44,7 @@
 <body class="bg-surface text-on-surface font-body antialiased selection:bg-primary selection:text-on-primary">
   <a href="#main-content" class="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[100] focus:px-4 focus:py-2 focus:rounded focus:bg-[#00F2FF] focus:text-[#0B0A10] focus:border-2 focus:border-[#0B0A10] focus:font-mono focus:text-xs focus:font-bold focus:tracking-wide">Skip to main content</a>
 
-  <div class="min-h-screen flex flex-col bg-surface schematic-grid">
+  <div class="min-h-[100dvh] flex flex-col bg-surface schematic-grid">
 
     <!-- UNIFIED TOP COMMAND BAR -->
     <header class="sticky top-0 z-30 bg-surface-container border-b border-outline-variant px-2xl py-md flex flex-wrap items-center justify-between gap-lg">

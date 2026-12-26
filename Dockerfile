@@ -59,6 +59,7 @@ WORKDIR /app
 
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 COPY nginx-security-headers.conf /etc/nginx/snippets/security-headers.conf
+COPY nginx-security-headers-html.conf /etc/nginx/snippets/security-headers-html.conf
 COPY stitch_spatialops_flightdeck_dashboard/ /usr/share/nginx/html/
 COPY --from=tailwind-builder /build/tailwind.min.css /usr/share/nginx/html/assets/vendor/tailwind.min.css
 COPY backend/ /app/backend/
