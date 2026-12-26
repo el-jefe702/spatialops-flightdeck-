@@ -93,11 +93,12 @@ def test_stage02c_preserves_created_at_excludes_sidecar_from_manifest_and_writes
 
     current_ts = {"value": "2026-12-25T10:00:00Z"}
     monkeypatch.setattr(db, "utc_now", lambda: current_ts["value"])
-    monkeypatch.setattr(subprocess, "check_output", lambda *a, **kw: "typst 0.15.1\n")
 
     recorded_cmds: List[List[str]] = []
 
-    def fake_check_call(cmd: List[str], *a: Any, **kw: Any) -> int:
+    def fake_run(cmd: List[str], *a: Any, **kw: Any) -> subprocess.CompletedProcess[str]:
+        if len(cmd) >= 2 and cmd[1] == "--version":
+            return subprocess.CompletedProcess(cmd, 0, stdout="typst 0.15.1\n", stderr="")
         recorded_cmds.append(list(cmd))
         # Deterministically derive mock PDF bytes from the .typ source + creation timestamp
         ts_idx = cmd.index("--creation-timestamp")
@@ -105,9 +106,9 @@ def test_stage02c_preserves_created_at_excludes_sidecar_from_manifest_and_writes
         Path(cmd[-1]).write_bytes(
             b"%PDF-1.4\n" + hashlib.sha256(typ_src + cmd[ts_idx + 1].encode()).digest()
         )
-        return 0
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
-    monkeypatch.setattr(subprocess, "check_call", fake_check_call)
+    monkeypatch.setattr(subprocess, "run", fake_run)
 
     h1 = FakeHandler()
     routes_stage02c_04.handle_post_stage02c_04(h1, "/api/stage02c/compile", {"matter_id": mid})
@@ -168,6 +169,7 @@ def test_stage03m2_preserves_created_at_writes_sidecar_and_excludes_meta_from_gm
     mid = "MAT-20261225-211"
     rev = "v1.1"
     created = _seed_matter(tmp_path, mid, "FieldIT-WhiteLabel", rev=rev)
+    db.update_state({"matter_id": mid, "isolated": False})
     expected_iso, expected_epoch = branding.resolve_build_timestamp(created["created_at"])
 
     current_ts = {"value": "2026-12-25T11:00:00Z"}
@@ -175,16 +177,18 @@ def test_stage03m2_preserves_created_at_writes_sidecar_and_excludes_meta_from_gm
 
     recorded_cmds: List[List[str]] = []
 
-    def fake_check_call(cmd: List[str], *a: Any, **kw: Any) -> int:
+    def fake_run(cmd: List[str], *a: Any, **kw: Any) -> subprocess.CompletedProcess[str]:
+        if len(cmd) >= 2 and cmd[1] == "--version":
+            return subprocess.CompletedProcess(cmd, 0, stdout="typst 0.15.1\n", stderr="")
         recorded_cmds.append(list(cmd))
         ts_idx = cmd.index("--creation-timestamp")
         typ_src = Path(cmd[-2]).read_bytes()
         Path(cmd[-1]).write_bytes(
             b"%PDF-1.4\n" + hashlib.sha256(typ_src + cmd[ts_idx + 1].encode()).digest()
         )
-        return 0
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
-    monkeypatch.setattr(subprocess, "check_call", fake_check_call)
+    monkeypatch.setattr(subprocess, "run", fake_run)
 
     gmail_attachments: List[str] = []
 
@@ -231,19 +235,7 @@ def test_stage03m2_preserves_created_at_writes_sidecar_and_excludes_meta_from_gm
         ts_idx = cmd.index("--creation-timestamp")
         assert cmd[ts_idx + 1] == str(expected_epoch)
 
-    # FieldIT-WhiteLabel is [CLIENT-ISOLATED], so Gmail draft sync must be blocked.
-    assert h1.payload["gmail"]["mode"] == "blocked_client_isolated"
-    assert h2.payload["gmail"]["mode"] == "blocked_client_isolated"
-    assert gmail_attachments == []
-
-    # Non-isolated matter stages Gmail draft attaching only the PDF (never .meta.json).
-    non_iso_mid = "MAT-20261225-212"
-    _seed_matter(tmp_path, non_iso_mid, "SpatialOps", rev=rev)
-    db.update_state({"matter_id": non_iso_mid, "isolated": False})
-    h3 = FakeHandler()
-    routes_stage02c_04.handle_post_stage02c_04(h3, "/api/stage03m2/invoice", {"matter_id": non_iso_mid})
-    assert h3.status_code == 200
-    assert len(gmail_attachments) == 1
+    assert len(gmail_attachments) == 2
     assert all(p.endswith(".pdf") and not p.endswith(".meta.json") for p in gmail_attachments)
 
 

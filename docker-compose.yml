@@ -25,6 +25,9 @@ services:
       - QDRANT_URL=${QDRANT_URL:-http://host.docker.internal:6333}
       - QDRANT_API_KEY=${QDRANT_API_KEY:?QDRANT_API_KEY must be set in .env}
       - REQUIRE_CF_ACCESS_JWT=${REQUIRE_CF_ACCESS_JWT:-true}
+      - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN:-}
+      - TELEGRAM_ALLOWED_USER_IDS=${TELEGRAM_ALLOWED_USER_IDS:-}
+      - TELEGRAM_INIT_DATA_MAX_AGE_SECONDS=${TELEGRAM_INIT_DATA_MAX_AGE_SECONDS:-3600}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
