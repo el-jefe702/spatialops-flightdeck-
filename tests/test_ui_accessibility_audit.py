@@ -227,7 +227,10 @@ def test_flight_deck_stage_cards_use_native_title_buttons() -> None:
     shell_js = (DASHBOARD_DIR / "assets" / "flightdeck-shell.js").read_text(encoding="utf-8")
     assert "trigger.setAttribute('aria-pressed'" in shell_js
     assert "link.setAttribute('aria-labelledby'" in shell_js
-    main_deck_section = shell_js.split("function wireMainFlightDeck()", 1)[1].split(
-        "function mountInspectorEntityMetadata()", 1
-    )[0]
-    assert "e.stopPropagation()" not in main_deck_section
+    wire_main_match = re.search(
+        r"function wireMainFlightDeck\(\)\s*\{.*?(?=\nfunction |\Z)",
+        shell_js,
+        re.DOTALL,
+    )
+    assert wire_main_match is not None, "wireMainFlightDeck() not found in flightdeck-shell.js"
+    assert "stopPropagation()" not in wire_main_match.group(0)
