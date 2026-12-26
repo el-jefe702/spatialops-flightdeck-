@@ -184,7 +184,7 @@ if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
     <div class="flex-1 flex relative">
 
       <!-- Dimmed Pipeline Rail Backdrop (no blur) -->
-      <main id="main-content" tabindex="-1" aria-hidden="true" class="flex-1 p-2xl opacity-35 pointer-events-none select-none flex flex-col gap-2xl">
+      <div aria-hidden="true" class="flex-1 p-2xl opacity-35 pointer-events-none select-none flex flex-col gap-2xl">
         <div class="flex items-center justify-between pb-md border-b border-outline-variant">
           <span class="font-headline text-headline-lg text-on-surface">Active Pipeline Rail</span>
           <span class="font-mono text-mono-sm text-on-surface-variant">STAGE 00 DRAWER OPEN</span>
@@ -218,10 +218,10 @@ if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
             <p class="font-body text-body-sm text-on-surface-variant">Partner -25%: $3,600</p>
           </article>
         </div>
-      </main>
+      </div>
 
       <!-- RIGHT SLIDE-OVER INTAKE DRAWER -->
-      <aside aria-label="Stage 00 Intake Drawer" class="w-full max-w-2xl bg-surface-container border-l-2 border-primary flex flex-col justify-between z-30">
+      <main id="main-content" tabindex="-1" aria-label="Stage 00 Intake Drawer" class="w-full max-w-2xl bg-surface-container border-l-2 border-primary flex flex-col justify-between z-30">
 
         <div class="flex flex-col">
           <!-- Drawer Header -->
@@ -355,7 +355,7 @@ if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
             <span data-design-text-token="label-lg">Lock Constants &amp; Route to 01</span>
           </button>
         </footer>
-      </aside>
+      </main>
 
     </div>
   </div>
