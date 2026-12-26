@@ -24,7 +24,7 @@ from doc_helpers import (
     safe_slug, safe_slug_filename, matter_dir, list_matter_files,
     typst_escape, typst_str, _inline_md_to_typst, md_to_typst,
     csv_bom_to_typst_table, strip_forbidden_markers, parse_discovery,
-    fallback_discovery_questions, validate_matter_id, ensure_within_data_dir,
+    fallback_discovery_questions, validate_matter_id, safe_join,
     is_blocked_db_file, matches_matter_root_file, sanitize_content_disposition_filename,
 )
 
@@ -185,7 +185,11 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         except LookupError:
             self._send_json(404, {"error": "matter_not_found", "matter_id": matter_id}, send_body=send_body)
             return
-        mid = state["matter_id"]
+        try:
+            mid = validate_matter_id(state["matter_id"])
+        except ValueError:
+            self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))}, send_body=send_body)
+            return
         self._send_json(
             200,
             {
@@ -227,15 +231,15 @@ def handle_get(self: Any, send_body: bool = True) -> None:
             return
         fpath = ""
         try:
-            mdir = ensure_within_data_dir(os.path.join(db.DATA_DIR, mid))
-            cand_ws = ensure_within_data_dir(os.path.join(mdir, req_name), base_dir=mdir)
+            mdir = safe_join(db.DATA_DIR, safe_slug(mid))
+            cand_ws = safe_join(mdir, req_name)
             if os.path.isfile(cand_ws):
                 fpath = cand_ws
         except ValueError:
             fpath = ""
         if not fpath and matches_matter_root_file(req_name, mid):
             try:
-                cand_root = ensure_within_data_dir(os.path.join(db.DATA_DIR, req_name))
+                cand_root = safe_join(db.DATA_DIR, req_name)
                 if os.path.isfile(cand_root):
                     fpath = cand_root
             except ValueError:
@@ -292,18 +296,21 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         except ValueError:
             self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))}, send_body=send_body)
             return
-        slug = mid
+        slug = safe_slug(mid)
         rev = str(state.get("revision") or "v1.1")
         buf = io.BytesIO()
         included = []
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-            mdir = ensure_within_data_dir(os.path.join(db.DATA_DIR, slug))
-            if os.path.isdir(mdir):
+            try:
+                mdir = safe_join(db.DATA_DIR, slug)
+            except ValueError:
+                mdir = ""
+            if mdir and os.path.isdir(mdir):
                 for fname in sorted(os.listdir(mdir)):
                     if is_blocked_db_file(fname):
                         continue
                     try:
-                        fpath = ensure_within_data_dir(os.path.join(mdir, fname), base_dir=mdir)
+                        fpath = safe_join(mdir, fname)
                     except ValueError:
                         continue
                     if os.path.isfile(fpath):
@@ -315,7 +322,7 @@ def handle_get(self: Any, send_body: bool = True) -> None:
                     if not matches_matter_root_file(fname, mid):
                         continue
                     try:
-                        fpath = ensure_within_data_dir(os.path.join(db.DATA_DIR, fname))
+                        fpath = safe_join(db.DATA_DIR, fname)
                     except ValueError:
                         continue
                     if not os.path.isfile(fpath):
