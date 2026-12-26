@@ -3,7 +3,6 @@ import os
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Optional
 from mcp.server.fastmcp import FastMCP
 
 PROJECT_ENV_FILE = Path(__file__).resolve().parents[1] / ".env"
@@ -81,8 +80,8 @@ def set_colab_url(url: str) -> dict:
 
 @mcp.tool()
 def sync_colab_url(
-    get_url: Optional[str] = None,
-    token: Optional[str] = None,
+    get_url: str | None = None,
+    token: str | None = None,
     timeout: float = 10.0,
 ) -> dict:
     """Fetch the latest stored Colab trycloudflare.com URL from n8n and sync in-process."""
@@ -163,7 +162,7 @@ def cad_generate(
     model_alias: str = "cad-14b",
     max_tokens: int = 2048,
     temperature: float = 0.25,
-    system_prompt: Optional[str] = None,
+    system_prompt: str | None = None,
 ) -> dict:
     """Generate CAD code via Colab multi-model worker with automatic Ollama fallback."""
     kwargs = {

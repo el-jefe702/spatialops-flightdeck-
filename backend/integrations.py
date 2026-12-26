@@ -22,7 +22,7 @@ import urllib.error
 import urllib.request
 import uuid
 from email.message import EmailMessage
-from typing import Any, Dict, List, Tuple
+from typing import Any
 
 try:
     import branding  # type: ignore
@@ -58,7 +58,7 @@ def _require_qdrant_api_key(api_key: str) -> str:
     return cleaned
 
 
-def _post_n8n_webhook(payload: Dict[str, Any]) -> Dict[str, Any]:
+def _post_n8n_webhook(payload: dict[str, Any]) -> dict[str, Any]:
     url = os.environ.get("N8N_PUSH_WEBHOOK_URL", "").strip()
     if not url:
         return {}
@@ -78,7 +78,7 @@ def _post_n8n_webhook(payload: Dict[str, Any]) -> Dict[str, Any]:
         return {"mode": "local_staged", "n8n_error": str(e)}
 
 
-def create_gmail_draft(draft_payload: Dict[str, Any], pdf_path: str) -> Dict[str, Any]:
+def create_gmail_draft(draft_payload: dict[str, Any], pdf_path: str) -> dict[str, Any]:
     token = os.environ.get("GMAIL_ACCESS_TOKEN", "").strip()
     if not token:
         if os.environ.get("N8N_PUSH_WEBHOOK_URL", "").strip():
@@ -121,14 +121,14 @@ def create_gmail_draft(draft_payload: Dict[str, Any], pdf_path: str) -> Dict[str
         return {"mode": "local_staged", "error": str(e)}
 
 
-def sync_drive_catalog(manifest: Dict[str, Any], manifest_path: str) -> Dict[str, Any]:
+def sync_drive_catalog(manifest: dict[str, Any], manifest_path: str) -> dict[str, Any]:
     token = os.environ.get("GDRIVE_ACCESS_TOKEN", "").strip()
     if not token:
         if os.environ.get("N8N_PUSH_WEBHOOK_URL", "").strip():
             return _post_n8n_webhook({"action": "drive_catalog", "manifest": manifest, "manifest_filename": os.path.basename(manifest_path)})
         return {"mode": "local_staged", "note": "Set N8N_PUSH_WEBHOOK_URL or GDRIVE_ACCESS_TOKEN in .env to sync to Google Drive"}
 
-    meta: Dict[str, Any] = {
+    meta: dict[str, Any] = {
         "name": os.path.basename(manifest_path),
         "mimeType": "application/json",
     }
@@ -227,7 +227,7 @@ def embed_768(text: str) -> tuple[list, str]:
     return [], "ollama_unavailable"
 
 
-def embed_ollama_batch(texts: List[str]) -> List[Tuple[list, str]]:
+def embed_ollama_batch(texts: list[str]) -> list[tuple[list, str]]:
     """Batch-embed texts with local Ollama /api/embed, falling back to /api/embeddings on older servers."""
     global _OLLAMA_EMBED_TRIP_UNTIL
     if not texts:
@@ -309,7 +309,7 @@ def embed_gemini_768(text: str) -> tuple[list, str]:
     return [], "gemini_error"
 
 
-def embed_gemini_batch(texts: List[str]) -> List[Tuple[list, str]]:
+def embed_gemini_batch(texts: list[str]) -> list[tuple[list, str]]:
     """Batch-embed texts using models/gemini-embedding-001 :batchEmbedContents (768-D)."""
     global _GEMINI_EMBED_TRIP_UNTIL
     if not texts:
@@ -326,7 +326,7 @@ def embed_gemini_batch(texts: List[str]) -> List[Tuple[list, str]]:
 
     timeout = float(os.environ.get("GEMINI_EMBED_TIMEOUT", "6.0"))
     cooldown = float(os.environ.get("GEMINI_CIRCUIT_COOLDOWN", "15.0"))
-    results: List[Tuple[list, str]] = []
+    results: list[tuple[list, str]] = []
     batch_size = 100
     for start in range(0, len(texts), batch_size):
         batch = texts[start : start + batch_size]
@@ -384,7 +384,7 @@ def chunk_text(text: str, size: int = 900) -> list:
     return chunks[:24]  # hard cap per commit to bound embedding calls
 
 
-def _ensure_qdrant_collection(base_url: str, headers: Dict[str, str], collection: str) -> None:
+def _ensure_qdrant_collection(base_url: str, headers: dict[str, str], collection: str) -> None:
     cache_key = (base_url, collection)
     with _QDRANT_ENSURED_LOCK:
         if cache_key in _QDRANT_ENSURED_COLLECTIONS:
@@ -412,7 +412,7 @@ def _ensure_qdrant_collection(base_url: str, headers: Dict[str, str], collection
         print(f"[flightdeck-integrations] non-fatal: {_exc}", flush=True)
 
 
-def _qdrant_put(url: str, api_key: str, collection: str, points: list) -> Dict[str, Any]:
+def _qdrant_put(url: str, api_key: str, collection: str, points: list) -> dict[str, Any]:
     checked_key = _require_qdrant_api_key(api_key)
     base_url = url.rstrip("/")
     headers = {"Content-Type": "application/json", "api-key": checked_key}
@@ -445,7 +445,7 @@ def _qdrant_put(url: str, api_key: str, collection: str, points: list) -> Dict[s
         raise
 
 
-def push_two_tier(manifest: Dict[str, Any], docs: list, state: Dict[str, Any]) -> Dict[str, Any]:
+def push_two_tier(manifest: dict[str, Any], docs: list, state: dict[str, Any]) -> dict[str, Any]:
     """
     One embedding model per collection:
       - Hard isolation: when isolated=True (in manifest or state), classification is
@@ -497,15 +497,15 @@ def push_two_tier(manifest: Dict[str, Any], docs: list, state: Dict[str, Any]) -
     kb_col = f"flightdeck_{entity}_768d"
     shared_col = os.environ.get("QDRANT_SHARED_COLLECTION", "drive_knowledge_768d").strip() or "drive_knowledge_768d"
 
-    vault_pts: List[Dict[str, Any]] = []
-    kb_pts: List[Dict[str, Any]] = []
-    shared_pts: List[Dict[str, Any]] = []
-    pending_vault: List[Dict[str, Any]] = []
-    pending_shared: List[Dict[str, Any]] = []
+    vault_pts: list[dict[str, Any]] = []
+    kb_pts: list[dict[str, Any]] = []
+    shared_pts: list[dict[str, Any]] = []
+    pending_vault: list[dict[str, Any]] = []
+    pending_shared: list[dict[str, Any]] = []
     embed_srcs = set()
     shared_guard_note = ""
 
-    chunk_records: List[Tuple[str, int, str, str]] = []
+    chunk_records: list[tuple[str, int, str, str]] = []
     for idx, doc in enumerate(docs or []):
         if isinstance(doc, dict):
             raw_text = doc.get("text", "")
@@ -612,7 +612,7 @@ def push_two_tier(manifest: Dict[str, Any], docs: list, state: Dict[str, Any]) -
         with open(os.path.join(stage_dir, "shared_gemini_pending.json"), "w", encoding="utf-8") as fh:
             json.dump(pending_shared, fh, indent=2)
 
-    result: Dict[str, Any] = {
+    result: dict[str, Any] = {
         "mode": "local_staged",
         "vault_collection": vault_col,
         "kb_collection": kb_col,
@@ -662,7 +662,7 @@ def push_two_tier(manifest: Dict[str, Any], docs: list, state: Dict[str, Any]) -
     return result
 
 
-def push_qdrant_768d(manifest: Dict[str, Any]) -> Dict[str, Any]:
+def push_qdrant_768d(manifest: dict[str, Any]) -> dict[str, Any]:
     # Hard [CLIENT-ISOLATED] firewall -- never touch Qdrant when isolated
     if manifest.get("qdrant_firewall") != "ALLOWED":
         return {"status": "BLOCKED", "indexed": 0, "reason": "[CLIENT-ISOLATED] active"}

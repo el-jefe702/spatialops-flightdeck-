@@ -13,7 +13,7 @@ import urllib.parse
 import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, List
+from typing import Any
 
 import pytest
 
@@ -228,8 +228,8 @@ def test_stored_xss_canary_renders_as_literal_text_across_all_three_views(
             browser = p.chromium.launch(**launch_kwargs)
             page = browser.new_page(viewport={"width": 1280, "height": 900})
 
-            page_errors: List[str] = []
-            csp_violations: List[str] = []
+            page_errors: list[str] = []
+            csp_violations: list[str] = []
             page.on("pageerror", lambda err: page_errors.append(str(err)))
             page.on(
                 "console",

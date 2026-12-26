@@ -45,7 +45,7 @@ import tempfile
 import threading
 import time
 import urllib.request
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 PROJECT_DIR = os.environ.get("FLIGHTDECK_ROOT", os.path.dirname(SCRIPT_DIR))
@@ -59,7 +59,7 @@ _DEFAULT_DATA_DIR = DATA_DIR
 DB_PATH = os.environ.get("FLIGHTDECK_DB_PATH", os.path.join(DATA_DIR, "flightdeck.db"))
 LEDGER_PATH = os.path.join(DATA_DIR, "rsi_ledger.json")
 STATE_PATH = os.path.join(DATA_DIR, "pipeline_state.json")
-FLIGHTDECK_JS_MODULES: Tuple[str, ...] = (
+FLIGHTDECK_JS_MODULES: tuple[str, ...] = (
     "flightdeck-core.js",
     "flightdeck-shell.js",
     "flightdeck-stages.js",
@@ -68,7 +68,7 @@ FLIGHTDECK_JS_MODULES: Tuple[str, ...] = (
 )
 
 _SUMMARY_CACHE_LOCK = threading.Lock()
-_SUMMARY_CACHE: Dict[str, Any] = {
+_SUMMARY_CACHE: dict[str, Any] = {
     "ledger_path": "",
     "mtime_ns": None,
     "generation": 0,
@@ -88,8 +88,8 @@ def reset_rsi_summary_cache() -> None:
 def _update_rsi_summary_cache(
     generation: int,
     current_score: float,
-    ledger_path: Optional[str] = None,
-    mtime_ns: Optional[int] = None,
+    ledger_path: str | None = None,
+    mtime_ns: int | None = None,
 ) -> None:
     path = ledger_path if ledger_path is not None else LEDGER_PATH
     with _SUMMARY_CACHE_LOCK:
@@ -99,7 +99,7 @@ def _update_rsi_summary_cache(
         _SUMMARY_CACHE["current_score"] = float(current_score)
 
 
-def _ledger_mtime_ns(path: str) -> Optional[int]:
+def _ledger_mtime_ns(path: str) -> int | None:
     try:
         return os.stat(path).st_mtime_ns
     except OSError:
@@ -123,7 +123,7 @@ def validate_git_branch_name(branch: str) -> str:
 
 
 def utc_now() -> str:
-    return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def ensure_data_dir() -> None:
@@ -148,7 +148,7 @@ def save_json_atomic(path: str, payload: Any) -> None:
     os.replace(tmp_path, path)
 
 
-def html_files() -> List[str]:
+def html_files() -> list[str]:
     return sorted(glob.glob(os.path.join(DASHBOARD_DIR, "*", "code.html")))
 
 
@@ -169,7 +169,7 @@ def compute_manifest_digest() -> str:
     return h.hexdigest()[:16]
 
 
-def default_pipeline_state() -> Dict[str, Any]:
+def default_pipeline_state() -> dict[str, Any]:
     return {
         "matter_id": "MAT-20261216-001",
         "revision": "v1.1",
@@ -234,7 +234,7 @@ def _resolve_sqlite_db_path() -> str:
     return os.path.join(DATA_DIR, "flightdeck.db")
 
 
-def _read_sqlite_pipeline_state() -> Optional[Dict[str, Any]]:
+def _read_sqlite_pipeline_state() -> dict[str, Any] | None:
     """Read live triage & idempotency telemetry from SQLite data/flightdeck.db when available."""
     db_path = _resolve_sqlite_db_path()
     if not os.path.isfile(db_path):
@@ -274,7 +274,7 @@ def _read_sqlite_pipeline_state() -> Optional[Dict[str, Any]]:
         return None
 
 
-def get_pipeline_state() -> Dict[str, Any]:
+def get_pipeline_state() -> dict[str, Any]:
     ensure_data_dir()
     state = load_json(STATE_PATH, None)
     if not state:
@@ -283,11 +283,11 @@ def get_pipeline_state() -> Dict[str, Any]:
     return state
 
 
-def evaluate_fitness() -> Dict[str, Any]:
+def evaluate_fitness() -> dict[str, Any]:
     """Deterministically scores the entire FlightDeck codebase & telemetry state (0 - 100)."""
     pages = html_files()
-    findings: List[Dict[str, str]] = []
-    breakdown: Dict[str, float] = {
+    findings: list[dict[str, str]] = []
+    breakdown: dict[str, float] = {
         "offline_sovereignty": 0.0,   # max 20
         "routing_integrity": 0.0,     # max 20
         "accessibility_dom": 0.0,     # max 15
@@ -369,7 +369,7 @@ def evaluate_fitness() -> Dict[str, Any]:
         route_pts += 5.0
     else:
         findings.append({"id": "MISSING_FAVICON_LINK", "msg": "Some pages lack /favicon.svg link"})
-    raw_ng: Optional[bytes] = None
+    raw_ng: bytes | None = None
     if os.path.exists(NGINX_CONF):
         with open(NGINX_CONF, "rb") as f:
             raw_ng = f.read()
@@ -458,12 +458,12 @@ def evaluate_fitness() -> Dict[str, Any]:
     }
 
 
-def audit_inner_quality() -> Dict[str, Any]:
+def audit_inner_quality() -> dict[str, Any]:
     """
     Smarr 'Chief of Staff' Inner-Quality Audit & Entropy Pump.
     Complements outer-quality checks by surfacing quiet failures, bloat, and review hotspots.
     """
-    flares: List[Dict[str, str]] = []
+    flares: list[dict[str, str]] = []
     candidate_targets = [
         os.path.join(PROJECT_DIR, "backend", "app.py"),
         os.path.join(PROJECT_DIR, "backend", "db.py"),
@@ -471,14 +471,14 @@ def audit_inner_quality() -> Dict[str, Any]:
         *sorted(glob.glob(os.path.join(PROJECT_DIR, "backend", "routes_*.py"))),
         *(os.path.join(DASHBOARD_DIR, "assets", fname) for fname in FLIGHTDECK_JS_MODULES),
     ]
-    targets: List[str] = []
+    targets: list[str] = []
     seen_targets = set()
     for t in candidate_targets:
         norm = os.path.normpath(t)
         if norm not in seen_targets:
             seen_targets.add(norm)
             targets.append(t)
-    file_metrics: List[Dict[str, Any]] = []
+    file_metrics: list[dict[str, Any]] = []
     silent_swallows_total = 0
 
     for path in targets:
@@ -576,7 +576,7 @@ def _find_material_symbols_woff2() -> str | None:
     return m.group(1) if m else None
 
 
-def mutation_meta_theme_and_color_scheme() -> Tuple[bool, str]:
+def mutation_meta_theme_and_color_scheme() -> tuple[bool, str]:
     """Injects dark color-scheme & SpatialOps obsidian theme-color meta tags into all 8 HTML views."""
     changed = 0
     for p in html_files():
@@ -599,7 +599,7 @@ def mutation_meta_theme_and_color_scheme() -> Tuple[bool, str]:
     return False, ""
 
 
-def mutation_preload_material_symbols_woff2() -> Tuple[bool, str]:
+def mutation_preload_material_symbols_woff2() -> tuple[bool, str]:
     """Preloads the Material Symbols WOFF2 binary in <head> across all 8 views to eliminate icon FOUT."""
     icon_woff2 = _find_material_symbols_woff2()
     if not icon_woff2:
@@ -622,7 +622,7 @@ def mutation_preload_material_symbols_woff2() -> Tuple[bool, str]:
     return False, ""
 
 
-def mutation_harden_nginx_delivery() -> Tuple[bool, str]:
+def mutation_harden_nginx_delivery() -> tuple[bool, str]:
     """Adds gzip compression and defensive HTTP security headers to nginx.conf if absent."""
     if not os.path.exists(NGINX_CONF):
         return False, ""
@@ -653,7 +653,7 @@ def mutation_harden_nginx_delivery() -> Tuple[bool, str]:
     return False, ""
 
 
-def mutation_remediate_p1_idempotency() -> Tuple[bool, str]:
+def mutation_remediate_p1_idempotency() -> tuple[bool, str]:
     """Hardens 03-M1 webhook retry idempotency key tracking in live pipeline state & resolves TRIAGE-P1-001."""
     state = get_pipeline_state()
     changed = False
@@ -680,7 +680,7 @@ def mutation_remediate_p1_idempotency() -> Tuple[bool, str]:
     return False, ""
 
 
-def mutation_remediate_p2_optimizations() -> Tuple[bool, str]:
+def mutation_remediate_p2_optimizations() -> tuple[bool, str]:
     """Auto-tags 02b dossier SHA-256 checksums & warms font-subsetting cache metadata in pipeline state."""
     state = get_pipeline_state()
     resolved_ids = []
@@ -714,7 +714,7 @@ MUTATION_PIPELINE = [
 ]
 
 
-def verify_invariants() -> Tuple[bool, str]:
+def verify_invariants() -> tuple[bool, str]:
     """Structural verification gate before committing any RSI mutation."""
     pages = html_files()
     if len(pages) < 8:
@@ -755,7 +755,7 @@ def rollback_targets(backup_dir: str) -> None:
         shutil.copy2(b_st, STATE_PATH)
 
 
-def load_ledger() -> Dict[str, Any]:
+def load_ledger() -> dict[str, Any]:
     ensure_data_dir()
     default = {
         "engine": "SpatialOps Recursive Self-Improvement Architect v1.1",
@@ -768,7 +768,7 @@ def load_ledger() -> Dict[str, Any]:
     return load_json(LEDGER_PATH, default)
 
 
-def _build_proposals(findings: List[Dict[str, str]]) -> List[Dict[str, str]]:
+def _build_proposals(findings: list[dict[str, str]]) -> list[dict[str, str]]:
     """Map evaluation findings to read-only mutation proposals awaiting operator approval."""
     mapping = {
         "META_THEME_MISSING": "MUT-01-META-DARK",
@@ -778,7 +778,7 @@ def _build_proposals(findings: List[Dict[str, str]]) -> List[Dict[str, str]]:
         "TRIAGE_P1_OPEN": "MUT-04-P1-IDEMPOTENCY",
         "TRIAGE_P2_OPEN": "MUT-05-P2-EFFICIENCY",
     }
-    proposals: List[Dict[str, str]] = []
+    proposals: list[dict[str, str]] = []
     seen = set()
     for f in findings:
         fid = f.get("id", "")
@@ -793,7 +793,7 @@ def run_single_generation(
     max_mutations_per_gen: int = 2,
     allow_mutations: bool = False,
     stage_branch: str = "",
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Runs one RSI audit cycle. Defaults to read-only audit/proposal mode; mutations require explicit approval or a git branch."""
     import subprocess
     ensure_data_dir()
@@ -802,8 +802,8 @@ def run_single_generation(
     if ledger["baseline_score"] is None:
         ledger["baseline_score"] = before["score"]
 
-    applied: List[Dict[str, str]] = []
-    pending_proposals: List[Dict[str, str]] = []
+    applied: list[dict[str, str]] = []
+    pending_proposals: list[dict[str, str]] = []
     rolled_back = False
     verify_note = "Read-only audit mode (no live file mutations applied)"
     mode = "audit_only"
@@ -882,7 +882,7 @@ def run_single_generation(
     return entry
 
 
-def get_rsi_summary() -> Dict[str, Any]:
+def get_rsi_summary() -> dict[str, Any]:
     """Return lightweight RSI generation and current_score from an mtime-backed in-memory cache."""
     path = LEDGER_PATH
     mtime_ns = _ledger_mtime_ns(path)
@@ -911,7 +911,7 @@ def get_rsi_summary() -> Dict[str, Any]:
     return {"generation": gen, "current_score": score}
 
 
-def get_rsi_status() -> Dict[str, Any]:
+def get_rsi_status() -> dict[str, Any]:
     ledger = load_ledger()
     live_eval = evaluate_fitness()
     ledger["current_score"] = live_eval["score"]

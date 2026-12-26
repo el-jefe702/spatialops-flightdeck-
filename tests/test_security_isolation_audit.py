@@ -9,7 +9,7 @@ import re
 import sys
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Any
 
 import pytest
 
@@ -85,7 +85,7 @@ def _int_to_b64url(val: int) -> str:
     return _b64url_encode(val.to_bytes(length, "big"))
 
 
-def _make_test_jwk(kid: str = "test-kid-1") -> Dict[str, Any]:
+def _make_test_jwk(kid: str = "test-kid-1") -> dict[str, Any]:
     return {
         "kty": "RSA",
         "kid": kid,
@@ -96,7 +96,7 @@ def _make_test_jwk(kid: str = "test-kid-1") -> Dict[str, Any]:
     }
 
 
-def _sign_rs256_jwt(header: Dict[str, Any], payload: Dict[str, Any]) -> str:
+def _sign_rs256_jwt(header: dict[str, Any], payload: dict[str, Any]) -> str:
     h_b64 = _b64url_encode(json.dumps(header, separators=(",", ":")).encode("utf-8"))
     p_b64 = _b64url_encode(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
     signing_input = f"{h_b64}.{p_b64}".encode("ascii")
@@ -214,7 +214,7 @@ class _DummyHandler:
     def __init__(self, path: str = "") -> None:
         self.path = path
         self.status_code: int = 0
-        self.headers_out: Dict[str, str] = {}
+        self.headers_out: dict[str, str] = {}
         self.json_body: Any = None
         self.wfile = io.BytesIO()
 
@@ -231,7 +231,7 @@ class _DummyHandler:
     def end_headers(self) -> None:
         pass
 
-    def _ollama_generate(self, *args: Any, **kwargs: Any) -> Tuple[str, str]:
+    def _ollama_generate(self, *args: Any, **kwargs: Any) -> tuple[str, str]:
         return "", "fallback"
 
 
@@ -305,9 +305,9 @@ def test_push_two_tier_short_circuits_when_isolated_true(
     monkeypatch.setenv("QDRANT_API_KEY", "test-key")
     monkeypatch.setenv("GEMINI_API_KEY", "test-gemini-key")
 
-    gemini_calls: List[str] = []
-    ollama_calls: List[str] = []
-    qdrant_puts: List[str] = []
+    gemini_calls: list[str] = []
+    ollama_calls: list[str] = []
+    qdrant_puts: list[str] = []
 
     monkeypatch.setattr(integ, "embed_gemini_768", lambda text: gemini_calls.append(text) or ([0.1] * 768, integ.SHARED_REQUIRED_EMBED_MODEL))
     monkeypatch.setattr(integ, "embed_768", lambda text: ollama_calls.append(text) or ([0.1] * 768, "ollama"))
@@ -351,8 +351,8 @@ def test_stage04_commit_isolated_matter_makes_zero_gemini_or_qdrant_calls(
     )
     mid = state["matter_id"]
 
-    gemini_calls: List[str] = []
-    qdrant_puts: List[str] = []
+    gemini_calls: list[str] = []
+    qdrant_puts: list[str] = []
     monkeypatch.setattr(integ, "embed_gemini_768", lambda text: gemini_calls.append(text) or ([0.1] * 768, integ.SHARED_REQUIRED_EMBED_MODEL))
     monkeypatch.setattr(integ, "_qdrant_put", lambda u, k, c, p: qdrant_puts.append(c) or {"status": "ok"})
 
@@ -377,7 +377,7 @@ def test_fieldit_and_it_whitelabel_isolated_from_spatialops_qdrant(
     monkeypatch.setenv("QDRANT_URL", "http://127.0.0.1:6333")
     monkeypatch.setenv("QDRANT_API_KEY", "test-key")
 
-    puts: List[str] = []
+    puts: list[str] = []
     monkeypatch.setattr(integ, "_qdrant_put", lambda u, k, c, p: puts.append(c) or {"status": "ok"})
     monkeypatch.setattr(integ, "embed_768", lambda text: ([0.0] * 768, "ollama"))
     monkeypatch.setattr(

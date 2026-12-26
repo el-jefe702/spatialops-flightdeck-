@@ -13,7 +13,7 @@ import shutil
 import threading
 import urllib.parse
 import urllib.request
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 import branding
 import db
@@ -52,7 +52,7 @@ MIME_MAP = {
 }
 
 
-def _validate_optional_matter_id(self: Any, body: Dict[str, Any]) -> Tuple[bool, Optional[str]]:
+def _validate_optional_matter_id(self: Any, body: dict[str, Any]) -> tuple[bool, str | None]:
     raw = body.get("matter_id")
     if raw is None or (isinstance(raw, str) and raw.strip() == ""):
         return True, None
@@ -63,7 +63,7 @@ def _validate_optional_matter_id(self: Any, body: Dict[str, Any]) -> Tuple[bool,
         return False, None
 
 
-def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
+def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
     if path == "/api/matter/fail_hard":
         raw_mid = body.get("matter_id")
         if raw_mid is None or (isinstance(raw_mid, str) and not raw_mid.strip()):
@@ -390,7 +390,7 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
             '{"questions":[{"id":"SPEC-01","question":"...","answer":"..."},{"id":"SPEC-02",...},{"id":"SPEC-03",...},{"id":"SPEC-04",...}]}'
         )
         raw, source = self._ollama_generate(prompt, json_mode=True, num_predict=450, timeout=22)
-        questions: List[Dict[str, str]] = []
+        questions: list[dict[str, str]] = []
         if raw:
             try:
                 m_json = re.search(r"\{[\s\S]*\}", raw)

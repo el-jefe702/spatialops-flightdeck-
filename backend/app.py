@@ -17,7 +17,7 @@ import time
 import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 PROJECT_DIR = os.environ.get("FLIGHTDECK_ROOT", os.path.dirname(SCRIPT_DIR))
@@ -33,7 +33,7 @@ import routes_stage02c_04  # noqa: E402
 
 STATE_LOCK = db.STATE_LOCK
 _JWKS_LOCK = threading.Lock()
-_JWKS_CACHE: Dict[str, Any] = {"url": "", "expires_at": 0.0, "keys": []}
+_JWKS_CACHE: dict[str, Any] = {"url": "", "expires_at": 0.0, "keys": []}
 _SHA256_DIGEST_INFO = bytes.fromhex("3031300d060960864801650304020105000420")
 
 
@@ -74,7 +74,7 @@ def _normalize_cf_team_domain(raw: str) -> str:
     return dom.rstrip("/")
 
 
-def _fetch_cf_jwks(jwks_url: str, force_refresh: bool = False) -> List[Dict[str, Any]]:
+def _fetch_cf_jwks(jwks_url: str, force_refresh: bool = False) -> list[dict[str, Any]]:
     now = time.time()
     ttl = float(os.environ.get("CF_ACCESS_JWKS_TTL", "300"))
     with _JWKS_LOCK:
@@ -104,7 +104,7 @@ def _fetch_cf_jwks(jwks_url: str, force_refresh: bool = False) -> List[Dict[str,
     return list(keys)
 
 
-def _verify_rs256_jwk(signing_input: bytes, signature: bytes, jwk: Dict[str, Any]) -> bool:
+def _verify_rs256_jwk(signing_input: bytes, signature: bytes, jwk: dict[str, Any]) -> bool:
     """Verify an RS256 (RSASSA-PKCS1-v1_5 + SHA-256) signature using a JWK in pure stdlib."""
     if jwk.get("kty") != "RSA" or not jwk.get("n") or not jwk.get("e"):
         return False
@@ -136,7 +136,7 @@ def _verify_rs256_jwk(signing_input: bytes, signature: bytes, jwk: Dict[str, Any
     return hmac.compare_digest(em, expected)
 
 
-def verify_cf_access_jwt(token: str, now: Optional[float] = None) -> Tuple[bool, str]:
+def verify_cf_access_jwt(token: str, now: float | None = None) -> tuple[bool, str]:
     """Cryptographically verify a Cloudflare Access JWT (RS256, exp/nbf, aud, iss).
 
     Requires CF_ACCESS_AUD and either CF_ACCESS_TEAM_DOMAIN or CF_ACCESS_JWKS_URL.
@@ -224,7 +224,7 @@ def verify_cf_access_jwt(token: str, now: Optional[float] = None) -> Tuple[bool,
     return False, "Cloudflare Access JWT signature verification failed."
 
 
-def check_request_auth(headers: Any, path: str) -> Tuple[bool, int, Dict[str, str]]:
+def check_request_auth(headers: Any, path: str) -> tuple[bool, int, dict[str, str]]:
     """Fail-closed authentication guard for /api/* routes.
 
     Authentication succeeds when any of the following holds:
@@ -328,7 +328,7 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
     def do_HEAD(self) -> None:
         self._handle_get(send_body=False)
 
-    def _read_json_body(self) -> Dict[str, Any]:
+    def _read_json_body(self) -> dict[str, Any]:
         length = int(self.headers.get("Content-Length", "0") or "0")
         if length <= 0:
             return {}
@@ -376,7 +376,7 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
         self._send_json(404, {"error": "not_found", "path": path})
 
 
-def handle_reinject(matter_id: str, payload: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+def handle_reinject(matter_id: str, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
     """Upsert a Stage 01 inference payload into a matter and advance it to the next stage."""
     import re
     from doc_helpers import validate_matter_id, validate_revision
@@ -402,7 +402,7 @@ def handle_reinject(matter_id: str, payload: Dict[str, Any]) -> Tuple[int, Dict[
     summary = str(payload.get("inference_summary") or "")
     if specs:
         summary = summary + "\n\nLocked specs:\n" + "\n".join(f"- {s}" for s in specs)
-    update: Dict[str, Any] = {
+    update: dict[str, Any] = {
         "matter_id": mid,
         "entity": str(payload.get("entity") or "SpatialOps"),
         "nickname": str(payload.get("nickname") or ""),

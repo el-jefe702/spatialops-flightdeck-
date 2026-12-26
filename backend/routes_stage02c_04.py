@@ -14,7 +14,7 @@ import shutil
 import threading
 import urllib.parse
 import urllib.request
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 import branding
 import db
@@ -51,7 +51,7 @@ MIME_MAP = {
 }
 
 
-def _validate_optional_matter_id(self: Any, body: Dict[str, Any]) -> Tuple[bool, Optional[str]]:
+def _validate_optional_matter_id(self: Any, body: dict[str, Any]) -> tuple[bool, str | None]:
     raw = body.get("matter_id")
     if raw is None or (isinstance(raw, str) and raw.strip() == ""):
         return True, None
@@ -62,7 +62,7 @@ def _validate_optional_matter_id(self: Any, body: Dict[str, Any]) -> Tuple[bool,
         return False, None
 
 
-def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
+def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
     if path == "/api/stage02c/compile":
         import subprocess
         ok_mid, req_mid = _validate_optional_matter_id(self, body)
@@ -601,7 +601,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
 
         # Two-tier Qdrant routing (private vault + sanitized entity KB + optional shared mirror)
         # Hard isolation: when isolated=True, short-circuit completely with zero Gemini calls or shared Qdrant upserts.
-        two_tier_docs: List[Dict[str, str]] = []
+        two_tier_docs: list[dict[str, str]] = []
         if not isolated:
             if state.get("intake_summary"):
                 two_tier_docs.append({"id": f"{slug}_intake", "text": str(state["intake_summary"])})

@@ -13,7 +13,7 @@ import shutil
 import threading
 import urllib.parse
 import urllib.request
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 import branding
 import db
@@ -55,7 +55,7 @@ def handle_get(self: Any, send_body: bool = True) -> None:
     path = parsed.path
     qs = urllib.parse.parse_qs(parsed.query)
     raw_matter_id = qs.get("matter_id", [None])[0]
-    matter_id: Optional[str] = None
+    matter_id: str | None = None
     if raw_matter_id is not None and str(raw_matter_id).strip() != "":
         try:
             matter_id = validate_matter_id(raw_matter_id)
@@ -124,7 +124,7 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         return
 
     if path == "/api/matters":
-        def _qs_first(name: str) -> Optional[str]:
+        def _qs_first(name: str) -> str | None:
             vals = qs.get(name)
             return vals[0] if vals else None
 

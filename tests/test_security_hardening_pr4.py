@@ -13,7 +13,7 @@ import urllib.parse
 import urllib.request
 import zipfile
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Any
 
 import pytest
 
@@ -70,9 +70,9 @@ mcp_cad_server = _load_mcp_cad_server()
 class _DummyHandler:
     def __init__(self, path: str = "") -> None:
         self.path = path
-        self.headers: Dict[str, str] = {}
+        self.headers: dict[str, str] = {}
         self.status_code: int = 0
-        self.headers_out: Dict[str, str] = {}
+        self.headers_out: dict[str, str] = {}
         self.json_body: Any = None
         self.wfile = io.BytesIO()
 
@@ -89,10 +89,10 @@ class _DummyHandler:
     def end_headers(self) -> None:
         pass
 
-    def _ollama_generate(self, *args: Any, **kwargs: Any) -> Tuple[str, str]:
+    def _ollama_generate(self, *args: Any, **kwargs: Any) -> tuple[str, str]:
         return "", "fallback"
 
-    def _generate_nickname(self, content: str) -> Tuple[str, str]:
+    def _generate_nickname(self, content: str) -> tuple[str, str]:
         return "Test Rig", "preset"
 
 
@@ -366,7 +366,7 @@ def test_ssrf_urls_rejected_by_colab_and_mcp(
 
 
 def test_ssrf_dns_rebinding_blocked(monkeypatch: pytest.MonkeyPatch) -> None:
-    def _fake_getaddrinfo(host: str, port: Any, *args: Any, **kwargs: Any) -> List[Any]:
+    def _fake_getaddrinfo(host: str, port: Any, *args: Any, **kwargs: Any) -> list[Any]:
         return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("169.254.169.254", 443))]
 
     monkeypatch.setattr(socket, "getaddrinfo", _fake_getaddrinfo)
@@ -385,9 +385,9 @@ def test_colab_allowed_hosts_env_var_and_ssrf_prevents_secret_forwarding(
 
     # Attempt SSRF with a secret key -> _post_json must NOT be called for the SSRF URL,
     # and the secret must NOT appear in logs or errors.
-    posted_urls: List[str] = []
+    posted_urls: list[str] = []
 
-    def _fake_post(url: str, payload: Dict[str, Any], headers: Any = None, timeout: float = 0) -> Dict[str, Any]:
+    def _fake_post(url: str, payload: dict[str, Any], headers: Any = None, timeout: float = 0) -> dict[str, Any]:
         posted_urls.append(url)
         return {"message": {"content": "cube(1);"}}
 

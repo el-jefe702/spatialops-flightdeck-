@@ -1,7 +1,7 @@
 """Pure file-path, Typst escaping, Markdown/CSV rendering & discovery helpers."""
 from __future__ import annotations
 import csv, datetime as dt, io, json, os, re
-from typing import Any, Dict, List, Optional
+from typing import Any
 import db
 
 EDITABLE_EXTS = {".md", ".csv", ".scad", ".svg", ".txt", ".json", ".typ", ".py", ".xml", ".yaml", ".yml"}
@@ -56,7 +56,7 @@ def validate_revision(revision: Any) -> str:
     return rev
 
 
-def ensure_within_data_dir(target_path: str, base_dir: Optional[str] = None) -> str:
+def ensure_within_data_dir(target_path: str, base_dir: str | None = None) -> str:
     """Resolve target_path via os.path.realpath and ensure it stays strictly within base_dir (default: db.DATA_DIR)."""
     root = os.path.realpath(base_dir or db.DATA_DIR)
     resolved = os.path.realpath(target_path)
@@ -139,14 +139,14 @@ def matter_dir(matter_id: str) -> str:
     return ensure_within_data_dir(d)
 
 
-def list_matter_files(matter_id: str) -> List[Dict[str, Any]]:
+def list_matter_files(matter_id: str) -> list[dict[str, Any]]:
     mid = validate_matter_id(matter_id)
-    results: List[Dict[str, Any]] = []
+    results: list[dict[str, Any]] = []
     seen = set()
 
     mdir = ensure_within_data_dir(os.path.join(db.DATA_DIR, mid))
     if os.path.isdir(mdir):
-        ws_results: List[Dict[str, Any]] = []
+        ws_results: list[dict[str, Any]] = []
         with os.scandir(mdir) as entries:
             for entry in entries:
                 fname = entry.name
@@ -160,7 +160,7 @@ def list_matter_files(matter_id: str) -> List[Dict[str, Any]]:
                 except (ValueError, OSError):
                     continue
                 ext = os.path.splitext(fname)[1].lower()
-                mtime = dt.datetime.fromtimestamp(st.st_mtime, tz=dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                mtime = dt.datetime.fromtimestamp(st.st_mtime, tz=dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
                 ws_results.append(
                     {
                         "name": fname,
@@ -176,7 +176,7 @@ def list_matter_files(matter_id: str) -> List[Dict[str, Any]]:
 
     if os.path.isdir(db.DATA_DIR):
         root_prefixes = (f"{mid}_", f"INV-{mid}_", f"{mid}.")
-        root_results: List[Dict[str, Any]] = []
+        root_results: list[dict[str, Any]] = []
         with os.scandir(db.DATA_DIR) as entries:
             for entry in entries:
                 fname = entry.name
@@ -190,7 +190,7 @@ def list_matter_files(matter_id: str) -> List[Dict[str, Any]]:
                 except (ValueError, OSError):
                     continue
                 ext = os.path.splitext(fname)[1].lower()
-                mtime = dt.datetime.fromtimestamp(st.st_mtime, tz=dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                mtime = dt.datetime.fromtimestamp(st.st_mtime, tz=dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
                 root_results.append(
                     {
                         "name": fname,
@@ -244,7 +244,7 @@ def _typst_raw_string(text: str) -> str:
     return f'"{s}"'
 
 
-def _emit_fenced_code_block(lines: List[str], lang: str) -> str:
+def _emit_fenced_code_block(lines: list[str], lang: str) -> str:
     code_arg = _typst_raw_string("\n".join(lines))
     if lang:
         return f"#raw(block: true, lang: {typst_str(lang)}, {code_arg})"
@@ -254,7 +254,7 @@ def _emit_fenced_code_block(lines: List[str], lang: str) -> str:
 def _inline_md_to_typst(line: str) -> str:
     """Convert basic inline Markdown (**bold**, `code`) to Typst while escaping literals."""
     parts = re.split(r"(\*\*[^*]+\*\*|`[^`]+`)", line)
-    out: List[str] = []
+    out: list[str] = []
     for part in parts:
         if part.startswith("**") and part.endswith("**") and len(part) > 4:
             out.append(f"*{typst_escape(part[2:-2])}*")
@@ -268,12 +268,12 @@ def _inline_md_to_typst(line: str) -> str:
 def md_to_typst(md_text: str, drop_h1: bool = True) -> str:
     """Convert Markdown spec text into clean, styled Typst markup without raw fences."""
     lines = str(md_text or "").splitlines()
-    out: List[str] = []
+    out: list[str] = []
     skipped_h1 = False
     in_fence = False
     fence_len = 0
     fence_lang = ""
-    fence_lines: List[str] = []
+    fence_lines: list[str] = []
 
     for raw_line in lines:
         s = raw_line.strip()
@@ -340,7 +340,7 @@ def csv_bom_to_typst_table(csv_text: str) -> str:
         cols = f"({', '.join(['1fr'] * col_count)})"
         aligns = f"({', '.join(['left'] * col_count)})"
     header_items = ", ".join(typst_str(h) for h in headers)
-    row_items: List[str] = []
+    row_items: list[str] = []
     total_idx = -1
     for idx, row in enumerate(parsed[1:]):
         padded = [c.strip() for c in row[:col_count]] + [""] * max(0, col_count - len(row))
@@ -365,7 +365,7 @@ def strip_forbidden_markers(text: str) -> str:
     return out
 
 
-def parse_discovery(state: Dict[str, Any]) -> Dict[str, Any]:
+def parse_discovery(state: dict[str, Any]) -> dict[str, Any]:
     raw = state.get("discovery_json") or ""
     if isinstance(raw, dict):
         return raw
@@ -379,7 +379,7 @@ def parse_discovery(state: Dict[str, Any]) -> Dict[str, Any]:
     return {"questions": [], "voice_prompt": "", "notes": ""}
 
 
-def fallback_discovery_questions(entity: str, brief: str) -> List[Dict[str, str]]:
+def fallback_discovery_questions(entity: str, brief: str) -> list[dict[str, str]]:
     bl = (brief or "").lower()
     if any(k in bl for k in ("esp32", "touchscreen", "7\"", "7-inch", "7in", "intercom", "display", "mipi", "enclosure", "hud")):
         is_7in = any(k in bl for k in ("7\"", "7-inch", "7in", "7 inch"))

@@ -16,13 +16,13 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 BASE_URL = os.environ.get("FLIGHTDECK_URL", "http://127.0.0.1:8726").rstrip("/")
 CF_ID = os.environ.get("CF_ACCESS_CLIENT_ID", "").strip()
 CF_SECRET = os.environ.get("CF_ACCESS_CLIENT_SECRET", "").strip()
 
-TOOLS: List[Dict[str, Any]] = [
+TOOLS: list[dict[str, Any]] = [
     {
         "name": "flightdeck_list_matters",
         "description": "List all matters in SpatialOps Flight Deck (SQLite WAL).",
@@ -117,7 +117,7 @@ TOOLS: List[Dict[str, Any]] = [
 ]
 
 
-def _http(method: str, path: str, body: Optional[Dict[str, Any]] = None, extra_headers: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+def _http(method: str, path: str, body: dict[str, Any] | None = None, extra_headers: dict[str, str] | None = None) -> dict[str, Any]:
     headers = {
         "Content-Type": "application/json",
         "User-Agent": "SpatialOpsFlightDeck-MCP/1.0",
@@ -140,7 +140,7 @@ def _http(method: str, path: str, body: Optional[Dict[str, Any]] = None, extra_h
             return {"http_status": e.code, "error": raw}
 
 
-def call_tool(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
+def call_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
     if name == "flightdeck_list_matters":
         return _http("GET", "/api/matters")
     if name == "flightdeck_create_matter":

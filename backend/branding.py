@@ -11,7 +11,7 @@ import json
 import logging
 import os
 import re
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 _LOGGER = logging.getLogger(__name__)
 _EPOCH_ZERO_ISO = "1970-01-01T00:00:00Z"
@@ -20,13 +20,13 @@ _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 _PROJECT_ROOT = os.environ.get("FLIGHTDECK_ROOT", os.path.dirname(_SCRIPT_DIR))
 _BRANDS_DIR = os.path.join(_SCRIPT_DIR, "brands")
 _SCHEMA_PATH = os.path.join(_SCRIPT_DIR, "brands", "brand.schema.json")
-_BRAND_SCHEMA_CACHE: Optional[Dict[str, Any]] = None
+_BRAND_SCHEMA_CACHE: dict[str, Any] | None = None
 _ASSETS_BRAND_DIR = os.path.join(
     _PROJECT_ROOT, "stitch_spatialops_flightdeck_dashboard", "assets", "brand"
 )
 _TEMPLATES_DIR = os.path.join(_PROJECT_ROOT, "templates")
 
-_ENTITY_ALIASES: Dict[str, str] = {
+_ENTITY_ALIASES: dict[str, str] = {
     "spatialops": "spatialops",
     "spatialops, llc": "spatialops",
     "fieldit": "it_whitelabel",
@@ -84,7 +84,7 @@ def _resolve_logo_path(configured_logo: str) -> str:
     return ""
 
 
-def _load_brand_schema() -> Dict[str, Any]:
+def _load_brand_schema() -> dict[str, Any]:
     """Load and cache the canonical brand JSON schema using Python stdlib only."""
     global _BRAND_SCHEMA_CACHE
     if _BRAND_SCHEMA_CACHE is None:
@@ -93,13 +93,13 @@ def _load_brand_schema() -> Dict[str, Any]:
     return _BRAND_SCHEMA_CACHE
 
 
-def validate_brand_config(data: Any, source: str = "<brand>") -> Dict[str, str]:
+def validate_brand_config(data: Any, source: str = "<brand>") -> dict[str, str]:
     """Validate a brand config dict against backend/brands/brand.schema.json."""
     if not isinstance(data, dict):
         raise ValueError(f"Brand config in {source} must be a JSON object")
 
     schema = _load_brand_schema()
-    properties: Dict[str, Dict[str, Any]] = schema.get("properties", {})
+    properties: dict[str, dict[str, Any]] = schema.get("properties", {})
     required = list(schema.get("required", []))
     allow_additional = schema.get("additionalProperties", True)
 
@@ -116,7 +116,7 @@ def validate_brand_config(data: Any, source: str = "<brand>") -> Dict[str, str]:
             f"Missing required brand config key(s) in {source}: {', '.join(missing)}"
         )
 
-    validated: Dict[str, str] = {}
+    validated: dict[str, str] = {}
     for key, spec in properties.items():
         if key not in data:
             continue
@@ -140,7 +140,7 @@ def validate_brand_config(data: Any, source: str = "<brand>") -> Dict[str, str]:
     return validated
 
 
-def load_brand(entity: str, white_label: bool = False) -> Dict[str, str]:
+def load_brand(entity: str, white_label: bool = False) -> dict[str, str]:
     key = resolve_entity_key(entity, white_label=white_label)
     path = os.path.join(_BRANDS_DIR, f"{key}.json")
     with open(path, "r", encoding="utf-8") as fh:
@@ -180,7 +180,7 @@ def typst_asset_path(abs_path: str) -> str:
     return _to_typst_root_path(abs_path)
 
 
-def typst_brand_args(entity: str, white_label: bool = False) -> List[str]:
+def typst_brand_args(entity: str, white_label: bool = False) -> list[str]:
     """Return `--input` CLI flags to pass to `typst compile`."""
     brand = load_brand(entity, white_label=white_label)
     logo_input = typst_asset_path(brand["logo_path"]) if brand["logo_path"] else ""
@@ -206,8 +206,8 @@ def typst_brand_args(entity: str, white_label: bool = False) -> List[str]:
 
 
 def resolve_build_timestamp(
-    created_at: Optional[Any], override: Optional[Any] = None
-) -> Tuple[str, int]:
+    created_at: Any | None, override: Any | None = None
+) -> tuple[str, int]:
     """Resolve a deterministic (ISO-8601 UTC string, Unix epoch seconds) build timestamp.
 
     Uses ``override`` when provided and non-empty, otherwise ``created_at``.
@@ -229,7 +229,7 @@ def resolve_build_timestamp(
     try:
         if isinstance(raw, (int, float)):
             epoch = int(raw)
-            iso_utc = dt.datetime.fromtimestamp(epoch, tz=dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            iso_utc = dt.datetime.fromtimestamp(epoch, tz=dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
             return iso_utc, epoch
 
         text = str(raw).strip()
@@ -238,14 +238,14 @@ def resolve_build_timestamp(
 
         if text.isdigit():
             epoch = int(text)
-            iso_utc = dt.datetime.fromtimestamp(epoch, tz=dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            iso_utc = dt.datetime.fromtimestamp(epoch, tz=dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
             return iso_utc, epoch
 
         normalized = text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text
         parsed = dt.datetime.fromisoformat(normalized)
         if parsed.tzinfo is None:
-            parsed = parsed.replace(tzinfo=dt.timezone.utc)
-        parsed_utc = parsed.astimezone(dt.timezone.utc)
+            parsed = parsed.replace(tzinfo=dt.UTC)
+        parsed_utc = parsed.astimezone(dt.UTC)
         epoch = int(parsed_utc.timestamp())
         iso_utc = parsed_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
         return iso_utc, epoch
@@ -265,7 +265,7 @@ def typst_compile_cmd(
     entity: str,
     white_label: bool = False,
     creation_timestamp: int = 0,
-) -> List[str]:
+) -> list[str]:
     """Build the full `typst compile` command with --root, --creation-timestamp, and brand --input flags."""
     return [
         "typst",

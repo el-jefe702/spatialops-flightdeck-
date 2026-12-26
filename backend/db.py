@@ -12,7 +12,7 @@ import os
 import sqlite3
 import sys
 import threading
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 _OTHER_DB_MOD = sys.modules.get("backend.db") if __name__ == "db" else sys.modules.get("db")
 STATE_LOCK: threading.Lock = getattr(_OTHER_DB_MOD, "STATE_LOCK", None) or threading.Lock()
@@ -39,7 +39,7 @@ DEFAULT_GATES = {
     "05": "TRIAGE_OPEN",
 }
 
-ENTITY_PRICING_DEFAULTS: Dict[str, Dict[str, float]] = {
+ENTITY_PRICING_DEFAULTS: dict[str, dict[str, float]] = {
     "SpatialOps": {"full": 4800.0, "partner": 3600.0, "overhead": 1420.0},
     "SLCreations": {"full": 220.0, "partner": 165.0, "overhead": 65.0},
     "FieldIT": {"full": 520.0, "partner": 390.0, "overhead": 170.0},
@@ -48,13 +48,13 @@ ENTITY_PRICING_DEFAULTS: Dict[str, Dict[str, float]] = {
 }
 
 
-def entity_defaults(entity: str) -> Dict[str, float]:
+def entity_defaults(entity: str) -> dict[str, float]:
     return ENTITY_PRICING_DEFAULTS.get(entity, ENTITY_PRICING_DEFAULTS["SpatialOps"])
 
 
 ALLOWED_ENTITIES = frozenset(ENTITY_PRICING_DEFAULTS.keys())
 ALLOWED_STAGES = frozenset({"00", "01", "01b", "03-m1", "02", "02b", "02c", "03-m2", "04", "05"})
-MATTER_SORT_CLAUSES: Dict[str, str] = {
+MATTER_SORT_CLAUSES: dict[str, str] = {
     "updated_desc": "updated_at DESC",
     "updated_asc": "updated_at ASC",
     "quote_desc": "quote_usd DESC, updated_at DESC",
@@ -71,7 +71,7 @@ DEFAULT_TRIAGE = [
 
 
 def utc_now() -> str:
-    return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def reset_init_state() -> None:
@@ -261,7 +261,7 @@ def _escape_like(term: str) -> str:
     return term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
-def _parse_bool_filter(raw: Any, param_name: str) -> Optional[int]:
+def _parse_bool_filter(raw: Any, param_name: str) -> int | None:
     if raw is None:
         return None
     if isinstance(raw, bool):
@@ -276,7 +276,7 @@ def _parse_bool_filter(raw: Any, param_name: str) -> Optional[int]:
     raise ValueError(f"invalid_{param_name}")
 
 
-def _parse_archived_filter(raw: Any) -> Optional[int]:
+def _parse_archived_filter(raw: Any) -> int | None:
     """Return 0 (hide archived, default), 1 (archived only), or None (all)."""
     if raw is None:
         return 0
@@ -293,23 +293,23 @@ def _parse_archived_filter(raw: Any) -> Optional[int]:
 
 
 def query_matters(
-    q: Optional[str] = None,
-    entity: Optional[str] = None,
-    stage: Optional[str] = None,
+    q: str | None = None,
+    entity: str | None = None,
+    stage: str | None = None,
     isolated: Any = None,
     archived: Any = None,
-    sort: Optional[str] = "updated_desc",
+    sort: str | None = "updated_desc",
     limit: Any = None,
     offset: Any = None,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Query matters with parameterized filtering, allowlisted sorting, and pagination."""
     sort_key = (str(sort).strip().lower() if sort is not None and str(sort).strip() != "" else "updated_desc")
     if sort_key not in MATTER_SORT_CLAUSES:
         raise ValueError("invalid_sort")
     order_clause = MATTER_SORT_CLAUSES[sort_key]
 
-    where_clauses: List[str] = []
-    params: List[Any] = []
+    where_clauses: list[str] = []
+    params: list[Any] = []
 
     if q is not None:
         q_str = str(q).strip()
@@ -346,7 +346,7 @@ def query_matters(
         where_clauses.append("archived = ?")
         params.append(arch_val)
 
-    limit_int: Optional[int] = None
+    limit_int: int | None = None
     if limit is not None and str(limit).strip() != "":
         try:
             limit_int = int(limit)
@@ -355,7 +355,7 @@ def query_matters(
         if limit_int < 1 or limit_int > 500:
             raise ValueError("invalid_limit")
 
-    offset_int: Optional[int] = None
+    offset_int: int | None = None
     if offset is not None and str(offset).strip() != "":
         try:
             offset_int = int(offset)
@@ -416,15 +416,15 @@ def query_matters(
 
 
 def list_matters(
-    q: Optional[str] = None,
-    entity: Optional[str] = None,
-    stage: Optional[str] = None,
+    q: str | None = None,
+    entity: str | None = None,
+    stage: str | None = None,
     isolated: Any = None,
     archived: Any = None,
-    sort: Optional[str] = "updated_desc",
+    sort: str | None = "updated_desc",
     limit: Any = None,
     offset: Any = None,
-) -> List[Dict[str, Any]]:
+) -> list[dict[str, Any]]:
     return query_matters(
         q=q,
         entity=entity,
@@ -444,7 +444,7 @@ def create_matter(
     selected_stage: str = "00",
     nickname: str = "",
     intake_summary: str = "",
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     _ensure_initialized()
     now = utc_now()
     with get_conn() as conn:
@@ -461,7 +461,7 @@ def create_matter(
         return _read_state(conn, matter_id)
 
 
-def delete_matter(matter_id: str) -> Dict[str, Any]:
+def delete_matter(matter_id: str) -> dict[str, Any]:
     """Delete a matter record and its dependent database rows, preserving generated files."""
     _ensure_initialized()
     mid = str(matter_id or "").strip()
@@ -480,7 +480,7 @@ def delete_matter(matter_id: str) -> Dict[str, Any]:
         return _read_state(conn, fallback["matter_id"])
 
 
-def record_hard_failure(matter_id: str, reason: str) -> Dict[str, Any]:
+def record_hard_failure(matter_id: str, reason: str) -> dict[str, Any]:
     """Freeze a failed matter and enqueue its failure reason for Stage 05 triage."""
     _ensure_initialized()
     mid = str(matter_id or "").strip()
@@ -519,7 +519,7 @@ def record_hard_failure(matter_id: str, reason: str) -> Dict[str, Any]:
     return state
 
 
-def _read_state(conn: sqlite3.Connection, matter_id: Optional[str] = None) -> Dict[str, Any]:
+def _read_state(conn: sqlite3.Connection, matter_id: str | None = None) -> dict[str, Any]:
     if matter_id:
         m = conn.execute("SELECT * FROM matters WHERE matter_id = ?", (matter_id,)).fetchone()
     else:
@@ -576,13 +576,13 @@ def _read_state(conn: sqlite3.Connection, matter_id: Optional[str] = None) -> Di
     }
 
 
-def get_state(matter_id: Optional[str] = None) -> Dict[str, Any]:
+def get_state(matter_id: str | None = None) -> dict[str, Any]:
     _ensure_initialized()
     with get_conn() as conn:
         return _read_state(conn, matter_id)
 
 
-def update_state(body: Dict[str, Any]) -> Dict[str, Any]:
+def update_state(body: dict[str, Any]) -> dict[str, Any]:
     _ensure_initialized()
     now = utc_now()
     mid = body.get("matter_id")
@@ -620,7 +620,7 @@ def update_state(body: Dict[str, Any]) -> Dict[str, Any]:
                         body["quote_usd"] = new_defs["partner"]
 
         updates = []
-        params: List[Any] = []
+        params: list[Any] = []
         mapping = {
             "nickname": ("nickname", str),
             "intake_summary": ("intake_summary", str),
@@ -680,7 +680,7 @@ def append_event_jsonl(matter_id: str, ts: str, actor: str, msg: str) -> None:
         print(f"[flightdeck-db] jsonl log write failed: {_exc}", flush=True)
 
 
-def list_events(matter_id: Optional[str] = None, limit: int = 200) -> List[Dict[str, Any]]:
+def list_events(matter_id: str | None = None, limit: int = 200) -> list[dict[str, Any]]:
     _ensure_initialized()
     lim = max(1, min(int(limit or 200), 2000))
     with get_conn() as conn:
@@ -706,7 +706,7 @@ def list_events(matter_id: Optional[str] = None, limit: int = 200) -> List[Dict[
         ]
 
 
-def record_webhook(idem_key: str, payload_sha256: str, source: str, matter_id: Optional[str] = None) -> Dict[str, Any]:
+def record_webhook(idem_key: str, payload_sha256: str, source: str, matter_id: str | None = None) -> dict[str, Any]:
     _ensure_initialized()
     now = utc_now()
     with get_conn() as conn:

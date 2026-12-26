@@ -9,10 +9,10 @@ import re
 import sys
 import time
 import urllib.request
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 _OTHER_OH_MOD = sys.modules.get("backend.ollama_helpers") if __name__ == "ollama_helpers" else sys.modules.get("ollama_helpers")
-_BREAKER_STATE: Dict[str, Any] = getattr(_OTHER_OH_MOD, "_BREAKER_STATE", None) or {
+_BREAKER_STATE: dict[str, Any] = getattr(_OTHER_OH_MOD, "_BREAKER_STATE", None) or {
     "tags_cache": (0.0, []),
     "trip_until": 0.0,
 }
@@ -29,13 +29,13 @@ def _ollama_base_url() -> str:
     return base_env[: -len("/api/generate")] if base_env.endswith("/api/generate") else base_env
 
 
-def _resolve_ollama_model(base_url: str, preferred: str) -> Optional[str]:
+def _resolve_ollama_model(base_url: str, preferred: str) -> str | None:
     now = time.monotonic()
     if now < float(_BREAKER_STATE["trip_until"]):
         return None
 
     cached_at, cached_names = _BREAKER_STATE["tags_cache"]
-    names: List[str] = cached_names if (cached_names and (now - cached_at) < 60.0) else []
+    names: list[str] = cached_names if (cached_names and (now - cached_at) < 60.0) else []
     if not names:
         tags_timeout = float(os.environ.get("OLLAMA_TAGS_TIMEOUT", "1.5"))
         cooldown = float(os.environ.get("OLLAMA_CIRCUIT_COOLDOWN", "15.0"))
@@ -75,14 +75,14 @@ def _trip_breaker(exc: Exception) -> None:
     trip_ollama_circuit_breaker(exc, source="ollama generate")
 
 
-def _ollama_generate(prompt: str, json_mode: bool = False, num_predict: int = 400, timeout: int = 22) -> Tuple[str, str]:
+def _ollama_generate(prompt: str, json_mode: bool = False, num_predict: int = 400, timeout: int = 22) -> tuple[str, str]:
     base_url = _ollama_base_url()
     preferred = os.environ.get("OLLAMA_MODEL", "qwen2.5:3b-instruct").strip()
     model_to_use = _resolve_ollama_model(base_url, preferred)
     if not model_to_use:
         return "", "fallback"
 
-    payload: Dict[str, Any] = {
+    payload: dict[str, Any] = {
         "model": model_to_use,
         "prompt": prompt,
         "stream": False,
@@ -137,8 +137,8 @@ def _generate_nickname(content: str) -> tuple[str, str]:
     return nickname, source
 
 
-def _estimate_entity_quote(entity: str, content: str) -> Dict[str, Any]:
-    profiles: Dict[str, Dict[str, Any]] = {
+def _estimate_entity_quote(entity: str, content: str) -> dict[str, Any]:
+    profiles: dict[str, dict[str, Any]] = {
         "SLCreations": {
             "design_rate": 75.0,
             "machine_rate": 40.0,

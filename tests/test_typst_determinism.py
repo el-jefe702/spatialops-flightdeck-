@@ -7,7 +7,7 @@ import shutil
 import sys
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Any
 
 import pytest
 
@@ -22,7 +22,7 @@ import db  # noqa: E402
 import integrations  # noqa: E402
 import routes_stage02c_04  # noqa: E402
 
-AVENUES: List[Tuple[str, str]] = [
+AVENUES: list[tuple[str, str]] = [
     ("MAT-20261225-101", "SpatialOps"),
     ("MAT-20261225-102", "SLCreations"),
     ("MAT-20261225-103", "Defiant Fungi"),
@@ -34,9 +34,9 @@ AVENUES: List[Tuple[str, str]] = [
 class FakeHandler:
     def __init__(self) -> None:
         self.status_code: int | None = None
-        self.payload: Dict[str, Any] = {}
+        self.payload: dict[str, Any] = {}
 
-    def _send_json(self, code: int, payload: Dict[str, Any]) -> None:
+    def _send_json(self, code: int, payload: dict[str, Any]) -> None:
         self.status_code = code
         self.payload = payload
 
@@ -76,7 +76,7 @@ def test_stage02c_compile_is_byte_identical_across_all_avenues_with_delay(
     db.reset_init_state()
     db.init_db()
 
-    created_timestamps: Dict[str, str] = {}
+    created_timestamps: dict[str, str] = {}
     for mid, entity in AVENUES:
         st = db.create_matter(
             mid,
@@ -94,7 +94,7 @@ def test_stage02c_compile_is_byte_identical_across_all_avenues_with_delay(
         )
 
     # First compile pass across all 5 avenues
-    first_hashes: Dict[str, str] = {}
+    first_hashes: dict[str, str] = {}
     for mid, entity in AVENUES:
         handler = FakeHandler()
         routes_stage02c_04.handle_post_stage02c_04(
@@ -159,7 +159,7 @@ def test_stage03m2_invoice_is_byte_identical_across_all_avenues_with_delay(
     db.reset_init_state()
     db.init_db()
 
-    created_timestamps: Dict[str, str] = {}
+    created_timestamps: dict[str, str] = {}
     for mid, entity in AVENUES:
         st = db.create_matter(
             mid,
@@ -171,8 +171,8 @@ def test_stage03m2_invoice_is_byte_identical_across_all_avenues_with_delay(
         created_timestamps[mid] = st["created_at"]
 
     # First invoice pass across all 5 avenues
-    first_hashes: Dict[str, str] = {}
-    first_staged_at: Dict[str, str] = {}
+    first_hashes: dict[str, str] = {}
+    first_staged_at: dict[str, str] = {}
     for mid, entity in AVENUES:
         handler = FakeHandler()
         routes_stage02c_04.handle_post_stage02c_04(

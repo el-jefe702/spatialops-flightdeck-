@@ -17,7 +17,7 @@ import threading
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 import branding
 import cad_router
@@ -45,7 +45,7 @@ MAX_STAGE02_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MiB
 _SVG_NS = "http://www.w3.org/2000/svg"
 ET.register_namespace("", _SVG_NS)
 
-_SAFE_SVG_TAGS: Dict[str, str] = {
+_SAFE_SVG_TAGS: dict[str, str] = {
     "svg": "svg",
     "g": "g",
     "rect": "rect",
@@ -86,7 +86,7 @@ _SAFE_SVG_ATTRS = {
     "patternunits",
 }
 
-_SAFE_SVG_ATTR_CANONICAL: Dict[str, str] = {
+_SAFE_SVG_ATTR_CANONICAL: dict[str, str] = {
     "viewbox": "viewBox",
     "preserveaspectratio": "preserveAspectRatio",
     "gradientunits": "gradientUnits",
@@ -123,7 +123,7 @@ MIME_MAP = {
 }
 
 
-def _svg_brand_palette(entity: str) -> Dict[str, str]:
+def _svg_brand_palette(entity: str) -> dict[str, str]:
     """Return SVG colors and display label driven by backend/branding.py per avenue."""
     brand = branding.load_brand(entity)
     return {
@@ -141,7 +141,7 @@ def _svg_esc(value: Any) -> str:
     return html.escape(str(value or ""), quote=True)
 
 
-def _split_xml_tag(tag: Any) -> Tuple[str, str]:
+def _split_xml_tag(tag: Any) -> tuple[str, str]:
     if not isinstance(tag, str):
         return "", ""
     if tag.startswith("{"):
@@ -151,7 +151,7 @@ def _split_xml_tag(tag: Any) -> Tuple[str, str]:
     return "", tag
 
 
-def _sanitize_svg_element(elem: ET.Element) -> Optional[ET.Element]:
+def _sanitize_svg_element(elem: ET.Element) -> ET.Element | None:
     ns, local = _split_xml_tag(elem.tag)
     if ns not in ("", _SVG_NS):
         return None
@@ -159,7 +159,7 @@ def _sanitize_svg_element(elem: ET.Element) -> Optional[ET.Element]:
     if not canonical_tag:
         return None
 
-    clean_attrs: Dict[str, str] = {}
+    clean_attrs: dict[str, str] = {}
     for attr_name, attr_val in elem.attrib.items():
         attr_ns, attr_local = _split_xml_tag(attr_name)
         if attr_ns:
@@ -213,7 +213,7 @@ def sanitize_svg(raw_svg: str) -> str:
     return ET.tostring(clean_root, encoding="unicode")
 
 
-def _validate_optional_matter_id(self: Any, body: Dict[str, Any]) -> Tuple[bool, Optional[str]]:
+def _validate_optional_matter_id(self: Any, body: dict[str, Any]) -> tuple[bool, str | None]:
     raw = body.get("matter_id")
     if raw is None or (isinstance(raw, str) and raw.strip() == ""):
         return True, None
@@ -224,7 +224,7 @@ def _validate_optional_matter_id(self: Any, body: Dict[str, Any]) -> Tuple[bool,
         return False, None
 
 
-def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
+def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
     if path == "/api/stage02/generate":
         ok_mid, req_mid = _validate_optional_matter_id(self, body)
         if not ok_mid:
@@ -254,7 +254,7 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
         questions = disc.get("questions") or fallback_discovery_questions(entity, brief)
         kind = str(body.get("kind") or "all").lower()
         mdir = matter_dir(mid)
-        generated: List[str] = []
+        generated: list[str] = []
 
         if kind in ("spec", "all"):
             spec_name = f"{slug}_Spec_{rev}.md"
@@ -315,7 +315,7 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 self._send_json(400, {"error": "invalid_path"})
                 return True
             bd_raw = state.get("quote_breakdown") or ""
-            bd: Dict[str, Any] = {}
+            bd: dict[str, Any] = {}
             if isinstance(bd_raw, str) and bd_raw.strip():
                 try:
                     bd = json.loads(bd_raw)
@@ -356,7 +356,7 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 writer.writerows(rows)
             generated.append(bom_name)
 
-        cad_archetype_used: Optional[str] = None
+        cad_archetype_used: str | None = None
         if kind in ("cad", "all"):
             scad_name = f"{slug}_Parametric_{rev}.scad"
             svg_name = f"{slug}_LaserLayout_{rev}.svg"
@@ -469,7 +469,7 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
                     "event": f"Stage 02 generated {', '.join(generated)}" + (f" [archetype={cad_archetype_used}]" if cad_archetype_used else ""),
                 }
             )
-        resp_payload: Dict[str, Any] = {"generated": generated, "files": list_matter_files(mid), "state": state}
+        resp_payload: dict[str, Any] = {"generated": generated, "files": list_matter_files(mid), "state": state}
         if cad_archetype_used:
             resp_payload["cad_archetype"] = cad_archetype_used
         self._send_json(200, resp_payload)
@@ -527,7 +527,7 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
             with open(prev_scad_cand, "r", encoding="utf-8", errors="replace") as pf:
                 prev_scad_src = pf.read()
         elif os.path.isdir(mdir):
-            safe_scad_paths: List[str] = []
+            safe_scad_paths: list[str] = []
             for fn in os.listdir(mdir):
                 if not fn.lower().endswith(".scad"):
                     continue
@@ -550,7 +550,7 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
             is_tree_artifact = any(w in brief_l for w in ("tree", "jewelry", "earring"))
 
         fb = feedback.lower()
-        rev_params: Dict[str, Any] = {}
+        rev_params: dict[str, Any] = {}
         preserved_geometry = False
 
         pal = _svg_brand_palette(entity)
