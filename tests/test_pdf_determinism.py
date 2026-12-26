@@ -50,7 +50,6 @@ def _seed_matter(
     mid: str,
     entity: str,
     rev: str = "v1.1",
-    *,
     isolated: bool = True,
 ) -> dict[str, Any]:
     created = db.create_matter(

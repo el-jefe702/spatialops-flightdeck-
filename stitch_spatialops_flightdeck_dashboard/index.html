@@ -403,6 +403,40 @@
           </div>
         </div>
 
+        <!-- Compact First-Run Onboarding Checklist (shown when zero real matters exist) -->
+        <section id="first-run-checklist" hidden aria-label="First-Run Onboarding Checklist" class="fd-onboarding-card panel-elevation w-full">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="material-symbols-outlined text-[#00F2FF] text-base" aria-hidden="true">rocket_launch</span>
+              <h2 class="font-display text-sm font-bold tracking-tight text-[#F8FAFC]">Getting Started · First-Run Checklist</h2>
+              <span id="checklist-status-pill" class="font-mono text-[10px] px-2 py-0.5 rounded bg-[#00363A] text-[#C4FAFF] border border-[#00F2FF]/60">0 REAL MATTERS · READY TO ONBOARD</span>
+            </div>
+          </div>
+          <div class="fd-checklist-grid pt-1">
+            <button type="button" id="checklist-step-template" class="fd-checklist-step">
+              <span class="material-symbols-outlined text-[#00F2FF] text-base">auto_awesome</span>
+              <span class="flex flex-col gap-0.5">
+                <span class="font-display text-xs font-bold text-[#F8FAFC]">Pick an Entity Template</span>
+                <span class="font-mono text-[11px] text-[#94A3B8]">Pre-fill scope brief &amp; RAG isolation for any of the 5 entities.</span>
+              </span>
+            </button>
+            <button type="button" id="checklist-step-import" class="fd-checklist-step">
+              <span class="material-symbols-outlined text-[#7DD3FC] text-base">upload_file</span>
+              <span class="flex flex-col gap-0.5">
+                <span class="font-display text-xs font-bold text-[#F8FAFC]">Import CSV / JSON Matters</span>
+                <span class="font-mono text-[11px] text-[#94A3B8]">Migrate active projects from HoneyBook or spreadsheets in one batch.</span>
+              </span>
+            </button>
+            <button type="button" id="checklist-step-demo" class="fd-checklist-step">
+              <span id="checklist-demo-icon" class="material-symbols-outlined text-[#F59E0B] text-base">biotech</span>
+              <span class="flex flex-col gap-0.5">
+                <span id="checklist-demo-title" class="font-display text-xs font-bold text-[#F8FAFC]">Explore a Sample Matter</span>
+                <span id="checklist-demo-sub" class="font-mono text-[11px] text-[#94A3B8]">Load a flagged Demo matter (removable anytime with Clear Demo).</span>
+              </span>
+            </button>
+          </div>
+        </section>
+
         <!-- Dual Entry Panels: New Matter (Stage 00) vs Open Matter (Exact Resume) -->
         <section aria-label="Matter Launchpad" class="w-full grid grid-cols-1 lg:grid-cols-2 gap-6 items-stretch">
 
@@ -414,7 +448,17 @@
                   <span class="material-symbols-outlined text-[#00F2FF]" style="color: var(--fd-accent-cyan);" aria-hidden="true">add_circle</span>
                   <h2 class="font-display text-lg font-bold tracking-tight text-[#F8FAFC]">New Matter Intake</h2>
                 </div>
-                <span class="fd-badge-cyan font-mono text-[11px] px-2.5 py-0.5 rounded tabular-nums">ROUTES → STAGE 00</span>
+                <div class="flex items-center gap-2">
+                  <button
+                    id="btn-open-import"
+                    type="button"
+                    class="font-mono text-[11px] px-2 py-0.5 rounded bg-[#0F172A] text-[#7DD3FC] border border-[#334155] hover:border-[#00F2FF] hover:text-[#00F2FF] flex items-center gap-1 cursor-pointer transition-colors"
+                  >
+                    <span class="material-symbols-outlined text-xs" aria-hidden="true">upload_file</span>
+                    <span>Import CSV/JSON</span>
+                  </button>
+                  <span class="fd-badge-cyan font-mono text-[11px] px-2.5 py-0.5 rounded tabular-nums">ROUTES → STAGE 00</span>
+                </div>
               </div>
 
               <label class="flex flex-col gap-1.5 text-left">
@@ -427,7 +471,7 @@
                 ></textarea>
               </label>
 
-              <div class="flex flex-col gap-1 text-left">
+              <div id="new-matter-templates" class="flex flex-col gap-1 text-left">
                 <div class="flex items-center justify-between gap-2">
                   <span class="font-mono text-[10px] uppercase tracking-wider text-[#94A3B8]">Starter Templates</span>
                   <span id="launchpad-template-entity" class="font-mono text-[10px] text-[#7DD3FC]">—</span>
@@ -485,7 +529,15 @@
                   <span class="material-symbols-outlined text-[#FFD6FF]" aria-hidden="true">folder_open</span>
                   <h2 class="font-display text-lg font-bold tracking-tight text-[#F8FAFC]">Open &amp; Resume Matter</h2>
                 </div>
-                <span id="resume-badge" class="fd-badge-magenta font-mono text-[11px] px-2.5 py-0.5 rounded tabular-nums">STAGE --</span>
+                <div class="flex items-center gap-1.5">
+                  <button
+                    id="btn-clear-demo"
+                    type="button"
+                    hidden
+                    class="font-mono text-[11px] px-2 py-0.5 rounded bg-[#0F172A] text-[#FDE68A] border border-[#F59E0B] hover:bg-[#F59E0B] hover:text-[#0B0A10] cursor-pointer transition-colors"
+                  >Clear Demo</button>
+                  <span id="resume-badge" class="fd-badge-magenta font-mono text-[11px] px-2.5 py-0.5 rounded tabular-nums">STAGE --</span>
+                </div>
               </div>
 
               <!-- Active Resume Target Card -->
@@ -493,6 +545,7 @@
                 <div class="flex items-center justify-between gap-2">
                   <div class="flex items-center gap-2 min-w-0">
                     <span id="resume-nickname" class="font-display font-bold text-base text-[#00F2FF] truncate" style="color: var(--fd-accent-cyan);">Loading active matter…</span>
+                    <span id="resume-demo-badge" hidden class="fd-portfolio-pill-demo">DEMO</span>
                     <span id="resume-sample-badge" hidden class="fd-sample-badge">Sample Data</span>
                   </div>
                   <span id="resume-matter-id" class="font-mono text-xs text-[#7DD3FC] tabular-nums shrink-0">MAT-…</span>
@@ -500,13 +553,30 @@
                 <p id="resume-desc" class="font-mono text-xs text-[#CBD5E1]">
                   Loading saved matter checkpoint…
                 </p>
+                <div id="empty-state-actions" hidden class="flex flex-wrap items-center gap-2 pt-2">
+                  <button
+                    id="btn-load-demo"
+                    type="button"
+                    class="px-3 py-1.5 rounded-[4px] bg-[#0F172A] text-[#FDE68A] border border-[#F59E0B] font-mono text-xs hover:bg-[#F59E0B] hover:text-[#0B0A10] flex items-center gap-1.5 cursor-pointer transition-colors"
+                  >
+                    <span class="material-symbols-outlined text-sm" aria-hidden="true">biotech</span>
+                    <span>Load Sample Matter</span>
+                  </button>
+                  <button
+                    id="btn-empty-import"
+                    type="button"
+                    class="px-3 py-1.5 rounded-[4px] bg-[#0F172A] text-[#7DD3FC] border border-[#334155] font-mono text-xs hover:border-[#00F2FF] hover:text-[#00F2FF] flex items-center gap-1.5 cursor-pointer transition-colors"
+                  >
+                    <span class="material-symbols-outlined text-sm" aria-hidden="true">upload_file</span>
+                    <span>Import CSV / JSON</span>
+                  </button>
+                </div>
                 <div id="resume-sample-actions" hidden class="flex flex-wrap items-center justify-between gap-2 pt-2 mt-1 border-t border-[#1E293B]">
-                  <span id="resume-sample-note" class="font-mono text-[11px] text-[#FDE68A]">Seeded demo record — create a real matter to unlock removal.</span>
+                  <span id="resume-sample-note" class="font-mono text-[11px] text-[#FDE68A]">Sample demo record — removable anytime.</span>
                   <button
                     id="btn-remove-sample"
                     type="button"
-                    disabled
-                    title="Create at least one real matter before removing the seeded sample."
+                    title="Remove sample demo matter"
                     class="fd-remove-sample-btn"
                   >
                     Remove Sample
@@ -551,6 +621,7 @@
                       <button type="button" data-lp-entity="SLCreations" class="fd-portfolio-chip">SLCreations</button>
                       <button type="button" data-lp-entity="Defiant Fungi" class="fd-portfolio-chip">Defiant Fungi</button>
                       <button type="button" data-lp-entity="FieldIT" class="fd-portfolio-chip">FieldIT</button>
+                      <button type="button" data-lp-entity="FieldIT-WhiteLabel" class="fd-portfolio-chip">FieldIT-WL</button>
                     </div>
                     <div class="flex flex-wrap items-center gap-1.5">
                       <select id="launchpad-stage" aria-label="Filter by stage" class="fd-portfolio-select">
@@ -1115,6 +1186,76 @@
       </section>
     </main>
 
+    <!-- Import Matters Modal (CSV / JSON Bulk Import) -->
+    <div id="import-matters-modal" class="fd-import-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="import-modal-title">
+      <div class="fd-import-dialog">
+        <div class="flex items-center justify-between gap-2 pb-3 border-b border-[#334155]">
+          <div class="flex items-center gap-2">
+            <span class="material-symbols-outlined text-[#00F2FF]" aria-hidden="true">upload_file</span>
+            <h2 id="import-modal-title" class="font-display text-lg font-bold text-[#F8FAFC]">Import Matters (CSV / JSON)</h2>
+          </div>
+          <button type="button" id="import-modal-close" aria-label="Close import modal" class="text-[#94A3B8] hover:text-[#00F2FF] cursor-pointer">
+            <span class="material-symbols-outlined" aria-hidden="true">close</span>
+          </button>
+        </div>
+
+        <p class="font-mono text-xs text-[#CBD5E1]">
+          Upload a CSV or JSON file exported from HoneyBook or a spreadsheet (up to 100 rows, 512 KB). Stage 03-M1 quote gates and FieldIT-WhiteLabel isolation defaults are enforced automatically.
+        </p>
+
+        <div class="flex flex-wrap items-center gap-3 p-3 rounded-[4px] bg-[#0B0A10] border border-[#334155]">
+          <label class="flex flex-col gap-1 flex-1 min-w-[200px]">
+            <span class="font-mono text-[11px] uppercase tracking-wider text-[#94A3B8]">Select CSV or JSON File</span>
+            <input
+              id="import-file-input"
+              type="file"
+              accept=".csv,.json,text/csv,application/json"
+              class="font-mono text-xs text-[#F8FAFC]"
+            />
+          </label>
+          <span id="import-file-meta" class="font-mono text-[11px] text-[#7DD3FC]">No file selected</span>
+        </div>
+
+        <div id="import-column-map-section" hidden class="flex flex-col gap-2">
+          <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Column Mapping Preview</span>
+          <div id="import-column-map" class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2 p-2.5 rounded-[4px] bg-[#0B0A10] border border-[#334155]"></div>
+        </div>
+
+        <div id="import-preview-section" hidden class="flex flex-col gap-2">
+          <div class="flex items-center justify-between gap-2">
+            <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Row Validation Preview</span>
+            <span id="import-preview-counts" class="font-mono text-[11px] text-[#7DD3FC] tabular-nums"></span>
+          </div>
+          <div style="max-height:14rem; overflow:auto;" class="rounded-[4px] border border-[#334155] bg-[#0B0A10]">
+            <table class="fd-import-table">
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>Nickname</th>
+                  <th>Entity</th>
+                  <th>Isolation</th>
+                  <th>Stage</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody id="import-preview-body"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div id="import-summary" hidden class="p-3 rounded-[4px] bg-[#0B0A10] border border-[#334155] flex flex-col gap-2 font-mono text-xs"></div>
+
+        <div class="flex items-center justify-end gap-2 pt-3 border-t border-[#334155]">
+          <button type="button" id="import-modal-cancel" class="px-3.5 py-2 rounded-[4px] bg-[#0B0A10] text-[#CBD5E1] border border-[#334155] font-mono text-xs hover:border-[#7DD3FC] cursor-pointer">
+            Close
+          </button>
+          <button type="button" id="import-modal-submit" disabled class="px-4 py-2 rounded-[4px] bg-[#00F2FF] text-[#002022] font-display font-bold text-xs tracking-wide hover:bg-[#C4FAFF] disabled:opacity-40 cursor-pointer">
+            Import Valid Matters
+          </button>
+        </div>
+      </div>
+    </div>
+
     <!-- UNIFIED FOOTER COMMAND LINKS & KEYCAP HINTS -->
     <footer class="w-full px-2xl py-md bg-surface-container fd-hairline-t flex flex-wrap items-center justify-between gap-4 font-mono text-xs text-[#CBD5E1]">
       <div class="flex flex-wrap items-center gap-4">
@@ -1153,6 +1294,7 @@
   </div>
 
   <script src="/assets/flightdeck-core.js?v=2"></script>
+  <script src="/assets/flightdeck-templates.js"></script>
   <script src="/assets/flightdeck-branding.js?v=1"></script>
   <script>
     (function () {
@@ -1224,10 +1366,13 @@
       });
 
       // --- LAUNCHPAD COMMAND DECK STATE & PORTFOLIO ---
+      const ALLOWED_ENTITIES = ['SpatialOps', 'SLCreations', 'Defiant Fungi', 'FieldIT', 'FieldIT-WhiteLabel'];
+      const PRE_QUOTE_STAGES = ['00', '01', '01b', '03-m1'];
+      const MATTER_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{2,63}$/;
       const BILLING_PANEL_HIDDEN_KEY = 'spatialops_flightdeck_billing_panel_hidden_v1';
       const DEMO_MATTER_ID = 'MAT-20261216-001';
-      const REMOVE_SAMPLE_DISABLED_TIP = 'Create at least one real matter before removing the seeded sample.';
-      const REMOVE_SAMPLE_ENABLED_TIP = 'Remove seeded sample matter MAT-20261216-001';
+      const REMOVE_SAMPLE_DISABLED_TIP = 'Remove sample demo matter';
+      const REMOVE_SAMPLE_ENABLED_TIP = 'Remove sample demo matter';
       const STAGE_NAMES = {
         '00': 'Stage 00 · Intake Router',
         '01': 'Stage 01 · Build & Solution Planner',
@@ -1559,9 +1704,14 @@
       }
       loadBillingOnboarding();
 
-      // Isolation Toggle for New Matter
+      // Isolation Toggle & Starter Templates for New Matter
       const isoBtn = document.getElementById('new-matter-iso-btn');
       const isoLabel = document.getElementById('new-matter-iso-label');
+      const newEntitySelect = document.getElementById('new-matter-entity');
+      const templateChipsEl = document.getElementById('launchpad-template-chips');
+      const templateEntityLbl = document.getElementById('launchpad-template-entity');
+      const briefInput = document.getElementById('new-matter-brief');
+
       function setIsolationState(isolated) {
         const next = Boolean(isolated);
         isoBtn.dataset.isolated = String(next);
@@ -1577,51 +1727,63 @@
         }
       }
       isoBtn.addEventListener('click', function () {
+        if (newEntitySelect && newEntitySelect.value === 'FieldIT-WhiteLabel') {
+          setIsolationState(true);
+          return;
+        }
         setIsolationState(isoBtn.dataset.isolated !== 'true');
       });
 
-      // Entity-Specific Starter Brief Template Chips
-      const entitySelect = document.getElementById('new-matter-entity');
-      const templateChipsEl = document.getElementById('launchpad-template-chips');
-      const templateEntityLbl = document.getElementById('launchpad-template-entity');
-
       function syncLaunchpadTemplates() {
-        const entityVal = (entitySelect && entitySelect.value) || 'SpatialOps';
+        const entityVal = (newEntitySelect && newEntitySelect.value) || 'SpatialOps';
         if (templateEntityLbl) templateEntityLbl.textContent = entityVal;
         if (typeof window.renderStarterTemplateChips === 'function' && templateChipsEl) {
           window.renderStarterTemplateChips(templateChipsEl, entityVal, {
             onSelect: function (tpl) {
-              const briefTa = document.getElementById('new-matter-brief');
-              if (briefTa) {
-                briefTa.value = tpl.brief;
-                briefTa.focus();
+              if (briefInput) {
+                briefInput.value = tpl.brief;
+                briefInput.focus();
               }
-              setIsolationState(tpl.isolated);
+              setIsolationState(entityVal === 'FieldIT-WhiteLabel' ? true : Boolean(tpl.isolated));
             }
           });
         }
+        if (entityVal === 'FieldIT-WhiteLabel') {
+          setIsolationState(true);
+        }
       }
 
-      if (entitySelect) {
-        entitySelect.addEventListener('change', function () {
+      if (newEntitySelect) {
+        newEntitySelect.addEventListener('change', function () {
           syncLaunchpadTemplates();
-          refreshBillingStatus(entitySelect.value);
+          refreshBillingStatus(newEntitySelect.value);
         });
       }
       syncLaunchpadTemplates();
 
-      // Hydrate Open Matter & Recent Matters List
+      // Hydrate Open Matter, Empty State, Demo Mode & Onboarding Checklist
       let selectedMatter = null;
       let latestTotalCount = 1;
       const badgeEl = document.getElementById('resume-badge');
       const nickEl = document.getElementById('resume-nickname');
+      const demoBadgeEl = document.getElementById('resume-demo-badge');
       const midEl = document.getElementById('resume-matter-id');
       const descEl = document.getElementById('resume-desc');
+      const emptyActionsEl = document.getElementById('empty-state-actions');
+      const loadDemoBtn = document.getElementById('btn-load-demo');
+      const clearDemoBtn = document.getElementById('btn-clear-demo');
+      const openBtn = document.getElementById('btn-open-matter');
       const resumeSampleBadge = document.getElementById('resume-sample-badge');
       const resumeSampleActions = document.getElementById('resume-sample-actions');
       const resumeSampleNote = document.getElementById('resume-sample-note');
       const resumeRemoveSampleBtn = document.getElementById('btn-remove-sample');
       const openBtnLabel = document.getElementById('btn-open-matter-label');
+      const checklistEl = document.getElementById('first-run-checklist');
+      const checklistStatusPill = document.getElementById('checklist-status-pill');
+      const checklistDemoStep = document.getElementById('checklist-step-demo');
+      const checklistDemoIcon = document.getElementById('checklist-demo-icon');
+      const checklistDemoTitle = document.getElementById('checklist-demo-title');
+      const checklistDemoSub = document.getElementById('checklist-demo-sub');
       const listEl = document.getElementById('recent-matters-list');
       const countBadgeEl = document.getElementById('launchpad-count-badge');
       const searchEl = document.getElementById('launchpad-search');
@@ -1652,16 +1814,14 @@
       }
 
       function syncRemoveSampleControls() {
-        const canRemove = latestTotalCount > 1;
-        const tip = canRemove ? REMOVE_SAMPLE_ENABLED_TIP : REMOVE_SAMPLE_DISABLED_TIP;
+        const canRemove = true;
+        const tip = REMOVE_SAMPLE_ENABLED_TIP;
         if (resumeRemoveSampleBtn) {
           resumeRemoveSampleBtn.disabled = !canRemove;
           resumeRemoveSampleBtn.title = tip;
         }
         if (resumeSampleNote) {
-          resumeSampleNote.textContent = canRemove
-            ? 'Seeded demo record — ready to remove.'
-            : 'Seeded demo record — create a real matter to unlock removal.';
+          resumeSampleNote.textContent = 'Sample demo record — removable anytime.';
         }
         Array.from(listEl.querySelectorAll('button[data-remove-sample]')).forEach(function (btn) {
           btn.disabled = !canRemove;
@@ -1683,8 +1843,8 @@
         return fetch(url, opts);
       }
 
-      function removeSampleMatter(triggerBtn) {
-        if (latestTotalCount <= 1) return;
+      function removeSampleMatter(triggerBtn, targetId) {
+        const matterIdToRemove = targetId || (selectedMatter && selectedMatter.matter_id) || DEMO_MATTER_ID;
         const buttons = [resumeRemoveSampleBtn].concat(Array.from(listEl.querySelectorAll('button[data-remove-sample]'))).filter(Boolean);
         buttons.forEach(function (b) { b.disabled = true; });
         if (triggerBtn) triggerBtn.textContent = 'Removing…';
@@ -1692,7 +1852,7 @@
         authFetch('/api/matter/remove', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ matter_id: DEMO_MATTER_ID })
+          body: JSON.stringify({ matter_id: matterIdToRemove })
         })
           .then(function (r) { return r.json().then(function (data) { return { ok: r.ok, data: data }; }); })
           .then(function (res) {
@@ -1700,17 +1860,16 @@
               if (triggerBtn) triggerBtn.textContent = 'Remove Sample';
               syncRemoveSampleControls();
               if (resumeSampleNote) {
-                resumeSampleNote.textContent = res.data && res.data.error === 'cannot_delete_last_matter'
-                  ? REMOVE_SAMPLE_DISABLED_TIP
-                  : 'Unable to remove sample matter.';
+                resumeSampleNote.textContent = 'Unable to remove sample matter.';
               }
               return;
             }
-            if (res.data && res.data.active_matter) {
+            if (res.data && res.data.active_matter && res.data.active_matter.matter_id) {
               selectedMatter = res.data.active_matter;
               saveLocalOnly(buildMatterStatePatch(res.data.active_matter));
-            } else if (selectedMatter && selectedMatter.matter_id === DEMO_MATTER_ID) {
+            } else {
               selectedMatter = null;
+              clearTenantState();
             }
             loadLaunchpadMatters();
           })
@@ -1733,15 +1892,19 @@
         const isSample = m.matter_id === DEMO_MATTER_ID;
         badgeEl.textContent = 'STAGE ' + stg.toUpperCase();
         nickEl.textContent = displayNick;
+        demoBadgeEl.hidden = !m.is_demo;
         midEl.textContent = m.matter_id;
         descEl.textContent = m.entity + ' · ' + (STAGE_NAMES[stg] || ('Stage ' + stg)) + (m.isolated ? ' · [CLIENT-ISOLATED]' : ' · INTERNAL');
+        openBtn.disabled = false;
         openBtnLabel.textContent = 'Resume "' + displayNick + '" → Stage ' + stg.toUpperCase();
+        emptyActionsEl.hidden = true;
         const railLink = document.getElementById('launchpad-rail-link');
         if (railLink && m && m.matter_id) {
-          railLink.href = buildMatterUrl(LP_STAGE_ROUTES.rail, m.matter_id);
+          railLink.href = buildMatterUrl(STAGE_ROUTES.rail, m.matter_id);
         }
-        if (resumeSampleBadge) resumeSampleBadge.hidden = !isSample;
-        if (resumeSampleActions) resumeSampleActions.hidden = !isSample;
+        const isDemoOrSample = Boolean(m.is_demo) || isSample;
+        if (resumeSampleBadge) resumeSampleBadge.hidden = !isDemoOrSample;
+        if (resumeSampleActions) resumeSampleActions.hidden = !isDemoOrSample;
         syncRemoveSampleControls();
 
         Array.from(listEl.querySelectorAll('button[data-mid]')).forEach(function (btn) {
@@ -1749,6 +1912,48 @@
           btn.className = 'flex-1 min-w-0 px-2.5 py-1.5 rounded-[4px] border font-mono text-xs flex flex-wrap items-center justify-between gap-x-2 gap-y-1 cursor-pointer transition-colors ' +
             (active ? 'fd-recent-row-active' : 'bg-[#0B0A10] border-[#1E293B] text-[#CBD5E1] hover:border-[#7DD3FC]');
         });
+      }
+
+      function renderZeroMattersState() {
+        selectedMatter = null;
+        badgeEl.textContent = 'EMPTY';
+        nickEl.textContent = 'No matters yet';
+        demoBadgeEl.hidden = true;
+        if (resumeSampleBadge) resumeSampleBadge.hidden = true;
+        if (resumeSampleActions) resumeSampleActions.hidden = true;
+        midEl.textContent = '0 MATTERS';
+        descEl.textContent = 'Start fresh by picking a starter template, importing CSV/JSON matters, or loading a sample matter.';
+        emptyActionsEl.hidden = false;
+        openBtn.disabled = true;
+        openBtnLabel.textContent = 'No Active Matter to Resume';
+      }
+
+      function syncOnboardingAndDemoUI(matters, totalCount) {
+        const hasAnyDemo = matters.some(function (m) { return Boolean(m.is_demo); });
+        const hasRealMatter = matters.some(function (m) { return !m.is_demo; });
+        const isFiltered = Boolean(lpState.q || lpState.entity || lpState.stage || lpState.isolated !== 'all' || lpState.archived);
+
+        clearDemoBtn.hidden = !hasAnyDemo;
+
+        if (!isFiltered) {
+          const showChecklist = totalCount === 0 || !hasRealMatter;
+          checklistEl.hidden = !showChecklist;
+          if (showChecklist) {
+            if (hasAnyDemo) {
+              checklistStatusPill.textContent = 'DEMO ACTIVE · 0 REAL MATTERS';
+              checklistDemoStep.classList.add('is-done');
+              checklistDemoIcon.textContent = 'verified';
+              checklistDemoTitle.textContent = '3. Sample Matter Loaded';
+              checklistDemoSub.textContent = 'Click Clear Demo anytime to return to a clean workspace.';
+            } else {
+              checklistStatusPill.textContent = '0 REAL MATTERS · READY TO ONBOARD';
+              checklistDemoStep.classList.remove('is-done');
+              checklistDemoIcon.textContent = 'biotech';
+              checklistDemoTitle.textContent = '3. Explore a Sample Matter';
+              checklistDemoSub.textContent = 'Load a flagged Demo matter (removable anytime with Clear Demo).';
+            }
+          }
+        }
       }
 
       function loadLaunchpadMatters() {
@@ -1772,16 +1977,22 @@
             latestTotalCount = totalCount;
             countBadgeEl.textContent = filteredCount + ' of ' + totalCount + ' matters';
 
+            syncOnboardingAndDemoUI(matters, totalCount);
             const local = readRawState();
             listEl.textContent = '';
             if (!matters.length) {
-              if (!selectedMatter) {
+              if (totalCount === 0) {
+                renderZeroMattersState();
+              } else if (!selectedMatter) {
                 nickEl.textContent = 'No matching matters';
+                demoBadgeEl.hidden = true;
                 descEl.textContent = 'Adjust filters or initialize a new matter on the left.';
               }
               const empty = document.createElement('div');
               empty.className = 'font-mono text-xs text-[#94A3B8] py-2';
-              empty.textContent = 'No matters match the current filters.';
+              empty.textContent = totalCount === 0
+                ? 'Workspace is empty. Use Load Sample Matter, Import CSV/JSON, or pick a template on the left.'
+                : 'No matters match the current filters.';
               listEl.appendChild(empty);
               paginationEl.hidden = true;
               return;
@@ -1806,7 +2017,12 @@
               labelSpan.textContent = label;
               leftGroup.appendChild(labelSpan);
 
-              if (isSample) {
+              if (m.is_demo) {
+                const demoSpan = document.createElement('span');
+                demoSpan.className = 'fd-portfolio-pill-demo';
+                demoSpan.textContent = 'DEMO';
+                leftGroup.appendChild(demoSpan);
+              } else if (isSample) {
                 const sampleSpan = document.createElement('span');
                 sampleSpan.className = 'fd-sample-badge';
                 sampleSpan.textContent = 'Sample Data';
@@ -1981,8 +2197,410 @@
 
       loadLaunchpadMatters();
 
+      // Demo Seed & Clear Handlers
+      function handleSeedDemo() {
+        loadDemoBtn.disabled = true;
+        fetch('/api/matters/demo/seed', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+          .then(function (r) { return r.ok ? r.json() : null; })
+          .then(function () {
+            loadDemoBtn.disabled = false;
+            loadLaunchpadMatters();
+          })
+          .catch(function () {
+            loadDemoBtn.disabled = false;
+          });
+      }
+
+      function handleClearDemo() {
+        clearDemoBtn.disabled = true;
+        fetch('/api/matters/demo/clear', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+          .then(function (r) { return r.ok ? r.json() : null; })
+          .then(function (res) {
+            clearDemoBtn.disabled = false;
+            if (res && Array.isArray(res.cleared_matter_ids)) {
+              const local = readRawState();
+              if (local && local.matter_id && res.cleared_matter_ids.indexOf(local.matter_id) !== -1) {
+                clearTenantState();
+              }
+            }
+            selectedMatter = null;
+            loadLaunchpadMatters();
+          })
+          .catch(function () {
+            clearDemoBtn.disabled = false;
+          });
+      }
+
+      loadDemoBtn.addEventListener('click', handleSeedDemo);
+      clearDemoBtn.addEventListener('click', handleClearDemo);
+
+      // First-Run Checklist Actions
+      document.getElementById('checklist-step-template').addEventListener('click', function () {
+        if (newEntitySelect) newEntitySelect.focus();
+        const firstChip = templateChipsEl && templateChipsEl.querySelector('.fd-template-chip');
+        if (firstChip) firstChip.click();
+      });
+      document.getElementById('checklist-step-demo').addEventListener('click', function () {
+        if (!clearDemoBtn.hidden) {
+          handleClearDemo();
+        } else {
+          handleSeedDemo();
+        }
+      });
+
+      // Import Matters Modal (CSV / JSON with Column Mapping & Validation Preview)
+      const importModal = document.getElementById('import-matters-modal');
+      const importFileInput = document.getElementById('import-file-input');
+      const importFileMeta = document.getElementById('import-file-meta');
+      const importColMapSection = document.getElementById('import-column-map-section');
+      const importColMapEl = document.getElementById('import-column-map');
+      const importPreviewSection = document.getElementById('import-preview-section');
+      const importPreviewCounts = document.getElementById('import-preview-counts');
+      const importPreviewBody = document.getElementById('import-preview-body');
+      const importSummaryEl = document.getElementById('import-summary');
+      const importSubmitBtn = document.getElementById('import-modal-submit');
+
+      const TARGET_FIELDS = [
+        { value: '', label: '-- Ignore --' },
+        { value: 'nickname', label: 'Nickname / Project Name' },
+        { value: 'entity', label: 'Operating Entity' },
+        { value: 'intake_summary', label: 'Scope Brief / Notes' },
+        { value: 'isolated', label: 'RAG Isolated (true/false)' },
+        { value: 'selectedStage', label: 'Stage (00..03-m1)' },
+        { value: 'matter_id', label: 'Matter ID (optional)' }
+      ];
+      const FIELD_ALIASES = {
+        matter_id: 'matter_id', matterid: 'matter_id', id: 'matter_id', project_id: 'matter_id',
+        nickname: 'nickname', name: 'nickname', title: 'nickname', project_name: 'nickname', project: 'nickname', client_project: 'nickname',
+        entity: 'entity', brand: 'entity', company: 'entity', operating_entity: 'entity',
+        intake_summary: 'intake_summary', summary: 'intake_summary', brief: 'intake_summary', scope: 'intake_summary', scope_brief: 'intake_summary', description: 'intake_summary', notes: 'intake_summary', content: 'intake_summary',
+        isolated: 'isolated', client_isolated: 'isolated', rag_isolated: 'isolated',
+        selectedstage: 'selectedStage', selected_stage: 'selectedStage', stage: 'selectedStage'
+      };
+
+      let importState = {
+        format: '',
+        rawText: '',
+        headers: [],
+        rawRows: [],
+        columnMap: {}
+      };
+
+      function parseCsvText(text) {
+        const cleaned = String(text || '').replace(/^\uFEFF/, '');
+        const rows = [];
+        let cur = [];
+        let val = '';
+        let inQuotes = false;
+        for (let i = 0; i < cleaned.length; i++) {
+          const ch = cleaned[i];
+          if (inQuotes) {
+            if (ch === '"' && cleaned[i + 1] === '"') {
+              val += '"';
+              i++;
+            } else if (ch === '"') {
+              inQuotes = false;
+            } else {
+              val += ch;
+            }
+          } else {
+            if (ch === '"') {
+              inQuotes = true;
+            } else if (ch === ',') {
+              cur.push(val);
+              val = '';
+            } else if (ch === '\r' && cleaned[i + 1] === '\n') {
+              cur.push(val);
+              rows.push(cur);
+              cur = [];
+              val = '';
+              i++;
+            } else if (ch === '\n' || ch === '\r') {
+              cur.push(val);
+              rows.push(cur);
+              cur = [];
+              val = '';
+            } else {
+              val += ch;
+            }
+          }
+        }
+        if (val.length || cur.length) {
+          cur.push(val);
+          rows.push(cur);
+        }
+        const nonEmpty = rows.filter(function (r) { return r.some(function (c) { return String(c || '').trim() !== ''; }); });
+        if (!nonEmpty.length) return { headers: [], rows: [] };
+        const headers = nonEmpty[0].map(function (h) { return String(h || '').trim(); });
+        const objects = nonEmpty.slice(1).map(function (cols) {
+          const obj = {};
+          headers.forEach(function (h, idx) {
+            obj[h] = cols[idx] != null ? String(cols[idx]).trim() : '';
+          });
+          return obj;
+        });
+        return { headers: headers, rows: objects };
+      }
+
+      function autoMapHeader(h) {
+        const norm = String(h || '').trim().toLowerCase().replace(/[\s\-]+/g, '_');
+        return FIELD_ALIASES[norm] || FIELD_ALIASES[String(h || '').trim().toLowerCase()] || '';
+      }
+
+      function mapRowClient(rawRow) {
+        const out = {};
+        Object.keys(rawRow).forEach(function (k) {
+          const target = importState.columnMap[k];
+          if (target && out[target] === undefined) {
+            out[target] = rawRow[k];
+          }
+        });
+        return out;
+      }
+
+      function validateMappedRowClient(mapped, seenIds) {
+        const errs = [];
+        const rawMid = mapped.matter_id != null ? String(mapped.matter_id).trim() : '';
+        if (rawMid) {
+          if (!MATTER_ID_RE.test(rawMid)) {
+            errs.push('Invalid matter_id');
+          } else if (seenIds.has(rawMid)) {
+            errs.push('Duplicate matter_id');
+          } else {
+            seenIds.add(rawMid);
+          }
+        }
+        const ent = String(mapped.entity || '').trim() || 'SpatialOps';
+        if (ALLOWED_ENTITIES.indexOf(ent) === -1) {
+          errs.push('Unsupported entity "' + ent + '"');
+        }
+        const rawIso = mapped.isolated;
+        let isoVal = true;
+        if (rawIso !== undefined && rawIso !== null && String(rawIso).trim() !== '') {
+          const s = String(rawIso).trim().toLowerCase();
+          if (['true', '1', 'yes', 'y', 'isolated', 'client-isolated', '[client-isolated]'].indexOf(s) !== -1) {
+            isoVal = true;
+          } else if (['false', '0', 'no', 'n', 'internal'].indexOf(s) !== -1) {
+            isoVal = false;
+          } else {
+            errs.push('Invalid isolated "' + rawIso + '"');
+          }
+        }
+        if (ent === 'FieldIT-WhiteLabel' && isoVal === false) {
+          errs.push('FieldIT-WhiteLabel requires isolated=true');
+        }
+        const stg = String(mapped.selectedStage || '').trim().toLowerCase() || '00';
+        if (PRE_QUOTE_STAGES.indexOf(stg) === -1) {
+          errs.push('Stage "' + stg + '" blocked by 03-M1 quote gate');
+        }
+        return {
+          valid: errs.length === 0,
+          errors: errs,
+          normalized: {
+            matter_id: rawMid,
+            nickname: String(mapped.nickname || '').trim(),
+            entity: ent,
+            isolated: ent === 'FieldIT-WhiteLabel' ? true : isoVal,
+            selectedStage: stg,
+            intake_summary: String(mapped.intake_summary || '').trim()
+          }
+        };
+      }
+
+      function renderImportPreview() {
+        importPreviewBody.textContent = '';
+        if (!importState.rawRows.length) {
+          importPreviewSection.hidden = true;
+          importSubmitBtn.disabled = true;
+          return;
+        }
+        importPreviewSection.hidden = false;
+        const seenIds = new Set();
+        let validCount = 0;
+        let invalidCount = 0;
+
+        importState.rawRows.slice(0, 100).forEach(function (rawRow, idx) {
+          const mapped = mapRowClient(rawRow);
+          const check = validateMappedRowClient(mapped, seenIds);
+          if (check.valid) validCount++; else invalidCount++;
+
+          const tr = document.createElement('tr');
+          const cells = [
+            String(idx + 1),
+            check.normalized.nickname || '(Auto)',
+            check.normalized.entity,
+            check.normalized.isolated ? '[CLIENT-ISOLATED]' : 'INTERNAL',
+            check.normalized.selectedStage.toUpperCase()
+          ];
+          cells.forEach(function (txt) {
+            const td = document.createElement('td');
+            td.textContent = txt;
+            tr.appendChild(td);
+          });
+          const statusTd = document.createElement('td');
+          const badge = document.createElement('span');
+          badge.className = check.valid ? 'fd-import-badge-ok' : 'fd-import-badge-err';
+          badge.textContent = check.valid ? 'VALID' : check.errors.join('; ');
+          statusTd.appendChild(badge);
+          tr.appendChild(statusTd);
+          importPreviewBody.appendChild(tr);
+        });
+
+        const overflow = importState.rawRows.length > 100 ? ' (capped at 100 rows)' : '';
+        importPreviewCounts.textContent = validCount + ' valid · ' + invalidCount + ' invalid' + overflow;
+        importSubmitBtn.disabled = validCount === 0 || importState.rawRows.length > 100;
+      }
+
+      function renderColumnMappingUI() {
+        importColMapEl.textContent = '';
+        if (!importState.headers.length) {
+          importColMapSection.hidden = true;
+          return;
+        }
+        importColMapSection.hidden = false;
+        importState.headers.forEach(function (hdr) {
+          const wrap = document.createElement('label');
+          wrap.className = 'flex flex-col gap-1';
+          const lbl = document.createElement('span');
+          lbl.className = 'font-mono text-[10px] text-[#94A3B8] truncate';
+          lbl.textContent = 'Source: ' + hdr;
+          const sel = document.createElement('select');
+          sel.className = 'px-2 py-1 rounded bg-[#0F172A] border border-[#334155] font-mono text-[11px] text-[#F8FAFC]';
+          TARGET_FIELDS.forEach(function (tf) {
+            const opt = document.createElement('option');
+            opt.value = tf.value;
+            opt.textContent = tf.label;
+            if (importState.columnMap[hdr] === tf.value) opt.selected = true;
+            sel.appendChild(opt);
+          });
+          sel.addEventListener('change', function () {
+            importState.columnMap[hdr] = sel.value;
+            renderImportPreview();
+          });
+          wrap.appendChild(lbl);
+          wrap.appendChild(sel);
+          importColMapEl.appendChild(wrap);
+        });
+      }
+
+      function openImportModal() {
+        importModal.hidden = false;
+        importSummaryEl.hidden = true;
+        importSummaryEl.textContent = '';
+        importFileInput.focus();
+      }
+
+      function closeImportModal() {
+        importModal.hidden = true;
+      }
+
+      document.getElementById('btn-open-import').addEventListener('click', openImportModal);
+      document.getElementById('btn-empty-import').addEventListener('click', openImportModal);
+      document.getElementById('checklist-step-import').addEventListener('click', openImportModal);
+      document.getElementById('import-modal-close').addEventListener('click', closeImportModal);
+      document.getElementById('import-modal-cancel').addEventListener('click', closeImportModal);
+      importModal.addEventListener('click', function (e) {
+        if (e.target === importModal) closeImportModal();
+      });
+
+      importFileInput.addEventListener('change', function () {
+        const file = importFileInput.files && importFileInput.files[0];
+        importSummaryEl.hidden = true;
+        importSummaryEl.textContent = '';
+        if (!file) return;
+        importFileMeta.textContent = file.name + ' (' + Math.max(1, Math.round(file.size / 1024)) + ' KB)';
+        const reader = new FileReader();
+        reader.onload = function () {
+          const text = String(reader.result || '');
+          const isJson = file.name.toLowerCase().endsWith('.json') || text.trim().startsWith('[') || text.trim().startsWith('{');
+          importState.rawText = text;
+          importState.columnMap = {};
+          if (isJson) {
+            importState.format = 'json';
+            try {
+              const parsed = JSON.parse(text);
+              const arr = Array.isArray(parsed) ? parsed : (Array.isArray(parsed.rows) ? parsed.rows : (Array.isArray(parsed.matters) ? parsed.matters : []));
+              importState.rawRows = arr.filter(function (x) { return x && typeof x === 'object'; });
+              const hdrSet = new Set();
+              importState.rawRows.forEach(function (r) { Object.keys(r).forEach(function (k) { hdrSet.add(k); }); });
+              importState.headers = Array.from(hdrSet);
+            } catch (_) {
+              importState.rawRows = [];
+              importState.headers = [];
+              importFileMeta.textContent = 'Invalid JSON file';
+            }
+          } else {
+            importState.format = 'csv';
+            const parsedCsv = parseCsvText(text);
+            importState.headers = parsedCsv.headers;
+            importState.rawRows = parsedCsv.rows;
+          }
+          importState.headers.forEach(function (h) {
+            importState.columnMap[h] = autoMapHeader(h);
+          });
+          renderColumnMappingUI();
+          renderImportPreview();
+        };
+        reader.readAsText(file);
+      });
+
+      importSubmitBtn.addEventListener('click', function () {
+        if (!importState.rawRows.length) return;
+        importSubmitBtn.disabled = true;
+        importSubmitBtn.textContent = 'Importing…';
+        const payload = importState.format === 'csv'
+          ? { format: 'csv', csv: importState.rawText, column_map: importState.columnMap }
+          : { format: 'json', rows: importState.rawRows, column_map: importState.columnMap };
+
+        fetch('/api/matters/import', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        })
+          .then(function (r) { return r.json().then(function (data) { return { ok: r.ok, status: r.status, data: data }; }); })
+          .then(function (res) {
+            importSubmitBtn.disabled = false;
+            importSubmitBtn.textContent = 'Import Valid Matters';
+            importSummaryEl.hidden = false;
+            importSummaryEl.textContent = '';
+
+            const d = res.data || {};
+            const headline = document.createElement('div');
+            headline.className = (d.imported_count > 0) ? 'text-[#86EFAC] font-bold' : 'text-[#FCA5A5] font-bold';
+            headline.textContent = d.imported_count != null
+              ? ('Imported ' + d.imported_count + ' of ' + (d.total_rows || 0) + ' rows (' + (d.error_count || 0) + ' errors).')
+              : (d.error || 'Import failed');
+            importSummaryEl.appendChild(headline);
+
+            if (Array.isArray(d.created) && d.created.length) {
+              const idsLine = document.createElement('div');
+              idsLine.className = 'text-[#7DD3FC]';
+              idsLine.textContent = 'Created: ' + d.created.map(function (c) { return c.matter_id; }).join(', ');
+              importSummaryEl.appendChild(idsLine);
+              loadLaunchpadMatters();
+            }
+
+            if (Array.isArray(d.errors) && d.errors.length) {
+              const errList = document.createElement('ul');
+              errList.className = 'text-[#FCA5A5] list-disc pl-4 flex flex-col gap-0.5';
+              d.errors.forEach(function (err) {
+                const li = document.createElement('li');
+                li.textContent = 'Row ' + err.row + ': ' + (err.message || err.error);
+                errList.appendChild(li);
+              });
+              importSummaryEl.appendChild(errList);
+            }
+          })
+          .catch(function () {
+            importSubmitBtn.disabled = false;
+            importSubmitBtn.textContent = 'Import Valid Matters';
+            importSummaryEl.hidden = false;
+            importSummaryEl.textContent = 'Import failed — API unreachable.';
+          });
+      });
+
       // Open Matter click -> save selection & navigate to exact stage
-      document.getElementById('btn-open-matter').addEventListener('click', function () {
+      openBtn.addEventListener('click', function () {
         const local = readRawState();
         if (selectedMatter) {
           const target = routeForMatter(selectedMatter, local);
@@ -1999,12 +2617,11 @@
       // New Matter click -> POST /api/matters (auto-nicknames via Ollama) -> jump to Stage 00
       const newBtn = document.getElementById('btn-new-matter');
       const newBtnLabel = document.getElementById('btn-new-matter-label');
-      const briefInput = document.getElementById('new-matter-brief');
 
       function launchNewMatter() {
         const brief = (briefInput.value || '').trim();
-        const entity = document.getElementById('new-matter-entity').value;
-        const isolated = isoBtn.dataset.isolated === 'true';
+        const entity = newEntitySelect.value;
+        const isolated = entity === 'FieldIT-WhiteLabel' ? true : (isoBtn.dataset.isolated === 'true');
 
         newBtn.disabled = true;
         newBtnLabel.textContent = brief ? 'Creating matter & generating callsign…' : 'Initializing matter…';

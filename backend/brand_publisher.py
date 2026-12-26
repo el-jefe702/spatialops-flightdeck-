@@ -309,6 +309,10 @@ def render_tenant_index_html(
     out = out.replace("spatialops_flightdeck_state_v1", f"fieldit_portal_{slug}_state_v1")
     out = out.replace("spatialops_flightdeck_onboarding_v1", f"fieldit_portal_{slug}_onboarding_v1")
     out = out.replace(
+        "['SpatialOps', 'SLCreations', 'Defiant Fungi', 'FieldIT', 'FieldIT-WhiteLabel']",
+        "['FieldIT', 'FieldIT-WhiteLabel']",
+    )
+    out = out.replace(
         "spatialops_flightdeck_billing_panel_hidden_v1",
         f"fieldit_portal_{slug}_billing_panel_hidden_v1",
     )

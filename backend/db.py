@@ -952,18 +952,6 @@ def _init_postgres_db() -> None:
                     now,
                 ),
             )
-        row = conn.execute("SELECT COUNT(*) AS c FROM matters").fetchone()
-        if int(row["c"]) == 0:
-            _seed_matter_pg(
-                conn,
-                DEFAULT_TENANT_ID,
-                "MAT-20261216-001",
-                "SpatialOps",
-                True,
-                now,
-                selected_stage="03-m1",
-                nickname="726 Telemetry Rig",
-            )
 
 def _init_sqlite_db() -> None:
     with get_conn() as conn:
@@ -1016,6 +1004,7 @@ def _init_sqlite_db() -> None:
                 client_address TEXT NOT NULL DEFAULT '',
                 cad_archetype TEXT NOT NULL DEFAULT '',
                 archived INTEGER NOT NULL DEFAULT 0,
+                is_demo INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
@@ -1282,6 +1271,7 @@ def _init_sqlite_db() -> None:
             ("client_address", "TEXT NOT NULL DEFAULT ''"),
             ("cad_archetype", "TEXT NOT NULL DEFAULT ''"),
             ("archived", "INTEGER NOT NULL DEFAULT 0"),
+            ("is_demo", "INTEGER NOT NULL DEFAULT 0"),
         ):
             if col_name not in cols:
                 conn.execute(f"ALTER TABLE matters ADD COLUMN {col_name} {col_ddl}")
@@ -1368,19 +1358,6 @@ def _init_sqlite_db() -> None:
                 ),
             )
 
-        row = conn.execute("SELECT COUNT(*) AS c FROM matters WHERE tenant_id = ?", (DEFAULT_TENANT_ID,)).fetchone()
-        if row["c"] == 0:
-            seed_matter(
-                conn,
-                "MAT-20261216-001",
-                "SpatialOps",
-                True,
-                now,
-                selected_stage="03-m1",
-                nickname="726 Telemetry Rig",
-                tenant_id=DEFAULT_TENANT_ID,
-            )
-
 
 def init_db() -> None:
     key = _init_key()
@@ -1408,6 +1385,50 @@ def _ensure_tenant_pg(
         """,
         (tenant_id, name or tenant_id, plan, ts, ts),
     )
+
+
+def generate_next_matter_id(
+    conn: Any,
+    date_str: str | None = None,
+    tenant_id: str | None = None,
+) -> str:
+    """Allocate the next monotonic, non-colliding MAT-YYYYMMDD-NNN matter ID safely even after deletions."""
+    tid = _resolve_tenant(tenant_id)
+    date_ymd = (date_str or utc_now()[:10]).replace("-", "")
+    is_pg = not isinstance(conn, sqlite3.Connection)
+    ph = "%s" if is_pg else "?"
+    if is_pg:
+        seq_row = conn.execute(
+            "SELECT last_seq FROM matter_sequences WHERE tenant_id = %s AND date_ymd = %s FOR UPDATE",
+            (tid, date_ymd),
+        ).fetchone()
+    else:
+        seq_row = conn.execute(
+            "SELECT last_seq FROM matter_sequences WHERE tenant_id = ? AND date_ymd = ?",
+            (tid, date_ymd),
+        ).fetchone()
+    last_seq = int(seq_row["last_seq"]) if seq_row else 0
+    max_existing = 0
+    if is_pg:
+        existing_rows = conn.execute(
+            "SELECT matter_id FROM matters WHERE tenant_id = %s AND matter_id LIKE %s",
+            (tid, f"MAT-{date_ymd}-%"),
+        ).fetchall()
+    else:
+        existing_rows = conn.execute(
+            "SELECT matter_id FROM matters WHERE matter_id LIKE ?",
+            (f"MAT-{date_ymd}-%",),
+        ).fetchall()
+    for row in existing_rows:
+        existing_id = row["matter_id"]
+        if CANONICAL_MATTER_ID_RE.fullmatch(existing_id):
+            suffix = int(existing_id[13:16])
+            if suffix > max_existing:
+                max_existing = suffix
+    next_seq = max(last_seq, max_existing) + 1
+    if next_seq > 999:
+        raise OverflowError("matter_sequence_exhausted")
+    return f"MAT-{date_ymd}-{next_seq:03d}"
 
 
 def ensure_tenant(
@@ -1524,6 +1545,7 @@ def _seed_matter_pg(
     selected_stage: str = "00",
     nickname: str = "",
     intake_summary: str = "",
+    is_demo: bool = False,
     ignore_conflict: bool = False,
 ) -> None:
     mid = validate_matter_id(matter_id)
@@ -1536,8 +1558,8 @@ def _seed_matter_pg(
             tenant_id, matter_id, revision, entity, isolated, selected_stage, frozen_release,
             pricing_tier, full_value_usd, overhead_floor_usd, quote_usd, quote_breakdown,
             webhook_queue_count, idempotency_locked,
-            nickname, intake_summary, created_at, updated_at
-        ) VALUES (%s, %s, 'v1.1', %s, %s, %s, 0, 'PARTNER_25', %s, %s, %s, '', 4, 1, %s, %s, %s, %s)
+            nickname, intake_summary, is_demo, created_at, updated_at
+        ) VALUES (%s, %s, 'v1.1', %s, %s, %s, 0, 'PARTNER_25', %s, %s, %s, '', 4, 1, %s, %s, %s, %s, %s)
         {conflict_clause}
         """,
         (
@@ -1551,6 +1573,7 @@ def _seed_matter_pg(
             defs["partner"],
             nickname,
             intake_summary,
+            1 if is_demo else 0,
             now,
             now,
         ),
@@ -1590,6 +1613,7 @@ def seed_matter(
     selected_stage: str = "00",
     nickname: str = "",
     intake_summary: str = "",
+    is_demo: bool = False,
     tenant_id: str | None = None,
     ignore_conflict: bool = False,
 ) -> None:
@@ -1605,6 +1629,7 @@ def seed_matter(
             selected_stage=selected_stage,
             nickname=nickname,
             intake_summary=intake_summary,
+            is_demo=is_demo,
             ignore_conflict=ignore_conflict,
         )
         return
@@ -1621,8 +1646,8 @@ def seed_matter(
             tenant_id, matter_id, revision, entity, isolated, selected_stage, frozen_release,
             pricing_tier, full_value_usd, overhead_floor_usd, quote_usd, quote_breakdown,
             webhook_queue_count, idempotency_locked,
-            nickname, intake_summary, created_at, updated_at
-        ) VALUES (?, ?, 'v1.1', ?, ?, ?, 0, 'PARTNER_25', ?, ?, ?, '', 4, 1, ?, ?, ?, ?)
+            nickname, intake_summary, is_demo, created_at, updated_at
+        ) VALUES (?, ?, 'v1.1', ?, ?, ?, 0, 'PARTNER_25', ?, ?, ?, '', 4, 1, ?, ?, ?, ?, ?)
         """,
         (
             tid,
@@ -1635,6 +1660,7 @@ def seed_matter(
             defs["partner"],
             nickname,
             intake_summary,
+            1 if is_demo else 0,
             now,
             now,
         ),
@@ -1838,9 +1864,9 @@ def query_matters(
             conn.execute(f"SELECT COUNT(*) AS c FROM matters{where_sql}", params).fetchone()["c"]
         )
         sql = (
-            "SELECT matter_id, nickname, intake_summary, revision, entity, isolated, "
-            "selected_stage, frozen_release, archived, pricing_tier, full_value_usd, "
-            f"overhead_floor_usd, quote_usd, tenant_id, updated_at FROM matters{where_sql} ORDER BY {order_clause}"
+            "SELECT matter_id, nickname, intake_summary, revision, entity, tenant_id, isolated, "
+            "selected_stage, frozen_release, archived, is_demo, pricing_tier, full_value_usd, "
+            f"overhead_floor_usd, quote_usd, updated_at FROM matters{where_sql} ORDER BY {order_clause}"
         )
         query_params = list(params)
         if limit_int is not None:
@@ -1868,6 +1894,7 @@ def query_matters(
                 "selectedStage": r["selected_stage"],
                 "frozenRelease": bool(r["frozen_release"]),
                 "archived": bool(r["archived"]),
+                "is_demo": bool(r["is_demo"]),
                 "pricing_tier": r["pricing_tier"],
                 "full_value_usd": r["full_value_usd"],
                 "overhead_floor_usd": r["overhead_floor_usd"],
@@ -1921,6 +1948,7 @@ def create_matter(
     selected_stage: str = "00",
     nickname: str = "",
     intake_summary: str = "",
+    is_demo: bool = False,
     tenant_id: str | None = None,
 ) -> dict[str, Any]:
     tid = _resolve_tenant(tenant_id)
@@ -1964,6 +1992,7 @@ def create_matter(
                     selected_stage=selected_stage,
                     nickname=nickname,
                     intake_summary=intake_summary,
+                    is_demo=is_demo,
                     ignore_conflict=False,
                 )
                 return _read_state(conn, allocated_mid, tenant_id=tid)
@@ -1974,30 +2003,11 @@ def create_matter(
     try:
         with get_conn() as conn:
             conn.execute("BEGIN IMMEDIATE")
-            if validated_mid is None:
-                date_ymd = now[:10].replace("-", "")
-                seq_row = conn.execute(
-                    "SELECT last_seq FROM matter_sequences WHERE tenant_id = ? AND date_ymd = ?",
-                    (tid, date_ymd),
-                ).fetchone()
-                last_seq = int(seq_row["last_seq"]) if seq_row else 0
-                max_existing = 0
-                for row in conn.execute(
-                    "SELECT matter_id FROM matters WHERE matter_id LIKE ?",
-                    (f"MAT-{date_ymd}-%",),
-                ).fetchall():
-                    existing_id = row["matter_id"]
-                    if CANONICAL_MATTER_ID_RE.fullmatch(existing_id):
-                        suffix = int(existing_id[13:16])
-                        if suffix > max_existing:
-                            max_existing = suffix
-                next_seq = max(last_seq, max_existing) + 1
-                if next_seq > 999:
-                    raise OverflowError("matter_sequence_exhausted")
-                allocated_mid = f"MAT-{date_ymd}-{next_seq:03d}"
-            else:
-                allocated_mid = validated_mid
-
+            allocated_mid = (
+                validated_mid
+                if validated_mid is not None
+                else generate_next_matter_id(conn, date_str=now[:10], tenant_id=tid)
+            )
             seed_matter(
                 conn,
                 allocated_mid,
@@ -2007,12 +2017,96 @@ def create_matter(
                 selected_stage=selected_stage,
                 nickname=nickname,
                 intake_summary=intake_summary,
+                is_demo=is_demo,
                 tenant_id=tid,
                 ignore_conflict=False,
             )
             return _read_state(conn, allocated_mid, tenant_id=tid)
     except sqlite3.IntegrityError as exc:
         raise FileExistsError("matter_already_exists") from exc
+
+
+def seed_demo_matter(tenant_id: str | None = None) -> dict[str, Any]:
+    """Idempotently seed one flagged demo matter (is_demo = 1) on demand."""
+    tid = _resolve_tenant(tenant_id)
+    _ensure_initialized()
+    now = utc_now()
+    is_pg = is_postgres_enabled()
+    ph = "%s" if is_pg else "?"
+
+    def _run(conn: Any) -> dict[str, Any]:
+        existing = conn.execute(
+            f"SELECT matter_id FROM matters WHERE tenant_id = {ph} AND is_demo = 1 ORDER BY updated_at DESC LIMIT 1",
+            (tid,),
+        ).fetchone()
+        if existing:
+            return _read_state(conn, existing["matter_id"], tenant_id=tid)
+        preferred_id = "MAT-20261216-001"
+        if is_pg:
+            taken = conn.execute(
+                "SELECT 1 FROM matters WHERE tenant_id = %s AND matter_id = %s",
+                (tid, preferred_id),
+            ).fetchone()
+        else:
+            taken = conn.execute(
+                "SELECT 1 FROM matters WHERE matter_id = ?",
+                (preferred_id,),
+            ).fetchone()
+        mid = generate_next_matter_id(conn, tenant_id=tid) if taken else preferred_id
+        seed_matter(
+            conn,
+            mid,
+            "SpatialOps",
+            True,
+            now,
+            selected_stage="03-m1",
+            nickname="726 Telemetry Rig",
+            intake_summary="Sample SpatialOps telemetry enclosure & ESP32-P4 MIPI-DSI desk HUD build for guided FlightDeck walkthrough.",
+            is_demo=True,
+            tenant_id=tid,
+        )
+        return _read_state(conn, mid, tenant_id=tid)
+
+    if is_pg:
+        with pg_transaction(tid) as conn:
+            return _run(conn)
+    with get_conn() as conn:
+        return _run(conn)
+
+
+def clear_demo_matters(tenant_id: str | None = None) -> dict[str, Any]:
+    """Delete all flagged demo matters (is_demo = 1) and return updated active state."""
+    tid = _resolve_tenant(tenant_id)
+    _ensure_initialized()
+    is_pg = is_postgres_enabled()
+    ph = "%s" if is_pg else "?"
+
+    def _run(conn: Any) -> dict[str, Any]:
+        rows = conn.execute(
+            f"SELECT matter_id FROM matters WHERE tenant_id = {ph} AND is_demo = 1",
+            (tid,),
+        ).fetchall()
+        demo_ids = [r["matter_id"] for r in rows]
+        for mid in demo_ids:
+            conn.execute(
+                f"DELETE FROM webhook_idempotency WHERE tenant_id = {ph} AND matter_id = {ph}",
+                (tid, mid),
+            )
+            conn.execute(
+                f"DELETE FROM matters WHERE tenant_id = {ph} AND matter_id = {ph}",
+                (tid, mid),
+            )
+        return {
+            "cleared_count": len(demo_ids),
+            "cleared_matter_ids": demo_ids,
+            "active_matter": _read_state(conn, None, tenant_id=tid),
+        }
+
+    if is_pg:
+        with pg_transaction(tid) as conn:
+            return _run(conn)
+    with get_conn() as conn:
+        return _run(conn)
 
 
 def delete_matter(matter_id: str, tenant_id: str | None = None) -> dict[str, Any]:
@@ -2028,11 +2122,6 @@ def delete_matter(matter_id: str, tenant_id: str | None = None) -> dict[str, Any
     def _run(conn: Any) -> dict[str, Any]:
         if not is_pg:
             conn.execute("BEGIN IMMEDIATE")
-        count = int(
-            conn.execute(f"SELECT COUNT(*) AS c FROM matters WHERE tenant_id = {ph}", (tid,)).fetchone()["c"]
-        )
-        if count <= 1:
-            raise ValueError("cannot_delete_last_matter")
         exists = conn.execute(
             f"SELECT 1 FROM matters WHERE tenant_id = {ph} AND matter_id = {ph}", (tid, mid)
         ).fetchone()
@@ -2046,7 +2135,7 @@ def delete_matter(matter_id: str, tenant_id: str | None = None) -> dict[str, Any
             (tid,),
         ).fetchone()
         if not next_row:
-            raise LookupError("matter_not_found")
+            return empty_state(tenant_id=tid)
         return _read_state(conn, next_row["matter_id"], tenant_id=tid)
 
     if is_pg:
@@ -2129,6 +2218,54 @@ def record_hard_failure(matter_id: str, reason: str, tenant_id: str | None = Non
         state = _read_state(conn, mid, tenant_id=tid)
     append_event_jsonl(mid, now, "operator", event[:240], tenant_id=tid)
     return state
+
+
+def empty_state(tenant_id: str | None = None) -> dict[str, Any]:
+    """Return a safe empty-state payload when zero matters exist for the active tenant."""
+    tid = _resolve_tenant(tenant_id)
+    return {
+        "empty": True,
+        "has_matters": False,
+        "tenant_id": tid,
+        "matter_id": None,
+        "nickname": "",
+        "intake_summary": "",
+        "discovery_json": "",
+        "cad_archetype": "",
+        "revision": "v1.1",
+        "entity": "SpatialOps",
+        "isolated": True,
+        "selectedStage": "00",
+        "frozenRelease": False,
+        "archived": False,
+        "is_demo": False,
+        "pricing_tier": "PARTNER_25",
+        "full_value_usd": 0.0,
+        "overhead_floor_usd": 0.0,
+        "quote_usd": 0.0,
+        "quote_breakdown": "",
+        "quote_line_items": [],
+        "tax_rate_pct": 0.0,
+        "tax_exempt": False,
+        "deposit_type": "percent",
+        "deposit_value": 0.0,
+        "payment_terms": "Net 15",
+        "issue_date": "",
+        "due_date": "",
+        "client_name": "",
+        "client_company": "",
+        "client_email": "",
+        "client_address": "",
+        "quote_totals": {},
+        "webhookQueueCount": 0,
+        "idempotencyLocked": True,
+        "gates": {},
+        "triage": [],
+        "events": [],
+        "created_at": "",
+        "updated_at": "",
+        "storage": "postgres-rls" if is_postgres_enabled() else "sqlite-wal",
+    }
 
 
 def _row_to_line_item(r: Any) -> dict[str, Any]:
@@ -2553,13 +2690,15 @@ def _read_state(
             f"SELECT * FROM matters WHERE tenant_id = {ph} AND matter_id = {ph}",
             (tid, mid_arg),
         ).fetchone()
+        if not m:
+            raise LookupError("matter_not_found")
     else:
         m = conn.execute(
             f"SELECT * FROM matters WHERE tenant_id = {ph} ORDER BY updated_at DESC LIMIT 1",
             (tid,),
         ).fetchone()
-    if not m:
-        raise LookupError("matter_not_found")
+        if not m:
+            return empty_state(tenant_id=tid)
     mid = m["matter_id"]
 
     gates = {
@@ -2614,6 +2753,8 @@ def _read_state(
     )
 
     return {
+        "empty": False,
+        "has_matters": True,
         "tenant_id": tid,
         "matter_id": mid,
         "nickname": m["nickname"] or "",
@@ -2626,6 +2767,7 @@ def _read_state(
         "selectedStage": m["selected_stage"],
         "frozenRelease": bool(m["frozen_release"]),
         "archived": bool(m["archived"]),
+        "is_demo": bool(m["is_demo"]),
         "pricing_tier": m["pricing_tier"],
         "full_value_usd": m["full_value_usd"],
         "overhead_floor_usd": m["overhead_floor_usd"],
@@ -2835,7 +2977,7 @@ def update_state(
                 (tid,),
             ).fetchone()
             if not m:
-                raise LookupError("matter_not_found")
+                raise LookupError("no_matters_exist")
             mid = m["matter_id"]
 
         raw_base_ts = body.get("base_updated_at")
