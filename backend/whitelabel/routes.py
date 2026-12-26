@@ -36,9 +36,79 @@ def _send_binary(
         handler.wfile.write(raw)
 
 
+def _collect_requested_tenants(
+    handler: Any,
+    target_slug: str | None = None,
+    qs: dict[str, Any] | None = None,
+    body: dict[str, Any] | None = None,
+) -> list[str]:
+    """Collect all caller-supplied tenant identifiers from path, query, headers, and JSON body."""
+    found: list[str] = []
+    if target_slug is not None and str(target_slug).strip():
+        found.append(str(target_slug).strip())
+    if qs:
+        for key in ("tenant_id", "tenant_slug"):
+            vals = qs.get(key)
+            if vals and str(vals[0] or "").strip():
+                found.append(str(vals[0]).strip())
+    headers = getattr(handler, "headers", None)
+    if headers is not None:
+        for hname in ("X-FlightDeck-Tenant", "X-Tenant-Id", "X-FlightDeck-Tenant-Id", "X-Tenant-Slug"):
+            hval = db._get_header_ci(headers, hname)
+            if hval:
+                found.append(hval)
+    if isinstance(body, dict):
+        for bkey in ("tenant_id", "slug", "tenant_slug"):
+            bval = body.get(bkey)
+            if bval is not None and str(bval).strip():
+                found.append(str(bval).strip())
+    return found
+
+
+def _enforce_tenant_scope(
+    handler: Any,
+    *,
+    target_slug: str | None = None,
+    qs: dict[str, Any] | None = None,
+    body: dict[str, Any] | None = None,
+    send_body: bool = True,
+) -> tuple[bool, db.AuthPrincipal]:
+    """Enforce principal.tenant_id scoping (fail closed with 403 on cross-tenant requests)."""
+    principal = db.get_handler_principal(handler)
+    if principal.is_admin():
+        return True, principal
+    bound_tid = str(principal.tenant_id or "").strip()
+    if not bound_tid:
+        handler._send_json(
+            403,
+            {
+                "error": "FORBIDDEN_TENANT_SCOPE",
+                "message": "Authenticated principal is missing a tenant scope.",
+            },
+            send_body=send_body,
+        )
+        return False, principal
+    for candidate in _collect_requested_tenants(handler, target_slug=target_slug, qs=qs, body=body):
+        if candidate.lower() != bound_tid.lower():
+            handler._send_json(
+                403,
+                {
+                    "error": "FORBIDDEN_TENANT_SCOPE",
+                    "message": "Requested tenant does not match authenticated tenant.",
+                    "tenant_id": bound_tid,
+                },
+                send_body=send_body,
+            )
+            return False, principal
+    return True, principal
+
+
 def handle_get_branding(handler: Any, path: str, qs: dict[str, Any], send_body: bool = True) -> bool:
     """Handle GET requests for /api/branding/* and /api/tenants/*. Returns True if handled."""
     if path == "/api/branding/presets":
+        ok, _ = _enforce_tenant_scope(handler, qs=qs, send_body=send_body)
+        if not ok:
+            return True
         default_kit = tb.build_brand_kit_payload(
             tb.NEUTRAL_WHITELABEL_DEFAULT["slug"],
             tb.NEUTRAL_WHITELABEL_DEFAULT,
@@ -58,8 +128,15 @@ def handle_get_branding(handler: Any, path: str, qs: dict[str, Any], send_body: 
         return True
 
     if path == "/api/tenants":
+        ok, principal = _enforce_tenant_scope(handler, qs=qs, send_body=send_body)
+        if not ok:
+            return True
         with STATE_LOCK:
-            tenants = tb.list_tenant_brands()
+            tenants = (
+                tb.list_tenant_brands()
+                if principal.is_admin()
+                else tb.list_tenant_brands(tenant_id=principal.tenant_id)
+            )
         handler._send_json(200, {"count": len(tenants), "tenants": tenants}, send_body=send_body)
         return True
 
@@ -78,6 +155,9 @@ def handle_get_branding(handler: Any, path: str, qs: dict[str, Any], send_body: 
     resource = parts[3]
 
     if resource == "brand" and len(parts) == 4:
+        ok, _ = _enforce_tenant_scope(handler, target_slug=slug, qs=qs, send_body=send_body)
+        if not ok:
+            return True
         try:
             with STATE_LOCK:
                 kit = tb.load_tenant_brand(slug)
@@ -91,6 +171,9 @@ def handle_get_branding(handler: Any, path: str, qs: dict[str, Any], send_body: 
         return True
 
     if resource == "brand" and len(parts) == 5 and parts[4] == "export":
+        ok, _ = _enforce_tenant_scope(handler, target_slug=slug, qs=qs, send_body=send_body)
+        if not ok:
+            return True
         try:
             with STATE_LOCK:
                 manifest = tb.build_export_manifest(slug)
@@ -112,6 +195,9 @@ def handle_get_branding(handler: Any, path: str, qs: dict[str, Any], send_body: 
         return True
 
     if resource == "assets" and len(parts) == 5:
+        ok, _ = _enforce_tenant_scope(handler, target_slug=slug, qs=qs, send_body=send_body)
+        if not ok:
+            return True
         slot = parts[4]
         generated = (qs.get("generated", ["0"])[0] or "0").strip().lower() in {"1", "true", "yes"}
         try:
@@ -129,10 +215,27 @@ def handle_get_branding(handler: Any, path: str, qs: dict[str, Any], send_body: 
     return False
 
 
-def handle_post_branding(handler: Any, path: str, body: dict[str, Any]) -> bool:
+def handle_post_branding(
+    handler: Any,
+    path: str,
+    body: dict[str, Any],
+    qs: dict[str, Any] | None = None,
+) -> bool:
     """Handle POST requests for /api/tenants/preview, /api/tenants/<slug>/brand, and /assets."""
+    if qs is None:
+        raw_url = str(getattr(handler, "path", path) or path)
+        qs = urllib.parse.parse_qs(urllib.parse.urlsplit(raw_url).query)
+
     if path == "/api/tenants/preview":
-        slug = str(body.get("slug") or "partner-preview").strip()
+        ok, principal = _enforce_tenant_scope(handler, qs=qs, body=body)
+        if not ok:
+            return True
+        default_slug = (
+            principal.tenant_id
+            if (not principal.is_admin() and principal.tenant_id)
+            else "partner-preview"
+        )
+        slug = str(body.get("slug") or default_slug).strip()
         try:
             kit = tb.build_brand_kit_payload(slug, body)
         except ValueError as exc:
@@ -154,6 +257,9 @@ def handle_post_branding(handler: Any, path: str, body: dict[str, Any]) -> bool:
     if resource == "brand":
         if not db.require_write(handler):
             return True
+        ok, _ = _enforce_tenant_scope(handler, target_slug=slug, qs=qs, body=body)
+        if not ok:
+            return True
         try:
             with STATE_LOCK:
                 kit = tb.save_tenant_brand(slug, body)
@@ -165,6 +271,9 @@ def handle_post_branding(handler: Any, path: str, body: dict[str, Any]) -> bool:
 
     if resource == "assets":
         if not db.require_write(handler):
+            return True
+        ok, _ = _enforce_tenant_scope(handler, target_slug=slug, qs=qs, body=body)
+        if not ok:
             return True
         slot = str(body.get("slot") or "").strip().lower()
         filename = str(body.get("filename") or f"{slot}.svg").strip()
