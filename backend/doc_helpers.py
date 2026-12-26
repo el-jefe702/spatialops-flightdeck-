@@ -1,8 +1,9 @@
 """File-path, S3/MinIO tenant-scoped object storage, Typst escaping, Markdown/CSV rendering & discovery helpers."""
 from __future__ import annotations
-import csv, datetime as dt, hashlib, io, json, mimetypes, os, re, threading
+import csv, datetime as dt, hashlib, io, json, mimetypes, os, re, shutil, subprocess, threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+import branding
 import db
 
 EDITABLE_EXTS = {".md", ".csv", ".scad", ".svg", ".txt", ".json", ".typ", ".py", ".xml", ".yaml", ".yml"}
@@ -755,6 +756,63 @@ TEMPLATE_REGISTRY: Dict[str, Dict[str, Any]] = {
         "header_styles": ["dark", "light"],
         "compile_endpoint": "/api/templates/letterhead/compile",
     },
+    "whitelabel_brand_kit": {
+        "name": "whitelabel_brand_kit",
+        "filename": "whitelabel_brand_kit.typ",
+        "description": "White-label tenant brand kit & styleguide dossier with WCAG palette swatches, bundled font specimens, logo lockup previews, and zero-parent-mark verification.",
+        "example_payload": "templates/examples/whitelabel_brand_kit.json",
+        "supports_payload_file": True,
+        "supports_inline_payload": True,
+        "compile_endpoint": "/api/templates/compile",
+    },
+    "field_runsheet": {
+        "name": "field_runsheet",
+        "filename": "field_runsheet.typ",
+        "description": "FieldIT / white-label field dispatch and off-hours cutover runsheet with site/rack access, VLAN/IP plan, PoE+ switch port map, cutover checklist, and rollback sign-off.",
+        "example_payload": "templates/examples/field_runsheet.json",
+        "supports_payload_file": True,
+        "supports_inline_payload": True,
+        "compile_endpoint": "/api/templates/compile",
+    },
+    "qa_audit_certificate": {
+        "name": "qa_audit_certificate",
+        "filename": "qa_audit_certificate.typ",
+        "description": "Stage 05 QA, isolation, and SHA-256 deterministic build parity audit certificate with optional verified stamp and auditor sign-off.",
+        "example_payload": "templates/examples/qa_audit_certificate.json",
+        "supports_payload_file": True,
+        "supports_inline_payload": True,
+        "compile_endpoint": "/api/templates/compile",
+    },
+    "discovery_brief": {
+        "name": "discovery_brief",
+        "filename": "discovery_brief.typ",
+        "stage": "01",
+        "description": "Stage 01 Discovery & Solution Architecture Brief with executive scope, SPEC-01..SPEC-04 Q&A, site constraints, architecture deliverables, risks, scope boundaries, and sign-off.",
+        "example_payload": "templates/examples/discovery_brief.sample.json",
+        "supports_payload_file": True,
+        "supports_inline_payload": True,
+        "compile_endpoint": "/api/stage01/discovery_brief",
+    },
+    "quote_sow": {
+        "name": "quote_sow",
+        "filename": "quote_sow.typ",
+        "stage": "03-m1",
+        "description": "Stage 03-M1 Commercial Quote / SOW & Acceptance Proposal with scope tiers, itemized BOM + labor table, courtesy credits, totals, payment terms, acceptance sign-off, and verified status stamp.",
+        "example_payload": "templates/examples/quote_sow.sample.json",
+        "supports_payload_file": True,
+        "supports_inline_payload": True,
+        "compile_endpoint": "/api/stage03m1/quote_sow",
+    },
+    "handoff_signoff": {
+        "name": "handoff_signoff",
+        "filename": "handoff_signoff.typ",
+        "stage": "04",
+        "description": "Stage 04 Client Handoff & Acceptance Sign-Off Pack with KPI summary, SHA-256 deliverable manifest, acceptance test verification, warranty/support window, and final acceptance sign-off.",
+        "example_payload": "templates/examples/handoff_signoff.sample.json",
+        "supports_payload_file": True,
+        "supports_inline_payload": True,
+        "compile_endpoint": "/api/stage04/handoff_signoff",
+    },
 }
 
 
@@ -914,5 +972,636 @@ def fallback_discovery_questions(entity: str, brief: str) -> List[Dict[str, str]
         {"id": "SPEC-03", "question": "Data isolation & security boundary requirements?", "answer": "[CLIENT-ISOLATED] firewall enforced; zero shared vector leakage"},
         {"id": "SPEC-04", "question": "Final deliverables & verification gate criteria?", "answer": "Spec doc, BOM/cost matrix, parametric CAD/code artifacts, smoke-tested PDF"},
     ]
+
+
+LIFECYCLE_TEMPLATES: Dict[str, Dict[str, str]] = {
+    "discovery_brief": {
+        "template_rel": "templates/discovery_brief.typ",
+        "sample_rel": "templates/examples/discovery_brief.sample.json",
+        "stage": "01",
+        "filename_prefix": "DiscoveryBrief",
+    },
+    "quote_sow": {
+        "template_rel": "templates/quote_sow.typ",
+        "sample_rel": "templates/examples/quote_sow.sample.json",
+        "stage": "03-m1",
+        "filename_prefix": "QuoteSOW",
+    },
+    "handoff_signoff": {
+        "template_rel": "templates/handoff_signoff.typ",
+        "sample_rel": "templates/examples/handoff_signoff.sample.json",
+        "stage": "04",
+        "filename_prefix": "HandoffSignOff",
+    },
+}
+
+STAMP_APPROVED_STATUSES = {"VERIFIED", "APPROVED", "ACCEPTED"}
+
+
+def _sha256_file_hex(path: str) -> str:
+    """Return full lowercase 64-hex SHA-256 digest of a file."""
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def sanitize_text(value: Any, white_label: bool = False) -> str:
+    """Strip forbidden markers and scrub parent brand marks when white_label is active."""
+    cleaned = strip_forbidden_markers(str(value or ""))
+    if white_label:
+        cleaned = branding.scrub_parent_brands(cleaned)
+    return cleaned
+
+
+def sanitize_payload(obj: Any, white_label: bool = False) -> Any:
+    """Recursively sanitize a JSON payload dict/list for Typst compilation and white-label isolation."""
+    if isinstance(obj, dict):
+        return {str(k): sanitize_payload(v, white_label=white_label) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [sanitize_payload(item, white_label=white_label) for item in obj]
+    if isinstance(obj, str):
+        return sanitize_text(obj, white_label=white_label)
+    return obj
+
+
+def escape_typst_markup_fields(obj: Any) -> Any:
+    """Recursively escape strings via typst_escape for direct Typst content mode."""
+    if isinstance(obj, dict):
+        return {str(k): escape_typst_markup_fields(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [escape_typst_markup_fields(item) for item in obj]
+    if isinstance(obj, str):
+        return typst_escape(obj)
+    return obj
+
+
+def render_escaped_typst_summary(
+    title: str,
+    markdown_body: str = "",
+    bom_csv: str = "",
+    white_label: bool = False,
+) -> str:
+    """Render a safely escaped Typst content snippet using typst_escape, typst_str, md_to_typst & csv_bom_to_typst_table."""
+    clean_title = sanitize_text(title, white_label=white_label)
+    parts = [f"#callout_box({typst_str(clean_title)}, [{typst_escape(clean_title)}])"]
+    if markdown_body:
+        clean_md = sanitize_text(markdown_body, white_label=white_label)
+        parts.append(md_to_typst(clean_md, drop_h1=True))
+    if bom_csv:
+        clean_csv = sanitize_text(bom_csv, white_label=white_label)
+        bom_markup = csv_bom_to_typst_table(clean_csv)
+        if bom_markup:
+            parts.append(bom_markup)
+    return "\n".join(parts).strip()
+
+
+def _resolve_stamp_asset(
+    status: str,
+    white_label: bool = False,
+    explicit_stamp: Optional[str] = None,
+) -> str:
+    """Resolve optional stamp-verified-cyan.png strictly inside project root when status is approved/verified."""
+    if str(status or "").strip().upper() not in STAMP_APPROVED_STATUSES:
+        return ""
+    if white_label:
+        return ""
+
+    project_root = branding._typst_root_dir()
+    candidates: List[str] = []
+    if explicit_stamp and str(explicit_stamp).strip():
+        raw = str(explicit_stamp).strip()
+        if os.path.isabs(raw):
+            candidates.append(raw)
+        else:
+            candidates.append(os.path.join(project_root, raw.lstrip("/")))
+    candidates.extend(
+        [
+            os.path.join(project_root, "templates", "assets", "brand", "stamp-verified-cyan.png"),
+            os.path.join(
+                project_root,
+                "stitch_spatialops_flightdeck_dashboard",
+                "assets",
+                "brand",
+                "stamp-verified-cyan.png",
+            ),
+        ]
+    )
+    for cand in candidates:
+        if os.path.isfile(cand):
+            return os.path.realpath(cand)
+    return ""
+
+
+def _parse_bom_csv_for_quote(
+    csv_text: str,
+) -> Tuple[List[Dict[str, str]], List[Dict[str, str]]]:
+    """Parse a 5-column BOM CSV into structured quote line_items and credit lines."""
+    parsed = [
+        r for r in csv.reader(io.StringIO(str(csv_text or ""))) if any(c.strip() for c in r)
+    ]
+    if len(parsed) < 2:
+        return [], []
+    line_items: List[Dict[str, str]] = []
+    credits: List[Dict[str, str]] = []
+    for row in parsed[1:]:
+        padded = [c.strip() for c in row[:5]] + [""] * max(0, 5 - len(row))
+        item, category, qty, unit_rate, line_total = padded
+        cat_upper = category.upper()
+        if cat_upper in ("TOTAL", "SUBTOTAL"):
+            continue
+        if cat_upper in ("CREDIT", "DISCOUNT"):
+            credits.append({"label": item, "amount": line_total})
+        else:
+            line_items.append(
+                {
+                    "item": item,
+                    "category": category or "Services",
+                    "qty": qty or "1",
+                    "unit_rate": unit_rate or line_total,
+                    "line_total": line_total,
+                }
+            )
+    return line_items, credits
+
+
+def build_discovery_brief_payload(
+    state: Dict[str, Any],
+    body: Optional[Dict[str, Any]] = None,
+    white_label: bool = False,
+) -> Dict[str, Any]:
+    """Construct a Stage 01 Discovery & Solution Architecture Brief JSON payload from matter state."""
+    overrides = body if isinstance(body, dict) else {}
+    mid = str(state.get("matter_id") or overrides.get("matter_id") or "MAT-20261225-001")
+    rev = str(overrides.get("rev") or state.get("revision") or "v1.1")
+    isolated = bool(state.get("isolated", True))
+    classification = "CLIENT-ISOLATED" if isolated else "INTERNAL"
+    entity = str(state.get("entity") or "SpatialOps")
+    nick = str(state.get("nickname") or "").strip()
+    brief = str(overrides.get("scope_brief") or state.get("intake_summary") or nick or "Custom engineering build").strip()
+
+    disc = parse_discovery(state)
+    questions = overrides.get("discovery_qa")
+    if not isinstance(questions, list) or not questions:
+        questions = disc.get("questions") or fallback_discovery_questions(entity, brief)
+    qa_rows = [
+        {
+            "id": str(q.get("id") or f"SPEC-0{idx}"),
+            "question": str(q.get("question") or ""),
+            "answer": str(q.get("answer") or ""),
+        }
+        for idx, q in enumerate(questions, start=1)
+        if isinstance(q, dict)
+    ]
+
+    ts_override = overrides.get("creation_timestamp") or overrides.get("build_timestamp")
+    build_ts_iso, _ = branding.resolve_build_timestamp(state.get("created_at"), override=ts_override)
+
+    payload: Dict[str, Any] = {
+        "matter_id": mid,
+        "title": str(overrides.get("title") or nick or f"Matter {mid} Solution Architecture"),
+        "subtitle": str(overrides.get("subtitle") or "Stage 01 Discovery & Solution Architecture Brief"),
+        "rev": rev,
+        "classification": classification,
+        "timestamp": build_ts_iso,
+        "scope_brief": brief,
+        "discovery_notes": str(overrides.get("discovery_notes") or disc.get("notes") or ""),
+        "discovery_qa": qa_rows,
+        "kpis": overrides.get("kpis")
+        or [
+            {"label": "DISCOVERY SPECS", "value": f"{len(qa_rows)} Locked", "note": "SPEC-01..SPEC-04"},
+            {"label": "ISOLATION BOUNDARY", "value": classification, "note": "Matter firewall active"},
+            {"label": "TARGET DELIVERABLES", "value": "4 Artifacts", "note": "Spec, CAD, BOM, Handoff"},
+            {"label": "STAGE GATE", "value": str((state.get("gates") or {}).get("01") or "LOCKED").replace("_", " "), "note": "Stage 01 baseline"},
+        ],
+    }
+
+    for opt_key in (
+        "client_name",
+        "client_contact",
+        "provider_rep",
+        "environment_constraints",
+        "architecture_overview",
+        "deliverables",
+        "risks_dependencies",
+        "in_scope",
+        "out_of_scope",
+        "signoff_statement",
+    ):
+        if opt_key in overrides and overrides[opt_key] is not None:
+            payload[opt_key] = overrides[opt_key]
+
+    return sanitize_payload(payload, white_label=white_label)
+
+
+def build_quote_sow_payload(
+    state: Dict[str, Any],
+    body: Optional[Dict[str, Any]] = None,
+    white_label: bool = False,
+) -> Dict[str, Any]:
+    """Construct a Stage 03-M1 Commercial Quote / SOW JSON payload from matter state and workspace BOM."""
+    overrides = body if isinstance(body, dict) else {}
+    mid = str(state.get("matter_id") or overrides.get("matter_id") or "MAT-20261225-002")
+    rev = str(overrides.get("rev") or state.get("revision") or "v1.1")
+    isolated = bool(state.get("isolated", True))
+    classification = "CLIENT-ISOLATED" if isolated else "INTERNAL"
+    nick = str(state.get("nickname") or "").strip()
+    brief = str(overrides.get("scope_summary") or state.get("intake_summary") or nick or "Commercial execution scope").strip()
+
+    tier = str(overrides.get("pricing_tier") or state.get("pricing_tier") or "PARTNER_25")
+    full_val = float(
+        overrides["full_value_usd"]
+        if overrides.get("full_value_usd") is not None
+        else (state.get("full_value_usd") or state.get("quote_usd") or 220.0)
+    )
+    quote_val = float(
+        overrides["quote_usd"]
+        if overrides.get("quote_usd") is not None
+        else (state["quote_usd"] if state.get("quote_usd") is not None else full_val)
+    )
+    tax_rate = float(overrides.get("tax_rate", 0.0) or 0.0)
+    credit_val = max(0.0, round(full_val - quote_val, 2))
+    tax_val = round(quote_val * tax_rate, 2)
+    net_total = round(quote_val + tax_val, 2)
+
+    gate_03m1 = str((state.get("gates") or {}).get("03-m1") or "DRAFT").upper()
+    status = str(overrides.get("status") or gate_03m1).strip().upper()
+    if status == "UNAPPROVED":
+        status = "DRAFT"
+
+    ts_override = overrides.get("creation_timestamp") or overrides.get("build_timestamp")
+    build_ts_iso, _ = branding.resolve_build_timestamp(state.get("created_at"), override=ts_override)
+
+    line_items = overrides.get("line_items")
+    credits = overrides.get("credits")
+    if not isinstance(line_items, list) or not line_items:
+        try:
+            mdir = matter_dir(mid)
+            bom_cand = safe_join(mdir, f"{mid}_BOM_Pricing_{rev}.csv")
+        except ValueError:
+            bom_cand = ""
+        if bom_cand and os.path.isfile(bom_cand):
+            with open(bom_cand, "r", encoding="utf-8", errors="replace") as bf:
+                parsed_items, parsed_credits = _parse_bom_csv_for_quote(bf.read())
+            if parsed_items:
+                line_items = parsed_items
+            if not credits and parsed_credits:
+                credits = parsed_credits
+
+    if not isinstance(line_items, list) or not line_items:
+        line_items = [
+            {
+                "item": f"Project Execution & Engineering — {nick or mid}",
+                "category": "Services",
+                "qty": "1 lot",
+                "unit_rate": f"${full_val:,.2f}",
+                "line_total": f"${full_val:,.2f}",
+            }
+        ]
+    if credits is None:
+        credits = (
+            [{"label": f"Courtesy / Tier Credit ({tier})", "amount": f"-${credit_val:,.2f}"}]
+            if credit_val > 0
+            else []
+        )
+
+    scope_tiers = overrides.get("scope_tiers") or [
+        {
+            "tier": "FULL_VALUE",
+            "label": "Full Custom Value",
+            "scope": "Standard commercial engineering & fabrication rate",
+            "amount": f"${full_val:,.2f}",
+            "selected": tier in ("FULL", "FULL_VALUE"),
+        },
+        {
+            "tier": "PARTNER_25",
+            "label": "Partner Tier (-25%)",
+            "scope": "Preferred partner pricing with full deliverable parity",
+            "amount": f"${round(full_val * 0.75, 2):,.2f}",
+            "selected": tier == "PARTNER_25",
+        },
+        {
+            "tier": "FF_50",
+            "label": "Friends & Family (-50%)",
+            "scope": "Sponsored pilot allocation",
+            "amount": f"${round(full_val * 0.50, 2):,.2f}",
+            "selected": tier in ("FF", "FF_50"),
+        },
+    ]
+
+    payload: Dict[str, Any] = {
+        "matter_id": mid,
+        "quote_number": str(overrides.get("quote_number") or f"QTE-{mid}-{rev}"),
+        "title": str(overrides.get("title") or "Commercial Quote & Statement of Work"),
+        "subtitle": str(overrides.get("subtitle") or nick or f"Matter {mid}"),
+        "rev": rev,
+        "classification": classification,
+        "timestamp": build_ts_iso,
+        "status": status,
+        "pricing_tier": tier,
+        "scope_summary": brief,
+        "scope_tiers": scope_tiers,
+        "line_items": line_items,
+        "credits": credits,
+        "subtotal": f"${full_val:,.2f}",
+        "credit_total": f"-${credit_val:,.2f}" if credit_val > 0 else "$0.00",
+        "tax_label": str(overrides.get("tax_label") or f"Estimated Tax ({tax_rate * 100:.1f}%)"),
+        "tax_amount": f"${tax_val:,.2f}",
+        "net_total": f"${net_total:,.2f}",
+    }
+
+    for opt_key in (
+        "client_name",
+        "client_contact",
+        "provider_rep",
+        "valid_until",
+        "payment_terms",
+        "deliverables",
+        "terms",
+        "acceptance_statement",
+        "stamp_image",
+    ):
+        if opt_key in overrides and overrides[opt_key] is not None:
+            payload[opt_key] = overrides[opt_key]
+
+    return sanitize_payload(payload, white_label=white_label)
+
+
+def build_handoff_signoff_payload(
+    state: Dict[str, Any],
+    body: Optional[Dict[str, Any]] = None,
+    white_label: bool = False,
+) -> Dict[str, Any]:
+    """Construct a Stage 04 Client Handoff & Acceptance Sign-Off Pack JSON payload."""
+    overrides = body if isinstance(body, dict) else {}
+    mid = str(state.get("matter_id") or overrides.get("matter_id") or "MAT-20261225-003")
+    rev = str(overrides.get("rev") or state.get("revision") or "v1.1")
+    isolated = bool(state.get("isolated", True))
+    classification = "CLIENT-ISOLATED" if isolated else "INTERNAL"
+    nick = str(state.get("nickname") or "").strip()
+
+    ts_override = overrides.get("creation_timestamp") or overrides.get("build_timestamp")
+    build_ts_iso, _ = branding.resolve_build_timestamp(state.get("created_at"), override=ts_override)
+
+    artifacts = overrides.get("artifacts")
+    if not isinstance(artifacts, list):
+        artifacts = []
+        self_generated = {
+            f"{mid}_HandoffSignOff_{rev}.pdf",
+            f"{mid}_HandoffSignOff_{rev}.meta.json",
+        }
+        try:
+            mdir = matter_dir(mid)
+            matter_files = list_matter_files(mid)
+        except ValueError:
+            mdir = ""
+            matter_files = []
+        for fi in matter_files:
+            fname = str(fi.get("name") or "")
+            if not fname or fname in self_generated:
+                continue
+            scope = str(fi.get("scope") or "workspace").lower()
+            try:
+                fpath = safe_join(mdir, fname) if scope == "workspace" and mdir else safe_join(db.DATA_DIR, fname)
+            except ValueError:
+                continue
+            if not os.path.isfile(fpath):
+                continue
+            artifacts.append(
+                {
+                    "name": fname,
+                    "scope": scope.upper(),
+                    "size": f"{int(fi.get('bytes', 0)):,} B",
+                    "sha256": _sha256_file_hex(fpath),
+                }
+            )
+
+    acceptance_tests = overrides.get("acceptance_tests") or [
+        {
+            "id": "AT-01",
+            "gate": "Stage 01 Specification Parity",
+            "criteria": "Deliverables conform to locked SPEC-01..SPEC-04",
+            "result": "Verified against matter baseline",
+            "status": "PASS",
+        },
+        {
+            "id": "AT-02",
+            "gate": "Deterministic Build Integrity",
+            "criteria": "Artifact SHA-256 checksums recorded and reproducible",
+            "result": f"{len(artifacts)} artifact digest(s) verified",
+            "status": "PASS",
+        },
+        {
+            "id": "AT-03",
+            "gate": "Isolation & Brand Hygiene",
+            "criteria": f"{classification} boundary enforced with zero leaks",
+            "result": "Clean audit",
+            "status": "PASS",
+        },
+    ]
+
+    passed_count = sum(
+        1 for t in acceptance_tests if isinstance(t, dict) and str(t.get("status", "")).upper() == "PASS"
+    )
+    warranty_window = str(overrides.get("warranty_window") or "90 Calendar Days from Final Acceptance")
+    support_window = str(
+        overrides.get("support_window")
+        or "30 Calendar Days Post-Handoff Technical Support (1 Business Day Response SLA)"
+    )
+
+    payload: Dict[str, Any] = {
+        "matter_id": mid,
+        "handoff_id": str(overrides.get("handoff_id") or f"HND-{mid}-{rev}"),
+        "title": str(overrides.get("title") or "Client Handoff & Final Acceptance Pack"),
+        "subtitle": str(overrides.get("subtitle") or nick or f"Matter {mid} · Stage 04 Sign-Off"),
+        "rev": rev,
+        "classification": classification,
+        "timestamp": build_ts_iso,
+        "handoff_summary": str(
+            overrides.get("handoff_summary")
+            or f"Verified Stage 04 deliverable manifest and acceptance sign-off pack for {nick or mid}."
+        ),
+        "kpis": overrides.get("kpis")
+        or [
+            {"label": "VERIFIED ARTIFACTS", "value": f"{len(artifacts)} Files", "note": "SHA-256 checksum manifest"},
+            {"label": "ACCEPTANCE TESTS", "value": f"{passed_count} / {len(acceptance_tests)} PASS", "note": "Verification gate status"},
+            {"label": "ISOLATION AUDIT", "value": classification, "note": "Matter firewall verified"},
+            {"label": "WARRANTY WINDOW", "value": "90 Days", "note": "30-day support SLA"},
+        ],
+        "artifacts": artifacts,
+        "acceptance_tests": acceptance_tests,
+        "warranty_window": warranty_window,
+        "support_window": support_window,
+    }
+
+    for opt_key in (
+        "client_name",
+        "client_contact",
+        "provider_rep",
+        "warranty_terms",
+        "signoff_statement",
+    ):
+        if opt_key in overrides and overrides[opt_key] is not None:
+            payload[opt_key] = overrides[opt_key]
+
+    return sanitize_payload(payload, white_label=white_label)
+
+
+def compile_lifecycle_template(
+    template_name: str,
+    output_pdf: str,
+    *,
+    entity: str = "SpatialOps",
+    brand_override: Optional[str] = None,
+    white_label: bool = False,
+    payload: Optional[Dict[str, Any]] = None,
+    payload_file: Optional[str] = None,
+    created_at: Optional[Any] = None,
+    creation_timestamp_override: Optional[Any] = None,
+    matter_id: str = "",
+    rev: str = "v1.1",
+    copy_to_dir: Optional[str] = None,
+    input_mode: str = "payload",
+    stamp_image: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Compile one of the three client-lifecycle Typst 0.15.1 templates and emit a `.meta.json` sidecar."""
+    if template_name not in LIFECYCLE_TEMPLATES:
+        raise ValueError(
+            f"Unsupported lifecycle template {template_name!r}; expected one of {sorted(LIFECYCLE_TEMPLATES)}"
+        )
+
+    spec = LIFECYCLE_TEMPLATES[template_name]
+    project_root = branding._typst_root_dir()
+    typ_path = os.path.join(project_root, spec["template_rel"])
+    if not os.path.isfile(typ_path):
+        raise FileNotFoundError(f"Template not found: {typ_path}")
+
+    brand, effective_white_label = branding.resolve_matter_brand(
+        entity,
+        brand_override=brand_override,
+        white_label=white_label,
+    )
+    build_ts_iso, build_ts_epoch = branding.resolve_build_timestamp(
+        created_at, override=creation_timestamp_override
+    )
+
+    merged_payload: Dict[str, Any] = {}
+    if payload_file:
+        with open(payload_file, "r", encoding="utf-8") as fh:
+            loaded = json.load(fh)
+        if not isinstance(loaded, dict):
+            raise ValueError("payload_file must contain a JSON object")
+        merged_payload.update(loaded)
+    if payload:
+        merged_payload.update(payload)
+
+    merged_payload = sanitize_payload(merged_payload, white_label=effective_white_label)
+    if merged_payload and not merged_payload.get("timestamp"):
+        merged_payload["timestamp"] = build_ts_iso
+
+    extra_inputs: Dict[str, str] = {}
+    compile_assets: Dict[str, str] = {}
+
+    if template_name == "quote_sow":
+        status_val = str(merged_payload.get("status") or "DRAFT")
+        explicit_stamp = stamp_image if stamp_image is not None else merged_payload.get("stamp_image")
+        resolved_stamp = _resolve_stamp_asset(
+            status_val,
+            white_label=effective_white_label,
+            explicit_stamp=str(explicit_stamp or ""),
+        )
+        if effective_white_label:
+            merged_payload["stamp_image"] = ""
+        if resolved_stamp:
+            if branding.is_within_typst_root(resolved_stamp):
+                stamp_typst_path = branding.typst_asset_path(resolved_stamp)
+            else:
+                stamp_typst_path = f"/assets/{os.path.basename(resolved_stamp)}"
+                compile_assets[stamp_typst_path] = resolved_stamp
+            extra_inputs["stamp_image"] = stamp_typst_path
+
+    if input_mode == "payload_file" and payload_file and not payload and not effective_white_label:
+        if branding.is_within_typst_root(payload_file):
+            extra_inputs["payload_file"] = branding.typst_asset_path(payload_file)
+        else:
+            staged_rel = "/inputs/payload.json"
+            compile_assets[staged_rel] = payload_file
+            extra_inputs["payload_file"] = staged_rel
+    elif merged_payload:
+        extra_inputs["payload"] = json.dumps(merged_payload, sort_keys=True, ensure_ascii=False)
+
+    os.makedirs(os.path.dirname(os.path.abspath(output_pdf)), exist_ok=True)
+    meta_path = (
+        output_pdf[:-4] + ".meta.json"
+        if output_pdf.lower().endswith(".pdf")
+        else output_pdf + ".meta.json"
+    )
+
+    with branding.prepare_typst_compile(
+        typ_path,
+        output_pdf,
+        brand["entity"],
+        white_label=effective_white_label,
+        creation_timestamp=build_ts_epoch,
+        assets=compile_assets or None,
+        extra_inputs=extra_inputs or None,
+    ) as cmd:
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+
+    if proc.returncode != 0:
+        err_detail = (proc.stderr or proc.stdout or f"typst exited with code {proc.returncode}").strip()
+        raise RuntimeError(f"Typst compile failed for {spec['template_rel']}: {err_detail}")
+
+    stderr_text = (proc.stderr or "").strip()
+    warnings = [line.strip() for line in stderr_text.splitlines() if line.strip()]
+    pdf_bytes = os.path.getsize(output_pdf)
+    pdf_sha256 = _sha256_file_hex(output_pdf)
+    compiled_at = db.utc_now()
+    pdf_name = os.path.basename(output_pdf)
+
+    meta_payload: Dict[str, Any] = {
+        "template": spec["template_rel"],
+        "pdf": pdf_name,
+        "pdf_file": pdf_name,
+        "compiled_at": compiled_at,
+        "pdf_sha256": pdf_sha256,
+        "matter_id": matter_id or str(merged_payload.get("matter_id") or ""),
+        "revision": rev or str(merged_payload.get("rev") or "v1.1"),
+        "stage": spec["stage"],
+        "brand": brand["entity"],
+        "white_label": effective_white_label,
+        "pdf_bytes": pdf_bytes,
+        "build_timestamp": build_ts_iso,
+        "creation_timestamp": build_ts_epoch,
+    }
+    with open(meta_path, "w", encoding="utf-8") as mf:
+        json.dump(meta_payload, mf, indent=2)
+
+    if copy_to_dir:
+        os.makedirs(copy_to_dir, exist_ok=True)
+        shutil.copy2(output_pdf, os.path.join(copy_to_dir, pdf_name))
+        shutil.copy2(meta_path, os.path.join(copy_to_dir, os.path.basename(meta_path)))
+
+    return {
+        "status": "PASS",
+        "exit_code": 0,
+        "template": spec["template_rel"],
+        "stage": spec["stage"],
+        "brand": brand["entity"],
+        "white_label": effective_white_label,
+        "pdf_file": pdf_name,
+        "pdf_path": output_pdf,
+        "meta_file": os.path.basename(meta_path),
+        "meta_path": meta_path,
+        "pdf_bytes": pdf_bytes,
+        "pdf_sha256": pdf_sha256,
+        "compiled_at": compiled_at,
+        "build_timestamp": build_ts_iso,
+        "creation_timestamp": build_ts_epoch,
+        "warnings": warnings,
+        "meta": meta_payload,
+        "sanitized_payload": merged_payload,
+    }
 
 

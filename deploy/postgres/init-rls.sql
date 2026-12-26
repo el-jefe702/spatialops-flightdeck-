@@ -105,7 +105,54 @@ CREATE TABLE IF NOT EXISTS events (
     FOREIGN KEY (tenant_id, matter_id) REFERENCES matters(tenant_id, matter_id) ON DELETE CASCADE
 );
 
--- 8b. Tenant white-label brand profiles
+-- 8b. Billing plans, subscriptions, usage metering, and sync deduplication
+CREATE TABLE IF NOT EXISTS plans (
+    plan_code TEXT PRIMARY KEY,
+    display_name TEXT NOT NULL,
+    monthly_price_usd DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+    stripe_price_id TEXT NOT NULL DEFAULT '',
+    max_matters INTEGER NOT NULL DEFAULT 10,
+    max_compiles_per_month INTEGER NOT NULL DEFAULT 30,
+    features_json TEXT NOT NULL DEFAULT '[]',
+    active INTEGER NOT NULL DEFAULT 1,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS subscriptions (
+    tenant_id TEXT PRIMARY KEY,
+    entity TEXT NOT NULL DEFAULT 'FieldIT',
+    plan_code TEXT NOT NULL REFERENCES plans(plan_code),
+    status TEXT NOT NULL DEFAULT 'inactive',
+    stripe_customer_id TEXT NOT NULL DEFAULT '',
+    stripe_subscription_id TEXT NOT NULL DEFAULT '',
+    current_period_end TEXT NOT NULL DEFAULT '',
+    grace_until TEXT NOT NULL DEFAULT '',
+    cancel_at_period_end INTEGER NOT NULL DEFAULT 0,
+    last_synced_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS usage_events (
+    id BIGSERIAL PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    matter_id TEXT NOT NULL DEFAULT '',
+    event_type TEXT NOT NULL,
+    quantity INTEGER NOT NULL DEFAULT 1,
+    stage_code TEXT NOT NULL DEFAULT '',
+    metadata_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS billing_sync_events (
+    event_id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    payload_sha256 TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'applied',
+    received_at TEXT NOT NULL
+);
+
+-- 8c. Tenant white-label brand profiles
 CREATE TABLE IF NOT EXISTS tenant_brands (
     subdomain_slug TEXT PRIMARY KEY,
     entity TEXT NOT NULL DEFAULT 'it_whitelabel',
@@ -134,6 +181,9 @@ CREATE INDEX IF NOT EXISTS idx_events_matter_id ON events (tenant_id, matter_id,
 CREATE INDEX IF NOT EXISTS idx_triage_items_matter_id ON triage_items (tenant_id, matter_id);
 CREATE INDEX IF NOT EXISTS idx_matters_updated_at ON matters (tenant_id, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_webhook_idempotency_matter_id ON webhook_idempotency (tenant_id, matter_id);
+CREATE INDEX IF NOT EXISTS idx_subscriptions_status ON subscriptions (status);
+CREATE INDEX IF NOT EXISTS idx_usage_events_tenant_created ON usage_events (tenant_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_billing_sync_events_tenant ON billing_sync_events (tenant_id, received_at DESC);
 CREATE INDEX IF NOT EXISTS idx_tenant_brands_updated_at ON tenant_brands (updated_at DESC);
 
 -- 10. Enforce Row-Level Security (RLS) with FORCE ROW LEVEL SECURITY on all tenant tables.
@@ -196,6 +246,10 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON
     triage_items,
     webhook_idempotency,
     events,
+    plans,
+    subscriptions,
+    usage_events,
+    billing_sync_events,
     tenant_brands
 TO flightdeck_app;
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO flightdeck_app;
