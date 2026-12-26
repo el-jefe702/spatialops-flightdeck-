@@ -32,7 +32,7 @@ function mountStage05RSIPanel() {
     '  </div>',
     '  <div class="flex flex-col gap-xs">',
     '    <span class="font-label text-label-sm text-on-surface-variant">LATEST RECURSIVE MUTATIONS &amp; LEDGER</span>',
-    '    <pre id="rsi-ledger-log" class="p-md rounded bg-surface border border-outline-variant font-mono text-mono-sm text-tertiary overflow-x-auto leading-relaxed">Loading /api/rsi/status...</pre>',
+    '    <pre id="rsi-ledger-log" tabindex="0" role="region" aria-label="Recursive self-improvement mutations and ledger log" class="p-md rounded bg-surface border border-outline-variant font-mono text-mono-sm text-tertiary overflow-x-auto leading-relaxed">Loading /api/rsi/status...</pre>',
     '  </div>',
     '  <div class="grid grid-cols-1 lg:grid-cols-2 gap-lg">',
     '    <section class="p-md rounded bg-surface border border-outline-variant flex flex-col gap-sm">',
