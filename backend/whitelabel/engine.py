@@ -1,0 +1,1079 @@
+#!/usr/bin/env python3
+"""
+Tenant-safe white-label visual asset architecture, WCAG AA token derivation,
+parameterized geometric SVG generators, and strict asset upload sanitization.
+
+Enforces fail-closed brand/avenue isolation: white-label tenants NEVER fall back
+to SpatialOps, SLCreations, or Defiant Fungi names, copy, logos, or assets.
+"""
+from __future__ import annotations
+
+import base64
+import binascii
+import datetime as dt
+import hashlib
+import json
+import os
+import re
+import xml.etree.ElementTree as ET
+from typing import Any, Dict, List, Optional, Tuple
+from xml.sax.saxutils import escape as xml_escape
+
+import branding
+import db
+from doc_helpers import safe_join
+
+_SVG_NS = "http://www.w3.org/2000/svg"
+ET.register_namespace("", _SVG_NS)
+
+TENANT_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,47}$")
+HEX_COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
+DOMAIN_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$")
+
+_RESERVED_PARENT_SLUGS = frozenset({
+    "spatialops",
+    "spatialops-llc",
+    "slcreations",
+    "slcreations-llc",
+    "defiant-fungi",
+    "defiantfungi",
+    "default",
+    "system",
+    "admin",
+})
+
+_PARENT_BRAND_LEAK_RE = re.compile(
+    r"SpatialOps(?:\s*,?\s*LLC)?|SLCreations(?:\s*,?\s*LLC)?|Defiant[\s_-]*Fungi",
+    re.IGNORECASE,
+)
+
+ALLOWED_ASSET_SLOTS = frozenset({"logo", "mark", "hero_graphic", "card_motif"})
+GENERATED_ASSET_SLOTS = frozenset({"emblem", "wordmark", "favicon", "hero_backdrop", "card_motif"})
+ALLOWED_EMBLEM_STYLES = ("compass-grid", "hex-frame", "precision-monogram", "orbital-aperture", "isometric-cube")
+ALLOWED_BACKDROP_STYLES = ("coordinate-grid", "blueprint-datum", "circuit-matrix")
+ALLOWED_FONTS = {
+    "display": ("Space Grotesk", "Inter", "Barlow", "Lora"),
+    "body": ("Inter", "Barlow", "Lora"),
+    "mono": ("JetBrains Mono",),
+}
+
+MAX_SVG_UPLOAD_BYTES = 512 * 1024  # 512 KiB
+MAX_RASTER_UPLOAD_BYTES = 2 * 1024 * 1024  # 2 MiB
+
+# Strict SVG allowlist: explicitly excludes <script>, <foreignObject>, <use>, <image>,
+# <iframe>, <object>, <embed>, <style>, <animate*>, <set>, <a>.
+_SAFE_SVG_TAGS: Dict[str, str] = {
+    "svg": "svg",
+    "g": "g",
+    "rect": "rect",
+    "circle": "circle",
+    "ellipse": "ellipse",
+    "line": "line",
+    "polyline": "polyline",
+    "polygon": "polygon",
+    "path": "path",
+    "text": "text",
+    "tspan": "tspan",
+    "title": "title",
+    "desc": "desc",
+    "defs": "defs",
+    "clippath": "clipPath",
+    "lineargradient": "linearGradient",
+    "radialgradient": "radialGradient",
+    "stop": "stop",
+    "pattern": "pattern",
+    "marker": "marker",
+    "symbol": "symbol",
+}
+
+_SAFE_SVG_ATTRS = frozenset({
+    "id", "class", "viewbox", "width", "height",
+    "x", "y", "x1", "y1", "x2", "y2", "cx", "cy", "r", "rx", "ry",
+    "d", "points", "transform", "preserveaspectratio",
+    "fill", "fill-opacity", "fill-rule", "stroke", "stroke-width",
+    "stroke-opacity", "stroke-linecap", "stroke-linejoin", "stroke-dasharray",
+    "stroke-dashoffset", "opacity", "vector-effect",
+    "font-family", "font-size", "font-weight", "letter-spacing",
+    "text-anchor", "dominant-baseline", "dx", "dy",
+    "offset", "stop-color", "stop-opacity",
+    "gradientunits", "gradienttransform", "spreadmethod", "fx", "fy",
+    "markerwidth", "markerheight", "refx", "refy", "orient", "markerunits",
+    "patternunits", "role", "aria-label", "aria-hidden",
+})
+
+_SAFE_SVG_ATTR_CANONICAL: Dict[str, str] = {
+    "viewbox": "viewBox",
+    "preserveaspectratio": "preserveAspectRatio",
+    "gradientunits": "gradientUnits",
+    "gradienttransform": "gradientTransform",
+    "spreadmethod": "spreadMethod",
+    "markerwidth": "markerWidth",
+    "markerheight": "markerHeight",
+    "refx": "refX",
+    "refy": "refY",
+    "markerunits": "markerUnits",
+    "patternunits": "patternUnits",
+}
+
+_UNSAFE_XML_DECL_RE = re.compile(r"<!\s*(?:DOCTYPE|ENTITY|ELEMENT|ATTLIST)\b", re.IGNORECASE)
+_XML_PROLOG_RE = re.compile(r"^\s*<\?xml(?=\s)[^>]*\?>\s*", re.IGNORECASE)
+_UNSAFE_ATTR_VAL_RE = re.compile(
+    r"(?:javascript|vbscript|data|http|https|file|ftp)\s*:|expression\s*\(|url\s*\(|@import",
+    re.IGNORECASE,
+)
+
+CURATED_PRESETS: List[Dict[str, Any]] = [
+    {
+        "id": "arctic-telemetry",
+        "name": "Arctic Telemetry",
+        "description": "High-contrast obsidian canvas with crisp sky-cyan and indigo precision accents.",
+        "canvas": "#0B0D14",
+        "surface": "#111827",
+        "primary": "#38BDF8",
+        "secondary": "#818CF8",
+        "emblem_style": "compass-grid",
+        "backdrop_style": "coordinate-grid",
+    },
+    {
+        "id": "emerald-avionics",
+        "name": "Emerald Avionics",
+        "description": "Instrument-grade charcoal slate with emerald telemetry green and cool teal.",
+        "canvas": "#090E11",
+        "surface": "#101B21",
+        "primary": "#34D399",
+        "secondary": "#2DD4BF",
+        "emblem_style": "hex-frame",
+        "backdrop_style": "blueprint-datum",
+    },
+    {
+        "id": "amber-dispatch",
+        "name": "Amber Dispatch",
+        "description": "Industrial dark graphite paired with high-visibility avionics amber and ice blue.",
+        "canvas": "#0C0D10",
+        "surface": "#161922",
+        "primary": "#F59E0B",
+        "secondary": "#38BDF8",
+        "emblem_style": "isometric-cube",
+        "backdrop_style": "circuit-matrix",
+    },
+    {
+        "id": "cobalt-precision",
+        "name": "Cobalt Precision",
+        "description": "Deep midnight blueprint surface with cobalt primary and soft violet secondary.",
+        "canvas": "#0A0C16",
+        "surface": "#12172A",
+        "primary": "#60A5FA",
+        "secondary": "#A78BFA",
+        "emblem_style": "orbital-aperture",
+        "backdrop_style": "coordinate-grid",
+    },
+    {
+        "id": "crimson-ops",
+        "name": "Crimson Operations",
+        "description": "Tactical obsidian surface with coral-rose primary accent and crisp ice highlights.",
+        "canvas": "#0D0A0F",
+        "surface": "#19131F",
+        "primary": "#FB7185",
+        "secondary": "#7DD3FC",
+        "emblem_style": "precision-monogram",
+        "backdrop_style": "blueprint-datum",
+    },
+]
+
+NEUTRAL_WHITELABEL_DEFAULT: Dict[str, Any] = {
+    "slug": "partner-ops",
+    "identity": {
+        "brand_name": "Field Operations Partner",
+        "workspace_title": "OPERATIONS COMMAND",
+        "tagline": "Deterministic Engineering Pipeline · White-Label Dispatch",
+        "domain": "ops.partner.example",
+        "footer_label": "Field Operations Partner · Private White-Label Workspace",
+        "support_label": "support@partner.example",
+    },
+    "theme": {
+        "preset_id": "arctic-telemetry",
+        "canvas": "#0B0D14",
+        "surface": "#111827",
+        "primary": "#38BDF8",
+        "secondary": "#818CF8",
+        "font_display": "Space Grotesk",
+        "font_body": "Inter",
+        "font_mono": "JetBrains Mono",
+    },
+    "visuals": {
+        "emblem_style": "compass-grid",
+        "backdrop_style": "coordinate-grid",
+        "custom_assets": {},
+    },
+}
+
+
+def contains_parent_brand(text: Any) -> bool:
+    """Return True if text contains any parent/sibling brand name."""
+    if text is None:
+        return False
+    return _PARENT_BRAND_LEAK_RE.search(str(text)) is not None
+
+
+def assert_no_parent_brands(value: Any, field_name: str) -> str:
+    """Validate that a white-label text field contains zero parent-brand marks."""
+    text = str(value or "").strip()
+    if contains_parent_brand(text):
+        raise ValueError(
+            f"Field '{field_name}' contains a restricted parent-brand identifier and cannot be used in a white-label tenant."
+        )
+    return text
+
+
+def validate_tenant_slug(slug: Any) -> str:
+    """Validate a canonical lowercase tenant slug (fail-closed on reserved/invalid slugs)."""
+    raw = str(slug or "").strip()
+    if not raw or not TENANT_SLUG_RE.fullmatch(raw):
+        raise ValueError(
+            "Invalid tenant slug: must be 2-48 lowercase alphanumeric characters or hyphens (starting with a-z0-9)."
+        )
+    if raw in _RESERVED_PARENT_SLUGS or contains_parent_brand(raw.replace("-", " ")):
+        raise ValueError(f"Tenant slug {raw!r} is reserved and cannot be used for white-label tenants.")
+    return raw
+
+
+def _validate_hex(color: Any, field_name: str) -> str:
+    val = str(color or "").strip()
+    if not HEX_COLOR_RE.fullmatch(val):
+        raise ValueError(f"Invalid hex color for '{field_name}': expected #RRGGBB, got {val!r}")
+    return val.upper()
+
+
+def _hex_to_rgb(hex_color: str) -> Tuple[int, int, int]:
+    h = hex_color.lstrip("#")
+    return int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+
+
+def _rgb_to_hex(r: int, g: int, b: int) -> str:
+    return f"#{max(0, min(255, int(round(r)))):02X}{max(0, min(255, int(round(g)))):02X}{max(0, min(255, int(round(b)))):02X}"
+
+
+def _mix_hex(hex_a: str, hex_b: str, weight_b: float) -> str:
+    ra, ga, ba = _hex_to_rgb(hex_a)
+    rb, gb, bb = _hex_to_rgb(hex_b)
+    w = max(0.0, min(1.0, float(weight_b)))
+    return _rgb_to_hex(
+        ra * (1.0 - w) + rb * w,
+        ga * (1.0 - w) + gb * w,
+        ba * (1.0 - w) + bb * w,
+    )
+
+
+def relative_luminance(hex_color: str) -> float:
+    """Compute WCAG 2.1 relative luminance for a #RRGGBB hex color."""
+    r, g, b = _hex_to_rgb(hex_color)
+    channels = []
+    for ch in (r / 255.0, g / 255.0, b / 255.0):
+        if ch <= 0.03928:
+            channels.append(ch / 12.92)
+        else:
+            channels.append(((ch + 0.055) / 1.055) ** 2.4)
+    return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2]
+
+
+def contrast_ratio(fg_hex: str, bg_hex: str) -> float:
+    """Return WCAG 2.1 contrast ratio (1.0 to 21.0) between two #RRGGBB colors."""
+    l1 = relative_luminance(fg_hex)
+    l2 = relative_luminance(bg_hex)
+    lighter, darker = (l1, l2) if l1 >= l2 else (l2, l1)
+    return round((lighter + 0.05) / (darker + 0.05), 2)
+
+
+def _best_accessible_fg(bg_hex: str, dark_opt: str = "#0B0A10", light_opt: str = "#F8FAFC") -> str:
+    c_dark = contrast_ratio(dark_opt, bg_hex)
+    c_light = contrast_ratio(light_opt, bg_hex)
+    return dark_opt if c_dark >= c_light else light_opt
+
+
+def _ensure_min_contrast(fg_hex: str, bg_hex: str, target: float, toward_hex: str) -> str:
+    """Nudge fg_hex toward toward_hex until it meets target WCAG contrast against bg_hex."""
+    if contrast_ratio(fg_hex, bg_hex) >= target:
+        return fg_hex
+    best = fg_hex
+    for step in range(1, 21):
+        cand = _mix_hex(fg_hex, toward_hex, step / 20.0)
+        best = cand
+        if contrast_ratio(cand, bg_hex) >= target:
+            return cand
+    return best
+
+
+def derive_theme_tokens(
+    primary: str = "#38BDF8",
+    secondary: str = "#818CF8",
+    canvas: str = "#0B0D14",
+    surface: str = "#111827",
+    font_display: str = "Space Grotesk",
+    font_body: str = "Inter",
+    font_mono: str = "JetBrains Mono",
+) -> Dict[str, str]:
+    """Derive a complete Dark Engineering Minimalism token palette with WCAG AA contrast."""
+    p = _validate_hex(primary, "primary")
+    s = _validate_hex(secondary, "secondary")
+    c = _validate_hex(canvas, "canvas")
+    sf = _validate_hex(surface, "surface")
+
+    f_disp = font_display if font_display in ALLOWED_FONTS["display"] else "Space Grotesk"
+    f_body = font_body if font_body in ALLOWED_FONTS["body"] else "Inter"
+    f_mono = font_mono if font_mono in ALLOWED_FONTS["mono"] else "JetBrains Mono"
+
+    is_dark = relative_luminance(c) < 0.25
+    text_primary = "#F8FAFC" if is_dark else "#0F172A"
+    text_secondary_seed = "#CBD5E1" if is_dark else "#334155"
+    text_muted_seed = "#94A3B8" if is_dark else "#475569"
+
+    text_primary = _ensure_min_contrast(text_primary, sf, 7.0, "#FFFFFF" if is_dark else "#000000")
+    text_secondary = _ensure_min_contrast(text_secondary_seed, sf, 4.5, "#FFFFFF" if is_dark else "#000000")
+    text_muted = _ensure_min_contrast(text_muted_seed, sf, 4.5, "#FFFFFF" if is_dark else "#000000")
+
+    surface_hover = _mix_hex(sf, "#FFFFFF" if is_dark else "#000000", 0.06)
+    border_hairline = _mix_hex(sf, "#94A3B8" if is_dark else "#475569", 0.22)
+    border_hover = _mix_hex(sf, "#CBD5E1" if is_dark else "#1E293B", 0.38)
+    accent_ice = _ensure_min_contrast(_mix_hex(p, "#FFFFFF", 0.35), sf, 4.5, "#FFFFFF")
+
+    on_primary = _best_accessible_fg(p)
+    on_secondary = _best_accessible_fg(s)
+
+    br, bg_g, bb = _hex_to_rgb(border_hairline)
+    grid_line = f"rgba({br}, {bg_g}, {bb}, 0.30)"
+
+    return {
+        "bg_canvas": c,
+        "bg_panel": sf,
+        "bg_panel_hover": surface_hover,
+        "border_hairline": border_hairline,
+        "border_hover": border_hover,
+        "accent_primary": p,
+        "accent_secondary": s,
+        "accent_ice": accent_ice,
+        "text_primary": text_primary,
+        "text_secondary": text_secondary,
+        "text_muted": text_muted,
+        "on_primary": on_primary,
+        "on_secondary": on_secondary,
+        "grid_line": grid_line,
+        "font_display": f_disp,
+        "font_body": f_body,
+        "font_mono": f_mono,
+    }
+
+
+def evaluate_wcag_contrast(tokens: Dict[str, str]) -> Dict[str, Any]:
+    """Evaluate WCAG 2.1 AA contrast ratios across key derived UI pairs."""
+    pairs = [
+        ("text_on_canvas", "Primary Text / Canvas", tokens["text_primary"], tokens["bg_canvas"], 4.5),
+        ("text_on_panel", "Primary Text / Surface", tokens["text_primary"], tokens["bg_panel"], 4.5),
+        ("secondary_on_panel", "Secondary Text / Surface", tokens["text_secondary"], tokens["bg_panel"], 4.5),
+        ("muted_on_panel", "Muted Text / Surface", tokens["text_muted"], tokens["bg_panel"], 4.5),
+        ("primary_on_panel", "Primary Accent / Surface", tokens["accent_primary"], tokens["bg_panel"], 3.0),
+        ("secondary_accent_on_panel", "Secondary Accent / Surface", tokens["accent_secondary"], tokens["bg_panel"], 3.0),
+        ("on_primary_btn", "Button Text / Primary Accent", tokens["on_primary"], tokens["accent_primary"], 4.5),
+        ("on_secondary_btn", "Button Text / Secondary Accent", tokens["on_secondary"], tokens["accent_secondary"], 4.5),
+    ]
+    checks: List[Dict[str, Any]] = []
+    all_pass = True
+    for key, label, fg, bg, threshold in pairs:
+        ratio = contrast_ratio(fg, bg)
+        passed = ratio >= threshold
+        if not passed:
+            all_pass = False
+        checks.append({
+            "key": key,
+            "label": label,
+            "fg": fg,
+            "bg": bg,
+            "ratio": ratio,
+            "threshold": threshold,
+            "pass_aa": passed,
+            "grade": "AAA" if ratio >= 7.0 else ("AA" if passed else "FAIL"),
+        })
+    return {
+        "passes_aa": all_pass,
+        "checks": checks,
+    }
+
+
+def tokens_to_css_vars(tokens: Dict[str, str]) -> Dict[str, str]:
+    """Map derived tokens to FlightDeck CSS custom properties."""
+    return {
+        "--fd-bg-canvas": tokens["bg_canvas"],
+        "--fd-bg-panel": tokens["bg_panel"],
+        "--fd-bg-panel-hover": tokens["bg_panel_hover"],
+        "--fd-border-hairline": tokens["border_hairline"],
+        "--fd-border-hover": tokens["border_hover"],
+        "--fd-accent-cyan": tokens["accent_primary"],
+        "--fd-accent-magenta": tokens["accent_secondary"],
+        "--fd-accent-ice": tokens["accent_ice"],
+        "--fd-text-primary": tokens["text_primary"],
+        "--fd-text-secondary": tokens["text_secondary"],
+        "--fd-text-muted": tokens["text_muted"],
+        "--fd-on-primary": tokens["on_primary"],
+        "--fd-on-secondary": tokens["on_secondary"],
+        "--fd-grid-line": tokens["grid_line"],
+        "--fd-font-display": f"'{tokens['font_display']}', sans-serif",
+        "--fd-font-body": f"'{tokens['font_body']}', sans-serif",
+        "--fd-font-mono": f"'{tokens['font_mono']}', monospace",
+    }
+
+
+def _brand_monogram(brand_name: str) -> str:
+    cleaned = branding.scrub_parent_brands(brand_name)
+    words = [w for w in re.split(r"[^A-Za-z0-9]+", cleaned) if w]
+    if not words:
+        return "OP"
+    if len(words) == 1:
+        return words[0][:2].upper()
+    return (words[0][0] + words[1][0]).upper()
+
+
+def generate_emblem_svg(brand_name: str, tokens: Dict[str, str], style: str = "compass-grid") -> str:
+    """Generate a crisp, tenant-parameterized geometric SVG emblem (zero parent marks)."""
+    safe_name = xml_escape(branding.scrub_parent_brands(brand_name) or "Operations Partner")
+    mono = xml_escape(_brand_monogram(brand_name))
+    p = tokens["accent_primary"]
+    s = tokens["accent_secondary"]
+    bg = tokens["bg_canvas"]
+    bd = tokens["border_hairline"]
+    bh = tokens["border_hover"]
+    txt = tokens["text_primary"]
+
+    if style == "hex-frame":
+        inner = (
+            f'<polygon points="32,4 56,18 56,46 32,60 8,46 8,18" fill="{bg}" stroke="{bd}" stroke-width="1.5"/>'
+            f'<polygon points="32,11 49,21 49,43 32,53 15,43 15,21" fill="none" stroke="{p}" stroke-width="1.5"/>'
+            f'<line x1="32" y1="4" x2="32" y2="11" stroke="{s}" stroke-width="1.5"/>'
+            f'<line x1="32" y1="53" x2="32" y2="60" stroke="{s}" stroke-width="1.5"/>'
+            f'<text x="32" y="36" text-anchor="middle" fill="{txt}" font-family="Space Grotesk, Inter, sans-serif" '
+            f'font-size="14" font-weight="700" letter-spacing="1">{mono}</text>'
+        )
+    elif style == "precision-monogram":
+        inner = (
+            f'<rect x="5" y="5" width="54" height="54" rx="10" fill="{bg}" stroke="{bd}" stroke-width="1.5"/>'
+            f'<path d="M5 17 V9 A4 4 0 0 1 9 5 H17" fill="none" stroke="{p}" stroke-width="2"/>'
+            f'<path d="M47 5 H55 A4 4 0 0 1 59 9 V17" fill="none" stroke="{p}" stroke-width="2"/>'
+            f'<path d="M5 47 V55 A4 4 0 0 0 9 59 H17" fill="none" stroke="{s}" stroke-width="2"/>'
+            f'<path d="M47 59 H55 A4 4 0 0 0 59 55 V47" fill="none" stroke="{s}" stroke-width="2"/>'
+            f'<text x="32" y="38" text-anchor="middle" fill="{txt}" font-family="Space Grotesk, Inter, sans-serif" '
+            f'font-size="18" font-weight="700" letter-spacing="1.5">{mono}</text>'
+        )
+    elif style == "orbital-aperture":
+        inner = (
+            f'<circle cx="32" cy="32" r="27" fill="{bg}" stroke="{bd}" stroke-width="1.5"/>'
+            f'<circle cx="32" cy="32" r="20" fill="none" stroke="{p}" stroke-width="1.5" stroke-dasharray="18 6"/>'
+            f'<circle cx="32" cy="32" r="12" fill="none" stroke="{s}" stroke-width="1.5" stroke-dasharray="10 5"/>'
+            f'<line x1="32" y1="2" x2="32" y2="10" stroke="{p}" stroke-width="1.5"/>'
+            f'<line x1="32" y1="54" x2="32" y2="62" stroke="{p}" stroke-width="1.5"/>'
+            f'<line x1="2" y1="32" x2="10" y2="32" stroke="{s}" stroke-width="1.5"/>'
+            f'<line x1="54" y1="32" x2="62" y2="32" stroke="{s}" stroke-width="1.5"/>'
+            f'<circle cx="32" cy="32" r="4" fill="{p}"/>'
+        )
+    elif style == "isometric-cube":
+        inner = (
+            f'<polygon points="32,6 56,19 56,45 32,58 8,45 8,19" fill="{bg}" stroke="{bd}" stroke-width="1.5"/>'
+            f'<polygon points="32,10 52,21 32,32 12,21" fill="{p}" fill-opacity="0.22" stroke="{p}" stroke-width="1.5"/>'
+            f'<polygon points="12,21 32,32 32,54 12,43" fill="{s}" fill-opacity="0.16" stroke="{s}" stroke-width="1.5"/>'
+            f'<polygon points="52,21 32,32 32,54 52,43" fill="none" stroke="{bh}" stroke-width="1.5"/>'
+            f'<circle cx="32" cy="32" r="2.5" fill="{txt}"/>'
+        )
+    else:  # compass-grid
+        inner = (
+            f'<circle cx="32" cy="32" r="28" fill="{bg}" stroke="{bd}" stroke-dasharray="3 3" stroke-width="1"/>'
+            f'<circle cx="32" cy="32" r="20" fill="none" stroke="{bh}" stroke-width="1"/>'
+            f'<line x1="32" y1="2" x2="32" y2="8" stroke="{p}" stroke-width="1.5"/>'
+            f'<line x1="32" y1="56" x2="32" y2="62" stroke="{p}" stroke-width="1.5"/>'
+            f'<line x1="2" y1="32" x2="8" y2="32" stroke="{s}" stroke-width="1.5"/>'
+            f'<line x1="56" y1="32" x2="62" y2="32" stroke="{s}" stroke-width="1.5"/>'
+            f'<polygon points="32,10 37,32 32,27 27,32" fill="{p}"/>'
+            f'<polygon points="32,54 37,32 32,37 27,32" fill="none" stroke="{p}" stroke-width="1.25"/>'
+            f'<polygon points="54,32 32,37 37,32 32,27" fill="{s}"/>'
+            f'<polygon points="10,32 32,37 27,32 32,27" fill="none" stroke="{s}" stroke-width="1.25"/>'
+            f'<circle cx="32" cy="32" r="2.5" fill="{bg}" stroke="{txt}" stroke-width="1.5"/>'
+        )
+
+    return (
+        f'<svg xmlns="{_SVG_NS}" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="{safe_name} emblem">'
+        f"{inner}</svg>"
+    )
+
+
+def generate_wordmark_svg(
+    brand_name: str,
+    workspace_title: str,
+    tokens: Dict[str, str],
+    style: str = "compass-grid",
+) -> str:
+    """Generate a horizontal brand lockup SVG (emblem + brand name + workspace subtitle)."""
+    safe_brand = xml_escape(branding.scrub_parent_brands(brand_name) or "Operations Partner")
+    safe_sub = xml_escape(branding.scrub_parent_brands(workspace_title) or "OPERATIONS COMMAND")
+    p = tokens["accent_primary"]
+    s = tokens["accent_secondary"]
+    bg = tokens["bg_canvas"]
+    bd = tokens["border_hairline"]
+    txt = tokens["text_primary"]
+    mono = xml_escape(_brand_monogram(brand_name))
+
+    return (
+        f'<svg xmlns="{_SVG_NS}" viewBox="0 0 360 64" width="360" height="64" role="img" aria-label="{safe_brand} wordmark">'
+        f'<rect x="1" y="1" width="358" height="62" rx="8" fill="{bg}" stroke="{bd}" stroke-width="1"/>'
+        f'<rect x="12" y="12" width="40" height="40" rx="6" fill="none" stroke="{p}" stroke-width="1.5"/>'
+        f'<path d="M12 20 V12 H20 M44 12 H52 V20 M12 44 V52 H20 M44 52 H52 V44" fill="none" stroke="{s}" stroke-width="2"/>'
+        f'<text x="32" y="37" text-anchor="middle" fill="{txt}" font-family="Space Grotesk, Inter, sans-serif" font-size="14" font-weight="700">{mono}</text>'
+        f'<text x="68" y="31" fill="{txt}" font-family="Space Grotesk, Inter, sans-serif" font-size="18" font-weight="700">{safe_brand[:28]}</text>'
+        f'<text x="68" y="48" fill="{p}" font-family="JetBrains Mono, monospace" font-size="10" letter-spacing="2">{safe_sub[:34]}</text>'
+        f"</svg>"
+    )
+
+
+def generate_favicon_svg(brand_name: str, tokens: Dict[str, str], style: str = "compass-grid") -> str:
+    """Generate a compact 32x32 geometric SVG favicon."""
+    safe_name = xml_escape(branding.scrub_parent_brands(brand_name) or "Partner")
+    mono = xml_escape(_brand_monogram(brand_name))
+    p = tokens["accent_primary"]
+    s = tokens["accent_secondary"]
+    bg = tokens["bg_canvas"]
+    txt = tokens["text_primary"]
+    return (
+        f'<svg xmlns="{_SVG_NS}" viewBox="0 0 32 32" width="32" height="32" role="img" aria-label="{safe_name} icon">'
+        f'<rect x="1" y="1" width="30" height="30" rx="6" fill="{bg}" stroke="{p}" stroke-width="1.5"/>'
+        f'<line x1="6" y1="27" x2="26" y2="27" stroke="{s}" stroke-width="1.5"/>'
+        f'<text x="16" y="21" text-anchor="middle" fill="{txt}" font-family="Space Grotesk, Inter, sans-serif" font-size="12" font-weight="700">{mono}</text>'
+        f"</svg>"
+    )
+
+
+def generate_hero_backdrop_svg(tokens: Dict[str, str], pattern: str = "coordinate-grid") -> str:
+    """Generate a high-level schematic SVG backdrop for the Launchpad hero."""
+    bg = tokens["bg_canvas"]
+    bd = tokens["border_hairline"]
+    p = tokens["accent_primary"]
+    s = tokens["accent_secondary"]
+
+    lines: List[str] = [
+        f'<rect width="960" height="220" fill="{bg}"/>',
+        f'<defs><pattern id="fd-grid" width="32" height="32" patternUnits="userSpaceOnUse">'
+        f'<path d="M 32 0 L 0 0 0 32" fill="none" stroke="{bd}" stroke-width="0.75" opacity="0.55"/>'
+        f"</pattern></defs>",
+        '<rect width="960" height="220" fill="url(#fd-grid)"/>',
+    ]
+    if pattern == "blueprint-datum":
+        lines.extend([
+            f'<line x1="0" y1="110" x2="960" y2="110" stroke="{bd}" stroke-width="1" stroke-dasharray="6 4"/>',
+            f'<line x1="480" y1="0" x2="480" y2="220" stroke="{bd}" stroke-width="1" stroke-dasharray="6 4"/>',
+            f'<circle cx="480" cy="110" r="78" fill="none" stroke="{p}" stroke-width="1" opacity="0.35"/>',
+            f'<circle cx="480" cy="110" r="118" fill="none" stroke="{s}" stroke-width="1" stroke-dasharray="4 6" opacity="0.3"/>',
+            f'<path d="M24 24 H56 M24 24 V56 M936 24 H904 M936 24 V56 M24 196 H56 M24 196 V164 M936 196 H904 M936 196 V164" fill="none" stroke="{p}" stroke-width="1.5" opacity="0.65"/>',
+        ])
+    elif pattern == "circuit-matrix":
+        lines.extend([
+            f'<path d="M0 44 H140 L172 76 H320 M960 44 H820 L788 76 H640" fill="none" stroke="{p}" stroke-width="1.25" opacity="0.45"/>',
+            f'<path d="M0 176 H180 L212 144 H350 M960 176 H780 L748 144 H610" fill="none" stroke="{s}" stroke-width="1.25" opacity="0.4"/>',
+            f'<circle cx="320" cy="76" r="3" fill="{p}" opacity="0.7"/>',
+            f'<circle cx="640" cy="76" r="3" fill="{p}" opacity="0.7"/>',
+            f'<circle cx="350" cy="144" r="3" fill="{s}" opacity="0.7"/>',
+            f'<circle cx="610" cy="144" r="3" fill="{s}" opacity="0.7"/>',
+        ])
+    else:  # coordinate-grid
+        lines.extend([
+            f'<line x1="32" y1="24" x2="928" y2="24" stroke="{bd}" stroke-width="1"/>',
+            f'<line x1="32" y1="196" x2="928" y2="196" stroke="{bd}" stroke-width="1"/>',
+            f'<path d="M32 36 V24 H44 M916 24 H928 V36" fill="none" stroke="{p}" stroke-width="1.5"/>',
+            f'<path d="M32 184 V196 H44 M916 196 H928 V184" fill="none" stroke="{s}" stroke-width="1.5"/>',
+            f'<rect x="380" y="36" width="200" height="148" rx="4" fill="none" stroke="{p}" stroke-width="0.9" stroke-dasharray="4 4" opacity="0.35"/>',
+        ])
+
+    return (
+        f'<svg xmlns="{_SVG_NS}" viewBox="0 0 960 220" width="960" height="220" role="img" aria-label="Workspace schematic backdrop">'
+        + "".join(lines)
+        + "</svg>"
+    )
+
+
+def generate_card_motif_svg(tokens: Dict[str, str], variant: str = "primary") -> str:
+    """Generate a Launchpad card precision schematic motif SVG."""
+    accent = tokens["accent_primary"] if variant == "primary" else tokens["accent_secondary"]
+    bd = tokens["border_hairline"]
+    return (
+        f'<svg xmlns="{_SVG_NS}" viewBox="0 0 240 24" width="240" height="24" role="img" aria-label="Card schematic motif">'
+        f'<line x1="0" y1="12" x2="180" y2="12" stroke="{bd}" stroke-width="1"/>'
+        f'<line x1="0" y1="12" x2="64" y2="12" stroke="{accent}" stroke-width="2"/>'
+        f'<rect x="190" y="8" width="8" height="8" rx="1" fill="none" stroke="{accent}" stroke-width="1.25"/>'
+        f'<line x1="204" y1="12" x2="224" y2="12" stroke="{bd}" stroke-width="1"/>'
+        f'<circle cx="232" cy="12" r="3" fill="{accent}"/>'
+        f"</svg>"
+    )
+
+
+def generate_svg_asset_pack(
+    identity: Dict[str, str],
+    tokens: Dict[str, str],
+    emblem_style: str = "compass-grid",
+    backdrop_style: str = "coordinate-grid",
+) -> Dict[str, str]:
+    """Generate the complete parameterized SVG visual pack for a white-label tenant."""
+    brand_name = identity.get("brand_name") or "Operations Partner"
+    workspace_title = identity.get("workspace_title") or "OPERATIONS COMMAND"
+    return {
+        "emblem": generate_emblem_svg(brand_name, tokens, style=emblem_style),
+        "wordmark": generate_wordmark_svg(brand_name, workspace_title, tokens, style=emblem_style),
+        "favicon": generate_favicon_svg(brand_name, tokens, style=emblem_style),
+        "hero_backdrop": generate_hero_backdrop_svg(tokens, pattern=backdrop_style),
+        "card_motif": generate_card_motif_svg(tokens, variant="primary"),
+    }
+
+
+def _local_tag(tag: Any) -> str:
+    if not isinstance(tag, str):
+        return ""
+    if "}" in tag:
+        return tag.rsplit("}", 1)[1].lower()
+    return tag.lower()
+
+
+def _sanitize_svg_element(src: ET.Element) -> Optional[ET.Element]:
+    local = _local_tag(src.tag)
+    canonical = _SAFE_SVG_TAGS.get(local)
+    if canonical is None:
+        return None
+
+    clean_attrs: Dict[str, str] = {}
+    for raw_key, raw_val in src.attrib.items():
+        attr_local = _local_tag(raw_key)
+        if not attr_local or attr_local.startswith("on"):
+            continue
+        if attr_local in ("href", "xlink:href", "style"):
+            continue
+        if attr_local not in _SAFE_SVG_ATTRS:
+            continue
+        val_str = str(raw_val or "").strip()
+        if _UNSAFE_ATTR_VAL_RE.search(val_str):
+            continue
+        out_key = _SAFE_SVG_ATTR_CANONICAL.get(attr_local, attr_local)
+        clean_attrs[out_key] = val_str
+
+    dst = ET.Element(f"{{{_SVG_NS}}}{canonical}", clean_attrs)
+    if src.text:
+        dst.text = src.text
+    for child in src:
+        clean_child = _sanitize_svg_element(child)
+        if clean_child is not None:
+            if child.tail:
+                clean_child.tail = child.tail
+            dst.append(clean_child)
+    return dst
+
+
+def sanitize_brand_svg(raw_bytes: bytes) -> bytes:
+    """Strictly sanitize an uploaded SVG, stripping scripts, handlers, external refs, and XXE."""
+    if not raw_bytes:
+        raise ValueError("Empty SVG payload.")
+    if len(raw_bytes) > MAX_SVG_UPLOAD_BYTES:
+        raise ValueError(f"SVG exceeds maximum allowed size of {MAX_SVG_UPLOAD_BYTES} bytes.")
+    try:
+        text = raw_bytes.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValueError("SVG must be valid UTF-8 text.") from exc
+
+    if _UNSAFE_XML_DECL_RE.search(text):
+        raise ValueError("SVG XML declarations (DOCTYPE/ENTITY/ATTLIST) are forbidden.")
+
+    text = _XML_PROLOG_RE.sub("", text).strip()
+    try:
+        root = ET.fromstring(text)
+    except ET.ParseError as exc:
+        raise ValueError(f"Malformed SVG XML: {exc}") from exc
+
+    if _local_tag(root.tag) != "svg":
+        raise ValueError("Uploaded SVG root element must be <svg>.")
+
+    clean_root = _sanitize_svg_element(root)
+    if clean_root is None:
+        raise ValueError("SVG failed sanitization.")
+
+    return ET.tostring(clean_root, encoding="utf-8", xml_declaration=False)
+
+
+def validate_uploaded_asset(
+    slot: str,
+    filename: str,
+    content_type: str,
+    raw_bytes: bytes,
+) -> Tuple[str, str, bytes]:
+    """Validate slot, MIME/magic-bytes, size, and sanitize SVG for tenant asset upload.
+
+    Returns (canonical_ext, canonical_content_type, sanitized_bytes).
+    """
+    clean_slot = str(slot or "").strip().lower()
+    if clean_slot not in ALLOWED_ASSET_SLOTS:
+        raise ValueError(f"Invalid asset slot {slot!r}. Allowed: {', '.join(sorted(ALLOWED_ASSET_SLOTS))}.")
+
+    if not raw_bytes:
+        raise ValueError("Asset file is empty.")
+
+    ctype = str(content_type or "").split(";", 1)[0].strip().lower()
+    ext = os.path.splitext(str(filename or "").strip())[1].lower()
+
+    is_svg = ctype == "image/svg+xml" or ext == ".svg"
+    is_png = ctype == "image/png" or ext == ".png"
+    is_webp = ctype == "image/webp" or ext == ".webp"
+
+    if is_svg:
+        sanitized = sanitize_brand_svg(raw_bytes)
+        return ".svg", "image/svg+xml", sanitized
+
+    if is_png:
+        if len(raw_bytes) > MAX_RASTER_UPLOAD_BYTES:
+            raise ValueError(f"PNG asset exceeds maximum size of {MAX_RASTER_UPLOAD_BYTES} bytes.")
+        if not raw_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+            raise ValueError("File does not match PNG magic header.")
+        return ".png", "image/png", raw_bytes
+
+    if is_webp:
+        if len(raw_bytes) > MAX_RASTER_UPLOAD_BYTES:
+            raise ValueError(f"WebP asset exceeds maximum size of {MAX_RASTER_UPLOAD_BYTES} bytes.")
+        if len(raw_bytes) < 12 or raw_bytes[:4] != b"RIFF" or raw_bytes[8:12] != b"WEBP":
+            raise ValueError("File does not match WebP magic header.")
+        return ".webp", "image/webp", raw_bytes
+
+    raise ValueError("Unsupported asset format. Allowed formats: SVG, PNG, WebP.")
+
+
+def decode_base64_asset(b64_payload: str) -> bytes:
+    """Decode a raw or data-URI base64 string into bytes."""
+    raw = str(b64_payload or "").strip()
+    if "," in raw and raw.lower().startswith("data:"):
+        raw = raw.split(",", 1)[1]
+    try:
+        return base64.b64decode(raw, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise ValueError("Invalid base64 asset payload.") from exc
+
+
+def _tenants_root() -> str:
+    return os.path.join(db.DATA_DIR, "tenants")
+
+
+def _tenant_dir(slug: str) -> str:
+    clean = validate_tenant_slug(slug)
+    return safe_join(_tenants_root(), clean)
+
+
+def build_brand_kit_payload(
+    slug: str,
+    raw_payload: Dict[str, Any],
+    existing_custom_assets: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Validate inputs, derive WCAG-checked tokens, and assemble a complete white-label brand kit."""
+    clean_slug = validate_tenant_slug(slug)
+
+    raw_id = raw_payload.get("identity") if isinstance(raw_payload.get("identity"), dict) else raw_payload
+    brand_name = assert_no_parent_brands(
+        raw_id.get("brand_name") or raw_payload.get("brand_name") or "", "brand_name"
+    )
+    if not brand_name:
+        raise ValueError("Field 'brand_name' is required.")
+    if len(brand_name) > 80:
+        raise ValueError("Field 'brand_name' must be 80 characters or fewer.")
+
+    workspace_title = assert_no_parent_brands(
+        raw_id.get("workspace_title") or raw_payload.get("workspace_title") or "OPERATIONS COMMAND",
+        "workspace_title",
+    )[:64]
+    tagline = assert_no_parent_brands(
+        raw_id.get("tagline") or raw_payload.get("tagline") or "Deterministic Engineering Pipeline",
+        "tagline",
+    )[:140]
+    domain = assert_no_parent_brands(
+        raw_id.get("domain") or raw_payload.get("domain") or "",
+        "domain",
+    ).lower()
+    if domain and not DOMAIN_RE.fullmatch(domain):
+        raise ValueError(f"Invalid domain format: {domain!r}")
+
+    footer_label = assert_no_parent_brands(
+        raw_id.get("footer_label") or raw_payload.get("footer_label") or f"{brand_name} · Private Workspace",
+        "footer_label",
+    )[:120]
+    support_label = assert_no_parent_brands(
+        raw_id.get("support_label") or raw_payload.get("support_label") or "",
+        "support_label",
+    )[:120]
+
+    identity = {
+        "brand_name": brand_name,
+        "workspace_title": workspace_title,
+        "tagline": tagline,
+        "domain": domain,
+        "footer_label": footer_label,
+        "support_label": support_label,
+    }
+
+    raw_theme = raw_payload.get("theme") if isinstance(raw_payload.get("theme"), dict) else raw_payload
+    preset_id = str(raw_theme.get("preset_id") or "").strip()
+    preset_match = next((p for p in CURATED_PRESETS if p["id"] == preset_id), None)
+
+    primary = raw_theme.get("primary") or (preset_match["primary"] if preset_match else "#38BDF8")
+    secondary = raw_theme.get("secondary") or (preset_match["secondary"] if preset_match else "#818CF8")
+    canvas = raw_theme.get("canvas") or (preset_match["canvas"] if preset_match else "#0B0D14")
+    surface = raw_theme.get("surface") or (preset_match["surface"] if preset_match else "#111827")
+    font_display = str(raw_theme.get("font_display") or "Space Grotesk")
+    font_body = str(raw_theme.get("font_body") or "Inter")
+    font_mono = str(raw_theme.get("font_mono") or "JetBrains Mono")
+
+    tokens = derive_theme_tokens(
+        primary=primary,
+        secondary=secondary,
+        canvas=canvas,
+        surface=surface,
+        font_display=font_display,
+        font_body=font_body,
+        font_mono=font_mono,
+    )
+    wcag = evaluate_wcag_contrast(tokens)
+    css_vars = tokens_to_css_vars(tokens)
+
+    raw_visuals = raw_payload.get("visuals") if isinstance(raw_payload.get("visuals"), dict) else raw_payload
+    emblem_style = str(
+        raw_visuals.get("emblem_style")
+        or (preset_match["emblem_style"] if preset_match else "compass-grid")
+    ).strip()
+    if emblem_style not in ALLOWED_EMBLEM_STYLES:
+        emblem_style = "compass-grid"
+
+    backdrop_style = str(
+        raw_visuals.get("backdrop_style")
+        or (preset_match["backdrop_style"] if preset_match else "coordinate-grid")
+    ).strip()
+    if backdrop_style not in ALLOWED_BACKDROP_STYLES:
+        backdrop_style = "coordinate-grid"
+
+    svg_pack = generate_svg_asset_pack(
+        identity=identity,
+        tokens=tokens,
+        emblem_style=emblem_style,
+        backdrop_style=backdrop_style,
+    )
+
+    custom_assets = dict(existing_custom_assets or {})
+    asset_urls = {
+        slot: f"/api/tenants/{clean_slug}/assets/{slot}"
+        for slot in sorted(custom_assets.keys())
+    }
+    generated_urls = {
+        slot: f"/api/tenants/{clean_slug}/assets/{slot}?generated=1"
+        for slot in sorted(GENERATED_ASSET_SLOTS)
+    }
+
+    now_iso = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return {
+        "schema_version": "1.0",
+        "white_label": True,
+        "slug": clean_slug,
+        "identity": identity,
+        "theme": {
+            "preset_id": preset_id,
+            "canvas": tokens["bg_canvas"],
+            "surface": tokens["bg_panel"],
+            "primary": tokens["accent_primary"],
+            "secondary": tokens["accent_secondary"],
+            "font_display": tokens["font_display"],
+            "font_body": tokens["font_body"],
+            "font_mono": tokens["font_mono"],
+        },
+        "tokens": tokens,
+        "css_variables": css_vars,
+        "wcag_contrast": wcag,
+        "visuals": {
+            "emblem_style": emblem_style,
+            "backdrop_style": backdrop_style,
+            "custom_assets": custom_assets,
+            "asset_urls": asset_urls,
+            "generated_urls": generated_urls,
+        },
+        "generated_svgs": svg_pack,
+        "updated_at": now_iso,
+    }
+
+
+def save_tenant_brand(slug: str, raw_payload: Dict[str, Any]) -> Dict[str, Any]:
+    """Validate and persist a tenant brand kit under <DATA_DIR>/tenants/<slug>/brand.json."""
+    clean_slug = validate_tenant_slug(slug)
+    tdir = _tenant_dir(clean_slug)
+    brand_path = safe_join(tdir, "brand.json")
+
+    existing_assets: Dict[str, Any] = {}
+    if os.path.isfile(brand_path):
+        try:
+            with open(brand_path, "r", encoding="utf-8") as fh:
+                prev = json.load(fh)
+            if isinstance(prev, dict) and isinstance(prev.get("visuals"), dict):
+                prev_assets = prev["visuals"].get("custom_assets")
+                if isinstance(prev_assets, dict):
+                    existing_assets = dict(prev_assets)
+        except (OSError, json.JSONDecodeError) as exc:
+            print(f"[tenant-branding] failed reading existing brand.json for {clean_slug}: {exc}", flush=True)
+
+    kit = build_brand_kit_payload(clean_slug, raw_payload, existing_custom_assets=existing_assets)
+    os.makedirs(tdir, exist_ok=True)
+    tmp_path = brand_path + ".tmp"
+    with open(tmp_path, "w", encoding="utf-8") as fh:
+        json.dump(kit, fh, indent=2)
+    os.replace(tmp_path, brand_path)
+    return kit
+
+
+def load_tenant_brand(slug: str) -> Dict[str, Any]:
+    """Fail-closed load of a persisted tenant brand kit. Raises LookupError if absent."""
+    clean_slug = validate_tenant_slug(slug)
+    tdir = _tenant_dir(clean_slug)
+    brand_path = safe_join(tdir, "brand.json")
+    if not os.path.isfile(brand_path):
+        raise LookupError(f"Tenant brand kit not found: {clean_slug}")
+    with open(brand_path, "r", encoding="utf-8") as fh:
+        data = json.load(fh)
+    if not isinstance(data, dict):
+        raise ValueError("Corrupted tenant brand kit JSON.")
+    return data
+
+
+def list_tenant_brands() -> List[Dict[str, Any]]:
+    """List saved white-label tenant summaries."""
+    root = _tenants_root()
+    if not os.path.isdir(root):
+        return []
+    out: List[Dict[str, Any]] = []
+    for entry in sorted(os.listdir(root)):
+        if not TENANT_SLUG_RE.fullmatch(entry):
+            continue
+        try:
+            kit = load_tenant_brand(entry)
+        except (LookupError, ValueError, OSError, json.JSONDecodeError) as exc:
+            print(f"[tenant-branding] skipping unreadable tenant {entry}: {exc}", flush=True)
+            continue
+        ident = kit.get("identity") or {}
+        theme = kit.get("theme") or {}
+        out.append({
+            "slug": kit.get("slug", entry),
+            "brand_name": ident.get("brand_name", entry),
+            "workspace_title": ident.get("workspace_title", ""),
+            "primary": theme.get("primary", "#38BDF8"),
+            "secondary": theme.get("secondary", "#818CF8"),
+            "updated_at": kit.get("updated_at", ""),
+        })
+    return out
+
+
+def save_tenant_asset(
+    slug: str,
+    slot: str,
+    filename: str,
+    content_type: str,
+    raw_bytes: bytes,
+) -> Dict[str, Any]:
+    """Validate, sanitize, and store a tenant-scoped custom visual asset."""
+    clean_slug = validate_tenant_slug(slug)
+    ext, canonical_ctype, clean_bytes = validate_uploaded_asset(slot, filename, content_type, raw_bytes)
+    clean_slot = str(slot).strip().lower()
+
+    tdir = _tenant_dir(clean_slug)
+    assets_dir = safe_join(tdir, "assets")
+    os.makedirs(assets_dir, exist_ok=True)
+
+    # Remove any prior extension for the same slot so resolution is deterministic
+    for old_ext in (".svg", ".png", ".webp"):
+        old_path = safe_join(assets_dir, f"{clean_slot}{old_ext}")
+        if os.path.isfile(old_path):
+            os.remove(old_path)
+
+    dst_path = safe_join(assets_dir, f"{clean_slot}{ext}")
+    with open(dst_path, "wb") as fh:
+        fh.write(clean_bytes)
+
+    digest = hashlib.sha256(clean_bytes).hexdigest()
+    meta = {
+        "slot": clean_slot,
+        "filename": f"{clean_slot}{ext}",
+        "content_type": canonical_ctype,
+        "bytes": len(clean_bytes),
+        "sha256": digest,
+        "url": f"/api/tenants/{clean_slug}/assets/{clean_slot}",
+        "updated_at": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+
+    # Update brand.json if present so asset_urls stay in sync
+    brand_path = safe_join(tdir, "brand.json")
+    if os.path.isfile(brand_path):
+        try:
+            kit = load_tenant_brand(clean_slug)
+            visuals = kit.setdefault("visuals", {})
+            custom_assets = visuals.setdefault("custom_assets", {})
+            custom_assets[clean_slot] = meta
+            asset_urls = visuals.setdefault("asset_urls", {})
+            asset_urls[clean_slot] = meta["url"]
+            tmp_path = brand_path + ".tmp"
+            with open(tmp_path, "w", encoding="utf-8") as fh:
+                json.dump(kit, fh, indent=2)
+            os.replace(tmp_path, brand_path)
+        except (LookupError, ValueError, OSError, json.JSONDecodeError) as exc:
+            print(f"[tenant-branding] failed syncing asset metadata into brand.json: {exc}", flush=True)
+
+    return meta
+
+
+def resolve_tenant_asset(slug: str, slot: str, generated: bool = False) -> Tuple[bytes, str, str]:
+    """Resolve a tenant's uploaded or generated visual asset (fail-closed LookupError if absent).
+
+    Returns (raw_bytes, content_type, filename).
+    """
+    clean_slug = validate_tenant_slug(slug)
+    clean_slot = str(slot or "").strip().lower()
+
+    if generated or clean_slot in (GENERATED_ASSET_SLOTS - ALLOWED_ASSET_SLOTS):
+        if clean_slot not in GENERATED_ASSET_SLOTS:
+            raise LookupError(f"Unknown generated asset slot: {clean_slot}")
+        kit = load_tenant_brand(clean_slug)
+        svgs = kit.get("generated_svgs") or {}
+        svg_text = svgs.get(clean_slot)
+        if not svg_text:
+            raise LookupError(f"Generated asset not available: {clean_slot}")
+        return svg_text.encode("utf-8"), "image/svg+xml", f"{clean_slug}-{clean_slot}.svg"
+
+    if clean_slot not in ALLOWED_ASSET_SLOTS:
+        raise LookupError(f"Unknown asset slot: {clean_slot}")
+
+    tdir = _tenant_dir(clean_slug)
+    assets_dir = safe_join(tdir, "assets")
+    for ext, ctype in ((".svg", "image/svg+xml"), (".png", "image/png"), (".webp", "image/webp")):
+        cand = safe_join(assets_dir, f"{clean_slot}{ext}")
+        if os.path.isfile(cand):
+            with open(cand, "rb") as fh:
+                return fh.read(), ctype, f"{clean_slug}-{clean_slot}{ext}"
+
+    raise LookupError(f"Asset '{clean_slot}' not uploaded for tenant '{clean_slug}'.")
+
+
+def build_export_manifest(slug: str) -> Dict[str, Any]:
+    """Build a portable, parent-brand-free white-label brand kit manifest JSON."""
+    kit = load_tenant_brand(slug)
+    manifest = {
+        "manifest_type": "flightdeck-whitelabel-brand-kit",
+        "schema_version": kit.get("schema_version", "1.0"),
+        "white_label": True,
+        "slug": kit["slug"],
+        "identity": kit["identity"],
+        "theme": kit["theme"],
+        "tokens": kit["tokens"],
+        "css_variables": kit["css_variables"],
+        "wcag_contrast": kit["wcag_contrast"],
+        "visuals": kit["visuals"],
+        "generated_svgs": kit["generated_svgs"],
+        "exported_at": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+    serialized = json.dumps(manifest)
+    if contains_parent_brand(serialized):
+        raise ValueError("Refusing to export white-label manifest containing parent-brand identifiers.")
+    return manifest

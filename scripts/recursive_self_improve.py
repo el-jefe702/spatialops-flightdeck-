@@ -48,6 +48,9 @@ import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+if SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, SCRIPT_DIR)
+from ast_quality_audit import count_python_silent_swallows  # noqa: E402
 PROJECT_DIR = os.environ.get("FLIGHTDECK_ROOT", os.path.dirname(SCRIPT_DIR))
 DASHBOARD_DIR = os.environ.get(
     "FLIGHTDECK_DASHBOARD_DIR",
@@ -55,10 +58,16 @@ DASHBOARD_DIR = os.environ.get(
 )
 NGINX_CONF = os.environ.get("FLIGHTDECK_NGINX_CONF", os.path.join(PROJECT_DIR, "nginx.conf"))
 NGINX_SECURITY_HEADERS_INCLUDE = "include /etc/nginx/snippets/security-headers.conf;"
+NGINX_SECURITY_HEADERS_HTML_INCLUDE = "include /etc/nginx/snippets/security-headers-html.conf;"
 _REQUIRED_SECURITY_HEADERS: Tuple[str, ...] = (
     "X-Content-Type-Options",
     "Referrer-Policy",
     "X-Frame-Options",
+    "Content-Security-Policy",
+)
+_REQUIRED_HTML_SECURITY_HEADERS: Tuple[str, ...] = (
+    "X-Content-Type-Options",
+    "Referrer-Policy",
     "Content-Security-Policy",
 )
 _DEFAULT_SECURITY_HEADERS_SNIPPET = (
@@ -241,7 +250,8 @@ def load_json(path: str, default: Any) -> Any:
     try:
         with open(path, "r", encoding="utf-8") as f:
             return json.load(f)
-    except Exception:
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError, ValueError) as exc:
+        print(f"[flightdeck-rsi] Failed to load JSON {path}: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
         return default
 
 
@@ -254,7 +264,11 @@ def save_json_atomic(path: str, payload: Any) -> None:
 
 
 def html_files() -> List[str]:
-    return sorted(glob.glob(os.path.join(DASHBOARD_DIR, "*", "code.html")))
+    files = sorted(glob.glob(os.path.join(DASHBOARD_DIR, "*", "code.html")))
+    index_path = os.path.join(DASHBOARD_DIR, "index.html")
+    if os.path.isfile(index_path):
+        files.insert(0, index_path)
+    return files
 
 
 def compute_manifest_digest() -> str:
@@ -375,7 +389,8 @@ def _read_sqlite_pipeline_state() -> Optional[Dict[str, Any]]:
             "updated_at": matters[0]["updated_at"],
             "storage": "sqlite-wal",
         }
-    except Exception:
+    except (sqlite3.Error, OSError, KeyError, IndexError, TypeError) as exc:
+        print(f"[flightdeck-rsi] Failed to read SQLite state {db_path}: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
         return None
 
 
@@ -455,7 +470,7 @@ def evaluate_fitness() -> Dict[str, Any]:
             nav_js_pages += 1
         if "/favicon.svg" in html:
             favicon_pages += 1
-        if "../stage-02c-qa/" in html or "../flight-deck-pipeline/" in html:
+        if "../stage-02c-qa/" in html or "../flight-deck-pipeline/" in html or "/spatialops_flight_deck/" in html:
             broken_rel_links += 1
 
     if ext_leaks == 0:
@@ -554,13 +569,25 @@ def evaluate_fitness() -> Dict[str, Any]:
         findings.append({"id": "TRIAGE_P2_OPEN", "msg": f"{p2_open} P2 pipeline efficiency optimization(s) queued"})
     breakdown["triage_closure"] = round(triage_pts, 2)
 
-    total = round(sum(breakdown.values()), 2)
+    inner_quality = audit_inner_quality()
+    iq_flares = inner_quality.get("flares") or []
+    flares_total = int(inner_quality.get("flares_total", len(iq_flares)))
+    inner_penalty = 0.0
+    if flares_total > 0:
+        for fl in iq_flares:
+            kind = str(fl.get("kind") or "FLARE").upper()
+            findings.append({"id": f"INNER_QUALITY_{kind}", "msg": str(fl.get("msg") or f"Inner-quality flare: {kind}")})
+        if not iq_flares:
+            findings.append({"id": "INNER_QUALITY_FLARE", "msg": f"{flares_total} inner-quality flare(s) detected"})
+        inner_penalty = min(10.0, round(flares_total * 2.0, 2))
+
+    total = round(max(0.0, sum(breakdown.values()) - inner_penalty), 2)
     return {
         "score": total,
         "max_score": 100.0,
         "breakdown": breakdown,
         "findings": findings,
-        "inner_quality": audit_inner_quality(),
+        "inner_quality": inner_quality,
         "manifest_digest": manifest_hash.hexdigest()[:16],
         "evaluated_at": utc_now(),
     }
@@ -573,10 +600,8 @@ def audit_inner_quality() -> Dict[str, Any]:
     """
     flares: List[Dict[str, str]] = []
     candidate_targets = [
-        os.path.join(PROJECT_DIR, "backend", "app.py"),
-        os.path.join(PROJECT_DIR, "backend", "db.py"),
-        os.path.join(PROJECT_DIR, "backend", "integrations.py"),
-        *sorted(glob.glob(os.path.join(PROJECT_DIR, "backend", "routes_*.py"))),
+        *sorted(glob.glob(os.path.join(PROJECT_DIR, "backend", "*.py"))),
+        *sorted(glob.glob(os.path.join(PROJECT_DIR, "scripts", "*.py"))),
         *(os.path.join(DASHBOARD_DIR, "assets", fname) for fname in FLIGHTDECK_JS_MODULES),
     ]
     targets: List[str] = []
@@ -595,25 +620,18 @@ def audit_inner_quality() -> Dict[str, Any]:
         with open(path, "r", encoding="utf-8", errors="replace") as f:
             text = f.read()
         lines = text.count("\n") + 1
-        swallows = len(re.findall(r"except\s+Exception[^:]*:\s*\n\s*pass\b", text))
-        empty_catches = len(re.findall(r"catch\s*\([^)]*\)\s*\{\s*\}", text))
-        swallow_count = swallows + empty_catches
+        if path.endswith(".py"):
+            swallow_count = count_python_silent_swallows(text, path)
+        else:
+            swallow_count = len(re.findall(r"catch\s*\([^)]*\)\s*\{\s*\}", text))
         silent_swallows_total += swallow_count
         name = os.path.relpath(path, PROJECT_DIR).replace("\\", "/")
         file_metrics.append({"file": name, "lines": lines, "silent_swallows": swallow_count})
 
         if lines > 1000:
-            flares.append({
-                "kind": "ENTROPY_BLOAT",
-                "file": name,
-                "msg": f"{name} is {lines} lines — consider splitting modules to reduce review fatigue",
-            })
-        if swallow_count >= 3:
-            flares.append({
-                "kind": "QUIET_FAILURE",
-                "file": name,
-                "msg": f"{name} has {swallow_count} silent catch/except-pass block(s) — add structured logging or surface flares",
-            })
+            flares.append({"kind": "ENTROPY_BLOAT", "file": name, "msg": f"{name} is {lines} lines — consider splitting modules to reduce review fatigue"})
+        if swallow_count >= 1:
+            flares.append({"kind": "QUIET_FAILURE", "file": name, "msg": f"{name} has {swallow_count} silent catch/except block(s) — add structured logging or surface flares"})
 
     # Index post-mortem lessons & catch generic CAD box fallbacks on non-enclosure matters
     lessons_files = sorted(
@@ -625,7 +643,8 @@ def audit_inner_quality() -> Dict[str, Any]:
         try:
             with open(lf, "r", encoding="utf-8", errors="replace") as lfh:
                 ltxt = lfh.read(2000)
-        except Exception:
+        except OSError as exc:
+            print(f"[flightdeck-rsi] Failed to read lesson {lf}: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
             continue
         if "FAILED_HARD" in ltxt:
             failed_hard_count += 1
@@ -639,12 +658,9 @@ def audit_inner_quality() -> Dict[str, Any]:
         try:
             with open(scad_path, "r", encoding="utf-8", errors="replace") as sf:
                 scad_txt = sf.read(600)
-        except Exception:
+        except OSError as exc:
+            print(f"[flightdeck-rsi] Failed to read SCAD {scad_path}: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
             continue
-        if "Parametric Enclosure / Mounting Plate" in scad_txt and not any(
-            k in scad_txt.lower() for k in ("enclosure", "case", "housing", "mount", "box", "bracket")
-        ):
-            pass
         if "Parametric Enclosure / Mounting Plate" in scad_txt:
             matter_folder = os.path.basename(os.path.dirname(scad_path))
             # Flag if the same matter's spec/name mentions aircraft/flyer/mustang/balsa/tree/jewelry
@@ -661,7 +677,9 @@ def audit_inner_quality() -> Dict[str, Any]:
         "framework": "smarr-chief-of-staff-v1",
         "silent_swallows_total": silent_swallows_total,
         "lessons_indexed": len(lessons_files),
+        "failed_hard_count": failed_hard_count,
         "cad_template_mismatches": cad_mismatches,
+        "flares_total": len(flares),
         "files": file_metrics,
         "flares": flares[:8],
         "review_focus": [f["msg"] for f in flares[:4]],
@@ -745,6 +763,21 @@ def _resolve_nginx_security_headers_path() -> str:
     return sibling
 
 
+def _resolve_nginx_html_security_headers_path() -> str:
+    env_path = os.environ.get("FLIGHTDECK_NGINX_HTML_SECURITY_HEADERS")
+    if env_path:
+        return env_path
+    sibling = os.path.join(os.path.dirname(os.path.abspath(NGINX_CONF)), "nginx-security-headers-html.conf")
+    if os.path.exists(sibling):
+        return sibling
+    if os.path.exists("/etc/nginx/snippets/security-headers-html.conf"):
+        return "/etc/nginx/snippets/security-headers-html.conf"
+    project_path = os.path.join(PROJECT_DIR, "nginx-security-headers-html.conf")
+    if os.path.exists(project_path):
+        return project_path
+    return sibling
+
+
 def _nginx_security_snippet_valid(snippet_path: Optional[str] = None) -> bool:
     path = snippet_path or _resolve_nginx_security_headers_path()
     if not os.path.exists(path):
@@ -760,19 +793,41 @@ def _nginx_security_snippet_valid(snippet_path: Optional[str] = None) -> bool:
     )
 
 
+def _nginx_html_security_snippet_valid(snippet_path: Optional[str] = None) -> bool:
+    path = snippet_path or _resolve_nginx_html_security_headers_path()
+    if not os.path.exists(path):
+        return False
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            text = f.read()
+    except OSError:
+        return False
+    return all(
+        re.search(rf'add_header\s+{re.escape(hdr)}\s+(?:"[^"]*"|\S+)\s+always\s*;', text)
+        for hdr in _REQUIRED_HTML_SECURITY_HEADERS
+    )
+
+
 def _nginx_has_shared_security_headers(ng: str) -> bool:
-    """Verify server and all location blocks include the shared security-headers snippet (or inline headers)."""
+    """Verify server and all location blocks include a valid shared security-headers snippet (or inline headers)."""
     snippet_ok = _nginx_security_snippet_valid()
+    html_snippet_ok = _nginx_html_security_snippet_valid()
     location_blocks = re.findall(r"location\s+[^{]+\{([^}]*)\}", ng, flags=re.DOTALL)
     if not location_blocks:
         return False
     server_only = re.sub(r"location\s+[^{]+\{[^}]*\}", "", ng, flags=re.DOTALL)
-    server_has_include = NGINX_SECURITY_HEADERS_INCLUDE in server_only and snippet_ok
+    server_has_include = (
+        (NGINX_SECURITY_HEADERS_INCLUDE in server_only and snippet_ok)
+        or (NGINX_SECURITY_HEADERS_HTML_INCLUDE in server_only and html_snippet_ok)
+    )
     server_has_inline = all(hdr in server_only for hdr in _REQUIRED_SECURITY_HEADERS)
     if not (server_has_include or server_has_inline):
         return False
     for block in location_blocks:
-        has_include = NGINX_SECURITY_HEADERS_INCLUDE in block and snippet_ok
+        has_include = (
+            (NGINX_SECURITY_HEADERS_INCLUDE in block and snippet_ok)
+            or (NGINX_SECURITY_HEADERS_HTML_INCLUDE in block and html_snippet_ok)
+        )
         has_inline = all(hdr in block for hdr in _REQUIRED_SECURITY_HEADERS)
         if has_include or has_inline:
             continue
@@ -809,7 +864,10 @@ def mutation_harden_nginx_delivery() -> Tuple[bool, str]:
 
     sec_changed = snippet_updated
     server_only = re.sub(r"location\s+[^{]+\{[^}]*\}", "", ng, flags=re.DOTALL)
-    if NGINX_SECURITY_HEADERS_INCLUDE not in server_only:
+    if (
+        NGINX_SECURITY_HEADERS_INCLUDE not in server_only
+        and NGINX_SECURITY_HEADERS_HTML_INCLUDE not in server_only
+    ):
         if "    absolute_redirect off;\n" in ng:
             ng = ng.replace(
                 "    absolute_redirect off;\n",
@@ -828,7 +886,10 @@ def mutation_harden_nginx_delivery() -> Tuple[bool, str]:
     def _ensure_location_include(match: re.Match[str]) -> str:
         nonlocal sec_changed
         header, body, tail = match.group(1), match.group(2), match.group(3)
-        if NGINX_SECURITY_HEADERS_INCLUDE in body:
+        if (
+            NGINX_SECURITY_HEADERS_INCLUDE in body
+            or NGINX_SECURITY_HEADERS_HTML_INCLUDE in body
+        ):
             return match.group(0)
         sec_changed = True
         return f"{header}        {NGINX_SECURITY_HEADERS_INCLUDE}\n{body}{tail}"

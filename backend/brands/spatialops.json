@@ -3,7 +3,7 @@
   "display_name": "SpatialOps, LLC",
   "tagline": "DETERMINISTIC SYSTEMS \u00b7 DIGITAL FABRICATION \u00b7 726 OPS",
   "issuer_line": "SpatialOps, LLC \u00b7 Salt Lake City / Orem, UT",
-  "logo_path": "/usr/share/nginx/html/assets/brand/spatialops-compass-emblem.png",
+  "logo_path": "templates/assets/brand/spatialops-compass-emblem.png",
   "primary": "#00F2FF",
   "background": "#0B0A10",
   "accent": "#D030F0",

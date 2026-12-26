@@ -20,11 +20,12 @@ import db
 import integrations
 import ollama_helpers
 import recursive_self_improve as rsi
+from whitelabel import routes as routes_branding
 from doc_helpers import (
-    safe_slug, safe_slug_filename, matter_dir, list_matter_files,
+    safe_slug, safe_slug_filename, matter_dir, list_matter_files, list_typst_templates,
     typst_escape, typst_str, _inline_md_to_typst, md_to_typst,
     csv_bom_to_typst_table, strip_forbidden_markers, parse_discovery,
-    fallback_discovery_questions, validate_matter_id, ensure_within_data_dir,
+    fallback_discovery_questions, validate_matter_id, safe_join,
     is_blocked_db_file, matches_matter_root_file, sanitize_content_disposition_filename,
 )
 
@@ -72,17 +73,32 @@ def handle_get(self: Any, send_body: bool = True) -> None:
 
     if path == "/api/health":
         status = rsi.get_rsi_summary()
-        self._send_json(
-            200,
-            {
-                "status": "ok",
-                "service": "spatialops-flightdeck-api",
-                "storage": "sqlite-wal",
-                "rsi_generation": status.get("generation", 0),
-                "fitness_score": status.get("current_score", 0.0),
-            },
-            send_body=send_body,
-        )
+        db_ok = False
+        db_detail = "ok"
+        try:
+            with db.get_conn() as conn:
+                rows = conn.execute("PRAGMA quick_check;").fetchall()
+            results = [str(r[0]).strip().lower() for r in rows] if rows else []
+            if results == ["ok"]:
+                db_ok = True
+            else:
+                db_detail = "; ".join(str(r[0]) for r in rows) if rows else "empty quick_check result"
+        except Exception as exc:
+            db_detail = str(exc)
+
+        payload: Dict[str, Any] = {
+            "status": "ok" if db_ok else "degraded",
+            "service": "spatialops-flightdeck-api",
+            "storage": "sqlite-wal",
+            "db_status": "ok" if db_ok else "error",
+            "db_ok": db_ok,
+            "rsi_generation": status.get("generation", 0),
+            "fitness_score": status.get("current_score", 0.0),
+        }
+        if not db_ok:
+            payload["error"] = "database_unhealthy"
+            payload["db_error"] = db_detail
+        self._send_json(200 if db_ok else 503, payload, send_body=send_body)
         return
 
     if path == "/api/esp32/hud":
@@ -158,6 +174,17 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         self._send_json(200, result, send_body=send_body)
         return
 
+    if path == "/api/templates":
+        self._send_json(
+            200,
+            {
+                "templates": list_typst_templates(),
+                "brands": ["spatialops", "slcreations", "defiant_fungi", "it_whitelabel"],
+            },
+            send_body=send_body,
+        )
+        return
+
     if path == "/api/state":
         with STATE_LOCK:
             state = db.get_state(matter_id)
@@ -170,15 +197,55 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         self._send_json(200, status, send_body=send_body)
         return
 
+    if path == "/api/brand":
+        headers = getattr(self, "headers", None)
+        raw_slug = ""
+        if headers is not None:
+            raw_slug = str(headers.get("X-Tenant-Slug") or headers.get("x-tenant-slug") or "").strip().lower()
+        if not raw_slug:
+            self._send_json(404, {"error": "tenant_not_configured"}, send_body=send_body)
+            return
+        try:
+            brand = branding.load_brand("it_whitelabel", white_label=True, tenant_slug=raw_slug)
+        except (ValueError, LookupError):
+            self._send_json(404, {"error": "tenant_not_found", "tenant_slug": raw_slug}, send_body=send_body)
+            return
+        safe_payload = {
+            "subdomain_slug": raw_slug,
+            "entity": brand["entity"],
+            "white_label": True,
+            "display_name": brand["display_name"],
+            "tagline": brand["tagline"],
+            "issuer_line": brand["issuer_line"],
+            "primary": brand["primary"],
+            "background": brand["background"],
+            "accent": brand["accent"],
+            "panel": brand["panel"],
+            "masthead_text": brand["masthead_text"],
+            "rule": brand["rule"],
+            "muted": brand["muted"],
+            "text": brand["text"],
+            "font_heading": brand["font_heading"],
+            "font_body": brand["font_body"],
+            "font_mono": brand["font_mono"],
+            "font_caption": brand["font_caption"],
+        }
+        self._send_json(200, safe_payload, send_body=send_body)
+        return
+
     if path == "/api/stage02/files":
         with STATE_LOCK:
             state = db.get_state(matter_id)
-        mid = state["matter_id"]
+        try:
+            mid = validate_matter_id(state["matter_id"])
+        except ValueError:
+            self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))}, send_body=send_body)
+            return
         self._send_json(
             200,
             {
                 "matter_id": mid,
-                "host_folder": f"C:\\spatialops-flightdeck\\data\\{safe_slug(mid)}",
+                "host_folder": f"data/{safe_slug(mid)}",
                 "files": list_matter_files(mid),
             },
             send_body=send_body,
@@ -211,15 +278,15 @@ def handle_get(self: Any, send_body: bool = True) -> None:
             return
         fpath = ""
         try:
-            mdir = ensure_within_data_dir(os.path.join(db.DATA_DIR, mid))
-            cand_ws = ensure_within_data_dir(os.path.join(mdir, req_name), base_dir=mdir)
+            mdir = safe_join(db.DATA_DIR, safe_slug(mid))
+            cand_ws = safe_join(mdir, req_name)
             if os.path.isfile(cand_ws):
                 fpath = cand_ws
         except ValueError:
             fpath = ""
         if not fpath and matches_matter_root_file(req_name, mid):
             try:
-                cand_root = ensure_within_data_dir(os.path.join(db.DATA_DIR, req_name))
+                cand_root = safe_join(db.DATA_DIR, req_name)
                 if os.path.isfile(cand_root):
                     fpath = cand_root
             except ValueError:
@@ -272,18 +339,21 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         except ValueError:
             self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))}, send_body=send_body)
             return
-        slug = mid
+        slug = safe_slug(mid)
         rev = str(state.get("revision") or "v1.1")
         buf = io.BytesIO()
         included = []
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-            mdir = ensure_within_data_dir(os.path.join(db.DATA_DIR, slug))
-            if os.path.isdir(mdir):
+            try:
+                mdir = safe_join(db.DATA_DIR, slug)
+            except ValueError:
+                mdir = ""
+            if mdir and os.path.isdir(mdir):
                 for fname in sorted(os.listdir(mdir)):
                     if is_blocked_db_file(fname):
                         continue
                     try:
-                        fpath = ensure_within_data_dir(os.path.join(mdir, fname), base_dir=mdir)
+                        fpath = safe_join(mdir, fname)
                     except ValueError:
                         continue
                     if os.path.isfile(fpath):
@@ -295,7 +365,7 @@ def handle_get(self: Any, send_body: bool = True) -> None:
                     if not matches_matter_root_file(fname, mid):
                         continue
                     try:
-                        fpath = ensure_within_data_dir(os.path.join(db.DATA_DIR, fname))
+                        fpath = safe_join(db.DATA_DIR, fname)
                     except ValueError:
                         continue
                     if not os.path.isfile(fpath):
@@ -333,6 +403,9 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         self.end_headers()
         if send_body:
             self.wfile.write(raw)
+        return
+
+    if routes_branding.handle_get_branding(self, path, qs, send_body=send_body):
         return
 
     self._send_json(404, {"error": "not_found", "path": path}, send_body=send_body)
