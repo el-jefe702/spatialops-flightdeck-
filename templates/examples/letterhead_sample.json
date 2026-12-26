@@ -1,0 +1,88 @@
+{
+  "header_style": "dark",
+  "doc_label": "OFFICIAL CORRESPONDENCE",
+  "title": "Engagement Confirmation & Milestone Schedule",
+  "subtitle": "Executive Project Letterhead",
+  "date": "December 26, 2026",
+  "matter_id": "MAT-20261226-001",
+  "reference": "MAT-20261226-001",
+  "document_number": "LTR-2026-001",
+  "rev": "v1.0",
+  "classification": "CLIENT-ISOLATED",
+  "status": "",
+  "sender": {
+    "organization": "SpatialOps, LLC",
+    "tagline": "DETERMINISTIC SYSTEMS · DIGITAL FABRICATION · 726 OPS",
+    "address": [
+      "Salt Lake City / Orem, UT",
+      "United States"
+    ],
+    "phone": "(801) 555-0142",
+    "email": "ops@spatialops.example",
+    "website": "https://spatialops.example",
+    "name": "Jordan Vance",
+    "title": "Principal Systems Architect",
+    "credentials": "PE"
+  },
+  "recipient": {
+    "attention": "Engineering & Procurement",
+    "name": "Elena Rostova",
+    "title": "Director of Hardware Operations",
+    "organization": "Wasatch Precision Systems",
+    "address": [
+      "450 South Main Street, Suite 900",
+      "Salt Lake City, UT 84101"
+    ],
+    "email": "erostova@wasatch-precision.example"
+  },
+  "subject": "Authorization to Proceed — Enclosure Prototype & Deliverable Package",
+  "salutation": "Dear Ms. Rostova,",
+  "paragraphs": [
+    "Thank you for authorizing the engineering and fabrication engagement for the referenced matter. This letter confirms our locked scope, delivery milestones, and client-isolated data handling posture.",
+    "All CAD assemblies, bills of materials, and final PDF deliverables will be compiled deterministically under revision control with SHA-256 verification sidecars."
+  ],
+  "sections": [
+    {
+      "number": "01",
+      "heading": "Confirmed Scope & Deliverables",
+      "paragraphs": [
+        "Our team will execute the following deliverables under the locked specification:"
+      ],
+      "bullets": [
+        "Parametric OpenSCAD enclosure assembly with verified thermal and mounting clearances.",
+        "Itemized Bill of Materials (BOM) and fabrication readiness checklist.",
+        "Executive Deliverable PDF package and release archive bundle."
+      ]
+    }
+  ],
+  "callouts": [
+    {
+      "title": "DATA ISOLATION NOTICE",
+      "body": "This engagement is governed by [CLIENT-ISOLATED] handling controls. Project artifacts remain strictly segregated from shared indexes."
+    }
+  ],
+  "tables": [
+    {
+      "title": "Milestone Schedule",
+      "columns": ["72pt", "1fr", "96pt", "78pt"],
+      "aligns": ["left", "left", "left", "right"],
+      "headers": ["MILESTONE", "DELIVERABLE", "TARGET DATE", "STATUS"],
+      "rows": [
+        ["M1", "Discovery Lock & Engineering Spec", "2026-12-28", "SCHEDULED"],
+        ["M2", "Parametric CAD & BOM Package", "2027-01-04", "PLANNED"],
+        ["M3", "Executive PDF & Release Bundle", "2027-01-08", "PLANNED"]
+      ],
+      "total_row_idx": -1
+    }
+  ],
+  "closing": "Sincerely,",
+  "enclosures": [
+    "Statement of Work (v1.0)",
+    "Client Data Isolation Addendum"
+  ],
+  "cc": [
+    "Project Controls Office",
+    "Client Legal & Compliance"
+  ],
+  "footer_note": "Confidential business correspondence. Please reference MAT-20261226-001 on all replies."
+}
