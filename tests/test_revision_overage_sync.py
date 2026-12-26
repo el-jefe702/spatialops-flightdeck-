@@ -63,7 +63,14 @@ def _mock_typst(monkeypatch: pytest.MonkeyPatch) -> None:
         Path(cmd[-1]).write_bytes(b"%PDF-1.4\n%mock\n")
         return 0
 
+    def fake_run(cmd: list[str], *a: Any, **kw: Any) -> subprocess.CompletedProcess[str]:
+        if "--version" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, stdout="typst 0.15.1\n", stderr="")
+        Path(cmd[-1]).write_bytes(b"%PDF-1.4\n%mock\n")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
     monkeypatch.setattr(subprocess, "check_call", fake_check_call)
+    monkeypatch.setattr(subprocess, "run", fake_run)
     monkeypatch.setattr(integrations, "create_gmail_draft", lambda payload, pdf_path: {"mode": "mock", "ok": True})
 
 
