@@ -14,6 +14,8 @@ if str(REPO_ROOT / "scripts") not in sys.path:
 import recursive_self_improve as rsi  # noqa: E402
 
 INCLUDE_DIRECTIVE = "include /etc/nginx/snippets/security-headers.conf;"
+HTML_INCLUDE_DIRECTIVE = "include /etc/nginx/snippets/security-headers-html.conf;"
+HTML_LOCATION_KEYS = {"= /", r"~* \.(?:html)$", "/"}
 
 
 def test_shared_security_headers_snippet_defines_all_headers_with_always() -> None:
@@ -32,27 +34,77 @@ def test_shared_security_headers_snippet_defines_all_headers_with_always() -> No
     assert "frame-ancestors 'self'" in csp
     assert "object-src 'none'" in csp
 
+    html_snippet_path = REPO_ROOT / "nginx-security-headers-html.conf"
+    assert html_snippet_path.is_file(), "nginx-security-headers-html.conf must exist at repo root"
+    html_text = html_snippet_path.read_text(encoding="utf-8")
+    assert 'add_header X-Content-Type-Options "nosniff" always;' in html_text
+    assert 'add_header Referrer-Policy "strict-origin-when-cross-origin" always;' in html_text
+    assert "X-Frame-Options" not in html_text
+    html_csp_match = re.search(r'add_header\s+Content-Security-Policy\s+"([^"]+)"\s+always;', html_text)
+    assert html_csp_match is not None, "HTML shared snippet must define Content-Security-Policy with always"
+    html_csp = html_csp_match.group(1)
+    assert "frame-ancestors 'self' https://web.telegram.org https://*.web.telegram.org https://t.me" in html_csp
+    assert "object-src 'none'" in html_csp
+
 
 def test_dockerfile_and_release_workflow_ship_shared_security_headers_snippet() -> None:
     dockerfile = (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")
     assert "COPY nginx-security-headers.conf /etc/nginx/snippets/security-headers.conf" in dockerfile
+    assert "COPY nginx-security-headers-html.conf /etc/nginx/snippets/security-headers-html.conf" in dockerfile
 
     release_yml = (REPO_ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
     assert "nginx-security-headers.conf" in release_yml
+    assert "nginx-security-headers-html.conf" in release_yml
+
+
+def _extract_server_blocks(nginx_text: str) -> list[str]:
+    blocks: list[str] = []
+    idx = 0
+    while True:
+        start = nginx_text.find("server {", idx)
+        if start == -1:
+            break
+        depth = 0
+        for pos in range(start, len(nginx_text)):
+            ch = nginx_text[pos]
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    blocks.append(nginx_text[start : pos + 1])
+                    idx = pos + 1
+                    break
+        else:
+            raise AssertionError("Unclosed server {} block in nginx.conf")
+    return blocks
 
 
 def test_nginx_conf_includes_shared_security_headers_in_server_and_every_location() -> None:
     nginx = (REPO_ROOT / "nginx.conf").read_text(encoding="utf-8")
+    server_blocks = _extract_server_blocks(nginx)
+    assert server_blocks, "Expected at least one server {} block in nginx.conf"
 
-    # Server block (outside location blocks) includes the shared snippet as fallback
-    server_only = re.sub(r"location\s+[^{]+\{[^}]*\}", "", nginx, flags=re.DOTALL)
-    assert INCLUDE_DIRECTIVE in server_only
+    primary_server = server_blocks[0]
+    # Primary server block (outside location blocks) includes the HTML shared snippet as fallback
+    primary_server_only = re.sub(r"location\s+[^{]+\{[^}]*\}", "", primary_server, flags=re.DOTALL)
+    assert HTML_INCLUDE_DIRECTIVE in primary_server_only
 
-    # Every location block includes the shared snippet so add_header Cache-Control cannot shadow it
-    location_matches = re.findall(r"(location\s+[^{]+)\{([^}]*)\}", nginx, flags=re.DOTALL)
-    assert len(location_matches) >= 8
-    for loc_header, loc_body in location_matches:
-        assert INCLUDE_DIRECTIVE in loc_body, f"{loc_header.strip()} is missing {INCLUDE_DIRECTIVE}"
+    # Every location block in the primary server includes the appropriate shared snippet so add_header Cache-Control cannot shadow it
+    primary_locations = re.findall(r"location\s+([^{]+?)\s*\{([^}]*)\}", primary_server, flags=re.DOTALL)
+    assert len(primary_locations) >= 8
+    for raw_loc, loc_body in primary_locations:
+        loc = " ".join(raw_loc.split())
+        expected_include = HTML_INCLUDE_DIRECTIVE if loc in HTML_LOCATION_KEYS else INCLUDE_DIRECTIVE
+        assert expected_include in loc_body, f"primary location {loc} is missing {expected_include}"
+
+    # Any additional server blocks (e.g. *.fieldit.app tenant portal) include the strict shared snippet everywhere
+    for extra_server in server_blocks[1:]:
+        extra_server_only = re.sub(r"location\s+[^{]+\{[^}]*\}", "", extra_server, flags=re.DOTALL)
+        assert INCLUDE_DIRECTIVE in extra_server_only
+        for raw_loc, loc_body in re.findall(r"location\s+([^{]+?)\s*\{([^}]*)\}", extra_server, flags=re.DOTALL):
+            loc = " ".join(raw_loc.split())
+            assert INCLUDE_DIRECTIVE in loc_body, f"tenant location {loc} is missing {INCLUDE_DIRECTIVE}"
 
     # Existing Cache-Control rules remain intact
     assert 'add_header Cache-Control "no-cache, no-store, must-revalidate";' in nginx

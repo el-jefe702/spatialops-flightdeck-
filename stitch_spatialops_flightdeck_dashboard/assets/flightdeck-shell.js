@@ -306,7 +306,8 @@ function mountHeaderSyncPill(classBtn) {
       applyReloadedSnapshot(conflict.serverState);
       return;
     }
-    fetch('/api/state?matter_id=' + encodeURIComponent(mid))
+    const fetcher = typeof authFetch === 'function' ? authFetch : fetch;
+    fetcher('/api/state?matter_id=' + encodeURIComponent(mid))
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(applyReloadedSnapshot)
       .catch(function (err) { console.warn('[flightdeck]', err); });
@@ -450,12 +451,25 @@ function wireHeaderShell() {
   // Flush pending outbox entries before hydrating authoritative state from SQLite WAL
   const queryMid = state.matter_id ? ('?matter_id=' + encodeURIComponent(state.matter_id)) : '';
   function hydrateFromRemote() {
-    return fetch('/api/state' + queryMid)
-      .then(function (r) { return r.ok ? r.json() : null; })
+    const fetcher = typeof authFetch === 'function' ? authFetch : fetch;
+    return fetcher('/api/state' + queryMid)
+      .then(function (r) {
+        if (r.ok) return r.json();
+        if ((r.status === 401 || r.status === 403) && typeof r.json === 'function') {
+          return r.json().catch(function () { return null; }).then(function (errData) {
+            if (errData && typeof errData.error === 'string' && errData.error.indexOf('TELEGRAM_') === 0) {
+              showToast(errData.message || 'Telegram session expired or unauthorized. Reopen the Mini App from Telegram.', 'error');
+            }
+            return null;
+          });
+        }
+        return null;
+      })
       .then(function (remote) {
         if (!remote || remote.matter_id !== activeMatterId()) return;
         const merged = applyRemoteHydration({
           matter_id: remote.matter_id,
+          revision: remote.revision || 'v1.1',
           nickname: remote.nickname || '',
           intake_summary: remote.intake_summary || '',
           entity: remote.entity || state.entity,
@@ -774,7 +788,7 @@ function mountStage00LiveIntake() {
     }
     btn.disabled = true;
     showToast('Querying local Ollama for matter callsign…', 'ok');
-    fetch('/api/matter/nickname', {
+    authFetch('/api/matter/nickname', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ matter_id: activeMatterId(), content: content })

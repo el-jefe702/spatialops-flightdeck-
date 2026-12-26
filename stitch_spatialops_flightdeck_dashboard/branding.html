@@ -1,0 +1,339 @@
+<!DOCTYPE html>
+<html class="dark" lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="dark" />
+  <meta name="theme-color" content="#0B0A10" />
+  <title>White-Label Branding Studio — FlightDeck</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="/assets/fonts/fonts.css?v=2" />
+  <link rel="stylesheet" href="/assets/vendor/tailwind.min.css" />
+  <link rel="stylesheet" href="/assets/flightdeck-polish.css" />
+  <link rel="stylesheet" href="/assets/flightdeck-branding.css" />
+  <style>
+    body {
+      background-color: #0B0A10;
+      font-family: 'Inter', sans-serif;
+    }
+    .font-display { font-family: 'Space Grotesk', sans-serif; }
+    .font-mono { font-family: 'JetBrains Mono', monospace; }
+  </style>
+</head>
+<body data-branding-studio="true" class="min-h-screen schematic-grid text-[#F8FAFC] flex flex-col justify-between p-5 sm:p-8">
+  <a href="#main-content" class="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[100] focus:px-4 focus:py-2 focus:rounded focus:bg-[#00F2FF] focus:text-[#0B0A10] focus:border-2 focus:border-[#0B0A10] focus:font-mono focus:text-xs focus:font-bold focus:tracking-wide">Skip to main content</a>
+
+  <!-- Top Bar -->
+  <header class="w-full max-w-[1280px] mx-auto flex flex-wrap items-center justify-between gap-3 pb-3 fd-hairline-b font-mono text-[11px] text-[#CBD5E1]">
+    <div class="flex items-center gap-2.5">
+      <span class="fd-live-dot bg-[#22C55E]" aria-hidden="true"></span>
+      <span class="font-display font-semibold tracking-wider text-[#F8FAFC]">WHITE-LABEL BRAND STUDIO</span>
+      <span class="text-[#334155]">/</span>
+      <span class="text-[#00F2FF] tracking-wider">TENANT ONBOARDING</span>
+    </div>
+    <div class="flex flex-wrap items-center gap-2.5">
+      <label class="flex items-center gap-1.5">
+        <span class="text-[#94A3B8]">Saved Tenants:</span>
+        <select id="saved-tenants-select" aria-label="Load saved tenant brand kit" class="fd-input px-2.5 py-1 font-mono text-[11px] text-[#F8FAFC]">
+          <option value="">New White-Label Tenant…</option>
+        </select>
+      </label>
+      <a href="/" class="fd-btn px-2.5 py-1 rounded bg-[#0F172A] fd-hairline-border text-[#CBD5E1] hover:border-[#00F2FF] hover:text-[#F8FAFC]">
+        ← Return to Launchpad
+      </a>
+    </div>
+  </header>
+
+  <main id="main-content" tabindex="-1" class="w-full max-w-[1280px] mx-auto my-6 flex flex-col gap-6">
+    <!-- Title & Action Header -->
+    <div class="flex flex-wrap items-end justify-between gap-4">
+      <div class="flex flex-col gap-1">
+        <h1 class="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[#F8FAFC]">Branding Onboarding</h1>
+        <p class="font-mono text-xs text-[#94A3B8]">
+          Configure isolated white-label identity, geometric SVG artwork, custom uploads, and WCAG AA tokens with zero parent-brand bleed.
+        </p>
+      </div>
+      <div class="flex flex-wrap items-center gap-2">
+        <button id="btn-save-draft" type="button" class="fd-btn px-3 py-1.5 rounded bg-[#0F172A] fd-hairline-border font-mono text-xs text-[#CBD5E1] hover:border-[#7DD3FC] hover:text-[#F8FAFC] cursor-pointer">
+          Save Draft
+        </button>
+        <button id="btn-export-kit" type="button" class="fd-btn px-3 py-1.5 rounded bg-[#0F172A] fd-hairline-border font-mono text-xs text-[#7DD3FC] hover:border-[#00F2FF] hover:text-[#F8FAFC] cursor-pointer">
+          Export Manifest JSON
+        </button>
+        <button id="btn-save-kit" type="button" class="fd-btn-primary px-4 py-1.5 font-display text-xs tracking-wide cursor-pointer">
+          Save Brand Kit
+        </button>
+        <button id="btn-apply-launchpad" type="button" class="fd-btn-secondary px-4 py-1.5 font-display text-xs tracking-wide cursor-pointer">
+          Apply &amp; Open Launchpad →
+        </button>
+      </div>
+    </div>
+
+    <!-- Live Status / Validation Banner -->
+    <div id="brand-status-banner" role="status" aria-live="polite" hidden class="px-4 py-2.5 rounded fd-hairline-border bg-[#0F172A] font-mono text-xs text-[#CBD5E1]"></div>
+
+    <!-- Two-Column Workspace: Editor Left, Sticky Live Preview Right -->
+    <div class="fd-brand-shell">
+      <!-- LEFT COLUMN: CONFIGURATOR -->
+      <section aria-label="Brand Kit Configuration" class="fd-panel fd-accent-top-cyan fd-corner-ticks fd-corner-ticks-cyan p-5 flex flex-col gap-5">
+        <div class="fd-brand-tabs" role="tablist" aria-label="Onboarding Steps">
+          <button type="button" role="tab" id="tab-identity" aria-selected="true" aria-controls="panel-identity" data-tab="identity" class="fd-brand-tab is-active">
+            1. Identity
+          </button>
+          <button type="button" role="tab" id="tab-visuals" aria-selected="false" aria-controls="panel-visuals" data-tab="visuals" class="fd-brand-tab">
+            2. Visual Assets &amp; Logo Kit
+          </button>
+          <button type="button" role="tab" id="tab-theme" aria-selected="false" aria-controls="panel-theme" data-tab="theme" class="fd-brand-tab">
+            3. Theme &amp; WCAG Tokens
+          </button>
+        </div>
+
+        <!-- PANEL 1: IDENTITY -->
+        <div id="panel-identity" role="tabpanel" aria-labelledby="tab-identity" class="flex flex-col gap-4">
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            <label class="flex flex-col gap-1">
+              <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Brand / Company Name *</span>
+              <input id="input-brand-name" type="text" maxlength="80" value="Apex Field Systems" placeholder="e.g., Apex Field Systems" class="fd-input px-3 py-2 font-mono text-xs" />
+            </label>
+            <label class="flex flex-col gap-1">
+              <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Tenant Slug *</span>
+              <input id="input-slug" type="text" maxlength="48" value="apex-field" placeholder="e.g., apex-field" class="fd-input px-3 py-2 font-mono text-xs" />
+            </label>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            <label class="flex flex-col gap-1">
+              <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Workspace Title</span>
+              <input id="input-workspace-title" type="text" maxlength="64" value="OPERATIONS COMMAND" placeholder="e.g., OPERATIONS COMMAND" class="fd-input px-3 py-2 font-mono text-xs" />
+            </label>
+            <label class="flex flex-col gap-1">
+              <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Custom Domain</span>
+              <input id="input-domain" type="text" maxlength="100" value="ops.apexfield.example" placeholder="ops.partner.example" class="fd-input px-3 py-2 font-mono text-xs" />
+            </label>
+          </div>
+
+          <label class="flex flex-col gap-1">
+            <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Workspace Tagline</span>
+            <input id="input-tagline" type="text" maxlength="140" value="Deterministic Field Engineering · Isolated Partner Dispatch" placeholder="Concise engineering tagline" class="fd-input px-3 py-2 font-mono text-xs" />
+          </label>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            <label class="flex flex-col gap-1">
+              <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Footer Label</span>
+              <input id="input-footer-label" type="text" maxlength="120" value="Apex Field Systems · Private White-Label Workspace" placeholder="Company · Private Workspace" class="fd-input px-3 py-2 font-mono text-xs" />
+            </label>
+            <label class="flex flex-col gap-1">
+              <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Support Contact / Label</span>
+              <input id="input-support-label" type="text" maxlength="120" value="noc@apexfield.example" placeholder="support@partner.example" class="fd-input px-3 py-2 font-mono text-xs" />
+            </label>
+          </div>
+
+          <p class="font-mono text-[11px] text-[#94A3B8] pt-1">
+            Isolation Policy: Parent-brand identifiers are blocked at validation and never used as fallbacks.
+          </p>
+        </div>
+
+        <!-- PANEL 2: VISUAL ASSETS & LOGO KIT -->
+        <div id="panel-visuals" role="tabpanel" aria-labelledby="tab-visuals" hidden class="flex flex-col gap-4">
+          <div class="flex flex-col gap-2">
+            <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Geometric SVG Emblem Generator</span>
+            <div id="emblem-style-chips" class="fd-style-chip-row" role="group" aria-label="Geometric emblem styles"></div>
+          </div>
+
+          <div class="flex flex-col gap-2">
+            <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Hero Schematic Artwork Pattern</span>
+            <div id="backdrop-style-chips" class="fd-style-chip-row" role="group" aria-label="Hero backdrop schematic patterns"></div>
+          </div>
+
+          <div class="flex flex-col gap-2.5 pt-2 fd-hairline-t">
+            <div class="flex items-center justify-between gap-2">
+              <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Custom Asset Uploads (SVG / PNG / WebP)</span>
+              <span class="font-mono text-[10px] text-[#94A3B8]">Strict SVG Sanitizer · 512 KiB SVG / 2 MiB Raster</span>
+            </div>
+
+            <div class="fd-asset-upload-row">
+              <div class="flex flex-col">
+                <span class="font-mono text-xs text-[#F8FAFC]">Brand Mark / Emblem Override</span>
+                <span id="asset-status-mark" class="font-mono text-[10px] text-[#94A3B8]">Using generated geometric SVG emblem</span>
+              </div>
+              <div class="flex items-center gap-2">
+                <input id="upload-mark" type="file" accept=".svg,.png,.webp,image/svg+xml,image/png,image/webp" class="font-mono text-[11px] text-[#CBD5E1]" aria-label="Upload custom brand mark" />
+              </div>
+            </div>
+
+            <div class="fd-asset-upload-row">
+              <div class="flex flex-col">
+                <span class="font-mono text-xs text-[#F8FAFC]">Primary Logo / Wordmark</span>
+                <span id="asset-status-logo" class="font-mono text-[10px] text-[#94A3B8]">Using generated SVG wordmark</span>
+              </div>
+              <div class="flex items-center gap-2">
+                <input id="upload-logo" type="file" accept=".svg,.png,.webp,image/svg+xml,image/png,image/webp" class="font-mono text-[11px] text-[#CBD5E1]" aria-label="Upload custom primary logo" />
+              </div>
+            </div>
+
+            <div class="fd-asset-upload-row">
+              <div class="flex flex-col">
+                <span class="font-mono text-xs text-[#F8FAFC]">Hero Schematic Graphic</span>
+                <span id="asset-status-hero_graphic" class="font-mono text-[10px] text-[#94A3B8]">Using generated schematic SVG backdrop</span>
+              </div>
+              <div class="flex items-center gap-2">
+                <input id="upload-hero_graphic" type="file" accept=".svg,.png,.webp,image/svg+xml,image/png,image/webp" class="font-mono text-[11px] text-[#CBD5E1]" aria-label="Upload custom hero graphic" />
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- PANEL 3: THEME & COLOR TOKEN DERIVATION -->
+        <div id="panel-theme" role="tabpanel" aria-labelledby="tab-theme" hidden class="flex flex-col gap-4">
+          <div class="flex flex-col gap-2">
+            <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Curated Dark Engineering Presets</span>
+            <div id="preset-cards-grid" class="fd-preset-grid" role="group" aria-label="Curated color presets"></div>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 fd-hairline-t">
+            <label class="flex flex-col gap-1">
+              <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Primary Accent</span>
+              <div class="fd-color-picker-wrap">
+                <input id="color-primary" type="color" value="#38BDF8" class="fd-color-native" aria-label="Primary accent color picker" />
+                <input id="hex-primary" type="text" maxlength="7" value="#38BDF8" class="fd-input flex-1 px-2.5 py-1.5 font-mono text-xs uppercase" aria-label="Primary accent hex" />
+              </div>
+            </label>
+            <label class="flex flex-col gap-1">
+              <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Secondary Accent</span>
+              <div class="fd-color-picker-wrap">
+                <input id="color-secondary" type="color" value="#818CF8" class="fd-color-native" aria-label="Secondary accent color picker" />
+                <input id="hex-secondary" type="text" maxlength="7" value="#818CF8" class="fd-input flex-1 px-2.5 py-1.5 font-mono text-xs uppercase" aria-label="Secondary accent hex" />
+              </div>
+            </label>
+            <label class="flex flex-col gap-1">
+              <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Canvas Background</span>
+              <div class="fd-color-picker-wrap">
+                <input id="color-canvas" type="color" value="#0B0D14" class="fd-color-native" aria-label="Canvas color picker" />
+                <input id="hex-canvas" type="text" maxlength="7" value="#0B0D14" class="fd-input flex-1 px-2.5 py-1.5 font-mono text-xs uppercase" aria-label="Canvas hex" />
+              </div>
+            </label>
+            <label class="flex flex-col gap-1">
+              <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Panel Surface</span>
+              <div class="fd-color-picker-wrap">
+                <input id="color-surface" type="color" value="#111827" class="fd-color-native" aria-label="Surface color picker" />
+                <input id="hex-surface" type="text" maxlength="7" value="#111827" class="fd-input flex-1 px-2.5 py-1.5 font-mono text-xs uppercase" aria-label="Surface hex" />
+              </div>
+            </label>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <label class="flex flex-col gap-1">
+              <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Display Typography</span>
+              <select id="select-font-display" class="fd-input px-3 py-1.5 font-mono text-xs">
+                <option value="Space Grotesk">Space Grotesk</option>
+                <option value="Inter">Inter</option>
+                <option value="Barlow">Barlow</option>
+                <option value="Lora">Lora</option>
+              </select>
+            </label>
+            <label class="flex flex-col gap-1">
+              <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Body Typography</span>
+              <select id="select-font-body" class="fd-input px-3 py-1.5 font-mono text-xs">
+                <option value="Inter">Inter</option>
+                <option value="Barlow">Barlow</option>
+                <option value="Lora">Lora</option>
+              </select>
+            </label>
+          </div>
+
+          <!-- Live WCAG AA Contrast Validation -->
+          <div class="flex flex-col gap-2 pt-2 fd-hairline-t">
+            <div class="flex items-center justify-between gap-2">
+              <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">WCAG 2.1 AA Contrast Validation</span>
+              <span id="wcag-summary-pill" class="fd-wcag-badge is-pass">CHECKING…</span>
+            </div>
+            <div id="wcag-checks-grid" class="fd-wcag-grid"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- RIGHT COLUMN: STICKY INTERACTIVE LIVE PREVIEW -->
+      <section aria-label="Live White-Label Workspace Preview" class="fd-panel fd-accent-top-magenta fd-corner-ticks fd-corner-ticks-magenta p-5 flex flex-col gap-4 fd-brand-sticky">
+        <div class="flex items-center justify-between gap-2 pb-2 fd-hairline-b">
+          <div class="flex items-center gap-2">
+            <span class="fd-live-dot bg-[#22C55E]" aria-hidden="true"></span>
+            <h2 class="font-display text-base font-bold text-[#F8FAFC]">Live Branded Workspace Preview</h2>
+          </div>
+          <span id="preview-slug-badge" class="font-mono text-[11px] px-2 py-0.5 rounded bg-[#0B0A10] fd-hairline-border text-[#7DD3FC]">apex-field</span>
+        </div>
+
+        <!-- Simulated Branded FlightDeck Frame -->
+        <div id="live-preview-frame" class="fd-preview-frame">
+          <!-- Preview Header Bar -->
+          <div class="fd-preview-header">
+            <div class="flex items-center gap-2 min-w-0">
+              <img id="pv-favicon-img" alt="Tenant favicon preview" width="18" height="18" class="shrink-0" />
+              <span id="pv-header-workspace" class="font-semibold tracking-wider truncate">OPERATIONS COMMAND</span>
+              <span style="opacity:0.4;">/</span>
+              <span id="pv-header-brand" class="font-semibold tracking-wider truncate">APEX FIELD SYSTEMS</span>
+            </div>
+            <span id="pv-health-pill" class="px-2 py-0.5 rounded text-[10px]" style="border:1px solid var(--pv-border);">ISOLATED · AA</span>
+          </div>
+
+          <!-- Preview Hero Banner -->
+          <div id="pv-hero-banner" class="fd-preview-hero">
+            <div class="fd-preview-bezel">
+              <img id="pv-emblem-img" alt="Tenant emblem preview" width="52" height="52" style="object-fit:contain;" />
+            </div>
+            <h3 id="pv-hero-title" class="text-xl font-bold tracking-tight" style="font-family:var(--pv-font-display);">Apex Field Systems</h3>
+            <div class="flex items-center gap-2">
+              <span style="width:24px;height:1px;background:var(--pv-border);display:inline-block;"></span>
+              <span id="pv-hero-workspace" class="text-[11px] font-semibold tracking-[0.25em] uppercase" style="color:var(--pv-primary);">OPERATIONS COMMAND</span>
+              <span style="width:24px;height:1px;background:var(--pv-border);display:inline-block;"></span>
+            </div>
+            <p id="pv-hero-tagline" class="font-mono text-[10px] uppercase tracking-wider" style="color:var(--pv-text-secondary);">
+              Deterministic Field Engineering · Isolated Partner Dispatch
+            </p>
+          </div>
+
+          <!-- Preview Launchpad Card -->
+          <div class="fd-preview-card-wrap">
+            <div class="fd-preview-card">
+              <div class="flex items-center justify-between gap-2">
+                <span class="font-bold text-sm" style="font-family:var(--pv-font-display);">New Matter Intake</span>
+                <span id="pv-stage-badge" class="font-mono text-[10px] px-2 py-0.5 rounded" style="border:1px solid var(--pv-primary);color:var(--pv-primary);">ROUTES → STAGE 00</span>
+              </div>
+              <img id="pv-card-motif-img" alt="Card schematic motif preview" height="20" style="width:100%;max-height:20px;object-fit:contain;object-position:left;" />
+              <div class="p-2 rounded font-mono text-[11px]" style="background:var(--pv-canvas);border:1px solid var(--pv-border);color:var(--pv-muted);">
+                Partner-branded dispatch brief (zero parent marks)…
+              </div>
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="fd-preview-btn-primary">Initialize Matter →</span>
+                <span class="fd-preview-btn-secondary">Resume Checkpoint</span>
+                <span id="pv-status-badge" class="font-mono text-[10px] px-2 py-1 rounded ml-auto" style="background:var(--pv-canvas);border:1px solid var(--pv-secondary);color:var(--pv-secondary);">[CLIENT-ISOLATED]</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Preview Footer -->
+          <div class="fd-preview-footer">
+            <span id="pv-footer-label">Apex Field Systems · Private White-Label Workspace</span>
+            <span id="pv-support-label">noc@apexfield.example</span>
+          </div>
+        </div>
+
+        <!-- Generated Wordmark Lockup Preview -->
+        <div class="flex flex-col gap-1.5">
+          <span class="font-mono text-[10px] uppercase tracking-wider text-[#94A3B8]">Generated Wordmark Lockup SVG</span>
+          <div class="p-2 rounded bg-[#0B0A10] fd-hairline-border flex items-center justify-center">
+            <img id="pv-wordmark-img" alt="Tenant wordmark SVG preview" style="max-width:100%;height:52px;object-fit:contain;" />
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <footer class="w-full max-w-[1280px] mx-auto pt-3 fd-hairline-t flex flex-wrap items-center justify-between gap-3 font-mono text-[11px] text-[#94A3B8]">
+    <span>White-Label Visual Asset Architecture · Fail-Closed Tenant Isolation</span>
+    <span>SVG Sanitizer Active · WCAG 2.1 AA Verified</span>
+  </footer>
+
+  <script src="/assets/flightdeck-branding.js?v=1"></script>
+  <script src="/assets/flightdeck-branding-ui.js?v=1"></script>
+</body>
+</html>
