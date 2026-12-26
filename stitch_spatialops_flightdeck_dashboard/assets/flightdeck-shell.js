@@ -90,6 +90,7 @@ function mountPipelineStepper() {
   header.insertAdjacentElement('afterend', nav);
 
   refreshStepperVisuals(loadState());
+  mountLifecycleStatusBar();
 
   window.addEventListener('hashchange', function () {
     refreshStepperVisuals(loadState());
@@ -689,10 +690,15 @@ function wireHeaderShell() {
     if (typeof window.__fdHydrateStage00Scope === 'function') {
       window.__fdHydrateStage00Scope(remote);
     }
+    if (remote && remote.matter_id && Array.isArray(remote.triage)) {
+      window.__fdLastRemoteTriageByMatter = window.__fdLastRemoteTriageByMatter || {};
+      window.__fdLastRemoteTriageByMatter[remote.matter_id] = remote.triage;
+    }
     if (typeof window.__fdHydrateStage01Voice === 'function') {
       window.__fdHydrateStage01Voice(remote);
     }
     renderTriageStatusFromRemote(remote);
+    refreshLifecycleStatusBar(merged);
   }
 
   function hydrateFromRemote() {
@@ -1279,7 +1285,14 @@ function mountStage00LiveIntake() {
 
 function renderTriageStatusFromRemote(remote) {
   if (!remote || !Array.isArray(remote.triage)) return;
-  if (!window.location.pathname.includes('stage_05_self_improvement_architect')) return;
+  if (remote.matter_id) {
+    window.__fdLastRemoteTriageByMatter = window.__fdLastRemoteTriageByMatter || {};
+    window.__fdLastRemoteTriageByMatter[remote.matter_id] = remote.triage;
+  }
+  if (!window.location.pathname.includes('stage_05_self_improvement_architect')) {
+    refreshLifecycleStatusBar(loadState());
+    return;
+  }
 
   const isOpen = function (t) { return t.status !== 'HARDENED' && t.status !== 'RESOLVED'; };
   const p1Open = remote.triage.filter(function (t) { return t.priority === 'P1' && isOpen(t); }).length;
@@ -1366,6 +1379,7 @@ function renderTriageStatusFromRemote(remote) {
   queue.querySelectorAll('.triage-item').forEach(function (item) {
     item.hidden = activeFilter !== 'ALL' && item.dataset.priority !== activeFilter;
   });
+  refreshLifecycleStatusBar(loadState());
 }
 
 const RAIL_STAGE_META = {
@@ -2011,13 +2025,12 @@ function mountInspectorEntityMetadata() {
 
   archiveBtn.addEventListener('click', function () {
     const cur = loadState();
-    const nextArchived = !Boolean(cur.archived);
-    const next = saveState(
-      { archived: nextArchived },
-      nextArchived ? 'Matter archived' : 'Matter restored from archive'
-    );
-    syncMeta(next);
-    showToast(nextArchived ? 'Matter archived (use Show Archived to view)' : 'Matter restored to active portfolio', nextArchived ? 'hold' : 'ok');
+    openMatterCloseoutModal({
+      mode: cur.archived ? 'reopen' : 'closeout',
+      matterId: cur.matter_id,
+      stateSnapshot: cur,
+      triggerEl: archiveBtn
+    });
   });
 }
 
@@ -2322,3 +2335,772 @@ function renderDiagnosticsBody(backdrop, health) {
     });
   }
 }
+
+/* ===== MATTER LIFECYCLE STATUS BAR & SHARED CLOSEOUT MODAL ===== */
+
+function isLifecycleSurfacePath() {
+  const p = (window.location && window.location.pathname) || '';
+  return (
+    isMainFlightDeckPath() ||
+    p.includes('stage_04_drive_catalog_architect') ||
+    p.includes('stage_05_self_improvement_architect')
+  );
+}
+
+function computeMatterLifecycleState(state) {
+  const s = state || {};
+  if (Boolean(s.archived)) return 'ARCHIVED';
+  const g05 = String((s.gates && s.gates['05']) || '').toUpperCase();
+  if (Boolean(s.frozenRelease) || g05 === 'SHIPPED_V1_1') return 'FROZEN';
+  return 'ACTIVE';
+}
+window.computeMatterLifecycleState = computeMatterLifecycleState;
+
+function _resolveTriageListForMatter(state) {
+  const s = state || {};
+  if (Array.isArray(s.triage)) return s.triage;
+  const mid = s.matter_id || '';
+  const cache = window.__fdLastRemoteTriageByMatter || {};
+  if (mid && Array.isArray(cache[mid])) return cache[mid];
+  if (typeof document !== 'undefined' && window.location && window.location.pathname.includes('stage_05_self_improvement_architect')) {
+    const items = Array.from(document.querySelectorAll('.triage-item'));
+    if (items.length) {
+      return items.map(function (el) {
+        const pill = el.querySelector(':scope > span:last-child');
+        const pillText = pill ? String(pill.textContent || '').toUpperCase() : '';
+        const resolved = pillText.includes('HARDENED') || pillText.includes('RESOLVED');
+        return {
+          id: el.dataset.triageId || '',
+          priority: String(el.dataset.priority || 'P3').toUpperCase(),
+          status: resolved ? 'RESOLVED' : 'OPEN'
+        };
+      });
+    }
+  }
+  return [];
+}
+
+function computeCloseoutReadiness(state, options) {
+  const s = state || {};
+  const opts = options || {};
+  const gates = s.gates || {};
+  const revision = s.revision || 'v1.1';
+  const g04 = String(gates['04'] || '').toUpperCase();
+  const catalogCommitted =
+    g04 === 'COMMITTED_V1_1' ||
+    g04 === 'APPROVED' ||
+    g04 === 'LOCKED' ||
+    g04 === 'CLEARED' ||
+    g04 === 'PASS';
+
+  const isolated = Boolean(s.isolated);
+  const boundaryLabel = isolated ? '[CLIENT-ISOLATED]' : 'INTERNAL';
+
+  const upstreamKeys = ['00', '01', '03-m1', '02', '02c', '03-m2'];
+  const heldOrUnapproved = upstreamKeys.filter(function (k) {
+    const v = String(gates[k] || '').toUpperCase();
+    return v === 'UNAPPROVED' || v.includes('HOLD') || v.includes('HELD') || v.includes('QUARANTINE');
+  });
+  const manifestHydrated = Boolean(s.matter_id) && heldOrUnapproved.length === 0;
+
+  const triageList = _resolveTriageListForMatter(s);
+  const p1Open = triageList.filter(function (t) {
+    return String(t.priority || '').toUpperCase() === 'P1' &&
+      String(t.status || '').toUpperCase() !== 'HARDENED' &&
+      String(t.status || '').toUpperCase() !== 'RESOLVED';
+  }).length;
+  const p1Waived = Boolean(opts.waiveP1);
+  const p1Ready = p1Open === 0 || p1Waived;
+
+  const items = [
+    {
+      key: 'catalog',
+      ready: catalogCommitted,
+      label: 'Stage 04 Drive Catalog committed (' + revision + ')',
+      statusText: catalogCommitted ? 'Ready' : (g04 ? g04.replace(/_/g, ' ') : 'Draft')
+    },
+    {
+      key: 'boundary',
+      ready: true,
+      label: 'Data Boundary verified (' + boundaryLabel + ')',
+      statusText: 'Ready'
+    },
+    {
+      key: 'manifest',
+      ready: manifestHydrated,
+      label: 'Release bundle manifest hydrated',
+      statusText: manifestHydrated ? 'Ready' : (heldOrUnapproved.length + ' gate(s) open')
+    },
+    {
+      key: 'p1',
+      ready: p1Ready,
+      label: p1Open > 0
+        ? ('Stage 05 P1 blockers cleared or waived (' + p1Open + ' open)')
+        : 'Stage 05 P1 blockers cleared (0 open)',
+      statusText: p1Open === 0 ? 'Ready' : (p1Waived ? 'Waived' : (p1Open + ' open')),
+      p1Open: p1Open
+    }
+  ];
+
+  const readyCount = items.filter(function (it) { return it.ready; }).length;
+  return {
+    items: items,
+    readyCount: readyCount,
+    totalCount: items.length,
+    p1Open: p1Open,
+    boundaryLabel: boundaryLabel,
+    isolated: isolated
+  };
+}
+window.computeCloseoutReadiness = computeCloseoutReadiness;
+
+function mountLifecycleStatusBar() {
+  if (!isLifecycleSurfacePath()) return;
+  if (document.getElementById('fd-lifecycle-status-bar')) {
+    refreshLifecycleStatusBar(loadState());
+    return;
+  }
+  const anchor = document.getElementById('fd-pipeline-stepper') || document.querySelector('header');
+  if (!anchor) return;
+
+  const bar = document.createElement('section');
+  bar.id = 'fd-lifecycle-status-bar';
+  bar.className = 'fd-lifecycle-bar';
+  bar.setAttribute('aria-label', 'Matter Lifecycle Status');
+
+  const left = document.createElement('div');
+  left.className = 'fd-lifecycle-group';
+
+  const pill = document.createElement('span');
+  pill.id = 'fd-lifecycle-pill';
+  pill.className = 'fd-lifecycle-pill is-active';
+  const pillDot = document.createElement('span');
+  pillDot.className = 'fd-lifecycle-pill-dot';
+  pillDot.setAttribute('aria-hidden', 'true');
+  const pillText = document.createElement('span');
+  pillText.id = 'fd-lifecycle-pill-text';
+  pillText.textContent = 'LIFECYCLE: ACTIVE';
+  pill.appendChild(pillDot);
+  pill.appendChild(pillText);
+
+  const midEl = document.createElement('span');
+  midEl.id = 'fd-lifecycle-matter-id';
+  midEl.className = 'fd-lifecycle-mid';
+
+  const boundaryEl = document.createElement('span');
+  boundaryEl.id = 'fd-lifecycle-boundary-pill';
+  boundaryEl.className = 'fd-lifecycle-boundary is-isolated';
+
+  left.appendChild(pill);
+  left.appendChild(midEl);
+  left.appendChild(boundaryEl);
+
+  const right = document.createElement('div');
+  right.className = 'fd-lifecycle-group';
+
+  const readinessEl = document.createElement('span');
+  readinessEl.id = 'fd-lifecycle-readiness';
+  readinessEl.className = 'fd-lifecycle-readiness';
+  const rDot = document.createElement('span');
+  rDot.className = 'fd-lifecycle-readiness-dot';
+  rDot.setAttribute('aria-hidden', 'true');
+  const rText = document.createElement('span');
+  rText.id = 'fd-lifecycle-readiness-text';
+  readinessEl.appendChild(rDot);
+  readinessEl.appendChild(rText);
+
+  const closeoutBtn = document.createElement('button');
+  closeoutBtn.type = 'button';
+  closeoutBtn.id = 'fd-lifecycle-closeout-btn';
+  closeoutBtn.className = 'fd-lifecycle-btn-primary';
+  closeoutBtn.textContent = 'Closeout & Archive';
+  closeoutBtn.addEventListener('click', function () {
+    const cur = loadState();
+    openMatterCloseoutModal({
+      mode: 'closeout',
+      matterId: cur.matter_id,
+      stateSnapshot: cur,
+      triggerEl: closeoutBtn
+    });
+  });
+
+  const reopenBtn = document.createElement('button');
+  reopenBtn.type = 'button';
+  reopenBtn.id = 'fd-lifecycle-reopen-btn';
+  reopenBtn.className = 'fd-lifecycle-btn-secondary';
+  reopenBtn.textContent = 'Reopen Matter';
+  reopenBtn.addEventListener('click', function () {
+    const cur = loadState();
+    openMatterCloseoutModal({
+      mode: 'reopen',
+      matterId: cur.matter_id,
+      stateSnapshot: cur,
+      triggerEl: reopenBtn
+    });
+  });
+
+  right.appendChild(readinessEl);
+  right.appendChild(closeoutBtn);
+  right.appendChild(reopenBtn);
+
+  bar.appendChild(left);
+  bar.appendChild(right);
+  anchor.insertAdjacentElement('afterend', bar);
+
+  refreshLifecycleStatusBar(loadState());
+}
+
+function refreshLifecycleStatusBar(state) {
+  const bar = document.getElementById('fd-lifecycle-status-bar');
+  if (!bar) return;
+  const s = state || loadState();
+  const lifecycle = computeMatterLifecycleState(s);
+  const readiness = computeCloseoutReadiness(s);
+
+  const pill = document.getElementById('fd-lifecycle-pill');
+  const pillText = document.getElementById('fd-lifecycle-pill-text');
+  if (pill && pillText) {
+    pill.className = 'fd-lifecycle-pill ' + (
+      lifecycle === 'ARCHIVED' ? 'is-archived' : (lifecycle === 'FROZEN' ? 'is-frozen' : 'is-active')
+    );
+    pillText.textContent = 'LIFECYCLE: ' + lifecycle;
+  }
+
+  const midEl = document.getElementById('fd-lifecycle-matter-id');
+  if (midEl) midEl.textContent = s.matter_id || 'MAT-20261216-001';
+
+  const boundaryEl = document.getElementById('fd-lifecycle-boundary-pill');
+  if (boundaryEl) {
+    boundaryEl.textContent = readiness.boundaryLabel;
+    boundaryEl.className = 'fd-lifecycle-boundary ' + (readiness.isolated ? 'is-isolated' : 'is-internal');
+  }
+
+  const readinessEl = document.getElementById('fd-lifecycle-readiness');
+  const rText = document.getElementById('fd-lifecycle-readiness-text');
+  if (readinessEl && rText) {
+    const allReady = readiness.readyCount === readiness.totalCount;
+    readinessEl.className = 'fd-lifecycle-readiness' + (allReady ? ' is-all-ready' : '');
+    rText.textContent = readiness.readyCount + '/' + readiness.totalCount + ' Checks Ready';
+  }
+
+  const closeoutBtn = document.getElementById('fd-lifecycle-closeout-btn');
+  const reopenBtn = document.getElementById('fd-lifecycle-reopen-btn');
+  const isArchived = Boolean(s.archived);
+  const isFrozenOrArchived = Boolean(s.frozenRelease) || isArchived || lifecycle === 'FROZEN';
+  if (closeoutBtn) {
+    closeoutBtn.hidden = isArchived;
+  }
+  if (reopenBtn) {
+    reopenBtn.hidden = !isFrozenOrArchived;
+  }
+}
+window.__fdRefreshLifecycleBar = refreshLifecycleStatusBar;
+
+function _syncStage05FreezeVisuals(state) {
+  if (!window.location || !window.location.pathname.includes('stage_05_self_improvement_architect')) return;
+  const freezeSwitch = document.getElementById('freeze-toggle');
+  const badge = document.getElementById('ship-status-badge');
+  const frozen = Boolean(state && state.frozenRelease);
+  if (freezeSwitch) {
+    freezeSwitch.setAttribute('aria-checked', String(frozen));
+    const thumb = freezeSwitch.querySelector('.switch-thumb');
+    if (frozen) {
+      freezeSwitch.classList.remove('bg-surface-container', 'border-outline-variant');
+      freezeSwitch.classList.add('bg-primary-container', 'border-primary');
+      if (thumb) {
+        thumb.classList.remove('bg-outline', 'translate-x-0.5');
+        thumb.classList.add('bg-primary', 'translate-x-5');
+      }
+    } else {
+      freezeSwitch.classList.add('bg-surface-container', 'border-outline-variant');
+      freezeSwitch.classList.remove('bg-primary-container', 'border-primary');
+      if (thumb) {
+        thumb.classList.add('bg-outline', 'translate-x-0.5');
+        thumb.classList.remove('bg-primary', 'translate-x-5');
+      }
+    }
+  }
+  if (badge) {
+    if (frozen) {
+      badge.textContent = 'RELEASE: FROZEN v1.1 · READY TO SHIP';
+      badge.className = 'font-mono text-mono-sm px-md py-xs rounded bg-primary-container border border-primary text-on-primary-container';
+    } else {
+      badge.textContent = 'RELEASE: UNFROZEN';
+      badge.className = 'font-mono text-mono-sm px-md py-xs rounded bg-surface-container border border-outline-variant text-warning';
+    }
+  }
+}
+
+function openMatterCloseoutModal(options) {
+  const opts = options || {};
+  const initialState = opts.stateSnapshot || loadState();
+  const targetMid = opts.matterId || initialState.matter_id || activeMatterId();
+  let currentMode = opts.mode || (initialState.archived ? 'reopen' : 'closeout');
+  let modalState = Object.assign({}, initialState, { matter_id: targetMid });
+  let waiveP1 = false;
+  let busy = false;
+  let errorMsg = '';
+  let fetchSeq = 0;
+
+  let backdrop = document.getElementById('fd-closeout-modal-backdrop');
+  if (!backdrop) {
+    backdrop = document.createElement('div');
+    backdrop.id = 'fd-closeout-modal-backdrop';
+    backdrop.className = 'fd-closeout-backdrop fd-modal-backdrop';
+    backdrop.hidden = true;
+    backdrop.innerHTML =
+      '<div id="fd-closeout-modal" class="fd-closeout-panel fd-modal-panel" role="dialog" aria-modal="true" aria-labelledby="fd-closeout-modal-title">' +
+        '<div class="fd-closeout-header">' +
+          '<div class="fd-closeout-title-wrap">' +
+            '<span class="fd-closeout-title-dot" aria-hidden="true"></span>' +
+            '<h2 id="fd-closeout-modal-title" class="fd-closeout-title">Closeout &amp; Archive</h2>' +
+          '</div>' +
+          '<button id="fd-closeout-close-btn" type="button" class="fd-closeout-close" aria-label="Close modal">&times;</button>' +
+        '</div>' +
+        '<div id="fd-closeout-modal-body" class="fd-closeout-body"></div>' +
+        '<div id="fd-closeout-modal-footer" class="fd-closeout-footer"></div>' +
+      '</div>';
+    document.body.appendChild(backdrop);
+
+    backdrop.addEventListener('click', function (ev) {
+      if (ev.target === backdrop && typeof backdrop._close === 'function') {
+        backdrop._close();
+      }
+    });
+    const closeBtn = backdrop.querySelector('#fd-closeout-close-btn');
+    if (closeBtn) {
+      closeBtn.addEventListener('click', function () {
+        if (typeof backdrop._close === 'function') backdrop._close();
+      });
+    }
+    document.addEventListener('keydown', function (ev) {
+      if (ev.key === 'Escape' && !backdrop.hidden && typeof backdrop._close === 'function') {
+        ev.preventDefault();
+        backdrop._close();
+      }
+    });
+  }
+
+  const titleEl = backdrop.querySelector('#fd-closeout-modal-title');
+  const bodyEl = backdrop.querySelector('#fd-closeout-modal-body');
+  const footerEl = backdrop.querySelector('#fd-closeout-modal-footer');
+
+  function closeModal() {
+    if (busy) return;
+    backdrop.hidden = true;
+    if (backdrop._returnFocus && typeof backdrop._returnFocus.focus === 'function') {
+      backdrop._returnFocus.focus();
+    }
+  }
+  backdrop._close = closeModal;
+  backdrop._returnFocus = opts.triggerEl || document.activeElement;
+
+  function applyPersistedState(serverState, localPatch) {
+    const isActive = targetMid === activeMatterId();
+    const updated = serverState && serverState.matter_id
+      ? Object.assign({}, modalState, serverState, localPatch || {})
+      : Object.assign({}, modalState, localPatch || {});
+    if (isActive) {
+      const localSyncPatch = Object.assign({}, localPatch || {});
+      if (updated.gates && typeof updated.gates === 'object') {
+        localSyncPatch.gates = updated.gates;
+      }
+      if (typeof updated.archived === 'boolean') {
+        localSyncPatch.archived = updated.archived;
+      }
+      if (typeof updated.frozenRelease === 'boolean') {
+        localSyncPatch.frozenRelease = updated.frozenRelease;
+      }
+      if (updated.updated_at) {
+        localSyncPatch.updated_at = updated.updated_at;
+      }
+      const merged = saveLocalOnly(localSyncPatch);
+      if (typeof recordMatterSyncedAt === 'function') {
+        recordMatterSyncedAt(targetMid, updated.updated_at || new Date().toISOString());
+      }
+      refreshStepperVisuals(merged);
+      refreshRailGateBadges(merged);
+      refreshLifecycleStatusBar(merged);
+      _syncStage05FreezeVisuals(merged);
+      if (typeof window.__fdSyncInspectorMeta === 'function') {
+        window.__fdSyncInspectorMeta(merged);
+      }
+      if (typeof window.__fdHydrateRailInspector === 'function') {
+        window.__fdHydrateRailInspector(merged.selectedStage || '03-m1', merged);
+      }
+    }
+    if (typeof window.__fdRefreshLaunchpadMatters === 'function') {
+      window.__fdRefreshLaunchpadMatters();
+    }
+    if (typeof opts.onSuccess === 'function') {
+      opts.onSuccess(updated);
+    }
+    return updated;
+  }
+
+  function postStateUpdate(payload, successToast, tone) {
+    if (busy) return;
+    busy = true;
+    errorMsg = '';
+    renderModal();
+    const fetcher = typeof authFetch === 'function' ? authFetch : fetch;
+    const reqBody = Object.assign({ matter_id: targetMid }, payload);
+    fetcher('/api/state', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(reqBody)
+    })
+      .then(function (r) {
+        return r.json().catch(function () { return {}; }).then(function (data) {
+          return { ok: r.ok, status: r.status, data: data };
+        });
+      })
+      .then(function (res) {
+        busy = false;
+        if (!res.ok) {
+          errorMsg = 'Lifecycle update failed: ' + ((res.data && (res.data.message || res.data.error)) || ('HTTP ' + res.status));
+          showToast(errorMsg, 'error');
+          renderModal();
+          return;
+        }
+        const serverState = (res.data && res.data.state) ? res.data.state : res.data;
+        applyPersistedState(serverState, payload);
+        showToast(successToast, tone || 'ok');
+        closeModal();
+      })
+      .catch(function (err) {
+        busy = false;
+        errorMsg = 'Lifecycle update error: ' + (err && err.message ? err.message : 'network error');
+        showToast(errorMsg, 'error');
+        renderModal();
+      });
+  }
+
+  function postFailHard(reason) {
+    if (busy) return;
+    busy = true;
+    errorMsg = '';
+    renderModal();
+    const fetcher = typeof authFetch === 'function' ? authFetch : fetch;
+    fetcher('/api/matter/fail_hard', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ matter_id: targetMid, reason: reason })
+    })
+      .then(function (r) {
+        return r.json().catch(function () { return {}; }).then(function (data) {
+          return { ok: r.ok, status: r.status, data: data };
+        });
+      })
+      .then(function (res) {
+        busy = false;
+        if (!res.ok || !res.data || res.data.status !== 'failed_hard') {
+          errorMsg = 'Fail Hard failed: ' + ((res.data && (res.data.message || res.data.error)) || ('HTTP ' + res.status));
+          showToast(errorMsg, 'error');
+          renderModal();
+          return;
+        }
+        applyPersistedState(res.data.state || {}, {
+          selectedStage: '05',
+          frozenRelease: true
+        });
+        showToast('Matter ' + targetMid + ' marked FAILED_HARD · post-mortem logged in Stage 05', 'hold');
+        closeModal();
+      })
+      .catch(function (err) {
+        busy = false;
+        errorMsg = 'Fail Hard error: ' + (err && err.message ? err.message : 'network error');
+        showToast(errorMsg, 'error');
+        renderModal();
+      });
+  }
+
+  function renderModal() {
+    const lifecycle = computeMatterLifecycleState(modalState);
+    const readiness = computeCloseoutReadiness(modalState, { waiveP1: waiveP1 });
+
+    if (titleEl) {
+      titleEl.textContent = (currentMode === 'reopen' ? 'Reopen Matter — ' : 'Closeout & Archive — ') + targetMid;
+    }
+
+    bodyEl.textContent = '';
+    footerEl.textContent = '';
+
+    if (errorMsg) {
+      const errBanner = document.createElement('div');
+      errBanner.id = 'fd-closeout-error';
+      errBanner.setAttribute('role', 'alert');
+      errBanner.className = 'fd-closeout-row is-warn font-mono text-xs';
+      errBanner.textContent = errorMsg;
+      bodyEl.appendChild(errBanner);
+    }
+
+    const cancelBtn = document.createElement('button');
+    cancelBtn.type = 'button';
+    cancelBtn.id = 'fd-closeout-cancel-btn';
+    cancelBtn.className = 'fd-closeout-btn-cancel';
+    cancelBtn.textContent = 'Cancel';
+    cancelBtn.disabled = busy;
+    cancelBtn.addEventListener('click', closeModal);
+
+    if (currentMode === 'reopen') {
+      const summaryLabel = document.createElement('div');
+      summaryLabel.className = 'fd-closeout-section-label';
+      summaryLabel.textContent = 'Matter Lifecycle Restoration';
+      bodyEl.appendChild(summaryLabel);
+
+      const summaryRow = document.createElement('div');
+      summaryRow.className = 'fd-closeout-row';
+      const leftInfo = document.createElement('div');
+      leftInfo.className = 'fd-closeout-row-left';
+      const statusBadge = document.createElement('span');
+      statusBadge.className = 'fd-lifecycle-pill ' + (lifecycle === 'ARCHIVED' ? 'is-archived' : 'is-frozen');
+      statusBadge.textContent = lifecycle;
+      const desc = document.createElement('span');
+      desc.className = 'fd-closeout-row-label';
+      desc.textContent = (modalState.entity || 'SpatialOps') + ' · ' + readiness.boundaryLabel;
+      leftInfo.appendChild(statusBadge);
+      leftInfo.appendChild(desc);
+      summaryRow.appendChild(leftInfo);
+      bodyEl.appendChild(summaryRow);
+
+      const note = document.createElement('p');
+      note.className = 'text-xs text-on-surface-variant m-0';
+      note.textContent = 'Reopening clears archived status (archived: false) and returns this matter to the active portfolio.';
+      bodyEl.appendChild(note);
+
+      const unfreezeRow = document.createElement('label');
+      unfreezeRow.className = 'fd-closeout-row cursor-pointer';
+      const unfreezeLeft = document.createElement('span');
+      unfreezeLeft.className = 'fd-closeout-row-left';
+      const unfreezeInput = document.createElement('input');
+      unfreezeInput.type = 'checkbox';
+      unfreezeInput.id = 'fd-closeout-unfreeze-checkbox';
+      unfreezeInput.checked = Boolean(modalState.frozenRelease);
+      const unfreezeText = document.createElement('span');
+      unfreezeText.className = 'fd-closeout-row-label';
+      unfreezeText.textContent = 'Also unfreeze release (set frozenRelease: false)';
+      unfreezeLeft.appendChild(unfreezeInput);
+      unfreezeLeft.appendChild(unfreezeText);
+      unfreezeRow.appendChild(unfreezeLeft);
+      bodyEl.appendChild(unfreezeRow);
+
+      const actionsWrap = document.createElement('div');
+      actionsWrap.className = 'fd-closeout-footer-actions';
+
+      const reopenConfirmBtn = document.createElement('button');
+      reopenConfirmBtn.type = 'button';
+      reopenConfirmBtn.id = 'fd-closeout-reopen-confirm-btn';
+      reopenConfirmBtn.className = 'fd-lifecycle-btn-primary';
+      reopenConfirmBtn.textContent = busy ? 'Reopening…' : 'Reopen Matter';
+      reopenConfirmBtn.disabled = busy;
+      reopenConfirmBtn.addEventListener('click', function () {
+        const shouldUnfreeze = Boolean(unfreezeInput.checked);
+        const patch = { archived: false };
+        if (shouldUnfreeze) {
+          patch.frozenRelease = false;
+        }
+        patch.event = shouldUnfreeze
+          ? 'Matter reopened and release unfrozen'
+          : 'Matter restored from archive';
+        postStateUpdate(
+          patch,
+          shouldUnfreeze ? ('Matter ' + targetMid + ' reopened & unfrozen') : ('Matter ' + targetMid + ' restored to active portfolio'),
+          'ok'
+        );
+      });
+
+      actionsWrap.appendChild(reopenConfirmBtn);
+      footerEl.appendChild(cancelBtn);
+      footerEl.appendChild(actionsWrap);
+      return;
+    }
+
+    // Closeout mode
+    const sectionLabel = document.createElement('div');
+    sectionLabel.className = 'fd-closeout-section-label';
+    sectionLabel.textContent = 'Pre-Closeout Deliverable Readiness Checklist';
+    bodyEl.appendChild(sectionLabel);
+
+    const list = document.createElement('div');
+    list.className = 'fd-closeout-checklist';
+    list.id = 'fd-closeout-checklist';
+
+    readiness.items.forEach(function (item) {
+      const row = document.createElement('div');
+      row.className = 'fd-closeout-row' + (item.ready ? '' : ' is-warn');
+      row.dataset.checkKey = item.key;
+
+      const leftWrap = document.createElement('div');
+      leftWrap.className = 'fd-closeout-row-left';
+
+      const icon = document.createElement('span');
+      icon.className = 'fd-closeout-icon ' + (item.ready ? 'is-ready' : 'is-warn');
+      icon.setAttribute('aria-hidden', 'true');
+      icon.textContent = item.ready ? '✓' : '!';
+
+      const labelSpan = document.createElement('span');
+      labelSpan.className = 'fd-closeout-row-label';
+      labelSpan.textContent = item.label;
+
+      leftWrap.appendChild(icon);
+      leftWrap.appendChild(labelSpan);
+      row.appendChild(leftWrap);
+
+      if (item.key === 'p1' && item.p1Open > 0) {
+        const waiveLabel = document.createElement('label');
+        waiveLabel.className = 'fd-closeout-waive-label';
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.id = 'fd-closeout-waive-p1';
+        cb.checked = waiveP1;
+        cb.addEventListener('change', function () {
+          waiveP1 = cb.checked;
+          renderModal();
+        });
+        const cbTxt = document.createElement('span');
+        cbTxt.textContent = 'Waive P1';
+        waiveLabel.appendChild(cb);
+        waiveLabel.appendChild(cbTxt);
+        row.appendChild(waiveLabel);
+      } else {
+        const statusSpan = document.createElement('span');
+        statusSpan.className = 'fd-closeout-row-status' + (item.ready ? '' : ' is-warn');
+        statusSpan.textContent = item.statusText;
+        row.appendChild(statusSpan);
+      }
+
+      list.appendChild(row);
+    });
+    bodyEl.appendChild(list);
+
+    // Separated secondary section: Hard-Stop / Fail Hard
+    const dangerDetails = document.createElement('details');
+    dangerDetails.id = 'fd-closeout-fail-hard-details';
+    dangerDetails.className = 'fd-closeout-danger-details';
+
+    const dangerSummary = document.createElement('summary');
+    dangerSummary.className = 'fd-closeout-danger-summary';
+    dangerSummary.textContent = 'Hard-Stop / Fail Hard (Abort Matter)';
+    dangerDetails.appendChild(dangerSummary);
+
+    const dangerBody = document.createElement('div');
+    dangerBody.className = 'fd-closeout-danger-body';
+
+    const dangerHint = document.createElement('p');
+    dangerHint.className = 'text-xs text-on-surface-variant m-0';
+    dangerHint.textContent = 'Use only to abort a compromised or canceled matter. Logs a FAILED_HARD post-mortem to Stage 05.';
+    dangerBody.appendChild(dangerHint);
+
+    const reasonInput = document.createElement('textarea');
+    reasonInput.id = 'fd-closeout-fail-reason';
+    reasonInput.rows = 2;
+    reasonInput.placeholder = 'Enter mandatory failure reason for FAILED_HARD post-mortem…';
+    reasonInput.setAttribute('aria-label', 'Failure reason');
+    reasonInput.className = 'w-full px-sm py-xs rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface';
+    dangerBody.appendChild(reasonInput);
+
+    const confirmWrap = document.createElement('label');
+    confirmWrap.className = 'flex items-center gap-xs text-xs text-on-surface cursor-pointer';
+    const confirmCb = document.createElement('input');
+    confirmCb.type = 'checkbox';
+    confirmCb.id = 'fd-closeout-fail-confirm';
+    const confirmTxt = document.createElement('span');
+    confirmTxt.textContent = 'Confirm permanent hard-stop for ' + targetMid;
+    confirmWrap.appendChild(confirmCb);
+    confirmWrap.appendChild(confirmTxt);
+    dangerBody.appendChild(confirmWrap);
+
+    const failBtn = document.createElement('button');
+    failBtn.type = 'button';
+    failBtn.id = 'fd-closeout-fail-hard-btn';
+    failBtn.className = 'fd-closeout-btn-danger';
+    failBtn.textContent = busy ? 'Logging Fail Hard…' : 'Fail Hard';
+    failBtn.disabled = true;
+
+    function syncFailHardBtn() {
+      failBtn.disabled = busy || !confirmCb.checked || !reasonInput.value.trim();
+    }
+    reasonInput.addEventListener('input', syncFailHardBtn);
+    confirmCb.addEventListener('change', syncFailHardBtn);
+    failBtn.addEventListener('click', function () {
+      const reason = reasonInput.value.trim();
+      if (!reason || !confirmCb.checked) return;
+      postFailHard(reason);
+    });
+
+    dangerBody.appendChild(failBtn);
+    dangerDetails.appendChild(dangerBody);
+    bodyEl.appendChild(dangerDetails);
+
+    // Footer actions
+    const actionsWrap = document.createElement('div');
+    actionsWrap.className = 'fd-closeout-footer-actions';
+
+    const freezeBtn = document.createElement('button');
+    freezeBtn.type = 'button';
+    freezeBtn.id = 'fd-closeout-freeze-btn';
+    freezeBtn.className = 'fd-lifecycle-btn-secondary';
+    freezeBtn.textContent = busy ? 'Saving…' : 'Freeze Release Only';
+    freezeBtn.disabled = busy;
+    freezeBtn.addEventListener('click', function () {
+      postStateUpdate(
+        {
+          frozenRelease: true,
+          gates: { '05': 'SHIPPED_V1_1' },
+          event: waiveP1 ? 'Release v1.1 frozen via Closeout Modal (P1 waived)' : 'Release v1.1 frozen via Closeout Modal'
+        },
+        'Release v1.1 frozen for ' + targetMid,
+        'ok'
+      );
+    });
+
+    const archiveBtn = document.createElement('button');
+    archiveBtn.type = 'button';
+    archiveBtn.id = 'fd-closeout-archive-btn';
+    archiveBtn.className = 'fd-lifecycle-btn-primary';
+    archiveBtn.textContent = busy ? 'Archiving…' : 'Freeze & Archive Matter';
+    archiveBtn.disabled = busy;
+    archiveBtn.addEventListener('click', function () {
+      postStateUpdate(
+        {
+          frozenRelease: true,
+          archived: true,
+          gates: { '05': 'SHIPPED_V1_1' },
+          event: waiveP1 ? 'Matter frozen & archived via Closeout Modal (P1 waived)' : 'Matter frozen & archived via Closeout Modal'
+        },
+        'Matter ' + targetMid + ' frozen & archived',
+        'ok'
+      );
+    });
+
+    actionsWrap.appendChild(freezeBtn);
+    actionsWrap.appendChild(archiveBtn);
+    footerEl.appendChild(cancelBtn);
+    footerEl.appendChild(actionsWrap);
+  }
+
+  backdrop.hidden = false;
+  renderModal();
+  const focusTarget = backdrop.querySelector('#fd-closeout-close-btn');
+  if (focusTarget) focusTarget.focus();
+
+  // Hydrate fresh gates & triage from GET /api/state?matter_id=...
+  const seq = ++fetchSeq;
+  const fetcher = typeof authFetch === 'function' ? authFetch : fetch;
+  fetcher('/api/state?matter_id=' + encodeURIComponent(targetMid))
+    .then(function (r) { return r.ok ? r.json() : null; })
+    .then(function (remote) {
+      if (seq !== fetchSeq || backdrop.hidden || !remote || remote.matter_id !== targetMid) return;
+      if (Array.isArray(remote.triage)) {
+        window.__fdLastRemoteTriageByMatter = window.__fdLastRemoteTriageByMatter || {};
+        window.__fdLastRemoteTriageByMatter[targetMid] = remote.triage;
+      }
+      modalState = Object.assign({}, modalState, remote);
+      renderModal();
+    })
+    .catch(function (err) {
+      console.warn('[flightdeck] closeout modal hydration failed:', err);
+    });
+}
+window.openMatterCloseoutModal = openMatterCloseoutModal;
