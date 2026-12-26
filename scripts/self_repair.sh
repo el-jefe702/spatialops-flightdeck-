@@ -14,12 +14,87 @@ PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DASHBOARD_DIR="${PROJECT_DIR}/stitch_spatialops_flightdeck_dashboard"
 FONT_DIR="${DASHBOARD_DIR}/assets/fonts"
 VENDOR_DIR="${DASHBOARD_DIR}/assets/vendor"
-UA="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+ASSETS_MANIFEST="${PROJECT_DIR}/scripts/assets.sha256"
+RELEASE_ASSETS_DIR="${FLIGHTDECK_RELEASE_ASSETS_DIR:-}"
+HEALTH_TIMEOUT="${FLIGHTDECK_HEALTH_TIMEOUT:-15}"
 
 NEEDS_REBUILD=0
 
 log() {
   printf '[self-repair] %s\n' "$*"
+}
+
+die() {
+  printf '[self-repair] ERROR: %s\n' "$*" >&2
+  exit 1
+}
+
+verify_manifest_subset() {
+  local pattern="$1"
+  local subset_file
+  if [[ ! -f "${ASSETS_MANIFEST}" ]]; then
+    die "Asset checksum manifest missing: ${ASSETS_MANIFEST}"
+  fi
+  subset_file="$(mktemp)"
+  grep -E "${pattern}" "${ASSETS_MANIFEST}" > "${subset_file}" || true
+  if [[ ! -s "${subset_file}" ]]; then
+    rm -f "${subset_file}"
+    die "No manifest entries matched pattern: ${pattern}"
+  fi
+  local rc=0
+  (cd "${PROJECT_DIR}" && sha256sum -c --status "${subset_file}") || rc=$?
+  rm -f "${subset_file}"
+  return "${rc}"
+}
+
+restore_from_release_dir() {
+  local rel_path="$1"
+  if [[ -z "${RELEASE_ASSETS_DIR}" ]]; then
+    return 1
+  fi
+  local candidate="${RELEASE_ASSETS_DIR}/${rel_path}"
+  if [[ ! -f "${candidate}" ]]; then
+    candidate="${RELEASE_ASSETS_DIR}/$(basename "${rel_path}")"
+  fi
+  if [[ ! -f "${candidate}" ]]; then
+    return 1
+  fi
+  mkdir -p "$(dirname "${PROJECT_DIR}/${rel_path}")"
+  cp -f "${candidate}" "${PROJECT_DIR}/${rel_path}"
+  return 0
+}
+
+parse_env_port() {
+  local env_file="$1"
+  local parsed=""
+  local line key val
+  [[ -f "${env_file}" ]] || return 0
+  while IFS= read -r line || [[ -n "${line}" ]]; do
+    line="${line%$'\r'}"
+    # Strip leading whitespace
+    line="${line#"${line%%[![:space:]]*}"}"
+    [[ -z "${line}" || "${line}" == \#* ]] && continue
+    if [[ "${line}" == export[[:space:]]* ]]; then
+      line="${line#export}"
+      line="${line#"${line%%[![:space:]]*}"}"
+    fi
+    [[ "${line}" == *=* ]] || continue
+    key="${line%%=*}"
+    key="${key%"${key##*[![:space:]]}"}"
+    [[ "${key}" == "FLIGHTDECK_PORT" ]] || continue
+    val="${line#*=}"
+    val="${val#"${val%%[![:space:]]*}"}"
+    val="${val%"${val##*[![:space:]]}"}"
+    if [[ ( "${val}" == \"*\" && "${val}" == *\" ) || ( "${val}" == \'*\' && "${val}" == *\' ) ]]; then
+      val="${val:1:${#val}-2}"
+    fi
+    if [[ "${val}" =~ ^[0-9]+$ ]] && (( 10#${val} >= 1 && 10#${val} <= 65535 )); then
+      parsed="${val}"
+    else
+      log "Ignoring invalid FLIGHTDECK_PORT value in ${env_file} (expected integer 1-65535)."
+    fi
+  done < "${env_file}"
+  printf '%s' "${parsed}"
 }
 
 # 1. Verify / repair favicon.svg
@@ -34,78 +109,55 @@ SVG
   NEEDS_REBUILD=1
 fi
 
-# 2. Verify / rebuild precompiled Tailwind CSS stylesheet
+# 2. Verify / restore precompiled Tailwind CSS stylesheet against scripts/assets.sha256
 mkdir -p "${VENDOR_DIR}"
-if [[ ! -s "${VENDOR_DIR}/tailwind.min.css" ]] || [[ $(wc -c < "${VENDOR_DIR}/tailwind.min.css") -lt 5000 ]]; then
-  log "Rebuilding precompiled Tailwind CSS stylesheet..."
-  bash "${PROJECT_DIR}/scripts/build_tailwind.sh"
-  NEEDS_REBUILD=1
+if [[ -f "${VENDOR_DIR}/tailwindcss.js" ]]; then
+  die "Unexpected unverified legacy ${VENDOR_DIR}/tailwindcss.js detected; remove it and use verified tailwind.min.css."
 fi
-
-# 3. Verify / repair local Google Fonts & Material Symbols bundle
-mkdir -p "${FONT_DIR}"
-FONTS_HEALTHY=1
-if [[ ! -s "${FONT_DIR}/fonts.css" ]]; then
-  FONTS_HEALTHY=0
-elif grep -qi '<!DOCTYPE' "${FONT_DIR}/fonts.css"; then
-  log "Detected corrupted HTML payload inside fonts.css!"
-  FONTS_HEALTHY=0
-else
-  for fam in "Space Grotesk" "Inter" "JetBrains Mono" "Material Symbols Outlined"; do
-    if ! grep -q "font-family: '${fam}'" "${FONT_DIR}/fonts.css"; then
-      log "Missing @font-face '${fam}' in fonts.css!"
-      FONTS_HEALTHY=0
-    fi
-  done
-fi
-
-if [[ "${FONTS_HEALTHY}" -eq 0 ]]; then
-  log "Re-bundling clean Google Fonts & Material Symbols locally..."
-  rm -f "${FONT_DIR}"/*.woff2 "${FONT_DIR}/fonts.css"
-  FONT_DIR="${FONT_DIR}" UA="${UA}" python3 - <<'PY'
-import hashlib, os, re, subprocess
-
-font_dir = os.environ["FONT_DIR"]
-ua = os.environ["UA"]
-# Note: '%3B' URL-encodes ';' so intermediate HTTP proxies do not truncate multi-weight queries
-urls = [
-    "https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@700&display=swap",
-    "https://fonts.googleapis.com/css2?family=Inter:wght@400%3B500%3B600&display=swap",
-    "https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400%3B500&display=swap",
-    "https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=swap",
-]
-combined, downloaded = [], {}
-for u in urls:
-    css = subprocess.check_output(["curl", "-fsSL", "-A", ua, u]).decode("utf-8")
-    if "<!DOCTYPE" in css or "@font-face" not in css:
-        raise RuntimeError(f"Invalid CSS returned for {u}")
-    def repl(m):
-        furl = m.group(1)
-        if furl not in downloaded:
-            h = hashlib.md5(furl.encode()).hexdigest()[:10]
-            ext = ".woff2" if ".woff2" in furl else ".ttf"
-            fname = f"font_{h}{ext}"
-            fpath = os.path.join(font_dir, fname)
-            subprocess.check_call(["curl", "-fsSL", "-A", ua, "-o", fpath, furl])
-            with open(fpath, "rb") as bf:
-                if bf.read(4) != b"wOF2":
-                    raise RuntimeError(f"Downloaded {fname} is not a valid WOFF2 binary")
-            downloaded[furl] = f"/assets/fonts/{fname}"
-        return f"url({downloaded[furl]})"
-    combined.append(re.sub(r"url\((https://[^)]+)\)", repl, css))
-
-with open(os.path.join(font_dir, "fonts.css"), "w") as f:
-    f.write("\n".join(combined))
-print(f"[self-repair] Bundled {len(downloaded)} verified WOFF2 binaries.")
-PY
-  if python3 -c "import fontTools, brotli" >/dev/null 2>&1; then
-    log "Subsetting Material Symbols WOFF2 to used icons..."
-    python3 "${PROJECT_DIR}/scripts/subset_material_symbols.py"
+if ! verify_manifest_subset 'assets/vendor/tailwind\.min\.css$'; then
+  if [[ -n "${RELEASE_ASSETS_DIR}" ]]; then
+    log "Restoring tailwind.min.css from verified release artifacts..."
+    restore_from_release_dir "stitch_spatialops_flightdeck_dashboard/assets/vendor/tailwind.min.css" \
+      || die "tailwind.min.css failed SHA-256 verification and was not found in ${RELEASE_ASSETS_DIR}."
+    verify_manifest_subset 'assets/vendor/tailwind\.min\.css$' \
+      || die "Restored tailwind.min.css failed SHA-256 verification against ${ASSETS_MANIFEST}."
+    NEEDS_REBUILD=1
+  elif [[ ! -s "${VENDOR_DIR}/tailwind.min.css" ]]; then
+    log "Rebuilding missing precompiled Tailwind CSS stylesheet..."
+    bash "${PROJECT_DIR}/scripts/build_tailwind.sh"
+    verify_manifest_subset 'assets/vendor/tailwind\.min\.css$' \
+      || die "Rebuilt tailwind.min.css failed SHA-256 verification against ${ASSETS_MANIFEST}."
+    NEEDS_REBUILD=1
   else
-    log "Note: fontTools/brotli not installed; skipping Material Symbols WOFF2 subsetting."
+    die "SHA-256 verification failed for ${VENDOR_DIR}/tailwind.min.css against ${ASSETS_MANIFEST}."
   fi
-  NEEDS_REBUILD=1
 fi
+
+# 3. Verify / restore local Google Fonts & Material Symbols bundle against scripts/assets.sha256
+mkdir -p "${FONT_DIR}"
+if ! verify_manifest_subset 'assets/fonts/'; then
+  if [[ -n "${RELEASE_ASSETS_DIR}" ]]; then
+    log "Restoring bundled font assets from verified release artifacts..."
+    while read -r _hash rel_path; do
+      [[ -n "${rel_path}" ]] || continue
+      restore_from_release_dir "${rel_path}" \
+        || die "Font asset ${rel_path} failed SHA-256 verification and was not found in ${RELEASE_ASSETS_DIR}."
+    done < <(grep -E 'assets/fonts/' "${ASSETS_MANIFEST}")
+    verify_manifest_subset 'assets/fonts/' \
+      || die "Restored font assets failed SHA-256 verification against ${ASSETS_MANIFEST}."
+    NEEDS_REBUILD=1
+  else
+    die "SHA-256 verification failed for bundled font assets in ${FONT_DIR} against ${ASSETS_MANIFEST}."
+  fi
+fi
+if grep -qi '<!DOCTYPE' "${FONT_DIR}/fonts.css"; then
+  die "Detected corrupted HTML payload inside ${FONT_DIR}/fonts.css."
+fi
+for fam in "Space Grotesk" "Inter" "JetBrains Mono" "Material Symbols Outlined"; do
+  if ! grep -q "font-family: '${fam}'" "${FONT_DIR}/fonts.css"; then
+    die "Missing @font-face '${fam}' in ${FONT_DIR}/fonts.css."
+  fi
+done
 
 # 4. Idempotently repair HTML links, local asset tags (with cache-busting query), anchors, and flightdeck-nav.js injection
 REPAIRED_HTML=$(DASHBOARD_DIR="${DASHBOARD_DIR}" python3 - <<'PY'
@@ -177,9 +229,8 @@ fi
 
 # 5. Resolve host port (defaults to 8726 to avoid port 8080 conflict with SearXNG) & self-heal port collisions
 ENV_FILE="${PROJECT_DIR}/.env"
-if [[ -f "${ENV_FILE}" ]]; then
-  # shellcheck disable=SC1090
-  source "${ENV_FILE}"
+if [[ -z "${FLIGHTDECK_PORT:-}" ]]; then
+  FLIGHTDECK_PORT="$(parse_env_port "${ENV_FILE}")"
 fi
 FLIGHTDECK_PORT="${FLIGHTDECK_PORT:-8726}"
 
@@ -223,13 +274,18 @@ else
   log "Container & Cloudflare Tunnel running and healthy on port ${FLIGHTDECK_PORT} (/api/health=ok)."
 fi
 
-# Wait up to 15s for /healthz on FLIGHTDECK_PORT
-for _ in {1..15}; do
-  if curl -fsS "http://127.0.0.1:${FLIGHTDECK_PORT}/healthz" 2>/dev/null | grep -q '"spatialops-flightdeck"'; then
+# Wait up to HEALTH_TIMEOUT seconds for /api/health readiness on FLIGHTDECK_PORT
+API_READY=0
+for _ in $(seq 1 "${HEALTH_TIMEOUT}"); do
+  if curl -fsS "http://127.0.0.1:${FLIGHTDECK_PORT}/api/health" 2>/dev/null | grep -q '"spatialops-flightdeck-api"'; then
+    API_READY=1
     break
   fi
   sleep 1
 done
+if [[ "${API_READY}" -ne 1 ]]; then
+  die "Timed out after ${HEALTH_TIMEOUT}s waiting for http://127.0.0.1:${FLIGHTDECK_PORT}/api/health (expected \"spatialops-flightdeck-api\")."
+fi
 
 # 6. Run Smoke Test Suite
 log "Running smoke test suite against http://127.0.0.1:${FLIGHTDECK_PORT}..."

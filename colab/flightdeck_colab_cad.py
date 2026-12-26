@@ -1,9 +1,59 @@
 # @title SpatialOps FlightDeck — Multi-Model Abliterated CAD Server (Colab Include)
-import datetime, gc, json, os, re, socket, subprocess, tempfile, threading, time, urllib.error, urllib.request
+import datetime, gc, hashlib, json, os, re, socket, subprocess, tempfile, threading, time, urllib.error, urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 DEFAULT_N8N_WEBHOOK_URL = "https://n8n.defiantfungi.com/webhook/flightdeck-colab-url"
+
+PINNED_PIP_PACKAGES = (
+    "fastapi==0.168.5",
+    "uvicorn==0.58.0",
+    "pydantic==2.14.4",
+    "huggingface_hub==2.8.0",
+    "llama-cpp-python==0.3.38",
+)
+CLOUDFLARED_VERSION = "2026.12.2"
+CLOUDFLARED_URL = f"https://github.com/cloudflare/cloudflared/releases/download/{CLOUDFLARED_VERSION}/cloudflared-linux-amd64"
+CLOUDFLARED_SHA256 = "758796d8fdea3c095a6899865e50a7a80b99d12d63a6e0e881ac14dcb1da51c2"
+
+
+def _verify_file_sha256(file_path: Path, expected_sha256: str) -> None:
+    """Verify a downloaded file's SHA-256 digest before granting execute permissions."""
+    digest = hashlib.sha256()
+    with file_path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    actual = digest.hexdigest().lower()
+    expected = expected_sha256.lower()
+    if actual != expected:
+        raise RuntimeError(
+            f"SHA-256 mismatch for {file_path}: expected {expected}, got {actual}"
+        )
+
+
+def _install_cloudflared(
+    target_path: Path = Path("/usr/local/bin/cloudflared"),
+    url: str = CLOUDFLARED_URL,
+    expected_sha256: str = CLOUDFLARED_SHA256,
+) -> None:
+    """Download pinned cloudflared binary, verify its SHA-256 digest, then chmod +x and install."""
+    tmp_path = target_path.with_name(f".{target_path.name}.tmp")
+    try:
+        subprocess.run(["wget", "-q", url, "-O", str(tmp_path)], check=True)
+        subprocess.run(
+            ["sha256sum", "-c", "-"],
+            input=f"{expected_sha256}  {tmp_path}\n",
+            text=True,
+            check=True,
+        )
+        if tmp_path.exists():
+            _verify_file_sha256(tmp_path, expected_sha256)
+        subprocess.run(["chmod", "+x", str(tmp_path)], check=True)
+        if tmp_path.exists():
+            os.replace(tmp_path, target_path)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
 
 
 def _colab_secret(name: str, default: str = "") -> str:
@@ -22,10 +72,9 @@ def _colab_secret(name: str, default: str = "") -> str:
 
 
 if os.getenv("FLIGHTDECK_SKIP_BOOTSTRAP") != "1":
-    subprocess.run(["pip", "install", "-q", "--upgrade", "fastapi", "uvicorn", "pydantic", "huggingface_hub", "llama-cpp-python"], check=True)
+    subprocess.run(["pip", "install", "-q", *PINNED_PIP_PACKAGES], check=True)
     if not Path("/usr/local/bin/cloudflared").exists():
-        subprocess.run(["wget", "-q", "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64", "-O", "/usr/local/bin/cloudflared"], check=True)
-        subprocess.run(["chmod", "+x", "/usr/local/bin/cloudflared"], check=True)
+        _install_cloudflared()
 
 def _resolve_model_dir() -> Path:
     """Resolve model cache directory without failing on non-Colab systems where /content is not writable."""

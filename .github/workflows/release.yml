@@ -1,0 +1,141 @@
+name: Release Container & Provenance
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ghcr.io/el-jefe702/spatialops-flightdeck-
+
+jobs:
+  build-and-push:
+    name: Build, Push & Attest GHCR Image
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    outputs:
+      image-digest: ${{ steps.build.outputs.digest }}
+      image-ref: ${{ env.IMAGE_NAME }}@${{ steps.build.outputs.digest }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Docker metadata
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ env.IMAGE_NAME }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=ref,event=tag
+
+      - name: Build and push container image
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: ./Dockerfile
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+
+      - name: Attest container image build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE_NAME }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+
+      - name: Generate SHA256SUMS and image digest manifest
+        env:
+          IMAGE_DIGEST: ${{ steps.build.outputs.digest }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+          DIGEST_HEX="${IMAGE_DIGEST#sha256:}"
+          printf '%s@%s\n' "${IMAGE_NAME}" "${IMAGE_DIGEST}" > release-assets/image-digest.txt
+          cp scripts/assets.sha256 release-assets/assets.sha256
+          {
+            printf '%s  %s:%s\n' "${DIGEST_HEX}" "${IMAGE_NAME}" "${RELEASE_TAG}"
+            (cd release-assets && sha256sum image-digest.txt assets.sha256)
+          } > release-assets/SHA256SUMS
+          cat release-assets/SHA256SUMS
+
+      - name: Attest release manifest artifacts
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            release-assets/SHA256SUMS
+            release-assets/image-digest.txt
+            release-assets/assets.sha256
+
+      - name: Upload release manifest artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-manifest-${{ github.ref_name }}
+          path: release-assets/
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    runs-on: ubuntu-latest
+    needs: build-and-push
+    permissions:
+      contents: write
+    steps:
+      - name: Download release manifest artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-manifest-${{ github.ref_name }}
+          path: release-assets/
+
+      - name: Publish GitHub Release with SHA256SUMS
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
+        with:
+          generate_release_notes: true
+          body: |
+            ## Container Image
+
+            Deploy this immutable, attested release by digest:
+
+            ```bash
+            FLIGHTDECK_IMAGE=${{ needs.build-and-push.outputs.image-ref }} docker compose up -d
+            ```
+
+            ## Provenance Verification
+
+            Verify the GHCR container image attestation:
+
+            ```bash
+            gh attestation verify oci://${{ needs.build-and-push.outputs.image-ref }} --owner el-jefe702
+            ```
+
+            Verify downloaded release manifest files:
+
+            ```bash
+            gh attestation verify SHA256SUMS --owner el-jefe702
+            ```
+          files: |
+            release-assets/SHA256SUMS
+            release-assets/image-digest.txt
+            release-assets/assets.sha256
