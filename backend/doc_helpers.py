@@ -139,6 +139,59 @@ def matter_dir(matter_id: str) -> str:
     return ensure_within_data_dir(d)
 
 
+_SEMVER_REV_RE = re.compile(r"^v?(\d+)\.(\d+)$", re.IGNORECASE)
+
+
+def resolve_matter_artifact(
+    mdir: str,
+    slug: str,
+    prefix: str,
+    ext: str,
+    rev: Optional[str] = None,
+) -> Optional[str]:
+    """Resolve {slug}_{prefix}_{rev}{ext} in mdir, falling back to the highest existing revision."""
+    norm_ext = ext if ext.startswith(".") else f".{ext}"
+    if rev:
+        try:
+            exact = safe_join(mdir, f"{slug}_{prefix}_{rev}{norm_ext}")
+        except ValueError:
+            exact = ""
+        if exact and os.path.isfile(exact):
+            return exact
+
+    if not os.path.isdir(mdir):
+        return None
+
+    pat = re.compile(
+        rf"^{re.escape(slug)}_{re.escape(prefix)}_([^/\\]+){re.escape(norm_ext)}$",
+        re.IGNORECASE,
+    )
+    best_key: Optional[tuple[int, int, int, float]] = None
+    best_path: Optional[str] = None
+    with os.scandir(mdir) as entries:
+        for entry in entries:
+            m = pat.match(entry.name)
+            if not m:
+                continue
+            try:
+                cand = safe_join(mdir, entry.name)
+                if not os.path.isfile(cand):
+                    continue
+                mtime = os.path.getmtime(cand)
+            except (ValueError, OSError):
+                continue
+            rev_token = m.group(1)
+            m_ver = _SEMVER_REV_RE.match(rev_token)
+            if m_ver:
+                key = (1, int(m_ver.group(1)), int(m_ver.group(2)), mtime)
+            else:
+                key = (0, 0, 0, mtime)
+            if best_key is None or key > best_key:
+                best_key = key
+                best_path = cand
+    return best_path
+
+
 def list_matter_files(matter_id: str) -> List[Dict[str, Any]]:
     mid = validate_matter_id(matter_id)
     results: List[Dict[str, Any]] = []

@@ -540,7 +540,10 @@ function mountStage02DeliverableWorkbench() {
             showToast('Revision failed', 'hold');
             return;
           }
-          saveLocalOnly({ revision: res.revision });
+          const localPatch = { revision: res.revision };
+          if (res.state && res.state.quote_usd != null) localPatch.quote_usd = res.state.quote_usd;
+          if (res.state && res.state.full_value_usd != null) localPatch.full_value_usd = res.state.full_value_usd;
+          saveLocalOnly(localPatch);
           renderFileList(res.files || []);
           const svgName = (res.generated || []).find(function (n) { return n.endsWith('.svg'); });
           const target = (res.files || []).find(function (f) { return f.name === svgName; });

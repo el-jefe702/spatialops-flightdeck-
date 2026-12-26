@@ -449,6 +449,9 @@ function hydrateDynamicMatterDOM(state) {
       if (/^\d+\s+QUEUED$/.test(txt) && state.webhookQueueCount != null) {
         sp.textContent = state.webhookQueueCount + ' QUEUED';
       }
+      if (/^v\d+\.\d+$/i.test(txt) && state.revision) {
+        sp.textContent = state.revision;
+      }
       if (txt === 'server726 / n8n' && !sp.parentElement.querySelector('.fd-live-dot')) {
         const dot = document.createElement('span');
         dot.className = 'fd-live-dot bg-success mr-1';
@@ -569,6 +572,7 @@ function refreshStage03PricingUI(state) {
   const s = state || loadState();
   const p = resolveMatterPricing(s);
   const mid = s.matter_id || 'MAT-20261216-001';
+  const rev = s.revision || 'v1.1';
   const nick = s.nickname || '';
   const ent = s.entity || 'SpatialOps';
 
@@ -634,15 +638,25 @@ function refreshStage03PricingUI(state) {
       : 'tier-btn p-md rounded bg-surface border border-outline-variant text-left flex flex-col gap-xs hover:border-outline transition-colors duration-state-change ease-state-change cursor-pointer';
   });
 
-  const totalEl = document.getElementById('active-quote-total');
-  if (totalEl) totalEl.textContent = fmtUsd(p.due, 2);
+  const isLegacyUntouched = Boolean(s.entity && s.entity !== 'SpatialOps' && Number(s.full_value_usd) === 4800 && !s.quote_breakdown);
+  const dueVal = (s.quote_usd != null && Number.isFinite(Number(s.quote_usd)) && !isLegacyUntouched)
+    ? Number(s.quote_usd)
+    : p.due;
 
-  const credit = Math.max(0, Math.round((p.full - p.due) * 100) / 100);
+  const totalEl = document.getElementById('active-quote-total');
+  if (totalEl) totalEl.textContent = fmtUsd(dueVal, 2);
+
+  const credit = Math.max(0, Math.round((p.full - dueVal) * 100) / 100);
   const creditReadout = document.getElementById('fd-courtesy-credit-readout');
   if (creditReadout) {
     creditReadout.textContent = credit > 0
       ? ('Full Custom Value: ' + fmtUsd(p.full, 2) + '  |  Courtesy / Tier Credit: -' + fmtUsd(credit, 2))
       : ('Full Custom Value: ' + fmtUsd(p.full, 2) + ' (No discount applied)');
+  }
+
+  const draftRevEl = document.getElementById('stage03-draft-rev-label');
+  if (draftRevEl) {
+    draftRevEl.textContent = 'DRAFT SAVED · ' + rev;
   }
 
   const draftEl = document.getElementById('gmail-draft-preview');
@@ -652,12 +666,12 @@ function refreshStage03PricingUI(state) {
       ? ('Courtesy / Tier Credit (' + p.tierLabel + '): -' + fmtUsd(credit, 2) + '\n')
       : ('Tier: ' + p.tierLabel + '\n');
     draftEl.textContent =
-      'Subject: [' + ent + '] Invoice INV-' + mid + '_v1.1 — ' + proj + '\n' +
+      'Subject: [' + ent + '] Invoice INV-' + mid + '_' + rev + ' — ' + proj + '\n' +
       'Format: PLAIN_TEXT | Auto-Send: DISABLED\n\n' +
-      'Attached: INV-' + mid + '_v1.1.pdf\n' +
+      'Attached: INV-' + mid + '_' + rev + '.pdf\n' +
       'Full Custom Value: ' + fmtUsd(p.full, 2) + '\n' +
       creditLine +
-      'Net Amount Due: ' + fmtUsd(p.due, 2);
+      'Net Amount Due: ' + fmtUsd(dueVal, 2);
   }
 }
 

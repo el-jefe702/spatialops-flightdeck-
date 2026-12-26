@@ -222,7 +222,7 @@ Tier: Partner (-25%) | Amount Due: $3,600.00</pre>
           </div>
 
           <footer class="pt-lg border-t border-outline-variant flex items-center justify-between gap-md">
-            <span class="font-mono text-mono-sm text-on-surface-variant">DRAFT SAVED · v1.1</span>
+            <span id="stage03-draft-rev-label" class="font-mono text-mono-sm text-on-surface-variant">DRAFT SAVED · v1.1</span>
             <button type="button" data-component-id="button-primary" data-component-type="button" data-component-variant="primary" class="inline-flex items-center justify-center gap-sm px-lg py-sm rounded bg-primary text-on-primary border border-primary font-label text-label-lg hover:bg-on-primary-container transition-colors duration-state-change ease-state-change">
               <span data-design-text-token="label-lg">Stage Draft &amp; Advance to 04</span>
             </button>
@@ -238,13 +238,20 @@ Tier: Partner (-25%) | Amount Due: $3,600.00</pre>
     let currentTierAmount = '$3,600.00';
 
     function updateDraftPreview(label, amount) {
+      const s = typeof loadState === 'function' ? loadState() : {};
+      const mid = s.matter_id || 'MAT-20261216-001';
+      const rev = s.revision || 'v1.1';
+      const ent = s.entity || 'SpatialOps';
+      const proj = s.nickname ? `${s.nickname} (${mid})` : mid;
       document.getElementById('active-quote-total').textContent = amount;
       document.getElementById('gmail-draft-preview').textContent =
-`Subject: [SpatialOps] Invoice INV-20261216-001 — MAT-20261216-001 (v1.1)
+`Subject: [${ent}] Invoice INV-${mid}_${rev} — ${proj}
 Format: PLAIN_TEXT | Auto-Send: DISABLED
 
-Attached: MAT-20261216-001_Invoice_v1.1.pdf
+Attached: INV-${mid}_${rev}.pdf
 Tier: ${label} | Amount Due: ${amount}`;
+      const draftRevEl = document.getElementById('stage03-draft-rev-label');
+      if (draftRevEl) draftRevEl.textContent = `DRAFT SAVED · ${rev}`;
     }
 
     document.querySelectorAll('.tier-btn').forEach(btn => {
