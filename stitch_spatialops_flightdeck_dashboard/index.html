@@ -103,6 +103,7 @@
   </style>
 </head>
 <body class="min-h-screen schematic-grid text-[#F8FAFC] flex flex-col justify-between p-5 sm:p-8 selection:bg-[#00F2FF] selection:text-[#002022]">
+  <a href="#main-content" class="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[100] focus:px-4 focus:py-2 focus:rounded focus:bg-[#00F2FF] focus:text-[#002022] focus:border-2 focus:border-[#0B0A10] focus:font-mono focus:text-xs focus:font-bold focus:tracking-wide focus:shadow-[0_0_20px_rgba(0,242,255,0.55)]">Skip to main content</a>
   <div class="fd-scanline-bar" aria-hidden="true"></div>
 
   <!-- Top Telemetry Strip -->
@@ -122,9 +123,10 @@
   </header>
 
   <!-- Center Hero & Dual Command Deck -->
-  <main class="w-full max-w-5xl mx-auto my-auto py-6 flex flex-col items-center gap-8">
+  <main id="main-content" tabindex="-1" class="w-full max-w-5xl mx-auto my-auto py-6 flex flex-col items-center gap-8">
     <!-- Animated HUD Compass + Trimmed Wordmark Lockup -->
     <section aria-label="SpatialOps Flightdeck Identity" class="flex flex-col items-center text-center gap-4">
+      <h1 class="sr-only">SpatialOps FlightDeck Command</h1>
       <div class="relative w-40 h-40 flex items-center justify-center">
         <!-- Counter-rotating SVG HUD Reticle Rings -->
         <svg class="fd-reticle-outer absolute inset-0 w-full h-full" viewBox="0 0 160 160" aria-hidden="true">
@@ -391,9 +393,14 @@
             row.type = 'button';
             row.dataset.mid = m.matter_id;
             const label = m.nickname ? (m.nickname + ' (' + m.matter_id + ')') : m.matter_id;
-            row.innerHTML =
-              '<span class="truncate">' + label + '</span>' +
-              '<span class="shrink-0 text-[10px] px-1.5 py-0.5 rounded bg-[#0F172A] border border-[#334155]">' + (m.selectedStage || '00').toUpperCase() + '</span>';
+            const labelSpan = document.createElement('span');
+            labelSpan.className = 'truncate';
+            labelSpan.textContent = label;
+            const stageSpan = document.createElement('span');
+            stageSpan.className = 'shrink-0 text-[10px] px-1.5 py-0.5 rounded bg-[#0F172A] border border-[#334155]';
+            stageSpan.textContent = String(m.selectedStage || '00').toUpperCase();
+            row.appendChild(labelSpan);
+            row.appendChild(stageSpan);
             row.addEventListener('click', function () {
               selectMatterForResume(m);
             });

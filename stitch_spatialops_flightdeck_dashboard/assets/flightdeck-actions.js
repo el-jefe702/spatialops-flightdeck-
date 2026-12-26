@@ -455,7 +455,23 @@ function wireMatterSwitcher() {
   const dropdown = document.createElement('div');
   dropdown.id = 'fd-matter-dropdown';
   dropdown.hidden = true;
-  dropdown.className = 'absolute left-0 top-full mt-xs w-80 max-h-96 overflow-y-auto rounded-md bg-surface-container border-2 border-primary shadow-xl z-50 p-sm flex flex-col gap-xs';
+  dropdown.className = 'absolute left-0 top-full mt-xs w-[min(20rem,calc(100vw-2rem))] max-h-96 overflow-y-auto rounded-md bg-surface-container border-2 border-primary shadow-xl z-50 p-sm flex flex-col gap-xs';
+
+  function clampDropdownToViewport() {
+    if (dropdown.hidden) return;
+    dropdown.style.left = '';
+    dropdown.style.right = '';
+    const margin = 16;
+    const wrapRect = wrap.getBoundingClientRect();
+    const dropRect = dropdown.getBoundingClientRect();
+    const maxRight = window.innerWidth - margin;
+    if (dropRect.right > maxRight) {
+      const clampedLeft = Math.max(margin - wrapRect.left, maxRight - dropRect.width - wrapRect.left);
+      dropdown.style.left = clampedLeft + 'px';
+    } else if (dropRect.left < margin) {
+      dropdown.style.left = (margin - wrapRect.left) + 'px';
+    }
+  }
 
   wrap.appendChild(listBtn);
   wrap.appendChild(newBtn);
@@ -522,6 +538,7 @@ function wireMatterSwitcher() {
     const willOpen = dropdown.hidden;
     dropdown.hidden = !willOpen;
     if (!willOpen) return;
+    clampDropdownToViewport();
 
     dropdown.innerHTML = '<div class="p-sm font-mono text-mono-sm text-on-surface-variant">Loading matters...</div>';
     fetch('/api/matters')
@@ -577,6 +594,8 @@ function wireMatterSwitcher() {
   document.addEventListener('click', function (e) {
     if (!wrap.contains(e.target)) dropdown.hidden = true;
   });
+
+  window.addEventListener('resize', clampDropdownToViewport);
 
   // + New Matter Modal (with Ollama Auto-Nickname & Stage 00 routing)
   newBtn.addEventListener('click', function () {
