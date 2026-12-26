@@ -233,7 +233,8 @@ def test_stage02_dirty_guard_request_ordering_and_in_place_list_update() -> None
     assert "isEditorDirty" in body
     assert "openFileSeq" in body
     assert "activeSvgName" in body
-    assert "window.confirm(" in body
+    assert "openConfirmModal(" in body
+    assert "window.confirm(" not in body
     assert "reqId !== openFileSeq" in body
     assert "sameFileNames" in body
     assert "row.classList.toggle('border-primary', isActive)" in body
@@ -544,6 +545,8 @@ global.fetch = (url, opts) => {{
 }};
 
 {core_js}
+openConfirmModal = () => Promise.resolve(true);
+openPromptModal = () => Promise.resolve('Hard failure reason');
 {stage02_js}
 
 function tick() {{ return new Promise((r) => setTimeout(r, 15)); }}
