@@ -219,7 +219,7 @@ def test_stage04_commit_runs_drive_qdrant_and_two_tier_concurrently(
         ran.append("drive")
         return {"mode": "gdrive_api", "file_id": "f1"}
 
-    def fake_qdrant(manifest: Dict[str, Any]) -> Dict[str, Any]:
+    def fake_qdrant(manifest: Dict[str, Any], state: Dict[str, Any] | None = None) -> Dict[str, Any]:
         barrier.wait()
         ran.append("qdrant")
         return {"status": "INDEXED", "point_id": 1}
