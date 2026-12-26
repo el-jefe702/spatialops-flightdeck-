@@ -102,8 +102,14 @@ def test_launchpad_matter_switcher_and_stage00_badge_use_text_content() -> None:
     assert "nickBadge.textContent" in stage00_body
 
 
-def test_nginx_csp_headers_enforced_on_html_locations() -> None:
+def _expanded_nginx_conf() -> str:
     nginx = (REPO_ROOT / "nginx.conf").read_text(encoding="utf-8")
+    sec_snippet = (REPO_ROOT / "nginx-security-headers.conf").read_text(encoding="utf-8")
+    return nginx.replace("include /etc/nginx/snippets/security-headers.conf;", sec_snippet)
+
+
+def test_nginx_csp_headers_enforced_on_html_locations() -> None:
+    nginx = _expanded_nginx_conf()
     html_csp_lines = re.findall(
         r'add_header\s+Content-Security-Policy\s+"([^"]+)"\s+always;', nginx
     )
@@ -118,7 +124,7 @@ def test_nginx_csp_headers_enforced_on_html_locations() -> None:
 
 
 def _extract_html_csp_from_nginx() -> str:
-    nginx = (REPO_ROOT / "nginx.conf").read_text(encoding="utf-8")
+    nginx = _expanded_nginx_conf()
     matches = re.findall(r'add_header\s+Content-Security-Policy\s+"([^"]+)"\s+always;', nginx)
     for policy in matches:
         if "base-uri 'self'" in policy:

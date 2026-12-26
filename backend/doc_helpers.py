@@ -105,7 +105,7 @@ def matches_matter_root_file(filename: str, matter_id: str) -> bool:
     mid = validate_matter_id(matter_id)
     raw = str(filename or "")
     base = os.path.basename(raw)
-    if not base or base != raw or is_blocked_db_file(base):
+    if not base or base != raw or base.lower() == "pipeline_state.json" or is_blocked_db_file(base):
         return False
     return base.startswith((f"{mid}_", f"INV-{mid}_", f"{mid}."))
 
@@ -175,12 +175,11 @@ def list_matter_files(matter_id: str) -> List[Dict[str, Any]]:
         results.extend(ws_results)
 
     if os.path.isdir(db.DATA_DIR):
-        root_prefixes = (f"{mid}_", f"INV-{mid}_", f"{mid}.")
         root_results: List[Dict[str, Any]] = []
         with os.scandir(db.DATA_DIR) as entries:
             for entry in entries:
                 fname = entry.name
-                if not fname.startswith(root_prefixes) or fname in seen or is_blocked_db_file(fname):
+                if fname in seen or not matches_matter_root_file(fname, mid):
                     continue
                 try:
                     ensure_within_data_dir(entry.path)
