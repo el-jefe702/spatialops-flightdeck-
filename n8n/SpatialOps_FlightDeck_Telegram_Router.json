@@ -1,0 +1,954 @@
+{
+  "id": "DZxpSzSI3BSRl6LW",
+  "name": "SpatialOps: FlightDeck Telegram Router",
+  "active": true,
+  "settings": {
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": "51wm6aCPgbnUSRSC",
+    "executionOrder": "v1",
+    "executionTimeout": 600
+  },
+  "nodes": [
+    {
+      "id": "1eb38c2a-acf3-4590-a224-ddd1a663f7ca",
+      "name": "Telegram Trigger",
+      "type": "n8n-nodes-base.telegramTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        96
+      ],
+      "parameters": {
+        "updates": [
+          "message"
+        ],
+        "additionalFields": {}
+      }
+    },
+    {
+      "id": "b1e09d03-2303-44fc-acb0-c1cd353bdf3d",
+      "name": "Parse Command",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        224,
+        96
+      ],
+      "parameters": {
+        "jsCode": "const msg = $input.first().json.message || {};\nconst chatId = msg.chat?.id;\nconst rawText = (msg.text || '').trim();\nconst parts = rawText.split(/\\s+/);\nconst rawCmd = (parts[0] || '').toLowerCase();\nconst command = rawCmd.split('@')[0];\nconst args = rawText.slice(parts[0].length).trim();\nconst argParts = args ? args.split(/\\s+/) : [];\nconst matterId = argParts[0] || '';\n\nconst forcedCatalogOrWo = command === '/catalog' || command === '/wo';\n\nreturn [{\n  json: {\n    chatId,\n    command,\n    args,\n    matterId,\n    matter_id: matterId,\n    rawText,\n    userId: msg.from?.id,\n    username: msg.from?.username || '',\n    ...(command === '/wo' ? { avenue: 'FieldIT' } : {}),\n    ...(forcedCatalogOrWo ? {\n      isolation: 'CLIENT_ISOLATED',\n      isolated: true,\n      qdrant_768d_indexing: false,\n      allow_qdrant_768d: false\n    } : {})\n  }\n}];"
+      }
+    },
+    {
+      "id": "60742a21-2e86-40db-bd0f-a31404ddcb02",
+      "name": "Command Router",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        448,
+        -48
+      ],
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "outputKey": "intake",
+              "conditions": {
+                "options": {
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "caseSensitive": false
+                },
+                "conditions": [
+                  {
+                    "rightValue": "/intake",
+                    "leftValue": "={{ $json.command }}",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true
+            },
+            {
+              "renameOutput": true,
+              "conditions": {
+                "options": {
+                  "typeValidation": "strict",
+                  "leftValue": "",
+                  "caseSensitive": false
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.command }}",
+                    "rightValue": "/wo",
+                    "operator": {
+                      "operation": "equals",
+                      "type": "string"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "outputKey": "wo"
+            },
+            {
+              "renameOutput": true,
+              "conditions": {
+                "combinator": "and",
+                "options": {
+                  "typeValidation": "strict",
+                  "leftValue": "",
+                  "caseSensitive": false
+                },
+                "conditions": [
+                  {
+                    "rightValue": "/status",
+                    "leftValue": "={{ $json.command }}",
+                    "operator": {
+                      "operation": "equals",
+                      "type": "string"
+                    }
+                  }
+                ]
+              },
+              "outputKey": "status"
+            },
+            {
+              "outputKey": "lock",
+              "renameOutput": true,
+              "conditions": {
+                "combinator": "and",
+                "options": {
+                  "typeValidation": "strict",
+                  "caseSensitive": false,
+                  "leftValue": ""
+                },
+                "conditions": [
+                  {
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "rightValue": "/lock",
+                    "leftValue": "={{ $json.command }}"
+                  }
+                ]
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "typeValidation": "strict",
+                  "caseSensitive": false,
+                  "leftValue": ""
+                },
+                "conditions": [
+                  {
+                    "operator": {
+                      "operation": "equals",
+                      "type": "string"
+                    },
+                    "leftValue": "={{ $json.command }}",
+                    "rightValue": "/quote"
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "quote"
+            },
+            {
+              "renameOutput": true,
+              "conditions": {
+                "conditions": [
+                  {
+                    "rightValue": "/docs",
+                    "leftValue": "={{ $json.command }}",
+                    "operator": {
+                      "operation": "equals",
+                      "type": "string"
+                    }
+                  }
+                ],
+                "combinator": "and",
+                "options": {
+                  "typeValidation": "strict",
+                  "caseSensitive": false,
+                  "leftValue": ""
+                }
+              },
+              "outputKey": "docs"
+            },
+            {
+              "outputKey": "reinject",
+              "renameOutput": true,
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "typeValidation": "strict",
+                  "leftValue": ""
+                },
+                "combinator": "and",
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.command }}",
+                    "operator": {
+                      "operation": "equals",
+                      "type": "string"
+                    },
+                    "rightValue": "/reinject"
+                  }
+                ]
+              }
+            },
+            {
+              "conditions": {
+                "combinator": "and",
+                "options": {
+                  "leftValue": "",
+                  "caseSensitive": false,
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "rightValue": "/catalog",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "leftValue": "={{ $json.command }}"
+                  }
+                ]
+              },
+              "outputKey": "catalog",
+              "renameOutput": true
+            },
+            {
+              "conditions": {
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.command }}",
+                    "operator": {
+                      "operation": "equals",
+                      "type": "string"
+                    },
+                    "rightValue": "/audit"
+                  }
+                ],
+                "options": {
+                  "typeValidation": "strict",
+                  "caseSensitive": false,
+                  "leftValue": ""
+                },
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "audit"
+            },
+            {
+              "renameOutput": true,
+              "conditions": {
+                "conditions": [
+                  {
+                    "operator": {
+                      "operation": "equals",
+                      "type": "string"
+                    },
+                    "leftValue": "={{ $json.command }}",
+                    "rightValue": "/help"
+                  }
+                ],
+                "options": {
+                  "leftValue": "",
+                  "caseSensitive": false,
+                  "typeValidation": "strict"
+                },
+                "combinator": "and"
+              },
+              "outputKey": "help"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra"
+        },
+        "mode": "rules"
+      }
+    },
+    {
+      "id": "14751c22-b319-4d43-a80c-142ab36fd0e1",
+      "name": "HTTP /intake",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        672,
+        -864
+      ],
+      "parameters": {
+        "url": "http://n8n:5678/webhook/wf-00-intake",
+        "specifyBody": "json",
+        "sendBody": true,
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "jsonBody": "={{ JSON.stringify({ source: 'telegram', chatId: $json.chatId, args: $json.args, rawText: $json.rawText, userId: $json.userId, username: $json.username, isolation: $json.isolation, isolated: $json.isolated, qdrant_768d_indexing: $json.qdrant_768d_indexing, allow_qdrant_768d: $json.allow_qdrant_768d }) }}",
+        "options": {
+          "timeout": 60000
+        },
+        "method": "POST"
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "4bc9bf3a-8d05-4062-a8b9-d1217905eb74",
+      "name": "Reply /intake",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        896,
+        -864
+      ],
+      "parameters": {
+        "text": "={{ $json.error ? '❌ */intake failed:* ' + ($json.error.message || JSON.stringify($json.error)) : '✅ */intake dispatched:*\\n```json\\n' + JSON.stringify($json, null, 2).slice(0, 1500) + '\\n```' }}",
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "={{ $('Parse Command').item.json.chatId }}",
+        "additionalFields": {
+          "parse_mode": "Markdown"
+        }
+      }
+    },
+    {
+      "id": "c20bbed5-8a9c-429e-856f-7ef58f6910b3",
+      "name": "HTTP /wo",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        672,
+        -672
+      ],
+      "parameters": {
+        "url": "http://n8n:5678/webhook/wf-00b-fieldit-wo",
+        "sendBody": true,
+        "options": {
+          "timeout": 60000
+        },
+        "method": "POST",
+        "genericAuthType": "httpHeaderAuth",
+        "jsonBody": "={{ JSON.stringify({ source: 'telegram', chatId: $json.chatId, args: $json.args, rawText: $json.rawText, userId: $json.userId, username: $json.username, avenue: 'FieldIT', isolation: 'CLIENT-ISOLATED', isolated: true, qdrant_768d_indexing: false, allow_qdrant_768d: false }) }}",
+        "specifyBody": "json",
+        "authentication": "genericCredentialType"
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "234b1586-5a4b-4874-b438-1339f1f98729",
+      "name": "Reply /wo",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        896,
+        -672
+      ],
+      "parameters": {
+        "chatId": "={{ $('Parse Command').item.json.chatId }}",
+        "additionalFields": {
+          "parse_mode": "Markdown"
+        },
+        "operation": "sendMessage",
+        "text": "={{ $json.error ? '❌ */wo failed:* ' + ($json.error.message || JSON.stringify($json.error)) : '✅ */wo dispatched:*\\n```json\\n' + JSON.stringify($json, null, 2).slice(0, 1500) + '\\n```' }}",
+        "resource": "message"
+      }
+    },
+    {
+      "id": "edfaf724-f7a7-407a-9cc0-6153ea35a7c1",
+      "name": "Check Ollama (Sablier)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        672,
+        -480
+      ],
+      "parameters": {
+        "options": {
+          "timeout": 180000
+        },
+        "url": "http://caddy:11434/api/tags"
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "3185c550-ddca-4542-88d3-9bbdf5143f7f",
+      "name": "Reply /status",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        896,
+        -480
+      ],
+      "parameters": {
+        "operation": "sendMessage",
+        "resource": "message",
+        "text": "={{ $json.error ? '❌ *FlightDeck Status: OFFLINE*\\n' + ($json.error.message || 'Unreachable') : '*FlightDeck Status: ONLINE*\\nOllama models loaded via Caddy/Sablier:\\n' + (($json.models || []).map(m => '• `' + m.name + '`').join('\\n') || 'None returned') }}",
+        "chatId": "={{ $('Parse Command').item.json.chatId }}",
+        "additionalFields": {
+          "parse_mode": "Markdown"
+        }
+      }
+    },
+    {
+      "id": "09ef50d6-32cc-486e-bc4c-ba61a394138c",
+      "name": "HTTP /lock",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        672,
+        -288
+      ],
+      "parameters": {
+        "url": "http://n8n:5678/webhook/wf-01-lock-gate",
+        "sendBody": true,
+        "authentication": "genericCredentialType",
+        "method": "POST",
+        "jsonBody": "={{ JSON.stringify({ source: 'telegram', chatId: $json.chatId, matter_id: $json.matter_id || $json.matterId, args: $json.args, userId: $json.userId, isolation: $json.isolation, isolated: $json.isolated, qdrant_768d_indexing: $json.qdrant_768d_indexing, allow_qdrant_768d: $json.allow_qdrant_768d }) }}",
+        "options": {
+          "timeout": 60000
+        },
+        "specifyBody": "json",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "118e113a-18b6-4b46-a3bf-c6aab1eec203",
+      "name": "Reply /lock",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        896,
+        -288
+      ],
+      "parameters": {
+        "additionalFields": {
+          "parse_mode": "Markdown"
+        },
+        "resource": "message",
+        "chatId": "={{ $('Parse Command').item.json.chatId }}",
+        "text": "={{ $json.error ? '❌ */lock failed:* ' + ($json.error.message || JSON.stringify($json.error)) : '✅ */lock complete:*\\n```json\\n' + JSON.stringify($json, null, 2).slice(0, 1500) + '\\n```' }}",
+        "operation": "sendMessage"
+      }
+    },
+    {
+      "id": "9a4717cf-8eda-4529-9bad-3cccaeb66c22",
+      "name": "HTTP /quote",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        672,
+        -96
+      ],
+      "parameters": {
+        "url": "http://n8n:5678/webhook/wf-03-quote",
+        "specifyBody": "json",
+        "method": "POST",
+        "genericAuthType": "httpHeaderAuth",
+        "jsonBody": "={{ JSON.stringify({ source: 'telegram', chatId: $json.chatId, matter_id: $json.matter_id || $json.matterId, args: $json.args, userId: $json.userId, isolation: $json.isolation, isolated: $json.isolated, qdrant_768d_indexing: $json.qdrant_768d_indexing, allow_qdrant_768d: $json.allow_qdrant_768d }) }}",
+        "authentication": "genericCredentialType",
+        "options": {
+          "timeout": 60000
+        },
+        "sendBody": true
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "136d5503-2c9e-4a27-8165-dca4ecb62385",
+      "name": "Reply /quote",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        896,
+        -96
+      ],
+      "parameters": {
+        "resource": "message",
+        "chatId": "={{ $('Parse Command').item.json.chatId }}",
+        "operation": "sendMessage",
+        "text": "={{ $json.error ? '❌ */quote failed:* ' + ($json.error.message || JSON.stringify($json.error)) : '✅ */quote complete:*\\n```json\\n' + JSON.stringify($json, null, 2).slice(0, 1500) + '\\n```' }}",
+        "additionalFields": {
+          "parse_mode": "Markdown"
+        }
+      }
+    },
+    {
+      "id": "e609132f-0b57-4b1e-a46b-3567f48e63c4",
+      "name": "HTTP /docs",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        672,
+        96
+      ],
+      "parameters": {
+        "specifyBody": "json",
+        "authentication": "genericCredentialType",
+        "jsonBody": "={{ JSON.stringify({ source: 'telegram', chatId: $json.chatId, matterId: $json.matterId, args: $json.args, userId: $json.userId, isolation: $json.isolation, isolated: $json.isolated, qdrant_768d_indexing: $json.qdrant_768d_indexing, allow_qdrant_768d: $json.allow_qdrant_768d }) }}",
+        "url": "http://n8n:5678/webhook/wf-02c-docs",
+        "method": "POST",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "options": {
+          "timeout": 120000
+        }
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "6bafe692-360b-41da-98a5-297c5a05a205",
+      "name": "Reply /docs",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        896,
+        96
+      ],
+      "parameters": {
+        "chatId": "={{ $('Parse Command').item.json.chatId }}",
+        "additionalFields": {
+          "parse_mode": "Markdown"
+        },
+        "text": "={{ $json.error ? '❌ */docs failed:* ' + ($json.error.message || JSON.stringify($json.error)) : '✅ */docs built:*\\n```json\\n' + JSON.stringify($json, null, 2).slice(0, 1500) + '\\n```' }}",
+        "resource": "message",
+        "operation": "sendMessage"
+      }
+    },
+    {
+      "id": "872bd479-df4b-47aa-b6df-7dcc9b51ed08",
+      "name": "HTTP /reinject",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        672,
+        288
+      ],
+      "parameters": {
+        "genericAuthType": "httpHeaderAuth",
+        "jsonBody": "={{ JSON.stringify({ source: 'telegram', chatId: $json.chatId, matterId: $json.matterId, args: $json.args, userId: $json.userId }) }}",
+        "url": "=http://flightdeck:8000/api/matters/{{ encodeURIComponent($json.matterId) }}/reinject",
+        "specifyBody": "json",
+        "sendBody": true,
+        "method": "POST",
+        "authentication": "genericCredentialType",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "19a35308-63de-4370-97af-b52004617a6b",
+      "name": "Reply /reinject",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        896,
+        288
+      ],
+      "parameters": {
+        "operation": "sendMessage",
+        "chatId": "={{ $('Parse Command').item.json.chatId }}",
+        "resource": "message",
+        "additionalFields": {
+          "parse_mode": "Markdown"
+        },
+        "text": "={{ $json.error ? '❌ */reinject failed:* ' + ($json.error.message || JSON.stringify($json.error)) : '✅ */reinject synced:*\\n```json\\n' + JSON.stringify($json, null, 2).slice(0, 1500) + '\\n```' }}"
+      }
+    },
+    {
+      "id": "44966d4c-0df1-4af6-b7aa-68a5811765e7",
+      "name": "HTTP /catalog",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        672,
+        480
+      ],
+      "parameters": {
+        "url": "http://n8n:5678/webhook/wf-04-catalog",
+        "method": "POST",
+        "authentication": "genericCredentialType",
+        "sendBody": true,
+        "options": {
+          "timeout": 120000
+        },
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ source: 'telegram', chatId: $json.chatId, args: $json.args, userId: $json.userId, isolation: 'CLIENT-ISOLATED', isolated: true, qdrant_768d_indexing: false, allow_qdrant_768d: false }) }}",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "ab95df20-c63c-4702-956b-b1ba7263e258",
+      "name": "Reply /catalog",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        896,
+        480
+      ],
+      "parameters": {
+        "text": "={{ $json.error ? '❌ */catalog failed:* ' + ($json.error.message || JSON.stringify($json.error)) : '✅ */catalog complete:*\\n```json\\n' + JSON.stringify($json, null, 2).slice(0, 1500) + '\\n```' }}",
+        "additionalFields": {
+          "parse_mode": "Markdown"
+        },
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "={{ $('Parse Command').item.json.chatId }}"
+      }
+    },
+    {
+      "id": "07b6228c-6d2c-44d6-9567-6c41e891176e",
+      "name": "HTTP /audit",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        672,
+        672
+      ],
+      "parameters": {
+        "options": {
+          "timeout": 120000
+        },
+        "authentication": "genericCredentialType",
+        "specifyBody": "json",
+        "sendBody": true,
+        "jsonBody": "={{ JSON.stringify({ source: 'telegram', chatId: $json.chatId, args: $json.args, userId: $json.userId, isolation: $json.isolation, isolated: $json.isolated, qdrant_768d_indexing: $json.qdrant_768d_indexing, allow_qdrant_768d: $json.allow_qdrant_768d }) }}",
+        "genericAuthType": "httpHeaderAuth",
+        "method": "POST",
+        "url": "http://n8n:5678/webhook/wf-05-audit"
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "b35bb829-8f60-4270-ad0d-f4e5cc5bbf50",
+      "name": "Reply /audit",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        896,
+        672
+      ],
+      "parameters": {
+        "text": "={{ $json.error ? '❌ */audit failed:* ' + ($json.error.message || JSON.stringify($json.error)) : '✅ */audit complete:*\\n```json\\n' + JSON.stringify($json, null, 2).slice(0, 1500) + '\\n```' }}",
+        "chatId": "={{ $('Parse Command').item.json.chatId }}",
+        "operation": "sendMessage",
+        "resource": "message",
+        "additionalFields": {
+          "parse_mode": "Markdown"
+        }
+      }
+    },
+    {
+      "id": "20bb41ef-4960-4c07-bb1a-8d5b0706ffa9",
+      "name": "Reply /help",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        672,
+        864
+      ],
+      "parameters": {
+        "text": "*SpatialOps: FlightDeck Commands*\n• `/intake <notes>` — 00 intake router\n• `/wo <details>` — 00b FieldIT work order\n• `/status` — Wake & check Ollama via Sablier\n• `/lock <matter>` — 01 lock-gate approval\n• `/quote <matter>` — 03 quote / invoice\n• `/docs <matter>` — 02c Typst PDF build\n• `/reinject <matter>` — 09 FlightDeck re-inject\n• `/catalog` — 04 Drive & Qdrant catalog\n• `/audit` — 05 RSI audit\n• `/help` — Show this list",
+        "resource": "message",
+        "chatId": "={{ $json.chatId }}",
+        "additionalFields": {
+          "parse_mode": "Markdown"
+        },
+        "operation": "sendMessage"
+      }
+    },
+    {
+      "id": "6aa3cdb5-0052-40ba-9705-fafdfd334720",
+      "name": "Reply Fallback",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        672,
+        1056
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "additionalFields": {
+          "parse_mode": "Markdown"
+        },
+        "text": "={{ $json.rejectionMessage || ('Unknown command: `' + String($json.command || '').replace(/`/g, '') + '`. Send `/help` to see all 10 FlightDeck commands.') }}",
+        "chatId": "={{ $json.chatId }}"
+      }
+    },
+    {
+      "id": "exec-isolation-guard-telegram",
+      "name": "Invoke Isolation Guard",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        336,
+        96
+      ],
+      "parameters": {
+        "workflowId": {
+          "value": "HHsaJGvWPIAg0JIU",
+          "__rl": true,
+          "cachedResultName": "WF_Common_Isolation_Guard",
+          "mode": "id"
+        },
+        "options": {},
+        "source": "database"
+      }
+    }
+  ],
+  "connections": {
+    "Command Router": {
+      "main": [
+        [
+          {
+            "node": "HTTP /intake",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "HTTP /wo",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "type": "main",
+            "node": "Check Ollama (Sablier)",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "type": "main",
+            "index": 0,
+            "node": "HTTP /lock"
+          }
+        ],
+        [
+          {
+            "type": "main",
+            "index": 0,
+            "node": "HTTP /quote"
+          }
+        ],
+        [
+          {
+            "node": "HTTP /docs",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "type": "main",
+            "index": 0,
+            "node": "HTTP /reinject"
+          }
+        ],
+        [
+          {
+            "node": "HTTP /catalog",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "index": 0,
+            "type": "main",
+            "node": "HTTP /audit"
+          }
+        ],
+        [
+          {
+            "type": "main",
+            "index": 0,
+            "node": "Reply /help"
+          }
+        ],
+        [
+          {
+            "index": 0,
+            "type": "main",
+            "node": "Reply Fallback"
+          }
+        ]
+      ]
+    },
+    "HTTP /reinject": {
+      "main": [
+        [
+          {
+            "type": "main",
+            "index": 0,
+            "node": "Reply /reinject"
+          }
+        ]
+      ]
+    },
+    "HTTP /intake": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Reply /intake",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "HTTP /wo": {
+      "main": [
+        [
+          {
+            "type": "main",
+            "node": "Reply /wo",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Invoke Isolation Guard": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "type": "main",
+            "node": "Command Router"
+          }
+        ]
+      ]
+    },
+    "Check Ollama (Sablier)": {
+      "main": [
+        [
+          {
+            "type": "main",
+            "node": "Reply /status",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Command": {
+      "main": [
+        [
+          {
+            "node": "Invoke Isolation Guard",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Telegram Trigger": {
+      "main": [
+        [
+          {
+            "type": "main",
+            "node": "Parse Command",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP /quote": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "type": "main",
+            "node": "Reply /quote"
+          }
+        ]
+      ]
+    },
+    "HTTP /lock": {
+      "main": [
+        [
+          {
+            "node": "Reply /lock",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP /catalog": {
+      "main": [
+        [
+          {
+            "node": "Reply /catalog",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP /docs": {
+      "main": [
+        [
+          {
+            "type": "main",
+            "node": "Reply /docs",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP /audit": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Reply /audit",
+            "type": "main"
+          }
+        ]
+      ]
+    }
+  }
+}

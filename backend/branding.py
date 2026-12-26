@@ -47,6 +47,11 @@ _ENTITY_ALIASES: Dict[str, str] = {
 
 _ENTITY_SEP_RE = re.compile(r"[-_\s]+")
 
+_PARENT_BRAND_RE = re.compile(
+    r"SpatialOps(?:\s*,?\s*LLC)?|SLCreations(?:\s*,?\s*LLC)?|Defiant[\s_-]+Fungi",
+    re.IGNORECASE,
+)
+
 
 def resolve_entity_key(entity: Optional[str], white_label: bool = False) -> str:
     """Normalize UI/API entity names to canonical brand config keys (fail-closed)."""
@@ -61,6 +66,20 @@ def resolve_entity_key(entity: Optional[str], white_label: bool = False) -> str:
     if white_label:
         return "it_whitelabel"
     return resolved
+
+
+def scrub_parent_brands(text: Any) -> str:
+    """Deterministically strip parent/sibling brand marks for white-label outputs."""
+    raw = str(text or "")
+    if not raw:
+        return ""
+    cleaned = _PARENT_BRAND_RE.sub("", raw)
+    cleaned = re.sub(r"(?<=\S)[ \t]{2,}", " ", cleaned)
+    cleaned = re.sub(r"[ \t]+([,.;:!?])", r"\1", cleaned)
+    cleaned = re.sub(r"(?m)[ \t]+$", "", cleaned)
+    if not raw.startswith((" ", "\t", "\n")):
+        cleaned = cleaned.lstrip(" \t")
+    return cleaned
 
 
 def resolve_matter_brand(

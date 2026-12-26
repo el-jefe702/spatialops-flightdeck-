@@ -67,7 +67,7 @@ def test_entity_alias_and_white_label_resolution() -> None:
 
 @pytest.mark.parametrize(
     "bad_entity",
-    ["Unknown-Avenue-Typo", "nonexistent_brand", "UnknownEntity", "", "   ", None],
+    ["Unknown-Avenue-Typo", "nonexistent_brand", "Field-IT", "UnknownEntity", "", "   ", None],
 )
 def test_unknown_or_empty_entity_fails_closed(bad_entity: str | None) -> None:
     with pytest.raises(ValueError, match="Unrecognized"):
@@ -79,6 +79,21 @@ def test_unknown_or_empty_entity_fails_closed(bad_entity: str | None) -> None:
 def test_unknown_entity_fails_closed_even_with_white_label_true() -> None:
     with pytest.raises(ValueError, match="Unrecognized"):
         branding.resolve_entity_key("UnknownEntity", white_label=True)
+
+
+def test_scrub_parent_brands_strips_parent_marks_case_insensitively() -> None:
+    raw = (
+        "Dispatch from SpatialOps, LLC and spatialops with SLCreations, LLC, "
+        "slcreations, and Defiant Fungi / DEFIANT FUNGI for IT Field Services."
+    )
+    scrubbed = branding.scrub_parent_brands(raw)
+    assert "IT Field Services" in scrubbed
+    for forbidden in ("spatialops", "slcreations", "defiant fungi"):
+        assert forbidden not in scrubbed.lower()
+
+    multiline = "  - Locked Answer: SpatialOps, LLC rack mount\n  - Vendor: Defiant Fungi"
+    cleaned_multi = branding.scrub_parent_brands(multiline)
+    assert cleaned_multi == "  - Locked Answer: rack mount\n  - Vendor:"
 
 
 def test_resolve_matter_brand_enforces_white_label_lock() -> None:
