@@ -362,4 +362,3 @@ def test_all_required_matter_id_endpoints_reject_malformed_ids(
     code, res = flightdeck_app.handle_reinject(bad_mid, {"matter_id": bad_mid}, tenant_id="internal")
     assert code == 400
     assert res["error"] == "invalid_matter_id"
-

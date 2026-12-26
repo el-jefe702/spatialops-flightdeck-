@@ -10,7 +10,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, List
 
 import pytest
 
@@ -33,7 +33,7 @@ _SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 class _FakeHandler:
     def __init__(self, path: str = "", tenant_id: str | None = "internal") -> None:
         self.path = path
-        self.headers: Dict[str, str] = {"X-Tenant-Id": tenant_id} if tenant_id is not None else {}
+        self.headers: dict[str, str] = {"X-Tenant-Id": tenant_id} if tenant_id is not None else {}
         self.status_code: int = 0
         self.payload: Any = None
         self.wfile = io.BytesIO()

@@ -361,4 +361,3 @@ def test_generate_cad_clamps_ollama_timeout_and_trips_circuit_breaker(
 
     assert len(seen_timeouts) == 1
     ollama_helpers.reset_ollama_circuit_breaker()
-

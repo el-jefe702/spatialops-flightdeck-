@@ -283,4 +283,3 @@ def test_typst_cli_compiles_escaped_and_fenced_markdown(tmp_path: Path) -> None:
     )
     assert proc.returncode == 0, f"typst compile failed: {proc.stderr}"
     assert pdf_file.is_file() and pdf_file.stat().st_size > 0
-

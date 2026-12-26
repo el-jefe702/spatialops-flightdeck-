@@ -6,7 +6,7 @@ import sqlite3
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, List, Optional
 
 import pytest
 
@@ -30,7 +30,7 @@ class FakeHandler:
 
     def __init__(self, path: str = "") -> None:
         self.path = path
-        self.headers: Dict[str, str] = {"X-Tenant-Id": "internal"}
+        self.headers: dict[str, str] = {"X-Tenant-Id": "internal"}
         self.payload: Any = None
         self.status_code: Optional[int] = None
 

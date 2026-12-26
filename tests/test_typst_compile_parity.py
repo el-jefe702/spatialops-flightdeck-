@@ -8,7 +8,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Dict, Tuple
+from typing import Any, Tuple
 
 import pytest
 
@@ -42,7 +42,7 @@ _REQUIRES_TYPST = pytest.mark.skipif(
 
 class FakeHandler:
     def __init__(self, tenant_id: str = "internal") -> None:
-        self.headers: Dict[str, str] = {"X-Tenant-Id": tenant_id}
+        self.headers: dict[str, str] = {"X-Tenant-Id": tenant_id}
         self.path: str = ""
         self.payload: Any = None
         self.status_code: int | None = None

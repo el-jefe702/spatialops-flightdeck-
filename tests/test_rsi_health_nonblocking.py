@@ -376,4 +376,3 @@ def test_save_json_atomic_thread_safe_and_cleans_up_temp_on_error(tmp_path: Path
     assert not bad_target.exists()
     leftovers = [p.name for p in tmp_path.iterdir() if ".tmp." in p.name]
     assert not leftovers, f"Partial temp files left behind: {leftovers}"
-

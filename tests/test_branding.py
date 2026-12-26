@@ -2,7 +2,7 @@ import io
 import json
 import sys
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any
 
 import pytest
 
@@ -21,7 +21,7 @@ from backend import routes_stage02c_04  # noqa: E402
 class _DummyHandler:
     def __init__(self, path: str = "") -> None:
         self.path = path
-        self.headers: Dict[str, str] = {"X-Tenant-Id": "internal"}
+        self.headers: dict[str, str] = {"X-Tenant-Id": "internal"}
         self.status_code: int = 0
         self.json_body: Any = None
         self.wfile = io.BytesIO()
@@ -521,4 +521,3 @@ def test_dockerfile_and_brand_configs_colocate_logos_under_project_root() -> Non
         raw = json.loads((REPO_ROOT / "backend" / "brands" / f"{stem}.json").read_text(encoding="utf-8"))
         assert raw["logo_path"].startswith("templates/assets/brand/")
         assert "/usr/share/nginx/html" not in raw["logo_path"]
-

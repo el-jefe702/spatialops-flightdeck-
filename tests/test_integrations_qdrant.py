@@ -1203,4 +1203,3 @@ def test_stage04_commit_fieldit_with_tenant_id_writes_tenant_vault_and_blocks_sh
     assert [col for col, _ in puts] == ["tenant_acme_field_768d"]
     assert puts[0][1][0]["payload"]["tenant_id"] == "acme_field"
     assert puts[0][1][0]["payload"]["matter_id"] == mid
-

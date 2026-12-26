@@ -442,7 +442,7 @@ def csv_bom_to_typst_table(csv_text: str) -> str:
         f"  headers: ({header_items},),\n"
         f"  total_row_idx: {total_idx},\n"
         f"  rows: (\n    " + ",\n    ".join(row_items) + ",\n  ),\n"
-        f")\n"
+        ")\n"
     )
 
 
@@ -1318,5 +1318,3 @@ def compile_lifecycle_template(
         "meta": meta_payload,
         "sanitized_payload": merged_payload,
     }
-
-
