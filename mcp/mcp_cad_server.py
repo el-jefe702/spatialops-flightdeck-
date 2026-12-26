@@ -114,7 +114,7 @@ def sync_colab_url(
     )
 
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with cad_client.open_no_redirects(req, timeout=timeout) as resp:
             raw = resp.read().decode("utf-8")
             data = json.loads(raw) if raw else {}
     except urllib.error.HTTPError as exc:

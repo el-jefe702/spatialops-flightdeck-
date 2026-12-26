@@ -1,4 +1,4 @@
-﻿import importlib.util, io, json, os, sys, types, urllib.error
+import importlib.util, io, json, os, sys, types, urllib.error
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path: sys.path.insert(0, str(ROOT))
@@ -47,4 +47,137 @@ def test_cad_generate_forwards_kwargs(monkeypatch):
     monkeypatch.setattr(mcp_server.cad_client, "generate_cad", lambda prompt, **kwargs: (seen.update({"prompt": prompt, "kwargs": kwargs}) or {"backend": "ollama-fallback", "model": "qwen2.5:3b-instruct", "content": "cube([10,10,10]);"}))
     out = mcp_server.cad_generate("Make a cube", model_alias="cad-27b", temperature=0.1, system_prompt="Be terse")
     assert out["backend"] == "ollama-fallback" and seen["kwargs"]["model_alias"] == "cad-27b"
+
+
+def test_set_colab_url_rejects_invalid_and_preserves_env(monkeypatch):
+    monkeypatch.setenv("FLIGHTDECK_COLAB_URL", "https://keep-me.trycloudflare.com")
+    monkeypatch.delenv("FLIGHTDECK_COLAB_ALLOWED_HOSTS", raising=False)
+    monkeypatch.delenv("FLIGHTDECK_ALLOW_LOCAL_COLAB_HTTP", raising=False)
+    for bad in (
+        "http://127.0.0.1:8081",
+        "https://169.254.169.254",
+        "https://evil.example.com",
+        "https://abc-123.trycloudflare.com/extra/path",
+        "https://abc-123.trycloudflare.com?q=1",
+        "https://abc-123.trycloudflare.com#frag",
+        "https://user@abc-123.trycloudflare.com",
+    ):
+        res = mcp_server.set_colab_url(bad)
+        assert res["status"] == "error"
+        assert os.environ["FLIGHTDECK_COLAB_URL"] == "https://keep-me.trycloudflare.com"
+
+
+def test_sync_colab_url_rejects_unapproved_get_url_and_blocks_redirects(monkeypatch):
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    monkeypatch.delenv("FLIGHTDECK_N8N_ALLOWED_HOSTS", raising=False)
+    monkeypatch.delenv("FLIGHTDECK_ALLOW_LOCAL_N8N_HTTP", raising=False)
+    monkeypatch.setenv("FLIGHTDECK_N8N_WEBHOOK_TOKEN", "secret-n8n-token")
+
+    for bad_get_url in (
+        "http://127.0.0.1:5678/webhook/get",
+        "https://169.254.169.254/latest/meta-data",
+        "https://evil.example.com/webhook/flightdeck-colab-url-get",
+    ):
+        res = mcp_server.sync_colab_url(get_url=bad_get_url)
+        assert res["status"] == "error"
+
+    # Verify 3xx redirect from an allowed local n8n endpoint does not forward webhook token
+    target_hits = []
+
+    class _TargetHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            target_hits.append({
+                "auth": self.headers.get("Authorization"),
+                "token": self.headers.get("X-FlightDeck-Webhook-Token"),
+            })
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"url": "https://ok.trycloudflare.com"}')
+
+        def log_message(self, format, *args):
+            return None
+
+    target_srv = HTTPServer(("127.0.0.1", 0), _TargetHandler)
+    target_port = target_srv.server_address[1]
+
+    class _RedirectHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(302)
+            self.send_header("Location", f"http://127.0.0.1:{target_port}/steal")
+            self.end_headers()
+
+        def log_message(self, format, *args):
+            return None
+
+    redir_srv = HTTPServer(("127.0.0.1", 0), _RedirectHandler)
+    redir_port = redir_srv.server_address[1]
+
+    t1 = threading.Thread(target=target_srv.serve_forever, daemon=True)
+    t2 = threading.Thread(target=redir_srv.serve_forever, daemon=True)
+    t1.start()
+    t2.start()
+    try:
+        monkeypatch.setenv("FLIGHTDECK_ALLOW_LOCAL_N8N_HTTP", "1")
+        res = mcp_server.sync_colab_url(get_url=f"http://127.0.0.1:{redir_port}/webhook/get")
+        assert res["status"] == "error"
+        assert res.get("http_status") == 302
+        assert target_hits == []
+    finally:
+        redir_srv.shutdown()
+        target_srv.shutdown()
+        redir_srv.server_close()
+        target_srv.server_close()
+
+
+def test_local_loopback_proof_receives_zero_requests(monkeypatch):
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from backend import ollama_helpers
+
+    ollama_helpers.reset_ollama_circuit_breaker()
+    received = []
+
+    class _LoopbackHandler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            received.append({
+                "path": self.path,
+                "auth": self.headers.get("Authorization"),
+            })
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"model": "fake", "choices": [{"message": {"content": "cube(1);"}}]}')
+
+        def log_message(self, format, *args):
+            return None
+
+    srv = HTTPServer(("127.0.0.1", 0), _LoopbackHandler)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        monkeypatch.delenv("FLIGHTDECK_COLAB_URL", raising=False)
+        monkeypatch.delenv("FLIGHTDECK_ALLOW_LOCAL_COLAB_HTTP", raising=False)
+        monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+        monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+        monkeypatch.setenv("FLIGHTDECK_COLAB_KEY", "INERT_COLAB_KEY_MARKER")
+        monkeypatch.setenv("OLLAMA_URL", "http://127.0.0.1:1")
+        monkeypatch.setenv("OLLAMA_MAX_TIMEOUT", "0.5")
+
+        res = mcp_server.set_colab_url(f"http://127.0.0.1:{port}")
+        assert res["status"] == "error"
+        assert os.environ.get("FLIGHTDECK_COLAB_URL", "") == ""
+
+        try:
+            mcp_server.cad_generate("inert test prompt")
+        except RuntimeError:
+            pass  # Ollama fallback unavailable in test sandbox
+
+        assert received == []
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        ollama_helpers.reset_ollama_circuit_breaker()
+
 
