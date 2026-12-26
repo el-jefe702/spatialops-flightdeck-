@@ -17,6 +17,7 @@ import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
 
 import branding
+import cad_router
 import db
 import integrations
 import ollama_helpers
@@ -49,6 +50,23 @@ MIME_MAP = {
     ".webp": "image/webp",
     ".zip": "application/zip",
 }
+
+
+def _has_valid_image_magic(path: str, ext: str) -> bool:
+    """Validate image magic bytes using standard file I/O (reads at most first 12 bytes)."""
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(12)
+    except OSError:
+        return False
+    ext_l = ext.lower()
+    if ext_l == ".png":
+        return head.startswith(b"\x89PNG\r\n\x1a\n")
+    if ext_l in (".jpg", ".jpeg"):
+        return head.startswith(b"\xff\xd8\xff")
+    if ext_l == ".webp":
+        return len(head) >= 12 and head[:4] == b"RIFF" and head[8:12] == b"WEBP"
+    return False
 
 
 def _validate_optional_matter_id(self: Any, body: Dict[str, Any]) -> Tuple[bool, Optional[str]]:
@@ -276,23 +294,34 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             f')\n\n'
             f'{kpi_block}\n{qa_block}\n{spec_block}\n{bom_block}\n{manifest_block}\n'
         )
-        with open(typ_path, "w", encoding="utf-8") as f:
-            f.write(typ_source)
-
-        # Pre-compile QA scan
+        # Pre-compile QA scan (runs BEFORE writing typ_path to disk)
         qa_issues = []
         for marker in ("TODO", "PLACEHOLDER", "/content/drive/"):
             if marker in typ_source:
                 qa_issues.append(f"Detected forbidden marker: {marker}")
 
+        waiver_flags: List[str] = []
+        if bool(body.get("waive_cad_check", False)):
+            waiver_flags.append("waive_cad_check=true")
+        if body.get("cad_required") is False:
+            waiver_flags.append("cad_required=false")
+        if bool(body.get("waive_reference_photo", False)):
+            waiver_flags.append("waive_reference_photo=true")
+        if body.get("reference_photo_required") is False:
+            waiver_flags.append("reference_photo_required=false")
+
         # Hard CAD template mismatch gate (bypassed when waive_cad_check=true or cad_required=false)
         waive_cad = bool(body.get("waive_cad_check", False)) or (body.get("cad_required") is False)
         non_box_ctx = f"{brief} {nick}".lower()
         is_non_box = any(k in non_box_ctx for k in ("mustang", "balsa", "aircraft", "glider", "flyer", "tree", "jewelry", "p35", "p-35"))
-        if is_non_box and not waive_cad and os.path.isdir(mdir):
+        locked_arch = str(state.get("cad_archetype") or disc.get("cad_archetype") or "").strip().lower()
+        if not waive_cad and locked_arch != "none" and os.path.isdir(mdir):
             scads = [f for f in os.listdir(mdir) if f.lower().endswith(".scad")]
             if scads:
-                has_real_cad = False
+                registry = cad_router.load_registry().get("archetypes", {})
+                active_entity = str(brand.get("entity") or "").strip().lower()
+                has_valid_cad = False
+                found_arches: List[str] = []
                 for sf_name in scads:
                     try:
                         sf_path = safe_join(mdir, sf_name)
@@ -301,11 +330,36 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
                     if not os.path.isfile(sf_path):
                         continue
                     with open(sf_path, "r", encoding="utf-8", errors="replace") as sf:
-                        if "Parametric Enclosure / Mounting Plate" not in sf.read(400):
-                            has_real_cad = True
-                            break
-                if not has_real_cad:
-                    qa_issues.append("CAD_TEMPLATE_MISMATCH: only generic enclosure box .scad found for non-box project (pass waive_cad_check=true to override)")
+                        parsed_arch = cad_router.parse_scad_archetype(sf.read(16384))
+                    if not parsed_arch:
+                        found_arches.append(f"{sf_name}:<missing>")
+                        continue
+                    found_arches.append(f"{sf_name}:{parsed_arch}")
+                    meta = registry.get(parsed_arch)
+                    if not meta:
+                        continue
+                    allowed_tags = [str(t).strip().lower() for t in meta.get("entity_tags", [])]
+                    if active_entity not in allowed_tags:
+                        continue
+                    if locked_arch and parsed_arch != locked_arch:
+                        continue
+                    if is_non_box and parsed_arch == "enclosure_box":
+                        continue
+                    has_valid_cad = True
+                    break
+                if not has_valid_cad:
+                    detail_parts = []
+                    if is_non_box:
+                        detail_parts.append("non-box project")
+                    if locked_arch:
+                        detail_parts.append(f"expected archetype '{locked_arch}'")
+                    detail_parts.append(f"entity='{active_entity}'")
+                    if found_arches:
+                        detail_parts.append(f"found={', '.join(found_arches)}")
+                    qa_issues.append(
+                        f"CAD_TEMPLATE_MISMATCH: no valid matching .scad archetype ({'; '.join(detail_parts)}; "
+                        "pass waive_cad_check=true to override)"
+                    )
 
         # Reference-photo gate: enforce when explicitly required or on revision round 2+ (unless waived)
         waive_ref = bool(body.get("waive_reference_photo", False)) or (body.get("reference_photo_required") is False)
@@ -317,19 +371,48 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         )
         if (explicit_ref_req or is_revised_round) and not waive_ref:
             ref_exts = (".png", ".jpg", ".jpeg", ".webp")
-            valid_refs = [
-                f for f in cur_files
-                if str(f.get("name", "")).lower().endswith(ref_exts) and int(f.get("bytes", 0) or 0) > 0
-            ]
+            valid_refs = []
+            for f in cur_files:
+                fname = str(f.get("name", ""))
+                fext = os.path.splitext(fname)[1].lower()
+                if fext not in ref_exts or int(f.get("bytes", 0) or 0) <= 0:
+                    continue
+                base_dir = mdir if f.get("scope") == "workspace" else db.DATA_DIR
+                try:
+                    fpath = safe_join(base_dir, fname)
+                except ValueError:
+                    continue
+                if os.path.isfile(fpath) and _has_valid_image_magic(fpath, fext):
+                    valid_refs.append(f)
             if not valid_refs:
                 qa_issues.append(
-                    "REFERENCE_PHOTO_REQUIRED: at least one non-empty reference photo (.png/.jpg/.jpeg/.webp) "
+                    "REFERENCE_PHOTO_REQUIRED: at least one valid non-empty reference photo (.png/.jpg/.jpeg/.webp) "
                     "must be attached before Stage 02c compile (pass waive_reference_photo=true to override)"
                 )
 
+        if waiver_flags:
+            with STATE_LOCK:
+                state = db.update_state(
+                    {
+                        "matter_id": mid,
+                        "event": f"Stage 02c QA waiver applied: {', '.join(waiver_flags)}",
+                    }
+                )
+
         if qa_issues:
+            with STATE_LOCK:
+                db.update_state(
+                    {
+                        "matter_id": mid,
+                        "gates": {"02c": "HOLD"},
+                        "event": f"Stage 02c HOLD ({len(qa_issues)} QA issue(s)): {'; '.join(qa_issues)}"[:240],
+                    }
+                )
             self._send_json(422, {"status": "HOLD", "exit_code": 1, "issues": qa_issues})
-            return
+            return True
+
+        with open(typ_path, "w", encoding="utf-8") as f:
+            f.write(typ_source)
 
         try:
             ver = subprocess.check_output(["typst", "--version"], text=True).strip()
