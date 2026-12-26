@@ -10,6 +10,7 @@ import sys
 import threading
 from typing import Any
 
+import auth
 import branding
 import db
 import doc_helpers
@@ -36,6 +37,26 @@ def _validate_optional_matter_id(self: Any, body: dict[str, Any]) -> tuple[bool,
     except ValueError:
         self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(raw)})
         return False, None
+
+
+def _load_authorized_state(self: Any, matter_id: str | None) -> dict[str, Any] | None:
+    """Fetch matter state while enforcing write permission, tenant ownership, and allowed_avenues."""
+    if not auth.authorize_write(self):
+        return None
+    if matter_id is not None:
+        existing = db.get_matter(matter_id)
+        if existing is not None and not auth.authorize_matter(self, existing, require_write=True):
+            return None
+    tid = auth.scoped_tenant_id(self)
+    try:
+        with STATE_LOCK:
+            state = db.get_state(matter_id, tenant_id=tid)
+    except LookupError:
+        self._send_json(404, {"error": "matter_not_found", "matter_id": matter_id or ""})
+        return None
+    if not auth.authorize_matter(self, state, require_write=True):
+        return None
+    return state
 
 
 def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
@@ -117,7 +138,8 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
                         "nickname": nickname,
                         "intake_summary": content,
                         "event": f"Matter nicknamed '{nickname}' via {source}",
-                    }
+                    },
+                    tenant_id=auth.scoped_tenant_id(self),
                 )
         self._send_json(200, {"nickname": nickname, "source": source, "state": state})
         return True
@@ -170,7 +192,8 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
                 return True
             entity_val = str(raw_entity).strip()
         elif not principal.is_admin() and principal.allowed_avenues:
-            entity_val = principal.allowed_avenues[0]
+            allowed_ents = principal.allowed_entity_names(sorted(db.ALLOWED_ENTITIES))
+            entity_val = allowed_ents[0] if allowed_ents else principal.allowed_avenues[0]
         else:
             entity_val = "SpatialOps"
         if not db.require_avenue_access(self, entity_val):
@@ -251,7 +274,8 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
             if not principal.allowed_avenues:
                 self._send_json(403, {"error": "FORBIDDEN_AVENUE", "message": "No allowed avenues configured."})
                 return True
-            sanitized_body["entity"] = principal.allowed_avenues[0]
+            allowed_ents = principal.allowed_entity_names(sorted(db.ALLOWED_ENTITIES))
+            sanitized_body["entity"] = allowed_ents[0] if allowed_ents else principal.allowed_avenues[0]
         if not principal.is_admin():
             sanitized_body["tenant_id"] = principal.tenant_id
         if scoped_mid is not None:
@@ -259,9 +283,10 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
         if valid_rev is not None:
             sanitized_body["revision"] = valid_rev
 
+        tid = None if principal.is_admin() else principal.tenant_id
         with STATE_LOCK:
             try:
-                current = db.get_state(scoped_mid)
+                current = db.get_state(scoped_mid, tenant_id=tid)
             except LookupError:
                 current = {}
             if not current or (scoped_mid is not None and current.get("matter_id") != scoped_mid):
@@ -285,7 +310,14 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
             if not ok_guard:
                 self._send_json(guard_code, guard_err)
                 return True
-            state = db.update_state(sanitized_body)
+            try:
+                state = db.update_state(sanitized_body, tenant_id=tid)
+            except PermissionError:
+                self._send_json(403, {"error": "TENANT_FORBIDDEN", "message": "Access to another tenant's matter is forbidden."})
+                return True
+            except LookupError:
+                self._send_json(404, {"error": "matter_not_found", "matter_id": valid_mid or ""})
+                return True
         self._send_json(200, state)
         return True
 
@@ -429,6 +461,7 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
                     payload_sha256=payload_sha,
                     source=str(body.get("source", "n8n")),
                     matter_id=scoped_mid,
+                    tenant_id=auth.scoped_tenant_id(self),
                 )
         except LookupError:
             self._send_json(404, {"error": "matter_not_found", "matter_id": scoped_mid})
@@ -452,7 +485,8 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
                     "matter_id": scoped_mid,
                     "gates": {"01": "FACTS_EXTRACTED"},
                     "event": f"Stage 01 Voice Interview extracted facts from transcript: {transcript[:100]}",
-                }
+                },
+                tenant_id=auth.scoped_tenant_id(self),
             )
         self._send_json(
             200,
@@ -485,7 +519,8 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
                     "matter_id": scoped_mid,
                     "gates": {"01b": verdict},
                     "event": f"Stage 01b Million-O-Meter scored {score}/100 ({verdict})",
-                }
+                },
+                tenant_id=auth.scoped_tenant_id(self),
             )
         self._send_json(200, {"score": score, "verdict": verdict, "state": state})
         return True
@@ -556,16 +591,21 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
         return True
 
     if path == "/api/stage03m1/quote":
+        if not db.require_write(self):
+            return True
         ok_mid, valid_mid = _validate_optional_matter_id(self, body)
         if not ok_mid:
+            return True
+        ok_access, scoped_mid = db.check_matter_access(self, valid_mid)
+        if not ok_access:
             return True
         payload = dict(body)
         if payload.get("reset_defaults"):
             try:
                 with STATE_LOCK:
-                    cur = db.get_state(valid_mid)
+                    cur = db.get_state(scoped_mid)
             except LookupError:
-                self._send_json(404, {"error": "matter_not_found", "matter_id": valid_mid})
+                self._send_json(404, {"error": "matter_not_found", "matter_id": scoped_mid})
                 return True
             ent = str(payload.get("entity") or cur.get("entity") or "SpatialOps")
             defs = db.entity_defaults(ent)
@@ -574,9 +614,9 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
             payload.setdefault("event", f"03-M1 reset quote line items to {ent} entity defaults")
         try:
             with STATE_LOCK:
-                state = db.save_quote_bundle(valid_mid, payload)
+                state = db.save_quote_bundle(scoped_mid, payload)
         except LookupError:
-            self._send_json(404, {"error": "matter_not_found", "matter_id": valid_mid})
+            self._send_json(404, {"error": "matter_not_found", "matter_id": scoped_mid})
             return True
         self._send_json(
             200,
