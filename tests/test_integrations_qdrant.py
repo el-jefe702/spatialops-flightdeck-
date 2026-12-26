@@ -501,12 +501,14 @@ def test_stage02c_and_stage03m2_reject_cross_entity_brand_override_and_isolate_w
     assert h_inv_unknown.json_body["error"] == "invalid_brand_override"
 
     # 4) "FieldIT WhiteLabel" invoice resolves to it_whitelabel and never emits SpatialOps, LLC
-    def _fake_check_call(cmd: list[str], *args: Any, **kwargs: Any) -> int:
+    def _fake_run(cmd: list[str], *args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if len(cmd) >= 2 and cmd[1] == "--version":
+            return subprocess.CompletedProcess(cmd, 0, stdout="typst 0.15.1 (mock)\n", stderr="")
         pdf_out = Path(cmd[-1])
         pdf_out.write_bytes(b"%PDF-1.4\n%mock\n")
-        return 0
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
-    monkeypatch.setattr(subprocess, "check_call", _fake_check_call)
+    monkeypatch.setattr(subprocess, "run", _fake_run)
     h_wl = _DummyRouteHandler()
     routes_stage02c_04.handle_post_stage02c_04(
         h_wl,

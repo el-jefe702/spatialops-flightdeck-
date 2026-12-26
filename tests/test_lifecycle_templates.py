@@ -276,14 +276,16 @@ def test_mocked_backend_compile_sidecar_determinism_and_endpoints(
     assert h_bad_pf.status_code == 400
     assert h_bad_pf.payload["error"] == "invalid_payload_file"
 
-    # Generic /api/templates/compile is not claimed by lifecycle routes
+    # Generic /api/templates/compile does not claim lifecycle templates (they use stage-specific routes)
     h_unhandled = FakeHandler()
     handled = routes_stage02c_04.handle_post_stage02c_04(
         h_unhandled,
         "/api/templates/compile",
         {"matter_id": mid, "template": "discovery_brief"},
     )
-    assert handled is False
+    assert handled is True
+    assert h_unhandled.status_code == 400
+    assert h_unhandled.payload["error"] == "unknown_template"
 
     # GET /api/templates exposes the 3 lifecycle templates alongside letterhead
     h_list = FakeHandler("/api/templates")

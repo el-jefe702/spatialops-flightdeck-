@@ -174,6 +174,59 @@ def matter_dir(tenant_id: str, matter_id: str) -> str:
     return ensure_within_data_dir(d, base_dir=tdir)
 
 
+_SEMVER_REV_RE = re.compile(r"^v?(\d+)\.(\d+)$", re.IGNORECASE)
+
+
+def resolve_matter_artifact(
+    mdir: str,
+    slug: str,
+    prefix: str,
+    ext: str,
+    rev: Optional[str] = None,
+) -> Optional[str]:
+    """Resolve {slug}_{prefix}_{rev}{ext} in mdir, falling back to the highest existing revision."""
+    norm_ext = ext if ext.startswith(".") else f".{ext}"
+    if rev:
+        try:
+            exact = safe_join(mdir, f"{slug}_{prefix}_{rev}{norm_ext}")
+        except ValueError:
+            exact = ""
+        if exact and os.path.isfile(exact):
+            return exact
+
+    if not os.path.isdir(mdir):
+        return None
+
+    pat = re.compile(
+        rf"^{re.escape(slug)}_{re.escape(prefix)}_([^/\\]+){re.escape(norm_ext)}$",
+        re.IGNORECASE,
+    )
+    best_key: Optional[tuple[int, int, int, float]] = None
+    best_path: Optional[str] = None
+    with os.scandir(mdir) as entries:
+        for entry in entries:
+            m = pat.match(entry.name)
+            if not m:
+                continue
+            try:
+                cand = safe_join(mdir, entry.name)
+                if not os.path.isfile(cand):
+                    continue
+                mtime = os.path.getmtime(cand)
+            except (ValueError, OSError):
+                continue
+            rev_token = m.group(1)
+            m_ver = _SEMVER_REV_RE.match(rev_token)
+            if m_ver:
+                key = (1, int(m_ver.group(1)), int(m_ver.group(2)), mtime)
+            else:
+                key = (0, 0, 0, mtime)
+            if best_key is None or key > best_key:
+                best_key = key
+                best_path = cand
+    return best_path
+
+
 def list_matter_files(tenant_id: str, matter_id: str) -> List[Dict[str, Any]]:
     tdir = tenant_dir(tenant_id, create=False)
     mid = validate_matter_id(matter_id)
@@ -413,6 +466,33 @@ TEMPLATE_REGISTRY: Dict[str, Dict[str, Any]] = {
         "supports_inline_payload": True,
         "header_styles": ["dark", "light"],
         "compile_endpoint": "/api/templates/letterhead/compile",
+    },
+    "whitelabel_brand_kit": {
+        "name": "whitelabel_brand_kit",
+        "filename": "whitelabel_brand_kit.typ",
+        "description": "White-label tenant brand kit & styleguide dossier with WCAG palette swatches, bundled font specimens, logo lockup previews, and zero-parent-mark verification.",
+        "example_payload": "templates/examples/whitelabel_brand_kit.json",
+        "supports_payload_file": True,
+        "supports_inline_payload": True,
+        "compile_endpoint": "/api/templates/compile",
+    },
+    "field_runsheet": {
+        "name": "field_runsheet",
+        "filename": "field_runsheet.typ",
+        "description": "FieldIT / white-label field dispatch and off-hours cutover runsheet with site/rack access, VLAN/IP plan, PoE+ switch port map, cutover checklist, and rollback sign-off.",
+        "example_payload": "templates/examples/field_runsheet.json",
+        "supports_payload_file": True,
+        "supports_inline_payload": True,
+        "compile_endpoint": "/api/templates/compile",
+    },
+    "qa_audit_certificate": {
+        "name": "qa_audit_certificate",
+        "filename": "qa_audit_certificate.typ",
+        "description": "Stage 05 QA, isolation, and SHA-256 deterministic build parity audit certificate with optional verified stamp and auditor sign-off.",
+        "example_payload": "templates/examples/qa_audit_certificate.json",
+        "supports_payload_file": True,
+        "supports_inline_payload": True,
+        "compile_endpoint": "/api/templates/compile",
     },
     "discovery_brief": {
         "name": "discovery_brief",
