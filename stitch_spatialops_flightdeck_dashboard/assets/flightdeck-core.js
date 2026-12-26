@@ -2439,6 +2439,34 @@ function hydrateDynamicMatterDOM(state) {
     }, null, 2);
   }
 
+  // Keep Stage 05 Release Manifest metadata and bundle download URL synced with active matter
+  const stage05Manifest = document.getElementById('stage05-release-manifest');
+  if (stage05Manifest) {
+    let parsedManifest = {
+      matter_id: mid,
+      release_tag: state.revision || 'v1.1',
+      classification: state.isolated ? 'CLIENT-ISOLATED' : 'INTERNAL',
+      qdrant_768d_leakage: 0,
+      triage_counts: { P1: 1, P2: 2, P3: 4 },
+      gmail_auto_send: false
+    };
+    try {
+      const existing = JSON.parse(stage05Manifest.textContent || '{}');
+      if (existing && typeof existing === 'object') {
+        parsedManifest = Object.assign(parsedManifest, existing);
+      }
+    } catch (_) { /* keep default manifest shape */ }
+    parsedManifest.matter_id = mid;
+    parsedManifest.release_tag = state.revision || parsedManifest.release_tag || 'v1.1';
+    parsedManifest.classification = state.isolated ? 'CLIENT-ISOLATED' : 'INTERNAL';
+    stage05Manifest.textContent = JSON.stringify(parsedManifest, null, 2);
+  }
+
+  const stage05BundleBtn = document.getElementById('fd-download-bundle-btn');
+  if (stage05BundleBtn) {
+    stage05BundleBtn.href = '/api/stage05/bundle?matter_id=' + encodeURIComponent(mid);
+  }
+
   // Update Stage 00 Canonical JSON, Pipeline Rail 03-M1 summary, & Stage 03 Calculator
   refreshRailQuotePills(state);
   refreshStage03PricingUI(state);

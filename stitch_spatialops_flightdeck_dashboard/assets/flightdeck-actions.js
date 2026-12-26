@@ -681,12 +681,97 @@ function wireStageFooters() {
       });
     }
 
+    const shipSection = document.querySelector('section[aria-label="Freeze and Ship Gate"]');
+    const shipFooter = shipSection ? shipSection.querySelector('footer') : null;
+    const defaultBundleBtnClass = 'inline-flex items-center justify-center gap-xs px-md py-sm rounded bg-surface-container text-tertiary border border-tertiary font-label text-label-lg hover:bg-tertiary-container cursor-pointer transition-colors duration-state-change ease-state-change';
+    const highlightedBundleBtnClass = 'inline-flex items-center justify-center gap-xs px-md py-sm rounded bg-primary-container text-on-primary-container border-2 border-primary font-label text-label-lg hover:bg-primary hover:text-on-primary cursor-pointer transition-colors duration-state-change ease-state-change shadow-xl';
+
+    function ensureBundleDownloadButton() {
+      let dlBtn = document.getElementById('fd-download-bundle-btn');
+      if (!dlBtn && shipFooter) {
+        dlBtn = document.createElement('a');
+        dlBtn.id = 'fd-download-bundle-btn';
+        dlBtn.className = defaultBundleBtnClass;
+        dlBtn.innerHTML = '<span class="material-symbols-outlined text-body-md" aria-hidden="true">download</span><span>Release .zip</span>';
+        shipFooter.appendChild(dlBtn);
+      }
+      if (dlBtn) {
+        dlBtn.href = '/api/stage05/bundle?matter_id=' + encodeURIComponent(activeMatterId());
+      }
+      return dlBtn;
+    }
+
+    function setShipConfirmation(visible) {
+      const dlBtn = ensureBundleDownloadButton();
+      if (dlBtn) {
+        dlBtn.className = visible ? highlightedBundleBtnClass : defaultBundleBtnClass;
+      }
+      if (!shipSection) return;
+      let banner = document.getElementById('stage05-ship-confirmation');
+      if (!visible) {
+        if (banner) banner.hidden = true;
+        return;
+      }
+      const mid = activeMatterId();
+      if (!banner) {
+        banner = document.createElement('div');
+        banner.id = 'stage05-ship-confirmation';
+        banner.setAttribute('role', 'status');
+        banner.setAttribute('aria-live', 'polite');
+        banner.className = 'p-md rounded bg-primary-container border-2 border-primary flex flex-wrap items-center justify-between gap-md';
+
+        const copyWrap = document.createElement('div');
+        copyWrap.className = 'flex flex-col gap-xs';
+
+        const heading = document.createElement('span');
+        heading.className = 'font-mono text-mono-sm text-on-primary-container font-semibold';
+        heading.textContent = 'RELEASE v1.1 FROZEN & SHIPPED';
+
+        const detail = document.createElement('span');
+        detail.id = 'stage05-ship-confirmation-detail';
+        detail.className = 'font-body text-body-sm text-on-surface';
+
+        copyWrap.appendChild(heading);
+        copyWrap.appendChild(detail);
+
+        const railLink = document.createElement('a');
+        railLink.id = 'stage05-return-rail-link';
+        railLink.href = STAGE_ROUTES.rail;
+        railLink.className = 'inline-flex items-center gap-xs px-md py-xs rounded bg-primary text-on-primary border border-primary font-label text-label-lg hover:bg-on-primary-container transition-colors duration-state-change ease-state-change shrink-0';
+        const railIcon = document.createElement('span');
+        railIcon.className = 'material-symbols-outlined text-body-md';
+        railIcon.setAttribute('aria-hidden', 'true');
+        railIcon.textContent = 'arrow_back';
+        const railLabel = document.createElement('span');
+        railLabel.textContent = 'Return to Pipeline Rail';
+        railLink.appendChild(railIcon);
+        railLink.appendChild(railLabel);
+
+        banner.appendChild(copyWrap);
+        banner.appendChild(railLink);
+
+        if (shipFooter) {
+          shipSection.insertBefore(banner, shipFooter);
+        } else {
+          shipSection.appendChild(banner);
+        }
+      }
+      const detailEl = document.getElementById('stage05-ship-confirmation-detail');
+      if (detailEl) {
+        detailEl.textContent = 'Immutable bundle ready for ' + mid + '. Download Release .zip below or return to the Pipeline Rail.';
+      }
+      banner.hidden = false;
+    }
+
+    ensureBundleDownloadButton();
+
     bindButtonByText('Hold Release / Resolve P1', function () {
       if (freezeSwitch && freezeSwitch.getAttribute('aria-checked') === 'true') {
         freezeSwitch.click();
       }
       const p1Filter = document.querySelector('.triage-filter[data-filter="P1"]');
       if (p1Filter) p1Filter.click();
+      setShipConfirmation(false);
       saveState({ frozenRelease: false }, 'Stage 05 release held to resolve P1');
       showToast('Release UNFROZEN · filtered to P1 blockers', 'hold');
     });
@@ -696,18 +781,9 @@ function wireStageFooters() {
         freezeSwitch.click();
       }
       saveState({ frozenRelease: true, selectedStage: '05', gates: { '05': 'SHIPPED_V1_1' } }, 'Release v1.1 frozen & shipped');
-      navigateTo(STAGE_ROUTES.rail, 'Release v1.1 FROZEN & SHIPPED · returning to Pipeline Rail');
+      setShipConfirmation(true);
+      showToast('Release v1.1 FROZEN & SHIPPED · Release .zip ready for download', 'ok');
     });
-
-    const shipFooter = document.querySelector('section[aria-label="Freeze and Ship Gate"] footer');
-    if (shipFooter && !document.getElementById('fd-download-bundle-btn')) {
-      const dlBtn = document.createElement('a');
-      dlBtn.id = 'fd-download-bundle-btn';
-      dlBtn.href = '/api/stage05/bundle?matter_id=' + encodeURIComponent(activeMatterId());
-      dlBtn.className = 'inline-flex items-center justify-center gap-xs px-md py-sm rounded bg-surface-container text-tertiary border border-tertiary font-label text-label-lg hover:bg-tertiary-container cursor-pointer transition-colors duration-state-change ease-state-change';
-      dlBtn.innerHTML = '<span class="material-symbols-outlined text-body-md" aria-hidden="true">download</span><span>Release .zip</span>';
-      shipFooter.appendChild(dlBtn);
-    }
   }
 }
 
