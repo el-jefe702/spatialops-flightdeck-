@@ -71,7 +71,7 @@ def test_typst_compile_cmd_includes_root_and_brand_inputs() -> None:
     assert "brand_entity=defiant_fungi" in joined
     assert "brand_rule=#C99A3B" in joined
     assert "brand_font_heading=UnifrakturCook" in joined
-    assert "brand_font_caption=Lora" in df_args if "df_args" in locals() else "brand_font_caption=Lora" in joined
+    assert "brand_font_caption=Lora" in joined
 
 
 def test_all_brand_json_files_match_canonical_schema_with_zero_dropped_keys() -> None:

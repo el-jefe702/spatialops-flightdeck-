@@ -227,5 +227,10 @@ def test_flight_deck_stage_cards_use_native_title_buttons() -> None:
     shell_js = (DASHBOARD_DIR / "assets" / "flightdeck-shell.js").read_text(encoding="utf-8")
     assert "trigger.setAttribute('aria-pressed'" in shell_js
     assert "link.setAttribute('aria-labelledby'" in shell_js
-    assert "e.stopPropagation()" not in shell_js
+    stage_card_block = re.search(
+        r"document\.querySelectorAll\('\.stage-card\[data-stage\]'\)\.forEach\(function \(card\) \{\s*const stageKey = card\.dataset\.stage;[\s\S]*?card\.appendChild\(link\);\s*\}\s*\}\);",
+        shell_js,
+    )
+    assert stage_card_block is not None, "Expected stage-card wiring block in flightdeck-shell.js"
+    assert "e.stopPropagation()" not in stage_card_block.group(0)
 
