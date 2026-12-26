@@ -287,6 +287,8 @@ function mountStage03QuoteCalculator() {
       quote_usd: due
     };
     if (breakdownObj) patch.quote_breakdown = JSON.stringify(breakdownObj);
+    const draftEl = document.getElementById('gmail-draft-preview');
+    if (draftEl) delete draftEl.dataset.fdStagedDraft;
     const next = saveState(patch);
     refreshStage03PricingUI(next);
   }
