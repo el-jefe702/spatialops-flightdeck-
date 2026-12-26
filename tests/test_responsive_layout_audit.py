@@ -103,4 +103,3 @@ def test_stage02_and_stage04_rows_wrap_and_break_long_filenames() -> None:
     assert stage04_html.count("flex flex-wrap items-center justify-between gap-sm") >= 5
     assert stage04_html.count("min-w-0 break-words") >= 5
     assert stage04_html.count("shrink-0") >= 5
-

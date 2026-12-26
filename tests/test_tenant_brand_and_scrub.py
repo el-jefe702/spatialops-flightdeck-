@@ -20,7 +20,6 @@ for _p in (REPO_ROOT, REPO_ROOT / "backend", REPO_ROOT / "scripts"):
 import app as backend_app  # noqa: E402
 import branding  # noqa: E402
 import db  # noqa: E402
-import routes_get  # noqa: E402
 import routes_stage02  # noqa: E402
 
 _MINIMAL_PNG = (

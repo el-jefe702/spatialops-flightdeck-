@@ -18,7 +18,8 @@ NODE_BIN = shutil.which("node")
 def _run_node(script: str) -> dict:
     assert NODE_BIN is not None, "node runtime is required for frontend JS unit tests"
     res = subprocess.run(
-        [NODE_BIN, "-e", script],
+        [NODE_BIN],
+        input=script,
         capture_output=True,
         text=True,
         check=False,

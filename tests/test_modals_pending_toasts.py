@@ -728,4 +728,3 @@ def test_copy_text_fallback_uses_themed_modal() -> None:
     assert out["taReadOnly"] is True
     assert out["taSelected"] is True
     assert out["closedAfterConfirm"] is True
-
