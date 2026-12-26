@@ -1,0 +1,71 @@
+{
+  "output_mode": "print",
+  "page_size": "us-letter",
+  "show_crop_marks": true,
+  "white_label": false,
+  "doc_code": "DS-STUDIO-02",
+  "rev": "v1.0",
+  "classification": "PRESS READY · 0.125 IN BLEED",
+  "doc_label": "COMMERCIAL SELL SHEET",
+  "title": "Bespoke Hardwood & Acrylic Display Stands",
+  "subtitle": "Precision laser-cut retail fixtures, flat-pack jewelry trees, and engraved boutique signage",
+  "sku": "SKU-SLC-TREE-240",
+  "release_date": "2026-Q4",
+  "executive_summary": "Crafted from 1/8 in walnut plywood and optical-grade clear acrylic with 0.12mm kerf-compensated slot-fit joinery. Engineered for rapid flat-pack shipping and tool-free retail countertop assembly.",
+  "kpis": [
+    {"label": "STOCK", "value": "3.175mm", "note": "Walnut ply + acrylic"},
+    {"label": "KERF COMP", "value": "0.12mm", "note": "Zero-wobble slot fit"},
+    {"label": "CAPACITY", "value": "28 PCS", "note": "Necklaces + earrings"},
+    {"label": "PACKING", "value": "FLAT-PACK", "note": "Ships in 10mm mailer"}
+  ],
+  "value_props": [
+    {
+      "tag": "01 · TOOL-FREE ASSEMBLY",
+      "title": "3-Tier Interlocking Trunk",
+      "body": "Assembles in under 30 seconds with precision finger-joint slots and recessed 130mm ring dish base."
+    },
+    {
+      "tag": "02 · BOUTIQUE FINISH",
+      "title": "Hand-Sanded & Beeswax Oiled",
+      "body": "220-grit satin finish with matte beeswax oil and protective felt base pads for glass display counters."
+    },
+    {
+      "tag": "03 · CUSTOM ENGRAVING",
+      "title": "Monogram & Brand Mark Ready",
+      "body": "High-contrast laser engraving on the base rim or top crest for retail brand identity and gift editions."
+    },
+    {
+      "tag": "04 · WHOLESALE READY",
+      "title": "Repeatable Small-Batch Runs",
+      "body": "Consistent nest layouts and batch QA sheets support boutique reorders from 10 to 500 units."
+    }
+  ],
+  "specs_headers": ["ATTRIBUTE", "BOUTIQUE (10+)", "RETAIL (50+)", "CUSTOM OEM (200+)"],
+  "specs_rows": [
+    ["Primary Stock", "Walnut Plywood", "Walnut / Maple / Cherry", "Custom Hardwood + Acrylic"],
+    ["Overall Height", "240 mm", "240 mm / 300 mm", "Bespoke CAD Sizing"],
+    ["Personalization", "Base Rim Engraving", "Base + Crest Logo", "Custom Die-Cut Packaging"],
+    ["Lead Time", "5 Business Days", "7 Business Days", "10-14 Business Days"]
+  ],
+  "pricing": {
+    "headline": "Wholesale Boutique Starter Pack (25 Units)",
+    "sku_badge": "SKU-SLC-TREE-240-W25",
+    "price": "$875",
+    "unit": "25 flat-pack units ($35/ea)",
+    "details": "Includes custom logo engraving setup, protective felt pads, retail care cards, and flat-pack kraft mailers.",
+    "bullets": [
+      "Press-ready ink-safe wholesale spec sheet included",
+      "Complimentary pre-production sample photo sign-off",
+      "Drop-ship fulfillment available across continental US"
+    ]
+  },
+  "compliance_note": "Press-ready layout configured with 0.125 in bleed on all edges, trim registration marks, >= 0.5 in safe margins, and ink-safe light surfaces.",
+  "cta": {
+    "heading": "Order a Sample Fixture or Wholesale Line Sheet",
+    "subtext": "Contact our studio fabrication desk with SKU-SLC-TREE-240-W25 for current wood stock availability.",
+    "url": "https://slcreations.llc/catalog/tree-240",
+    "email": "studio@slcreations.llc",
+    "phone": "+1 (801) 555-0162",
+    "location": "663 W 100 S, STE A1, SLC, UT 84104"
+  }
+}

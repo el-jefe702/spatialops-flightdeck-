@@ -10,9 +10,11 @@ DASHBOARD_DIR = REPO_ROOT / "stitch_spatialops_flightdeck_dashboard"
 ASSETS_DIR = DASHBOARD_DIR / "assets"
 POLISH_CSS = ASSETS_DIR / "flightdeck-polish.css"
 INDEX_HTML = DASHBOARD_DIR / "index.html"
-RAIL_HTML = DASHBOARD_DIR / "spatialops_flight_deck" / "code.html"
+LEGACY_RAIL_DIR = DASHBOARD_DIR / "spatialops_flight_deck"
+STAGE_HTML_FILES = sorted(DASHBOARD_DIR.glob("stage_*/code.html"))
 CORE_JS = ASSETS_DIR / "flightdeck-core.js"
 SHELL_JS = ASSETS_DIR / "flightdeck-shell.js"
+ACTIONS_JS = ASSETS_DIR / "flightdeck-actions.js"
 
 
 class _LaunchpadParser(HTMLParser):
@@ -165,18 +167,22 @@ def test_launchpad_html_uses_flat_precision_tokens_and_keycap_hints() -> None:
 
 
 def test_rail_html_and_js_hooks_use_flat_toasts_stepper_and_staggered_reveals() -> None:
-    rail_html = RAIL_HTML.read_text(encoding="utf-8")
-    assert "linear-gradient(180deg, #111C33" not in rail_html
-    assert "fd-rail-progress-bar" in rail_html
-    assert "fd-progress-track" in rail_html
-    assert "fd-progress-fill" in rail_html
-    assert "fd-btn-primary" in rail_html
-    assert "fd-btn-secondary" in rail_html
+    index_html = INDEX_HTML.read_text(encoding="utf-8")
+    assert "linear-gradient(180deg, #111C33" not in index_html
+    assert "fd-rail-progress-bar" in index_html
+    assert "fd-progress-track" in index_html
+    assert "fd-progress-fill" in index_html
+    assert "fd-btn-primary" in index_html
+    assert "fd-btn-secondary" in index_html
 
     core_js = CORE_JS.read_text(encoding="utf-8")
     assert "fd-toast" in core_js
     assert "fd-toast--leaving" in core_js
     assert "shadow-lg" not in core_js
+    assert "shadow-2xl" not in core_js
+
+    actions_js = ACTIONS_JS.read_text(encoding="utf-8")
+    assert "shadow-2xl" not in actions_js
 
     shell_js = SHELL_JS.read_text(encoding="utf-8")
     assert "fd-rail-card-reveal" in shell_js
@@ -185,3 +191,45 @@ def test_rail_html_and_js_hooks_use_flat_toasts_stepper_and_staggered_reveals() 
     assert "aria-current" in shell_js
     assert "fd-popover-panel" in shell_js
     assert "shadow-xl" not in shell_js
+
+
+def test_legacy_dashboard_removed_and_all_stage_views_polished() -> None:
+    # Legacy separate dashboard directory and page must be removed
+    assert not LEGACY_RAIL_DIR.exists(), "Legacy spatialops_flight_deck directory must be removed"
+    assert len(STAGE_HTML_FILES) == 7, f"Expected 7 active stage views, found {len(STAGE_HTML_FILES)}"
+
+    # Consolidated index.html must have unique DOM IDs and both launchpad + pipeline rail
+    index_html = INDEX_HTML.read_text(encoding="utf-8")
+    ids = re.findall(r'(?<=\s)id="([^"]+)"', index_html)
+    assert len(ids) == len(set(ids)), "Consolidated index.html must not contain duplicate DOM IDs"
+    assert 'id="launchpad-deck"' in index_html
+    assert 'id="pipeline-rail"' in index_html
+
+    # Zero stale references to /spatialops_flight_deck/code.html across dashboard assets & HTML
+    checked_files = [
+        INDEX_HTML,
+        *STAGE_HTML_FILES,
+        DASHBOARD_DIR / "site.webmanifest",
+        POLISH_CSS,
+        *sorted(ASSETS_DIR.glob("flightdeck-*.js")),
+    ]
+    for path in checked_files:
+        text = path.read_text(encoding="utf-8")
+        assert "/spatialops_flight_deck/code.html" not in text, (
+            f"Stale legacy dashboard reference found in {path.relative_to(REPO_ROOT)}"
+        )
+
+    # All 7 stage views inherit flat Dark Engineering Minimalism tokens (no inline gradient or neon skip glow)
+    for stage_html in STAGE_HTML_FILES:
+        rel = stage_html.relative_to(REPO_ROOT)
+        text = stage_html.read_text(encoding="utf-8")
+        assert "linear-gradient(180deg, #111C33" not in text, f"{rel} still contains legacy gradient override"
+        assert "focus:shadow-[0_0_20px_rgba(0,242,255,0.55)]" not in text, f"{rel} still contains neon focus glow"
+        assert "/#pipeline-rail" in text, f"{rel} must link back to consolidated /#pipeline-rail"
+
+    # Shared polish CSS must not contain legacy onboarding gradient or low-contrast placeholder #64748B
+    css = POLISH_CSS.read_text(encoding="utf-8")
+    assert "rgba(17, 28, 51, 0.9)" not in css
+    assert "box-shadow: 0 0 0 1px rgba(0, 242, 255, 0.35);" not in css
+    assert "color: #64748B;" not in css
+
