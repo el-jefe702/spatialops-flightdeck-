@@ -33,7 +33,7 @@ def _run_node(script: str) -> dict:
     node_bin = shutil.which("node")
     if not node_bin:
         pytest.skip("node not available in PATH")
-    res = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, check=False)
+    res = subprocess.run([node_bin, "-"], input=script, capture_output=True, text=True, check=False)
     assert res.returncode == 0, f"Node test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
     return json.loads(res.stdout.strip())
 
@@ -43,7 +43,8 @@ def test_reset_matter_state_clears_all_prior_matter_fields() -> None:
     script = f"""
 const store = new Map();
 global.window = {{
-  location: {{ pathname: '/spatialops_flight_deck/code.html', hash: '' }},
+  __FLIGHTDECK_TENANT_ID__: 'tenant-alpha',
+  location: {{ pathname: '/', hash: '' }},
   localStorage: {{
     getItem: (k) => (store.has(k) ? store.get(k) : null),
     setItem: (k, v) => store.set(k, String(v)),
@@ -86,7 +87,7 @@ const after = resetMatterState({{
   revision: 'v9.9'
 }});
 
-const persisted = JSON.parse(window.localStorage.getItem(STORAGE_KEY));
+const persisted = JSON.parse(window.localStorage.getItem(getTenantStorageKey()));
 const pricing = resolveMatterPricing(persisted);
 console.log(JSON.stringify({{ after, persisted, pricingFull: pricing.full, pricingFloor: pricing.floor, pricingTier: pricing.tier }}));
 """
@@ -140,7 +141,8 @@ def test_wire_header_shell_discards_mismatched_matter_and_drops_local_fallbacks(
 const store = new Map();
 const noop = () => {{}};
 global.window = {{
-  location: {{ pathname: '/spatialops_flight_deck/code.html', hash: '' }},
+  __FLIGHTDECK_TENANT_ID__: 'tenant-alpha',
+  location: {{ pathname: '/', hash: '' }},
   localStorage: {{
     getItem: (k) => (store.has(k) ? store.get(k) : null),
     setItem: (k, v) => store.set(k, String(v)),
@@ -184,7 +186,7 @@ Promise.resolve().then(() => {{
     }})
   }});
 }}).then(() => new Promise((r) => setTimeout(r, 15))).then(() => {{
-  const afterMismatch = JSON.parse(window.localStorage.getItem(STORAGE_KEY));
+  const afterMismatch = JSON.parse(window.localStorage.getItem(getTenantStorageKey()));
 
   // Case 2: Matching matter_id with null/empty remote fields must NOT keep stale local pricing/discovery
   wireHeaderShell();
@@ -207,7 +209,7 @@ Promise.resolve().then(() => {{
     }})
   }});
   return new Promise((r) => setTimeout(r, 15)).then(() => {{
-    const afterEmptyRemote = JSON.parse(window.localStorage.getItem(STORAGE_KEY));
+    const afterEmptyRemote = JSON.parse(window.localStorage.getItem(getTenantStorageKey()));
     console.log(JSON.stringify({{ afterMismatch, afterEmptyRemote }}));
   }});
 }});

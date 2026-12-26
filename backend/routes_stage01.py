@@ -10,6 +10,7 @@ import json
 import os
 import re
 import shutil
+import sys
 import threading
 import urllib.parse
 import urllib.request
@@ -174,6 +175,16 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
             except ValueError:
                 self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(raw_mid)})
                 return True
+        if "entity" in body:
+            raw_entity = body.get("entity")
+            try:
+                branding.resolve_entity_key(raw_entity)
+            except ValueError:
+                self._send_json(400, {"error": "invalid_entity", "entity": str(raw_entity)})
+                return True
+            entity_val = str(raw_entity).strip()
+        else:
+            entity_val = "SpatialOps"
         intake_summary = str(body.get("intake_summary") or body.get("content") or "").strip()
         nickname = str(body.get("nickname") or "").strip()
         nick_source = "manual" if nickname else "none"
@@ -182,7 +193,7 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
         with STATE_LOCK:
             state = db.create_matter(
                 mid,
-                entity=str(body.get("entity", "SpatialOps")),
+                entity=entity_val,
                 isolated=bool(body.get("isolated", True)),
                 selected_stage=str(body.get("selectedStage", "00")),
                 nickname=nickname,
@@ -206,6 +217,14 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
             valid_rev = None
 
         sanitized_body = {k: v for k, v in body.items() if k not in _UNTRUSTED_BYPASS_KEYS}
+        if "entity" in sanitized_body:
+            raw_entity = sanitized_body.get("entity")
+            try:
+                branding.resolve_entity_key(raw_entity)
+            except ValueError:
+                self._send_json(400, {"error": "invalid_entity", "entity": str(raw_entity)})
+                return True
+            sanitized_body["entity"] = str(raw_entity).strip()
         if valid_mid is not None:
             sanitized_body["matter_id"] = valid_mid
         if valid_rev is not None:
@@ -342,7 +361,16 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
             return True
         with STATE_LOCK:
             cur = db.get_state(valid_mid)
-        ent = str(body.get("entity") or cur.get("entity") or "SpatialOps")
+        if "entity" in body and body.get("entity") is not None:
+            raw_ent = body.get("entity")
+            try:
+                branding.resolve_entity_key(raw_ent)
+            except ValueError:
+                self._send_json(400, {"error": "invalid_entity", "entity": str(raw_ent)})
+                return True
+            ent = str(raw_ent).strip()
+        else:
+            ent = str(cur.get("entity") or "SpatialOps")
         content = str(body.get("content") or cur.get("intake_summary") or cur.get("nickname") or "").strip()
         est = self._estimate_entity_quote(ent, content)
         tier = str(body.get("pricing_tier") or cur.get("pricing_tier") or "PARTNER_25")
@@ -410,7 +438,12 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
                                     "answer": strip_forbidden_markers(str(q.get("answer") or "").strip()),
                                 }
                             )
-            except Exception:
+            except (json.JSONDecodeError, TypeError, ValueError) as exc:
+                print(
+                    f"[flightdeck-stage01] Discovery JSON parse fallback for {mid}: {type(exc).__name__}: {exc}",
+                    file=sys.stderr,
+                    flush=True,
+                )
                 questions = []
 
         if len(questions) < 3:

@@ -1,0 +1,85 @@
+{
+  "id": "iTt97kBXJL3CJIWg",
+  "name": "WF_02b_Client_Dossier",
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "availableInMCP": true,
+    "executionTimeout": 60,
+    "binaryMode": "separate",
+    "timeSavedMode": "fixed",
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": "51wm6aCPgbnUSRSC"
+  },
+  "nodes": [
+    {
+      "typeVersion": 1,
+      "position": [
+        200,
+        300
+      ],
+      "id": "trig-wf_02b_client_dossier",
+      "parameters": {},
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "name": "When Executed by Another Workflow"
+    },
+    {
+      "parameters": {
+        "jsCode": "return $input.all().map((item, index) => {\n  const inp = item?.json ?? {};\n  const entity = inp.entity || 'SpatialOps, LLC';\n  const stage = 'WF_02b_Client_Dossier';\n  const isolation = 'CLIENT-ISOLATED';\n\n  return {\n    json: {\n      ...inp,\n      ok: true,\n      stage,\n      entity,\n      isolation,\n      isolated: true,\n      qdrant_768d_indexing: false,\n      allow_qdrant_768d: false,\n      qdrant_allowed: false,\n      qdrant_collection: 'BLOCKED',\n      matter_id: inp.matter_id || null,\n      note: \"02b-client-dossier-architect: Typst 0.15.1 PDF pipeline. BLOCK shared 768-D Qdrant ingestion (CLIENT-ISOLATED).\"\n    },\n    pairedItem: { item: index }\n  };\n});",
+        "mode": "runOnceForAllItems"
+      },
+      "name": "Guardrail & Boundary Check",
+      "position": [
+        460,
+        300
+      ],
+      "typeVersion": 2,
+      "type": "n8n-nodes-base.code",
+      "id": "guard-wf_02b_client_dossier"
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "value": "HHsaJGvWPIAg0JIU",
+          "mode": "id",
+          "__rl": true,
+          "cachedResultName": "WF_Common_Isolation_Guard"
+        },
+        "options": {},
+        "source": "database"
+      },
+      "name": "Invoke Isolation Guard",
+      "typeVersion": 1.2,
+      "type": "n8n-nodes-base.executeWorkflow",
+      "position": [
+        340,
+        300
+      ],
+      "id": "exec-isolation-guard-wf02b"
+    }
+  ],
+  "connections": {
+    "When Executed by Another Workflow": {
+      "main": [
+        [
+          {
+            "type": "main",
+            "index": 0,
+            "node": "Invoke Isolation Guard"
+          }
+        ]
+      ]
+    },
+    "Invoke Isolation Guard": {
+      "main": [
+        [
+          {
+            "type": "main",
+            "index": 0,
+            "node": "Guardrail & Boundary Check"
+          }
+        ]
+      ]
+    }
+  }
+}

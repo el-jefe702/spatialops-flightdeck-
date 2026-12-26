@@ -819,7 +819,11 @@ def test_stage02_generate_and_revise_use_display_name_and_scrub_parent_brands_fo
             )
 
     h_gen = _OllamaHandler("/api/stage02/generate")
-    routes_stage02.handle_post_stage02(h_gen, "/api/stage02/generate", {"matter_id": mid, "kind": "all"})
+    routes_stage02.handle_post_stage02(
+        h_gen,
+        "/api/stage02/generate",
+        {"matter_id": mid, "kind": "all", "cad_archetype": "enclosure_box"},
+    )
     assert h_gen.status_code == 200
 
     spec_file = next(f for f in h_gen.json_body["generated"] if f.endswith(".md"))
@@ -980,7 +984,7 @@ def test_fieldit_locks_whitelabel_and_scrubs_stage02c_and_stage03m2(
         assert "slcreations" not in lower
         assert "defiant fungi" not in lower
 
-    # Non-white-label brand_override continues to work for SpatialOps
+    # Cross-entity brand_override is rejected fail-closed (403), while same-entity alias works for SpatialOps
     st_so = db.update_state(
         {
             "entity": "SpatialOps",
@@ -988,14 +992,23 @@ def test_fieldit_locks_whitelabel_and_scrubs_stage02c_and_stage03m2(
             "intake_summary": "SpatialOps, LLC custom fabrication",
         }
     )
+    h_so_cross = _DummyHandler("/api/stage02c/compile")
+    routes_stage02c_04.handle_post_stage02c_04(
+        h_so_cross,
+        "/api/stage02c/compile",
+        {"matter_id": st_so["matter_id"], "brand_override": "SLCreations"},
+    )
+    assert h_so_cross.status_code == 403
+    assert h_so_cross.json_body["error"] == "cross_entity_brand_override_forbidden"
+
     h_so_02c = _DummyHandler("/api/stage02c/compile")
     routes_stage02c_04.handle_post_stage02c_04(
         h_so_02c,
         "/api/stage02c/compile",
-        {"matter_id": st_so["matter_id"], "brand_override": "SLCreations"},
+        {"matter_id": st_so["matter_id"], "brand_override": "SpatialOps, LLC"},
     )
     assert h_so_02c.status_code == 200
-    assert h_so_02c.json_body["brand"] == "slcreations"
+    assert h_so_02c.json_body["brand"] == "spatialops"
     so_typ = (tmp_path / f"{st_so['matter_id']}_Deliverable_{st_so['revision']}.typ").read_text(encoding="utf-8")
     assert "SpatialOps, LLC" in so_typ
 

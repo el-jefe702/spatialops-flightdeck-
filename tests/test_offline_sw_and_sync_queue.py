@@ -174,7 +174,7 @@ vm.runInContext(swCode, swSandbox);
   listeners.activate({{ waitUntil(p) {{ activatePromise = p; }} }});
   await activatePromise;
 
-  const activeCacheKeys = Array.from(cacheStorage.get('flightdeck-app-shell-v1').keys());
+  const activeCacheKeys = Array.from(cacheStorage.get('flightdeck-static-v1').keys());
   const missingStageRoutes = stageRoutePaths.filter(p => !activeCacheKeys.includes(p));
 
   // 3. /api/ must NOT be intercepted
@@ -309,7 +309,7 @@ const doc = {{
 }};
 
 const win = {{
-  location: {{ pathname: '/spatialops_flight_deck/code.html', hash: '' }},
+  location: {{ pathname: '/stage_00_intake_router_canonical_json/code.html', hash: '' }},
   localStorage: {{
     getItem(k) {{ return Object.prototype.hasOwnProperty.call(storage, k) ? storage[k] : null; }},
     setItem(k, v) {{ storage[k] = String(v); }},
@@ -558,14 +558,14 @@ def test_playwright_sw_precache_offline_navigation_and_sync_replay(
             page.on("pageerror", lambda err: page_errors.append(str(err)))
 
             # 1. Load app online -> install & activate /sw.js and populate cache
-            page.goto(f"{base_url}/spatialops_flight_deck/code.html", wait_until="networkidle")
+            page.goto(f"{base_url}/stage_00_intake_router_canonical_json/code.html", wait_until="networkidle")
             page.wait_for_selector("#fd-sync-status-badge", state="visible", timeout=5000)
 
             sw_info = page.evaluate(
                 """async () => {
                     const reg = await navigator.serviceWorker.ready;
                     const cacheNames = await caches.keys();
-                    const shellCache = await caches.open('flightdeck-app-shell-v1');
+                    const shellCache = await caches.open('flightdeck-static-v1');
                     const reqs = await shellCache.keys();
                     return {
                         activeScript: reg.active ? reg.active.scriptURL : null,
@@ -575,10 +575,9 @@ def test_playwright_sw_precache_offline_navigation_and_sync_replay(
                 }"""
             )
             assert sw_info["activeScript"] and sw_info["activeScript"].endswith("/sw.js")
-            assert "flightdeck-app-shell-v1" in sw_info["cacheNames"]
+            assert "flightdeck-static-v1" in sw_info["cacheNames"]
             for expected_path in (
                 "/",
-                "/spatialops_flight_deck/code.html",
                 "/stage_00_intake_router_canonical_json/code.html",
                 "/stage_01_build_solution_planner_01b/code.html",
                 "/stage_02_build_doc_executor_02b/code.html",
