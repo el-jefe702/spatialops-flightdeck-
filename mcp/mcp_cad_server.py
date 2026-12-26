@@ -163,12 +163,16 @@ def cad_generate(
     max_tokens: int = 2048,
     temperature: float = 0.25,
     system_prompt: str | None = None,
+    matter_id: str | None = None,
+    isolated: bool | None = None,
 ) -> dict:
-    """Generate CAD code via Colab multi-model worker with automatic Ollama fallback."""
-    kwargs = {
+    """Generate CAD code via Colab/Gemini (verified INTERNAL matters only) or local Ollama."""
+    kwargs: dict = {
         "model_alias": model_alias,
         "max_tokens": max_tokens,
         "temperature": temperature,
+        "matter_id": matter_id,
+        "isolated": isolated,
     }
     if system_prompt:
         kwargs["system_prompt"] = system_prompt
