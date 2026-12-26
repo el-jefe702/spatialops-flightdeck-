@@ -202,7 +202,7 @@ function mountStage02DeliverableWorkbench() {
           toastMessage: 'Logging FAILED_HARD post-mortem…',
           toastTone: 'hold'
         }, function () {
-          return fetch('/api/matter/fail_hard', {
+          return authFetch('/api/matter/fail_hard', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ matter_id: mid, reason: reason })
@@ -313,7 +313,7 @@ function mountStage02DeliverableWorkbench() {
       return true;
     }
     saveBtn.disabled = true;
-    fetch('/api/stage02/file?matter_id=' + encodeURIComponent(mid) + '&name=' + encodeURIComponent(name) + '&raw=1')
+    authFetch('/api/stage02/file?matter_id=' + encodeURIComponent(mid) + '&name=' + encodeURIComponent(name) + '&raw=1')
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (res) {
         if (reqId !== openFileSeq || activeFileName !== name) return;
@@ -513,7 +513,7 @@ function mountStage02DeliverableWorkbench() {
   function runGenerate(kind, triggerBtn) {
     if (triggerBtn) triggerBtn.disabled = true;
     showToast('Drafting ' + kind.toUpperCase() + ' deliverables into matter folder…', 'ok');
-    fetch('/api/stage02/generate', {
+    authFetch('/api/stage02/generate', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ matter_id: activeMatterId(), kind: kind })
@@ -717,7 +717,7 @@ function mountStage02DeliverableWorkbench() {
           pendingLabel: 'Revising CAD…',
           toastMessage: 'Revising parametric OpenSCAD & 2D SVG laser layout…'
         }, function () {
-          return fetch('/api/stage02/revise', {
+          return authFetch('/api/stage02/revise', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ matter_id: revisingMatter, feedback: fb })

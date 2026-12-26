@@ -363,7 +363,7 @@ function mountStage03QuoteCalculator() {
         pendingLabel: 'Estimating…',
         toastMessage: 'Estimating hours & materials from brief via local Ollama…'
       }, function () {
-        return fetch('/api/stage03m1/estimate', {
+        return authFetch('/api/stage03m1/estimate', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -678,7 +678,7 @@ function mountStage01DiscoveryWorkbench() {
 
   // Hydrate again after /api/state finishes
   const mid = activeMatterId();
-  fetch('/api/state?matter_id=' + encodeURIComponent(mid))
+  authFetch('/api/state?matter_id=' + encodeURIComponent(mid))
     .then(function (r) { return r.ok ? r.json() : null; })
     .then(function (remote) {
       if (!remote || (remote.matter_id && remote.matter_id !== activeMatterId())) return;
@@ -704,7 +704,7 @@ function mountStage01DiscoveryWorkbench() {
       pendingLabel: 'Generating Specs…',
       toastMessage: 'Generating tailored discovery questions via local Ollama…'
     }, function () {
-      return fetch('/api/stage01/discover', {
+      return authFetch('/api/stage01/discover', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ matter_id: genMatter, brief: s.intake_summary || s.nickname || '' })
@@ -753,7 +753,7 @@ function mountStage01DiscoveryWorkbench() {
       pendingLabel: 'Locking Specs…',
       toastMessage: 'Locking discovery specs into SQLite…'
     }, function () {
-      return fetch('/api/stage01/lock_specs', {
+      return authFetch('/api/stage01/lock_specs', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ matter_id: lockingMatter, questions: qs, voice_prompt: vp })

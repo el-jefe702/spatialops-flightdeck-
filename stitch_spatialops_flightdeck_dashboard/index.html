@@ -1391,13 +1391,27 @@
         });
       }
 
+      function authFetch(url, options) {
+        const opts = options ? Object.assign({}, options) : {};
+        try {
+          const raw = window && window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initData;
+          const initData = typeof raw === 'string' ? raw.trim() : '';
+          if (initData) {
+            const hdrs = Object.assign({}, opts.headers || {});
+            hdrs['X-Telegram-Init-Data'] = initData;
+            opts.headers = hdrs;
+          }
+        } catch (_) {}
+        return fetch(url, opts);
+      }
+
       function removeSampleMatter(triggerBtn) {
         if (latestTotalCount <= 1) return;
         const buttons = [resumeRemoveSampleBtn].concat(Array.from(listEl.querySelectorAll('button[data-remove-sample]'))).filter(Boolean);
         buttons.forEach(function (b) { b.disabled = true; });
         if (triggerBtn) triggerBtn.textContent = 'Removing…';
 
-        fetch('/api/matter/remove', {
+        authFetch('/api/matter/remove', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ matter_id: DEMO_MATTER_ID })
@@ -1474,7 +1488,7 @@
         params.set('sort', lpState.sort || 'updated_desc');
         if (!lpState.showAll) params.set('limit', String(lpState.limit));
 
-        fetch('/api/matters?' + params.toString())
+        authFetch('/api/matters?' + params.toString())
           .then(function (r) { return r.ok ? r.json() : null; })
           .then(function (data) {
             if (seq !== lpFetchSeq) return;
@@ -1725,7 +1739,7 @@
         newBtn.disabled = true;
         newBtnLabel.textContent = brief ? 'Minting Matter & Calling Local Ollama…' : 'Initializing Matter…';
 
-        fetch('/api/matters', {
+        authFetch('/api/matters', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
