@@ -165,6 +165,8 @@ def validate_stage_branch(branch: Optional[str]) -> str:
         return ""
     if not isinstance(branch, str):
         raise ValueError("Invalid stage_branch: must be a string.")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in branch):
+        raise ValueError(f"Invalid stage_branch '{branch!r}': control characters are not allowed.")
     clean = branch.strip()
     if not clean:
         return ""
@@ -187,6 +189,22 @@ def validate_stage_branch(branch: Optional[str]) -> str:
 def _checkout_stage_branch(stage_branch: str, reuse_current_branch: bool = False) -> None:
     """Safely create and check out a new rsi/ stage branch without resetting existing refs."""
     import subprocess
+
+    try:
+        subprocess.run(
+            ["git", "check-ref-format", "--branch", stage_branch],
+            cwd=PROJECT_DIR,
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+    except subprocess.CalledProcessError as exc:
+        raise ValueError(
+            f"Invalid stage_branch '{stage_branch}': rejected by git check-ref-format."
+        ) from exc
+    except OSError as exc:
+        raise StageBranchCheckoutError(f"Failed to validate git ref format for '{stage_branch}': {exc}") from exc
 
     ref_name = f"refs/heads/{stage_branch}"
     try:

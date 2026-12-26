@@ -10,6 +10,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import threading
 import urllib.parse
@@ -320,6 +321,17 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
         except ValueError as exc:
             self._send_json(400, {"error": "invalid_stage_branch", "message": str(exc)})
             return True
+        rsi_mode = os.environ.get("RSI_MODE", "audit").strip().lower() or "audit"
+        if (approve_mut or stage_branch) and rsi_mode != "mutate":
+            self._send_json(
+                403,
+                {
+                    "error": "RSI_MUTATIONS_DISABLED",
+                    "message": "Server-side RSI_MODE must be 'mutate' to approve mutations or specify a stage_branch.",
+                    "rsi_mode": rsi_mode,
+                },
+            )
+            return True
         runs = []
         with RSI_LOCK:
             for cycle_idx in range(cycles):
@@ -330,11 +342,23 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
                         stage_branch=stage_branch,
                         reuse_current_branch=(cycle_idx > 0),
                     )
+                except ValueError as exc:
+                    self._send_json(400, {"error": "invalid_stage_branch", "message": str(exc)})
+                    return True
                 except rsi.StageBranchExistsError as exc:
                     self._send_json(409, {"error": "stage_branch_exists", "message": str(exc)})
                     return True
                 except rsi.StageBranchError as exc:
                     self._send_json(500, {"error": "stage_branch_checkout_failed", "message": str(exc)})
+                    return True
+                except subprocess.CalledProcessError as exc:
+                    self._send_json(
+                        500,
+                        {
+                            "error": "rsi_git_error",
+                            "message": f"Git command failed during RSI staging (exit code {exc.returncode}).",
+                        },
+                    )
                     return True
                 runs.append(entry)
                 if not entry["applied_mutations"] and cycles > 1:
