@@ -228,10 +228,10 @@ def test_flight_deck_stage_cards_use_native_title_buttons() -> None:
     assert "trigger.setAttribute('aria-pressed'" in shell_js
     assert "link.setAttribute('aria-labelledby'" in shell_js
     wire_main_match = re.search(
-        r"function wireMainFlightDeck\(\)\s*\{.*?\n\}\n",
+        r"function wireMainFlightDeck\(\)\s*\{.*?(?=\nfunction |\Z)",
         shell_js,
-        flags=re.DOTALL,
+        re.DOTALL,
     )
-    assert wire_main_match is not None, "Expected wireMainFlightDeck() in flightdeck-shell.js"
-    assert "e.stopPropagation()" not in wire_main_match.group(0)
+    assert wire_main_match is not None, "wireMainFlightDeck() not found in flightdeck-shell.js"
+    assert "stopPropagation()" not in wire_main_match.group(0)
 

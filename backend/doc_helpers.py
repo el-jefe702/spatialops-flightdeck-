@@ -311,8 +311,8 @@ def md_to_typst(md_text: str, drop_h1: bool = True) -> str:
             out.append(f"#v(6pt)\n#text(font: heading_stack, size: 11pt, weight: \"bold\", fill: brand_panel)[{_inline_md_to_typst(s[2:].strip())}]\n")
         elif re.match(r"^[-*]\s+", s):
             indent = "  " if raw_line.startswith(("  ", "\t")) else ""
-            bullet_body = re.sub(r"^[-*]\s+", "", s)
-            out.append(f"{indent}- {_inline_md_to_typst(bullet_body)}")
+            bullet_text = re.sub(r"^[-*]\s+", "", s)
+            out.append(f"{indent}- {_inline_md_to_typst(bullet_text)}")
         elif re.match(r"^\d+\.\s+", s):
             m_num = re.match(r"^(\d+)\.\s+(.*)$", s)
             if m_num:
