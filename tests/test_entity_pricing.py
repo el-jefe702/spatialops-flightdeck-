@@ -154,7 +154,9 @@ def test_quote_estimation_and_stage02_bom_share_identical_rates(
             "quote_usd": quote["partner_usd"],
             "overhead_floor_usd": quote["overhead_floor_usd"],
             "quote_breakdown": "",
-        }
+            "gates": {"03-m1": "APPROVED"},
+        },
+        allow_quote_approval=True,
     )
     mid = state["matter_id"]
 
@@ -237,7 +239,9 @@ def test_single_profile_update_propagates_to_quote_and_bom(
             "quote_usd": quote["partner_usd"],
             "overhead_floor_usd": quote["overhead_floor_usd"],
             "quote_breakdown": "",
-        }
+            "gates": {"03-m1": "APPROVED"},
+        },
+        allow_quote_approval=True,
     )
     mid = state["matter_id"]
 
