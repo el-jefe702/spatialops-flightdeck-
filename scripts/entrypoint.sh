@@ -94,20 +94,33 @@ trap 'shutdown_children INT 0' INT
 python3 "${FLIGHTDECK_ROOT}/backend/app.py" &
 BACKEND_PID=$!
 
-# Start background Recursive Self-Improvement daemon (read-only audit mode by default every 7200s = 12x/day)
-if [ "${RSI_DAEMON_ENABLED:-true}" = "true" ]; then
+RSI_RESTARTS=0
+RSI_MAX_RESTARTS="${RSI_MAX_RESTARTS:-5}"
+RSI_BACKOFF_BASE="${RSI_BACKOFF_BASE:-1}"
+RSI_BACKOFF_MAX="${RSI_BACKOFF_MAX:-16}"
+RSI_START_DELAY="${RSI_START_DELAY:-2}"
+
+start_rsi_daemon() {
+  delay="$1"
   RSI_FLAGS="--audit-only"
   if [ "${RSI_MODE:-audit}" = "mutate" ]; then
     RSI_FLAGS="--approve-mutations"
   fi
   (
     trap 'exit 0' TERM INT
-    sleep 2 &
-    SLEEP_PID=$!
-    wait "$SLEEP_PID" 2>/dev/null || exit 0
+    if [ "$delay" -gt 0 ]; then
+      sleep "$delay" &
+      SLEEP_PID=$!
+      wait "$SLEEP_PID" 2>/dev/null || exit 0
+    fi
     exec python3 "${FLIGHTDECK_ROOT}/scripts/recursive_self_improve.py" --daemon "${RSI_INTERVAL_SECONDS:-7200}" ${RSI_FLAGS}
   ) &
   RSI_PID=$!
+}
+
+# Start background Recursive Self-Improvement daemon (read-only audit mode by default every 7200s = 12x/day)
+if [ "${RSI_DAEMON_ENABLED:-true}" = "true" ]; then
+  start_rsi_daemon "$RSI_START_DELAY"
 fi
 
 # Start Nginx in foreground mode (supervised) on 0.0.0.0:8080
@@ -124,6 +137,26 @@ while [ "$SHUTTING_DOWN" -eq 0 ]; do
   if ! is_alive "$NGINX_PID"; then
     echo "[flightdeck-entrypoint] ERROR: nginx (PID ${NGINX_PID}) exited unexpectedly -- stopping container." >&2
     shutdown_children TERM 1
+  fi
+
+  if [ "${RSI_DAEMON_ENABLED:-true}" = "true" ] && ! is_alive "$RSI_PID"; then
+    wait "$RSI_PID" 2>/dev/null || true
+    RSI_RESTARTS=$((RSI_RESTARTS + 1))
+    if [ "$RSI_RESTARTS" -gt "$RSI_MAX_RESTARTS" ]; then
+      echo "[flightdeck-entrypoint] ERROR: RSI daemon (PID ${RSI_PID}) exited unexpectedly and exceeded max restarts (${RSI_MAX_RESTARTS}) -- stopping container." >&2
+      shutdown_children TERM 1
+    fi
+    backoff="$RSI_BACKOFF_BASE"
+    step=1
+    while [ "$step" -lt "$RSI_RESTARTS" ] && [ "$backoff" -lt "$RSI_BACKOFF_MAX" ]; do
+      backoff=$((backoff * 2))
+      step=$((step + 1))
+    done
+    if [ "$backoff" -gt "$RSI_BACKOFF_MAX" ]; then
+      backoff="$RSI_BACKOFF_MAX"
+    fi
+    echo "[flightdeck-entrypoint] WARN: RSI daemon (PID ${RSI_PID}) exited unexpectedly -- restarting (${RSI_RESTARTS}/${RSI_MAX_RESTARTS}) after ${backoff}s backoff." >&2
+    start_rsi_daemon "$backoff"
   fi
 
   sleep 1 &

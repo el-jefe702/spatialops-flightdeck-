@@ -10,6 +10,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import threading
 import urllib.parse
@@ -31,6 +32,7 @@ from doc_helpers import (
 )
 
 STATE_LOCK = db.STATE_LOCK
+RSI_LOCK = threading.Lock()
 PRE_QUOTE_STAGES = stage_guards.PRE_QUOTE_STAGES
 _UNTRUSTED_BYPASS_KEYS = stage_guards.UNTRUSTED_BYPASS_KEYS
 EDITABLE_EXTS = {".md", ".csv", ".scad", ".svg", ".txt", ".json", ".typ", ".py", ".xml", ".yaml", ".yml"}
@@ -187,15 +189,10 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
             return True
         principal = db.get_handler_principal(self)
         sanitized_body = stage_guards.strip_untrusted_bypass_keys(body)
-        raw_mid = sanitized_body.get("matter_id")
-        if raw_mid is None or (isinstance(raw_mid, str) and not raw_mid.strip()):
-            mid = f"MAT-{db.utc_now()[:10].replace('-', '')}-{len(db.list_matters(archived='all')) + 1:03d}"
-        else:
-            try:
-                mid = validate_matter_id(raw_mid)
-            except ValueError:
-                self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(raw_mid)})
-                return True
+        ok_mid, mid = _validate_optional_matter_id(self, sanitized_body)
+        if not ok_mid:
+            return True
+        if mid is not None:
             ok_access, _ = db.check_matter_access(self, mid, allow_missing=True)
             if not ok_access:
                 return True
@@ -220,30 +217,37 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
         )
         raw_stage = sanitized_body.get("selectedStage")
         selected_stage = str(raw_stage).strip() if raw_stage is not None and str(raw_stage).strip() else "00"
-        with STATE_LOCK:
-            ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
-                "POST /api/matters",
-                None,
-                matter_id=mid,
-                target_stage=selected_stage,
-            )
-            if not ok_guard:
-                self._send_json(guard_code, guard_err)
-                return True
-            intake_summary = str(sanitized_body.get("intake_summary") or sanitized_body.get("content") or "").strip()
-            nickname = str(sanitized_body.get("nickname") or "").strip()
-            nick_source = "manual" if nickname else "none"
-            if not nickname and intake_summary:
-                nickname, nick_source = self._generate_nickname(intake_summary)
-            state = db.create_matter(
-                mid,
-                entity=entity_val,
-                isolated=bool(sanitized_body.get("isolated", True)),
-                selected_stage=selected_stage,
-                nickname=nickname,
-                intake_summary=intake_summary,
-                tenant_id=matter_tenant_id,
-            )
+        ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
+            "POST /api/matters",
+            None,
+            matter_id=mid or "",
+            target_stage=selected_stage,
+        )
+        if not ok_guard:
+            self._send_json(guard_code, guard_err)
+            return True
+        intake_summary = str(sanitized_body.get("intake_summary") or sanitized_body.get("content") or "").strip()
+        nickname = str(sanitized_body.get("nickname") or "").strip()
+        nick_source = "manual" if nickname else "none"
+        if not nickname and intake_summary:
+            nickname, nick_source = self._generate_nickname(intake_summary)
+        try:
+            with STATE_LOCK:
+                state = db.create_matter(
+                    mid,
+                    entity=entity_val,
+                    isolated=bool(sanitized_body.get("isolated", True)),
+                    selected_stage=selected_stage,
+                    nickname=nickname,
+                    intake_summary=intake_summary,
+                    tenant_id=matter_tenant_id,
+                )
+        except FileExistsError:
+            self._send_json(409, {"error": "matter_already_exists", "matter_id": mid})
+            return True
+        except OverflowError:
+            self._send_json(409, {"error": "matter_sequence_exhausted"})
+            return True
         state["nickname_source"] = nick_source
         self._send_json(201, state)
         return True
@@ -323,8 +327,19 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
         except ValueError as exc:
             self._send_json(400, {"error": "invalid_stage_branch", "message": str(exc)})
             return True
+        rsi_mode = os.environ.get("RSI_MODE", "audit").strip().lower() or "audit"
+        if (approve_mut or stage_branch) and rsi_mode != "mutate":
+            self._send_json(
+                403,
+                {
+                    "error": "RSI_MUTATIONS_DISABLED",
+                    "message": "Server-side RSI_MODE must be 'mutate' to approve mutations or specify a stage_branch.",
+                    "rsi_mode": rsi_mode,
+                },
+            )
+            return True
         runs = []
-        with STATE_LOCK:
+        with RSI_LOCK:
             for cycle_idx in range(cycles):
                 try:
                     entry = rsi.run_single_generation(
@@ -333,16 +348,29 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
                         stage_branch=stage_branch,
                         reuse_current_branch=(cycle_idx > 0),
                     )
+                except ValueError as exc:
+                    self._send_json(400, {"error": "invalid_stage_branch", "message": str(exc)})
+                    return True
                 except rsi.StageBranchExistsError as exc:
                     self._send_json(409, {"error": "stage_branch_exists", "message": str(exc)})
                     return True
                 except rsi.StageBranchError as exc:
                     self._send_json(500, {"error": "stage_branch_checkout_failed", "message": str(exc)})
                     return True
+                except subprocess.CalledProcessError as exc:
+                    self._send_json(
+                        500,
+                        {
+                            "error": "rsi_git_error",
+                            "message": f"Git command failed during RSI staging (exit code {exc.returncode}).",
+                        },
+                    )
+                    return True
                 runs.append(entry)
                 if not entry["applied_mutations"] and cycles > 1:
                     break
             status = rsi.get_rsi_status()
+        with STATE_LOCK:
             state = db.get_state(valid_mid)
         self._send_json(200, {"runs": runs, "rsi": status, "state": state})
         return True
