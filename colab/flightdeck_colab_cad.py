@@ -1,5 +1,5 @@
 # @title SpatialOps FlightDeck — Multi-Model Abliterated CAD Server (Colab Include)
-import datetime, gc, json, os, re, socket, subprocess, threading, time, urllib.error, urllib.request
+import datetime, gc, json, os, re, socket, subprocess, tempfile, threading, time, urllib.error, urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -27,13 +27,35 @@ if os.getenv("FLIGHTDECK_SKIP_BOOTSTRAP") != "1":
         subprocess.run(["wget", "-q", "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64", "-O", "/usr/local/bin/cloudflared"], check=True)
         subprocess.run(["chmod", "+x", "/usr/local/bin/cloudflared"], check=True)
 
-try:
-    from google.colab import drive
-    drive.mount("/content/drive", force_remount=False)
-    MODEL_DIR = Path("/content/drive/MyDrive/flightdeck_models")
-except Exception:
-    MODEL_DIR = Path("/content/flightdeck_models")
-MODEL_DIR.mkdir(parents=True, exist_ok=True)
+def _resolve_model_dir() -> Path:
+    """Resolve model cache directory without failing on non-Colab systems where /content is not writable."""
+    configured = os.environ.get("FLIGHTDECK_MODEL_DIR", "").strip()
+    if configured:
+        return Path(configured)
+    try:
+        from google.colab import drive
+        drive.mount("/content/drive", force_remount=False)
+        return Path("/content/drive/MyDrive/flightdeck_models")
+    except Exception:
+        content_root = Path("/content")
+        if content_root.is_dir() and os.access(content_root, os.W_OK):
+            return content_root / "flightdeck_models"
+        return Path(tempfile.gettempdir()) / "flightdeck_models"
+
+
+def _ensure_model_dir(path: Optional[Path] = None) -> Path:
+    """Create the model directory on demand at runtime, falling back to a writable temp dir."""
+    target = path or MODEL_DIR
+    try:
+        target.mkdir(parents=True, exist_ok=True)
+        return target
+    except OSError:
+        fallback = Path(tempfile.gettempdir()) / "flightdeck_models"
+        fallback.mkdir(parents=True, exist_ok=True)
+        return fallback
+
+
+MODEL_DIR = _resolve_model_dir()
 
 from fastapi import Depends, FastAPI, Header, HTTPException
 from huggingface_hub import hf_hub_download
@@ -74,7 +96,8 @@ class ModelManager:
             if self.llm is not None:
                 del self.llm; self.llm = None; self.active_name = None; gc.collect()
             spec = MODEL_REGISTRY[alias]
-            model_path = hf_hub_download(repo_id=spec["repo_id"], filename=spec["filename"], local_dir=str(MODEL_DIR), token=HF_TOKEN)
+            model_dir = _ensure_model_dir(MODEL_DIR)
+            model_path = hf_hub_download(repo_id=spec["repo_id"], filename=spec["filename"], local_dir=str(model_dir), token=HF_TOKEN)
             self.llm = Llama(model_path=model_path, n_gpu_layers=-1, n_ctx=spec["n_ctx"], flash_attn=True, verbose=False)
             self.active_name = alias
             return self.llm, spec

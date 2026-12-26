@@ -39,11 +39,12 @@ import json
 import os
 import re
 import shutil
+import sqlite3
 import sys
 import tempfile
 import time
 import urllib.request
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 PROJECT_DIR = os.environ.get("FLIGHTDECK_ROOT", os.path.dirname(SCRIPT_DIR))
@@ -53,8 +54,26 @@ DASHBOARD_DIR = os.environ.get(
 )
 NGINX_CONF = os.environ.get("FLIGHTDECK_NGINX_CONF", os.path.join(PROJECT_DIR, "nginx.conf"))
 DATA_DIR = os.environ.get("FLIGHTDECK_DATA_DIR", os.path.join(PROJECT_DIR, "data"))
+_DEFAULT_DATA_DIR = DATA_DIR
+DB_PATH = os.environ.get("FLIGHTDECK_DB_PATH", os.path.join(DATA_DIR, "flightdeck.db"))
 LEDGER_PATH = os.path.join(DATA_DIR, "rsi_ledger.json")
 STATE_PATH = os.path.join(DATA_DIR, "pipeline_state.json")
+
+_GIT_BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]*$")
+
+
+def validate_git_branch_name(branch: str) -> str:
+    """Validate an optional git branch name against a strict allowlist to prevent flag injection."""
+    clean = str(branch or "").strip()
+    if not clean:
+        return ""
+    if len(clean) > 128 or not _GIT_BRANCH_RE.fullmatch(clean):
+        raise ValueError(
+            f"Invalid git branch name '{clean}': must match ^[A-Za-z0-9][A-Za-z0-9._/-]*$ and be <= 128 chars."
+        )
+    if ".." in clean or "//" in clean or "@{" in clean or clean.endswith("/") or clean.endswith(".") or clean.endswith(".lock"):
+        raise ValueError(f"Invalid git branch name '{clean}': disallowed sequence or suffix.")
+    return clean
 
 
 def utc_now() -> str:
@@ -160,6 +179,53 @@ def default_pipeline_state() -> Dict[str, Any]:
         ],
         "updated_at": utc_now(),
     }
+
+
+def _resolve_sqlite_db_path() -> str:
+    default_db = os.path.join(_DEFAULT_DATA_DIR, "flightdeck.db")
+    if DB_PATH != default_db:
+        return DB_PATH
+    return os.path.join(DATA_DIR, "flightdeck.db")
+
+
+def _read_sqlite_pipeline_state() -> Optional[Dict[str, Any]]:
+    """Read live triage & idempotency telemetry from SQLite data/flightdeck.db when available."""
+    db_path = _resolve_sqlite_db_path()
+    if not os.path.isfile(db_path):
+        return None
+    try:
+        conn = sqlite3.connect(db_path, timeout=5.0)
+        conn.row_factory = sqlite3.Row
+        try:
+            matters = conn.execute(
+                "SELECT matter_id, idempotency_locked, updated_at FROM matters ORDER BY updated_at DESC"
+            ).fetchall()
+            if not matters:
+                return None
+            triage_rows = conn.execute(
+                "SELECT id, matter_id, priority, title, detail, status FROM triage_items"
+            ).fetchall()
+        finally:
+            conn.close()
+        return {
+            "matter_id": matters[0]["matter_id"],
+            "idempotencyLocked": all(bool(m["idempotency_locked"]) for m in matters),
+            "triage": [
+                {
+                    "id": r["id"],
+                    "matter_id": r["matter_id"],
+                    "priority": r["priority"],
+                    "title": r["title"],
+                    "detail": r["detail"],
+                    "status": r["status"],
+                }
+                for r in triage_rows
+            ],
+            "updated_at": matters[0]["updated_at"],
+            "storage": "sqlite-wal",
+        }
+    except Exception:
+        return None
 
 
 def get_pipeline_state() -> Dict[str, Any]:
@@ -305,7 +371,7 @@ def evaluate_fitness() -> Dict[str, Any]:
     breakdown["stage_continuity"] = round(cont_pts, 2)
 
     # 6. Telemetry & Triage Closure (max 15)
-    state = get_pipeline_state()
+    state = _read_sqlite_pipeline_state() or get_pipeline_state()
     triage_items = state.get("triage", [])
     p1_open = sum(1 for t in triage_items if t.get("priority") == "P1" and t.get("status") not in ("RESOLVED", "HARDENED"))
     p2_open = sum(1 for t in triage_items if t.get("priority") == "P2" and t.get("status") not in ("RESOLVED", "HARDENED"))
@@ -338,12 +404,20 @@ def audit_inner_quality() -> Dict[str, Any]:
     Complements outer-quality checks by surfacing quiet failures, bloat, and review hotspots.
     """
     flares: List[Dict[str, str]] = []
-    targets = [
+    candidate_targets = [
         os.path.join(PROJECT_DIR, "backend", "app.py"),
         os.path.join(PROJECT_DIR, "backend", "db.py"),
         os.path.join(PROJECT_DIR, "backend", "integrations.py"),
-        os.path.join(DASHBOARD_DIR, "assets", "flightdeck-nav.js"),
+        *sorted(glob.glob(os.path.join(PROJECT_DIR, "backend", "routes_*.py"))),
+        *sorted(glob.glob(os.path.join(DASHBOARD_DIR, "assets", "flightdeck-*.js"))),
     ]
+    targets: List[str] = []
+    seen_targets = set()
+    for t in candidate_targets:
+        norm = os.path.normpath(t)
+        if norm not in seen_targets:
+            seen_targets.add(norm)
+            targets.append(t)
     file_metrics: List[Dict[str, Any]] = []
     silent_swallows_total = 0
 
@@ -690,8 +764,9 @@ def run_single_generation(
                 },
             )
     else:
+        stage_branch = validate_git_branch_name(stage_branch)
         if stage_branch and os.path.isdir(os.path.join(PROJECT_DIR, ".git")):
-            subprocess.check_call(["git", "checkout", "-B", stage_branch], cwd=PROJECT_DIR)
+            subprocess.check_call(["git", "checkout", "-B", stage_branch, "--"], cwd=PROJECT_DIR)
             mode = f"branch:{stage_branch}"
         else:
             mode = "approved_mutate"

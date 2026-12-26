@@ -28,7 +28,7 @@ from doc_helpers import (
     ensure_within_data_dir,
 )
 
-STATE_LOCK = threading.Lock()
+STATE_LOCK = db.STATE_LOCK
 PRE_QUOTE_STAGES = {"00", "01", "01b", "03-m1"}
 _UNTRUSTED_BYPASS_KEYS = {"pilot_zero", "bypass_quote_brake", "skip_quote_brake", "force"}
 EDITABLE_EXTS = {".md", ".csv", ".scad", ".svg", ".txt", ".json", ".typ", ".py", ".xml", ".yaml", ".yml"}
@@ -250,6 +250,11 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
         max_mut = max(1, min(int(body.get("max_mutations", 2) or 2), 5))
         approve_mut = bool(body.get("approve_mutations", False))
         stage_branch = str(body.get("stage_branch") or "").strip()
+        try:
+            stage_branch = rsi.validate_git_branch_name(stage_branch)
+        except ValueError as exc:
+            self._send_json(400, {"error": "invalid_stage_branch", "message": str(exc)})
+            return
         runs = []
         with STATE_LOCK:
             for _ in range(cycles):

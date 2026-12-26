@@ -11,6 +11,11 @@ import urllib.parse
 import urllib.request
 from typing import Any, Dict, Iterable, List, Optional
 
+try:
+    from backend import ollama_helpers
+except ImportError:
+    import ollama_helpers  # type: ignore[no-redef]
+
 CAD_SYSTEM_PROMPT = (
     "You are a precision CAD engineer specializing in parametric OpenSCAD (.scad) "
     "and FreeCAD Python macros. Output valid, manifold code with named top-level "
@@ -297,7 +302,9 @@ def generate_cad(
             safe_msg = sanitize_error_text(exc, secrets=[gemini_key])
             print(f"[FlightDeck-CAD] Gemini unavailable ({safe_msg}); falling back to local Ollama.", flush=True)
 
-    # 3. Fallback: Local Ollama qwen2.5:3b-instruct (strict timeout so server726 never stalls)
+    # 3. Fallback: Local Ollama qwen2.5:3b-instruct (strict timeout + shared 15s circuit breaker)
+    if ollama_helpers.is_ollama_circuit_open():
+        raise RuntimeError("Ollama circuit breaker open (cooldown active); skipping local fallback request.")
     try:
         resp = _post_json(
             f"{ollama_base}/api/chat",
@@ -307,9 +314,10 @@ def generate_cad(
                 "stream": False,
                 "options": {"temperature": temperature, "num_predict": max_tokens},
             },
-            timeout=ollama_timeout,
+            timeout=ollama_helpers._clamp_timeout(ollama_timeout),
         )
     except Exception as exc:
+        ollama_helpers.trip_ollama_circuit_breaker(exc, source="colab_cad_client ollama")
         raise RuntimeError(
             f"Ollama fallback failed: {sanitize_error_text(exc, secrets=[colab_key, gemini_key])}"
         ) from None

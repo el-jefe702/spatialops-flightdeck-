@@ -28,7 +28,7 @@ from doc_helpers import (
     ensure_within_data_dir, is_blocked_db_file, matches_matter_root_file,
 )
 
-STATE_LOCK = threading.Lock()
+STATE_LOCK = db.STATE_LOCK
 EDITABLE_EXTS = {".md", ".csv", ".scad", ".svg", ".txt", ".json", ".typ", ".py", ".xml", ".yaml", ".yml"}
 MIME_MAP = {
     ".pdf": "application/pdf",
@@ -242,6 +242,26 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
                             break
                 if not has_real_cad:
                     qa_issues.append("CAD_TEMPLATE_MISMATCH: only generic enclosure box .scad found for non-box project (pass waive_cad_check=true to override)")
+
+        # Reference-photo gate: enforce when explicitly required or on revision round 2+ (unless waived)
+        waive_ref = bool(body.get("waive_reference_photo", False)) or (body.get("reference_photo_required") is False)
+        explicit_ref_req = bool(body.get("require_reference_photo", False)) or (body.get("reference_photo_required") is True)
+        rev_match = re.match(r"^v?(\d+)\.(\d+)$", str(rev or "").strip(), flags=re.IGNORECASE)
+        is_revised_round = bool(
+            (rev_match and (int(rev_match.group(1)) > 1 or int(rev_match.group(2)) > 1))
+            or str((state.get("gates") or {}).get("02") or "").startswith("REVISED_")
+        )
+        if (explicit_ref_req or is_revised_round) and not waive_ref:
+            ref_exts = (".png", ".jpg", ".jpeg", ".webp")
+            valid_refs = [
+                f for f in cur_files
+                if str(f.get("name", "")).lower().endswith(ref_exts) and int(f.get("bytes", 0) or 0) > 0
+            ]
+            if not valid_refs:
+                qa_issues.append(
+                    "REFERENCE_PHOTO_REQUIRED: at least one non-empty reference photo (.png/.jpg/.jpeg/.webp) "
+                    "must be attached before Stage 02c compile (pass waive_reference_photo=true to override)"
+                )
 
         if qa_issues:
             self._send_json(422, {"status": "HOLD", "exit_code": 1, "issues": qa_issues})

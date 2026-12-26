@@ -28,7 +28,7 @@ from doc_helpers import (
     is_blocked_db_file, matches_matter_root_file, sanitize_content_disposition_filename,
 )
 
-STATE_LOCK = threading.Lock()
+STATE_LOCK = db.STATE_LOCK
 EDITABLE_EXTS = {".md", ".csv", ".scad", ".svg", ".txt", ".json", ".typ", ".py", ".xml", ".yaml", ".yml"}
 MIME_MAP = {
     ".pdf": "application/pdf",

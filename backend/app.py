@@ -31,7 +31,7 @@ import routes_stage01  # noqa: E402
 import routes_stage02  # noqa: E402
 import routes_stage02c_04  # noqa: E402
 
-STATE_LOCK = threading.Lock()
+STATE_LOCK = db.STATE_LOCK
 _JWKS_LOCK = threading.Lock()
 _JWKS_CACHE: Dict[str, Any] = {"url": "", "expires_at": 0.0, "keys": []}
 _SHA256_DIGEST_INFO = bytes.fromhex("3031300d060960864801650304020105000420")
@@ -401,7 +401,8 @@ def handle_reinject(matter_id: str, payload: Dict[str, Any]) -> Tuple[int, Dict[
         "gates": {"01": "LOCKED", next_code: "ACTIVE"},
         "event": f"Re-injected Stage {payload.get('source_stage', '01')} inference -> {payload.get('next_stage', next_code)}.",
     }
-    state = db.update_state(update)
+    with STATE_LOCK:
+        state = db.update_state(update)
     return 200, {"ok": True, "matter_id": mid, "selectedStage": next_code, "state": state}
 
 

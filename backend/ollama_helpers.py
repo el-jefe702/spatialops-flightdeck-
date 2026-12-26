@@ -6,19 +6,22 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
 import time
 import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
 
-_TAGS_CACHE: Tuple[float, List[str]] = (0.0, [])
-_OLLAMA_GEN_TRIP_UNTIL = 0.0
+_OTHER_OH_MOD = sys.modules.get("backend.ollama_helpers") if __name__ == "ollama_helpers" else sys.modules.get("ollama_helpers")
+_BREAKER_STATE: Dict[str, Any] = getattr(_OTHER_OH_MOD, "_BREAKER_STATE", None) or {
+    "tags_cache": (0.0, []),
+    "trip_until": 0.0,
+}
 
 
 def reset_ollama_circuit_breaker() -> None:
     """Reset cached tags and circuit breaker state (used by unit tests)."""
-    global _TAGS_CACHE, _OLLAMA_GEN_TRIP_UNTIL
-    _TAGS_CACHE = (0.0, [])
-    _OLLAMA_GEN_TRIP_UNTIL = 0.0
+    _BREAKER_STATE["tags_cache"] = (0.0, [])
+    _BREAKER_STATE["trip_until"] = 0.0
 
 
 def _ollama_base_url() -> str:
@@ -27,12 +30,11 @@ def _ollama_base_url() -> str:
 
 
 def _resolve_ollama_model(base_url: str, preferred: str) -> Optional[str]:
-    global _TAGS_CACHE, _OLLAMA_GEN_TRIP_UNTIL
     now = time.monotonic()
-    if now < _OLLAMA_GEN_TRIP_UNTIL:
+    if now < float(_BREAKER_STATE["trip_until"]):
         return None
 
-    cached_at, cached_names = _TAGS_CACHE
+    cached_at, cached_names = _BREAKER_STATE["tags_cache"]
     names: List[str] = cached_names if (cached_names and (now - cached_at) < 60.0) else []
     if not names:
         tags_timeout = float(os.environ.get("OLLAMA_TAGS_TIMEOUT", "1.5"))
@@ -40,9 +42,9 @@ def _resolve_ollama_model(base_url: str, preferred: str) -> Optional[str]:
         try:
             with urllib.request.urlopen(urllib.request.Request(f"{base_url}/api/tags"), timeout=tags_timeout) as tr:
                 names = [m.get("name", "") for m in (json.loads(tr.read().decode("utf-8")).get("models") or []) if m.get("name")]
-                _TAGS_CACHE = (now, names)
+                _BREAKER_STATE["tags_cache"] = (now, names)
         except Exception as _exc:
-            _OLLAMA_GEN_TRIP_UNTIL = time.monotonic() + cooldown
+            _BREAKER_STATE["trip_until"] = time.monotonic() + cooldown
             print(f"[flightdeck-api] ollama tags tripped circuit breaker ({cooldown:.0f}s): {_exc}", flush=True)
             return None
 
@@ -57,11 +59,20 @@ def _clamp_timeout(requested: float) -> float:
     return max(0.5, min(float(requested), max_timeout))
 
 
-def _trip_breaker(exc: Exception) -> None:
-    global _OLLAMA_GEN_TRIP_UNTIL
+def is_ollama_circuit_open() -> bool:
+    """Return True while the shared 15-second Ollama failure cooldown is active."""
+    return time.monotonic() < float(_BREAKER_STATE["trip_until"])
+
+
+def trip_ollama_circuit_breaker(exc: Exception, source: str = "ollama generate") -> None:
+    """Trip the shared Ollama circuit breaker for OLLAMA_CIRCUIT_COOLDOWN seconds (default 15s)."""
     cooldown = float(os.environ.get("OLLAMA_CIRCUIT_COOLDOWN", "15.0"))
-    _OLLAMA_GEN_TRIP_UNTIL = time.monotonic() + cooldown
-    print(f"[flightdeck-api] ollama generate tripped circuit breaker ({cooldown:.0f}s): {exc}", flush=True)
+    _BREAKER_STATE["trip_until"] = time.monotonic() + cooldown
+    print(f"[flightdeck-api] {source} tripped circuit breaker ({cooldown:.0f}s): {exc}", flush=True)
+
+
+def _trip_breaker(exc: Exception) -> None:
+    trip_ollama_circuit_breaker(exc, source="ollama generate")
 
 
 def _ollama_generate(prompt: str, json_mode: bool = False, num_predict: int = 400, timeout: int = 22) -> Tuple[str, str]:
