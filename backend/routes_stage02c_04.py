@@ -22,7 +22,7 @@ import integrations
 import ollama_helpers
 import recursive_self_improve as rsi
 from doc_helpers import (
-    safe_slug, safe_slug_filename, matter_dir, list_matter_files,
+    safe_slug, safe_slug_filename, safe_join, safe_revision, matter_dir, list_matter_files,
     typst_escape, typst_str, _inline_md_to_typst, md_to_typst,
     csv_bom_to_typst_table, strip_forbidden_markers, parse_discovery,
     fallback_discovery_questions, validate_matter_id, validate_revision,
@@ -94,29 +94,42 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         tier = str(state.get("pricing_tier", "PARTNER_25"))
         mdir = matter_dir(mid)
 
-        typ_path = ensure_within_data_dir(os.path.join(db.DATA_DIR, f"{slug}_Deliverable_{rev}.typ"))
-        pdf_path = ensure_within_data_dir(os.path.join(db.DATA_DIR, f"{slug}_Deliverable_{rev}.pdf"))
+        try:
+            typ_path = safe_join(db.DATA_DIR, f"{slug}_Deliverable_{rev}.typ")
+            pdf_path = safe_join(db.DATA_DIR, f"{slug}_Deliverable_{rev}.pdf")
+        except ValueError:
+            self._send_json(400, {"error": "invalid_path"})
+            return True
         disc = parse_discovery(state)
         questions = disc.get("questions") or []
 
         # Read produced Spec & BOM from matter workspace if present
         spec_text = ""
-        spec_cand = ensure_within_data_dir(os.path.join(mdir, f"{slug}_Spec_{rev}.md"), base_dir=mdir)
-        if os.path.isfile(spec_cand):
+        try:
+            spec_cand = safe_join(mdir, f"{slug}_Spec_{rev}.md")
+        except ValueError:
+            spec_cand = ""
+        if spec_cand and os.path.isfile(spec_cand):
             with open(spec_cand, "r", encoding="utf-8", errors="replace") as sf:
                 spec_text = strip_forbidden_markers(sf.read()).strip()
 
         bom_lines = ""
-        bom_cand = ensure_within_data_dir(os.path.join(mdir, f"{slug}_BOM_Pricing_{rev}.csv"), base_dir=mdir)
-        if os.path.isfile(bom_cand):
+        try:
+            bom_cand = safe_join(mdir, f"{slug}_BOM_Pricing_{rev}.csv")
+        except ValueError:
+            bom_cand = ""
+        if bom_cand and os.path.isfile(bom_cand):
             with open(bom_cand, "r", encoding="utf-8", errors="replace") as bf:
                 bom_lines = strip_forbidden_markers(bf.read()).strip()
 
         # Check for latest schematic SVG (exact rev first, else newest)
         svg_rel_typst = ""
         svg_name_found = ""
-        svg_cand = ensure_within_data_dir(os.path.join(mdir, f"{slug}_LaserLayout_{rev}.svg"), base_dir=mdir)
-        if os.path.isfile(svg_cand):
+        try:
+            svg_cand = safe_join(mdir, f"{slug}_LaserLayout_{rev}.svg")
+        except ValueError:
+            svg_cand = ""
+        if svg_cand and os.path.isfile(svg_cand):
             svg_rel_typst = branding.typst_asset_path(svg_cand)
             svg_name_found = os.path.basename(svg_cand)
 
@@ -237,7 +250,13 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             if scads:
                 has_real_cad = False
                 for sf_name in scads:
-                    with open(os.path.join(mdir, sf_name), "r", encoding="utf-8", errors="replace") as sf:
+                    try:
+                        sf_path = safe_join(mdir, sf_name)
+                    except ValueError:
+                        continue
+                    if not os.path.isfile(sf_path):
+                        continue
+                    with open(sf_path, "r", encoding="utf-8", errors="replace") as sf:
                         if "Parametric Enclosure / Mounting Plate" not in sf.read(400):
                             has_real_cad = True
                             break
@@ -272,7 +291,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             ver = subprocess.check_output(["typst", "--version"], text=True).strip()
             cmd = branding.typst_compile_cmd(typ_path, pdf_path, brand_key_in, white_label=white_label)
             subprocess.check_call(cmd)
-            copied_pdf = ensure_within_data_dir(os.path.join(mdir, os.path.basename(pdf_path)), base_dir=mdir)
+            copied_pdf = safe_join(mdir, os.path.basename(pdf_path))
             shutil.copy2(pdf_path, copied_pdf)
             pdf_bytes = os.path.getsize(pdf_path)
             pdf_name = os.path.basename(pdf_path)
@@ -342,9 +361,13 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         credit_val = max(0.0, round(full_val - amount, 2))
 
         inv_name = f"INV-{mid}_{rev}"
-        typ_path = ensure_within_data_dir(os.path.join(db.DATA_DIR, f"{inv_name}.typ"))
-        pdf_path = ensure_within_data_dir(os.path.join(db.DATA_DIR, f"{inv_name}.pdf"))
-        draft_path = ensure_within_data_dir(os.path.join(db.DATA_DIR, f"{inv_name}_gmail_draft.json"))
+        try:
+            typ_path = safe_join(db.DATA_DIR, f"{inv_name}.typ")
+            pdf_path = safe_join(db.DATA_DIR, f"{inv_name}.pdf")
+            draft_path = safe_join(db.DATA_DIR, f"{inv_name}_gmail_draft.json")
+        except ValueError:
+            self._send_json(400, {"error": "invalid_path"})
+            return True
 
         issuer = brand["issuer_line"]
         display_name = brand["display_name"]
@@ -353,9 +376,12 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
 
         # Read BOM CSV if produced so invoice itemizes actual line items
         mdir = matter_dir(mid)
-        bom_cand = ensure_within_data_dir(os.path.join(mdir, f"{slug}_BOM_Pricing_{rev}.csv"), base_dir=mdir)
+        try:
+            bom_cand = safe_join(mdir, f"{slug}_BOM_Pricing_{rev}.csv")
+        except ValueError:
+            bom_cand = ""
         bom_table_markup = ""
-        if os.path.isfile(bom_cand):
+        if bom_cand and os.path.isfile(bom_cand):
             with open(bom_cand, "r", encoding="utf-8", errors="replace") as bf:
                 bom_table_markup = csv_bom_to_typst_table(strip_forbidden_markers(bf.read()))
         if not bom_table_markup:
@@ -487,13 +513,13 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         slug = mid
         artifacts = []
         seen_files = set()
-        mdir = ensure_within_data_dir(os.path.join(db.DATA_DIR, slug))
+        mdir = safe_join(db.DATA_DIR, slug)
         if os.path.isdir(mdir):
             for fname in sorted(os.listdir(mdir)):
                 if is_blocked_db_file(fname) or "catalog_manifest" in fname:
                     continue
                 try:
-                    fpath = ensure_within_data_dir(os.path.join(mdir, fname), base_dir=mdir)
+                    fpath = safe_join(mdir, fname)
                 except ValueError:
                     continue
                 if not os.path.isfile(fpath):
@@ -508,7 +534,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             if not matches_matter_root_file(fname, mid):
                 continue
             try:
-                fpath = ensure_within_data_dir(os.path.join(db.DATA_DIR, fname))
+                fpath = safe_join(db.DATA_DIR, fname)
             except ValueError:
                 continue
             if not os.path.isfile(fpath):
@@ -532,7 +558,11 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             "artifacts": artifacts,
             "committed_at": db.utc_now(),
         }
-        manifest_path = ensure_within_data_dir(os.path.join(db.DATA_DIR, f"{mid}_catalog_manifest.json"))
+        try:
+            manifest_path = safe_join(db.DATA_DIR, f"{mid}_catalog_manifest.json")
+        except ValueError:
+            self._send_json(400, {"error": "invalid_path"})
+            return True
         with open(manifest_path, "w", encoding="utf-8") as mf:
             json.dump(manifest, mf, indent=2)
 
@@ -551,8 +581,11 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         if not isolated:
             if state.get("intake_summary"):
                 two_tier_docs.append({"id": f"{slug}_intake", "text": str(state["intake_summary"])})
-            spec_cand = os.path.join(mdir, f"{slug}_Spec_{rev}.md")
-            if os.path.isfile(spec_cand):
+            try:
+                spec_cand = safe_join(mdir, f"{slug}_Spec_{rev}.md")
+            except ValueError:
+                spec_cand = ""
+            if spec_cand and os.path.isfile(spec_cand):
                 with open(spec_cand, "r", encoding="utf-8", errors="replace") as sf:
                     spec_txt = sf.read().strip()
                 if spec_txt:

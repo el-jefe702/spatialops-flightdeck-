@@ -25,7 +25,7 @@ import integrations
 import ollama_helpers
 import recursive_self_improve as rsi
 from doc_helpers import (
-    safe_slug, safe_slug_filename, matter_dir, list_matter_files,
+    safe_slug, safe_slug_filename, safe_join, safe_revision, matter_dir, list_matter_files,
     typst_escape, typst_str, _inline_md_to_typst, md_to_typst,
     csv_bom_to_typst_table, strip_forbidden_markers, parse_discovery,
     fallback_discovery_questions, validate_matter_id, validate_revision,
@@ -122,7 +122,11 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
 
         if kind in ("spec", "all"):
             spec_name = f"{slug}_Spec_{rev}.md"
-            spec_path = ensure_within_data_dir(os.path.join(mdir, spec_name), base_dir=mdir)
+            try:
+                spec_path = safe_join(mdir, spec_name)
+            except ValueError:
+                self._send_json(400, {"error": "invalid_path"})
+                return True
             qa_md = "\n".join(
                 f"- **{q.get('id', 'SPEC')} — {q.get('question', '')}**\n  - Locked Answer: {q.get('answer', '')}"
                 for q in questions
@@ -169,7 +173,11 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
 
         if kind in ("bom", "all"):
             bom_name = f"{slug}_BOM_Pricing_{rev}.csv"
-            bom_path = ensure_within_data_dir(os.path.join(mdir, bom_name), base_dir=mdir)
+            try:
+                bom_path = safe_join(mdir, bom_name)
+            except ValueError:
+                self._send_json(400, {"error": "invalid_path"})
+                return True
             bd_raw = state.get("quote_breakdown") or ""
             bd: Dict[str, Any] = {}
             if isinstance(bd_raw, str) and bd_raw.strip():
@@ -216,8 +224,12 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
         if kind in ("cad", "all"):
             scad_name = f"{slug}_Parametric_{rev}.scad"
             svg_name = f"{slug}_LaserLayout_{rev}.svg"
-            scad_path = ensure_within_data_dir(os.path.join(mdir, scad_name), base_dir=mdir)
-            svg_path = ensure_within_data_dir(os.path.join(mdir, svg_name), base_dir=mdir)
+            try:
+                scad_path = safe_join(mdir, scad_name)
+                svg_path = safe_join(mdir, svg_name)
+            except ValueError:
+                self._send_json(400, {"error": "invalid_path"})
+                return True
             brief_l = f"{brief} {nick}".lower()
             pal = _svg_brand_palette(entity)
             esc_nick = _svg_esc(nick)
@@ -362,23 +374,36 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
         mdir = matter_dir(mid)
         scad_name = f"{slug}_Parametric_{new_rev}.scad"
         svg_name = f"{slug}_LaserLayout_{new_rev}.svg"
-        scad_path = ensure_within_data_dir(os.path.join(mdir, scad_name), base_dir=mdir)
-        svg_path = ensure_within_data_dir(os.path.join(mdir, svg_name), base_dir=mdir)
+        try:
+            scad_path = safe_join(mdir, scad_name)
+            svg_path = safe_join(mdir, svg_name)
+        except ValueError:
+            self._send_json(400, {"error": "invalid_path"})
+            return True
 
         # Locate prior .scad artifact (current revision first, else latest .scad in matter workspace)
         prev_scad_src = ""
-        prev_scad_cand = os.path.join(mdir, f"{slug}_Parametric_{cur_rev}.scad")
-        if os.path.isfile(prev_scad_cand):
+        try:
+            prev_scad_cand = safe_join(mdir, f"{slug}_Parametric_{cur_rev}.scad")
+        except ValueError:
+            prev_scad_cand = ""
+        if prev_scad_cand and os.path.isfile(prev_scad_cand):
             with open(prev_scad_cand, "r", encoding="utf-8", errors="replace") as pf:
                 prev_scad_src = pf.read()
         elif os.path.isdir(mdir):
-            existing_scads = sorted(
-                (f for f in os.listdir(mdir) if f.lower().endswith(".scad")),
-                key=lambda fn: os.path.getmtime(os.path.join(mdir, fn)),
-                reverse=True,
-            )
-            if existing_scads:
-                with open(os.path.join(mdir, existing_scads[0]), "r", encoding="utf-8", errors="replace") as pf:
+            safe_scad_paths: List[str] = []
+            for fn in os.listdir(mdir):
+                if not fn.lower().endswith(".scad"):
+                    continue
+                try:
+                    cand = safe_join(mdir, fn)
+                except ValueError:
+                    continue
+                if os.path.isfile(cand):
+                    safe_scad_paths.append(cand)
+            safe_scad_paths.sort(key=lambda p: os.path.getmtime(p), reverse=True)
+            if safe_scad_paths:
+                with open(safe_scad_paths[0], "r", encoding="utf-8", errors="replace") as pf:
                     prev_scad_src = pf.read()
 
         brief_l = f"{brief} {nick}".lower()
@@ -686,7 +711,7 @@ translate([180, 0]) trunk_half_2d(true);
             return True
         mdir = matter_dir(mid)
         try:
-            fpath = ensure_within_data_dir(os.path.join(mdir, safe_name), base_dir=mdir)
+            fpath = safe_join(mdir, safe_name)
         except ValueError:
             self._send_json(400, {"error": "invalid_path"})
             return True
