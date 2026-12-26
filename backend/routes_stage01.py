@@ -10,6 +10,7 @@ import json
 import os
 import re
 import shutil
+import sys
 import threading
 import urllib.parse
 import urllib.request
@@ -300,13 +301,17 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
         canonical = json.dumps(body, sort_keys=True)
         payload_sha = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
         idem_key = self.headers.get("Idempotency-Key") or payload_sha[:24]
-        with STATE_LOCK:
-            result = db.record_webhook(
-                idem_key=idem_key,
-                payload_sha256=payload_sha,
-                source=str(body.get("source", "n8n")),
-                matter_id=valid_mid,
-            )
+        try:
+            with STATE_LOCK:
+                result = db.record_webhook(
+                    idem_key=idem_key,
+                    payload_sha256=payload_sha,
+                    source=str(body.get("source", "n8n")),
+                    matter_id=valid_mid,
+                )
+        except LookupError:
+            self._send_json(404, {"error": "matter_not_found", "matter_id": valid_mid})
+            return True
         self._send_json(200, result)
         return True
 
@@ -437,7 +442,12 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
                                     "answer": strip_forbidden_markers(str(q.get("answer") or "").strip()),
                                 }
                             )
-            except Exception:
+            except (json.JSONDecodeError, TypeError, ValueError) as exc:
+                print(
+                    f"[flightdeck-stage01] Discovery JSON parse fallback for {mid}: {type(exc).__name__}: {exc}",
+                    file=sys.stderr,
+                    flush=True,
+                )
                 questions = []
 
         if len(questions) < 3:

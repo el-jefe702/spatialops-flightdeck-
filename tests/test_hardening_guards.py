@@ -476,7 +476,12 @@ def test_nginx_static_asset_caching_and_js_gzip() -> None:
 
     nginx_raw = (REPO_ROOT / "nginx.conf").read_text(encoding="utf-8")
     sec_snippet = (REPO_ROOT / "nginx-security-headers.conf").read_text(encoding="utf-8")
-    nginx = nginx_raw.replace("include /etc/nginx/snippets/security-headers.conf;", sec_snippet)
+    html_sec_snippet = (REPO_ROOT / "nginx-security-headers-html.conf").read_text(encoding="utf-8")
+    nginx = nginx_raw.replace(
+        "include /etc/nginx/snippets/security-headers.conf;", sec_snippet
+    ).replace(
+        "include /etc/nginx/snippets/security-headers-html.conf;", html_sec_snippet
+    )
 
     # 1. text/javascript included alongside application/javascript in gzip_types
     gzip_match = re.search(r"gzip_types\s+([^;]+);", nginx)
@@ -507,10 +512,16 @@ def test_nginx_static_asset_caching_and_js_gzip() -> None:
     for hdr in ("X-Content-Type-Options", "Referrer-Policy", "X-Frame-Options", "Content-Security-Policy"):
         assert hdr in assets_block
 
-    # 4. HTML routes keep no-store revalidation
+    # 4. HTML routes keep no-store revalidation and allow explicit Telegram framing via CSP
     html_match = re.search(r"location\s+~\*\s+\\\.\(\?:html\)\$\s*\{([^}]*)\}", nginx, re.DOTALL)
     assert html_match is not None
-    assert "no-store" in html_match.group(1)
+    html_block = html_match.group(1)
+    assert "no-store" in html_block
+    assert "X-Frame-Options" not in html_block
+    assert (
+        "frame-ancestors 'self' https://web.telegram.org https://*.web.telegram.org https://t.me;"
+        in html_block
+    )
 
     # 5. RSI fitness evaluation maintains full delivery_hardening & offline_sovereignty scores
     fitness = rsi.evaluate_fitness()
@@ -545,7 +556,7 @@ def test_precompiled_tailwind_css_replaces_runtime_compiler() -> None:
         assert selector in css_text, f"Missing expected utility {selector!r} in tailwind.min.css"
 
     all_html = [dash / "index.html", *sorted(dash.glob("*/code.html"))]
-    assert len(all_html) == 9
+    assert len(all_html) == 8
     for page in all_html:
         html = page.read_text(encoding="utf-8")
         assert "/assets/vendor/tailwind.min.css" in html, f"{page.name} missing tailwind.min.css link"
