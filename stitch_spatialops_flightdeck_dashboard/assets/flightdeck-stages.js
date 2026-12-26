@@ -455,6 +455,36 @@ function mountStage01DiscoveryWorkbench() {
     ledger.insertBefore(wrap, ledger.firstChild);
   }
 
+  let discoveryDirty = false;
+
+  wrap.addEventListener('input', function (e) {
+    if (e.target && e.target.classList && e.target.classList.contains('fd-disc-answer')) {
+      discoveryDirty = true;
+      e.target.dataset.dirty = 'true';
+    }
+  });
+
+  function hasActiveOrDirtyDiscoveryInput() {
+    const list = document.getElementById('fd-discovery-list');
+    if (!list) return false;
+    const activeEl = document.activeElement;
+    const hasFocus = Boolean(
+      activeEl &&
+      list.contains(activeEl) &&
+      activeEl.classList &&
+      activeEl.classList.contains('fd-disc-answer')
+    );
+    if (hasFocus || discoveryDirty) return true;
+    return Boolean(list.querySelector('.fd-disc-answer[data-dirty="true"]'));
+  }
+
+  function clearDiscoveryDirty() {
+    discoveryDirty = false;
+    wrap.querySelectorAll('.fd-disc-answer[data-dirty="true"]').forEach(function (inp) {
+      delete inp.dataset.dirty;
+    });
+  }
+
   function collectDiscoveryQuestions() {
     const inputs = wrap.querySelectorAll('.fd-disc-answer');
     const items = [];
@@ -517,9 +547,9 @@ function mountStage01DiscoveryWorkbench() {
   fetch('/api/state?matter_id=' + encodeURIComponent(mid))
     .then(function (r) { return r.ok ? r.json() : null; })
     .then(function (remote) {
-      if (!remote) return;
+      if (!remote || (remote.matter_id && remote.matter_id !== activeMatterId())) return;
       const disc = parseLocalDiscovery(remote);
-      if (disc.questions && disc.questions.length) {
+      if (disc.questions && disc.questions.length && !hasActiveOrDirtyDiscoveryInput()) {
         saveLocalOnly({ discovery_json: remote.discovery_json });
         renderDiscovery(disc);
       }
@@ -547,6 +577,7 @@ function mountStage01DiscoveryWorkbench() {
           return;
         }
         const payload = { questions: res.questions, voice_prompt: res.voice_prompt || '', notes: '' };
+        clearDiscoveryDirty();
         saveLocalOnly({ discovery_json: JSON.stringify(payload) });
         renderDiscovery(payload);
         const details = document.getElementById('fd-voice-prompt-details');
@@ -581,6 +612,7 @@ function mountStage01DiscoveryWorkbench() {
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (res) {
         if (!res) return;
+        clearDiscoveryDirty();
         saveLocalOnly({
           discovery_json: JSON.stringify({ questions: qs, voice_prompt: vp, notes: '' }),
           gates: { '01': 'SPECS_LOCKED' }
