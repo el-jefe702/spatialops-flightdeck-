@@ -12,38 +12,19 @@ from typing import Any
 
 import branding
 import db
+import doc_helpers
 import job_runner
 import recursive_self_improve as rsi
 import stage_guards
 from doc_helpers import (
-    safe_slug, strip_forbidden_markers, parse_discovery,
+    strip_forbidden_markers, parse_discovery,
     fallback_discovery_questions, validate_matter_id, validate_revision,
-    safe_join,
 )
 
 STATE_LOCK = db.STATE_LOCK
 RSI_LOCK = threading.Lock()
 PRE_QUOTE_STAGES = stage_guards.PRE_QUOTE_STAGES
 _UNTRUSTED_BYPASS_KEYS = stage_guards.UNTRUSTED_BYPASS_KEYS
-EDITABLE_EXTS = {".md", ".csv", ".scad", ".svg", ".txt", ".json", ".typ", ".py", ".xml", ".yaml", ".yml"}
-MIME_MAP = {
-    ".pdf": "application/pdf",
-    ".svg": "image/svg+xml",
-    ".csv": "text/csv; charset=utf-8",
-    ".md": "text/plain; charset=utf-8",
-    ".scad": "text/plain; charset=utf-8",
-    ".txt": "text/plain; charset=utf-8",
-    ".typ": "text/plain; charset=utf-8",
-    ".py": "text/plain; charset=utf-8",
-    ".json": "application/json; charset=utf-8",
-    ".stl": "model/stl",
-    ".dxf": "application/dxf",
-    ".png": "image/png",
-    ".jpg": "image/jpeg",
-    ".jpeg": "image/jpeg",
-    ".webp": "image/webp",
-    ".zip": "application/zip",
-}
 
 
 def _validate_optional_matter_id(self: Any, body: dict[str, Any]) -> tuple[bool, str | None]:
@@ -78,29 +59,22 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
             self._send_json(400, {"error": "failure reason is required"})
             return True
         ts = db.utc_now()
-        try:
-            lessons_dir = safe_join(db.DATA_DIR, "lessons")
-            os.makedirs(lessons_dir, exist_ok=True)
-            lesson_file = safe_join(lessons_dir, f"Lessons_{safe_slug(matter_id)}.md")
-        except ValueError:
-            self._send_json(400, {"error": "invalid_path"})
-            return True
         entry = (
             f"\n## FAILED_HARD Entry — {ts}\n\n"
             f"- **Matter ID:** `{matter_id}`\n"
             f"- **Reason:** {reason}\n"
             f"- **Source:** Flightdeck Stage 02 `FAILED HARD` button\n"
         )
-        mode = "a" if os.path.exists(lesson_file) else "w"
-        with open(lesson_file, mode, encoding="utf-8") as fh:
-            if mode == "w":
-                fh.write(f"# Post-Mortem Lessons — {matter_id}\n")
-            fh.write(entry)
         try:
             with STATE_LOCK:
                 state = db.record_hard_failure(matter_id, reason)
         except LookupError:
             self._send_json(404, {"error": "matter_not_found", "matter_id": matter_id})
+            return True
+        try:
+            lesson_info = doc_helpers.append_lesson(matter_id, entry)
+        except ValueError:
+            self._send_json(400, {"error": "invalid_path"})
             return True
         self._send_json(
             200,
@@ -111,7 +85,8 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
                 "project_ended": True,
                 "flag": "FAILED_HARD",
                 "reason": reason,
-                "lesson_path": lesson_file,
+                "lesson_path": lesson_info["uri"],
+                "lesson_key": lesson_info["key"],
                 "timestamp": ts,
                 "state": state,
             },
@@ -201,7 +176,7 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
         if not db.require_avenue_access(self, entity_val):
             return True
         matter_tenant_id = (
-            str(sanitized_body.get("tenant_id") or "").strip()
+            (str(sanitized_body.get("tenant_id") or "").strip() or None)
             if principal.is_admin()
             else principal.tenant_id
         )
@@ -285,10 +260,13 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
             sanitized_body["revision"] = valid_rev
 
         with STATE_LOCK:
-            current = db.get_state(scoped_mid)
-            if scoped_mid is not None and current.get("matter_id") != scoped_mid:
+            try:
+                current = db.get_state(scoped_mid)
+            except LookupError:
+                current = {}
+            if not current or (scoped_mid is not None and current.get("matter_id") != scoped_mid):
                 persisted_state: dict[str, Any] = {
-                    "matter_id": scoped_mid,
+                    "matter_id": scoped_mid or "",
                     "pricing_tier": "PARTNER_25",
                     "gates": {"03-m1": "UNAPPROVED"},
                 }
@@ -373,7 +351,13 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
                         break
                 status = rsi.get_rsi_status()
             with STATE_LOCK:
-                state = db.get_state(valid_mid)
+                try:
+                    state = db.get_state(valid_mid)
+                except LookupError:
+                    try:
+                        state = db.get_state(None)
+                    except LookupError:
+                        state = None
             self._send_json(200, {"runs": runs, "rsi": status, "state": state})
             return True
 
@@ -399,7 +383,13 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
         def _finalize_rsi(ctx: job_runner.JobContext) -> dict[str, Any]:
             status = rsi.get_rsi_status()
             with STATE_LOCK:
-                state = db.get_state(valid_mid)
+                try:
+                    state = db.get_state(valid_mid)
+                except LookupError:
+                    try:
+                        state = db.get_state(None)
+                    except LookupError:
+                        state = None
             return {"runs": ctx.data.get("runs", []), "rsi": status, "state": state}
 
         steps = [
@@ -571,8 +561,12 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
             return True
         payload = dict(body)
         if payload.get("reset_defaults"):
-            with STATE_LOCK:
-                cur = db.get_state(valid_mid)
+            try:
+                with STATE_LOCK:
+                    cur = db.get_state(valid_mid)
+            except LookupError:
+                self._send_json(404, {"error": "matter_not_found", "matter_id": valid_mid})
+                return True
             ent = str(payload.get("entity") or cur.get("entity") or "SpatialOps")
             defs = db.entity_defaults(ent)
             payload["line_items"] = db.default_line_items_for_entity(ent)

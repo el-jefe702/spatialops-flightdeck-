@@ -332,9 +332,13 @@ def test_stage02_files_host_folder_and_openscad_colors_scrubbed(
 
 def test_index_html_and_flightdeck_shell_scrubbed_of_hardcoded_parent_marks() -> None:
     index_html = (REPO_ROOT / "stitch_spatialops_flightdeck_dashboard" / "index.html").read_text(encoding="utf-8")
-    # Head and top brand lockup (before entity switcher nav) must have zero SpatialOps marks or hardcoded compass colors
-    nav_idx = index_html.find('aria-label="Entity switcher"')
-    hero_slice = index_html[:nav_idx] if nav_idx > 0 else "\n".join(index_html.splitlines()[:70])
+    # Head and top brand lockup (before entity picker/switcher controls) must have zero SpatialOps marks or hardcoded compass colors
+    cutoff_indices = [
+        idx
+        for marker in ('aria-label="Matter Launchpad"', 'aria-label="Entity switcher"')
+        if (idx := index_html.find(marker)) > 0
+    ]
+    hero_slice = index_html[: min(cutoff_indices)] if cutoff_indices else "\n".join(index_html.splitlines()[:70])
     assert "SpatialOps" not in hero_slice
     assert "SPATIALOPS" not in hero_slice
     assert 'stroke="#00F2FF"' not in index_html

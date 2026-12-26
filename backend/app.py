@@ -947,6 +947,60 @@ def _resolve_cf_jwt_principal(claims: dict[str, Any]) -> tuple[AuthPrincipal | N
     )
 
 
+def _extract_jwt_tenant_id(token: str) -> str | None:
+    """Read optional tenant_id claim from an already-verified Cloudflare Access JWT."""
+    parts = str(token or "").strip().split(".")
+    if len(parts) != 3:
+        return None
+    try:
+        payload = json.loads(_b64url_decode(parts[1]).decode("utf-8"))
+    except Exception as exc:
+        print(f"[flightdeck-api] JWT tenant claim decode warning: {type(exc).__name__}", file=sys.stderr, flush=True)
+        return None
+    if not isinstance(payload, dict):
+        return None
+    custom = payload.get("custom") if isinstance(payload.get("custom"), dict) else {}
+    for candidate in (
+        payload.get("tenant_id"),
+        custom.get("tenant_id"),
+        payload.get("org_id"),
+        custom.get("org_id"),
+    ):
+        if isinstance(candidate, str) and candidate.strip():
+            return candidate.strip().lower()
+    return None
+
+
+def resolve_request_tenant_id(
+    headers: Any,
+    principal: AuthPrincipal | None = None,
+) -> tuple[bool, str, dict[str, str]]:
+    """Resolve and validate the caller's tenant_id from authenticated request context."""
+    if principal is not None and not principal.is_admin():
+        raw_tenant = str(principal.tenant_id or "").strip()
+    else:
+        cf_jwt = _get_header(headers, "Cf-Access-Jwt-Assertion")
+        raw_tenant = _get_header(headers, "X-Tenant-Id") or _get_header(headers, "X-FlightDeck-Tenant-Id")
+        if cf_jwt and not raw_tenant:
+            jwt_tenant = _extract_jwt_tenant_id(cf_jwt)
+            if jwt_tenant:
+                raw_tenant = jwt_tenant
+    if not raw_tenant:
+        return True, db.DEFAULT_TENANT_ID, {}
+    try:
+        return True, db.validate_tenant_id(raw_tenant), {}
+    except ValueError:
+        return (
+            False,
+            "",
+            {
+                "error": "invalid_tenant_id",
+                "message": "Tenant ID must match ^[a-z0-9][a-z0-9_-]{0,62}$.",
+                "tenant_id": raw_tenant,
+            },
+        )
+
+
 def _parse_telegram_allowed_user_ids(raw: str) -> set[int]:
     """Parse comma-separated Telegram numeric user IDs, failing closed on invalid entries."""
     allowed: set[int] = set()
@@ -1134,7 +1188,6 @@ def verify_telegram_init_data(init_data: str, now: float | None = None) -> tuple
         )
 
     return True, 200, "", ""
-
 
 def check_request_auth(headers: Any, path: str) -> AuthResult:
     """Fail-closed authentication guard for /api/* routes returning AuthResult (with .principal).
@@ -1413,7 +1466,10 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
             if row:
                 return str(row.get("entity") or "SpatialOps"), req_mid
         with STATE_LOCK:
-            st = db.get_state(None)
+            try:
+                st = db.get_state(None)
+            except LookupError:
+                return "SpatialOps", req_mid
         return str(st.get("entity") or "SpatialOps"), str(st.get("matter_id") or req_mid)
 
     def do_GET(self) -> None:
@@ -1426,43 +1482,48 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
             self._send_json(code, err, send_body=send_body)
             return
         self.principal = auth_res.principal
-        parsed = urllib.parse.urlsplit(self.path)
-        if parsed.path == "/api/auth/whoami":
-            principal = db.get_handler_principal(self)
-            self._send_json(200, principal.to_dict(), send_body=send_body)
+        ok_tenant, scope_tenant_id, tenant_err = resolve_request_tenant_id(self.headers, principal=self.principal)
+        if not ok_tenant:
+            self._send_json(400, tenant_err, send_body=send_body)
             return
-        if parsed.path == "/api/auth/keys":
-            if not db.require_admin(self, send_body=send_body):
+        with db.tenant_scope(scope_tenant_id):
+            parsed = urllib.parse.urlsplit(self.path)
+            if parsed.path == "/api/auth/whoami":
+                principal = db.get_handler_principal(self)
+                self._send_json(200, principal.to_dict(), send_body=send_body)
                 return
-            qs = urllib.parse.parse_qs(parsed.query)
-            tid = (qs.get("tenant_id", [None])[0] or "").strip() or None
-            with STATE_LOCK:
-                keys = db.list_tenant_api_keys(tenant_id=tid)
-            self._send_json(200, {"count": len(keys), "keys": keys}, send_body=send_body)
-            return
-        if parsed.path == "/api/billing/status":
-            qs = urllib.parse.parse_qs(parsed.query)
-            principal = db.get_handler_principal(self)
-            default_tid = DEFAULT_BILLING_TENANT_ID if principal.is_admin() else (principal.tenant_id or DEFAULT_BILLING_TENANT_ID)
-            tenant_id = (qs.get("tenant_id", [default_tid])[0] or default_tid).strip()
-            if not principal.is_admin() and tenant_id != principal.tenant_id:
-                self._send_json(403, {"error": "FORBIDDEN_TENANT_SCOPE", "message": "Requested tenant_id does not match authenticated tenant."}, send_body=send_body)
+            if parsed.path == "/api/auth/keys":
+                if not db.require_admin(self, send_body=send_body):
+                    return
+                qs = urllib.parse.parse_qs(parsed.query)
+                tid = (qs.get("tenant_id", [None])[0] or "").strip() or None
+                with STATE_LOCK:
+                    keys = db.list_tenant_api_keys(tenant_id=tid)
+                self._send_json(200, {"count": len(keys), "keys": keys}, send_body=send_body)
                 return
-            entity = (qs.get("entity", ["FieldIT"])[0] or "FieldIT").strip()
-            result = get_billing_status(tenant_id=tenant_id, entity=entity)
-            self._send_json(200, result, send_body=send_body)
-            return
-        if parsed.path == "/api/ollama/tags":
-            if not db.require_admin(self, send_body=send_body):
+            if parsed.path == "/api/billing/status":
+                qs = urllib.parse.parse_qs(parsed.query)
+                principal = db.get_handler_principal(self)
+                default_tid = DEFAULT_BILLING_TENANT_ID if principal.is_admin() else (principal.tenant_id or DEFAULT_BILLING_TENANT_ID)
+                billing_tenant_id = (qs.get("tenant_id", [default_tid])[0] or default_tid).strip()
+                if not principal.is_admin() and billing_tenant_id != principal.tenant_id:
+                    self._send_json(403, {"error": "FORBIDDEN_TENANT_SCOPE", "message": "Requested tenant_id does not match authenticated tenant."}, send_body=send_body)
+                    return
+                entity = (qs.get("entity", ["FieldIT"])[0] or "FieldIT").strip()
+                result = get_billing_status(tenant_id=billing_tenant_id, entity=entity)
+                self._send_json(200, result, send_body=send_body)
                 return
-            qs = urllib.parse.parse_qs(parsed.query)
-            force_refresh = (qs.get("refresh", ["0"])[0] or "0").strip() in {"1", "true", "yes"}
-            status_code, result = handle_ollama_tags(force_refresh=force_refresh)
-            self._send_json(status_code, result, send_body=send_body)
-            return
-        if print_pack.handle_get_print_pack(self, parsed.path, send_body=send_body):
-            return
-        routes_get.handle_get(self, send_body=send_body)
+            if parsed.path == "/api/ollama/tags":
+                if not db.require_admin(self, send_body=send_body):
+                    return
+                qs = urllib.parse.parse_qs(parsed.query)
+                force_refresh = (qs.get("refresh", ["0"])[0] or "0").strip() in {"1", "true", "yes"}
+                status_code, result = handle_ollama_tags(force_refresh=force_refresh)
+                self._send_json(status_code, result, send_body=send_body)
+                return
+            if print_pack.handle_get_print_pack(self, parsed.path, send_body=send_body):
+                return
+            routes_get.handle_get(self, send_body=send_body)
 
     def do_PUT(self) -> None:
         parsed = urllib.parse.urlsplit(self.path)
@@ -1474,22 +1535,27 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
             self._send_json(code, err)
             return
         self.principal = auth_res.principal
-        if path == "/api/tenant/brand/logo":
-            ctype = str(self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
-            if ctype == "application/json" or not ctype:
-                body = self._read_json_body()
-                if body is None:
-                    return
-                routes_get.handle_upload_tenant_logo(self, path, qs, json_body=body)
-            else:
-                routes_get.handle_upload_tenant_logo(self, path, qs, json_body=None)
+        ok_tenant, scope_tenant_id, tenant_err = resolve_request_tenant_id(self.headers, principal=self.principal)
+        if not ok_tenant:
+            self._send_json(400, tenant_err)
             return
-        body = self._read_json_body()
-        if body is None:
-            return
-        if routes_get.handle_put_tenant_brand(self, path, qs, body) is not False:
-            return
-        self._send_json(404, {"error": "not_found", "path": path})
+        with db.tenant_scope(scope_tenant_id):
+            if path == "/api/tenant/brand/logo":
+                ctype = str(self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+                if ctype == "application/json" or not ctype:
+                    body = self._read_json_body()
+                    if body is None:
+                        return
+                    routes_get.handle_upload_tenant_logo(self, path, qs, json_body=body)
+                else:
+                    routes_get.handle_upload_tenant_logo(self, path, qs, json_body=None)
+                return
+            body = self._read_json_body()
+            if body is None:
+                return
+            if routes_get.handle_put_tenant_brand(self, path, qs, body) is not False:
+                return
+            self._send_json(404, {"error": "not_found", "path": path})
 
     def do_POST(self) -> None:
         parsed = urllib.parse.urlsplit(self.path)
@@ -1519,260 +1585,266 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
             self._send_json(code, err)
             return
         self.principal = auth_res.principal
+        ok_tenant, scope_tenant_id, tenant_err = resolve_request_tenant_id(self.headers, principal=self.principal)
+        if not ok_tenant:
+            self._send_json(400, tenant_err)
+            return
         if path == "/api/tenant/brand/logo":
-            ctype = str(self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
-            if ctype == "application/json" or not ctype:
-                body = self._read_json_body()
-                if body is None:
-                    return
-                routes_get.handle_upload_tenant_logo(self, path, qs, json_body=body)
-            else:
-                routes_get.handle_upload_tenant_logo(self, path, qs, json_body=None)
+            with db.tenant_scope(scope_tenant_id):
+                ctype = str(self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+                if ctype == "application/json" or not ctype:
+                    body = self._read_json_body()
+                    if body is None:
+                        return
+                    routes_get.handle_upload_tenant_logo(self, path, qs, json_body=body)
+                else:
+                    routes_get.handle_upload_tenant_logo(self, path, qs, json_body=None)
             return
         body = self._read_json_body()
         if body is None:
             return
 
-        if path == "/api/auth/keys":
-            if not db.require_admin(self):
+        with db.tenant_scope(scope_tenant_id):
+            if path == "/api/auth/keys":
+                if not db.require_admin(self):
+                    return
+                try:
+                    with STATE_LOCK:
+                        created = db.create_tenant_api_key(
+                            tenant_id=str(body.get("tenant_id") or "").strip(),
+                            role=str(body.get("role") or db.ROLE_TENANT_OPERATOR).strip(),
+                            allowed_avenues=db.normalize_avenues(body.get("allowed_avenues")),
+                            label=str(body.get("label") or "").strip(),
+                            expires_at=body.get("expires_at"),
+                        )
+                except ValueError as exc:
+                    self._send_json(400, {"error": "invalid_api_key_request", "message": str(exc)})
+                    return
+                self._send_json(201, created)
                 return
-            try:
-                with STATE_LOCK:
-                    created = db.create_tenant_api_key(
-                        tenant_id=str(body.get("tenant_id") or "").strip(),
-                        role=str(body.get("role") or db.ROLE_TENANT_OPERATOR).strip(),
-                        allowed_avenues=db.normalize_avenues(body.get("allowed_avenues")),
-                        label=str(body.get("label") or "").strip(),
-                        expires_at=body.get("expires_at"),
-                    )
-            except ValueError as exc:
-                self._send_json(400, {"error": "invalid_api_key_request", "message": str(exc)})
-                return
-            self._send_json(201, created)
-            return
 
-        if path == "/api/auth/keys/revoke":
-            if not db.require_admin(self):
+            if path == "/api/auth/keys/revoke":
+                if not db.require_admin(self):
+                    return
+                raw_id = body.get("id")
+                key_prefix = body.get("key_prefix")
+                try:
+                    key_id = int(raw_id) if raw_id is not None and str(raw_id).strip() != "" else None
+                    with STATE_LOCK:
+                        revoked = db.revoke_tenant_api_key(key_id=key_id, key_prefix=key_prefix)
+                except ValueError as exc:
+                    self._send_json(400, {"error": "invalid_revoke_request", "message": str(exc)})
+                    return
+                if not revoked:
+                    self._send_json(404, {"error": "api_key_not_found"})
+                    return
+                self._send_json(200, {"status": "revoked", "id": key_id, "key_prefix": key_prefix})
                 return
-            raw_id = body.get("id")
-            key_prefix = body.get("key_prefix")
-            try:
-                key_id = int(raw_id) if raw_id is not None and str(raw_id).strip() != "" else None
-                with STATE_LOCK:
-                    revoked = db.revoke_tenant_api_key(key_id=key_id, key_prefix=key_prefix)
-            except ValueError as exc:
-                self._send_json(400, {"error": "invalid_revoke_request", "message": str(exc)})
-                return
-            if not revoked:
-                self._send_json(404, {"error": "api_key_not_found"})
-                return
-            self._send_json(200, {"status": "revoked", "id": key_id, "key_prefix": key_prefix})
-            return
 
-        if path == "/api/n8n/dispatch":
-            if not db.require_write(self):
-                return
-            principal = db.get_handler_principal(self)
-            raw_entity = body.get("entity")
-            if raw_entity is None or not str(raw_entity).strip():
-                if not principal.is_admin() and principal.allowed_avenues:
-                    entity_val = principal.allowed_avenues[0]
+            if path == "/api/n8n/dispatch":
+                if not db.require_write(self):
+                    return
+                principal = db.get_handler_principal(self)
+                raw_entity = body.get("entity")
+                if raw_entity is None or not str(raw_entity).strip():
+                    if not principal.is_admin() and principal.allowed_avenues:
+                        entity_val = principal.allowed_avenues[0]
+                    else:
+                        entity_val = "SpatialOps"
                 else:
-                    entity_val = "SpatialOps"
-            else:
-                entity_val = str(raw_entity).strip()
-            if not db.require_avenue_access(self, entity_val):
-                return
-            raw_mid = str(body.get("matter_id") or "").strip() or None
-            if raw_mid is not None:
-                ok_access, _ = db.check_matter_access(self, raw_mid, allow_missing=True)
-                if not ok_access:
+                    entity_val = str(raw_entity).strip()
+                if not db.require_avenue_access(self, entity_val):
                     return
-            if not principal.is_admin():
-                req_tid = str(body.get("tenant_id") or body.get("tenantId") or _get_header(self.headers, "X-Tenant-Id") or "").strip()
-                if req_tid and req_tid != principal.tenant_id:
-                    self._send_json(403, {"error": "FORBIDDEN_TENANT_SCOPE", "message": "Requested tenant_id does not match authenticated tenant."})
+                raw_mid = str(body.get("matter_id") or "").strip() or None
+                if raw_mid is not None:
+                    ok_access, _ = db.check_matter_access(self, raw_mid, allow_missing=True)
+                    if not ok_access:
+                        return
+                if not principal.is_admin():
+                    req_tid = str(body.get("tenant_id") or body.get("tenantId") or _get_header(self.headers, "X-Tenant-Id") or "").strip()
+                    if req_tid and req_tid != principal.tenant_id:
+                        self._send_json(403, {"error": "FORBIDDEN_TENANT_SCOPE", "message": "Requested tenant_id does not match authenticated tenant."})
+                        return
+                workflow_slug = str(body.get("workflow") or body.get("workflow_slug") or "").strip()
+                if workflow_slug:
+                    scoped_body = dict(body)
+                    scoped_body["entity"] = entity_val
+                    if not principal.is_admin() or not (scoped_body.get("tenant_id") or scoped_body.get("tenantId") or _get_header(self.headers, "X-Tenant-Id")):
+                        scoped_body["tenant_id"] = principal.tenant_id
+                    status_code, result = handle_n8n_dispatch(self.headers, scoped_body)
+                    self._send_json(status_code, result)
                     return
-            workflow_slug = str(body.get("workflow") or body.get("workflow_slug") or "").strip()
-            if workflow_slug:
-                scoped_body = dict(body)
-                scoped_body["entity"] = entity_val
-                if not principal.is_admin() or not (scoped_body.get("tenant_id") or scoped_body.get("tenantId") or _get_header(self.headers, "X-Tenant-Id")):
-                    scoped_body["tenant_id"] = principal.tenant_id
-                status_code, result = handle_n8n_dispatch(self.headers, scoped_body)
-                self._send_json(status_code, result)
-                return
-            static_cred = integrations.STATIC_N8N_CREDENTIAL_ID
-            for hdr_name in ("Authorization", "X-N8N-Credential-Id", "X-Webhook-Credential"):
-                if static_cred in _get_header(self.headers, hdr_name):
+                static_cred = integrations.STATIC_N8N_CREDENTIAL_ID
+                for hdr_name in ("Authorization", "X-N8N-Credential-Id", "X-Webhook-Credential"):
+                    if static_cred in _get_header(self.headers, hdr_name):
+                        self._send_json(403, {
+                            "ok": False,
+                            "error": "static_n8n_credential_forbidden",
+                            "message": "Direct static n8n webhook credentials are not permitted; authenticate via FlightDeck API.",
+                        })
+                        return
+                if static_cred in str(body.get("credential_id") or "") or static_cred in str(body.get("webhook_credential") or ""):
                     self._send_json(403, {
                         "ok": False,
                         "error": "static_n8n_credential_forbidden",
                         "message": "Direct static n8n webhook credentials are not permitted; authenticate via FlightDeck API.",
                     })
                     return
-            if static_cred in str(body.get("credential_id") or "") or static_cred in str(body.get("webhook_credential") or ""):
-                self._send_json(403, {
-                    "ok": False,
-                    "error": "static_n8n_credential_forbidden",
-                    "message": "Direct static n8n webhook credentials are not permitted; authenticate via FlightDeck API.",
-                })
+                dispatched_payload = dict(body)
+                dispatched_payload["entity"] = entity_val
+                dispatched_payload["tenant_id"] = principal.tenant_id
+                dispatched_payload["dispatched_by"] = principal.user_id
+                res = integrations._post_n8n_webhook(dispatched_payload, tenant_id=principal.tenant_id)
+                self._send_json(200, {"ok": True, "tenant_id": principal.tenant_id, "entity": entity_val, "n8n": res})
                 return
-            dispatched_payload = dict(body)
-            dispatched_payload["entity"] = entity_val
-            dispatched_payload["tenant_id"] = principal.tenant_id
-            dispatched_payload["dispatched_by"] = principal.user_id
-            res = integrations._post_n8n_webhook(dispatched_payload, tenant_id=principal.tenant_id)
-            self._send_json(200, {"ok": True, "tenant_id": principal.tenant_id, "entity": entity_val, "n8n": res})
-            return
 
-        if path == "/api/billing/checkout":
-            if not db.require_write(self):
-                return
-            status_code, result = request_n8n_billing_session("checkout", body)
-            self._send_json(status_code, result)
-            return
-        if path == "/api/billing/portal":
-            if not db.require_write(self):
-                return
-            status_code, result = request_n8n_billing_session("portal", body)
-            self._send_json(status_code, result)
-            return
-
-        if path == "/api/ollama/embeddings":
-            if not db.require_admin(self):
-                return
-            status_code, result = handle_ollama_embeddings(body)
-            self._send_json(status_code, result)
-            return
-        if path == "/api/ollama/chat":
-            if not db.require_admin(self):
-                return
-            status_code, result = handle_ollama_chat(body)
-            self._send_json(status_code, result)
-            return
-
-        if routes_branding.handle_post_branding(self, path, body):
-            return
-
-        if path == "/api/diagnostics/replay-pending":
-            from doc_helpers import validate_matter_id
-            raw_mid = body.get("matter_id") if isinstance(body, dict) else None
-            valid_mid: str | None = None
-            if raw_mid is not None and str(raw_mid).strip() != "":
-                try:
-                    valid_mid = validate_matter_id(raw_mid)
-                except ValueError:
-                    self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(raw_mid)})
-                    return
-            res = health_diagnostics.replay_pending_queues(matter_id=valid_mid)
-            self._send_json(200, res)
-            return
-
-        if path.startswith("/api/jobs/"):
-            parts = path.strip("/").split("/")
-            if len(parts) == 4 and parts[0] == "api" and parts[1] == "jobs":
-                job_id = parts[2]
-                action = parts[3]
-                if action == "cancel":
-                    job = job_runner.cancel_job(job_id)
-                    if job is None:
-                        self._send_json(404, {"error": "job_not_found", "job_id": job_id})
-                        return
-                    self._send_json(200, job)
-                    return
-                if action == "retry":
-                    job, err_code = job_runner.retry_job(job_id)
-                    if err_code == "job_not_found":
-                        self._send_json(404, {"error": "job_not_found", "job_id": job_id})
-                        return
-                    if err_code == "invalid_matter_id":
-                        self._send_json(400, {"error": "invalid_matter_id", "job_id": job_id})
-                        return
-                    if err_code is not None or job is None:
-                        self._send_json(409, {"error": err_code or "retry_rejected", "job_id": job_id})
-                        return
-                    self._send_json(202, job)
-                    return
-
-        # Local SQLite entitlement & quota check for billable Stage 00-05 mutations
-        # (zero runtime HTTP calls to n8n or Stripe; internal avenues always exempt).
-        billable = self._resolve_billable_route(path)
-        usage_ctx: tuple[str, str, str, str] | None = None
-        if billable is not None:
-            action_kind, stage_code, usage_event_type = billable
-            entity_val, resolved_mid = self._resolve_entity_and_matter(path, body)
-            tenant_id = str(
-                body.get("tenant_id")
-                or _get_header(self.headers, "X-Tenant-Id")
-                or DEFAULT_BILLING_TENANT_ID
-            ).strip() or DEFAULT_BILLING_TENANT_ID
-            decision = evaluate_billing_entitlement(entity_val, tenant_id=tenant_id, action=action_kind)
-            if not decision.get("allowed", False):
-                self._send_json(
-                    402,
-                    {
-                        "ok": False,
-                        "error": decision.get("reason", "billing_entitlement_required"),
-                        "message": decision.get("message", "Active FieldIT subscription required."),
-                        "stage": stage_code,
-                        "entity": entity_val,
-                        "tenant_id": tenant_id,
-                        "entitlement": decision,
-                    },
-                )
-                return
-            if not decision.get("exempt", False):
-                usage_ctx = (tenant_id, usage_event_type, stage_code, resolved_mid)
-
-        self._last_status_code = 0
-        handled = False
-        if routes_stage01.handle_post_stage01(self, path, body) is not False:
-            handled = True
-        elif routes_stage02.handle_post_stage02(self, path, body) is not False:
-            handled = True
-        elif routes_stage02c_04.handle_post_stage02c_04(self, path, body) is not False:
-            handled = True
-        elif print_pack.handle_post_print_pack(self, path, body):
-            handled = True
-        elif path.startswith("/api/matters/") and path.endswith("/reinject"):
-            parts = path.strip("/").split("/")
-            if len(parts) == 4:
+            if path == "/api/billing/checkout":
                 if not db.require_write(self):
                     return
-                matter_id = parts[2]
-                ok_access, _ = db.check_matter_access(self, matter_id, allow_missing=True)
-                if not ok_access:
-                    return
-                principal = db.get_handler_principal(self)
-                payload = dict(body) if isinstance(body, dict) else {}
-                req_entity = payload.get("entity")
-                if not principal.is_admin():
-                    if req_entity is None or not str(req_entity).strip():
-                        if not principal.allowed_avenues:
-                            self._send_json(403, {"error": "FORBIDDEN_AVENUE", "message": "No allowed avenues configured."})
-                            return
-                        payload["entity"] = principal.allowed_avenues[0]
-                    elif not db.require_avenue_access(self, str(req_entity)):
-                        return
-                    payload["tenant_id"] = principal.tenant_id
-                status_code, result = handle_reinject(matter_id, payload)
+                status_code, result = request_n8n_billing_session("checkout", body)
                 self._send_json(status_code, result)
-                handled = True
+                return
+            if path == "/api/billing/portal":
+                if not db.require_write(self):
+                    return
+                status_code, result = request_n8n_billing_session("portal", body)
+                self._send_json(status_code, result)
+                return
 
-        if handled:
-            if usage_ctx is not None and 200 <= int(getattr(self, "_last_status_code", 0)) < 300:
-                tid, u_type, stg_code, mid_val = usage_ctx
-                with STATE_LOCK:
-                    db.record_usage_event(
-                        tenant_id=tid,
-                        event_type=u_type,
-                        stage_code=stg_code,
-                        matter_id=mid_val,
-                        metadata={"path": path},
+            if path == "/api/ollama/embeddings":
+                if not db.require_admin(self):
+                    return
+                status_code, result = handle_ollama_embeddings(body)
+                self._send_json(status_code, result)
+                return
+            if path == "/api/ollama/chat":
+                if not db.require_admin(self):
+                    return
+                status_code, result = handle_ollama_chat(body)
+                self._send_json(status_code, result)
+                return
+
+            if routes_branding.handle_post_branding(self, path, body):
+                return
+
+            if path == "/api/diagnostics/replay-pending":
+                from doc_helpers import validate_matter_id
+                raw_mid = body.get("matter_id") if isinstance(body, dict) else None
+                valid_mid: str | None = None
+                if raw_mid is not None and str(raw_mid).strip() != "":
+                    try:
+                        valid_mid = validate_matter_id(raw_mid)
+                    except ValueError:
+                        self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(raw_mid)})
+                        return
+                res = health_diagnostics.replay_pending_queues(matter_id=valid_mid)
+                self._send_json(200, res)
+                return
+
+            if path.startswith("/api/jobs/"):
+                parts = path.strip("/").split("/")
+                if len(parts) == 4 and parts[0] == "api" and parts[1] == "jobs":
+                    job_id = parts[2]
+                    action = parts[3]
+                    if action == "cancel":
+                        job = job_runner.cancel_job(job_id)
+                        if job is None:
+                            self._send_json(404, {"error": "job_not_found", "job_id": job_id})
+                            return
+                        self._send_json(200, job)
+                        return
+                    if action == "retry":
+                        job, err_code = job_runner.retry_job(job_id)
+                        if err_code == "job_not_found":
+                            self._send_json(404, {"error": "job_not_found", "job_id": job_id})
+                            return
+                        if err_code == "invalid_matter_id":
+                            self._send_json(400, {"error": "invalid_matter_id", "job_id": job_id})
+                            return
+                        if err_code is not None or job is None:
+                            self._send_json(409, {"error": err_code or "retry_rejected", "job_id": job_id})
+                            return
+                        self._send_json(202, job)
+                        return
+
+            # Local entitlement & quota check for billable Stage 00-05 mutations
+            # (zero runtime HTTP calls to n8n or Stripe; internal avenues always exempt).
+            billable = self._resolve_billable_route(path)
+            usage_ctx: tuple[str, str, str, str] | None = None
+            if billable is not None:
+                action_kind, stage_code, usage_event_type = billable
+                entity_val, resolved_mid = self._resolve_entity_and_matter(path, body)
+                billing_tenant_id = str(
+                    body.get("tenant_id")
+                    or _get_header(self.headers, "X-Tenant-Id")
+                    or DEFAULT_BILLING_TENANT_ID
+                ).strip() or DEFAULT_BILLING_TENANT_ID
+                decision = evaluate_billing_entitlement(entity_val, tenant_id=billing_tenant_id, action=action_kind)
+                if not decision.get("allowed", False):
+                    self._send_json(
+                        402,
+                        {
+                            "ok": False,
+                            "error": decision.get("reason", "billing_entitlement_required"),
+                            "message": decision.get("message", "Active FieldIT subscription required."),
+                            "stage": stage_code,
+                            "entity": entity_val,
+                            "tenant_id": billing_tenant_id,
+                            "entitlement": decision,
+                        },
                     )
-            return
-        self._send_json(404, {"error": "not_found", "path": path})
+                    return
+                if not decision.get("exempt", False):
+                    usage_ctx = (billing_tenant_id, usage_event_type, stage_code, resolved_mid)
+
+            self._last_status_code = 0
+            handled = False
+            if routes_stage01.handle_post_stage01(self, path, body) is not False:
+                handled = True
+            elif routes_stage02.handle_post_stage02(self, path, body) is not False:
+                handled = True
+            elif routes_stage02c_04.handle_post_stage02c_04(self, path, body) is not False:
+                handled = True
+            elif print_pack.handle_post_print_pack(self, path, body):
+                handled = True
+            elif path.startswith("/api/matters/") and path.endswith("/reinject"):
+                parts = path.strip("/").split("/")
+                if len(parts) == 4:
+                    if not db.require_write(self):
+                        return
+                    matter_id = parts[2]
+                    ok_access, _ = db.check_matter_access(self, matter_id, allow_missing=True)
+                    if not ok_access:
+                        return
+                    principal = db.get_handler_principal(self)
+                    payload = dict(body) if isinstance(body, dict) else {}
+                    req_entity = payload.get("entity")
+                    if not principal.is_admin():
+                        if req_entity is None or not str(req_entity).strip():
+                            if not principal.allowed_avenues:
+                                self._send_json(403, {"error": "FORBIDDEN_AVENUE", "message": "No allowed avenues configured."})
+                                return
+                            payload["entity"] = principal.allowed_avenues[0]
+                        elif not db.require_avenue_access(self, str(req_entity)):
+                            return
+                        payload["tenant_id"] = principal.tenant_id
+                    status_code, result = handle_reinject(matter_id, payload)
+                    self._send_json(status_code, result)
+                    handled = True
+
+            if handled:
+                if usage_ctx is not None and 200 <= int(getattr(self, "_last_status_code", 0)) < 300:
+                    tid, u_type, stg_code, mid_val = usage_ctx
+                    with STATE_LOCK:
+                        db.record_usage_event(
+                            tenant_id=tid,
+                            event_type=u_type,
+                            stage_code=stg_code,
+                            matter_id=mid_val,
+                            metadata={"path": path},
+                        )
+                return
+            self._send_json(404, {"error": "not_found", "path": path})
 
 
 def handle_reinject(matter_id: str, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
@@ -2033,6 +2105,8 @@ def handle_n8n_dispatch(headers: Any, payload: dict[str, Any]) -> tuple[int, dic
 
 def _checkpoint_wal_truncate() -> None:
     """Checkpoint and truncate the SQLite WAL file under STATE_LOCK during shutdown."""
+    if db.is_postgres_enabled():
+        return
     try:
         with STATE_LOCK:
             with db.get_conn() as conn:
@@ -2060,7 +2134,7 @@ def main() -> None:
     signal.signal(signal.SIGTERM, _handle_shutdown_signal)
     signal.signal(signal.SIGINT, _handle_shutdown_signal)
 
-    print(f"[flightdeck-api] Listening on http://{host}:{port} (SQLite WAL)", flush=True)
+    print(f"[flightdeck-api] Listening on http://{host}:{port} ({db.storage_backend_name()})", flush=True)
     try:
         server.serve_forever()
     finally:

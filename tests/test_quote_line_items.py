@@ -373,6 +373,8 @@ def test_stage03m2_invoice_typst_sanitization_and_gmail_draft(
         lambda payload, pdf_path=None: {"staged": True, "live": False, "to": payload.get("to", "")},
     )
 
+    db.update_state({"matter_id": mid, "gates": {"03-m1": "APPROVED", "02c": "PASS"}})
+
     handler = FakeHandler()
     routes_stage02c_04.handle_post_stage02c_04(
         handler,

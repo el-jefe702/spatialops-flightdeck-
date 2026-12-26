@@ -1,6 +1,6 @@
-"""Pure file-path, Typst escaping, Markdown/CSV rendering & discovery helpers."""
+"""File-path, S3/MinIO tenant-scoped object storage, Typst escaping, Markdown/CSV rendering & discovery helpers."""
 from __future__ import annotations
-import csv, datetime as dt, hashlib, io, json, os, re, shutil, subprocess
+import csv, datetime as dt, hashlib, io, json, mimetypes, os, re, shutil, subprocess, threading
 from pathlib import Path
 from typing import Any
 import branding
@@ -23,6 +23,433 @@ BLOCKED_DB_EXTS = {
     ".sqlite3-shm",
 }
 _BLOCKED_DB_SUFFIXES = tuple(sorted(BLOCKED_DB_EXTS))
+
+_S3_CLIENT_LOCK = threading.Lock()
+_S3_CLIENT_CACHE: dict[tuple[str, str, str, str], Any] = {}
+_VERIFIED_BUCKETS: set[tuple[str, str]] = set()
+
+
+def s3_bucket() -> str:
+    return (os.environ.get("S3_BUCKET") or os.environ.get("FLIGHTDECK_S3_BUCKET") or "").strip()
+
+
+def s3_endpoint_url() -> str:
+    return (os.environ.get("S3_ENDPOINT_URL") or os.environ.get("FLIGHTDECK_S3_ENDPOINT_URL") or "").strip()
+
+
+def s3_region() -> str:
+    return (os.environ.get("S3_REGION") or os.environ.get("AWS_DEFAULT_REGION") or "us-east-1").strip()
+
+
+def is_s3_enabled() -> bool:
+    return bool(s3_bucket())
+
+
+def reset_storage_cache() -> None:
+    """Clear cached S3 clients and verified bucket state (used by tests)."""
+    with _S3_CLIENT_LOCK:
+        _S3_CLIENT_CACHE.clear()
+        _VERIFIED_BUCKETS.clear()
+
+
+def _resolve_tenant(tenant_id: str | None) -> str:
+    return db.validate_tenant_id(tenant_id if tenant_id is not None else db.get_current_tenant_id())
+
+
+def _validate_object_filename(filename: str) -> str:
+    raw = str(filename or "").strip()
+    if (
+        not raw
+        or raw in (".", "..")
+        or any(ch in raw for ch in ("/", "\\", "\r", "\n", "\x00"))
+        or ".." in raw
+    ):
+        raise ValueError(f"invalid_filename: {filename!r}")
+    base = os.path.basename(raw)
+    if not base or base != raw or base in (".", ".."):
+        raise ValueError(f"invalid_filename: {filename!r}")
+    return base
+
+
+def matter_prefix(matter_id: str, tenant_id: str | None = None) -> str:
+    tid = _resolve_tenant(tenant_id)
+    mid = validate_matter_id(matter_id)
+    return f"tenants/{tid}/matters/{mid}/"
+
+
+def matter_object_key(matter_id: str, filename: str, tenant_id: str | None = None) -> str:
+    base = _validate_object_filename(filename)
+    return matter_prefix(matter_id, tenant_id=tenant_id) + base
+
+
+def lesson_object_key(matter_id: str, tenant_id: str | None = None) -> str:
+    tid = _resolve_tenant(tenant_id)
+    mid = validate_matter_id(matter_id)
+    return f"tenants/{tid}/matters/{mid}/lessons/Lessons_{mid}.md"
+
+
+def compiled_pdf_key(job_id: str, tenant_id: str | None = None) -> str:
+    tid = _resolve_tenant(tenant_id)
+    safe_job = re.sub(r"[^A-Za-z0-9._\-]", "_", str(job_id or "").strip())
+    if not safe_job or ".." in safe_job:
+        raise ValueError(f"invalid_job_id: {job_id!r}")
+    return f"tenants/{tid}/compiled/{safe_job}.pdf"
+
+
+def _get_s3_client() -> Any:
+    import boto3
+    from botocore.config import Config
+
+    endpoint = s3_endpoint_url()
+    region = s3_region()
+    access_key = (os.environ.get("S3_ACCESS_KEY_ID") or os.environ.get("AWS_ACCESS_KEY_ID") or "").strip()
+    secret_key = (os.environ.get("S3_SECRET_ACCESS_KEY") or os.environ.get("AWS_SECRET_ACCESS_KEY") or "").strip()
+    cache_key = (endpoint, region, access_key, secret_key)
+
+    with _S3_CLIENT_LOCK:
+        client = _S3_CLIENT_CACHE.get(cache_key)
+        if client is None:
+            kwargs: dict[str, Any] = {
+                "region_name": region,
+                "config": Config(s3={"addressing_style": "path"}, retries={"max_attempts": 3}),
+            }
+            if endpoint:
+                kwargs["endpoint_url"] = endpoint
+            if access_key and secret_key:
+                kwargs["aws_access_key_id"] = access_key
+                kwargs["aws_secret_access_key"] = secret_key
+            client = boto3.client("s3", **kwargs)
+            _S3_CLIENT_CACHE[cache_key] = client
+        return client
+
+
+def ensure_s3_bucket(bucket: str | None = None) -> str:
+    bname = (bucket or s3_bucket()).strip()
+    if not bname:
+        raise RuntimeError("S3_BUCKET is not configured")
+    endpoint = s3_endpoint_url()
+    bkey = (endpoint, bname)
+    with _S3_CLIENT_LOCK:
+        if bkey in _VERIFIED_BUCKETS:
+            return bname
+    client = _get_s3_client()
+    from botocore.exceptions import ClientError
+
+    try:
+        client.head_bucket(Bucket=bname)
+    except ClientError as exc:
+        code = str(exc.response.get("Error", {}).get("Code", ""))
+        if code in ("404", "NoSuchBucket", "NotFound"):
+            create_kwargs: dict[str, Any] = {"Bucket": bname}
+            region = s3_region()
+            if region and region != "us-east-1" and not endpoint:
+                create_kwargs["CreateBucketConfiguration"] = {"LocationConstraint": region}
+            client.create_bucket(**create_kwargs)
+        else:
+            raise
+    with _S3_CLIENT_LOCK:
+        _VERIFIED_BUCKETS.add(bkey)
+    return bname
+
+
+def _guess_content_type(filename: str) -> str:
+    ctype, _ = mimetypes.guess_type(filename)
+    return ctype or "application/octet-stream"
+
+
+def put_key_bytes(key: str, data: bytes, content_type: str | None = None) -> dict[str, Any]:
+    """Store raw bytes under an explicit S3/MinIO key (or local DATA_DIR mirror when S3 is unset)."""
+    clean_key = str(key or "").lstrip("/")
+    if not clean_key or ".." in clean_key.split("/") or "\x00" in clean_key:
+        raise ValueError(f"invalid_storage_key: {key!r}")
+    sha256 = hashlib.sha256(data).hexdigest()
+    ctype = content_type or _guess_content_type(clean_key)
+    if is_s3_enabled():
+        bucket = ensure_s3_bucket()
+        client = _get_s3_client()
+        client.put_object(
+            Bucket=bucket,
+            Key=clean_key,
+            Body=data,
+            ContentType=ctype,
+            Metadata={"sha256": sha256},
+        )
+        return {
+            "storage": "s3",
+            "bucket": bucket,
+            "key": clean_key,
+            "uri": f"s3://{bucket}/{clean_key}",
+            "bytes": len(data),
+            "sha256": sha256,
+        }
+    target_path = safe_join(db.DATA_DIR, *clean_key.split("/"))
+    os.makedirs(os.path.dirname(target_path), exist_ok=True)
+    with open(target_path, "wb") as fh:
+        fh.write(data)
+    return {
+        "storage": "local",
+        "bucket": "",
+        "key": clean_key,
+        "uri": target_path,
+        "bytes": len(data),
+        "sha256": sha256,
+    }
+
+
+def get_key_bytes(key: str) -> bytes | None:
+    """Read raw bytes from an explicit S3/MinIO key (or local DATA_DIR mirror when S3 is unset)."""
+    clean_key = str(key or "").lstrip("/")
+    if not clean_key or ".." in clean_key.split("/") or "\x00" in clean_key:
+        raise ValueError(f"invalid_storage_key: {key!r}")
+    if is_s3_enabled():
+        bucket = ensure_s3_bucket()
+        client = _get_s3_client()
+        from botocore.exceptions import ClientError
+
+        try:
+            resp = client.get_object(Bucket=bucket, Key=clean_key)
+            return resp["Body"].read()
+        except ClientError as exc:
+            code = str(exc.response.get("Error", {}).get("Code", ""))
+            if code in ("NoSuchKey", "404", "NotFound"):
+                return None
+            raise
+    try:
+        target_path = safe_join(db.DATA_DIR, *clean_key.split("/"))
+    except ValueError:
+        return None
+    if not os.path.isfile(target_path):
+        return None
+    with open(target_path, "rb") as fh:
+        return fh.read()
+
+
+def put_matter_bytes(
+    matter_id: str,
+    filename: str,
+    data: bytes,
+    *,
+    tenant_id: str | None = None,
+    content_type: str | None = None,
+    scope: str = "workspace",
+) -> dict[str, Any]:
+    tid = _resolve_tenant(tenant_id)
+    mid = validate_matter_id(matter_id)
+    base = _validate_object_filename(filename)
+    if is_blocked_db_file(base):
+        raise ValueError(f"forbidden_file_type: {base}")
+    key = matter_object_key(mid, base, tenant_id=tid)
+    if is_s3_enabled():
+        return put_key_bytes(key, data, content_type=content_type or _guess_content_type(base))
+
+    # Offline unit-test mode: keep legacy flat path for default internal tenant, tenant-prefixed for others
+    if tid == db.DEFAULT_TENANT_ID:
+        if scope == "root":
+            target_path = safe_join(db.DATA_DIR, base)
+        else:
+            mdir = safe_join(db.DATA_DIR, safe_slug(mid))
+            os.makedirs(mdir, exist_ok=True)
+            target_path = safe_join(mdir, base)
+    else:
+        mdir = safe_join(db.DATA_DIR, "tenants", tid, "matters", safe_slug(mid))
+        os.makedirs(mdir, exist_ok=True)
+        target_path = safe_join(mdir, base)
+    os.makedirs(os.path.dirname(target_path), exist_ok=True)
+    with open(target_path, "wb") as fh:
+        fh.write(data)
+    return {
+        "storage": "local",
+        "bucket": "",
+        "key": key,
+        "uri": target_path,
+        "bytes": len(data),
+        "sha256": hashlib.sha256(data).hexdigest(),
+    }
+
+
+def put_matter_text(
+    matter_id: str,
+    filename: str,
+    text: str,
+    *,
+    tenant_id: str | None = None,
+    content_type: str | None = None,
+    scope: str = "workspace",
+) -> dict[str, Any]:
+    return put_matter_bytes(
+        matter_id,
+        filename,
+        text.encode("utf-8"),
+        tenant_id=tenant_id,
+        content_type=content_type or _guess_content_type(filename),
+        scope=scope,
+    )
+
+
+def get_matter_bytes(
+    matter_id: str,
+    filename: str,
+    *,
+    tenant_id: str | None = None,
+) -> bytes | None:
+    tid = _resolve_tenant(tenant_id)
+    mid = validate_matter_id(matter_id)
+    base = _validate_object_filename(filename)
+    if is_blocked_db_file(base):
+        return None
+    if is_s3_enabled():
+        return get_key_bytes(matter_object_key(mid, base, tenant_id=tid))
+
+    # Offline local mode
+    try:
+        tdir = safe_join(db.DATA_DIR, "tenants", tid, "matters", safe_slug(mid))
+        tcand = safe_join(tdir, base)
+        if os.path.isfile(tcand):
+            with open(tcand, "rb") as fh:
+                return fh.read()
+    except ValueError:
+        pass
+
+    if tid == db.DEFAULT_TENANT_ID:
+        try:
+            mdir = safe_join(db.DATA_DIR, safe_slug(mid))
+            cand_ws = safe_join(mdir, base)
+            if os.path.isfile(cand_ws):
+                with open(cand_ws, "rb") as fh:
+                    return fh.read()
+        except ValueError:
+            pass
+        if matches_matter_root_file(base, mid):
+            try:
+                cand_root = safe_join(db.DATA_DIR, base)
+                if os.path.isfile(cand_root):
+                    with open(cand_root, "rb") as fh:
+                        return fh.read()
+            except ValueError:
+                pass
+    return None
+
+
+def get_matter_text(
+    matter_id: str,
+    filename: str,
+    *,
+    tenant_id: str | None = None,
+) -> str | None:
+    raw = get_matter_bytes(matter_id, filename, tenant_id=tenant_id)
+    if raw is None:
+        return None
+    return raw.decode("utf-8", errors="replace")
+
+
+def list_matter_objects(
+    matter_id: str,
+    *,
+    tenant_id: str | None = None,
+) -> list[dict[str, Any]]:
+    tid = _resolve_tenant(tenant_id)
+    mid = validate_matter_id(matter_id)
+    prefix = matter_prefix(mid, tenant_id=tid)
+
+    if is_s3_enabled():
+        bucket = ensure_s3_bucket()
+        client = _get_s3_client()
+        results: list[dict[str, Any]] = []
+        paginator = client.get_paginator("list_objects_v2")
+        for page in paginator.paginate(Bucket=bucket, Prefix=prefix):
+            for obj in page.get("Contents", []):
+                key = str(obj.get("Key") or "")
+                if not key.startswith(prefix):
+                    continue
+                rel = key[len(prefix):]
+                if not rel or "/" in rel or is_blocked_db_file(rel):
+                    continue
+                ext = os.path.splitext(rel)[1].lower()
+                last_mod = obj.get("LastModified")
+                if isinstance(last_mod, dt.datetime):
+                    mtime = last_mod.astimezone(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+                else:
+                    mtime = db.utc_now()
+                results.append(
+                    {
+                        "name": rel,
+                        "scope": "workspace",
+                        "bytes": int(obj.get("Size", 0)),
+                        "updated_at": mtime,
+                        "editable": ext in EDITABLE_EXTS,
+                        "key": key,
+                    }
+                )
+        results.sort(key=lambda item: item["name"])
+        return results
+
+    # Offline local mode
+    results = []
+    seen: set[str] = set()
+
+    def _scan(directory: str, scope: str, root_filter: bool = False) -> None:
+        if not os.path.isdir(directory):
+            return
+        local_items: list[dict[str, Any]] = []
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                fname = entry.name
+                if fname in seen or is_blocked_db_file(fname):
+                    continue
+                if root_filter and not matches_matter_root_file(fname, mid):
+                    continue
+                try:
+                    ensure_within_data_dir(entry.path, base_dir=directory)
+                    if not entry.is_file(follow_symlinks=True):
+                        continue
+                    st = entry.stat(follow_symlinks=True)
+                except (ValueError, OSError):
+                    continue
+                ext = os.path.splitext(fname)[1].lower()
+                mtime = dt.datetime.fromtimestamp(st.st_mtime, tz=dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+                local_items.append(
+                    {
+                        "name": fname,
+                        "scope": scope,
+                        "bytes": st.st_size,
+                        "updated_at": mtime,
+                        "editable": ext in EDITABLE_EXTS,
+                    }
+                )
+                seen.add(fname)
+        local_items.sort(key=lambda item: item["name"])
+        results.extend(local_items)
+
+    try:
+        _scan(safe_join(db.DATA_DIR, "tenants", tid, "matters", safe_slug(mid)), "workspace")
+    except ValueError:
+        pass
+    if tid == db.DEFAULT_TENANT_ID:
+        try:
+            _scan(safe_join(db.DATA_DIR, safe_slug(mid)), "workspace")
+        except ValueError:
+            pass
+        if os.path.isdir(db.DATA_DIR):
+            _scan(db.DATA_DIR, "root", root_filter=True)
+    return results
+
+
+def append_lesson(
+    matter_id: str,
+    entry: str,
+    *,
+    tenant_id: str | None = None,
+) -> dict[str, Any]:
+    """Append a post-mortem FAILED_HARD entry under the tenant-scoped lessons prefix."""
+    tid = _resolve_tenant(tenant_id)
+    mid = validate_matter_id(matter_id)
+    key = lesson_object_key(mid, tenant_id=tid)
+    existing = get_key_bytes(key)
+    if existing is not None:
+        body = existing.decode("utf-8", errors="replace") + entry
+    else:
+        body = f"# Post-Mortem Lessons — {mid}\n" + entry
+    return put_key_bytes(key, body.encode("utf-8"), content_type="text/markdown; charset=utf-8")
 
 
 def is_valid_matter_id(matter_id: Any) -> bool:
@@ -139,9 +566,14 @@ def safe_slug_filename(name: str) -> str:
     return f"{clean_stem}{clean_ext}"
 
 
-def matter_dir(matter_id: str) -> str:
+def matter_dir(matter_id: str, tenant_id: str | None = None) -> str:
+    """Return a local workspace path under DATA_DIR (tenant-scoped for non-default tenants or S3 mirror)."""
+    tid = _resolve_tenant(tenant_id)
     mid = validate_matter_id(matter_id)
-    d = safe_join(db.DATA_DIR, safe_slug(mid))
+    if tid == db.DEFAULT_TENANT_ID and not is_s3_enabled():
+        d = safe_join(db.DATA_DIR, safe_slug(mid))
+    else:
+        d = safe_join(db.DATA_DIR, "tenants", tid, "matters", safe_slug(mid))
     os.makedirs(d, exist_ok=True)
     return ensure_within_data_dir(d)
 
@@ -199,69 +631,47 @@ def resolve_matter_artifact(
     return best_path
 
 
-def list_matter_files(matter_id: str) -> list[dict[str, Any]]:
-    mid = validate_matter_id(matter_id)
-    results: list[dict[str, Any]] = []
-    seen = set()
+def resolve_matter_artifact_name(
+    matter_id: str,
+    slug: str,
+    prefix: str,
+    ext: str,
+    rev: str | None = None,
+    tenant_id: str | None = None,
+) -> str | None:
+    """Resolve {slug}_{prefix}_{rev}{ext} in tenant-scoped object storage, falling back to highest revision."""
+    norm_ext = ext if ext.startswith(".") else f".{ext}"
+    if rev:
+        exact_name = f"{slug}_{prefix}_{rev}{norm_ext}"
+        if get_matter_bytes(matter_id, exact_name, tenant_id=tenant_id) is not None:
+            return exact_name
 
-    mdir = safe_join(db.DATA_DIR, safe_slug(mid))
-    if os.path.isdir(mdir):
-        ws_results: list[dict[str, Any]] = []
-        with os.scandir(mdir) as entries:
-            for entry in entries:
-                fname = entry.name
-                if is_blocked_db_file(fname):
-                    continue
-                try:
-                    ensure_within_data_dir(entry.path, base_dir=mdir)
-                    if not entry.is_file(follow_symlinks=True):
-                        continue
-                    st = entry.stat(follow_symlinks=True)
-                except (ValueError, OSError):
-                    continue
-                ext = os.path.splitext(fname)[1].lower()
-                mtime = dt.datetime.fromtimestamp(st.st_mtime, tz=dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-                ws_results.append(
-                    {
-                        "name": fname,
-                        "scope": "workspace",
-                        "bytes": st.st_size,
-                        "updated_at": mtime,
-                        "editable": ext in EDITABLE_EXTS,
-                    }
-                )
-                seen.add(fname)
-        ws_results.sort(key=lambda item: item["name"])
-        results.extend(ws_results)
+    pat = re.compile(
+        rf"^{re.escape(slug)}_{re.escape(prefix)}_([^/\\]+){re.escape(norm_ext)}$",
+        re.IGNORECASE,
+    )
+    best_key: tuple[int, int, int, str] | None = None
+    best_name: str | None = None
+    for item in list_matter_objects(matter_id, tenant_id=tenant_id):
+        fname = str(item.get("name") or "")
+        m = pat.match(fname)
+        if not m:
+            continue
+        rev_token = m.group(1)
+        m_ver = _SEMVER_REV_RE.match(rev_token)
+        updated_at = str(item.get("updated_at") or "")
+        if m_ver:
+            key = (1, int(m_ver.group(1)), int(m_ver.group(2)), updated_at)
+        else:
+            key = (0, 0, 0, updated_at)
+        if best_key is None or key > best_key:
+            best_key = key
+            best_name = fname
+    return best_name
 
-    if os.path.isdir(db.DATA_DIR):
-        root_results: list[dict[str, Any]] = []
-        with os.scandir(db.DATA_DIR) as entries:
-            for entry in entries:
-                fname = entry.name
-                if fname in seen or not matches_matter_root_file(fname, mid):
-                    continue
-                try:
-                    ensure_within_data_dir(entry.path)
-                    if not entry.is_file(follow_symlinks=True):
-                        continue
-                    st = entry.stat(follow_symlinks=True)
-                except (ValueError, OSError):
-                    continue
-                ext = os.path.splitext(fname)[1].lower()
-                mtime = dt.datetime.fromtimestamp(st.st_mtime, tz=dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-                root_results.append(
-                    {
-                        "name": fname,
-                        "scope": "root",
-                        "bytes": st.st_size,
-                        "updated_at": mtime,
-                        "editable": ext in EDITABLE_EXTS,
-                    }
-                )
-        root_results.sort(key=lambda item: item["name"])
-        results.extend(root_results)
-    return results
+
+def list_matter_files(matter_id: str, tenant_id: str | None = None) -> list[dict[str, Any]]:
+    return list_matter_objects(matter_id, tenant_id=tenant_id)
 
 
 _TYPST_SLASH_RE = re.compile(r"(https?://)|(/{2,})")

@@ -58,7 +58,7 @@ def _read_csv(path: Path) -> list[list[str]]:
 def _mock_typst(monkeypatch: pytest.MonkeyPatch) -> None:
     def fake_run(cmd: list[str], *a: Any, **kw: Any) -> subprocess.CompletedProcess[str]:
         if "--version" in cmd:
-            return subprocess.CompletedProcess(cmd, 0, stdout="typst 0.15.1\n", stderr="")
+            return subprocess.CompletedProcess(cmd, 0, stdout="typst 0.15.1 (9dfd3a08)\n", stderr="")
         if "compile" in cmd:
             Path(cmd[-1]).write_bytes(b"%PDF-1.4\n%mock\n")
             return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
