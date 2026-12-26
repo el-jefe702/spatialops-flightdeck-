@@ -1,4 +1,4 @@
-﻿import json
+import json
 import os
 import urllib.error
 import urllib.request
@@ -70,7 +70,10 @@ def cad_health() -> dict:
 @mcp.tool()
 def set_colab_url(url: str) -> dict:
     """Update the in-process Colab tunnel URL after a runtime restart."""
-    cleaned = url.strip().rstrip("/")
+    try:
+        cleaned = cad_client.validate_colab_url(url)
+    except ValueError as exc:
+        return {"status": "error", "error": cad_client.sanitize_error_text(exc)}
     cad_client.COLAB_URL = cleaned
     os.environ["FLIGHTDECK_COLAB_URL"] = cleaned
     return {"status": "updated", "colab_url": cleaned}
@@ -91,8 +94,16 @@ def sync_colab_url(
     if not auth_token:
         return {"status": "error", "error": "FLIGHTDECK_N8N_WEBHOOK_TOKEN is not set"}
 
+    try:
+        validated_endpoint = cad_client.validate_n8n_url(endpoint)
+    except ValueError as exc:
+        return {
+            "status": "error",
+            "error": f"Invalid n8n endpoint URL: {cad_client.sanitize_error_text(exc, secrets=[auth_token])}",
+        }
+
     req = urllib.request.Request(
-        endpoint,
+        validated_endpoint,
         headers={
             "Authorization": f"Bearer {auth_token}",
             "X-FlightDeck-Webhook-Token": auth_token,
@@ -103,23 +114,44 @@ def sync_colab_url(
     )
 
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with cad_client.open_no_redirects(req, timeout=timeout) as resp:
             raw = resp.read().decode("utf-8")
             data = json.loads(raw) if raw else {}
     except urllib.error.HTTPError as exc:
         return {"status": "error", "http_status": exc.code, "error": f"n8n GET failed: HTTP {exc.code}"}
     except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
-        return {"status": "error", "error": f"n8n GET failed: {exc}"}
+        safe_err = cad_client.sanitize_error_text(exc, secrets=[auth_token])
+        return {"status": "error", "error": f"n8n GET failed: {safe_err}"}
+
+    if not isinstance(data, dict):
+        return {"status": "error", "error": "n8n response was not a JSON object"}
 
     remote_url = str(data.get("url", "")).strip().rstrip("/")
-    if not remote_url.startswith("https://"):
-        return {"status": "error", "error": "n8n response missing valid https:// url", "payload": data}
+    try:
+        validated_remote_url = cad_client.validate_colab_url(remote_url)
+    except ValueError as exc:
+        return {
+            "status": "error",
+            "error": f"n8n response missing valid Colab URL: {cad_client.sanitize_error_text(exc, secrets=[auth_token])}",
+        }
 
-    updated = set_colab_url(remote_url)
+    updated = set_colab_url(validated_remote_url)
+    if updated.get("status") != "updated":
+        return updated
+
+    raw_health_url = str(data.get("health_url") or "").strip().rstrip("/")
+    health_url = f"{updated['colab_url']}/health"
+    if raw_health_url:
+        try:
+            validated_health = cad_client.validate_colab_url(raw_health_url)
+            health_url = validated_health
+        except ValueError:
+            health_url = f"{updated['colab_url']}/health"
+
     return {
         "status": "synced",
         "colab_url": updated["colab_url"],
-        "health_url": data.get("health_url", f"{remote_url}/health"),
+        "health_url": health_url,
         "models": data.get("models", []),
         "updated_at": data.get("updated_at"),
     }

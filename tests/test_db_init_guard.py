@@ -1,0 +1,170 @@
+"""Regression tests for path-keyed SQLite init_db guard and write connection reuse."""
+from __future__ import annotations
+
+import sqlite3
+import sys
+from pathlib import Path
+from typing import Any, List
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT / "backend") not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT / "backend"))
+
+import db  # noqa: E402
+
+
+def test_init_db_runs_once_per_path_and_reruns_on_path_change_or_reset(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    db.reset_init_state()
+    calls: List[str] = []
+    orig_init = db.init_db
+
+    def spy_init() -> None:
+        calls.append(db.DB_PATH)
+        orig_init()
+
+    monkeypatch.setattr(db, "init_db", spy_init)
+
+    dir_a = tmp_path / "data_a"
+    db_a = dir_a / "flightdeck.db"
+    monkeypatch.setattr(db, "DATA_DIR", str(dir_a))
+    monkeypatch.setattr(db, "DB_PATH", str(db_a))
+
+    db.get_state()
+    db.list_matters()
+    db.list_events()
+    db.update_state({"matter_id": "MAT-20261216-001", "nickname": "Updated Rig"})
+    db.create_matter("MAT-20261225-101", entity="SLCreations")
+    db.delete_matter("MAT-20261225-101")
+    db.record_webhook("idem-1", "sha-1", "n8n", matter_id="MAT-20261216-001")
+
+    assert len(calls) == 1
+    assert calls[0] == str(db_a)
+
+    # Switching DB_PATH triggers a single initialization for the new path
+    dir_b = tmp_path / "data_b"
+    db_b = dir_b / "flightdeck.db"
+    monkeypatch.setattr(db, "DATA_DIR", str(dir_b))
+    monkeypatch.setattr(db, "DB_PATH", str(db_b))
+
+    db.get_state()
+    db.list_matters()
+    assert len(calls) == 2
+    assert calls[1] == str(db_b)
+
+    # reset_init_state() allows re-initialization at the same path
+    db.reset_init_state()
+    db.get_state()
+    assert len(calls) == 3
+    assert calls[2] == str(db_b)
+
+
+def test_steady_state_reads_run_zero_ddl_or_writes(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    db.reset_init_state()
+    data_dir = tmp_path / "data"
+    db_path = data_dir / "flightdeck.db"
+    monkeypatch.setattr(db, "DATA_DIR", str(data_dir))
+    monkeypatch.setattr(db, "DB_PATH", str(db_path))
+
+    # Warm initialization
+    db.init_db()
+
+    traced_sql: List[str] = []
+    orig_get_conn = db.get_conn
+
+    def traced_get_conn() -> sqlite3.Connection:
+        conn = orig_get_conn()
+        conn.set_trace_callback(traced_sql.append)
+        return conn
+
+    monkeypatch.setattr(db, "get_conn", traced_get_conn)
+
+    db.get_state()
+    db.list_matters()
+    db.list_events()
+
+    assert traced_sql, "Expected SQL trace statements"
+    for stmt in traced_sql:
+        upper = stmt.strip().upper()
+        assert not upper.startswith("CREATE TABLE"), f"Unexpected DDL on read: {stmt}"
+        assert not upper.startswith("ALTER TABLE"), f"Unexpected ALTER on read: {stmt}"
+        assert not upper.startswith("UPDATE "), f"Unexpected UPDATE on read: {stmt}"
+        assert "JOURNAL_MODE" not in upper, f"Unexpected WAL pragma on read: {stmt}"
+
+
+def test_write_helpers_reuse_single_connection_without_second_get_state(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    db.reset_init_state()
+    data_dir = tmp_path / "data"
+    db_path = data_dir / "flightdeck.db"
+    monkeypatch.setattr(db, "DATA_DIR", str(data_dir))
+    monkeypatch.setattr(db, "DB_PATH", str(db_path))
+    db.init_db()
+
+    conn_opens = {"n": 0}
+    orig_get_conn = db.get_conn
+
+    def counting_get_conn() -> sqlite3.Connection:
+        conn_opens["n"] += 1
+        return orig_get_conn()
+
+    monkeypatch.setattr(db, "get_conn", counting_get_conn)
+
+    conn_opens["n"] = 0
+    s1 = db.create_matter("MAT-20261225-102", entity="SpatialOps")
+    assert s1["matter_id"] == "MAT-20261225-102"
+    assert conn_opens["n"] == 1
+
+    conn_opens["n"] = 0
+    s2 = db.update_state({"matter_id": "MAT-20261225-102", "nickname": "Reused Conn"})
+    assert s2["nickname"] == "Reused Conn"
+    assert conn_opens["n"] == 1
+
+    conn_opens["n"] = 0
+    s3 = db.record_hard_failure("MAT-20261225-102", "Tolerance failure")
+    assert s3["frozenRelease"] is True
+    assert conn_opens["n"] == 1
+
+    conn_opens["n"] = 0
+    s4 = db.delete_matter("MAT-20261225-102")
+    assert s4["matter_id"] == "MAT-20261216-001"
+    assert conn_opens["n"] == 1
+
+
+def test_failed_init_db_does_not_cache_path(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    db.reset_init_state()
+    data_dir = tmp_path / "data"
+    db_path = data_dir / "flightdeck.db"
+    monkeypatch.setattr(db, "DATA_DIR", str(data_dir))
+    monkeypatch.setattr(db, "DB_PATH", str(db_path))
+
+    attempts = {"n": 0}
+    orig_init = db.init_db
+
+    def flaky_init() -> None:
+        attempts["n"] += 1
+        if attempts["n"] == 1:
+            raise RuntimeError("transient disk error")
+        orig_init()
+
+    monkeypatch.setattr(db, "init_db", flaky_init)
+
+    with pytest.raises(RuntimeError, match="transient disk error"):
+        db.get_state()
+
+    # Second attempt must retry and succeed
+    state = db.get_state()
+    assert state["matter_id"] == "MAT-20261216-001"
+    assert attempts["n"] == 2

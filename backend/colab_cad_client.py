@@ -2,16 +2,285 @@
 """CAD generation client: Gemini primary -> optional Colab GPU override -> local Ollama fallback."""
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
+import re
+import socket
+import urllib.error
+import urllib.parse
 import urllib.request
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterable, List, Optional
+
+try:
+    from backend import ollama_helpers
+except ImportError:
+    import ollama_helpers  # type: ignore[no-redef]
 
 CAD_SYSTEM_PROMPT = (
     "You are a precision CAD engineer specializing in parametric OpenSCAD (.scad) "
     "and FreeCAD Python macros. Output valid, manifold code with named top-level "
     "parameters (dim_*, tol_fit), Z-up origin, explicit clearances, and zero placeholder comments."
 )
+
+DEFAULT_COLAB_ALLOWED_HOSTS = ("*.trycloudflare.com",)
+DEFAULT_N8N_ALLOWED_HOSTS = ("n8n.defiantfungi.com",)
+_BLOCKED_INTERNAL_HOSTNAMES = {
+    "localhost",
+    "localhost.localdomain",
+    "metadata",
+    "metadata.google.internal",
+    "instance-data",
+    "host.docker.internal",
+}
+_BLOCKED_INTERNAL_SUFFIXES = (".localhost", ".local", ".internal")
+_SECRET_ENV_VARS = (
+    "FLIGHTDECK_COLAB_KEY",
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "FLIGHTDECK_N8N_WEBHOOK_TOKEN",
+    "FLIGHTDECK_API_TOKEN",
+    "QDRANT_API_KEY",
+)
+
+
+def sanitize_error_text(text: Any, secrets: Optional[Iterable[str]] = None) -> str:
+    """Redact bearer tokens, API keys, webhook secrets, URL credentials, and raw auth headers from error strings."""
+    out = str(text or "")
+    candidates: List[str] = []
+    if secrets:
+        candidates.extend(str(s).strip() for s in secrets if s and str(s).strip())
+    for env_name in _SECRET_ENV_VARS:
+        val = os.getenv(env_name, "").strip()
+        if val:
+            candidates.append(val)
+    for secret in sorted(set(candidates), key=len, reverse=True):
+        if len(secret) >= 4:
+            out = out.replace(secret, "[REDACTED]")
+
+    out = re.sub(r"(?i)(Bearer\s+)[A-Za-z0-9._~+/=-]+", r"\1[REDACTED]", out)
+    out = re.sub(
+        r"(?i)(authorization|x-goog-api-key|x-flightdeck-webhook-token|x-flightdeck-token|api[_-]?key|access[_-]?token|webhook[_-]?token|token|secret)(\s*[:=]\s*['\"]?)[^\s,'\";&}\]]+",
+        r"\1\2[REDACTED]",
+        out,
+    )
+    out = re.sub(r"(?i)([?&](?:key|api_key|token|access_token|secret)=)[^&\s]+", r"\1[REDACTED]", out)
+    out = re.sub(r"AIza[0-9A-Za-z_-]{20,}", "[REDACTED]", out)
+    out = re.sub(r"(https?://)[^:@/\s]+:[^@/\s]+@", r"\1[REDACTED]@", out)
+    return out
+
+
+def _is_blocked_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+        return _is_blocked_ip(ip_obj.ipv4_mapped)
+    return (
+        ip_obj.is_private
+        or ip_obj.is_loopback
+        or ip_obj.is_link_local
+        or ip_obj.is_multicast
+        or ip_obj.is_reserved
+        or ip_obj.is_unspecified
+        or not ip_obj.is_global
+    )
+
+
+def _parse_ip_literal(hostname: str) -> Optional[ipaddress.IPv4Address | ipaddress.IPv6Address]:
+    try:
+        return ipaddress.ip_address(hostname)
+    except ValueError:
+        pass
+    # Catch non-standard IPv4 notations (decimal, octal, hex) such as 2130706433 or 0x7f000001
+    try:
+        packed = socket.inet_aton(hostname)
+        return ipaddress.IPv4Address(packed)
+    except OSError:
+        return None
+
+
+def _host_matches_allowlist(hostname: str, patterns: Iterable[str]) -> bool:
+    host = hostname.lower().rstrip(".")
+    if not host or not re.fullmatch(r"[a-z0-9.\-:]+", host):
+        return False
+    for raw_pat in patterns:
+        pat = str(raw_pat or "").strip().lower().rstrip(".")
+        if not pat:
+            continue
+        if pat.startswith("*."):
+            suffix = pat[1:]  # ".trycloudflare.com"
+            if host.endswith(suffix) and len(host) > len(suffix):
+                label = host[: -len(suffix)]
+                if re.fullmatch(r"[a-z0-9-]+", label):
+                    return True
+        elif host == pat:
+            return True
+    return False
+
+
+def validate_outbound_url(
+    url: str,
+    *,
+    allowed_hosts: Optional[Iterable[str]] = None,
+    require_allowlist: bool = True,
+    allow_local_http: bool = False,
+    allow_path: bool = False,
+) -> str:
+    """Validate an outbound URL against SSRF, scheme, allowlist, and private/metadata IP rules."""
+    cleaned = str(url or "").strip().rstrip("/")
+    if not cleaned:
+        raise ValueError("URL is empty")
+    if any(ch in cleaned for ch in ("\r", "\n", "\x00", " ", "\t")):
+        raise ValueError("URL contains invalid whitespace or control characters")
+
+    parsed = urllib.parse.urlsplit(cleaned)
+    scheme = (parsed.scheme or "").lower()
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("URL must not contain embedded credentials")
+    if parsed.query or parsed.fragment:
+        raise ValueError("URL must not contain query parameters or fragments")
+    if not allow_path and parsed.path:
+        raise ValueError("URL must not contain a trailing path")
+
+    # Validate explicit port syntax if present (raises ValueError on malformed port)
+    explicit_port = parsed.port
+
+    hostname = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not hostname:
+        raise ValueError("URL missing hostname")
+
+    is_explicit_local = allow_local_http and hostname in ("localhost", "127.0.0.1")
+    if scheme == "https":
+        pass
+    elif scheme == "http" and is_explicit_local:
+        pass
+    else:
+        raise ValueError(f"Disallowed URL scheme '{scheme or '(none)'}'; https is required")
+
+    patterns = [p.strip().lower() for p in (allowed_hosts or ()) if str(p or "").strip()]
+    host_netloc = f"[{hostname}]" if ":" in hostname else hostname
+    netloc = f"{host_netloc}:{explicit_port}" if explicit_port is not None else host_netloc
+    normalized = urllib.parse.urlunsplit((scheme, netloc, parsed.path if allow_path else "", "", ""))
+
+    ip_literal = _parse_ip_literal(hostname)
+    if ip_literal is not None:
+        if not is_explicit_local and _is_blocked_ip(ip_literal):
+            raise ValueError("URL targets a blocked private, loopback, link-local, or metadata IP address")
+        if require_allowlist and not is_explicit_local and not _host_matches_allowlist(hostname, patterns):
+            raise ValueError("URL IP address is not in the configured allowlist")
+        return normalized
+
+    if not is_explicit_local:
+        if hostname in _BLOCKED_INTERNAL_HOSTNAMES or hostname.endswith(_BLOCKED_INTERNAL_SUFFIXES):
+            if not (patterns and _host_matches_allowlist(hostname, patterns)):
+                raise ValueError(f"URL hostname '{hostname}' is a blocked internal address")
+
+    if require_allowlist and not is_explicit_local:
+        if not _host_matches_allowlist(hostname, patterns):
+            raise ValueError(f"URL hostname '{hostname}' is not in the allowed hosts list")
+
+    if not is_explicit_local:
+        port = explicit_port or (443 if scheme == "https" else 80)
+        try:
+            addrinfo = socket.getaddrinfo(hostname, port, type=socket.SOCK_STREAM)
+        except socket.gaierror:
+            addrinfo = []
+        for entry in addrinfo:
+            sockaddr = entry[4]
+            if not sockaddr:
+                continue
+            resolved_ip_str = str(sockaddr[0]).split("%", 1)[0]
+            try:
+                resolved_ip = ipaddress.ip_address(resolved_ip_str)
+            except ValueError:
+                continue
+            if _is_blocked_ip(resolved_ip):
+                raise ValueError(f"URL hostname '{hostname}' resolves to a blocked internal/private IP address")
+
+    return normalized
+
+
+def _colab_allowed_hosts() -> List[str]:
+    extra = [h.strip() for h in os.getenv("FLIGHTDECK_COLAB_ALLOWED_HOSTS", "").split(",") if h.strip()]
+    return list(DEFAULT_COLAB_ALLOWED_HOSTS) + extra
+
+
+def _n8n_allowed_hosts() -> List[str]:
+    configured = [h.strip() for h in os.getenv("FLIGHTDECK_N8N_ALLOWED_HOSTS", "").split(",") if h.strip()]
+    if configured:
+        return configured
+    env_hosts: List[str] = []
+    for env_name in ("FLIGHTDECK_N8N_GET_URL", "FLIGHTDECK_N8N_WEBHOOK_URL", "N8N_URL"):
+        raw = os.getenv(env_name, "").strip()
+        if not raw:
+            continue
+        parsed = urllib.parse.urlsplit(raw)
+        host = (parsed.hostname or "").strip().lower().rstrip(".")
+        if host and host not in env_hosts:
+            env_hosts.append(host)
+    if env_hosts:
+        return env_hosts
+    return list(DEFAULT_N8N_ALLOWED_HOSTS)
+
+
+def validate_colab_url(url: str) -> str:
+    """Validate a Colab tunnel URL (https + *.trycloudflare.com or FLIGHTDECK_COLAB_ALLOWED_HOSTS)."""
+    allow_local = os.getenv("FLIGHTDECK_ALLOW_LOCAL_COLAB_HTTP", "").strip().lower() in {"1", "true", "yes"}
+    return validate_outbound_url(
+        url,
+        allowed_hosts=_colab_allowed_hosts(),
+        require_allowlist=True,
+        allow_local_http=allow_local,
+        allow_path=False,
+    )
+
+
+def validate_n8n_url(url: str) -> str:
+    """Validate an n8n sync endpoint URL (https, non-private/non-metadata, strictly allowlisted n8n host)."""
+    allow_local = os.getenv("FLIGHTDECK_ALLOW_LOCAL_N8N_HTTP", "").strip().lower() in {"1", "true", "yes"}
+    return validate_outbound_url(
+        url,
+        allowed_hosts=_n8n_allowed_hosts(),
+        require_allowlist=True,
+        allow_local_http=allow_local,
+        allow_path=True,
+    )
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Reject HTTP 3xx redirects so Authorization headers cannot be forwarded to unvalidated hosts."""
+
+    def http_error_302(self, req: Any, fp: Any, code: int, msg: str, headers: Any) -> Any:  # type: ignore[override]
+        raise urllib.error.HTTPError(
+            req.full_url,
+            code,
+            f"HTTP redirect ({code}) blocked",
+            headers,
+            fp,
+        )
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
+
+
+_DEFAULT_URLOPEN = urllib.request.urlopen
+_NO_REDIRECT_OPENER = urllib.request.build_opener(_NoRedirectHandler())
+
+
+def open_no_redirects(req: urllib.request.Request, timeout: float = 30.0) -> Any:
+    """Open an HTTP request without following 3xx redirects."""
+    if urllib.request.urlopen is not _DEFAULT_URLOPEN:
+        resp = urllib.request.urlopen(req, timeout=timeout)
+        status = getattr(resp, "status", None)
+        if isinstance(status, int) and 300 <= status < 400:
+            if hasattr(resp, "close"):
+                resp.close()
+            raise urllib.error.HTTPError(
+                req.full_url,
+                status,
+                f"HTTP redirect ({status}) blocked",
+                getattr(resp, "headers", None),
+                None,
+            )
+        return resp
+    return _NO_REDIRECT_OPENER.open(req, timeout=timeout)
 
 
 def _post_json(
@@ -25,7 +294,7 @@ def _post_json(
     if headers:
         req_headers.update(headers)
     req = urllib.request.Request(url, data=data, headers=req_headers, method="POST")
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with open_no_redirects(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
@@ -51,12 +320,13 @@ def generate_cad(
         {"role": "user", "content": prompt},
     ]
 
-    # 1. Optional Colab Multi-Model GPU Worker (only when explicitly configured)
+    # 1. Optional Colab Multi-Model GPU Worker (only when explicitly configured & validated)
     if colab_url:
         try:
+            validated_colab_url = validate_colab_url(colab_url)
             headers = {"Authorization": f"Bearer {colab_key}"} if colab_key else {}
             resp = _post_json(
-                f"{colab_url}/v1/chat/completions",
+                f"{validated_colab_url}/v1/chat/completions",
                 payload={
                     "model": model_alias,
                     "messages": messages,
@@ -74,7 +344,8 @@ def generate_cad(
                 "content": str(resp["choices"][0]["message"]["content"]),
             }
         except Exception as exc:
-            print(f"[FlightDeck-CAD] Colab unreachable ({exc}); trying Gemini/Ollama.", flush=True)
+            safe_msg = sanitize_error_text(exc, secrets=[colab_key])
+            print(f"[FlightDeck-CAD] Colab unreachable ({safe_msg}); trying Gemini/Ollama.", flush=True)
 
     # 2. Primary cloud path: Gemini API (zero tunnels, zero VRAM limits)
     if gemini_key:
@@ -100,19 +371,28 @@ def generate_cad(
                 "content": str(text),
             }
         except Exception as exc:
-            print(f"[FlightDeck-CAD] Gemini unavailable ({exc}); falling back to local Ollama.", flush=True)
+            safe_msg = sanitize_error_text(exc, secrets=[gemini_key])
+            print(f"[FlightDeck-CAD] Gemini unavailable ({safe_msg}); falling back to local Ollama.", flush=True)
 
-    # 3. Fallback: Local Ollama qwen2.5:3b-instruct (strict timeout so server726 never stalls)
-    resp = _post_json(
-        f"{ollama_base}/api/chat",
-        payload={
-            "model": fallback_model,
-            "messages": messages,
-            "stream": False,
-            "options": {"temperature": temperature, "num_predict": max_tokens},
-        },
-        timeout=ollama_timeout,
-    )
+    # 3. Fallback: Local Ollama qwen2.5:3b-instruct (strict timeout + shared 15s circuit breaker)
+    if ollama_helpers.is_ollama_circuit_open():
+        raise RuntimeError("Ollama circuit breaker open (cooldown active); skipping local fallback request.")
+    try:
+        resp = _post_json(
+            f"{ollama_base}/api/chat",
+            payload={
+                "model": fallback_model,
+                "messages": messages,
+                "stream": False,
+                "options": {"temperature": temperature, "num_predict": max_tokens},
+            },
+            timeout=ollama_helpers._clamp_timeout(ollama_timeout),
+        )
+    except Exception as exc:
+        ollama_helpers.trip_ollama_circuit_breaker(exc, source="colab_cad_client ollama")
+        raise RuntimeError(
+            f"Ollama fallback failed: {sanitize_error_text(exc, secrets=[colab_key, gemini_key])}"
+        ) from None
     return {
         "backend": "ollama-fallback",
         "model": fallback_model,

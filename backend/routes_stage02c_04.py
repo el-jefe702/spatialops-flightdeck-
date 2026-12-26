@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import csv
 import datetime as dt
 import hashlib
@@ -24,10 +25,11 @@ from doc_helpers import (
     safe_slug, safe_slug_filename, matter_dir, list_matter_files,
     typst_escape, typst_str, _inline_md_to_typst, md_to_typst,
     csv_bom_to_typst_table, strip_forbidden_markers, parse_discovery,
-    fallback_discovery_questions,
+    fallback_discovery_questions, validate_matter_id, validate_revision,
+    ensure_within_data_dir, is_blocked_db_file, matches_matter_root_file,
 )
 
-STATE_LOCK = threading.Lock()
+STATE_LOCK = db.STATE_LOCK
 EDITABLE_EXTS = {".md", ".csv", ".scad", ".svg", ".txt", ".json", ".typ", ".py", ".xml", ".yaml", ".yml"}
 MIME_MAP = {
     ".pdf": "application/pdf",
@@ -49,16 +51,38 @@ MIME_MAP = {
 }
 
 
+def _validate_optional_matter_id(self: Any, body: Dict[str, Any]) -> Tuple[bool, Optional[str]]:
+    raw = body.get("matter_id")
+    if raw is None or (isinstance(raw, str) and raw.strip() == ""):
+        return True, None
+    try:
+        return True, validate_matter_id(raw)
+    except ValueError:
+        self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(raw)})
+        return False, None
+
+
 def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
     if path == "/api/stage02c/compile":
         import subprocess
+        ok_mid, req_mid = _validate_optional_matter_id(self, body)
+        if not ok_mid:
+            return True
         with STATE_LOCK:
-            state = db.get_state(body.get("matter_id"))
-        mid = state["matter_id"]
-        slug = safe_slug(mid)
+            state = db.get_state(req_mid)
+        try:
+            mid = validate_matter_id(state["matter_id"])
+        except ValueError:
+            self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))})
+            return True
+        try:
+            rev = validate_revision(state.get("revision", "v1.1"))
+        except ValueError:
+            self._send_json(400, {"error": "invalid_revision", "revision": str(state.get("revision"))})
+            return True
+        slug = mid
         nick = state.get("nickname") or ""
         brief = state.get("intake_summary") or ""
-        rev = state.get("revision", "v1.1")
         entity = state.get("entity", "SpatialOps")
         white_label = bool(body.get("white_label", False)) or entity == "FieldIT-WhiteLabel"
         brand_key_in = str(body.get("brand_override") or entity)
@@ -70,20 +94,20 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         tier = str(state.get("pricing_tier", "PARTNER_25"))
         mdir = matter_dir(mid)
 
-        typ_path = os.path.join(db.DATA_DIR, f"{slug}_Deliverable_{rev}.typ")
-        pdf_path = os.path.join(db.DATA_DIR, f"{slug}_Deliverable_{rev}.pdf")
+        typ_path = ensure_within_data_dir(os.path.join(db.DATA_DIR, f"{slug}_Deliverable_{rev}.typ"))
+        pdf_path = ensure_within_data_dir(os.path.join(db.DATA_DIR, f"{slug}_Deliverable_{rev}.pdf"))
         disc = parse_discovery(state)
         questions = disc.get("questions") or []
 
         # Read produced Spec & BOM from matter workspace if present
         spec_text = ""
-        spec_cand = os.path.join(mdir, f"{slug}_Spec_{rev}.md")
+        spec_cand = ensure_within_data_dir(os.path.join(mdir, f"{slug}_Spec_{rev}.md"), base_dir=mdir)
         if os.path.isfile(spec_cand):
             with open(spec_cand, "r", encoding="utf-8", errors="replace") as sf:
                 spec_text = strip_forbidden_markers(sf.read()).strip()
 
         bom_lines = ""
-        bom_cand = os.path.join(mdir, f"{slug}_BOM_Pricing_{rev}.csv")
+        bom_cand = ensure_within_data_dir(os.path.join(mdir, f"{slug}_BOM_Pricing_{rev}.csv"), base_dir=mdir)
         if os.path.isfile(bom_cand):
             with open(bom_cand, "r", encoding="utf-8", errors="replace") as bf:
                 bom_lines = strip_forbidden_markers(bf.read()).strip()
@@ -91,7 +115,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         # Check for latest schematic SVG (exact rev first, else newest)
         svg_rel_typst = ""
         svg_name_found = ""
-        svg_cand = os.path.join(mdir, f"{slug}_LaserLayout_{rev}.svg")
+        svg_cand = ensure_within_data_dir(os.path.join(mdir, f"{slug}_LaserLayout_{rev}.svg"), base_dir=mdir)
         if os.path.isfile(svg_cand):
             svg_rel_typst = branding.typst_asset_path(svg_cand)
             svg_name_found = os.path.basename(svg_cand)
@@ -220,6 +244,26 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 if not has_real_cad:
                     qa_issues.append("CAD_TEMPLATE_MISMATCH: only generic enclosure box .scad found for non-box project (pass waive_cad_check=true to override)")
 
+        # Reference-photo gate: enforce when explicitly required or on revision round 2+ (unless waived)
+        waive_ref = bool(body.get("waive_reference_photo", False)) or (body.get("reference_photo_required") is False)
+        explicit_ref_req = bool(body.get("require_reference_photo", False)) or (body.get("reference_photo_required") is True)
+        rev_match = re.match(r"^v?(\d+)\.(\d+)$", str(rev or "").strip(), flags=re.IGNORECASE)
+        is_revised_round = bool(
+            (rev_match and (int(rev_match.group(1)) > 1 or int(rev_match.group(2)) > 1))
+            or str((state.get("gates") or {}).get("02") or "").startswith("REVISED_")
+        )
+        if (explicit_ref_req or is_revised_round) and not waive_ref:
+            ref_exts = (".png", ".jpg", ".jpeg", ".webp")
+            valid_refs = [
+                f for f in cur_files
+                if str(f.get("name", "")).lower().endswith(ref_exts) and int(f.get("bytes", 0) or 0) > 0
+            ]
+            if not valid_refs:
+                qa_issues.append(
+                    "REFERENCE_PHOTO_REQUIRED: at least one non-empty reference photo (.png/.jpg/.jpeg/.webp) "
+                    "must be attached before Stage 02c compile (pass waive_reference_photo=true to override)"
+                )
+
         if qa_issues:
             self._send_json(422, {"status": "HOLD", "exit_code": 1, "issues": qa_issues})
             return
@@ -228,7 +272,8 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             ver = subprocess.check_output(["typst", "--version"], text=True).strip()
             cmd = branding.typst_compile_cmd(typ_path, pdf_path, brand_key_in, white_label=white_label)
             subprocess.check_call(cmd)
-            shutil.copy2(pdf_path, os.path.join(mdir, os.path.basename(pdf_path)))
+            copied_pdf = ensure_within_data_dir(os.path.join(mdir, os.path.basename(pdf_path)), base_dir=mdir)
+            shutil.copy2(pdf_path, copied_pdf)
             pdf_bytes = os.path.getsize(pdf_path)
             pdf_name = os.path.basename(pdf_path)
             pdf_url = f"/api/stage02/file?matter_id={urllib.parse.quote(mid)}&name={urllib.parse.quote(pdf_name)}"
@@ -268,13 +313,24 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
 
     if path == "/api/stage03m2/invoice":
         import subprocess
+        ok_mid, req_mid = _validate_optional_matter_id(self, body)
+        if not ok_mid:
+            return True
         with STATE_LOCK:
-            state = db.get_state(body.get("matter_id"))
-        mid = state["matter_id"]
-        slug = safe_slug(mid)
+            state = db.get_state(req_mid)
+        try:
+            mid = validate_matter_id(state["matter_id"])
+        except ValueError:
+            self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))})
+            return True
+        try:
+            rev = validate_revision(state.get("revision", "v1.1"))
+        except ValueError:
+            self._send_json(400, {"error": "invalid_revision", "revision": str(state.get("revision"))})
+            return True
+        slug = mid
         nick = state.get("nickname") or ""
         summary = strip_forbidden_markers(state.get("intake_summary") or "")
-        rev = state.get("revision", "v1.1")
         entity = state.get("entity", "SpatialOps")
         white_label = bool(body.get("white_label", False)) or entity == "FieldIT-WhiteLabel"
         brand_key_in = str(body.get("brand_override") or entity)
@@ -286,9 +342,9 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         credit_val = max(0.0, round(full_val - amount, 2))
 
         inv_name = f"INV-{mid}_{rev}"
-        typ_path = os.path.join(db.DATA_DIR, f"{inv_name}.typ")
-        pdf_path = os.path.join(db.DATA_DIR, f"{inv_name}.pdf")
-        draft_path = os.path.join(db.DATA_DIR, f"{inv_name}_gmail_draft.json")
+        typ_path = ensure_within_data_dir(os.path.join(db.DATA_DIR, f"{inv_name}.typ"))
+        pdf_path = ensure_within_data_dir(os.path.join(db.DATA_DIR, f"{inv_name}.pdf"))
+        draft_path = ensure_within_data_dir(os.path.join(db.DATA_DIR, f"{inv_name}_gmail_draft.json"))
 
         issuer = brand["issuer_line"]
         display_name = brand["display_name"]
@@ -296,7 +352,8 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         ts_now = db.utc_now()
 
         # Read BOM CSV if produced so invoice itemizes actual line items
-        bom_cand = os.path.join(matter_dir(mid), f"{slug}_BOM_Pricing_{rev}.csv")
+        mdir = matter_dir(mid)
+        bom_cand = ensure_within_data_dir(os.path.join(mdir, f"{slug}_BOM_Pricing_{rev}.csv"), base_dir=mdir)
         bom_table_markup = ""
         if os.path.isfile(bom_cand):
             with open(bom_cand, "r", encoding="utf-8", errors="replace") as bf:
@@ -407,23 +464,39 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         return
 
     if path == "/api/stage04/commit":
+        ok_mid, req_mid = _validate_optional_matter_id(self, body)
+        if not ok_mid:
+            return True
         with STATE_LOCK:
-            state = db.get_state(body.get("matter_id"))
-        mid = state["matter_id"]
-        rev = state.get("revision", "v1.1")
+            state = db.get_state(req_mid)
+        try:
+            mid = validate_matter_id(state["matter_id"])
+        except ValueError:
+            self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))})
+            return True
+        try:
+            rev = validate_revision(state.get("revision", "v1.1"))
+        except ValueError:
+            self._send_json(400, {"error": "invalid_revision", "revision": str(state.get("revision"))})
+            return True
         isolated = bool(state.get("isolated", True))
         route_prefix = "/[CLIENT-ISOLATED]/" if isolated else "/INTERNAL/"
         drive_path = f"{route_prefix}{mid}/"
 
         # Gather compiled & produced artifacts from both matter workspace and root data/
-        slug = safe_slug(mid)
+        slug = mid
         artifacts = []
         seen_files = set()
-        mdir = os.path.join(db.DATA_DIR, slug)
+        mdir = ensure_within_data_dir(os.path.join(db.DATA_DIR, slug))
         if os.path.isdir(mdir):
             for fname in sorted(os.listdir(mdir)):
-                fpath = os.path.join(mdir, fname)
-                if not os.path.isfile(fpath) or "catalog_manifest" in fname:
+                if is_blocked_db_file(fname) or "catalog_manifest" in fname:
+                    continue
+                try:
+                    fpath = ensure_within_data_dir(os.path.join(mdir, fname), base_dir=mdir)
+                except ValueError:
+                    continue
+                if not os.path.isfile(fpath):
                     continue
                 with open(fpath, "rb") as af:
                     sha = hashlib.sha256(af.read()).hexdigest()[:16]
@@ -432,13 +505,17 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         for fname in sorted(os.listdir(db.DATA_DIR)):
             if fname in seen_files or "catalog_manifest" in fname:
                 continue
-            fpath = os.path.join(db.DATA_DIR, fname)
-            if not os.path.isfile(fpath) or fname.endswith((".db", ".db-wal", ".db-shm")):
+            if not matches_matter_root_file(fname, mid):
                 continue
-            if mid in fname or slug in fname:
-                with open(fpath, "rb") as af:
-                    sha = hashlib.sha256(af.read()).hexdigest()[:16]
-                artifacts.append({"file": fname, "sha256_prefix": sha, "bytes": os.path.getsize(fpath)})
+            try:
+                fpath = ensure_within_data_dir(os.path.join(db.DATA_DIR, fname))
+            except ValueError:
+                continue
+            if not os.path.isfile(fpath):
+                continue
+            with open(fpath, "rb") as af:
+                sha = hashlib.sha256(af.read()).hexdigest()[:16]
+            artifacts.append({"file": fname, "sha256_prefix": sha, "bytes": os.path.getsize(fpath)})
 
         # Hard Qdrant 768-D [CLIENT-ISOLATED] firewall
         qdrant_firewall = "BLOCKED" if isolated else "ALLOWED"
@@ -455,7 +532,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             "artifacts": artifacts,
             "committed_at": db.utc_now(),
         }
-        manifest_path = os.path.join(db.DATA_DIR, f"{mid}_catalog_manifest.json")
+        manifest_path = ensure_within_data_dir(os.path.join(db.DATA_DIR, f"{mid}_catalog_manifest.json"))
         with open(manifest_path, "w", encoding="utf-8") as mf:
             json.dump(manifest, mf, indent=2)
 
@@ -468,28 +545,10 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 }
             )
 
-        drive_result = integrations.sync_drive_catalog(manifest, manifest_path)
-        qdrant_result = integrations.push_qdrant_768d(manifest)
-
         # Two-tier Qdrant routing (private vault + sanitized entity KB + optional shared mirror)
         # Hard isolation: when isolated=True, short-circuit completely with zero Gemini calls or shared Qdrant upserts.
-        if isolated:
-            two_tier_res = {
-                "mode": "blocked_client_isolated",
-                "status": "BLOCKED",
-                "reason": "[CLIENT-ISOLATED] active; short-circuited with zero Gemini API calls and zero shared Qdrant upserts.",
-                "vault_collection": None,
-                "kb_collection": None,
-                "shared_collection": None,
-                "vault_chunks": 0,
-                "kb_chunks": 0,
-                "shared_chunks": 0,
-                "pending_vault_chunks": 0,
-                "pending_shared_chunks": 0,
-                "embed_sources": [],
-            }
-        else:
-            two_tier_docs: List[Dict[str, str]] = []
+        two_tier_docs: List[Dict[str, str]] = []
+        if not isolated:
             if state.get("intake_summary"):
                 two_tier_docs.append({"id": f"{slug}_intake", "text": str(state["intake_summary"])})
             spec_cand = os.path.join(mdir, f"{slug}_Spec_{rev}.md")
@@ -498,21 +557,42 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
                     spec_txt = sf.read().strip()
                 if spec_txt:
                     two_tier_docs.append({"id": f"{slug}_spec_{rev}", "text": spec_txt})
-            two_tier_res = (
-                integrations.push_two_tier(
-                    {
-                        **manifest,
-                        "matter_slug": slug,
-                        "isolated": False,
-                        "entity": branding.resolve_entity_key(str(state.get("entity", "SpatialOps"))),
-                        "qdrant_firewall": "ALLOWED",
-                    },
-                    two_tier_docs,
-                    state,
-                )
-                if two_tier_docs
-                else {"mode": "skipped", "note": "No text docs to embed."}
-            )
+
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            fut_drive = pool.submit(integrations.sync_drive_catalog, manifest, manifest_path)
+            fut_qdrant = pool.submit(integrations.push_qdrant_768d, manifest)
+            fut_two_tier = None
+            if not isolated and two_tier_docs:
+                two_tier_manifest = {
+                    **manifest,
+                    "matter_slug": slug,
+                    "isolated": False,
+                    "entity": branding.resolve_entity_key(str(state.get("entity", "SpatialOps"))),
+                    "qdrant_firewall": "ALLOWED",
+                }
+                fut_two_tier = pool.submit(integrations.push_two_tier, two_tier_manifest, two_tier_docs, state)
+
+            drive_result = fut_drive.result()
+            qdrant_result = fut_qdrant.result()
+            if isolated:
+                two_tier_res = {
+                    "mode": "blocked_client_isolated",
+                    "status": "BLOCKED",
+                    "reason": "[CLIENT-ISOLATED] active; short-circuited with zero Gemini API calls and zero shared Qdrant upserts.",
+                    "vault_collection": None,
+                    "kb_collection": None,
+                    "shared_collection": None,
+                    "vault_chunks": 0,
+                    "kb_chunks": 0,
+                    "shared_chunks": 0,
+                    "pending_vault_chunks": 0,
+                    "pending_shared_chunks": 0,
+                    "embed_sources": [],
+                }
+            elif fut_two_tier is not None:
+                two_tier_res = fut_two_tier.result()
+            else:
+                two_tier_res = {"mode": "skipped", "note": "No text docs to embed."}
 
         self._send_json(
             200,

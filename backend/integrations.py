@@ -10,17 +10,19 @@ Uses Python stdlib urllib only. Enforces strict one-model-per-collection isolati
 from __future__ import annotations
 
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
 import re
 import shutil
+import threading
 import time
 import urllib.error
 import urllib.request
 import uuid
 from email.message import EmailMessage
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 
 try:
     import branding  # type: ignore
@@ -28,13 +30,25 @@ except ImportError:
     from backend import branding  # type: ignore
 
 SHARED_REQUIRED_EMBED_MODEL = "models/gemini-embedding-001"
+_CIRCUIT_LOCK = threading.Lock()
 _OLLAMA_EMBED_TRIP_UNTIL = 0.0
+_GEMINI_EMBED_TRIP_UNTIL = 0.0
+_QDRANT_ENSURED_LOCK = threading.Lock()
+_QDRANT_ENSURED_COLLECTIONS: set[tuple[str, str]] = set()
 
 
 def reset_embed_circuit_breaker() -> None:
-    """Reset the Ollama embedding circuit breaker (used by unit tests)."""
-    global _OLLAMA_EMBED_TRIP_UNTIL
-    _OLLAMA_EMBED_TRIP_UNTIL = 0.0
+    """Reset the Ollama and Gemini embedding circuit breakers (used by unit tests)."""
+    global _OLLAMA_EMBED_TRIP_UNTIL, _GEMINI_EMBED_TRIP_UNTIL
+    with _CIRCUIT_LOCK:
+        _OLLAMA_EMBED_TRIP_UNTIL = 0.0
+        _GEMINI_EMBED_TRIP_UNTIL = 0.0
+
+
+def reset_qdrant_collection_cache() -> None:
+    """Clear the cached ensured Qdrant collections (used by unit tests)."""
+    with _QDRANT_ENSURED_LOCK:
+        _QDRANT_ENSURED_COLLECTIONS.clear()
 
 
 def _require_qdrant_api_key(api_key: str) -> str:
@@ -185,9 +199,9 @@ def embed_768(text: str) -> tuple[list, str]:
     No hashed fallback: on failure/timeout returns ([], reason) so caller stages for retry.
     """
     global _OLLAMA_EMBED_TRIP_UNTIL
-    now = time.monotonic()
-    if now < _OLLAMA_EMBED_TRIP_UNTIL:
-        return [], "ollama_circuit_open"
+    with _CIRCUIT_LOCK:
+        if time.monotonic() < _OLLAMA_EMBED_TRIP_UNTIL:
+            return [], "ollama_circuit_open"
 
     base = os.environ.get("OLLAMA_URL", "http://host.docker.internal:11434").rstrip("/")
     if base.endswith("/api/generate"):
@@ -207,17 +221,71 @@ def embed_768(text: str) -> tuple[list, str]:
             if len(vec) == 768:
                 return vec, "ollama"
     except Exception as _exc:
-        _OLLAMA_EMBED_TRIP_UNTIL = time.monotonic() + cooldown
+        with _CIRCUIT_LOCK:
+            _OLLAMA_EMBED_TRIP_UNTIL = time.monotonic() + cooldown
         print(f"[flightdeck-integrations] ollama embed tripped circuit breaker ({cooldown:.0f}s): {_exc}", flush=True)
     return [], "ollama_unavailable"
 
 
+def embed_ollama_batch(texts: List[str]) -> List[Tuple[list, str]]:
+    """Batch-embed texts with local Ollama /api/embed, falling back to /api/embeddings on older servers."""
+    global _OLLAMA_EMBED_TRIP_UNTIL
+    if not texts:
+        return []
+    if embed_768 is not _ORIG_EMBED_768:
+        return [embed_768(t) for t in texts]
+
+    with _CIRCUIT_LOCK:
+        if time.monotonic() < _OLLAMA_EMBED_TRIP_UNTIL:
+            return [([], "ollama_circuit_open") for _ in texts]
+
+    base = os.environ.get("OLLAMA_URL", "http://host.docker.internal:11434").rstrip("/")
+    if base.endswith("/api/generate"):
+        base = base[: -len("/api/generate")]
+    model = os.environ.get("OLLAMA_EMBED_MODEL", "nomic-embed-text")
+    timeout = float(os.environ.get("OLLAMA_EMBED_TIMEOUT", "3.5"))
+    cooldown = float(os.environ.get("OLLAMA_CIRCUIT_COOLDOWN", "15.0"))
+    try:
+        req = urllib.request.Request(
+            f"{base}/api/embed",
+            data=json.dumps({"model": model, "input": [str(t or "")[:4000] for t in texts]}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        raw_vecs = data.get("embeddings")
+        if isinstance(raw_vecs, list) and len(raw_vecs) == len(texts):
+            return [
+                (v, "ollama") if isinstance(v, list) and len(v) == 768 else ([], "ollama_unavailable")
+                for v in raw_vecs
+            ]
+        return [([], "ollama_unavailable") for _ in texts]
+    except urllib.error.HTTPError as http_err:
+        if http_err.code in (404, 405):
+            return [embed_768(t) for t in texts]
+        with _CIRCUIT_LOCK:
+            _OLLAMA_EMBED_TRIP_UNTIL = time.monotonic() + cooldown
+        print(f"[flightdeck-integrations] ollama batch embed tripped circuit breaker ({cooldown:.0f}s): {http_err}", flush=True)
+        return [([], "ollama_unavailable") for _ in texts]
+    except Exception as _exc:
+        with _CIRCUIT_LOCK:
+            _OLLAMA_EMBED_TRIP_UNTIL = time.monotonic() + cooldown
+        print(f"[flightdeck-integrations] ollama batch embed tripped circuit breaker ({cooldown:.0f}s): {_exc}", flush=True)
+        return [([], "ollama_unavailable") for _ in texts]
+
+
 def embed_gemini_768(text: str) -> tuple[list, str]:
     """Embed text using models/gemini-embedding-001 (768-D) for shared collections."""
+    global _GEMINI_EMBED_TRIP_UNTIL
     api_key = (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or "").strip()
     if not api_key:
         return [], "gemini_key_unset"
+    with _CIRCUIT_LOCK:
+        if time.monotonic() < _GEMINI_EMBED_TRIP_UNTIL:
+            return [], "gemini_circuit_open"
     timeout = float(os.environ.get("GEMINI_EMBED_TIMEOUT", "6.0"))
+    cooldown = float(os.environ.get("GEMINI_CIRCUIT_COOLDOWN", "15.0"))
     payload = {
         "model": SHARED_REQUIRED_EMBED_MODEL,
         "content": {"parts": [{"text": str(text or "")[:4000]}]},
@@ -235,8 +303,73 @@ def embed_gemini_768(text: str) -> tuple[list, str]:
             if len(vec) == 768:
                 return vec, SHARED_REQUIRED_EMBED_MODEL
     except Exception as _exc:
-        print(f"[flightdeck-integrations] gemini embed unavailable: {_exc}", flush=True)
+        with _CIRCUIT_LOCK:
+            _GEMINI_EMBED_TRIP_UNTIL = time.monotonic() + cooldown
+        print(f"[flightdeck-integrations] gemini embed tripped circuit breaker ({cooldown:.0f}s): {_exc}", flush=True)
     return [], "gemini_error"
+
+
+def embed_gemini_batch(texts: List[str]) -> List[Tuple[list, str]]:
+    """Batch-embed texts using models/gemini-embedding-001 :batchEmbedContents (768-D)."""
+    global _GEMINI_EMBED_TRIP_UNTIL
+    if not texts:
+        return []
+    if embed_gemini_768 is not _ORIG_EMBED_GEMINI_768:
+        return [embed_gemini_768(t) for t in texts]
+
+    api_key = (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or "").strip()
+    if not api_key:
+        return [([], "gemini_key_unset") for _ in texts]
+    with _CIRCUIT_LOCK:
+        if time.monotonic() < _GEMINI_EMBED_TRIP_UNTIL:
+            return [([], "gemini_circuit_open") for _ in texts]
+
+    timeout = float(os.environ.get("GEMINI_EMBED_TIMEOUT", "6.0"))
+    cooldown = float(os.environ.get("GEMINI_CIRCUIT_COOLDOWN", "15.0"))
+    results: List[Tuple[list, str]] = []
+    batch_size = 100
+    for start in range(0, len(texts), batch_size):
+        batch = texts[start : start + batch_size]
+        with _CIRCUIT_LOCK:
+            if time.monotonic() < _GEMINI_EMBED_TRIP_UNTIL:
+                results.extend([([], "gemini_circuit_open") for _ in batch])
+                continue
+        payload = {
+            "requests": [
+                {
+                    "model": SHARED_REQUIRED_EMBED_MODEL,
+                    "content": {"parts": [{"text": str(t or "")[:4000]}]},
+                    "outputDimensionality": 768,
+                }
+                for t in batch
+            ]
+        }
+        req = urllib.request.Request(
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-001:batchEmbedContents",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                embeddings = json.loads(resp.read().decode("utf-8")).get("embeddings") or []
+            for idx in range(len(batch)):
+                item = embeddings[idx] if idx < len(embeddings) else {}
+                vec = (item or {}).get("values") or []
+                if len(vec) == 768:
+                    results.append((vec, SHARED_REQUIRED_EMBED_MODEL))
+                else:
+                    results.append(([], "gemini_error"))
+        except Exception as _exc:
+            with _CIRCUIT_LOCK:
+                _GEMINI_EMBED_TRIP_UNTIL = time.monotonic() + cooldown
+            print(f"[flightdeck-integrations] gemini batch embed tripped circuit breaker ({cooldown:.0f}s): {_exc}", flush=True)
+            results.extend([([], "gemini_error") for _ in batch])
+    return results
+
+
+_ORIG_EMBED_768 = embed_768
+_ORIG_EMBED_GEMINI_768 = embed_gemini_768
 
 
 def chunk_text(text: str, size: int = 900) -> list:
@@ -251,24 +384,65 @@ def chunk_text(text: str, size: int = 900) -> list:
     return chunks[:24]  # hard cap per commit to bound embedding calls
 
 
-def _qdrant_put(url: str, api_key: str, collection: str, points: list) -> Dict[str, Any]:
-    checked_key = _require_qdrant_api_key(api_key)
-    headers = {"Content-Type": "application/json", "api-key": checked_key}
-    # ensure collection exists (idempotent)
+def _ensure_qdrant_collection(base_url: str, headers: Dict[str, str], collection: str) -> None:
+    cache_key = (base_url, collection)
+    with _QDRANT_ENSURED_LOCK:
+        if cache_key in _QDRANT_ENSURED_COLLECTIONS:
+            return
     try:
-        urllib.request.urlopen(urllib.request.Request(
-            f"{url}/collections/{collection}",
-            data=json.dumps({"vectors": {"size": 768, "distance": "Cosine"}}).encode(),
-            headers=headers, method="PUT"), timeout=4).read()
+        with urllib.request.urlopen(
+            urllib.request.Request(
+                f"{base_url}/collections/{collection}",
+                data=json.dumps({"vectors": {"size": 768, "distance": "Cosine"}}).encode(),
+                headers=headers,
+                method="PUT",
+            ),
+            timeout=4,
+        ) as resp:
+            resp.read()
+        with _QDRANT_ENSURED_LOCK:
+            _QDRANT_ENSURED_COLLECTIONS.add(cache_key)
+    except urllib.error.HTTPError as http_err:
+        if http_err.code == 409:
+            with _QDRANT_ENSURED_LOCK:
+                _QDRANT_ENSURED_COLLECTIONS.add(cache_key)
+        else:
+            print(f"[flightdeck-integrations] non-fatal: {http_err}", flush=True)
     except Exception as _exc:
         print(f"[flightdeck-integrations] non-fatal: {_exc}", flush=True)
+
+
+def _qdrant_put(url: str, api_key: str, collection: str, points: list) -> Dict[str, Any]:
+    checked_key = _require_qdrant_api_key(api_key)
+    base_url = url.rstrip("/")
+    headers = {"Content-Type": "application/json", "api-key": checked_key}
+    cache_key = (base_url, collection)
+    _ensure_qdrant_collection(base_url, headers, collection)
+
+    body_bytes = json.dumps({"points": points}).encode("utf-8")
     req = urllib.request.Request(
-        f"{url}/collections/{collection}/points?wait=true",
-        data=json.dumps({"points": points}).encode("utf-8"),
-        headers=headers, method="PUT",
+        f"{base_url}/collections/{collection}/points?wait=true",
+        data=body_bytes,
+        headers=headers,
+        method="PUT",
     )
-    with urllib.request.urlopen(req, timeout=6) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+    try:
+        with urllib.request.urlopen(req, timeout=6) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as http_err:
+        if http_err.code == 404:
+            with _QDRANT_ENSURED_LOCK:
+                _QDRANT_ENSURED_COLLECTIONS.discard(cache_key)
+            _ensure_qdrant_collection(base_url, headers, collection)
+            retry_req = urllib.request.Request(
+                f"{base_url}/collections/{collection}/points?wait=true",
+                data=body_bytes,
+                headers=headers,
+                method="PUT",
+            )
+            with urllib.request.urlopen(retry_req, timeout=6) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        raise
 
 
 def push_two_tier(manifest: Dict[str, Any], docs: list, state: Dict[str, Any]) -> Dict[str, Any]:
@@ -331,6 +505,7 @@ def push_two_tier(manifest: Dict[str, Any], docs: list, state: Dict[str, Any]) -
     embed_srcs = set()
     shared_guard_note = ""
 
+    chunk_records: List[Tuple[str, int, str, str]] = []
     for idx, doc in enumerate(docs or []):
         if isinstance(doc, dict):
             raw_text = doc.get("text", "")
@@ -340,8 +515,22 @@ def push_two_tier(manifest: Dict[str, Any], docs: list, state: Dict[str, Any]) -
         else:
             raw_text, doc_id = str(doc), f"{slug}_{idx}"
         for c_idx, ch in enumerate(chunk_text(str(raw_text))):
+            clean = white_label(ch, extra_terms=client_terms)
+            chunk_records.append((str(doc_id), c_idx, ch, clean))
+
+    if chunk_records:
+        raw_chunks = [rec[2] for rec in chunk_records]
+        clean_chunks = [rec[3] for rec in chunk_records]
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            fut_ollama = pool.submit(embed_ollama_batch, raw_chunks)
+            fut_gemini = pool.submit(embed_gemini_batch, clean_chunks)
+            ollama_results = fut_ollama.result()
+            gemini_results = fut_gemini.result()
+
+        for (doc_id, c_idx, ch, clean), (vector, src), (shared_vec, shared_src) in zip(
+            chunk_records, ollama_results, gemini_results
+        ):
             # Tier 1: zero-egress private vault (nomic-embed-text only; stage on failure)
-            vector, src = embed_768(ch)
             embed_srcs.add(src)
             if src == "ollama" and len(vector) == 768:
                 vault_id = str(uuid.UUID(hashlib.md5(f"{vault_col}:{doc_id}:{c_idx}:{ch}".encode()).hexdigest()))
@@ -352,7 +541,7 @@ def push_two_tier(manifest: Dict[str, Any], docs: list, state: Dict[str, Any]) -
                         "tier": "client_isolated",
                         "matter_slug": slug,
                         "entity": entity,
-                        "doc_id": str(doc_id),
+                        "doc_id": doc_id,
                         "embedding_model": "nomic-embed-text",
                         "dimensions": 768,
                         "text": ch,
@@ -362,7 +551,7 @@ def push_two_tier(manifest: Dict[str, Any], docs: list, state: Dict[str, Any]) -
                 pending_vault.append({
                     "matter_slug": slug,
                     "entity": entity,
-                    "doc_id": str(doc_id),
+                    "doc_id": doc_id,
                     "chunk_index": c_idx,
                     "required_model": "nomic-embed-text",
                     "reason": src,
@@ -370,15 +559,13 @@ def push_two_tier(manifest: Dict[str, Any], docs: list, state: Dict[str, Any]) -
                 })
 
             # Tier 2 & Shared: white-labeled text embedded strictly with models/gemini-embedding-001
-            clean = white_label(ch, extra_terms=client_terms)
-            shared_vec, shared_src = embed_gemini_768(clean)
             embed_srcs.add(shared_src)
             if shared_src == SHARED_REQUIRED_EMBED_MODEL and len(shared_vec) == 768:
                 kb_id = str(uuid.UUID(hashlib.md5(f"{kb_col}:{doc_id}:{c_idx}:{clean}".encode()).hexdigest()))
                 kb_payload = {
                     "tier": "internal_sanitized",
                     "entity": entity,
-                    "doc_id": str(doc_id),
+                    "doc_id": doc_id,
                     "embedding_model": SHARED_REQUIRED_EMBED_MODEL,
                     "dimensions": 768,
                     "text": clean,
@@ -393,7 +580,7 @@ def push_two_tier(manifest: Dict[str, Any], docs: list, state: Dict[str, Any]) -
             else:
                 pending_shared.append({
                     "entity": entity,
-                    "doc_id": str(doc_id),
+                    "doc_id": doc_id,
                     "chunk_index": c_idx,
                     "mirror_shared": allow_shared_mirror,
                     "required_model": SHARED_REQUIRED_EMBED_MODEL,
@@ -449,12 +636,19 @@ def push_two_tier(manifest: Dict[str, Any], docs: list, state: Dict[str, Any]) -
         return result
 
     try:
-        if vault_pts:
-            _qdrant_put(url, key, vault_col, vault_pts)
-        if kb_pts:
-            _qdrant_put(url, key, kb_col, kb_pts)
-        if shared_pts:
-            _qdrant_put(url, key, shared_col, shared_pts)
+        upsert_targets = [
+            (col, pts)
+            for col, pts in ((vault_col, vault_pts), (kb_col, kb_pts), (shared_col, shared_pts))
+            if pts
+        ]
+        if len(upsert_targets) > 1:
+            with ThreadPoolExecutor(max_workers=len(upsert_targets)) as pool:
+                futs = [pool.submit(_qdrant_put, url, key, col, pts) for col, pts in upsert_targets]
+                for fut in futs:
+                    fut.result()
+        elif len(upsert_targets) == 1:
+            col, pts = upsert_targets[0]
+            _qdrant_put(url, key, col, pts)
         state["two_tier_last_slug"] = slug
         result["mode"] = "qdrant_pushed"
         _purge = os.environ.get("QDRANT_PURGE_STAGED_ON_PUSH", "1").strip().lower() not in {"0", "false", "no"}

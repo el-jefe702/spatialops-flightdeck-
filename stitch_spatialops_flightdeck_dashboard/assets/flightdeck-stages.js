@@ -76,12 +76,23 @@ function mountStage05RSIPanel() {
     }
     if (grid && data.last_evaluation && data.last_evaluation.breakdown) {
       const bd = data.last_evaluation.breakdown;
-      grid.innerHTML = Object.keys(bd).map(function (k) {
-        return '<div class="p-sm rounded bg-surface border border-outline-variant flex flex-col">' +
-          '<span class="text-on-surface-variant">' + k.replace(/_/g, ' ') + '</span>' +
-          '<span class="text-primary font-semibold">' + bd[k] + ' pts</span>' +
-          '</div>';
-      }).join('');
+      grid.textContent = '';
+      Object.keys(bd).forEach(function (k) {
+        const card = document.createElement('div');
+        card.className = 'p-sm rounded bg-surface border border-outline-variant flex flex-col';
+
+        const keySpan = document.createElement('span');
+        keySpan.className = 'text-on-surface-variant';
+        keySpan.textContent = String(k).replace(/_/g, ' ');
+
+        const valSpan = document.createElement('span');
+        valSpan.className = 'text-primary font-semibold';
+        valSpan.textContent = String(bd[k]) + ' pts';
+
+        card.appendChild(keySpan);
+        card.appendChild(valSpan);
+        grid.appendChild(card);
+      });
     }
     const latest = (data.history || []).slice(-1)[0] || {};
     const evaluation = data.last_evaluation || {};
@@ -355,7 +366,8 @@ function escapeHtml(s) {
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 function copyTextWithToast(text, label) {

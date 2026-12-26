@@ -31,7 +31,7 @@ import routes_stage01  # noqa: E402
 import routes_stage02  # noqa: E402
 import routes_stage02c_04  # noqa: E402
 
-STATE_LOCK = threading.Lock()
+STATE_LOCK = db.STATE_LOCK
 _JWKS_LOCK = threading.Lock()
 _JWKS_CACHE: Dict[str, Any] = {"url": "", "expires_at": 0.0, "keys": []}
 _SHA256_DIGEST_INFO = bytes.fromhex("3031300d060960864801650304020105000420")
@@ -367,12 +367,23 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
 def handle_reinject(matter_id: str, payload: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
     """Upsert a Stage 01 inference payload into a matter and advance it to the next stage."""
     import re
-    mid = str(matter_id or "").strip()
-    if not re.fullmatch(r"MAT-\d{8}-\d{3}", mid):
-        return 400, {"error": "invalid_matter_id", "matter_id": mid}
+    from doc_helpers import validate_matter_id, validate_revision
+
+    try:
+        mid = validate_matter_id(matter_id)
+    except ValueError:
+        return 400, {"error": "invalid_matter_id", "matter_id": str(matter_id or "").strip()}
     body_mid = str(payload.get("matter_id") or mid).strip()
     if body_mid != mid:
         return 409, {"error": "matter_id_mismatch", "path": mid, "body": body_mid}
+    raw_rev = payload.get("revision")
+    if raw_rev is not None and str(raw_rev).strip() != "":
+        try:
+            rev = validate_revision(raw_rev)
+        except ValueError:
+            return 400, {"error": "invalid_revision", "revision": str(raw_rev)}
+    else:
+        rev = "v1.1"
     m = re.match(r"(\d{2}[a-z]?)", str(payload.get("next_stage") or "02"))
     next_code = m.group(1) if m else "02"
     specs = payload.get("locked_specs") or []
@@ -384,13 +395,14 @@ def handle_reinject(matter_id: str, payload: Dict[str, Any]) -> Tuple[int, Dict[
         "entity": str(payload.get("entity") or "SpatialOps"),
         "nickname": str(payload.get("nickname") or ""),
         "intake_summary": summary.strip(),
-        "revision": str(payload.get("revision") or "v1.1"),
+        "revision": rev,
         "selectedStage": next_code,
         "discovery_json": payload,
         "gates": {"01": "LOCKED", next_code: "ACTIVE"},
         "event": f"Re-injected Stage {payload.get('source_stage', '01')} inference -> {payload.get('next_stage', next_code)}.",
     }
-    state = db.update_state(update)
+    with STATE_LOCK:
+        state = db.update_state(update)
     return 200, {"ok": True, "matter_id": mid, "selectedStage": next_code, "state": state}
 
 
