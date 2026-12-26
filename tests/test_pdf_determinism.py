@@ -59,6 +59,7 @@ def _seed_matter(tmp_path: Path, mid: str, entity: str, rev: str = "v1.1") -> Di
             "pricing_tier": "PARTNER_25",
             "full_value_usd": 240.0,
             "quote_usd": 180.0,
+            "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS"},
         }
     )
     mdir = tmp_path / "data" / mid
@@ -169,7 +170,6 @@ def test_stage03m2_preserves_created_at_writes_sidecar_and_excludes_meta_from_gm
     mid = "MAT-20261225-211"
     rev = "v1.1"
     created = _seed_matter(tmp_path, mid, "FieldIT-WhiteLabel", rev=rev)
-    # Mark non-isolated so external Gmail draft staging executes and verifies PDF-only attachment
     db.update_state({"matter_id": mid, "isolated": False})
     expected_iso, expected_epoch = branding.resolve_build_timestamp(created["created_at"])
 

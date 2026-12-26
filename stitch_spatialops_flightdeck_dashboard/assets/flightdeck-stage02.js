@@ -44,6 +44,7 @@ function mountStage02DeliverableWorkbench() {
       '<span class="font-mono text-mono-sm text-on-secondary-container font-semibold shrink-0">CLIENT REVISION LOOP</span>' +
       '<span id="fd-s02-rev-badge" class="font-mono text-[10px] px-xs py-0.5 rounded bg-primary-container text-on-primary-container border border-primary shrink-0">REV 0/1 INCLUDED</span>' +
       '<span id="fd-s02-ref-badge" class="font-mono text-[10px] px-xs py-0.5 rounded bg-surface text-warning border border-warning shrink-0">NO REF PHOTO</span>' +
+      '<label for="fd-s02-revise-input" class="font-label text-label-sm text-on-surface-variant shrink-0">Client revision feedback</label>' +
       '<input id="fd-s02-revise-input" type="text" placeholder="Paste client feedback (require reference photo before round 2+)..." class="flex-1 min-w-[240px] px-sm py-xs rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface focus:border-secondary focus:outline-none">' +
       '<button type="button" id="fd-s02-revise-btn" class="inline-flex items-center gap-1 px-md py-xs rounded bg-secondary-container text-on-secondary-container border border-secondary font-mono text-mono-sm font-semibold hover:opacity-90 cursor-pointer transition-colors shrink-0">' +
         '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">published_with_changes</span>' +
@@ -88,6 +89,7 @@ function mountStage02DeliverableWorkbench() {
           '</div>' +
         '</div>' +
         '<div id="fd-stage02-draft-host" class="flex flex-col gap-xs">' +
+          '<label for="fd-stage02-editor" class="font-label text-label-sm text-on-surface-variant">Deliverable file editor</label>' +
           '<textarea id="fd-stage02-editor" rows="13" placeholder="Inline co-editor for .md, .csv, .scad, .svg, .json, .txt deliverables…" class="w-full p-md rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface leading-relaxed focus:border-primary focus:outline-none"></textarea>' +
         '</div>' +
         '<div id="fd-stage02-svg-wrap" hidden class="p-md rounded bg-surface border border-outline-variant flex flex-col gap-xs">' +
