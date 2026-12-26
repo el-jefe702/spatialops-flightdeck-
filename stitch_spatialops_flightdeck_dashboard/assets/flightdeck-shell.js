@@ -89,6 +89,7 @@ function mountPipelineStepper() {
   nav.appendChild(right);
   header.insertAdjacentElement('afterend', nav);
 
+  mountStageFlowNav();
   refreshStepperVisuals(loadState());
 
   window.addEventListener('hashchange', function () {
@@ -97,6 +98,77 @@ function mountPipelineStepper() {
   window.addEventListener('popstate', function () {
     refreshStepperVisuals(loadState());
   });
+}
+
+function mountStageFlowNav() {
+  if (isMainFlightDeckPath()) return;
+  if (document.getElementById('fd-stage-flow-nav')) return;
+  const currentView = detectCurrentViewKey();
+  if (!currentView || currentView === 'landing' || currentView === 'rail') return;
+
+  const prevKey = (typeof PREV_STAGE_MAP !== 'undefined' && PREV_STAGE_MAP[currentView]) || 'landing';
+  const nextKey = (typeof NEXT_STAGE_MAP !== 'undefined' && NEXT_STAGE_MAP[currentView]) || 'rail';
+  const activeMid = activeMatterId();
+
+  function stageNavLabel(key) {
+    if (key === 'landing') return 'Launchpad';
+    if (key === 'rail') return 'Pipeline Rail';
+    const found = Array.isArray(PIPELINE_STEPS) ? PIPELINE_STEPS.find(function (s) { return s.key === key; }) : null;
+    return found ? found.label : ('Stage ' + String(key).toUpperCase());
+  }
+
+  const bar = document.createElement('nav');
+  bar.id = 'fd-stage-flow-nav';
+  bar.setAttribute('aria-label', 'Stage-to-stage navigation');
+  bar.className = 'w-full px-3 md:px-2xl py-sm border-t border-outline-variant bg-surface-container-low flex flex-wrap items-center justify-between gap-sm font-mono text-mono-sm';
+
+  const prevLink = document.createElement('a');
+  prevLink.id = 'fd-stage-prev-link';
+  prevLink.dataset.flowKey = prevKey;
+  prevLink.href = buildMatterUrl(STAGE_ROUTES[prevKey] || STAGE_ROUTES.landing, activeMid);
+  prevLink.className = 'inline-flex items-center gap-1.5 px-md py-xs rounded bg-surface border border-outline-variant text-on-surface-variant hover:border-primary hover:text-primary transition-colors';
+  prevLink.textContent = '← Previous: ' + stageNavLabel(prevKey);
+
+  const centerGroup = document.createElement('div');
+  centerGroup.className = 'flex flex-wrap items-center gap-xs';
+
+  const hubLink = document.createElement('a');
+  hubLink.id = 'fd-stage-hub-link';
+  hubLink.dataset.flowKey = 'landing';
+  hubLink.href = buildMatterUrl(STAGE_ROUTES.landing, activeMid);
+  hubLink.className = 'inline-flex items-center gap-1 px-sm py-xs rounded bg-surface border border-outline-variant text-on-surface-variant hover:border-primary hover:text-primary transition-colors';
+  hubLink.textContent = 'Dashboard / Launchpad';
+
+  const tmaLink = document.createElement('a');
+  tmaLink.id = 'fd-stage-tma-link';
+  tmaLink.dataset.flowKey = 'tma';
+  tmaLink.href = buildMatterUrl((STAGE_ROUTES && STAGE_ROUTES.tma) || '/tma.html', activeMid);
+  tmaLink.className = 'inline-flex items-center gap-1 px-sm py-xs rounded bg-surface border border-outline-variant text-on-surface-variant hover:border-primary hover:text-primary transition-colors';
+  tmaLink.textContent = 'Mini App';
+
+  centerGroup.appendChild(hubLink);
+  centerGroup.appendChild(tmaLink);
+
+  const nextLink = document.createElement('a');
+  nextLink.id = 'fd-stage-next-link';
+  nextLink.dataset.flowKey = nextKey;
+  nextLink.href = buildMatterUrl(STAGE_ROUTES[nextKey] || STAGE_ROUTES.rail, activeMid);
+  nextLink.className = 'inline-flex items-center gap-1.5 px-md py-xs rounded bg-primary-container border border-primary text-on-primary-container font-semibold hover:bg-primary hover:text-on-primary transition-colors';
+  nextLink.textContent = 'Next: ' + stageNavLabel(nextKey) + ' →';
+
+  bar.appendChild(prevLink);
+  bar.appendChild(centerGroup);
+  bar.appendChild(nextLink);
+
+  const footer = document.querySelector('footer');
+  const mainEl = document.querySelector('main');
+  if (footer && footer.parentElement) {
+    footer.parentElement.insertBefore(bar, footer);
+  } else if (mainEl && mainEl.parentElement) {
+    mainEl.insertAdjacentElement('afterend', bar);
+  } else if (document.body) {
+    document.body.appendChild(bar);
+  }
 }
 
 function refreshStepperVisuals(state) {
@@ -110,6 +182,28 @@ function refreshStepperVisuals(state) {
     const key = link.dataset.stepKey;
     if (key && STAGE_ROUTES[key]) {
       link.href = buildMatterUrl(STAGE_ROUTES[key], mid);
+    }
+  });
+
+  // Keep stage flow bar & static internal stage/rail/branding/tma links synced with active matter
+  const flowNav = document.getElementById('fd-stage-flow-nav');
+  if (flowNav) {
+    flowNav.querySelectorAll('a[data-flow-key]').forEach(function (link) {
+      const key = link.dataset.flowKey;
+      if (key && STAGE_ROUTES[key]) {
+        link.href = buildMatterUrl(STAGE_ROUTES[key], mid);
+      }
+    });
+  }
+  document.querySelectorAll('a[href]').forEach(function (a) {
+    const rawHref = a.getAttribute('href') || '';
+    if (
+      rawHref === '/#pipeline-rail' ||
+      rawHref.indexOf('/stage_') === 0 ||
+      rawHref === '/branding.html' ||
+      rawHref === '/tma.html'
+    ) {
+      a.href = buildMatterUrl(rawHref, mid);
     }
   });
 

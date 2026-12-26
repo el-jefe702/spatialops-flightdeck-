@@ -521,7 +521,9 @@ const STAGE_ROUTES = {
   '03-m1': '/stage_03_rev_invoicer_mode_1_mode_2/code.html?mode=1',
   '03-m2': '/stage_03_rev_invoicer_mode_1_mode_2/code.html?mode=2',
   '04': '/stage_04_drive_catalog_architect/code.html',
-  '05': '/stage_05_self_improvement_architect/code.html'
+  '05': '/stage_05_self_improvement_architect/code.html',
+  'branding': '/branding.html',
+  'tma': '/tma.html'
 };
 
 const PIPELINE_STEPS = [
@@ -546,6 +548,19 @@ const NEXT_STAGE_MAP = {
   '03-m2': '04',
   '04': '05',
   '05': 'rail'
+};
+
+const PREV_STAGE_MAP = {
+  '00': 'landing',
+  '01': '00',
+  '01b': '00',
+  '03-m1': '01',
+  '02': '03-m1',
+  '02b': '03-m1',
+  '02c': '02',
+  '03-m2': '02c',
+  '04': '03-m2',
+  '05': '04'
 };
 
 const ENTITY_DISPLAY = {
@@ -978,10 +993,11 @@ function getUrlMatterId() {
     const search = (typeof window !== 'undefined' && window.location && window.location.search) || '';
     if (!search) return '';
     if (typeof URLSearchParams === 'function') {
-      const val = new URLSearchParams(search).get('matter_id');
+      const params = new URLSearchParams(search);
+      const val = params.get('matter_id') || params.get('matter');
       return val ? String(val).trim() : '';
     }
-    const m = search.match(/[?&]matter_id=([^&#]*)/);
+    const m = search.match(/[?&](?:matter_id|matter)=([^&#]*)/);
     return m ? decodeURIComponent(m[1].replace(/\+/g, ' ')).trim() : '';
   } catch (_) {
     return '';
