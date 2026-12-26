@@ -233,6 +233,7 @@ def test_stage02_routes_return_404_on_unknown_matter_id(
         ("/api/stage02c/compile", {"matter_id": UNKNOWN_MID}),
         ("/api/stage03m2/invoice", {"matter_id": UNKNOWN_MID}),
         ("/api/stage04/commit", {"matter_id": UNKNOWN_MID}),
+        ("/api/templates/letterhead/compile", {"matter_id": UNKNOWN_MID}),
     ],
 )
 def test_stage02c_to_04_routes_return_404_on_unknown_matter_id(

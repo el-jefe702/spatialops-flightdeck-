@@ -165,7 +165,6 @@ def test_quote_estimation_and_stage02_bom_share_identical_rates(
         {"matter_id": mid, "kind": "bom"},
     )
     if entity == "UnknownEntity":
-        # Fail-closed avenue isolation rejects unknown entities at Stage 02
         assert handler.status_code == 422
         assert handler.json_body["error"] == "invalid_brand"
         return

@@ -178,13 +178,12 @@ def test_nginx_api_location_preserves_security_headers() -> None:
     assert match is not None, "location /api/ block not found in nginx.conf"
     api_block = match.group(1)
 
-    effective_api_block = api_block
-    include_directive = "include /etc/nginx/snippets/security-headers.conf;"
-    if include_directive in api_block:
+    assert 'add_header Cache-Control "no-store";' in api_block
+    effective_headers = api_block
+    if "include /etc/nginx/snippets/security-headers.conf;" in api_block:
         snippet = (REPO_ROOT / "nginx-security-headers.conf").read_text(encoding="utf-8")
-        effective_api_block = api_block.replace(include_directive, snippet)
+        effective_headers = api_block + "\n" + snippet
 
-    assert 'add_header Cache-Control "no-store";' in effective_api_block
-    assert 'add_header X-Content-Type-Options "nosniff" always;' in effective_api_block
-    assert 'add_header Referrer-Policy "strict-origin-when-cross-origin" always;' in effective_api_block
-    assert 'add_header X-Frame-Options "SAMEORIGIN" always;' in effective_api_block
+    assert 'add_header X-Content-Type-Options "nosniff" always;' in effective_headers
+    assert 'add_header Referrer-Policy "strict-origin-when-cross-origin" always;' in effective_headers
+    assert 'add_header X-Frame-Options "SAMEORIGIN" always;' in effective_headers

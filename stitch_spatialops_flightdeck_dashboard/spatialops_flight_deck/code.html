@@ -24,19 +24,10 @@
       vertical-align: middle;
     }
     [hidden] { display: none !important; }
-    .schematic-grid {
-      background-image:
-        linear-gradient(to right, rgba(51, 65, 85, 0.22) 1px, transparent 1px),
-        linear-gradient(to bottom, rgba(51, 65, 85, 0.22) 1px, transparent 1px);
-      background-size: 32px 32px;
-    }
-    .panel-elevation {
-      background: linear-gradient(180deg, #111C33 0%, #0F172A 100%);
-    }
   </style>
 </head>
 <body class="bg-surface text-on-surface font-body antialiased selection:bg-primary selection:text-on-primary">
-  <a href="#main-content" class="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[100] focus:px-4 focus:py-2 focus:rounded focus:bg-[#00F2FF] focus:text-[#002022] focus:border-2 focus:border-[#0B0A10] focus:font-mono focus:text-xs focus:font-bold focus:tracking-wide focus:shadow-[0_0_20px_rgba(0,242,255,0.55)]">Skip to main content</a>
+  <a href="#main-content" class="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[100] focus:px-4 focus:py-2 focus:rounded focus:bg-[#00F2FF] focus:text-[#0B0A10] focus:border-2 focus:border-[#0B0A10] focus:font-mono focus:text-xs focus:font-bold focus:tracking-wide">Skip to main content</a>
   <div class="min-h-[1024px] flex flex-col bg-surface schematic-grid" data-stitch-vh="min-h-[1024px]===min-h-screen">
 
     <!-- TOP COMMAND BAR -->
@@ -112,6 +103,13 @@
             <span class="inline-flex items-center gap-xs"><span class="w-2.5 h-2.5 rounded-sm bg-primary inline-block"></span> CLEARED / ACTIVE</span>
             <span class="inline-flex items-center gap-xs"><span class="w-2.5 h-2.5 rounded-sm bg-secondary inline-block"></span> COMMERCIAL / ISOLATION GATE</span>
             <span class="inline-flex items-center gap-xs"><span class="w-2.5 h-2.5 rounded-sm bg-outline-variant inline-block"></span> DOWNSTREAM QUEUED</span>
+          </div>
+          <div class="w-full flex items-center gap-md pt-xs" aria-label="Pipeline completion progress">
+            <span class="font-mono text-mono-sm text-on-surface-variant shrink-0">PIPELINE PROGRESS</span>
+            <div class="fd-progress-track flex-1" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="38" id="fd-rail-progress-bar">
+              <div class="fd-progress-fill" id="fd-rail-progress-fill" style="width: 38%;"></div>
+            </div>
+            <span class="font-mono text-mono-sm text-tertiary tabular-nums shrink-0" id="fd-rail-progress-pct">38%</span>
           </div>
         </div>
 
@@ -452,10 +450,11 @@
 
         <!-- Drawer Footer -->
         <div class="p-xl border-t border-outline-variant bg-surface-container-low flex items-center gap-md">
-          <button type="button" data-component-id="button-primary" data-component-type="button" data-component-variant="primary" class="flex-1 inline-flex items-center justify-center gap-sm px-lg py-sm rounded bg-primary text-on-primary border border-primary font-label text-label-lg transition-colors duration-state-change ease-state-change hover:bg-on-primary-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">
+          <button type="button" data-component-id="button-primary" data-component-type="button" data-component-variant="primary" class="fd-btn-primary flex-1 inline-flex items-center justify-center gap-sm px-lg py-sm rounded bg-primary text-on-primary border border-primary font-label text-label-lg hover:bg-on-primary-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">
             <span data-design-text-token="label-lg">Approve Gate &amp; Advance</span>
+            <span class="material-symbols-outlined text-body-md fd-arrow-icon" aria-hidden="true">arrow_forward</span>
           </button>
-          <button type="button" data-component-id="button-secondary" data-component-type="button" data-component-variant="secondary" class="inline-flex items-center justify-center gap-sm px-md py-sm rounded bg-surface-container text-secondary border border-secondary font-label text-label-lg transition-colors duration-state-change ease-state-change hover:bg-secondary-container hover:text-on-secondary-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-secondary">
+          <button type="button" data-component-id="button-secondary" data-component-type="button" data-component-variant="secondary" class="fd-btn-secondary inline-flex items-center justify-center gap-sm px-md py-sm rounded bg-surface-container text-secondary border border-secondary font-label text-label-lg hover:bg-secondary-container hover:text-on-secondary-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-secondary">
             <span data-design-text-token="label-lg">Hold / Flag Risk</span>
           </button>
         </div>
