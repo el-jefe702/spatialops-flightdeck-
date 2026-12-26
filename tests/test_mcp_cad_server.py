@@ -45,8 +45,62 @@ def test_sync_colab_url_http_error(monkeypatch):
 def test_cad_generate_forwards_kwargs(monkeypatch):
     seen = {}
     monkeypatch.setattr(mcp_server.cad_client, "generate_cad", lambda prompt, **kwargs: (seen.update({"prompt": prompt, "kwargs": kwargs}) or {"backend": "ollama-fallback", "model": "qwen2.5:3b-instruct", "content": "cube([10,10,10]);"}))
-    out = mcp_server.cad_generate("Make a cube", model_alias="cad-27b", temperature=0.1, system_prompt="Be terse")
-    assert out["backend"] == "ollama-fallback" and seen["kwargs"]["model_alias"] == "cad-27b"
+    out = mcp_server.cad_generate("Make a cube", model_alias="cad-27b", temperature=0.1, system_prompt="Be terse", matter_id="MAT-20261225-002", isolated=True)
+    assert out["backend"] == "ollama-fallback"
+    assert seen["kwargs"]["model_alias"] == "cad-27b"
+    assert seen["kwargs"]["matter_id"] == "MAT-20261225-002"
+    assert seen["kwargs"]["isolated"] is True
+
+
+def test_cad_generate_enforces_matter_isolation_end_to_end(monkeypatch, tmp_path):
+    from backend import db, ollama_helpers
+
+    db_path = tmp_path / "flightdeck.db"
+    monkeypatch.setattr(db, "DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(db, "DB_PATH", str(db_path))
+    db.reset_init_state()
+    db.init_db()
+    db.create_matter("MAT-20261225-101", entity="SpatialOps", isolated=False, nickname="Internal CAD")
+    db.create_matter("MAT-20261225-102", entity="SpatialOps", isolated=True, nickname="Client CAD")
+    ollama_helpers.reset_ollama_circuit_breaker()
+
+    monkeypatch.setenv("FLIGHTDECK_COLAB_URL", "https://gpu.trycloudflare.com")
+    monkeypatch.setenv("FLIGHTDECK_COLAB_KEY", "secret-colab-key")
+    monkeypatch.setenv("GEMINI_API_KEY", "secret-gemini-key")
+    monkeypatch.setenv("OLLAMA_URL", "http://127.0.0.1:11434")
+
+    posted_urls = []
+
+    def fake_post(url, payload, headers=None, timeout=0):
+        posted_urls.append(url)
+        if "trycloudflare.com" in url:
+            return {"model": "cad-14b", "choices": [{"message": {"content": "cube([1,2,3]);"}}]}
+        return {"message": {"content": "cylinder(r=2, h=4);"}}
+
+    monkeypatch.setattr(mcp_server.cad_client, "_post_json", fake_post)
+
+    # Client-isolated matter must never hit Colab or Gemini (even if caller passes isolated=False)
+    out_iso = mcp_server.cad_generate("client part", matter_id="MAT-20261225-102", isolated=False)
+    assert out_iso["backend"] == "ollama-fallback"
+    assert out_iso["isolated"] is True
+    assert out_iso["isolation_mode"] == "CLIENT-ISOLATED"
+    assert posted_urls == ["http://127.0.0.1:11434/api/chat"]
+
+    # Omitted matter_id must fail closed to local Ollama
+    posted_urls.clear()
+    out_missing = mcp_server.cad_generate("unspecified part")
+    assert out_missing["backend"] == "ollama-fallback"
+    assert out_missing["isolated"] is True
+    assert out_missing["isolation_mode"] == "CLIENT-ISOLATED"
+    assert posted_urls == ["http://127.0.0.1:11434/api/chat"]
+
+    # Verified INTERNAL matter permits Colab cloud routing
+    posted_urls.clear()
+    out_int = mcp_server.cad_generate("internal fixture", matter_id="MAT-20261225-101")
+    assert out_int["backend"] == "colab"
+    assert out_int["isolated"] is False
+    assert out_int["isolation_mode"] == "INTERNAL"
+    assert posted_urls == ["https://gpu.trycloudflare.com/v1/chat/completions"]
 
 
 def test_set_colab_url_rejects_invalid_and_preserves_env(monkeypatch):
