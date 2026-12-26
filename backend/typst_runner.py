@@ -187,11 +187,16 @@ def _build_compile_cmd(
     creation_timestamp: Optional[int] = None,
     binary: str = "typst",
 ) -> List[str]:
-    cmd = branding.typst_compile_cmd(typ_path, pdf_path, entity, white_label=white_label)
+    ts_arg = 0 if creation_timestamp is None else int(creation_timestamp)
+    cmd = branding.typst_compile_cmd(
+        typ_path,
+        pdf_path,
+        entity,
+        white_label=white_label,
+        creation_timestamp=ts_arg,
+    )
     if binary and binary != "typst":
         cmd = [binary, *cmd[1:]]
-    if creation_timestamp is not None:
-        cmd = [*cmd[:-2], "--creation-timestamp", str(int(creation_timestamp)), cmd[-2], cmd[-1]]
     return cmd
 
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -32,6 +33,10 @@ ALL_ENTITIES: Tuple[Tuple[str, bool, str], ...] = (
     ("Defiant Fungi", False, "defiant_fungi"),
     ("FieldIT", False, "it_whitelabel"),
     ("FieldIT-WhiteLabel", True, "it_whitelabel"),
+)
+_REQUIRES_TYPST = pytest.mark.skipif(
+    shutil.which("typst") is None,
+    reason="typst binary not installed on PATH",
 )
 
 
@@ -65,6 +70,7 @@ def test_routes_never_call_subprocess_check_call() -> None:
     assert "typst_runner.compile_typst" in src
 
 
+@_REQUIRES_TYPST
 def test_verify_typst_version_passes_for_pinned_0_15_1() -> None:
     ver = typst_runner.verify_typst_version()
     assert "0.15.1" in ver
@@ -92,6 +98,7 @@ def test_verify_typst_version_fails_fast_when_binary_missing(monkeypatch: pytest
     assert exc_info.value.exit_code == 127
 
 
+@_REQUIRES_TYPST
 def test_compile_typst_captures_warnings_and_respects_strict_flag(tmp_path: Path) -> None:
     typ_file = tmp_path / "warn_doc.typ"
     pdf_file = tmp_path / "warn_doc.pdf"
@@ -135,6 +142,7 @@ def test_compile_typst_captures_warnings_and_respects_strict_flag(tmp_path: Path
     assert "unknown font family" in exc_info.value.stderr.lower()
 
 
+@_REQUIRES_TYPST
 @pytest.mark.parametrize("entity_label,white_label,expected_canonical", ALL_ENTITIES)
 def test_stage02c_and_stage03m2_end_to_end_compile_all_entities(
     monkeypatch: pytest.MonkeyPatch,
@@ -272,6 +280,7 @@ def test_routes_return_500_with_explicit_version_error_on_mismatch(
         assert "0.15.1" in h.payload["error"]
 
 
+@_REQUIRES_TYPST
 def test_md_to_typst_and_escaping_compile_cleanly_end_to_end(tmp_path: Path) -> None:
     md_sample = (
         "# Top Title Dropped\n"
@@ -308,6 +317,7 @@ def test_md_to_typst_and_escaping_compile_cleanly_end_to_end(tmp_path: Path) -> 
     assert pdf_file.read_bytes()[:4] == b"%PDF"
 
 
+@_REQUIRES_TYPST
 @pytest.mark.parametrize("entity_label,white_label", (("FieldIT", False), ("FieldIT-WhiteLabel", True)))
 def test_fieldit_whitelabel_isolation_zero_spatialops_marks(
     tmp_path: Path,
@@ -339,6 +349,7 @@ def test_fieldit_whitelabel_isolation_zero_spatialops_marks(
         assert pdf_file.read_bytes()[:4] == b"%PDF"
 
 
+@_REQUIRES_TYPST
 @pytest.mark.parametrize("entity_label,white_label,_canonical", ALL_ENTITIES)
 def test_repeated_run_sha256_parity_all_entities(
     tmp_path: Path,
@@ -370,6 +381,7 @@ def test_repeated_run_sha256_parity_all_entities(
         assert res1.pdf_bytes == res2.pdf_bytes
 
 
+@_REQUIRES_TYPST
 def test_verify_typst_parity_cli_exits_0_on_match_and_nonzero_on_drift(tmp_path: Path) -> None:
     script = str(REPO_ROOT / "scripts" / "verify_typst_parity.py")
     baseline = tmp_path / "baseline.json"
