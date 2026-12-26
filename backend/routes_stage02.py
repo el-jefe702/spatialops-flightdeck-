@@ -28,7 +28,8 @@ from doc_helpers import (
     safe_slug, safe_slug_filename, matter_dir, list_matter_files,
     typst_escape, typst_str, _inline_md_to_typst, md_to_typst,
     csv_bom_to_typst_table, strip_forbidden_markers, parse_discovery,
-    fallback_discovery_questions,
+    fallback_discovery_questions, validate_matter_id, validate_revision,
+    ensure_within_data_dir, is_blocked_db_file,
 )
 
 STATE_LOCK = db.STATE_LOCK
@@ -76,13 +77,35 @@ def _svg_esc(value: Any) -> str:
     return html.escape(str(value or ""), quote=True)
 
 
+def _validate_optional_matter_id(self: Any, body: Dict[str, Any]) -> Tuple[bool, Optional[str]]:
+    raw = body.get("matter_id")
+    if raw is None or (isinstance(raw, str) and raw.strip() == ""):
+        return True, None
+    try:
+        return True, validate_matter_id(raw)
+    except ValueError:
+        self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(raw)})
+        return False, None
+
+
 def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
     if path == "/api/stage02/generate":
+        ok_mid, req_mid = _validate_optional_matter_id(self, body)
+        if not ok_mid:
+            return True
         with STATE_LOCK:
-            state = db.get_state(body.get("matter_id"))
-        mid = state["matter_id"]
-        slug = safe_slug(mid)
-        rev = state.get("revision", "v1.1")
+            state = db.get_state(req_mid)
+        try:
+            mid = validate_matter_id(state["matter_id"])
+        except ValueError:
+            self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))})
+            return True
+        try:
+            rev = validate_revision(state.get("revision", "v1.1"))
+        except ValueError:
+            self._send_json(400, {"error": "invalid_revision", "revision": str(state.get("revision"))})
+            return True
+        slug = mid
         entity = state.get("entity", "SpatialOps")
         nick = state.get("nickname") or mid
         brief = state.get("intake_summary") or nick
@@ -99,7 +122,7 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
 
         if kind in ("spec", "all"):
             spec_name = f"{slug}_Spec_{rev}.md"
-            spec_path = os.path.join(mdir, spec_name)
+            spec_path = ensure_within_data_dir(os.path.join(mdir, spec_name), base_dir=mdir)
             qa_md = "\n".join(
                 f"- **{q.get('id', 'SPEC')} — {q.get('question', '')}**\n  - Locked Answer: {q.get('answer', '')}"
                 for q in questions
@@ -146,7 +169,7 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
 
         if kind in ("bom", "all"):
             bom_name = f"{slug}_BOM_Pricing_{rev}.csv"
-            bom_path = os.path.join(mdir, bom_name)
+            bom_path = ensure_within_data_dir(os.path.join(mdir, bom_name), base_dir=mdir)
             bd_raw = state.get("quote_breakdown") or ""
             bd: Dict[str, Any] = {}
             if isinstance(bd_raw, str) and bd_raw.strip():
@@ -193,8 +216,8 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
         if kind in ("cad", "all"):
             scad_name = f"{slug}_Parametric_{rev}.scad"
             svg_name = f"{slug}_LaserLayout_{rev}.svg"
-            scad_path = os.path.join(mdir, scad_name)
-            svg_path = os.path.join(mdir, svg_name)
+            scad_path = ensure_within_data_dir(os.path.join(mdir, scad_name), base_dir=mdir)
+            svg_path = ensure_within_data_dir(os.path.join(mdir, svg_name), base_dir=mdir)
             brief_l = f"{brief} {nick}".lower()
             entity_key = branding.resolve_entity_key(entity)
             explicit_arch = str(body.get("cad_archetype") or disc.get("cad_archetype") or "").strip()
@@ -305,30 +328,42 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
         return
 
     if path == "/api/stage02/revise":
+        ok_mid, req_mid = _validate_optional_matter_id(self, body)
+        if not ok_mid:
+            return True
         with STATE_LOCK:
-            state = db.get_state(body.get("matter_id"))
-        mid = state["matter_id"]
-        slug = safe_slug(mid)
+            state = db.get_state(req_mid)
+        try:
+            mid = validate_matter_id(state["matter_id"])
+        except ValueError:
+            self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))})
+            return True
+        slug = mid
         entity = state.get("entity", "SpatialOps")
         nick = state.get("nickname") or mid
         brief = state.get("intake_summary") or nick
         feedback = str(body.get("feedback") or "").strip()
         if not feedback:
             self._send_json(400, {"error": "feedback is required"})
-            return
+            return True
 
-        cur_rev = str(state.get("revision") or "v1.1")
+        try:
+            cur_rev = validate_revision(state.get("revision") or "v1.1")
+        except ValueError:
+            self._send_json(400, {"error": "invalid_revision", "revision": str(state.get("revision"))})
+            return True
         m_rev = re.match(r"^v?(\d+)\.(\d+)$", cur_rev.strip(), flags=re.IGNORECASE)
         if m_rev:
             new_rev = f"v{int(m_rev.group(1))}.{int(m_rev.group(2)) + 1}"
         else:
             new_rev = "v1.2"
+        new_rev = validate_revision(new_rev)
 
         mdir = matter_dir(mid)
         scad_name = f"{slug}_Parametric_{new_rev}.scad"
         svg_name = f"{slug}_LaserLayout_{new_rev}.svg"
-        scad_path = os.path.join(mdir, scad_name)
-        svg_path = os.path.join(mdir, svg_name)
+        scad_path = ensure_within_data_dir(os.path.join(mdir, scad_name), base_dir=mdir)
+        svg_path = ensure_within_data_dir(os.path.join(mdir, svg_name), base_dir=mdir)
 
         # Locate prior .scad artifact (current revision first, else latest .scad in matter workspace)
         prev_scad_src = ""
@@ -624,15 +659,22 @@ translate([180, 0]) trunk_half_2d(true);
         return
 
     if path == "/api/stage02/save":
+        ok_mid, req_mid = _validate_optional_matter_id(self, body)
+        if not ok_mid:
+            return True
         with STATE_LOCK:
-            state = db.get_state(body.get("matter_id"))
-        mid = state["matter_id"]
+            state = db.get_state(req_mid)
+        try:
+            mid = validate_matter_id(state["matter_id"])
+        except ValueError:
+            self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))})
+            return True
         safe_name = safe_slug_filename(str(body.get("name") or ""))
         if not safe_name:
             self._send_json(400, {"error": "valid filename is required"})
-            return
+            return True
         ext = os.path.splitext(safe_name)[1].lower()
-        if ext not in ALLOWED_SAVE_EXTS:
+        if is_blocked_db_file(safe_name) or ext not in ALLOWED_SAVE_EXTS:
             self._send_json(
                 400,
                 {
@@ -641,9 +683,13 @@ translate([180, 0]) trunk_half_2d(true);
                     "allowed_extensions": sorted(ALLOWED_SAVE_EXTS),
                 },
             )
-            return
+            return True
         mdir = matter_dir(mid)
-        fpath = os.path.join(mdir, safe_name)
+        try:
+            fpath = ensure_within_data_dir(os.path.join(mdir, safe_name), base_dir=mdir)
+        except ValueError:
+            self._send_json(400, {"error": "invalid_path"})
+            return True
         if isinstance(body.get("base64_data"), str) and body["base64_data"].strip():
             b64 = body["base64_data"].strip()
             if "," in b64:

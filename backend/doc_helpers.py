@@ -1,10 +1,101 @@
 """Pure file-path, Typst escaping, Markdown/CSV rendering & discovery helpers."""
 from __future__ import annotations
 import csv, datetime as dt, io, json, os, re
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 import db
 
 EDITABLE_EXTS = {".md", ".csv", ".scad", ".svg", ".txt", ".json", ".typ", ".py", ".xml", ".yaml", ".yml"}
+CANONICAL_MATTER_ID_RE = re.compile(r"^MAT-\d{8}-\d{3}$")
+SAFE_REVISION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$")
+BLOCKED_DB_EXTS = {
+    ".db",
+    ".sqlite",
+    ".sqlite3",
+    ".wal",
+    ".shm",
+    ".db-wal",
+    ".db-shm",
+    ".sqlite-wal",
+    ".sqlite-shm",
+    ".sqlite3-wal",
+    ".sqlite3-shm",
+}
+_BLOCKED_DB_SUFFIXES = tuple(sorted(BLOCKED_DB_EXTS))
+
+
+def is_valid_matter_id(matter_id: Any) -> bool:
+    if not isinstance(matter_id, str):
+        return False
+    return bool(CANONICAL_MATTER_ID_RE.fullmatch(matter_id.strip()))
+
+
+def validate_matter_id(matter_id: Any) -> str:
+    if not isinstance(matter_id, str):
+        raise ValueError("invalid_matter_id")
+    mid = matter_id.strip()
+    if not CANONICAL_MATTER_ID_RE.fullmatch(mid):
+        raise ValueError(f"invalid_matter_id: {mid!r}")
+    return mid
+
+
+def is_valid_revision(revision: Any) -> bool:
+    if not isinstance(revision, str):
+        return False
+    rev = revision.strip()
+    if not rev or ".." in rev:
+        return False
+    return bool(SAFE_REVISION_RE.fullmatch(rev))
+
+
+def validate_revision(revision: Any) -> str:
+    if not isinstance(revision, str):
+        raise ValueError("invalid_revision")
+    rev = revision.strip()
+    if not rev or ".." in rev or not SAFE_REVISION_RE.fullmatch(rev):
+        raise ValueError(f"invalid_revision: {rev!r}")
+    return rev
+
+
+def ensure_within_data_dir(target_path: str, base_dir: Optional[str] = None) -> str:
+    """Resolve target_path via os.path.realpath and ensure it stays strictly within base_dir (default: db.DATA_DIR)."""
+    root = os.path.realpath(base_dir or db.DATA_DIR)
+    resolved = os.path.realpath(target_path)
+    try:
+        common = os.path.commonpath([root, resolved])
+    except ValueError as exc:
+        raise ValueError("path_outside_data_dir") from exc
+    if common != root or resolved == root:
+        raise ValueError("path_outside_data_dir")
+    return resolved
+
+
+def is_blocked_db_file(filename: str) -> bool:
+    base = os.path.basename(str(filename or "")).strip().lower()
+    if not base:
+        return False
+    ext = os.path.splitext(base)[1]
+    if ext in BLOCKED_DB_EXTS:
+        return True
+    return base.endswith(_BLOCKED_DB_SUFFIXES)
+
+
+def matches_matter_root_file(filename: str, matter_id: str) -> bool:
+    """Return True only if filename is an exact matter-scoped root artifact for canonical matter_id."""
+    mid = validate_matter_id(matter_id)
+    raw = str(filename or "")
+    base = os.path.basename(raw)
+    if not base or base != raw or is_blocked_db_file(base):
+        return False
+    return base.startswith((f"{mid}_", f"INV-{mid}_", f"{mid}."))
+
+
+def sanitize_content_disposition_filename(value: str, fallback: str = "download") -> str:
+    """Sanitize a filename for safe use inside a quoted Content-Disposition header parameter."""
+    raw = str(value or "")
+    cleaned = re.sub(r'[\x00-\x1f\x7f"\\/;:]', "", raw)
+    cleaned = re.sub(r"[^A-Za-z0-9._\- ]", "_", cleaned).strip(" .")
+    return cleaned or fallback
+
 
 def safe_slug(val: str) -> str:
     return re.sub(r"[^A-Za-z0-9._\-]", "_", (val or "").strip()).strip("._") or "MATTER"
@@ -21,25 +112,29 @@ def safe_slug_filename(name: str) -> str:
 
 
 def matter_dir(matter_id: str) -> str:
-    d = os.path.join(db.DATA_DIR, safe_slug(matter_id))
+    mid = validate_matter_id(matter_id)
+    d = ensure_within_data_dir(os.path.join(db.DATA_DIR, mid))
     os.makedirs(d, exist_ok=True)
-    return d
+    return ensure_within_data_dir(d)
 
 
 def list_matter_files(matter_id: str) -> List[Dict[str, Any]]:
-    slug = safe_slug(matter_id)
+    mid = validate_matter_id(matter_id)
     results: List[Dict[str, Any]] = []
     seen = set()
 
-    mdir = os.path.join(db.DATA_DIR, slug)
+    mdir = ensure_within_data_dir(os.path.join(db.DATA_DIR, mid))
     if os.path.isdir(mdir):
         for fname in sorted(os.listdir(mdir)):
-            fpath = os.path.join(mdir, fname)
+            if is_blocked_db_file(fname):
+                continue
+            try:
+                fpath = ensure_within_data_dir(os.path.join(mdir, fname), base_dir=mdir)
+            except ValueError:
+                continue
             if not os.path.isfile(fpath):
                 continue
             ext = os.path.splitext(fname)[1].lower()
-            if ext in (".db", ".db-wal", ".db-shm"):
-                continue
             st = os.stat(fpath)
             mtime = dt.datetime.fromtimestamp(st.st_mtime, tz=dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
             results.append(
@@ -55,26 +150,26 @@ def list_matter_files(matter_id: str) -> List[Dict[str, Any]]:
 
     if os.path.isdir(db.DATA_DIR):
         for fname in sorted(os.listdir(db.DATA_DIR)):
-            if fname in seen:
+            if fname in seen or not matches_matter_root_file(fname, mid):
                 continue
-            fpath = os.path.join(db.DATA_DIR, fname)
+            try:
+                fpath = ensure_within_data_dir(os.path.join(db.DATA_DIR, fname))
+            except ValueError:
+                continue
             if not os.path.isfile(fpath):
                 continue
             ext = os.path.splitext(fname)[1].lower()
-            if ext in (".db", ".db-wal", ".db-shm"):
-                continue
-            if matter_id in fname or slug in fname:
-                st = os.stat(fpath)
-                mtime = dt.datetime.fromtimestamp(st.st_mtime, tz=dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-                results.append(
-                    {
-                        "name": fname,
-                        "scope": "root",
-                        "bytes": st.st_size,
-                        "updated_at": mtime,
-                        "editable": ext in EDITABLE_EXTS,
-                    }
-                )
+            st = os.stat(fpath)
+            mtime = dt.datetime.fromtimestamp(st.st_mtime, tz=dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            results.append(
+                {
+                    "name": fname,
+                    "scope": "root",
+                    "bytes": st.st_size,
+                    "updated_at": mtime,
+                    "editable": ext in EDITABLE_EXTS,
+                }
+            )
     return results
 
 
