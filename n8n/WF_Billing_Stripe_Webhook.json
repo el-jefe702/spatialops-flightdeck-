@@ -1,0 +1,412 @@
+{
+  "id": "WF_Billing_Stripe_Webhook",
+  "name": "WF_Billing_Stripe_Webhook",
+  "active": true,
+  "settings": {
+    "callerPolicy": "workflowsFromSameOwner",
+    "executionTimeout": 60,
+    "executionOrder": "v1"
+  },
+  "nodes": [
+    {
+      "id": "webhook-stripe-billing",
+      "name": "Stripe Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        180,
+        320
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "stripe-billing-webhook",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": true
+        }
+      }
+    },
+    {
+      "id": "set-stripe-webhook-secrets",
+      "name": "Inject Stripe & Sync Secrets",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        420,
+        320
+      ],
+      "parameters": {
+        "mode": "manual",
+        "includeOtherFields": true,
+        "assignments": {
+          "assignments": [
+            {
+              "id": "sec-stripe-wh",
+              "name": "_stripe_webhook_secret",
+              "value": "={{ $env.STRIPE_WEBHOOK_SECRET || '' }}",
+              "type": "string"
+            },
+            {
+              "id": "sec-fd-hmac",
+              "name": "_billing_hmac_secret",
+              "value": "={{ $env.FLIGHTDECK_BILLING_HMAC_SECRET || '' }}",
+              "type": "string"
+            },
+            {
+              "id": "cfg-grace-hours",
+              "name": "_dunning_grace_hours",
+              "value": "={{ Number($env.FIELDIT_DUNNING_GRACE_HOURS || 72) }}",
+              "type": "number"
+            },
+            {
+              "id": "cfg-fd-sync-url",
+              "name": "_flightdeck_sync_url",
+              "value": "={{ $env.FLIGHTDECK_BILLING_SYNC_URL || 'http://host.docker.internal:8726/api/internal/billing/sync' }}",
+              "type": "string"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "code-verify-stripe-and-sign",
+      "name": "Verify Stripe-Signature & Sign Sync Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        680,
+        320
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const crypto = require('crypto');\nconst items = $input.all();\n\nfunction getHeader(headers, name) {\n  if (!headers || typeof headers !== 'object') return '';\n  const target = name.toLowerCase();\n  for (const [k, v] of Object.entries(headers)) {\n    if (String(k).toLowerCase() === target && v !== undefined && v !== null) {\n      return String(v).trim();\n    }\n  }\n  return '';\n}\n\nfunction verifyStripeSignature(sigHeader, rawBody, secret, nowSec, toleranceSec) {\n  if (!secret || !sigHeader || typeof rawBody !== 'string') {\n    return { valid: false, reason: 'missing_signature_or_secret' };\n  }\n  let ts = '';\n  const v1Sigs = [];\n  for (const part of sigHeader.split(',')) {\n    const [k, v] = part.trim().split('=');\n    if (k === 't') ts = (v || '').trim();\n    if (k === 'v1' && v) v1Sigs.push(v.trim().toLowerCase());\n  }\n  const tsNum = Number(ts);\n  if (!Number.isFinite(tsNum) || !v1Sigs.length) {\n    return { valid: false, reason: 'malformed_stripe_signature' };\n  }\n  if (Math.abs(nowSec - tsNum) > toleranceSec) {\n    return { valid: false, reason: 'stale_stripe_timestamp' };\n  }\n  const expected = crypto.createHmac('sha256', secret).update(`${tsNum}.${rawBody}`).digest('hex');\n  const expectedBuf = Buffer.from(expected, 'hex');\n  const matched = v1Sigs.some((sig) => {\n    try {\n      const sigBuf = Buffer.from(sig, 'hex');\n      return sigBuf.length === expectedBuf.length && sigBuf.length > 0 && crypto.timingSafeEqual(sigBuf, expectedBuf);\n    } catch (_) {\n      return false;\n    }\n  });\n  return matched ? { valid: true, reason: 'ok', timestamp: tsNum } : { valid: false, reason: 'signature_mismatch' };\n}\n\nfunction isoFromUnix(val) {\n  if (!val) return '';\n  const num = Number(val);\n  if (!Number.isFinite(num) || num <= 0) return '';\n  return new Date(num * 1000).toISOString().replace(/\\.\\d{3}Z$/, 'Z');\n}\n\nreturn items.map((item, index) => {\n  const raw = (item && item.json && typeof item.json === 'object') ? item.json : {};\n  const stripeSecret = String(raw._stripe_webhook_secret || '').trim();\n  const billingSecret = String(raw._billing_hmac_secret || '').trim();\n  const graceHours = Number(raw._dunning_grace_hours || 72);\n  const syncUrl = String(raw._flightdeck_sync_url || 'http://host.docker.internal:8726/api/internal/billing/sync');\n  const nowSec = typeof raw._now_epoch === 'number' ? raw._now_epoch : Math.floor(Date.now() / 1000);\n\n  const rawBodyStr = typeof raw.rawBody === 'string'\n    ? raw.rawBody\n    : (typeof raw.body === 'string' ? raw.body : JSON.stringify(raw.body || {}));\n  const stripeSig = getHeader(raw.headers, 'Stripe-Signature');\n  const ver = verifyStripeSignature(stripeSig, rawBodyStr, stripeSecret, nowSec, 300);\n\n  if (!ver.valid) {\n    return {\n      json: {\n        ok: false,\n        signature_valid: false,\n        http_code: 401,\n        error: 'invalid_stripe_signature',\n        reason: ver.reason\n      },\n      pairedItem: { item: index }\n    };\n  }\n\n  let evt;\n  try {\n    evt = typeof raw.body === 'object' && raw.body !== null ? raw.body : JSON.parse(rawBodyStr);\n  } catch (_) {\n    return {\n      json: {\n        ok: false,\n        signature_valid: false,\n        http_code: 400,\n        error: 'invalid_stripe_json'\n      },\n      pairedItem: { item: index }\n    };\n  }\n\n  const eventId = String(evt.id || '').trim();\n  const eventType = String(evt.type || '').trim();\n  const obj = (evt.data && evt.data.object && typeof evt.data.object === 'object') ? evt.data.object : {};\n  const meta = (obj.metadata && typeof obj.metadata === 'object') ? obj.metadata : {};\n  const subDetailsMeta = (obj.subscription_details && obj.subscription_details.metadata && typeof obj.subscription_details.metadata === 'object')\n    ? obj.subscription_details.metadata\n    : {};\n  const mergedMeta = { ...subDetailsMeta, ...meta };\n\n  const tenantId = String(mergedMeta.tenant_id || obj.client_reference_id || 'fieldit-default').trim() || 'fieldit-default';\n  const entity = String(mergedMeta.entity || 'FieldIT').trim() || 'FieldIT';\n  const planCode = String(mergedMeta.plan_code || 'starter').trim().toLowerCase();\n  const stripeCustomerId = String(obj.customer || '').trim();\n  const stripeSubscriptionId = String(obj.subscription || (eventType.startsWith('customer.subscription.') ? obj.id : '') || '').trim();\n  const currentPeriodEnd = isoFromUnix(obj.current_period_end || (obj.lines && obj.lines.data && obj.lines.data[0] && obj.lines.data[0].period && obj.lines.data[0].period.end));\n  const nowIso = new Date(nowSec * 1000).toISOString().replace(/\\.\\d{3}Z$/, 'Z');\n\n  let status = 'inactive';\n  let graceUntil = '';\n  let triggerDunning = false;\n  let supported = true;\n\n  if (eventType === 'checkout.session.completed') {\n    status = 'active';\n  } else if (eventType === 'customer.subscription.created' || eventType === 'customer.subscription.updated') {\n    status = String(obj.status || 'active').trim().toLowerCase();\n    if (status === 'past_due') {\n      graceUntil = new Date((nowSec + graceHours * 3600) * 1000).toISOString().replace(/\\.\\d{3}Z$/, 'Z');\n      triggerDunning = true;\n    }\n  } else if (eventType === 'customer.subscription.deleted') {\n    status = 'canceled';\n  } else if (eventType === 'invoice.paid' || eventType === 'invoice.payment_succeeded') {\n    status = 'active';\n    graceUntil = '';\n  } else if (eventType === 'invoice.payment_failed') {\n    status = 'past_due';\n    graceUntil = new Date((nowSec + graceHours * 3600) * 1000).toISOString().replace(/\\.\\d{3}Z$/, 'Z');\n    triggerDunning = true;\n  } else {\n    supported = false;\n  }\n\n  if (!supported || !eventId) {\n    return {\n      json: {\n        ok: true,\n        signature_valid: true,\n        ignored: true,\n        event_id: eventId,\n        event_type: eventType,\n        trigger_dunning: false\n      },\n      pairedItem: { item: index }\n    };\n  }\n\n  const syncPayload = {\n    event_id: eventId,\n    event_type: eventType,\n    tenant_id: tenantId,\n    entity,\n    plan_code: planCode,\n    status,\n    stripe_customer_id: stripeCustomerId,\n    stripe_subscription_id: stripeSubscriptionId,\n    current_period_end: currentPeriodEnd,\n    grace_until: graceUntil,\n    cancel_at_period_end: Boolean(obj.cancel_at_period_end),\n    last_synced_at: nowIso\n  };\n  const syncBodyRaw = JSON.stringify(syncPayload);\n  const syncSigHex = billingSecret\n    ? crypto.createHmac('sha256', billingSecret).update(`${nowSec}.${syncBodyRaw}`).digest('hex')\n    : '';\n  const billingSignature = billingSecret ? `t=${nowSec},v1=${syncSigHex}` : '';\n\n  return {\n    json: {\n      ok: true,\n      signature_valid: true,\n      ignored: false,\n      event_id: eventId,\n      event_type: eventType,\n      tenant_id: tenantId,\n      entity,\n      plan_code: planCode,\n      status,\n      grace_until: graceUntil,\n      trigger_dunning: triggerDunning,\n      attempt_count: Number(obj.attempt_count || 1),\n      customer_email: String(obj.customer_email || mergedMeta.customer_email || '').trim(),\n      hosted_invoice_url: String(obj.hosted_invoice_url || '').trim(),\n      flightdeck_sync_url: syncUrl,\n      sync_body_raw: syncBodyRaw,\n      billing_signature: billingSignature,\n      sync_payload: syncPayload\n    },\n    pairedItem: { item: index }\n  };\n});"
+      }
+    },
+    {
+      "id": "if-stripe-sig-valid",
+      "name": "Stripe Signature Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        940,
+        320
+      ],
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "cond-stripe-sig-ok",
+              "leftValue": "={{ $json.signature_valid === true }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "options": {
+            "version": 2,
+            "typeValidation": "strict",
+            "leftValue": "",
+            "caseSensitive": true
+          }
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "if-event-supported",
+      "name": "Supported Billing Event?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1180,
+        220
+      ],
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "cond-not-ignored",
+              "leftValue": "={{ $json.ignored !== true }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "options": {
+            "version": 2,
+            "typeValidation": "strict",
+            "leftValue": "",
+            "caseSensitive": true
+          }
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "http-sync-flightdeck",
+      "name": "Sync Entitlement to FlightDeck",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1440,
+        140
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.flightdeck_sync_url }}",
+        "authentication": "none",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "X-Billing-Signature",
+              "value": "={{ $json.billing_signature }}"
+            },
+            {
+              "name": "Idempotency-Key",
+              "value": "={{ $json.event_id }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ $json.sync_body_raw }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "if-trigger-dunning",
+      "name": "Trigger Dunning Workflow?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1700,
+        120
+      ],
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "cond-dunning",
+              "leftValue": "={{ $('Verify Stripe-Signature & Sign Sync Payload').first()?.json?.trigger_dunning === true }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "options": {
+            "version": 2,
+            "typeValidation": "strict",
+            "leftValue": "",
+            "caseSensitive": true
+          }
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "exec-billing-dunning",
+      "name": "Invoke WF_Billing_Dunning",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        1960,
+        60
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "mode": "name",
+          "value": "WF_Billing_Dunning"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "respond-stripe-ok",
+      "name": "Respond Webhook OK (200)",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        2200,
+        180
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: true, received: true, workflow: 'WF_Billing_Stripe_Webhook' }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    },
+    {
+      "id": "respond-stripe-unauthorized",
+      "name": "Respond Invalid Signature (401)",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        1180,
+        460
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: false, error: $json.error || 'invalid_stripe_signature', reason: $json.reason || 'verification_failed' }) }}",
+        "options": {
+          "responseCode": "={{ $json.http_code || 401 }}"
+        }
+      }
+    },
+    {
+      "id": "respond-sync-retry",
+      "name": "Respond Sync Failed (502)",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        1700,
+        300
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: false, error: 'flightdeck_sync_failed', retryable: true }) }}",
+        "options": {
+          "responseCode": 502
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Stripe Webhook Trigger": {
+      "main": [
+        [
+          {
+            "node": "Inject Stripe & Sync Secrets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Inject Stripe & Sync Secrets": {
+      "main": [
+        [
+          {
+            "node": "Verify Stripe-Signature & Sign Sync Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify Stripe-Signature & Sign Sync Payload": {
+      "main": [
+        [
+          {
+            "node": "Stripe Signature Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Stripe Signature Valid?": {
+      "main": [
+        [
+          {
+            "node": "Supported Billing Event?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Invalid Signature (401)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Supported Billing Event?": {
+      "main": [
+        [
+          {
+            "node": "Sync Entitlement to FlightDeck",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Webhook OK (200)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sync Entitlement to FlightDeck": {
+      "main": [
+        [
+          {
+            "node": "Trigger Dunning Workflow?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Sync Failed (502)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Trigger Dunning Workflow?": {
+      "main": [
+        [
+          {
+            "node": "Invoke WF_Billing_Dunning",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Webhook OK (200)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Invoke WF_Billing_Dunning": {
+      "main": [
+        [
+          {
+            "node": "Respond Webhook OK (200)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}
