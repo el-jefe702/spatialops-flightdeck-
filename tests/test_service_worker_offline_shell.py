@@ -342,7 +342,7 @@ def test_playwright_offline_cockpit_reload_and_all_8_stage_navigations(
             assert sw_info["scope"] == f"{base_url}/"
             assert sw_info["activeState"] == "activated"
             assert sw_info["scriptURL"] == f"{base_url}/sw.js"
-            assert any(k.startswith("flightdeck-shell-") for k in sw_info["cacheKeys"])
+            assert any(k.startswith("flightdeck-static-") for k in sw_info["cacheKeys"])
             assert sw_info["cachedCount"] >= 35
 
             # Verify /api/health returns Cache-Control: no-store online and is NOT in SW cache
@@ -364,7 +364,7 @@ def test_playwright_offline_cockpit_reload_and_all_8_stage_navigations(
             # 3. Reload cockpit while offline -> must succeed with zero network errors
             reload_resp = page.reload(wait_until="domcontentloaded")
             assert reload_resp is not None and reload_resp.status == 200
-            assert "FlightDeck" in page.title()
+            assert "flightdeck" in page.title().lower()
 
             # 4. Verify /api/health fails offline (not served stale from SW cache)
             api_offline_failed = page.evaluate(

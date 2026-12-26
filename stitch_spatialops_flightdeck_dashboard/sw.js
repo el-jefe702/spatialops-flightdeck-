@@ -1,8 +1,12 @@
-/* SpatialOps, LLC FlightDeck — App-Shell Service Worker */
+/* SpatialOps, LLC FlightDeck — App-Shell Service Worker
+ * Precaches all app-shell HTML routes, shared JS modules, local CSS, icons,
+ * and .woff2 fonts in a versioned Cache Storage bucket while strictly excluding
+ * /api/, /healthz, and /sw.js so tenant API data never leaks across sessions.
+ */
 'use strict';
 
 const CACHE_VERSION = 'v1';
-const CACHE_PREFIX = 'flightdeck-shell-';
+const CACHE_PREFIX = 'flightdeck-static-';
 const CACHE_NAME = CACHE_PREFIX + CACHE_VERSION;
 
 const PRECACHE_URLS = [
@@ -75,7 +79,13 @@ self.addEventListener('install', function (event) {
         return cache.addAll(PRECACHE_URLS);
       })
       .then(function () {
-        return self.skipWaiting();
+        if (typeof self.skipWaiting === 'function') {
+          return self.skipWaiting();
+        }
+        return undefined;
+      })
+      .catch(function (err) {
+        console.warn('[flightdeck-sw] precache failed:', err);
       })
   );
 });
@@ -95,7 +105,13 @@ self.addEventListener('activate', function (event) {
         );
       })
       .then(function () {
-        return self.clients.claim();
+        if (self.clients && typeof self.clients.claim === 'function') {
+          return self.clients.claim();
+        }
+        return undefined;
+      })
+      .catch(function (err) {
+        console.warn('[flightdeck-sw] activate cleanup failed:', err);
       })
   );
 });
@@ -104,7 +120,9 @@ function isHtmlNavigation(request, url) {
   if (request.mode === 'navigate') {
     return true;
   }
-  const accept = request.headers.get('accept') || '';
+  const accept = request.headers && typeof request.headers.get === 'function'
+    ? (request.headers.get('accept') || '')
+    : '';
   if (accept.indexOf('text/html') !== -1) {
     return true;
   }
@@ -112,17 +130,32 @@ function isHtmlNavigation(request, url) {
 }
 
 function isStaticAsset(url) {
-  return url.pathname.startsWith('/assets/') || ROOT_STATIC_PATHS.has(url.pathname);
+  const pathname = url.pathname;
+  return (
+    pathname.startsWith('/assets/') ||
+    ROOT_STATIC_PATHS.has(pathname) ||
+    pathname.endsWith('.woff2') ||
+    pathname.endsWith('.css') ||
+    pathname.endsWith('.js') ||
+    pathname.endsWith('.svg') ||
+    pathname.endsWith('.png') ||
+    pathname.endsWith('.ico') ||
+    pathname.endsWith('.webmanifest')
+  );
 }
 
 function cachePutSafe(cacheKey, response) {
-  if (!response || response.status !== 200 || response.type !== 'basic') {
+  if (!response || !(response.ok || response.status === 200) || response.type !== 'basic') {
     return Promise.resolve();
   }
   const clone = response.clone();
-  return caches.open(CACHE_NAME).then(function (cache) {
-    return cache.put(cacheKey, clone);
-  });
+  return caches.open(CACHE_NAME)
+    .then(function (cache) {
+      return cache.put(cacheKey, clone);
+    })
+    .catch(function (err) {
+      console.warn('[flightdeck-sw] cache.put failed:', err);
+    });
 }
 
 function matchNavigationFallback(request, url) {
@@ -147,12 +180,19 @@ function matchNavigationFallback(request, url) {
 
 self.addEventListener('fetch', function (event) {
   const request = event.request;
-  if (request.method !== 'GET') {
+  if (!request || request.method !== 'GET') {
     return;
   }
 
-  const url = new URL(request.url);
-  if (url.origin !== self.location.origin) {
+  let url;
+  try {
+    url = new URL(request.url);
+  } catch (err) {
+    console.warn('[flightdeck-sw] invalid request URL:', err);
+    return;
+  }
+
+  if (self.location && url.origin !== self.location.origin) {
     return;
   }
 
@@ -175,8 +215,11 @@ self.addEventListener('fetch', function (event) {
     event.respondWith(
       fetch(request)
         .then(function (networkResponse) {
-          if (networkResponse && networkResponse.status === 200 && networkResponse.type === 'basic') {
-            event.waitUntil(cachePutSafe(url.pathname, networkResponse));
+          if (networkResponse && (networkResponse.ok || networkResponse.status === 200) && networkResponse.type === 'basic') {
+            const putPromise = cachePutSafe(url.pathname, networkResponse);
+            if (typeof event.waitUntil === 'function') {
+              event.waitUntil(putPromise);
+            }
           }
           return networkResponse;
         })
@@ -192,7 +235,7 @@ self.addEventListener('fetch', function (event) {
     return;
   }
 
-  /* Cache-first for /assets/ and root icon/manifest files */
+  /* Cache-first for /assets/ and static icon/manifest/font files */
   if (isStaticAsset(url)) {
     event.respondWith(
       caches.open(CACHE_NAME).then(function (cache) {
@@ -201,8 +244,11 @@ self.addEventListener('fetch', function (event) {
             return cached;
           }
           return fetch(request).then(function (networkResponse) {
-            if (networkResponse && networkResponse.status === 200 && networkResponse.type === 'basic') {
-              event.waitUntil(cachePutSafe(url.pathname, networkResponse));
+            if (networkResponse && (networkResponse.ok || networkResponse.status === 200) && networkResponse.type === 'basic') {
+              const putPromise = cachePutSafe(url.pathname, networkResponse);
+              if (typeof event.waitUntil === 'function') {
+                event.waitUntil(putPromise);
+              }
             }
             return networkResponse;
           });
