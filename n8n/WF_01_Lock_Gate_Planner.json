@@ -1,0 +1,109 @@
+{
+  "id": "k4gKKV54CGcuktuG",
+  "name": "WF_01_Lock_Gate_Planner",
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "executionTimeout": 60,
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": "51wm6aCPgbnUSRSC"
+  },
+  "nodes": [
+    {
+      "id": "trig-wf_01_lock_gate_planner",
+      "name": "When Executed by Another Workflow",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1,
+      "position": [
+        200,
+        300
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "guard-wf_01_lock_gate_planner",
+      "name": "Guardrail & Boundary Check",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        460,
+        300
+      ],
+      "parameters": {
+        "jsCode": "const items = $input.all();\nconst CANONICAL_MATTER_ID_RE = /^MAT-\\d{8}-\\d{3}$/;\n\nfunction unwrapPayload(raw) {\n  if (!raw || typeof raw !== 'object') return {};\n  if (raw.body !== undefined && raw.body !== null) {\n    if (typeof raw.body === 'object' && !Array.isArray(raw.body)) {\n      return raw.body;\n    }\n    if (typeof raw.body === 'string') {\n      const trimmed = raw.body.trim();\n      if (trimmed.startsWith('{') && trimmed.endsWith('}')) {\n        try {\n          const parsed = JSON.parse(trimmed);\n          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {\n            return parsed;\n          }\n        } catch (_) {\n          return {};\n        }\n      }\n    }\n  }\n  return raw;\n}\n\nreturn items.map((item) => {\n  const raw = (item && item.json && typeof item.json === 'object') ? item.json : {};\n  const inp = unwrapPayload(raw);\n\n  const rawIso = String(inp.isolation ?? inp.classification ?? '')\n    .trim()\n    .replace(/^\\[|\\]$/g, '')\n    .trim()\n    .toUpperCase()\n    .replace(/[\\s-]+/g, '_');\n  const clientName = String(inp.client_name || inp.client || '').trim();\n  const boolIsolated =\n    inp.isolated === true ||\n    inp.client_isolated === true ||\n    inp.is_client_isolated === true ||\n    String(inp.isolated || '').trim().toLowerCase() === 'true';\n  const isExplicitInternal = !boolIsolated && !Boolean(clientName) && rawIso === 'INTERNAL';\n  const isIsolated = !isExplicitInternal;\n  const isolation = isIsolated ? 'CLIENT_ISOLATED' : 'INTERNAL';\n  const qdrantIndexing = !isIsolated && inp.qdrant_768d_indexing !== false && inp.allow_qdrant_768d !== false;\n  const entity = inp.entity || 'SpatialOps, LLC';\n  const stage = 'WF_01_Lock_Gate_Planner';\n\n  let rawMatterId =\n    inp.matter_id !== undefined && inp.matter_id !== null && String(inp.matter_id).trim() !== ''\n      ? String(inp.matter_id).trim()\n      : (inp.matterId !== undefined && inp.matterId !== null && String(inp.matterId).trim() !== ''\n        ? String(inp.matterId).trim()\n        : '');\n\n  if (!rawMatterId && (inp.args || inp.rawText)) {\n    const match = String(inp.args || inp.rawText).match(/\\bMAT-\\d{8}-\\d{3}\\b/i);\n    if (match) rawMatterId = match[0].trim();\n  }\n\n  const normalizedMatterId = rawMatterId ? rawMatterId.toUpperCase() : null;\n  const invalidMatterId = Boolean(normalizedMatterId) && !CANONICAL_MATTER_ID_RE.test(normalizedMatterId);\n\n  return {\n    json: {\n      ...inp,\n      ok: !invalidMatterId,\n      invalid_matter_id: invalidMatterId,\n      ...(invalidMatterId ? { error: 'invalid_matter_id' } : {}),\n      stage,\n      entity,\n      isolation,\n      isolated: isIsolated,\n      qdrant_768d_indexing: qdrantIndexing,\n      allow_qdrant_768d: qdrantIndexing,\n      qdrant_allowed: qdrantIndexing,\n      qdrant_collection: qdrantIndexing ? 'drive_knowledge_768d' : 'BLOCKED',\n      matter_id: normalizedMatterId,\n      note: \"01-build-and-solution-planner: Discovery sufficiency & lock-gate check. Halt Stage 02 until lock gate passes.\"\n    }\n  };\n});"
+      }
+    },
+    {
+      "id": "webhook-wf_01_lock_gate",
+      "name": "Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        224,
+        448
+      ],
+      "parameters": {
+        "path": "wf-01-lock-gate",
+        "responseMode": "lastNode",
+        "httpMethod": "POST",
+        "authentication": "headerAuth",
+        "responseData": "firstEntryJson"
+      }
+    },
+    {
+      "id": "exec-isolation-guard-wf01",
+      "name": "Invoke Isolation Guard",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        340,
+        360
+      ],
+      "parameters": {
+        "workflowId": {
+          "value": "HHsaJGvWPIAg0JIU",
+          "mode": "id",
+          "cachedResultName": "WF_Common_Isolation_Guard",
+          "__rl": true
+        },
+        "options": {},
+        "source": "database"
+      }
+    }
+  ],
+  "connections": {
+    "Webhook Trigger": {
+      "main": [
+        [
+          {
+            "type": "main",
+            "index": 0,
+            "node": "Invoke Isolation Guard"
+          }
+        ]
+      ]
+    },
+    "Invoke Isolation Guard": {
+      "main": [
+        [
+          {
+            "type": "main",
+            "index": 0,
+            "node": "Guardrail & Boundary Check"
+          }
+        ]
+      ]
+    },
+    "When Executed by Another Workflow": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Invoke Isolation Guard",
+            "type": "main"
+          }
+        ]
+      ]
+    }
+  }
+}
