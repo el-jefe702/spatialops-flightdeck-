@@ -556,7 +556,7 @@ def test_precompiled_tailwind_css_replaces_runtime_compiler() -> None:
         assert selector in css_text, f"Missing expected utility {selector!r} in tailwind.min.css"
 
     all_html = [dash / "index.html", *sorted(dash.glob("*/code.html"))]
-    assert len(all_html) == 9
+    assert len(all_html) == 8
     for page in all_html:
         html = page.read_text(encoding="utf-8")
         assert "/assets/vendor/tailwind.min.css" in html, f"{page.name} missing tailwind.min.css link"

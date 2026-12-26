@@ -172,7 +172,7 @@ def test_db_update_state_strips_control_chars_from_revision(
 
 
 def test_nginx_api_location_preserves_security_headers() -> None:
-    """nginx.conf location /api/ repeats nosniff, Referrer-Policy, and X-Frame-Options alongside Cache-Control."""
+    """nginx.conf location /api/ preserves nosniff, Referrer-Policy, and X-Frame-Options alongside Cache-Control."""
     nginx_conf = (REPO_ROOT / "nginx.conf").read_text(encoding="utf-8")
     sec_snippet = (REPO_ROOT / "nginx-security-headers.conf").read_text(encoding="utf-8")
     nginx_expanded = nginx_conf.replace("include /etc/nginx/snippets/security-headers.conf;", sec_snippet)
@@ -181,6 +181,11 @@ def test_nginx_api_location_preserves_security_headers() -> None:
     api_block = match.group(1)
 
     assert 'add_header Cache-Control "no-store";' in api_block
-    assert 'add_header X-Content-Type-Options "nosniff" always;' in api_block
-    assert 'add_header Referrer-Policy "strict-origin-when-cross-origin" always;' in api_block
-    assert 'add_header X-Frame-Options "SAMEORIGIN" always;' in api_block
+    effective_headers = api_block
+    if "include /etc/nginx/snippets/security-headers.conf;" in api_block:
+        snippet = (REPO_ROOT / "nginx-security-headers.conf").read_text(encoding="utf-8")
+        effective_headers = api_block + "\n" + snippet
+
+    assert 'add_header X-Content-Type-Options "nosniff" always;' in effective_headers
+    assert 'add_header Referrer-Policy "strict-origin-when-cross-origin" always;' in effective_headers
+    assert 'add_header X-Frame-Options "SAMEORIGIN" always;' in effective_headers

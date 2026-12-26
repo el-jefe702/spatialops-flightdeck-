@@ -408,6 +408,26 @@ def run_smoke_suite(
         f"5c. POST {path5} rejects invalid matter_id with HTTP 400",
         f"status={code}",
     )
+
+    code, raw, parsed = send_probe(
+        base_url,
+        path5,
+        body_bytes=_json_bytes(
+            {
+                "matter_id": "MAT-20261225-005",
+                "isolation": "CLIENT-ISOLATED",
+                "dry_run": True,
+            }
+        ),
+        auth_token=auth_token,
+        auth_header=auth_header,
+        timeout=timeout,
+    )
+    ep5_ok &= record(
+        code in (200, 502),
+        f"5d. POST {path5} accepts valid MAT-YYYYMMDD-NNN payload (HTTP 200 or 502 if host runner offline, never 400)",
+        f"status={code}",
+    )
     if ep5_ok:
         passed_endpoints += 1
 

@@ -113,8 +113,23 @@ def _expanded_nginx_conf() -> str:
     )
 
 
+def _primary_server_block(nginx_text: str) -> str:
+    start = nginx_text.find("server {")
+    assert start != -1, "Could not locate primary server {} block in nginx.conf"
+    depth = 0
+    for pos in range(start, len(nginx_text)):
+        ch = nginx_text[pos]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return nginx_text[start : pos + 1]
+    raise AssertionError("Unclosed primary server {} block in nginx.conf")
+
+
 def test_nginx_csp_headers_enforced_on_html_locations() -> None:
-    nginx = _expanded_nginx_conf()
+    nginx = _primary_server_block(_expanded_nginx_conf())
     server_only = re.sub(r"location\s+[^{]+\{[^}]*\}", "", nginx, flags=re.DOTALL)
     location_map = {
         " ".join(loc.split()): body

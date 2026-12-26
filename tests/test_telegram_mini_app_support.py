@@ -29,15 +29,34 @@ EXPECTED_TMA_FRAME_ANCESTORS = (
 )
 
 
+def _extract_primary_server_block(nginx_text: str) -> str:
+    """Return the primary default (server_name _) server {} block from nginx.conf."""
+    marker = "server {"
+    start = nginx_text.find(marker)
+    assert start != -1, "Could not locate primary server {} block in nginx.conf"
+    depth = 0
+    for idx in range(start, len(nginx_text)):
+        ch = nginx_text[idx]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return nginx_text[start : idx + 1]
+    raise AssertionError("Unclosed primary server {} block in nginx.conf")
+
+
 def _extract_server_top_level(nginx_text: str) -> str:
-    """Return directives in the server {} block before the first location block."""
-    match = re.search(r"server\s*\{(.*?)location\s+", nginx_text, flags=re.DOTALL)
+    """Return directives in the primary server {} block before the first location block."""
+    primary = _extract_primary_server_block(nginx_text)
+    match = re.search(r"server\s*\{(.*?)location\s+", primary, flags=re.DOTALL)
     assert match is not None, "Could not locate server {} block in nginx.conf"
     return match.group(1)
 
 
 def _extract_location_map(nginx_text: str) -> dict[str, str]:
-    entries = re.findall(r"location\s+([^{]+?)\s*\{([^}]*)\}", nginx_text, flags=re.DOTALL)
+    primary = _extract_primary_server_block(nginx_text)
+    entries = re.findall(r"location\s+([^{]+?)\s*\{([^}]*)\}", primary, flags=re.DOTALL)
     return {" ".join(loc.split()): body for loc, body in entries}
 
 
@@ -96,9 +115,9 @@ def test_vendored_telegram_sdk_has_valid_metadata_and_sha256() -> None:
     assert meta["sha256"] == actual_sha256, "telegram-web-app.js SHA-256 mismatch with metadata"
 
 
-def test_all_nine_html_pages_include_viewport_cover_and_tma_scripts() -> None:
-    assert len(ALL_HTML_FILES) == 9
-    assert len(STAGE_AND_COCKPIT_HTML) == 8
+def test_all_eight_html_pages_include_viewport_cover_and_tma_scripts() -> None:
+    assert len(ALL_HTML_FILES) == 8
+    assert len(STAGE_AND_COCKPIT_HTML) == 7
 
     for page in ALL_HTML_FILES:
         rel = page.relative_to(REPO_ROOT)
@@ -222,18 +241,18 @@ activeTg.viewportStableHeight = 790;
 events.viewportChanged();
 assert.strictEqual(props['--tg-viewport-stable-height'], '790px');
 
-// Simulate BackButton tap -> returns to Flight Deck Rail preserving matter param
+// Simulate BackButton tap -> returns to Operations Hub preserving matter param
 backCb();
-assert.strictEqual(navigatedTo, '/spatialops_flight_deck/code.html?matter=MAT-20261226-001');
+assert.strictEqual(navigatedTo, '/?matter=MAT-20261226-001');
 
-// 3. Rail route BackButton returns to Launchpad '/'
+// 3. Stage route without matter query returns to Operations Hub '/'
 navigatedTo = null;
-tma.wireBackButton(activeTg, { pathname: '/spatialops_flight_deck/code.html', search: '', assign: (u) => { navigatedTo = u; } });
+tma.wireBackButton(activeTg, { pathname: '/stage_00_intake_router_canonical_json/code.html', search: '', assign: (u) => { navigatedTo = u; } });
 assert.strictEqual(backVisible, true);
 backCb();
 assert.strictEqual(navigatedTo, '/');
 
-// 4. Launchpad route '/' hides BackButton
+// 4. Operations Hub route '/' hides BackButton
 tma.wireBackButton(activeTg, { pathname: '/', search: '', assign: () => {} });
 assert.strictEqual(backVisible, false);
 

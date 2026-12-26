@@ -3,9 +3,14 @@
   'use strict';
 
   var FLIGHTDECK_BG_COLOR = '#0B0A10';
-  var RAIL_ROUTE = '/spatialops_flight_deck/code.html';
-  var LAUNCHPAD_ROUTE = '/';
+  var HUB_ROUTE = '/';
   var backHandlerBound = null;
+
+  function logTmaWarn(context, err) {
+    if (typeof console !== 'undefined' && typeof console.warn === 'function') {
+      console.warn('[flightdeck-tma] ' + context + ':', err);
+    }
+  }
 
   function isActiveTelegramContext(tg) {
     if (!tg || typeof tg !== 'object') return false;
@@ -32,13 +37,6 @@
     if (path === '/' || path === '/index.html') {
       return null;
     }
-    if (
-      path === RAIL_ROUTE ||
-      path === '/spatialops_flight_deck/' ||
-      path === '/spatialops_flight_deck'
-    ) {
-      return LAUNCHPAD_ROUTE;
-    }
     var query = '';
     if (typeof search === 'string' && search.length > 1) {
       try {
@@ -47,11 +45,12 @@
         if (matter) {
           query = '?matter=' + encodeURIComponent(matter);
         }
-      } catch (_err) {
+      } catch (err) {
+        logTmaWarn('parse search params failed', err);
         query = '';
       }
     }
-    return RAIL_ROUTE + query;
+    return HUB_ROUTE + query;
   }
 
   function syncViewportHeight(tg, doc) {
@@ -96,7 +95,8 @@
         tg.BackButton.show();
       }
       return true;
-    } catch (_err) {
+    } catch (err) {
+      logTmaWarn('BackButton wiring failed', err);
       return false;
     }
   }
@@ -122,31 +122,41 @@
       if (typeof tg.ready === 'function') {
         tg.ready();
       }
-    } catch (_err) {}
+    } catch (err) {
+      logTmaWarn('ready() failed', err);
+    }
 
     try {
       if (typeof tg.expand === 'function') {
         tg.expand();
       }
-    } catch (_err) {}
+    } catch (err) {
+      logTmaWarn('expand() failed', err);
+    }
 
     try {
       if (typeof tg.setHeaderColor === 'function') {
         tg.setHeaderColor(FLIGHTDECK_BG_COLOR);
       }
-    } catch (_err) {}
+    } catch (err) {
+      logTmaWarn('setHeaderColor() failed', err);
+    }
 
     try {
       if (typeof tg.setBackgroundColor === 'function') {
         tg.setBackgroundColor(FLIGHTDECK_BG_COLOR);
       }
-    } catch (_err) {}
+    } catch (err) {
+      logTmaWarn('setBackgroundColor() failed', err);
+    }
 
     try {
       if (typeof tg.setBottomBarColor === 'function') {
         tg.setBottomBarColor(FLIGHTDECK_BG_COLOR);
       }
-    } catch (_err) {}
+    } catch (err) {
+      logTmaWarn('setBottomBarColor() failed', err);
+    }
 
     var appliedHeight = syncViewportHeight(tg, doc);
 
@@ -156,7 +166,9 @@
           syncViewportHeight(tg, doc);
         });
       }
-    } catch (_err) {}
+    } catch (err) {
+      logTmaWarn('onEvent(viewportChanged) failed', err);
+    }
 
     var backButtonShown = wireBackButton(tg, loc);
 
