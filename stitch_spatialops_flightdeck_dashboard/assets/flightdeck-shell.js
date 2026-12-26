@@ -1,6 +1,11 @@
 /* Auto-split from flightdeck-nav.js — SpatialOps, LLC Flightdeck */
 'use strict';
 
+function isMainFlightDeckPath() {
+  const p = (window.location && window.location.pathname) || '';
+  return p === '/' || p === '/index.html';
+}
+
 function mountPipelineStepper() {
   const header = document.querySelector('header');
   if (!header || document.getElementById('fd-pipeline-stepper')) return;
@@ -17,11 +22,11 @@ function mountPipelineStepper() {
   const homeLink = document.createElement('a');
   homeLink.href = STAGE_ROUTES.landing;
   homeLink.className = 'inline-flex items-center gap-1 px-sm py-1 rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface-variant hover:border-primary hover:text-primary transition-colors shrink-0';
-  homeLink.title = 'Return to Animated Flightdeck Launchpad (Alt+H)';
+  homeLink.title = 'Return to FlightDeck Launchpad (Alt+H)';
   homeLink.innerHTML = '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">home</span><span>Launchpad</span>';
   left.appendChild(homeLink);
 
-  // Rail link
+  // Rail anchor link (/#pipeline-rail)
   const currentView = detectCurrentViewKey();
   const railLink = document.createElement('a');
   railLink.href = STAGE_ROUTES.rail;
@@ -121,7 +126,7 @@ function stepTitle(key, verdict) {
 }
 
 function refreshRailGateBadges(state) {
-  if (!window.location.pathname.includes('spatialops_flight_deck') || !state) return;
+  if (!isMainFlightDeckPath() || !state) return;
   const gates = state.gates || {};
   document.querySelectorAll('.stage-card[data-stage]').forEach(function (card) {
     const stg = card.dataset.stage;
@@ -174,7 +179,7 @@ function wireHeaderShell() {
     if (brandContainer && !brandContainer.dataset.wiredBrand) {
       brandContainer.dataset.wiredBrand = 'true';
       brandContainer.classList.add('cursor-pointer', 'fd-brand-lockup');
-      brandContainer.title = 'Click for Pipeline Rail · Double-click for Flightdeck Launchpad (/)';
+      brandContainer.title = 'Return to FlightDeck Command (/)';
       const emblem = document.createElement('img');
       emblem.src = '/assets/brand/spatialops-compass-icon.png';
       emblem.alt = 'SpatialOps, LLC';
@@ -187,10 +192,10 @@ function wireHeaderShell() {
         brandIcon.replaceWith(emblem);
       }
       brandContainer.addEventListener('click', function () {
-        if (!window.location.pathname.includes('spatialops_flight_deck')) {
-          navigateTo(STAGE_ROUTES.rail);
-        } else {
+        if (!isMainFlightDeckPath()) {
           navigateTo(STAGE_ROUTES.landing);
+        } else {
+          window.scrollTo({ top: 0, behavior: 'smooth' });
         }
       });
     }
@@ -219,7 +224,7 @@ function wireHeaderShell() {
 
   const classBtn = findClassificationButton();
   if (classBtn) {
-    const hadInlineHandler = ['spatialops_flight_deck', 'stage_02_build_doc_executor_02b', 'stage_04_drive_catalog_architect']
+    const hadInlineHandler = isMainFlightDeckPath() || ['stage_02_build_doc_executor_02b', 'stage_04_drive_catalog_architect']
       .some(function (slug) { return window.location.pathname.includes(slug); });
 
     applyClassificationVisuals(classBtn, state.isolated);
@@ -637,7 +642,7 @@ function renderTriageStatusFromRemote(remote) {
 }
 
 function wireMainFlightDeck() {
-  if (!window.location.pathname.includes('spatialops_flight_deck')) return;
+  if (!isMainFlightDeckPath()) return;
 
   let activeStage = loadState().selectedStage || '03-m1';
 
