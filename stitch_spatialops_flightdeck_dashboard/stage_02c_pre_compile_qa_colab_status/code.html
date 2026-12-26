@@ -114,10 +114,10 @@
 
         <div class="flex items-center gap-md">
           <span class="font-mono text-mono-sm px-md py-xs rounded bg-surface-container border border-outline-variant text-tertiary tabular-nums" data-design-text-token="mono-sm">TYPST 0.15.1</span>
-          <button id="qa-verdict-toggle" type="button" data-status="PASS" class="inline-flex items-center gap-xs px-md py-xs rounded bg-primary-container text-on-primary-container border border-primary font-mono text-mono-sm cursor-pointer transition-colors duration-state-change ease-state-change">
-            <span class="material-symbols-outlined text-body-md text-success" aria-hidden="true">verified</span>
-            <span id="qa-verdict-text" data-design-text-token="mono-sm">COLAB QA: PASS</span>
-          </button>
+          <span id="qa-verdict-badge" role="status" data-status="PENDING" class="inline-flex items-center gap-xs px-md py-xs rounded bg-surface-container text-on-surface-variant border border-outline-variant font-mono text-mono-sm">
+            <span id="qa-verdict-icon" class="material-symbols-outlined text-body-md text-tertiary" aria-hidden="true">fact_check</span>
+            <span id="qa-verdict-text" data-design-text-token="mono-sm">COLAB QA: PENDING</span>
+          </span>
         </div>
       </div>
 
@@ -221,11 +221,7 @@
               <span id="qa-exit-code-badge" class="font-mono text-mono-sm px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary" data-design-text-token="mono-sm">EXIT CODE: 0 (PASS)</span>
             </header>
 
-            <pre id="qa-stdout-log" class="p-lg rounded bg-surface border border-outline-variant font-mono text-mono-sm text-tertiary overflow-x-auto leading-relaxed">$ python3 /content/drive/MyDrive/precompile_qa_stitch.py --project-dir &#34;/content/drive/MyDrive&#34; --min-width 1800
-[22:44:11] scanning /content/drive/MyDrive for placeholders, TODOs, and raw Drive path leaks...
-[22:44:12] image-audit: all referenced assets valid (&gt;= 1800px width)
-[22:44:12] typst compile --version 0.15.1 MAT-20261216-001_Deliverable_v1.1.typ
-[22:44:13] EXIT CODE: 0 (PASS) · clean &amp; ready for compiling</pre>
+            <pre id="qa-stdout-log" class="p-lg rounded bg-surface border border-outline-variant font-mono text-mono-sm text-tertiary overflow-x-auto whitespace-pre-wrap leading-relaxed">Ready. Click &quot;Compile Deliverable PDF Now (Typst 0.15.1)&quot; to run pre-compile QA and Typst compilation for the active matter.</pre>
           </div>
 
           <footer class="pt-lg border-t border-outline-variant flex flex-wrap items-center justify-between gap-md">
@@ -241,44 +237,6 @@
       </div>
     </main>
   </div>
-
-  <script>
-    document.getElementById('qa-verdict-toggle').addEventListener('click', function () {
-      const isPass = this.dataset.status === 'PASS';
-      const next = isPass ? 'HOLD' : 'PASS';
-      this.dataset.status = next;
-      const text = document.getElementById('qa-verdict-text');
-      const icon = this.querySelector('.material-symbols-outlined');
-      const exitBadge = document.getElementById('qa-exit-code-badge');
-      const stdoutLog = document.getElementById('qa-stdout-log');
-      if (next === 'PASS') {
-        this.className = 'inline-flex items-center gap-xs px-md py-xs rounded bg-primary-container text-on-primary-container border border-primary font-mono text-mono-sm cursor-pointer transition-colors duration-state-change ease-state-change';
-        icon.textContent = 'verified';
-        icon.className = 'material-symbols-outlined text-body-md text-success';
-        text.textContent = 'COLAB QA: PASS';
-        exitBadge.textContent = 'EXIT CODE: 0 (PASS)';
-        exitBadge.className = 'font-mono text-mono-sm px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary';
-        stdoutLog.textContent = `$ python3 /content/drive/MyDrive/precompile_qa_stitch.py --project-dir "/content/drive/MyDrive" --min-width 1800
-[22:44:11] scanning /content/drive/MyDrive for placeholders, TODOs, and raw Drive path leaks...
-[22:44:12] image-audit: all referenced assets valid (>= 1800px width)
-[22:44:12] typst compile --version 0.15.1 MAT-20261216-001_Deliverable_v1.1.typ
-[22:44:13] EXIT CODE: 0 (PASS) · clean & ready for compiling`;
-      } else {
-        this.className = 'inline-flex items-center gap-xs px-md py-xs rounded bg-secondary-container text-on-secondary-container border-2 border-secondary font-mono text-mono-sm cursor-pointer transition-colors duration-state-change ease-state-change';
-        icon.textContent = 'pause_circle';
-        icon.className = 'material-symbols-outlined text-body-md text-on-secondary-container';
-        text.textContent = 'COLAB QA: HOLD';
-        exitBadge.textContent = 'EXIT CODE: 1 (HOLD)';
-        exitBadge.className = 'font-mono text-mono-sm px-sm py-xs rounded bg-secondary-container text-on-secondary-container border border-secondary';
-        stdoutLog.textContent = `$ python3 /content/drive/MyDrive/precompile_qa_stitch.py --project-dir "/content/drive/MyDrive" --min-width 1800
-[22:44:11] scanning /content/drive/MyDrive for placeholders, TODOs, and raw Drive path leaks...
-[22:44:12] ERROR: detected unresolved TODO or raw Google Drive path leak
-[22:44:12] PIPELINE HALTED: broken draft prevented from compiling
-[22:44:12] EXIT CODE: 1 (HOLD)`;
-      }
-    });
-  </script>
-
 
   <script src="/assets/flightdeck-core.js?v=2"></script>
   <script src="/assets/flightdeck-shell.js?v=2"></script>
