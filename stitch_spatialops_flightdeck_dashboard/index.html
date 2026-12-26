@@ -1001,16 +1001,16 @@
             <!-- Tabbed Body -->
             <div data-component-id="tabs-horizontal" data-component-type="tabs" data-component-variant="horizontal" class="p-lg flex flex-col gap-lg">
               <div role="tablist" aria-label="Inspector sections" class="flex items-center border-b border-outline-variant gap-xs overflow-x-auto no-scrollbar">
-                <button type="button" role="tab" data-tab="checklist" aria-selected="true" class="drawer-tab px-xs py-sm border-b-2 border-primary text-primary font-label text-label-sm whitespace-nowrap shrink-0 transition-colors duration-state-change ease-state-change">
+                <button type="button" role="tab" data-tab="checklist" aria-selected="true" aria-controls="panel-checklist" tabindex="0" class="drawer-tab px-xs py-sm border-b-2 border-primary text-primary font-label text-label-sm whitespace-nowrap shrink-0 transition-colors duration-state-change ease-state-change">
                   <span data-design-text-token="label-sm">Checklist</span>
                 </button>
-                <button type="button" role="tab" data-tab="json" aria-selected="false" class="drawer-tab px-xs py-sm border-b-2 border-transparent text-on-surface-variant hover:text-on-surface font-label text-label-sm whitespace-nowrap shrink-0 transition-colors duration-state-change ease-state-change">
+                <button type="button" role="tab" data-tab="json" aria-selected="false" aria-controls="panel-json" tabindex="-1" class="drawer-tab px-xs py-sm border-b-2 border-transparent text-on-surface-variant hover:text-on-surface font-label text-label-sm whitespace-nowrap shrink-0 transition-colors duration-state-change ease-state-change">
                   <span data-design-text-token="label-sm">Locked Facts / JSON</span>
                 </button>
-                <button type="button" role="tab" data-tab="artifacts" aria-selected="false" class="drawer-tab px-xs py-sm border-b-2 border-transparent text-on-surface-variant hover:text-on-surface font-label text-label-sm whitespace-nowrap shrink-0 transition-colors duration-state-change ease-state-change">
+                <button type="button" role="tab" data-tab="artifacts" aria-selected="false" aria-controls="panel-artifacts" tabindex="-1" class="drawer-tab px-xs py-sm border-b-2 border-transparent text-on-surface-variant hover:text-on-surface font-label text-label-sm whitespace-nowrap shrink-0 transition-colors duration-state-change ease-state-change">
                   <span data-design-text-token="label-sm">Artifacts &amp; Parity</span>
                 </button>
-                <button type="button" role="tab" data-tab="logs" aria-selected="false" class="drawer-tab px-xs py-sm border-b-2 border-transparent text-on-surface-variant hover:text-on-surface font-label text-label-sm whitespace-nowrap shrink-0 transition-colors duration-state-change ease-state-change">
+                <button type="button" role="tab" data-tab="logs" aria-selected="false" aria-controls="panel-logs" tabindex="-1" class="drawer-tab px-xs py-sm border-b-2 border-transparent text-on-surface-variant hover:text-on-surface font-label text-label-sm whitespace-nowrap shrink-0 transition-colors duration-state-change ease-state-change">
                   <span data-design-text-token="label-sm">Gate Logs</span>
                 </button>
               </div>
