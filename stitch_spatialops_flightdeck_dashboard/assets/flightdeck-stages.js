@@ -435,7 +435,7 @@ function openCopyFallbackModal(text, label) {
     initialFocus: ta,
     onOpen: function () {
       if (typeof ta.select === 'function') {
-        try { ta.select(); } catch (_) { console.warn("[flightdeck]", _); }
+        try { ta.select(); } catch (err) { console.warn('[flightdeck]', err); }
       }
     }
   });

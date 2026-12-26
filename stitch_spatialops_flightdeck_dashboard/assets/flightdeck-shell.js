@@ -103,8 +103,13 @@ function refreshStepperVisuals(state) {
 
     pill.className = 'fd-step-pill inline-flex items-center gap-1.5 px-sm py-1 rounded border font-mono text-mono-sm transition-colors shrink-0 ' +
       (isCurrent
-        ? 'bg-primary-container border-primary text-on-primary-container font-semibold'
+        ? 'is-active bg-primary-container border-primary text-on-primary-container font-semibold'
         : 'bg-surface border-outline-variant text-on-surface-variant hover:border-primary hover:text-on-surface');
+    if (isCurrent) {
+      pill.setAttribute('aria-current', 'page');
+    } else {
+      pill.removeAttribute('aria-current');
+    }
     if (verdict) {
       pill.title = stepTitle(key, verdict);
     }
@@ -133,6 +138,24 @@ function refreshRailGateBadges(state) {
       trigger.setAttribute('aria-pressed', String(isActive));
     }
   });
+
+  const progressFill = document.getElementById('fd-rail-progress-fill');
+  const progressBar = document.getElementById('fd-rail-progress-bar');
+  const progressPct = document.getElementById('fd-rail-progress-pct');
+  if (progressFill && Array.isArray(PIPELINE_STEPS) && PIPELINE_STEPS.length) {
+    const clearedCount = PIPELINE_STEPS.filter(function (step) {
+      const v = (gates[step.key] || '').toUpperCase();
+      return v && !v.includes('HOLD') && !v.includes('HELD') && !v.includes('QUARANTINE') && v !== 'UNAPPROVED';
+    }).length;
+    const activeIdx = PIPELINE_STEPS.findIndex(function (step) { return step.key === state.selectedStage; });
+    const computedPct = clearedCount > 0
+      ? Math.round((clearedCount / PIPELINE_STEPS.length) * 100)
+      : Math.max(12, Math.round(((activeIdx >= 0 ? activeIdx + 1 : 1) / PIPELINE_STEPS.length) * 100));
+    const pct = Math.min(100, Math.max(0, computedPct));
+    progressFill.style.width = pct + '%';
+    if (progressBar) progressBar.setAttribute('aria-valuenow', String(pct));
+    if (progressPct) progressPct.textContent = pct + '%';
+  }
 }
 
 function wireHeaderShell() {
@@ -350,7 +373,7 @@ function wireResponsiveHeader() {
   popover.setAttribute('role', 'region');
   popover.setAttribute('aria-label', 'Header actions and status');
   popover.hidden = true;
-  popover.className = 'md:hidden rounded-md bg-surface-container border-2 border-primary shadow-xl p-md flex flex-col gap-md';
+  popover.className = 'fd-popover-panel md:hidden rounded-md bg-surface-container border border-primary p-md flex flex-col gap-md';
 
   const matterSection = document.createElement('div');
   matterSection.className = 'flex flex-col gap-xs';
@@ -642,10 +665,16 @@ function wireMainFlightDeck() {
     }
   }
 
-  document.querySelectorAll('.stage-card[data-stage]').forEach(function (card) {
+  document.querySelectorAll('.stage-card[data-stage]').forEach(function (card, idx) {
     const stageKey = card.dataset.stage;
     const route = STAGE_ROUTES[stageKey];
     if (!route) return;
+
+    if (!card.dataset.fdRevealWired) {
+      card.dataset.fdRevealWired = 'true';
+      card.style.setProperty('--fd-stagger-index', String(idx));
+      card.classList.add('fd-rail-card-reveal');
+    }
 
     const trigger = card.querySelector('.stage-select-trigger');
     if (trigger) {
@@ -667,7 +696,7 @@ function wireMainFlightDeck() {
       link.href = route;
       link.className = 'stage-open-link inline-flex items-center gap-0.5 px-xs py-0.5 rounded bg-surface border border-outline-variant font-mono text-mono-sm text-primary hover:border-primary';
       link.title = 'Open ' + titleText + ' workspace';
-      link.innerHTML = '<span id="' + openSpanId + '">OPEN</span><span class="material-symbols-outlined text-body-sm" aria-hidden="true">arrow_outward</span>';
+      link.innerHTML = '<span id="' + openSpanId + '">OPEN</span><span class="material-symbols-outlined text-body-sm fd-arrow-icon" aria-hidden="true">arrow_outward</span>';
       if (titleId) {
         link.setAttribute('aria-labelledby', openSpanId + ' ' + titleId);
       } else {
