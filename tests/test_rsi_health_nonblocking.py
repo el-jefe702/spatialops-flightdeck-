@@ -170,3 +170,210 @@ def test_evaluate_fitness_single_pass_digest_and_no_woff2_resource_warnings(
     assert ev["manifest_digest"] == expected_digest
     unclosed = [w for w in caught if issubclass(w.category, ResourceWarning)]
     assert not unclosed, f"Unexpected ResourceWarning(s): {unclosed}"
+
+
+def test_rsi_daemon_recovers_from_transient_exceptions_and_propagates_keyboard_interrupt(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    calls = 0
+    sleeps: list[int] = []
+
+    def fake_run_single_generation(**kwargs: Any) -> dict[str, Any]:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("transient sqlite lock")
+        if calls == 2:
+            return {
+                "audit_cycle": 2,
+                "generation": 0,
+                "mode": "audit_only",
+                "score_before": 95.0,
+                "score_after": 95.0,
+                "delta": 0.0,
+                "applied_mutations": [],
+                "pending_proposals": [],
+                "remaining_findings": 0,
+            }
+        raise KeyboardInterrupt()
+
+    def fake_sleep(seconds: int) -> None:
+        sleeps.append(seconds)
+
+    monkeypatch.setattr(rsi, "run_single_generation", fake_run_single_generation)
+    monkeypatch.setattr(rsi.time, "sleep", fake_sleep)
+    monkeypatch.setattr(sys, "argv", ["recursive_self_improve.py", "--daemon", "20", "--audit-only"])
+
+    with pytest.raises(KeyboardInterrupt):
+        rsi.main()
+
+    captured = capsys.readouterr()
+    assert calls == 3
+    assert sleeps == [20, 20]
+    assert "ERROR in audit iteration" in captured.err
+    assert "transient sqlite lock" in captured.err
+    assert "Audit 2 Gen 0" in captured.out
+
+
+def test_rsi_main_returns_nonzero_on_rollback_or_invariant_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    base_entry = {
+        "audit_cycle": 1,
+        "generation": 0,
+        "mode": "approved_mutate",
+        "score_before": 90.0,
+        "score_after": 90.0,
+        "delta": 0.0,
+        "applied_mutations": [],
+        "pending_proposals": [],
+        "rolled_back": False,
+        "invariants_ok": True,
+        "manifest_digest": "abcd1234",
+    }
+
+    # 1. Clean run -> 0
+    monkeypatch.setattr(rsi, "run_single_generation", lambda **kwargs: dict(base_entry))
+    monkeypatch.setattr(sys, "argv", ["recursive_self_improve.py", "--once"])
+    assert rsi.main() == 0
+
+    # 2. Rolled back -> 1
+    monkeypatch.setattr(
+        rsi,
+        "run_single_generation",
+        lambda **kwargs: {**base_entry, "rolled_back": True},
+    )
+    monkeypatch.setattr(sys, "argv", ["recursive_self_improve.py", "--once", "--approve-mutations"])
+    assert rsi.main() == 1
+
+    # 3. Invariant verification failed -> 1
+    monkeypatch.setattr(
+        rsi,
+        "run_single_generation",
+        lambda **kwargs: {**base_entry, "invariants_ok": False},
+    )
+    monkeypatch.setattr(sys, "argv", ["recursive_self_improve.py", "--once", "--approve-mutations"])
+    assert rsi.main() == 1
+
+
+def test_evaluate_fitness_is_strictly_read_only_on_sqlite_failure(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    data_dir = tmp_path / "readonly_data"
+    state_path = data_dir / "pipeline_state.json"
+    monkeypatch.setattr(rsi, "DATA_DIR", str(data_dir))
+    monkeypatch.setattr(rsi, "DB_PATH", str(data_dir / "missing.db"))
+    monkeypatch.setattr(rsi, "STATE_PATH", str(state_path))
+    monkeypatch.setattr(rsi, "_read_sqlite_pipeline_state", lambda: None)
+
+    ev = rsi.evaluate_fitness()
+    assert ev["score"] >= 0.0
+    assert not state_path.exists(), "evaluate_fitness() must not write pipeline_state.json on SQLite read failure"
+    assert not data_dir.exists(), "evaluate_fitness() must not create DATA_DIR on read-only fallback"
+
+
+def test_post_rsi_run_does_not_hold_state_lock_and_serializes_with_rsi_lock(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    import routes_stage01
+
+    db.reset_init_state()
+    data_dir = tmp_path / "data"
+    db_path = data_dir / "flightdeck.db"
+    monkeypatch.setattr(db, "DATA_DIR", str(data_dir))
+    monkeypatch.setattr(db, "DB_PATH", str(db_path))
+    db.init_db()
+
+    entered_rsi = threading.Event()
+    release_rsi = threading.Event()
+    active_count = 0
+    max_concurrent = 0
+    count_lock = threading.Lock()
+
+    def slow_gen(**kwargs: Any) -> dict[str, Any]:
+        nonlocal active_count, max_concurrent
+        with count_lock:
+            active_count += 1
+            max_concurrent = max(max_concurrent, active_count)
+        entered_rsi.set()
+        release_rsi.wait(timeout=3.0)
+        with count_lock:
+            active_count -= 1
+        return {"applied_mutations": [], "rolled_back": False, "invariants_ok": True}
+
+    monkeypatch.setattr(routes_stage01.rsi, "run_single_generation", slow_gen)
+    monkeypatch.setattr(routes_stage01.rsi, "get_rsi_status", lambda: {"generation": 1, "current_score": 98.0})
+
+    class _FakePostHandler:
+        def __init__(self) -> None:
+            self.status_code: int | None = None
+            self.payload: Any = None
+
+        def _send_json(self, status_code: int, payload: Any, send_body: bool = True) -> None:
+            self.status_code = status_code
+            self.payload = payload
+
+    h1 = _FakePostHandler()
+    h2 = _FakePostHandler()
+    t1 = threading.Thread(
+        target=routes_stage01.handle_post_stage01,
+        args=(h1, "/api/rsi/run", {"cycles": 1}),
+        daemon=True,
+    )
+    t2 = threading.Thread(
+        target=routes_stage01.handle_post_stage01,
+        args=(h2, "/api/rsi/run", {"cycles": 1}),
+        daemon=True,
+    )
+    t1.start()
+    assert entered_rsi.wait(timeout=2.0)
+
+    # While POST /api/rsi/run is mid-cycle, STATE_LOCK must be free!
+    acquired_state = routes_stage01.STATE_LOCK.acquire(timeout=0.5)
+    assert acquired_state, "POST /api/rsi/run held global STATE_LOCK during RSI cycle"
+    routes_stage01.STATE_LOCK.release()
+
+    # Concurrent POST /api/rsi/run must serialize on RSI_LOCK
+    t2.start()
+    release_rsi.set()
+    t1.join(timeout=3.0)
+    t2.join(timeout=3.0)
+
+    assert max_concurrent == 1, f"Expected RSI_LOCK serialization (max_concurrent=1), got {max_concurrent}"
+    assert h1.status_code == 200
+    assert h2.status_code == 200
+    assert "runs" in h1.payload and "rsi" in h1.payload and "state" in h1.payload
+
+
+def test_save_json_atomic_thread_safe_and_cleans_up_temp_on_error(tmp_path: Path) -> None:
+    target = tmp_path / "concurrent.json"
+    errors: list[BaseException] = []
+
+    def worker(idx: int) -> None:
+        try:
+            for j in range(15):
+                rsi.save_json_atomic(str(target), {"thread": idx, "iter": j})
+        except BaseException as exc:  # pragma: no cover
+            errors.append(exc)
+
+    threads = [threading.Thread(target=worker, args=(i,)) for i in range(6)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=10.0)
+
+    assert not errors, f"Concurrent save_json_atomic errors: {errors}"
+    loaded = json.loads(target.read_text(encoding="utf-8"))
+    assert "thread" in loaded and "iter" in loaded
+
+    # Non-serializable payload must raise TypeError and leave zero temp files behind
+    bad_target = tmp_path / "bad.json"
+    with pytest.raises(TypeError):
+        rsi.save_json_atomic(str(bad_target), {"unserializable": object()})
+    assert not bad_target.exists()
+    leftovers = [p.name for p in tmp_path.iterdir() if ".tmp." in p.name]
+    assert not leftovers, f"Partial temp files left behind: {leftovers}"
+

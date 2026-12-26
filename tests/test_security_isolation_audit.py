@@ -1165,3 +1165,154 @@ def test_infra_configs_hardened() -> None:
             assert (
                 "frame-ancestors 'self';" in block or "frame-ancestors 'none';" in block
             ), f"Tenant location {loc!r} must retain strict frame-ancestors"
+
+
+def test_dockerfile_typst_download_enforces_tls_and_sha256(tmp_path: Path) -> None:
+    import http.server
+    import shlex
+    import shutil
+    import ssl
+    import subprocess
+    import threading
+
+    dockerfile = (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")
+
+    # Verify pinned version and 64-hex SHA-256 digest
+    assert re.search(r"^ARG TYPST_VERSION=[0-9]+\.[0-9]+\.[0-9]+\b", dockerfile, re.MULTILINE)
+    assert re.search(r"^ARG TYPST_SHA256=[0-9a-f]{64}\b", dockerfile, re.MULTILINE)
+    assert "typst/typst/releases/latest" not in dockerfile
+
+    # Extract the Typst curl command and verify its flags and ordering before tar -xf
+    typst_curl_match = re.search(
+        r"curl\s+([^\n]+typst-x86_64-unknown-linux-musl\.tar\.xz[^\n]*)",
+        dockerfile,
+    )
+    assert typst_curl_match is not None, "Typst curl download command not found in Dockerfile"
+    raw_cmd = typst_curl_match.group(0).rstrip("\\").strip()
+    tokens = shlex.split(raw_cmd)
+    assert tokens[0] == "curl"
+
+    url_idx = next(i for i, tok in enumerate(tokens) if "typst-x86_64-unknown-linux-musl.tar.xz" in tok)
+    curl_flags = tokens[1:url_idx]
+
+    # Ensure no insecure TLS flags and strict HTTPS / TLS 1.2+ enforcement
+    for flag in curl_flags:
+        assert flag not in ("-k", "--insecure")
+        if flag.startswith("-") and not flag.startswith("--"):
+            assert "k" not in flag, f"Insecure -k flag found in {flag}"
+    assert "--proto" in curl_flags
+    assert curl_flags[curl_flags.index("--proto") + 1] == "=https"
+    assert "--tlsv1.2" in curl_flags
+
+    # Verify sha256sum -c runs after downloading /tmp/typst.tar.xz and before tar -xf
+    dl_pos = dockerfile.index("-o /tmp/typst.tar.xz")
+    sha_pos = dockerfile.index('echo "${TYPST_SHA256}  /tmp/typst.tar.xz" | sha256sum -c -')
+    tar_pos = dockerfile.index("tar -xf /tmp/typst.tar.xz")
+    assert dl_pos < sha_pos < tar_pos
+
+    # Live regression check against a local untrusted self-signed HTTPS server
+    curl_bin = shutil.which("curl")
+    openssl_bin = shutil.which("openssl")
+    assert curl_bin is not None, "curl must be installed to run TLS verification test"
+    assert openssl_bin is not None, "openssl must be installed to run TLS verification test"
+
+    cert_file = tmp_path / "selfsigned.crt"
+    key_file = tmp_path / "selfsigned.key"
+    subprocess.run(
+        [
+            openssl_bin,
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-keyout",
+            str(key_file),
+            "-out",
+            str(cert_file),
+            "-days",
+            "1",
+            "-nodes",
+            "-subj",
+            "/CN=127.0.0.1",
+        ],
+        check=True,
+        capture_output=True,
+    )
+
+    class _MarkerHandler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802
+            body = b"INERT_TLS_BYPASS_MARKER"
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), _MarkerHandler)
+    port = server.server_address[1]
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(certfile=str(cert_file), keyfile=str(key_file))
+    server.socket = ctx.wrap_socket(server.socket, server_side=True)
+
+    # Strip retry flags when running curl locally against expected error endpoints
+    # so --retry-all-errors does not sleep/timeout on intentional exit codes 60 / 1.
+    local_curl_flags: List[str] = []
+    idx = 0
+    while idx < len(curl_flags):
+        flag = curl_flags[idx]
+        if flag in ("--retry", "--retry-delay"):
+            idx += 2
+            continue
+        if flag == "--retry-all-errors" or flag.startswith(("--retry=", "--retry-delay=")):
+            idx += 1
+            continue
+        local_curl_flags.append(flag)
+        idx += 1
+
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        out_https = tmp_path / "typst_https.tar.xz"
+        res_https = subprocess.run(
+            [
+                curl_bin,
+                *local_curl_flags,
+                f"https://127.0.0.1:{port}/typst-x86_64-unknown-linux-musl.tar.xz",
+                "-o",
+                str(out_https),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        # curl exit code 60: peer certificate cannot be authenticated with given CA certificates
+        assert res_https.returncode == 60, (
+            f"Expected curl exit 60 for untrusted self-signed cert, got {res_https.returncode}: {res_https.stderr}"
+        )
+        assert not out_https.exists() or b"INERT_TLS_BYPASS_MARKER" not in out_https.read_bytes()
+
+        # Verify --proto =https rejects plaintext HTTP downgrade attempts (exit code 1)
+        out_http = tmp_path / "typst_http.tar.xz"
+        res_http = subprocess.run(
+            [
+                curl_bin,
+                *local_curl_flags,
+                f"http://127.0.0.1:{port}/typst-x86_64-unknown-linux-musl.tar.xz",
+                "-o",
+                str(out_http),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        assert res_http.returncode == 1, (
+            f"Expected curl exit 1 for blocked HTTP protocol, got {res_http.returncode}: {res_http.stderr}"
+        )
+        assert not out_http.exists()
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)

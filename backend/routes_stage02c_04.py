@@ -184,10 +184,12 @@ def _resolve_matter_brand(
             )
             return False, None, False
 
+    tenant_id = body.get("tenant_id") if isinstance(body, dict) else None
     try:
         brand = branding.load_brand(
             effective_base_key,
             white_label=locked_white_label,
+            tenant_id=tenant_id,
             tenant_slug=tenant_slug,
         )
     except LookupError as exc:
@@ -545,6 +547,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 strict_warnings=strict_warnings_opt,
                 creation_timestamp=build_ts_epoch,
                 assets=compile_assets,
+                tenant_id=body.get("tenant_id") if isinstance(body, dict) else None,
                 tenant_slug=brand.get("tenant_slug"),
             )
             copied_pdf = safe_join(mdir, os.path.basename(pdf_path))
@@ -760,6 +763,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 build_log_path=build_log_path,
                 strict_warnings=strict_warnings_opt,
                 creation_timestamp=build_ts_epoch,
+                tenant_id=body.get("tenant_id") if isinstance(body, dict) else None,
                 tenant_slug=brand.get("tenant_slug"),
             )
             copied_pdf = safe_join(mdir, os.path.basename(pdf_path))
