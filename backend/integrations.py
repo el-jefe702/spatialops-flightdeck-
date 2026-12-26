@@ -445,30 +445,44 @@ def _qdrant_put(url: str, api_key: str, collection: str, points: list) -> Dict[s
         raise
 
 
+def _shared_qdrant_block_reason(
+    manifest: Dict[str, Any] | None,
+    state: Dict[str, Any] | None = None,
+) -> str | None:
+    """Return block mode ('blocked_client_isolated' or 'blocked_unknown_entity') if blocked, else None."""
+    m = manifest if isinstance(manifest, dict) else {}
+    s = state if isinstance(state, dict) else {}
+    unknown_entity = False
+
+    for source in (m, s):
+        indexing = source.get("qdrant_768d_indexing")
+        if indexing is False or (isinstance(indexing, str) and indexing.strip().lower() == "false"):
+            return "blocked_client_isolated"
+        if source.get("isolated") is True:
+            return "blocked_client_isolated"
+        if str(source.get("classification") or "").strip().upper() == "CLIENT-ISOLATED":
+            return "blocked_client_isolated"
+        if str(source.get("qdrant_firewall") or "").strip().upper() in {"BLOCKED", "ISOLATED"}:
+            return "blocked_client_isolated"
+        raw_entity = source.get("entity")
+        if raw_entity is not None and str(raw_entity).strip():
+            try:
+                if branding.resolve_entity_key(str(raw_entity)) == "it_whitelabel":
+                    return "blocked_client_isolated"
+            except ValueError:
+                unknown_entity = True
+
+    if unknown_entity:
+        return "blocked_unknown_entity"
+    return None
+
+
 def _is_shared_qdrant_blocked(
     manifest: Dict[str, Any] | None,
     state: Dict[str, Any] | None = None,
 ) -> bool:
     """Fail-closed Qdrant isolation guard shared by push_two_tier, push_qdrant_768d, and Stage 04."""
-    m = manifest if isinstance(manifest, dict) else {}
-    s = state if isinstance(state, dict) else {}
-
-    for source in (m, s):
-        indexing = source.get("qdrant_768d_indexing")
-        if indexing is False or (isinstance(indexing, str) and indexing.strip().lower() == "false"):
-            return True
-        if source.get("isolated") is True:
-            return True
-        if str(source.get("classification") or "").strip().upper() == "CLIENT-ISOLATED":
-            return True
-        if str(source.get("qdrant_firewall") or "").strip().upper() in {"BLOCKED", "ISOLATED"}:
-            return True
-        raw_entity = source.get("entity")
-        if raw_entity is not None and str(raw_entity).strip():
-            if branding.resolve_entity_key(str(raw_entity)) == "it_whitelabel":
-                return True
-
-    return False
+    return _shared_qdrant_block_reason(manifest, state) is not None
 
 
 def push_two_tier(
@@ -489,7 +503,8 @@ def push_two_tier(
         If Gemini fails/unset, sanitized chunks stage in shared_gemini_pending.json for retry.
     """
     state_dict = state if isinstance(state, dict) else {}
-    if _is_shared_qdrant_blocked(manifest, state_dict):
+    block_mode = _shared_qdrant_block_reason(manifest, state_dict)
+    if block_mode == "blocked_client_isolated":
         return {
             "mode": "blocked_client_isolated",
             "status": "BLOCKED",
@@ -506,10 +521,39 @@ def push_two_tier(
         }
 
     slug = re.sub(r"[^a-z0-9]+", "_", str(manifest.get("matter_slug") or manifest.get("slug") or "matter").lower()).strip("_") or "matter"
-    raw_entity = str(manifest.get("entity") or state_dict.get("entity") or "spatialops").strip()
-    entity = branding.resolve_entity_key(raw_entity)
-    if entity not in {"spatialops", "slcreations", "defiant_fungi", "it_whitelabel"}:
-        entity = "spatialops"
+    raw_entity = str(manifest.get("entity") or state_dict.get("entity") or "").strip()
+    try:
+        entity = branding.resolve_entity_key(raw_entity)
+    except ValueError as exc:
+        return {
+            "mode": "blocked_unknown_entity",
+            "status": "BLOCKED",
+            "reason": f"Fail-closed entity resolution rejected {raw_entity!r}: {exc}",
+            "vault_collection": None,
+            "kb_collection": None,
+            "shared_collection": None,
+            "vault_chunks": 0,
+            "kb_chunks": 0,
+            "shared_chunks": 0,
+            "pending_vault_chunks": 0,
+            "pending_shared_chunks": 0,
+            "embed_sources": [],
+        }
+    if block_mode == "blocked_unknown_entity":
+        return {
+            "mode": "blocked_unknown_entity",
+            "status": "BLOCKED",
+            "reason": "Fail-closed entity resolution rejected unrecognized entity in manifest/state.",
+            "vault_collection": None,
+            "kb_collection": None,
+            "shared_collection": None,
+            "vault_chunks": 0,
+            "kb_chunks": 0,
+            "shared_chunks": 0,
+            "pending_vault_chunks": 0,
+            "pending_shared_chunks": 0,
+            "embed_sources": [],
+        }
     allow_shared_mirror = (
         str(manifest.get("qdrant_firewall") or "").strip().upper() == "ALLOWED"
         and entity != "it_whitelabel"

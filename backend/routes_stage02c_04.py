@@ -62,6 +62,33 @@ def _validate_optional_matter_id(self: Any, body: Dict[str, Any]) -> Tuple[bool,
         return False, None
 
 
+def _resolve_route_brand(state: Dict[str, Any], body: Dict[str, Any]) -> Tuple[Dict[str, str], bool]:
+    """Resolve brand for compile/invoice routes with fail-closed white-label locking."""
+    state_entity = state.get("entity", "SpatialOps")
+    req_entity = body.get("entity")
+    req_white_label = bool(body.get("white_label", False))
+    brand_override = body.get("brand_override")
+
+    if req_entity is not None:
+        state_key = branding.resolve_entity_key(state_entity, white_label=False)
+        req_key = branding.resolve_entity_key(req_entity, white_label=False)
+        if state_key == "it_whitelabel" and req_key != "it_whitelabel":
+            raise ValueError(
+                f"Entity {req_entity!r} conflicts with white-label lock for matter entity {state_entity!r}"
+            )
+        return branding.resolve_matter_brand(
+            req_entity,
+            brand_override=brand_override,
+            white_label=req_white_label or (state_key == "it_whitelabel"),
+        )
+
+    return branding.resolve_matter_brand(
+        state_entity,
+        brand_override=brand_override,
+        white_label=req_white_label,
+    )
+
+
 def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
     if path == "/api/stage02c/compile":
         import subprocess
@@ -83,10 +110,11 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         slug = mid
         nick = state.get("nickname") or ""
         brief = state.get("intake_summary") or ""
-        entity = state.get("entity", "SpatialOps")
-        white_label = bool(body.get("white_label", False)) or entity == "FieldIT-WhiteLabel"
-        brand_key_in = str(body.get("brand_override") or entity)
-        brand = branding.load_brand(brand_key_in, white_label=white_label)
+        try:
+            brand, white_label = _resolve_route_brand(state, body)
+        except ValueError as exc:
+            self._send_json(422, {"status": "ERROR", "error": "invalid_brand", "detail": str(exc)})
+            return True
         classification = "CLIENT-ISOLATED" if state.get("isolated") else "INTERNAL"
         full_val = float(state.get("full_value_usd") or state.get("quote_usd") or 220.0)
         quote_val = float(state["quote_usd"]) if state.get("quote_usd") is not None else full_val
@@ -298,7 +326,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             cmd = branding.typst_compile_cmd(
                 typ_path,
                 pdf_path,
-                brand_key_in,
+                brand["entity"],
                 white_label=white_label,
                 creation_timestamp=build_ts_epoch,
             )
@@ -362,10 +390,11 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         slug = mid
         nick = state.get("nickname") or ""
         summary = strip_forbidden_markers(state.get("intake_summary") or "")
-        entity = state.get("entity", "SpatialOps")
-        white_label = bool(body.get("white_label", False)) or entity == "FieldIT-WhiteLabel"
-        brand_key_in = str(body.get("brand_override") or entity)
-        brand = branding.load_brand(brand_key_in, white_label=white_label)
+        try:
+            brand, white_label = _resolve_route_brand(state, body)
+        except ValueError as exc:
+            self._send_json(422, {"status": "ERROR", "error": "invalid_brand", "detail": str(exc)})
+            return True
         classification = "CLIENT-ISOLATED" if state.get("isolated") else "INTERNAL"
         tier = str(body.get("pricing_tier") or state.get("pricing_tier", "PARTNER_25"))
         amount = float(body["quote_usd"]) if body.get("quote_usd") is not None else float(state.get("quote_usd", 165.0))
@@ -453,7 +482,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             cmd = branding.typst_compile_cmd(
                 typ_path,
                 pdf_path,
-                brand_key_in,
+                brand["entity"],
                 white_label=white_label,
                 creation_timestamp=build_ts_epoch,
             )
@@ -568,7 +597,14 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             artifacts.append({"file": fname, "sha256_prefix": sha, "bytes": os.path.getsize(fpath)})
 
         # Hard Qdrant 768-D fail-closed isolation firewall
-        entity_key = branding.resolve_entity_key(str(state.get("entity", "SpatialOps")))
+        raw_entity = str(state.get("entity", "SpatialOps"))
+        resolved_entity_key: Optional[str] = None
+        entity_resolve_err: Optional[str] = None
+        try:
+            resolved_entity_key = branding.resolve_entity_key(raw_entity)
+        except ValueError as exc:
+            entity_resolve_err = str(exc)
+
         raw_indexing = (
             body.get("qdrant_768d_indexing")
             if isinstance(body, dict) and "qdrant_768d_indexing" in body and body.get("qdrant_768d_indexing") is not None
@@ -584,7 +620,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         manifest = {
             "matter_id": mid,
             "revision": rev,
-            "entity": entity_key,
+            "entity": resolved_entity_key if resolved_entity_key is not None else raw_entity,
             "isolated": isolated,
             "qdrant_768d_indexing": qdrant_768d_indexing,
             "drive_path": drive_path,
@@ -595,7 +631,8 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             "artifacts": artifacts,
             "committed_at": db.utc_now(),
         }
-        qdrant_blocked = integrations._is_shared_qdrant_blocked(manifest, state)
+        qdrant_block_mode = integrations._shared_qdrant_block_reason(manifest, state)
+        qdrant_blocked = qdrant_block_mode is not None or entity_resolve_err is not None
         qdrant_firewall = "BLOCKED" if qdrant_blocked else "ALLOWED"
         qdrant_indexed = 0 if qdrant_blocked else len(artifacts)
         manifest["qdrant_firewall"] = qdrant_firewall
@@ -652,12 +689,12 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             fut_drive = pool.submit(integrations.sync_drive_catalog, manifest, manifest_path)
             fut_qdrant = pool.submit(integrations.push_qdrant_768d, manifest, state)
             fut_two_tier = None
-            if not qdrant_blocked and two_tier_docs:
+            if not qdrant_blocked and two_tier_docs and resolved_entity_key is not None:
                 two_tier_manifest = {
                     **manifest,
                     "matter_slug": slug,
                     "isolated": isolated,
-                    "entity": entity_key,
+                    "entity": resolved_entity_key,
                     "qdrant_firewall": qdrant_firewall,
                     "qdrant_768d_indexing": qdrant_768d_indexing,
                     "client_name": client_name,
@@ -667,11 +704,26 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
 
             drive_result = fut_drive.result()
             qdrant_result = fut_qdrant.result()
-            if qdrant_blocked:
+            if qdrant_block_mode == "blocked_client_isolated":
                 two_tier_res = {
                     "mode": "blocked_client_isolated",
                     "status": "BLOCKED",
                     "reason": "[CLIENT-ISOLATED] active; short-circuited with zero Gemini API calls and zero shared Qdrant upserts.",
+                    "vault_collection": None,
+                    "kb_collection": None,
+                    "shared_collection": None,
+                    "vault_chunks": 0,
+                    "kb_chunks": 0,
+                    "shared_chunks": 0,
+                    "pending_vault_chunks": 0,
+                    "pending_shared_chunks": 0,
+                    "embed_sources": [],
+                }
+            elif entity_resolve_err is not None or qdrant_block_mode == "blocked_unknown_entity":
+                two_tier_res = {
+                    "mode": "blocked_unknown_entity",
+                    "status": "BLOCKED",
+                    "reason": f"Fail-closed entity resolution rejected matter entity: {entity_resolve_err or raw_entity}",
                     "vault_collection": None,
                     "kb_collection": None,
                     "shared_collection": None,
