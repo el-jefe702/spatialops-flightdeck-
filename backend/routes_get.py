@@ -219,7 +219,10 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Disposition", f'{disp}; filename="{safe_hdr_name}"')
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Content-Security-Policy", "sandbox")
+        self.send_header(
+            "Content-Security-Policy",
+            "sandbox; default-src 'none'; style-src 'unsafe-inline'",
+        )
         self.send_header("Content-Length", str(len(raw)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()

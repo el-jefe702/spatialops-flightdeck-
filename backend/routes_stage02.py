@@ -74,7 +74,7 @@ def _svg_brand_palette(entity: str) -> Dict[str, str]:
 
 
 def _svg_esc(value: Any) -> str:
-    return html.escape(str(value or ""), quote=True)
+    return html.escape("" if value is None else str(value), quote=True)
 
 
 def _validate_optional_matter_id(self: Any, body: Dict[str, Any]) -> Tuple[bool, Optional[str]]:

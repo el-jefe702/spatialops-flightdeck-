@@ -299,3 +299,185 @@ def test_material_symbols_woff2_subsetted_and_font_display_swap() -> None:
     ok, missing = sms.verify_ligatures_in_font(font_path, icons)
     assert ok, f"Subsetted Material Symbols WOFF2 missing ligatures: {missing}"
 
+
+def test_stage02_svg_sandbox_headers_and_xml_escaping(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    import io
+    import urllib.parse
+    import xml.etree.ElementTree as ET
+
+    if str(REPO_ROOT / "backend") not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT / "backend"))
+
+    import db  # noqa: E402
+    from backend import routes_get, routes_stage02  # noqa: E402
+
+    class _DummyHandler:
+        def __init__(self, path: str = "") -> None:
+            self.path = path
+            self.headers: dict[str, str] = {}
+            self.status_code: int = 0
+            self.headers_out: dict[str, str] = {}
+            self.json_body: Any = None
+            self.wfile = io.BytesIO()
+
+        def _send_json(self, code: int, payload: Any, send_body: bool = True) -> None:
+            self.status_code = code
+            self.json_body = payload
+
+        def send_response(self, code: int) -> None:
+            self.status_code = code
+
+        def send_header(self, k: str, v: str) -> None:
+            self.headers_out[k] = v
+
+        def end_headers(self) -> None:
+            pass
+
+        def _ollama_generate(self, *args: Any, **kwargs: Any) -> tuple[str, str]:
+            return "", "fallback"
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(db, "DATA_DIR", str(data_dir))
+    monkeypatch.setattr(db, "DB_PATH", str(data_dir / "flightdeck.db"))
+    db.init_db()
+
+    # _svg_esc edge cases (None, 0, special XML chars)
+    assert routes_stage02._svg_esc(None) == ""
+    assert routes_stage02._svg_esc(0) == "0"
+    assert routes_stage02._svg_esc('a&b<c>"d"') == "a&amp;b&lt;c&gt;&quot;d&quot;"
+
+    inert_nick = 'Plate & Co</text><g id="inert-gen-marker" data-test="unescaped"/><text>'
+    mid = "MAT-20261225-101"
+    db.create_matter(mid, entity="SLCreations", nickname=inert_nick, isolated=True)
+
+    # 1. Uploaded SVG via POST /api/stage02/save -> sandboxed CSP + nosniff on GET /api/stage02/file
+    uploaded_svg = '<svg xmlns="http://www.w3.org/2000/svg"><g id="inert-upload-marker"/></svg>'
+    h_save = _DummyHandler("/api/stage02/save")
+    routes_stage02.handle_post_stage02(
+        h_save,
+        "/api/stage02/save",
+        {"matter_id": mid, "name": "inert_marker.svg", "content": uploaded_svg},
+    )
+    assert h_save.status_code == 200
+
+    h_get_up = _DummyHandler(f"/api/stage02/file?matter_id={mid}&name=inert_marker.svg")
+    routes_get.handle_get(h_get_up, send_body=True)
+    assert h_get_up.status_code == 200
+    assert h_get_up.headers_out.get("Content-Type") == "image/svg+xml"
+    assert h_get_up.headers_out.get("Content-Disposition") == 'inline; filename="inert_marker.svg"'
+    csp_up = h_get_up.headers_out.get("Content-Security-Policy", "")
+    xcto_up = h_get_up.headers_out.get("X-Content-Type-Options", "")
+    assert "sandbox" in csp_up.lower()
+    assert "default-src 'none'" in csp_up
+    assert "style-src 'unsafe-inline'" in csp_up
+    assert "nosniff" in xcto_up.lower()
+
+    # Verify ?raw=1 and ?download=1 remain functional
+    h_raw = _DummyHandler(f"/api/stage02/file?matter_id={mid}&name=inert_marker.svg&raw=1")
+    routes_get.handle_get(h_raw, send_body=True)
+    assert h_raw.status_code == 200
+    assert h_raw.json_body["content"] == uploaded_svg
+
+    h_dl = _DummyHandler(f"/api/stage02/file?matter_id={mid}&name=inert_marker.svg&download=1")
+    routes_get.handle_get(h_dl, send_body=True)
+    assert h_dl.status_code == 200
+    assert h_dl.headers_out.get("Content-Disposition") == 'attachment; filename="inert_marker.svg"'
+    assert "nosniff" in h_dl.headers_out.get("X-Content-Type-Options", "").lower()
+
+    # 2. Generated SVG via POST /api/stage02/generate (non-tree CAD)
+    h_gen = _DummyHandler("/api/stage02/generate")
+    routes_stage02.handle_post_stage02(
+        h_gen,
+        "/api/stage02/generate",
+        {"matter_id": mid, "kind": "cad"},
+    )
+    assert h_gen.status_code == 200
+    gen_svgs = [f for f in h_gen.json_body["generated"] if f.endswith(".svg")]
+    assert len(gen_svgs) == 1
+
+    h_get_gen = _DummyHandler(
+        f"/api/stage02/file?matter_id={mid}&name={urllib.parse.quote(gen_svgs[0])}"
+    )
+    routes_get.handle_get(h_get_gen, send_body=True)
+    assert h_get_gen.status_code == 200
+    assert "sandbox" in h_get_gen.headers_out.get("Content-Security-Policy", "").lower()
+    assert "nosniff" in h_get_gen.headers_out.get("X-Content-Type-Options", "").lower()
+    gen_body = h_get_gen.wfile.getvalue().decode("utf-8")
+    assert '<g id="inert-gen-marker" data-test="unescaped"/>' not in gen_body
+    for escaped_tok in ("&amp;", "&lt;", "&gt;", "&quot;"):
+        assert escaped_tok in gen_body
+    ET.fromstring(gen_body)
+
+    # 3. Revised SVG via POST /api/stage02/revise (non-tree CAD) with XML markers in nickname & feedback
+    inert_feedback = 'Make wider & taller</text><g id="inert-rev-marker" data-test="bad"/><text>'
+    h_rev = _DummyHandler("/api/stage02/revise")
+    routes_stage02.handle_post_stage02(
+        h_rev,
+        "/api/stage02/revise",
+        {"matter_id": mid, "feedback": inert_feedback},
+    )
+    assert h_rev.status_code == 200
+    rev_svgs = [f for f in h_rev.json_body["generated"] if f.endswith(".svg")]
+    assert len(rev_svgs) == 1
+
+    h_get_rev = _DummyHandler(
+        f"/api/stage02/file?matter_id={mid}&name={urllib.parse.quote(rev_svgs[0])}"
+    )
+    routes_get.handle_get(h_get_rev, send_body=True)
+    assert h_get_rev.status_code == 200
+    assert "sandbox" in h_get_rev.headers_out.get("Content-Security-Policy", "").lower()
+    assert "nosniff" in h_get_rev.headers_out.get("X-Content-Type-Options", "").lower()
+    rev_body = h_get_rev.wfile.getvalue().decode("utf-8")
+    assert '<g id="inert-gen-marker" data-test="unescaped"/>' not in rev_body
+    assert '<g id="inert-rev-marker" data-test="bad"/>' not in rev_body
+    for escaped_tok in ("&amp;", "&lt;", "&gt;", "&quot;"):
+        assert escaped_tok in rev_body
+    ET.fromstring(rev_body)
+
+    # 4. Tree archetype generate & revise paths also escape XML markers cleanly
+    mid_tree = "MAT-20261225-102"
+    tree_nick = 'Jewelry Tree & Stand</text><g id="inert-tree-marker" data-test="x"/><text>'
+    db.create_matter(mid_tree, entity="SLCreations", nickname=tree_nick, isolated=True)
+
+    h_gen_tree = _DummyHandler("/api/stage02/generate")
+    routes_stage02.handle_post_stage02(
+        h_gen_tree,
+        "/api/stage02/generate",
+        {"matter_id": mid_tree, "kind": "cad", "cad_archetype": "vertical_stand"},
+    )
+    assert h_gen_tree.status_code == 200
+    tree_svg = next(f for f in h_gen_tree.json_body["generated"] if f.endswith(".svg"))
+    h_get_tree = _DummyHandler(
+        f"/api/stage02/file?matter_id={mid_tree}&name={urllib.parse.quote(tree_svg)}"
+    )
+    routes_get.handle_get(h_get_tree, send_body=True)
+    assert h_get_tree.status_code == 200
+    tree_body = h_get_tree.wfile.getvalue().decode("utf-8")
+    assert '<g id="inert-tree-marker" data-test="x"/>' not in tree_body
+    ET.fromstring(tree_body)
+
+    h_rev_tree = _DummyHandler("/api/stage02/revise")
+    routes_stage02.handle_post_stage02(
+        h_rev_tree,
+        "/api/stage02/revise",
+        {"matter_id": mid_tree, "feedback": 'More branches & "hooks" <tag>'},
+    )
+    assert h_rev_tree.status_code == 200
+    tree_rev_svg = next(f for f in h_rev_tree.json_body["generated"] if f.endswith(".svg"))
+    h_get_tree_rev = _DummyHandler(
+        f"/api/stage02/file?matter_id={mid_tree}&name={urllib.parse.quote(tree_rev_svg)}"
+    )
+    routes_get.handle_get(h_get_tree_rev, send_body=True)
+    assert h_get_tree_rev.status_code == 200
+    tree_rev_body = h_get_tree_rev.wfile.getvalue().decode("utf-8")
+    assert '<g id="inert-tree-marker" data-test="x"/>' not in tree_rev_body
+    assert "<tag>" not in tree_rev_body
+    assert "&lt;tag&gt;" in tree_rev_body
+    assert "&quot;hooks&quot;" in tree_rev_body
+    assert "&amp;" in tree_rev_body
+    ET.fromstring(tree_rev_body)
+
