@@ -646,10 +646,14 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         drive_path = f"{route_prefix}{mid}/"
 
         # Gather compiled & produced artifacts from both matter workspace and root data/
-        slug = mid
+        slug = safe_slug(mid)
         artifacts = []
         seen_files = set()
-        mdir = safe_join(db.DATA_DIR, slug)
+        try:
+            mdir = safe_join(db.DATA_DIR, slug)
+        except ValueError:
+            self._send_json(400, {"error": "invalid_path"})
+            return True
         if os.path.isdir(mdir):
             for fname in sorted(os.listdir(mdir)):
                 if is_blocked_db_file(fname) or "catalog_manifest" in fname:
