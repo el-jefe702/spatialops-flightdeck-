@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="color-scheme" content="dark" />
   <meta name="theme-color" content="#0B0A10" />
-  <title>SpatialOps, LLC — Flightdeck Command</title>
+  <title data-brand-slot="title">Operations Hub — Flightdeck Command</title>
   <link rel="icon" href="/favicon.ico" sizes="any" />
   <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
   <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
@@ -14,336 +14,950 @@
   <link rel="stylesheet" href="/assets/fonts/fonts.css?v=2" />
   <link rel="stylesheet" href="/assets/vendor/tailwind.min.css" />
   <link rel="stylesheet" href="/assets/flightdeck-polish.css" />
+  <link rel="stylesheet" href="/brand.css" />
   <style>
     body {
-      background-color: #0B0A10;
-      font-family: 'Inter', sans-serif;
+      background-color: var(--fd-bg-canvas, #0B0A10);
+      font-family: var(--fd-font-body, 'Inter', sans-serif);
     }
-    .font-display { font-family: 'Space Grotesk', sans-serif; }
-    .font-mono { font-family: 'JetBrains Mono', monospace; }
-    .material-symbols-outlined {
+    .font-display { font-family: var(--fd-font-heading, 'Space Grotesk', sans-serif); }
+    .font-mono { font-family: var(--fd-font-mono, 'JetBrains Mono', monospace); }
+    .material-symbols-outlined, .material-symbols-rounded, .material-symbols-sharp, .material-icons {
       display: inline-block;
       width: 1em;
       height: 1em;
       line-height: 1 !important;
-      vertical-align: middle;
+      box-sizing: content-box;
       overflow: hidden;
+      white-space: nowrap;
+      direction: ltr;
+      vertical-align: middle;
     }
+    [hidden] { display: none !important; }
     .text-\[\#94A3B8\] { color: #94A3B8; }
     .placeholder-\[\#94A3B8\]::-moz-placeholder { color: #94A3B8; opacity: 1; }
     .placeholder-\[\#94A3B8\]::placeholder { color: #94A3B8; opacity: 1; }
   </style>
 </head>
-<body class="min-h-screen schematic-grid text-[#F8FAFC] flex flex-col justify-between p-5 sm:p-8 selection:bg-[#00F2FF] selection:text-[#0B0A10]">
+<body class="bg-surface text-on-surface font-body antialiased selection:bg-primary selection:text-on-primary">
   <a href="#main-content" class="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[100] focus:px-4 focus:py-2 focus:rounded focus:bg-[#00F2FF] focus:text-[#0B0A10] focus:border-2 focus:border-[#0B0A10] focus:font-mono focus:text-xs focus:font-bold focus:tracking-wide">Skip to main content</a>
 
-  <!-- Top Telemetry Strip -->
-  <header class="w-full max-w-5xl mx-auto flex flex-wrap items-center justify-between gap-3 pb-3 fd-hairline-b font-mono text-[11px] text-[#CBD5E1]">
-    <div class="flex items-center gap-2.5">
-      <span class="fd-live-dot bg-[#22C55E]" aria-hidden="true"></span>
-      <span class="font-display font-semibold tracking-wider text-[#F8FAFC]">726 OPERATIONS HUB</span>
-      <span class="text-[#334155]">/</span>
-      <span class="font-display font-semibold tracking-wider text-[#00F2FF]">SPATIALOPS, LLC</span>
-    </div>
-    <div class="flex flex-wrap items-center gap-3">
-      <span id="health-pill" class="tabular-nums px-2 py-0.5 rounded fd-hairline-border bg-[#0F172A] text-[#CBD5E1]">PROBING /API/HEALTH…</span>
-      <a href="/api/esp32/hud" target="_blank" rel="noopener" class="fd-btn px-2.5 py-0.5 rounded bg-[#0F172A] fd-hairline-border text-[#7DD3FC] hover:border-[#00F2FF] hover:text-[#F8FAFC]" title="Compact JSON telemetry feed for ESP32-P4 LVGL HUD">
-        ESP32-P4 HUD JSON
-      </a>
-    </div>
-  </header>
+  <div class="min-h-screen flex flex-col bg-surface schematic-grid">
 
-  <!-- Center Hero & Dual Command Deck -->
-  <main id="main-content" tabindex="-1" class="w-full max-w-5xl mx-auto my-auto py-8 flex flex-col items-center gap-8">
-    <!-- Flat Precision Geometric Compass Bezel & Wordmark -->
-    <section aria-label="SpatialOps Flightdeck Identity" class="fd-reveal-hero flex flex-col items-center text-center gap-3">
-      <div class="fd-hero-bezel relative">
-        <svg aria-label="SpatialOps Geometric Compass" class="fd-hero-compass" fill="none" viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg">
-          <circle cx="32" cy="32" r="28" stroke="#1E293B" stroke-dasharray="3 3" stroke-width="1"></circle>
-          <circle cx="32" cy="32" r="20" stroke="#334155" stroke-width="1"></circle>
-          <line stroke="#00F2FF" stroke-width="1.5" x1="32" x2="32" y1="2" y2="7"></line>
-          <line stroke="#00F2FF" stroke-width="1.5" x1="32" x2="32" y1="57" y2="62"></line>
-          <line stroke="#D030F0" stroke-width="1.5" x1="2" x2="7" y1="32" y2="32"></line>
-          <line stroke="#D030F0" stroke-width="1.5" x1="57" x2="62" y1="32" y2="32"></line>
-          <polygon fill="#00F2FF" points="32,8 37,32 32,28 27,32"></polygon>
-          <polygon fill="none" points="32,56 37,32 32,36 27,32" stroke="#00F2FF" stroke-width="1.25"></polygon>
-          <polygon fill="#D030F0" points="56,32 32,37 36,32 32,27"></polygon>
-          <polygon fill="none" points="8,32 32,37 28,32 32,27" stroke="#D030F0" stroke-width="1.25"></polygon>
-          <circle cx="32" cy="32" fill="#0B0A10" r="2.5" stroke="#F8FAFC" stroke-width="1.5"></circle>
-        </svg>
-      </div>
-
-      <h1 class="fd-hero-title">SpatialOps</h1>
-      <div class="flex items-center gap-3">
-        <span aria-hidden="true" class="fd-hero-divider"></span>
-        <span class="font-display text-xs sm:text-sm font-semibold tracking-[0.3em] text-[#00F2FF] uppercase">FLIGHTDECK</span>
-        <span aria-hidden="true" class="fd-hero-divider"></span>
-      </div>
-
-      <p class="font-mono text-xs uppercase tracking-[0.18em] text-[#CBD5E1]">
-        Deterministic 6-Stage Pipeline · Typst 0.15.1 · SQLite WAL · Local Ollama Callsigns
-      </p>
-    </section>
-
-    <!-- Dismissible First-Run Getting Started Checklist -->
-    <section id="launchpad-onboarding-card" aria-label="Getting Started Checklist" class="fd-onboarding-card panel-elevation">
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <div class="flex items-center gap-2">
-          <svg width="16" height="16" class="text-[#00F2FF] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M9 11l3 3L22 4" />
-            <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" />
-          </svg>
-          <h2 class="font-display text-sm font-bold tracking-tight text-[#F8FAFC]">Getting Started · First-Run Checklist</h2>
-          <span id="onboarding-progress-pill" class="font-mono text-[10px] px-2 py-0.5 rounded bg-[#00363A] text-[#C4FAFF] border border-[#00F2FF]/60 tabular-nums">0 / 4 complete</span>
+    <!-- UNIFIED TOP COMMAND BAR -->
+    <header class="sticky top-0 z-30 bg-surface-container border-b border-outline-variant px-2xl py-md flex flex-wrap items-center justify-between gap-lg">
+      <!-- Left: Brand + Matter ID + Revision -->
+      <div class="flex items-center gap-lg">
+        <div class="flex items-center gap-sm pr-lg border-r border-outline-variant">
+          <div class="w-8 h-8 rounded bg-primary-container border border-primary flex items-center justify-center">
+            <span class="material-symbols-outlined text-primary text-headline-md" aria-hidden="true">flight_takeoff</span>
+          </div>
+          <div class="flex flex-col">
+            <span data-brand-slot="header_title" class="font-headline text-headline-md text-on-surface tracking-tight" data-design-text-token="headline-md">OPERATIONS // FLIGHT DECK</span>
+            <span data-brand-slot="header_subtitle" class="font-mono text-mono-sm text-on-surface-variant" data-design-text-token="mono-sm">OPERATIONS HUB · 6-STAGE PIPELINE</span>
+          </div>
         </div>
-        <button
-          id="onboarding-dismiss-btn"
-          type="button"
-          class="font-mono text-[11px] px-2 py-0.5 rounded bg-[#0F172A] border border-[#334155] text-[#CBD5E1] hover:border-[#00F2FF] hover:text-[#00F2FF] cursor-pointer transition-colors"
-        >
-          Dismiss
+
+        <div class="flex items-center gap-sm">
+          <div class="inline-flex items-center gap-xs px-md py-xs rounded bg-surface border border-outline-variant">
+            <span class="font-label text-label-sm text-on-surface-variant" data-design-text-token="label-sm">MATTER</span>
+            <span id="active-matter-id" class="font-mono text-mono-md text-tertiary tabular-nums" data-design-text-token="mono-md">MAT-20261216-001</span>
+          </div>
+          <span class="inline-flex items-center px-sm py-xs rounded bg-tertiary-container text-on-tertiary-container border border-tertiary font-mono text-mono-sm tabular-nums" data-design-text-token="mono-sm">v1.1</span>
+        </div>
+      </div>
+
+      <!-- Center: Entity Switcher Chips -->
+      <nav aria-label="Entity switcher" class="flex items-center gap-xs">
+        <button type="button" data-entity="SpatialOps" data-component-id="chip-filter-active" data-component-type="chip" data-component-variant="filter" aria-pressed="true" class="entity-chip inline-flex items-center gap-xs px-md py-xs rounded bg-primary-container text-on-primary-container border border-primary font-label text-label-lg transition-colors duration-state-change ease-state-change">
+          <span data-design-text-token="label-lg">SpatialOps</span>
         </button>
-      </div>
-      <div id="onboarding-steps-list" class="fd-onboarding-steps">
-        <div class="fd-onboarding-step" data-onboarding-step="entitySelected">
-          <span class="fd-onboarding-check" aria-hidden="true">1</span>
-          <span>Choose an operating entity (including FieldIT White-Label)</span>
-        </div>
-        <div class="fd-onboarding-step" data-onboarding-step="templateUsed">
-          <span class="fd-onboarding-check" aria-hidden="true">2</span>
-          <span>Pick a starter brief template chip to pre-fill scope</span>
-        </div>
-        <div class="fd-onboarding-step" data-onboarding-step="firstRealMatterCreated">
-          <span class="fd-onboarding-check" aria-hidden="true">3</span>
-          <span>Initialize your first real matter into Stage 00</span>
-        </div>
-        <div class="fd-onboarding-step" data-onboarding-step="demoRemoved">
-          <span class="fd-onboarding-check" aria-hidden="true">4</span>
-          <span>Optional: remove sample MAT-20261216-001 once a real matter exists</span>
-        </div>
-      </div>
-    </section>
-
-    <!-- Dual Entry Panels: New Matter (Stage 00) vs Open Matter (Exact Resume) -->
-    <section aria-label="Matter Launchpad" class="w-full grid grid-cols-1 lg:grid-cols-2 gap-6 items-stretch">
-
-      <!-- LEFT: NEW MATTER -> STAGE 00 -->
-      <div class="fd-panel fd-accent-top-cyan fd-corner-ticks fd-corner-ticks-cyan fd-reveal-card p-6 flex flex-col justify-between gap-5" style="--fd-stagger-index: 1;">
-        <div class="flex flex-col gap-4">
-          <div class="flex items-center justify-between gap-2 pb-3 fd-hairline-b">
-            <div class="flex items-center gap-2">
-              <span class="material-symbols-outlined text-[#00F2FF]" aria-hidden="true">add_circle</span>
-              <h2 class="font-display text-lg font-bold tracking-tight text-[#F8FAFC]">New Matter Intake</h2>
-            </div>
-            <span class="font-mono text-[11px] px-2.5 py-0.5 rounded bg-[#0B0A10] text-[#00F2FF] border border-[#00F2FF] tabular-nums">ROUTES → STAGE 00</span>
-          </div>
-
-          <div class="flex flex-col gap-1.5 text-left">
-            <div class="flex items-center justify-between gap-2">
-              <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Starter Templates</span>
-              <span id="launchpad-template-entity" class="font-mono text-[10px] text-[#7DD3FC]">SpatialOps</span>
-            </div>
-            <div id="launchpad-template-chips" class="fd-template-chips" role="group" aria-label="Starter brief templates"></div>
-          </div>
-
-          <label class="flex flex-col gap-1.5 text-left">
-            <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Matter Scope / Brief (Ollama Auto-Nicknames)</span>
-            <textarea
-              id="new-matter-brief"
-              rows="2"
-              placeholder="e.g., CNC 6061 aluminum enclosure & PoE carrier for ESP32-P4 MIPI-DSI desk HUD..."
-              class="fd-input w-full px-3 py-2 font-mono text-xs text-[#F8FAFC] placeholder-[#94A3B8]"
-            ></textarea>
-          </label>
-
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-left">
-            <label class="flex flex-col gap-1 min-w-0">
-              <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Operating Entity</span>
-              <select
-                id="new-matter-entity"
-                class="fd-input w-full min-w-0 px-3 py-1.5 font-mono text-xs text-[#F8FAFC]"
-              >
-                <option value="SpatialOps">SpatialOps, LLC</option>
-                <option value="SLCreations">SLCreations</option>
-                <option value="Defiant Fungi">Defiant Fungi (DBA)</option>
-                <option value="FieldIT">FieldIT</option>
-                <option value="FieldIT-WhiteLabel">FieldIT (White-Label · No Marks)</option>
-              </select>
-            </label>
-
-            <div class="flex flex-col gap-1">
-              <span id="new-matter-iso-heading" class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">RAG Firewall</span>
-              <button
-                id="new-matter-iso-btn"
-                type="button"
-                data-isolated="true"
-                aria-pressed="true"
-                aria-labelledby="new-matter-iso-heading new-matter-iso-label"
-                class="fd-btn px-3 py-1.5 rounded bg-[#0B0A10] text-[#FFD6FF] border border-[#D030F0]/60 font-mono text-xs text-left flex items-center justify-between cursor-pointer"
-              >
-                <span id="new-matter-iso-label">[CLIENT-ISOLATED]</span>
-                <span class="material-symbols-outlined text-sm text-[#D030F0]" aria-hidden="true">shield_lock</span>
-              </button>
-            </div>
-          </div>
-        </div>
-
-        <button
-          id="btn-new-matter"
-          type="button"
-          class="fd-btn-primary w-full py-2.5 px-4 font-display text-sm tracking-wide flex items-center justify-center gap-2 cursor-pointer"
-        >
-          <span id="btn-new-matter-label">Initialize Matter &amp; Enter Stage 00</span>
-          <span class="material-symbols-outlined text-base fd-arrow-icon" aria-hidden="true">arrow_forward</span>
+        <button type="button" data-entity="SLCreations" data-component-id="chip-action" data-component-type="chip" data-component-variant="filter" aria-pressed="false" class="entity-chip inline-flex items-center gap-xs px-md py-xs rounded bg-surface text-on-surface-variant border border-outline-variant font-label text-label-lg transition-colors duration-state-change ease-state-change hover:border-outline hover:text-on-surface">
+          <span data-design-text-token="label-lg">SLCreations</span>
         </button>
+        <button type="button" data-entity="Defiant Fungi" data-component-id="chip-action" data-component-type="chip" data-component-variant="filter" aria-pressed="false" class="entity-chip inline-flex items-center gap-xs px-md py-xs rounded bg-surface text-on-surface-variant border border-outline-variant font-label text-label-lg transition-colors duration-state-change ease-state-change hover:border-outline hover:text-on-surface">
+          <span class="material-symbols-outlined text-body-md text-tertiary" aria-hidden="true">biotech</span>
+          <span data-design-text-token="label-lg">Defiant Fungi</span>
+        </button>
+        <button type="button" data-entity="FieldIT" data-component-id="chip-action" data-component-type="chip" data-component-variant="filter" aria-pressed="false" class="entity-chip inline-flex items-center gap-xs px-md py-xs rounded bg-surface text-on-surface-variant border border-outline-variant font-label text-label-lg transition-colors duration-state-change ease-state-change hover:border-outline hover:text-on-surface">
+          <span data-design-text-token="label-lg">FieldIT</span>
+        </button>
+      </nav>
+
+      <!-- Right: Classification Pill + Live Health + server726 / n8n Status -->
+      <div class="flex items-center gap-md">
+        <button id="classification-toggle" type="button" data-isolated="true" data-component-id="chip-isolated" data-component-type="chip" data-component-variant="with-icon" class="inline-flex items-center gap-xs px-md py-xs rounded bg-secondary-container text-on-secondary-container border-2 border-secondary font-mono text-mono-sm transition-colors duration-state-change ease-state-change cursor-pointer" title="Click to toggle classification firewall">
+          <span id="classification-icon" class="material-symbols-outlined text-body-md text-secondary" aria-hidden="true">shield_lock</span>
+          <span id="classification-label" data-design-text-token="mono-sm">[CLIENT-ISOLATED] · RAG BLOCKED</span>
+        </button>
+
+        <div class="inline-flex items-center gap-sm px-md py-xs rounded bg-surface border border-outline-variant">
+          <span class="material-symbols-outlined text-body-md text-success" aria-hidden="true">dns</span>
+          <div class="flex items-center gap-xs">
+            <span class="font-mono text-mono-sm text-on-surface" data-design-text-token="mono-sm">server726 / n8n</span>
+            <span class="font-mono text-mono-sm text-tertiary tabular-nums" data-design-text-token="mono-sm">4 QUEUED</span>
+          </div>
+        </div>
       </div>
+    </header>
 
-      <!-- RIGHT: OPEN MATTER -> RESUME EXACT STAGE -->
-      <div class="fd-panel fd-accent-top-magenta fd-corner-ticks fd-corner-ticks-magenta fd-reveal-card p-6 flex flex-col justify-between gap-5" style="--fd-stagger-index: 2;">
-        <div class="flex flex-col gap-4">
-          <div class="flex items-center justify-between gap-2 pb-3 fd-hairline-b">
+    <!-- CONSOLIDATED MAIN EXPERIENCE: LAUNCHPAD COMMAND DECK + 6-STAGE PIPELINE WORKSPACE -->
+    <main id="main-content" tabindex="-1" class="flex-1 flex flex-col">
+
+      <!-- SECTION 1: LAUNCHPAD COMMAND DECK -->
+      <section id="launchpad-deck" aria-label="FlightDeck Launchpad" class="w-full max-w-6xl mx-auto px-5 sm:px-8 pt-8 pb-8 flex flex-col items-center gap-6">
+
+        <!-- Compact Telemetry Status Bar -->
+        <div class="w-full flex flex-wrap items-center justify-between gap-3 pb-3 fd-hairline-b font-mono text-[11px] text-[#CBD5E1]">
+          <div class="flex items-center gap-sm">
+            <span class="fd-live-dot bg-[#22C55E]" aria-hidden="true"></span>
+            <span data-brand-slot="hub_label" class="font-display font-semibold tracking-wider text-[#F8FAFC]">OPERATIONS HUB</span>
+            <span class="text-[#334155]" aria-hidden="true">/</span>
+            <span id="brand-org-label" data-brand-slot="display_name" class="font-display font-semibold tracking-wider" style="color: var(--fd-accent-cyan);">FLIGHTDECK</span>
+          </div>
+          <div class="flex flex-wrap items-center gap-sm">
+            <span id="health-pill" class="tabular-nums px-2 py-0.5 rounded fd-hairline-border bg-[#0F172A] text-[#CBD5E1]">PROBING /API/HEALTH…</span>
+            <a href="#pipeline-rail" class="fd-btn px-2.5 py-0.5 rounded bg-[#0F172A] fd-hairline-border text-[#00F2FF] hover:border-[#00F2FF] hover:text-[#F8FAFC] inline-flex items-center gap-xs">
+              <span>Pipeline Rail</span>
+              <span class="material-symbols-outlined text-xs fd-arrow-icon" aria-hidden="true">arrow_forward</span>
+            </a>
+            <a href="/api/esp32/hud" target="_blank" rel="noopener" class="fd-btn px-2.5 py-0.5 rounded bg-[#0F172A] fd-hairline-border text-[#7DD3FC] hover:border-[#00F2FF] hover:text-[#F8FAFC]" title="Compact JSON telemetry feed for ESP32-P4 LVGL HUD">
+              ESP32-P4 HUD JSON
+            </a>
+          </div>
+        </div>
+
+        <!-- Flat Precision Geometric Compass Bezel & Wordmark -->
+        <div aria-label="Operations Portal Identity" class="fd-reveal-hero flex flex-col items-center text-center gap-sm">
+          <div id="brand-hero-emblem" class="fd-hero-bezel relative">
+            <svg aria-label="Operations Portal Geometric Emblem" class="fd-hero-compass" fill="none" viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg">
+              <circle cx="32" cy="32" r="28" stroke="var(--fd-border-hairline, #1E293B)" stroke-dasharray="3 3" stroke-width="1"></circle>
+              <circle cx="32" cy="32" r="20" stroke="var(--fd-border-hover, #334155)" stroke-width="1"></circle>
+              <line stroke="var(--fd-accent-cyan, #00F2FF)" stroke-width="1.5" x1="32" x2="32" y1="2" y2="7"></line>
+              <line stroke="var(--fd-accent-cyan, #00F2FF)" stroke-width="1.5" x1="32" x2="32" y1="57" y2="62"></line>
+              <line stroke="var(--fd-accent-magenta, #D030F0)" stroke-width="1.5" x1="2" x2="7" y1="32" y2="32"></line>
+              <line stroke="var(--fd-accent-magenta, #D030F0)" stroke-width="1.5" x1="57" x2="62" y1="32" y2="32"></line>
+              <polygon fill="var(--fd-accent-cyan, #00F2FF)" points="32,8 37,32 32,28 27,32"></polygon>
+              <polygon fill="none" points="32,56 37,32 32,36 27,32" stroke="var(--fd-accent-cyan, #00F2FF)" stroke-width="1.25"></polygon>
+              <polygon fill="var(--fd-accent-magenta, #D030F0)" points="56,32 32,37 36,32 32,27"></polygon>
+              <polygon fill="none" points="8,32 32,37 28,32 32,27" stroke="var(--fd-accent-magenta, #D030F0)" stroke-width="1.25"></polygon>
+              <circle cx="32" cy="32" fill="var(--fd-bg-canvas, #0B0A10)" r="2.5" stroke="var(--fd-text-primary, #F8FAFC)" stroke-width="1.5"></circle>
+            </svg>
+          </div>
+
+          <h1 id="brand-hero-title" data-brand-slot="hero_title" class="fd-hero-title">Flightdeck</h1>
+          <div class="flex items-center gap-3">
+            <span aria-hidden="true" class="fd-hero-divider"></span>
+            <span data-brand-slot="hero_subtitle" class="font-display text-xs sm:text-sm font-semibold tracking-[0.3em] uppercase" style="color: var(--fd-accent-cyan);">OPERATIONS PORTAL</span>
+            <span aria-hidden="true" class="fd-hero-divider"></span>
+          </div>
+
+          <p data-brand-slot="tagline" class="font-mono text-xs uppercase tracking-[0.18em] text-[#CBD5E1]">
+            Deterministic 6-Stage Pipeline · Typst 0.15.1 · SQLite WAL · Local Ollama Callsigns
+          </p>
+        </div>
+
+        <!-- Dismissible First-Run Getting Started Checklist -->
+        <section id="launchpad-onboarding-card" aria-label="Getting Started Checklist" class="fd-onboarding-card panel-elevation">
+          <div class="flex flex-wrap items-center justify-between gap-2">
             <div class="flex items-center gap-2">
-              <span class="material-symbols-outlined text-[#D030F0]" aria-hidden="true">folder_open</span>
-              <h2 class="font-display text-lg font-bold tracking-tight text-[#F8FAFC]">Open &amp; Resume Matter</h2>
+              <svg width="16" height="16" class="text-[#00F2FF] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M9 11l3 3L22 4" />
+                <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" />
+              </svg>
+              <h2 class="font-display text-sm font-bold tracking-tight text-[#F8FAFC]">Getting Started · First-Run Checklist</h2>
+              <span id="onboarding-progress-pill" class="font-mono text-[10px] px-2 py-0.5 rounded bg-[#00363A] text-[#C4FAFF] border border-[#00F2FF]/60 tabular-nums">0 / 4 complete</span>
             </div>
-            <span id="resume-badge" class="font-mono text-[11px] px-2.5 py-0.5 rounded bg-[#0B0A10] text-[#FFD6FF] border border-[#D030F0] tabular-nums">STAGE --</span>
+            <button
+              id="onboarding-dismiss-btn"
+              type="button"
+              class="font-mono text-[11px] px-2.5 py-1 rounded bg-[#0B0A10] border border-[#1E293B] text-[#CBD5E1] hover:border-[#00F2FF] hover:text-[#00F2FF] cursor-pointer transition-colors"
+            >
+              Dismiss
+            </button>
           </div>
-
-          <!-- Active Resume Target Card -->
-          <div id="active-resume-card" class="p-3.5 rounded bg-[#0B0A10] fd-hairline-border flex flex-col gap-1 text-left">
-            <div class="flex items-center justify-between gap-2">
-              <div class="flex items-center gap-2 min-w-0">
-                <span id="resume-nickname" class="font-display font-bold text-base text-[#00F2FF] truncate">Loading active matter…</span>
-                <span id="resume-sample-badge" hidden class="fd-sample-badge">Sample Data</span>
-              </div>
-              <span id="resume-matter-id" class="font-mono text-xs text-[#7DD3FC] tabular-nums shrink-0">MAT-…</span>
+          <div id="onboarding-steps-list" class="fd-onboarding-steps">
+            <div class="fd-onboarding-step" data-onboarding-step="entitySelected">
+              <span class="fd-onboarding-check" aria-hidden="true">1</span>
+              <span>Choose an operating entity (including FieldIT White-Label)</span>
             </div>
-            <p id="resume-desc" class="font-mono text-xs text-[#CBD5E1]">
-              Synchronizing saved checkpoint from SQLite WAL store…
-            </p>
-            <div id="resume-sample-actions" hidden class="flex flex-wrap items-center justify-between gap-2 pt-2 mt-1 border-t border-[#334155]/70">
-              <span id="resume-sample-note" class="font-mono text-[11px] text-[#FDE68A]">Seeded demo record — create a real matter to unlock removal.</span>
-              <button
-                id="btn-remove-sample"
-                type="button"
-                disabled
-                title="Create at least one real matter before removing the seeded sample."
-                class="fd-remove-sample-btn"
-              >
-                Remove Sample
-              </button>
+            <div class="fd-onboarding-step" data-onboarding-step="templateUsed">
+              <span class="fd-onboarding-check" aria-hidden="true">2</span>
+              <span>Pick a starter brief template chip to pre-fill scope</span>
+            </div>
+            <div class="fd-onboarding-step" data-onboarding-step="firstRealMatterCreated">
+              <span class="fd-onboarding-check" aria-hidden="true">3</span>
+              <span>Initialize your first real matter into Stage 00</span>
+            </div>
+            <div class="fd-onboarding-step" data-onboarding-step="demoRemoved">
+              <span class="fd-onboarding-check" aria-hidden="true">4</span>
+              <span>Optional: remove sample MAT-20261216-001 once a real matter exists</span>
             </div>
           </div>
+        </section>
 
-          <!-- Searchable & Filterable Matters Portfolio List -->
-          <div class="flex flex-col gap-2 text-left">
-            <div class="flex items-center justify-between gap-2">
-              <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Matter Portfolio (SQLite WAL)</span>
-              <span id="launchpad-count-badge" class="font-mono text-[11px] px-2 py-0.5 rounded bg-[#0B0A10] fd-hairline-border text-[#7DD3FC] tabular-nums">Loading…</span>
-            </div>
+        <!-- Dual Entry Panels: New Matter (Stage 00) vs Open Matter (Exact Resume) -->
+        <section aria-label="Matter Launchpad" class="w-full grid grid-cols-1 lg:grid-cols-2 gap-6 items-stretch">
 
-            <!-- Launchpad Filter Bar -->
-            <div class="flex flex-col gap-2 p-2.5 rounded bg-[#0B0A10] fd-hairline-border">
-              <input
-                id="launchpad-search"
-                type="text"
-                placeholder="Search ID, nickname, or brief…"
-                aria-label="Search matters on launchpad"
-                class="fd-input w-full px-2.5 py-1.5 font-mono text-xs text-[#F8FAFC] placeholder-[#94A3B8]"
-              />
-              <div id="launchpad-entity-chips" class="flex flex-wrap items-center gap-1" role="group" aria-label="Filter launchpad matters by entity">
-                <button type="button" data-lp-entity="" class="fd-portfolio-chip is-active">All</button>
-                <button type="button" data-lp-entity="SpatialOps" class="fd-portfolio-chip">SpatialOps</button>
-                <button type="button" data-lp-entity="SLCreations" class="fd-portfolio-chip">SLCreations</button>
-                <button type="button" data-lp-entity="Defiant Fungi" class="fd-portfolio-chip">Defiant Fungi</button>
-                <button type="button" data-lp-entity="FieldIT" class="fd-portfolio-chip">FieldIT</button>
+          <!-- LEFT: NEW MATTER -> STAGE 00 -->
+          <div class="fd-panel fd-accent-top-cyan fd-corner-ticks fd-corner-ticks-cyan fd-reveal-card p-6 flex flex-col justify-between gap-5" style="--fd-stagger-index: 1;">
+            <div class="flex flex-col gap-4">
+              <div class="flex items-center justify-between gap-2 pb-3 fd-hairline-b">
+                <div class="flex items-center gap-2">
+                  <span class="material-symbols-outlined text-[#00F2FF]" aria-hidden="true">add_circle</span>
+                  <h2 class="font-display text-lg font-bold tracking-tight text-[#F8FAFC]">New Matter Intake</h2>
+                </div>
+                <span class="font-mono text-[11px] px-2.5 py-0.5 rounded bg-[#0B0A10] text-[#00F2FF] border border-[#00F2FF] tabular-nums">ROUTES → STAGE 00</span>
               </div>
-              <div class="flex flex-wrap items-center gap-1.5">
-                <select id="launchpad-stage" aria-label="Filter by stage" class="fd-portfolio-select">
-                  <option value="">Stage: All</option>
-                  <option value="00">00</option>
-                  <option value="01">01</option>
-                  <option value="01b">01b</option>
-                  <option value="03-m1">03-M1</option>
-                  <option value="02">02</option>
-                  <option value="02b">02b</option>
-                  <option value="02c">02c</option>
-                  <option value="03-m2">03-M2</option>
-                  <option value="04">04</option>
-                  <option value="05">05</option>
-                </select>
-                <button type="button" id="launchpad-iso" data-iso-mode="all" class="fd-portfolio-chip">Isolation: All</button>
-                <label class="fd-portfolio-switch-label" style="font-size:11px;">
-                  <input id="launchpad-archived" type="checkbox" />
-                  <span>Archived</span>
+
+              <div class="flex flex-col gap-1.5 text-left">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Starter Templates</span>
+                  <span id="launchpad-template-entity" class="font-mono text-[10px] text-[#7DD3FC]">SpatialOps</span>
+                </div>
+                <div id="launchpad-template-chips" class="fd-template-chips" role="group" aria-label="Starter brief templates"></div>
+              </div>
+
+              <label class="flex flex-col gap-1.5 text-left">
+                <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Matter Scope / Brief (Ollama Auto-Nicknames)</span>
+                <textarea
+                  id="new-matter-brief"
+                  rows="2"
+                  placeholder="e.g., CNC 6061 aluminum enclosure & PoE carrier for ESP32-P4 MIPI-DSI desk HUD..."
+                  class="fd-input w-full px-3 py-2 font-mono text-xs text-[#F8FAFC] placeholder-[#94A3B8]"
+                ></textarea>
+              </label>
+
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-left">
+                <label class="flex flex-col gap-1 min-w-0">
+                  <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Operating Entity</span>
+                  <select
+                    id="new-matter-entity"
+                    class="fd-input w-full min-w-0 px-3 py-1.5 font-mono text-xs text-[#F8FAFC]"
+                  >
+                    <option value="SpatialOps">SpatialOps, LLC</option>
+                    <option value="SLCreations">SLCreations</option>
+                    <option value="Defiant Fungi">Defiant Fungi (DBA)</option>
+                    <option value="FieldIT">FieldIT</option>
+                    <option value="FieldIT-WhiteLabel">FieldIT (White-Label · No Marks)</option>
+                  </select>
                 </label>
-                <select id="launchpad-sort" aria-label="Sort matters" class="fd-portfolio-select" style="margin-left:auto;">
-                  <option value="updated_desc">Recently Updated</option>
-                  <option value="updated_asc">Oldest Updated</option>
-                  <option value="quote_desc">Quote Value</option>
-                  <option value="nickname_asc">Nickname (A-Z)</option>
-                  <option value="stage_asc">Stage (00-05)</option>
-                </select>
+
+                <div class="flex flex-col gap-1">
+                  <span id="new-matter-iso-heading" class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">RAG Firewall</span>
+                  <button
+                    id="new-matter-iso-btn"
+                    type="button"
+                    data-isolated="true"
+                    aria-pressed="true"
+                    aria-labelledby="new-matter-iso-heading new-matter-iso-label"
+                    class="fd-btn px-3 py-1.5 rounded bg-[#0B0A10] text-[#FFD6FF] border border-[#D030F0]/60 font-mono text-xs text-left flex items-center justify-between cursor-pointer"
+                  >
+                    <span id="new-matter-iso-label">[CLIENT-ISOLATED]</span>
+                    <span class="material-symbols-outlined text-sm text-[#D030F0]" aria-hidden="true">shield_lock</span>
+                  </button>
+                </div>
               </div>
             </div>
 
-            <div id="recent-matters-list" style="max-height:17rem; overflow-y:auto;" class="flex flex-col gap-1.5 pr-1">
-              <div class="font-mono text-xs text-[#94A3B8] py-1">Fetching /api/matters…</div>
+            <button
+              id="btn-new-matter"
+              type="button"
+              class="fd-btn-primary w-full py-2.5 px-4 font-display text-sm tracking-wide flex items-center justify-center gap-2 cursor-pointer"
+            >
+              <span id="btn-new-matter-label">Initialize Matter &amp; Enter Stage 00</span>
+              <span class="material-symbols-outlined text-base fd-arrow-icon" aria-hidden="true">arrow_forward</span>
+            </button>
+          </div>
+
+          <!-- RIGHT: OPEN MATTER -> RESUME EXACT STAGE -->
+          <div class="fd-panel fd-accent-top-magenta fd-corner-ticks fd-corner-ticks-magenta fd-reveal-card p-6 flex flex-col justify-between gap-5" style="--fd-stagger-index: 2;">
+            <div class="flex flex-col gap-4">
+              <div class="flex items-center justify-between gap-2 pb-3 fd-hairline-b">
+                <div class="flex items-center gap-2">
+                  <span class="material-symbols-outlined text-[#D030F0]" aria-hidden="true">folder_open</span>
+                  <h2 class="font-display text-lg font-bold tracking-tight text-[#F8FAFC]">Open &amp; Resume Matter</h2>
+                </div>
+                <span id="resume-badge" class="font-mono text-[11px] px-2.5 py-0.5 rounded bg-[#0B0A10] text-[#FFD6FF] border border-[#D030F0] tabular-nums">STAGE --</span>
+              </div>
+
+              <!-- Active Resume Target Card -->
+              <div id="active-resume-card" class="p-3.5 rounded bg-[#0B0A10] fd-hairline-border flex flex-col gap-1 text-left">
+                <div class="flex items-center justify-between gap-2">
+                  <div class="flex items-center gap-2 min-w-0">
+                    <span id="resume-nickname" class="font-display font-bold text-base text-[#00F2FF] truncate">Loading active matter…</span>
+                    <span id="resume-sample-badge" hidden class="fd-sample-badge">Sample Data</span>
+                  </div>
+                  <span id="resume-matter-id" class="font-mono text-xs text-[#7DD3FC] tabular-nums shrink-0">MAT-…</span>
+                </div>
+                <p id="resume-desc" class="font-mono text-xs text-[#CBD5E1]">
+                  Synchronizing saved checkpoint from SQLite WAL store…
+                </p>
+                <div id="resume-sample-actions" hidden class="flex flex-wrap items-center justify-between gap-2 pt-2 mt-1 border-t border-[#1E293B]">
+                  <span id="resume-sample-note" class="font-mono text-[11px] text-[#FDE68A]">Seeded demo record — create a real matter to unlock removal.</span>
+                  <button
+                    id="btn-remove-sample"
+                    type="button"
+                    disabled
+                    title="Create at least one real matter before removing the seeded sample."
+                    class="fd-remove-sample-btn"
+                  >
+                    Remove Sample
+                  </button>
+                </div>
+              </div>
+
+              <!-- Searchable & Filterable Matters Portfolio List -->
+              <div class="flex flex-col gap-2 text-left">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Matter Portfolio (SQLite WAL)</span>
+                  <span id="launchpad-count-badge" class="font-mono text-[11px] px-2 py-0.5 rounded bg-[#0B0A10] fd-hairline-border text-[#7DD3FC] tabular-nums">Loading…</span>
+                </div>
+
+                <!-- Launchpad Filter Bar -->
+                <div class="flex flex-col gap-2 p-2.5 rounded bg-[#0B0A10] fd-hairline-border">
+                  <input
+                    id="launchpad-search"
+                    type="text"
+                    placeholder="Search ID, nickname, or brief…"
+                    aria-label="Search matters on launchpad"
+                    class="fd-input w-full px-2.5 py-1.5 font-mono text-xs text-[#F8FAFC] placeholder-[#94A3B8]"
+                  />
+                  <div id="launchpad-entity-chips" class="flex flex-wrap items-center gap-1" role="group" aria-label="Filter launchpad matters by entity">
+                    <button type="button" data-lp-entity="" class="fd-portfolio-chip is-active">All</button>
+                    <button type="button" data-lp-entity="SpatialOps" class="fd-portfolio-chip">SpatialOps</button>
+                    <button type="button" data-lp-entity="SLCreations" class="fd-portfolio-chip">SLCreations</button>
+                    <button type="button" data-lp-entity="Defiant Fungi" class="fd-portfolio-chip">Defiant Fungi</button>
+                    <button type="button" data-lp-entity="FieldIT" class="fd-portfolio-chip">FieldIT</button>
+                  </div>
+                  <div class="flex flex-wrap items-center gap-1.5">
+                    <select id="launchpad-stage" aria-label="Filter by stage" class="fd-portfolio-select">
+                      <option value="">Stage: All</option>
+                      <option value="00">00</option>
+                      <option value="01">01</option>
+                      <option value="01b">01b</option>
+                      <option value="03-m1">03-M1</option>
+                      <option value="02">02</option>
+                      <option value="02b">02b</option>
+                      <option value="02c">02c</option>
+                      <option value="03-m2">03-M2</option>
+                      <option value="04">04</option>
+                      <option value="05">05</option>
+                    </select>
+                    <button type="button" id="launchpad-iso" data-iso-mode="all" class="fd-portfolio-chip">Isolation: All</button>
+                    <label class="fd-portfolio-switch-label" style="font-size:11px;">
+                      <input id="launchpad-archived" type="checkbox" />
+                      <span>Archived</span>
+                    </label>
+                    <select id="launchpad-sort" aria-label="Sort matters" class="fd-portfolio-select" style="margin-left:auto;">
+                      <option value="updated_desc">Recently Updated</option>
+                      <option value="updated_asc">Oldest Updated</option>
+                      <option value="quote_desc">Quote Value</option>
+                      <option value="nickname_asc">Nickname (A-Z)</option>
+                      <option value="stage_asc">Stage (00-05)</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div id="recent-matters-list" style="max-height:17rem; overflow-y:auto;" class="flex flex-col gap-1.5 pr-1">
+                  <div class="font-mono text-xs text-[#94A3B8] py-1">Fetching /api/matters…</div>
+                </div>
+                <div id="launchpad-pagination" hidden class="flex items-center justify-between gap-2 pt-1 font-mono text-[11px] text-[#94A3B8]">
+                  <span id="launchpad-showing-text" class="tabular-nums"></span>
+                  <button type="button" id="launchpad-show-all" class="fd-portfolio-page-btn">Show all</button>
+                </div>
+              </div>
             </div>
-            <div id="launchpad-pagination" hidden class="flex items-center justify-between gap-2 pt-1 font-mono text-[11px] text-[#94A3B8]">
-              <span id="launchpad-showing-text" class="tabular-nums"></span>
-              <button type="button" id="launchpad-show-all" class="fd-portfolio-page-btn">Show all</button>
+
+            <button
+              id="btn-open-matter"
+              type="button"
+              class="fd-btn-secondary w-full py-2.5 px-4 font-display text-sm tracking-wide flex items-center justify-center gap-2 cursor-pointer"
+            >
+              <span id="btn-open-matter-label">Resume Active Matter</span>
+              <span class="material-symbols-outlined text-base fd-arrow-icon" aria-hidden="true">arrow_forward</span>
+            </button>
+          </div>
+        </section>
+      </section>
+
+      <!-- SCHEMATIC WORKSPACE TRANSITION BAR -->
+      <div class="w-full fd-section-divider px-2xl py-sm flex items-center gap-md">
+        <div class="h-px flex-1 bg-outline-variant"></div>
+        <span class="font-mono text-mono-sm text-tertiary tracking-wider">WORKSPACE // 6-STAGE PIPELINE COMMAND RAIL &amp; STAGE INSPECTOR</span>
+        <div class="h-px flex-1 bg-outline-variant"></div>
+      </div>
+
+      <!-- SECTION 2: ACTIVE PIPELINE RAIL + RIGHT STAGE INSPECTOR DRAWER -->
+      <section id="pipeline-rail" aria-label="Active Pipeline Rail and Stage Inspector" class="flex-1 grid grid-cols-1 xl:grid-cols-[1fr_440px] items-stretch fd-hairline-b">
+
+        <!-- LEFT: MAIN PIPELINE RAIL -->
+        <div class="p-2xl flex flex-col gap-2xl overflow-x-auto">
+
+          <!-- Rail Telemetry Strip -->
+          <div class="flex flex-wrap items-center justify-between gap-md pb-md border-b border-outline-variant">
+            <div class="flex items-center gap-lg">
+              <h2 class="font-headline text-headline-lg text-on-surface" data-design-text-token="headline-lg">Active Pipeline Rail</h2>
+              <span class="font-mono text-mono-sm text-on-surface-variant tabular-nums" data-design-text-token="mono-sm">ENTITY: <strong id="active-entity-readout" class="text-primary font-normal">SpatialOps, LLC</strong></span>
+            </div>
+            <div class="flex flex-wrap items-center gap-lg font-mono text-mono-sm text-on-surface-variant">
+              <span class="inline-flex items-center gap-xs"><span class="w-2.5 h-2.5 rounded-sm bg-primary inline-block"></span> CLEARED / ACTIVE</span>
+              <span class="inline-flex items-center gap-xs"><span class="w-2.5 h-2.5 rounded-sm bg-secondary inline-block"></span> COMMERCIAL / ISOLATION GATE</span>
+              <span class="inline-flex items-center gap-xs"><span class="w-2.5 h-2.5 rounded-sm bg-outline-variant inline-block"></span> DOWNSTREAM QUEUED</span>
+            </div>
+            <div class="w-full flex items-center gap-md pt-xs" aria-label="Pipeline completion progress">
+              <span class="font-mono text-mono-sm text-on-surface-variant shrink-0">PIPELINE PROGRESS</span>
+              <div class="fd-progress-track flex-1" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="38" id="fd-rail-progress-bar">
+                <div class="fd-progress-fill" id="fd-rail-progress-fill" style="width: 38%;"></div>
+              </div>
+              <span class="font-mono text-mono-sm text-tertiary tabular-nums shrink-0" id="fd-rail-progress-pct">38%</span>
             </div>
           </div>
+
+          <!-- TIER 1 RAIL: 00 -> 01 (+01b) -> 03 M1 (GATE) -> 02 (+02b/02c) -->
+          <section aria-label="Upstream Intake, Planning, Commercial Gate, and Execution" class="flex flex-col gap-md">
+            <div class="flex items-center gap-sm">
+              <span class="font-mono text-mono-sm text-tertiary" data-design-text-token="mono-sm">TIER 01 // INTAKE, PLANNING LOCK &amp; PRE-WORK COMMERCIAL GATE</span>
+            </div>
+
+            <div class="grid grid-cols-1 md:grid-cols-2 2xl:grid-cols-4 gap-lg items-start">
+
+              <!-- NODE 1: 00 INTAKE ROUTER -->
+              <div class="flex flex-col gap-sm relative">
+                <article data-stage="00" data-component-id="card-outlined" data-component-type="card" data-component-variant="outlined" class="stage-card panel-elevation border border-primary rounded-md p-lg flex flex-col gap-md transition-colors duration-state-change ease-state-change hover:bg-surface-container-high">
+                  <header class="flex items-center justify-between gap-sm">
+                    <div class="flex items-center gap-sm">
+                      <span class="font-headline text-headline-md text-primary tabular-nums" data-design-text-token="headline-md">00</span>
+                      <span class="font-mono text-mono-sm px-xs py-0.5 rounded bg-primary-container text-on-primary-container border border-primary" data-design-text-token="mono-sm">WEBHOOK</span>
+                    </div>
+                    <span class="font-mono text-mono-sm text-success" data-design-text-token="mono-sm">CLEARED</span>
+                  </header>
+
+                  <div class="flex flex-col gap-xs">
+                    <h3 class="font-headline text-headline-md text-on-surface" data-design-text-token="headline-md"><button type="button" id="stage-title-00" class="stage-select-trigger" data-stage="00" aria-pressed="false">Intake Router</button></h3>
+                    <p class="font-body text-body-sm text-on-surface-variant text-balance" data-design-text-token="body-sm">Sources: Form · Voice · Webhook · MCP · Chat</p>
+                  </div>
+
+                  <div class="flex items-center justify-between gap-sm pt-sm border-t border-outline-variant">
+                    <span class="font-mono text-mono-sm text-tertiary" data-design-text-token="mono-sm">CONST: 4 LOCKED</span>
+                    <button type="button" id="toggle-json-00" class="font-mono text-mono-sm text-primary hover:underline" onclick="toggleJsonPreview();">Canonical JSON</button>
+                  </div>
+
+                  <pre id="json-preview-00" hidden tabindex="0" role="region" aria-label="Stage 00 canonical JSON preview" class="p-sm rounded bg-surface border border-outline-variant font-mono text-mono-sm text-tertiary overflow-x-auto">{
+  &quot;matter_id&quot;: &quot;MAT-20261216-001&quot;,
+  &quot;entity&quot;: &quot;SpatialOps&quot;,
+  &quot;isolated&quot;: true
+}</pre>
+                </article>
+              </div>
+
+              <!-- NODE 2: 01 BUILD & SOLUTION PLANNER + 01b MILLION-O-METER -->
+              <div class="flex flex-col gap-sm">
+                <article data-stage="01" data-component-id="card-action" data-component-type="card" data-component-variant="action" class="stage-card panel-elevation border border-primary rounded-md p-lg flex flex-col gap-md transition-colors duration-state-change ease-state-change hover:bg-surface-container-high">
+                  <header class="flex items-center justify-between gap-sm">
+                    <span class="font-headline text-headline-md text-primary tabular-nums" data-design-text-token="headline-md">01</span>
+                    <div class="flex items-center gap-xs font-mono text-mono-sm tabular-nums">
+                      <span class="px-xs py-0.5 rounded bg-tertiary-container text-on-tertiary-container border border-tertiary" data-design-text-token="mono-sm">14 LOCKED</span>
+                      <span class="px-xs py-0.5 rounded bg-surface text-warning border border-warning" data-design-text-token="mono-sm">2 OPEN</span>
+                    </div>
+                  </header>
+
+                  <div class="flex flex-col gap-xs">
+                    <h3 class="font-headline text-headline-md text-on-surface" data-design-text-token="headline-md"><button type="button" id="stage-title-01" class="stage-select-trigger" data-stage="01" aria-pressed="false">Build &amp; Solution Planner</button></h3>
+                    <p class="font-body text-body-sm text-on-surface-variant" data-design-text-token="body-sm">Scope decomposition &amp; standing-fact lock verification.</p>
+                  </div>
+
+                  <div class="flex items-center justify-between gap-sm">
+                    <button type="button" data-component-id="button-with-icon" data-component-type="button" data-component-variant="with-icon" onclick="selectStage('01');" class="inline-flex items-center gap-xs px-sm py-xs rounded bg-surface text-on-surface border border-outline-variant font-label text-label-sm hover:border-primary hover:text-primary transition-colors duration-state-change ease-state-change">
+                      <span class="material-symbols-outlined text-body-md text-primary" aria-hidden="true">mic</span>
+                      <span data-design-text-token="label-sm">Voice Interview</span>
+                    </button>
+                  </div>
+
+                  <footer class="pt-sm border-t border-outline-variant flex items-center justify-between gap-sm">
+                    <span class="font-label text-label-sm text-on-surface" data-design-text-token="label-sm">Pre-Work Lock Gate</span>
+                    <button id="prework-lock-switch" type="button" role="switch" aria-checked="true" aria-label="Pre-Work Lock Gate" onclick="toggleSwitch(this);" class="relative inline-flex items-center w-10 h-5 rounded-full bg-primary-container border border-primary transition-colors duration-state-change ease-state-change">
+                      <span class="switch-thumb inline-block w-3.5 h-3.5 rounded-full bg-primary translate-x-5 transition-transform duration-state-change ease-state-change"></span>
+                    </button>
+                  </footer>
+                </article>
+
+                <!-- Attached Side-Branch Card: 01b Million-O-Meter -->
+                <div class="ml-lg pl-md border-l-2 border-tertiary">
+                  <div data-stage="01b" class="stage-card bg-surface-container border border-outline-variant rounded p-md flex items-center justify-between gap-sm hover:border-tertiary transition-colors duration-state-change ease-state-change">
+                    <div class="flex flex-col">
+                      <span class="font-mono text-mono-sm text-tertiary" data-design-text-token="mono-sm">01b BRANCH</span>
+                      <button type="button" id="stage-title-01b" class="stage-select-trigger font-label text-label-lg text-on-surface" data-design-text-token="label-lg" data-stage="01b" aria-pressed="false">Million-O-Meter</button>
+                    </div>
+                    <span class="font-mono text-mono-sm px-sm py-xs rounded bg-tertiary-container text-on-tertiary-container border border-tertiary tabular-nums" data-design-text-token="mono-sm">73.5 / 100 · Pilot Pass</span>
+                  </div>
+                </div>
+              </div>
+
+              <!-- NODE 3: 03 REV-INVOICER (MODE 1: PRE-WORK QUOTE GATE) -->
+              <div class="flex flex-col gap-sm">
+                <article data-stage="03-m1" data-component-id="card-interactive-2" data-component-type="card" data-component-variant="interactive" class="stage-card panel-elevation border-2 border-secondary rounded-md p-lg flex flex-col gap-md transition-colors duration-state-change ease-state-change hover:bg-surface-container-high">
+                  <header class="flex items-center justify-between gap-sm">
+                    <div class="flex items-center gap-xs">
+                      <span class="font-headline text-headline-md text-on-secondary-container px-xs py-0.5 rounded bg-secondary-container border border-secondary tabular-nums" data-design-text-token="headline-md">03 · M1</span>
+                      <span class="font-mono text-mono-sm px-xs py-0.5 rounded bg-secondary-container text-on-secondary-container border border-secondary" data-design-text-token="mono-sm">QUOTE GATE</span>
+                    </div>
+                    <span class="font-mono text-mono-sm px-xs py-0.5 rounded bg-secondary-container text-on-secondary-container border border-secondary" data-design-text-token="mono-sm">BRAKE</span>
+                  </header>
+
+                  <div class="flex flex-col gap-xs">
+                    <h3 class="font-headline text-headline-md text-on-surface" data-design-text-token="headline-md"><button type="button" id="stage-title-03-m1" class="stage-select-trigger" data-stage="03-m1" aria-pressed="true">Rev-Invoicer (Pre-Work)</button></h3>
+                    <p class="font-body text-body-sm text-on-surface-variant" data-design-text-token="body-sm">Hard commercial gate between 01 and 02. Blocks build until quote clears.</p>
+                  </div>
+
+                  <div class="grid grid-cols-2 gap-xs font-mono text-mono-sm tabular-nums">
+                    <span class="px-xs py-1 rounded bg-surface border border-outline-variant text-on-surface-variant text-center">Full: $4,800</span>
+                    <span class="px-xs py-1 rounded bg-primary-container border border-primary text-on-primary-container text-center">Partner -25%: $3,600</span>
+                    <span class="px-xs py-1 rounded bg-surface border border-outline-variant text-on-surface-variant text-center">F&amp;F -50%: $2,400</span>
+                    <span class="px-xs py-1 rounded bg-surface border border-outline-variant text-tertiary text-center">100% OH Recov.</span>
+                  </div>
+
+                  <footer class="pt-sm border-t border-outline-variant flex items-center justify-between gap-sm">
+                    <span class="font-mono text-mono-sm text-on-surface-variant" data-design-text-token="mono-sm">PILOT-ZERO</span>
+                    <button id="pilot-zero-switch" type="button" role="switch" aria-checked="false" aria-label="PILOT-ZERO toggle" onclick="toggleSwitch(this);" class="relative inline-flex items-center w-10 h-5 rounded-full bg-surface border border-outline-variant transition-colors duration-state-change ease-state-change">
+                      <span class="switch-thumb inline-block w-3.5 h-3.5 rounded-full bg-outline translate-x-0.5 transition-transform duration-state-change ease-state-change"></span>
+                    </button>
+                  </footer>
+                </article>
+              </div>
+
+              <!-- NODE 4: 02 BUILD & DOC EXECUTOR + 02b + 02c -->
+              <div class="flex flex-col gap-sm">
+                <article data-stage="02" data-component-id="card-outlined" data-component-type="card" data-component-variant="outlined" class="stage-card panel-elevation border-2 border-primary rounded-md p-lg flex flex-col gap-md transition-colors duration-state-change ease-state-change hover:bg-surface-container-high">
+                  <header class="flex items-center justify-between gap-sm">
+                    <span class="font-headline text-headline-md text-primary tabular-nums" data-design-text-token="headline-md">02</span>
+                    <span class="font-mono text-mono-sm px-xs py-0.5 rounded bg-primary-container text-on-primary-container border border-primary" data-design-text-token="mono-sm">PARITY 100%</span>
+                  </header>
+
+                  <div class="flex flex-col gap-xs">
+                    <h3 class="font-headline text-headline-md text-on-surface" data-design-text-token="headline-md"><button type="button" id="stage-title-02" class="stage-select-trigger" data-stage="02" aria-pressed="false">Build &amp; Doc Executor</button></h3>
+                    <p class="font-body text-body-sm text-on-surface-variant" data-design-text-token="body-sm">Active build deliverables &amp; clause/math parity verification.</p>
+                  </div>
+
+                  <ul class="flex flex-wrap gap-xs font-mono text-mono-sm">
+                    <li class="px-xs py-0.5 rounded bg-surface border border-primary text-primary">Docs ✓</li>
+                    <li class="px-xs py-0.5 rounded bg-surface border border-primary text-primary">Sheets ✓</li>
+                    <li class="px-xs py-0.5 rounded bg-surface border border-primary text-primary">Typst 0.15.1 PDF ✓</li>
+                    <li class="px-xs py-0.5 rounded bg-surface border border-outline-variant text-on-surface-variant">CAD/STL</li>
+                    <li class="px-xs py-0.5 rounded bg-surface border border-primary text-primary">Code ✓</li>
+                  </ul>
+                </article>
+
+                <!-- Companion Toggle Badges: 02b Client Dossier & 02c Pre-Compile QA -->
+                <div class="ml-lg pl-md border-l-2 border-outline-variant flex flex-col gap-xs">
+                  <div id="badge-02b" data-stage="02b" class="stage-card bg-secondary-container border border-secondary rounded px-md py-sm flex items-center justify-between gap-sm hover:bg-surface-container-high transition-colors duration-state-change ease-state-change">
+                    <button type="button" id="stage-title-02b" class="stage-select-trigger font-mono text-mono-sm text-on-secondary-container" data-design-text-token="mono-sm" data-stage="02b" aria-pressed="false">02b Client Dossier</button>
+                    <span class="font-mono text-mono-sm text-on-secondary-container" data-design-text-token="mono-sm">ISOLATED</span>
+                  </div>
+                  <div data-stage="02c" class="stage-card bg-surface-container border border-outline-variant rounded px-md py-sm flex items-center justify-between gap-sm hover:border-primary transition-colors duration-state-change ease-state-change">
+                    <button type="button" id="stage-title-02c" class="stage-select-trigger font-mono text-mono-sm text-on-surface" data-design-text-token="mono-sm" data-stage="02c" aria-pressed="false">02c Verified Doc + Pre-Compile QA</button>
+                    <span class="font-mono text-mono-sm text-success" data-design-text-token="mono-sm">COLAB: PASS</span>
+                  </div>
+                </div>
+              </div>
+
+            </div>
+          </section>
+
+          <!-- SCHEMATIC CONNECTOR BAR -->
+          <div class="flex items-center gap-md px-lg">
+            <div class="h-px flex-1 bg-outline-variant"></div>
+            <span class="font-mono text-mono-sm text-tertiary" data-design-text-token="mono-sm">RAIL HANDOFF // 02 EXECUTOR → 03 M2 AUDIT → 04 CATALOG → 05 SHIP</span>
+            <div class="h-px flex-1 bg-outline-variant"></div>
+          </div>
+
+          <!-- TIER 2 RAIL: 03 M2 -> 04 -> 05 -->
+          <section aria-label="Post-Completion Audit, Drive Catalog, and Release" class="flex flex-col gap-md">
+            <div class="flex items-center gap-sm">
+              <span class="font-mono text-mono-sm text-tertiary" data-design-text-token="mono-sm">TIER 02 // POST-COMPLETION AUDIT, CATALOGING &amp; FREEZE-SHIP</span>
+            </div>
+
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-lg items-stretch">
+
+              <!-- NODE 5: 03 REV-INVOICER (MODE 2: POST-COMPLETION AUDIT & INVOICE) -->
+              <article data-stage="03-m2" data-component-id="card-outlined" data-component-type="card" data-component-variant="outlined" class="stage-card panel-elevation border border-outline-variant rounded-md p-lg flex flex-col justify-between gap-md transition-colors duration-state-change ease-state-change hover:border-primary">
+                <div class="flex flex-col gap-md">
+                  <header class="flex items-center justify-between gap-sm">
+                    <span class="font-headline text-headline-md text-tertiary tabular-nums" data-design-text-token="headline-md">03 · M2</span>
+                    <span class="font-mono text-mono-sm px-xs py-0.5 rounded bg-surface border border-outline-variant text-on-surface-variant" data-design-text-token="mono-sm">2ND PASS AUDIT</span>
+                  </header>
+                  <div class="flex flex-col gap-xs">
+                    <h3 class="font-headline text-headline-md text-on-surface" data-design-text-token="headline-md"><button type="button" id="stage-title-03-m2" class="stage-select-trigger" data-stage="03-m2" aria-pressed="false">Rev-Invoicer (Post-Audit)</button></h3>
+                    <p class="font-body text-body-sm text-on-surface-variant" data-design-text-token="body-sm">Verifies final deliverables against locked quote before draft generation.</p>
+                  </div>
+                </div>
+                <div class="flex flex-col gap-xs pt-sm border-t border-outline-variant font-mono text-mono-sm">
+                  <div class="flex items-center justify-between">
+                    <span class="text-on-surface-variant">Typst Invoice</span>
+                    <span class="text-tertiary">READY · INV-001</span>
+                  </div>
+                  <div class="flex items-center justify-between">
+                    <span class="text-on-surface-variant">Gmail Draft</span>
+                    <span class="text-warning">PLAIN_TEXT · NO AUTO-SEND</span>
+                  </div>
+                </div>
+              </article>
+
+              <!-- NODE 6: 04 DRIVE CATALOG ARCHITECT -->
+              <article data-stage="04" data-component-id="card-outlined" data-component-type="card" data-component-variant="outlined" class="stage-card panel-elevation border border-outline-variant rounded-md p-lg flex flex-col justify-between gap-md transition-colors duration-state-change ease-state-change hover:border-primary">
+                <div class="flex flex-col gap-md">
+                  <header class="flex items-center justify-between gap-sm">
+                    <span class="font-headline text-headline-md text-tertiary tabular-nums" data-design-text-token="headline-md">04</span>
+                    <span class="font-mono text-mono-sm px-xs py-0.5 rounded bg-surface border border-outline-variant text-on-surface-variant tabular-nums" data-design-text-token="mono-sm">3 DUPLICATES PURGED</span>
+                  </header>
+                  <div class="flex flex-col gap-xs">
+                    <h3 class="font-headline text-headline-md text-on-surface" data-design-text-token="headline-md"><button type="button" id="stage-title-04" class="stage-select-trigger" data-stage="04" aria-pressed="false">Drive Catalog Architect</button></h3>
+                    <p id="drive-route-preview" class="font-mono text-mono-sm px-xs py-0.5 rounded bg-secondary-container text-on-secondary-container border border-secondary text-balance" data-design-text-token="mono-sm">/[CLIENT-ISOLATED]/MAT-20261216-001/</p>
+                  </div>
+                </div>
+                <div class="flex flex-col gap-xs pt-sm border-t border-outline-variant font-mono text-mono-sm">
+                  <div class="flex items-center justify-between">
+                    <span class="text-on-surface-variant">drive_knowledge_768d</span>
+                    <span id="qdrant-status-04" class="px-xs py-0.5 rounded bg-secondary-container text-on-secondary-container border border-secondary">BLOCKED</span>
+                  </div>
+                  <div class="flex items-center justify-between">
+                    <span class="text-on-surface-variant">Catalog State</span>
+                    <span class="px-xs py-0.5 rounded bg-tertiary-container text-on-tertiary-container border border-tertiary">Draft v1.1</span>
+                  </div>
+                </div>
+              </article>
+
+              <!-- NODE 7: 05 SELF-IMPROVEMENT ARCHITECT -->
+              <article data-stage="05" data-component-id="card-outlined" data-component-type="card" data-component-variant="outlined" class="stage-card panel-elevation border border-outline-variant rounded-md p-lg flex flex-col justify-between gap-md transition-colors duration-state-change ease-state-change hover:border-primary">
+                <div class="flex flex-col gap-md">
+                  <header class="flex items-center justify-between gap-sm">
+                    <span class="font-headline text-headline-md text-tertiary tabular-nums" data-design-text-token="headline-md">05</span>
+                    <div class="flex items-center gap-xs font-mono text-mono-sm">
+                      <span class="px-xs py-0.5 rounded bg-secondary-container text-on-secondary-container border border-secondary">P1: 1</span>
+                      <span class="px-xs py-0.5 rounded bg-surface border border-warning text-warning">P2: 2</span>
+                      <span class="px-xs py-0.5 rounded bg-surface border border-outline-variant text-on-surface-variant">P3: 4</span>
+                    </div>
+                  </header>
+                  <div class="flex flex-col gap-xs">
+                    <h3 class="font-headline text-headline-md text-on-surface" data-design-text-token="headline-md"><button type="button" id="stage-title-05" class="stage-select-trigger" data-stage="05" aria-pressed="false">Self-Improvement Architect</button></h3>
+                    <p class="font-body text-body-sm text-on-surface-variant" data-design-text-token="body-sm">Post-matter telemetry triage &amp; immutable release freeze.</p>
+                  </div>
+                </div>
+                <footer class="pt-sm border-t border-outline-variant flex items-center justify-between gap-sm">
+                  <span class="font-label text-label-sm text-on-surface" data-design-text-token="label-sm">Freeze v1.x &amp; Ship</span>
+                  <button id="freeze-ship-switch" type="button" role="switch" aria-checked="false" aria-label="Freeze v1.x and Ship" onclick="toggleSwitch(this);" class="relative inline-flex items-center w-10 h-5 rounded-full bg-surface border border-outline-variant transition-colors duration-state-change ease-state-change">
+                    <span class="switch-thumb inline-block w-3.5 h-3.5 rounded-full bg-outline translate-x-0.5 transition-transform duration-state-change ease-state-change"></span>
+                  </button>
+                </footer>
+              </article>
+
+            </div>
+          </section>
+
         </div>
 
-        <button
-          id="btn-open-matter"
-          type="button"
-          class="fd-btn-secondary w-full py-2.5 px-4 font-display text-sm tracking-wide flex items-center justify-center gap-2 cursor-pointer"
-        >
-          <span id="btn-open-matter-label">Resume Active Matter</span>
-          <span class="material-symbols-outlined text-base fd-arrow-icon" aria-hidden="true">arrow_forward</span>
+        <!-- RIGHT INSPECTOR DRAWER -->
+        <aside aria-label="Stage Inspector Drawer" class="bg-surface-container border-l border-outline-variant flex flex-col justify-between">
+          <div class="flex flex-col">
+            <!-- Drawer Header -->
+            <div class="p-xl border-b border-outline-variant flex items-center justify-between gap-md">
+              <div class="flex items-center gap-sm">
+                <span id="drawer-stage-code" class="font-headline text-headline-lg text-secondary tabular-nums" data-design-text-token="headline-lg">03 · M1</span>
+                <h2 id="drawer-stage-title" class="font-headline text-headline-md text-on-surface" data-design-text-token="headline-md">Rev-Invoicer (Pre-Work)</h2>
+              </div>
+              <span id="drawer-status-pill" class="font-mono text-mono-sm px-sm py-xs rounded bg-secondary-container text-on-secondary-container border border-secondary" data-design-text-token="mono-sm">GATE UNAPPROVED</span>
+            </div>
+
+            <!-- Warning Banner (Unapproved Gate or [CLIENT-ISOLATED] RAG Block) -->
+            <div id="drawer-warning-banner" class="mx-xl mt-lg p-md rounded bg-secondary-container border border-secondary flex items-start gap-sm">
+              <span class="material-symbols-outlined text-secondary text-title-md shrink-0" aria-hidden="true">gpp_maybe</span>
+              <p id="drawer-warning-text" class="font-body text-body-sm text-on-secondary-container" data-design-text-token="body-sm">
+                Commercial quote gate is unapproved and <strong class="font-mono">[CLIENT-ISOLATED]</strong> blocks shared 768-D Qdrant indexing.
+              </p>
+            </div>
+
+            <!-- Tabbed Body -->
+            <div data-component-id="tabs-horizontal" data-component-type="tabs" data-component-variant="horizontal" class="p-lg flex flex-col gap-lg">
+              <div role="tablist" aria-label="Inspector sections" class="flex items-center border-b border-outline-variant gap-xs overflow-x-auto no-scrollbar">
+                <button type="button" role="tab" data-tab="checklist" aria-selected="true" class="drawer-tab px-xs py-sm border-b-2 border-primary text-primary font-label text-label-sm whitespace-nowrap shrink-0 transition-colors duration-state-change ease-state-change">
+                  <span data-design-text-token="label-sm">Checklist</span>
+                </button>
+                <button type="button" role="tab" data-tab="json" aria-selected="false" class="drawer-tab px-xs py-sm border-b-2 border-transparent text-on-surface-variant hover:text-on-surface font-label text-label-sm whitespace-nowrap shrink-0 transition-colors duration-state-change ease-state-change">
+                  <span data-design-text-token="label-sm">Locked Facts / JSON</span>
+                </button>
+                <button type="button" role="tab" data-tab="artifacts" aria-selected="false" class="drawer-tab px-xs py-sm border-b-2 border-transparent text-on-surface-variant hover:text-on-surface font-label text-label-sm whitespace-nowrap shrink-0 transition-colors duration-state-change ease-state-change">
+                  <span data-design-text-token="label-sm">Artifacts &amp; Parity</span>
+                </button>
+                <button type="button" role="tab" data-tab="logs" aria-selected="false" class="drawer-tab px-xs py-sm border-b-2 border-transparent text-on-surface-variant hover:text-on-surface font-label text-label-sm whitespace-nowrap shrink-0 transition-colors duration-state-change ease-state-change">
+                  <span data-design-text-token="label-sm">Gate Logs</span>
+                </button>
+              </div>
+
+              <!-- Tab Panel: Checklist -->
+              <div id="panel-checklist" role="tabpanel" class="drawer-panel flex flex-col gap-sm">
+                <div class="p-md rounded bg-surface border border-outline-variant flex items-center justify-between gap-sm">
+                  <span class="font-body text-body-sm text-on-surface">Confirm Pre-Work Lock from Stage 01</span>
+                  <span class="font-mono text-mono-sm text-success">PASS</span>
+                </div>
+                <div class="p-md rounded bg-surface border border-outline-variant flex items-center justify-between gap-sm">
+                  <span class="font-body text-body-sm text-on-surface">Verify Partner (-25%) tier math ($3,600.00)</span>
+                  <span class="font-mono text-mono-sm text-tertiary">VERIFIED</span>
+                </div>
+                <div class="p-md rounded bg-surface border border-secondary flex items-center justify-between gap-sm">
+                  <span class="font-body text-body-sm text-on-surface">Founder commercial sign-off before 02 execution</span>
+                  <span class="font-mono text-mono-sm text-secondary">PENDING</span>
+                </div>
+              </div>
+
+              <!-- Tab Panel: Locked Facts / JSON -->
+              <div id="panel-json" role="tabpanel" hidden class="drawer-panel flex flex-col gap-sm">
+                <pre id="drawer-json-content" tabindex="0" role="region" aria-label="Stage inspector locked facts JSON" class="p-md rounded bg-surface border border-outline-variant font-mono text-mono-sm text-tertiary overflow-x-auto">{
+  &quot;stage&quot;: &quot;03-M1&quot;,
+  &quot;matter_id&quot;: &quot;MAT-20261216-001&quot;,
+  &quot;classification&quot;: &quot;CLIENT-ISOLATED&quot;,
+  &quot;qdrant_768d&quot;: &quot;BLOCKED&quot;,
+  &quot;pricing_tier&quot;: &quot;PARTNER_25&quot;,
+  &quot;quote_usd&quot;: 3600.00,
+  &quot;pilot_zero&quot;: false
+}</pre>
+              </div>
+
+              <!-- Tab Panel: Artifacts & Parity -->
+              <div id="panel-artifacts" role="tabpanel" hidden class="drawer-panel flex flex-col gap-sm">
+                <div class="p-md rounded bg-surface border border-outline-variant flex items-center justify-between">
+                  <span class="font-mono text-mono-sm text-on-surface">MAT-20261216-001_Quote_v1.1.typ</span>
+                  <span class="font-mono text-mono-sm text-tertiary">TYPST 0.15.1</span>
+                </div>
+                <div class="p-md rounded bg-surface border border-outline-variant flex items-center justify-between">
+                  <span class="font-mono text-mono-sm text-on-surface">Math &amp; Clause Parity</span>
+                  <span class="font-mono text-mono-sm text-success">100.0% MATCH</span>
+                </div>
+              </div>
+
+              <!-- Tab Panel: Gate Logs -->
+              <div id="panel-logs" role="tabpanel" hidden class="drawer-panel flex flex-col gap-xs font-mono text-mono-sm">
+                <div class="p-sm rounded bg-surface border border-outline-variant text-on-surface-variant">
+                  <span class="text-tertiary">[22:14:02]</span> 00 Intake Router locked 4 constants.
+                </div>
+                <div class="p-sm rounded bg-surface border border-outline-variant text-on-surface-variant">
+                  <span class="text-tertiary">[22:16:40]</span> 01 Pre-Work Lock Gate armed (14 locked).
+                </div>
+                <div class="p-sm rounded bg-surface border border-secondary text-on-secondary-container">
+                  <span class="text-secondary">[22:17:05]</span> 03-M1 Quote Brake engaged · awaiting approval.
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Drawer Footer -->
+          <div class="p-xl border-t border-outline-variant bg-surface-container-low flex items-center gap-md">
+            <button type="button" data-component-id="button-primary" data-component-type="button" data-component-variant="primary" class="fd-btn-primary flex-1 inline-flex items-center justify-center gap-sm px-lg py-sm rounded bg-primary text-on-primary border border-primary font-label text-label-lg hover:bg-on-primary-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">
+              <span data-design-text-token="label-lg">Approve Gate &amp; Advance</span>
+              <span class="material-symbols-outlined text-body-md fd-arrow-icon" aria-hidden="true">arrow_forward</span>
+            </button>
+            <button type="button" data-component-id="button-secondary" data-component-type="button" data-component-variant="secondary" class="fd-btn-secondary inline-flex items-center justify-center gap-sm px-md py-sm rounded bg-surface-container text-secondary border border-secondary font-label text-label-lg hover:bg-secondary-container hover:text-on-secondary-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-secondary">
+              <span data-design-text-token="label-lg">Hold / Flag Risk</span>
+            </button>
+          </div>
+        </aside>
+
+      </section>
+    </main>
+
+    <!-- UNIFIED FOOTER COMMAND LINKS & KEYCAP HINTS -->
+    <footer class="w-full px-2xl py-md bg-surface-container fd-hairline-t flex flex-wrap items-center justify-between gap-4 font-mono text-xs text-[#CBD5E1]">
+      <div class="flex flex-wrap items-center gap-4">
+        <a href="#launchpad-deck" class="text-[#00F2FF] hover:underline underline-offset-4 inline-flex items-center gap-xs">
+          <span class="material-symbols-outlined text-sm" aria-hidden="true">flight_takeoff</span>
+          <span>Launchpad Deck</span>
+        </a>
+        <span aria-hidden="true" class="text-[#334155]">·</span>
+        <a href="#pipeline-rail" class="text-[#7DD3FC] hover:text-[#00F2FF] hover:underline underline-offset-4 inline-flex items-center gap-1.5">
+          <span>6-Stage Pipeline Rail</span>
+          <span class="material-symbols-outlined text-sm fd-arrow-icon" aria-hidden="true">arrow_forward</span>
+        </a>
+        <button type="button" id="onboarding-restore-btn" hidden class="text-[#7DD3FC] hover:text-[#00F2FF] underline underline-offset-4 cursor-pointer">
+          Show Setup Checklist
         </button>
       </div>
-    </section>
-  </main>
+      <div class="flex flex-wrap items-center gap-3 text-[11px] text-[#94A3B8]">
+        <span class="inline-flex items-center gap-1.5">
+          <kbd class="fd-kbd">[ALT+N]</kbd>
+          <span>Focus New Brief</span>
+        </span>
+        <span aria-hidden="true" class="text-[#334155]">·</span>
+        <span class="inline-flex items-center gap-1.5">
+          <kbd class="fd-kbd">Ctrl/Cmd+Enter</kbd>
+          <span>Launch</span>
+        </span>
+        <span aria-hidden="true" class="text-[#334155]">·</span>
+        <span class="inline-flex items-center gap-1.5">
+          <kbd class="fd-kbd">Alt+0..5</kbd>
+          <span>Stage Jump</span>
+        </span>
+      </div>
+    </footer>
 
-  <!-- Footer Command Links & Keycap Hints -->
-  <footer class="w-full max-w-5xl mx-auto pt-3 fd-hairline-t flex flex-wrap items-center justify-between gap-4 font-mono text-xs text-[#CBD5E1]">
-    <div class="flex items-center gap-4">
-      <a href="/spatialops_flight_deck/code.html" class="text-[#00F2FF] hover:underline underline-offset-4 flex items-center gap-1.5">
-        <span>Enter Full 6-Stage Pipeline Rail</span>
-        <span class="material-symbols-outlined text-sm fd-arrow-icon" aria-hidden="true">arrow_forward</span>
-      </a>
-      <button type="button" id="onboarding-restore-btn" hidden class="text-[#7DD3FC] hover:text-[#00F2FF] underline underline-offset-4 cursor-pointer">
-        Show Setup Checklist
-      </button>
-    </div>
-    <div class="flex items-center gap-3 text-[11px] text-[#94A3B8]">
-      <span class="inline-flex items-center gap-1.5">
-        <kbd class="fd-kbd">[ALT+N]</kbd>
-        <span>Focus New Brief</span>
-      </span>
-      <span aria-hidden="true" class="text-[#334155]">·</span>
-      <span class="inline-flex items-center gap-1.5">
-        <kbd class="fd-kbd">Ctrl/Cmd+Enter</kbd>
-        <span>Launch</span>
-      </span>
-    </div>
-  </footer>
+  </div>
 
   <script src="/assets/flightdeck-core.js?v=2"></script>
   <script>
     (function () {
       'use strict';
-      const STORAGE_KEY = 'spatialops_flightdeck_state_v1';
+      // --- PIPELINE RAIL STAGE INSPECTOR & CONTROLS ---
+      const stageData = {
+        '00': { code: '00', title: 'Intake Router', status: 'CLEARED', json: { stage: '00', trigger: 'webhook', constants_locked: 4, matter_id: 'MAT-20261216-001' } },
+        '01': { code: '01', title: 'Build & Solution Planner', status: '14 LOCKED / 2 OPEN', json: { stage: '01', locked: 14, open: 2, pre_work_lock: true } },
+        '01b': { code: '01b', title: 'Million-O-Meter', status: '73.5 / 100 · PASS', json: { stage: '01b', viability_score: 73.5, verdict: 'PILOT_PASS' } },
+        '03-m1': { code: '03 · M1', title: 'Rev-Invoicer (Pre-Work)', status: 'GATE UNAPPROVED', json: { stage: '03-M1', pricing_tier: 'PARTNER_25', quote_usd: 3600.00, pilot_zero: false } },
+        '02': { code: '02', title: 'Build & Doc Executor', status: 'PARITY 100%', json: { stage: '02', typst_version: '0.15.1', parity_pct: 100.0, deliverables: ['Docs', 'Sheets', 'Typst PDF', 'Code'] } },
+        '02b': { code: '02b', title: 'Client Dossier', status: 'CLIENT-ISOLATED', json: { stage: '02b', isolated: true, shared_rag: 'BLOCKED' } },
+        '02c': { code: '02c', title: 'Verified Doc + Pre-Compile QA', status: 'COLAB: PASS', json: { stage: '02c', colab_qa: 'PASS', compile_errors: 0 } },
+        '03-m2': { code: '03 · M2', title: 'Rev-Invoicer (Post-Audit)', status: 'DRAFT READY', json: { stage: '03-M2', gmail_mode: 'PLAIN_TEXT', auto_send: false } },
+        '04': { code: '04', title: 'Drive Catalog Architect', status: 'DRAFT v1.1', json: { stage: '04', collection: 'drive_knowledge_768d', duplicates_purged: 3 } },
+        '05': { code: '05', title: 'Self-Improvement Architect', status: 'TRIAGE OPEN', json: { stage: '05', p1: 1, p2: 2, p3: 4, freeze_ship: false } }
+      };
+
+      function selectStage(stageKey) {
+        const data = stageData[stageKey];
+        if (!data) return;
+        const codeEl = document.getElementById('drawer-stage-code');
+        const titleEl = document.getElementById('drawer-stage-title');
+        const pillEl = document.getElementById('drawer-status-pill');
+        const jsonEl = document.getElementById('drawer-json-content');
+        if (codeEl) codeEl.textContent = data.code;
+        if (titleEl) titleEl.textContent = data.title;
+        if (pillEl) pillEl.textContent = data.status;
+        if (jsonEl) jsonEl.textContent = JSON.stringify(data.json, null, 2);
+        document.querySelectorAll('.stage-select-trigger').forEach(function (trigger) {
+          const card = trigger.closest('.stage-card[data-stage]');
+          const key = trigger.dataset.stage || (card && card.dataset.stage);
+          trigger.setAttribute('aria-pressed', String(key === stageKey));
+        });
+      }
+      window.selectStage = selectStage;
+
+      function toggleSwitch(btn) {
+        const checked = btn.getAttribute('aria-checked') === 'true';
+        const next = !checked;
+        btn.setAttribute('aria-checked', String(next));
+        const thumb = btn.querySelector('.switch-thumb');
+        if (next) {
+          btn.classList.remove('bg-surface', 'border-outline-variant');
+          btn.classList.add('bg-primary-container', 'border-primary');
+          thumb.classList.remove('bg-outline', 'translate-x-0.5');
+          thumb.classList.add('bg-primary', 'translate-x-5');
+        } else {
+          btn.classList.add('bg-surface', 'border-outline-variant');
+          btn.classList.remove('bg-primary-container', 'border-primary');
+          thumb.classList.add('bg-outline', 'translate-x-0.5');
+          thumb.classList.remove('bg-primary', 'translate-x-5');
+        }
+      }
+      window.toggleSwitch = toggleSwitch;
+
+      function toggleJsonPreview() {
+        const el = document.getElementById('json-preview-00');
+        if (el) el.hidden = !el.hidden;
+      }
+      window.toggleJsonPreview = toggleJsonPreview;
+
+      document.querySelectorAll('.stage-select-trigger').forEach(function (trigger) {
+        trigger.addEventListener('click', function () {
+          const card = trigger.closest('.stage-card[data-stage]');
+          const stageKey = trigger.dataset.stage || (card && card.dataset.stage);
+          if (stageKey) selectStage(stageKey);
+        });
+      });
+
+      document.querySelectorAll('.drawer-tab').forEach(function (tab) {
+        tab.addEventListener('click', function () {
+          document.querySelectorAll('.drawer-tab').forEach(function (t) {
+            t.setAttribute('aria-selected', 'false');
+            t.classList.remove('border-primary', 'text-primary');
+            t.classList.add('border-transparent', 'text-on-surface-variant');
+          });
+          tab.setAttribute('aria-selected', 'true');
+          tab.classList.add('border-primary', 'text-primary');
+          tab.classList.remove('border-transparent', 'text-on-surface-variant');
+          document.querySelectorAll('.drawer-panel').forEach(function (p) { p.hidden = true; });
+          const panel = document.getElementById('panel-' + tab.dataset.tab);
+          if (panel) panel.hidden = false;
+        });
+      });
+
+      const classToggleBtn = document.getElementById('classification-toggle');
+      if (classToggleBtn) {
+        classToggleBtn.addEventListener('click', function () {
+          const isIsolated = this.dataset.isolated === 'true';
+          const next = !isIsolated;
+          this.dataset.isolated = String(next);
+          const label = document.getElementById('classification-label');
+          const icon = document.getElementById('classification-icon');
+          const badge02b = document.getElementById('badge-02b');
+          const driveRoute = document.getElementById('drive-route-preview');
+          const qdrant04 = document.getElementById('qdrant-status-04');
+          const banner = document.getElementById('drawer-warning-banner');
+          const mid = (document.getElementById('active-matter-id') && document.getElementById('active-matter-id').textContent.trim()) || 'MAT-20261216-001';
+
+          if (next) {
+            this.className = 'inline-flex items-center gap-xs px-md py-xs rounded bg-secondary-container text-on-secondary-container border-2 border-secondary font-mono text-mono-sm transition-colors duration-state-change ease-state-change cursor-pointer';
+            if (icon) {
+              icon.textContent = 'shield_lock';
+              icon.className = 'material-symbols-outlined text-body-md text-secondary';
+            }
+            if (label) label.textContent = '[CLIENT-ISOLATED] · RAG BLOCKED';
+            if (badge02b) badge02b.hidden = false;
+            if (driveRoute) {
+              driveRoute.textContent = '/[CLIENT-ISOLATED]/' + mid + '/';
+              driveRoute.className = 'font-mono text-mono-sm px-xs py-0.5 rounded bg-secondary-container text-on-secondary-container border border-secondary text-balance';
+            }
+            if (qdrant04) {
+              qdrant04.textContent = 'BLOCKED';
+              qdrant04.className = 'px-xs py-0.5 rounded bg-secondary-container text-on-secondary-container border border-secondary';
+            }
+            if (banner) banner.hidden = false;
+          } else {
+            this.className = 'inline-flex items-center gap-xs px-md py-xs rounded bg-primary-container text-on-primary-container border border-primary font-mono text-mono-sm transition-colors duration-state-change ease-state-change cursor-pointer';
+            if (icon) {
+              icon.textContent = 'hub';
+              icon.className = 'material-symbols-outlined text-body-md text-primary';
+            }
+            if (label) label.textContent = 'INTERNAL · 768-D RAG';
+            if (badge02b) badge02b.hidden = true;
+            if (driveRoute) {
+              driveRoute.textContent = '/INTERNAL/' + mid + '/';
+              driveRoute.className = 'font-mono text-mono-sm text-tertiary';
+            }
+            if (qdrant04) {
+              qdrant04.textContent = 'INDEXED · 768-D';
+              qdrant04.className = 'text-success';
+            }
+            if (banner) banner.hidden = true;
+          }
+        });
+      }
+
+      // --- LAUNCHPAD COMMAND DECK STATE & PORTFOLIO ---
+      const STORAGE_KEY_PREFIX = 'flightdeck_state_v2:';
       const ONBOARDING_KEY = 'spatialops_flightdeck_onboarding_v1';
       const DEMO_MATTER_ID = 'MAT-20261216-001';
+      let inMemoryLocalState = {};
+
+      function scopedStorageKey() {
+        if (typeof window.getTenantStorageKey === 'function') {
+          return window.getTenantStorageKey();
+        }
+        const tid = (typeof window.__FLIGHTDECK_TENANT_ID__ === 'string' && window.__FLIGHTDECK_TENANT_ID__.trim())
+          || (document.documentElement && document.documentElement.dataset && document.documentElement.dataset.tenantId
+            ? String(document.documentElement.dataset.tenantId).trim()
+            : '');
+        return tid ? (STORAGE_KEY_PREFIX + tid) : null;
+      }
       const REMOVE_SAMPLE_DISABLED_TIP = 'Create at least one real matter before removing the seeded sample.';
       const REMOVE_SAMPLE_ENABLED_TIP = 'Remove seeded sample matter MAT-20261216-001';
-      const STAGE_ROUTES = {
-        'rail': '/spatialops_flight_deck/code.html',
+      const LP_STAGE_ROUTES = {
+        'rail': '/#pipeline-rail',
         '00': '/stage_00_intake_router_canonical_json/code.html',
         '01': '/stage_01_build_solution_planner_01b/code.html',
         '01b': '/stage_01_build_solution_planner_01b/code.html#01b',
@@ -370,19 +984,33 @@
       };
 
       function loadLocal() {
+        const key = scopedStorageKey();
+        if (!key) {
+          return Object.assign({}, inMemoryLocalState);
+        }
         try {
-          const raw = localStorage.getItem(STORAGE_KEY);
+          const raw = localStorage.getItem(key);
           return raw ? JSON.parse(raw) : {};
-        } catch (_) {
-          return {};
+        } catch (err) {
+          console.warn('[flightdeck] loadLocal failed:', err);
+          return Object.assign({}, inMemoryLocalState);
         }
       }
 
       function saveLocal(patch) {
         const next = Object.assign(loadLocal(), patch);
+        const key = scopedStorageKey();
+        if (!key) {
+          inMemoryLocalState = next;
+          return next;
+        }
         try {
-          localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-        } catch (_) {}
+          localStorage.setItem(key, JSON.stringify(next));
+          inMemoryLocalState = {};
+        } catch (err) {
+          console.warn('[flightdeck] saveLocal failed:', err);
+          inMemoryLocalState = next;
+        }
         return next;
       }
 
@@ -391,7 +1019,7 @@
           return local.lastRoute;
         }
         const stg = (m && m.selectedStage) || '00';
-        return STAGE_ROUTES[stg] || STAGE_ROUTES.rail;
+        return LP_STAGE_ROUTES[stg] || LP_STAGE_ROUTES.rail;
       }
 
       // Onboarding Checklist State (localStorage-backed)
@@ -651,7 +1279,7 @@
         Array.from(listEl.querySelectorAll('button[data-mid]')).forEach(function (btn) {
           const active = btn.dataset.mid === m.matter_id;
           btn.className = 'flex-1 min-w-0 px-2.5 py-1.5 rounded-[4px] border font-mono text-xs flex flex-wrap items-center justify-between gap-x-2 gap-y-1 cursor-pointer transition-colors ' +
-            (active ? 'bg-[#570067]/60 border-[#D030F0] text-[#FFD6FF]' : 'bg-[#0B0A10] border-[#334155] text-[#CBD5E1] hover:border-[#7DD3FC]');
+            (active ? 'bg-[#570067]/60 border-[#D030F0] text-[#FFD6FF]' : 'bg-[#0B0A10] border-[#1E293B] text-[#CBD5E1] hover:border-[#7DD3FC]');
         });
       }
 
@@ -749,7 +1377,7 @@
               quoteSpan.textContent = fmtQuote(m.quote_usd);
 
               const stageSpan = document.createElement('span');
-              stageSpan.className = 'shrink-0 text-[10px] px-1.5 py-0.5 rounded bg-[#0F172A] border border-[#334155]';
+              stageSpan.className = 'shrink-0 text-[10px] px-1.5 py-0.5 rounded bg-[#0F172A] border border-[#1E293B]';
               stageSpan.textContent = String(m.selectedStage || '00').toUpperCase();
 
               metaGroup.appendChild(entSpan);
@@ -810,9 +1438,31 @@
             nickEl.textContent = local.nickname || local.matter_id || 'Pipeline Rail';
             midEl.textContent = local.matter_id || 'LOCAL';
             descEl.textContent = 'Offline fallback — will resume from last browser route.';
-            countBadgeEl.textContent = 'OFFLINE';
+            renderOfflineStatusBadge(0);
+            if (typeof window.getPendingMutationCount === 'function') {
+              window.getPendingMutationCount().then(renderOfflineStatusBadge).catch(function (err) {
+                console.warn('[flightdeck] pending queue count failed:', err);
+              });
+            }
           });
       }
+
+      function renderOfflineStatusBadge(queuedCount) {
+        const n = Number(queuedCount) || 0;
+        countBadgeEl.dataset.queuedCount = String(n);
+        countBadgeEl.textContent = 'OFFLINE · ' + n + ' QUEUED';
+      }
+
+      window.addEventListener('flightdeck:queue-updated', function (evt) {
+        if (countBadgeEl && String(countBadgeEl.textContent || '').startsWith('OFFLINE')) {
+          const count = evt && evt.detail ? evt.detail.count : 0;
+          renderOfflineStatusBadge(count);
+        }
+      });
+
+      window.addEventListener('online', function () {
+        loadLaunchpadMatters();
+      });
 
       searchEl.addEventListener('input', function () {
         clearTimeout(lpDebounce);
@@ -889,7 +1539,7 @@
           });
           window.location.href = target;
         } else {
-          window.location.href = (local && local.lastRoute) || STAGE_ROUTES.rail;
+          window.location.href = (local && local.lastRoute) || LP_STAGE_ROUTES.rail;
         }
       });
 
@@ -929,14 +1579,14 @@
                 selectedStage: '00',
                 frozenRelease: false,
                 gates: created.gates || {},
-                lastRoute: STAGE_ROUTES['00']
+                lastRoute: LP_STAGE_ROUTES['00']
               });
             }
-            window.location.href = STAGE_ROUTES['00'];
+            window.location.href = LP_STAGE_ROUTES['00'];
           })
           .catch(function () {
-            saveLocal({ selectedStage: '00', lastRoute: STAGE_ROUTES['00'] });
-            window.location.href = STAGE_ROUTES['00'];
+            saveLocal({ selectedStage: '00', lastRoute: LP_STAGE_ROUTES['00'] });
+            window.location.href = LP_STAGE_ROUTES['00'];
           });
       }
 
@@ -961,7 +1611,7 @@
         .then(function (r) { return r.json(); })
         .then(function (d) {
           const pill = document.getElementById('health-pill');
-          if (d && d.status === 'ok') {
+          if (pill && d && d.status === 'ok') {
             pill.textContent = 'ONLINE · SQLITE-WAL · RSI GEN ' + d.rsi_generation + ' · FITNESS ' + d.fitness_score;
             pill.className = 'tabular-nums px-2 py-0.5 rounded border border-[#22C55E]/40 bg-[#0F172A] text-[#22C55E]';
           }
@@ -969,5 +1619,9 @@
         .catch(function () {});
     })();
   </script>
+  <script src="/assets/flightdeck-shell.js?v=2"></script>
+  <script src="/assets/flightdeck-stages.js?v=2"></script>
+  <script src="/assets/flightdeck-stage02.js?v=2"></script>
+  <script src="/assets/flightdeck-actions.js?v=2"></script>
 </body>
 </html>
