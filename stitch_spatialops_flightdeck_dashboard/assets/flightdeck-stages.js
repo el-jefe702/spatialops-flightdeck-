@@ -435,7 +435,13 @@ function openCopyFallbackModal(text, label) {
     initialFocus: ta,
     onOpen: function () {
       if (typeof ta.select === 'function') {
-        try { ta.select(); } catch (_) {}
+        try {
+          ta.select();
+        } catch (err) {
+          if (typeof console !== 'undefined' && console.warn) {
+            console.warn('[flightdeck-stages] Unable to select copy fallback textarea:', err);
+          }
+        }
       }
     }
   });
