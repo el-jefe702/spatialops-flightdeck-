@@ -115,7 +115,8 @@ def _http_probe(url: str, *, timeout: float, headers: Optional[Dict[str, str]] =
                 j = json.loads(raw)
                 if isinstance(j, dict):
                     parsed = j
-            except Exception:
+            except Exception as exc:
+                print(f"[health-diagnostics] probe JSON parse skipped: {exc}", file=sys.stderr, flush=True)
                 parsed = None
             code = getattr(resp, "status", 200)
             if 200 <= int(code) < 400:
@@ -270,14 +271,16 @@ def scan_pending_vector_queues(matter_id: Optional[str] = None) -> Dict[str, Any
                     data = json.loads(open(v_path, "r", encoding="utf-8").read())
                     if isinstance(data, list):
                         v_count = len(data)
-                except Exception:
+                except Exception as exc:
+                    print(f"[health-diagnostics] vault_nomic_pending read failed ({v_path}): {exc}", file=sys.stderr, flush=True)
                     v_count = 0
             if os.path.isfile(s_path):
                 try:
                     data = json.loads(open(s_path, "r", encoding="utf-8").read())
                     if isinstance(data, list):
                         s_count = len(data)
-                except Exception:
+                except Exception as exc:
+                    print(f"[health-diagnostics] shared_gemini_pending read failed ({s_path}): {exc}", file=sys.stderr, flush=True)
                     s_count = 0
             if v_count > 0 or s_count > 0:
                 vault_total += v_count
@@ -419,7 +422,8 @@ def _is_slug_client_isolated(slug: str) -> bool:
     try:
         with db.STATE_LOCK:
             matters = db.list_matters(archived="all")
-    except Exception:
+    except Exception as exc:
+        print(f"[health-diagnostics] matter isolation lookup failed ({slug}); failing closed: {exc}", file=sys.stderr, flush=True)
         return True
     norm_slug = re.sub(r"[^a-z0-9]+", "_", str(slug or "").lower()).strip("_")
     for m in matters:
@@ -488,7 +492,8 @@ def replay_pending_queues(*, matter_id: Optional[str] = None) -> Dict[str, Any]:
         if os.path.isfile(v_path):
             try:
                 v_items = json.loads(open(v_path, "r", encoding="utf-8").read())
-            except Exception:
+            except Exception as exc:
+                print(f"[health-diagnostics] vault_nomic_pending replay parse failed ({v_path}): {exc}", file=sys.stderr, flush=True)
                 v_items = []
             if isinstance(v_items, list) and v_items:
                 texts = [str(it.get("text") or "") for it in v_items]
@@ -547,7 +552,8 @@ def replay_pending_queues(*, matter_id: Optional[str] = None) -> Dict[str, Any]:
         if os.path.isfile(s_path):
             try:
                 s_items = json.loads(open(s_path, "r", encoding="utf-8").read())
-            except Exception:
+            except Exception as exc:
+                print(f"[health-diagnostics] shared_gemini_pending replay parse failed ({s_path}): {exc}", file=sys.stderr, flush=True)
                 s_items = []
             if isinstance(s_items, list) and s_items:
                 if isolated:

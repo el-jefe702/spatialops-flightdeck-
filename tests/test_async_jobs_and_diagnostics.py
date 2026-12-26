@@ -247,6 +247,7 @@ def test_stage04_async_202_and_retry_from_failed_step(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     _init_temp_db(monkeypatch, tmp_path)
+    db.update_state({"matter_id": "MAT-20261225-040", "entity": "SpatialOps", "isolated": False})
     calls = {"drive": 0, "qdrant": 0}
     should_fail = {"drive": True}
 

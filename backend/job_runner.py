@@ -111,10 +111,10 @@ def _terminate_proc(proc: Optional[subprocess.Popen[Any]]) -> None:
                 proc.kill()
                 try:
                     proc.wait(timeout=1.0)
-                except Exception:
-                    pass
-    except Exception:
-        pass
+                except Exception as exc:
+                    print(f"[job-runner] subprocess wait after kill failed: {exc}", file=sys.stderr, flush=True)
+    except Exception as exc:
+        print(f"[job-runner] subprocess terminate failed: {exc}", file=sys.stderr, flush=True)
 
 
 class _JobRecord:
