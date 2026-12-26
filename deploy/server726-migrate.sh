@@ -271,4 +271,3 @@ if ! ./scripts/smoke_test.py; then
 fi
 
 log "Deployment succeeded and passed smoke_test.py."
-
