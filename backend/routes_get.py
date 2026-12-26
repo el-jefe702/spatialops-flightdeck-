@@ -5,6 +5,7 @@ import base64
 import binascii
 from email.parser import BytesParser
 from email.policy import default as email_default_policy
+import hashlib
 import io
 import json
 import os
@@ -593,10 +594,121 @@ def handle_get(self: Any, send_body: bool = True) -> None:
             return
         slug = safe_slug(mid)
         rev = str(state.get("revision") or "v1.1")
+        flat_objects = doc_helpers.list_matter_objects(mid, tenant_id=tenant_id)
+        site_objects = doc_helpers.list_matter_site_objects(mid, tenant_id=tenant_id)
+
+        site_manifest_pat = re.compile(
+            rf"^{re.escape(mid)}_StaticSite_(v\d+(?:\.\d+)?)\.site_manifest\.json$"
+        )
+        site_objects_by_rev: dict[str, dict[str, dict[str, Any]]] = {}
+        for s_item in site_objects:
+            s_rev = str(s_item.get("revision") or "")
+            s_rel = str(s_item.get("relpath") or "")
+            if s_rev and s_rel:
+                site_objects_by_rev.setdefault(s_rev, {})[s_rel] = s_item
+
+        manifest_revs: set[str] = set()
+        for f_item in flat_objects:
+            fname = str(f_item.get("name") or "")
+            m_site = site_manifest_pat.match(fname)
+            if m_site:
+                manifest_revs.add(m_site.group(1))
+
+        def _fail_site_integrity(detail: str, site_rev: str) -> None:
+            self._send_json(
+                409,
+                {
+                    "error": "site_integrity_error",
+                    "detail": detail,
+                    "tenant_id": tenant_id,
+                    "matter_id": mid,
+                    "revision": site_rev,
+                },
+                send_body=send_body,
+            )
+
+        all_site_revs = sorted(set(site_objects_by_rev.keys()) | manifest_revs)
+        verified_site_entries: list[tuple[str, bytes, str]] = []
+        for site_rev in all_site_revs:
+            manifest_fname = doc_helpers.site_manifest_filename(mid, site_rev)
+            raw_site_manifest = doc_helpers.get_matter_bytes(mid, manifest_fname, tenant_id=tenant_id)
+            if raw_site_manifest is None:
+                _fail_site_integrity(f"Missing site manifest: {manifest_fname}", site_rev)
+                return
+            try:
+                site_manifest = json.loads(raw_site_manifest.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                _fail_site_integrity(f"Corrupt site manifest {manifest_fname}: {exc}", site_rev)
+                return
+            if (
+                not isinstance(site_manifest, dict)
+                or site_manifest.get("tenant_id") != tenant_id
+                or site_manifest.get("matter_id") != mid
+                or site_manifest.get("revision") != site_rev
+                or not isinstance(site_manifest.get("files"), list)
+            ):
+                _fail_site_integrity(f"Site manifest metadata mismatch in {manifest_fname}", site_rev)
+                return
+
+            expected_by_path: dict[str, tuple[str, int]] = {}
+            for entry in site_manifest["files"]:
+                if not isinstance(entry, dict):
+                    _fail_site_integrity(f"Malformed file entry in {manifest_fname}", site_rev)
+                    return
+                raw_rel = entry.get("path")
+                exp_sha = entry.get("sha256")
+                exp_bytes = entry.get("bytes")
+                if (
+                    not isinstance(raw_rel, str)
+                    or not isinstance(exp_sha, str)
+                    or isinstance(exp_bytes, bool)
+                    or not isinstance(exp_bytes, int)
+                    or exp_bytes < 0
+                ):
+                    _fail_site_integrity(f"Invalid file entry fields in {manifest_fname}", site_rev)
+                    return
+                try:
+                    clean_rel = doc_helpers._validate_site_relpath(raw_rel)
+                except ValueError as exc:
+                    _fail_site_integrity(f"Invalid site relpath in {manifest_fname}: {exc}", site_rev)
+                    return
+                if clean_rel in expected_by_path:
+                    _fail_site_integrity(f"Duplicate site relpath in {manifest_fname}: {clean_rel}", site_rev)
+                    return
+                expected_by_path[clean_rel] = (exp_sha.lower(), exp_bytes)
+
+            actual_paths = set(site_objects_by_rev.get(site_rev, {}).keys())
+            extra_paths = sorted(actual_paths - set(expected_by_path.keys()))
+            if extra_paths:
+                _fail_site_integrity(
+                    f"Unmanifested site file(s) under site/{site_rev}/: {extra_paths[0]}",
+                    site_rev,
+                )
+                return
+
+            for clean_rel in sorted(expected_by_path.keys()):
+                exp_sha, exp_bytes = expected_by_path[clean_rel]
+                try:
+                    site_data = doc_helpers.get_matter_site_file(
+                        mid, site_rev, clean_rel, tenant_id=tenant_id
+                    )
+                except ValueError as exc:
+                    _fail_site_integrity(f"Invalid site file site/{site_rev}/{clean_rel}: {exc}", site_rev)
+                    return
+                if site_data is None:
+                    _fail_site_integrity(f"Missing site file: site/{site_rev}/{clean_rel}", site_rev)
+                    return
+                actual_sha = hashlib.sha256(site_data).hexdigest()
+                if actual_sha != exp_sha or len(site_data) != exp_bytes:
+                    _fail_site_integrity(f"SHA-256 mismatch for site/{site_rev}/{clean_rel}", site_rev)
+                    return
+                verified_site_entries.append((f"deliverables/site/{site_rev}/{clean_rel}", site_data, actual_sha))
+
         buf = io.BytesIO()
-        included = []
+        included: list[str] = []
+        file_entries: list[dict[str, Any]] = []
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-            for item in doc_helpers.list_matter_objects(mid, tenant_id=tenant_id):
+            for item in flat_objects:
                 fname = str(item.get("name") or "")
                 if not fname or is_blocked_db_file(fname):
                     continue
@@ -609,6 +721,23 @@ def handle_get(self: Any, send_body: bool = True) -> None:
                 arc = fname if item.get("scope") == "root" else f"deliverables/{fname}"
                 zf.writestr(arc, data)
                 included.append(arc)
+                file_entries.append(
+                    {
+                        "path": arc,
+                        "sha256": hashlib.sha256(data).hexdigest(),
+                        "bytes": len(data),
+                    }
+                )
+            for arc, site_data, actual_sha in verified_site_entries:
+                zf.writestr(arc, site_data)
+                included.append(arc)
+                file_entries.append(
+                    {
+                        "path": arc,
+                        "sha256": actual_sha,
+                        "bytes": len(site_data),
+                    }
+                )
             zf.writestr(
                 "release_bundle_manifest.json",
                 json.dumps(
@@ -621,6 +750,9 @@ def handle_get(self: Any, send_body: bool = True) -> None:
                         "classification": "CLIENT-ISOLATED" if state.get("isolated") else "INTERNAL",
                         "frozen_release": bool(state.get("frozenRelease")),
                         "files": included,
+                        "file_entries": file_entries,
+                        "site_revisions": all_site_revs,
+                        "sha256_verified": True,
                         "generated_at": db.utc_now(),
                     },
                     indent=2,

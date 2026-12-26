@@ -1,6 +1,6 @@
 """File-path, S3/MinIO tenant-scoped object storage, Typst escaping, Markdown/CSV rendering & discovery helpers."""
 from __future__ import annotations
-import csv, datetime as dt, hashlib, io, json, mimetypes, os, re, shutil, subprocess, threading
+import csv, datetime as dt, hashlib, io, json, mimetypes, os, re, shutil, stat, subprocess, threading
 from pathlib import Path
 from typing import Any
 import branding
@@ -425,6 +425,414 @@ def list_matter_objects(
     if os.path.isdir(tdir):
         _scan(tdir, "root", root_filter=True)
     return results
+
+
+def _validate_site_relpath(relpath: str) -> str:
+    """Validate a relative POSIX path inside site/<rev>/, rejecting traversal, backslashes, symlinks-risk, and DB files."""
+    if not isinstance(relpath, str):
+        raise ValueError(f"invalid_site_relpath: {relpath!r}")
+    raw = relpath
+    if (
+        not raw
+        or not raw.strip()
+        or raw.startswith("/")
+        or raw.endswith("/")
+        or any(ch in raw for ch in ("\\", "\x00", "\r", "\n"))
+    ):
+        raise ValueError(f"invalid_site_relpath: {relpath!r}")
+    segments = raw.split("/")
+    for seg in segments:
+        if not seg or seg in (".", "..") or Path(seg).is_absolute():
+            raise ValueError(f"invalid_site_relpath: {relpath!r}")
+        if is_blocked_db_file(seg):
+            raise ValueError(f"forbidden_file_type: {relpath!r}")
+    return "/".join(segments)
+
+
+def site_manifest_filename(matter_id: str, revision: str) -> str:
+    """Return the canonical flat manifest filename <mid>_StaticSite_<rev>.site_manifest.json."""
+    mid = validate_matter_id(matter_id)
+    rev = validate_revision(revision)
+    return f"{mid}_StaticSite_{rev}.site_manifest.json"
+
+
+def matter_site_prefix(
+    matter_id: str,
+    revision: str | None = None,
+    *,
+    tenant_id: str | None = None,
+) -> str:
+    """Return the strictly tenant- and matter-scoped site/ (or site/<rev>/) key prefix."""
+    base = matter_prefix(matter_id, tenant_id=tenant_id) + "site/"
+    if revision is None:
+        return base
+    rev = validate_revision(revision)
+    return f"{base}{rev}/"
+
+
+def matter_site_object_key(
+    matter_id: str,
+    revision: str,
+    relpath: str,
+    *,
+    tenant_id: str | None = None,
+) -> str:
+    """Return the canonical S3/storage key tenants/{tid}/matters/{mid}/site/{rev}/{relpath}."""
+    clean_rel = _validate_site_relpath(relpath)
+    prefix = matter_site_prefix(matter_id, revision, tenant_id=tenant_id)
+    key = prefix + clean_rel
+    if not key.startswith(prefix):
+        raise ValueError(f"invalid_site_key: {key!r}")
+    return key
+
+
+def _assert_no_symlinks_under(base_dir: str, rel_parts: tuple[str, ...]) -> None:
+    """Reject any symlink along rel_parts starting from base_dir."""
+    cur = Path(base_dir).resolve()
+    for part in rel_parts:
+        cur = cur / part
+        if cur.is_symlink():
+            raise ValueError(f"symlink_not_allowed: {part!r}")
+
+
+def put_matter_site_file(
+    matter_id: str,
+    revision: str,
+    relpath: str,
+    data: bytes,
+    *,
+    tenant_id: str | None = None,
+    content_type: str | None = None,
+) -> dict[str, Any]:
+    """Store a single file strictly under tenants/{tid}/matters/{mid}/site/{rev}/{relpath}."""
+    tid = _resolve_tenant(tenant_id)
+    mid = validate_matter_id(matter_id)
+    rev = validate_revision(revision)
+    clean_rel = _validate_site_relpath(relpath)
+    key = matter_site_object_key(mid, rev, clean_rel, tenant_id=tid)
+    ctype = content_type or _guess_content_type(clean_rel)
+
+    if is_s3_enabled():
+        res = put_key_bytes(key, data, content_type=ctype)
+        res["revision"] = rev
+        res["relpath"] = clean_rel
+        return res
+
+    tdir = tenant_dir(tid, create=True)
+    slug_mid = safe_slug(mid)
+    _assert_no_symlinks_under(tdir, ("matters", slug_mid, "site", rev))
+    rev_dir = safe_join(tdir, "matters", slug_mid, "site", rev)
+    ensure_within_data_dir(rev_dir, base_dir=tdir)
+
+    rel_parts = tuple(clean_rel.split("/"))
+    _assert_no_symlinks_under(rev_dir, rel_parts)
+    target_path = safe_join(rev_dir, *rel_parts)
+    ensure_within_data_dir(target_path, base_dir=rev_dir)
+    ensure_within_data_dir(target_path, base_dir=tdir)
+    os.makedirs(os.path.dirname(target_path), exist_ok=True)
+    if os.path.islink(target_path):
+        raise ValueError(f"symlink_not_allowed: {clean_rel!r}")
+    with open(target_path, "wb") as fh:
+        fh.write(data)
+    return {
+        "storage": "local",
+        "bucket": "",
+        "key": key,
+        "uri": target_path,
+        "revision": rev,
+        "relpath": clean_rel,
+        "bytes": len(data),
+        "sha256": hashlib.sha256(data).hexdigest(),
+    }
+
+
+def get_matter_site_file(
+    matter_id: str,
+    revision: str,
+    relpath: str,
+    *,
+    tenant_id: str | None = None,
+) -> bytes | None:
+    """Read a single file strictly under tenants/{tid}/matters/{mid}/site/{rev}/{relpath}."""
+    tid = _resolve_tenant(tenant_id)
+    mid = validate_matter_id(matter_id)
+    rev = validate_revision(revision)
+    clean_rel = _validate_site_relpath(relpath)
+    key = matter_site_object_key(mid, rev, clean_rel, tenant_id=tid)
+
+    if is_s3_enabled():
+        return get_key_bytes(key)
+
+    tdir = tenant_dir(tid, create=False)
+    slug_mid = safe_slug(mid)
+    _assert_no_symlinks_under(tdir, ("matters", slug_mid, "site", rev))
+    rev_dir = safe_join(tdir, "matters", slug_mid, "site", rev)
+    ensure_within_data_dir(rev_dir, base_dir=tdir)
+
+    rel_parts = tuple(clean_rel.split("/"))
+    _assert_no_symlinks_under(rev_dir, rel_parts)
+    target_path = safe_join(rev_dir, *rel_parts)
+    ensure_within_data_dir(target_path, base_dir=rev_dir)
+    ensure_within_data_dir(target_path, base_dir=tdir)
+    if not os.path.isfile(target_path):
+        return None
+    with open(target_path, "rb") as fh:
+        return fh.read()
+
+
+def delete_matter_site_prefix(
+    matter_id: str,
+    revision: str,
+    *,
+    tenant_id: str | None = None,
+) -> int:
+    """Delete all existing files under tenants/{tid}/matters/{mid}/site/{rev}/ to prevent stale pages."""
+    tid = _resolve_tenant(tenant_id)
+    mid = validate_matter_id(matter_id)
+    rev = validate_revision(revision)
+    prefix = matter_site_prefix(mid, rev, tenant_id=tid)
+
+    if is_s3_enabled():
+        bucket = ensure_s3_bucket()
+        client = _get_s3_client()
+        keys_to_delete: list[str] = []
+        paginator = client.get_paginator("list_objects_v2")
+        for page in paginator.paginate(Bucket=bucket, Prefix=prefix):
+            for obj in page.get("Contents", []):
+                key = str(obj.get("Key") or "")
+                if key.startswith(prefix):
+                    keys_to_delete.append(key)
+        deleted = 0
+        for idx in range(0, len(keys_to_delete), 1000):
+            batch = keys_to_delete[idx : idx + 1000]
+            if hasattr(client, "delete_objects"):
+                client.delete_objects(
+                    Bucket=bucket,
+                    Delete={"Objects": [{"Key": k} for k in batch]},
+                )
+            else:
+                for k in batch:
+                    client.delete_object(Bucket=bucket, Key=k)
+            deleted += len(batch)
+        return deleted
+
+    tdir = tenant_dir(tid, create=False)
+    slug_mid = safe_slug(mid)
+    _assert_no_symlinks_under(tdir, ("matters", slug_mid, "site", rev))
+    rev_dir = safe_join(tdir, "matters", slug_mid, "site", rev)
+    ensure_within_data_dir(rev_dir, base_dir=tdir)
+    if not os.path.isdir(rev_dir):
+        return 0
+    removed = 0
+    for _dirpath, _dirnames, filenames in os.walk(rev_dir, followlinks=False):
+        removed += len(filenames)
+    shutil.rmtree(rev_dir)
+    return removed
+
+
+def list_matter_site_objects(
+    matter_id: str,
+    revision: str | None = None,
+    *,
+    tenant_id: str | None = None,
+) -> list[dict[str, Any]]:
+    """List nested static site files strictly under tenants/{tid}/matters/{mid}/site/[<rev>/]."""
+    tid = _resolve_tenant(tenant_id)
+    mid = validate_matter_id(matter_id)
+    rev_filter = validate_revision(revision) if revision is not None else None
+    prefix = matter_site_prefix(mid, rev_filter, tenant_id=tid)
+
+    if is_s3_enabled():
+        bucket = ensure_s3_bucket()
+        client = _get_s3_client()
+        results: list[dict[str, Any]] = []
+        paginator = client.get_paginator("list_objects_v2")
+        for page in paginator.paginate(Bucket=bucket, Prefix=prefix):
+            for obj in page.get("Contents", []):
+                key = str(obj.get("Key") or "")
+                if not key.startswith(prefix):
+                    continue
+                if rev_filter is not None:
+                    obj_rev = rev_filter
+                    relpath = key[len(prefix) :]
+                else:
+                    rest = key[len(prefix) :]
+                    if "/" not in rest:
+                        continue
+                    obj_rev, relpath = rest.split("/", 1)
+                    if not is_valid_revision(obj_rev):
+                        continue
+                try:
+                    clean_rel = _validate_site_relpath(relpath)
+                except ValueError:
+                    continue
+                last_mod = obj.get("LastModified")
+                if isinstance(last_mod, dt.datetime):
+                    mtime = last_mod.astimezone(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+                else:
+                    mtime = db.utc_now()
+                results.append(
+                    {
+                        "revision": obj_rev,
+                        "relpath": clean_rel,
+                        "name": f"site/{obj_rev}/{clean_rel}",
+                        "scope": "site",
+                        "bytes": int(obj.get("Size", 0)),
+                        "updated_at": mtime,
+                        "key": key,
+                    }
+                )
+        results.sort(key=lambda item: (str(item["revision"]), str(item["relpath"])))
+        return results
+
+    tdir = tenant_dir(tid, create=False)
+    slug_mid = safe_slug(mid)
+    try:
+        _assert_no_symlinks_under(tdir, ("matters", slug_mid, "site"))
+        site_base = safe_join(tdir, "matters", slug_mid, "site")
+        ensure_within_data_dir(site_base, base_dir=tdir)
+    except ValueError:
+        return []
+    if not os.path.isdir(site_base):
+        return []
+
+    if rev_filter is not None:
+        revisions_to_scan = [rev_filter]
+    else:
+        revisions_to_scan = []
+        with os.scandir(site_base) as entries:
+            for entry in entries:
+                if entry.is_symlink() or not entry.is_dir(follow_symlinks=False):
+                    continue
+                if is_valid_revision(entry.name):
+                    revisions_to_scan.append(entry.name)
+        revisions_to_scan.sort()
+
+    results = []
+    for obj_rev in revisions_to_scan:
+        try:
+            _assert_no_symlinks_under(site_base, (obj_rev,))
+            rev_dir = safe_join(site_base, obj_rev)
+            ensure_within_data_dir(rev_dir, base_dir=tdir)
+        except ValueError:
+            continue
+        if not os.path.isdir(rev_dir):
+            continue
+        rev_root = Path(rev_dir).resolve()
+        for dirpath, dirnames, filenames in os.walk(rev_dir, followlinks=False):
+            # Prune symlinked directories so os.walk never traverses outside or follows symlinks.
+            dirnames[:] = sorted(
+                d for d in dirnames if not os.path.islink(os.path.join(dirpath, d))
+            )
+            for fname in sorted(filenames):
+                full_path = os.path.join(dirpath, fname)
+                if os.path.islink(full_path):
+                    continue
+                try:
+                    relpath = Path(full_path).relative_to(rev_root).as_posix()
+                    clean_rel = _validate_site_relpath(relpath)
+                    ensure_within_data_dir(full_path, base_dir=rev_dir)
+                    ensure_within_data_dir(full_path, base_dir=tdir)
+                    st = os.lstat(full_path)
+                except (ValueError, OSError):
+                    continue
+                if not stat.S_ISREG(st.st_mode):
+                    continue
+                mtime = dt.datetime.fromtimestamp(st.st_mtime, tz=dt.UTC).strftime(
+                    "%Y-%m-%dT%H:%M:%SZ"
+                )
+                results.append(
+                    {
+                        "revision": obj_rev,
+                        "relpath": clean_rel,
+                        "name": f"site/{obj_rev}/{clean_rel}",
+                        "scope": "site",
+                        "bytes": st.st_size,
+                        "updated_at": mtime,
+                        "key": matter_site_object_key(mid, obj_rev, clean_rel, tenant_id=tid),
+                    }
+                )
+    results.sort(key=lambda item: (str(item["revision"]), str(item["relpath"])))
+    return results
+
+
+def store_matter_site_tree(
+    matter_id: str,
+    revision: str,
+    source_dir: str | Path,
+    *,
+    tenant_id: str | None = None,
+    isolated: bool = True,
+    classification: str | None = None,
+) -> dict[str, Any]:
+    """Validate and persist a Zola public/ directory under site/<rev>/, then write <mid>_StaticSite_<rev>.site_manifest.json."""
+    tid = _resolve_tenant(tenant_id)
+    mid = validate_matter_id(matter_id)
+    rev = validate_revision(revision)
+    src = Path(source_dir)
+    if src.is_symlink() or not src.is_dir():
+        raise ValueError(f"invalid_site_source_dir: {source_dir!r}")
+
+    src_root = src.resolve()
+    staged_files: list[tuple[str, str]] = []
+    for dirpath, dirnames, filenames in os.walk(src_root, followlinks=False):
+        dirnames.sort()
+        filenames.sort()
+        for dname in dirnames:
+            dpath = os.path.join(dirpath, dname)
+            if os.path.islink(dpath):
+                raise ValueError(f"symlink_not_allowed: {dname!r}")
+        for fname in filenames:
+            fpath = os.path.join(dirpath, fname)
+            if os.path.islink(fpath):
+                raise ValueError(f"symlink_not_allowed: {fname!r}")
+            relpath = Path(fpath).relative_to(src_root).as_posix()
+            clean_rel = _validate_site_relpath(relpath)
+            staged_files.append((clean_rel, fpath))
+
+    staged_files.sort(key=lambda pair: pair[0])
+
+    # Remove stale files from any previous build of this revision before writing the new tree.
+    delete_matter_site_prefix(mid, rev, tenant_id=tid)
+
+    entries: list[dict[str, Any]] = []
+    for clean_rel, fpath in staged_files:
+        with open(fpath, "rb") as fh:
+            data = fh.read()
+        put_res = put_matter_site_file(mid, rev, clean_rel, data, tenant_id=tid)
+        entries.append(
+            {
+                "path": clean_rel,
+                "sha256": str(put_res["sha256"]),
+                "bytes": int(put_res["bytes"]),
+            }
+        )
+
+    cls_label = classification or ("CLIENT-ISOLATED" if isolated else "INTERNAL")
+    manifest: dict[str, Any] = {
+        "tenant_id": tid,
+        "matter_id": mid,
+        "revision": rev,
+        "classification": cls_label,
+        "file_count": len(entries),
+        "total_bytes": sum(int(e["bytes"]) for e in entries),
+        "files": entries,
+    }
+    manifest_name = site_manifest_filename(mid, rev)
+    manifest_put = put_matter_bytes(
+        mid,
+        manifest_name,
+        json.dumps(manifest, indent=2).encode("utf-8"),
+        tenant_id=tid,
+        content_type="application/json; charset=utf-8",
+        scope="workspace",
+    )
+    return {
+        "manifest_name": manifest_name,
+        "manifest": manifest,
+        "manifest_put": manifest_put,
+        "files": entries,
+    }
 
 
 def append_lesson(
