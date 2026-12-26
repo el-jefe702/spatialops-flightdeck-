@@ -27,8 +27,10 @@ from typing import Any, Dict, List, Tuple
 
 try:
     import branding  # type: ignore
+    import ollama_helpers  # type: ignore
 except ImportError:
     from backend import branding  # type: ignore
+    from backend import ollama_helpers  # type: ignore
 
 try:
     import colab_cad_client  # type: ignore
@@ -39,23 +41,12 @@ SHARED_REQUIRED_EMBED_MODEL = "models/gemini-embedding-001"
 _OTHER_INT_MOD = sys.modules.get("backend.integrations") if __name__ == "integrations" else sys.modules.get("integrations")
 _CIRCUIT_LOCK: threading.Lock = getattr(_OTHER_INT_MOD, "_CIRCUIT_LOCK", None) or threading.Lock()
 _EMBED_BREAKER_STATE: Dict[str, float] = getattr(_OTHER_INT_MOD, "_EMBED_BREAKER_STATE", None) or {
-    "ollama_trip_until": 0.0,
     "gemini_trip_until": 0.0,
 }
-_OLLAMA_EMBED_TRIP_UNTIL = _EMBED_BREAKER_STATE["ollama_trip_until"]
+_EMBED_BREAKER_STATE.setdefault("gemini_trip_until", 0.0)
 _GEMINI_EMBED_TRIP_UNTIL = _EMBED_BREAKER_STATE["gemini_trip_until"]
 _QDRANT_ENSURED_LOCK = threading.Lock()
 _QDRANT_ENSURED_COLLECTIONS: set[tuple[str, str]] = set()
-
-
-def _get_ollama_embed_trip_until() -> float:
-    return float(_EMBED_BREAKER_STATE["ollama_trip_until"])
-
-
-def _set_ollama_embed_trip_until(val: float) -> None:
-    global _OLLAMA_EMBED_TRIP_UNTIL
-    _EMBED_BREAKER_STATE["ollama_trip_until"] = float(val)
-    _OLLAMA_EMBED_TRIP_UNTIL = float(val)
 
 
 def _get_gemini_embed_trip_until() -> float:
@@ -69,9 +60,9 @@ def _set_gemini_embed_trip_until(val: float) -> None:
 
 
 def reset_embed_circuit_breaker() -> None:
-    """Reset the Ollama and Gemini embedding circuit breakers (used by unit tests)."""
+    """Reset the shared Ollama and Gemini embedding circuit breakers (used by unit tests)."""
+    ollama_helpers.reset_ollama_circuit_breaker()
     with _CIRCUIT_LOCK:
-        _set_ollama_embed_trip_until(0.0)
         _set_gemini_embed_trip_until(0.0)
 
 
@@ -291,16 +282,15 @@ def embed_768(text: str) -> tuple[list, str]:
     """Local Ollama nomic-embed-text (768-D) for zero-egress client_<slug>_nomic_768d vaults.
     No hashed fallback: on failure/timeout returns ([], reason) so caller stages for retry.
     """
-    with _CIRCUIT_LOCK:
-        if time.monotonic() < _get_ollama_embed_trip_until():
-            return [], "ollama_circuit_open"
+    allowed, is_probe = ollama_helpers.acquire_ollama_breaker_slot()
+    if not allowed:
+        return [], "ollama_circuit_open"
 
-    base = os.environ.get("OLLAMA_URL", "http://host.docker.internal:11434").rstrip("/")
-    if base.endswith("/api/generate"):
-        base = base[: -len("/api/generate")]
+    base = ollama_helpers._ollama_base_url()
     model = os.environ.get("OLLAMA_EMBED_MODEL", "nomic-embed-text")
-    timeout = float(os.environ.get("OLLAMA_EMBED_TIMEOUT", "3.5"))
-    cooldown = float(os.environ.get("OLLAMA_CIRCUIT_COOLDOWN", "15.0"))
+    timeout = ollama_helpers._clamp_timeout(ollama_helpers.parse_positive_float_env("OLLAMA_EMBED_TIMEOUT", 3.5))
+    succeeded = False
+    tripped = False
     try:
         req = urllib.request.Request(
             f"{base}/api/embeddings",
@@ -310,13 +300,24 @@ def embed_768(text: str) -> tuple[list, str]:
         )
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             vec = json.loads(resp.read().decode("utf-8")).get("embedding") or []
-            if len(vec) == 768:
-                return vec, "ollama"
+        if isinstance(vec, list) and len(vec) == 768:
+            ollama_helpers.record_ollama_breaker_success(is_probe)
+            succeeded = True
+            return vec, "ollama"
+        vec_len = len(vec) if isinstance(vec, list) else type(vec).__name__
+        ollama_helpers.trip_ollama_circuit_breaker(
+            ValueError(f"invalid Ollama embedding vector length: {vec_len}"),
+            source="ollama embed",
+        )
+        tripped = True
+        return [], "ollama_unavailable"
     except Exception as _exc:
-        with _CIRCUIT_LOCK:
-            _set_ollama_embed_trip_until(time.monotonic() + cooldown)
-        print(f"[flightdeck-integrations] ollama embed tripped circuit breaker ({cooldown:.0f}s): {_exc}", flush=True)
-    return [], "ollama_unavailable"
+        ollama_helpers.trip_ollama_circuit_breaker(_exc, source="ollama embed")
+        tripped = True
+        return [], "ollama_unavailable"
+    finally:
+        if is_probe and not succeeded and not tripped:
+            ollama_helpers.release_ollama_probe_slot(reopen=True, reason="ollama embed probe did not complete")
 
 
 def embed_ollama_batch(texts: List[str]) -> List[Tuple[list, str]]:
@@ -326,16 +327,16 @@ def embed_ollama_batch(texts: List[str]) -> List[Tuple[list, str]]:
     if embed_768 is not _ORIG_EMBED_768:
         return [embed_768(t) for t in texts]
 
-    with _CIRCUIT_LOCK:
-        if time.monotonic() < _get_ollama_embed_trip_until():
-            return [([], "ollama_circuit_open") for _ in texts]
+    allowed, is_probe = ollama_helpers.acquire_ollama_breaker_slot()
+    if not allowed:
+        return [([], "ollama_circuit_open") for _ in texts]
 
-    base = os.environ.get("OLLAMA_URL", "http://host.docker.internal:11434").rstrip("/")
-    if base.endswith("/api/generate"):
-        base = base[: -len("/api/generate")]
+    base = ollama_helpers._ollama_base_url()
     model = os.environ.get("OLLAMA_EMBED_MODEL", "nomic-embed-text")
-    timeout = float(os.environ.get("OLLAMA_EMBED_TIMEOUT", "3.5"))
-    cooldown = float(os.environ.get("OLLAMA_CIRCUIT_COOLDOWN", "15.0"))
+    timeout = ollama_helpers._clamp_timeout(ollama_helpers.parse_positive_float_env("OLLAMA_EMBED_TIMEOUT", 3.5))
+    succeeded = False
+    tripped = False
+    handoff = False
     try:
         req = urllib.request.Request(
             f"{base}/api/embed",
@@ -347,23 +348,42 @@ def embed_ollama_batch(texts: List[str]) -> List[Tuple[list, str]]:
             data = json.loads(resp.read().decode("utf-8"))
         raw_vecs = data.get("embeddings")
         if isinstance(raw_vecs, list) and len(raw_vecs) == len(texts):
-            return [
+            out = [
                 (v, "ollama") if isinstance(v, list) and len(v) == 768 else ([], "ollama_unavailable")
                 for v in raw_vecs
             ]
+            if all(src == "ollama" for _, src in out):
+                ollama_helpers.record_ollama_breaker_success(is_probe)
+                succeeded = True
+                return out
+            ollama_helpers.trip_ollama_circuit_breaker(
+                ValueError("Ollama batch embed returned empty or non-768D vector"),
+                source="ollama batch embed",
+            )
+            tripped = True
+            return out
+        ollama_helpers.trip_ollama_circuit_breaker(
+            ValueError("Ollama batch embed returned missing or mismatched embeddings payload"),
+            source="ollama batch embed",
+        )
+        tripped = True
         return [([], "ollama_unavailable") for _ in texts]
     except urllib.error.HTTPError as http_err:
         if http_err.code in (404, 405):
+            handoff = True
+            if is_probe:
+                ollama_helpers.release_ollama_probe_slot(reopen=False)
             return [embed_768(t) for t in texts]
-        with _CIRCUIT_LOCK:
-            _set_ollama_embed_trip_until(time.monotonic() + cooldown)
-        print(f"[flightdeck-integrations] ollama batch embed tripped circuit breaker ({cooldown:.0f}s): {http_err}", flush=True)
+        ollama_helpers.trip_ollama_circuit_breaker(http_err, source="ollama batch embed")
+        tripped = True
         return [([], "ollama_unavailable") for _ in texts]
     except Exception as _exc:
-        with _CIRCUIT_LOCK:
-            _set_ollama_embed_trip_until(time.monotonic() + cooldown)
-        print(f"[flightdeck-integrations] ollama batch embed tripped circuit breaker ({cooldown:.0f}s): {_exc}", flush=True)
+        ollama_helpers.trip_ollama_circuit_breaker(_exc, source="ollama batch embed")
+        tripped = True
         return [([], "ollama_unavailable") for _ in texts]
+    finally:
+        if is_probe and not succeeded and not tripped and not handoff:
+            ollama_helpers.release_ollama_probe_slot(reopen=True, reason="ollama batch embed probe did not complete")
 
 
 def embed_gemini_768(text: str) -> tuple[list, str]:
@@ -610,7 +630,12 @@ def push_two_tier(
         }
 
     slug = re.sub(r"[^a-z0-9]+", "_", str(manifest.get("matter_slug") or manifest.get("slug") or "matter").lower()).strip("_") or "matter"
-    raw_entity = str(manifest.get("entity") or state_dict.get("entity") or "").strip()
+    if "entity" in manifest and manifest.get("entity") is not None:
+        raw_entity = str(manifest.get("entity")).strip()
+    elif "entity" in state_dict and state_dict.get("entity") is not None:
+        raw_entity = str(state_dict.get("entity")).strip()
+    else:
+        raw_entity = ""
     try:
         entity = branding.resolve_entity_key(raw_entity)
     except ValueError as exc:
