@@ -6,7 +6,7 @@ import sqlite3
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, List, Optional
 
 import pytest
 
@@ -316,7 +316,12 @@ def test_stage03m2_invoice_typst_sanitization_and_gmail_draft(
 ) -> None:
     mid = "MAT-20261225-303"
     db.create_matter(mid, entity="SpatialOps", nickname="Warehouse Twin")
-    db.update_state({"matter_id": mid, "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS"}})
+    db.update_state(
+        {
+            "matter_id": mid,
+            "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS"},
+        }
+    )
     db.save_quote_bundle(
         mid,
         {

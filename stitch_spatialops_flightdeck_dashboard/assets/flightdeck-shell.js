@@ -446,6 +446,12 @@ function wireHeaderShell() {
     if (typeof window.__fdSyncInspectorMeta === 'function') {
       window.__fdSyncInspectorMeta(merged);
     }
+    if (typeof window.__fdHydrateStage00Scope === 'function') {
+      window.__fdHydrateStage00Scope(remote);
+    }
+    if (typeof window.__fdHydrateStage01Voice === 'function') {
+      window.__fdHydrateStage01Voice(remote);
+    }
     renderTriageStatusFromRemote(remote);
   }
 
@@ -806,7 +812,8 @@ function renderStage00Payloads(state) {
   const src = (activeSrcBtn && activeSrcBtn.dataset.source) || 'Webhook';
 
   const scopeInput = document.getElementById('fd-stage00-scope');
-  if (scopeInput && document.activeElement !== scopeInput && s.intake_summary && !scopeInput.value) {
+  const scopeDirty = Boolean(window.fdDirtyRegistry && window.fdDirtyRegistry.isEditorDirty('stage00:scope'));
+  if (scopeInput && document.activeElement !== scopeInput && !scopeDirty && !scopeInput.dataset.fdUserTouched && s.intake_summary && !scopeInput.value) {
     scopeInput.value = s.intake_summary;
   }
   const nickReadout = document.getElementById('fd-stage00-nick-badge');
@@ -821,12 +828,16 @@ function renderStage00Payloads(state) {
       : 'CLASSIFICATION: INTERNAL · QDRANT 768-D INDEXING ENABLED';
   }
 
+  const resolvedScope = scopeInput
+    ? (scopeInput.dataset.fdUserTouched === 'true' ? scopeInput.value.trim() : (scopeInput.value.trim() || s.intake_summary || ''))
+    : (s.intake_summary || '');
+
   const canonicalEl = document.getElementById('intake-canonical-json');
   if (canonicalEl) {
     canonicalEl.textContent = JSON.stringify({
       matter_id: mid,
       nickname: s.nickname || null,
-      intake_summary: (scopeInput && scopeInput.value.trim()) || s.intake_summary || null,
+      intake_summary: resolvedScope || null,
       revision: 'v1.1',
       entity: ENTITY_DISPLAY[s.entity] || s.entity || 'SpatialOps, LLC',
       trigger_source: src,
@@ -843,7 +854,7 @@ function renderStage00Payloads(state) {
       source: src,
       matter_id: mid,
       nickname: s.nickname || undefined,
-      brief: (scopeInput && scopeInput.value.trim()) || s.intake_summary || undefined,
+      brief: resolvedScope || undefined,
       sender: 'server726-n8n-worker',
       client_flag: s.isolated ? 'CLIENT-ISOLATED' : 'INTERNAL',
       requested_entity: s.entity || 'SpatialOps'
@@ -864,7 +875,10 @@ function mountStage00LiveIntake() {
   box.innerHTML =
     '<div class="flex flex-wrap items-center justify-between gap-xs">' +
       '<span class="font-label text-label-sm text-primary">MATTER SCOPE &amp; LOCAL OLLAMA CALLSIGN</span>' +
-      '<span id="fd-stage00-nick-badge" class="font-mono text-mono-sm px-sm py-0.5 rounded bg-primary-container text-on-primary-container border border-primary"></span>' +
+      '<div class="flex flex-wrap items-center gap-xs">' +
+        '<span id="fd-stage00-scope-status" class="fd-save-badge fd-save-badge--saved" role="status" aria-live="polite">Saved</span>' +
+        '<span id="fd-stage00-nick-badge" class="font-mono text-mono-sm px-sm py-0.5 rounded bg-primary-container text-on-primary-container border border-primary"></span>' +
+      '</div>' +
     '</div>' +
     '<div class="flex flex-col gap-xs">' +
       '<label for="fd-stage00-scope" class="font-label text-label-sm text-on-surface-variant">Matter scope and deliverables</label>' +
@@ -885,16 +899,106 @@ function mountStage00LiveIntake() {
   panel.insertBefore(box, pre);
 
   const ta = document.getElementById('fd-stage00-scope');
-  if (s.intake_summary) ta.value = s.intake_summary;
+  let serverScopeValue = s.intake_summary || '';
+  if (serverScopeValue) ta.value = serverScopeValue;
+
+  const scopeTracker = window.fdDirtyRegistry
+    ? window.fdDirtyRegistry.register({
+        id: 'stage00:scope',
+        label: 'Stage 00 Matter Scope',
+        stage: '00',
+        target: 'scope',
+        getBadgeEl: function () { return document.getElementById('fd-stage00-scope-status'); },
+        saveNow: function () {
+          const savingMid = activeMatterId();
+          const valToSave = ta.value;
+          return syncRemoteState({ intake_summary: valToSave }).then(function (res) {
+            if (!res || !res.ok) return false;
+            serverScopeValue = valToSave;
+            if (activeMatterId() === savingMid && ta.value === valToSave) {
+              saveLocalOnly({ intake_summary: valToSave });
+              scopeTracker.markClean({ matterId: savingMid, target: 'scope' });
+              fdClearDraftRecoveryBanner(box);
+            }
+            return true;
+          });
+        },
+        onDiscard: function () {
+          ta.value = serverScopeValue;
+          delete ta.dataset.fdUserTouched;
+          fdClearDraftRecoveryBanner(box);
+          renderStage00Payloads(saveLocalOnly({ intake_summary: serverScopeValue }));
+        }
+      })
+    : null;
+
+  const initialDraft = typeof readLocalDraft === 'function' ? readLocalDraft(activeMatterId(), '00', 'scope') : null;
+  if (initialDraft && typeof initialDraft.value === 'string' && initialDraft.value !== serverScopeValue) {
+    ta.value = initialDraft.value;
+    ta.dataset.fdUserTouched = 'true';
+    if (scopeTracker) {
+      scopeTracker.markDirty(initialDraft.value, { skipRemote: true });
+    }
+  }
+
+  window.__fdHydrateStage00Scope = function (remote) {
+    if (!remote || (remote.matter_id && remote.matter_id !== activeMatterId())) return;
+    const mid = activeMatterId();
+    const remoteVal = typeof remote.intake_summary === 'string' ? remote.intake_summary : '';
+    serverScopeValue = remoteVal;
+    const draft = typeof readLocalDraft === 'function' ? readLocalDraft(mid, '00', 'scope') : null;
+    if (draft && typeof draft.value === 'string' && isDraftNewerThanServer(draft, remote.updated_at) && draft.value !== remoteVal) {
+      if (document.activeElement !== ta) {
+        ta.value = draft.value;
+      }
+      ta.dataset.fdUserTouched = 'true';
+      if (scopeTracker) {
+        scopeTracker.markDirty(ta.value, { skipRemote: true });
+      }
+      if (typeof fdShowDraftRecoveryBanner === 'function') {
+        fdShowDraftRecoveryBanner(box, {
+          updatedAt: draft.updated_at,
+          insertBefore: ta,
+          onDiscard: function () {
+            if (scopeTracker) {
+              scopeTracker.discard();
+            } else {
+              clearLocalDraft(mid, '00', 'scope');
+              ta.value = remoteVal;
+            }
+          }
+        });
+      }
+      renderStage00Payloads(loadState());
+      return;
+    }
+    if (draft && !isDraftNewerThanServer(draft, remote.updated_at)) {
+      clearLocalDraft(mid, '00', 'scope');
+    }
+    if (document.activeElement !== ta && (!scopeTracker || !scopeTracker.isDirty())) {
+      ta.value = remoteVal;
+      delete ta.dataset.fdUserTouched;
+      fdClearDraftRecoveryBanner(box);
+      renderStage00Payloads(loadState());
+    }
+  };
+
+  window.__fdStage00ScopeTracker = scopeTracker;
 
   ta.addEventListener('input', function () {
+    ta.dataset.fdUserTouched = 'true';
     const next = saveLocalOnly({ intake_summary: ta.value });
     renderStage00Payloads(next);
+    if (scopeTracker) {
+      scopeTracker.markDirty(ta.value);
+    }
   });
 
   ta.addEventListener('blur', function () {
-    if (ta.value.trim()) {
-      saveState({ intake_summary: ta.value.trim() });
+    if (scopeTracker && scopeTracker.isDirty()) {
+      scopeTracker.flushSave();
+    } else if (!scopeTracker && ta.value !== serverScopeValue) {
+      saveState({ intake_summary: ta.value });
     }
   });
 
@@ -917,6 +1021,9 @@ function mountStage00LiveIntake() {
       .then(function (res) {
         btn.disabled = false;
         if (!res || !res.nickname) return;
+        serverScopeValue = content;
+        if (scopeTracker) scopeTracker.markClean();
+        fdClearDraftRecoveryBanner(box);
         const next = saveLocalOnly({ nickname: res.nickname, intake_summary: content });
         hydrateDynamicMatterDOM(next);
         showToast('Callsign locked: “' + res.nickname + '” (' + res.source + ')', 'ok');
@@ -1330,4 +1437,3 @@ function mountInspectorEntityMetadata() {
     showToast(nextArchived ? 'Matter archived (use Show Archived to view)' : 'Matter restored to active portfolio', nextArchived ? 'hold' : 'ok');
   });
 }
-
