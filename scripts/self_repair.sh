@@ -14,12 +14,44 @@ PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DASHBOARD_DIR="${PROJECT_DIR}/stitch_spatialops_flightdeck_dashboard"
 FONT_DIR="${DASHBOARD_DIR}/assets/fonts"
 VENDOR_DIR="${DASHBOARD_DIR}/assets/vendor"
+ASSET_MANIFEST="${FLIGHTDECK_ASSET_MANIFEST:-${PROJECT_DIR}/scripts/asset_checksums.sha256}"
 UA="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 
 NEEDS_REBUILD=0
 
 log() {
   printf '[self-repair] %s\n' "$*"
+}
+
+verify_asset_manifest_subset() {
+  local pattern="$1"
+  local label="$2"
+  if [[ ! -f "${ASSET_MANIFEST}" ]]; then
+    log "ERROR: Asset checksum manifest missing at ${ASSET_MANIFEST}." >&2
+    exit 1
+  fi
+  local entries
+  entries="$(grep -E "${pattern}" "${ASSET_MANIFEST}" || true)"
+  if [[ -z "${entries}" ]]; then
+    log "ERROR: No checksum entries matching '${pattern}' in ${ASSET_MANIFEST}." >&2
+    exit 1
+  fi
+  if ! (cd "${PROJECT_DIR}" && printf '%s\n' "${entries}" | sha256sum -c - >/dev/null); then
+    log "ERROR: SHA-256 verification failed for ${label} against ${ASSET_MANIFEST}." >&2
+    exit 1
+  fi
+}
+
+missing_manifest_files() {
+  local pattern="$1"
+  local rel
+  while IFS= read -r rel; do
+    [[ -z "${rel}" ]] && continue
+    if [[ ! -s "${PROJECT_DIR}/${rel}" ]]; then
+      return 0
+    fi
+  done < <(grep -E "${pattern}" "${ASSET_MANIFEST}" | awk '{print $2}')
+  return 1
 }
 
 # 1. Verify / repair favicon.svg
@@ -36,31 +68,27 @@ fi
 
 # 2. Verify / rebuild precompiled Tailwind CSS stylesheet
 mkdir -p "${VENDOR_DIR}"
-if [[ ! -s "${VENDOR_DIR}/tailwind.min.css" ]] || [[ $(wc -c < "${VENDOR_DIR}/tailwind.min.css") -lt 5000 ]]; then
-  log "Rebuilding precompiled Tailwind CSS stylesheet..."
+if [[ ! -s "${VENDOR_DIR}/tailwind.min.css" ]]; then
+  log "Rebuilding missing precompiled Tailwind CSS stylesheet..."
   bash "${PROJECT_DIR}/scripts/build_tailwind.sh"
   NEEDS_REBUILD=1
 fi
+verify_asset_manifest_subset 'assets/vendor/tailwind\.min\.css$' "Tailwind CSS stylesheet"
 
 # 3. Verify / repair local Google Fonts & Material Symbols bundle
 mkdir -p "${FONT_DIR}"
-FONTS_HEALTHY=1
-if [[ ! -s "${FONT_DIR}/fonts.css" ]]; then
-  FONTS_HEALTHY=0
-elif grep -qi '<!DOCTYPE' "${FONT_DIR}/fonts.css"; then
-  log "Detected corrupted HTML payload inside fonts.css!"
-  FONTS_HEALTHY=0
-else
-  for fam in "Space Grotesk" "Inter" "JetBrains Mono" "Material Symbols Outlined"; do
-    if ! grep -q "font-family: '${fam}'" "${FONT_DIR}/fonts.css"; then
-      log "Missing @font-face '${fam}' in fonts.css!"
-      FONTS_HEALTHY=0
-    fi
-  done
+if [[ ! -f "${ASSET_MANIFEST}" ]]; then
+  log "ERROR: Asset checksum manifest missing at ${ASSET_MANIFEST}." >&2
+  exit 1
 fi
 
-if [[ "${FONTS_HEALTHY}" -eq 0 ]]; then
-  log "Re-bundling clean Google Fonts & Material Symbols locally..."
+FONTS_MISSING=0
+if missing_manifest_files 'assets/fonts/'; then
+  FONTS_MISSING=1
+fi
+
+if [[ "${FONTS_MISSING}" -eq 1 ]]; then
+  log "Re-bundling missing Google Fonts & Material Symbols locally..."
   rm -f "${FONT_DIR}"/*.woff2 "${FONT_DIR}/fonts.css"
   FONT_DIR="${FONT_DIR}" UA="${UA}" python3 - <<'PY'
 import hashlib, os, re, subprocess
@@ -106,6 +134,19 @@ PY
   fi
   NEEDS_REBUILD=1
 fi
+
+verify_asset_manifest_subset 'assets/fonts/' "local Google Fonts & Material Symbols bundle"
+
+if grep -qi '<!DOCTYPE' "${FONT_DIR}/fonts.css"; then
+  log "ERROR: Detected corrupted HTML payload inside fonts.css!" >&2
+  exit 1
+fi
+for fam in "Space Grotesk" "Inter" "JetBrains Mono" "Material Symbols Outlined"; do
+  if ! grep -q "font-family: '${fam}'" "${FONT_DIR}/fonts.css"; then
+    log "ERROR: Missing @font-face '${fam}' in fonts.css!" >&2
+    exit 1
+  fi
+done
 
 # 4. Idempotently repair HTML links, local asset tags (with cache-busting query), anchors, and flightdeck-nav.js injection
 REPAIRED_HTML=$(DASHBOARD_DIR="${DASHBOARD_DIR}" python3 - <<'PY'
@@ -177,11 +218,56 @@ fi
 
 # 5. Resolve host port (defaults to 8726 to avoid port 8080 conflict with SearXNG) & self-heal port collisions
 ENV_FILE="${PROJECT_DIR}/.env"
-if [[ -f "${ENV_FILE}" ]]; then
-  # shellcheck disable=SC1090
-  source "${ENV_FILE}"
+
+read_flightdeck_port_from_env() {
+  local env_path="$1"
+  local raw="" line key val
+  if [[ ! -f "${env_path}" ]]; then
+    return 0
+  fi
+  while IFS= read -r line || [[ -n "${line}" ]]; do
+    line="${line%$'\r'}"
+    line="${line#"${line%%[![:space:]]*}"}"
+    [[ -z "${line}" || "${line}" == \#* ]] && continue
+    if [[ "${line}" == export[[:space:]]* ]]; then
+      line="${line#export}"
+      line="${line#"${line%%[![:space:]]*}"}"
+    fi
+    [[ "${line}" != *=* ]] && continue
+    key="${line%%=*}"
+    key="${key%"${key##*[![:space:]]}"}"
+    if [[ "${key}" == "FLIGHTDECK_PORT" ]]; then
+      val="${line#*=}"
+      val="${val#"${val%%[![:space:]]*}"}"
+      if [[ "${val}" =~ ^\"([^\"]*)\"([[:space:]]*(#.*)?)?$ ]]; then
+        val="${BASH_REMATCH[1]}"
+      elif [[ "${val}" =~ ^\'([^\']*)\'([[:space:]]*(#.*)?)?$ ]]; then
+        val="${BASH_REMATCH[1]}"
+      else
+        val="${val%%#*}"
+        val="${val%"${val##*[![:space:]]}"}"
+      fi
+      raw="${val}"
+    fi
+  done < "${env_path}"
+  if [[ -n "${raw}" ]]; then
+    if [[ ! "${raw}" =~ ^[0-9]+$ ]] || (( 10#${raw} < 1 || 10#${raw} > 65535 )); then
+      log "ERROR: Invalid FLIGHTDECK_PORT value in ${env_path} (expected integer 1..65535)." >&2
+      return 1
+    fi
+    printf '%d\n' "$((10#${raw}))"
+  fi
+}
+
+PARSED_PORT="$(read_flightdeck_port_from_env "${ENV_FILE}")"
+if [[ -n "${PARSED_PORT}" ]]; then
+  FLIGHTDECK_PORT="${PARSED_PORT}"
 fi
 FLIGHTDECK_PORT="${FLIGHTDECK_PORT:-8726}"
+if [[ ! "${FLIGHTDECK_PORT}" =~ ^[0-9]+$ ]] || (( 10#${FLIGHTDECK_PORT} < 1 || 10#${FLIGHTDECK_PORT} > 65535 )); then
+  log "ERROR: Invalid FLIGHTDECK_PORT '${FLIGHTDECK_PORT}' (expected integer 1..65535)." >&2
+  exit 1
+fi
 
 port_used_by_other() {
   local p="$1"
@@ -223,13 +309,20 @@ else
   log "Container & Cloudflare Tunnel running and healthy on port ${FLIGHTDECK_PORT} (/api/health=ok)."
 fi
 
-# Wait up to 15s for /healthz on FLIGHTDECK_PORT
-for _ in {1..15}; do
-  if curl -fsS "http://127.0.0.1:${FLIGHTDECK_PORT}/healthz" 2>/dev/null | grep -q '"spatialops-flightdeck"'; then
+# Wait up to 15s (or FLIGHTDECK_HEALTH_TIMEOUT) for /api/health on FLIGHTDECK_PORT
+API_HEALTH_TIMEOUT="${FLIGHTDECK_HEALTH_TIMEOUT:-15}"
+API_READY=0
+for _ in $(seq 1 "${API_HEALTH_TIMEOUT}"); do
+  if curl -fsS "http://127.0.0.1:${FLIGHTDECK_PORT}/api/health" 2>/dev/null | grep -q '"spatialops-flightdeck-api"'; then
+    API_READY=1
     break
   fi
   sleep 1
 done
+if [[ "${API_READY}" -ne 1 ]]; then
+  log "ERROR: Backend /api/health did not respond with spatialops-flightdeck-api within ${API_HEALTH_TIMEOUT}s on port ${FLIGHTDECK_PORT}." >&2
+  exit 1
+fi
 
 # 6. Run Smoke Test Suite
 log "Running smoke test suite against http://127.0.0.1:${FLIGHTDECK_PORT}..."
