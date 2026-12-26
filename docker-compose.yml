@@ -37,7 +37,7 @@ services:
       start_period: 5s
 
   flightdeck-tunnel:
-    image: cloudflare/cloudflared:latest
+    image: cloudflare/cloudflared:2026.12.2
     container_name: spatialops-flightdeck-tunnel
     command: tunnel --no-autoupdate run --token ${CLOUDFLARE_TUNNEL_TOKEN}
     depends_on:

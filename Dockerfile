@@ -1,4 +1,4 @@
-FROM debian:bookworm-slim AS tailwind-builder
+FROM debian:bookworm-20261218-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS tailwind-builder
 
 ARG TAILWIND_VERSION=3.4.17
 ARG TAILWIND_SHA256=7d24f7fa191d2193b78cd5f5a42a6093e14409521908529f42d80b11fde1f1d4
@@ -21,10 +21,17 @@ RUN /usr/local/bin/tailwindcss \
   -o /build/tailwind.min.css \
   --minify
 
-FROM nginx:alpine
+FROM nginx:1.30.9-alpine3.24@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce
 
 ARG TYPST_VERSION=0.15.1
 ARG TYPST_SHA256=a6d077d0a95eed5a2eba715b2dae06be954f624ccbf85758a03f389ded33118c
+ARG GOOGLE_FONTS_COMMIT=d50d12f162efc7bde4ce60f64b03949c56c9f317
+ARG FONT_SPACE_GROTESK_SHA256=acad6de1fc93436f5c0f1f4137751ef04f1aea3063e7036535970ffcfbd79f72
+ARG FONT_UNIFRAKTUR_MAGUNTIA_SHA256=d64afc0547059dd2e4a78da48bda0aba0a9901be58c7f8c201a8b2b6b4492cc8
+ARG FONT_UNIFRAKTUR_COOK_SHA256=ea002fa9c65f1a612af100e00d87ab65f16381f450020ec3d021f3dbf79a6dcd
+ARG FONT_BARLOW_REGULAR_SHA256=95aa02c7c43096e0dd44d787ba6216864a67157e402adab59b35572e0c1577ea
+ARG FONT_BARLOW_BOLD_SHA256=84e6a4d61e7c3e21f3c50ea6a4f7e5303a3467864c038be6ea3759bab8d547f9
+ARG FONT_LORA_ITALIC_SHA256=22d8d8854b53807aa664ca34f2031a9ed57a1d0dea296b8b96cdd3aad937a2b3
 
 RUN apk add --no-cache python3 curl xz ca-certificates fontconfig font-inter font-jetbrains-mono font-dejavu \
   && curl -fsSL "https://github.com/typst/typst/releases/download/v${TYPST_VERSION}/typst-x86_64-unknown-linux-musl.tar.xz" -o /tmp/typst.tar.xz \
@@ -34,13 +41,21 @@ RUN apk add --no-cache python3 curl xz ca-certificates fontconfig font-inter fon
   && chmod +x /usr/local/bin/typst \
   && rm -rf /tmp/typst* \
   && mkdir -p /usr/share/fonts/truetype/flightdeck \
-  && (curl -fsSL "https://raw.githubusercontent.com/google/fonts/main/ofl/spacegrotesk/SpaceGrotesk%5Bwght%5D.ttf" -o /usr/share/fonts/truetype/flightdeck/SpaceGrotesk.ttf || true) \
-  && (curl -fsSL "https://raw.githubusercontent.com/google/fonts/main/ofl/unifrakturmaguntia/UnifrakturMaguntia-Book.ttf" -o /usr/share/fonts/truetype/flightdeck/UnifrakturMaguntia-Book.ttf || true) \
-  && (curl -fsSL "https://raw.githubusercontent.com/google/fonts/main/ofl/unifrakturcook/UnifrakturCook-Bold.ttf" -o /usr/share/fonts/truetype/flightdeck/UnifrakturCook-Bold.ttf || true) \
-  && (curl -fsSL "https://raw.githubusercontent.com/google/fonts/main/ofl/barlow/Barlow-Regular.ttf" -o /usr/share/fonts/truetype/flightdeck/Barlow-Regular.ttf || true) \
-  && (curl -fsSL "https://raw.githubusercontent.com/google/fonts/main/ofl/barlow/Barlow-Bold.ttf" -o /usr/share/fonts/truetype/flightdeck/Barlow-Bold.ttf || true) \
-  && (curl -fsSL "https://raw.githubusercontent.com/google/fonts/main/ofl/lora/Lora-Italic%5Bwght%5D.ttf" -o /usr/share/fonts/truetype/flightdeck/Lora-Italic.ttf || true) \
-  && (fc-cache -f || true)
+  && wget -qO /usr/share/fonts/truetype/flightdeck/SpaceGrotesk.ttf "https://raw.githubusercontent.com/google/fonts/${GOOGLE_FONTS_COMMIT}/ofl/spacegrotesk/SpaceGrotesk%5Bwght%5D.ttf" \
+  && wget -qO /usr/share/fonts/truetype/flightdeck/UnifrakturMaguntia-Book.ttf "https://raw.githubusercontent.com/google/fonts/${GOOGLE_FONTS_COMMIT}/ofl/unifrakturmaguntia/UnifrakturMaguntia-Book.ttf" \
+  && wget -qO /usr/share/fonts/truetype/flightdeck/UnifrakturCook-Bold.ttf "https://raw.githubusercontent.com/google/fonts/${GOOGLE_FONTS_COMMIT}/ofl/unifrakturcook/UnifrakturCook-Bold.ttf" \
+  && wget -qO /usr/share/fonts/truetype/flightdeck/Barlow-Regular.ttf "https://raw.githubusercontent.com/google/fonts/${GOOGLE_FONTS_COMMIT}/ofl/barlow/Barlow-Regular.ttf" \
+  && wget -qO /usr/share/fonts/truetype/flightdeck/Barlow-Bold.ttf "https://raw.githubusercontent.com/google/fonts/${GOOGLE_FONTS_COMMIT}/ofl/barlow/Barlow-Bold.ttf" \
+  && wget -qO /usr/share/fonts/truetype/flightdeck/Lora-Italic.ttf "https://raw.githubusercontent.com/google/fonts/${GOOGLE_FONTS_COMMIT}/ofl/lora/Lora-Italic%5Bwght%5D.ttf" \
+  && printf '%s\n' \
+    "${FONT_SPACE_GROTESK_SHA256}  /usr/share/fonts/truetype/flightdeck/SpaceGrotesk.ttf" \
+    "${FONT_UNIFRAKTUR_MAGUNTIA_SHA256}  /usr/share/fonts/truetype/flightdeck/UnifrakturMaguntia-Book.ttf" \
+    "${FONT_UNIFRAKTUR_COOK_SHA256}  /usr/share/fonts/truetype/flightdeck/UnifrakturCook-Bold.ttf" \
+    "${FONT_BARLOW_REGULAR_SHA256}  /usr/share/fonts/truetype/flightdeck/Barlow-Regular.ttf" \
+    "${FONT_BARLOW_BOLD_SHA256}  /usr/share/fonts/truetype/flightdeck/Barlow-Bold.ttf" \
+    "${FONT_LORA_ITALIC_SHA256}  /usr/share/fonts/truetype/flightdeck/Lora-Italic.ttf" \
+    | sha256sum -c - \
+  && fc-cache -f
 
 WORKDIR /app
 
@@ -57,6 +72,6 @@ RUN sed -i 's/\r$//' /app/scripts/*.sh /app/scripts/*.py /app/backend/*.py && ch
 EXPOSE 8080
 
 HEALTHCHECK --interval=15s --timeout=3s --start-period=5s --retries=3 \
-  CMD wget -qO- http://127.0.0.1:8080/api/health | grep -q '"status": "ok"' || wget -qO- http://127.0.0.1:8080/healthz | grep -q '"status":"ok"' || exit 1
+  CMD wget -qO- http://127.0.0.1:8080/api/health | grep -q '"status": "ok"' || exit 1
 
 CMD ["/app/scripts/entrypoint.sh"]

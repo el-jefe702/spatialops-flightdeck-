@@ -444,9 +444,47 @@ def test_stage02_svg_uses_per_avenue_branding(monkeypatch: pytest.MonkeyPatch, t
 
 
 def test_infra_configs_hardened() -> None:
+    dockerignore_path = REPO_ROOT / ".dockerignore"
+    assert dockerignore_path.is_file(), ".dockerignore must exist at repository root"
+    dockerignore_lines = {
+        line.strip()
+        for line in dockerignore_path.read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    }
+    for required_ignore in (
+        ".git",
+        "tests/",
+        "docs/",
+        "deploy/",
+        "colab/",
+        "mcp/",
+        ".env*",
+        "data/",
+        "*.ps1",
+        "__pycache__/",
+        "*.pyc",
+        "*.log",
+        ".DS_Store",
+        "out/",
+        "build/",
+    ):
+        assert required_ignore in dockerignore_lines, f".dockerignore missing {required_ignore}"
+    for required_copy_path in (
+        "nginx.conf",
+        "stitch_spatialops_flightdeck_dashboard/",
+        "backend/",
+        "cad/",
+        "templates/",
+        "scripts/",
+        "tailwind.config.js",
+        "styles/",
+    ):
+        assert required_copy_path not in dockerignore_lines, f".dockerignore must not exclude {required_copy_path}"
+
     compose = (REPO_ROOT / "docker-compose.yml").read_text(encoding="utf-8")
     assert '127.0.0.1:${FLIGHTDECK_PORT:-8726}:8080' in compose
     assert "FLIGHTDECK_API_TOKEN=${FLIGHTDECK_API_TOKEN:-}" in compose
+    assert ":latest" not in compose, "docker-compose.yml must not reference floating :latest image tags"
 
     dockerfile = (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")
     assert "-kfsSL" not in dockerfile
@@ -454,6 +492,23 @@ def test_infra_configs_hardened() -> None:
     assert "TYPST_VERSION=" in dockerfile
     assert "TYPST_SHA256=" in dockerfile
     assert "sha256sum -c" in dockerfile
+    assert "|| true" not in dockerfile, "Dockerfile must not mask build or font errors with '|| true'"
+    assert "google/fonts/main/" not in dockerfile, "Dockerfile must pin Google Fonts to an immutable commit SHA"
+    assert "GOOGLE_FONTS_COMMIT=" in dockerfile
+
+    from_lines = [line.strip() for line in dockerfile.splitlines() if line.strip().startswith("FROM ")]
+    assert len(from_lines) >= 2
+    for from_line in from_lines:
+        image_ref = from_line.split()[1]
+        assert "@sha256:" in image_ref, f"Dockerfile base image must be pinned with @sha256 digest: {from_line}"
+        assert ":latest" not in image_ref, f"Dockerfile base image must not use :latest: {from_line}"
+        assert not image_ref.startswith("nginx:alpine@"), f"Dockerfile nginx image must pin an explicit release tag: {from_line}"
+
+    healthcheck_match = re.search(r"HEALTHCHECK\b.*?(?=\n\s*\n|\nCMD\b|\Z)", dockerfile, flags=re.DOTALL)
+    assert healthcheck_match is not None, "Dockerfile must define a HEALTHCHECK"
+    healthcheck_block = healthcheck_match.group(0)
+    assert "/api/health" in healthcheck_block
+    assert "/healthz" not in healthcheck_block, "Dockerfile HEALTHCHECK must not fall back to static /healthz"
 
     nginx = (REPO_ROOT / "nginx.conf").read_text(encoding="utf-8")
     location_blocks = re.findall(r"location\s+[^{]+\{([^}]*)\}", nginx, flags=re.DOTALL)
