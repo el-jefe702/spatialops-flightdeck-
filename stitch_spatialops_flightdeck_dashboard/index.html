@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="color-scheme" content="dark" />
   <meta name="theme-color" content="#0B0A10" />
-  <title>SpatialOps, LLC — FlightDeck Command</title>
+  <title data-brand-slot="title">Operations Hub — Flightdeck Command</title>
   <link rel="icon" href="/favicon.ico" sizes="any" />
   <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
   <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
@@ -14,7 +14,14 @@
   <link rel="stylesheet" href="/assets/fonts/fonts.css?v=2" />
   <link rel="stylesheet" href="/assets/vendor/tailwind.min.css" />
   <link rel="stylesheet" href="/assets/flightdeck-polish.css" />
+  <link rel="stylesheet" href="/brand.css" />
   <style>
+    body {
+      background-color: var(--fd-bg-canvas, #0B0A10);
+      font-family: var(--fd-font-body, 'Inter', sans-serif);
+    }
+    .font-display { font-family: var(--fd-font-heading, 'Space Grotesk', sans-serif); }
+    .font-mono { font-family: var(--fd-font-mono, 'JetBrains Mono', monospace); }
     .material-symbols-outlined, .material-symbols-rounded, .material-symbols-sharp, .material-icons {
       display: inline-block;
       width: 1em;
@@ -46,8 +53,8 @@
             <span class="material-symbols-outlined text-primary text-headline-md" aria-hidden="true">flight_takeoff</span>
           </div>
           <div class="flex flex-col">
-            <span class="font-headline text-headline-md text-on-surface tracking-tight" data-design-text-token="headline-md">SPATIALOPS // FLIGHT DECK</span>
-            <span class="font-mono text-mono-sm text-on-surface-variant" data-design-text-token="mono-sm">726 OPERATIONS HUB · 6-STAGE PIPELINE</span>
+            <span data-brand-slot="header_title" class="font-headline text-headline-md text-on-surface tracking-tight" data-design-text-token="headline-md">OPERATIONS // FLIGHT DECK</span>
+            <span data-brand-slot="header_subtitle" class="font-mono text-mono-sm text-on-surface-variant" data-design-text-token="mono-sm">OPERATIONS HUB · 6-STAGE PIPELINE</span>
           </div>
         </div>
 
@@ -104,9 +111,9 @@
         <div class="w-full flex flex-wrap items-center justify-between gap-3 pb-3 fd-hairline-b font-mono text-[11px] text-[#CBD5E1]">
           <div class="flex items-center gap-sm">
             <span class="fd-live-dot bg-[#22C55E]" aria-hidden="true"></span>
-            <span class="font-display font-semibold tracking-wider text-[#F8FAFC]">726 OPERATIONS HUB</span>
+            <span data-brand-slot="hub_label" class="font-display font-semibold tracking-wider text-[#F8FAFC]">OPERATIONS HUB</span>
             <span class="text-[#334155]" aria-hidden="true">/</span>
-            <span class="font-display font-semibold tracking-wider text-[#00F2FF]">SPATIALOPS, LLC</span>
+            <span id="brand-org-label" data-brand-slot="display_name" class="font-display font-semibold tracking-wider" style="color: var(--fd-accent-cyan);">FLIGHTDECK</span>
           </div>
           <div class="flex flex-wrap items-center gap-sm">
             <span id="health-pill" class="tabular-nums px-2 py-0.5 rounded fd-hairline-border bg-[#0F172A] text-[#CBD5E1]">PROBING /API/HEALTH…</span>
@@ -121,31 +128,31 @@
         </div>
 
         <!-- Flat Precision Geometric Compass Bezel & Wordmark -->
-        <div aria-label="SpatialOps Flightdeck Identity" class="fd-reveal-hero flex flex-col items-center text-center gap-sm">
-          <div class="fd-hero-bezel relative">
-            <svg aria-label="SpatialOps Geometric Compass" class="fd-hero-compass" fill="none" viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg">
-              <circle cx="32" cy="32" r="28" stroke="#1E293B" stroke-dasharray="3 3" stroke-width="1"></circle>
-              <circle cx="32" cy="32" r="20" stroke="#334155" stroke-width="1"></circle>
-              <line stroke="#00F2FF" stroke-width="1.5" x1="32" x2="32" y1="2" y2="7"></line>
-              <line stroke="#00F2FF" stroke-width="1.5" x1="32" x2="32" y1="57" y2="62"></line>
-              <line stroke="#D030F0" stroke-width="1.5" x1="2" x2="7" y1="32" y2="32"></line>
-              <line stroke="#D030F0" stroke-width="1.5" x1="57" x2="62" y1="32" y2="32"></line>
-              <polygon fill="#00F2FF" points="32,8 37,32 32,28 27,32"></polygon>
-              <polygon fill="none" points="32,56 37,32 32,36 27,32" stroke="#00F2FF" stroke-width="1.25"></polygon>
-              <polygon fill="#D030F0" points="56,32 32,37 36,32 32,27"></polygon>
-              <polygon fill="none" points="8,32 32,37 28,32 32,27" stroke="#D030F0" stroke-width="1.25"></polygon>
-              <circle cx="32" cy="32" fill="#0B0A10" r="2.5" stroke="#F8FAFC" stroke-width="1.5"></circle>
+        <div aria-label="Operations Portal Identity" class="fd-reveal-hero flex flex-col items-center text-center gap-sm">
+          <div id="brand-hero-emblem" class="fd-hero-bezel relative">
+            <svg aria-label="Operations Portal Geometric Emblem" class="fd-hero-compass" fill="none" viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg">
+              <circle cx="32" cy="32" r="28" stroke="var(--fd-border-hairline, #1E293B)" stroke-dasharray="3 3" stroke-width="1"></circle>
+              <circle cx="32" cy="32" r="20" stroke="var(--fd-border-hover, #334155)" stroke-width="1"></circle>
+              <line stroke="var(--fd-accent-cyan, #00F2FF)" stroke-width="1.5" x1="32" x2="32" y1="2" y2="7"></line>
+              <line stroke="var(--fd-accent-cyan, #00F2FF)" stroke-width="1.5" x1="32" x2="32" y1="57" y2="62"></line>
+              <line stroke="var(--fd-accent-magenta, #D030F0)" stroke-width="1.5" x1="2" x2="7" y1="32" y2="32"></line>
+              <line stroke="var(--fd-accent-magenta, #D030F0)" stroke-width="1.5" x1="57" x2="62" y1="32" y2="32"></line>
+              <polygon fill="var(--fd-accent-cyan, #00F2FF)" points="32,8 37,32 32,28 27,32"></polygon>
+              <polygon fill="none" points="32,56 37,32 32,36 27,32" stroke="var(--fd-accent-cyan, #00F2FF)" stroke-width="1.25"></polygon>
+              <polygon fill="var(--fd-accent-magenta, #D030F0)" points="56,32 32,37 36,32 32,27"></polygon>
+              <polygon fill="none" points="8,32 32,37 28,32 32,27" stroke="var(--fd-accent-magenta, #D030F0)" stroke-width="1.25"></polygon>
+              <circle cx="32" cy="32" fill="var(--fd-bg-canvas, #0B0A10)" r="2.5" stroke="var(--fd-text-primary, #F8FAFC)" stroke-width="1.5"></circle>
             </svg>
           </div>
 
-          <h1 class="fd-hero-title">SpatialOps</h1>
+          <h1 id="brand-hero-title" data-brand-slot="hero_title" class="fd-hero-title">Flightdeck</h1>
           <div class="flex items-center gap-3">
             <span aria-hidden="true" class="fd-hero-divider"></span>
-            <span class="font-display text-xs sm:text-sm font-semibold tracking-[0.3em] text-[#00F2FF] uppercase">FLIGHTDECK</span>
+            <span data-brand-slot="hero_subtitle" class="font-display text-xs sm:text-sm font-semibold tracking-[0.3em] uppercase" style="color: var(--fd-accent-cyan);">OPERATIONS PORTAL</span>
             <span aria-hidden="true" class="fd-hero-divider"></span>
           </div>
 
-          <p class="font-mono text-xs uppercase tracking-[0.18em] text-[#CBD5E1]">
+          <p data-brand-slot="tagline" class="font-mono text-xs uppercase tracking-[0.18em] text-[#CBD5E1]">
             Deterministic 6-Stage Pipeline · Typst 0.15.1 · SQLite WAL · Local Ollama Callsigns
           </p>
         </div>

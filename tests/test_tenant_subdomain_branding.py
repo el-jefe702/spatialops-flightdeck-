@@ -1,0 +1,325 @@
+"""Unit and integration tests for wildcard *.fieldit.app Nginx brand proxy and DB-backed Typst profiles."""
+from __future__ import annotations
+
+import io
+import json
+import re
+import sys
+from pathlib import Path
+from typing import Any, Dict
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+for _p in (REPO_ROOT, REPO_ROOT / "backend", REPO_ROOT / "scripts"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+
+import brand_publisher  # noqa: E402
+import branding  # noqa: E402
+import db  # noqa: E402
+import publish_tenant_brands  # noqa: E402
+import routes_get  # noqa: E402
+import routes_stage02  # noqa: E402
+import routes_stage02c_04  # noqa: E402
+
+_PARENT_MARKS = ("spatialops", "slcreations", "defiant fungi")
+
+_SAMPLE_PNG_BYTES = (
+    b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+    b"\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\rIDATx\x9cc\xf8\xcf"
+    b"\xc0\xf0\x1f\x00\x05\x00\x01\xff\x89\x99=\x1d\x00\x00\x00\x00IEND\xaeB`\x82"
+)
+
+
+class _DummyHandler:
+    def __init__(self, path: str = "", headers: Dict[str, str] | None = None) -> None:
+        self.path = path
+        self.headers: Dict[str, str] = headers or {}
+        self.status_code: int = 0
+        self.json_body: Any = None
+        self.wfile = io.BytesIO()
+
+    def _send_json(self, code: int, payload: Any, send_body: bool = True) -> None:
+        self.status_code = code
+        self.json_body = payload
+
+
+def _sample_tenant_config(
+    display_name: str = "Acme Field Networks",
+    primary: str = "#10B981",
+    accent: str = "#F59E0B",
+    logo_path: str = "",
+) -> Dict[str, str]:
+    return {
+        "entity": "it_whitelabel",
+        "display_name": display_name,
+        "tagline": "MANAGED RACK & FIBER OPERATIONS",
+        "issuer_line": f"{display_name} · Field Operations",
+        "logo_path": logo_path,
+        "primary": primary,
+        "background": "#0B132B",
+        "accent": accent,
+        "panel": "#1C2541",
+        "masthead_text": "#F8FAFC",
+        "rule": primary,
+        "muted": "#94A3B8",
+        "text": "#0F172A",
+        "font_heading": "Inter",
+        "font_body": "Inter",
+        "font_mono": "JetBrains Mono",
+        "font_caption": "Inter",
+    }
+
+
+def _setup_isolated_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    db.reset_init_state()
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(db, "DATA_DIR", str(data_dir))
+    monkeypatch.setattr(db, "DB_PATH", str(data_dir / "flightdeck.db"))
+    monkeypatch.setenv("FLIGHTDECK_TENANT_LOGOS_DIR", str(data_dir / "tenant_logos"))
+    db.init_db()
+    return data_dir
+
+
+def test_tenant_brands_table_crud_and_slug_validation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _setup_isolated_env(monkeypatch, tmp_path)
+
+    cfg = _sample_tenant_config()
+    saved = db.upsert_tenant_brand("acme-net", cfg)
+    assert saved["subdomain_slug"] == "acme-net"
+    assert saved["display_name"] == "Acme Field Networks"
+    assert saved["primary"] == "#10B981"
+
+    fetched = db.get_tenant_brand("acme-net")
+    assert fetched is not None
+    assert fetched["issuer_line"] == "Acme Field Networks · Field Operations"
+
+    assert db.get_tenant_brand("unconfigured-tenant") is None
+    assert [r["subdomain_slug"] for r in db.list_tenant_brands()] == ["acme-net"]
+
+    for bad_slug in ("spatialops", "slcreations", "defiant-fungi", "admin", "www", "../etc", "BAD_SLUG!", ""):
+        with pytest.raises(ValueError):
+            db.validate_tenant_slug(bad_slug)
+
+    assert db.delete_tenant_brand("acme-net") is True
+    assert db.get_tenant_brand("acme-net") is None
+
+
+def test_branding_loads_tenant_profile_and_stages_uploaded_logo_for_typst(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    data_dir = _setup_isolated_env(monkeypatch, tmp_path)
+    logo_file = data_dir / "tenant_logos" / "acme" / "acme-mark.png"
+    logo_file.parent.mkdir(parents=True, exist_ok=True)
+    logo_file.write_bytes(_SAMPLE_PNG_BYTES)
+
+    db.upsert_tenant_brand("acme", _sample_tenant_config(logo_path="acme-mark.png"))
+
+    loaded = branding.load_brand("it_whitelabel", white_label=True, tenant_slug="acme")
+    assert loaded["entity"] == "it_whitelabel"
+    assert loaded["tenant_slug"] == "acme"
+    assert loaded["display_name"] == "Acme Field Networks"
+    assert Path(loaded["logo_path"]).resolve() == logo_file.resolve()
+
+    # Unknown tenant slug must fail closed (never fall back to SpatialOps)
+    with pytest.raises(LookupError, match="Unknown tenant brand"):
+        branding.load_brand("it_whitelabel", white_label=True, tenant_slug="unknown-co")
+
+    # Conflicting parent override on tenant slug must fail closed
+    with pytest.raises(ValueError, match="conflicts with white-label lock"):
+        branding.resolve_matter_brand("FieldIT", brand_override="SpatialOps", tenant_slug="acme")
+
+    # prepare_typst_compile must stage tenant logo inside scoped temp --root
+    typ_file = data_dir / "MAT-20261226-001_Deliverable_v1.1.typ"
+    pdf_file = data_dir / "MAT-20261226-001_Deliverable_v1.1.pdf"
+    typ_file.write_text('#import "/templates/brand_theme.typ": *\n= Test\n', encoding="utf-8")
+
+    with branding.prepare_typst_compile(
+        str(typ_file),
+        str(pdf_file),
+        "it_whitelabel",
+        white_label=True,
+        creation_timestamp=1735171200,
+        tenant_slug="acme",
+    ) as cmd:
+        root_idx = cmd.index("--root")
+        stage_root = Path(cmd[root_idx + 1])
+        assert (stage_root / "templates" / "brand_theme.typ").is_file()
+        assert (stage_root / "templates" / "assets" / "brand" / "acme-mark.png").is_file()
+        joined = " ".join(cmd)
+        assert "brand_name=Acme Field Networks" in joined
+        assert "brand_primary=#10B981" in joined
+        assert "brand_logo=/templates/assets/brand/acme-mark.png" in joined
+        assert "--creation-timestamp 1735171200" in joined
+        for forbidden in _PARENT_MARKS:
+            assert forbidden not in joined.lower()
+
+
+def test_brand_publisher_validates_rejects_parent_marks_and_publishes_atomically(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    data_dir = _setup_isolated_env(monkeypatch, tmp_path)
+    tenants_out = tmp_path / "tenants"
+    logo_file = data_dir / "tenant_logos" / "northstar" / "northstar.png"
+    logo_file.parent.mkdir(parents=True, exist_ok=True)
+    logo_file.write_bytes(_SAMPLE_PNG_BYTES)
+
+    # Reject parent brand marks during validation
+    bad_cfg = _sample_tenant_config(display_name="SpatialOps Partner Portal")
+    with pytest.raises(ValueError, match="forbidden parent brand mark"):
+        branding.validate_tenant_brand_config("northstar", bad_cfg)
+
+    # Reject unknown schema keys
+    extra_cfg = dict(_sample_tenant_config(), rogue_key="nope")
+    with pytest.raises(ValueError, match="Unknown brand config key"):
+        branding.validate_tenant_brand_config("northstar", extra_cfg)
+
+    # Valid tenant publish via CLI
+    db.upsert_tenant_brand("northstar", _sample_tenant_config(display_name="NorthStar Fiber", primary="#22C55E", logo_path="northstar.png"))
+    rc = publish_tenant_brands.main(["--slug", "northstar", "--output-dir", str(tenants_out)])
+    assert rc == 0
+
+    bundle_dir = tenants_out / "northstar"
+    assert bundle_dir.is_symlink()
+    assert (bundle_dir / "brand.css").is_file()
+    assert (bundle_dir / "site.webmanifest").is_file()
+    assert (bundle_dir / "favicon.svg").is_file()
+    assert (bundle_dir / "index.html").is_file()
+    assert (bundle_dir / "brand.json").is_file()
+    assert (bundle_dir / "brand" / "logo.png").is_file()
+
+    # Zero SpatialOps / SLCreations / Defiant Fungi strings in any rendered file
+    for fname in ("brand.css", "site.webmanifest", "favicon.svg", "index.html", "brand.json"):
+        text = (bundle_dir / fname).read_text(encoding="utf-8")
+        for forbidden in _PARENT_MARKS:
+            assert forbidden not in text.lower(), f"Found {forbidden!r} in published {fname}"
+
+    css_v1 = (bundle_dir / "brand.css").read_text(encoding="utf-8")
+    assert "--fd-brand-primary: #22C55E;" in css_v1
+    manifest_v1 = json.loads((bundle_dir / "site.webmanifest").read_text(encoding="utf-8"))
+    assert manifest_v1["name"] == "NorthStar Fiber — Operations Portal"
+    assert any(ic["src"] == "/brand/logo.png" for ic in manifest_v1["icons"])
+
+    html_v1 = (bundle_dir / "index.html").read_text(encoding="utf-8")
+    assert "<title>NorthStar Fiber — Operations Portal</title>" in html_v1
+    assert 'data-tenant-slug="northstar"' in html_v1
+    assert 'src="/brand/logo.png"' in html_v1
+
+    # Updating tenant row and republishing atomically swaps both static bundle and Typst args
+    db.upsert_tenant_brand("northstar", _sample_tenant_config(display_name="NorthStar Telecom", primary="#38BDF8", logo_path="northstar.png"))
+    pub_v2 = brand_publisher.publish_tenant_brand("northstar", output_dir=str(tenants_out))
+    assert pub_v2["subdomain_slug"] == "northstar"
+    assert "--fd-brand-primary: #38BDF8;" in (bundle_dir / "brand.css").read_text(encoding="utf-8")
+    typ_v2 = data_dir / "MAT-20261226-002_Deliverable_v1.1.typ"
+    pdf_v2 = data_dir / "MAT-20261226-002_Deliverable_v1.1.pdf"
+    typ_v2.write_text('#import "/templates/brand_theme.typ": *\n= Test\n', encoding="utf-8")
+    with branding.prepare_typst_compile(
+        str(typ_v2),
+        str(pdf_v2),
+        "it_whitelabel",
+        white_label=True,
+        creation_timestamp=1735171200,
+        tenant_slug="northstar",
+    ) as cmd_v2:
+        typst_args = " ".join(cmd_v2)
+        assert "brand_name=NorthStar Telecom" in typst_args
+        assert "brand_primary=#38BDF8" in typst_args
+        assert "brand_logo=/templates/assets/brand/northstar.png" in typst_args
+
+
+def test_nginx_conf_wildcard_tenant_proxy_rules_and_header_stripping() -> None:
+    nginx = (REPO_ROOT / "nginx.conf").read_text(encoding="utf-8")
+
+    # Wildcard *.fieldit.app server block with tenant_slug capture
+    assert r"server_name ~^(?<tenant_slug>[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.fieldit\.app$;" in nginx
+    # Reject unknown subdomains with 404 (no parent fallback)
+    assert "if (!-f /usr/share/nginx/tenants/$tenant_slug/brand.css)" in nginx
+    assert "return 404;" in nginx
+    # Internal server strips spoofed X-Tenant-Slug; tenant server injects verified $tenant_slug
+    assert 'proxy_set_header X-Tenant-Slug "";' in nginx
+    assert "proxy_set_header X-Tenant-Slug $tenant_slug;" in nginx
+    # Serves pre-rendered tenant assets
+    assert "root /usr/share/nginx/tenants/$tenant_slug;" in nginx
+    assert "alias /usr/share/nginx/tenants/$tenant_slug/brand/;" in nginx
+
+
+def test_api_brand_and_stage02_files_and_openscad_have_zero_parent_marks(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _setup_isolated_env(monkeypatch, tmp_path)
+    db.upsert_tenant_brand("acme", _sample_tenant_config(display_name="Acme Field Networks", primary="#10B981", accent="#F59E0B"))
+
+    # 1. GET /api/brand returns 200 for configured tenant and 404 for unknown/missing
+    h_ok = _DummyHandler("/api/brand", headers={"X-Tenant-Slug": "acme"})
+    routes_get.handle_get(h_ok)
+    assert h_ok.status_code == 200
+    assert h_ok.json_body["display_name"] == "Acme Field Networks"
+    assert h_ok.json_body["primary"] == "#10B981"
+
+    h_404 = _DummyHandler("/api/brand", headers={"X-Tenant-Slug": "does-not-exist"})
+    routes_get.handle_get(h_404)
+    assert h_404.status_code == 404
+
+    h_none = _DummyHandler("/api/brand")
+    routes_get.handle_get(h_none)
+    assert h_none.status_code == 404
+
+    # 2. GET /api/stage02/files does not leak Windows C:\spatialops-flightdeck path
+    st = db.update_state({"entity": "FieldIT-WhiteLabel", "nickname": "Switch Install"})
+    h_files = _DummyHandler(f"/api/stage02/files?matter_id={st['matter_id']}")
+    routes_get.handle_get(h_files)
+    assert h_files.status_code == 200
+    assert "spatialops" not in h_files.json_body["host_folder"].lower()
+    assert "C:\\" not in h_files.json_body["host_folder"]
+    assert h_files.json_body["host_folder"] == f"data/{st['matter_id']}"
+
+    # 3. Stage 02 OpenSCAD helper uses tenant brand colors instead of hardcoded SpatialOps cyan/magenta
+    pal = routes_stage02._svg_brand_palette("it_whitelabel", tenant_slug="acme")
+    scad = routes_stage02._build_jewelry_tree_scad(
+        header_lines=["Acme Field Networks — Test"],
+        brand_palette=pal,
+    )
+    assert "[0.0, 0.95, 1.0, 0.9]" not in scad
+    assert "[0.82, 0.19, 0.94, 0.9]" not in scad
+    assert "color([0.06, 0.73, 0.51, 0.9])" in scad  # #10B981
+    assert "color([0.96, 0.62, 0.04, 0.9])" in scad  # #F59E0B
+
+    # 4. Stage 02c compile with unknown X-Tenant-Slug fails closed with 404
+    h_comp_404 = _DummyHandler("/api/stage02c/compile", headers={"X-Tenant-Slug": "ghost-tenant"})
+    routes_stage02c_04.handle_post_stage02c_04(h_comp_404, "/api/stage02c/compile", {"matter_id": st["matter_id"]})
+    assert h_comp_404.status_code == 404
+
+    # 5. Stage 02c compile with X-Tenant-Slug + parent brand_override fails closed with 422
+    h_comp_422 = _DummyHandler("/api/stage02c/compile", headers={"X-Tenant-Slug": "acme"})
+    routes_stage02c_04.handle_post_stage02c_04(
+        h_comp_422,
+        "/api/stage02c/compile",
+        {"matter_id": st["matter_id"], "brand_override": "SpatialOps"},
+    )
+    assert h_comp_422.status_code == 422
+
+
+def test_standalone_typst_theme_and_static_frontend_defaults_are_scrubbed() -> None:
+    theme_src = (REPO_ROOT / "templates" / "brand_theme.typ").read_text(encoding="utf-8")
+    for forbidden in ("SpatialOps", "#00F2FF", "#D030F0", 'default: "spatialops"'):
+        assert forbidden not in theme_src
+
+    manifest = json.loads((REPO_ROOT / "stitch_spatialops_flightdeck_dashboard" / "site.webmanifest").read_text(encoding="utf-8"))
+    for forbidden in _PARENT_MARKS:
+        assert forbidden not in json.dumps(manifest).lower()
+
+    index_head = (REPO_ROOT / "stitch_spatialops_flightdeck_dashboard" / "index.html").read_text(encoding="utf-8")
+    assert '<link rel="stylesheet" href="/brand.css" />' in index_head
+    assert "SPATIALOPS, LLC" not in index_head
+    assert "<title data-brand-slot=\"title\">Operations Hub — Flightdeck Command</title>" in index_head
+    assert "var(--fd-accent-cyan" in index_head
+    assert "var(--fd-accent-magenta" in index_head
+
+    shell_js = (REPO_ROOT / "stitch_spatialops_flightdeck_dashboard" / "assets" / "flightdeck-shell.js").read_text(encoding="utf-8")
+    assert "_fdIsTenantSubdomain" in shell_js
+    assert "_fdResolveTenantEmblem" in shell_js
+    assert "alt = 'SpatialOps, LLC'" not in shell_js

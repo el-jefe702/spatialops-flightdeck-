@@ -72,12 +72,22 @@ def _validate_optional_matter_id(self: Any, body: Dict[str, Any]) -> Tuple[bool,
         return False, None
 
 
+def _request_tenant_slug(self: Any) -> Optional[str]:
+    headers = getattr(self, "headers", None)
+    if headers is None:
+        return None
+    raw = headers.get("X-Tenant-Slug") or headers.get("x-tenant-slug") or ""
+    slug = str(raw).strip().lower()
+    return slug or None
+
+
 def _resolve_matter_brand(
     self: Any,
     state: Dict[str, Any],
     body: Dict[str, Any],
 ) -> Tuple[bool, Optional[Dict[str, str]], bool]:
     """Validate matter entity and optional brand_override, failing closed on mismatch or white-label conflict."""
+    tenant_slug = _request_tenant_slug(self)
     raw_state_entity = state.get("entity")
     try:
         state_key = branding.resolve_entity_key(raw_state_entity, white_label=False)
@@ -85,7 +95,7 @@ def _resolve_matter_brand(
         self._send_json(422, {"status": "ERROR", "error": "invalid_brand", "detail": str(exc)})
         return False, None, False
 
-    explicit_white_label = bool(body.get("white_label", False))
+    explicit_white_label = bool(body.get("white_label", False)) or bool(tenant_slug)
     req_entity = body.get("entity")
     if req_entity is not None:
         try:
@@ -93,7 +103,7 @@ def _resolve_matter_brand(
         except ValueError as exc:
             self._send_json(422, {"status": "ERROR", "error": "invalid_brand", "detail": str(exc)})
             return False, None, False
-        if state_key == "it_whitelabel" and req_key != "it_whitelabel":
+        if (state_key == "it_whitelabel" or tenant_slug) and req_key != "it_whitelabel":
             self._send_json(
                 422,
                 {
@@ -153,7 +163,18 @@ def _resolve_matter_brand(
             )
             return False, None, False
 
-    brand = branding.load_brand(effective_base_key, white_label=locked_white_label)
+    try:
+        brand = branding.load_brand(
+            effective_base_key,
+            white_label=locked_white_label,
+            tenant_slug=tenant_slug,
+        )
+    except LookupError as exc:
+        self._send_json(404, {"status": "ERROR", "error": "tenant_not_found", "detail": str(exc)})
+        return False, None, False
+    except ValueError as exc:
+        self._send_json(422, {"status": "ERROR", "error": "invalid_brand", "detail": str(exc)})
+        return False, None, False
     return True, brand, locked_white_label
 
 
@@ -422,6 +443,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 white_label=white_label,
                 creation_timestamp=build_ts_epoch,
                 assets=compile_assets,
+                tenant_slug=brand.get("tenant_slug"),
             ) as cmd:
                 subprocess.check_call(cmd)
             copied_pdf = safe_join(mdir, os.path.basename(pdf_path))
@@ -605,6 +627,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 brand["entity"],
                 white_label=white_label,
                 creation_timestamp=build_ts_epoch,
+                tenant_slug=brand.get("tenant_slug"),
             ) as cmd:
                 subprocess.check_call(cmd)
             pdf_bytes = os.path.getsize(pdf_path)
