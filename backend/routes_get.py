@@ -10,7 +10,7 @@ import json
 import os
 import re
 import urllib.parse
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 import auth
 import branding
@@ -29,7 +29,7 @@ from doc_helpers import (
 
 STATE_LOCK = db.STATE_LOCK
 MAX_TENANT_LOGO_BYTES = 2 * 1024 * 1024  # 2 MiB
-_ALLOWED_LOGO_MIMES: Dict[str, str] = {
+_ALLOWED_LOGO_MIMES: dict[str, str] = {
     "image/png": ".png",
     "image/svg+xml": ".svg",
 }
@@ -69,8 +69,8 @@ def _format_content_disposition(disposition: str, filename: str, fallback: str =
 
 
 def _load_authorized_state(
-    self: Any, matter_id: Optional[str], *, send_body: bool = True
-) -> Optional[Dict[str, Any]]:
+    self: Any, matter_id: str | None, *, send_body: bool = True
+) -> dict[str, Any] | None:
     """Fetch matter state while enforcing tenant_id ownership and allowed_avenues."""
     if matter_id is not None:
         existing = db.get_matter(matter_id)
@@ -97,7 +97,7 @@ def handle_get(self: Any, send_body: bool = True) -> None:
     path = parsed.path
     qs = urllib.parse.parse_qs(parsed.query)
     raw_matter_id = qs.get("matter_id", [None])[0]
-    matter_id: Optional[str] = None
+    matter_id: str | None = None
     if raw_matter_id is not None and str(raw_matter_id).strip() != "":
         try:
             matter_id = validate_matter_id(raw_matter_id)
@@ -134,7 +134,7 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         except Exception as exc:
             db_detail = str(exc)
 
-        payload: Dict[str, Any] = {
+        payload: dict[str, Any] = {
             **telemetry,
             "status": "ok" if db_ok else "degraded",
             "service": "spatialops-flightdeck-api",
@@ -252,7 +252,7 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         return
 
     if path == "/api/matters":
-        def _qs_first(name: str) -> Optional[str]:
+        def _qs_first(name: str) -> str | None:
             vals = qs.get(name)
             return vals[0] if vals else None
 
@@ -580,7 +580,7 @@ def _is_whitelabel_env_enabled() -> bool:
     return raw in {"1", "true", "yes", "on"}
 
 
-def _extract_tenant_id(handler: Any, qs: Dict[str, List[str]], body: Optional[Dict[str, Any]] = None) -> str:
+def _extract_tenant_id(handler: Any, qs: dict[str, list[str]], body: dict[str, Any] | None = None) -> str:
     """Extract and validate tenant_id from query string, header, or body (defaults to 'default')."""
     raw = None
     if qs and qs.get("tenant_id"):
@@ -594,9 +594,9 @@ def _extract_tenant_id(handler: Any, qs: Dict[str, List[str]], body: Optional[Di
     return db.validate_tenant_id(str(raw))
 
 
-def _find_parent_brand_fields(payload: Dict[str, Any]) -> List[str]:
+def _find_parent_brand_fields(payload: dict[str, Any]) -> list[str]:
     """Return field names whose string values contain forbidden parent-brand marks."""
-    bad: List[str] = []
+    bad: list[str] = []
     for key in ("display_name", "tagline", "issuer_line", "logo_path"):
         val = payload.get(key)
         if isinstance(val, str) and branding.contains_parent_brand(val):
@@ -604,7 +604,7 @@ def _find_parent_brand_fields(payload: Dict[str, Any]) -> List[str]:
     return bad
 
 
-def _build_brand_payload(tenant_id: str, record: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+def _build_brand_payload(tenant_id: str, record: dict[str, Any] | None) -> dict[str, Any]:
     """Build the GET /api/tenant/brand JSON response payload."""
     base = branding.load_static_brand_defaults("it_whitelabel")
     configured = record is not None
@@ -622,7 +622,7 @@ def _build_brand_payload(tenant_id: str, record: Optional[Dict[str, Any]]) -> Di
     logo_url = f"/api/tenant/brand/logo?tenant_id={urllib.parse.quote(tenant_id)}" if has_logo else ""
     white_label = configured or _is_whitelabel_env_enabled()
 
-    resp: Dict[str, Any] = dict(merged)
+    resp: dict[str, Any] = dict(merged)
     resp.update(
         {
             "tenant_id": tenant_id,
@@ -638,8 +638,8 @@ def _build_brand_payload(tenant_id: str, record: Optional[Dict[str, Any]]) -> Di
 
 def _parse_raw_or_multipart_logo(
     handler: Any,
-    qs: Dict[str, List[str]],
-) -> Tuple[Optional[str], Optional[str], Optional[bytes], Optional[Tuple[int, Dict[str, Any]]]]:
+    qs: dict[str, list[str]],
+) -> tuple[str | None, str | None, bytes | None, tuple[int, dict[str, Any]] | None]:
     """Parse raw image/* or multipart/form-data logo upload."""
     content_type = str(handler.headers.get("Content-Type") or "").strip()
     media_type = content_type.split(";", 1)[0].strip().lower()
@@ -682,8 +682,8 @@ def _parse_raw_or_multipart_logo(
 
 
 def _parse_json_logo(
-    body: Dict[str, Any],
-) -> Tuple[Optional[str], Optional[str], Optional[bytes], Optional[Tuple[int, Dict[str, Any]]]]:
+    body: dict[str, Any],
+) -> tuple[str | None, str | None, bytes | None, tuple[int, dict[str, Any]] | None]:
     """Parse JSON logo upload ({filename, content_type, base64_data | content})."""
     filename = str(body.get("filename") or "logo").strip()
     media_type = str(body.get("content_type") or "").split(";", 1)[0].strip().lower()
@@ -717,7 +717,7 @@ def _validate_and_store_logo(
     filename: str,
     media_type: str,
     data: bytes,
-) -> Tuple[int, Dict[str, Any]]:
+) -> tuple[int, dict[str, Any]]:
     """Validate MIME, filename, size, magic bytes/SVG safety, and store under tenant assets dir."""
     if not filename or any(ch in filename for ch in ("/", "\\", "\x00", "\r", "\n")) or ".." in filename:
         return 400, {"error": "invalid_logo_filename"}
@@ -785,7 +785,7 @@ def _validate_and_store_logo(
     return 200, payload
 
 
-def handle_get_tenant_brand(self: Any, path: str, qs: Dict[str, List[str]], send_body: bool = True) -> bool:
+def handle_get_tenant_brand(self: Any, path: str, qs: dict[str, list[str]], send_body: bool = True) -> bool:
     """Handle GET /api/tenant/brand, /api/tenant/brand/logo, and /api/tenant/manifest."""
     if path not in ("/api/tenant/brand", "/api/tenant/brand/logo", "/api/tenant/manifest"):
         return False
@@ -832,7 +832,7 @@ def handle_get_tenant_brand(self: Any, path: str, qs: Dict[str, List[str]], send
     brand_payload = _build_brand_payload(tenant_id, record)
     display_name = str(brand_payload.get("display_name") or "White-Label Operations")
     bg_color = str(brand_payload.get("background") or "#0F172A")
-    icons: List[Dict[str, Any]] = []
+    icons: list[dict[str, Any]] = []
     if brand_payload.get("has_logo") and brand_payload.get("logo_url"):
         logo_rel = str(brand_payload.get("logo_path") or "")
         is_svg = logo_rel.lower().endswith(".svg")
@@ -865,7 +865,7 @@ def handle_get_tenant_brand(self: Any, path: str, qs: Dict[str, List[str]], send
     return True
 
 
-def handle_put_tenant_brand(self: Any, path: str, qs: Dict[str, List[str]], body: Dict[str, Any]) -> None:
+def handle_put_tenant_brand(self: Any, path: str, qs: dict[str, list[str]], body: dict[str, Any]) -> None:
     """Handle PUT /api/tenant/brand with strict brand.schema.json validation and parent-mark rejection."""
     try:
         tenant_id = _extract_tenant_id(self, qs, body)
@@ -922,8 +922,8 @@ def handle_put_tenant_brand(self: Any, path: str, qs: Dict[str, List[str]], body
 def handle_upload_tenant_logo(
     self: Any,
     path: str,
-    qs: Dict[str, List[str]],
-    json_body: Optional[Dict[str, Any]] = None,
+    qs: dict[str, list[str]],
+    json_body: dict[str, Any] | None = None,
 ) -> None:
     """Handle POST/PUT /api/tenant/brand/logo (JSON base64/content, raw image/*, or multipart)."""
     try:

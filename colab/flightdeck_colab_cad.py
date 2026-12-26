@@ -1,7 +1,7 @@
 # @title SpatialOps FlightDeck — Multi-Model Abliterated CAD Server (Colab Include)
 import datetime, gc, json, os, re, socket, subprocess, tempfile, threading, time, urllib.error, urllib.request
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 DEFAULT_N8N_WEBHOOK_URL = "https://n8n.defiantfungi.com/webhook/flightdeck-colab-url"
 
@@ -21,7 +21,7 @@ def _colab_secret(name: str, default: str = "") -> str:
     return str(value).strip() if value else default
 
 
-PINNED_PIP_PACKAGES: List[str] = [
+PINNED_PIP_PACKAGES: list[str] = [
     "fastapi==0.168.5",
     "uvicorn==0.58.0",
     "pydantic==2.14.4",
@@ -80,7 +80,7 @@ def _resolve_model_dir(mount_drive: bool = False) -> Path:
         return Path(tempfile.gettempdir()) / "flightdeck_models"
 
 
-def _ensure_model_dir(path: Optional[Path] = None) -> Path:
+def _ensure_model_dir(path: Path | None = None) -> Path:
     """Resolve and create the model directory on demand at runtime, falling back to a writable temp dir."""
     target = Path(path) if path is not None else _resolve_model_dir(mount_drive=True)
     try:
@@ -111,7 +111,7 @@ N8N_WEBHOOK_TOKEN = (
     or _colab_secret("FLIGHTDECK_N8N_WEBHOOK_TOKEN")
 )
 
-MODEL_REGISTRY: Dict[str, Dict[str, Any]] = {
+MODEL_REGISTRY: dict[str, dict[str, Any]] = {
     "cad-fast": {"repo_id": "richardyoung/Qwen2.5-7B-Instruct-abliterated-GGUF", "filename": "Qwen2.5-7B-Instruct-abliterated-Q4_K_M.gguf", "n_ctx": 8192, "temperature": 0.25},
     "cad-14b": {"repo_id": "richardyoung/qwen3-14b-abliterated-GGUF", "filename": "qwen3-14b-abliterated.Q4_K_M.gguf", "n_ctx": 8192, "temperature": 0.25},
     "cad-27b": {"repo_id": "huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF", "filename": "Huihui-Qwen3.8-27B-abliterated.UD-Q4_K_XL.gguf", "n_ctx": 8192, "temperature": 0.2},
@@ -121,8 +121,8 @@ DEFAULT_MODEL = "cad-14b"
 class ModelManager:
     def __init__(self):
         self.lock = threading.Lock()
-        self.active_name: Optional[str] = None
-        self.llm: Optional[Llama] = None
+        self.active_name: str | None = None
+        self.llm: Llama | None = None
 
     def get_model(self, alias: str):
         if alias not in MODEL_REGISTRY:
@@ -142,7 +142,7 @@ class ModelManager:
 manager = ModelManager()
 app = FastAPI(title="FlightDeck Multi-Model CAD Worker")
 
-def verify_auth(authorization: Optional[str] = Header(default=None)):
+def verify_auth(authorization: str | None = Header(default=None)):
     if not API_KEY:
         raise HTTPException(status_code=503, detail="FLIGHTDECK_COLAB_KEY is not configured")
     if not authorization or authorization != f"Bearer {API_KEY}":
@@ -154,8 +154,8 @@ class ChatMessage(BaseModel):
 
 class ChatCompletionRequest(BaseModel):
     model: str = DEFAULT_MODEL
-    messages: List[ChatMessage]
-    temperature: Optional[float] = None
+    messages: list[ChatMessage]
+    temperature: float | None = None
     max_tokens: int = 2048
     repeat_penalty: float = 1.1
     min_p: float = 0.05
@@ -181,7 +181,7 @@ def notify_n8n_webhook(public_url: str) -> None:
     webhook_token = os.environ.get("FLIGHTDECK_N8N_WEBHOOK_TOKEN", "").strip() or N8N_WEBHOOK_TOKEN
     if not webhook_url:
         return
-    payload = {"service": "flightdeck-cad", "url": public_url, "health_url": f"{public_url}/health", "models": list(MODEL_REGISTRY.keys()), "default_model": DEFAULT_MODEL, "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat()}
+    payload = {"service": "flightdeck-cad", "url": public_url, "health_url": f"{public_url}/health", "models": list(MODEL_REGISTRY.keys()), "default_model": DEFAULT_MODEL, "timestamp": datetime.datetime.now(datetime.UTC).isoformat()}
     headers = {"Content-Type": "application/json", "User-Agent": "flightdeck/1.0"}
     if webhook_token:
         headers["Authorization"] = f"Bearer {webhook_token}"

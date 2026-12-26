@@ -10,8 +10,9 @@ import socket
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Iterable
 from email.message import Message
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any
 
 try:
     from backend import db as flightdeck_db
@@ -47,10 +48,10 @@ _SECRET_ENV_VARS = (
 )
 
 
-def sanitize_error_text(text: Any, secrets: Optional[Iterable[str]] = None) -> str:
+def sanitize_error_text(text: Any, secrets: Iterable[str] | None = None) -> str:
     """Redact bearer tokens, API keys, webhook secrets, URL credentials, and raw auth headers from error strings."""
     out = str(text or "")
-    candidates: List[str] = []
+    candidates: list[str] = []
     if secrets:
         candidates.extend(str(s).strip() for s in secrets if s and str(s).strip())
     for env_name in _SECRET_ENV_VARS:
@@ -87,7 +88,7 @@ def _is_blocked_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> boo
     )
 
 
-def _parse_ip_literal(hostname: str) -> Optional[ipaddress.IPv4Address | ipaddress.IPv6Address]:
+def _parse_ip_literal(hostname: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
     try:
         return ipaddress.ip_address(hostname)
     except ValueError:
@@ -122,7 +123,7 @@ def _host_matches_allowlist(hostname: str, patterns: Iterable[str]) -> bool:
 def validate_outbound_url(
     url: str,
     *,
-    allowed_hosts: Optional[Iterable[str]] = None,
+    allowed_hosts: Iterable[str] | None = None,
     require_allowlist: bool = True,
     allow_local_http: bool = False,
     allow_path: bool = False,
@@ -208,16 +209,16 @@ def validate_outbound_url(
     return normalized
 
 
-def _colab_allowed_hosts() -> List[str]:
+def _colab_allowed_hosts() -> list[str]:
     extra = [h.strip() for h in os.getenv("FLIGHTDECK_COLAB_ALLOWED_HOSTS", "").split(",") if h.strip()]
     return list(DEFAULT_COLAB_ALLOWED_HOSTS) + extra
 
 
-def _n8n_allowed_hosts() -> List[str]:
+def _n8n_allowed_hosts() -> list[str]:
     configured = [h.strip() for h in os.getenv("FLIGHTDECK_N8N_ALLOWED_HOSTS", "").split(",") if h.strip()]
     if configured:
         return configured
-    env_hosts: List[str] = []
+    env_hosts: list[str] = []
     for env_name in ("FLIGHTDECK_N8N_GET_URL", "FLIGHTDECK_N8N_WEBHOOK_URL", "N8N_URL"):
         raw = os.getenv(env_name, "").strip()
         if not raw:
@@ -298,10 +299,10 @@ def open_no_redirects(req: urllib.request.Request, timeout: float = 30.0) -> Any
 
 def _post_json(
     url: str,
-    payload: Dict[str, Any],
-    headers: Optional[Dict[str, str]] = None,
+    payload: dict[str, Any],
+    headers: dict[str, str] | None = None,
     timeout: float = 30.0,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     data = json.dumps(payload).encode("utf-8")
     req_headers = {"Content-Type": "application/json"}
     if headers:
@@ -331,9 +332,9 @@ def _coerce_caller_isolated(isolated: Any) -> bool:
 
 
 def resolve_cad_isolation(
-    matter_id: Optional[str] = None,
-    isolated: Optional[bool] = None,
-) -> Tuple[bool, str, Optional[str]]:
+    matter_id: str | None = None,
+    isolated: bool | None = None,
+) -> tuple[bool, str, str | None]:
     """Resolve effective CAD isolation (fail-closed).
 
     Returns (effective_isolated, isolation_mode, normalized_matter_id).
@@ -367,14 +368,13 @@ def generate_cad(
     system_prompt: str = CAD_SYSTEM_PROMPT,
     max_tokens: int = 2048,
     temperature: float = 0.25,
-    matter_id: Optional[str] = None,
-    isolated: Optional[bool] = None,
-) -> Dict[str, Any]:
+    matter_id: str | None = None,
+    isolated: bool | None = None,
+) -> dict[str, Any]:
     effective_isolated, isolation_mode, resolved_matter_id = resolve_cad_isolation(
         matter_id=matter_id,
         isolated=isolated,
     )
-
     colab_url = os.getenv("FLIGHTDECK_COLAB_URL", "").strip().rstrip("/")
     colab_key = os.getenv("FLIGHTDECK_COLAB_KEY", "").strip()
     gemini_key = (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip()
@@ -383,7 +383,7 @@ def generate_cad(
     default_ollama_timeout = ollama_helpers.parse_positive_float_env("OLLAMA_MAX_TIMEOUT", 8.0)
     ollama_timeout = ollama_helpers.parse_positive_float_env("OLLAMA_CAD_TIMEOUT", default_ollama_timeout)
 
-    messages: List[Dict[str, str]] = [
+    messages: list[dict[str, str]] = [
         {"role": "system", "content": system_prompt},
         {"role": "user", "content": prompt},
     ]

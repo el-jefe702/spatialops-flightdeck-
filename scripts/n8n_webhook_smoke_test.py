@@ -33,12 +33,12 @@ import re
 import sys
 import urllib.error
 import urllib.request
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 CANONICAL_MATTER_ID_RE = re.compile(r"^MAT-\d{8}-\d{3}$")
 
 
-def _resolve_base_url(cli_base_url: Optional[str] = None) -> str:
+def _resolve_base_url(cli_base_url: str | None = None) -> str:
     raw = (
         cli_base_url
         or os.environ.get("N8N_BASE_URL")
@@ -64,8 +64,8 @@ def _resolve_auth_header_name() -> str:
     return os.environ.get("N8N_WEBHOOK_AUTH_HEADER", "Authorization").strip() or "Authorization"
 
 
-def _build_cf_headers() -> Dict[str, str]:
-    headers: Dict[str, str] = {}
+def _build_cf_headers() -> dict[str, str]:
+    headers: dict[str, str] = {}
     cf_jwt = os.environ.get("CF_ACCESS_JWT", "").strip()
     if cf_jwt:
         headers["Cf-Access-Jwt-Assertion"] = cf_jwt
@@ -83,13 +83,13 @@ def send_probe(
     *,
     body_bytes: bytes,
     content_type: str = "application/json",
-    auth_token: Optional[str] = None,
+    auth_token: str | None = None,
     auth_header: str = "Authorization",
     timeout: float = 20.0,
-) -> Tuple[int, str, Optional[Any]]:
+) -> tuple[int, str, Any | None]:
     """Send an HTTP POST probe and return (status_code, raw_text, parsed_json_or_none)."""
     url = f"{base_url}{path}"
-    headers: Dict[str, str] = {
+    headers: dict[str, str] = {
         "Content-Type": content_type,
         "Accept": "application/json",
         "User-Agent": "SpatialOpsFlightDeck-N8nWebhookSmokeTest/1.0",
@@ -112,7 +112,7 @@ def send_probe(
     except Exception as exc:
         return 0, str(exc), None
 
-    parsed: Optional[Any] = None
+    parsed: Any | None = None
     if raw.strip():
         try:
             parsed = json.loads(raw)
@@ -121,11 +121,11 @@ def send_probe(
     return status, raw, parsed
 
 
-def _json_bytes(payload: Dict[str, Any]) -> bytes:
+def _json_bytes(payload: dict[str, Any]) -> bytes:
     return json.dumps(payload).encode("utf-8")
 
 
-def _extract_dict(parsed: Any) -> Dict[str, Any]:
+def _extract_dict(parsed: Any) -> dict[str, Any]:
     if isinstance(parsed, dict):
         return parsed
     if isinstance(parsed, list) and parsed and isinstance(parsed[0], dict):
@@ -138,9 +138,9 @@ def run_smoke_suite(
     auth_token: str,
     auth_header: str = "Authorization",
     timeout: float = 20.0,
-) -> Tuple[int, int, List[str]]:
+) -> tuple[int, int, list[str]]:
     """Run all 6 endpoint contract checks. Returns (total_checks, passed_endpoints, failures)."""
-    failures: List[str] = []
+    failures: list[str] = []
     total_checks = 0
     passed_endpoints = 0
 
@@ -617,7 +617,7 @@ def run_smoke_suite(
     return total_checks, passed_endpoints, failures
 
 
-def main(argv: Optional[List[str]] = None) -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="SpatialOps FlightDeck 10-endpoint n8n webhook contract smoke test."
     )

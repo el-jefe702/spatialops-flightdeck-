@@ -759,6 +759,13 @@ function fmtUsd(val, decimals) {
   return '$' + n.toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
 }
 
+function fmtBytes(bytes) {
+  const n = Number(bytes) || 0;
+  if (n >= 1048576) return (n / 1048576).toFixed(1) + ' MB';
+  if (n >= 1024) return (n / 1024).toFixed(1) + ' KB';
+  return n + ' B';
+}
+
 function escapeHtml(s) {
   return String(s == null ? '' : s)
     .replace(/&/g, '&amp;')
@@ -3212,11 +3219,62 @@ function hydrateDynamicMatterDOM(state) {
   // Update Stage 00 Canonical JSON, Pipeline Rail 03-M1 summary, & Stage 03 Calculator
   refreshRailQuotePills(state);
   refreshStage03PricingUI(state);
+  refreshStage02cVerdictBadge(state);
   renderStage00Payloads(state);
   refreshStepperVisuals(state);
   refreshRailGateBadges(state);
   if (typeof window.__fdSyncBrandSelectors === 'function') {
     window.__fdSyncBrandSelectors(state);
+  }
+}
+
+function refreshStage02cVerdictBadge(state) {
+  const badge = document.getElementById('qa-verdict-badge');
+  if (!badge) return;
+  const s = state || loadState();
+  const gates = (s && s.gates) || {};
+  const verdict = String(gates['02c'] || 'PENDING').toUpperCase();
+  const icon = document.getElementById('qa-verdict-icon') || badge.querySelector('.material-symbols-outlined');
+  const text = document.getElementById('qa-verdict-text');
+  const exitBadge = document.getElementById('qa-exit-code-badge');
+
+  const isPass = verdict === 'PASS' || verdict === 'APPROVED';
+  const isHold = verdict.includes('HOLD') || verdict.includes('FAIL') || verdict.includes('ERR');
+  badge.dataset.status = isPass ? 'PASS' : (isHold ? 'HOLD' : verdict);
+
+  if (isPass) {
+    badge.className = 'inline-flex items-center gap-xs px-md py-xs rounded bg-primary-container text-on-primary-container border border-primary font-mono text-mono-sm';
+    if (icon) {
+      icon.textContent = 'verified';
+      icon.className = 'material-symbols-outlined text-body-md text-success';
+    }
+    if (text) text.textContent = 'COLAB QA: ' + verdict;
+    if (exitBadge) {
+      exitBadge.textContent = 'EXIT CODE: 0 (' + verdict + ')';
+      exitBadge.className = 'font-mono text-mono-sm px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary';
+    }
+  } else if (isHold) {
+    badge.className = 'inline-flex items-center gap-xs px-md py-xs rounded bg-secondary-container text-on-secondary-container border-2 border-secondary font-mono text-mono-sm';
+    if (icon) {
+      icon.textContent = 'gpp_maybe';
+      icon.className = 'material-symbols-outlined text-body-md text-on-secondary-container';
+    }
+    if (text) text.textContent = 'COLAB QA: ' + verdict;
+    if (exitBadge) {
+      exitBadge.textContent = 'EXIT CODE: 1 (' + verdict + ')';
+      exitBadge.className = 'font-mono text-mono-sm px-sm py-xs rounded bg-secondary-container text-on-secondary-container border border-secondary';
+    }
+  } else {
+    badge.className = 'inline-flex items-center gap-xs px-md py-xs rounded bg-surface-container text-on-surface-variant border border-outline-variant font-mono text-mono-sm';
+    if (icon) {
+      icon.textContent = 'fact_check';
+      icon.className = 'material-symbols-outlined text-body-md text-tertiary';
+    }
+    if (text) text.textContent = 'COLAB QA: ' + verdict;
+    if (exitBadge) {
+      exitBadge.textContent = 'AWAITING COMPILE';
+      exitBadge.className = 'font-mono text-mono-sm px-sm py-xs rounded bg-surface-container text-on-surface-variant border border-outline-variant';
+    }
   }
 }
 

@@ -10,7 +10,7 @@ import threading
 import urllib.parse
 from http.server import ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, List
+from typing import Any
 
 import pytest
 
@@ -313,8 +313,8 @@ def test_playwright_offline_cockpit_reload_and_all_8_stage_navigations(
             context = browser.new_context(viewport={"width": 1280, "height": 900})
             page = context.new_page()
 
-            page_errors: List[str] = []
-            csp_violations: List[str] = []
+            page_errors: list[str] = []
+            csp_violations: list[str] = []
             page.on("pageerror", lambda err: page_errors.append(str(err)))
             page.on(
                 "console",

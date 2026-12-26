@@ -24,7 +24,7 @@ import os
 import re
 import sys
 from pathlib import Path
-from typing import Dict, Iterable, List, Set, Tuple
+from collections.abc import Iterable
 
 PROJECT_DIR = Path(__file__).resolve().parents[1]
 DASHBOARD_DIR = PROJECT_DIR / "stitch_spatialops_flightdeck_dashboard"
@@ -41,9 +41,9 @@ _JS_TEXTCONTENT_RE = re.compile(
 )
 
 
-def collect_used_icons(dashboard_dir: Path = DASHBOARD_DIR) -> List[str]:
+def collect_used_icons(dashboard_dir: Path = DASHBOARD_DIR) -> list[str]:
     """Scan all dashboard HTML and JS files for Material Symbols ligature names."""
-    icons: Set[str] = set()
+    icons: set[str] = set()
     scan_paths = sorted(
         glob.glob(str(dashboard_dir / "**" / "*.html"), recursive=True)
         + glob.glob(str(dashboard_dir / "assets" / "*.js"))
@@ -57,7 +57,7 @@ def collect_used_icons(dashboard_dir: Path = DASHBOARD_DIR) -> List[str]:
     return sorted(icons)
 
 
-def verify_ligatures_in_font(font_path: Path, icons: Iterable[str]) -> Tuple[bool, List[str]]:
+def verify_ligatures_in_font(font_path: Path, icons: Iterable[str]) -> tuple[bool, list[str]]:
     """
     Verify that every icon ligature name resolves through the font's cmap + GSUB
     LigatureSubst lookups.
@@ -66,11 +66,11 @@ def verify_ligatures_in_font(font_path: Path, icons: Iterable[str]) -> Tuple[boo
 
     font = TTFont(str(font_path))
     try:
-        cmap: Dict[int, str] = font.getBestCmap() or {}
+        cmap: dict[int, str] = font.getBestCmap() or {}
         if "GSUB" not in font:
             return False, list(icons)
 
-        ligature_map: Dict[Tuple[str, ...], str] = {}
+        ligature_map: dict[tuple[str, ...], str] = {}
         gsub = font["GSUB"].table
         if gsub.LookupList:
             for lookup in gsub.LookupList.Lookup:
@@ -85,9 +85,9 @@ def verify_ligatures_in_font(font_path: Path, icons: Iterable[str]) -> Tuple[boo
                             seq = (first_glyph, *lig.Component)
                             ligature_map[seq] = lig.LigGlyph
 
-        missing: List[str] = []
+        missing: list[str] = []
         for icon in icons:
-            glyph_seq: List[str] = []
+            glyph_seq: list[str] = []
             for ch in icon:
                 g = cmap.get(ord(ch))
                 if not g:
@@ -101,7 +101,7 @@ def verify_ligatures_in_font(font_path: Path, icons: Iterable[str]) -> Tuple[boo
         font.close()
 
 
-def subset_font(source_path: Path, output_path: Path, icons: List[str]) -> Tuple[int, int]:
+def subset_font(source_path: Path, output_path: Path, icons: list[str]) -> tuple[int, int]:
     """
     Subset source_path WOFF2 to ONLY the glyphs and GSUB ligatures needed for `icons`.
 
@@ -122,11 +122,11 @@ def subset_font(source_path: Path, output_path: Path, icons: List[str]) -> Tuple
 
     font = TTFont(str(source_path))
     try:
-        cmap: Dict[int, str] = font.getBestCmap() or {}
-        target_seqs: Set[Tuple[str, ...]] = set()
-        used_chars: Set[str] = set()
+        cmap: dict[int, str] = font.getBestCmap() or {}
+        target_seqs: set[tuple[str, ...]] = set()
+        used_chars: set[str] = set()
         for icon in icons:
-            seq: List[str] = []
+            seq: list[str] = []
             for ch in icon:
                 g = cmap.get(ord(ch))
                 if not g:
@@ -143,7 +143,7 @@ def subset_font(source_path: Path, output_path: Path, icons: List[str]) -> Tuple
                     ligs = getattr(actual, "ligatures", None)
                     if not ligs:
                         continue
-                    new_ligs: Dict[str, list] = {}
+                    new_ligs: dict[str, list] = {}
                     for first_glyph, lig_list in ligs.items():
                         kept = [
                             lig

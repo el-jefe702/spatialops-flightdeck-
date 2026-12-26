@@ -24,7 +24,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 BASE_URL = os.environ.get("FLIGHTDECK_URL", "http://127.0.0.1:8726").rstrip("/")
 TENANT_API_KEY = (
@@ -40,7 +40,7 @@ OIDC_AUDIENCE = os.environ.get("OIDC_AUDIENCE", "").strip()
 OIDC_SCOPE = os.environ.get("OIDC_SCOPE", "").strip()
 
 _TOKEN_CACHE_LOCK = threading.Lock()
-_TOKEN_CACHE: Dict[str, Any] = {"access_token": "", "expires_at": 0.0, "cache_key": ""}
+_TOKEN_CACHE: dict[str, Any] = {"access_token": "", "expires_at": 0.0, "cache_key": ""}
 _MAX_TOKEN_TTL_SECONDS = 900.0
 _TOKEN_SKEW_SECONDS = 30.0
 
@@ -53,7 +53,7 @@ def reset_oidc_token_cache() -> None:
         _TOKEN_CACHE["cache_key"] = ""
 
 
-def _resolve_oidc_m2m_config() -> Tuple[str, str, str, str, str]:
+def _resolve_oidc_m2m_config() -> tuple[str, str, str, str, str]:
     token_url = (os.environ.get("OIDC_TOKEN_URL", "") or OIDC_TOKEN_URL).strip()
     client_id = (os.environ.get("OIDC_CLIENT_ID", "") or OIDC_CLIENT_ID).strip()
     client_secret = (os.environ.get("OIDC_CLIENT_SECRET", "") or OIDC_CLIENT_SECRET).strip()
@@ -62,7 +62,7 @@ def _resolve_oidc_m2m_config() -> Tuple[str, str, str, str, str]:
     return token_url, client_id, client_secret, audience, scope
 
 
-def _get_oidc_access_token(force_refresh: bool = False) -> Optional[str]:
+def _get_oidc_access_token(force_refresh: bool = False) -> str | None:
     """Acquire and cache a short-lived OAuth2 client-credentials JWT from OIDC_TOKEN_URL."""
     token_url, client_id, client_secret, audience, scope = _resolve_oidc_m2m_config()
     if not (token_url and client_id and client_secret):
@@ -79,7 +79,7 @@ def _get_oidc_access_token(force_refresh: bool = False) -> Optional[str]:
         ):
             return str(_TOKEN_CACHE["access_token"])
 
-    form: Dict[str, str] = {
+    form: dict[str, str] = {
         "grant_type": "client_credentials",
         "client_id": client_id,
         "client_secret": client_secret,
@@ -117,7 +117,7 @@ def _get_oidc_access_token(force_refresh: bool = False) -> Optional[str]:
         _TOKEN_CACHE["cache_key"] = cache_key
     return access_token
 
-TOOLS: List[Dict[str, Any]] = [
+TOOLS: list[dict[str, Any]] = [
     {
         "name": "flightdeck_whoami",
         "description": "Inspect the resolved tenant_id, role, and allowed_avenues for the configured bearer key.",
@@ -228,9 +228,9 @@ def _resolve_bearer_token() -> str:
 def _http(
     method: str,
     path: str,
-    body: Optional[Dict[str, Any]] = None,
-    extra_headers: Optional[Dict[str, str]] = None,
-) -> Dict[str, Any]:
+    body: dict[str, Any] | None = None,
+    extra_headers: dict[str, str] | None = None,
+) -> dict[str, Any]:
     base_url = (os.environ.get("FLIGHTDECK_URL", "") or BASE_URL).rstrip("/")
     cf_id = (os.environ.get("CF_ACCESS_CLIENT_ID", "") or CF_ID).strip()
     cf_secret = (os.environ.get("CF_ACCESS_CLIENT_SECRET", "") or CF_SECRET).strip()
@@ -269,7 +269,7 @@ def _http(
     return {"http_status": 401, "error": "oidc_unauthorized"}
 
 
-def call_tool(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
+def call_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
     if name == "flightdeck_whoami":
         return _http("GET", "/api/auth/whoami")
     if name == "flightdeck_list_matters":
