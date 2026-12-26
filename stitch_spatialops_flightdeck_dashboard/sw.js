@@ -12,9 +12,11 @@ const STATIC_CACHE = CACHE_NAME;
 const LEGACY_CACHE_PREFIXES = ['flightdeck-static-', 'flightdeck-app-shell-', 'flightdeck-shell-'];
 
 const PRECACHE_URLS = [
-  /* 8 HTML app-shell routes */
+  /* App-shell HTML routes */
   '/',
   '/index.html',
+  '/tma.html',
+  '/branding.html',
   '/stage_00_intake_router_canonical_json/code.html',
   '/stage_01_build_solution_planner_01b/code.html',
   '/stage_02_build_doc_executor_02b/code.html',
@@ -30,6 +32,7 @@ const PRECACHE_URLS = [
   '/assets/flightdeck-stage02.js',
   '/assets/flightdeck-actions.js',
   '/assets/flightdeck-tma.js',
+  '/assets/flightdeck-tma-app.js',
   '/assets/vendor/telegram-web-app.js',
 
   /* Local stylesheets */
@@ -37,6 +40,7 @@ const PRECACHE_URLS = [
   '/assets/vendor/tailwind.min.css',
   '/assets/fonts/fonts.css',
   '/assets/flightdeck-polish.css',
+  '/assets/flightdeck-tma.css',
 
   /* PWA manifest, root icons, and shell brand marks */
   '/site.webmanifest',
@@ -209,6 +213,9 @@ function matchNavigationFallback(request, url) {
       }
       if (url.pathname === '/index.html') {
         return cache.match('/');
+      }
+      if (url.pathname === '/tma' || url.pathname === '/tma/') {
+        return cache.match('/tma.html');
       }
       if (url.pathname.endsWith('/')) {
         return cache.match(url.pathname + 'code.html');

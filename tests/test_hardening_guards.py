@@ -521,7 +521,7 @@ def test_nginx_static_asset_caching_and_js_gzip() -> None:
     assert "expires -1" not in html_block
     assert "X-Frame-Options" not in html_block
     assert (
-        "frame-ancestors 'self' https://web.telegram.org https://*.web.telegram.org https://t.me;"
+        "frame-ancestors 'self' https://web.telegram.org https://*.web.telegram.org https://t.me https://webk.telegram.org https://webz.telegram.org tg:;"
         in html_block
     )
     api_match = re.search(r"location\s+/api/\s*\{([^}]*)\}", nginx, re.DOTALL)
