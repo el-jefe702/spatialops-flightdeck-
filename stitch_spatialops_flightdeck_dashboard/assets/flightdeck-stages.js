@@ -838,7 +838,7 @@ function openCopyFallbackModal(text, label) {
     initialFocus: ta,
     onOpen: function () {
       if (typeof ta.select === 'function') {
-        try { ta.select(); } catch (_) {}
+        try { ta.select(); } catch (err) { console.warn('[FlightDeck] Fallback textarea select failed:', err); }
       }
     }
   });
