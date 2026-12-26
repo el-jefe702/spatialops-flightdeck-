@@ -1,0 +1,123 @@
+{
+  "doc_code": "WL-BRAND-KIT-2026-01",
+  "matter_id": "MAT-20261226-101",
+  "rev": "v1.0",
+  "classification": "CLIENT-ISOLATED",
+  "timestamp": "2026-12-26T00:00:00Z",
+  "tenant_name": "IT Field Services",
+  "tenant_tagline": "ON-SITE INFRASTRUCTURE · NETWORK & RACK DISPATCH",
+  "tenant_issuer": "IT Field Services · Technical Dispatch Operations",
+  "schema_ref": "backend/brands/brand.schema.json",
+  "white_label": true,
+  "zero_parent_mark_verified": true,
+  "parent_marks_found": 0,
+  "isolation_scope": "[CLIENT-ISOLATED]",
+  "wcag_standard": "WCAG 2.1 AA",
+  "palette": [
+    {
+      "token": "brand_bg",
+      "name": "Midnight Slate",
+      "hex": "#0F172A",
+      "role": "Masthead banner & dark surface backdrop",
+      "paired_with": "#F8FAFC",
+      "contrast_ratio": "17.4:1",
+      "wcag_level": "AAA"
+    },
+    {
+      "token": "brand_panel",
+      "name": "Steel Panel",
+      "hex": "#1E293B",
+      "role": "Table header bar, metadata pills & framing",
+      "paired_with": "#F8FAFC",
+      "contrast_ratio": "13.9:1",
+      "wcag_level": "AAA"
+    },
+    {
+      "token": "brand_primary",
+      "name": "Dispatch Sky",
+      "hex": "#38BDF8",
+      "role": "Primary accent, section bars & keyline rules",
+      "paired_with": "#0F172A",
+      "contrast_ratio": "9.2:1",
+      "wcag_level": "AAA"
+    },
+    {
+      "token": "brand_accent",
+      "name": "Slate Muted Accent",
+      "hex": "#64748B",
+      "role": "Section indices & callout left border",
+      "paired_with": "#F8FAFC",
+      "contrast_ratio": "4.8:1",
+      "wcag_level": "AA"
+    },
+    {
+      "token": "brand_text",
+      "name": "Primary Ink",
+      "hex": "#0F172A",
+      "role": "Light-surface body copy & table rows",
+      "paired_with": "#FFFFFF",
+      "contrast_ratio": "17.9:1",
+      "wcag_level": "AAA"
+    },
+    {
+      "token": "brand_muted",
+      "name": "Secondary Metadata",
+      "hex": "#94A3B8",
+      "role": "Subtitles, timestamps & dark-surface captions",
+      "paired_with": "#0F172A",
+      "contrast_ratio": "6.4:1",
+      "wcag_level": "AA"
+    }
+  ],
+  "typography": [
+    {
+      "role": "Display / Heading",
+      "token": "brand_font_heading",
+      "family": "Inter",
+      "weight": "Bold (700)",
+      "size_pt": "19pt / 12pt",
+      "sample": "White-Label Tenant Infrastructure & Field Dispatch Standards"
+    },
+    {
+      "role": "Body Copy",
+      "token": "brand_font_body",
+      "family": "Inter",
+      "weight": "Regular (400) / Semibold (600)",
+      "size_pt": "9.5pt",
+      "sample": "All deliverables compile deterministically from canonical brand tokens with strict tenant isolation."
+    },
+    {
+      "role": "Technical / Monospace",
+      "token": "brand_font_mono",
+      "family": "JetBrains Mono",
+      "weight": "Regular (400) / Bold (700)",
+      "size_pt": "8pt",
+      "sample": "MAT-20261226-101 · VLAN 20 · 10.20.20.0/23 · SHA-256 VERIFIED"
+    },
+    {
+      "role": "Caption / Editorial",
+      "token": "brand_font_caption",
+      "family": "Inter",
+      "weight": "Regular (400)",
+      "size_pt": "7.5pt",
+      "sample": "Bundled in Dockerfile with SHA-256 verification and zero missing-font warnings."
+    }
+  ],
+  "logo_lockups": [
+    {
+      "label": "DARK SURFACE LOCKUP",
+      "surface": "dark",
+      "asset_path": "",
+      "format": "SVG / PNG (Optional)",
+      "usage": "Masthead banner, cover page & dark-surface executive headers"
+    },
+    {
+      "label": "LIGHT SURFACE LOCKUP",
+      "surface": "light",
+      "asset_path": "",
+      "format": "SVG / PNG (Optional)",
+      "usage": "Field runsheets, white-surface invoices & printable SOP binders"
+    }
+  ],
+  "notes": "Compiled under strict white-label isolation (it_whitelabel). Zero parent or sibling entity marks are permitted in any output surface."
+}
