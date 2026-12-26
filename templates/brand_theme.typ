@@ -5,8 +5,8 @@
 // ============================================================================
 
 #let brand_entity = sys.inputs.at("brand_entity", default: "it_whitelabel")
-#let brand_name = sys.inputs.at("brand_name", default: "Operations Portal")
-#let brand_tagline = sys.inputs.at("brand_tagline", default: "VERIFIED TECHNICAL DOCUMENTATION")
+#let brand_name = sys.inputs.at("brand_name", default: "White-Label Operations")
+#let brand_tagline = sys.inputs.at("brand_tagline", default: "OPERATIONAL DELIVERY · VERIFIED DOCUMENTATION")
 #let brand_issuer = sys.inputs.at("brand_issuer", default: brand_name)
 #let brand_primary = rgb(sys.inputs.at("brand_primary", default: "#38BDF8"))
 #let brand_bg = rgb(sys.inputs.at("brand_bg", default: "#0F172A"))

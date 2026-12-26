@@ -1,0 +1,297 @@
+"""Regression tests for atomic monotonic matter ID allocation and duplicate rejection."""
+from __future__ import annotations
+
+import json
+import sqlite3
+import sys
+import threading
+import urllib.error
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT / "backend") not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT / "backend"))
+if str(REPO_ROOT / "scripts") not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT / "scripts"))
+
+import app as api_app  # noqa: E402
+import db  # noqa: E402
+import routes_stage01  # noqa: E402
+
+
+def _setup_temp_db(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    db.reset_init_state()
+    data_dir = tmp_path / "data"
+    db_path = data_dir / "flightdeck.db"
+    monkeypatch.setattr(db, "DATA_DIR", str(data_dir))
+    monkeypatch.setattr(db, "DB_PATH", str(db_path))
+    db.init_db()
+    return db_path
+
+
+class _FakeHandler:
+    def __init__(self, nickname_fn: Any = None) -> None:
+        self.status_code: int | None = None
+        self.payload: dict[str, Any] | None = None
+        self._nickname_fn = nickname_fn
+
+    def _generate_nickname(self, content: str) -> tuple[str, str]:
+        if self._nickname_fn is not None:
+            return self._nickname_fn(content)
+        return (f"Auto-{content[:12]}", "preset")
+
+    def _send_json(self, status_code: int, payload: dict[str, Any]) -> None:
+        self.status_code = status_code
+        self.payload = payload
+
+
+def _http_post_json(base_url: str, path: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    data = json.dumps(body).encode("utf-8")
+    req = urllib.request.Request(
+        f"{base_url}{path}",
+        data=data,
+        method="POST",
+        headers={"Content-Type": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            return resp.status, json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as err:
+        return err.code, json.loads(err.read().decode("utf-8"))
+
+
+def test_concurrent_post_matters_allocate_unique_monotonic_ids(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _setup_temp_db(monkeypatch, tmp_path)
+    monkeypatch.setenv("REQUIRE_CF_ACCESS_JWT", "false")
+    monkeypatch.delenv("FLIGHTDECK_API_TOKEN", raising=False)
+    fixed_ts = "2026-12-26T12:00:00Z"
+    monkeypatch.setattr(db, "utc_now", lambda: fixed_ts)
+
+    worker_count = 6
+    barrier = threading.Barrier(worker_count, timeout=5.0)
+
+    def slow_nickname(self: Any, content: str) -> tuple[str, str]:
+        # All workers reach _generate_nickname concurrently, proving it executes outside STATE_LOCK.
+        barrier.wait()
+        return (f"Callsign-{content}", "ollama")
+
+    monkeypatch.setattr(api_app.FlightDeckAPIHandler, "_generate_nickname", slow_nickname)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), api_app.FlightDeckAPIHandler)
+    port = server.server_address[1]
+    base_url = f"http://127.0.0.1:{port}"
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t.start()
+    try:
+        entities = ["SpatialOps", "SLCreations", "FieldIT", "FieldIT-WhiteLabel", "Defiant Fungi", "SpatialOps"]
+
+        def submit(idx: int) -> tuple[int, dict[str, Any]]:
+            return _http_post_json(
+                base_url,
+                "/api/matters",
+                {
+                    "entity": entities[idx],
+                    "intake_summary": f"Client-{idx}",
+                },
+            )
+
+        with ThreadPoolExecutor(max_workers=worker_count) as pool:
+            results = list(pool.map(submit, range(worker_count)))
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert all(status == 201 for status, _ in results)
+    ids = [payload["matter_id"] for _, payload in results]
+    assert len(set(ids)) == worker_count
+    assert sorted(ids) == [f"MAT-20261226-{i:03d}" for i in range(1, worker_count + 1)]
+
+    # Verify every distinct payload was persisted intact under its own matter_id
+    persisted = {m["matter_id"]: m for m in db.list_matters(archived="all")}
+    for idx, (_, payload) in enumerate(results):
+        mid = payload["matter_id"]
+        assert payload["entity"] == entities[idx]
+        assert payload["intake_summary"] == f"Client-{idx}"
+        assert payload["nickname"] == f"Callsign-Client-{idx}"
+        assert payload["nickname_source"] == "ollama"
+        assert persisted[mid]["entity"] == entities[idx]
+        assert persisted[mid]["intake_summary"] == f"Client-{idx}"
+
+
+def test_concurrent_db_create_matter_direct_calls_are_atomic(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _setup_temp_db(monkeypatch, tmp_path)
+    monkeypatch.setattr(db, "utc_now", lambda: "2026-12-27T08:30:00Z")
+
+    worker_count = 8
+    barrier = threading.Barrier(worker_count, timeout=5.0)
+
+    def create_one(idx: int) -> dict[str, Any]:
+        barrier.wait()
+        return db.create_matter(None, entity="SpatialOps", nickname=f"Direct-{idx}")
+
+    with ThreadPoolExecutor(max_workers=worker_count) as pool:
+        states = list(pool.map(create_one, range(worker_count)))
+
+    ids = [s["matter_id"] for s in states]
+    assert sorted(ids) == [f"MAT-20261227-{i:03d}" for i in range(1, worker_count + 1)]
+
+
+def test_creation_after_deleting_latest_matter_does_not_reuse_id(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _setup_temp_db(monkeypatch, tmp_path)
+    monkeypatch.setattr(db, "utc_now", lambda: "2026-12-26T15:00:00Z")
+
+    h1 = _FakeHandler()
+    routes_stage01.handle_post_stage01(h1, "/api/matters", {"entity": "SpatialOps", "nickname": "First"})
+    assert h1.status_code == 201
+    assert h1.payload is not None
+    assert h1.payload["matter_id"] == "MAT-20261226-001"
+
+    h2 = _FakeHandler()
+    routes_stage01.handle_post_stage01(h2, "/api/matters", {"entity": "SLCreations", "nickname": "Second"})
+    assert h2.status_code == 201
+    assert h2.payload is not None
+    assert h2.payload["matter_id"] == "MAT-20261226-002"
+
+    # Delete the latest matter
+    db.delete_matter("MAT-20261226-002")
+
+    # Next creation must allocate -003 rather than reusing -002
+    h3 = _FakeHandler()
+    routes_stage01.handle_post_stage01(h3, "/api/matters", {"entity": "FieldIT", "nickname": "Third"})
+    assert h3.status_code == 201
+    assert h3.payload is not None
+    assert h3.payload["matter_id"] == "MAT-20261226-003"
+    assert h3.payload["entity"] == "FieldIT"
+    assert h3.payload["nickname"] == "Third"
+
+
+def test_duplicate_explicit_matter_id_returns_409_without_mutating_existing(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _setup_temp_db(monkeypatch, tmp_path)
+    mid = "MAT-20261226-010"
+
+    h1 = _FakeHandler()
+    routes_stage01.handle_post_stage01(
+        h1,
+        "/api/matters",
+        {
+            "matter_id": mid,
+            "entity": "SLCreations",
+            "nickname": "Client A",
+            "intake_summary": "Original summary A",
+        },
+    )
+    assert h1.status_code == 201
+    before_state = db.get_state(mid)
+    before_events = db.list_events(mid)
+
+    # Duplicate POST /api/matters must return 409 Conflict and leave existing row & events untouched
+    h2 = _FakeHandler()
+    routes_stage01.handle_post_stage01(
+        h2,
+        "/api/matters",
+        {
+            "matter_id": mid,
+            "entity": "FieldIT",
+            "nickname": "Client B",
+            "intake_summary": "Conflicting summary B",
+        },
+    )
+    assert h2.status_code == 409
+    assert h2.payload == {"error": "matter_already_exists", "matter_id": mid}
+
+    after_state = db.get_state(mid)
+    after_events = db.list_events(mid)
+    assert after_state["entity"] == "SLCreations"
+    assert after_state["nickname"] == "Client A"
+    assert after_state["intake_summary"] == "Original summary A"
+    assert after_state["gates"] == before_state["gates"]
+    assert after_state["triage"] == before_state["triage"]
+    assert after_events == before_events
+
+    # Direct db.create_matter() also raises FileExistsError without mutating rows or events
+    with pytest.raises(FileExistsError, match="matter_already_exists"):
+        db.create_matter(mid, entity="FieldIT", nickname="Client C")
+    assert db.list_events(mid) == before_events
+
+    # Direct db.seed_matter() raises sqlite3.IntegrityError
+    with db.get_conn() as conn:
+        with pytest.raises(sqlite3.IntegrityError):
+            db.seed_matter(conn, mid, "FieldIT", True, db.utc_now(), nickname="Client D")
+
+
+@pytest.mark.parametrize(
+    "bad_mid",
+    [
+        "",
+        "   ",
+        "MAT-2026-001",
+        "MAT-20261226-1",
+        "MAT-20261226-1000",
+        "../MAT-20261226-001",
+        "MAT-20261226-001; DROP TABLE matters;",
+        12345,
+    ],
+)
+def test_invalid_matter_id_rejected_in_db_layer(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    bad_mid: Any,
+) -> None:
+    _setup_temp_db(monkeypatch, tmp_path)
+
+    with pytest.raises(ValueError, match="invalid_matter_id"):
+        db.create_matter(bad_mid)
+
+    with db.get_conn() as conn:
+        with pytest.raises(ValueError, match="invalid_matter_id"):
+            db.seed_matter(conn, bad_mid, "SpatialOps", True, db.utc_now())
+
+
+def test_explicit_matter_id_advances_sequence_without_regressing(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _setup_temp_db(monkeypatch, tmp_path)
+    monkeypatch.setattr(db, "utc_now", lambda: "2026-12-26T16:00:00Z")
+
+    db.create_matter("MAT-20261226-010", entity="SpatialOps", nickname="Ten")
+    db.create_matter("MAT-20261226-005", entity="SpatialOps", nickname="Five")
+
+    auto_state = db.create_matter(None, entity="SpatialOps", nickname="Next")
+    assert auto_state["matter_id"] == "MAT-20261226-011"
+
+
+def test_daily_sequence_exhaustion_returns_409_conflict(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _setup_temp_db(monkeypatch, tmp_path)
+    monkeypatch.setattr(db, "utc_now", lambda: "2026-12-26T18:00:00Z")
+
+    db.create_matter("MAT-20261226-999", entity="SpatialOps", nickname="MaxSeq")
+
+    with pytest.raises(OverflowError, match="matter_sequence_exhausted"):
+        db.create_matter(None, entity="SpatialOps")
+
+    handler = _FakeHandler()
+    routes_stage01.handle_post_stage01(handler, "/api/matters", {"entity": "SpatialOps", "nickname": "Overflow"})
+    assert handler.status_code == 409
+    assert handler.payload == {"error": "matter_sequence_exhausted"}

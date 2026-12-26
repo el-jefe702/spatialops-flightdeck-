@@ -187,6 +187,7 @@ def _build_compile_cmd(
     creation_timestamp: int | None = None,
     binary: str = "typst",
     tenant_slug: str | None = None,
+    tenant_id: str | None = None,
 ) -> list[str]:
     ts_arg = 0 if creation_timestamp is None else int(creation_timestamp)
     cmd = branding.typst_compile_cmd(
@@ -196,6 +197,7 @@ def _build_compile_cmd(
         white_label=white_label,
         creation_timestamp=ts_arg,
         tenant_slug=tenant_slug,
+        tenant_id=tenant_id,
     )
     if binary and binary != "typst":
         cmd = [binary, *cmd[1:]]
@@ -215,6 +217,7 @@ def compile_typst(
     binary: str = "typst",
     assets: dict[str, str] | None = None,
     tenant_slug: str | None = None,
+    tenant_id: str | None = None,
 ) -> TypstCompileResult:
     """
     Verify Typst version, compile `typ_path` to `pdf_path` with captured stdout/stderr,
@@ -258,6 +261,7 @@ def compile_typst(
         creation_timestamp=ts_arg,
         assets=assets,
         tenant_slug=tenant_slug,
+        tenant_id=tenant_id,
     ) as cmd:
         if binary and binary != "typst":
             cmd = [binary, *cmd[1:]]

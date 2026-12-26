@@ -187,15 +187,10 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
         if not db.require_write(self):
             return True
         principal = db.get_handler_principal(self)
-        raw_mid = body.get("matter_id")
-        if raw_mid is None or (isinstance(raw_mid, str) and not raw_mid.strip()):
-            mid = f"MAT-{db.utc_now()[:10].replace('-', '')}-{len(db.list_matters(archived='all')) + 1:03d}"
-        else:
-            try:
-                mid = validate_matter_id(raw_mid)
-            except ValueError:
-                self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(raw_mid)})
-                return True
+        ok_mid, mid = _validate_optional_matter_id(self, body)
+        if not ok_mid:
+            return True
+        if mid is not None:
             ok_access, _ = db.check_matter_access(self, mid, allow_missing=True)
             if not ok_access:
                 return True
@@ -223,16 +218,23 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
         nick_source = "manual" if nickname else "none"
         if not nickname and intake_summary:
             nickname, nick_source = self._generate_nickname(intake_summary)
-        with STATE_LOCK:
-            state = db.create_matter(
-                mid,
-                entity=entity_val,
-                isolated=bool(body.get("isolated", True)),
-                selected_stage=str(body.get("selectedStage", "00")),
-                nickname=nickname,
-                intake_summary=intake_summary,
-                tenant_id=matter_tenant_id,
-            )
+        try:
+            with STATE_LOCK:
+                state = db.create_matter(
+                    mid,
+                    entity=entity_val,
+                    isolated=bool(body.get("isolated", True)),
+                    selected_stage=str(body.get("selectedStage", "00")),
+                    nickname=nickname,
+                    intake_summary=intake_summary,
+                    tenant_id=matter_tenant_id,
+                )
+        except FileExistsError:
+            self._send_json(409, {"error": "matter_already_exists", "matter_id": mid})
+            return True
+        except OverflowError:
+            self._send_json(409, {"error": "matter_sequence_exhausted"})
+            return True
         state["nickname_source"] = nick_source
         self._send_json(201, state)
         return True
