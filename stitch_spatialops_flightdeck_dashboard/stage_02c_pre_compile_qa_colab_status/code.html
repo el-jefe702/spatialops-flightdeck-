@@ -80,7 +80,7 @@
         </button>
 
         <div class="inline-flex items-center gap-sm px-md py-xs rounded bg-surface border border-outline-variant">
-          <span class="material-symbols-outlined text-body-md text-success" aria-hidden="true">dns</span>
+          <span class="material-symbols-outlined text-body-md text-on-surface-variant" aria-hidden="true">dns</span>
           <div class="flex items-center gap-xs">
             <span class="font-mono text-mono-sm text-on-surface" data-design-text-token="mono-sm">server726 / n8n</span>
             <span class="font-mono text-mono-sm text-tertiary tabular-nums" data-design-text-token="mono-sm">4 QUEUED</span>
@@ -116,13 +116,13 @@
 
       <!-- COLAB STATUS PANEL (4 Metric Cards) -->
       <section aria-label="Colab Runtime and Compiler Status" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-lg items-stretch">
-        <article class="panel-elevation border border-primary rounded-md p-lg flex flex-col justify-between gap-sm">
+        <article id="colab-runtime-card" data-health-status="unknown" class="panel-elevation border border-outline-variant rounded-md p-lg flex flex-col justify-between gap-sm">
           <div class="flex items-center justify-between">
             <span class="font-label text-label-sm text-on-surface-variant" data-design-text-token="label-sm">COLAB RUNTIME</span>
-            <span class="material-symbols-outlined text-primary text-title-md" aria-hidden="true">memory</span>
+            <span id="colab-runtime-icon" class="material-symbols-outlined text-on-surface-variant text-title-md" aria-hidden="true">memory</span>
           </div>
-          <span class="font-headline text-headline-md text-on-surface" data-design-text-token="headline-md">T4 GPU · Connected</span>
-          <span class="font-mono text-mono-sm text-success" data-design-text-token="mono-sm">HEARTBEAT: 12ms</span>
+          <span id="colab-runtime-status" class="font-headline text-headline-md text-on-surface" data-design-text-token="headline-md">Probing runtime…</span>
+          <span id="colab-runtime-heartbeat" class="font-mono text-mono-sm text-on-surface-variant tabular-nums" data-design-text-token="mono-sm">HEARTBEAT: --</span>
         </article>
 
         <article class="panel-elevation border border-outline-variant rounded-md p-lg flex flex-col justify-between gap-sm">
@@ -159,7 +159,7 @@
         <!-- TOP: PRE-COMPILE GATE CHECKS MATRIX -->
         <section aria-label="Pre-Compile Gate Checks" class="panel-elevation border border-outline-variant rounded-md p-xl flex flex-col gap-lg">
           <header class="flex items-center justify-between pb-md border-b border-outline-variant">
-            <h2 class="font-headline text-headline-md text-on-surface" data-design-text-token="headline-md">precompile_qa_stitch.py Checks</h2>
+            <h2 class="font-headline text-headline-md text-on-surface" data-design-text-token="headline-md">Pre-Compile Quality Checks</h2>
             <span class="font-mono text-mono-sm text-success tabular-nums" data-design-text-token="mono-sm">5 / 5 CLEARED</span>
           </header>
 

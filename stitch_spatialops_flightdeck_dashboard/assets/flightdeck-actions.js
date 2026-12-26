@@ -214,8 +214,16 @@ function wireStage02cCompiler() {
     '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">play_arrow</span>' +
     '<span>Compile Deliverable PDF Now (Typst 0.15.1)</span>';
 
+  let mountAnchor = actionsContainer;
   if (actionsContainer) {
     actionsContainer.appendChild(compileBtn);
+    if (
+      actionsContainer.parentElement &&
+      actionsContainer.parentElement.classList &&
+      actionsContainer.parentElement.classList.contains('fd-brand-selector-bar')
+    ) {
+      mountAnchor = actionsContainer.parentElement;
+    }
   } else {
     const actions = document.createElement('div');
     actions.className = 'flex flex-wrap items-center gap-xs';
@@ -234,6 +242,7 @@ function wireStage02cCompiler() {
       actions.appendChild(fallbackLink);
     }
     hdr.insertAdjacentElement('afterend', actions);
+    mountAnchor = actions;
   }
 
   const brandCtrl = wireBrandSelectorPair(
@@ -259,57 +268,66 @@ function wireStage02cCompiler() {
 
   window.__fdCompile02c = function (onDone) {
     const brandSel = brandCtrl.getSelection();
-    compileBtn.disabled = true;
-    showToast('Compiling multi-section Deliverable PDF with Typst…', 'ok', { persist: true });
-    return authFetch('/api/stage02c/compile', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
+    return runAsyncStageJob({
+      stageKey: 'stage02c-compile',
+      title: 'STAGE 02C · PRE-COMPILE QA & TYPST BUILD',
+      url: '/api/stage02c/compile',
+      body: {
         matter_id: activeMatterId(),
         brand_override: brandSel.brand_override,
         white_label: brandSel.white_label
-      })
-    })
-      .then(function (r) { return r.json().then(function (j) { return { ok: r.ok, data: j }; }); })
-      .then(function (res) {
-        if (!res.ok || res.data.status !== 'PASS') {
+      },
+      lockButtons: [compileBtn],
+      triggerBtn: compileBtn,
+      timelineId: 'fd-s02c-job-timeline',
+      mountAnchor: mountAnchor,
+      startToast: 'Compiling multi-section Deliverable PDF with Typst…',
+      onSuccess: function (data) {
+        if (!data || data.status !== 'PASS') {
           const nextHold = saveLocalOnly({ gates: { '02c': 'HOLD' } });
           if (typeof refreshStage02cVerdictBadge === 'function') refreshStage02cVerdictBadge(nextHold);
-          if (stdoutLog) stdoutLog.textContent = JSON.stringify(res.data, null, 2);
+          if (exitBadge) {
+            exitBadge.textContent = 'EXIT CODE: 1 (HOLD)';
+            exitBadge.className = 'font-mono text-mono-sm px-sm py-xs rounded bg-secondary-container text-on-secondary-container border border-secondary';
+          }
+          if (stdoutLog) stdoutLog.textContent = JSON.stringify(data || {}, null, 2);
           showToast('Typst compile returned HOLD/ERROR', 'hold');
-          return res;
+          return;
         }
-        if (stdoutLog) stdoutLog.textContent = res.data.stdout || 'Compiled successfully.';
+        if (stdoutLog) stdoutLog.textContent = data.stdout || 'Compiled successfully.';
         const nextPass = saveLocalOnly({ gates: { '02c': 'PASS' } });
         if (typeof refreshStage02cVerdictBadge === 'function') refreshStage02cVerdictBadge(nextPass);
         if (exitBadge) {
           exitBadge.textContent = 'EXIT CODE: 0 (PASS)';
           exitBadge.className = 'font-mono text-mono-sm px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary';
         }
-        if (res.data.pdf_url) {
+        if (data.pdf_url) {
           renderInlinePdfPreview(previewIds, {
-            pdfUrl: res.data.pdf_url,
-            pdfFile: res.data.pdf_file || '',
-            brand: res.data.brand || brandSel.brand_override,
-            whiteLabel: brandSel.white_label || res.data.brand === 'it_whitelabel'
+            pdfUrl: data.pdf_url,
+            pdfFile: data.pdf_file || '',
+            brand: data.brand || brandSel.brand_override,
+            whiteLabel: brandSel.white_label || data.brand === 'it_whitelabel'
           });
         }
-        showToast('Compiled ' + res.data.pdf_file + ' (' + res.data.pdf_bytes + ' bytes)', 'ok');
-        if (typeof onDone === 'function') onDone(res.data);
-        return res;
-      })
-      .catch(function () {
-        showToast('Compile endpoint unreachable', 'hold');
-      })
-      .finally(function () {
-        compileBtn.disabled = false;
-      });
+        showToast('Compiled ' + data.pdf_file + ' (' + data.pdf_bytes + ' bytes)', 'ok');
+        if (typeof onDone === 'function') onDone(data);
+      },
+      onFailure: function (errMsg, jobOrRes) {
+        const detail = jobOrRes && jobOrRes.result ? jobOrRes.result : (jobOrRes && jobOrRes.data ? jobOrRes.data : { error: errMsg });
+        const nextHold = saveLocalOnly({ gates: { '02c': 'HOLD' } });
+        if (typeof refreshStage02cVerdictBadge === 'function') refreshStage02cVerdictBadge(nextHold);
+        if (exitBadge) {
+          exitBadge.textContent = 'EXIT CODE: 1 (HOLD)';
+          exitBadge.className = 'font-mono text-mono-sm px-sm py-xs rounded bg-secondary-container text-on-secondary-container border border-secondary';
+        }
+        if (stdoutLog) stdoutLog.textContent = JSON.stringify(detail, null, 2);
+        showToast(errMsg || 'Typst compile returned HOLD/ERROR', 'error');
+      }
+    });
   };
 
   compileBtn.addEventListener('click', function () {
-    withPendingButton(compileBtn, { pendingLabel: 'Compiling PDF…' }, function () {
-      return window.__fdCompile02c();
-    });
+    window.__fdCompile02c();
   });
   hydrateExistingPdfPreview('deliverable', previewIds);
 }
@@ -614,6 +632,12 @@ function wireStageFooters() {
 
   if (path.includes('stage_03_rev_invoicer_mode_1_mode_2')) {
     mountStage03QuoteCalculator();
+    if (typeof mountStage03ModeSwitcher === 'function') {
+      mountStage03ModeSwitcher();
+    }
+    if (typeof refreshStage03Mode2GateUI === 'function') {
+      refreshStage03Mode2GateUI(loadState());
+    }
 
     const s03BrandCtrl = wireBrandSelectorPair(
       'fd-s03m2-brand-select',
@@ -633,8 +657,12 @@ function wireStageFooters() {
     const invoiceArtifactEl = document.getElementById('fd-s03m2-invoice-artifact-name');
 
     function enableStage04Advance(label) {
-      if (advanceBtn) {
+      const prereq = typeof evaluateStage03Mode2Prerequisites === 'function'
+        ? evaluateStage03Mode2Prerequisites(loadState())
+        : { allPassed: true };
+      if (advanceBtn && prereq.allPassed) {
         advanceBtn.disabled = false;
+        advanceBtn.setAttribute('aria-disabled', 'false');
       }
       if (draftStatusEl && label) {
         draftStatusEl.textContent = label;
@@ -662,23 +690,76 @@ function wireStageFooters() {
       saveState({ gates: { '03-m1': 'HELD' } }, '03-M1 Commercial Gate held');
       showToast('03-M1 Commercial Quote Gate held · Stage 02 remains locked', 'hold');
     });
-    bindButtonByText('Approve Quote & Unlock 02', function () {
+    bindButtonByText('Approve Quote & Unlock 02', function (e) {
+      const triggerBtn = e && e.currentTarget ? e.currentTarget : null;
+      if (triggerBtn) triggerBtn.disabled = true;
       if (typeof window.__fdFlushStage03Quote === 'function') {
         window.__fdFlushStage03Quote();
       }
       const p = resolveMatterPricing(loadState());
-      saveState({
-        selectedStage: '02',
-        pricing_tier: p.tier,
-        full_value_usd: p.full,
-        overhead_floor_usd: p.floor,
-        quote_usd: p.due,
-        gates: { '03-m1': 'APPROVED' }
-      }, '03-M1 Quote approved at ' + fmtUsd(p.due, 2));
-      navigateTo(STAGE_ROUTES['02'], '03-M1 Quote approved (' + fmtUsd(p.due, 2) + ') · unlocking Stage 02');
+      apiFetch('/api/stage03m1/approve', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          matter_id: activeMatterId(),
+          pricing_tier: p.tier,
+          full_value_usd: p.full,
+          overhead_floor_usd: p.floor,
+          quote_usd: p.due
+        })
+      }).then(function (res) {
+        if (!res.ok) {
+          if (triggerBtn) triggerBtn.disabled = false;
+          showToast(res.errorMessage || 'Failed to approve 03-M1 quote', 'error');
+          return;
+        }
+        const approvedState = (res.data && res.data.state) ? res.data.state : {};
+        saveLocalOnly({
+          pricing_tier: approvedState.pricing_tier || p.tier,
+          full_value_usd: approvedState.full_value_usd != null ? approvedState.full_value_usd : p.full,
+          overhead_floor_usd: approvedState.overhead_floor_usd != null ? approvedState.overhead_floor_usd : p.floor,
+          quote_usd: approvedState.quote_usd != null ? approvedState.quote_usd : p.due,
+          gates: Object.assign({}, approvedState.gates || {}, { '03-m1': 'APPROVED' })
+        });
+        const prevStage = loadState().selectedStage;
+        return syncRemoteState(
+          { selectedStage: '02' },
+          '03-M1 Quote approved at ' + fmtUsd(p.due, 2),
+          prevStage
+        ).then(function (stateRes) {
+          if (triggerBtn) triggerBtn.disabled = false;
+          if (!stateRes || !stateRes.ok) {
+            if (!stateRes || stateRes.status !== 409) {
+              showToast((stateRes && stateRes.errorMessage) || 'Failed to advance to Stage 02', 'error');
+            }
+            return;
+          }
+          const next = saveLocalOnly({ selectedStage: '02' });
+          if (typeof refreshStepperVisuals === 'function') {
+            refreshStepperVisuals(next);
+          }
+          navigateTo(STAGE_ROUTES['02'], '03-M1 Quote approved (' + fmtUsd(p.due, 2) + ') · unlocking Stage 02');
+        });
+      });
     });
     bindButtonByText('Preview & Stage Invoice', function (e) {
       const triggerBtn = e && e.currentTarget ? e.currentTarget : null;
+      const currentState = loadState();
+      const prereq = typeof evaluateStage03Mode2Prerequisites === 'function'
+        ? evaluateStage03Mode2Prerequisites(currentState)
+        : { allPassed: true, items: [] };
+      if (!prereq.allPassed) {
+        if (triggerBtn) {
+          triggerBtn.disabled = true;
+          triggerBtn.setAttribute('aria-disabled', 'true');
+        }
+        const pendingLabels = prereq.items
+          .filter(function (item) { return !item.passed; })
+          .map(function (item) { return item.key.toUpperCase(); })
+          .join(', ');
+        showToast('Mode 2 locked: complete ' + pendingLabels + ' before staging invoice', 'error');
+        return;
+      }
       if (typeof window.__fdFlushStage03Quote === 'function') {
         window.__fdFlushStage03Quote();
       }
@@ -747,6 +828,17 @@ function wireStageFooters() {
     });
     bindButtonByText('Advance to Stage 04', function (e) {
       const triggerBtn = e && e.currentTarget ? e.currentTarget : null;
+      const prereq = typeof evaluateStage03Mode2Prerequisites === 'function'
+        ? evaluateStage03Mode2Prerequisites(loadState())
+        : { allPassed: true, items: [] };
+      if (!prereq.allPassed) {
+        if (triggerBtn) {
+          triggerBtn.disabled = true;
+          triggerBtn.setAttribute('aria-disabled', 'true');
+        }
+        showToast('Mode 2 locked: complete prerequisite gates before advancing to Stage 04', 'error');
+        return;
+      }
       if (triggerBtn && triggerBtn.disabled) return;
       saveState({ selectedStage: '04', gates: { '03-m2': 'DRAFT_STAGED' } }, '03-M2 invoice verified · advancing to Stage 04');
       navigateTo(STAGE_ROUTES['04'], 'Invoice verified & draft staged · advancing to Stage 04');
@@ -813,28 +905,30 @@ function wireStageFooters() {
     refreshStage04FileTree(false, null);
     bindButtonByText('Commit Catalog & Advance to 05', function (e) {
       const triggerBtn = e && e.currentTarget ? e.currentTarget : null;
-      withPendingButton(triggerBtn, {
-        pendingLabel: 'Committing Catalog…',
-        toastMessage: 'Committing Catalog v1.1 & indexing Drive tree…'
-      }, function () {
-        return apiFetch('/api/stage04/commit', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ matter_id: activeMatterId() })
-        }).then(function (res) {
-          if (!res.ok) {
-            showToast(res.errorMessage || 'Failed to commit catalog', 'error');
-            return;
-          }
+      const mountAnchor = (triggerBtn && triggerBtn.parentElement) || document.querySelector('main');
+      runAsyncStageJob({
+        stageKey: 'stage04-commit',
+        title: 'STAGE 04 · CATALOG COMMIT & VECTOR ROUTING',
+        url: '/api/stage04/commit',
+        body: { matter_id: activeMatterId() },
+        lockButtons: [triggerBtn],
+        triggerBtn: triggerBtn,
+        timelineId: 'fd-s04-job-timeline',
+        mountAnchor: mountAnchor,
+        mountPosition: 'append',
+        startToast: 'Committing Stage 04 Catalog & Qdrant routing…',
+        onSuccess: function (data) {
           const toggle = document.getElementById('catalog-version-toggle');
           if (toggle && toggle.dataset.mode === 'DRAFT') {
             toggle.click();
           }
-          const data = res.data;
           const fw = data && data.manifest ? data.manifest.qdrant_firewall : 'BLOCKED';
           saveState({ selectedStage: '05', gates: { '04': 'COMMITTED_V1_1' } }, 'Stage 04 Catalog v1.1 committed · Qdrant ' + fw);
           navigateTo(STAGE_ROUTES['05'], 'Catalog v1.1 committed (Qdrant 768-D: ' + fw + ') · advancing to Stage 05');
-        });
+        },
+        onFailure: function (errMsg) {
+          showToast(errMsg || 'Failed to commit catalog', 'error');
+        }
       });
     });
   }
@@ -1177,15 +1271,76 @@ function wireMatterSwitcher() {
   newBtn.className = 'inline-flex items-center gap-xs px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary font-mono text-mono-sm hover:bg-primary hover:text-on-primary cursor-pointer transition-colors duration-state-change ease-state-change';
   newBtn.innerHTML = '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">add</span><span>New</span>';
 
+  const moreWrap = document.createElement('div');
+  moreWrap.id = 'fd-more-menu-wrap';
+  moreWrap.className = 'fd-overflow-wrap';
+
+  const moreBtn = document.createElement('button');
+  moreBtn.type = 'button';
+  moreBtn.id = 'fd-more-menu-btn';
+  moreBtn.className = 'fd-overflow-trigger';
+  moreBtn.setAttribute('aria-haspopup', 'menu');
+  moreBtn.setAttribute('aria-expanded', 'false');
+  moreBtn.setAttribute('aria-controls', 'fd-more-menu');
+  moreBtn.innerHTML = '<span>More</span><span aria-hidden="true">▾</span>';
+
+  const moreMenu = document.createElement('div');
+  moreMenu.id = 'fd-more-menu';
+  moreMenu.className = 'fd-overflow-menu';
+  moreMenu.setAttribute('role', 'menu');
+  moreMenu.hidden = true;
+
+  const hudLink = document.createElement('a');
+  hudLink.href = '/api/esp32/hud';
+  hudLink.target = '_blank';
+  hudLink.rel = 'noopener';
+  hudLink.className = 'fd-overflow-item';
+  hudLink.setAttribute('role', 'menuitem');
+  hudLink.title = 'Compact JSON telemetry endpoint for ESP32-P4 HUD';
+  hudLink.innerHTML = '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">developer_board</span><span>ESP32-P4 HUD</span>';
+
   const removeBtn = document.createElement('button');
   removeBtn.type = 'button';
   removeBtn.id = 'fd-remove-matter-btn';
-  removeBtn.className = 'inline-flex items-center gap-xs px-sm py-xs rounded bg-surface text-error border border-outline-variant font-mono text-mono-sm hover:border-error cursor-pointer transition-colors duration-state-change ease-state-change';
-  removeBtn.innerHTML = '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">delete</span><span>Remove</span>';
+  removeBtn.className = 'fd-overflow-item fd-overflow-item-danger';
+  removeBtn.setAttribute('role', 'menuitem');
+  removeBtn.innerHTML = '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">delete</span><span>Remove Matter</span>';
+
+  moreMenu.appendChild(hudLink);
+  moreMenu.appendChild(removeBtn);
+  moreWrap.appendChild(moreBtn);
+  moreWrap.appendChild(moreMenu);
+
+  function setMoreMenuOpen(open) {
+    moreMenu.hidden = !open;
+    moreBtn.setAttribute('aria-expanded', String(open));
+  }
+
+  moreBtn.addEventListener('click', function (e) {
+    e.stopPropagation();
+    setMoreMenuOpen(moreMenu.hidden);
+  });
+
+  hudLink.addEventListener('click', function () {
+    setMoreMenuOpen(false);
+  });
+
+  document.addEventListener('click', function (e) {
+    if (!moreMenu.hidden && !moreWrap.contains(e.target)) {
+      setMoreMenuOpen(false);
+    }
+  });
+
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && !moreMenu.hidden) {
+      setMoreMenuOpen(false);
+      moreBtn.focus();
+    }
+  });
 
   wrap.appendChild(listBtn);
   wrap.appendChild(newBtn);
-  wrap.appendChild(removeBtn);
+  wrap.appendChild(moreWrap);
   pillBox.parentElement.appendChild(wrap);
 
   function switchMatter(matter, forceStage00) {
@@ -1196,18 +1351,10 @@ function wireMatterSwitcher() {
       const targetStage = forceStage00 ? '00' : (matter.selectedStage || '00');
       const baseRoute = STAGE_ROUTES[targetStage] || STAGE_ROUTES.rail;
       const targetRoute = buildMatterUrl(baseRoute, matter.matter_id);
-      resetMatterState({
-        matter_id: matter.matter_id,
-        nickname: matter.nickname || '',
-        intake_summary: matter.intake_summary || '',
-        entity: matter.entity || 'SpatialOps',
-        isolated: Boolean(matter.isolated),
+      resetMatterState(buildMatterStatePatch(matter, {
         selectedStage: targetStage,
-        frozenRelease: Boolean(matter.frozenRelease),
-        archived: Boolean(matter.archived),
-        gates: matter.gates || {},
         lastRoute: targetRoute
-      });
+      }));
       const label = matter.nickname ? (matter.nickname + ' (' + matter.matter_id + ')') : matter.matter_id;
       navigateTo(targetRoute, 'Opened ' + label + ' → Stage ' + targetStage.toUpperCase(), matter.matter_id);
     }
@@ -1594,6 +1741,7 @@ function wireMatterSwitcher() {
   window.closeMatterPortfolioDrawer = closePortfolioDrawer;
 
   removeBtn.addEventListener('click', function () {
+    setMoreMenuOpen(false);
     const currentId = activeMatterId();
     const currentName = (loadState().nickname || currentId);
     openConfirmModal({
@@ -1622,17 +1770,9 @@ function wireMatterSwitcher() {
               showToast(res.data.error === 'cannot_delete_last_matter' ? 'Cannot remove the last remaining matter' : (res.data.error || 'Failed to remove matter'), 'hold');
               return;
             }
-            resetMatterState({
-              matter_id: res.data.active_matter.matter_id,
-              nickname: res.data.active_matter.nickname || '',
-              intake_summary: res.data.active_matter.intake_summary || '',
-              entity: res.data.active_matter.entity || 'SpatialOps',
-              isolated: Boolean(res.data.active_matter.isolated),
-              selectedStage: res.data.active_matter.selectedStage || '00',
-              frozenRelease: Boolean(res.data.active_matter.frozenRelease),
-              gates: res.data.active_matter.gates || {},
+            resetMatterState(buildMatterStatePatch(res.data.active_matter, {
               lastRoute: STAGE_ROUTES.landing
-            });
+            }));
             navigateTo(STAGE_ROUTES.landing, 'Removed ' + currentId + ' · opened ' + res.data.active_matter.matter_id);
           })
           .catch(function () {
