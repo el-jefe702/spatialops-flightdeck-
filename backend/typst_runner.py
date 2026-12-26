@@ -211,6 +211,7 @@ def compile_typst(
     strict_warnings: Optional[bool] = None,
     creation_timestamp: Optional[int] = None,
     binary: str = "typst",
+    assets: Optional[Dict[str, str]] = None,
 ) -> TypstCompileResult:
     """
     Verify Typst version, compile `typ_path` to `pdf_path` with captured stdout/stderr,
@@ -245,21 +246,23 @@ def compile_typst(
             exc.build_log_path = build_log_path
         raise
 
-    cmd = _build_compile_cmd(
+    ts_arg = 0 if creation_timestamp is None else int(creation_timestamp)
+    with branding.prepare_typst_compile(
         typ_path,
         pdf_path,
         entity,
         white_label=white_label,
-        creation_timestamp=creation_timestamp,
-        binary=binary,
-    )
-
-    proc = subprocess.run(
-        cmd,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+        creation_timestamp=ts_arg,
+        assets=assets,
+    ) as cmd:
+        if binary and binary != "typst":
+            cmd = [binary, *cmd[1:]]
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
     stdout_text = proc.stdout or ""
     stderr_text = proc.stderr or ""
     warnings = parse_typst_warnings(stderr_text)
