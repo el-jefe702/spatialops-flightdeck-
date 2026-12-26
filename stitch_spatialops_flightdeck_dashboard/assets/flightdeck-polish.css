@@ -151,6 +151,121 @@ pre {
   font-variant-numeric: tabular-nums;
 }
 
+/* Never allow Material icons to squash in flex containers */
+.material-symbols-outlined,
+.material-symbols-rounded,
+.material-symbols-sharp,
+.material-icons {
+  flex-shrink: 0;
+}
+
+/* Hide scrollbars on horizontal stage stepper and tab strips while keeping scrollability */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* Compact mobile header (<768px) and accessible Actions overflow popover */
+@media (max-width: 767px) {
+  header.fd-responsive-header {
+    padding: 0.5rem 0.75rem !important;
+    gap: 0.5rem !important;
+    flex-wrap: nowrap !important;
+    min-height: 52px;
+  }
+
+  header.fd-responsive-header .fd-brand-compass {
+    width: 28px;
+    height: 28px;
+  }
+
+  header.fd-responsive-header .fd-mobile-matter-pill {
+    display: flex;
+    align-items: center;
+    gap: 0.375rem;
+    min-width: 0;
+    flex: 1 1 auto;
+    padding: 0.25rem 0.625rem;
+    border-radius: 9999px;
+    background-color: rgba(11, 10, 16, 0.85);
+    border: 1px solid #334155;
+    overflow: hidden;
+  }
+
+  header.fd-responsive-header .fd-mobile-matter-pill > div {
+    padding: 0 !important;
+    border: 0 !important;
+    background: transparent !important;
+    min-width: 0;
+    flex: 0 1 auto;
+    overflow: hidden;
+  }
+
+  header.fd-responsive-header #active-matter-id {
+    font-size: 11px;
+    line-height: 16px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  header.fd-responsive-header #active-matter-nickname {
+    padding: 0 !important;
+    border: 0 !important;
+    background: transparent !important;
+    font-size: 11px;
+    line-height: 16px;
+    min-width: 0;
+    flex: 1 1 auto;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    justify-content: flex-start;
+  }
+
+  #fd-header-actions-popover {
+    position: absolute;
+    top: calc(100% + 4px);
+    left: 0.75rem;
+    right: 0.75rem;
+    z-index: 60;
+    max-height: calc(100vh - 80px);
+    overflow-y: auto;
+  }
+
+  #fd-header-actions-popover #fd-matter-controls {
+    display: flex;
+    flex-wrap: wrap;
+    width: 100%;
+    gap: 0.5rem;
+  }
+
+  #fd-header-actions-popover #fd-matter-controls > button {
+    flex: 1 1 auto;
+    justify-content: center;
+  }
+
+  #fd-header-actions-popover #fd-matter-dropdown {
+    position: static;
+    width: 100%;
+    margin-top: 0.5rem;
+  }
+
+  #fd-header-actions-popover nav[aria-label="Entity switcher"] {
+    flex-wrap: wrap;
+    width: 100%;
+    gap: 0.375rem;
+  }
+
+  #fd-header-actions-popover #classification-toggle {
+    width: 100%;
+    justify-content: flex-start;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .fd-brand-compass,
   .fd-stage-active,
