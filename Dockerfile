@@ -72,4 +72,6 @@ EXPOSE 8080
 HEALTHCHECK --interval=15s --timeout=3s --start-period=5s --retries=3 \
   CMD wget -qO- http://127.0.0.1:8080/api/health | grep -q '"status": "ok"' || exit 1
 
+STOPSIGNAL SIGTERM
+
 CMD ["/app/scripts/entrypoint.sh"]
