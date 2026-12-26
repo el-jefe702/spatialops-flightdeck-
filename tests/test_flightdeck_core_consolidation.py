@@ -36,7 +36,7 @@ def test_single_source_of_truth_for_constants_storage_and_helpers() -> None:
     index_html = (DASHBOARD_DIR / "index.html").read_text(encoding="utf-8")
 
     # Core defines canonical constants and helpers
-    assert "const STORAGE_KEY = 'spatialops_flightdeck_state_v1';" in core_js
+    assert "const STORAGE_KEY_PREFIX = 'flightdeck_state_v2:';" in core_js
     assert "const STAGE_ROUTES = {" in core_js
     assert "function readRawState(" in core_js
     assert "function buildMatterStatePatch(" in core_js
@@ -49,6 +49,7 @@ def test_single_source_of_truth_for_constants_storage_and_helpers() -> None:
     assert inline_script_pos != -1 and core_tag_pos < inline_script_pos
     assert "const STORAGE_KEY" not in index_html
     assert "const STAGE_ROUTES" not in index_html
+    assert "const LP_STAGE_ROUTES" not in index_html
     assert "function loadLocal" not in index_html
     assert "function saveLocal" not in index_html
     assert "loadLocal(" not in index_html
@@ -149,6 +150,7 @@ def test_raw_storage_mode_and_build_matter_state_patch() -> None:
     script = f"""
 const store = new Map();
 global.window = {{
+  __FLIGHTDECK_TENANT_ID__: 'tenant-test',
   location: {{ pathname: '/', hash: '' }},
   localStorage: {{
     getItem: (k) => (store.has(k) ? store.get(k) : null),
@@ -168,11 +170,12 @@ const offlineNick = emptyRaw.nickname || emptyRaw.matter_id || 'Pipeline Rail';
 const offlineMid = emptyRaw.matter_id || 'LOCAL';
 
 // Invalid JSON in storage
-window.localStorage.setItem(STORAGE_KEY, '{{bad-json');
+const storageKey = getTenantStorageKey();
+window.localStorage.setItem(storageKey, '{{bad-json');
 const badRaw = readRawState();
 
 // Valid stored state
-window.localStorage.setItem(STORAGE_KEY, JSON.stringify({{ matter_id: 'MAT-20261225-007', nickname: 'Alpha' }}));
+window.localStorage.setItem(storageKey, JSON.stringify({{ matter_id: 'MAT-20261225-007', nickname: 'Alpha' }}));
 const populatedRaw = readRawState();
 
 // buildMatterStatePatch with fallbackState (remote hydration pattern)

@@ -617,3 +617,476 @@ def test_stage05_rsi_status_inline_retry_and_run_error() -> None:
     assert out["runReenabled"] is True
     assert "connection reset" in out["runToast"]
     assert out["runTone"] == "error"
+
+
+_MOCK_IDB_HELPER = """
+function createMockIndexedDB() {
+  const databases = new Map();
+  function makeReq(executor) {
+    const req = { result: undefined, error: null, onsuccess: null, onerror: null, onupgradeneeded: null, onblocked: null };
+    Promise.resolve().then(() => executor(req));
+    return req;
+  }
+  return {
+    _databases: databases,
+    open(dbName) {
+      return makeReq((req) => {
+        let entry = databases.get(dbName);
+        let needsUpgrade = false;
+        if (!entry) {
+          entry = { stores: new Map() };
+          databases.set(dbName, entry);
+          needsUpgrade = true;
+        }
+        const db = {
+          objectStoreNames: { contains: (n) => entry.stores.has(n) },
+          createObjectStore(name) {
+            if (!entry.stores.has(name)) entry.stores.set(name, { seq: 0, records: new Map() });
+            return {};
+          },
+          transaction(storeName) {
+            const st = entry.stores.get(storeName);
+            return {
+              objectStore() {
+                return {
+                  add(val) {
+                    return makeReq((r) => {
+                      const id = ++st.seq;
+                      st.records.set(id, Object.assign({}, val, { id }));
+                      r.result = id;
+                      if (r.onsuccess) r.onsuccess({ target: r });
+                    });
+                  },
+                  getAll() {
+                    return makeReq((r) => {
+                      r.result = Array.from(st.records.values());
+                      if (r.onsuccess) r.onsuccess({ target: r });
+                    });
+                  },
+                  delete(id) {
+                    return makeReq((r) => {
+                      st.records.delete(id);
+                      if (r.onsuccess) r.onsuccess({ target: r });
+                    });
+                  },
+                  clear() {
+                    return makeReq((r) => {
+                      st.records.clear();
+                      if (r.onsuccess) r.onsuccess({ target: r });
+                    });
+                  }
+                };
+              }
+            };
+          },
+          close() {}
+        };
+        req.result = db;
+        if (needsUpgrade && req.onupgradeneeded) req.onupgradeneeded({ target: req });
+        if (req.onsuccess) req.onsuccess({ target: req });
+      });
+    },
+    deleteDatabase(dbName) {
+      return makeReq((req) => {
+        databases.delete(dbName);
+        if (req.onsuccess) req.onsuccess({ target: req });
+      });
+    }
+  };
+}
+"""
+
+
+@pytest.mark.skipif(NODE_BIN is None, reason="node runtime not available")
+def test_tenant_scoped_local_storage_isolation_and_in_memory_fallback() -> None:
+    script = _DOM_HARNESS_PREFIX + """
+(async () => {
+  const { sandbox, storage } = createEnv('/', async () => ({ ok: true, status: 200, text: async () => '{}' }));
+  loadScript(sandbox, 'flightdeck-core.js');
+
+  // Before authentication (no tenant_id): must NOT write unscoped keys to localStorage
+  const keyUnauth = sandbox.getTenantStorageKey();
+  sandbox.saveLocalOnly({ matter_id: 'MAT-UNAUTH-001', nickname: 'Memory Only' });
+  const unauthState = sandbox.loadState();
+  const keysWhileUnauth = Object.keys(storage);
+
+  // Tenant A writes state
+  sandbox.setActiveTenantId('tenant-a');
+  const keyA = sandbox.getTenantStorageKey();
+  sandbox.saveLocalOnly({ matter_id: 'MAT-A-001', nickname: 'Alpha Rig', entity: 'SpatialOps' });
+
+  // Tenant B writes state -> isolated from Tenant A
+  sandbox.setActiveTenantId('tenant-b');
+  const keyB = sandbox.getTenantStorageKey();
+  sandbox.saveLocalOnly({ matter_id: 'MAT-B-002', nickname: 'Bravo Rig', entity: 'FieldIT' });
+
+  const stateB = sandbox.loadState();
+  sandbox.setActiveTenantId('tenant-a');
+  const stateA = sandbox.loadState();
+
+  process.stdout.write(JSON.stringify({
+    keyUnauth,
+    unauthMatter: unauthState.matter_id,
+    unauthNick: unauthState.nickname,
+    keysWhileUnauth,
+    keyA,
+    keyB,
+    stateA,
+    stateB,
+    storageKeys: Object.keys(storage).sort()
+  }) + '\\n');
+})();
+"""
+    out = _run_node(script)
+    assert out["keyUnauth"] is None
+    assert out["unauthMatter"] == "MAT-UNAUTH-001"
+    assert out["unauthNick"] == "Memory Only"
+    assert out["keysWhileUnauth"] == []
+    assert out["keyA"] == "flightdeck_state_v2:tenant-a"
+    assert out["keyB"] == "flightdeck_state_v2:tenant-b"
+    assert out["stateA"]["matter_id"] == "MAT-A-001"
+    assert out["stateA"]["nickname"] == "Alpha Rig"
+    assert out["stateB"]["matter_id"] == "MAT-B-002"
+    assert out["stateB"]["nickname"] == "Bravo Rig"
+    assert out["storageKeys"] == ["flightdeck_state_v2:tenant-a", "flightdeck_state_v2:tenant-b"]
+    assert "spatialops_flightdeck_state_v1" not in out["storageKeys"]
+
+
+@pytest.mark.skipif(NODE_BIN is None, reason="node runtime not available")
+def test_clear_tenant_state_and_switch_tenant_purge_legacy_and_idb() -> None:
+    script = _DOM_HARNESS_PREFIX + _MOCK_IDB_HELPER + """
+(async () => {
+  const idb = createMockIndexedDB();
+  const { sandbox, win, storage } = createEnv('/', async () => { throw new Error('offline'); });
+  win.indexedDB = idb;
+  sandbox.navigator = { onLine: false };
+  loadScript(sandbox, 'flightdeck-core.js');
+
+  // Seed legacy key + tenant A state + tenant A offline mutation + tenant B state
+  storage['spatialops_flightdeck_state_v1'] = JSON.stringify({ matter_id: 'LEGACY-001' });
+  sandbox.setActiveTenantId('tenant-a');
+  sandbox.saveLocalOnly({ matter_id: 'MAT-A-100', nickname: 'Alpha' });
+  await sandbox.apiFetch('/api/state', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ matter_id: 'MAT-A-100' })
+  });
+  const pendingBeforeA = await sandbox.getPendingMutationCount('tenant-a');
+
+  sandbox.setActiveTenantId('tenant-b');
+  sandbox.saveLocalOnly({ matter_id: 'MAT-B-200', nickname: 'Bravo' });
+  await sandbox.apiFetch('/api/state', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ matter_id: 'MAT-B-200' })
+  });
+  const pendingBeforeB = await sandbox.getPendingMutationCount('tenant-b');
+
+  // Switch from tenant-a to tenant-c via switchTenant -> must clear tenant-a & legacy key, keep tenant-b
+  sandbox.setActiveTenantId('tenant-a');
+  await sandbox.switchTenant('tenant-c');
+  const idbNames = Array.from(idb._databases.keys());
+
+  const pendingAfterA = await sandbox.getPendingMutationCount('tenant-a');
+  const pendingAfterB = await sandbox.getPendingMutationCount('tenant-b');
+
+  process.stdout.write(JSON.stringify({
+    pendingBeforeA,
+    pendingBeforeB,
+    pendingAfterA,
+    pendingAfterB,
+    activeAfterSwitch: sandbox.getActiveTenantId(),
+    hasLegacy: Object.prototype.hasOwnProperty.call(storage, 'spatialops_flightdeck_state_v1'),
+    hasTenantA: Object.prototype.hasOwnProperty.call(storage, 'flightdeck_state_v2:tenant-a'),
+    hasTenantB: Object.prototype.hasOwnProperty.call(storage, 'flightdeck_state_v2:tenant-b'),
+    idbNames
+  }) + '\\n');
+})();
+"""
+    out = _run_node(script)
+    assert out["pendingBeforeA"] == 1
+    assert out["pendingBeforeB"] == 1
+    assert out["pendingAfterA"] == 0
+    assert out["pendingAfterB"] == 1
+    assert out["activeAfterSwitch"] == "tenant-c"
+    assert out["hasLegacy"] is False
+    assert out["hasTenantA"] is False
+    assert out["hasTenantB"] is True
+    assert "flightdeck_offline_v1:tenant-a" not in out["idbNames"]
+    assert "flightdeck_offline_v1:tenant-b" in out["idbNames"]
+
+
+@pytest.mark.skipif(NODE_BIN is None, reason="node runtime not available")
+def test_idempotency_key_and_indexeddb_fifo_replay_and_auth_drop() -> None:
+    script = _DOM_HARNESS_PREFIX + _MOCK_IDB_HELPER + """
+(async () => {
+  const idb = createMockIndexedDB();
+  const replayedCalls = [];
+  let onlineMode = false;
+  const winListeners = {};
+  const authEvents = [];
+
+  const fetchImpl = async (url, opts) => {
+    if (!onlineMode) {
+      throw new Error('network offline');
+    }
+    replayedCalls.push({
+      url,
+      method: opts.method,
+      idemKey: opts.headers && opts.headers['Idempotency-Key'],
+      body: opts.body
+    });
+    if (url === '/api/auth-expired') {
+      return { ok: false, status: 401, text: async () => JSON.stringify({ error: 'unauthorized' }) };
+    }
+    if (url === '/api/forbidden') {
+      return { ok: false, status: 403, text: async () => JSON.stringify({ error: 'forbidden' }) };
+    }
+    return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true }) };
+  };
+
+  const { sandbox, win, doc } = createEnv('/', fetchImpl);
+  win.indexedDB = idb;
+  win.addEventListener = (evt, fn) => {
+    if (!winListeners[evt]) winListeners[evt] = [];
+    winListeners[evt].push(fn);
+  };
+  win.dispatchEvent = (evt) => {
+    if (evt && evt.type === 'flightdeck:auth-required') authEvents.push(evt.detail);
+  };
+  sandbox.navigator = { onLine: false };
+  loadScript(sandbox, 'flightdeck-core.js');
+  sandbox.setActiveTenantId('tenant-fifo');
+
+  // Queue 4 mutations while offline (including one with explicit Idempotency-Key and two that will 401/403)
+  const q1 = await sandbox.apiFetch('/api/state', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ step: 1 })
+  });
+  const q2 = await sandbox.apiFetch('/api/auth-expired', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', 'Idempotency-Key': 'custom-idem-2' },
+    body: JSON.stringify({ step: 2 })
+  });
+  const q3 = await sandbox.apiFetch('/api/forbidden', {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ step: 3 })
+  });
+  const q4 = await sandbox.apiFetch('/api/state', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ step: 4 })
+  });
+
+  const pendingBefore = await sandbox.getPendingMutationCount();
+
+  // Go online and fire the window 'online' event -> FIFO replay
+  onlineMode = true;
+  sandbox.navigator.onLine = true;
+  (winListeners.online || []).forEach(fn => fn());
+  await new Promise(r => setTimeout(r, 40));
+
+  const pendingAfter = await sandbox.getPendingMutationCount();
+  const toast = doc.getElementById('flightdeck-toast');
+
+  process.stdout.write(JSON.stringify({
+    q1Queued: q1.queued,
+    q1Key: q1.idempotencyKey,
+    q2Key: q2.idempotencyKey,
+    q4Key: q4.idempotencyKey,
+    pendingBefore,
+    pendingAfter,
+    replayedCalls,
+    authEvents,
+    toastText: toast ? toast.textContent : '',
+    toastTone: toast ? toast.dataset.tone : ''
+  }) + '\\n');
+})();
+"""
+    out = _run_node(script)
+    assert out["q1Queued"] is True
+    assert out["q1Key"].startswith("fd-")
+    assert out["q2Key"] == "custom-idem-2"
+    assert out["q4Key"].startswith("fd-")
+    assert out["q1Key"] != out["q4Key"]
+    assert out["pendingBefore"] == 4
+    assert out["pendingAfter"] == 0
+
+    # Strict FIFO order with preserved Idempotency-Key headers
+    urls = [c["url"] for c in out["replayedCalls"]]
+    assert urls == ["/api/state", "/api/auth-expired", "/api/forbidden", "/api/state"]
+    assert out["replayedCalls"][0]["idemKey"] == out["q1Key"]
+    assert out["replayedCalls"][1]["idemKey"] == "custom-idem-2"
+    assert out["replayedCalls"][3]["idemKey"] == out["q4Key"]
+
+    # 401/403 dropped and prompted re-authentication
+    assert len(out["authEvents"]) == 1
+    assert out["authEvents"][0]["status"] == 401
+    assert "sign in" in out["toastText"].lower()
+    assert out["toastTone"] == "error"
+
+
+@pytest.mark.skipif(NODE_BIN is None, reason="node runtime not available")
+def test_private_browsing_degrades_cleanly_without_idb_or_sw() -> None:
+    script = _DOM_HARNESS_PREFIX + """
+(async () => {
+  let fetchCalled = 0;
+  let receivedIdemKey = '';
+  const fetchImpl = async (url, opts) => {
+    fetchCalled += 1;
+    receivedIdemKey = (opts && opts.headers && opts.headers['Idempotency-Key']) || '';
+    throw new Error('direct fetch failed');
+  };
+  const { sandbox, win } = createEnv('/', fetchImpl);
+  // Simulate private browsing where indexedDB throws SecurityError and serviceWorker is absent
+  Object.defineProperty(win, 'indexedDB', {
+    get() { throw new Error('SecurityError: IDB blocked'); }
+  });
+  sandbox.navigator = { onLine: false };
+  loadScript(sandbox, 'flightdeck-core.js');
+  sandbox.setActiveTenantId('tenant-private');
+
+  const swReg = await sandbox.registerFlightdeckServiceWorker();
+  const res = await sandbox.apiFetch('/api/state', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ test: true })
+  });
+
+  process.stdout.write(JSON.stringify({
+    swReg,
+    fetchCalled,
+    receivedIdemKey,
+    res
+  }) + '\\n');
+})();
+"""
+    out = _run_node(script)
+    assert out["swReg"] is None
+    assert out["fetchCalled"] == 1
+    assert out["receivedIdemKey"].startswith("fd-")
+    assert out["res"]["ok"] is False
+    assert out["res"]["status"] == 0
+    assert "direct fetch failed" in out["res"]["errorMessage"]
+    assert out["res"].get("queued") is None
+
+
+@pytest.mark.skipif(NODE_BIN is None, reason="node runtime not available")
+def test_service_worker_precaches_static_assets_and_excludes_api() -> None:
+    sw_path = REPO_ROOT / "stitch_spatialops_flightdeck_dashboard" / "sw.js"
+    assert sw_path.exists(), "sw.js must exist at dashboard root"
+    script = f"""
+const fs = require('fs');
+const vm = require('vm');
+const swCode = fs.readFileSync({json.dumps(str(sw_path))}, 'utf8');
+
+(async () => {{
+  const listeners = {{}};
+  const cacheBuckets = new Map();
+  cacheBuckets.set('flightdeck-static-v0', new Map([['/old.css', 'old']]));
+  let skipWaitingCalled = false;
+  let claimCalled = false;
+
+  const caches = {{
+    async open(name) {{
+      if (!cacheBuckets.has(name)) cacheBuckets.set(name, new Map());
+      const bucket = cacheBuckets.get(name);
+      return {{
+        async addAll(urls) {{ urls.forEach(u => bucket.set(u, {{ ok: true, url: u, cached: true }})); }},
+        async match(req) {{
+          const u = typeof req === 'string' ? req : new URL(req.url).pathname;
+          return bucket.get(u) || undefined;
+        }},
+        async put(req, res) {{
+          const u = typeof req === 'string' ? req : new URL(req.url).pathname;
+          bucket.set(u, res);
+        }}
+      }};
+    }},
+    async keys() {{ return Array.from(cacheBuckets.keys()); }},
+    async delete(k) {{ return cacheBuckets.delete(k); }}
+  }};
+
+  const sandbox = {{
+    self: {{
+      location: {{ origin: 'https://flightdeck.local' }},
+      addEventListener(type, fn) {{ listeners[type] = fn; }},
+      skipWaiting() {{ skipWaitingCalled = true; return Promise.resolve(); }},
+      clients: {{ claim() {{ claimCalled = true; return Promise.resolve(); }} }}
+    }},
+    caches,
+    URL,
+    Promise,
+    console: {{ warn() {{}}, log() {{}}, error() {{}} }},
+    fetch: async (req) => ({{ ok: true, type: 'basic', url: req.url, clone() {{ return this; }} }})
+  }};
+  vm.createContext(sandbox);
+  vm.runInContext(swCode, sandbox, {{ filename: 'sw.js' }});
+
+  // Trigger install
+  let waitP = null;
+  listeners.install({{ waitUntil(p) {{ waitP = p; }} }});
+  await waitP;
+
+  // Trigger activate -> old cache must be purged
+  listeners.activate({{ waitUntil(p) {{ waitP = p; }} }});
+  await waitP;
+
+  // Trigger fetch for /api/matters -> must NOT call respondWith or cache
+  let apiResponded = false;
+  listeners.fetch({{
+    request: {{ method: 'GET', url: 'https://flightdeck.local/api/matters' }},
+    respondWith() {{ apiResponded = true; }}
+  }});
+
+  // Trigger fetch for static .woff2 font -> must serve from cache
+  let fontResP = null;
+  listeners.fetch({{
+    request: {{ method: 'GET', url: 'https://flightdeck.local/assets/fonts/font_27e1b5c320.woff2' }},
+    respondWith(p) {{ fontResP = p; }}
+  }});
+  const fontRes = await fontResP;
+
+  const activeCaches = Array.from(cacheBuckets.keys());
+  const precached = Array.from(cacheBuckets.get(activeCaches[0]).keys());
+
+  process.stdout.write(JSON.stringify({{
+    skipWaitingCalled,
+    claimCalled,
+    activeCaches,
+    apiResponded,
+    fontFromCache: Boolean(fontRes && fontRes.cached),
+    hasCoreJs: precached.includes('/assets/flightdeck-core.js'),
+    hasFontsCss: precached.includes('/assets/fonts/fonts.css'),
+    woff2Count: precached.filter(u => u.endsWith('.woff2')).length
+  }}) + '\\n');
+}})();
+"""
+    out = _run_node(script)
+    assert out["skipWaitingCalled"] is True
+    assert out["claimCalled"] is True
+    assert out["activeCaches"] == ["flightdeck-static-v1"]
+    assert out["apiResponded"] is False
+    assert out["fontFromCache"] is True
+    assert out["hasCoreJs"] is True
+    assert out["hasFontsCss"] is True
+    assert out["woff2Count"] == 17
+
+
+def test_index_html_uses_tenant_scoped_storage_and_offline_queue_badge() -> None:
+    index_html = (REPO_ROOT / "stitch_spatialops_flightdeck_dashboard" / "index.html").read_text(encoding="utf-8")
+    core_js = (
+        REPO_ROOT / "stitch_spatialops_flightdeck_dashboard" / "assets" / "flightdeck-core.js"
+    ).read_text(encoding="utf-8")
+    assert "spatialops_flightdeck_state_v1" not in index_html
+    assert '/assets/flightdeck-core.js?v=2' in index_html
+    assert "readRawState()" in index_html
+    assert "saveLocalOnly(" in index_html
+    assert "flightdeck_state_v2:" in core_js
+    assert "getTenantStorageKey" in core_js
+    assert "getPendingMutationCount" in index_html
+    assert "OFFLINE · " in index_html
+    assert "QUEUED" in index_html
+
