@@ -987,7 +987,7 @@ function wireMatterSwitcher() {
                 '<option value="SpatialOps">SpatialOps, LLC</option>' +
                 '<option value="SLCreations">SLCreations</option>' +
                 '<option value="Defiant Fungi">Defiant Fungi (DBA)</option>' +
-                '<option value="FieldIT">FieldIT (SpatialOps, LLC)</option>' +
+                '<option value="FieldIT">FieldIT</option>' +
                 '<option value="FieldIT-WhiteLabel">FieldIT (White-Label · No Marks)</option>' +
               '</select>' +
             '</label>' +

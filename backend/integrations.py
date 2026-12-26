@@ -480,10 +480,8 @@ def push_two_tier(manifest: Dict[str, Any], docs: list, state: Dict[str, Any]) -
         }
 
     slug = re.sub(r"[^a-z0-9]+", "_", str(manifest.get("matter_slug") or manifest.get("slug") or "matter").lower()).strip("_") or "matter"
-    raw_entity = str(manifest.get("entity") or state.get("entity") or "spatialops").strip()
+    raw_entity = str(manifest.get("entity") or state.get("entity") or "").strip()
     entity = branding.resolve_entity_key(raw_entity)
-    if entity not in {"spatialops", "slcreations", "defiant_fungi", "it_whitelabel"}:
-        entity = "spatialops"
     allow_shared_mirror = manifest.get("qdrant_firewall") == "ALLOWED" and entity != "it_whitelabel"
 
     client_terms = [

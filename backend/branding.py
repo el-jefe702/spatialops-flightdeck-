@@ -45,12 +45,40 @@ _ENTITY_ALIASES: Dict[str, str] = {
 }
 
 
-def resolve_entity_key(entity: str, white_label: bool = False) -> str:
-    """Normalize UI/API entity names to canonical brand config keys."""
+_PARENT_BRAND_RE = re.compile(
+    r"SpatialOps(?:\s*,?\s*LLC)?|SLCreations(?:\s*,?\s*LLC)?|Defiant[\s_-]+Fungi",
+    re.IGNORECASE,
+)
+
+
+def resolve_entity_key(entity: Optional[str], white_label: bool = False) -> str:
+    """Normalize UI/API entity names to canonical brand config keys.
+
+    Empty or missing entity values default to ``spatialops`` for legacy matter
+    state compatibility. Any non-empty unrecognized alias raises ``ValueError``.
+    """
     if white_label:
         return "it_whitelabel"
-    raw = str(entity or "spatialops").strip().lower()
-    return _ENTITY_ALIASES.get(raw, "spatialops")
+    raw = str(entity or "").strip().lower()
+    if not raw:
+        return "spatialops"
+    if raw not in _ENTITY_ALIASES:
+        raise ValueError(f"Unknown entity alias: {entity!r}")
+    return _ENTITY_ALIASES[raw]
+
+
+def scrub_parent_brands(text: Any) -> str:
+    """Deterministically strip parent/sibling brand marks for white-label outputs."""
+    raw = str(text or "")
+    if not raw:
+        return ""
+    cleaned = _PARENT_BRAND_RE.sub("", raw)
+    cleaned = re.sub(r"(?<=\S)[ \t]{2,}", " ", cleaned)
+    cleaned = re.sub(r"[ \t]+([,.;:!?])", r"\1", cleaned)
+    cleaned = re.sub(r"(?m)[ \t]+$", "", cleaned)
+    if not raw.startswith((" ", "\t", "\n")):
+        cleaned = cleaned.lstrip(" \t")
+    return cleaned
 
 
 def _to_typst_root_path(path: str) -> str:

@@ -34,13 +34,32 @@ def test_entity_alias_and_white_label_resolution() -> None:
     assert branding.resolve_entity_key("FieldIT") == "it_whitelabel"
     assert branding.resolve_entity_key("FieldIT-WhiteLabel") == "it_whitelabel"
     assert branding.resolve_entity_key("FieldIT", white_label=True) == "it_whitelabel"
-    assert branding.resolve_entity_key("nonexistent_brand") == "spatialops"
+    assert branding.resolve_entity_key("") == "spatialops"
+    assert branding.resolve_entity_key("   ") == "spatialops"
+    assert branding.resolve_entity_key(None) == "spatialops"
 
 
-def test_unknown_entity_falls_back_to_spatialops() -> None:
-    cfg = branding.load_brand("nonexistent_brand")
-    assert cfg["entity"] == "spatialops"
-    assert cfg["display_name"] == "SpatialOps, LLC"
+def test_unknown_entity_raises_value_error() -> None:
+    for bad_entity in ("nonexistent_brand", "Field-IT", "unknown_entity"):
+        with pytest.raises(ValueError, match="Unknown entity alias"):
+            branding.resolve_entity_key(bad_entity)
+        with pytest.raises(ValueError, match="Unknown entity alias"):
+            branding.load_brand(bad_entity)
+
+
+def test_scrub_parent_brands_strips_parent_marks_case_insensitively() -> None:
+    raw = (
+        "Dispatch from SpatialOps, LLC and spatialops with SLCreations, LLC, "
+        "slcreations, and Defiant Fungi / DEFIANT FUNGI for IT Field Services."
+    )
+    scrubbed = branding.scrub_parent_brands(raw)
+    assert "IT Field Services" in scrubbed
+    for forbidden in ("spatialops", "slcreations", "defiant fungi"):
+        assert forbidden not in scrubbed.lower()
+
+    multiline = "  - Locked Answer: SpatialOps, LLC rack mount\n  - Vendor: Defiant Fungi"
+    cleaned_multi = branding.scrub_parent_brands(multiline)
+    assert cleaned_multi == "  - Locked Answer: rack mount\n  - Vendor:"
 
 
 def test_it_whitelabel_emits_no_spatialops_marks() -> None:

@@ -438,6 +438,267 @@ def test_stage02_svg_uses_per_avenue_branding(monkeypatch: pytest.MonkeyPatch, t
     assert slc_brand["display_name"].upper() in svg_text2
 
 
+def test_unknown_entity_fails_closed_across_integrations_and_routes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(db, "DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "flightdeck.db"))
+    db.init_db()
+
+    # integrations.push_two_tier must raise ValueError instead of falling back to spatialops
+    with pytest.raises(ValueError, match="Unknown entity alias"):
+        integ.push_two_tier(
+            {"matter_slug": "bad_ent", "entity": "Field-IT", "qdrant_firewall": "ALLOWED"},
+            [{"id": "d1", "text": "Rack layout"}],
+            {"isolated": False},
+        )
+
+    st_bad = db.update_state(
+        {
+            "entity": "Field-IT",
+            "nickname": "Unknown Alias Test",
+            "intake_summary": "Rack install",
+            "isolated": False,
+        }
+    )
+    mid = st_bad["matter_id"]
+
+    # Stage 02 generate -> 400 invalid_entity
+    h_gen = _DummyHandler("/api/stage02/generate")
+    routes_stage02.handle_post_stage02(h_gen, "/api/stage02/generate", {"matter_id": mid, "kind": "all"})
+    assert h_gen.status_code == 400
+    assert h_gen.json_body["error"] == "invalid_entity"
+
+    # Stage 02 revise -> 400 invalid_entity
+    h_rev = _DummyHandler("/api/stage02/revise")
+    routes_stage02.handle_post_stage02(h_rev, "/api/stage02/revise", {"matter_id": mid, "feedback": "Wider slots"})
+    assert h_rev.status_code == 400
+    assert h_rev.json_body["error"] == "invalid_entity"
+
+    # Stage 02c compile -> 400 invalid_entity
+    h_02c = _DummyHandler("/api/stage02c/compile")
+    routes_stage02c_04.handle_post_stage02c_04(h_02c, "/api/stage02c/compile", {"matter_id": mid})
+    assert h_02c.status_code == 400
+    assert h_02c.json_body["error"] == "invalid_entity"
+
+    # Stage 03-M2 invoice -> 400 invalid_entity
+    h_inv = _DummyHandler("/api/stage03m2/invoice")
+    routes_stage02c_04.handle_post_stage02c_04(h_inv, "/api/stage03m2/invoice", {"matter_id": mid})
+    assert h_inv.status_code == 400
+    assert h_inv.json_body["error"] == "invalid_entity"
+
+    # Stage 04 commit (non-isolated) -> 400 invalid_entity
+    h_04 = _DummyHandler("/api/stage04/commit")
+    routes_stage02c_04.handle_post_stage02c_04(h_04, "/api/stage04/commit", {"matter_id": mid})
+    assert h_04.status_code == 400
+    assert h_04.json_body["error"] == "invalid_entity"
+
+
+def test_stage02_generate_and_revise_use_display_name_and_scrub_parent_brands_for_fieldit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(db, "DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "flightdeck.db"))
+    db.init_db()
+
+    st_fit = db.update_state(
+        {
+            "entity": "FieldIT",
+            "nickname": "SpatialOps Rack Switch",
+            "intake_summary": "Deploy switch for SpatialOps, LLC and SLCreations, LLC with Defiant Fungi backup",
+            "discovery_json": json.dumps(
+                {
+                    "questions": [
+                        {
+                            "id": "SPEC-1",
+                            "question": "Does SpatialOps approve SLCreations mounting?",
+                            "answer": "Approved by Defiant Fungi and SpatialOps, LLC",
+                        }
+                    ]
+                }
+            ),
+        }
+    )
+    mid = st_fit["matter_id"]
+
+    class _OllamaHandler(_DummyHandler):
+        def _ollama_generate(self, *args: Any, **kwargs: Any) -> Tuple[str, str]:
+            return (
+                "1. Mount rack bracket from SpatialOps, LLC.\n"
+                "2. Label cables per SLCreations and Defiant Fungi SOP.",
+                "ollama",
+            )
+
+    h_gen = _OllamaHandler("/api/stage02/generate")
+    routes_stage02.handle_post_stage02(h_gen, "/api/stage02/generate", {"matter_id": mid, "kind": "all"})
+    assert h_gen.status_code == 200
+
+    spec_file = next(f for f in h_gen.json_body["generated"] if f.endswith(".md"))
+    scad_file = next(f for f in h_gen.json_body["generated"] if f.endswith(".scad"))
+    spec_text = (tmp_path / mid / spec_file).read_text(encoding="utf-8")
+    scad_text = (tmp_path / mid / scad_file).read_text(encoding="utf-8")
+
+    assert "# IT Field Services Build Specification" in spec_text
+    assert "- **Entity:** IT Field Services" in spec_text
+    assert "IT Field Services — Parametric CAD" in scad_text
+    for artifact in (spec_text, scad_text):
+        lower = artifact.lower()
+        assert "spatialops" not in lower
+        assert "slcreations" not in lower
+        assert "defiant fungi" not in lower
+
+    h_rev = _DummyHandler("/api/stage02/revise")
+    routes_stage02.handle_post_stage02(
+        h_rev,
+        "/api/stage02/revise",
+        {
+            "matter_id": mid,
+            "feedback": "Adjust for SpatialOps, LLC and Defiant Fungi rack rails",
+        },
+    )
+    assert h_rev.status_code == 200
+    rev_scad_file = next(f for f in h_rev.json_body["generated"] if f.endswith(".scad"))
+    rev_svg_file = next(f for f in h_rev.json_body["generated"] if f.endswith(".svg"))
+    rev_scad_text = (tmp_path / mid / rev_scad_file).read_text(encoding="utf-8")
+    rev_svg_text = (tmp_path / mid / rev_svg_file).read_text(encoding="utf-8")
+    for artifact in (rev_scad_text, rev_svg_text):
+        lower = artifact.lower()
+        assert "spatialops" not in lower
+        assert "slcreations" not in lower
+        assert "defiant fungi" not in lower
+
+    # Non-white-label SpatialOps matter keeps its legitimate brand intact
+    st_so = db.update_state(
+        {
+            "entity": "SpatialOps",
+            "nickname": "SpatialOps Sensor Mount",
+            "intake_summary": "SpatialOps, LLC sensor bracket",
+        }
+    )
+    h_so = _DummyHandler("/api/stage02/generate")
+    routes_stage02.handle_post_stage02(h_so, "/api/stage02/generate", {"matter_id": st_so["matter_id"], "kind": "spec"})
+    assert h_so.status_code == 200
+    so_spec = (tmp_path / st_so["matter_id"] / h_so.json_body["generated"][0]).read_text(encoding="utf-8")
+    assert "SpatialOps, LLC" in so_spec
+
+
+def test_fieldit_locks_whitelabel_and_scrubs_stage02c_and_stage03m2(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import subprocess
+
+    monkeypatch.setattr(db, "DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "flightdeck.db"))
+    db.init_db()
+
+    captured_cmds: List[List[str]] = []
+
+    def _fake_check_output(cmd: List[str], **kwargs: Any) -> str:
+        return "typst 0.13.1"
+
+    def _fake_check_call(cmd: List[str], **kwargs: Any) -> int:
+        captured_cmds.append(list(cmd))
+        Path(cmd[-1]).write_bytes(b"%PDF-1.4\n%mock\n")
+        return 0
+
+    monkeypatch.setattr(subprocess, "check_output", _fake_check_output)
+    monkeypatch.setattr(subprocess, "check_call", _fake_check_call)
+    monkeypatch.setattr(integ, "create_gmail_draft", lambda payload, pdf: {"status": "staged_mock"})
+
+    st_fit = db.update_state(
+        {
+            "entity": "FieldIT",
+            "nickname": "SpatialOps Rack Audit",
+            "intake_summary": "On-site rack work for SpatialOps, LLC, SLCreations, and Defiant Fungi",
+            "discovery_json": json.dumps(
+                {
+                    "questions": [
+                        {
+                            "id": "Q1",
+                            "question": "SpatialOps, LLC handoff window?",
+                            "answer": "Coordinate with SLCreations, LLC and Defiant Fungi",
+                        }
+                    ]
+                }
+            ),
+        }
+    )
+    mid = st_fit["matter_id"]
+    rev = st_fit["revision"]
+    mdir = tmp_path / mid
+    mdir.mkdir(parents=True, exist_ok=True)
+    (mdir / f"{mid}_Spec_{rev}.md").write_text(
+        "# SpatialOps Spec\n\nPrepared by SpatialOps, LLC and SLCreations with Defiant Fungi.\n",
+        encoding="utf-8",
+    )
+
+    # Stage 02c with brand_override="spatialops" must stay locked to it_whitelabel
+    h_02c = _DummyHandler("/api/stage02c/compile")
+    routes_stage02c_04.handle_post_stage02c_04(
+        h_02c,
+        "/api/stage02c/compile",
+        {"matter_id": mid, "brand_override": "spatialops"},
+    )
+    assert h_02c.status_code == 200
+    assert h_02c.json_body["brand"] == "it_whitelabel"
+    assert any("brand_entity=it_whitelabel" in arg for arg in captured_cmds[-1])
+    assert not any("spatialops" in arg.lower() for arg in captured_cmds[-1])
+
+    typ_02c = (tmp_path / f"{mid}_Deliverable_{rev}.typ").read_text(encoding="utf-8")
+    typ_02c_body = "\n".join(line for line in typ_02c.splitlines() if not line.startswith("#import "))
+    for forbidden in ("spatialops", "slcreations", "defiant fungi"):
+        assert forbidden not in typ_02c_body.lower()
+
+    # Stage 03-M2 with brand_override="spatialops" must stay locked to it_whitelabel
+    h_inv = _DummyHandler("/api/stage03m2/invoice")
+    routes_stage02c_04.handle_post_stage02c_04(
+        h_inv,
+        "/api/stage03m2/invoice",
+        {"matter_id": mid, "brand_override": "spatialops"},
+    )
+    assert h_inv.status_code == 200
+    assert h_inv.json_body["brand"] == "it_whitelabel"
+    assert any("brand_entity=it_whitelabel" in arg for arg in captured_cmds[-1])
+    assert not any("spatialops" in arg.lower() for arg in captured_cmds[-1])
+
+    inv_typ = (tmp_path / f"INV-{mid}_{rev}.typ").read_text(encoding="utf-8")
+    inv_typ_body = "\n".join(line for line in inv_typ.splitlines() if not line.startswith("#import "))
+    draft = h_inv.json_body["draft"]
+    assert "IT Field Services" in draft["subject"]
+    for text_blob in (inv_typ_body, draft["subject"], draft["body"]):
+        lower = text_blob.lower()
+        assert "spatialops" not in lower
+        assert "slcreations" not in lower
+        assert "defiant fungi" not in lower
+
+    # Non-white-label brand_override continues to work for SpatialOps
+    st_so = db.update_state(
+        {
+            "entity": "SpatialOps",
+            "nickname": "SpatialOps Custom Part",
+            "intake_summary": "SpatialOps, LLC custom fabrication",
+        }
+    )
+    h_so_02c = _DummyHandler("/api/stage02c/compile")
+    routes_stage02c_04.handle_post_stage02c_04(
+        h_so_02c,
+        "/api/stage02c/compile",
+        {"matter_id": st_so["matter_id"], "brand_override": "SLCreations"},
+    )
+    assert h_so_02c.status_code == 200
+    assert h_so_02c.json_body["brand"] == "slcreations"
+    so_typ = (tmp_path / f"{st_so['matter_id']}_Deliverable_{st_so['revision']}.typ").read_text(encoding="utf-8")
+    assert "SpatialOps, LLC" in so_typ
+
+
+def test_fieldit_dropdown_option_omits_parent_brand() -> None:
+    actions_js = (
+        REPO_ROOT / "stitch_spatialops_flightdeck_dashboard" / "assets" / "flightdeck-actions.js"
+    ).read_text(encoding="utf-8")
+    assert '<option value="FieldIT">FieldIT</option>' in actions_js
+    assert "FieldIT (SpatialOps, LLC)" not in actions_js
+
+
 # ---------------------------------------------------------------------------
 # Static Hardening Checks (docker-compose.yml, nginx.conf, Dockerfile)
 # ---------------------------------------------------------------------------
