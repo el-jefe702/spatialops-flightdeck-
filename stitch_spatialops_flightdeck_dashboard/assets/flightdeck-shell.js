@@ -16,7 +16,7 @@ function mountPipelineStepper() {
   // Launchpad (/) link
   const homeLink = document.createElement('a');
   homeLink.href = STAGE_ROUTES.landing;
-  homeLink.className = 'inline-flex items-center gap-1 px-sm py-0.5 rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface-variant hover:border-primary hover:text-primary transition-colors shrink-0';
+  homeLink.className = 'inline-flex items-center gap-1 px-sm py-1 rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface-variant hover:border-primary hover:text-primary transition-colors shrink-0';
   homeLink.title = 'Return to Animated Flightdeck Launchpad (Alt+H)';
   homeLink.innerHTML = '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">home</span><span>Launchpad</span>';
   left.appendChild(homeLink);
@@ -27,7 +27,7 @@ function mountPipelineStepper() {
   railLink.href = STAGE_ROUTES.rail;
   railLink.dataset.stepKey = 'rail';
   railLink.title = '6-Stage Pipeline Command Rail (Alt+R)';
-  railLink.className = 'inline-flex items-center gap-1 px-sm py-0.5 rounded border font-mono text-mono-sm transition-colors shrink-0 ' +
+  railLink.className = 'inline-flex items-center gap-1 px-sm py-1 rounded border font-mono text-mono-sm transition-colors shrink-0 ' +
     (currentView === 'rail'
       ? 'bg-primary-container border-primary text-on-primary-container font-semibold'
       : 'bg-surface border-outline-variant text-on-surface-variant hover:border-primary hover:text-primary');
@@ -49,7 +49,7 @@ function mountPipelineStepper() {
     const a = document.createElement('a');
     a.href = STAGE_ROUTES[step.key];
     a.dataset.stepKey = step.key;
-    a.className = 'fd-step-pill inline-flex items-center gap-1.5 px-sm py-0.5 rounded border font-mono text-mono-sm transition-colors shrink-0';
+    a.className = 'fd-step-pill inline-flex items-center gap-1.5 px-sm py-1 rounded border font-mono text-mono-sm transition-colors shrink-0';
     const dot = document.createElement('span');
     dot.className = 'fd-step-dot w-1.5 h-1.5 rounded-full bg-outline-variant';
     const labelSpan = document.createElement('span');
@@ -62,7 +62,7 @@ function mountPipelineStepper() {
   const right = document.createElement('div');
   right.className = 'hidden xl:flex items-center gap-sm font-mono text-mono-sm text-on-surface-variant';
   right.innerHTML =
-    '<a href="/api/esp32/hud" target="_blank" rel="noopener" class="inline-flex items-center gap-1 px-sm py-0.5 rounded bg-surface border border-outline-variant text-tertiary hover:border-primary transition-colors" title="Compact JSON telemetry endpoint for ESP32-P4 MIPI-DSI HUD">' +
+    '<a href="/api/esp32/hud" target="_blank" rel="noopener" class="inline-flex items-center gap-1 px-sm py-1 rounded bg-surface border border-outline-variant text-tertiary hover:border-primary transition-colors" title="Compact JSON telemetry endpoint for ESP32-P4 MIPI-DSI HUD">' +
       '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">developer_board</span>' +
       '<span>ESP32-P4 HUD</span>' +
     '</a>';
@@ -101,7 +101,7 @@ function refreshStepperVisuals(state) {
       dot.className = 'fd-step-dot w-1.5 h-1.5 rounded-full ' + (isCurrent ? 'bg-primary fd-live-dot' : dotColor);
     }
 
-    pill.className = 'fd-step-pill inline-flex items-center gap-1.5 px-sm py-0.5 rounded border font-mono text-mono-sm transition-colors shrink-0 ' +
+    pill.className = 'fd-step-pill inline-flex items-center gap-1.5 px-sm py-1 rounded border font-mono text-mono-sm transition-colors shrink-0 ' +
       (isCurrent
         ? 'bg-primary-container border-primary text-on-primary-container font-semibold'
         : 'bg-surface border-outline-variant text-on-surface-variant hover:border-primary hover:text-on-surface');
