@@ -102,6 +102,8 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         return
 
     if path == "/api/esp32/hud":
+        if not db.require_admin(self, send_body=send_body):
+            return
         with STATE_LOCK:
             state = db.get_state(matter_id)
         status = rsi.get_rsi_summary()
@@ -130,8 +132,24 @@ def handle_get(self: Any, send_body: bool = True) -> None:
     if path == "/api/events":
         lim = int(qs.get("limit", ["200"])[0] or "200")
         fmt = (qs.get("format", ["json"])[0] or "json").lower()
-        with STATE_LOCK:
-            events = db.list_events(matter_id=matter_id, limit=lim)
+        principal = db.get_handler_principal(self)
+        if matter_id is not None:
+            ok_access, scoped_mid = db.check_matter_access(self, matter_id, send_body=send_body)
+            if not ok_access:
+                return
+            with STATE_LOCK:
+                events = db.list_events(matter_id=scoped_mid, limit=lim)
+        elif not principal.is_admin():
+            with STATE_LOCK:
+                events = db.list_events(
+                    matter_id=None,
+                    limit=lim,
+                    tenant_id=principal.tenant_id,
+                    allowed_avenues=principal.allowed_avenues,
+                )
+        else:
+            with STATE_LOCK:
+                events = db.list_events(matter_id=None, limit=lim)
         if fmt == "jsonl":
             raw = "\n".join(json.dumps(e) for e in events).encode("utf-8") + (b"\n" if events else b"")
             self.send_response(200)
@@ -152,17 +170,25 @@ def handle_get(self: Any, send_body: bool = True) -> None:
             vals = qs.get(name)
             return vals[0] if vals else None
 
+        principal = db.get_handler_principal(self)
+        req_entity = _qs_first("entity")
+        if not principal.is_admin() and req_entity and req_entity.strip().lower() != "all":
+            if not db.require_avenue_access(self, req_entity, send_body=send_body):
+                return
+
         try:
             with STATE_LOCK:
                 result = db.query_matters(
                     q=_qs_first("q"),
-                    entity=_qs_first("entity"),
+                    entity=req_entity,
                     stage=_qs_first("stage"),
                     isolated=_qs_first("isolated"),
                     archived=_qs_first("archived"),
                     sort=_qs_first("sort"),
                     limit=_qs_first("limit"),
                     offset=_qs_first("offset"),
+                    tenant_id=None if principal.is_admin() else principal.tenant_id,
+                    allowed_avenues=None if principal.is_admin() else principal.allowed_avenues,
                 )
         except ValueError as exc:
             self._send_json(
@@ -186,12 +212,17 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         return
 
     if path == "/api/state":
+        ok_access, scoped_mid = db.check_matter_access(self, matter_id, send_body=send_body)
+        if not ok_access:
+            return
         with STATE_LOCK:
-            state = db.get_state(matter_id)
+            state = db.get_state(scoped_mid)
         self._send_json(200, state, send_body=send_body)
         return
 
     if path == "/api/rsi/status":
+        if not db.require_admin(self, send_body=send_body):
+            return
         with STATE_LOCK:
             status = rsi.get_rsi_status()
         self._send_json(200, status, send_body=send_body)
@@ -234,8 +265,11 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         return
 
     if path == "/api/stage02/files":
+        ok_access, scoped_mid = db.check_matter_access(self, matter_id, send_body=send_body)
+        if not ok_access:
+            return
         with STATE_LOCK:
-            state = db.get_state(matter_id)
+            state = db.get_state(scoped_mid)
         try:
             mid = validate_matter_id(state["matter_id"])
         except ValueError:
@@ -253,8 +287,11 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         return
 
     if path == "/api/stage02/file":
+        ok_access, scoped_mid = db.check_matter_access(self, matter_id, send_body=send_body)
+        if not ok_access:
+            return
         with STATE_LOCK:
-            state = db.get_state(matter_id)
+            state = db.get_state(scoped_mid)
         try:
             mid = validate_matter_id(state["matter_id"])
         except ValueError:
@@ -332,8 +369,11 @@ def handle_get(self: Any, send_body: bool = True) -> None:
 
     if path == "/api/stage05/bundle":
         import zipfile
+        ok_access, scoped_mid = db.check_matter_access(self, matter_id, send_body=send_body)
+        if not ok_access:
+            return
         with STATE_LOCK:
-            state = db.get_state(matter_id)
+            state = db.get_state(scoped_mid)
         try:
             mid = validate_matter_id(state["matter_id"])
         except ValueError:

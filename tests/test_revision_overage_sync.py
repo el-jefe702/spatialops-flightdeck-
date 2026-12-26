@@ -57,6 +57,13 @@ def _read_csv(path: Path) -> List[List[str]]:
 
 
 def _mock_typst(monkeypatch: pytest.MonkeyPatch) -> None:
+    def _fake_run(cmd: list[str], *a: Any, **kw: Any) -> subprocess.CompletedProcess[str]:
+        if len(cmd) >= 2 and cmd[1] == "--version":
+            return subprocess.CompletedProcess(cmd, 0, stdout="typst 0.15.1\n", stderr="")
+        Path(cmd[-1]).write_bytes(b"%PDF-1.4\n%mock\n")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", _fake_run)
     monkeypatch.setattr(subprocess, "check_output", lambda *a, **kw: "typst 0.15.1\n")
 
     def fake_check_call(cmd: list[str], *a: Any, **kw: Any) -> int:
@@ -66,7 +73,9 @@ def _mock_typst(monkeypatch: pytest.MonkeyPatch) -> None:
     def fake_run(cmd: list[str], *a: Any, **kw: Any) -> subprocess.CompletedProcess[str]:
         if "--version" in cmd:
             return subprocess.CompletedProcess(cmd, 0, stdout="typst 0.15.1\n", stderr="")
-        Path(cmd[-1]).write_bytes(b"%PDF-1.4\n%mock\n")
+        if "compile" in cmd:
+            Path(cmd[-1]).write_bytes(b"%PDF-1.4\n%mock\n")
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
         return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
     monkeypatch.setattr(subprocess, "check_call", fake_check_call)
