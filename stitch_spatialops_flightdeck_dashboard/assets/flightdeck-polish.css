@@ -767,3 +767,106 @@ pre {
     text-align: left;
   }
 }
+
+/* Stage 03 Single-Focus Segmented Mode Switcher & Mode 2 Gate Lock */
+.fd-s03-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 6px;
+  background: #0F172A;
+  border: 1px solid #334155;
+  flex-wrap: wrap;
+}
+
+.fd-s03-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 4px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #94A3B8;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 120ms ease-out, background-color 120ms ease-out, color 120ms ease-out, box-shadow 120ms ease-out;
+}
+
+.fd-s03-tab:hover {
+  color: #F8FAFC;
+  border-color: #334155;
+  background: rgba(17, 28, 51, 0.7);
+}
+
+.fd-s03-tab.fd-s03-tab-active {
+  background: linear-gradient(90deg, rgba(208, 48, 240, 0.22), rgba(0, 242, 255, 0.18));
+  border-color: rgba(208, 48, 240, 0.72);
+  color: #C4FAFF;
+  font-weight: 600;
+  box-shadow: 0 0 14px -4px rgba(208, 48, 240, 0.45);
+}
+
+.fd-s03-tab.fd-s03-tab-locked:not(.fd-s03-tab-active) {
+  color: #64748B;
+}
+
+.fd-s03-tab-lock-hint {
+  padding-left: 8px;
+  border-left: 1px solid #334155;
+  font-size: 10px;
+  color: #94A3B8;
+  white-space: nowrap;
+}
+
+@media (max-width: 639px) {
+  .fd-s03-tab-lock-hint {
+    display: none;
+  }
+}
+
+.fd-s03-prereq-glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 9999px;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 11px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.fd-s03-prereq-glyph.is-pending {
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(245, 158, 11, 0.55);
+  color: #F59E0B;
+}
+
+.fd-s03-prereq-glyph.is-passed {
+  background: rgba(34, 197, 94, 0.16);
+  border: 1px solid rgba(34, 197, 94, 0.65);
+  color: #22C55E;
+}
+
+.fd-s03-focus-wrap {
+  width: 100%;
+  max-width: 720px;
+  margin-left: auto;
+  margin-right: auto;
+}
+
+.fd-s03-quote-panel {
+  box-shadow: 0 0 28px -10px rgba(208, 48, 240, 0.32), 0 1px 0 0 rgba(255, 255, 255, 0.05) inset;
+}
+
+.fd-s03-primary-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+  filter: saturate(0.4);
+}
+

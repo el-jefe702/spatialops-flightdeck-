@@ -243,6 +243,12 @@ function wireStageFooters() {
 
   if (path.includes('stage_03_rev_invoicer_mode_1_mode_2')) {
     mountStage03QuoteCalculator();
+    if (typeof mountStage03ModeSwitcher === 'function') {
+      mountStage03ModeSwitcher();
+    }
+    if (typeof refreshStage03Mode2GateUI === 'function') {
+      refreshStage03Mode2GateUI(loadState());
+    }
 
     bindButtonByText('Hold / Flag Risk', function () {
       saveState({ gates: { '03-m1': 'HELD' } }, '03-M1 Commercial Gate held');
@@ -262,8 +268,24 @@ function wireStageFooters() {
     });
     bindButtonByText('Stage Draft & Advance to 04', function (e) {
       const triggerBtn = e && e.currentTarget ? e.currentTarget : null;
+      const currentState = loadState();
+      const prereq = typeof evaluateStage03Mode2Prerequisites === 'function'
+        ? evaluateStage03Mode2Prerequisites(currentState)
+        : { allPassed: true, items: [] };
+      if (!prereq.allPassed) {
+        if (triggerBtn) {
+          triggerBtn.disabled = true;
+          triggerBtn.setAttribute('aria-disabled', 'true');
+        }
+        const pendingLabels = prereq.items
+          .filter(function (item) { return !item.passed; })
+          .map(function (item) { return item.key.toUpperCase(); })
+          .join(', ');
+        showToast('Mode 2 locked: complete ' + pendingLabels + ' before staging invoice', 'error');
+        return;
+      }
       if (triggerBtn) triggerBtn.disabled = true;
-      const p = resolveMatterPricing(loadState());
+      const p = resolveMatterPricing(currentState);
       apiFetch('/api/stage03m2/invoice', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },

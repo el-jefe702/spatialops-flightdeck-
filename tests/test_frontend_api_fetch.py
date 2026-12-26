@@ -308,7 +308,10 @@ def test_stage03m2_and_stage04_abort_on_backend_and_network_failure() -> None:
     btn.textContent = btnLabel;
     main.appendChild(btn);
     loadScript(sandbox, 'flightdeck-core.js');
-    sandbox.saveLocalOnly({ selectedStage: '03-m2', gates: {} });
+    const initialGates = pathname.includes('stage_03_')
+      ? { '03-m1': 'APPROVED', '02': 'APPROVED', '02c': 'APPROVED' }
+      : {};
+    sandbox.saveLocalOnly({ selectedStage: '03-m2', gates: initialGates });
     loadScript(sandbox, 'flightdeck-actions.js');
 
     const startHref = win.location.href;
@@ -318,6 +321,7 @@ def test_stage03m2_and_stage04_abort_on_backend_and_network_failure() -> None:
     return {
       stayedOnPage: win.location.href === startHref,
       state: sandbox.loadState(),
+      expectedGates: initialGates,
       btnDisabled: btn.disabled,
       toastText: toast ? toast.textContent : '',
       toastTone: toast ? toast.dataset.tone : ''
@@ -336,7 +340,7 @@ def test_stage03m2_and_stage04_abort_on_backend_and_network_failure() -> None:
     for key in ("s03_500", "s03_net", "s04_500", "s04_net"):
         res = out[key]
         assert res["stayedOnPage"] is True, f"{key} should not navigate on failure"
-        assert res["state"]["gates"] == {}, f"{key} should not mutate gates on failure"
+        assert res["state"]["gates"] == res["expectedGates"], f"{key} should not mutate gates on failure"
         assert res["state"]["selectedStage"] == "03-m2", f"{key} should not advance selectedStage"
         assert res["btnDisabled"] is False, f"{key} must re-enable button"
         assert res["toastTone"] == "error", f"{key} must show error toast"

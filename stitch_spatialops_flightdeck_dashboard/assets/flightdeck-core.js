@@ -13,8 +13,8 @@ const STAGE_ROUTES = {
   '02': '/stage_02_build_doc_executor_02b/code.html',
   '02b': '/stage_02_build_doc_executor_02b/code.html#dossier-panel-02b',
   '02c': '/stage_02c_pre_compile_qa_colab_status/code.html',
-  '03-m1': '/stage_03_rev_invoicer_mode_1_mode_2/code.html#mode-1',
-  '03-m2': '/stage_03_rev_invoicer_mode_1_mode_2/code.html#mode-2',
+  '03-m1': '/stage_03_rev_invoicer_mode_1_mode_2/code.html?mode=1',
+  '03-m2': '/stage_03_rev_invoicer_mode_1_mode_2/code.html?mode=2',
   '04': '/stage_04_drive_catalog_architect/code.html',
   '05': '/stage_05_self_improvement_architect/code.html'
 };
@@ -134,18 +134,165 @@ function profileForEntity(ent) {
   return ENTITY_PRICING_PROFILES[ent] || ENTITY_PRICING_PROFILES['SpatialOps'];
 }
 
+function detectStage03Mode() {
+  try {
+    const search = (window.location && window.location.search) || '';
+    if (search && typeof URLSearchParams === 'function') {
+      const mode = (new URLSearchParams(search).get('mode') || '').trim().toLowerCase();
+      if (mode === '2' || mode === 'm2' || mode === 'mode-2') return '2';
+      if (mode === '1' || mode === 'm1' || mode === 'mode-1') return '1';
+    }
+  } catch (_) { /* fall back to hash */ }
+  const h = ((window.location && window.location.hash) || '').trim().toLowerCase();
+  return h === '#mode-2' ? '2' : '1';
+}
+
 function detectCurrentViewKey() {
   const p = window.location.pathname || '';
-  const h = window.location.hash || '';
   if (p.includes('spatialops_flight_deck')) return 'rail';
   if (p.includes('stage_00_')) return '00';
   if (p.includes('stage_01_')) return '01';
   if (p.includes('stage_02_build_doc')) return '02';
   if (p.includes('stage_02c_')) return '02c';
-  if (p.includes('stage_03_')) return h === '#mode-2' ? '03-m2' : '03-m1';
+  if (p.includes('stage_03_')) return detectStage03Mode() === '2' ? '03-m2' : '03-m1';
   if (p.includes('stage_04_')) return '04';
   if (p.includes('stage_05_')) return '05';
   return 'rail';
+}
+
+function evaluateStage03Mode2Prerequisites(state) {
+  const gates = (state && state.gates) || {};
+  const rawM1 = String(gates['03-m1'] || '').trim().toUpperCase();
+  const raw02 = String(gates['02'] || '').trim().toUpperCase();
+  const raw02c = String(gates['02c'] || '').trim().toUpperCase();
+
+  const m1Passed = rawM1 === 'APPROVED' || rawM1 === 'PILOT_ZERO';
+  const s02Passed = (
+    raw02 === 'APPROVED' ||
+    raw02 === 'FILES_PRODUCED' ||
+    raw02 === 'COMPLETE' ||
+    raw02 === 'COMPLETED' ||
+    raw02 === 'DONE' ||
+    raw02 === 'PASS' ||
+    raw02 === 'VERIFIED' ||
+    raw02.startsWith('REVISED_')
+  );
+  const s02cPassed = raw02c === 'APPROVED';
+
+  const items = [
+    {
+      key: '03-m1',
+      label: '03-M1 Pre-Work Quote Gate',
+      passed: m1Passed,
+      verdict: rawM1 || 'PENDING',
+      statusText: m1Passed ? rawM1 : (rawM1 && rawM1 !== 'UNAPPROVED' ? rawM1 : 'PENDING'),
+      route: STAGE_ROUTES['03-m1'],
+      ctaLabel: 'Go to 03-M1 Quote Gate'
+    },
+    {
+      key: '02',
+      label: 'Stage 02 Build & Deliverables',
+      passed: s02Passed,
+      verdict: raw02 || 'PENDING',
+      statusText: s02Passed ? raw02 : (raw02 && raw02 !== 'ACTIVE' ? raw02 : 'PENDING'),
+      route: STAGE_ROUTES['02'],
+      ctaLabel: 'Go to Stage 02 Build'
+    },
+    {
+      key: '02c',
+      label: 'Stage 02c Pre-Compile QA',
+      passed: s02cPassed,
+      verdict: raw02c || 'PENDING',
+      statusText: s02cPassed ? 'APPROVED' : 'PENDING',
+      route: STAGE_ROUTES['02c'],
+      ctaLabel: 'Go to Stage 02c QA'
+    }
+  ];
+
+  const nextIncomplete = items.find(function (item) { return !item.passed; }) || null;
+  return {
+    allPassed: !nextIncomplete,
+    mode2TabLocked: !s02cPassed,
+    items: items,
+    nextIncomplete: nextIncomplete
+  };
+}
+
+function refreshStage03Mode2GateUI(state) {
+  if (!window.location.pathname.includes('stage_03_rev_invoicer_mode_1_mode_2')) return;
+  const s = state || loadState();
+  const prereq = evaluateStage03Mode2Prerequisites(s);
+
+  const tabM2 = document.getElementById('stage03-tab-m2');
+  const lockIcon = document.getElementById('stage03-tab-m2-lock-icon');
+  const lockHint = document.getElementById('stage03-tab-m2-lock-hint');
+  if (tabM2) {
+    tabM2.dataset.locked = String(prereq.mode2TabLocked);
+    tabM2.classList.toggle('fd-s03-tab-locked', prereq.mode2TabLocked);
+    tabM2.title = prereq.mode2TabLocked
+      ? 'Locked until Stage 02c QA is APPROVED (click to inspect prerequisites)'
+      : 'Stage 02c QA approved · open Post-Completion Audit & Invoice';
+  }
+  if (lockIcon) lockIcon.hidden = !prereq.mode2TabLocked;
+  if (lockHint) lockHint.hidden = !prereq.mode2TabLocked;
+
+  prereq.items.forEach(function (item) {
+    const row = document.getElementById('stage03-prereq-' + item.key);
+    const badge = document.getElementById('stage03-prereq-status-' + item.key);
+    const icon = document.getElementById('stage03-prereq-icon-' + item.key);
+    if (row) {
+      row.dataset.passed = String(item.passed);
+      row.classList.toggle('border-success/50', item.passed);
+      row.classList.toggle('border-outline-variant', !item.passed);
+    }
+    if (icon) {
+      icon.textContent = item.passed ? '✓' : '•';
+      icon.className = 'fd-s03-prereq-glyph ' + (item.passed ? 'is-passed' : 'is-pending');
+    }
+    if (badge) {
+      badge.textContent = item.statusText;
+      badge.className = 'font-mono text-mono-sm px-xs py-0.5 rounded border shrink-0 ' + (
+        item.passed
+          ? 'bg-surface-container text-success border-success/50'
+          : 'bg-surface-container text-warning border-warning/50'
+      );
+    }
+  });
+
+  const lockBanner = document.getElementById('stage03-m2-lock-banner');
+  const lockMsg = document.getElementById('stage03-m2-lock-msg');
+  const nextLink = document.getElementById('stage03-m2-next-stage-link');
+  const auditBadge = document.getElementById('stage03-m2-audit-badge');
+  if (auditBadge) {
+    auditBadge.textContent = prereq.allPassed ? 'READY TO STAGE' : 'GATE LOCKED';
+    auditBadge.className = prereq.allPassed
+      ? 'font-mono text-mono-sm px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary'
+      : 'font-mono text-mono-sm px-sm py-xs rounded bg-secondary-container text-on-secondary-container border border-secondary';
+  }
+  if (lockBanner) {
+    lockBanner.hidden = prereq.allPassed;
+  }
+  if (!prereq.allPassed && prereq.nextIncomplete) {
+    if (lockMsg) {
+      lockMsg.textContent = 'Invoicing locked until 03-M1, Stage 02, and Stage 02c QA pass. Next incomplete: ' + prereq.nextIncomplete.label + '.';
+    }
+    if (nextLink) {
+      nextLink.href = prereq.nextIncomplete.route;
+      nextLink.dataset.targetStage = prereq.nextIncomplete.key;
+      nextLink.textContent = prereq.nextIncomplete.ctaLabel;
+    }
+  }
+
+  const stageBtn = document.getElementById('stage03-m2-stage-btn') || Array.from(document.querySelectorAll('button')).find(function (b) {
+    return (b.textContent || '').includes('Stage Draft & Advance to 04');
+  });
+  if (stageBtn) {
+    stageBtn.disabled = !prereq.allPassed;
+    stageBtn.setAttribute('aria-disabled', String(!prereq.allPassed));
+    stageBtn.title = prereq.allPassed
+      ? 'Compile Typst invoice PDF and stage PLAIN_TEXT Gmail draft (manual send only)'
+      : 'Complete 03-M1, Stage 02, and Stage 02c QA before staging invoice';
+  }
 }
 
 function defaultState() {
@@ -659,5 +806,7 @@ function refreshStage03PricingUI(state) {
       creditLine +
       'Net Amount Due: ' + fmtUsd(p.due, 2);
   }
+
+  refreshStage03Mode2GateUI(s);
 }
 
