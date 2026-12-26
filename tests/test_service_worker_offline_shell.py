@@ -1,0 +1,407 @@
+"""Regression tests for the app-shell Service Worker precache and Nginx ETag revalidation."""
+from __future__ import annotations
+
+import mimetypes
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import urllib.parse
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+DASHBOARD_DIR = REPO_ROOT / "stitch_spatialops_flightdeck_dashboard"
+SW_PATH = DASHBOARD_DIR / "sw.js"
+INDEX_PATH = DASHBOARD_DIR / "index.html"
+CORE_JS_PATH = DASHBOARD_DIR / "assets" / "flightdeck-core.js"
+NGINX_PATH = REPO_ROOT / "nginx.conf"
+
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+if str(REPO_ROOT / "backend") not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT / "backend"))
+
+ALL_8_HTML_ROUTES: tuple[str, ...] = (
+    "/",
+    "/stage_00_intake_router_canonical_json/code.html",
+    "/stage_01_build_solution_planner_01b/code.html",
+    "/stage_02_build_doc_executor_02b/code.html",
+    "/stage_02c_pre_compile_qa_colab_status/code.html",
+    "/stage_03_rev_invoicer_mode_1_mode_2/code.html",
+    "/stage_04_drive_catalog_architect/code.html",
+    "/stage_05_self_improvement_architect/code.html",
+)
+
+EXPECTED_FLIGHTDECK_JS: tuple[str, ...] = (
+    "/assets/flightdeck-core.js",
+    "/assets/flightdeck-shell.js",
+    "/assets/flightdeck-stages.js",
+    "/assets/flightdeck-stage02.js",
+    "/assets/flightdeck-actions.js",
+)
+
+EXPECTED_STYLESHEETS: tuple[str, ...] = (
+    "/assets/vendor/tailwind.min.css",
+    "/assets/fonts/fonts.css",
+    "/assets/flightdeck-polish.css",
+)
+
+EXPECTED_PWA_AND_ICONS: tuple[str, ...] = (
+    "/site.webmanifest",
+    "/favicon.ico",
+    "/favicon.svg",
+    "/apple-touch-icon.png",
+    "/icon-192.png",
+    "/icon-512.png",
+)
+
+
+def _extract_precache_urls(sw_source: str) -> list[str]:
+    match = re.search(r"const\s+PRECACHE_URLS\s*=\s*\[(.*?)\];", sw_source, re.DOTALL)
+    assert match is not None, "PRECACHE_URLS array not found in sw.js"
+    return re.findall(r"['\"]([^'\"]+)['\"]", match.group(1))
+
+
+def _extract_location_block(nginx_source: str, pattern: str) -> str:
+    match = re.search(pattern, nginx_source, re.DOTALL)
+    assert match is not None, f"Nginx location block not found for pattern: {pattern}"
+    return match.group(1)
+
+
+def test_sw_js_syntax_and_precache_coverage() -> None:
+    assert SW_PATH.is_file(), "Root-scoped Service Worker sw.js must exist"
+    sw_src = SW_PATH.read_text(encoding="utf-8")
+
+    node_bin = shutil.which("node")
+    if node_bin:
+        res = subprocess.run([node_bin, "--check", str(SW_PATH)], capture_output=True, text=True, check=False)
+        assert res.returncode == 0, f"sw.js syntax check failed: {res.stderr or res.stdout}"
+
+    assert re.search(r"const\s+CACHE_VERSION\s*=\s*['\"][^'\"]+['\"]", sw_src) is not None
+    assert "CACHE_NAME" in sw_src
+    assert "caches.delete" in sw_src
+    assert "self.addEventListener('install'" in sw_src
+    assert "self.addEventListener('activate'" in sw_src
+    assert "self.addEventListener('fetch'" in sw_src
+
+    precache_urls = _extract_precache_urls(sw_src)
+    precache_set = set(precache_urls)
+
+    # All 8 HTML routes + /index.html alias
+    for route in ALL_8_HTML_ROUTES:
+        assert route in precache_set, f"Missing HTML route in PRECACHE_URLS: {route}"
+    assert "/index.html" in precache_set
+
+    # All 5 shared JS modules
+    for script in EXPECTED_FLIGHTDECK_JS:
+        assert script in precache_set, f"Missing JS module in PRECACHE_URLS: {script}"
+
+    # All local stylesheets
+    for css in EXPECTED_STYLESHEETS:
+        assert css in precache_set, f"Missing stylesheet in PRECACHE_URLS: {css}"
+
+    # Manifest and PWA / root icons
+    for icon in EXPECTED_PWA_AND_ICONS:
+        assert icon in precache_set, f"Missing PWA/icon asset in PRECACHE_URLS: {icon}"
+
+    # All 17 local WOFF2 font files on disk
+    disk_woff2 = sorted(
+        f"/assets/fonts/{p.name}"
+        for p in (DASHBOARD_DIR / "assets" / "fonts").glob("*.woff2")
+    )
+    assert len(disk_woff2) == 17, f"Expected 17 .woff2 font files, found {len(disk_woff2)}"
+    for font_url in disk_woff2:
+        assert font_url in precache_set, f"Missing font file in PRECACHE_URLS: {font_url}"
+
+    # Every precached URL must resolve to a real file under stitch_spatialops_flightdeck_dashboard/
+    for url in precache_urls:
+        rel = "index.html" if url == "/" else url.lstrip("/")
+        target = (DASHBOARD_DIR / rel).resolve()
+        assert str(target).startswith(str(DASHBOARD_DIR.resolve()))
+        assert target.is_file(), f"Precache entry {url!r} does not exist at {target}"
+
+    # Verify /api/ and /healthz bypass
+    assert "url.pathname.startsWith('/api/')" in sw_src
+    assert "url.pathname === '/healthz'" in sw_src
+
+
+def test_sw_registered_in_index_html_and_flightdeck_core_js() -> None:
+    index_src = INDEX_PATH.read_text(encoding="utf-8")
+    core_src = CORE_JS_PATH.read_text(encoding="utf-8")
+
+    for name, src in (("index.html", index_src), ("flightdeck-core.js", core_src)):
+        assert "navigator.serviceWorker.register('/sw.js'" in src, f"{name} must register /sw.js"
+        assert "scope: '/'" in src, f"{name} must register /sw.js with root scope '/'"
+
+    node_bin = shutil.which("node")
+    if node_bin:
+        res = subprocess.run([node_bin, "--check", str(CORE_JS_PATH)], capture_output=True, text=True, check=False)
+        assert res.returncode == 0, f"flightdeck-core.js syntax check failed: {res.stderr or res.stdout}"
+
+
+def _read_expanded_nginx_conf() -> str:
+    nginx_raw = NGINX_PATH.read_text(encoding="utf-8")
+    sec_snippet = (REPO_ROOT / "nginx-security-headers.conf").read_text(encoding="utf-8")
+    html_sec_snippet = (REPO_ROOT / "nginx-security-headers-html.conf").read_text(encoding="utf-8")
+    return nginx_raw.replace(
+        "include /etc/nginx/snippets/security-headers.conf;", sec_snippet
+    ).replace(
+        "include /etc/nginx/snippets/security-headers-html.conf;", html_sec_snippet
+    )
+
+
+def test_nginx_html_etag_revalidation_sw_location_and_api_no_store() -> None:
+    nginx = _read_expanded_nginx_conf()
+    required_sec_headers = (
+        "X-Content-Type-Options",
+        "Referrer-Policy",
+        "X-Frame-Options",
+        "Content-Security-Policy",
+    )
+    required_html_sec_headers = (
+        "X-Content-Type-Options",
+        "Referrer-Policy",
+        "Content-Security-Policy",
+    )
+
+    # 1. location = / uses Cache-Control "no-cache" without no-store or expires -1 and HTML security headers
+    root_block = _extract_location_block(nginx, r"location\s+=\s+/\s*\{([^}]*)\}")
+    assert 'add_header Cache-Control "no-cache";' in root_block
+    assert "no-store" not in root_block
+    assert "expires -1" not in root_block
+    for hdr in required_html_sec_headers:
+        assert hdr in root_block
+    assert "X-Frame-Options" not in root_block
+
+    # 2. location ~* \.(?:html)$ uses Cache-Control "no-cache" without no-store or expires -1 and HTML security headers
+    html_block = _extract_location_block(nginx, r"location\s+~\*\s+\\\.\(\?:html\)\$\s*\{([^}]*)\}")
+    assert 'add_header Cache-Control "no-cache";' in html_block
+    assert "no-store" not in html_block
+    assert "expires -1" not in html_block
+    for hdr in required_html_sec_headers:
+        assert hdr in html_block
+    assert "X-Frame-Options" not in html_block
+
+    # 3. Explicit location = /sw.js with Cache-Control "no-cache" and all 4 security headers
+    sw_block = _extract_location_block(nginx, r"location\s+=\s+/sw\.js\s*\{([^}]*)\}")
+    assert 'add_header Cache-Control "no-cache";' in sw_block
+    assert "no-store" not in sw_block
+    assert "try_files /sw.js =404;" in sw_block
+    for hdr in required_sec_headers:
+        assert hdr in sw_block
+
+    # 4. location /api/ strictly preserves Cache-Control "no-store"
+    api_block = _extract_location_block(nginx, r"location\s+/api/\s*\{([^}]*)\}")
+    assert 'add_header Cache-Control "no-store";' in api_block
+
+
+def _extract_csp_for_location(nginx: str, pattern: str) -> str:
+    block = _extract_location_block(nginx, pattern)
+    match = re.search(r'add_header\s+Content-Security-Policy\s+"([^"]+)"\s+always;', block)
+    assert match is not None, f"CSP not found in block for {pattern}"
+    return match.group(1)
+
+
+def test_playwright_offline_cockpit_reload_and_all_8_stage_navigations(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """End-to-end Playwright test verifying SW registration, offline reload, and all 8 routes offline."""
+    playwright_sync = pytest.importorskip("playwright.sync_api")
+
+    import db
+    from backend import app as flightdeck_app
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(db, "DATA_DIR", str(data_dir))
+    monkeypatch.setattr(db, "DB_PATH", str(data_dir / "flightdeck.db"))
+    monkeypatch.setenv("REQUIRE_CF_ACCESS_JWT", "false")
+    monkeypatch.delenv("FLIGHTDECK_API_TOKEN", raising=False)
+    monkeypatch.delenv("CF_ACCESS_TEAM_DOMAIN", raising=False)
+    monkeypatch.delenv("CF_ACCESS_AUD", raising=False)
+    db.init_db()
+
+    nginx = _read_expanded_nginx_conf()
+    html_csp = _extract_csp_for_location(nginx, r"location\s+=\s+/\s*\{([^}]*)\}")
+    sw_csp = _extract_csp_for_location(nginx, r"location\s+=\s+/sw\.js\s*\{([^}]*)\}")
+
+    class _NginxParityHandler(flightdeck_app.FlightDeckAPIHandler):
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            return
+
+        def send_json(self, code: int, payload: Any) -> None:
+            raw = (
+                __import__("json").dumps(payload, indent=2).encode("utf-8")
+            )
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_GET(self) -> None:
+            parsed = urllib.parse.urlsplit(self.path)
+            if parsed.path.startswith("/api/"):
+                super().do_GET()
+                return
+
+            if parsed.path == "/healthz":
+                body = b'{"status":"ok","service":"spatialops-flightdeck"}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+
+            rel = parsed.path.lstrip("/")
+            if not rel:
+                rel = "index.html"
+            candidate = (DASHBOARD_DIR / rel).resolve()
+            if candidate.is_dir():
+                candidate = candidate / "code.html"
+            if not str(candidate).startswith(str(DASHBOARD_DIR.resolve())) or not candidate.is_file():
+                self.send_response(404)
+                self.end_headers()
+                return
+
+            ctype, _ = mimetypes.guess_type(str(candidate))
+            if candidate.suffix.lower() == ".woff2":
+                ctype = "font/woff2"
+            elif candidate.suffix.lower() == ".webmanifest":
+                ctype = "application/manifest+json"
+            body = candidate.read_bytes()
+
+            self.send_response(200)
+            self.send_header("Content-Type", ctype or "application/octet-stream")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
+            self.send_header("X-Frame-Options", "SAMEORIGIN")
+            if parsed.path == "/sw.js":
+                self.send_header("Content-Security-Policy", sw_csp)
+                self.send_header("Cache-Control", "no-cache")
+            elif candidate.suffix.lower() == ".html":
+                self.send_header("Content-Security-Policy", html_csp)
+                self.send_header("Cache-Control", "no-cache")
+            elif parsed.path.startswith("/assets/fonts/") and parsed.path.endswith(".woff2"):
+                self.send_header("Cache-Control", "public, max-age=31536000, immutable")
+            else:
+                self.send_header("Cache-Control", "public, max-age=86400")
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _NginxParityHandler)
+    port = server.server_address[1]
+    base_url = f"http://127.0.0.1:{port}"
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    try:
+        with playwright_sync.sync_playwright() as p:
+            launch_kwargs: dict[str, Any] = {"headless": True, "args": ["--no-sandbox"]}
+            chrome_bin = Path("/usr/bin/google-chrome")
+            if chrome_bin.exists():
+                launch_kwargs["executable_path"] = str(chrome_bin)
+            browser = p.chromium.launch(**launch_kwargs)
+            context = browser.new_context(viewport={"width": 1280, "height": 900})
+            page = context.new_page()
+
+            page_errors: list[str] = []
+            csp_violations: list[str] = []
+            page.on("pageerror", lambda err: page_errors.append(str(err)))
+            page.on(
+                "console",
+                lambda msg: csp_violations.append(msg.text)
+                if "content security policy" in msg.text.lower()
+                else None,
+            )
+
+            # 1. Load consolidated cockpit (/) online and verify headers + SW registration & activation
+            resp = page.goto(f"{base_url}/", wait_until="networkidle")
+            assert resp is not None and resp.status == 200
+            html_cc = resp.headers.get("cache-control", "")
+            assert "no-cache" in html_cc and "no-store" not in html_cc
+
+            sw_info = page.evaluate(
+                """async () => {
+                    const reg = await navigator.serviceWorker.ready;
+                    if (reg.active && reg.active.state !== 'activated') {
+                        await new Promise((resolve) => {
+                            reg.active.addEventListener('statechange', () => {
+                                if (reg.active.state === 'activated') resolve();
+                            });
+                        });
+                    }
+                    const cacheKeys = await caches.keys();
+                    const cache = await caches.open(cacheKeys[0]);
+                    const cachedReqs = await cache.keys();
+                    return {
+                        scope: reg.scope,
+                        activeState: reg.active ? reg.active.state : null,
+                        scriptURL: reg.active ? reg.active.scriptURL : null,
+                        cacheKeys,
+                        cachedCount: cachedReqs.length,
+                    };
+                }"""
+            )
+            assert sw_info["scope"] == f"{base_url}/"
+            assert sw_info["activeState"] == "activated"
+            assert sw_info["scriptURL"] == f"{base_url}/sw.js"
+            assert any(k.startswith("flightdeck-static-") for k in sw_info["cacheKeys"])
+            assert sw_info["cachedCount"] >= 35
+
+            # Verify /api/health returns Cache-Control: no-store online and is NOT in SW cache
+            api_info = page.evaluate(
+                """async () => {
+                    const r = await fetch('/api/health');
+                    const cc = r.headers.get('cache-control') || '';
+                    const cached = await caches.match('/api/health');
+                    return { status: r.status, cacheControl: cc, cached: Boolean(cached) };
+                }"""
+            )
+            assert api_info["status"] == 200
+            assert "no-store" in api_info["cacheControl"]
+            assert api_info["cached"] is False
+
+            # 2. Switch browser context to offline mode
+            context.set_offline(True)
+
+            # 3. Reload cockpit while offline -> must succeed with zero network errors
+            reload_resp = page.reload(wait_until="domcontentloaded")
+            assert reload_resp is not None and reload_resp.status == 200
+            assert "flightdeck" in page.title().lower()
+
+            # 4. Verify /api/health fails offline (not served stale from SW cache)
+            api_offline_failed = page.evaluate(
+                """async () => {
+                    try {
+                        await fetch('/api/health');
+                        return false;
+                    } catch (_e) {
+                        return true;
+                    }
+                }"""
+            )
+            assert api_offline_failed is True
+
+            # 5. Navigate offline across all 8 HTML routes
+            for route in ALL_8_HTML_ROUTES:
+                nav_resp = page.goto(f"{base_url}{route}", wait_until="domcontentloaded")
+                assert nav_resp is not None, f"Offline navigation returned None for {route}"
+                assert nav_resp.status == 200, f"Offline navigation failed for {route}: HTTP {nav_resp.status}"
+                body_len = page.evaluate("document.body ? document.body.innerText.trim().length : 0")
+                assert body_len > 50, f"Offline page {route} rendered empty body"
+
+            assert page_errors == [], f"Unexpected page errors: {page_errors}"
+            assert csp_violations == [], f"Unexpected CSP violations: {csp_violations}"
+            browser.close()
+    finally:
+        server.shutdown()
+        server.server_close()

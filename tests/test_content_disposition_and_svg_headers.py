@@ -90,6 +90,7 @@ def test_live_http_content_disposition_sanitization_and_svg_sandbox_headers(
         assert json.loads(body.decode("utf-8"))["error"] == "invalid_revision"
 
         # 3. Even if SQLite already holds the poisoned revision, GET /api/stage05/bundle sanitizes it
+        db.update_state({"matter_id": mid, "gates": {"03-m1": "APPROVED", "04": "COMMITTED_V1_1"}})
         with db.get_conn() as conn:
             conn.execute("UPDATE matters SET revision = ? WHERE matter_id = ?", (marker_rev, mid))
 
@@ -181,11 +182,6 @@ def test_nginx_api_location_preserves_security_headers() -> None:
     api_block = match.group(1).replace("include /etc/nginx/snippets/security-headers.conf;", sec_snippet)
 
     assert 'add_header Cache-Control "no-store";' in api_block
-    effective_headers = api_block
-    if "include /etc/nginx/snippets/security-headers.conf;" in api_block:
-        snippet = (REPO_ROOT / "nginx-security-headers.conf").read_text(encoding="utf-8")
-        effective_headers = api_block + "\n" + snippet
-
-    assert 'add_header X-Content-Type-Options "nosniff" always;' in effective_headers
-    assert 'add_header Referrer-Policy "strict-origin-when-cross-origin" always;' in effective_headers
-    assert 'add_header X-Frame-Options "SAMEORIGIN" always;' in effective_headers
+    assert 'add_header X-Content-Type-Options "nosniff" always;' in api_block
+    assert 'add_header Referrer-Policy "strict-origin-when-cross-origin" always;' in api_block
+    assert 'add_header X-Frame-Options "SAMEORIGIN" always;' in api_block
