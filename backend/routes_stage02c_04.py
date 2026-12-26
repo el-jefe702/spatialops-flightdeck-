@@ -803,17 +803,78 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             ctx.check_canceled()
             payload = dict(ctx.data.get("stage02c_payload") or {})
             try:
+                site_title = str(payload.get("nickname") or mid).strip()
+                site_description = str(
+                    payload.get("intake_summary")
+                    or f"Stage 02c verified deliverable package for {mid}"
+                ).strip()
+                index_sections: list[str] = []
+                if site_description:
+                    index_sections.append(site_description)
+                spec_md_text = str(ctx.data.get("spec_text") or "").strip()
+                if spec_md_text:
+                    index_sections.append(spec_md_text)
+                index_body = "\n\n".join(index_sections) or f"Deliverable package for {mid}."
+
+                extra_pages: list[dict[str, str]] = []
+                discovery_rows = payload.get("discovery_rows") or []
+                if isinstance(discovery_rows, list) and discovery_rows:
+                    disc_lines = ["## Locked Discovery", ""]
+                    for row in discovery_rows:
+                        if isinstance(row, dict):
+                            q = str(row.get("question") or "").strip()
+                            a = str(row.get("answer") or "").strip()
+                            if q or a:
+                                disc_lines.append(f"- **{q}**: {a}")
+                    if len(disc_lines) > 2:
+                        extra_pages.append(
+                            {
+                                "slug": "discovery",
+                                "title": "Discovery Record",
+                                "description": f"Locked discovery parameters for {mid}",
+                                "body": "\n".join(disc_lines),
+                            }
+                        )
+                bom_lines_raw = list(ctx.data.get("bom_lines") or [])
+                if bom_lines_raw:
+                    bom_md = "## Bill of Materials\n\n```\n" + "\n".join(str(line) for line in bom_lines_raw) + "\n```"
+                    extra_pages.append(
+                        {
+                            "slug": "bom",
+                            "title": "Bill of Materials",
+                            "description": f"Itemized BOM and pricing for {mid}",
+                            "body": bom_md,
+                        }
+                    )
+
+                def _run_cancellable_with_env(cmd: list[str], env: dict[str, str]) -> tuple[int, str, str]:
+                    return ctx.run_subprocess_cancellable(cmd, env=env)
+
                 with tempfile.TemporaryDirectory(prefix="flightdeck_zola_02c_") as tmp_dir:
                     tmp_out_dir = os.path.join(tmp_dir, "public")
                     tmp_zip_path = os.path.join(tmp_dir, site_zip_name)
                     tmp_log_path = os.path.join(tmp_dir, site_build_log_name)
-                    result = zola_runner.compile_zola_site(
-                        payload,
-                        brand,
+                    result = zola_runner.build_zola_site(
                         tmp_out_dir,
+                        brand["entity"],
                         white_label=white_label,
+                        site_title=site_title,
+                        site_description=site_description,
+                        index_body=index_body,
+                        extra_pages=extra_pages or None,
                         build_log_path=tmp_log_path,
-                        run_cmd=ctx.run_subprocess_cancellable if is_async else None,
+                        expected_version=zola_runner.REQUIRED_ZOLA_VERSION,
+                        source_date_epoch=ctx.data.get("build_ts_epoch"),
+                        tenant_id=body.get("tenant_id") if isinstance(body, dict) else tenant_id,
+                        tenant_slug=brand.get("tenant_slug"),
+                        run_cmd=_run_cancellable_with_env if is_async else None,
+                    )
+                    stored_site = doc_helpers.store_matter_site_tree(
+                        mid,
+                        rev,
+                        tmp_out_dir,
+                        tenant_id=tenant_id,
+                        isolated=bool(payload.get("isolated", True)),
                     )
                     zip_bytes, zip_sha256 = zola_runner.archive_site_dir(tmp_out_dir, tmp_zip_path)
                     with open(tmp_zip_path, "rb") as zf:
@@ -865,6 +926,8 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                     "site_file": site_zip_name,
                     "site_bytes": zip_bytes,
                     "site_sha256": zip_sha256,
+                    "manifest_sha256": result.manifest_sha256,
+                    "site_manifest": stored_site["manifest_name"],
                     "site_url": site_url,
                     "file_count": result.file_count,
                     "total_bytes": result.total_bytes,

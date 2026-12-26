@@ -47,7 +47,7 @@ def test_dockerfile_zola_builder_pins_source_and_preserves_typst() -> None:
         text,
         re.MULTILINE,
     )
-    assert "ARG INSTALL_ZOLA=false" in text
+    assert "ARG INSTALL_ZOLA=true" in text
     assert f"ARG ZOLA_VERSION={zola_runner.REQUIRED_ZOLA_VERSION}" in text
     assert re.search(r"ARG ZOLA_SOURCE_SHA256=[0-9a-f]{64}\b", text)
     assert 'echo "${ZOLA_SOURCE_SHA256}  /tmp/zola-src.tar.gz" | sha256sum -c -' in text

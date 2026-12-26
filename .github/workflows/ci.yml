@@ -82,6 +82,46 @@ jobs:
       - name: Verify n8n workflow inventory, schema, secret hygiene, and tenant guards
         run: python scripts/check_n8n_drift.py n8n
 
+  zola-site-parity:
+    name: Zola 0.23.6 Site Build & Scrub Parity Gate
+    runs-on: ubuntu-latest
+    env:
+      ZOLA_VERSION: "0.23.6"
+      ZOLA_SOURCE_SHA256: "193db594222cd9c1097387ce17272cbbe672c3a894c263f6f4c436a7fedb379f"
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Cache compiled Zola 0.23.6 binary
+        id: cache-zola
+        uses: actions/cache@v4
+        with:
+          path: /tmp/zola-bin
+          key: zola-${{ runner.os }}-${{ env.ZOLA_VERSION }}-${{ env.ZOLA_SOURCE_SHA256 }}
+
+      - name: Build pinned Zola 0.23.6 from checksum-verified source
+        if: steps.cache-zola.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p /tmp/zola-bin /tmp/zola-src
+          curl -fsSL --proto '=https' --tlsv1.2 --retry 5 --retry-delay 2 --retry-all-errors \
+            "https://github.com/getzola/zola/archive/refs/tags/v${ZOLA_VERSION}.tar.gz" -o /tmp/zola-src.tar.gz
+          echo "${ZOLA_SOURCE_SHA256}  /tmp/zola-src.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/zola-src.tar.gz -C /tmp/zola-src --strip-components=1
+          cd /tmp/zola-src
+          cargo build --release --locked
+          cp /tmp/zola-src/target/release/zola /tmp/zola-bin/zola
+          chmod +x /tmp/zola-bin/zola
+          /tmp/zola-bin/zola --version
+
+      - name: Run Zola white-label build, scrub, and manifest determinism parity gate
+        run: |
+          ZOLA_BIN=/tmp/zola-bin/zola python scripts/verify_zola_site_parity.py
+
   docker-build:
     name: Docker Build
     runs-on: ubuntu-latest

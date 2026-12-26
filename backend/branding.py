@@ -176,7 +176,16 @@ def validate_tenant_brand_config(
     candidate = {
         k: v
         for k, v in data.items()
-        if k not in ("subdomain_slug", "tenant_id", "logo_mime", "created_at", "updated_at")
+        if k not in (
+            "subdomain_slug",
+            "tenant_id",
+            "logo_mime",
+            "site_enabled",
+            "site_config",
+            "site_config_json",
+            "created_at",
+            "updated_at",
+        )
     }
     unknown = sorted(set(candidate.keys()) - schema_keys)
     if unknown:

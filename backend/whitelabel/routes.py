@@ -6,6 +6,7 @@ import urllib.parse
 from typing import Any
 
 import db
+import zola_runner
 from whitelabel import engine as tb
 from doc_helpers import sanitize_content_disposition_filename
 
@@ -126,6 +127,23 @@ def handle_get_branding(handler: Any, path: str, qs: dict[str, Any], send_body: 
         _send_binary(handler, raw, ctype, "inline", fname, send_body=send_body)
         return True
 
+    if resource == "site" and len(parts) == 4:
+        try:
+            with STATE_LOCK:
+                kit = tb.load_tenant_brand(slug)
+        except ValueError as exc:
+            handler._send_json(400, {"error": "invalid_tenant_slug", "message": str(exc)}, send_body=send_body)
+            return True
+        except LookupError as exc:
+            handler._send_json(404, {"error": "tenant_not_found", "message": str(exc)}, send_body=send_body)
+            return True
+        site_cfg = kit.get("site") or tb.default_site_config(
+            str((kit.get("identity") or {}).get("brand_name") or kit["slug"]),
+            kit["slug"],
+        )
+        handler._send_json(200, {"ok": True, "slug": kit["slug"], "site": site_cfg}, send_body=send_body)
+        return True
+
     return False
 
 
@@ -145,6 +163,45 @@ def handle_post_branding(handler: Any, path: str, body: dict[str, Any]) -> bool:
         return False
 
     parts = [urllib.parse.unquote(p) for p in path.strip("/").split("/")]
+    if len(parts) == 5 and parts[3] == "site" and parts[4] == "build":
+        if not db.require_write(handler):
+            return True
+        slug = parts[2]
+        try:
+            with STATE_LOCK:
+                result = tb.build_and_publish_tenant_site(slug, body)
+        except tb.SiteDisabledError as exc:
+            handler._send_json(409, {"error": "site_disabled", "message": str(exc)})
+            return True
+        except LookupError as exc:
+            handler._send_json(404, {"error": "tenant_not_found", "message": str(exc)})
+            return True
+        except ValueError as exc:
+            handler._send_json(422, {"error": "invalid_site_config", "message": str(exc)})
+            return True
+        except (zola_runner.ZolaUnavailableError, zola_runner.ZolaVersionError) as exc:
+            handler._send_json(
+                503,
+                {
+                    "error": exc.error_code,
+                    "message": str(exc),
+                    "zola_version": exc.zola_version,
+                },
+            )
+            return True
+        except zola_runner.ZolaCompileError as exc:
+            handler._send_json(
+                422,
+                {
+                    "error": exc.error_code,
+                    "message": str(exc),
+                    "stderr": exc.stderr,
+                },
+            )
+            return True
+        handler._send_json(200, result)
+        return True
+
     if len(parts) != 4:
         return False
 
