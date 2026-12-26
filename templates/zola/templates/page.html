@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+
+{% block title %}{{ page.title }} — {{ config.extra.brand.display_name }}{% endblock title %}
+
+{% block content %}
+<nav class="fd-breadcrumb font-mono" aria-label="Breadcrumb">
+  <a href="{{ config.base_url }}">&larr; Back to {{ config.title }}</a>
+</nav>
+
+<article class="fd-panel fd-prose">
+  <header class="fd-article-header">
+    <h1 class="fd-hero-title font-display">{{ page.title }}</h1>
+    {% if page.description %}
+    <p class="fd-hero-summary">{{ page.description }}</p>
+    {% endif %}
+    {% if page.date %}
+    <p class="fd-card-meta font-mono">Issued: {{ page.date }}</p>
+    {% endif %}
+  </header>
+  <div class="fd-article-body">
+    {{ page.content | safe }}
+  </div>
+</article>
+{% endblock content %}

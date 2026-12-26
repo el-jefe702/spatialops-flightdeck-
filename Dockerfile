@@ -21,6 +21,31 @@ RUN /usr/local/bin/tailwindcss \
   -o /build/tailwind.min.css \
   --minify
 
+FROM rust:1-alpine3.24@sha256:8dff9d92dbf2ec89a5f1dca2cc9f1e8fff245268023e8697a1c219c5c175f31d AS zola-builder
+
+ARG INSTALL_ZOLA=false
+ARG ZOLA_VERSION=0.23.6
+ARG ZOLA_SOURCE_SHA256=193db594222cd9c1097387ce17272cbbe672c3a894c263f6f4c436a7fedb379f
+
+RUN mkdir -p /out/bin \
+  && if [ "${INSTALL_ZOLA}" = "true" ]; then \
+       apk add --no-cache curl ca-certificates tar pkgconfig make g++ openssl-dev openssl-libs-static musl-dev \
+       && mkdir -p /build/zola \
+       && curl -fsSL --proto '=https' --tlsv1.2 --retry 5 --retry-delay 2 --retry-all-errors \
+            "https://github.com/getzola/zola/archive/refs/tags/v${ZOLA_VERSION}.tar.gz" -o /tmp/zola-src.tar.gz \
+       && echo "${ZOLA_SOURCE_SHA256}  /tmp/zola-src.tar.gz" | sha256sum -c - \
+       && tar -xzf /tmp/zola-src.tar.gz -C /build/zola --strip-components=1 \
+       && cd /build/zola \
+       && TARGET="$(uname -m)-unknown-linux-musl" \
+       && TARGET_ENV="$(printf '%s' "${TARGET}" | tr 'a-z-' 'A-Z_')" \
+       && export "CARGO_TARGET_${TARGET_ENV}_RUSTFLAGS=-C target-feature=+crt-static" \
+       && OPENSSL_STATIC=1 cargo build --release --locked --target "${TARGET}" \
+       && cp "/build/zola/target/${TARGET}/release/zola" /out/bin/zola \
+       && chmod +x /out/bin/zola \
+       && /out/bin/zola --version \
+       && rm -rf /tmp/zola-src.tar.gz /build/zola; \
+     fi
+
 FROM nginx:1.30.9-alpine3.24@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce
 
 ARG TYPST_VERSION=0.15.1
@@ -65,6 +90,7 @@ COPY nginx-security-headers.conf /etc/nginx/snippets/security-headers.conf
 COPY nginx-security-headers-html.conf /etc/nginx/snippets/security-headers-html.conf
 COPY stitch_spatialops_flightdeck_dashboard/ /usr/share/nginx/html/
 COPY --from=tailwind-builder /build/tailwind.min.css /usr/share/nginx/html/assets/vendor/tailwind.min.css
+COPY --from=zola-builder /out/bin/ /usr/local/bin/
 COPY backend/ /app/backend/
 COPY cad/ /app/cad/
 COPY templates/ /app/templates/
