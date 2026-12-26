@@ -528,6 +528,9 @@ function hydrateDynamicMatterDOM(state) {
   renderStage00Payloads(state);
   refreshStepperVisuals(state);
   refreshRailGateBadges(state);
+  if (typeof window.__fdSyncBrandSelectors === 'function') {
+    window.__fdSyncBrandSelectors(state);
+  }
 }
 
 function resolveMatterPricing(state) {
@@ -675,7 +678,7 @@ function refreshStage03PricingUI(state) {
   }
 
   const draftEl = document.getElementById('gmail-draft-preview');
-  if (draftEl) {
+  if (draftEl && draftEl.dataset.fdStagedDraft !== 'true') {
     const proj = nick ? (nick + ' (' + mid + ')') : mid;
     const creditLine = credit > 0
       ? ('Courtesy / Tier Credit (' + p.tierLabel + '): -' + fmtUsd(credit, 2) + '\n')
