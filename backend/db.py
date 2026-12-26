@@ -9,6 +9,7 @@ import datetime as dt
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import sys
 import threading
@@ -55,6 +56,16 @@ def entity_defaults(entity: str) -> Dict[str, float]:
 
 ALLOWED_ENTITIES = frozenset(ENTITY_PRICING_DEFAULTS.keys())
 ALLOWED_STAGES = frozenset({"00", "01", "01b", "03-m1", "02", "02b", "02c", "03-m2", "04", "05"})
+CANONICAL_MATTER_ID_RE = re.compile(r"^MAT-\d{8}-\d{3}$")
+
+
+def validate_matter_id(matter_id: Any) -> str:
+    if not isinstance(matter_id, str):
+        raise ValueError("invalid_matter_id")
+    mid = matter_id.strip()
+    if not CANONICAL_MATTER_ID_RE.fullmatch(mid):
+        raise ValueError(f"invalid_matter_id: {mid!r}")
+    return mid
 MATTER_SORT_CLAUSES: Dict[str, str] = {
     "updated_desc": "updated_at DESC",
     "updated_asc": "updated_at ASC",
@@ -269,6 +280,7 @@ def seed_matter(
     nickname: str = "",
     intake_summary: str = "",
 ) -> None:
+    matter_id = validate_matter_id(matter_id)
     defs = entity_defaults(entity)
     conn.execute(
         """
@@ -498,13 +510,14 @@ def create_matter(
     nickname: str = "",
     intake_summary: str = "",
 ) -> Dict[str, Any]:
+    mid = validate_matter_id(matter_id)
     _ensure_initialized()
     now = utc_now()
     with get_conn() as conn:
         conn.execute("BEGIN IMMEDIATE")
         seed_matter(
             conn,
-            matter_id,
+            mid,
             entity,
             isolated,
             now,
@@ -512,7 +525,7 @@ def create_matter(
             nickname=nickname,
             intake_summary=intake_summary,
         )
-        return _read_state(conn, matter_id)
+        return _read_state(conn, mid)
 
 
 def delete_matter(matter_id: str) -> Dict[str, Any]:
@@ -680,9 +693,13 @@ def get_state(matter_id: Optional[str] = None) -> Dict[str, Any]:
 
 
 def update_state(body: Dict[str, Any]) -> Dict[str, Any]:
+    raw_mid = body.get("matter_id")
+    if raw_mid is None or (isinstance(raw_mid, str) and raw_mid.strip() == ""):
+        mid: Optional[str] = None
+    else:
+        mid = validate_matter_id(raw_mid)
     _ensure_initialized()
     now = utc_now()
-    mid = body.get("matter_id")
     event_msg: Optional[str] = None
     with get_conn() as conn:
         conn.execute("BEGIN IMMEDIATE")
@@ -725,7 +742,7 @@ def update_state(body: Dict[str, Any]) -> Dict[str, Any]:
             "intake_summary": ("intake_summary", str),
             "discovery_json": ("discovery_json", lambda v: json.dumps(v) if isinstance(v, (dict, list)) else str(v)),
             "entity": ("entity", str),
-            "revision": ("revision", str),
+            "revision": ("revision", lambda v: re.sub(r"[\x00-\x1f\x7f]", "", str(v or "")).strip() or "v1.1"),
             "isolated": ("isolated", lambda v: 1 if v else 0),
             "selectedStage": ("selected_stage", str),
             "frozenRelease": ("frozen_release", lambda v: 1 if v else 0),
