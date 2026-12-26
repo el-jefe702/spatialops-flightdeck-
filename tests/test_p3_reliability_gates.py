@@ -391,7 +391,7 @@ def test_colab_cad_client_reuses_shared_ollama_circuit_breaker(
     monkeypatch.setattr(colab_cad_client, "_post_json", fail_post)
 
     # First call attempts Ollama, fails, and trips shared breaker
-    with pytest.raises(TimeoutError):
+    with pytest.raises(RuntimeError, match="Ollama fallback failed: ollama down"):
         colab_cad_client.generate_cad("test bracket")
     assert calls["n"] == 1
     assert ollama_helpers.is_ollama_circuit_open() is True

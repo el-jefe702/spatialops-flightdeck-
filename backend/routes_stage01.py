@@ -254,7 +254,7 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
             stage_branch = rsi.validate_git_branch_name(stage_branch)
         except ValueError as exc:
             self._send_json(400, {"error": "invalid_stage_branch", "message": str(exc)})
-            return
+            return True
         runs = []
         with STATE_LOCK:
             for _ in range(cycles):

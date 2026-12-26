@@ -293,7 +293,9 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
   </g>
 </svg>"""
                 else:
-                    arch_label = resolved_cad["id"].upper().replace("_", " ")
+                    arch_label = _svg_esc(resolved_cad["id"].upper().replace("_", " "))
+                    esc_arch = _svg_esc(resolved_cad["id"])
+                    esc_rev = _svg_esc(rev)
                     svg_src = f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 300" width="640" height="300" role="img" aria-label="{esc_nick} {arch_label} Layout">
   <rect width="640" height="300" fill="{pal['bg']}"/>
   <text x="20" y="28" fill="{pal['primary']}" font-family="monospace" font-size="12">{esc_brand} // {esc_mid} - {esc_nick} ({arch_label} PREVIEW)</text>
@@ -303,7 +305,7 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
   <circle cx="492" cy="88" r="5" fill="none" stroke="{pal['muted']}" stroke-width="1.5"/>
   <circle cx="148" cy="232" r="5" fill="none" stroke="{pal['muted']}" stroke-width="1.5"/>
   <circle cx="492" cy="232" r="5" fill="none" stroke="{pal['muted']}" stroke-width="1.5"/>
-  <text x="210" y="165" fill="{pal['text']}" font-family="monospace" font-size="13">ARCHETYPE: {resolved_cad['id']} ({_svg_esc(rev)})</text>
+  <text x="210" y="165" fill="{pal['text']}" font-family="monospace" font-size="13">ARCHETYPE: {esc_arch} ({esc_rev})</text>
 </svg>"""
                 with open(scad_path, "w", encoding="utf-8") as cf:
                     cf.write(scad_src)
@@ -390,6 +392,11 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
         rev_params: Dict[str, Any] = {}
         preserved_geometry = False
 
+        pal = _svg_brand_palette(entity)
+        esc_nick = _svg_esc(nick)
+        esc_mid = _svg_esc(mid)
+        esc_brand = _svg_esc(pal["label"])
+        esc_feedback = _svg_esc(strip_forbidden_markers(feedback)[:76])
         if is_tree_artifact:
             branchier = any(k in fb for k in ("branch", "twig", "fork", "fuller", "more hook", "organic", "dense", "tree"))
             taller = any(k in fb for k in ("tall", "high", "height", "crown", "longer"))
@@ -527,11 +534,6 @@ translate([180, 0]) trunk_half_2d(true);
                 parts.append(f'<line x1="0" y1="{slot_y1}" x2="0" y2="{slot_y2}" stroke="{slot_col}" stroke-width="3"/>')
                 return "\n    ".join(parts)
 
-            pal = _svg_brand_palette(entity)
-            esc_nick = _svg_esc(nick)
-            esc_mid = _svg_esc(mid)
-            esc_brand = _svg_esc(pal["label"])
-            esc_feedback = _svg_esc(strip_forbidden_markers(feedback)[:76])
             pa = build_tree_paths(pal["primary"], pal["accent"], 0, -115)
             pb = build_tree_paths(pal["accent"], pal["primary"], -115, -230)
             svg_src = f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 350" width="640" height="350" role="img" aria-label="{esc_nick} {_svg_esc(new_rev)} Laser Cut Layout">
@@ -602,14 +604,13 @@ translate([180, 0]) trunk_half_2d(true);
                         scad_src = rf.read()
                 rev_params["cad_archetype"] = archetype_id
 
-            safe_fb = strip_forbidden_markers(feedback)[:76].replace("<", "").replace(">", "")
-            svg_src = f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 300" width="640" height="300" role="img" aria-label="{nick} {new_rev} CAD Revision Layout">
-  <rect width="640" height="300" fill="#0B0A10"/>
-  <text x="20" y="26" fill="#00F2FF" font-family="monospace" font-size="12">{entity.upper()} // {mid} - {nick} ({new_rev.upper()} · PRESERVED CAD GEOMETRY)</text>
-  <text x="20" y="44" fill="#CBD5E1" font-family="monospace" font-size="10">FEEDBACK: {safe_fb}</text>
-  <rect x="120" y="64" width="400" height="196" rx="16" fill="rgba(0,242,255,0.06)" stroke="#00F2FF" stroke-width="2"/>
-  <rect x="136" y="80" width="368" height="164" rx="10" fill="none" stroke="#D030F0" stroke-width="1.5" stroke-dasharray="6 4"/>
-  <text x="195" y="166" fill="#CBD5E1" font-family="monospace" font-size="12">NON-TREE CAD REVISION · {new_rev.upper()}</text>
+            svg_src = f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 300" width="640" height="300" role="img" aria-label="{esc_nick} {_svg_esc(new_rev)} CAD Revision Layout">
+  <rect width="640" height="300" fill="{pal['bg']}"/>
+  <text x="20" y="26" fill="{pal['primary']}" font-family="monospace" font-size="12">{esc_brand} // {esc_mid} - {esc_nick} ({_svg_esc(new_rev.upper())} · PRESERVED CAD GEOMETRY)</text>
+  <text x="20" y="44" fill="{pal['text']}" font-family="monospace" font-size="10">FEEDBACK: {esc_feedback}</text>
+  <rect x="120" y="64" width="400" height="196" rx="16" fill="{pal['primary']}" fill-opacity="0.06" stroke="{pal['primary']}" stroke-width="2"/>
+  <rect x="136" y="80" width="368" height="164" rx="10" fill="none" stroke="{pal['accent']}" stroke-width="1.5" stroke-dasharray="6 4"/>
+  <text x="195" y="166" fill="{pal['text']}" font-family="monospace" font-size="12">NON-TREE CAD REVISION · {_svg_esc(new_rev.upper())}</text>
 </svg>"""
 
         with open(scad_path, "w", encoding="utf-8") as cf:

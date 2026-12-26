@@ -377,6 +377,7 @@ def generate_cad(
     # 3. Fallback: Local Ollama qwen2.5:3b-instruct (strict timeout + shared 15s circuit breaker)
     if ollama_helpers.is_ollama_circuit_open():
         raise RuntimeError("Ollama circuit breaker open (cooldown active); skipping local fallback request.")
+
     try:
         resp = _post_json(
             f"{ollama_base}/api/chat",
