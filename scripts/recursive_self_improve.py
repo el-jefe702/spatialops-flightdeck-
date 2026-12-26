@@ -106,6 +106,19 @@ def _ledger_mtime_ns(path: str) -> Optional[int]:
         return None
 
 _GIT_BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]*$")
+_STAGE_BRANCH_RE = re.compile(r"^rsi/[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+
+
+class StageBranchError(RuntimeError):
+    """Base error for controlled git stage-branch failures."""
+
+
+class StageBranchExistsError(StageBranchError):
+    """Raised when a requested RSI stage_branch already exists."""
+
+
+class StageBranchCheckoutError(StageBranchError):
+    """Raised when creating or checking out an RSI stage_branch fails."""
 
 
 def validate_git_branch_name(branch: str) -> str:
@@ -120,6 +133,83 @@ def validate_git_branch_name(branch: str) -> str:
     if ".." in clean or "//" in clean or "@{" in clean or clean.endswith("/") or clean.endswith(".") or clean.endswith(".lock"):
         raise ValueError(f"Invalid git branch name '{clean}': disallowed sequence or suffix.")
     return clean
+
+
+def validate_stage_branch(branch: Optional[str]) -> str:
+    """Validate an optional RSI stage_branch against a strict rsi/ namespace allowlist."""
+    if branch is None:
+        return ""
+    if not isinstance(branch, str):
+        raise ValueError("Invalid stage_branch: must be a string.")
+    clean = branch.strip()
+    if not clean:
+        return ""
+    if (
+        clean.startswith("-")
+        or ".." in clean
+        or "//" in clean
+        or "@{" in clean
+        or clean.endswith(".")
+        or clean.endswith(".lock")
+        or not _STAGE_BRANCH_RE.fullmatch(clean)
+    ):
+        raise ValueError(
+            f"Invalid stage_branch '{clean}': must match ^rsi/[A-Za-z0-9][A-Za-z0-9._-]{{0,63}}$ "
+            "without '..', '//', leading '-', or '.lock' suffix."
+        )
+    return clean
+
+
+def _checkout_stage_branch(stage_branch: str, reuse_current_branch: bool = False) -> None:
+    """Safely create and check out a new rsi/ stage branch without resetting existing refs."""
+    import subprocess
+
+    ref_name = f"refs/heads/{stage_branch}"
+    try:
+        exists_proc = subprocess.run(
+            ["git", "show-ref", "--verify", "--quiet", ref_name],
+            cwd=PROJECT_DIR,
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+    except OSError as exc:
+        raise StageBranchCheckoutError(f"Failed to inspect git refs for '{stage_branch}': {exc}") from exc
+
+    if exists_proc.returncode == 0:
+        if reuse_current_branch:
+            try:
+                head_proc = subprocess.run(
+                    ["git", "symbolic-ref", "--quiet", "--short", "HEAD"],
+                    cwd=PROJECT_DIR,
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                )
+            except OSError as exc:
+                raise StageBranchCheckoutError(f"Failed to inspect current git branch: {exc}") from exc
+            if head_proc.returncode == 0 and head_proc.stdout.strip() == stage_branch:
+                return
+        raise StageBranchExistsError(
+            f"Stage branch '{stage_branch}' already exists; refusing to reset or overwrite an existing branch."
+        )
+
+    try:
+        subprocess.run(
+            ["git", "checkout", "-b", stage_branch, "--"],
+            cwd=PROJECT_DIR,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+    except (subprocess.CalledProcessError, OSError) as exc:
+        detail = ""
+        if isinstance(exc, subprocess.CalledProcessError):
+            detail = (exc.stderr or exc.stdout or "").strip()
+        msg = f"Failed to create stage branch '{stage_branch}'"
+        if detail:
+            msg = f"{msg}: {detail}"
+        raise StageBranchCheckoutError(msg) from exc
 
 
 def utc_now() -> str:
@@ -811,9 +901,10 @@ def run_single_generation(
     max_mutations_per_gen: int = 2,
     allow_mutations: bool = False,
     stage_branch: str = "",
+    reuse_current_branch: bool = False,
 ) -> Dict[str, Any]:
     """Runs one RSI audit cycle. Defaults to read-only audit/proposal mode; mutations require explicit approval or a git branch."""
-    import subprocess
+    stage_branch = validate_stage_branch(stage_branch)
     ensure_data_dir()
     ledger = load_ledger()
     before = evaluate_fitness()
@@ -843,9 +934,8 @@ def run_single_generation(
                 },
             )
     else:
-        stage_branch = validate_git_branch_name(stage_branch)
-        if stage_branch and os.path.isdir(os.path.join(PROJECT_DIR, ".git")):
-            subprocess.check_call(["git", "checkout", "-B", stage_branch, "--"], cwd=PROJECT_DIR)
+        if stage_branch and os.path.exists(os.path.join(PROJECT_DIR, ".git")):
+            _checkout_stage_branch(stage_branch, reuse_current_branch=reuse_current_branch)
             mode = f"branch:{stage_branch}"
         else:
             mode = "approved_mutate"
@@ -964,20 +1054,29 @@ def main() -> int:
         print(json.dumps(get_rsi_status(), indent=2))
         return 0
 
+    try:
+        stage_branch = validate_stage_branch(args.stage_branch)
+    except ValueError as exc:
+        print(f"[RSI] {exc}", file=sys.stderr)
+        return 2
+
     allow_mut = (
-        bool(args.approve_mutations or args.stage_branch or os.environ.get("RSI_MODE", "audit").lower() == "mutate")
+        bool(args.approve_mutations or stage_branch or os.environ.get("RSI_MODE", "audit").lower() == "mutate")
         and not args.audit_only
     )
 
     if args.daemon > 0:
         print(f"[rsi-daemon] Starting continuous audit loop (interval={args.daemon}s, allow_mutations={allow_mut})...", flush=True)
+        daemon_iter = 0
         while True:
             try:
                 entry = run_single_generation(
                     max_mutations_per_gen=args.max_mutations,
                     allow_mutations=allow_mut,
-                    stage_branch=args.stage_branch,
+                    stage_branch=stage_branch,
+                    reuse_current_branch=(daemon_iter > 0),
                 )
+                daemon_iter += 1
                 print(
                     f"[rsi-daemon] Audit {entry['audit_cycle']} Gen {entry['generation']} [{entry['mode']}]: "
                     f"score {entry['score_before']} -> {entry['score_after']} "
@@ -985,6 +1084,9 @@ def main() -> int:
                     f"proposals={len(entry['pending_proposals'])}, findings={entry['remaining_findings']})",
                     flush=True,
                 )
+            except StageBranchError as exc:
+                print(f"[rsi-daemon] {exc}", file=sys.stderr, flush=True)
+                return 1
             except Exception as exc:
                 print(
                     f"[rsi-daemon] ERROR in audit iteration: {exc!r} — retrying after sleep",
@@ -995,12 +1097,17 @@ def main() -> int:
 
     cycles = args.cycles if args.cycles > 0 else (1 if args.once else 3)
     had_failure = False
-    for _ in range(cycles):
-        entry = run_single_generation(
-            max_mutations_per_gen=args.max_mutations,
-            allow_mutations=allow_mut,
-            stage_branch=args.stage_branch,
-        )
+    for cycle_idx in range(cycles):
+        try:
+            entry = run_single_generation(
+                max_mutations_per_gen=args.max_mutations,
+                allow_mutations=allow_mut,
+                stage_branch=stage_branch,
+                reuse_current_branch=(cycle_idx > 0),
+            )
+        except StageBranchError as exc:
+            print(f"[RSI] {exc}", file=sys.stderr)
+            return 1
         mut_names = ", ".join(m["id"] for m in entry["applied_mutations"]) or f"{entry['mode']} ({len(entry['pending_proposals'])} proposals)"
         print(
             f"[RSI Audit {entry['audit_cycle']:02d} / Gen {entry['generation']:02d}] Fitness {entry['score_before']:0.2f} -> {entry['score_after']:0.2f} "
