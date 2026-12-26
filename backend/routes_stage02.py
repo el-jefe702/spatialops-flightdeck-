@@ -5,10 +5,10 @@ import base64
 import binascii
 import csv
 import html
+import io
 import json
 import os
 import re
-import shutil
 import sys
 import tempfile
 import xml.etree.ElementTree as ET
@@ -18,19 +18,19 @@ import auth
 import branding
 import cad_router
 import db
+import doc_helpers
 import job_runner
 import ollama_helpers
+from routes_get import MIME_MAP
 import stage_guards
 from doc_helpers import (
-    safe_slug_filename, safe_join, matter_dir, list_matter_files,
-    resolve_matter_artifact,
+    safe_slug_filename, list_matter_files,
     strip_forbidden_markers, parse_discovery,
     fallback_discovery_questions, validate_matter_id, validate_revision,
     is_blocked_db_file,
 )
 
 STATE_LOCK = db.STATE_LOCK
-EDITABLE_EXTS = {".md", ".csv", ".scad", ".svg", ".txt", ".json", ".typ", ".py", ".xml", ".yaml", ".yml"}
 ALLOWED_SAVE_EXTS = {
     ".md", ".csv", ".scad", ".svg", ".txt", ".json", ".typ", ".yaml", ".yml",
     ".pdf", ".stl", ".dxf", ".step", ".stp", ".3mf", ".obj",
@@ -99,24 +99,6 @@ _SAFE_SVG_ATTR_CANONICAL: Dict[str, str] = {
 _UNSAFE_XML_DECL_RE = re.compile(r"<!\s*(?:DOCTYPE|ENTITY|ELEMENT|ATTLIST)\b", re.IGNORECASE)
 _XML_PROLOG_RE = re.compile(r"^\s*<\?xml(?=\s)[^>]*\?>\s*", re.IGNORECASE)
 _UNSAFE_ATTR_VAL_RE = re.compile(r"(?:javascript|vbscript|data)\s*:|expression\s*\(|url\s*\(", re.IGNORECASE)
-MIME_MAP = {
-    ".pdf": "application/pdf",
-    ".svg": "image/svg+xml",
-    ".csv": "text/csv; charset=utf-8",
-    ".md": "text/plain; charset=utf-8",
-    ".scad": "text/plain; charset=utf-8",
-    ".txt": "text/plain; charset=utf-8",
-    ".typ": "text/plain; charset=utf-8",
-    ".py": "text/plain; charset=utf-8",
-    ".json": "application/json; charset=utf-8",
-    ".stl": "model/stl",
-    ".dxf": "application/dxf",
-    ".png": "image/png",
-    ".jpg": "image/jpeg",
-    ".jpeg": "image/jpeg",
-    ".webp": "image/webp",
-    ".zip": "application/zip",
-}
 
 
 def _request_tenant_slug(self: Any) -> Optional[str]:
@@ -481,42 +463,19 @@ def _validate_optional_matter_id(self: Any, body: Dict[str, Any]) -> Tuple[bool,
         return False, None
 
 
-def _load_authorized_state(self: Any, matter_id: Optional[str]) -> Optional[Dict[str, Any]]:
-    """Fetch matter state while enforcing write permission, tenant ownership, and allowed_avenues."""
-    if not auth.authorize_write(self):
-        return None
-    if matter_id is not None:
-        existing = db.get_matter(matter_id)
-        if existing is not None and not auth.authorize_matter(self, existing, require_write=True):
-            return None
-    tid = auth.scoped_tenant_id(self)
-    try:
-        with STATE_LOCK:
-            state = db.get_state(matter_id, tenant_id=tid)
-    except LookupError:
-        self._send_json(404, {"error": "matter_not_found", "matter_id": matter_id or ""})
-        return None
-    if not auth.authorize_matter(self, state, require_write=True):
-        return None
-    return state
-
-
-def _sync_bom_csv_for_revision(
-    src_path: str,
-    dst_path: str,
+def _sync_bom_csv_text_for_revision(
+    src_text: str,
     overage_count: int,
     extra_fee_usd: float,
     full_val: float,
     quote_val: float,
     tier: str,
-) -> None:
-    """Carry forward a BOM CSV to the next revision, upserting Client Revision Overage and recomputing totals."""
-    with open(src_path, "r", encoding="utf-8", errors="replace", newline="") as sf:
-        rows = [r for r in csv.reader(sf) if any(c.strip() for c in r)]
+) -> str:
+    """Carry forward BOM CSV text to the next revision, upserting Client Revision Overage and recomputing totals."""
+    rows = [r for r in csv.reader(io.StringIO(src_text)) if any(c.strip() for c in r)]
 
     if len(rows) < 2 or len(rows[0]) != 5:
-        shutil.copy2(src_path, dst_path)
-        return
+        return src_text
 
     header = rows[0]
     item_rows: List[List[str]] = []
@@ -547,9 +506,34 @@ def _sync_bom_csv_for_revision(
         out_rows.append([f"Courtesy / Tier Credit ({tier})", "Credit", "-", "-", f"-{credit_val:.2f}"])
     out_rows.append(["Net Locked Quote Total", "TOTAL", "-", "-", f"{quote_val:.2f}"])
 
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerows(out_rows)
+    return buf.getvalue()
+
+
+def _sync_bom_csv_for_revision(
+    src_path: str,
+    dst_path: str,
+    overage_count: int,
+    extra_fee_usd: float,
+    full_val: float,
+    quote_val: float,
+    tier: str,
+) -> None:
+    """Carry forward a BOM CSV to the next revision, upserting Client Revision Overage and recomputing totals."""
+    with open(src_path, "r", encoding="utf-8", errors="replace", newline="") as sf:
+        src_text = sf.read()
+    out_text = _sync_bom_csv_text_for_revision(
+        src_text,
+        overage_count=overage_count,
+        extra_fee_usd=extra_fee_usd,
+        full_val=full_val,
+        quote_val=quote_val,
+        tier=tier,
+    )
     with open(dst_path, "w", encoding="utf-8", newline="") as df:
-        writer = csv.writer(df)
-        writer.writerows(out_rows)
+        df.write(out_text)
 
 
 def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
@@ -616,22 +600,22 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
         disc = parse_discovery(state)
         questions = disc.get("questions") or fallback_discovery_questions(entity, brief)
         kind = str(body.get("kind") or "all").lower()
-        mdir = matter_dir(mid)
         is_async = bool(body.get("async", False))
         ollama_gen_fn = getattr(self, "_ollama_generate", ollama_helpers._ollama_generate)
         explicit_arch = str(body.get("cad_archetype") or disc.get("cad_archetype") or "").strip()
         cad_params = body.get("cad_params") if isinstance(body.get("cad_params"), dict) else {}
 
-        # Pre-validate output paths upfront
+        # Pre-validate output object keys upfront
         spec_name = f"{slug}_Spec_{rev}.md"
         bom_name = f"{slug}_BOM_Pricing_{rev}.csv"
         scad_name = f"{slug}_Parametric_{rev}.scad"
         svg_name = f"{slug}_LaserLayout_{rev}.svg"
         try:
-            spec_path = safe_join(mdir, spec_name)
-            bom_path = safe_join(mdir, bom_name)
-            scad_path = safe_join(mdir, scad_name)
-            svg_path = safe_join(mdir, svg_name)
+            local_mdir = None if doc_helpers.is_s3_enabled() else doc_helpers.matter_dir(mid)
+            for _out_name in (spec_name, bom_name, scad_name, svg_name):
+                doc_helpers.matter_object_key(mid, _out_name)
+                if local_mdir is not None:
+                    doc_helpers.safe_join(local_mdir, _out_name)
         except ValueError:
             self._send_json(400, {"error": "invalid_path"})
             return True
@@ -685,8 +669,7 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
             final_spec_md = strip_forbidden_markers(spec_md)
             if is_whitelabel:
                 final_spec_md = branding.scrub_parent_brands(final_spec_md)
-            with open(spec_path, "w", encoding="utf-8") as sf:
-                sf.write(final_spec_md)
+            doc_helpers.put_matter_text(mid, spec_name, final_spec_md, content_type="text/markdown; charset=utf-8")
             gen = ctx.data.setdefault("generated", [])
             if spec_name not in gen:
                 gen.append(spec_name)
@@ -743,9 +726,10 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 rows.append([f"Courtesy / Tier Credit ({tier})", "Credit", "-", "-", f"-{credit_val:.2f}"])
             rows.append(["Net Locked Quote Total", "TOTAL", "-", "-", f"{quote_val:.2f}"])
 
-            with open(bom_path, "w", encoding="utf-8", newline="") as bf:
-                writer = csv.writer(bf)
-                writer.writerows(rows)
+            csv_buf = io.StringIO()
+            writer = csv.writer(csv_buf)
+            writer.writerows(rows)
+            doc_helpers.put_matter_text(mid, bom_name, csv_buf.getvalue(), content_type="text/csv; charset=utf-8")
             gen = ctx.data.setdefault("generated", [])
             if bom_name not in gen:
                 gen.append(bom_name)
@@ -817,10 +801,8 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
   <circle cx="492" cy="232" r="5" fill="none" stroke="{pal['muted']}" stroke-width="1.5"/>
   <text x="210" y="165" fill="{pal['text']}" font-family="monospace" font-size="13">ARCHETYPE: {esc_arch} ({esc_rev})</text>
 </svg>"""
-                with open(scad_path, "w", encoding="utf-8") as cf:
-                    cf.write(scad_src)
-                with open(svg_path, "w", encoding="utf-8") as vf:
-                    vf.write(svg_src)
+                doc_helpers.put_matter_text(mid, scad_name, scad_src, content_type="text/plain; charset=utf-8")
+                doc_helpers.put_matter_text(mid, svg_name, svg_src, content_type="image/svg+xml")
                 gen = ctx.data.setdefault("generated", [])
                 for nm in (scad_name, svg_name):
                     if nm not in gen:
@@ -949,40 +931,19 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
             new_rev = "v1.2"
         new_rev = validate_revision(new_rev)
 
-        mdir = matter_dir(mid)
         scad_name = f"{slug}_Parametric_{new_rev}.scad"
         svg_name = f"{slug}_LaserLayout_{new_rev}.svg"
-        try:
-            scad_path = safe_join(mdir, scad_name)
-            svg_path = safe_join(mdir, svg_name)
-        except ValueError:
-            self._send_json(400, {"error": "invalid_path"})
-            return True
 
         # Locate prior .scad artifact (current revision first, else latest .scad in matter workspace)
-        prev_scad_src = ""
-        try:
-            prev_scad_cand = safe_join(mdir, f"{slug}_Parametric_{cur_rev}.scad")
-        except ValueError:
-            prev_scad_cand = ""
-        if prev_scad_cand and os.path.isfile(prev_scad_cand):
-            with open(prev_scad_cand, "r", encoding="utf-8", errors="replace") as pf:
-                prev_scad_src = pf.read()
-        elif os.path.isdir(mdir):
-            safe_scad_paths: List[str] = []
-            for fn in os.listdir(mdir):
-                if not fn.lower().endswith(".scad"):
-                    continue
-                try:
-                    cand = safe_join(mdir, fn)
-                except ValueError:
-                    continue
-                if os.path.isfile(cand):
-                    safe_scad_paths.append(cand)
-            safe_scad_paths.sort(key=lambda p: os.path.getmtime(p), reverse=True)
-            if safe_scad_paths:
-                with open(safe_scad_paths[0], "r", encoding="utf-8", errors="replace") as pf:
-                    prev_scad_src = pf.read()
+        prev_scad_src = doc_helpers.get_matter_text(mid, f"{slug}_Parametric_{cur_rev}.scad") or ""
+        if not prev_scad_src:
+            scad_items = [
+                it for it in doc_helpers.list_matter_objects(mid)
+                if str(it.get("name") or "").lower().endswith(".scad")
+            ]
+            scad_items.sort(key=lambda it: str(it.get("updated_at") or ""), reverse=True)
+            if scad_items:
+                prev_scad_src = doc_helpers.get_matter_text(mid, str(scad_items[0]["name"])) or ""
 
         brief_l = f"{brief} {nick}".lower()
         tree_markers = ("ring_dish_base", "trunk_half_2d", "jewelry tree")
@@ -1127,10 +1088,12 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
   <text x="195" y="166" fill="{pal['text']}" font-family="monospace" font-size="12">NON-TREE CAD REVISION · {_svg_esc(new_rev.upper())}</text>
 </svg>"""
 
-        with open(scad_path, "w", encoding="utf-8") as cf:
-            cf.write(scad_src)
-        with open(svg_path, "w", encoding="utf-8") as vf:
-            vf.write(svg_src)
+        try:
+            doc_helpers.put_matter_text(mid, scad_name, scad_src, content_type="text/plain; charset=utf-8")
+            doc_helpers.put_matter_text(mid, svg_name, svg_src, content_type="image/svg+xml")
+        except ValueError:
+            self._send_json(400, {"error": "invalid_path"})
+            return True
 
         generated: List[str] = [scad_name, svg_name]
 
@@ -1161,16 +1124,11 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
             new_quote_val = cur_quote_val
 
         # Carry forward latest Spec (.md) with revision feedback entry if one exists
-        prev_spec_path = resolve_matter_artifact(mdir, slug, "Spec", ".md", rev=cur_rev)
-        if prev_spec_path and os.path.isfile(prev_spec_path):
+        prev_spec_name = doc_helpers.resolve_matter_artifact_name(mid, slug, "Spec", ".md", rev=cur_rev)
+        prev_spec_raw = doc_helpers.get_matter_text(mid, prev_spec_name) if prev_spec_name else None
+        if prev_spec_raw is not None:
             spec_name = f"{slug}_Spec_{new_rev}.md"
-            try:
-                spec_path = safe_join(mdir, spec_name)
-            except ValueError:
-                self._send_json(400, {"error": "invalid_path"})
-                return True
-            with open(prev_spec_path, "r", encoding="utf-8", errors="replace") as pf:
-                prev_spec_text = pf.read().rstrip()
+            prev_spec_text = prev_spec_raw.rstrip()
             clean_fb = strip_forbidden_markers(feedback)
             rev_fee_label = (
                 f" (+${fee_delta_usd:.2f} overage; total overage +${extra_fee_usd:.2f})"
@@ -1182,28 +1140,35 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 new_spec_text = prev_spec_text + "\n" + rev_entry
             else:
                 new_spec_text = prev_spec_text + "\n\n## Revision Log\n\n" + rev_entry
-            with open(spec_path, "w", encoding="utf-8") as sf:
-                sf.write(strip_forbidden_markers(new_spec_text))
-            generated.append(spec_name)
-
-        # Carry forward latest BOM (.csv), upserting overage row and syncing totals if one exists
-        prev_bom_path = resolve_matter_artifact(mdir, slug, "BOM_Pricing", ".csv", rev=cur_rev)
-        if prev_bom_path and os.path.isfile(prev_bom_path):
-            bom_name = f"{slug}_BOM_Pricing_{new_rev}.csv"
             try:
-                bom_path = safe_join(mdir, bom_name)
+                doc_helpers.put_matter_text(
+                    mid, spec_name, strip_forbidden_markers(new_spec_text), content_type="text/plain; charset=utf-8"
+                )
             except ValueError:
                 self._send_json(400, {"error": "invalid_path"})
                 return True
-            _sync_bom_csv_for_revision(
-                prev_bom_path,
-                bom_path,
+            generated.append(spec_name)
+
+        # Carry forward latest BOM (.csv), upserting overage row and syncing totals if one exists
+        prev_bom_name = doc_helpers.resolve_matter_artifact_name(mid, slug, "BOM_Pricing", ".csv", rev=cur_rev)
+        prev_bom_raw = doc_helpers.get_matter_text(mid, prev_bom_name) if prev_bom_name else None
+        if prev_bom_raw is not None:
+            bom_name = f"{slug}_BOM_Pricing_{new_rev}.csv"
+            synced_bom = _sync_bom_csv_text_for_revision(
+                prev_bom_raw,
                 overage_count=overage_count,
                 extra_fee_usd=extra_fee_usd,
                 full_val=new_full_val,
                 quote_val=new_quote_val,
                 tier=tier,
             )
+            try:
+                doc_helpers.put_matter_text(
+                    mid, bom_name, synced_bom, content_type="text/csv; charset=utf-8"
+                )
+            except ValueError:
+                self._send_json(400, {"error": "invalid_path"})
+                return True
             generated.append(bom_name)
 
         cur_files = list_matter_files(mid)
@@ -1283,12 +1248,6 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 },
             )
             return True
-        mdir = matter_dir(mid)
-        try:
-            fpath = safe_join(mdir, safe_name)
-        except ValueError:
-            self._send_json(400, {"error": "invalid_path"})
-            return True
         if isinstance(body.get("base64_data"), str) and body["base64_data"].strip():
             b64 = body["base64_data"].strip()
             if "," in b64:
@@ -1311,17 +1270,21 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
                     {"error": "file_too_large", "max_bytes": MAX_STAGE02_UPLOAD_BYTES},
                 )
                 return True
-            if ext == ".svg":
-                try:
-                    sanitized_svg = sanitize_svg(raw_bytes.decode("utf-8"))
-                except (UnicodeDecodeError, ValueError) as exc:
-                    self._send_json(400, {"error": "invalid_svg", "detail": str(exc)})
-                    return True
-                with open(fpath, "w", encoding="utf-8") as tf:
-                    tf.write(sanitized_svg)
-            else:
-                with open(fpath, "wb") as bf:
-                    bf.write(raw_bytes)
+            try:
+                if ext == ".svg":
+                    try:
+                        sanitized_svg = sanitize_svg(raw_bytes.decode("utf-8"))
+                    except (UnicodeDecodeError, ValueError) as exc:
+                        self._send_json(400, {"error": "invalid_svg", "detail": str(exc)})
+                        return True
+                    put_info = doc_helpers.put_matter_text(mid, safe_name, sanitized_svg, content_type="image/svg+xml")
+                else:
+                    put_info = doc_helpers.put_matter_bytes(
+                        mid, safe_name, raw_bytes, content_type=MIME_MAP.get(ext, "application/octet-stream")
+                    )
+            except ValueError:
+                self._send_json(400, {"error": "invalid_path"})
+                return True
         else:
             text_content = str(body.get("content") or "")
             if len(text_content.encode("utf-8")) > MAX_STAGE02_UPLOAD_BYTES:
@@ -1336,9 +1299,14 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 except ValueError as exc:
                     self._send_json(400, {"error": "invalid_svg", "detail": str(exc)})
                     return True
-            with open(fpath, "w", encoding="utf-8") as tf:
-                tf.write(text_content)
-        size = os.path.getsize(fpath)
+            try:
+                put_info = doc_helpers.put_matter_text(
+                    mid, safe_name, text_content, content_type=MIME_MAP.get(ext, "text/plain; charset=utf-8")
+                )
+            except ValueError:
+                self._send_json(400, {"error": "invalid_path"})
+                return True
+        size = int(put_info["bytes"])
         with STATE_LOCK:
             db.update_state(
                 {
@@ -1347,7 +1315,10 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
                     "event": f"Stage 02 saved {safe_name} ({size} bytes)",
                 }
             )
-        self._send_json(200, {"saved": safe_name, "bytes": size, "files": list_matter_files(mid)})
+        self._send_json(
+            200,
+            {"saved": safe_name, "bytes": size, "key": put_info["key"], "files": list_matter_files(mid)},
+        )
         return
 
     return False
