@@ -373,6 +373,7 @@ function wireHeaderShell() {
   hydrateDynamicMatterDOM(state);
   mountSyncStatusBadge();
   wireResponsiveHeader();
+  startLiveHealthPolling();
 
   // Fetch authoritative state for the active matter from SQLite WAL,
   // flushing any queued offline mutations first and guarding against overwriting newer local edits.
@@ -1428,4 +1429,306 @@ function mountInspectorEntityMetadata() {
     syncMeta(next);
     showToast(nextArchived ? 'Matter archived (use Show Archived to view)' : 'Matter restored to active portfolio', nextArchived ? 'hold' : 'ok');
   });
+}
+
+function startLiveHealthPolling() {
+  if (typeof refreshLiveHealthTelemetry === 'function') {
+    refreshLiveHealthTelemetry(false);
+  }
+  if (!window.__fdHealthPollTimer && typeof window.setInterval === 'function') {
+    window.__fdHealthPollTimer = window.setInterval(function () {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      refreshLiveHealthTelemetry(false);
+    }, 15000);
+  }
+}
+
+async function refreshLiveHealthTelemetry(forceRefresh) {
+  const url = forceRefresh ? '/api/health?refresh=1' : '/api/health';
+  try {
+    const res = await apiFetch(url, { method: 'GET' });
+    if (res && res.ok && res.data) {
+      if (typeof applyHealthTelemetryToUI === 'function') {
+        applyHealthTelemetryToUI(res.data);
+      }
+      return res.data;
+    }
+    const offline = {
+      status: 'offline',
+      dependencies_status: 'offline',
+      dependencies: {
+        n8n: { status: 'offline', detail: (res && res.error) || 'Backend unreachable' },
+        colab: { status: 'offline', detail: 'Backend unreachable' },
+        ollama_generate: { status: 'offline', cooldown_remaining_s: 0 },
+        ollama_embed: { status: 'offline', cooldown_remaining_s: 0 },
+        gemini_embed: { status: 'offline', cooldown_remaining_s: 0 }
+      },
+      pending_queues: { total_pending: 0, vault_nomic: { pending_count: 0 }, shared_gemini: { pending_count: 0 } }
+    };
+    if (typeof applyHealthTelemetryToUI === 'function') {
+      applyHealthTelemetryToUI(offline);
+    }
+    return offline;
+  } catch (err) {
+    console.warn('[flightdeck] health poll failed', err);
+    return null;
+  }
+}
+window.refreshLiveHealthTelemetry = refreshLiveHealthTelemetry;
+
+function _diagToneClass(status) {
+  const s = String(status || 'unknown').toLowerCase();
+  if (s === 'ok' || s === 'closed' || s === 'connected') return 'fd-tone-ok';
+  if (s === 'degraded' || s === 'open' || s === 'cooldown') return 'fd-tone-degraded';
+  if (s === 'offline' || s === 'error') return 'fd-tone-offline';
+  return 'fd-tone-unconfigured';
+}
+
+function _diagEscapeHtml(str) {
+  return String(str == null ? '' : str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function _triggerDownloadUrl(url, fallbackFilename) {
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fallbackFilename;
+  a.rel = 'noopener';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+}
+
+function openSystemDiagnosticsDrawer(triggerEl) {
+  let backdrop = document.getElementById('fd-diagnostics-backdrop');
+  if (!backdrop) {
+    backdrop = document.createElement('div');
+    backdrop.id = 'fd-diagnostics-backdrop';
+    backdrop.className = 'fd-diag-backdrop';
+    backdrop.hidden = true;
+    backdrop.innerHTML =
+      '<aside id="fd-diagnostics-drawer" class="fd-diag-drawer" role="dialog" aria-modal="true" aria-labelledby="fd-diag-title">' +
+        '<div class="fd-portfolio-header">' +
+          '<div class="fd-portfolio-title-wrap">' +
+            '<span class="material-symbols-outlined text-primary">monitor_heart</span>' +
+            '<h2 id="fd-diag-title" class="fd-portfolio-title">System Diagnostics</h2>' +
+            '<span id="fd-diag-overall-badge" class="fd-portfolio-count">CHECKING</span>' +
+          '</div>' +
+          '<div class="flex items-center gap-2">' +
+            '<button id="fd-diag-refresh-btn" type="button" class="fd-portfolio-page-btn" title="Force live dependency probe">Refresh Probes</button>' +
+            '<button id="fd-diag-close-btn" type="button" class="fd-portfolio-close" aria-label="Close System Diagnostics">' +
+              '<span class="material-symbols-outlined text-[18px]">close</span>' +
+            '</button>' +
+          '</div>' +
+        '</div>' +
+        '<div id="fd-diag-body" class="fd-diag-body">' +
+          '<div class="text-xs font-mono text-slate-400">Loading live dependency telemetry...</div>' +
+        '</div>' +
+        '<div class="fd-portfolio-footer">' +
+          '<div class="flex flex-wrap items-center gap-2">' +
+            '<button id="fd-diag-download-events" type="button" class="fd-portfolio-page-btn">Download Events (JSONL)</button>' +
+            '<button id="fd-diag-download-bundle" type="button" class="fd-portfolio-page-btn">Download Diagnostics JSON</button>' +
+          '</div>' +
+          '<span id="fd-diag-updated-at" class="text-[10px] font-mono text-slate-500"></span>' +
+        '</div>' +
+      '</aside>';
+    document.body.appendChild(backdrop);
+
+    const closeDrawer = function () {
+      backdrop.hidden = true;
+      if (backdrop._returnFocus && typeof backdrop._returnFocus.focus === 'function') {
+        backdrop._returnFocus.focus();
+      }
+    };
+
+    backdrop.addEventListener('click', function (ev) {
+      if (ev.target === backdrop) closeDrawer();
+    });
+    const closeBtn = backdrop.querySelector('#fd-diag-close-btn');
+    if (closeBtn) closeBtn.addEventListener('click', closeDrawer);
+    document.addEventListener('keydown', function (ev) {
+      if (ev.key === 'Escape' && !backdrop.hidden) closeDrawer();
+    });
+
+    const refreshBtn = backdrop.querySelector('#fd-diag-refresh-btn');
+    if (refreshBtn) {
+      refreshBtn.addEventListener('click', async function () {
+        refreshBtn.disabled = true;
+        refreshBtn.textContent = 'Probing...';
+        const data = await refreshLiveHealthTelemetry(true);
+        renderDiagnosticsBody(backdrop, data);
+        refreshBtn.disabled = false;
+        refreshBtn.textContent = 'Refresh Probes';
+      });
+    }
+
+    const dlEventsBtn = backdrop.querySelector('#fd-diag-download-events');
+    if (dlEventsBtn) {
+      dlEventsBtn.addEventListener('click', function () {
+        _triggerDownloadUrl('/api/events?format=jsonl', 'flightdeck_events.jsonl');
+      });
+    }
+
+    const dlBundleBtn = backdrop.querySelector('#fd-diag-download-bundle');
+    if (dlBundleBtn) {
+      dlBundleBtn.addEventListener('click', function () {
+        _triggerDownloadUrl('/api/diagnostics/export', 'flightdeck_diagnostics.json');
+      });
+    }
+  }
+
+  backdrop._returnFocus = triggerEl || document.activeElement;
+  backdrop.hidden = false;
+  const closeBtn = backdrop.querySelector('#fd-diag-close-btn');
+  if (closeBtn) closeBtn.focus();
+
+  if (window.__fdLastHealth) {
+    renderDiagnosticsBody(backdrop, window.__fdLastHealth);
+  }
+  refreshLiveHealthTelemetry(false).then(function (data) {
+    if (data && !backdrop.hidden) {
+      renderDiagnosticsBody(backdrop, data);
+    }
+  });
+}
+window.openSystemDiagnosticsDrawer = openSystemDiagnosticsDrawer;
+
+function renderDiagnosticsBody(backdrop, health) {
+  const body = backdrop.querySelector('#fd-diag-body');
+  const overallBadge = backdrop.querySelector('#fd-diag-overall-badge');
+  const updatedAt = backdrop.querySelector('#fd-diag-updated-at');
+  if (!body || !health) return;
+
+  const overall = String(health.dependencies_status || health.status || 'unknown').toUpperCase();
+  if (overallBadge) {
+    overallBadge.textContent = overall;
+    overallBadge.className = 'fd-portfolio-count ' + _diagToneClass(overall);
+  }
+  if (updatedAt) {
+    updatedAt.textContent = health.checked_at ? ('Checked: ' + health.checked_at) : '';
+  }
+
+  const deps = health.dependencies || {};
+  const queues = deps.pending_queues || health.pending_queues || {};
+  const vaultCount = Number(
+    queues.vault_nomic_pending != null
+      ? queues.vault_nomic_pending
+      : ((queues.vault_nomic && queues.vault_nomic.pending_count) || 0)
+  );
+  const sharedCount = Number(
+    queues.shared_gemini_pending != null
+      ? queues.shared_gemini_pending
+      : ((queues.shared_gemini && queues.shared_gemini.pending_count) || 0)
+  );
+  const totalPending = Number(queues.total_pending != null ? queues.total_pending : (vaultCount + sharedCount));
+
+  const breakerRows = [
+    { label: 'Ollama Generate', info: deps.ollama_generate || {} },
+    { label: 'Ollama Embed', info: deps.ollama_embed || {} },
+    { label: 'Gemini Embed', info: deps.gemini_embed || {} }
+  ].map(function (item) {
+    const st = String(item.info.status || 'unknown');
+    const cd = Number(item.info.cooldown_remaining_s || 0);
+    const cdText = cd > 0 ? ('Cooldown: ' + Math.ceil(cd) + 's') : 'Ready';
+    const detail = item.info.detail || item.info.last_error || '';
+    return (
+      '<div class="flex items-center justify-between gap-2 text-xs font-mono py-1 border-b border-slate-800/80 last:border-b-0">' +
+        '<div>' +
+          '<span class="text-slate-200 font-semibold">' + _diagEscapeHtml(item.label) + '</span>' +
+          (detail ? '<div class="text-[10px] text-slate-500">' + _diagEscapeHtml(detail) + '</div>' : '') +
+        '</div>' +
+        '<div class="text-right shrink-0">' +
+          '<span class="' + _diagToneClass(st) + ' font-bold uppercase">' + _diagEscapeHtml(st) + '</span>' +
+          '<div class="text-[10px] text-slate-400">' + _diagEscapeHtml(cdText) + '</div>' +
+        '</div>' +
+      '</div>'
+    );
+  }).join('');
+
+  const n8n = deps.n8n || {};
+  const colab = deps.colab || {};
+  const depRows = [
+    {
+      label: 'server726 / n8n',
+      status: n8n.status || 'unconfigured',
+      meta: n8n.latency_ms != null ? (n8n.latency_ms + 'ms') : (n8n.detail || 'Not configured')
+    },
+    {
+      label: 'Colab Runtime',
+      status: colab.status || 'unconfigured',
+      meta: (colab.gpu ? (colab.gpu + ' · ') : '') + (colab.latency_ms != null ? (colab.latency_ms + 'ms') : (colab.detail || 'Not configured'))
+    }
+  ].map(function (d) {
+    return (
+      '<div class="flex items-center justify-between gap-2 text-xs font-mono py-1 border-b border-slate-800/80 last:border-b-0">' +
+        '<span class="text-slate-200 font-semibold">' + _diagEscapeHtml(d.label) + '</span>' +
+        '<div class="text-right">' +
+          '<span class="' + _diagToneClass(d.status) + ' font-bold uppercase">' + _diagEscapeHtml(d.status) + '</span>' +
+          '<div class="text-[10px] text-slate-400">' + _diagEscapeHtml(d.meta) + '</div>' +
+        '</div>' +
+      '</div>'
+    );
+  }).join('');
+
+  body.innerHTML =
+    '<section class="fd-diag-card">' +
+      '<div class="text-[11px] font-mono uppercase tracking-wider text-slate-400">Circuit Breakers</div>' +
+      breakerRows +
+    '</section>' +
+    '<section class="fd-diag-card">' +
+      '<div class="text-[11px] font-mono uppercase tracking-wider text-slate-400">External Dependencies</div>' +
+      depRows +
+    '</section>' +
+    '<section class="fd-diag-card">' +
+      '<div class="flex items-center justify-between gap-2">' +
+        '<div class="text-[11px] font-mono uppercase tracking-wider text-slate-400">Pending Vector Queues</div>' +
+        '<span class="text-xs font-mono ' + (totalPending > 0 ? 'fd-tone-degraded' : 'fd-tone-ok') + '">' + totalPending + ' staged</span>' +
+      '</div>' +
+      '<div class="text-xs font-mono text-slate-300 flex justify-between">' +
+        '<span>vault_nomic_pending.json</span><span>' + vaultCount + '</span>' +
+      '</div>' +
+      '<div class="text-xs font-mono text-slate-300 flex justify-between">' +
+        '<span>shared_gemini_pending.json</span><span>' + sharedCount + '</span>' +
+      '</div>' +
+      '<div class="flex items-center justify-between gap-2 pt-1">' +
+        '<button id="fd-diag-replay-btn" type="button" class="fd-portfolio-page-btn">Replay Pending Queues</button>' +
+        '<span id="fd-diag-replay-result" class="text-[10px] font-mono text-slate-400"></span>' +
+      '</div>' +
+    '</section>';
+
+  const replayBtn = body.querySelector('#fd-diag-replay-btn');
+  const replayResult = body.querySelector('#fd-diag-replay-result');
+  if (replayBtn) {
+    replayBtn.addEventListener('click', async function () {
+      replayBtn.disabled = true;
+      replayBtn.textContent = 'Replaying...';
+      if (replayResult) replayResult.textContent = '';
+      const res = await apiFetch('/api/diagnostics/replay-pending', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({})
+      });
+      replayBtn.disabled = false;
+      replayBtn.textContent = 'Replay Pending Queues';
+      if (!res.ok) {
+        if (replayResult) replayResult.textContent = 'Error: ' + (res.error || ('HTTP ' + res.status));
+        showToast('Replay failed: ' + (res.error || res.status), 'hold');
+        return;
+      }
+      const d = res.data || {};
+      const replayedTotal = Number((d.replayed_vault || 0) + (d.replayed_shared || 0));
+      const blockedCount = Array.isArray(d.blocked_isolated_matters) ? d.blocked_isolated_matters.length : Number(d.blocked_isolated || 0);
+      const remainingTotal = Number((d.remaining_vault || 0) + (d.remaining_shared || 0));
+      const msg = 'Replayed ' + replayedTotal + ' · Blocked isolated ' + blockedCount + ' · Remaining ' + remainingTotal;
+      if (replayResult) replayResult.textContent = msg;
+      showToast('Pending queue replay complete (' + replayedTotal + ' replayed)', 'ok');
+      const fresh = await refreshLiveHealthTelemetry(false);
+      if (fresh && !backdrop.hidden) {
+        renderDiagnosticsBody(backdrop, fresh);
+      }
+    });
+  }
 }

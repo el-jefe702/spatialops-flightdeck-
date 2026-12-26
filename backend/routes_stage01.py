@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import branding
 import db
+import job_runner
 import recursive_self_improve as rsi
 import stage_guards
 from doc_helpers import (
@@ -335,41 +336,88 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 },
             )
             return True
-        runs = []
-        with RSI_LOCK:
-            for cycle_idx in range(cycles):
-                try:
+        is_async = bool(body.get("async", False))
+        if not is_async:
+            runs = []
+            with RSI_LOCK:
+                for cycle_idx in range(cycles):
+                    # Do NOT hold STATE_LOCK across multi-cycle RSI runs so /api/health,
+                    # job polling, and cancel requests remain non-blocking.
+                    try:
+                        entry = rsi.run_single_generation(
+                            max_mutations_per_gen=max_mut,
+                            allow_mutations=approve_mut,
+                            stage_branch=stage_branch,
+                            reuse_current_branch=(cycle_idx > 0),
+                        )
+                    except ValueError as exc:
+                        self._send_json(400, {"error": "invalid_stage_branch", "message": str(exc)})
+                        return True
+                    except rsi.StageBranchExistsError as exc:
+                        self._send_json(409, {"error": "stage_branch_exists", "message": str(exc)})
+                        return True
+                    except rsi.StageBranchError as exc:
+                        self._send_json(500, {"error": "stage_branch_checkout_failed", "message": str(exc)})
+                        return True
+                    except subprocess.CalledProcessError as exc:
+                        self._send_json(
+                            500,
+                            {
+                                "error": "rsi_git_error",
+                                "message": f"Git command failed during RSI staging (exit code {exc.returncode}).",
+                            },
+                        )
+                        return True
+                    runs.append(entry)
+                    if not entry["applied_mutations"] and cycles > 1:
+                        break
+                status = rsi.get_rsi_status()
+            with STATE_LOCK:
+                state = db.get_state(valid_mid)
+            self._send_json(200, {"runs": runs, "rsi": status, "state": state})
+            return True
+
+        # Async multi-cycle job: one step per cycle + final status sync
+        def _make_cycle_step(cycle_idx: int):
+            def _step(ctx: job_runner.JobContext) -> str:
+                ctx.check_canceled()
+                if ctx.data.get("converged"):
+                    return "Skipped (already converged)"
+                with RSI_LOCK:
                     entry = rsi.run_single_generation(
                         max_mutations_per_gen=max_mut,
                         allow_mutations=approve_mut,
                         stage_branch=stage_branch,
                         reuse_current_branch=(cycle_idx > 0),
                     )
-                except ValueError as exc:
-                    self._send_json(400, {"error": "invalid_stage_branch", "message": str(exc)})
-                    return True
-                except rsi.StageBranchExistsError as exc:
-                    self._send_json(409, {"error": "stage_branch_exists", "message": str(exc)})
-                    return True
-                except rsi.StageBranchError as exc:
-                    self._send_json(500, {"error": "stage_branch_checkout_failed", "message": str(exc)})
-                    return True
-                except subprocess.CalledProcessError as exc:
-                    self._send_json(
-                        500,
-                        {
-                            "error": "rsi_git_error",
-                            "message": f"Git command failed during RSI staging (exit code {exc.returncode}).",
-                        },
-                    )
-                    return True
-                runs.append(entry)
-                if not entry["applied_mutations"] and cycles > 1:
-                    break
+                ctx.data.setdefault("runs", []).append(entry)
+                if not entry.get("applied_mutations") and cycles > 1:
+                    ctx.data["converged"] = True
+                return f"Gen {entry.get('generation')} · score {entry.get('score_before')} -> {entry.get('score_after')}"
+            return _step
+
+        def _finalize_rsi(ctx: job_runner.JobContext) -> Dict[str, Any]:
             status = rsi.get_rsi_status()
-        with STATE_LOCK:
-            state = db.get_state(valid_mid)
-        self._send_json(200, {"runs": runs, "rsi": status, "state": state})
+            with STATE_LOCK:
+                state = db.get_state(valid_mid)
+            return {"runs": ctx.data.get("runs", []), "rsi": status, "state": state}
+
+        steps = [
+            (f"rsi_cycle_{i + 1}", f"RSI Generation Cycle {i + 1}/{cycles}", _make_cycle_step(i))
+            for i in range(cycles)
+        ]
+        try:
+            job = job_runner.start_job(
+                matter_id=valid_mid,
+                stage="05",
+                steps=steps,
+                finalize_fn=_finalize_rsi,
+                initial_data={"runs": [], "converged": False},
+            )
+        except ValueError:
+            self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(valid_mid)})
+            return True
+        self._send_json(202, job)
         return True
 
     if path == "/api/webhook/intake":

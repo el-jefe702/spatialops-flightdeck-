@@ -198,30 +198,33 @@ function mountStage05RSIPanel() {
   const runBtn = document.getElementById('rsi-run-btn');
   if (runBtn) {
     runBtn.addEventListener('click', function () {
-      withPendingButton(runBtn, {
-        pendingLabel: 'Running RSI Cycle…',
-        toastMessage: 'Running Recursive Self-Improvement generation...'
-      }, function () {
-        return apiFetch('/api/rsi/run', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ matter_id: activeMatterId(), cycles: 3, max_mutations: 2 })
-        }).then(function (res) {
-          if (!res.ok) {
-            showToast(res.errorMessage || 'RSI endpoint unreachable', 'error');
-            return;
-          }
-          const data = res.data;
+      const logAnchor = document.getElementById('rsi-breakdown-grid') || runBtn.parentElement;
+      runAsyncStageJob({
+        stageKey: 'stage05-rsi',
+        title: 'STAGE 05 · RECURSIVE SELF-IMPROVEMENT (3 CYCLES)',
+        url: '/api/rsi/run',
+        body: { matter_id: activeMatterId(), cycles: 3, max_mutations: 2 },
+        lockButtons: [runBtn],
+        triggerBtn: runBtn,
+        timelineId: 'fd-s05-job-timeline',
+        mountAnchor: logAnchor,
+        startToast: 'Running Recursive Self-Improvement generation…',
+        onSuccess: function (data) {
           if (!data) return;
           const logEl = document.getElementById('rsi-ledger-log');
           if (logEl) {
             logEl.classList.remove('border-error');
             logEl.classList.add('border-outline-variant');
           }
-          renderRSI(data.rsi);
-          renderTriageStatusFromRemote(data.state);
-          showToast('RSI converged at Fitness ' + data.rsi.current_score + ' / 100 (Gen ' + data.rsi.generation + ')', 'ok');
-        });
+          if (data.rsi) renderRSI(data.rsi);
+          if (data.state) renderTriageStatusFromRemote(data.state);
+          if (data.rsi) {
+            showToast('RSI converged at Fitness ' + data.rsi.current_score + ' / 100 (Gen ' + data.rsi.generation + ')', 'ok');
+          }
+        },
+        onFailure: function (errMsg) {
+          showToast(errMsg || 'RSI endpoint unreachable', 'error');
+        }
       });
     });
   }

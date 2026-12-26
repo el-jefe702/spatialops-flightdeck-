@@ -490,6 +490,106 @@ a:hover .fd-arrow-icon {
   flex-shrink: 0;
 }
 
+/* Truthful Health & Job Status Tones */
+.fd-tone-ok { color: #22C55E; }
+.fd-dot-ok { background-color: #22C55E; }
+.fd-tone-degraded { color: #F59E0B; }
+.fd-dot-degraded { background-color: #F59E0B; }
+.fd-tone-offline { color: #EF4444; }
+.fd-dot-offline { background-color: #EF4444; animation: none; }
+.fd-tone-unconfigured,
+.fd-tone-unknown { color: #94A3B8; }
+.fd-dot-unconfigured,
+.fd-dot-unknown { background-color: #94A3B8; animation: none; }
+
+.fd-card-degraded { border-color: #F59E0B !important; }
+.fd-card-offline { border-color: #EF4444 !important; }
+.fd-card-unconfigured { border-color: #475569 !important; }
+.fd-card-ok { border-color: #00F2FF !important; }
+
+.fd-health-pill {
+  cursor: pointer;
+  transition: border-color 140ms ease-out, background-color 140ms ease-out;
+}
+.fd-health-pill:hover {
+  border-color: #00F2FF;
+}
+
+/* Shared Live Job Step Timeline */
+.fd-job-timeline {
+  border: 1px solid #334155;
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.82);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.fd-job-step-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: rgba(11, 10, 16, 0.65);
+  border: 1px solid rgba(51, 65, 85, 0.7);
+}
+.fd-job-step-row[data-step-status="running"] {
+  border-color: #00F2FF;
+}
+.fd-job-step-row[data-step-status="succeeded"] {
+  border-color: rgba(34, 197, 94, 0.55);
+}
+.fd-job-step-row[data-step-status="failed"] {
+  border-color: #EF4444;
+  background: rgba(127, 29, 29, 0.22);
+}
+.fd-job-step-row[data-step-status="canceled"] {
+  border-color: #F59E0B;
+  background: rgba(120, 53, 15, 0.2);
+}
+
+/* System Diagnostics Slide-Over Drawer */
+.fd-diag-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  background: rgba(2, 6, 23, 0.72);
+  display: flex;
+  justify-content: flex-end;
+}
+.fd-diag-backdrop[hidden] {
+  display: none;
+}
+.fd-diag-drawer {
+  width: min(540px, 100vw);
+  height: 100%;
+  background: #0F172A;
+  border-left: 1px solid #334155;
+  box-shadow: -12px 0 36px rgba(0, 0, 0, 0.75);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.fd-diag-body {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding: 16px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.fd-diag-card {
+  border: 1px solid #334155;
+  border-radius: 8px;
+  background: rgba(11, 10, 16, 0.78);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
 /* Global Pipeline Stepper Sub-Bar & Animated Bottom Indicator */
 .fd-stepper-connector {
   width: 14px;
