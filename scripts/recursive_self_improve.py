@@ -54,6 +54,21 @@ DASHBOARD_DIR = os.environ.get(
     os.path.join(PROJECT_DIR, "stitch_spatialops_flightdeck_dashboard"),
 )
 NGINX_CONF = os.environ.get("FLIGHTDECK_NGINX_CONF", os.path.join(PROJECT_DIR, "nginx.conf"))
+NGINX_SECURITY_HEADERS_INCLUDE = "include /etc/nginx/snippets/security-headers.conf;"
+_REQUIRED_SECURITY_HEADERS: Tuple[str, ...] = (
+    "X-Content-Type-Options",
+    "Referrer-Policy",
+    "X-Frame-Options",
+    "Content-Security-Policy",
+)
+_DEFAULT_SECURITY_HEADERS_SNIPPET = (
+    'add_header X-Content-Type-Options "nosniff" always;\n'
+    'add_header Referrer-Policy "strict-origin-when-cross-origin" always;\n'
+    'add_header X-Frame-Options "SAMEORIGIN" always;\n'
+    "add_header Content-Security-Policy \"default-src 'self'; script-src 'self' 'unsafe-inline'; "
+    "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; "
+    "connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'self';\" always;\n"
+)
 DATA_DIR = os.environ.get("FLIGHTDECK_DATA_DIR", os.path.join(PROJECT_DIR, "data"))
 _DEFAULT_DATA_DIR = DATA_DIR
 DB_PATH = os.environ.get("FLIGHTDECK_DB_PATH", os.path.join(DATA_DIR, "flightdeck.db"))
@@ -493,10 +508,13 @@ def evaluate_fitness() -> Dict[str, Any]:
             deliv_pts += 5.0
         else:
             findings.append({"id": "NGINX_GZIP_OFF", "msg": "Nginx gzip compression not enabled for HTML/CSS/JS/SVG"})
-        if "X-Content-Type-Options" in ng and "Referrer-Policy" in ng:
+        if _nginx_has_shared_security_headers(ng):
             deliv_pts += 5.0
         else:
-            findings.append({"id": "NGINX_SEC_HEADERS", "msg": "Nginx security headers (nosniff, Referrer-Policy, X-Frame-Options) missing"})
+            findings.append({
+                "id": "NGINX_SEC_HEADERS",
+                "msg": "Nginx shared security-headers include (/etc/nginx/snippets/security-headers.conf) missing or shadowed in location blocks",
+            })
     breakdown["delivery_hardening"] = round(deliv_pts, 2)
 
     # 5. Stage Continuity & Live API Wiring (max 15)
@@ -712,8 +730,60 @@ def mutation_preload_material_symbols_woff2() -> Tuple[bool, str]:
     return False, ""
 
 
+def _resolve_nginx_security_headers_path() -> str:
+    env_path = os.environ.get("FLIGHTDECK_NGINX_SECURITY_HEADERS")
+    if env_path:
+        return env_path
+    sibling = os.path.join(os.path.dirname(os.path.abspath(NGINX_CONF)), "nginx-security-headers.conf")
+    if os.path.exists(sibling):
+        return sibling
+    if os.path.exists("/etc/nginx/snippets/security-headers.conf"):
+        return "/etc/nginx/snippets/security-headers.conf"
+    project_path = os.path.join(PROJECT_DIR, "nginx-security-headers.conf")
+    if os.path.exists(project_path):
+        return project_path
+    return sibling
+
+
+def _nginx_security_snippet_valid(snippet_path: Optional[str] = None) -> bool:
+    path = snippet_path or _resolve_nginx_security_headers_path()
+    if not os.path.exists(path):
+        return False
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            text = f.read()
+    except OSError:
+        return False
+    return all(
+        re.search(rf'add_header\s+{re.escape(hdr)}\s+(?:"[^"]*"|\S+)\s+always\s*;', text)
+        for hdr in _REQUIRED_SECURITY_HEADERS
+    )
+
+
+def _nginx_has_shared_security_headers(ng: str) -> bool:
+    """Verify server and all location blocks include the shared security-headers snippet (or inline headers)."""
+    snippet_ok = _nginx_security_snippet_valid()
+    location_blocks = re.findall(r"location\s+[^{]+\{([^}]*)\}", ng, flags=re.DOTALL)
+    if not location_blocks:
+        return False
+    server_only = re.sub(r"location\s+[^{]+\{[^}]*\}", "", ng, flags=re.DOTALL)
+    server_has_include = NGINX_SECURITY_HEADERS_INCLUDE in server_only and snippet_ok
+    server_has_inline = all(hdr in server_only for hdr in _REQUIRED_SECURITY_HEADERS)
+    if not (server_has_include or server_has_inline):
+        return False
+    for block in location_blocks:
+        has_include = NGINX_SECURITY_HEADERS_INCLUDE in block and snippet_ok
+        has_inline = all(hdr in block for hdr in _REQUIRED_SECURITY_HEADERS)
+        if has_include or has_inline:
+            continue
+        if "add_header " not in block:
+            continue
+        return False
+    return True
+
+
 def mutation_harden_nginx_delivery() -> Tuple[bool, str]:
-    """Adds gzip compression and defensive HTTP security headers to nginx.conf if absent."""
+    """Adds gzip compression and shared HTTP security-headers include to nginx.conf if absent."""
     if not os.path.exists(NGINX_CONF):
         return False, ""
     with open(NGINX_CONF, "r", encoding="utf-8") as f:
@@ -728,14 +798,50 @@ def mutation_harden_nginx_delivery() -> Tuple[bool, str]:
         )
         ng = ng.replace("    absolute_redirect off;\n", "    absolute_redirect off;\n\n" + gzip_block, 1)
         modifications.append("gzip compression")
-    if "X-Content-Type-Options" not in ng:
-        sec_block = (
-            '    add_header X-Content-Type-Options "nosniff" always;\n'
-            '    add_header Referrer-Policy "strict-origin-when-cross-origin" always;\n'
-            '    add_header X-Frame-Options "SAMEORIGIN" always;\n'
-        )
-        ng = ng.replace("    absolute_redirect off;\n", "    absolute_redirect off;\n" + sec_block, 1)
-        modifications.append("HTTP security headers")
+
+    snippet_path = _resolve_nginx_security_headers_path()
+    snippet_updated = False
+    if not _nginx_security_snippet_valid(snippet_path):
+        os.makedirs(os.path.dirname(os.path.abspath(snippet_path)), exist_ok=True)
+        with open(snippet_path, "w", encoding="utf-8") as sf:
+            sf.write(_DEFAULT_SECURITY_HEADERS_SNIPPET)
+        snippet_updated = True
+
+    sec_changed = snippet_updated
+    server_only = re.sub(r"location\s+[^{]+\{[^}]*\}", "", ng, flags=re.DOTALL)
+    if NGINX_SECURITY_HEADERS_INCLUDE not in server_only:
+        if "    absolute_redirect off;\n" in ng:
+            ng = ng.replace(
+                "    absolute_redirect off;\n",
+                f"    absolute_redirect off;\n    {NGINX_SECURITY_HEADERS_INCLUDE}\n",
+                1,
+            )
+            sec_changed = True
+        elif "server {\n" in ng:
+            ng = ng.replace(
+                "server {\n",
+                f"server {{\n    {NGINX_SECURITY_HEADERS_INCLUDE}\n",
+                1,
+            )
+            sec_changed = True
+
+    def _ensure_location_include(match: re.Match[str]) -> str:
+        nonlocal sec_changed
+        header, body, tail = match.group(1), match.group(2), match.group(3)
+        if NGINX_SECURITY_HEADERS_INCLUDE in body:
+            return match.group(0)
+        sec_changed = True
+        return f"{header}        {NGINX_SECURITY_HEADERS_INCLUDE}\n{body}{tail}"
+
+    ng = re.sub(
+        r"(location\s+[^{]+\{\n)([^}]*)(\})",
+        _ensure_location_include,
+        ng,
+        flags=re.DOTALL,
+    )
+    if sec_changed:
+        modifications.append("shared HTTP security headers include")
+
     if modifications:
         with open(NGINX_CONF, "w", encoding="utf-8") as f:
             f.write(ng)
@@ -827,6 +933,9 @@ def snapshot_targets(backup_dir: str) -> None:
         shutil.copy2(p, dst)
     if os.path.exists(NGINX_CONF):
         shutil.copy2(NGINX_CONF, os.path.join(backup_dir, "nginx.conf"))
+    sec_path = _resolve_nginx_security_headers_path()
+    if os.path.exists(sec_path):
+        shutil.copy2(sec_path, os.path.join(backup_dir, "nginx-security-headers.conf"))
     if os.path.exists(STATE_PATH):
         shutil.copy2(STATE_PATH, os.path.join(backup_dir, "pipeline_state.json"))
 
@@ -840,6 +949,9 @@ def rollback_targets(backup_dir: str) -> None:
     b_ng = os.path.join(backup_dir, "nginx.conf")
     if os.path.exists(b_ng):
         shutil.copy2(b_ng, NGINX_CONF)
+    b_sec = os.path.join(backup_dir, "nginx-security-headers.conf")
+    if os.path.exists(b_sec):
+        shutil.copy2(b_sec, _resolve_nginx_security_headers_path())
     b_st = os.path.join(backup_dir, "pipeline_state.json")
     if os.path.exists(b_st):
         shutil.copy2(b_st, STATE_PATH)
