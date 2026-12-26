@@ -143,6 +143,7 @@ def test_stage02_generate_and_revise_jewelry_tree_end_to_end(
             "entity": "SLCreations",
             "nickname": "Walnut Jewelry Tree",
             "intake_summary": "Laser-cut walnut jewelry tree stand with ring dish",
+            "gates": {"03-m1": "APPROVED"},
         },
     )
     mid = state["matter_id"]

@@ -220,7 +220,14 @@ def test_stage02_bom_invalid_quote_breakdown_logs_and_falls_back(
     monkeypatch.setattr(db, "DATA_DIR", str(data_dir))
     monkeypatch.setattr(db, "DB_PATH", str(db_path))
     db.init_db()
-    db.update_state("internal", {"matter_id": "MAT-20261216-001", "quote_breakdown": "{corrupt_json"})
+    db.update_state(
+        "internal",
+        {
+            "matter_id": "MAT-20261216-001",
+            "quote_breakdown": "{corrupt_json",
+            "gates": {"03-m1": "APPROVED"},
+        },
+    )
 
     class _Stage02Handler:
         def __init__(self) -> None:
@@ -291,7 +298,8 @@ def test_audit_inner_quality_full_coverage_and_zero_swallows() -> None:
     expected_js = {
         f"stitch_spatialops_flightdeck_dashboard/assets/{m}" for m in rsi.FLIGHTDECK_JS_MODULES
     }
-    assert len(expected_backend) == 14
+    assert len(expected_backend) >= 14
+    assert "backend/stage_guards.py" in scanned
     assert expected_backend.issubset(scanned)
     assert expected_scripts.issubset(scanned)
     assert expected_js.issubset(scanned)

@@ -62,6 +62,7 @@ def _seed_matter(tmp_path: Path, mid: str, entity: str, rev: str = "v1.1") -> Di
             "pricing_tier": "PARTNER_25",
             "full_value_usd": 240.0,
             "quote_usd": 180.0,
+            "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS"},
         },
     )
     mdir = tmp_path / "data" / "tenants" / "internal" / mid

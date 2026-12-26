@@ -347,6 +347,10 @@ def test_cross_tenant_matter_and_file_access_returns_404(
     )
     assert h_create.status_code == 201
     mid_a = h_create.json_body["matter_id"]
+    db.update_state(
+        "tenant-alpha",
+        {"matter_id": mid_a, "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS", "04": "COMMITTED_V1_1"}},
+    )
 
     h_save = _DummyHandler("/api/stage02/save", tenant_id="tenant-alpha")
     routes_stage02.handle_post_stage02(
@@ -404,9 +408,21 @@ def test_cross_tenant_matter_and_file_access_returns_404(
         routes_stage02c_04.handle_post_stage02c_04(h_s4, route, {"matter_id": mid_a})
         assert h_s4.status_code == 404, f"Expected 404 for Tenant B POST {route}"
 
-    # Reinject under Tenant B with same matter_id upserts strictly inside tenant-beta, never touching tenant-alpha
+    # Reinject under Tenant B without its own 03-m1 approval must NOT inherit Tenant A's APPROVED gate
+    code_re_blocked, body_re_blocked = flightdeck_app.handle_reinject(
+        mid_a, {"matter_id": mid_a, "nickname": "Beta Own", "next_stage": "01b"}, tenant_id="tenant-beta"
+    )
+    assert code_re_blocked == 409
+    assert body_re_blocked["error"] == "QUOTE_BRAKE_ENGAGED"
+
+    # Once Tenant B approves 03-m1 on its own matter, reinject updates strictly inside tenant-beta, never touching tenant-alpha
+    db.update_state(
+        "tenant-beta",
+        {"matter_id": mid_a, "gates": {"03-m1": "APPROVED"}},
+        create_if_missing=True,
+    )
     code_re, body_re = flightdeck_app.handle_reinject(
-        mid_a, {"matter_id": mid_a, "nickname": "Beta Own", "next_stage": "02"}, tenant_id="tenant-beta"
+        mid_a, {"matter_id": mid_a, "nickname": "Beta Own", "next_stage": "01b"}, tenant_id="tenant-beta"
     )
     assert code_re == 200
     assert body_re["tenant_id"] == "tenant-beta"
@@ -454,6 +470,10 @@ def test_per_tenant_matter_sequences_are_independent_and_isolated(
     shared_mid = f"MAT-{today}-001"
     # Save different files under the same matter_id in each tenant
     for tid, content in (("tenant-alpha", "ALPHA_PAYLOAD"), ("tenant-beta", "BETA_PAYLOAD")):
+        db.update_state(
+            tid,
+            {"matter_id": shared_mid, "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS", "04": "COMMITTED_V1_1"}},
+        )
         h_s = _DummyHandler("/api/stage02/save", tenant_id=tid)
         routes_stage02.handle_post_stage02(
             h_s,

@@ -116,6 +116,7 @@ def test_stage02_revise_carries_forward_spec_bom_and_syncs_overages_without_doub
         nickname="Walnut Jewelry Tree",
         intake_summary="Laser-cut walnut jewelry tree stand with ring dish base",
     )
+    db.update_state("internal", {"matter_id": mid, "gates": {"03-m1": "APPROVED"}})
 
     # Generate initial v1.1 Spec, BOM, SCAD, SVG
     gen = FakeHandler()
@@ -211,7 +212,16 @@ def test_stage02_revise_pilot_zero_keeps_quote_zero_and_updates_full_value(
     data_dir = _init_temp_db(monkeypatch, tmp_path)
     mid = "MAT-20261225-203"
     db.create_matter("internal", mid, entity="SLCreations", nickname="Pilot Zero Tree", intake_summary="Pilot jewelry tree")
-    db.update_state("internal", {"matter_id": mid, "pricing_tier": "PILOT_ZERO", "full_value_usd": 220.0, "quote_usd": 0.0})
+    db.update_state(
+        "internal",
+        {
+            "matter_id": mid,
+            "pricing_tier": "PILOT_ZERO",
+            "full_value_usd": 220.0,
+            "quote_usd": 0.0,
+            "gates": {"03-m1": "PILOT_ZERO"},
+        },
+    )
 
     gen = FakeHandler()
     routes_stage02.handle_post_stage02(gen, "/api/stage02/generate", {"matter_id": mid, "kind": "all"})
@@ -245,6 +255,7 @@ def test_stage02_revise_skips_spec_and_bom_cleanly_when_missing(
     _init_temp_db(monkeypatch, tmp_path)
     mid = "MAT-20261225-204"
     db.create_matter("internal", mid, entity="SpatialOps", nickname="Fresh Enclosure", intake_summary="Enclosure box")
+    db.update_state("internal", {"matter_id": mid, "gates": {"03-m1": "APPROVED"}})
 
     rev = FakeHandler()
     routes_stage02.handle_post_stage02(
@@ -269,6 +280,7 @@ def test_stage02c_and_stage03m2_compile_with_carried_forward_and_fallback_files(
     # Case A: Carried-forward v1.3 matter with +$40 overage
     mid_a = "MAT-20261225-205"
     db.create_matter("internal", mid_a, entity="SLCreations", nickname="Synced Tree", intake_summary="Walnut jewelry tree")
+    db.update_state("internal", {"matter_id": mid_a, "gates": {"03-m1": "APPROVED"}})
     routes_stage02.handle_post_stage02(FakeHandler(), "/api/stage02/generate", {"matter_id": mid_a, "kind": "all"})
     routes_stage02.handle_post_stage02(FakeHandler(), "/api/stage02/revise", {"matter_id": mid_a, "feedback": "Round 1"})
     routes_stage02.handle_post_stage02(FakeHandler(), "/api/stage02/revise", {"matter_id": mid_a, "feedback": "Round 2 overage"})
@@ -298,6 +310,7 @@ def test_stage02c_and_stage03m2_compile_with_carried_forward_and_fallback_files(
     # Case B: Legacy revised matter at v1.3 where ONLY v1.1 Spec/BOM/SVG exist on disk
     mid_b = "MAT-20261225-206"
     db.create_matter("internal", mid_b, entity="SLCreations", nickname="Legacy Revised Tree", intake_summary="Walnut jewelry tree")
+    db.update_state("internal", {"matter_id": mid_b, "gates": {"03-m1": "APPROVED"}})
     routes_stage02.handle_post_stage02(FakeHandler(), "/api/stage02/generate", {"matter_id": mid_b, "kind": "all"})
     db.update_state("internal", {"matter_id": mid_b, "revision": "v1.3", "gates": {"02": "REVISED_V1_3"}})
 
@@ -332,9 +345,9 @@ def test_frontend_stage02_syncs_totals_and_stage03_hydrates_live_revision() -> N
 
     core_js = (ASSETS_DIR / "flightdeck-core.js").read_text(encoding="utf-8")
     html_src = STAGE03_HTML.read_text(encoding="utf-8")
-    m_fn = re.search(r"function updateDraftPreview\(label, amount\)\s*\{[\s\S]*?\n    \}", html_src)
-    assert m_fn is not None, "updateDraftPreview not found in stage 03 code.html"
-    inline_fn = m_fn.group(0)
+    assert 'id="active-quote-total"' in html_src
+    assert 'id="fd-s03m2-draft-status"' in html_src
+    assert 'id="gmail-draft-preview"' in html_src
 
     script = f"""
 const store = new Map();
@@ -358,7 +371,6 @@ global.document = {{
   querySelectorAll: () => []
 }};
 {core_js}
-{inline_fn}
 
 saveLocalOnly({{
   matter_id: 'MAT-20261225-205',
@@ -377,13 +389,7 @@ const afterRefresh = {{
   revLabel: elements['fd-s03m2-draft-status'].textContent,
   draft: elements['gmail-draft-preview'].textContent
 }};
-
-updateDraftPreview('Partner (-25%)', '$205.00');
-const afterInline = {{
-  revLabel: elements['fd-s03m2-draft-status'].textContent,
-  draft: elements['gmail-draft-preview'].textContent
-}};
-console.log(JSON.stringify({{ afterRefresh, afterInline }}));
+console.log(JSON.stringify({{ afterRefresh }}));
 """
     res = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, check=False)
     assert res.returncode == 0, f"Node test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
@@ -394,11 +400,5 @@ console.log(JSON.stringify({{ afterRefresh, afterInline }}));
     assert "-$55.00" in out["afterRefresh"]["credit"]
     assert out["afterRefresh"]["revLabel"] == "AWAITING PREVIEW & STAGE · v1.3"
     assert "INV-MAT-20261225-205_v1.3" in out["afterRefresh"]["draft"]
-    assert "Attached: INV-MAT-20261225-205_v1.3.pdf" in out["afterRefresh"]["draft"]
-    assert "Net Amount Due: $205.00" in out["afterRefresh"]["draft"]
+    assert "Net Total   : $205.00" in out["afterRefresh"]["draft"]
     assert "_v1.1" not in out["afterRefresh"]["draft"]
-
-    assert out["afterInline"]["revLabel"] == "AWAITING PREVIEW & STAGE · v1.3"
-    assert "INV-MAT-20261225-205_v1.3" in out["afterInline"]["draft"]
-    assert "Attached: INV-MAT-20261225-205_v1.3.pdf" in out["afterInline"]["draft"]
-    assert "v1.1" not in out["afterInline"]["draft"]

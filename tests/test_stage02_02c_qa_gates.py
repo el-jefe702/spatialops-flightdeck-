@@ -68,6 +68,7 @@ def test_stage02c_blocks_enclosure_box_on_non_box_matter_persists_hold_and_write
         nickname="P-35 Mustang Balsa Glider",
         intake_summary="Custom laser-cut balsa aircraft wing and fuselage",
     )
+    db.update_state("internal", {"matter_id": mid, "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED"}})
     mdir = Path(doc_helpers.matter_dir("internal", mid))
     cad_router.render_sandboxed_scad(
         "enclosure_box",
@@ -109,7 +110,14 @@ def test_stage02c_validates_locked_archetype_and_entity_tags(
         nickname="Telemetry Console",
         intake_summary="Sloped desktop console for telemetry",
     )
-    db.update_state("internal", {"matter_id": mid, "cad_archetype": "angled_console"})
+    db.update_state(
+        "internal",
+        {
+            "matter_id": mid,
+            "cad_archetype": "angled_console",
+            "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED"},
+        },
+    )
     mdir = Path(doc_helpers.matter_dir("internal", mid))
     cad_router.render_sandboxed_scad("enclosure_box", "spatialops", {}, job_dir=str(mdir))
 
@@ -149,6 +157,7 @@ def test_stage02_generate_rejects_unmatched_brief_persists_archetype_and_preserv
         nickname="Balsa Mustang Flyer",
         intake_summary="Custom lightweight balsa aircraft prototype",
     )
+    db.update_state("internal", {"matter_id": mid, "gates": {"03-m1": "APPROVED"}})
 
     # Omitted cad_archetype with no matching entity-allowed keyword -> 400 CAD_ROUTER_REJECTED
     h_bad = _FakeHandler()
@@ -193,6 +202,7 @@ def test_stage02_revise_enforces_validate_and_resolve_on_existing_and_fresh_path
         nickname="Custom Aircraft Rib",
         intake_summary="Balsa glider airfoil rib set",
     )
+    db.update_state("internal", {"matter_id": mid_fresh, "gates": {"03-m1": "APPROVED"}})
     h_fresh_missing = _FakeHandler()
     routes_stage02.handle_post_stage02(
         h_fresh_missing,
@@ -236,6 +246,7 @@ def test_stage02_revise_enforces_validate_and_resolve_on_existing_and_fresh_path
         nickname="Field Box",
         intake_summary="Waterproof enclosure box",
     )
+    db.update_state("internal", {"matter_id": mid_existing, "gates": {"03-m1": "APPROVED"}})
     h_gen = _FakeHandler()
     routes_stage02.handle_post_stage02(
         h_gen,
@@ -308,6 +319,7 @@ def test_stage02c_reference_photo_magic_bytes(
     _mock_typst(monkeypatch)
     mid = "MAT-20261226-006"
     db.create_matter("internal", mid, entity="SpatialOps", nickname="Photo Magic Test")
+    db.update_state("internal", {"matter_id": mid, "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED"}})
     mdir = Path(doc_helpers.matter_dir("internal", mid))
     (mdir / filename).write_bytes(payload_bytes)
 
@@ -355,7 +367,7 @@ def test_stage02c_waivers_allow_compile_and_record_audit_event(
         nickname="Balsa Mustang Flyer",
         intake_summary="Custom balsa aircraft wing",
     )
-    db.update_state("internal", {"matter_id": mid, "revision": "v1.2", "gates": {"02": "REVISED_V1_2"}})
+    db.update_state("internal", {"matter_id": mid, "revision": "v1.2", "gates": {"03-m1": "APPROVED", "02": "REVISED_V1_2"}})
     mdir = Path(doc_helpers.matter_dir("internal", mid))
     cad_router.render_sandboxed_scad("enclosure_box", "spatialops", {}, job_dir=str(mdir))
     # Attach a valid reference photo when only CAD check is waived

@@ -37,6 +37,7 @@ import routes_get  # noqa: E402
 import routes_stage01  # noqa: E402
 import routes_stage02  # noqa: E402
 import routes_stage02c_04  # noqa: E402
+import stage_guards  # noqa: E402
 from whitelabel import routes as routes_branding  # noqa: E402
 
 AuthPrincipal = db.AuthPrincipal
@@ -1754,21 +1755,21 @@ def handle_reinject(
     import re
     from doc_helpers import validate_matter_id, validate_revision
 
-    raw_tid = tenant_id if tenant_id is not None else payload.get("tenant_id")
+    sanitized_payload = stage_guards.strip_untrusted_bypass_keys(payload)
+    raw_tid = tenant_id if tenant_id is not None else sanitized_payload.get("tenant_id")
     try:
         tid = db.validate_tenant_id(raw_tid)
     except ValueError as exc:
         err_code = str(exc).split(":", 1)[0]
         return 400, {"error": err_code, "message": str(exc)}
-
     try:
         mid = validate_matter_id(matter_id)
     except ValueError:
         return 400, {"error": "invalid_matter_id", "matter_id": str(matter_id or "").strip()}
-    body_mid = str(payload.get("matter_id") or mid).strip()
+    body_mid = str(sanitized_payload.get("matter_id") or mid).strip()
     if body_mid != mid:
         return 409, {"error": "matter_id_mismatch", "path": mid, "body": body_mid}
-    raw_rev = payload.get("revision")
+    raw_rev = sanitized_payload.get("revision")
     if raw_rev is not None and str(raw_rev).strip() != "":
         try:
             rev = validate_revision(raw_rev)
@@ -1776,26 +1777,46 @@ def handle_reinject(
             return 400, {"error": "invalid_revision", "revision": str(raw_rev)}
     else:
         rev = "v1.1"
-    m = re.match(r"(\d{2}[a-z]?)", str(payload.get("next_stage") or "02"))
-    next_code = m.group(1) if m else "02"
-    specs = payload.get("locked_specs") or []
-    summary = str(payload.get("inference_summary") or "")
+    raw_next = str(sanitized_payload.get("next_stage") or "02").strip()
+    if raw_next in ("03-m1", "03-m2"):
+        next_code = raw_next
+    else:
+        m = re.match(r"(\d{2}[a-z]?)", raw_next)
+        next_code = m.group(1) if m else "02"
+    specs = sanitized_payload.get("locked_specs") or []
+    summary = str(sanitized_payload.get("inference_summary") or "")
     if specs:
         summary = summary + "\n\nLocked specs:\n" + "\n".join(f"- {s}" for s in specs)
     update: Dict[str, Any] = {
         "matter_id": mid,
-        "entity": str(payload.get("entity") or "SpatialOps"),
-        "nickname": str(payload.get("nickname") or ""),
+        "entity": str(sanitized_payload.get("entity") or "SpatialOps"),
+        "nickname": str(sanitized_payload.get("nickname") or ""),
         "intake_summary": summary.strip(),
         "revision": rev,
         "selectedStage": next_code,
-        "discovery_json": payload,
+        "discovery_json": sanitized_payload,
         "gates": {"01": "LOCKED", next_code: "ACTIVE"},
-        "event": f"Re-injected Stage {payload.get('source_stage', '01')} inference -> {payload.get('next_stage', next_code)}.",
+        "event": f"Re-injected Stage {sanitized_payload.get('source_stage', '01')} inference -> {sanitized_payload.get('next_stage', next_code)}.",
     }
     if payload.get("tenant_id"):
         update["tenant_id"] = str(payload["tenant_id"]).strip()
     with STATE_LOCK:
+        try:
+            current_state = db.get_state(tid, mid)
+        except LookupError:
+            current_state = {
+                "matter_id": mid,
+                "frozenRelease": False,
+                "gates": dict(db.DEFAULT_GATES),
+            }
+        ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
+            "POST /api/matters/<id>/reinject",
+            current_state,
+            matter_id=mid,
+            target_stage=next_code,
+        )
+        if not ok_guard:
+            return guard_code, guard_err
         state = db.update_state(tid, update, create_if_missing=True)
     return 200, {"ok": True, "tenant_id": tid, "matter_id": mid, "selectedStage": next_code, "state": state}
 

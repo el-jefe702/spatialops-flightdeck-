@@ -26,6 +26,7 @@ import db
 import integrations
 import ollama_helpers
 import recursive_self_improve as rsi
+import stage_guards
 from doc_helpers import (
     safe_slug, safe_slug_filename, safe_join, safe_revision, matter_dir, list_matter_files,
     resolve_matter_artifact,
@@ -551,6 +552,7 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
     if path == "/api/stage02/generate":
         if not db.require_write(self):
             return True
+        body = stage_guards.strip_untrusted_bypass_keys(body)
         tenant_id = _resolve_tenant_or_400(self, body)
         if tenant_id is None:
             return True
@@ -563,18 +565,24 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
         try:
             with STATE_LOCK:
                 state = db.get_state(tenant_id, scoped_mid)
+                try:
+                    mid = validate_matter_id(state["matter_id"])
+                except ValueError:
+                    self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))})
+                    return True
+                try:
+                    rev = validate_revision(state.get("revision", "v1.1"))
+                except ValueError:
+                    self._send_json(400, {"error": "invalid_revision", "revision": str(state.get("revision"))})
+                    return True
+                ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
+                    "POST /api/stage02/generate", state, matter_id=mid
+                )
+                if not ok_guard:
+                    self._send_json(guard_code, guard_err)
+                    return True
         except LookupError:
             self._send_json(404, {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": scoped_mid})
-            return True
-        try:
-            mid = validate_matter_id(state["matter_id"])
-        except ValueError:
-            self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))})
-            return True
-        try:
-            rev = validate_revision(state.get("revision", "v1.1"))
-        except ValueError:
-            self._send_json(400, {"error": "invalid_revision", "revision": str(state.get("revision"))})
             return True
         slug = mid
         entity = state.get("entity", "SpatialOps")
@@ -829,6 +837,7 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
     if path == "/api/stage02/revise":
         if not db.require_write(self):
             return True
+        body = stage_guards.strip_untrusted_bypass_keys(body)
         tenant_id = _resolve_tenant_or_400(self, body)
         if tenant_id is None:
             return True
@@ -841,13 +850,19 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
         try:
             with STATE_LOCK:
                 state = db.get_state(tenant_id, scoped_mid)
+                try:
+                    mid = validate_matter_id(state["matter_id"])
+                except ValueError:
+                    self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))})
+                    return True
+                ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
+                    "POST /api/stage02/revise", state, matter_id=mid
+                )
+                if not ok_guard:
+                    self._send_json(guard_code, guard_err)
+                    return True
         except LookupError:
             self._send_json(404, {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": scoped_mid})
-            return True
-        try:
-            mid = validate_matter_id(state["matter_id"])
-        except ValueError:
-            self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))})
             return True
         slug = mid
         entity = state.get("entity", "SpatialOps")
@@ -1186,6 +1201,7 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
     if path == "/api/stage02/save":
         if not db.require_write(self):
             return True
+        body = stage_guards.strip_untrusted_bypass_keys(body)
         tenant_id = _resolve_tenant_or_400(self, body)
         if tenant_id is None:
             return True
@@ -1198,13 +1214,19 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
         try:
             with STATE_LOCK:
                 state = db.get_state(tenant_id, scoped_mid)
+                try:
+                    mid = validate_matter_id(state["matter_id"])
+                except ValueError:
+                    self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))})
+                    return True
+                ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
+                    "POST /api/stage02/save", state, matter_id=mid
+                )
+                if not ok_guard:
+                    self._send_json(guard_code, guard_err)
+                    return True
         except LookupError:
             self._send_json(404, {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": scoped_mid})
-            return True
-        try:
-            mid = validate_matter_id(state["matter_id"])
-        except ValueError:
-            self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))})
             return True
         safe_name = safe_slug_filename(str(body.get("name") or ""))
         if not safe_name:
