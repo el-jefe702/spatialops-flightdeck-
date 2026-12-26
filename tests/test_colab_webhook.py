@@ -231,5 +231,3 @@ def test_colab_drive_mounted_lazily_in_get_model(monkeypatch, tmp_path):
 
     mod.ModelManager().get_model("cad-fast")
     assert mount_calls == [("/content/drive", False)]
-
-

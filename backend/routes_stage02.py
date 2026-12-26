@@ -4,36 +4,27 @@ from __future__ import annotations
 import base64
 import binascii
 import csv
-import datetime as dt
-import hashlib
 import html
-import io
 import json
 import os
 import re
 import shutil
 import sys
 import tempfile
-import threading
-import urllib.parse
-import urllib.request
 import xml.etree.ElementTree as ET
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import branding
 import cad_router
 import db
-import integrations
 import ollama_helpers
-import recursive_self_improve as rsi
 import stage_guards
 from doc_helpers import (
-    safe_slug, safe_slug_filename, safe_join, safe_revision, matter_dir, list_matter_files,
+    safe_slug_filename, safe_join, matter_dir, list_matter_files,
     resolve_matter_artifact,
-    typst_escape, typst_str, _inline_md_to_typst, md_to_typst,
-    csv_bom_to_typst_table, strip_forbidden_markers, parse_discovery,
+    strip_forbidden_markers, parse_discovery,
     fallback_discovery_questions, validate_matter_id, validate_revision,
-    ensure_within_data_dir, is_blocked_db_file,
+    is_blocked_db_file,
 )
 
 STATE_LOCK = db.STATE_LOCK

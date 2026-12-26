@@ -1177,4 +1177,3 @@ def test_index_html_uses_tenant_scoped_storage_and_offline_queue_badge() -> None
     assert "getPendingMutationCount" in index_html
     assert "OFFLINE · " in index_html
     assert "QUEUED" in index_html
-
