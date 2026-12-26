@@ -86,7 +86,7 @@ def test_push_two_tier_fails_fast_on_blank_qdrant_key(
 
     with pytest.raises(ValueError, match="QDRANT_API_KEY is blank"):
         integ.push_two_tier(
-            {"matter_slug": "blank_01", "entity": "spatialops", "qdrant_firewall": "ISOLATED"},
+            {"matter_slug": "blank_01", "entity": "spatialops", "qdrant_firewall": "ALLOWED"},
             [{"id": "d1", "text": "hello"}],
             {},
         )
@@ -474,7 +474,9 @@ def test_rsi_audit_only_does_not_mutate_and_splits_counters(
 def test_nginx_static_asset_caching_and_js_gzip() -> None:
     import re
 
-    nginx = (REPO_ROOT / "nginx.conf").read_text(encoding="utf-8")
+    nginx_raw = (REPO_ROOT / "nginx.conf").read_text(encoding="utf-8")
+    sec_snippet = (REPO_ROOT / "nginx-security-headers.conf").read_text(encoding="utf-8")
+    nginx = nginx_raw.replace("include /etc/nginx/snippets/security-headers.conf;", sec_snippet)
 
     # 1. text/javascript included alongside application/javascript in gzip_types
     gzip_match = re.search(r"gzip_types\s+([^;]+);", nginx)
@@ -648,5 +650,168 @@ def test_split_dashboard_modules_replace_flightdeck_nav_stub(tmp_path: Path) -> 
     second_run = subprocess.run([sys.executable, "-c", repair_script], env=env, capture_output=True, text=True, check=True)
     assert second_run.stdout.strip() == "0"
     assert sample_html.read_text(encoding="utf-8") == repaired
+
+
+def test_db_create_and_update_state_enforce_canonical_matter_id_and_preserve_legacy_reads(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    if str(REPO_ROOT / "backend") not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT / "backend"))
+    import db as backend_db
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(backend_db, "DATA_DIR", str(data_dir))
+    monkeypatch.setattr(backend_db, "DB_PATH", str(data_dir / "flightdeck.db"))
+    backend_db.reset_init_state()
+    backend_db.init_db()
+
+    for bad_id in ("db", "MAT", "MAT-20260401", "MAT-20260401-0001", "../evil", "", "   ", 123):
+        with pytest.raises(ValueError, match="invalid_matter_id"):
+            backend_db.create_matter(bad_id)  # type: ignore[arg-type]
+
+    for bad_id in ("db", "MAT", "MAT-20260401", "../evil", 123):
+        with pytest.raises(ValueError, match="invalid_matter_id"):
+            backend_db.update_state({"matter_id": bad_id, "entity": "SpatialOps"})
+
+    # None / blank matter_id in update_state continues to target the latest matter
+    updated = backend_db.update_state({"nickname": "Latest Rig"})
+    assert updated["nickname"] == "Latest Rig"
+
+    # Malformed IDs were never inserted into SQLite
+    existing_ids = {m["matter_id"] for m in backend_db.list_matters(archived="all")}
+    assert "db" not in existing_ids
+    assert "MAT" not in existing_ids
+
+    # Pre-existing legacy rows already in SQLite remain readable via get_state
+    now = backend_db.utc_now()
+    with backend_db.get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO matters (
+                matter_id, revision, entity, isolated, selected_stage, frozen_release,
+                pricing_tier, full_value_usd, overhead_floor_usd, quote_usd, quote_breakdown,
+                webhook_queue_count, idempotency_locked, nickname, intake_summary, created_at, updated_at
+            ) VALUES ('LEGACY-001', 'v1.0', 'SpatialOps', 1, '00', 0, 'PARTNER_25', 4800.0, 1420.0, 3600.0, '', 0, 1, 'Legacy Row', '', ?, ?)
+            """,
+            (now, now),
+        )
+    legacy_state = backend_db.get_state("LEGACY-001")
+    assert legacy_state["matter_id"] == "LEGACY-001"
+    assert legacy_state["nickname"] == "Legacy Row"
+
+
+def test_http_matter_id_validation_blocks_db_and_cross_matter_root_file_disclosure(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    import io
+    import threading
+    import urllib.error
+    import zipfile
+    from http.server import ThreadingHTTPServer
+
+    if str(REPO_ROOT / "backend") not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT / "backend"))
+    import db as backend_db
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(backend_db, "DATA_DIR", str(data_dir))
+    monkeypatch.setattr(backend_db, "DB_PATH", str(data_dir / "flightdeck.db"))
+    monkeypatch.setenv("REQUIRE_CF_ACCESS_JWT", "false")
+    monkeypatch.setenv("FLIGHTDECK_API_HOST", "127.0.0.1")
+    monkeypatch.delenv("FLIGHTDECK_API_TOKEN", raising=False)
+    monkeypatch.setattr(integ, "sync_drive_catalog", lambda manifest, path: {"status": "ok"})
+    monkeypatch.setattr(integ, "push_qdrant_768d", lambda manifest: {"status": "ok"})
+
+    backend_db.reset_init_state()
+    backend_db.init_db()
+
+    mid_a = "MAT-20260401-001"
+    mid_b = "MAT-20260401-002"
+    backend_db.create_matter(mid_a, entity="SpatialOps", isolated=True)
+    backend_db.create_matter(mid_b, entity="SLCreations", isolated=True)
+
+    canary_name = f"{mid_a}_canary.txt"
+    own_deliv = f"{mid_b}_Deliverable_v1.1.pdf"
+    own_inv = f"INV-{mid_b}_v1.1.pdf"
+    (data_dir / canary_name).write_text("MATTER_A_CANARY_SECRET", encoding="utf-8")
+    (data_dir / own_deliv).write_bytes(b"%PDF-1.4 matter B deliverable")
+    (data_dir / own_inv).write_bytes(b"%PDF-1.4 matter B invoice")
+    (data_dir / "pipeline_state.json").write_text('{"secret": true}', encoding="utf-8")
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), flightdeck_app.FlightDeckAPIHandler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    def req(method: str, path: str, payload: dict[str, Any] | None = None) -> tuple[int, bytes]:
+        url = f"http://127.0.0.1:{port}{path}"
+        data = json.dumps(payload).encode("utf-8") if payload is not None else None
+        headers = {"Content-Type": "application/json"} if data is not None else {}
+        r = urllib.request.Request(url, data=data, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(r, timeout=5.0) as resp:
+                return resp.status, resp.read()
+        except urllib.error.HTTPError as exc:
+            return exc.code, exc.read()
+
+    try:
+        # Short matter_id values rejected on POST /api/matters and POST /api/state
+        for bad_id in ("db", "MAT"):
+            st_create, _ = req("POST", "/api/matters", {"matter_id": bad_id, "entity": "SpatialOps"})
+            assert st_create == 400
+            st_state, _ = req("POST", "/api/state", {"matter_id": bad_id, "entity": "SpatialOps"})
+            assert st_state == 400
+
+        # Local proof checks: flightdeck.db and cross-matter canary never disclosed
+        st_db, body_db = req("GET", "/api/stage02/file?matter_id=db&name=flightdeck.db")
+        assert st_db == 400
+        assert not (st_db == 200 and body_db.startswith(b"SQLite format 3\x00"))
+
+        st_db_valid_mid, body_db_valid_mid = req("GET", f"/api/stage02/file?matter_id={mid_b}&name=flightdeck.db")
+        assert st_db_valid_mid == 403
+        assert not body_db_valid_mid.startswith(b"SQLite format 3\x00")
+
+        st_pipe, _ = req("GET", f"/api/stage02/file?matter_id={mid_b}&name=pipeline_state.json")
+        assert st_pipe == 404
+
+        st_file_short, _ = req("GET", f"/api/stage02/file?matter_id=MAT&name={canary_name}")
+        assert st_file_short == 400
+
+        st_file_cross, _ = req("GET", f"/api/stage02/file?matter_id={mid_b}&name={canary_name}")
+        assert st_file_cross == 404
+
+        # Legitimate root artifacts for matter B still served
+        st_own, body_own = req("GET", f"/api/stage02/file?matter_id={mid_b}&name={own_deliv}")
+        assert st_own == 200
+        assert b"matter B deliverable" in body_own
+
+        # Stage 05 bundle excludes other matters' root files, flightdeck.db, and pipeline_state.json
+        st_bundle, body_bundle = req("GET", f"/api/stage05/bundle?matter_id={mid_b}")
+        assert st_bundle == 200
+        with zipfile.ZipFile(io.BytesIO(body_bundle), "r") as zf:
+            bundle_names = set(zf.namelist())
+        assert canary_name not in bundle_names
+        assert "flightdeck.db" not in bundle_names
+        assert "pipeline_state.json" not in bundle_names
+        assert own_deliv in bundle_names
+        assert own_inv in bundle_names
+
+        # Stage 04 catalog commit excludes other matters' root files, flightdeck.db, and pipeline_state.json
+        st_commit, body_commit = req("POST", "/api/stage04/commit", {"matter_id": mid_b})
+        assert st_commit == 200
+        manifest_files = {a["file"] for a in json.loads(body_commit.decode("utf-8"))["manifest"]["artifacts"]}
+        assert canary_name not in manifest_files
+        assert "flightdeck.db" not in manifest_files
+        assert "pipeline_state.json" not in manifest_files
+        assert own_deliv in manifest_files
+        assert own_inv in manifest_files
+    finally:
+        server.shutdown()
+        server.server_close()
+
 
 
