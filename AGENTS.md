@@ -1,8 +1,15 @@
 # SpatialOps Flight Deck — Agent & Local CI Parity Guide
 
-This repository runs automated checks in `.github/workflows/ci.yml` on every pull request targeting `main` and every push to `main`. Use the commands below to reproduce every CI job locally before opening or updating a pull request.
+This repository runs automated checks in `.github/workflows/ci.yml` and `.github/workflows/encoding-check.yml` on every pull request targeting `main` and every push to `main`. Use the conventions and commands below to reproduce every CI job locally before opening or updating a pull request.
 
-## Local CI Parity Commands
+## File Encoding & Line Ending Conventions
+
+- **Encoding:** All tracked text files must use **UTF-8 without BOM** (no leading `0xEF 0xBB 0xBF` bytes).
+- **Line endings:** Use **LF** (`\n`) line endings, matching `.gitattributes` and `.editorconfig`.
+- **PowerShell 5.1 scripts:** `build-flightdeck-advert.ps1` and `generate-advert-audio.ps1` declare `#Requires -Version 5.1` and are kept ASCII-only so Windows PowerShell 5.1 reads them safely without a BOM. Keep future PowerShell 5.1 scripts ASCII-only (using ASCII escapes if needed) or add an explicit hook exclusion if non-ASCII characters are required.
+- **Local `.env` loading:** Keep `encoding="utf-8-sig"` in `mcp/mcp_cad_server.py` when reading user-created local `.env` files on Windows, as untracked `.env` files may still include a BOM.
+
+## Local CI Parity & Verification Commands
 
 ### 1. Unit Tests (`test` job)
 
@@ -23,7 +30,60 @@ find backend colab mcp scripts tests -name '*.py' -print0 | xargs -0 python3 -m 
 ruff check --select E9,F63,F7,F82 .
 ```
 
-### 3. Docker Image Build (`docker-smoke` job)
+### 3. Encoding & Pre-commit Checks (`encoding-check.yml`)
+
+Install and run the configured pre-commit hooks (`fix-byte-order-marker`, `check-json`):
+
+```bash
+pre-commit run --all-files
+```
+
+Run the same standalone BOM, `ast.parse()`, and `json.loads()` check script enforced by `.github/workflows/encoding-check.yml`:
+
+```bash
+python3 scripts/check_encoding.py
+```
+
+Or run each verification directly with Python:
+
+```bash
+# Verify zero tracked files start with a UTF-8 BOM (\xef\xbb\xbf)
+python3 -c "
+import pathlib, subprocess, sys
+bom = [
+    f.decode('utf-8')
+    for f in subprocess.check_output(['git', 'ls-files', '-z']).split(b'\0')
+    if f and pathlib.Path(f.decode('utf-8')).is_file()
+    and pathlib.Path(f.decode('utf-8')).read_bytes().startswith(b'\xef\xbb\xbf')
+]
+assert not bom, f'Files with UTF-8 BOM: {bom}'
+print('OK: 0 tracked files have a UTF-8 BOM')
+"
+
+# Verify Python files parse cleanly with ast.parse() using UTF-8
+python3 -c "
+import ast, pathlib, subprocess
+for f in subprocess.check_output(['git', 'ls-files', '-z', '*.py']).split(b'\0'):
+    if not f:
+        continue
+    rel = f.decode('utf-8')
+    ast.parse(pathlib.Path(rel).read_text(encoding='utf-8'), filename=rel)
+print('OK: all tracked Python files pass ast.parse()')
+"
+
+# Verify JSON files parse cleanly with json.loads() using UTF-8
+python3 -c "
+import json, pathlib, subprocess
+for f in subprocess.check_output(['git', 'ls-files', '-z', '*.json']).split(b'\0'):
+    if not f:
+        continue
+    rel = f.decode('utf-8')
+    json.loads(pathlib.Path(rel).read_text(encoding='utf-8'))
+print('OK: all tracked JSON files pass json.loads()')
+"
+```
+
+### 4. Docker Image Build (`docker-smoke` job)
 
 Build the production image locally from `Dockerfile`:
 
@@ -31,7 +91,7 @@ Build the production image locally from `Dockerfile`:
 docker build -t spatialops-flightdeck:ci-smoke .
 ```
 
-### 4. Live Containerized Smoke Tests (`docker-smoke` job)
+### 5. Live Containerized Smoke Tests (`docker-smoke` job)
 
 Start the built container on loopback `127.0.0.1:8726` with safe non-secret CI environment variables (no external Qdrant, Ollama, or Cloudflare tunnel dependencies):
 
