@@ -260,9 +260,11 @@ function wireStageFooters() {
       }, '03-M1 Quote approved at ' + fmtUsd(p.due, 2));
       navigateTo(STAGE_ROUTES['02'], '03-M1 Quote approved (' + fmtUsd(p.due, 2) + ') · unlocking Stage 02');
     });
-    bindButtonByText('Stage Draft & Advance to 04', function () {
+    bindButtonByText('Stage Draft & Advance to 04', function (e) {
+      const triggerBtn = e && e.currentTarget ? e.currentTarget : null;
+      if (triggerBtn) triggerBtn.disabled = true;
       const p = resolveMatterPricing(loadState());
-      fetch('/api/stage03m2/invoice', {
+      apiFetch('/api/stage03m2/invoice', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -271,20 +273,21 @@ function wireStageFooters() {
           full_value_usd: p.full,
           quote_usd: p.due
         })
-      })
-        .then(function (r) { return r.ok ? r.json() : null; })
-        .then(function (res) {
-          if (res && res.invoice_pdf) {
-            saveState({ selectedStage: '04', gates: { '03-m2': 'DRAFT_STAGED' } }, '03-M2 compiled ' + res.invoice_pdf + ' & staged PLAIN_TEXT draft');
-            navigateTo(STAGE_ROUTES['04'], res.invoice_pdf + ' (' + fmtUsd(p.due, 2) + ') compiled & draft staged');
-          } else {
-            saveState({ selectedStage: '04', gates: { '03-m2': 'DRAFT_STAGED' } }, '03-M2 Gmail PLAIN_TEXT draft staged');
-            navigateTo(STAGE_ROUTES['04'], 'PLAIN_TEXT Gmail draft staged (no auto-send) · advancing to Stage 04');
-          }
-        })
-        .catch(function () {
-          navigateTo(STAGE_ROUTES['04'], 'PLAIN_TEXT Gmail draft staged · advancing to Stage 04');
-        });
+      }).then(function (res) {
+        if (triggerBtn) triggerBtn.disabled = false;
+        if (!res.ok) {
+          showToast(res.errorMessage || 'Failed to stage invoice draft', 'error');
+          return;
+        }
+        const data = res.data;
+        if (data && data.invoice_pdf) {
+          saveState({ selectedStage: '04', gates: { '03-m2': 'DRAFT_STAGED' } }, '03-M2 compiled ' + data.invoice_pdf + ' & staged PLAIN_TEXT draft');
+          navigateTo(STAGE_ROUTES['04'], data.invoice_pdf + ' (' + fmtUsd(p.due, 2) + ') compiled & draft staged');
+        } else {
+          saveState({ selectedStage: '04', gates: { '03-m2': 'DRAFT_STAGED' } }, '03-M2 Gmail PLAIN_TEXT draft staged');
+          navigateTo(STAGE_ROUTES['04'], 'PLAIN_TEXT Gmail draft staged (no auto-send) · advancing to Stage 04');
+        }
+      });
     });
   }
 
@@ -292,25 +295,28 @@ function wireStageFooters() {
     bindButtonByText('Purge & Re-Scan Tree', function () {
       showToast('Drive tree re-scanned · 0 new duplicates detected', 'ok');
     });
-    bindButtonByText('Commit Catalog & Advance to 05', function () {
-      const toggle = document.getElementById('catalog-version-toggle');
-      if (toggle && toggle.dataset.mode === 'DRAFT') {
-        toggle.click();
-      }
-      fetch('/api/stage04/commit', {
+    bindButtonByText('Commit Catalog & Advance to 05', function (e) {
+      const triggerBtn = e && e.currentTarget ? e.currentTarget : null;
+      if (triggerBtn) triggerBtn.disabled = true;
+      apiFetch('/api/stage04/commit', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ matter_id: activeMatterId() })
-      })
-        .then(function (r) { return r.ok ? r.json() : null; })
-        .then(function (res) {
-          const fw = res && res.manifest ? res.manifest.qdrant_firewall : 'BLOCKED';
-          saveState({ selectedStage: '05', gates: { '04': 'COMMITTED_V1_1' } }, 'Stage 04 Catalog v1.1 committed · Qdrant ' + fw);
-          navigateTo(STAGE_ROUTES['05'], 'Catalog v1.1 committed (Qdrant 768-D: ' + fw + ') · advancing to Stage 05');
-        })
-        .catch(function () {
-          navigateTo(STAGE_ROUTES['05'], 'Catalog v1.1 committed · advancing to Stage 05');
-        });
+      }).then(function (res) {
+        if (triggerBtn) triggerBtn.disabled = false;
+        if (!res.ok) {
+          showToast(res.errorMessage || 'Failed to commit catalog', 'error');
+          return;
+        }
+        const toggle = document.getElementById('catalog-version-toggle');
+        if (toggle && toggle.dataset.mode === 'DRAFT') {
+          toggle.click();
+        }
+        const data = res.data;
+        const fw = data && data.manifest ? data.manifest.qdrant_firewall : 'BLOCKED';
+        saveState({ selectedStage: '05', gates: { '04': 'COMMITTED_V1_1' } }, 'Stage 04 Catalog v1.1 committed · Qdrant ' + fw);
+        navigateTo(STAGE_ROUTES['05'], 'Catalog v1.1 committed (Qdrant 768-D: ' + fw + ') · advancing to Stage 05');
+      });
     });
   }
 

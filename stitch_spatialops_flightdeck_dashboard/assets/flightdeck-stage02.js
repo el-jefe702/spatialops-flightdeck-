@@ -245,7 +245,11 @@ function mountStage02DeliverableWorkbench() {
     if (!latestFiles.length) {
       activeSvgName = '';
       svgWrap.hidden = true;
-      svgImg.removeAttribute('src');
+      if (typeof svgImg.removeAttribute === 'function') {
+        svgImg.removeAttribute('src');
+      } else {
+        svgImg.src = '';
+      }
       fileListEl.innerHTML = '<div class="p-md rounded bg-surface border border-dashed border-outline-variant font-mono text-mono-sm text-on-surface-variant">No deliverables written yet for this matter. Click <strong>Draft All Starter Files</strong> above to generate your Spec, BOM CSV, parametric OpenSCAD &amp; SVG layout.</div>';
       return;
     }
@@ -259,8 +263,12 @@ function mountStage02DeliverableWorkbench() {
       latestFiles.forEach(function (f, idx) {
         const row = existingRows[idx];
         const isActive = f.name === activeFileName;
-        row.classList.toggle('border-primary', isActive);
-        row.classList.toggle('border-outline-variant', !isActive);
+        if (row.classList && typeof row.classList.toggle === 'function') {
+          row.classList.toggle('border-primary', isActive);
+          row.classList.toggle('border-outline-variant', !isActive);
+        } else {
+          row.className = 'fd-s02-file-row p-sm rounded bg-surface border ' + (isActive ? 'border-primary' : 'border-outline-variant') + ' flex items-center justify-between gap-xs';
+        }
         const metaEl = row.querySelector('.fd-s02-file-meta');
         if (metaEl) metaEl.textContent = (f.bytes / 1024).toFixed(1) + ' KB · ' + f.scope;
         const openBtn = row.querySelector('.fd-open-file');
@@ -298,7 +306,11 @@ function mountStage02DeliverableWorkbench() {
     if (!svgFiles.length) {
       activeSvgName = '';
       svgWrap.hidden = true;
-      svgImg.removeAttribute('src');
+      if (typeof svgImg.removeAttribute === 'function') {
+        svgImg.removeAttribute('src');
+      } else {
+        svgImg.src = '';
+      }
     } else if (!activeSvgName || !svgFiles.some(function (f) { return f.name === activeSvgName; })) {
       const firstSvg = svgFiles[0];
       activeSvgName = firstSvg.name;
@@ -309,13 +321,57 @@ function mountStage02DeliverableWorkbench() {
     }
   }
 
+  function renderFileListLoading() {
+    fileListEl.textContent = '';
+    const loadingDiv = document.createElement('div');
+    loadingDiv.className = 'p-md rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface-variant';
+    loadingDiv.textContent = 'Loading workspace files…';
+    fileListEl.appendChild(loadingDiv);
+  }
+
+  function renderFileListError(errorMessage, autoOpenName) {
+    fileListEl.textContent = '';
+    const box = document.createElement('div');
+    box.className = 'p-md rounded bg-surface border border-error flex flex-col gap-sm';
+    const msg = document.createElement('span');
+    msg.className = 'font-mono text-mono-sm text-error';
+    msg.textContent = 'Failed to load workspace files: ' + (errorMessage || 'Unknown error');
+    const retryBtn = document.createElement('button');
+    retryBtn.type = 'button';
+    retryBtn.id = 'fd-s02-files-retry';
+    retryBtn.className = 'self-start inline-flex items-center gap-1 px-sm py-xs rounded bg-error text-on-error border border-error font-mono text-mono-sm font-semibold hover:opacity-90 cursor-pointer transition-colors';
+    retryBtn.textContent = 'Retry';
+    retryBtn.addEventListener('click', function () {
+      refreshFiles(autoOpenName);
+    });
+    box.appendChild(msg);
+    box.appendChild(retryBtn);
+    fileListEl.appendChild(box);
+  }
+
+  function formatStage02SaveError(res, fallbackLabel) {
+    const data = res && res.data;
+    if (data && data.error === 'disallowed_file_extension') {
+      const ext = data.extension || '(none)';
+      const allowed = Array.isArray(data.allowed_extensions) && data.allowed_extensions.length
+        ? data.allowed_extensions.join(', ')
+        : '';
+      return data.error + ': ' + ext + (allowed ? ' (allowed: ' + allowed + ')' : '');
+    }
+    return (res && res.errorMessage) || fallbackLabel || 'Save failed';
+  }
+
   function refreshFiles(autoOpenName) {
-    fetch('/api/stage02/files?matter_id=' + encodeURIComponent(activeMatterId()))
-      .then(function (r) { return r.ok ? r.json() : null; })
+    renderFileListLoading();
+    return apiFetch('/api/stage02/files?matter_id=' + encodeURIComponent(activeMatterId()))
       .then(function (res) {
-        if (!res) return;
-        if (hostPathEl && res.host_folder) hostPathEl.textContent = res.host_folder;
-        const files = res.files || [];
+        if (!res.ok) {
+          renderFileListError(res.errorMessage, autoOpenName);
+          return;
+        }
+        const data = res.data || {};
+        if (hostPathEl && data.host_folder) hostPathEl.textContent = data.host_folder;
+        const files = data.files || [];
         renderFileList(files);
         if (autoOpenName) {
           const target = files.find(function (f) { return f.name === autoOpenName; });
@@ -324,8 +380,7 @@ function mountStage02DeliverableWorkbench() {
           const pref = files.find(function (f) { return f.name.endsWith('_Spec_v1.1.md'); }) || files.find(function (f) { return f.editable; }) || files[0];
           if (pref && openFile(pref)) renderFileList(files);
         }
-      })
-      .catch(function (err) { console.warn("[flightdeck]", err); });
+      });
   }
 
   function runGenerate(kind, triggerBtn) {
@@ -367,48 +422,50 @@ function mountStage02DeliverableWorkbench() {
     const savingFile = activeFileName;
     const savedContent = editorEl.value;
     saveBtn.disabled = true;
-    fetch('/api/stage02/save', {
+    apiFetch('/api/stage02/save', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ matter_id: activeMatterId(), name: savingFile, content: savedContent })
-    })
-      .then(function (r) { return r.ok ? r.json() : null; })
-      .then(function (res) {
-        saveBtn.disabled = false;
-        if (!res) return;
-        if (activeFileName === savingFile && editorEl.value === savedContent) {
-          isEditorDirty = false;
-        }
-        if (savingFile === activeSvgName) {
-          svgImg.src = '/api/stage02/file?matter_id=' + encodeURIComponent(activeMatterId()) + '&name=' + encodeURIComponent(activeSvgName) + '&t=' + Date.now();
-        }
-        renderFileList(res.files || []);
-        showToast('Saved ' + res.saved + ' (' + res.bytes + ' bytes)', 'ok');
-      })
-      .catch(function () {
-        saveBtn.disabled = false;
-        showToast('Save failed', 'hold');
-      });
+    }).then(function (res) {
+      saveBtn.disabled = false;
+      if (!res.ok) {
+        showToast(formatStage02SaveError(res, 'Save failed'), 'error');
+        return;
+      }
+      const data = res.data || {};
+      if (activeFileName === savingFile && editorEl.value === savedContent) {
+        isEditorDirty = false;
+      }
+      if (savingFile === activeSvgName) {
+        svgImg.src = '/api/stage02/file?matter_id=' + encodeURIComponent(activeMatterId()) + '&name=' + encodeURIComponent(activeSvgName) + '&t=' + Date.now();
+      }
+      renderFileList(data.files || []);
+      showToast('Saved ' + data.saved + ' (' + data.bytes + ' bytes)', 'ok');
+    });
   });
 
-  document.getElementById('fd-s02-new-file').addEventListener('click', function () {
+  const newFileBtn = document.getElementById('fd-s02-new-file');
+  newFileBtn.addEventListener('click', function () {
     const name = window.prompt('Enter new filename (e.g. notes.md, bracket.scad, cutlist.csv):', 'build_notes.md');
     if (!name || !name.trim()) return;
     const trimmed = name.trim();
-    fetch('/api/stage02/save', {
+    newFileBtn.disabled = true;
+    apiFetch('/api/stage02/save', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ matter_id: activeMatterId(), name: trimmed, content: '# ' + trimmed + '\n\n' })
-    })
-      .then(function (r) { return r.ok ? r.json() : null; })
-      .then(function (res) {
-        if (!res) return;
-        renderFileList(res.files || []);
-        const created = (res.files || []).find(function (f) { return f.name === res.saved; });
-        if (created) openFile(created);
-        showToast('Created ' + res.saved, 'ok');
-      })
-      .catch(function (err) { console.warn("[flightdeck]", err); });
+    }).then(function (res) {
+      newFileBtn.disabled = false;
+      if (!res.ok) {
+        showToast(formatStage02SaveError(res, 'Failed to create ' + trimmed), 'error');
+        return;
+      }
+      const data = res.data || {};
+      renderFileList(data.files || []);
+      const created = (data.files || []).find(function (f) { return f.name === data.saved; });
+      if (created) openFile(created);
+      showToast('Created ' + data.saved, 'ok');
+    });
   });
 
   document.getElementById('fd-s02-upload-input').addEventListener('change', function () {
@@ -417,20 +474,19 @@ function mountStage02DeliverableWorkbench() {
     files.forEach(function (file) {
       const reader = new FileReader();
       reader.onload = function () {
-        fetch('/api/stage02/save', {
+        apiFetch('/api/stage02/save', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ matter_id: activeMatterId(), name: file.name, base64_data: reader.result })
-        })
-          .then(function (r) { return r.ok ? r.json() : null; })
-          .then(function (res) {
-            if (!res) return;
-            renderFileList(res.files || []);
-            showToast('Uploaded ' + res.saved + ' (' + (res.bytes / 1024).toFixed(1) + ' KB)', 'ok');
-          })
-          .catch(function () {
-            showToast('Upload failed for ' + file.name, 'hold');
-          });
+        }).then(function (res) {
+          if (!res.ok) {
+            showToast(formatStage02SaveError(res, 'Upload failed for ' + file.name), 'error');
+            return;
+          }
+          const data = res.data || {};
+          renderFileList(data.files || []);
+          showToast('Uploaded ' + data.saved + ' (' + (data.bytes / 1024).toFixed(1) + ' KB)', 'ok');
+        });
       };
       reader.readAsDataURL(file);
     });
