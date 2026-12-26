@@ -24,7 +24,8 @@ from doc_helpers import (
     safe_slug, safe_slug_filename, matter_dir, list_matter_files,
     typst_escape, typst_str, _inline_md_to_typst, md_to_typst,
     csv_bom_to_typst_table, strip_forbidden_markers, parse_discovery,
-    fallback_discovery_questions,
+    fallback_discovery_questions, validate_matter_id, validate_revision,
+    ensure_within_data_dir, is_blocked_db_file, matches_matter_root_file,
 )
 
 STATE_LOCK = threading.Lock()
@@ -49,16 +50,38 @@ MIME_MAP = {
 }
 
 
+def _validate_optional_matter_id(self: Any, body: Dict[str, Any]) -> Tuple[bool, Optional[str]]:
+    raw = body.get("matter_id")
+    if raw is None or (isinstance(raw, str) and raw.strip() == ""):
+        return True, None
+    try:
+        return True, validate_matter_id(raw)
+    except ValueError:
+        self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(raw)})
+        return False, None
+
+
 def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
     if path == "/api/stage02c/compile":
         import subprocess
+        ok_mid, req_mid = _validate_optional_matter_id(self, body)
+        if not ok_mid:
+            return True
         with STATE_LOCK:
-            state = db.get_state(body.get("matter_id"))
-        mid = state["matter_id"]
-        slug = safe_slug(mid)
+            state = db.get_state(req_mid)
+        try:
+            mid = validate_matter_id(state["matter_id"])
+        except ValueError:
+            self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))})
+            return True
+        try:
+            rev = validate_revision(state.get("revision", "v1.1"))
+        except ValueError:
+            self._send_json(400, {"error": "invalid_revision", "revision": str(state.get("revision"))})
+            return True
+        slug = mid
         nick = state.get("nickname") or ""
         brief = state.get("intake_summary") or ""
-        rev = state.get("revision", "v1.1")
         entity = state.get("entity", "SpatialOps")
         white_label = bool(body.get("white_label", False)) or entity == "FieldIT-WhiteLabel"
         brand_key_in = str(body.get("brand_override") or entity)
@@ -70,20 +93,20 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         tier = str(state.get("pricing_tier", "PARTNER_25"))
         mdir = matter_dir(mid)
 
-        typ_path = os.path.join(db.DATA_DIR, f"{slug}_Deliverable_{rev}.typ")
-        pdf_path = os.path.join(db.DATA_DIR, f"{slug}_Deliverable_{rev}.pdf")
+        typ_path = ensure_within_data_dir(os.path.join(db.DATA_DIR, f"{slug}_Deliverable_{rev}.typ"))
+        pdf_path = ensure_within_data_dir(os.path.join(db.DATA_DIR, f"{slug}_Deliverable_{rev}.pdf"))
         disc = parse_discovery(state)
         questions = disc.get("questions") or []
 
         # Read produced Spec & BOM from matter workspace if present
         spec_text = ""
-        spec_cand = os.path.join(mdir, f"{slug}_Spec_{rev}.md")
+        spec_cand = ensure_within_data_dir(os.path.join(mdir, f"{slug}_Spec_{rev}.md"), base_dir=mdir)
         if os.path.isfile(spec_cand):
             with open(spec_cand, "r", encoding="utf-8", errors="replace") as sf:
                 spec_text = strip_forbidden_markers(sf.read()).strip()
 
         bom_lines = ""
-        bom_cand = os.path.join(mdir, f"{slug}_BOM_Pricing_{rev}.csv")
+        bom_cand = ensure_within_data_dir(os.path.join(mdir, f"{slug}_BOM_Pricing_{rev}.csv"), base_dir=mdir)
         if os.path.isfile(bom_cand):
             with open(bom_cand, "r", encoding="utf-8", errors="replace") as bf:
                 bom_lines = strip_forbidden_markers(bf.read()).strip()
@@ -91,7 +114,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         # Check for latest schematic SVG (exact rev first, else newest)
         svg_rel_typst = ""
         svg_name_found = ""
-        svg_cand = os.path.join(mdir, f"{slug}_LaserLayout_{rev}.svg")
+        svg_cand = ensure_within_data_dir(os.path.join(mdir, f"{slug}_LaserLayout_{rev}.svg"), base_dir=mdir)
         if os.path.isfile(svg_cand):
             svg_rel_typst = branding.typst_asset_path(svg_cand)
             svg_name_found = os.path.basename(svg_cand)
@@ -228,7 +251,8 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             ver = subprocess.check_output(["typst", "--version"], text=True).strip()
             cmd = branding.typst_compile_cmd(typ_path, pdf_path, brand_key_in, white_label=white_label)
             subprocess.check_call(cmd)
-            shutil.copy2(pdf_path, os.path.join(mdir, os.path.basename(pdf_path)))
+            copied_pdf = ensure_within_data_dir(os.path.join(mdir, os.path.basename(pdf_path)), base_dir=mdir)
+            shutil.copy2(pdf_path, copied_pdf)
             pdf_bytes = os.path.getsize(pdf_path)
             pdf_name = os.path.basename(pdf_path)
             pdf_url = f"/api/stage02/file?matter_id={urllib.parse.quote(mid)}&name={urllib.parse.quote(pdf_name)}"
@@ -268,13 +292,24 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
 
     if path == "/api/stage03m2/invoice":
         import subprocess
+        ok_mid, req_mid = _validate_optional_matter_id(self, body)
+        if not ok_mid:
+            return True
         with STATE_LOCK:
-            state = db.get_state(body.get("matter_id"))
-        mid = state["matter_id"]
-        slug = safe_slug(mid)
+            state = db.get_state(req_mid)
+        try:
+            mid = validate_matter_id(state["matter_id"])
+        except ValueError:
+            self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))})
+            return True
+        try:
+            rev = validate_revision(state.get("revision", "v1.1"))
+        except ValueError:
+            self._send_json(400, {"error": "invalid_revision", "revision": str(state.get("revision"))})
+            return True
+        slug = mid
         nick = state.get("nickname") or ""
         summary = strip_forbidden_markers(state.get("intake_summary") or "")
-        rev = state.get("revision", "v1.1")
         entity = state.get("entity", "SpatialOps")
         white_label = bool(body.get("white_label", False)) or entity == "FieldIT-WhiteLabel"
         brand_key_in = str(body.get("brand_override") or entity)
@@ -286,9 +321,9 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         credit_val = max(0.0, round(full_val - amount, 2))
 
         inv_name = f"INV-{mid}_{rev}"
-        typ_path = os.path.join(db.DATA_DIR, f"{inv_name}.typ")
-        pdf_path = os.path.join(db.DATA_DIR, f"{inv_name}.pdf")
-        draft_path = os.path.join(db.DATA_DIR, f"{inv_name}_gmail_draft.json")
+        typ_path = ensure_within_data_dir(os.path.join(db.DATA_DIR, f"{inv_name}.typ"))
+        pdf_path = ensure_within_data_dir(os.path.join(db.DATA_DIR, f"{inv_name}.pdf"))
+        draft_path = ensure_within_data_dir(os.path.join(db.DATA_DIR, f"{inv_name}_gmail_draft.json"))
 
         issuer = brand["issuer_line"]
         display_name = brand["display_name"]
@@ -296,7 +331,8 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         ts_now = db.utc_now()
 
         # Read BOM CSV if produced so invoice itemizes actual line items
-        bom_cand = os.path.join(matter_dir(mid), f"{slug}_BOM_Pricing_{rev}.csv")
+        mdir = matter_dir(mid)
+        bom_cand = ensure_within_data_dir(os.path.join(mdir, f"{slug}_BOM_Pricing_{rev}.csv"), base_dir=mdir)
         bom_table_markup = ""
         if os.path.isfile(bom_cand):
             with open(bom_cand, "r", encoding="utf-8", errors="replace") as bf:
@@ -407,23 +443,39 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         return
 
     if path == "/api/stage04/commit":
+        ok_mid, req_mid = _validate_optional_matter_id(self, body)
+        if not ok_mid:
+            return True
         with STATE_LOCK:
-            state = db.get_state(body.get("matter_id"))
-        mid = state["matter_id"]
-        rev = state.get("revision", "v1.1")
+            state = db.get_state(req_mid)
+        try:
+            mid = validate_matter_id(state["matter_id"])
+        except ValueError:
+            self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))})
+            return True
+        try:
+            rev = validate_revision(state.get("revision", "v1.1"))
+        except ValueError:
+            self._send_json(400, {"error": "invalid_revision", "revision": str(state.get("revision"))})
+            return True
         isolated = bool(state.get("isolated", True))
         route_prefix = "/[CLIENT-ISOLATED]/" if isolated else "/INTERNAL/"
         drive_path = f"{route_prefix}{mid}/"
 
         # Gather compiled & produced artifacts from both matter workspace and root data/
-        slug = safe_slug(mid)
+        slug = mid
         artifacts = []
         seen_files = set()
-        mdir = os.path.join(db.DATA_DIR, slug)
+        mdir = ensure_within_data_dir(os.path.join(db.DATA_DIR, slug))
         if os.path.isdir(mdir):
             for fname in sorted(os.listdir(mdir)):
-                fpath = os.path.join(mdir, fname)
-                if not os.path.isfile(fpath) or "catalog_manifest" in fname:
+                if is_blocked_db_file(fname) or "catalog_manifest" in fname:
+                    continue
+                try:
+                    fpath = ensure_within_data_dir(os.path.join(mdir, fname), base_dir=mdir)
+                except ValueError:
+                    continue
+                if not os.path.isfile(fpath):
                     continue
                 with open(fpath, "rb") as af:
                     sha = hashlib.sha256(af.read()).hexdigest()[:16]
@@ -432,13 +484,17 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         for fname in sorted(os.listdir(db.DATA_DIR)):
             if fname in seen_files or "catalog_manifest" in fname:
                 continue
-            fpath = os.path.join(db.DATA_DIR, fname)
-            if not os.path.isfile(fpath) or fname.endswith((".db", ".db-wal", ".db-shm")):
+            if not matches_matter_root_file(fname, mid):
                 continue
-            if mid in fname or slug in fname:
-                with open(fpath, "rb") as af:
-                    sha = hashlib.sha256(af.read()).hexdigest()[:16]
-                artifacts.append({"file": fname, "sha256_prefix": sha, "bytes": os.path.getsize(fpath)})
+            try:
+                fpath = ensure_within_data_dir(os.path.join(db.DATA_DIR, fname))
+            except ValueError:
+                continue
+            if not os.path.isfile(fpath):
+                continue
+            with open(fpath, "rb") as af:
+                sha = hashlib.sha256(af.read()).hexdigest()[:16]
+            artifacts.append({"file": fname, "sha256_prefix": sha, "bytes": os.path.getsize(fpath)})
 
         # Hard Qdrant 768-D [CLIENT-ISOLATED] firewall
         qdrant_firewall = "BLOCKED" if isolated else "ALLOWED"
@@ -455,7 +511,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             "artifacts": artifacts,
             "committed_at": db.utc_now(),
         }
-        manifest_path = os.path.join(db.DATA_DIR, f"{mid}_catalog_manifest.json")
+        manifest_path = ensure_within_data_dir(os.path.join(db.DATA_DIR, f"{mid}_catalog_manifest.json"))
         with open(manifest_path, "w", encoding="utf-8") as mf:
             json.dump(manifest, mf, indent=2)
 
