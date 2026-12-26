@@ -34,6 +34,7 @@ import routes_get  # noqa: E402
 import routes_stage01  # noqa: E402
 import routes_stage02  # noqa: E402
 import routes_stage02c_04  # noqa: E402
+from whitelabel import routes as routes_branding  # noqa: E402
 
 STATE_LOCK = db.STATE_LOCK
 _JWKS_LOCK = threading.Lock()
@@ -569,6 +570,9 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
         if path == "/api/n8n/dispatch":
             status_code, result = handle_n8n_dispatch(self.headers, body)
             self._send_json(status_code, result)
+            return
+
+        if routes_branding.handle_post_branding(self, path, body):
             return
 
         # Offline-first cached entitlement & quota gate for billable Stage 00–05 mutations.
