@@ -50,11 +50,40 @@ CREATE TABLE IF NOT EXISTS matters (
     nickname TEXT NOT NULL DEFAULT '',
     intake_summary TEXT NOT NULL DEFAULT '',
     discovery_json TEXT NOT NULL DEFAULT '',
+    tax_rate_pct DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+    tax_exempt INTEGER NOT NULL DEFAULT 0,
+    deposit_type TEXT NOT NULL DEFAULT 'percent',
+    deposit_value DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+    payment_terms TEXT NOT NULL DEFAULT 'Net 15',
+    issue_date TEXT NOT NULL DEFAULT '',
+    due_date TEXT NOT NULL DEFAULT '',
+    client_name TEXT NOT NULL DEFAULT '',
+    client_company TEXT NOT NULL DEFAULT '',
+    client_email TEXT NOT NULL DEFAULT '',
+    client_address TEXT NOT NULL DEFAULT '',
     cad_archetype TEXT NOT NULL DEFAULT '',
     archived INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     PRIMARY KEY (tenant_id, matter_id)
+);
+
+-- 4b. Tenant-partitioned structured quote line items
+CREATE TABLE IF NOT EXISTS quote_line_items (
+    id BIGSERIAL PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    matter_id TEXT NOT NULL,
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    title TEXT NOT NULL,
+    category TEXT NOT NULL DEFAULT 'Services',
+    quantity DOUBLE PRECISION NOT NULL DEFAULT 1.0,
+    unit_label TEXT NOT NULL DEFAULT 'hrs',
+    unit_rate DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+    taxable INTEGER NOT NULL DEFAULT 1,
+    line_total DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (tenant_id, matter_id) REFERENCES matters(tenant_id, matter_id) ON DELETE CASCADE
 );
 
 -- 5. Tenant-partitioned stage gates
@@ -197,6 +226,7 @@ CREATE INDEX IF NOT EXISTS idx_events_matter_id ON events (tenant_id, matter_id,
 CREATE INDEX IF NOT EXISTS idx_triage_items_matter_id ON triage_items (tenant_id, matter_id);
 CREATE INDEX IF NOT EXISTS idx_matters_updated_at ON matters (tenant_id, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_webhook_idempotency_matter_id ON webhook_idempotency (tenant_id, matter_id);
+CREATE INDEX IF NOT EXISTS idx_quote_line_items_matter_sort ON quote_line_items (tenant_id, matter_id, sort_order, id);
 CREATE INDEX IF NOT EXISTS idx_tenant_api_keys_hash ON tenant_api_keys (key_hash);
 CREATE INDEX IF NOT EXISTS idx_tenant_api_keys_tenant ON tenant_api_keys (tenant_id);
 CREATE INDEX IF NOT EXISTS idx_subscriptions_status ON subscriptions (status);
@@ -223,6 +253,13 @@ ALTER TABLE matters ENABLE ROW LEVEL SECURITY;
 ALTER TABLE matters FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS tenant_isolation ON matters;
 CREATE POLICY tenant_isolation ON matters
+    USING (tenant_id = current_setting('app.current_tenant_id', true))
+    WITH CHECK (tenant_id = current_setting('app.current_tenant_id', true));
+
+ALTER TABLE quote_line_items ENABLE ROW LEVEL SECURITY;
+ALTER TABLE quote_line_items FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON quote_line_items;
+CREATE POLICY tenant_isolation ON quote_line_items
     USING (tenant_id = current_setting('app.current_tenant_id', true))
     WITH CHECK (tenant_id = current_setting('app.current_tenant_id', true));
 
@@ -260,6 +297,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON
     tenants,
     matter_sequences,
     matters,
+    quote_line_items,
     stage_gates,
     triage_items,
     webhook_idempotency,

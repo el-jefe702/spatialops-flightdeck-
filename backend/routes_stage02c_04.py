@@ -23,6 +23,7 @@ import doc_helpers
 import integrations
 import ollama_helpers
 import recursive_self_improve as rsi
+import stage_guards
 import tempfile
 import typst_runner
 from doc_helpers import (
@@ -208,6 +209,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
     if path == "/api/stage02c/compile":
         if not db.require_write(self):
             return True
+        body = stage_guards.strip_untrusted_bypass_keys(body)
         ok_mid, req_mid = _validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
@@ -218,16 +220,22 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             return True
         with STATE_LOCK:
             state = db.get_state(scoped_mid)
-        try:
-            mid = validate_matter_id(state["matter_id"])
-        except ValueError:
-            self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))})
-            return True
-        try:
-            rev = validate_revision(state.get("revision", "v1.1"))
-        except ValueError:
-            self._send_json(400, {"error": "invalid_revision", "revision": str(state.get("revision"))})
-            return True
+            try:
+                mid = validate_matter_id(state["matter_id"])
+            except ValueError:
+                self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))})
+                return True
+            try:
+                rev = validate_revision(state.get("revision", "v1.1"))
+            except ValueError:
+                self._send_json(400, {"error": "invalid_revision", "revision": str(state.get("revision"))})
+                return True
+            ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
+                "POST /api/stage02c/compile", state, matter_id=mid
+            )
+            if not ok_guard:
+                self._send_json(guard_code, guard_err)
+                return True
         slug = mid
         nick = state.get("nickname") or ""
         brief = state.get("intake_summary") or ""
@@ -488,14 +496,14 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
 
         if qa_issues:
             with STATE_LOCK:
-                db.update_state(
+                state = db.update_state(
                     {
                         "matter_id": mid,
                         "gates": {"02c": "HOLD"},
                         "event": f"Stage 02c HOLD ({len(qa_issues)} QA issue(s)): {'; '.join(qa_issues)}"[:240],
                     }
                 )
-            self._send_json(422, {"status": "HOLD", "exit_code": 1, "issues": qa_issues})
+            self._send_json(422, {"status": "HOLD", "exit_code": 1, "issues": qa_issues, "state": state})
             return True
 
         try:
@@ -618,6 +626,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
     if path == "/api/stage03m2/invoice":
         if not db.require_write(self):
             return True
+        body = stage_guards.strip_untrusted_bypass_keys(body)
         ok_mid, req_mid = _validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
@@ -628,16 +637,22 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             return True
         with STATE_LOCK:
             state = db.get_state(scoped_mid)
-        try:
-            mid = validate_matter_id(state["matter_id"])
-        except ValueError:
-            self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))})
-            return True
-        try:
-            rev = validate_revision(state.get("revision", "v1.1"))
-        except ValueError:
-            self._send_json(400, {"error": "invalid_revision", "revision": str(state.get("revision"))})
-            return True
+            try:
+                mid = validate_matter_id(state["matter_id"])
+            except ValueError:
+                self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))})
+                return True
+            try:
+                rev = validate_revision(state.get("revision", "v1.1"))
+            except ValueError:
+                self._send_json(400, {"error": "invalid_revision", "revision": str(state.get("revision"))})
+                return True
+            ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
+                "POST /api/stage03m2/invoice", state, matter_id=mid
+            )
+            if not ok_guard:
+                self._send_json(guard_code, guard_err)
+                return True
         slug = mid
         nick = state.get("nickname") or ""
         summary = strip_forbidden_markers(state.get("intake_summary") or "")
@@ -650,9 +665,77 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         isolated = bool(state.get("isolated", True))
         classification = "CLIENT-ISOLATED" if isolated else "INTERNAL"
         tier = str(body.get("pricing_tier") or state.get("pricing_tier", "PARTNER_25"))
-        amount = float(body["quote_usd"]) if body.get("quote_usd") is not None else float(state.get("quote_usd", 165.0))
-        full_val = float(body["full_value_usd"]) if body.get("full_value_usd") is not None else float(state.get("full_value_usd") or max(amount, 220.0))
-        credit_val = max(0.0, round(full_val - amount, 2))
+        line_items: List[Dict[str, Any]] = list(state.get("quote_line_items") or [])
+        if isinstance(body.get("line_items"), list):
+            line_items = [db.normalize_line_item(it, idx) for idx, it in enumerate(body["line_items"]) if isinstance(it, dict)]
+
+        ts_override = body.get("creation_timestamp")
+        if ts_override is None or (isinstance(ts_override, str) and not ts_override.strip()):
+            ts_override = body.get("build_timestamp")
+        build_ts_iso, build_ts_epoch = branding.resolve_build_timestamp(
+            state.get("created_at"), override=ts_override
+        )
+
+        tax_rate_pct = float(body["tax_rate_pct"]) if body.get("tax_rate_pct") is not None else float(state.get("tax_rate_pct") or 0.0)
+        tax_exempt = bool(body["tax_exempt"]) if "tax_exempt" in body else bool(state.get("tax_exempt", False))
+        deposit_type = str(body.get("deposit_type") or state.get("deposit_type") or "percent").strip().lower()
+        deposit_value = float(body["deposit_value"]) if body.get("deposit_value") is not None else float(state.get("deposit_value") or 0.0)
+        payment_terms = str(body.get("payment_terms") or state.get("payment_terms") or "Net 15").strip()
+        issue_date = str(body.get("issue_date") or state.get("issue_date") or build_ts_iso[:10]).strip()[:10]
+        due_date = db.calculate_due_date(
+            issue_date,
+            payment_terms,
+            str(body.get("due_date") or state.get("due_date") or ""),
+        )
+
+        client_name = strip_forbidden_markers(str(body.get("client_name") if "client_name" in body else (state.get("client_name") or ""))).strip()
+        client_company = strip_forbidden_markers(str(body.get("client_company") if "client_company" in body else (state.get("client_company") or ""))).strip()
+        client_email = strip_forbidden_markers(str(body.get("client_email") if "client_email" in body else (state.get("client_email") or ""))).strip()
+        client_address = strip_forbidden_markers(str(body.get("client_address") if "client_address" in body else (state.get("client_address") or ""))).strip()
+
+        overhead_floor = float(body["overhead_floor_usd"]) if body.get("overhead_floor_usd") is not None else float(state.get("overhead_floor_usd") or 0.0)
+        fallback_full = (
+            float(body["full_value_usd"])
+            if body.get("full_value_usd") is not None
+            else float(state.get("full_value_usd") or state.get("quote_usd") or 220.0)
+        )
+        totals = db.compute_quote_totals(
+            line_items=line_items,
+            pricing_tier=tier,
+            overhead_floor_usd=overhead_floor,
+            tax_rate_pct=tax_rate_pct,
+            tax_exempt=tax_exempt,
+            deposit_type=deposit_type,
+            deposit_value=deposit_value,
+            fallback_full_usd=fallback_full,
+            issue_date=issue_date,
+            payment_terms=payment_terms,
+            custom_due_date=due_date,
+        )
+        full_val = totals["subtotal"] if line_items else fallback_full
+        credit_val = totals["tier_credit"]
+        tax_amount = totals["tax_amount"]
+        eff_tax_rate = totals["effective_tax_rate_pct"]
+        net_total = totals["net_total"]
+        deposit_due = totals["deposit_due"]
+        balance_due = totals["balance_due"]
+        due_date = totals["due_date"]
+        if not line_items and tier != "PILOT_ZERO":
+            explicit_quote = (
+                float(body["quote_usd"])
+                if body.get("quote_usd") is not None
+                else (float(state["quote_usd"]) if state.get("quote_usd") is not None else None)
+            )
+            if explicit_quote is not None:
+                discounted_sub = round(max(0.0, explicit_quote), 2)
+                credit_val = round(max(0.0, full_val - discounted_sub), 2)
+                tax_amount = 0.0 if tax_exempt else round(discounted_sub * (eff_tax_rate / 100.0), 2)
+                net_total = round(discounted_sub + tax_amount, 2)
+                if deposit_type == "flat":
+                    deposit_due = round(min(net_total, max(0.0, deposit_value)), 2)
+                else:
+                    deposit_due = round(net_total * (min(100.0, max(0.0, deposit_value)) / 100.0), 2)
+                balance_due = round(max(0.0, net_total - deposit_due), 2)
 
         inv_name = f"INV-{mid}_{rev}"
         inv_typ_name = f"{inv_name}.typ"
@@ -660,22 +743,93 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         inv_meta_name = f"{inv_name}.meta.json"
         inv_draft_name = f"{inv_name}_gmail_draft.json"
 
-        issuer = brand["issuer_line"]
-        display_name = brand["display_name"]
-        project_line = f"{display_nick} ({mid})" if display_nick else mid
-        ts_override = body.get("creation_timestamp")
-        if ts_override is None or (isinstance(ts_override, str) and not ts_override.strip()):
-            ts_override = body.get("build_timestamp")
-        build_ts_iso, build_ts_epoch = branding.resolve_build_timestamp(
-            state.get("created_at"), override=ts_override
-        )
+        issuer = strip_forbidden_markers(brand["issuer_line"])
+        display_name = strip_forbidden_markers(brand["display_name"])
+        project_line = strip_forbidden_markers(f"{display_nick} ({mid})" if display_nick else mid)
         staged_at_now = db.utc_now()
 
-        # Read BOM CSV from tenant-scoped storage if produced so invoice itemizes actual line items (exact rev first, else highest rev)
-        bom_table_markup = ""
+        # Priority: 1) quote_line_items, 2) BOM CSV from tenant-scoped storage (exact rev first, else highest rev), 3) legacy quote_breakdown, 4) 1-row lump sum
         bom_name_found = doc_helpers.resolve_matter_artifact_name(mid, slug, "BOM_Pricing", ".csv", rev=rev)
         bom_raw = doc_helpers.get_matter_text(mid, bom_name_found) if bom_name_found else None
-        if bom_raw:
+        bom_table_markup = ""
+        source_mode = "lump_sum"
+
+        if not line_items and not bom_raw and state.get("quote_breakdown"):
+            try:
+                raw_bd = state["quote_breakdown"]
+                bd_obj = json.loads(raw_bd) if isinstance(raw_bd, str) else raw_bd
+                if isinstance(bd_obj, dict):
+                    line_items = db.default_line_items_for_entity(state.get("entity") or brand["entity"], bd_obj)
+                    if line_items:
+                        totals = db.compute_quote_totals(
+                            line_items=line_items,
+                            pricing_tier=tier,
+                            overhead_floor_usd=overhead_floor,
+                            tax_rate_pct=tax_rate_pct,
+                            tax_exempt=tax_exempt,
+                            deposit_type=deposit_type,
+                            deposit_value=deposit_value,
+                            fallback_full_usd=fallback_full,
+                            issue_date=issue_date,
+                            payment_terms=payment_terms,
+                            custom_due_date=due_date,
+                        )
+                        full_val = totals["subtotal"]
+                        credit_val = totals["tier_credit"]
+                        tax_amount = totals["tax_amount"]
+                        eff_tax_rate = totals["effective_tax_rate_pct"]
+                        net_total = totals["net_total"]
+                        deposit_due = totals["deposit_due"]
+                        balance_due = totals["balance_due"]
+                        source_mode = "legacy_breakdown"
+            except (ValueError, TypeError, json.JSONDecodeError) as exc:
+                print(
+                    f"[stage03m2] Ignoring malformed legacy quote_breakdown for {mid}: {type(exc).__name__}: {exc}",
+                    flush=True,
+                )
+
+        if line_items:
+            if source_mode == "lump_sum":
+                source_mode = "sqlite_line_items"
+            inv_rows: List[str] = []
+            for it in line_items:
+                clean_title = strip_forbidden_markers(it.get("title") or "Line Item").strip() or "Line Item"
+                clean_cat = strip_forbidden_markers(it.get("category") or "Services").strip() or "Services"
+                clean_unit = strip_forbidden_markers(it.get("unit_label") or "hrs").strip() or "hrs"
+                if white_label:
+                    clean_title = branding.scrub_parent_brands(clean_title)
+                    clean_cat = branding.scrub_parent_brands(clean_cat)
+                    clean_unit = branding.scrub_parent_brands(clean_unit)
+                qty_val = float(it.get("quantity") or 0.0)
+                qty_str = f"{int(qty_val)} {clean_unit}" if qty_val == int(qty_val) else f"{qty_val:g} {clean_unit}"
+                rate_val = float(it.get("unit_rate") or 0.0)
+                lt_val = round(qty_val * rate_val, 2)
+                tax_flag = "Exempt" if tax_exempt else ("Yes" if it.get("taxable", True) else "No")
+                inv_rows.append(
+                    f'({typst_str(clean_title)}, {typst_str(clean_cat)}, {typst_str(qty_str)}, "${rate_val:,.2f}", {typst_str(tax_flag)}, "${lt_val:,.2f}",)'
+                )
+            inv_rows.append(f'("Subtotal", "SUMMARY", "-", "-", "-", "${full_val:,.2f}",)')
+            if credit_val > 0:
+                inv_rows.append(f'({typst_str(f"Courtesy / Tier Credit ({tier})")}, "CREDIT", "-", "-", "-", "-${credit_val:,.2f}",)')
+            tax_label = "Sales Tax (Exempt)" if tax_exempt else f"Sales Tax ({eff_tax_rate:g}%)"
+            inv_rows.append(f'({typst_str(tax_label)}, "TAX", "-", "-", "-", "${tax_amount:,.2f}",)')
+            net_row_idx = len(inv_rows)
+            inv_rows.append(f'("Net Invoice Total", "TOTAL", "-", "-", "-", "${net_total:,.2f}",)')
+            if deposit_due > 0:
+                dep_desc = f"Deposit Due ({deposit_value:g}%)" if deposit_type == "percent" else "Deposit Due (Flat)"
+                inv_rows.append(f'({typst_str(dep_desc)}, "DEPOSIT", "-", "-", "-", "${deposit_due:,.2f}",)')
+                inv_rows.append(f'("Balance Due After Deposit", "BALANCE", "-", "-", "-", "${balance_due:,.2f}",)')
+            bom_table_markup = (
+                "#brand_table(\n"
+                "  columns: (1fr, 66pt, 54pt, 62pt, 42pt, 72pt),\n"
+                "  aligns: (left, left, right, right, center, right),\n"
+                "  headers: (\"Line Item\", \"Category\", \"Qty\", \"Rate ($)\", \"Tax\", \"Total ($)\"),\n"
+                f"  total_row_idx: {net_row_idx},\n"
+                "  rows: (\n    " + ",\n    ".join(inv_rows) + ",\n  ),\n"
+                ")\n"
+            )
+        elif bom_raw:
+            source_mode = "bom_csv"
             bom_raw = strip_forbidden_markers(bom_raw)
             if white_label:
                 bom_raw = branding.scrub_parent_brands(bom_raw)
@@ -686,16 +840,27 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             ]
             if credit_val > 0:
                 inv_rows.append(f'({typst_str(f"Courtesy / Tier Credit ({tier})")}, "Credit", "-", "-", "-${credit_val:,.2f}",)')
-            inv_rows.append(f'("Net Amount Due", "TOTAL", "-", "-", "${amount:,.2f}",)')
+            if tax_amount > 0 or tax_exempt:
+                tax_label = "Sales Tax (Exempt)" if tax_exempt else f"Sales Tax ({eff_tax_rate:g}%)"
+                inv_rows.append(f'({typst_str(tax_label)}, "Tax", "-", "-", "${tax_amount:,.2f}",)')
+            net_row_idx = len(inv_rows)
+            inv_rows.append(f'("Net Amount Due", "TOTAL", "-", "-", "${net_total:,.2f}",)')
+            if deposit_due > 0:
+                inv_rows.append(f'("Deposit Due", "Deposit", "-", "-", "${deposit_due:,.2f}",)')
+                inv_rows.append(f'("Balance Due", "Balance", "-", "-", "${balance_due:,.2f}",)')
             bom_table_markup = (
                 "#brand_table(\n"
                 "  columns: (1fr, 74pt, 56pt, 68pt, 74pt),\n"
                 "  aligns: (left, left, right, right, right),\n"
                 "  headers: (\"Line Item\", \"Category\", \"Qty/Hrs\", \"Unit Rate ($)\", \"Line Total ($)\"),\n"
-                f"  total_row_idx: {len(inv_rows) - 1},\n"
+                f"  total_row_idx: {net_row_idx},\n"
                 "  rows: (\n    " + ",\n    ".join(inv_rows) + ",\n  ),\n"
                 ")\n"
             )
+
+        bill_to_parts = [p for p in (client_name, client_company, client_email, client_address) if p]
+        bill_to_text = " · ".join(bill_to_parts) if bill_to_parts else f"Client of {project_line}"
+        terms_text = f"Terms: {payment_terms} · Issue Date: {issue_date} · Due Date: {due_date}"
 
         theme_import = branding.typst_template_import_path()
         inv_typ = (
@@ -712,12 +877,17 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             f')\n\n'
             '#grid(columns: (1fr, 1fr), gutter: 10pt,\n'
             f'  callout_box("ISSUED BY", {typst_str(issuer)}),\n'
+            f'  callout_box("BILL TO", {typst_str(bill_to_text)}),\n'
+            ')\n'
+            '#v(4pt)\n'
+            '#grid(columns: (1fr, 1fr), gutter: 10pt,\n'
             f'  callout_box("PROJECT & SCOPE", {typst_str(project_line + (f" — {summary[:220]}" if summary else ""))}),\n'
+            f'  callout_box("PAYMENT TERMS & SCHEDULE", {typst_str(terms_text)}),\n'
             ')\n\n'
             "#kpi_grid((\n"
-            f'  (label: "FULL CUSTOM VALUE", value: "${full_val:,.2f}", note: "Pre-credit baseline"),\n'
-            f'  (label: "TIER / COURTESY CREDIT", value: "-${credit_val:,.2f}", note: {typst_str(tier)}),\n'
-            f'  (label: "NET AMOUNT DUE", value: "${amount:,.2f}", note: "Draft staged — manual send"),\n'
+            f'  (label: "NET INVOICE TOTAL", value: "${net_total:,.2f}", note: {typst_str(f"Tax: ${tax_amount:,.2f}" if not tax_exempt else "Tax Exempt")}),\n'
+            f'  (label: "DEPOSIT DUE", value: "${deposit_due:,.2f}", note: {typst_str(f"{deposit_value:g}% deposit" if deposit_type == "percent" else "Flat deposit")}),\n'
+            f'  (label: "BALANCE DUE", value: "${balance_due:,.2f}", note: {typst_str(f"{payment_terms} · Due {due_date}")}),\n'
             "))\n\n"
             '#section_bar("01", "Itemized Value & Commercial Summary")\n'
             f'{bom_table_markup}\n'
@@ -793,14 +963,24 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             mid, inv_meta_name, json.dumps(meta_payload, indent=2), content_type="application/json; charset=utf-8", scope="root"
         )
 
+        greeting = f"{client_name}," if client_name else "Hello,"
         credit_line = f"Courtesy / Tier Credit ({tier}): -${credit_val:,.2f}\n" if credit_val > 0 else f"Tier: {tier}\n"
-        draft_subject = f"[{display_name}] Invoice {inv_name} — {project_line}"
+        tax_line = "Sales Tax: $0.00 (Tax Exempt)\n" if tax_exempt else f"Sales Tax ({eff_tax_rate:g}%): ${tax_amount:,.2f}\n"
+        deposit_line = (
+            f"Deposit Due: ${deposit_due:,.2f} | Balance Due: ${balance_due:,.2f}\n"
+            if deposit_due > 0
+            else ""
+        )
+        draft_subject = f"[{display_name}] Invoice {inv_name} · Net Total ${net_total:,.2f}"
         draft_body = (
-            f"Hello,\n\n"
+            f"{greeting}\n\n"
             f"Attached is invoice {inv_name}.pdf for {project_line} ({rev}).\n\n"
-            f"Full Custom Value: ${full_val:,.2f}\n"
+            f"Subtotal: ${full_val:,.2f}\n"
             f"{credit_line}"
-            f"Net Amount Due: ${amount:,.2f}\n\n"
+            f"{tax_line}"
+            f"Net Total: ${net_total:,.2f}\n"
+            f"{deposit_line}"
+            f"Payment Terms: {payment_terms} (Due {due_date})\n\n"
             f"Thank you,\n{issuer}"
         )
         if white_label:
@@ -811,6 +991,21 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             "auto_send": False,
             "messages_send_disabled": True,
             "brand": brand["entity"],
+            "to": client_email,
+            "client_name": client_name,
+            "client_company": client_company,
+            "payment_terms": payment_terms,
+            "issue_date": issue_date,
+            "due_date": due_date,
+            "subtotal": full_val,
+            "tier_credit": credit_val,
+            "tax_rate_pct": eff_tax_rate,
+            "tax_exempt": tax_exempt,
+            "tax_amount": tax_amount,
+            "net_total": net_total,
+            "deposit_due": deposit_due,
+            "balance_due": balance_due,
+            "source_mode": source_mode,
             "isolated": isolated,
             "classification": classification,
             "subject": draft_subject,
@@ -830,11 +1025,12 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
                     "matter_id": mid,
                     "pricing_tier": tier,
                     "full_value_usd": full_val,
-                    "quote_usd": amount,
+                    "quote_usd": net_total,
                     "gates": {"03-m2": "DRAFT_STAGED"},
                     "event": (
-                        f"Stage 03-M2 compiled {inv_pdf_name} (Full ${full_val:,.2f}, Due ${amount:,.2f}, "
-                        f"brand={brand['entity']}, sha256={result.pdf_sha256}, warnings={result.warning_count}) "
+                        f"Stage 03-M2 compiled {inv_pdf_name} (Full ${full_val:,.2f}, Net ${net_total:,.2f}, "
+                        f"Tax ${tax_amount:,.2f}, Due {due_date}, brand={brand['entity']}, "
+                        f"sha256={result.pdf_sha256}, warnings={result.warning_count}) "
                         f"& staged PLAIN_TEXT draft."
                     ),
                 }
@@ -876,6 +1072,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
     if path == "/api/stage04/commit":
         if not db.require_write(self):
             return True
+        body = stage_guards.strip_untrusted_bypass_keys(body)
         ok_mid, req_mid = _validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
@@ -884,16 +1081,22 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             return True
         with STATE_LOCK:
             state = db.get_state(scoped_mid)
-        try:
-            mid = validate_matter_id(state["matter_id"])
-        except ValueError:
-            self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))})
-            return True
-        try:
-            rev = validate_revision(state.get("revision", "v1.1"))
-        except ValueError:
-            self._send_json(400, {"error": "invalid_revision", "revision": str(state.get("revision"))})
-            return True
+            try:
+                mid = validate_matter_id(state["matter_id"])
+            except ValueError:
+                self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))})
+                return True
+            try:
+                rev = validate_revision(state.get("revision", "v1.1"))
+            except ValueError:
+                self._send_json(400, {"error": "invalid_revision", "revision": str(state.get("revision"))})
+                return True
+            ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
+                "POST /api/stage04/commit", state, matter_id=mid
+            )
+            if not ok_guard:
+                self._send_json(guard_code, guard_err)
+                return True
         isolated = bool(state.get("isolated", True))
         route_prefix = "/[CLIENT-ISOLATED]/" if isolated else "/INTERNAL/"
         drive_path = f"{route_prefix}{mid}/"
@@ -993,11 +1196,12 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             return True
         manifest_path = manifest_put["uri"]
 
+        committed_verdict = stage_guards.format_committed_verdict(rev)
         with STATE_LOCK:
             state = db.update_state(
                 {
                     "matter_id": mid,
-                    "gates": {"04": "COMMITTED_V1_1"},
+                    "gates": {"04": committed_verdict},
                     "event": f"Stage 04 committed {drive_path} ({len(artifacts)} artifacts) · Qdrant 768-D {qdrant_firewall}.",
                 }
             )
