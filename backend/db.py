@@ -56,6 +56,35 @@ def entity_defaults(entity: str) -> Dict[str, float]:
 ALLOWED_ENTITIES = frozenset(ENTITY_PRICING_DEFAULTS.keys())
 ALLOWED_STAGES = frozenset({"00", "01", "01b", "03-m1", "02", "02b", "02c", "03-m2", "04", "05"})
 CANONICAL_MATTER_ID_RE = re.compile(r"^MAT-\d{8}-\d{3}$")
+TENANT_SLUG_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+RESERVED_TENANT_SLUGS = frozenset({
+    "spatialops",
+    "slcreations",
+    "defiantfungi",
+    "defiant-fungi",
+    "www",
+    "api",
+    "admin",
+    "internal",
+    "default",
+    "localhost",
+    "root",
+    "system",
+})
+
+
+def validate_tenant_slug(slug: Any) -> str:
+    """Validate and normalize a tenant subdomain slug (fail-closed)."""
+    if not isinstance(slug, str):
+        raise ValueError("invalid_tenant_slug")
+    norm = slug.strip().lower()
+    if not TENANT_SLUG_RE.fullmatch(norm):
+        raise ValueError(f"invalid_tenant_slug: {slug!r}")
+    if norm in RESERVED_TENANT_SLUGS or any(
+        mark in norm for mark in ("spatialops", "slcreations", "defiant")
+    ):
+        raise ValueError(f"reserved_tenant_slug: {norm!r}")
+    return norm
 
 
 def validate_matter_id(matter_id: Any) -> str:
@@ -78,6 +107,51 @@ DEFAULT_TRIAGE = [
     ("TRIAGE-P2-001", "P2", "Cache Typst 0.15.1 font-subsetting in Colab worker", "Cuts 02c compile latency from 1.42s to ~0.65s", "HARDENED"),
     ("TRIAGE-P2-002", "P2", "Auto-tag 02b Client Dossier checksums in 04 Catalog", "Eliminates manual SHA-256 verification step", "HARDENED"),
     ("TRIAGE-P3-001", "P3", "Compress 04 Drive Catalog manifest snapshots", "Archive older v1.0 drafts after 30 days", "LOGGED"),
+]
+
+DEFAULT_BILLING_PLANS: List[Dict[str, Any]] = [
+    {
+        "plan_code": "starter",
+        "display_name": "FieldIT Starter",
+        "monthly_price_usd": 49.0,
+        "stripe_price_id": "",
+        "max_matters": 10,
+        "max_compiles_per_month": 30,
+        "features": [
+            "Up to 10 active FieldIT matters",
+            "30 Typst PDF compiles / month",
+            "White-label deliverables (no parent marks)",
+            "Offline-first SQLite entitlement cache",
+        ],
+    },
+    {
+        "plan_code": "pro",
+        "display_name": "FieldIT Pro",
+        "monthly_price_usd": 149.0,
+        "stripe_price_id": "",
+        "max_matters": 50,
+        "max_compiles_per_month": 200,
+        "features": [
+            "Up to 50 active FieldIT matters",
+            "200 Typst PDF compiles / month",
+            "Automated Stripe dunning & 72h grace window",
+            "White-label + parametric CAD pipeline",
+        ],
+    },
+    {
+        "plan_code": "enterprise",
+        "display_name": "FieldIT Enterprise",
+        "monthly_price_usd": 399.0,
+        "stripe_price_id": "",
+        "max_matters": 500,
+        "max_compiles_per_month": 2000,
+        "features": [
+            "Up to 500 active FieldIT matters",
+            "2,000 Typst PDF compiles / month",
+            "Self-serve Stripe Customer Portal",
+            "Dedicated SLA & multi-tech dispatch seats",
+        ],
+    },
 ]
 
 
@@ -132,6 +206,7 @@ def init_db() -> None:
                     nickname TEXT NOT NULL DEFAULT '',
                     intake_summary TEXT NOT NULL DEFAULT '',
                     discovery_json TEXT NOT NULL DEFAULT '',
+                    cad_archetype TEXT NOT NULL DEFAULT '',
                     archived INTEGER NOT NULL DEFAULT 0,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
@@ -174,10 +249,83 @@ def init_db() -> None:
                     FOREIGN KEY (matter_id) REFERENCES matters(matter_id) ON DELETE CASCADE
                 );
 
+                CREATE TABLE IF NOT EXISTS plans (
+                    plan_code TEXT PRIMARY KEY,
+                    display_name TEXT NOT NULL,
+                    monthly_price_usd REAL NOT NULL DEFAULT 0.0,
+                    stripe_price_id TEXT NOT NULL DEFAULT '',
+                    max_matters INTEGER NOT NULL DEFAULT 10,
+                    max_compiles_per_month INTEGER NOT NULL DEFAULT 30,
+                    features_json TEXT NOT NULL DEFAULT '[]',
+                    active INTEGER NOT NULL DEFAULT 1,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS subscriptions (
+                    tenant_id TEXT PRIMARY KEY,
+                    entity TEXT NOT NULL DEFAULT 'FieldIT',
+                    plan_code TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'inactive',
+                    stripe_customer_id TEXT NOT NULL DEFAULT '',
+                    stripe_subscription_id TEXT NOT NULL DEFAULT '',
+                    current_period_end TEXT NOT NULL DEFAULT '',
+                    grace_until TEXT NOT NULL DEFAULT '',
+                    cancel_at_period_end INTEGER NOT NULL DEFAULT 0,
+                    last_synced_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    FOREIGN KEY (plan_code) REFERENCES plans(plan_code)
+                );
+
+                CREATE TABLE IF NOT EXISTS usage_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    tenant_id TEXT NOT NULL,
+                    matter_id TEXT NOT NULL DEFAULT '',
+                    event_type TEXT NOT NULL,
+                    quantity INTEGER NOT NULL DEFAULT 1,
+                    stage_code TEXT NOT NULL DEFAULT '',
+                    metadata_json TEXT NOT NULL DEFAULT '{}',
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS billing_sync_events (
+                    event_id TEXT PRIMARY KEY,
+                    tenant_id TEXT NOT NULL,
+                    event_type TEXT NOT NULL,
+                    payload_sha256 TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'applied',
+                    received_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS tenant_brands (
+                    subdomain_slug TEXT PRIMARY KEY,
+                    entity TEXT NOT NULL DEFAULT 'it_whitelabel',
+                    display_name TEXT NOT NULL,
+                    tagline TEXT NOT NULL DEFAULT '',
+                    issuer_line TEXT NOT NULL,
+                    logo_path TEXT NOT NULL DEFAULT '',
+                    primary_color TEXT NOT NULL,
+                    background_color TEXT NOT NULL,
+                    accent_color TEXT NOT NULL,
+                    panel_color TEXT NOT NULL,
+                    masthead_text_color TEXT NOT NULL,
+                    rule_color TEXT NOT NULL,
+                    muted_color TEXT NOT NULL,
+                    text_color TEXT NOT NULL,
+                    font_heading TEXT NOT NULL,
+                    font_body TEXT NOT NULL,
+                    font_mono TEXT NOT NULL,
+                    font_caption TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
                 CREATE INDEX IF NOT EXISTS idx_events_matter_id ON events(matter_id, id DESC);
                 CREATE INDEX IF NOT EXISTS idx_triage_items_matter_id ON triage_items(matter_id);
                 CREATE INDEX IF NOT EXISTS idx_matters_updated_at ON matters(updated_at DESC);
                 CREATE INDEX IF NOT EXISTS idx_webhook_idempotency_matter_id ON webhook_idempotency(matter_id);
+                CREATE INDEX IF NOT EXISTS idx_subscriptions_status ON subscriptions(status);
+                CREATE INDEX IF NOT EXISTS idx_usage_events_tenant_created ON usage_events(tenant_id, created_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_billing_sync_events_tenant ON billing_sync_events(tenant_id, received_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_tenant_brands_updated_at ON tenant_brands(updated_at DESC);
                 """
             )
             cols = {r["name"] for r in conn.execute("PRAGMA table_info(matters)").fetchall()}
@@ -193,6 +341,8 @@ def init_db() -> None:
                 conn.execute("ALTER TABLE matters ADD COLUMN quote_breakdown TEXT NOT NULL DEFAULT ''")
             if "discovery_json" not in cols:
                 conn.execute("ALTER TABLE matters ADD COLUMN discovery_json TEXT NOT NULL DEFAULT ''")
+            if "cad_archetype" not in cols:
+                conn.execute("ALTER TABLE matters ADD COLUMN cad_archetype TEXT NOT NULL DEFAULT ''")
             if "archived" not in cols:
                 conn.execute("ALTER TABLE matters ADD COLUMN archived INTEGER NOT NULL DEFAULT 0")
             conn.execute(
@@ -210,10 +360,30 @@ def init_db() -> None:
                         (defs["full"], defs["partner"], defs["overhead"], ent_name),
                     )
 
+            now_seed = utc_now()
+            for plan in DEFAULT_BILLING_PLANS:
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO plans (
+                        plan_code, display_name, monthly_price_usd, stripe_price_id,
+                        max_matters, max_compiles_per_month, features_json, active, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
+                    """,
+                    (
+                        plan["plan_code"],
+                        plan["display_name"],
+                        float(plan["monthly_price_usd"]),
+                        str(plan.get("stripe_price_id") or ""),
+                        int(plan["max_matters"]),
+                        int(plan["max_compiles_per_month"]),
+                        json.dumps(plan.get("features") or []),
+                        now_seed,
+                    ),
+                )
+
             row = conn.execute("SELECT COUNT(*) AS c FROM matters").fetchone()
             if row["c"] == 0:
-                now = utc_now()
-                seed_matter(conn, "MAT-20261216-001", "SpatialOps", True, now, selected_stage="03-m1", nickname="726 Telemetry Rig")
+                seed_matter(conn, "MAT-20261216-001", "SpatialOps", True, now_seed, selected_stage="03-m1", nickname="726 Telemetry Rig")
         _INITIALIZED_PATHS.add(db_key)
 
 
@@ -567,6 +737,7 @@ def _read_state(conn: sqlite3.Connection, matter_id: Optional[str] = None) -> Di
         "nickname": m["nickname"] or "",
         "intake_summary": m["intake_summary"] or "",
         "discovery_json": m["discovery_json"] or "",
+        "cad_archetype": m["cad_archetype"] or "",
         "revision": m["revision"],
         "entity": m["entity"],
         "isolated": bool(m["isolated"]),
@@ -600,7 +771,7 @@ def get_matter(matter_id: Optional[str]) -> Optional[Dict[str, Any]]:
     try:
         conn.row_factory = sqlite3.Row
         row = conn.execute(
-            "SELECT matter_id, nickname, intake_summary, revision, entity, isolated, "
+            "SELECT matter_id, nickname, intake_summary, cad_archetype, revision, entity, isolated, "
             "selected_stage, frozen_release, archived, pricing_tier, full_value_usd, "
             "overhead_floor_usd, quote_usd, created_at, updated_at "
             "FROM matters WHERE matter_id = ?",
@@ -612,6 +783,7 @@ def get_matter(matter_id: Optional[str]) -> Optional[Dict[str, Any]]:
             "matter_id": row["matter_id"],
             "nickname": row["nickname"] or "",
             "intake_summary": row["intake_summary"] or "",
+            "cad_archetype": row["cad_archetype"] or "",
             "revision": row["revision"],
             "entity": row["entity"],
             "isolated": bool(row["isolated"]),
@@ -682,6 +854,7 @@ def update_state(body: Dict[str, Any]) -> Dict[str, Any]:
             "nickname": ("nickname", str),
             "intake_summary": ("intake_summary", str),
             "discovery_json": ("discovery_json", lambda v: json.dumps(v) if isinstance(v, (dict, list)) else str(v)),
+            "cad_archetype": ("cad_archetype", str),
             "entity": ("entity", str),
             "revision": ("revision", lambda v: re.sub(r"[\x00-\x1f\x7f]", "", str(v or "")).strip() or "v1.1"),
             "isolated": ("isolated", lambda v: 1 if v else 0),
@@ -801,3 +974,493 @@ def record_webhook(idem_key: str, payload_sha256: str, source: str, matter_id: O
             "matter_id": mid,
             "queue_depth": q["webhook_queue_count"] if q else 1,
         }
+
+
+def _row_to_plan(r: sqlite3.Row) -> Dict[str, Any]:
+    raw_features = r["features_json"] or "[]"
+    try:
+        features = json.loads(raw_features)
+        if not isinstance(features, list):
+            features = []
+    except (ValueError, TypeError):
+        features = []
+    return {
+        "plan_code": r["plan_code"],
+        "display_name": r["display_name"],
+        "monthly_price_usd": float(r["monthly_price_usd"]),
+        "stripe_price_id": r["stripe_price_id"] or "",
+        "max_matters": int(r["max_matters"]),
+        "max_compiles_per_month": int(r["max_compiles_per_month"]),
+        "features": features,
+        "active": bool(r["active"]),
+        "updated_at": r["updated_at"],
+    }
+
+
+def _row_to_subscription(r: sqlite3.Row) -> Dict[str, Any]:
+    return {
+        "tenant_id": r["tenant_id"],
+        "entity": r["entity"],
+        "plan_code": r["plan_code"],
+        "status": r["status"],
+        "stripe_customer_id": r["stripe_customer_id"] or "",
+        "stripe_subscription_id": r["stripe_subscription_id"] or "",
+        "current_period_end": r["current_period_end"] or "",
+        "grace_until": r["grace_until"] or "",
+        "cancel_at_period_end": bool(r["cancel_at_period_end"]),
+        "last_synced_at": r["last_synced_at"],
+        "updated_at": r["updated_at"],
+    }
+
+
+def list_plans(active_only: bool = True) -> List[Dict[str, Any]]:
+    """Return available SaaS billing plans from local SQLite."""
+    _ensure_initialized()
+    with get_conn() as conn:
+        if active_only:
+            rows = conn.execute(
+                "SELECT * FROM plans WHERE active = 1 ORDER BY monthly_price_usd ASC, plan_code ASC"
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM plans ORDER BY monthly_price_usd ASC, plan_code ASC"
+            ).fetchall()
+        return [_row_to_plan(r) for r in rows]
+
+
+def get_plan(plan_code: str) -> Optional[Dict[str, Any]]:
+    """Return a single plan row from local SQLite or None."""
+    code = str(plan_code or "").strip().lower()
+    if not code:
+        return None
+    _ensure_initialized()
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM plans WHERE plan_code = ?", (code,)).fetchone()
+        return _row_to_plan(row) if row else None
+
+
+def get_subscription(tenant_id: str = "default") -> Optional[Dict[str, Any]]:
+    """Return the cached subscription record for tenant_id from local SQLite."""
+    tid = str(tenant_id or "default").strip() or "default"
+    _ensure_initialized()
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM subscriptions WHERE tenant_id = ?", (tid,)).fetchone()
+        return _row_to_subscription(row) if row else None
+
+
+def apply_billing_sync_event(
+    *,
+    event_id: str,
+    tenant_id: str,
+    event_type: str,
+    payload_sha256: str,
+    subscription_data: Dict[str, Any],
+    plan_data: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Atomically deduplicate event_id and upsert plans + subscriptions in SQLite."""
+    eid = str(event_id or "").strip()
+    tid = str(tenant_id or "default").strip() or "default"
+    etype = str(event_type or "billing.sync").strip() or "billing.sync"
+    if not eid:
+        raise ValueError("missing_event_id")
+
+    _ensure_initialized()
+    now = utc_now()
+    with get_conn() as conn:
+        existing = conn.execute(
+            "SELECT event_id, received_at, status FROM billing_sync_events WHERE event_id = ?",
+            (eid,),
+        ).fetchone()
+        if existing:
+            return {
+                "applied": False,
+                "deduplicated": True,
+                "event_id": eid,
+                "first_seen_at": existing["received_at"],
+            }
+
+        plan_code = str(
+            (plan_data or {}).get("plan_code")
+            or subscription_data.get("plan_code")
+            or "starter"
+        ).strip().lower()
+
+        if isinstance(plan_data, dict) and plan_code:
+            existing_plan = conn.execute(
+                "SELECT * FROM plans WHERE plan_code = ?", (plan_code,)
+            ).fetchone()
+            display_name = str(
+                plan_data.get("display_name")
+                or (existing_plan["display_name"] if existing_plan else f"FieldIT {plan_code.title()}")
+            ).strip()
+            monthly_price = float(
+                plan_data.get(
+                    "monthly_price_usd",
+                    existing_plan["monthly_price_usd"] if existing_plan else 0.0,
+                )
+            )
+            stripe_price_id = str(
+                plan_data.get(
+                    "stripe_price_id",
+                    existing_plan["stripe_price_id"] if existing_plan else "",
+                )
+                or ""
+            ).strip()
+            max_matters = int(
+                plan_data.get(
+                    "max_matters",
+                    existing_plan["max_matters"] if existing_plan else 10,
+                )
+            )
+            max_compiles = int(
+                plan_data.get(
+                    "max_compiles_per_month",
+                    existing_plan["max_compiles_per_month"] if existing_plan else 30,
+                )
+            )
+            raw_feats = plan_data.get("features")
+            if isinstance(raw_feats, list):
+                features_json = json.dumps([str(f) for f in raw_feats])
+            elif existing_plan:
+                features_json = existing_plan["features_json"]
+            else:
+                features_json = "[]"
+            active_flag = 1 if plan_data.get("active", True) else 0
+            conn.execute(
+                """
+                INSERT INTO plans (
+                    plan_code, display_name, monthly_price_usd, stripe_price_id,
+                    max_matters, max_compiles_per_month, features_json, active, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(plan_code) DO UPDATE SET
+                    display_name = excluded.display_name,
+                    monthly_price_usd = excluded.monthly_price_usd,
+                    stripe_price_id = excluded.stripe_price_id,
+                    max_matters = excluded.max_matters,
+                    max_compiles_per_month = excluded.max_compiles_per_month,
+                    features_json = excluded.features_json,
+                    active = excluded.active,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    plan_code,
+                    display_name,
+                    monthly_price,
+                    stripe_price_id,
+                    max_matters,
+                    max_compiles,
+                    features_json,
+                    active_flag,
+                    now,
+                ),
+            )
+        else:
+            plan_exists = conn.execute(
+                "SELECT 1 FROM plans WHERE plan_code = ?", (plan_code,)
+            ).fetchone()
+            if not plan_exists:
+                raise ValueError(f"unknown_plan_code: {plan_code}")
+
+        existing_sub = conn.execute(
+            "SELECT * FROM subscriptions WHERE tenant_id = ?", (tid,)
+        ).fetchone()
+        entity = str(
+            subscription_data.get("entity")
+            or (existing_sub["entity"] if existing_sub else "FieldIT")
+        ).strip()
+        status = str(subscription_data.get("status") or "inactive").strip().lower()
+        stripe_customer_id = str(
+            subscription_data.get(
+                "stripe_customer_id",
+                existing_sub["stripe_customer_id"] if existing_sub else "",
+            )
+            or ""
+        ).strip()
+        stripe_subscription_id = str(
+            subscription_data.get(
+                "stripe_subscription_id",
+                existing_sub["stripe_subscription_id"] if existing_sub else "",
+            )
+            or ""
+        ).strip()
+        current_period_end = str(
+            subscription_data.get(
+                "current_period_end",
+                existing_sub["current_period_end"] if existing_sub else "",
+            )
+            or ""
+        ).strip()
+        if "grace_until" in subscription_data:
+            grace_until = str(subscription_data.get("grace_until") or "").strip()
+        elif status in ("active", "trialing"):
+            grace_until = ""
+        else:
+            grace_until = existing_sub["grace_until"] if existing_sub else ""
+        cancel_at_period_end = 1 if subscription_data.get(
+            "cancel_at_period_end",
+            bool(existing_sub["cancel_at_period_end"]) if existing_sub else False,
+        ) else 0
+        last_synced_at = str(subscription_data.get("last_synced_at") or now).strip() or now
+
+        conn.execute(
+            """
+            INSERT INTO subscriptions (
+                tenant_id, entity, plan_code, status, stripe_customer_id,
+                stripe_subscription_id, current_period_end, grace_until,
+                cancel_at_period_end, last_synced_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(tenant_id) DO UPDATE SET
+                entity = excluded.entity,
+                plan_code = excluded.plan_code,
+                status = excluded.status,
+                stripe_customer_id = excluded.stripe_customer_id,
+                stripe_subscription_id = excluded.stripe_subscription_id,
+                current_period_end = excluded.current_period_end,
+                grace_until = excluded.grace_until,
+                cancel_at_period_end = excluded.cancel_at_period_end,
+                last_synced_at = excluded.last_synced_at,
+                updated_at = excluded.updated_at
+            """,
+            (
+                tid,
+                entity,
+                plan_code,
+                status,
+                stripe_customer_id,
+                stripe_subscription_id,
+                current_period_end,
+                grace_until,
+                cancel_at_period_end,
+                last_synced_at,
+                now,
+            ),
+        )
+
+        conn.execute(
+            """
+            INSERT INTO billing_sync_events (
+                event_id, tenant_id, event_type, payload_sha256, status, received_at
+            ) VALUES (?, ?, ?, ?, 'applied', ?)
+            """,
+            (eid, tid, etype, payload_sha256, now),
+        )
+
+        sub_row = conn.execute("SELECT * FROM subscriptions WHERE tenant_id = ?", (tid,)).fetchone()
+        plan_row = conn.execute("SELECT * FROM plans WHERE plan_code = ?", (plan_code,)).fetchone()
+        return {
+            "applied": True,
+            "deduplicated": False,
+            "event_id": eid,
+            "received_at": now,
+            "subscription": _row_to_subscription(sub_row),
+            "plan": _row_to_plan(plan_row),
+        }
+
+
+def record_usage_event(
+    *,
+    tenant_id: str,
+    event_type: str,
+    stage_code: str = "",
+    matter_id: str = "",
+    quantity: int = 1,
+    metadata: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Record a local metered usage event in SQLite without external calls."""
+    tid = str(tenant_id or "default").strip() or "default"
+    etype = str(event_type or "stage_mutation").strip()
+    qty = max(1, int(quantity or 1))
+    now = utc_now()
+    meta_json = json.dumps(metadata if isinstance(metadata, dict) else {})
+    _ensure_initialized()
+    with get_conn() as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO usage_events (
+                tenant_id, matter_id, event_type, quantity, stage_code, metadata_json, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (tid, str(matter_id or "").strip(), etype, qty, str(stage_code or "").strip(), meta_json, now),
+        )
+        return {
+            "id": int(cur.lastrowid or 0),
+            "tenant_id": tid,
+            "matter_id": str(matter_id or "").strip(),
+            "event_type": etype,
+            "quantity": qty,
+            "stage_code": str(stage_code or "").strip(),
+            "created_at": now,
+        }
+
+
+def get_usage_summary(tenant_id: str = "default", month_prefix: Optional[str] = None) -> Dict[str, int]:
+    """Return local SQLite counts for active FieldIT matters and monthly compiles."""
+    tid = str(tenant_id or "default").strip() or "default"
+    ym = month_prefix or utc_now()[:7]
+    like_month = f"{ym}%"
+    _ensure_initialized()
+    with get_conn() as conn:
+        matters_row = conn.execute(
+            """
+            SELECT COUNT(*) AS c FROM matters
+            WHERE archived = 0
+              AND (LOWER(entity) LIKE 'fieldit%' OR LOWER(entity) = 'it_whitelabel' OR LOWER(entity) = 'it field services')
+            """
+        ).fetchone()
+        compiles_row = conn.execute(
+            """
+            SELECT COALESCE(SUM(quantity), 0) AS c FROM usage_events
+            WHERE tenant_id = ?
+              AND event_type IN ('typst_compile', 'invoice_compile')
+              AND created_at LIKE ?
+            """,
+            (tid, like_month),
+        ).fetchone()
+        total_events_row = conn.execute(
+            """
+            SELECT COALESCE(SUM(quantity), 0) AS c FROM usage_events
+            WHERE tenant_id = ? AND created_at LIKE ?
+            """,
+            (tid, like_month),
+        ).fetchone()
+        return {
+            "active_fieldit_matters": int(matters_row["c"] or 0),
+            "compiles_this_month": int(compiles_row["c"] or 0),
+            "events_this_month": int(total_events_row["c"] or 0),
+        }
+
+
+def _row_to_tenant_brand(row: sqlite3.Row) -> Dict[str, Any]:
+    return {
+        "subdomain_slug": row["subdomain_slug"],
+        "entity": row["entity"],
+        "display_name": row["display_name"],
+        "tagline": row["tagline"],
+        "issuer_line": row["issuer_line"],
+        "logo_path": row["logo_path"],
+        "primary": row["primary_color"],
+        "background": row["background_color"],
+        "accent": row["accent_color"],
+        "panel": row["panel_color"],
+        "masthead_text": row["masthead_text_color"],
+        "rule": row["rule_color"],
+        "muted": row["muted_color"],
+        "text": row["text_color"],
+        "font_heading": row["font_heading"],
+        "font_body": row["font_body"],
+        "font_mono": row["font_mono"],
+        "font_caption": row["font_caption"],
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
+
+
+def upsert_tenant_brand(subdomain_slug: str, brand_config: Dict[str, Any]) -> Dict[str, Any]:
+    """Insert or update a schema-valid white-label tenant brand row in SQLite."""
+    slug = validate_tenant_slug(subdomain_slug)
+    if not isinstance(brand_config, dict):
+        raise ValueError("brand_config must be a dict")
+    _ensure_initialized()
+    now = utc_now()
+    entity = str(brand_config.get("entity") or "it_whitelabel").strip()
+    if entity != "it_whitelabel":
+        raise ValueError(f"Tenant brand entity must be 'it_whitelabel', got {entity!r}")
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO tenant_brands (
+                subdomain_slug, entity, display_name, tagline, issuer_line, logo_path,
+                primary_color, background_color, accent_color, panel_color,
+                masthead_text_color, rule_color, muted_color, text_color,
+                font_heading, font_body, font_mono, font_caption,
+                created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(subdomain_slug) DO UPDATE SET
+                entity = excluded.entity,
+                display_name = excluded.display_name,
+                tagline = excluded.tagline,
+                issuer_line = excluded.issuer_line,
+                logo_path = excluded.logo_path,
+                primary_color = excluded.primary_color,
+                background_color = excluded.background_color,
+                accent_color = excluded.accent_color,
+                panel_color = excluded.panel_color,
+                masthead_text_color = excluded.masthead_text_color,
+                rule_color = excluded.rule_color,
+                muted_color = excluded.muted_color,
+                text_color = excluded.text_color,
+                font_heading = excluded.font_heading,
+                font_body = excluded.font_body,
+                font_mono = excluded.font_mono,
+                font_caption = excluded.font_caption,
+                updated_at = excluded.updated_at
+            """,
+            (
+                slug,
+                entity,
+                str(brand_config["display_name"]),
+                str(brand_config.get("tagline", "")),
+                str(brand_config["issuer_line"]),
+                str(brand_config.get("logo_path", "")),
+                str(brand_config["primary"]),
+                str(brand_config["background"]),
+                str(brand_config["accent"]),
+                str(brand_config["panel"]),
+                str(brand_config["masthead_text"]),
+                str(brand_config["rule"]),
+                str(brand_config["muted"]),
+                str(brand_config["text"]),
+                str(brand_config["font_heading"]),
+                str(brand_config["font_body"]),
+                str(brand_config["font_mono"]),
+                str(brand_config["font_caption"]),
+                now,
+                now,
+            ),
+        )
+        row = conn.execute(
+            "SELECT * FROM tenant_brands WHERE subdomain_slug = ?",
+            (slug,),
+        ).fetchone()
+        return _row_to_tenant_brand(row)
+
+
+def get_tenant_brand(subdomain_slug: Optional[str]) -> Optional[Dict[str, Any]]:
+    """Look up an exact tenant_brands row by subdomain_slug without fallback."""
+    if not subdomain_slug or not str(subdomain_slug).strip():
+        return None
+    try:
+        slug = validate_tenant_slug(str(subdomain_slug))
+    except ValueError:
+        return None
+    if not os.path.isfile(DB_PATH):
+        return None
+    _ensure_initialized()
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM tenant_brands WHERE subdomain_slug = ?",
+            (slug,),
+        ).fetchone()
+        return _row_to_tenant_brand(row) if row else None
+
+
+def list_tenant_brands() -> List[Dict[str, Any]]:
+    """Return all configured tenant_brands rows ordered by subdomain_slug."""
+    _ensure_initialized()
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT * FROM tenant_brands ORDER BY subdomain_slug ASC"
+        ).fetchall()
+        return [_row_to_tenant_brand(r) for r in rows]
+
+
+def delete_tenant_brand(subdomain_slug: str) -> bool:
+    """Delete a tenant_brands row by subdomain_slug; return True if a row was removed."""
+    slug = validate_tenant_slug(subdomain_slug)
+    _ensure_initialized()
+    with get_conn() as conn:
+        cur = conn.execute(
+            "DELETE FROM tenant_brands WHERE subdomain_slug = ?",
+            (slug,),
+        )
+        return cur.rowcount > 0

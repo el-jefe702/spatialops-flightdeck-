@@ -76,6 +76,7 @@ function createElement(tag) {{
     listeners: {{}},
     setAttribute(k, v) {{ this.attributes[k] = String(v); }},
     getAttribute(k) {{ return this.attributes[k] !== undefined ? this.attributes[k] : null; }},
+    removeAttribute(k) {{ delete this.attributes[k]; }},
     appendChild(child) {{
       child.parentElement = this;
       this.children.push(child);
@@ -217,6 +218,7 @@ function createEnv(opts) {{
 
   const replacedUrls = [];
   const win = {{
+    __FLIGHTDECK_TENANT_ID__: o.tenantId || '',
     location: {{
       pathname: o.pathname || '/spatialops_flight_deck/code.html',
       search: o.search || '',
@@ -288,10 +290,11 @@ def test_build_matter_url_and_url_precedence_over_local_storage() -> None:
     script = _HARNESS + """
 (async () => {
   const { sandbox, win } = createEnv({
+    tenantId: 'spatialops',
     pathname: '/stage_02_build_doc_executor_02b/code.html',
     search: '?matter_id=MAT-URL-777',
     storage: {
-      spatialops_flightdeck_state_v1: JSON.stringify({
+      'flightdeck_state_v2:spatialops': JSON.stringify({
         matter_id: 'MAT-LOCAL-111',
         nickname: 'Local Matter',
         entity: 'SLCreations'
@@ -532,7 +535,7 @@ def test_stepper_links_preserve_matter_id_and_hash_fragments() -> None:
     out = _run_node(script)
     links = out["links"]
     assert links["landing"] == "/?matter_id=MAT-STEPPER-42"
-    assert links["rail"] == "/spatialops_flight_deck/code.html?matter_id=MAT-STEPPER-42"
+    assert links["rail"] == "/?matter_id=MAT-STEPPER-42#pipeline-rail"
     assert links["00"] == "/stage_00_intake_router_canonical_json/code.html?matter_id=MAT-STEPPER-42"
     assert links["03-m1"] == "/stage_03_rev_invoicer_mode_1_mode_2/code.html?matter_id=MAT-STEPPER-42#mode-1"
     assert links["03-m2"] == "/stage_03_rev_invoicer_mode_1_mode_2/code.html?matter_id=MAT-STEPPER-42#mode-2"
@@ -540,8 +543,8 @@ def test_stepper_links_preserve_matter_id_and_hash_fragments() -> None:
 
 def test_launchpad_hint_and_url_routing_in_index_html() -> None:
     index_html = (DASHBOARD_DIR / "index.html").read_text(encoding="utf-8")
-    assert "[Ctrl/Cmd+Enter] Launch" in index_html
+    assert "Ctrl/Cmd+Enter</kbd>" in index_html
     assert "[ENTER] Launch" not in index_html
     assert "function buildMatterUrl(" in index_html
     assert "function getUrlMatterId(" in index_html
-    assert "buildMatterUrl(STAGE_ROUTES['00'], created.matter_id)" in index_html
+    assert "buildMatterUrl(LP_STAGE_ROUTES['00'], created.matter_id)" in index_html

@@ -1,0 +1,112 @@
+{
+  "matter_id": "MAT-20261225-103",
+  "handoff_id": "HND-MAT-20261225-103-v1.1",
+  "title": "Client Handoff & Final Acceptance Pack",
+  "subtitle": "Industrial Rack Telemetry Console — Stage 04 Sign-Off",
+  "rev": "v1.1",
+  "classification": "CLIENT-ISOLATED",
+  "timestamp": "2026-12-25T18:00:00Z",
+  "client_name": "Wasatch Industrial Automation",
+  "client_contact": "Director of Plant Systems",
+  "provider_rep": "Delivery & QA Lead",
+  "handoff_summary": "All Stage 01–03 deliverables for MAT-20261225-103 have passed acceptance verification and deterministic SHA-256 checksum auditing. This pack transfers operational custody to the Client.",
+  "kpis": [
+    {
+      "label": "VERIFIED ARTIFACTS",
+      "value": "4 Files",
+      "note": "SHA-256 checksum manifest"
+    },
+    {
+      "label": "ACCEPTANCE TESTS",
+      "value": "4 / 4 PASS",
+      "note": "100% verification pass rate"
+    },
+    {
+      "label": "ISOLATION AUDIT",
+      "value": "CLIENT-ISOLATED",
+      "note": "Zero cross-entity leaks"
+    },
+    {
+      "label": "WARRANTY WINDOW",
+      "value": "90 Days",
+      "note": "30-day technical support SLA"
+    }
+  ],
+  "artifacts": [
+    {
+      "name": "MAT-20261225-103_Deliverable_v1.1.pdf",
+      "scope": "WORKSPACE",
+      "size": "154,210 B",
+      "sha256": "5f9c4ab08cac7457e9111a30e4664920607ea2c115a1433d7be98e97e64244ca"
+    },
+    {
+      "name": "MAT-20261225-103_Spec_v1.1.md",
+      "scope": "WORKSPACE",
+      "size": "6,824 B",
+      "sha256": "9b71d224bd62f3785d96d46ad3ea3d73319bfbc2890caadae2dff72519673ca7"
+    },
+    {
+      "name": "MAT-20261225-103_BOM_Pricing_v1.1.csv",
+      "scope": "WORKSPACE",
+      "size": "1,912 B",
+      "sha256": "3a7bd3e2360a3d29eea436fcfb7e44c735d117c42d1c1835420b6b9942dd4f1b"
+    },
+    {
+      "name": "MAT-20261225-103_Console_v1.1.scad",
+      "scope": "WORKSPACE",
+      "size": "10,480 B",
+      "sha256": "7d865e959b2466918c9863afca942d0fb89d7c9ac0c99bafc3749504ded97730"
+    }
+  ],
+  "acceptance_tests": [
+    {
+      "id": "AT-01",
+      "gate": "Mechanical Envelope Tolerance",
+      "criteria": "210 x 145 x 52mm within +/-0.20mm",
+      "result": "Measured +0.09mm max",
+      "status": "PASS"
+    },
+    {
+      "id": "AT-02",
+      "gate": "I/O Cutout & Insert Fit",
+      "criteria": "USB-C, RJ45, M3 inserts seat cleanly",
+      "result": "All ports & inserts verified",
+      "status": "PASS"
+    },
+    {
+      "id": "AT-03",
+      "gate": "Deterministic PDF Parity",
+      "criteria": "Back-to-back builds match SHA-256",
+      "result": "Byte-identical digest",
+      "status": "PASS"
+    },
+    {
+      "id": "AT-04",
+      "gate": "Isolation & Brand Hygiene",
+      "criteria": "Zero forbidden tokens or brand leaks",
+      "result": "0 findings",
+      "status": "PASS"
+    }
+  ],
+  "warranty_window": "90 Calendar Days from Final Acceptance Sign-Off",
+  "support_window": "30 Calendar Days Post-Handoff Technical Support (1 Business Day Response SLA)",
+  "warranty_terms": [
+    {
+      "clause": "Workmanship Warranty",
+      "detail": "Covers material and fabrication defects for 90 calendar days following execution of this sign-off pack."
+    },
+    {
+      "clause": "Support & Clarifications",
+      "detail": "Includes 30 calendar days of post-handoff engineering Q&A and artifact checksum re-verification."
+    },
+    {
+      "clause": "Operational Exclusions",
+      "detail": "Excludes damage from unauthorized field modification, out-of-spec power/thermal loads, or third-party hardware."
+    },
+    {
+      "clause": "Custody Transfer",
+      "detail": "Client assumes operational custody of all listed SHA-256 verified artifacts upon signature."
+    }
+  ],
+  "signoff_statement": "By signing below, the Client confirms receipt of all verified deliverables in Section 01, accepts the verification results in Section 02, and agrees to the warranty and support terms in Section 03."
+}

@@ -168,7 +168,6 @@ def test_quote_estimation_and_stage02_bom_share_identical_rates(
         assert handler.status_code == 422
         assert handler.json_body["error"] == "invalid_brand"
         return
-
     assert handler.status_code == 200
     bom_files = [f for f in handler.json_body["generated"] if f.endswith(".csv")]
     assert len(bom_files) == 1
