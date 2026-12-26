@@ -69,6 +69,15 @@ def _has_valid_image_magic(path: str, ext: str) -> bool:
     return False
 
 
+def _sha256_file(path: str) -> str:
+    """Return the full lowercase hex SHA-256 digest of the file at path."""
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
 def _validate_optional_matter_id(self: Any, body: Dict[str, Any]) -> Tuple[bool, Optional[str]]:
     raw = body.get("matter_id")
     if raw is None or (isinstance(raw, str) and raw.strip() == ""):
@@ -147,6 +156,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         try:
             typ_path = safe_join(db.DATA_DIR, f"{slug}_Deliverable_{rev}.typ")
             pdf_path = safe_join(db.DATA_DIR, f"{slug}_Deliverable_{rev}.pdf")
+            meta_path = safe_join(db.DATA_DIR, f"{slug}_Deliverable_{rev}.meta.json")
         except ValueError:
             self._send_json(400, {"error": "invalid_path"})
             return True
@@ -254,8 +264,15 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 "]\n"
             )
 
-        self_generated = {os.path.basename(typ_path), os.path.basename(pdf_path)}
-        cur_files = [fi for fi in list_matter_files(mid) if fi.get("name") not in self_generated]
+        self_generated_names = {
+            os.path.basename(typ_path),
+            os.path.basename(pdf_path),
+            os.path.basename(meta_path),
+        }
+        cur_files = [
+            fi for fi in list_matter_files(mid)
+            if fi.get("name") not in self_generated_names
+        ]
         manifest_block = '\n#section_bar("04", "Produced Project Files & CAD Artifacts")\n'
         if cur_files:
             f_rows = ",\n    ".join(
@@ -427,15 +444,34 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             copied_pdf = safe_join(mdir, os.path.basename(pdf_path))
             shutil.copy2(pdf_path, copied_pdf)
             pdf_bytes = os.path.getsize(pdf_path)
+            pdf_sha256 = _sha256_file(pdf_path)
+            compiled_at = db.utc_now()
             pdf_name = os.path.basename(pdf_path)
+            meta_payload = {
+                "matter_id": mid,
+                "revision": rev,
+                "stage": "02c",
+                "brand": brand["entity"],
+                "pdf_file": pdf_name,
+                "pdf_bytes": pdf_bytes,
+                "pdf_sha256": pdf_sha256,
+                "compiled_at": compiled_at,
+                "build_timestamp": build_ts_iso,
+                "typst_version": ver,
+                "creation_timestamp": build_ts_epoch,
+            }
+            with open(meta_path, "w", encoding="utf-8") as mf:
+                json.dump(meta_payload, mf, indent=2)
+            copied_meta = safe_join(mdir, os.path.basename(meta_path))
+            shutil.copy2(meta_path, copied_meta)
             pdf_url = f"/api/stage02/file?matter_id={urllib.parse.quote(mid)}&name={urllib.parse.quote(pdf_name)}"
             stdout = (
                 f"$ typst --version -> {ver}\n"
                 f"[BRAND] entity={brand['entity']} display='{brand['display_name']}' logo={'yes' if brand['logo_path'] else 'none'}\n"
                 f"[QA] scanning {os.path.basename(typ_path)} for forbidden tokens & raw Drive path leaks... PASS\n"
                 f"[INFO] embedded {len(questions)} locked specs, spec={bool(spec_text)}, bom={bool(bom_lines)}, svg={bool(svg_rel_typst)}, files={len(cur_files)}\n"
-                f"$ typst compile {os.path.basename(typ_path)} {pdf_name}\n"
-                f"[OK] compiled {pdf_name} ({pdf_bytes} bytes) · EXIT CODE: 0 (PASS)"
+                f"$ typst compile --creation-timestamp {build_ts_epoch} {os.path.basename(typ_path)} {pdf_name}\n"
+                f"[OK] compiled {pdf_name} ({pdf_bytes} bytes · sha256={pdf_sha256[:16]}) · EXIT CODE: 0 (PASS)"
             )
             with STATE_LOCK:
                 state = db.update_state(
@@ -454,6 +490,8 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
                     "brand": brand["entity"],
                     "pdf_file": pdf_name,
                     "pdf_bytes": pdf_bytes,
+                    "pdf_sha256": pdf_sha256,
+                    "compiled_at": compiled_at,
                     "pdf_url": pdf_url,
                     "stdout": stdout,
                     "state": state,
@@ -501,6 +539,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         try:
             typ_path = safe_join(db.DATA_DIR, f"{inv_name}.typ")
             pdf_path = safe_join(db.DATA_DIR, f"{inv_name}.pdf")
+            meta_path = safe_join(db.DATA_DIR, f"{inv_name}.meta.json")
             draft_path = safe_join(db.DATA_DIR, f"{inv_name}_gmail_draft.json")
         except ValueError:
             self._send_json(400, {"error": "invalid_path"})
@@ -587,9 +626,27 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             )
             subprocess.check_call(cmd)
             pdf_bytes = os.path.getsize(pdf_path)
+            pdf_sha256 = _sha256_file(pdf_path)
         except Exception as e:
             self._send_json(500, {"status": "ERROR", "error": str(e)})
             return
+
+        compiled_at = staged_at_now
+        meta_payload = {
+            "matter_id": mid,
+            "revision": rev,
+            "stage": "03-m2",
+            "brand": brand["entity"],
+            "pdf_file": f"{inv_name}.pdf",
+            "pdf_bytes": pdf_bytes,
+            "pdf_sha256": pdf_sha256,
+            "compiled_at": compiled_at,
+            "build_timestamp": build_ts_iso,
+            "staged_at": staged_at_now,
+            "creation_timestamp": build_ts_epoch,
+        }
+        with open(meta_path, "w", encoding="utf-8") as mf:
+            json.dump(meta_payload, mf, indent=2)
 
         credit_line = f"Courtesy / Tier Credit ({tier}): -${credit_val:,.2f}\n" if credit_val > 0 else f"Tier: {tier}\n"
         draft_subject = f"[{display_name}] Invoice {inv_name} — {project_line}"
@@ -641,6 +698,8 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 "brand": brand["entity"],
                 "invoice_pdf": pdf_name,
                 "pdf_bytes": pdf_bytes,
+                "pdf_sha256": pdf_sha256,
+                "compiled_at": compiled_at,
                 "pdf_url": pdf_url,
                 "draft": draft_payload,
                 "gmail": gmail_result,
