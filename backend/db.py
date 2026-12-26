@@ -30,9 +30,9 @@ import sqlite3
 import sys
 import threading
 from contextlib import contextmanager
-from dataclasses import dataclass
-from typing import Any
 from collections.abc import Iterator, Sequence
+from dataclasses import dataclass, field
+from typing import Any
 
 _OTHER_DB_MOD = sys.modules.get("backend.db") if __name__ == "db" else sys.modules.get("db")
 STATE_LOCK: threading.Lock = getattr(_OTHER_DB_MOD, "STATE_LOCK", None) or threading.Lock()
@@ -1491,6 +1491,47 @@ def _parse_archived_filter(raw: Any) -> int | None:
     raise ValueError("invalid_archived")
 
 
+def _expand_allowed_entities(allowed_avenues: Sequence[str] | None) -> list[str] | None:
+    """Expand avenue names or canonical brand keys into matching ALLOWED_ENTITIES names.
+
+    Returns None when all avenues are allowed (None or contains '*'), or a list of
+    matching entity names (possibly empty if nothing matches).
+    """
+    if allowed_avenues is None:
+        return None
+    avenues = [str(a).strip() for a in allowed_avenues if str(a).strip()]
+    if "*" in avenues:
+        return None
+    if not avenues:
+        return []
+    av_lower = {a.lower() for a in avenues}
+    try:
+        import branding as _branding
+    except ImportError as exc:
+        print(f"[flightdeck-db] branding module unavailable during avenue expansion: {exc}", file=sys.stderr, flush=True)
+        _branding = None
+    av_keys: set[str] = set()
+    if _branding is not None:
+        for av in avenues:
+            try:
+                av_keys.add(_branding.resolve_entity_key(av, white_label=False))
+            except ValueError:
+                av_keys.add(av.lower())
+    matched: list[str] = []
+    for ent in sorted(ALLOWED_ENTITIES):
+        if ent.lower() in av_lower:
+            matched.append(ent)
+            continue
+        if _branding is not None:
+            try:
+                ek = _branding.resolve_entity_key(ent, white_label=False)
+            except ValueError:
+                ek = ""
+            if ek and ek in av_keys:
+                matched.append(ent)
+    return matched
+
+
 def query_matters(
     q: str | None = None,
     entity: str | None = None,
@@ -1501,6 +1542,7 @@ def query_matters(
     limit: Any = None,
     offset: Any = None,
     tenant_id: str | None = None,
+    allowed_entities: list[str] | None = None,
     allowed_avenues: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """Query tenant-scoped matters with parameterized filtering, allowlisted sorting, and pagination."""
@@ -1513,14 +1555,19 @@ def query_matters(
     ph = "%s" if is_postgres_enabled() else "?"
     scope_clauses: list[str] = [f"tenant_id = {ph}"]
     scope_params: list[Any] = [tid]
-    if allowed_avenues is not None:
-        avenue_list = [str(a).strip() for a in allowed_avenues if str(a).strip()]
-        if "*" not in avenue_list:
-            if not avenue_list:
-                return {"total_count": 0, "filtered_count": 0, "matters": []}
-            placeholders = ", ".join(ph for _ in avenue_list)
-            scope_clauses.append(f"LOWER(entity) IN ({placeholders})")
-            scope_params.extend(a.lower() for a in avenue_list)
+
+    effective_allowed: list[str] | None = None
+    if allowed_entities is not None:
+        effective_allowed = [e for e in allowed_entities if e in ALLOWED_ENTITIES]
+    elif allowed_avenues is not None:
+        effective_allowed = _expand_allowed_entities(allowed_avenues)
+
+    if effective_allowed is not None:
+        if not effective_allowed:
+            return {"total_count": 0, "filtered_count": 0, "matters": []}
+        placeholders = ", ".join(ph for _ in effective_allowed)
+        scope_clauses.append(f"entity IN ({placeholders})")
+        scope_params.extend(effective_allowed)
 
     where_clauses: list[str] = list(scope_clauses)
     params: list[Any] = list(scope_params)
@@ -1590,9 +1637,9 @@ def query_matters(
             conn.execute(f"SELECT COUNT(*) AS c FROM matters{where_sql}", params).fetchone()["c"]
         )
         sql = (
-            "SELECT matter_id, nickname, intake_summary, revision, entity, tenant_id, isolated, "
+            "SELECT matter_id, nickname, intake_summary, revision, entity, isolated, "
             "selected_stage, frozen_release, archived, pricing_tier, full_value_usd, "
-            f"overhead_floor_usd, quote_usd, updated_at FROM matters{where_sql} ORDER BY {order_clause}"
+            f"overhead_floor_usd, quote_usd, tenant_id, updated_at FROM matters{where_sql} ORDER BY {order_clause}"
         )
         query_params = list(params)
         if limit_int is not None:
@@ -1616,7 +1663,6 @@ def query_matters(
                 "intake_summary": r["intake_summary"] or "",
                 "revision": r["revision"],
                 "entity": r["entity"],
-                "tenant_id": r["tenant_id"] or "",
                 "isolated": bool(r["isolated"]),
                 "selectedStage": r["selected_stage"],
                 "frozenRelease": bool(r["frozen_release"]),
@@ -1625,6 +1671,7 @@ def query_matters(
                 "full_value_usd": r["full_value_usd"],
                 "overhead_floor_usd": r["overhead_floor_usd"],
                 "quote_usd": r["quote_usd"],
+                "tenant_id": r["tenant_id"] or "spatialops-internal",
                 "updated_at": r["updated_at"],
             }
             for r in rows
@@ -2401,6 +2448,7 @@ def _read_state(
         "gates": gates,
         "triage": triage,
         "events": events,
+        "tenant_id": m["tenant_id"] if "tenant_id" in m.keys() and m["tenant_id"] else "spatialops-internal",
         "created_at": m["created_at"],
         "updated_at": m["updated_at"],
         "storage": "postgres-rls" if is_pg else "sqlite-wal",
@@ -2753,13 +2801,13 @@ def list_events(
         elif allowed_avenues is not None:
             clauses: list[str] = [f"e.tenant_id = {ph}", f"m.tenant_id = {ph}"]
             params: list[Any] = [tid, tid]
-            avenues = [str(a).strip() for a in allowed_avenues if str(a).strip()]
-            if "*" not in avenues:
-                if not avenues:
+            expanded = _expand_allowed_entities(allowed_avenues)
+            if expanded is not None:
+                if not expanded:
                     return []
-                placeholders = ", ".join(ph for _ in avenues)
-                clauses.append(f"LOWER(m.entity) IN ({placeholders})")
-                params.extend(a.lower() for a in avenues)
+                placeholders = ", ".join(ph for _ in expanded)
+                clauses.append(f"m.entity IN ({placeholders})")
+                params.extend(expanded)
             where_sql = " WHERE " + " AND ".join(clauses)
             params.append(lim)
             rows = conn.execute(
@@ -2886,13 +2934,13 @@ def get_latest_scoped_matter_id(
     clauses: list[str] = [f"tenant_id = {ph}"]
     params: list[Any] = [tid]
     if allowed_avenues is not None:
-        avenues = [str(a).strip() for a in allowed_avenues if str(a).strip()]
-        if "*" not in avenues:
-            if not avenues:
+        expanded = _expand_allowed_entities(allowed_avenues)
+        if expanded is not None:
+            if not expanded:
                 return None
-            placeholders = ", ".join(ph for _ in avenues)
-            clauses.append(f"LOWER(entity) IN ({placeholders})")
-            params.extend(a.lower() for a in avenues)
+            placeholders = ", ".join(ph for _ in expanded)
+            clauses.append(f"entity IN ({placeholders})")
+            params.extend(expanded)
     where_sql = " WHERE " + " AND ".join(clauses)
     if is_postgres_enabled():
         with pg_transaction(tid) as conn:
@@ -3184,8 +3232,19 @@ def list_tenant_api_keys(tenant_id: str | None = None) -> list[dict[str, Any]]:
 # ── AuthPrincipal & RBAC / Tenant Isolation Enforcement ───────────────────────
 
 ROLE_INTERNAL_ADMIN = "internal_admin"
+ROLE_TENANT_ADMIN = "tenant_admin"
 ROLE_TENANT_OPERATOR = "tenant_operator"
 ROLE_TENANT_VIEWER = "tenant_viewer"
+ROLE_M2M_WORKER = "m2m_worker"
+VALID_ROLES = frozenset(
+    {
+        ROLE_INTERNAL_ADMIN,
+        ROLE_TENANT_ADMIN,
+        ROLE_TENANT_OPERATOR,
+        ROLE_TENANT_VIEWER,
+        ROLE_M2M_WORKER,
+    }
+)
 ALL_AVENUES: tuple[str, ...] = tuple(sorted(ALLOWED_ENTITIES))
 
 
@@ -3200,32 +3259,78 @@ class AuthPrincipal:
     auth_method: str = "unknown"
     email: str = ""
     key_prefix: str = ""
+    claims: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def auth_source(self) -> str:
+        return self.auth_method
 
     def is_admin(self) -> bool:
         return self.role == ROLE_INTERNAL_ADMIN
 
+    def is_internal_admin(self) -> bool:
+        return self.role == ROLE_INTERNAL_ADMIN
+
     def can_write(self) -> bool:
-        return self.role in {ROLE_INTERNAL_ADMIN, ROLE_TENANT_OPERATOR}
+        return self.role in {
+            ROLE_INTERNAL_ADMIN,
+            ROLE_TENANT_ADMIN,
+            ROLE_TENANT_OPERATOR,
+            ROLE_M2M_WORKER,
+        }
+
+    def can_access_tenant(self, tenant_id: str | None) -> bool:
+        if self.is_admin():
+            return True
+        if not self.tenant_id or not tenant_id:
+            return False
+        return str(tenant_id).strip() == self.tenant_id
 
     def can_access_avenue(self, entity: str | None) -> bool:
         if self.is_admin():
             return True
         if "*" in self.allowed_avenues:
             return True
-        ent = str(entity or "").strip().lower()
-        if not ent:
+        ent = str(entity or "").strip()
+        if not ent or not self.allowed_avenues:
             return False
-        return any(str(av).strip().lower() == ent for av in self.allowed_avenues)
+        ent_lower = ent.lower()
+        if any(str(av).strip().lower() == ent_lower for av in self.allowed_avenues):
+            return True
+        try:
+            import branding as _branding
+        except ImportError:
+            return False
+        try:
+            entity_key = _branding.resolve_entity_key(ent, white_label=False)
+        except ValueError:
+            return False
+        for av in self.allowed_avenues:
+            av_str = str(av).strip()
+            if av_str.lower() == entity_key:
+                return True
+            try:
+                av_key = _branding.resolve_entity_key(av_str, white_label=False)
+            except ValueError:
+                av_key = ""
+            if av_key and av_key == entity_key:
+                return True
+        return False
 
     def can_access_matter(self, matter: dict[str, Any]) -> bool:
         if self.is_admin():
             return True
         if not self.can_access_avenue(matter.get("entity")):
             return False
-        matter_tid = str(matter.get("tenant_id") or "").strip()
-        if matter_tid and matter_tid != self.tenant_id:
+        matter_tid = str(matter.get("tenant_id") or "spatialops-internal").strip()
+        if matter_tid != self.tenant_id:
             return False
         return True
+
+    def allowed_entity_names(self, all_entities: Sequence[str]) -> tuple[str, ...]:
+        if self.is_admin() or "*" in self.allowed_avenues:
+            return tuple(all_entities)
+        return tuple(ent for ent in all_entities if self.can_access_avenue(ent))
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -3234,6 +3339,18 @@ class AuthPrincipal:
             "tenant_id": self.tenant_id,
             "role": self.role,
             "allowed_avenues": list(self.allowed_avenues),
+            "auth_method": self.auth_method,
+            "auth_source": self.auth_method,
+            "email": self.email,
+        }
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "user_id": self.user_id,
+            "tenant_id": self.tenant_id,
+            "role": self.role,
+            "allowed_avenues": list(self.allowed_avenues),
+            "auth_source": self.auth_method,
             "auth_method": self.auth_method,
             "email": self.email,
         }
@@ -3277,9 +3394,11 @@ def get_handler_principal(handler: Any) -> AuthPrincipal:
     so existing route-level unit tests continue to run while RBAC tests set handler.principal.
     """
     principal = getattr(handler, "principal", None)
+    if principal is None:
+        principal = getattr(handler, "auth_principal", None)
     if isinstance(principal, AuthPrincipal):
         return principal
-    if not hasattr(handler, "principal"):
+    if not hasattr(handler, "principal") and not hasattr(handler, "auth_principal"):
         return LOCAL_ADMIN_PRINCIPAL
     return AuthPrincipal(
         user_id="unauthenticated",

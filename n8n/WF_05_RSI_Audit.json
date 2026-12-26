@@ -176,7 +176,7 @@
         "path": "wf-05-audit",
         "httpMethod": "POST",
         "responseMode": "lastNode",
-        "authentication": "headerAuth",
+        "authentication": "jwtAuth",
         "responseData": "firstEntryJson"
       }
     },
