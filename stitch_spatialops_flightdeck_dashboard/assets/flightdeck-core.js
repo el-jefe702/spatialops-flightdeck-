@@ -800,20 +800,75 @@ function defaultState() {
   };
 }
 
+function getUrlMatterId() {
+  try {
+    const search = (typeof window !== 'undefined' && window.location && window.location.search) || '';
+    if (!search) return '';
+    if (typeof URLSearchParams === 'function') {
+      const val = new URLSearchParams(search).get('matter_id');
+      return val ? String(val).trim() : '';
+    }
+    const m = search.match(/[?&]matter_id=([^&#]*)/);
+    return m ? decodeURIComponent(m[1].replace(/\+/g, ' ')).trim() : '';
+  } catch (_) {
+    return '';
+  }
+}
+
+function buildMatterUrl(route, matterId) {
+  if (!route) return '';
+  const raw = String(route);
+  const hashIdx = raw.indexOf('#');
+  const beforeHash = hashIdx >= 0 ? raw.slice(0, hashIdx) : raw;
+  const hashPart = hashIdx >= 0 ? raw.slice(hashIdx) : '';
+  if (!beforeHash) return raw;
+
+  const mid = (matterId != null && String(matterId).trim())
+    ? String(matterId).trim()
+    : activeMatterId();
+  if (!mid) return raw;
+
+  const qIdx = beforeHash.indexOf('?');
+  const pathPart = qIdx >= 0 ? beforeHash.slice(0, qIdx) : beforeHash;
+  const queryPart = qIdx >= 0 ? beforeHash.slice(qIdx + 1) : '';
+
+  if (typeof URLSearchParams === 'function') {
+    const params = new URLSearchParams(queryPart);
+    params.set('matter_id', mid);
+    return pathPart + '?' + params.toString() + hashPart;
+  }
+
+  const pairs = queryPart
+    ? queryPart.split('&').filter(function (p) { return p && !p.startsWith('matter_id='); })
+    : [];
+  pairs.push('matter_id=' + encodeURIComponent(mid));
+  return pathPart + '?' + pairs.join('&') + hashPart;
+}
+
 function loadState() {
   const defaults = defaultState();
+  const urlMid = getUrlMatterId();
   const key = getTenantStorageKey();
+  let stored = null;
   if (!key) {
-    return _inMemoryState ? Object.assign({}, defaults, _inMemoryState) : defaults;
+    stored = _inMemoryState || null;
+  } else {
+    try {
+      const raw = window.localStorage.getItem(key);
+      if (raw) stored = JSON.parse(raw);
+    } catch (err) {
+      console.warn('[flightdeck] loadState fallback:', err);
+      stored = _inMemoryState || null;
+    }
   }
-  try {
-    const raw = window.localStorage.getItem(key);
-    if (!raw) return defaults;
-    return Object.assign({}, defaults, JSON.parse(raw));
-  } catch (err) {
-    console.warn('[flightdeck] loadState fallback:', err);
-    return _inMemoryState ? Object.assign({}, defaults, _inMemoryState) : defaults;
+  if (urlMid) {
+    if (stored && stored.matter_id === urlMid) {
+      return Object.assign({}, defaults, stored, { matter_id: urlMid });
+    }
+    return Object.assign({}, defaults, { matter_id: urlMid });
   }
+  if (!stored) return defaults;
+  return Object.assign({}, defaults, stored);
 }
 
 function resetMatterState(patch) {
@@ -1806,8 +1861,22 @@ function replayPendingToast() {
   }
 }
 
-function navigateTo(route, toastMessage, tone) {
+function navigateTo(route, toastMessage, toneOrOptions, matterIdArg) {
   if (!route) return;
+  let tone = 'ok';
+  let matterId = matterIdArg;
+  if (toneOrOptions && typeof toneOrOptions === 'object') {
+    if (toneOrOptions.tone) tone = toneOrOptions.tone;
+    if (toneOrOptions.matterId != null) matterId = toneOrOptions.matterId;
+  } else if (typeof toneOrOptions === 'string' && toneOrOptions.trim()) {
+    const val = toneOrOptions.trim();
+    if (val === 'ok' || val === 'hold' || val === 'err' || val === 'warn' || val === 'info') {
+      tone = val;
+    } else if (matterId == null) {
+      matterId = val;
+    }
+  }
+  const target = buildMatterUrl(route, matterId);
   if (toastMessage) {
     try {
       if (window.sessionStorage) {
@@ -1820,7 +1889,7 @@ function navigateTo(route, toastMessage, tone) {
       console.warn('[flightdeck] sessionStorage unavailable for pending toast:', _);
     }
   }
-  window.location.href = route;
+  window.location.href = target;
 }
 
 function withPendingButton(button, options, asyncFn) {
@@ -2188,6 +2257,8 @@ function openPromptModal(options) {
 }
 
 function activeMatterId() {
+  const urlMid = getUrlMatterId();
+  if (urlMid) return urlMid;
   return loadState().matter_id || 'MAT-20261216-001';
 }
 
