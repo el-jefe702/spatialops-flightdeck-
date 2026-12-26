@@ -3999,6 +3999,7 @@ function refreshStage03PricingUI(state) {
   setTxt('fd-sum-tax-label', s.tax_exempt ? 'Tax (Exempt)' : ('Tax (' + t.effective_tax_rate_pct + '%)'));
   setTxt('fd-sum-tax', fmtUsd(t.tax_amount, 2));
   setTxt('active-quote-total', fmtUsd(t.net_total, 2));
+  setTxt('fd-s03-sticky-total', fmtUsd(t.net_total, 2));
   setTxt('fd-sum-deposit', fmtUsd(t.deposit_due, 2));
   setTxt('fd-sum-balance', fmtUsd(t.balance_due, 2));
   setTxt('fd-deposit-preview', fmtUsd(t.deposit_due, 2));
@@ -4012,6 +4013,9 @@ function refreshStage03PricingUI(state) {
 
   // Update Mode 2 verification rows & invoice summary card
   const rowCount = Array.isArray(s.quote_line_items) ? s.quote_line_items.length : 0;
+  const visibleRowCount = rowCount > 0 ? rowCount : document.querySelectorAll('#fd-line-items-tbody tr.fd-line-item-row').length;
+  setTxt('fd-s03-step1-summary', visibleRowCount + (visibleRowCount === 1 ? ' item' : ' items') + ' · ' + fmtUsd(t.subtotal, 2));
+  setTxt('fd-s03-step2-summary', (p.tier === 'PILOT_ZERO' ? 'PILOT-ZERO' : p.tierLabel) + ' · ' + fmtUsd(t.net_total, 2));
   setTxt('fd-m2-sync-label', 'Line Items Synced (' + rowCount + (rowCount === 1 ? ' row' : ' rows') + ' · SQLite)');
   const invPdfName = 'INV-' + mid + '_' + rev + '.pdf';
   setTxt('fd-m2-pdf-name', invPdfName);
@@ -4019,6 +4023,9 @@ function refreshStage03PricingUI(state) {
   setTxt('fd-m2-issued-by', entDisplay);
   const billToDisplay = s.client_company || s.client_name || '—';
   setTxt('fd-m2-bill-to', billToDisplay);
+  setTxt('fd-s03-step3-summary', (billToDisplay !== '—' ? (billToDisplay + ' · ') : '') + t.payment_terms);
+  setTxt('fd-s03-step4-summary', fmtUsd(t.net_total, 2) + ' · Bal ' + fmtUsd(t.balance_due, 2));
+  setTxt('fd-s03m2-step2-summary', fmtUsd(t.net_total, 2) + ' · ' + t.payment_terms);
   setTxt('fd-m2-terms-due', t.payment_terms + ' · Due ' + t.due_date);
   setTxt('fd-m2-net-total', fmtUsd(t.net_total, 2));
   setTxt('fd-m2-deposit-due', fmtUsd(t.deposit_due, 2));
@@ -5008,31 +5015,46 @@ const FD_FOCUSABLE_SELECTOR = [
 ].join(', ');
 
 function getFocusableElements(container) {
-  if (!container) return [];
+  if (!container || typeof container.querySelectorAll !== 'function') return [];
   return Array.from(container.querySelectorAll(FD_FOCUSABLE_SELECTOR)).filter(function (el) {
-    if (el.hidden || el.closest('[hidden]') || el.getAttribute('aria-hidden') === 'true') return false;
-    const style = window.getComputedStyle(el);
-    if (style.display === 'none' || style.visibility === 'hidden') return false;
+    if (
+      el.hidden ||
+      (typeof el.closest === 'function' && el.closest('[hidden]')) ||
+      (typeof el.getAttribute === 'function' && el.getAttribute('aria-hidden') === 'true')
+    ) {
+      return false;
+    }
+    if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+      const style = window.getComputedStyle(el);
+      if (style && (style.display === 'none' || style.visibility === 'hidden')) return false;
+    }
     return true;
   });
 }
 
 function createAccessibleDialog(modal, options) {
   const opts = options || {};
-  modal.setAttribute('role', 'dialog');
-  modal.setAttribute('aria-modal', 'true');
-  if (opts.labelledBy) {
-    modal.setAttribute('aria-labelledby', opts.labelledBy);
-  }
-  if (!modal.hasAttribute('tabindex')) {
-    modal.setAttribute('tabindex', '-1');
+  if (typeof modal.setAttribute === 'function') {
+    modal.setAttribute('role', 'dialog');
+    modal.setAttribute('aria-modal', 'true');
+    if (opts.labelledBy) {
+      modal.setAttribute('aria-labelledby', opts.labelledBy);
+    }
+    const hasTabindex = typeof modal.hasAttribute === 'function'
+      ? modal.hasAttribute('tabindex')
+      : (typeof modal.getAttribute === 'function' && modal.getAttribute('tabindex') != null);
+    if (!hasTabindex) {
+      modal.setAttribute('tabindex', '-1');
+    }
   }
 
   let openerEl = null;
 
   function resolveInitialFocus() {
     if (typeof opts.initialFocus === 'function') return opts.initialFocus();
-    if (typeof opts.initialFocus === 'string') return modal.querySelector(opts.initialFocus);
+    if (typeof opts.initialFocus === 'string') {
+      return typeof modal.querySelector === 'function' ? modal.querySelector(opts.initialFocus) : null;
+    }
     if (opts.initialFocus && typeof opts.initialFocus.focus === 'function') return opts.initialFocus;
     const focusables = getFocusableElements(modal);
     return focusables[0] || modal;
@@ -5047,7 +5069,8 @@ function createAccessibleDialog(modal, options) {
     }
     const targetOpener = openerEl;
     openerEl = null;
-    if (restore && targetOpener && typeof targetOpener.focus === 'function' && document.contains(targetOpener)) {
+    const stillInDoc = typeof document.contains === 'function' ? document.contains(targetOpener) : true;
+    if (restore && targetOpener && typeof targetOpener.focus === 'function' && stillInDoc) {
       targetOpener.focus();
     }
   }
@@ -5061,36 +5084,39 @@ function createAccessibleDialog(modal, options) {
     }
   }
 
-  document.addEventListener('keydown', function (e) {
-    if (modal.hidden) return;
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      close({ restoreFocus: true });
-      return;
-    }
-    if (e.key === 'Tab') {
-      const focusables = getFocusableElements(modal);
-      if (!focusables.length) {
+  if (typeof document.addEventListener === 'function') {
+    document.addEventListener('keydown', function (e) {
+      if (modal.hidden) return;
+      if (e.key === 'Escape') {
         e.preventDefault();
-        modal.focus();
+        close({ restoreFocus: true });
         return;
       }
-      const first = focusables[0];
-      const last = focusables[focusables.length - 1];
-      const active = document.activeElement;
-      if (e.shiftKey) {
-        if (active === first || !modal.contains(active)) {
+      if (e.key === 'Tab') {
+        const focusables = getFocusableElements(modal);
+        if (!focusables.length) {
           e.preventDefault();
-          last.focus();
+          if (typeof modal.focus === 'function') modal.focus();
+          return;
         }
-      } else {
-        if (active === last || !modal.contains(active)) {
-          e.preventDefault();
-          first.focus();
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const active = document.activeElement;
+        const insideModal = typeof modal.contains === 'function' ? modal.contains(active) : false;
+        if (e.shiftKey) {
+          if (active === first || !insideModal) {
+            e.preventDefault();
+            if (typeof last.focus === 'function') last.focus();
+          }
+        } else {
+          if (active === last || !insideModal) {
+            e.preventDefault();
+            if (typeof first.focus === 'function') first.focus();
+          }
         }
       }
-    }
-  });
+    });
+  }
 
   return { open: open, close: close };
 }

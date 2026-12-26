@@ -191,34 +191,42 @@
           </div>
 
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 fd-hairline-t">
-            <label class="flex flex-col gap-1">
-              <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Primary Accent</span>
+            <fieldset class="flex flex-col gap-1 border-0 p-0 m-0">
+              <legend class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1] mb-1">Primary Accent</legend>
               <div class="fd-color-picker-wrap">
-                <input id="color-primary" type="color" value="#38BDF8" class="fd-color-native" aria-label="Primary accent color picker" />
-                <input id="hex-primary" type="text" maxlength="7" value="#38BDF8" class="fd-input flex-1 px-2.5 py-1.5 font-mono text-xs uppercase" aria-label="Primary accent hex" />
+                <label for="color-primary" class="sr-only">Primary Accent color picker</label>
+                <input id="color-primary" type="color" value="#38BDF8" class="fd-color-native" />
+                <label for="hex-primary" class="sr-only">Primary Accent hex value</label>
+                <input id="hex-primary" type="text" maxlength="7" value="#38BDF8" class="fd-input flex-1 px-2.5 py-1.5 font-mono text-xs uppercase" />
               </div>
-            </label>
-            <label class="flex flex-col gap-1">
-              <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Secondary Accent</span>
+            </fieldset>
+            <fieldset class="flex flex-col gap-1 border-0 p-0 m-0">
+              <legend class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1] mb-1">Secondary Accent</legend>
               <div class="fd-color-picker-wrap">
-                <input id="color-secondary" type="color" value="#818CF8" class="fd-color-native" aria-label="Secondary accent color picker" />
-                <input id="hex-secondary" type="text" maxlength="7" value="#818CF8" class="fd-input flex-1 px-2.5 py-1.5 font-mono text-xs uppercase" aria-label="Secondary accent hex" />
+                <label for="color-secondary" class="sr-only">Secondary Accent color picker</label>
+                <input id="color-secondary" type="color" value="#818CF8" class="fd-color-native" />
+                <label for="hex-secondary" class="sr-only">Secondary Accent hex value</label>
+                <input id="hex-secondary" type="text" maxlength="7" value="#818CF8" class="fd-input flex-1 px-2.5 py-1.5 font-mono text-xs uppercase" />
               </div>
-            </label>
-            <label class="flex flex-col gap-1">
-              <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Canvas Background</span>
+            </fieldset>
+            <fieldset class="flex flex-col gap-1 border-0 p-0 m-0">
+              <legend class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1] mb-1">Canvas Background</legend>
               <div class="fd-color-picker-wrap">
-                <input id="color-canvas" type="color" value="#0B0D14" class="fd-color-native" aria-label="Canvas color picker" />
-                <input id="hex-canvas" type="text" maxlength="7" value="#0B0D14" class="fd-input flex-1 px-2.5 py-1.5 font-mono text-xs uppercase" aria-label="Canvas hex" />
+                <label for="color-canvas" class="sr-only">Canvas Background color picker</label>
+                <input id="color-canvas" type="color" value="#0B0D14" class="fd-color-native" />
+                <label for="hex-canvas" class="sr-only">Canvas Background hex value</label>
+                <input id="hex-canvas" type="text" maxlength="7" value="#0B0D14" class="fd-input flex-1 px-2.5 py-1.5 font-mono text-xs uppercase" />
               </div>
-            </label>
-            <label class="flex flex-col gap-1">
-              <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Panel Surface</span>
+            </fieldset>
+            <fieldset class="flex flex-col gap-1 border-0 p-0 m-0">
+              <legend class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1] mb-1">Panel Surface</legend>
               <div class="fd-color-picker-wrap">
-                <input id="color-surface" type="color" value="#111827" class="fd-color-native" aria-label="Surface color picker" />
-                <input id="hex-surface" type="text" maxlength="7" value="#111827" class="fd-input flex-1 px-2.5 py-1.5 font-mono text-xs uppercase" aria-label="Surface hex" />
+                <label for="color-surface" class="sr-only">Panel Surface color picker</label>
+                <input id="color-surface" type="color" value="#111827" class="fd-color-native" />
+                <label for="hex-surface" class="sr-only">Panel Surface hex value</label>
+                <input id="hex-surface" type="text" maxlength="7" value="#111827" class="fd-input flex-1 px-2.5 py-1.5 font-mono text-xs uppercase" />
               </div>
-            </label>
+            </fieldset>
           </div>
 
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
