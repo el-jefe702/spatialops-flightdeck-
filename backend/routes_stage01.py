@@ -257,9 +257,8 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
         cycles = max(1, min(int(body.get("cycles", 1) or 1), 5))
         max_mut = max(1, min(int(body.get("max_mutations", 2) or 2), 5))
         approve_mut = bool(body.get("approve_mutations", False))
-        stage_branch = str(body.get("stage_branch") or "").strip()
         try:
-            stage_branch = rsi.validate_git_branch_name(stage_branch)
+            stage_branch = rsi.validate_stage_branch(body.get("stage_branch"))
         except ValueError as exc:
             self._send_json(400, {"error": "invalid_stage_branch", "message": str(exc)})
             return True
@@ -268,12 +267,20 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
             with STATE_LOCK:
                 if valid_mid is not None:
                     db.get_state(valid_mid)
-                for _ in range(cycles):
-                    entry = rsi.run_single_generation(
-                        max_mutations_per_gen=max_mut,
-                        allow_mutations=approve_mut,
-                        stage_branch=stage_branch,
-                    )
+                for cycle_idx in range(cycles):
+                    try:
+                        entry = rsi.run_single_generation(
+                            max_mutations_per_gen=max_mut,
+                            allow_mutations=approve_mut,
+                            stage_branch=stage_branch,
+                            reuse_current_branch=(cycle_idx > 0),
+                        )
+                    except rsi.StageBranchExistsError as exc:
+                        self._send_json(409, {"error": "stage_branch_exists", "message": str(exc)})
+                        return True
+                    except rsi.StageBranchError as exc:
+                        self._send_json(500, {"error": "stage_branch_checkout_failed", "message": str(exc)})
+                        return True
                     runs.append(entry)
                     if not entry["applied_mutations"] and cycles > 1:
                         break
