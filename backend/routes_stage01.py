@@ -1,55 +1,22 @@
 """Auto-split route handler module for SpatialOps Flightdeck API."""
 from __future__ import annotations
 
-import base64
-import csv
-import datetime as dt
 import hashlib
-import io
 import json
 import os
 import re
-import shutil
-import threading
-import urllib.parse
-import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
 
-import branding
 import db
-import integrations
-import ollama_helpers
 import recursive_self_improve as rsi
 from doc_helpers import (
-    safe_slug, safe_slug_filename, matter_dir, list_matter_files,
-    typst_escape, typst_str, _inline_md_to_typst, md_to_typst,
-    csv_bom_to_typst_table, strip_forbidden_markers, parse_discovery,
-    fallback_discovery_questions, validate_matter_id, validate_revision,
-    ensure_within_data_dir,
+    strip_forbidden_markers, parse_discovery, fallback_discovery_questions,
+    validate_matter_id, validate_revision, ensure_within_data_dir,
 )
 
 STATE_LOCK = db.STATE_LOCK
 PRE_QUOTE_STAGES = {"00", "01", "01b", "03-m1"}
 _UNTRUSTED_BYPASS_KEYS = {"pilot_zero", "bypass_quote_brake", "skip_quote_brake", "force"}
-EDITABLE_EXTS = {".md", ".csv", ".scad", ".svg", ".txt", ".json", ".typ", ".py", ".xml", ".yaml", ".yml"}
-MIME_MAP = {
-    ".pdf": "application/pdf",
-    ".svg": "image/svg+xml",
-    ".csv": "text/csv; charset=utf-8",
-    ".md": "text/plain; charset=utf-8",
-    ".scad": "text/plain; charset=utf-8",
-    ".txt": "text/plain; charset=utf-8",
-    ".typ": "text/plain; charset=utf-8",
-    ".py": "text/plain; charset=utf-8",
-    ".json": "application/json; charset=utf-8",
-    ".stl": "model/stl",
-    ".dxf": "application/dxf",
-    ".png": "image/png",
-    ".jpg": "image/jpeg",
-    ".jpeg": "image/jpeg",
-    ".webp": "image/webp",
-    ".zip": "application/zip",
-}
 
 
 def _validate_optional_matter_id(self: Any, body: Dict[str, Any]) -> Tuple[bool, Optional[str]]:

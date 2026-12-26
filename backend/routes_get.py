@@ -1,35 +1,20 @@
 """Auto-split route handler module for SpatialOps Flightdeck API."""
 from __future__ import annotations
 
-import base64
-import csv
-import datetime as dt
-import hashlib
 import io
 import json
 import os
-import re
-import shutil
-import threading
 import urllib.parse
-import urllib.request
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Optional
 
-import branding
 import db
-import integrations
-import ollama_helpers
 import recursive_self_improve as rsi
 from doc_helpers import (
-    safe_slug, safe_slug_filename, matter_dir, list_matter_files,
-    typst_escape, typst_str, _inline_md_to_typst, md_to_typst,
-    csv_bom_to_typst_table, strip_forbidden_markers, parse_discovery,
-    fallback_discovery_questions, validate_matter_id, ensure_within_data_dir,
+    safe_slug, list_matter_files, validate_matter_id, ensure_within_data_dir,
     is_blocked_db_file, matches_matter_root_file, sanitize_content_disposition_filename,
 )
 
 STATE_LOCK = db.STATE_LOCK
-EDITABLE_EXTS = {".md", ".csv", ".scad", ".svg", ".txt", ".json", ".typ", ".py", ".xml", ".yaml", ".yml"}
 MIME_MAP = {
     ".pdf": "application/pdf",
     ".svg": "image/svg+xml",
@@ -320,8 +305,4 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         return
 
     self._send_json(404, {"error": "not_found", "path": path}, send_body=send_body)
-
-_ollama_generate = staticmethod(ollama_helpers._ollama_generate)
-_generate_nickname = staticmethod(ollama_helpers._generate_nickname)
-_estimate_entity_quote = staticmethod(ollama_helpers._estimate_entity_quote)
 

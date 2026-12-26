@@ -4,37 +4,24 @@ from __future__ import annotations
 import base64
 import binascii
 import csv
-import datetime as dt
-import hashlib
 import html
-import io
 import json
 import os
 import re
-import shutil
 import tempfile
-import threading
-import urllib.parse
-import urllib.request
 import xml.etree.ElementTree as ET
 from typing import Any, Dict, List, Optional, Tuple
 
 import branding
 import cad_router
 import db
-import integrations
-import ollama_helpers
-import recursive_self_improve as rsi
 from doc_helpers import (
-    safe_slug, safe_slug_filename, safe_join, safe_revision, matter_dir, list_matter_files,
-    typst_escape, typst_str, _inline_md_to_typst, md_to_typst,
-    csv_bom_to_typst_table, strip_forbidden_markers, parse_discovery,
-    fallback_discovery_questions, validate_matter_id, validate_revision,
-    ensure_within_data_dir, is_blocked_db_file,
+    safe_slug_filename, safe_join, matter_dir, list_matter_files,
+    strip_forbidden_markers, parse_discovery, fallback_discovery_questions,
+    validate_matter_id, validate_revision, is_blocked_db_file,
 )
 
 STATE_LOCK = db.STATE_LOCK
-EDITABLE_EXTS = {".md", ".csv", ".scad", ".svg", ".txt", ".json", ".typ", ".py", ".xml", ".yaml", ".yml"}
 ALLOWED_SAVE_EXTS = {
     ".md", ".csv", ".scad", ".svg", ".txt", ".json", ".typ", ".yaml", ".yml",
     ".pdf", ".stl", ".dxf", ".step", ".stp", ".3mf", ".obj",
@@ -103,24 +90,6 @@ _SAFE_SVG_ATTR_CANONICAL: Dict[str, str] = {
 _UNSAFE_XML_DECL_RE = re.compile(r"<!\s*(?:DOCTYPE|ENTITY|ELEMENT|ATTLIST)\b", re.IGNORECASE)
 _XML_PROLOG_RE = re.compile(r"^\s*<\?xml(?=\s)[^>]*\?>\s*", re.IGNORECASE)
 _UNSAFE_ATTR_VAL_RE = re.compile(r"(?:javascript|vbscript|data)\s*:|expression\s*\(|url\s*\(", re.IGNORECASE)
-MIME_MAP = {
-    ".pdf": "application/pdf",
-    ".svg": "image/svg+xml",
-    ".csv": "text/csv; charset=utf-8",
-    ".md": "text/plain; charset=utf-8",
-    ".scad": "text/plain; charset=utf-8",
-    ".txt": "text/plain; charset=utf-8",
-    ".typ": "text/plain; charset=utf-8",
-    ".py": "text/plain; charset=utf-8",
-    ".json": "application/json; charset=utf-8",
-    ".stl": "model/stl",
-    ".dxf": "application/dxf",
-    ".png": "image/png",
-    ".jpg": "image/jpeg",
-    ".jpeg": "image/jpeg",
-    ".webp": "image/webp",
-    ".zip": "application/zip",
-}
 
 
 def _svg_brand_palette(entity: str) -> Dict[str, str]:
