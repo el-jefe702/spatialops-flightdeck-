@@ -26,6 +26,7 @@ import recursive_self_improve as rsi
 import typst_runner
 from doc_helpers import (
     safe_slug, safe_slug_filename, safe_join, safe_revision, matter_dir, list_matter_files,
+    resolve_matter_artifact,
     typst_escape, typst_str, _inline_md_to_typst, md_to_typst,
     csv_bom_to_typst_table, strip_forbidden_markers, parse_discovery,
     fallback_discovery_questions, validate_matter_id, validate_revision,
@@ -233,12 +234,9 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         disc = parse_discovery(state)
         questions = disc.get("questions") or []
 
-        # Read produced Spec & BOM from matter workspace if present
+        # Read produced Spec & BOM from matter workspace if present (exact rev first, else highest rev)
         spec_text = ""
-        try:
-            spec_cand = safe_join(mdir, f"{slug}_Spec_{rev}.md")
-        except ValueError:
-            spec_cand = ""
+        spec_cand = resolve_matter_artifact(mdir, slug, "Spec", ".md", rev=rev)
         if spec_cand and os.path.isfile(spec_cand):
             with open(spec_cand, "r", encoding="utf-8", errors="replace") as sf:
                 spec_text = strip_forbidden_markers(sf.read()).strip()
@@ -246,23 +244,17 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
                     spec_text = branding.scrub_parent_brands(spec_text).strip()
 
         bom_lines = ""
-        try:
-            bom_cand = safe_join(mdir, f"{slug}_BOM_Pricing_{rev}.csv")
-        except ValueError:
-            bom_cand = ""
+        bom_cand = resolve_matter_artifact(mdir, slug, "BOM_Pricing", ".csv", rev=rev)
         if bom_cand and os.path.isfile(bom_cand):
             with open(bom_cand, "r", encoding="utf-8", errors="replace") as bf:
                 bom_lines = strip_forbidden_markers(bf.read()).strip()
                 if white_label:
                     bom_lines = branding.scrub_parent_brands(bom_lines).strip()
 
-        # Check for latest schematic SVG (exact rev first, else newest)
+        # Check for latest schematic SVG (exact rev first, else highest rev)
         svg_rel_typst = ""
         svg_name_found = ""
-        try:
-            svg_cand = safe_join(mdir, f"{slug}_LaserLayout_{rev}.svg")
-        except ValueError:
-            svg_cand = ""
+        svg_cand = resolve_matter_artifact(mdir, slug, "LaserLayout", ".svg", rev=rev)
         if svg_cand and os.path.isfile(svg_cand):
             svg_name_found = os.path.basename(svg_cand)
             if branding.is_within_typst_root(typ_path) and branding.is_within_typst_root(svg_cand):
@@ -650,12 +642,9 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         )
         staged_at_now = db.utc_now()
 
-        # Read BOM CSV if produced so invoice itemizes actual line items
+        # Read BOM CSV if produced so invoice itemizes actual line items (exact rev first, else highest rev)
         mdir = matter_dir(mid)
-        try:
-            bom_cand = safe_join(mdir, f"{slug}_BOM_Pricing_{rev}.csv")
-        except ValueError:
-            bom_cand = ""
+        bom_cand = resolve_matter_artifact(mdir, slug, "BOM_Pricing", ".csv", rev=rev)
         bom_table_markup = ""
         if bom_cand and os.path.isfile(bom_cand):
             with open(bom_cand, "r", encoding="utf-8", errors="replace") as bf:
@@ -976,10 +965,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         if (not qdrant_blocked) or allow_fieldit_tenant_vault:
             if state.get("intake_summary"):
                 two_tier_docs.append({"id": f"{slug}_intake", "text": str(state["intake_summary"])})
-            try:
-                spec_cand = safe_join(mdir, f"{slug}_Spec_{rev}.md")
-            except ValueError:
-                spec_cand = ""
+            spec_cand = resolve_matter_artifact(mdir, slug, "Spec", ".md", rev=rev)
             if spec_cand and os.path.isfile(spec_cand):
                 with open(spec_cand, "r", encoding="utf-8", errors="replace") as sf:
                     spec_txt = sf.read().strip()

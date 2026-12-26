@@ -290,13 +290,27 @@ Tier: Partner (-25%) | Amount Due: $3,600.00</pre>
     let currentTierAmount = '$3,600.00';
 
     function updateDraftPreview(label, amount) {
+      const s = typeof loadState === 'function' ? loadState() : {};
+      const mid = s.matter_id || 'MAT-20261216-001';
+      const rev = s.revision || 'v1.1';
+      const ent = s.entity || 'SpatialOps';
+      const proj = s.nickname ? `${s.nickname} (${mid})` : mid;
       document.getElementById('active-quote-total').textContent = amount;
       document.getElementById('gmail-draft-preview').textContent =
-`Subject: [SpatialOps] Invoice INV-20261216-001 — MAT-20261216-001 (v1.1)
+`Subject: [${ent}] Invoice INV-${mid}_${rev} — ${proj}
 Format: PLAIN_TEXT | Auto-Send: DISABLED
 
-Attached: MAT-20261216-001_Invoice_v1.1.pdf
+Attached: INV-${mid}_${rev}.pdf
 Tier: ${label} | Amount Due: ${amount}`;
+      const draftStatusEl = document.getElementById('fd-s03m2-draft-status') || document.getElementById('stage03-draft-rev-label');
+      if (draftStatusEl) {
+        const isStaged = Boolean(s.gates && s.gates['03-m2'] === 'DRAFT_STAGED');
+        if (draftStatusEl.id === 'fd-s03m2-draft-status') {
+          if (!isStaged) draftStatusEl.textContent = `AWAITING PREVIEW & STAGE · ${rev}`;
+        } else {
+          draftStatusEl.textContent = `DRAFT SAVED · ${rev}`;
+        }
+      }
     }
 
     document.querySelectorAll('.tier-btn').forEach(btn => {

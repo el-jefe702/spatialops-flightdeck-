@@ -300,6 +300,7 @@ function wireHeaderShell() {
       if (!remote || remote.matter_id !== activeMatterId()) return;
       const merged = saveLocalOnly({
         matter_id: remote.matter_id,
+        revision: remote.revision || 'v1.1',
         nickname: remote.nickname || '',
         intake_summary: remote.intake_summary || '',
         entity: remote.entity || state.entity,
