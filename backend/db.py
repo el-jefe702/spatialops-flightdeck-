@@ -12,7 +12,8 @@ import os
 import sqlite3
 import sys
 import threading
-from typing import Any, Dict, List, Optional
+from contextlib import contextmanager
+from typing import Any, Dict, Iterator, List, Optional
 
 _OTHER_DB_MOD = sys.modules.get("backend.db") if __name__ == "db" else sys.modules.get("db")
 STATE_LOCK: threading.Lock = getattr(_OTHER_DB_MOD, "STATE_LOCK", None) or threading.Lock()
@@ -89,12 +90,24 @@ def _ensure_initialized() -> None:
         _INITIALIZED_PATHS.add(db_key)
 
 
-def get_conn() -> sqlite3.Connection:
+@contextmanager
+def get_conn() -> Iterator[sqlite3.Connection]:
     os.makedirs(DATA_DIR, exist_ok=True)
     conn = sqlite3.connect(DB_PATH, timeout=10.0)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys=ON;")
-    return conn
+    try:
+        conn.execute("PRAGMA foreign_keys=ON;")
+        conn.execute("PRAGMA synchronous=NORMAL;")
+        yield conn
+        conn.commit()
+    except BaseException:
+        try:
+            conn.rollback()
+        except sqlite3.Error:
+            pass
+        raise
+    finally:
+        conn.close()
 
 
 def init_db() -> None:
@@ -151,7 +164,8 @@ def init_db() -> None:
                     matter_id TEXT NOT NULL,
                     payload_sha256 TEXT NOT NULL,
                     source TEXT NOT NULL DEFAULT 'n8n',
-                    received_at TEXT NOT NULL
+                    received_at TEXT NOT NULL,
+                    FOREIGN KEY (matter_id) REFERENCES matters(matter_id) ON DELETE CASCADE
                 );
 
                 CREATE TABLE IF NOT EXISTS events (
@@ -169,6 +183,45 @@ def init_db() -> None:
                 CREATE INDEX IF NOT EXISTS idx_webhook_idempotency_matter_id ON webhook_idempotency(matter_id);
                 """
             )
+            fk_rows = conn.execute("PRAGMA foreign_key_list(webhook_idempotency)").fetchall()
+            has_cascade_fk = any(
+                r["table"] == "matters"
+                and r["from"] == "matter_id"
+                and r["to"] == "matter_id"
+                and str(r["on_delete"]).upper() == "CASCADE"
+                for r in fk_rows
+            )
+            if not has_cascade_fk:
+                if not conn.in_transaction:
+                    conn.execute("BEGIN IMMEDIATE")
+                conn.execute("DROP TABLE IF EXISTS webhook_idempotency_new")
+                conn.execute(
+                    """
+                    CREATE TABLE webhook_idempotency_new (
+                        idempotency_key TEXT PRIMARY KEY,
+                        matter_id TEXT NOT NULL,
+                        payload_sha256 TEXT NOT NULL,
+                        source TEXT NOT NULL DEFAULT 'n8n',
+                        received_at TEXT NOT NULL,
+                        FOREIGN KEY (matter_id) REFERENCES matters(matter_id) ON DELETE CASCADE
+                    )
+                    """
+                )
+                conn.execute(
+                    """
+                    INSERT INTO webhook_idempotency_new (
+                        idempotency_key, matter_id, payload_sha256, source, received_at
+                    )
+                    SELECT w.idempotency_key, w.matter_id, w.payload_sha256, w.source, w.received_at
+                    FROM webhook_idempotency AS w
+                    INNER JOIN matters AS m ON m.matter_id = w.matter_id
+                    """
+                )
+                conn.execute("DROP TABLE webhook_idempotency")
+                conn.execute("ALTER TABLE webhook_idempotency_new RENAME TO webhook_idempotency")
+                conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_webhook_idempotency_matter_id ON webhook_idempotency(matter_id)"
+                )
             cols = {r["name"] for r in conn.execute("PRAGMA table_info(matters)").fetchall()}
             if "nickname" not in cols:
                 conn.execute("ALTER TABLE matters ADD COLUMN nickname TEXT NOT NULL DEFAULT ''")
@@ -448,6 +501,7 @@ def create_matter(
     _ensure_initialized()
     now = utc_now()
     with get_conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
         seed_matter(
             conn,
             matter_id,
@@ -468,13 +522,13 @@ def delete_matter(matter_id: str) -> Dict[str, Any]:
     if not mid:
         raise ValueError("matter_id is required")
     with get_conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
         count = conn.execute("SELECT COUNT(*) AS c FROM matters").fetchone()["c"]
         if count <= 1:
             raise ValueError("cannot_delete_last_matter")
         exists = conn.execute("SELECT 1 FROM matters WHERE matter_id = ?", (mid,)).fetchone()
         if not exists:
             raise LookupError("matter_not_found")
-        conn.execute("DELETE FROM webhook_idempotency WHERE matter_id = ?", (mid,))
         conn.execute("DELETE FROM matters WHERE matter_id = ?", (mid,))
         fallback = conn.execute("SELECT matter_id FROM matters ORDER BY updated_at DESC LIMIT 1").fetchone()
         return _read_state(conn, fallback["matter_id"])
@@ -491,6 +545,7 @@ def record_hard_failure(matter_id: str, reason: str) -> Dict[str, Any]:
     item_id = "FAILED-HARD-" + hashlib.sha256(mid.encode("utf-8")).hexdigest()[:16]
     event = f"FAILED_HARD: project ended and routed to Stage 05. Reason: {failure_reason[:160]}"
     with get_conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
         exists = conn.execute("SELECT 1 FROM matters WHERE matter_id = ?", (mid,)).fetchone()
         if not exists:
             raise LookupError("matter_not_found")
@@ -586,6 +641,8 @@ def get_matter(matter_id: Optional[str]) -> Optional[Dict[str, Any]]:
     conn = sqlite3.connect(DB_PATH, timeout=10.0)
     try:
         conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys=ON;")
+        conn.execute("PRAGMA synchronous=NORMAL;")
         row = conn.execute(
             "SELECT matter_id, nickname, intake_summary, revision, entity, isolated, "
             "selected_stage, frozen_release, archived, pricing_tier, full_value_usd, "
@@ -626,7 +683,9 @@ def update_state(body: Dict[str, Any]) -> Dict[str, Any]:
     _ensure_initialized()
     now = utc_now()
     mid = body.get("matter_id")
+    event_msg: Optional[str] = None
     with get_conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
         if mid:
             m = conn.execute("SELECT matter_id FROM matters WHERE matter_id = ?", (mid,)).fetchone()
             if not m:
@@ -698,14 +757,16 @@ def update_state(body: Dict[str, Any]) -> Dict[str, Any]:
                 )
 
         if isinstance(body.get("event"), str) and body["event"].strip():
-            msg = body["event"].strip()[:240]
+            event_msg = body["event"].strip()[:240]
             conn.execute(
                 "INSERT INTO events (matter_id, ts, actor, msg) VALUES (?, ?, 'operator', ?)",
-                (mid, now, msg),
+                (mid, now, event_msg),
             )
-            append_event_jsonl(mid, now, "operator", msg)
 
-        return _read_state(conn, mid)
+        state = _read_state(conn, mid)
+    if event_msg is not None and mid is not None:
+        append_event_jsonl(mid, now, "operator", event_msg)
+    return state
 
 
 def append_event_jsonl(matter_id: str, ts: str, actor: str, msg: str) -> None:
@@ -749,7 +810,22 @@ def list_events(matter_id: Optional[str] = None, limit: int = 200) -> List[Dict[
 def record_webhook(idem_key: str, payload_sha256: str, source: str, matter_id: Optional[str] = None) -> Dict[str, Any]:
     _ensure_initialized()
     now = utc_now()
+    event_msg: Optional[str] = None
+    resolved_mid: Optional[str] = None
     with get_conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if matter_id:
+            exists = conn.execute(
+                "SELECT 1 FROM matters WHERE matter_id = ?", (matter_id,)
+            ).fetchone()
+            if not exists:
+                raise LookupError("matter_not_found")
+            mid = matter_id
+        else:
+            m = conn.execute("SELECT matter_id FROM matters ORDER BY updated_at DESC LIMIT 1").fetchone()
+            if not m:
+                raise LookupError("matter_not_found")
+            mid = m["matter_id"]
         existing = conn.execute(
             "SELECT received_at FROM webhook_idempotency WHERE idempotency_key = ?", (idem_key,)
         ).fetchone()
@@ -759,10 +835,6 @@ def record_webhook(idem_key: str, payload_sha256: str, source: str, matter_id: O
                 "idempotency_key": idem_key,
                 "first_seen_at": existing["received_at"],
             }
-        mid = matter_id
-        if not mid:
-            m = conn.execute("SELECT matter_id FROM matters ORDER BY updated_at DESC LIMIT 1").fetchone()
-            mid = m["matter_id"]
         conn.execute(
             "INSERT INTO webhook_idempotency (idempotency_key, matter_id, payload_sha256, source, received_at) VALUES (?, ?, ?, ?, ?)",
             (idem_key, mid, payload_sha256, source, now),
@@ -771,16 +843,19 @@ def record_webhook(idem_key: str, payload_sha256: str, source: str, matter_id: O
             "UPDATE matters SET webhook_queue_count = webhook_queue_count + 1, updated_at = ? WHERE matter_id = ?",
             (now, mid),
         )
-        msg = f"Ingested idempotent payload ({idem_key[:10]}...) from {source}"
+        event_msg = f"Ingested idempotent payload ({idem_key[:10]}...) from {source}"
         conn.execute(
             "INSERT INTO events (matter_id, ts, actor, msg) VALUES (?, ?, 'webhook', ?)",
-            (mid, now, msg),
+            (mid, now, event_msg),
         )
-        append_event_jsonl(mid, now, "webhook", msg)
         q = conn.execute("SELECT webhook_queue_count FROM matters WHERE matter_id = ?", (mid,)).fetchone()
-        return {
+        resolved_mid = mid
+        result = {
             "status": "accepted",
             "idempotency_key": idem_key,
             "matter_id": mid,
             "queue_depth": q["webhook_queue_count"] if q else 1,
         }
+    if event_msg is not None and resolved_mid is not None:
+        append_event_jsonl(resolved_mid, now, "webhook", event_msg)
+    return result

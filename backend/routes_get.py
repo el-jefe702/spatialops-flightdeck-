@@ -65,17 +65,32 @@ def handle_get(self: Any, send_body: bool = True) -> None:
 
     if path == "/api/health":
         status = rsi.get_rsi_summary()
-        self._send_json(
-            200,
-            {
-                "status": "ok",
-                "service": "spatialops-flightdeck-api",
-                "storage": "sqlite-wal",
-                "rsi_generation": status.get("generation", 0),
-                "fitness_score": status.get("current_score", 0.0),
-            },
-            send_body=send_body,
-        )
+        db_ok = False
+        db_detail = "ok"
+        try:
+            with db.get_conn() as conn:
+                rows = conn.execute("PRAGMA quick_check;").fetchall()
+            results = [str(r[0]).strip().lower() for r in rows] if rows else []
+            if results == ["ok"]:
+                db_ok = True
+            else:
+                db_detail = "; ".join(str(r[0]) for r in rows) if rows else "empty quick_check result"
+        except Exception as exc:
+            db_detail = str(exc)
+
+        payload: Dict[str, Any] = {
+            "status": "ok" if db_ok else "degraded",
+            "service": "spatialops-flightdeck-api",
+            "storage": "sqlite-wal",
+            "db_status": "ok" if db_ok else "error",
+            "db_ok": db_ok,
+            "rsi_generation": status.get("generation", 0),
+            "fitness_score": status.get("current_score", 0.0),
+        }
+        if not db_ok:
+            payload["error"] = "database_unhealthy"
+            payload["db_error"] = db_detail
+        self._send_json(200 if db_ok else 503, payload, send_body=send_body)
         return
 
     if path == "/api/esp32/hud":

@@ -11,6 +11,7 @@ import hashlib
 import hmac
 import json
 import os
+import signal
 import sys
 import threading
 import time
@@ -534,14 +535,42 @@ def handle_ollama_chat(payload: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
     return (200 if res.get("ok") else 503), res
 
 
+def _checkpoint_wal_truncate() -> None:
+    """Checkpoint and truncate the SQLite WAL file under STATE_LOCK during shutdown."""
+    try:
+        with STATE_LOCK:
+            with db.get_conn() as conn:
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+    except Exception as exc:
+        print(f"[flightdeck-api] WAL checkpoint on shutdown failed: {exc}", flush=True)
+
+
 def main() -> None:
     host = os.environ.get("FLIGHTDECK_API_HOST", "127.0.0.1")
     port = int(os.environ.get("FLIGHTDECK_API_PORT", "8081"))
     with STATE_LOCK:
         db.init_db()
     server = ThreadingHTTPServer((host, port), FlightDeckAPIHandler)
+
+    shutdown_started = threading.Event()
+
+    def _handle_shutdown_signal(signum: int, _frame: Any) -> None:
+        if shutdown_started.is_set():
+            return
+        shutdown_started.set()
+        print(f"[flightdeck-api] Received signal {signum}; shutting down HTTP server...", flush=True)
+        threading.Thread(target=server.shutdown, name="flightdeck-shutdown", daemon=True).start()
+
+    signal.signal(signal.SIGTERM, _handle_shutdown_signal)
+    signal.signal(signal.SIGINT, _handle_shutdown_signal)
+
     print(f"[flightdeck-api] Listening on http://{host}:{port} (SQLite WAL)", flush=True)
-    server.serve_forever()
+    try:
+        server.serve_forever()
+    finally:
+        server.server_close()
+        _checkpoint_wal_truncate()
+        print("[flightdeck-api] Shutdown complete (WAL checkpointed).", flush=True)
 
 
 if __name__ == "__main__":
