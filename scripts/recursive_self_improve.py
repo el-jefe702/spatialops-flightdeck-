@@ -141,11 +141,27 @@ def load_json(path: str, default: Any) -> Any:
 
 
 def save_json_atomic(path: str, payload: Any) -> None:
-    ensure_data_dir()
-    tmp_path = f"{path}.tmp.{os.getpid()}"
-    with open(tmp_path, "w", encoding="utf-8") as f:
-        json.dump(payload, f, indent=2)
-    os.replace(tmp_path, path)
+    target_dir = os.path.dirname(os.path.abspath(path))
+    os.makedirs(target_dir, exist_ok=True)
+    tmp_path: Optional[str] = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=target_dir,
+            prefix=f".{os.path.basename(path)}.tmp.",
+            delete=False,
+        ) as f:
+            tmp_path = f.name
+            json.dump(payload, f, indent=2)
+        os.replace(tmp_path, path)
+    except BaseException:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+        raise
 
 
 def html_files() -> List[str]:
@@ -274,12 +290,14 @@ def _read_sqlite_pipeline_state() -> Optional[Dict[str, Any]]:
         return None
 
 
-def get_pipeline_state() -> Dict[str, Any]:
-    ensure_data_dir()
+def get_pipeline_state(read_only: bool = False) -> Dict[str, Any]:
+    if not read_only:
+        ensure_data_dir()
     state = load_json(STATE_PATH, None)
     if not state:
         state = default_pipeline_state()
-        save_json_atomic(STATE_PATH, state)
+        if not read_only:
+            save_json_atomic(STATE_PATH, state)
     return state
 
 
@@ -431,7 +449,7 @@ def evaluate_fitness() -> Dict[str, Any]:
     breakdown["stage_continuity"] = round(cont_pts, 2)
 
     # 6. Telemetry & Triage Closure (max 15)
-    state = _read_sqlite_pipeline_state() or get_pipeline_state()
+    state = _read_sqlite_pipeline_state() or get_pipeline_state(read_only=True)
     triage_items = state.get("triage", [])
     p1_open = sum(1 for t in triage_items if t.get("priority") == "P1" and t.get("status") not in ("RESOLVED", "HARDENED"))
     p2_open = sum(1 for t in triage_items if t.get("priority") == "P2" and t.get("status") not in ("RESOLVED", "HARDENED"))
@@ -805,6 +823,7 @@ def run_single_generation(
     applied: List[Dict[str, str]] = []
     pending_proposals: List[Dict[str, str]] = []
     rolled_back = False
+    invariants_ok = True
     verify_note = "Read-only audit mode (no live file mutations applied)"
     mode = "audit_only"
     after = before
@@ -840,6 +859,7 @@ def run_single_generation(
                     applied.append({"id": mut_id, "summary": summary})
 
             ok, verify_note = verify_invariants()
+            invariants_ok = bool(ok)
             after = evaluate_fitness()
 
             # Monotonic fitness ratchet: rollback if verification failed or score regressed
@@ -864,6 +884,7 @@ def run_single_generation(
         "applied_mutations": applied,
         "pending_proposals": pending_proposals,
         "rolled_back": rolled_back,
+        "invariants_ok": invariants_ok,
         "verification": verify_note,
         "remaining_findings": len(after["findings"]),
         "manifest_digest": after["manifest_digest"],
@@ -951,21 +972,29 @@ def main() -> int:
     if args.daemon > 0:
         print(f"[rsi-daemon] Starting continuous audit loop (interval={args.daemon}s, allow_mutations={allow_mut})...", flush=True)
         while True:
-            entry = run_single_generation(
-                max_mutations_per_gen=args.max_mutations,
-                allow_mutations=allow_mut,
-                stage_branch=args.stage_branch,
-            )
-            print(
-                f"[rsi-daemon] Audit {entry['audit_cycle']} Gen {entry['generation']} [{entry['mode']}]: "
-                f"score {entry['score_before']} -> {entry['score_after']} "
-                f"(delta={entry['delta']:+0.2f}, mutations={len(entry['applied_mutations'])}, "
-                f"proposals={len(entry['pending_proposals'])}, findings={entry['remaining_findings']})",
-                flush=True,
-            )
+            try:
+                entry = run_single_generation(
+                    max_mutations_per_gen=args.max_mutations,
+                    allow_mutations=allow_mut,
+                    stage_branch=args.stage_branch,
+                )
+                print(
+                    f"[rsi-daemon] Audit {entry['audit_cycle']} Gen {entry['generation']} [{entry['mode']}]: "
+                    f"score {entry['score_before']} -> {entry['score_after']} "
+                    f"(delta={entry['delta']:+0.2f}, mutations={len(entry['applied_mutations'])}, "
+                    f"proposals={len(entry['pending_proposals'])}, findings={entry['remaining_findings']})",
+                    flush=True,
+                )
+            except Exception as exc:
+                print(
+                    f"[rsi-daemon] ERROR in audit iteration: {exc!r} — retrying after sleep",
+                    file=sys.stderr,
+                    flush=True,
+                )
             time.sleep(max(15, args.daemon))
 
     cycles = args.cycles if args.cycles > 0 else (1 if args.once else 3)
+    had_failure = False
     for _ in range(cycles):
         entry = run_single_generation(
             max_mutations_per_gen=args.max_mutations,
@@ -977,9 +1006,11 @@ def main() -> int:
             f"[RSI Audit {entry['audit_cycle']:02d} / Gen {entry['generation']:02d}] Fitness {entry['score_before']:0.2f} -> {entry['score_after']:0.2f} "
             f"({entry['delta']:+0.2f}) | {mut_names} | digest={entry['manifest_digest']}"
         )
+        if entry.get("rolled_back") or entry.get("invariants_ok") is False:
+            had_failure = True
         if not entry["applied_mutations"] and args.cycles == 0 and not args.once:
             break
-    return 0
+    return 1 if had_failure else 0
 
 
 if __name__ == "__main__":

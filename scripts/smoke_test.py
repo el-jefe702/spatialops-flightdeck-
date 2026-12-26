@@ -18,23 +18,35 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+def _read_dotenv_value(key: str) -> str:
+    env_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env")
+    if not os.path.exists(env_path):
+        return ""
+    with open(env_path, encoding="utf-8-sig") as f:
+        for line in f:
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            if line.startswith("export "):
+                line = line[len("export "):].strip()
+            if line.startswith(f"{key}="):
+                return line.split("=", 1)[1].strip().strip("\"'")
+    return ""
+
+
 def _resolve_base_url() -> str:
     if os.environ.get("FLIGHTDECK_URL"):
         return os.environ["FLIGHTDECK_URL"].rstrip("/")
-    port = os.environ.get("FLIGHTDECK_PORT")
-    if not port:
-        env_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env")
-        if os.path.exists(env_path):
-            with open(env_path) as f:
-                for line in f:
-                    line = line.strip()
-                    if line.startswith("FLIGHTDECK_PORT="):
-                        port = line.split("=", 1)[1].strip().strip("\"'")
-                        break
+    port = os.environ.get("FLIGHTDECK_PORT") or _read_dotenv_value("FLIGHTDECK_PORT")
     return f"http://127.0.0.1:{port or '8726'}"
 
 
+def _resolve_api_token() -> str:
+    return (os.environ.get("FLIGHTDECK_API_TOKEN") or _read_dotenv_value("FLIGHTDECK_API_TOKEN")).strip()
+
+
 BASE_URL = _resolve_base_url()
+API_TOKEN = _resolve_api_token()
 
 PAGES = [
     "/spatialops_flight_deck/code.html",
@@ -73,16 +85,36 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def _api_headers(path: str, extra: dict | None = None) -> dict:
+    headers = dict(extra or {})
+    if API_TOKEN and urllib.parse.urlsplit(path).path.startswith("/api/"):
+        headers.setdefault("X-FlightDeck-Token", API_TOKEN)
+    return headers
+
+
 def fetch(path: str, follow_redirects: bool = True):
     url = f"{BASE_URL}{path}"
+    req = urllib.request.Request(url, headers=_api_headers(path))
     opener = urllib.request.build_opener() if follow_redirects else urllib.request.build_opener(NoRedirect)
     try:
-        with opener.open(url, timeout=5) as resp:
+        with opener.open(req, timeout=5) as resp:
             return resp.status, resp.read(), dict(resp.headers)
     except urllib.error.HTTPError as e:
         return e.code, b"", dict(e.headers)
     except Exception as e:
         return 0, str(e).encode(), {}
+
+
+def post_json(path: str, payload: dict, timeout: int = 30, extra_headers: dict | None = None) -> dict:
+    headers = _api_headers(path, {"Content-Type": "application/json", **(extra_headers or {})})
+    req = urllib.request.Request(
+        f"{BASE_URL}{path}",
+        data=json.dumps(payload).encode("utf-8"),
+        headers=headers,
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
 
 
 def main() -> int:
@@ -171,110 +203,122 @@ def main() -> int:
         a_code, a_body, _ = fetch(api_path)
         record(a_code == 200 and len(a_body) > 10, f"GET {api_path}", f"status={a_code}, bytes={len(a_body)}")
 
-    # Test POST /api/matter/nickname with SQLite persistence
+    # Create a disposable smoke matter so mutating checks never touch live matters
+    smoke_mid = f"MAT-20991231-{(os.getpid() % 900) + 100:03d}"
+    created_smoke_matter = False
     try:
-        nick_req = urllib.request.Request(
-            f"{BASE_URL}/api/matter/nickname",
-            data=b'{"matter_id":"MAT-20261216-001","content":"CNC 6061 aluminum enclosure for ESP32-P4 MIPI-DSI telemetry node"}',
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        with urllib.request.urlopen(nick_req, timeout=25) as nr:
-            nj = json.loads(nr.read().decode("utf-8"))
-        nick_ok = bool(nj.get("nickname")) and nj.get("state", {}).get("nickname") == nj.get("nickname")
-        record(nick_ok, "POST /api/matter/nickname generates & persists callsign to SQLite", f"nickname='{nj.get('nickname')}', source={nj.get('source')}")
-    except Exception as e:
-        record(False, "POST /api/matter/nickname generates & persists callsign to SQLite", str(e))
+        try:
+            created = post_json(
+                "/api/matters",
+                {
+                    "matter_id": smoke_mid,
+                    "entity": "SpatialOps",
+                    "isolated": True,
+                    "selectedStage": "00",
+                    "nickname": "Smoke Test Probe",
+                    "intake_summary": "Disposable automated smoke test matter",
+                },
+                timeout=15,
+            )
+            smoke_mid = str(created.get("matter_id") or smoke_mid)
+            created_smoke_matter = True
+            record(True, "POST /api/matters creates disposable smoke test matter", f"matter_id={smoke_mid}")
+        except Exception as e:
+            record(False, "POST /api/matters creates disposable smoke test matter", str(e))
 
-    # Test webhook replay idempotency (POST twice with same Idempotency-Key -> accepted then deduplicated)
-    try:
-        idem_key = "smoke-idem-check-v1"
-        req1 = urllib.request.Request(
-            f"{BASE_URL}/api/webhook/intake",
-            data=b'{"source":"smoke_test","probe":true}',
-            headers={
-                "Content-Type": "application/json",
+        # Test POST /api/matter/nickname with SQLite persistence
+        try:
+            nj = post_json(
+                "/api/matter/nickname",
+                {
+                    "matter_id": smoke_mid,
+                    "content": "CNC 6061 aluminum enclosure for ESP32-P4 MIPI-DSI telemetry node",
+                },
+                timeout=25,
+            )
+            nick_ok = bool(nj.get("nickname")) and nj.get("state", {}).get("nickname") == nj.get("nickname")
+            record(nick_ok, "POST /api/matter/nickname generates & persists callsign to SQLite", f"nickname='{nj.get('nickname')}', source={nj.get('source')}")
+        except Exception as e:
+            record(False, "POST /api/matter/nickname generates & persists callsign to SQLite", str(e))
+
+        # Test webhook replay idempotency (POST twice with same Idempotency-Key -> accepted then deduplicated)
+        try:
+            idem_key = "smoke-idem-check-v1"
+            webhook_headers = {
                 "Idempotency-Key": idem_key,
                 "User-Agent": "SpatialOpsFlightDeck-SmokeTest/1.1 (curl/8.5)",
-            },
-            method="POST",
-        )
-        with urllib.request.urlopen(req1, timeout=5) as r1:
-            j1 = json.loads(r1.read().decode("utf-8"))
-        with urllib.request.urlopen(req1, timeout=5) as r2:
-            j2 = json.loads(r2.read().decode("utf-8"))
-        idem_ok = j1.get("status") in ("accepted", "deduplicated") and j2.get("status") == "deduplicated"
-        record(idem_ok, "POST /api/webhook/intake enforces SHA-256 replay idempotency", f"run1={j1.get('status')}, run2={j2.get('status')}")
-    except Exception as e:
-        record(False, "POST /api/webhook/intake enforces SHA-256 replay idempotency", str(e))
+            }
+            j1 = post_json("/api/webhook/intake", {"source": "smoke_test", "probe": True}, timeout=5, extra_headers=webhook_headers)
+            j2 = post_json("/api/webhook/intake", {"source": "smoke_test", "probe": True}, timeout=5, extra_headers=webhook_headers)
+            idem_ok = j1.get("status") in ("accepted", "deduplicated") and j2.get("status") == "deduplicated"
+            record(idem_ok, "POST /api/webhook/intake enforces SHA-256 replay idempotency", f"run1={j1.get('status')}, run2={j2.get('status')}")
+        except Exception as e:
+            record(False, "POST /api/webhook/intake enforces SHA-256 replay idempotency", str(e))
 
-    # 7. Stage 01 -> 02 -> 02c -> 05 Deliverable Production Workbench end-to-end checks
-    def post_json(path: str, payload: dict, timeout: int = 30) -> dict:
-        req = urllib.request.Request(
-            f"{BASE_URL}{path}",
-            data=json.dumps(payload).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return json.loads(resp.read().decode("utf-8"))
+        # 7. Stage 01 -> 02 -> 02c -> 05 Deliverable Production Workbench end-to-end checks
+        test_mid = smoke_mid
+        try:
+            dj = post_json("/api/stage01/discover", {"matter_id": test_mid})
+            d_ok = len(dj.get("questions") or []) >= 3 and bool((dj.get("voice_prompt") or "").strip())
+            record(d_ok, "POST /api/stage01/discover returns >=3 questions & voice_prompt", f"count={len(dj.get('questions') or [])}, source={dj.get('source')}")
+        except Exception as e:
+            record(False, "POST /api/stage01/discover returns >=3 questions & voice_prompt", str(e))
 
-    test_mid = "MAT-20261216-001"
-    try:
-        dj = post_json("/api/stage01/discover", {"matter_id": test_mid})
-        d_ok = len(dj.get("questions") or []) >= 3 and bool((dj.get("voice_prompt") or "").strip())
-        record(d_ok, "POST /api/stage01/discover returns >=3 questions & voice_prompt", f"count={len(dj.get('questions') or [])}, source={dj.get('source')}")
-    except Exception as e:
-        record(False, "POST /api/stage01/discover returns >=3 questions & voice_prompt", str(e))
-
-    try:
-        gj = post_json("/api/stage02/generate", {"matter_id": test_mid, "kind": "all"})
-        gen_names = gj.get("generated") or []
-        has_all = (
-            any(n.endswith(".md") for n in gen_names)
-            and any(n.endswith(".csv") for n in gen_names)
-            and any(n.endswith(".scad") for n in gen_names)
-            and any(n.endswith(".svg") for n in gen_names)
-        )
-        record(has_all, "POST /api/stage02/generate creates .md, .csv, .scad & .svg files", f"generated={gen_names}")
-    except Exception as e:
-        record(False, "POST /api/stage02/generate creates .md, .csv, .scad & .svg files", str(e))
-
-    try:
-        sj = post_json("/api/stage02/save", {"matter_id": test_mid, "name": "smoke_note.md", "content": "# Smoke Note\nVerified workbench edit.\n"})
-        fc, fb, _ = fetch(f"/api/stage02/files?matter_id={test_mid}")
-        flist = json.loads(fb.decode("utf-8")).get("files") if fc == 200 else []
-        record(sj.get("saved") == "smoke_note.md" and len(flist) >= 4, "POST /api/stage02/save & GET /api/stage02/files persist workspace files", f"saved={sj.get('saved')}, total_files={len(flist)}")
-    except Exception as e:
-        record(False, "POST /api/stage02/save & GET /api/stage02/files persist workspace files", str(e))
-
-    try:
-        cj = post_json("/api/stage02c/compile", {"matter_id": test_mid}, timeout=25)
-        pdf_url = cj.get("pdf_url") or ""
-        pc, pb, _ = fetch(pdf_url) if pdf_url else (0, b"", {})
-        c_ok = cj.get("status") == "PASS" and int(cj.get("pdf_bytes") or 0) > 500 and pc == 200 and pb[:4] == b"%PDF"
-        record(c_ok, "POST /api/stage02c/compile builds real Deliverable PDF (%PDF magic)", f"file={cj.get('pdf_file')}, bytes={cj.get('pdf_bytes')}, http={pc}")
-    except Exception as e:
-        record(False, "POST /api/stage02c/compile builds real Deliverable PDF (%PDF magic)", str(e))
-
-    try:
-        import io as _io
-        import zipfile as _zipfile
-        zc, zb, _ = fetch(f"/api/stage05/bundle?matter_id={test_mid}")
-        z_ok = zc == 200 and zb[:4] == b"PK\x03\x04"
-        names = []
-        if z_ok:
-            with _zipfile.ZipFile(_io.BytesIO(zb), "r") as zf:
-                names = zf.namelist()
-            z_ok = (
-                any(n.endswith(".md") for n in names)
-                and any(n.endswith(".csv") for n in names)
-                and any(n.endswith(".scad") for n in names)
-                and any(n.endswith(".pdf") for n in names)
+        try:
+            gj = post_json("/api/stage02/generate", {"matter_id": test_mid, "kind": "all"})
+            gen_names = gj.get("generated") or []
+            has_all = (
+                any(n.endswith(".md") for n in gen_names)
+                and any(n.endswith(".csv") for n in gen_names)
+                and any(n.endswith(".scad") for n in gen_names)
+                and any(n.endswith(".svg") for n in gen_names)
             )
-        record(z_ok, "GET /api/stage05/bundle zips .md, .csv, .scad & .pdf deliverables", f"http={zc}, entries={len(names)}")
-    except Exception as e:
-        record(False, "GET /api/stage05/bundle zips .md, .csv, .scad & .pdf deliverables", str(e))
+            record(has_all, "POST /api/stage02/generate creates .md, .csv, .scad & .svg files", f"generated={gen_names}")
+        except Exception as e:
+            record(False, "POST /api/stage02/generate creates .md, .csv, .scad & .svg files", str(e))
+
+        try:
+            sj = post_json("/api/stage02/save", {"matter_id": test_mid, "name": "smoke_note.md", "content": "# Smoke Note\nVerified workbench edit.\n"})
+            fc, fb, _ = fetch(f"/api/stage02/files?matter_id={test_mid}")
+            flist = json.loads(fb.decode("utf-8")).get("files") if fc == 200 else []
+            record(sj.get("saved") == "smoke_note.md" and len(flist) >= 4, "POST /api/stage02/save & GET /api/stage02/files persist workspace files", f"saved={sj.get('saved')}, total_files={len(flist)}")
+        except Exception as e:
+            record(False, "POST /api/stage02/save & GET /api/stage02/files persist workspace files", str(e))
+
+        try:
+            cj = post_json("/api/stage02c/compile", {"matter_id": test_mid}, timeout=25)
+            pdf_url = cj.get("pdf_url") or ""
+            pc, pb, _ = fetch(pdf_url) if pdf_url else (0, b"", {})
+            c_ok = cj.get("status") == "PASS" and int(cj.get("pdf_bytes") or 0) > 500 and pc == 200 and pb[:4] == b"%PDF"
+            record(c_ok, "POST /api/stage02c/compile builds real Deliverable PDF (%PDF magic)", f"file={cj.get('pdf_file')}, bytes={cj.get('pdf_bytes')}, http={pc}")
+        except Exception as e:
+            record(False, "POST /api/stage02c/compile builds real Deliverable PDF (%PDF magic)", str(e))
+
+        try:
+            import io as _io
+            import zipfile as _zipfile
+            zc, zb, _ = fetch(f"/api/stage05/bundle?matter_id={test_mid}")
+            z_ok = zc == 200 and zb[:4] == b"PK\x03\x04"
+            names = []
+            if z_ok:
+                with _zipfile.ZipFile(_io.BytesIO(zb), "r") as zf:
+                    names = zf.namelist()
+                z_ok = (
+                    any(n.endswith(".md") for n in names)
+                    and any(n.endswith(".csv") for n in names)
+                    and any(n.endswith(".scad") for n in names)
+                    and any(n.endswith(".pdf") for n in names)
+                )
+            record(z_ok, "GET /api/stage05/bundle zips .md, .csv, .scad & .pdf deliverables", f"http={zc}, entries={len(names)}")
+        except Exception as e:
+            record(False, "GET /api/stage05/bundle zips .md, .csv, .scad & .pdf deliverables", str(e))
+    finally:
+        if created_smoke_matter:
+            try:
+                rj = post_json("/api/matter/remove", {"matter_id": smoke_mid}, timeout=15)
+                record(rj.get("status") == "removed", "POST /api/matter/remove cleans up disposable smoke test matter", f"matter_id={smoke_mid}")
+            except Exception as e:
+                record(False, "POST /api/matter/remove cleans up disposable smoke test matter", str(e))
 
     print("-" * 64)
     if failures:
