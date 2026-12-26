@@ -100,6 +100,9 @@
     @media (prefers-reduced-motion: reduce) {
       .fd-reticle-outer, .fd-reticle-inner, .fd-landing-compass, .fd-scanline-bar { animation: none; }
     }
+    .text-\[\#94A3B8\] { color: #94A3B8; }
+    .placeholder-\[\#94A3B8\]::-moz-placeholder { color: #94A3B8; opacity: 1; }
+    .placeholder-\[\#94A3B8\]::placeholder { color: #94A3B8; opacity: 1; }
   </style>
 </head>
 <body class="min-h-screen schematic-grid text-[#F8FAFC] flex flex-col justify-between p-5 sm:p-8 selection:bg-[#00F2FF] selection:text-[#002022]">
@@ -260,18 +263,20 @@
               </select>
             </label>
 
-            <label class="flex flex-col gap-1">
-              <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">RAG Firewall</span>
+            <div class="flex flex-col gap-1">
+              <span id="new-matter-iso-heading" class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">RAG Firewall</span>
               <button
                 id="new-matter-iso-btn"
                 type="button"
                 data-isolated="true"
+                aria-pressed="true"
+                aria-labelledby="new-matter-iso-heading new-matter-iso-label"
                 class="px-3 py-1.5 rounded-[4px] bg-[#570067] text-[#FFD6FF] border border-[#D030F0] font-mono text-xs text-left flex items-center justify-between cursor-pointer transition-colors"
               >
                 <span id="new-matter-iso-label">[CLIENT-ISOLATED]</span>
-                <span class="material-symbols-outlined text-sm">shield_lock</span>
+                <span class="material-symbols-outlined text-sm" aria-hidden="true">shield_lock</span>
               </button>
-            </label>
+            </div>
           </div>
 
           <div id="new-matter-templates" class="flex flex-col gap-1.5 text-left">
@@ -288,7 +293,7 @@
               id="new-matter-brief"
               rows="3"
               placeholder="e.g., CNC 6061 aluminum enclosure & PoE carrier for ESP32-P4 MIPI-DSI desk HUD..."
-              class="w-full px-3 py-2 rounded-[4px] bg-[#0B0A10] border border-[#334155] font-mono text-xs text-[#F8FAFC] placeholder-[#64748B] focus:border-[#00F2FF] focus:outline-none"
+              class="w-full px-3 py-2 rounded-[4px] bg-[#0B0A10] border border-[#334155] font-mono text-xs text-[#F8FAFC] placeholder-[#94A3B8] focus:border-[#00F2FF] focus:outline-none"
             ></textarea>
           </label>
         </div>
@@ -380,7 +385,7 @@
                 type="text"
                 placeholder="Search ID, nickname, or brief…"
                 aria-label="Search matters on launchpad"
-                class="w-full px-2.5 py-1.5 rounded-[4px] bg-[#0F172A] border border-[#334155] font-mono text-xs text-[#F8FAFC] placeholder-[#64748B] focus:border-[#00F2FF] focus:outline-none"
+                class="w-full px-2.5 py-1.5 rounded-[4px] bg-[#0F172A] border border-[#334155] font-mono text-xs text-[#F8FAFC] placeholder-[#94A3B8] focus:border-[#00F2FF] focus:outline-none"
               />
               <div id="launchpad-entity-chips" class="flex flex-wrap items-center gap-1" role="group" aria-label="Filter launchpad matters by entity">
                 <button type="button" data-lp-entity="" class="fd-portfolio-chip is-active">All</button>
@@ -420,7 +425,7 @@
             </div>
 
             <div id="recent-matters-list" style="max-height:17rem; overflow-y:auto;" class="flex flex-col gap-1.5 pr-1">
-              <div class="font-mono text-xs text-[#64748B] py-1">Fetching /api/matters…</div>
+              <div class="font-mono text-xs text-[#94A3B8] py-1">Fetching /api/matters…</div>
             </div>
             <div id="launchpad-pagination" hidden class="flex items-center justify-between gap-2 pt-1 font-mono text-[11px] text-[#94A3B8]">
               <span id="launchpad-showing-text" class="tabular-nums"></span>
@@ -522,7 +527,7 @@
         Show Setup Checklist
       </button>
     </div>
-    <span class="text-[11px] text-[#64748B]">KEYBOARD: [N] Focus New Brief · [ENTER] Launch</span>
+    <span class="text-[11px] text-[#94A3B8]">KEYBOARD: [ALT+N] Focus New Brief · [ENTER] Launch</span>
   </footer>
 
   <script src="/assets/flightdeck-core.js?v=2"></script>
@@ -664,6 +669,7 @@
       function setIsolationState(isolated) {
         const next = Boolean(isolated);
         isoBtn.dataset.isolated = String(next);
+        isoBtn.setAttribute('aria-pressed', String(next));
         if (next) {
           isoBtn.className = 'px-3 py-1.5 rounded-[4px] bg-[#570067] text-[#FFD6FF] border border-[#D030F0] font-mono text-xs text-left flex items-center justify-between cursor-pointer transition-colors';
           isoLabel.textContent = '[CLIENT-ISOLATED]';
@@ -942,7 +948,7 @@
                 descEl.textContent = 'Adjust filters or initialize a new matter on the left.';
               }
               const empty = document.createElement('div');
-              empty.className = 'font-mono text-xs text-[#64748B] py-2';
+              empty.className = 'font-mono text-xs text-[#94A3B8] py-2';
               empty.textContent = totalCount === 0
                 ? 'Workspace is empty. Use Load Sample Matter, Import CSV/JSON, or pick a template on the left.'
                 : 'No matters match the current filters.';
@@ -1603,8 +1609,8 @@
       });
 
       document.addEventListener('keydown', function (e) {
-        if (e.target && (e.target.tagName === 'TEXTAREA' || e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT')) return;
-        if (e.key === 'n' || e.key === 'N') {
+        if (e.target && (e.target.isContentEditable || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT')) return;
+        if (e.altKey && !e.ctrlKey && !e.metaKey && (e.key === 'n' || e.key === 'N')) {
           e.preventDefault();
           briefInput.focus();
         }

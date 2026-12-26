@@ -1328,7 +1328,9 @@ function wireMatterSwitcher() {
             if (!res.data.active_matter || !res.data.active_matter.matter_id) {
               try {
                 window.localStorage.removeItem(STORAGE_KEY);
-              } catch (_) {}
+              } catch (err) {
+                console.warn('[flightdeck-actions] Failed to clear localStorage on empty workspace:', err);
+              }
               navigateTo(STAGE_ROUTES.landing, 'Removed ' + currentId + ' · workspace is now empty');
               return;
             }
@@ -1554,7 +1556,11 @@ function wireMatterSwitcher() {
                 const ob = obRaw ? JSON.parse(obRaw) : {};
                 ob.firstRealMatterCreated = true;
                 window.localStorage.setItem(obKey, JSON.stringify(ob));
-              } catch (_) {}
+              } catch (err) {
+                if (typeof console !== 'undefined' && console.warn) {
+                  console.warn('[flightdeck-actions] Unable to persist onboarding state:', err);
+                }
+              }
               switchMatter(created, true);
             }
           })

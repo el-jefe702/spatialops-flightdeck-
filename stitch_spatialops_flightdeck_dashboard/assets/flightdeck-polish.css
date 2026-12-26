@@ -5,7 +5,7 @@
 
 html,
 body {
-  overflow-x: hidden;
+  overflow-x: clip;
   scrollbar-color: #334155 #0B0A10;
   scrollbar-width: thin;
 }
@@ -140,6 +140,18 @@ pre[tabindex="0"]:focus-visible,
   animation: fd-flow-dash 1.4s linear infinite;
 }
 
+#fd-pipeline-stepper a {
+  min-height: 24px;
+}
+
+/* Prevent long unbroken artifact filenames from overflowing narrow mobile rows */
+.deliv-row > div,
+.deliv-row > div .font-mono,
+#dossier-row > span:first-child,
+section[aria-label="Folder Route Preview"] .break-words {
+  overflow-wrap: anywhere;
+}
+
 /* Prevent wide JSON/stdout <pre> blocks from breaking mobile/tablet grids */
 pre {
   max-width: 100%;
@@ -215,6 +227,9 @@ pre {
   }
 
   header.fd-responsive-header #active-matter-nickname {
+    display: inline-flex;
+    align-items: center;
+    min-height: 24px;
     padding: 0 !important;
     border: 0 !important;
     background: transparent !important;
@@ -994,12 +1009,16 @@ pre {
   align-items: center;
   gap: 10px 14px;
   min-width: 0;
+  max-width: 100%;
 }
 
 .fd-brand-select-label {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+  min-width: 0;
+  max-width: 100%;
   font-family: 'JetBrains Mono', monospace;
   font-size: 11px;
   color: #94A3B8;
@@ -1015,6 +1034,9 @@ pre {
   font-family: 'JetBrains Mono', monospace;
   font-size: 12px;
   cursor: pointer;
+  min-width: 0;
+  max-width: 100%;
+  width: 100%;
 }
 
 .fd-brand-select:hover {

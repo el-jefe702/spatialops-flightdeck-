@@ -366,6 +366,287 @@ def test_stage04_commit_isolated_matter_makes_zero_gemini_or_qdrant_calls(
     assert qdrant_puts == []
 
 
+def test_stage03m2_invoice_blocks_external_sync_when_isolated_or_missing_and_syncs_when_internal(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import subprocess
+    import urllib.request
+
+    db.reset_init_state()
+    monkeypatch.setattr(db, "DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "flightdeck.db"))
+    db.init_db()
+
+    def _fake_typst_compile(cmd: List[str], *args: Any, **kwargs: Any) -> int:
+        Path(cmd[-1]).write_bytes(b"%PDF-1.4\n%stub\n")
+        return 0
+
+    monkeypatch.setattr(subprocess, "check_call", _fake_typst_compile)
+
+    gmail_calls: List[Dict[str, Any]] = []
+    urlopen_calls: List[Any] = []
+    monkeypatch.setattr(
+        routes_stage02c_04.integrations,
+        "create_gmail_draft",
+        lambda payload, pdf_path: gmail_calls.append({"payload": payload, "pdf_path": pdf_path})
+        or {"mode": "gmail_api", "draft_id": "draft-123", "auto_send": False},
+    )
+    monkeypatch.setattr(
+        urllib.request,
+        "urlopen",
+        lambda *args, **kwargs: urlopen_calls.append((args, kwargs)),
+    )
+
+    # Case A: isolated=True -> local draft staged, zero outbound Gmail/webhook calls
+    st_iso = db.create_matter("MAT-20261225-301", entity="SpatialOps", isolated=True, intake_summary="NDA invoice")
+    h_iso = _DummyHandler("/api/stage03m2/invoice")
+    routes_stage02c_04.handle_post_stage02c_04(h_iso, "/api/stage03m2/invoice", {"matter_id": st_iso["matter_id"]})
+    assert h_iso.status_code == 200
+    assert h_iso.json_body["status"] == "DRAFT_STAGED"
+    assert h_iso.json_body["draft"]["isolated"] is True
+    assert h_iso.json_body["draft"]["classification"] == "CLIENT-ISOLATED"
+    assert h_iso.json_body["gmail"]["mode"] == "blocked_client_isolated"
+    assert h_iso.json_body["gmail"]["status"] == "BLOCKED"
+    assert gmail_calls == []
+    assert urlopen_calls == []
+    staged_draft = json.loads((tmp_path / f"INV-{st_iso['matter_id']}_v1.1_gmail_draft.json").read_text(encoding="utf-8"))
+    assert staged_draft["isolated"] is True
+    assert staged_draft["classification"] == "CLIENT-ISOLATED"
+
+    # Case B: missing 'isolated' key in state -> fails closed (treated as isolated=True)
+    orig_get_state = db.get_state
+
+    def _state_without_isolated(req_mid: Any = None) -> Dict[str, Any]:
+        st = dict(orig_get_state(req_mid))
+        st.pop("isolated", None)
+        return st
+
+    monkeypatch.setattr(db, "get_state", _state_without_isolated)
+    h_missing = _DummyHandler("/api/stage03m2/invoice")
+    routes_stage02c_04.handle_post_stage02c_04(h_missing, "/api/stage03m2/invoice", {"matter_id": st_iso["matter_id"]})
+    assert h_missing.status_code == 200
+    assert h_missing.json_body["draft"]["isolated"] is True
+    assert h_missing.json_body["draft"]["classification"] == "CLIENT-ISOLATED"
+    assert h_missing.json_body["gmail"]["mode"] == "blocked_client_isolated"
+    assert h_missing.json_body["gmail"]["status"] == "BLOCKED"
+    assert gmail_calls == []
+    monkeypatch.setattr(db, "get_state", orig_get_state)
+
+    # Case C: isolated=False -> invokes create_gmail_draft normally
+    st_open = db.create_matter("MAT-20261225-302", entity="SpatialOps", isolated=False, intake_summary="Internal invoice")
+    h_open = _DummyHandler("/api/stage03m2/invoice")
+    routes_stage02c_04.handle_post_stage02c_04(h_open, "/api/stage03m2/invoice", {"matter_id": st_open["matter_id"]})
+    assert h_open.status_code == 200
+    assert h_open.json_body["draft"]["isolated"] is False
+    assert h_open.json_body["draft"]["classification"] == "INTERNAL"
+    assert h_open.json_body["gmail"]["mode"] == "gmail_api"
+    assert h_open.json_body["gmail"]["draft_id"] == "draft-123"
+    assert len(gmail_calls) == 1
+    assert gmail_calls[0]["payload"]["isolated"] is False
+    assert gmail_calls[0]["payload"]["classification"] == "INTERNAL"
+
+
+def test_stage04_commit_blocks_drive_sync_when_isolated_and_syncs_when_internal(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import urllib.request
+
+    db.reset_init_state()
+    monkeypatch.setattr(db, "DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "flightdeck.db"))
+    db.init_db()
+
+    drive_calls: List[Dict[str, Any]] = []
+    urlopen_calls: List[Any] = []
+    monkeypatch.setattr(
+        routes_stage02c_04.integrations,
+        "sync_drive_catalog",
+        lambda manifest, manifest_path: drive_calls.append({"manifest": manifest, "manifest_path": manifest_path})
+        or {"mode": "gdrive_api", "file_id": "drive-file-1"},
+    )
+    monkeypatch.setattr(
+        routes_stage02c_04.integrations,
+        "push_qdrant_768d",
+        lambda manifest, state=None: {"status": "BLOCKED"} if manifest.get("qdrant_firewall") == "BLOCKED" else {"status": "INDEXED"},
+    )
+    monkeypatch.setattr(
+        routes_stage02c_04.integrations,
+        "push_two_tier",
+        lambda manifest, docs, state: {"mode": "local_staged", "status": "OK"},
+    )
+    monkeypatch.setattr(
+        urllib.request,
+        "urlopen",
+        lambda *args, **kwargs: urlopen_calls.append((args, kwargs)),
+    )
+
+    # Isolated matter: zero sync_drive_catalog calls, local manifest still staged
+    st_iso = db.create_matter("MAT-20261225-401", entity="SpatialOps", isolated=True, intake_summary="Secret client NDA")
+    h_iso = _DummyHandler("/api/stage04/commit")
+    routes_stage02c_04.handle_post_stage02c_04(h_iso, "/api/stage04/commit", {"matter_id": st_iso["matter_id"]})
+    assert h_iso.status_code == 200
+    assert h_iso.json_body["drive"]["mode"] == "blocked_client_isolated"
+    assert h_iso.json_body["drive"]["status"] == "BLOCKED"
+    assert drive_calls == []
+    assert urlopen_calls == []
+    assert (tmp_path / f"{st_iso['matter_id']}_catalog_manifest.json").is_file()
+
+    # Non-isolated matter: sync_drive_catalog called normally
+    st_open = db.create_matter("MAT-20261225-402", entity="SpatialOps", isolated=False, intake_summary="Internal R&D")
+    h_open = _DummyHandler("/api/stage04/commit")
+    routes_stage02c_04.handle_post_stage02c_04(h_open, "/api/stage04/commit", {"matter_id": st_open["matter_id"]})
+    assert h_open.status_code == 200
+    assert h_open.json_body["drive"]["mode"] == "gdrive_api"
+    assert h_open.json_body["drive"]["file_id"] == "drive-file-1"
+    assert len(drive_calls) == 1
+    assert drive_calls[0]["manifest"]["classification"] == "INTERNAL"
+
+
+def test_create_gmail_draft_and_sync_drive_catalog_enforce_isolation_guards(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import urllib.request
+
+    monkeypatch.setenv("GMAIL_ACCESS_TOKEN", "live-gmail-token")
+    monkeypatch.setenv("GDRIVE_ACCESS_TOKEN", "live-gdrive-token")
+    monkeypatch.setenv("N8N_PUSH_WEBHOOK_URL", "https://n8n.defiantfungi.com/webhook/push")
+    monkeypatch.setenv("N8N_WEBHOOK_TOKEN", "live-webhook-token")
+
+    urlopen_calls: List[Any] = []
+    monkeypatch.setattr(
+        urllib.request,
+        "urlopen",
+        lambda *args, **kwargs: urlopen_calls.append((args, kwargs)),
+    )
+
+    pdf_path = tmp_path / "INV-MAT-20261225-500_v1.1.pdf"
+    pdf_path.write_bytes(b"%PDF-1.4\n")
+    manifest_path = tmp_path / "MAT-20261225-500_catalog_manifest.json"
+    manifest_path.write_text("{}", encoding="utf-8")
+
+    # create_gmail_draft isolation triggers
+    for kwargs in (
+        {"draft_payload": {"subject": "s", "body": "b"}, "isolated": True},
+        {"draft_payload": {"subject": "s", "body": "b", "isolated": True}, "isolated": False},
+        {"draft_payload": {"subject": "s", "body": "b", "classification": "CLIENT-ISOLATED"}, "isolated": False},
+    ):
+        res = integ.create_gmail_draft(kwargs["draft_payload"], str(pdf_path), isolated=kwargs["isolated"])
+        assert res["mode"] == "blocked_client_isolated"
+        assert res["status"] == "BLOCKED"
+
+    # sync_drive_catalog isolation triggers
+    for kwargs in (
+        {"manifest": {"matter_id": "MAT-1"}, "isolated": True},
+        {"manifest": {"matter_id": "MAT-1", "isolated": True}, "isolated": False},
+        {"manifest": {"matter_id": "MAT-1", "classification": "CLIENT-ISOLATED"}, "isolated": False},
+        {"manifest": {"matter_id": "MAT-1", "qdrant_firewall": "BLOCKED"}, "isolated": False},
+        {"manifest": {"matter_id": "MAT-1", "qdrant_firewall": "ISOLATED"}, "isolated": False},
+    ):
+        res = integ.sync_drive_catalog(kwargs["manifest"], str(manifest_path), isolated=kwargs["isolated"])
+        assert res["mode"] == "blocked_client_isolated"
+        assert res["status"] == "BLOCKED"
+
+    assert urlopen_calls == []
+
+
+def test_post_n8n_webhook_enforces_allowlist_bearer_auth_and_error_redaction(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import socket
+    import urllib.request
+
+    # Deterministic public IP resolution for test hostnames
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, port, *args, **kwargs: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))
+        ],
+    )
+
+    sent_requests: List[urllib.request.Request] = []
+
+    class _FakeResp:
+        status = 200
+
+        def __enter__(self) -> "_FakeResp":
+            return self
+
+        def __exit__(self, *args: Any) -> bool:
+            return False
+
+        def read(self) -> bytes:
+            return b'{"ok":true}'
+
+    def _fake_urlopen(req: urllib.request.Request, timeout: float = 6) -> _FakeResp:
+        sent_requests.append(req)
+        return _FakeResp()
+
+    monkeypatch.setattr(urllib.request, "urlopen", _fake_urlopen)
+
+    # 1. Host allowlist & SSRF rejection (even with valid token)
+    monkeypatch.delenv("N8N_WEBHOOK_ALLOWED_HOSTS", raising=False)
+    monkeypatch.setenv("N8N_WEBHOOK_TOKEN", "wh-secret-token-999")
+    for bad_url in (
+        "https://evil.example.com/webhook/push",
+        "http://n8n.defiantfungi.com/webhook/push",
+        "https://127.0.0.1/webhook/push",
+        "https://169.254.169.254/latest/meta-data/",
+    ):
+        monkeypatch.setenv("N8N_PUSH_WEBHOOK_URL", bad_url)
+        res = integ._post_n8n_webhook({"action": "drive_catalog"})
+        assert res["mode"] == "local_staged"
+        assert res["status"] == "BLOCKED"
+        assert res.get("n8n_error")
+    assert sent_requests == []
+
+    # 2. Missing bearer tokens -> fails closed
+    monkeypatch.setenv("N8N_PUSH_WEBHOOK_URL", "https://n8n.defiantfungi.com/webhook/push")
+    monkeypatch.delenv("N8N_WEBHOOK_TOKEN", raising=False)
+    monkeypatch.delenv("FLIGHTDECK_API_TOKEN", raising=False)
+    res_no_tok = integ._post_n8n_webhook({"action": "drive_catalog"})
+    assert res_no_tok["mode"] == "local_staged"
+    assert res_no_tok["status"] == "BLOCKED"
+    assert "N8N_WEBHOOK_TOKEN" in res_no_tok["n8n_error"]
+    assert sent_requests == []
+
+    # 3. Default allowlist + N8N_WEBHOOK_TOKEN -> sends Bearer header
+    monkeypatch.setenv("N8N_WEBHOOK_TOKEN", "primary-webhook-secret-726")
+    res_ok = integ._post_n8n_webhook({"action": "gmail_draft"})
+    assert res_ok["mode"] == "n8n_webhook"
+    assert res_ok["status"] == 200
+    assert len(sent_requests) == 1
+    assert sent_requests[0].full_url == "https://n8n.defiantfungi.com/webhook/push"
+    assert sent_requests[0].get_header("Authorization") == "Bearer primary-webhook-secret-726"
+
+    # 4. Custom N8N_WEBHOOK_ALLOWED_HOSTS + FLIGHTDECK_API_TOKEN fallback
+    sent_requests.clear()
+    monkeypatch.setenv("N8N_WEBHOOK_ALLOWED_HOSTS", "hooks.partner.example, n8n.internal.example")
+    monkeypatch.setenv("N8N_PUSH_WEBHOOK_URL", "https://hooks.partner.example/webhook/flightdeck")
+    monkeypatch.delenv("N8N_WEBHOOK_TOKEN", raising=False)
+    monkeypatch.setenv("FLIGHTDECK_API_TOKEN", "fallback-flightdeck-token-888")
+    res_fallback = integ._post_n8n_webhook({"action": "drive_catalog"})
+    assert res_fallback["mode"] == "n8n_webhook"
+    assert res_fallback["status"] == 200
+    assert len(sent_requests) == 1
+    assert sent_requests[0].get_header("Authorization") == "Bearer fallback-flightdeck-token-888"
+
+    # 5. Error redaction strips leaked bearer token
+    secret_tok = "ultra-secret-n8n-token-xyz"
+    monkeypatch.setenv("N8N_WEBHOOK_TOKEN", secret_tok)
+    monkeypatch.setattr(
+        urllib.request,
+        "urlopen",
+        lambda req, timeout=6: (_ for _ in ()).throw(
+            RuntimeError(f"upstream failed with Authorization: Bearer {secret_tok}")
+        ),
+    )
+    res_err = integ._post_n8n_webhook({"action": "drive_catalog"})
+    assert res_err["mode"] == "local_staged"
+    assert secret_tok not in res_err["n8n_error"]
+    assert "[REDACTED]" in res_err["n8n_error"]
+
+
 # ---------------------------------------------------------------------------
 # 8. Brand & Collection Isolation (FieldIT / it_whitelabel & Stage 02 SVGs)
 # ---------------------------------------------------------------------------
@@ -704,7 +985,7 @@ def test_fieldit_locks_whitelabel_and_scrubs_stage02c_and_stage03m2(
         assert "slcreations" not in lower
         assert "defiant fungi" not in lower
 
-    # Non-white-label brand_override continues to work for SpatialOps
+    # Cross-entity brand_override is rejected fail-closed (403), while same-entity alias works for SpatialOps
     st_so = db.update_state(
         {
             "entity": "SpatialOps",
@@ -712,14 +993,23 @@ def test_fieldit_locks_whitelabel_and_scrubs_stage02c_and_stage03m2(
             "intake_summary": "SpatialOps, LLC custom fabrication",
         }
     )
+    h_so_cross = _DummyHandler("/api/stage02c/compile")
+    routes_stage02c_04.handle_post_stage02c_04(
+        h_so_cross,
+        "/api/stage02c/compile",
+        {"matter_id": st_so["matter_id"], "brand_override": "SLCreations"},
+    )
+    assert h_so_cross.status_code == 403
+    assert h_so_cross.json_body["error"] == "cross_entity_brand_override_forbidden"
+
     h_so_02c = _DummyHandler("/api/stage02c/compile")
     routes_stage02c_04.handle_post_stage02c_04(
         h_so_02c,
         "/api/stage02c/compile",
-        {"matter_id": st_so["matter_id"], "brand_override": "SLCreations"},
+        {"matter_id": st_so["matter_id"], "brand_override": "SpatialOps, LLC"},
     )
     assert h_so_02c.status_code == 200
-    assert h_so_02c.json_body["brand"] == "slcreations"
+    assert h_so_02c.json_body["brand"] == "spatialops"
     so_typ = (tmp_path / f"{st_so['matter_id']}_Deliverable_{st_so['revision']}.typ").read_text(encoding="utf-8")
     assert "SpatialOps, LLC" in so_typ
 
