@@ -44,13 +44,14 @@ def test_stage03_html_uses_single_focus_switcher_and_live_prereqs() -> None:
     assert "Final Deliverables Verified" not in html
     assert ">VERIFIED<" not in html
 
-    # Live prerequisite checklist and disabled Mode 2 button
+    # Live prerequisite checklist and disabled Mode 2 buttons
     assert 'id="stage03-m2-prereq-list"' in html
     assert 'id="stage03-prereq-03-m1"' in html
     assert 'id="stage03-prereq-02"' in html
     assert 'id="stage03-prereq-02c"' in html
     assert 'id="stage03-m2-next-stage-link"' in html
-    assert 'id="stage03-m2-stage-btn"' in html
+    assert 'id="fd-s03m2-preview-stage-btn"' in html
+    assert 'id="fd-s03m2-advance-btn"' in html
     assert 'id="gmail-draft-preview"' in html
     assert "MANUAL SEND ONLY" in html
     assert 'id="active-quote-total"' in html
@@ -176,11 +177,15 @@ async function runCase(gates, fetchOk) {{
       : {{ ok: false, status: 500, text: async () => JSON.stringify({{ error: 'compile_failed' }}) }};
   }};
   const body = createElement('body');
-  const stageBtn = createElement('button', 'stage03-m2-stage-btn');
-  stageBtn.textContent = 'Stage Draft & Advance to 04';
+  const stageBtn = createElement('button', 'fd-s03m2-preview-stage-btn');
+  stageBtn.textContent = 'Preview & Stage Invoice';
+  const advBtn = createElement('button', 'fd-s03m2-advance-btn');
+  advBtn.disabled = true;
+  advBtn.textContent = 'Advance to Stage 04';
   body.appendChild(stageBtn);
+  body.appendChild(advBtn);
 
-  const byId = {{ 'stage03-m2-stage-btn': stageBtn }};
+  const byId = {{ 'fd-s03m2-preview-stage-btn': stageBtn, 'fd-s03m2-advance-btn': advBtn }};
   const win = {{
     location: {{
       pathname: '/stage_03_rev_invoicer_mode_1_mode_2/code.html',
@@ -201,7 +206,7 @@ async function runCase(gates, fetchOk) {{
     createElement: (t) => createElement(t),
     getElementById: id => byId[id] || body.children.find(c => c.id === id) || null,
     querySelector: () => null,
-    querySelectorAll: sel => sel === 'button, a' || sel === 'button' ? [stageBtn] : [],
+    querySelectorAll: sel => sel === 'button, a' || sel === 'button' ? [stageBtn, advBtn] : [],
     addEventListener() {{}}
   }};
   const sandbox = {{
@@ -240,6 +245,11 @@ async function runCase(gates, fetchOk) {{
   const prereq = sandbox.evaluateStage03Mode2Prerequisites(sandbox.loadState());
   stageBtn.click();
   await new Promise(r => setTimeout(r, 350));
+  const advDisabledAfterStage = advBtn.disabled;
+  if (!advBtn.disabled) {{
+    advBtn.click();
+    await new Promise(r => setTimeout(r, 250));
+  }}
   const toast = doc.getElementById('flightdeck-toast');
   return {{
     prereqAllPassed: prereq.allPassed,
@@ -247,6 +257,7 @@ async function runCase(gates, fetchOk) {{
     nextIncomplete: prereq.nextIncomplete ? prereq.nextIncomplete.key : null,
     disabledBeforeClick,
     disabledAfterClick: stageBtn.disabled,
+    advDisabledAfterStage,
     fetchCalls,
     finalHref: win.location.href,
     finalStage: sandbox.loadState().selectedStage,
@@ -282,16 +293,18 @@ async function runCase(gates, fetchOk) {{
     assert out["missing02c"]["disabledBeforeClick"] is True
     assert out["missing02c"]["fetchCalls"] == 0
 
-    # All approved + API ok: enabled, calls API, advances to Stage 04
+    # All approved + API ok: enabled, calls API, enables Advance to Stage 04, and advances
     assert out["allApprovedSuccess"]["prereqAllPassed"] is True
     assert out["allApprovedSuccess"]["mode2TabLocked"] is False
     assert out["allApprovedSuccess"]["disabledBeforeClick"] is False
+    assert out["allApprovedSuccess"]["advDisabledAfterStage"] is False
     assert out["allApprovedSuccess"]["fetchCalls"] == 1
     assert out["allApprovedSuccess"]["finalStage"] == "04"
     assert "/stage_04_drive_catalog_architect/code.html" in out["allApprovedSuccess"]["finalHref"]
 
-    # All approved + API 500: stays on 03-m2, shows error toast
+    # All approved + API 500: stays on 03-m2, keeps Advance disabled, shows error toast
     assert out["allApprovedFail"]["prereqAllPassed"] is True
+    assert out["allApprovedFail"]["advDisabledAfterStage"] is True
     assert out["allApprovedFail"]["fetchCalls"] == 1
     assert out["allApprovedFail"]["finalStage"] == "03-m2"
     assert "stage_04_" not in out["allApprovedFail"]["finalHref"]

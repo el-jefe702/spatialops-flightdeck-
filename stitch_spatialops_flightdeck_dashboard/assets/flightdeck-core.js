@@ -283,15 +283,23 @@ function refreshStage03Mode2GateUI(state) {
     }
   }
 
-  const stageBtn = document.getElementById('stage03-m2-stage-btn') || Array.from(document.querySelectorAll('button')).find(function (b) {
-    return (b.textContent || '').includes('Stage Draft & Advance to 04');
-  });
+  const stageBtn = document.getElementById('fd-s03m2-preview-stage-btn')
+    || document.getElementById('stage03-m2-stage-btn')
+    || Array.from(document.querySelectorAll('button')).find(function (b) {
+      const txt = b.textContent || '';
+      return txt.includes('Preview & Stage Invoice') || txt.includes('Stage Draft & Advance to 04');
+    });
   if (stageBtn) {
     stageBtn.disabled = !prereq.allPassed;
     stageBtn.setAttribute('aria-disabled', String(!prereq.allPassed));
     stageBtn.title = prereq.allPassed
       ? 'Compile Typst invoice PDF and stage PLAIN_TEXT Gmail draft (manual send only)'
       : 'Complete 03-M1, Stage 02, and Stage 02c QA before staging invoice';
+  }
+  const advanceBtn = document.getElementById('fd-s03m2-advance-btn');
+  if (advanceBtn && !prereq.allPassed) {
+    advanceBtn.disabled = true;
+    advanceBtn.setAttribute('aria-disabled', 'true');
   }
 }
 
@@ -646,6 +654,9 @@ function hydrateDynamicMatterDOM(state) {
   renderStage00Payloads(state);
   refreshStepperVisuals(state);
   refreshRailGateBadges(state);
+  if (typeof window.__fdSyncBrandSelectors === 'function') {
+    window.__fdSyncBrandSelectors(state);
+  }
 }
 
 function resolveMatterPricing(state) {
@@ -793,7 +804,7 @@ function refreshStage03PricingUI(state) {
   }
 
   const draftEl = document.getElementById('gmail-draft-preview');
-  if (draftEl) {
+  if (draftEl && draftEl.dataset.fdStagedDraft !== 'true') {
     const proj = nick ? (nick + ' (' + mid + ')') : mid;
     const creditLine = credit > 0
       ? ('Courtesy / Tier Credit (' + p.tierLabel + '): -' + fmtUsd(credit, 2) + '\n')
