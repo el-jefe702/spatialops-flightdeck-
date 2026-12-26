@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import csv
 import json
-import re
 import shutil
 import subprocess
 import sys
@@ -383,7 +382,7 @@ const afterRefresh = {{
 }};
 console.log(JSON.stringify({{ afterRefresh }}));
 """
-    res = subprocess.run([node_bin, "-"], input=script, capture_output=True, text=True, check=False)
+    res = subprocess.run([node_bin], input=script, capture_output=True, text=True, check=False)
     assert res.returncode == 0, f"Node test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
     out: Dict[str, Any] = json.loads(res.stdout.strip())
 

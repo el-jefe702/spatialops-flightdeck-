@@ -28,7 +28,6 @@ if str(REPO_ROOT) not in sys.path:
 if str(REPO_ROOT / "backend") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "backend"))
 
-import auth  # noqa: E402
 import app as flightdeck_app  # noqa: E402
 import db  # noqa: E402
 import integrations  # noqa: E402

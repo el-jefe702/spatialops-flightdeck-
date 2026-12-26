@@ -1553,7 +1553,6 @@ def _read_state(
         "cad_archetype": m["cad_archetype"] or "",
         "revision": m["revision"],
         "entity": m["entity"],
-        "tenant_id": m["tenant_id"] if "tenant_id" in m.keys() and m["tenant_id"] else "",
         "isolated": bool(m["isolated"]),
         "selectedStage": m["selected_stage"],
         "frozenRelease": bool(m["frozen_release"]),
@@ -1604,7 +1603,7 @@ def get_matter(matter_id: Optional[str]) -> Optional[Dict[str, Any]]:
         has_tenant = "tenant_id" in cols
         tenant_col = ", tenant_id" if has_tenant else ""
         row = conn.execute(
-            "SELECT matter_id, nickname, intake_summary, cad_archetype, revision, entity, tenant_id, isolated, "
+            "SELECT matter_id, nickname, intake_summary, cad_archetype, revision, entity, isolated, "
             "selected_stage, frozen_release, archived, pricing_tier, full_value_usd, "
             f"overhead_floor_usd, quote_usd, created_at, updated_at{tenant_col} "
             "FROM matters WHERE matter_id = ?",
@@ -1619,7 +1618,6 @@ def get_matter(matter_id: Optional[str]) -> Optional[Dict[str, Any]]:
             "cad_archetype": row["cad_archetype"] or "",
             "revision": row["revision"],
             "entity": row["entity"],
-            "tenant_id": row["tenant_id"] or "",
             "isolated": bool(row["isolated"]),
             "selectedStage": row["selected_stage"],
             "frozenRelease": bool(row["frozen_release"]),
