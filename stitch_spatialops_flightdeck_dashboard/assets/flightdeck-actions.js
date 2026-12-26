@@ -1,41 +1,277 @@
 /* Auto-split from flightdeck-nav.js — SpatialOps, LLC Flightdeck */
 'use strict';
 
+let __fdPdfPreviewSeq = 0;
+
+function normalizeBrandOption(entity) {
+  const raw = String(entity || 'SpatialOps').trim().toLowerCase();
+  if (raw === 'slcreations' || raw === 'slcreations, llc') return 'SLCreations';
+  if (raw === 'defiant fungi' || raw === 'defiant_fungi' || raw === 'defiant-fungi' || raw === 'defiant fungi (dba)') return 'Defiant Fungi';
+  if (
+    raw === 'fieldit' ||
+    raw === 'fieldit-whitelabel' ||
+    raw === 'fieldit_whitelabel' ||
+    raw === 'fieldit (white-label)' ||
+    raw === 'it_whitelabel' ||
+    raw === 'whitelabel' ||
+    raw === 'white_label'
+  ) {
+    return 'FieldIT-WhiteLabel';
+  }
+  return 'SpatialOps';
+}
+
+function formatBrandBadge(brandOrEntity, whiteLabel) {
+  if (whiteLabel) {
+    return { label: 'IT Field Services (White-Label)', isWhiteLabel: true };
+  }
+  const opt = normalizeBrandOption(brandOrEntity);
+  if (opt === 'FieldIT-WhiteLabel') {
+    return { label: 'IT Field Services (White-Label)', isWhiteLabel: true };
+  }
+  if (opt === 'SLCreations') {
+    return { label: 'SLCreations, LLC', isWhiteLabel: false };
+  }
+  if (opt === 'Defiant Fungi') {
+    return { label: 'Defiant Fungi (DBA)', isWhiteLabel: false };
+  }
+  return { label: 'SpatialOps, LLC', isWhiteLabel: false };
+}
+
+function buildPdfCacheBustedUrl(pdfUrl) {
+  const base = String(pdfUrl || '');
+  if (!base) return '';
+  __fdPdfPreviewSeq += 1;
+  const sep = base.indexOf('?') === -1 ? '?' : '&';
+  return base + sep + '_t=' + Date.now() + '_' + __fdPdfPreviewSeq;
+}
+
+function buildPdfDownloadUrl(pdfUrl) {
+  const base = String(pdfUrl || '');
+  if (!base) return '#';
+  const sep = base.indexOf('?') === -1 ? '?' : '&';
+  return base + sep + 'download=1';
+}
+
+function applyBrandBadgeEl(badgeEl, brandOrEntity, whiteLabel) {
+  if (!badgeEl) return;
+  const info = formatBrandBadge(brandOrEntity, whiteLabel);
+  badgeEl.textContent = info.label;
+  if (badgeEl.classList) {
+    if (info.isWhiteLabel) badgeEl.classList.add('is-whitelabel');
+    else badgeEl.classList.remove('is-whitelabel');
+  }
+}
+
+function wireBrandSelectorPair(selectId, toggleId, badgeId) {
+  const selectEl = document.getElementById(selectId);
+  const toggleEl = document.getElementById(toggleId);
+  const badgeEl = document.getElementById(badgeId);
+
+  function syncFromState(state, force) {
+    const s = state || loadState();
+    const opt = normalizeBrandOption(s.entity || 'SpatialOps');
+    const isWl = opt === 'FieldIT-WhiteLabel';
+    if (selectEl && (force || selectEl.dataset.userEdited !== 'true')) {
+      selectEl.value = opt;
+    }
+    if (toggleEl && (force || toggleEl.dataset.userEdited !== 'true')) {
+      toggleEl.checked = isWl;
+    }
+    const sel = getSelection();
+    applyBrandBadgeEl(badgeEl, sel.brand_override, sel.white_label);
+  }
+
+  function getSelection() {
+    const brandVal = selectEl ? (selectEl.value || 'SpatialOps') : normalizeBrandOption(loadState().entity);
+    const wlChecked = Boolean(toggleEl && toggleEl.checked);
+    const whiteLabel = wlChecked || brandVal === 'FieldIT-WhiteLabel';
+    return {
+      brand_override: brandVal,
+      white_label: whiteLabel
+    };
+  }
+
+  if (selectEl && selectEl.dataset.fdWired !== 'true') {
+    selectEl.dataset.fdWired = 'true';
+    selectEl.addEventListener('change', function () {
+      selectEl.dataset.userEdited = 'true';
+      if (toggleEl) {
+        toggleEl.checked = selectEl.value === 'FieldIT-WhiteLabel';
+        toggleEl.dataset.userEdited = 'true';
+      }
+      const sel = getSelection();
+      applyBrandBadgeEl(badgeEl, sel.brand_override, sel.white_label);
+    });
+  }
+
+  if (toggleEl && toggleEl.dataset.fdWired !== 'true') {
+    toggleEl.dataset.fdWired = 'true';
+    toggleEl.addEventListener('change', function () {
+      toggleEl.dataset.userEdited = 'true';
+      const sel = getSelection();
+      applyBrandBadgeEl(badgeEl, sel.brand_override, sel.white_label);
+    });
+  }
+
+  syncFromState(loadState(), true);
+  return { getSelection: getSelection, syncFromState: syncFromState };
+}
+
+function renderInlinePdfPreview(ids, opts) {
+  const o = opts || {};
+  const pdfUrl = String(o.pdfUrl || '');
+  const pdfName = String(o.pdfFile || '');
+  const badgeEl = ids.badgeId ? document.getElementById(ids.badgeId) : null;
+  const filenameEl = ids.filenameId ? document.getElementById(ids.filenameId) : null;
+  const openLink = ids.openId ? document.getElementById(ids.openId) : null;
+  const downloadLink = ids.downloadId ? document.getElementById(ids.downloadId) : null;
+  const emptyEl = ids.emptyId ? document.getElementById(ids.emptyId) : null;
+  const iframeEl = ids.iframeId ? document.getElementById(ids.iframeId) : null;
+
+  applyBrandBadgeEl(badgeEl, o.brand || loadState().entity, Boolean(o.whiteLabel));
+  if (filenameEl && pdfName) {
+    filenameEl.textContent = pdfName;
+  }
+  if (openLink && pdfUrl) {
+    openLink.href = pdfUrl;
+    openLink.hidden = false;
+  }
+  if (downloadLink && pdfUrl) {
+    downloadLink.href = buildPdfDownloadUrl(pdfUrl);
+    if (pdfName) downloadLink.setAttribute('download', pdfName);
+    downloadLink.hidden = false;
+  }
+  if (emptyEl && pdfUrl) {
+    emptyEl.hidden = true;
+  }
+  if (iframeEl && pdfUrl) {
+    iframeEl.src = buildPdfCacheBustedUrl(pdfUrl);
+    iframeEl.hidden = false;
+  }
+}
+
+function formatStagedGmailDraft(draft, fallbackPdf) {
+  const d = draft || {};
+  const lines = [];
+  if (d.subject) lines.push('Subject: ' + d.subject);
+  lines.push('Format: ' + (d.mode || 'PLAIN_TEXT') + ' | Auto-Send: ' + (d.auto_send ? 'ENABLED' : 'DISABLED'));
+  if (d.attachment || fallbackPdf) {
+    lines.push('Attached: ' + (d.attachment || fallbackPdf) + (d.attachment_bytes ? (' (' + d.attachment_bytes + ' bytes)') : ''));
+  }
+  if (d.body) {
+    lines.push('');
+    lines.push(String(d.body));
+  }
+  return lines.join('\n');
+}
+
+function hydrateExistingPdfPreview(kind, ids, onFound) {
+  const mid = activeMatterId();
+  if (!mid || typeof fetch !== 'function') return;
+  fetch('/api/stage02/files?matter_id=' + encodeURIComponent(mid))
+    .then(function (r) { return r && r.ok ? r.json() : null; })
+    .then(function (data) {
+      if (!data || !Array.isArray(data.files) || (data.matter_id && data.matter_id !== activeMatterId())) return;
+      const rev = String(loadState().revision || 'v1.1');
+      const exactName = kind === 'invoice'
+        ? ('INV-' + mid + '_' + rev + '.pdf')
+        : (mid + '_Deliverable_' + rev + '.pdf');
+      let match = data.files.find(function (f) { return f && f.name === exactName; });
+      if (!match) {
+        const prefix = kind === 'invoice' ? ('INV-' + mid + '_') : (mid + '_Deliverable_');
+        match = data.files.find(function (f) {
+          return f && typeof f.name === 'string' && f.name.startsWith(prefix) && f.name.toLowerCase().endsWith('.pdf');
+        });
+      }
+      if (!match || !match.name) return;
+      const pdfUrl = '/api/stage02/file?matter_id=' + encodeURIComponent(mid) + '&name=' + encodeURIComponent(match.name);
+      const curState = loadState();
+      const opt = normalizeBrandOption(curState.entity);
+      renderInlinePdfPreview(ids, {
+        pdfUrl: pdfUrl,
+        pdfFile: match.name,
+        brand: opt,
+        whiteLabel: opt === 'FieldIT-WhiteLabel'
+      });
+      if (typeof onFound === 'function') onFound(match.name, pdfUrl);
+    })
+    .catch(function (err) { console.warn('[flightdeck]', err); });
+}
+
 function wireStage02cCompiler() {
   if (!window.location.pathname.includes('stage_02c_pre_compile_qa_colab_status')) return;
   const outSec = document.querySelector('section[aria-label="Colab Compiler Output"]');
   const hdr = outSec ? outSec.querySelector('header') : null;
   if (!hdr || document.getElementById('fd-s02c-compile-btn')) return;
 
-  const actions = document.createElement('div');
-  actions.className = 'flex flex-wrap items-center gap-xs';
-  actions.innerHTML =
-    '<button type="button" id="fd-s02c-compile-btn" class="inline-flex items-center gap-1 px-md py-xs rounded bg-primary text-on-primary border border-primary font-mono text-mono-sm font-semibold hover:bg-on-primary-container cursor-pointer transition-colors">' +
-      '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">play_arrow</span>' +
-      '<span>Compile Deliverable PDF Now (Typst 0.15.1)</span>' +
-    '</button>' +
-    '<a id="fd-s02c-open-pdf" href="#" target="_blank" rel="noopener" hidden class="inline-flex items-center gap-1 px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary font-mono text-mono-sm hover:bg-primary hover:text-on-primary">' +
-      '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">picture_as_pdf</span>' +
-      '<span>Open Compiled PDF</span>' +
-    '</a>';
-  hdr.insertAdjacentElement('afterend', actions);
+  const actionsContainer = document.getElementById('fd-s02c-compile-actions');
+  const compileBtn = document.createElement('button');
+  compileBtn.type = 'button';
+  compileBtn.id = 'fd-s02c-compile-btn';
+  compileBtn.className = 'inline-flex items-center gap-1 px-md py-xs rounded bg-primary text-on-primary border border-primary font-mono text-mono-sm font-semibold hover:bg-on-primary-container cursor-pointer transition-colors';
+  compileBtn.innerHTML =
+    '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">play_arrow</span>' +
+    '<span>Compile Deliverable PDF Now (Typst 0.15.1)</span>';
 
-  const compileBtn = document.getElementById('fd-s02c-compile-btn');
-  const openPdfLink = document.getElementById('fd-s02c-open-pdf');
+  if (actionsContainer) {
+    actionsContainer.appendChild(compileBtn);
+  } else {
+    const actions = document.createElement('div');
+    actions.className = 'flex flex-wrap items-center gap-xs';
+    actions.appendChild(compileBtn);
+    if (!document.getElementById('fd-s02c-open-pdf')) {
+      const fallbackLink = document.createElement('a');
+      fallbackLink.id = 'fd-s02c-open-pdf';
+      fallbackLink.href = '#';
+      fallbackLink.target = '_blank';
+      fallbackLink.rel = 'noopener';
+      fallbackLink.hidden = true;
+      fallbackLink.className = 'inline-flex items-center gap-1 px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary font-mono text-mono-sm hover:bg-primary hover:text-on-primary';
+      fallbackLink.innerHTML =
+        '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">picture_as_pdf</span>' +
+        '<span>Open PDF in New Tab</span>';
+      actions.appendChild(fallbackLink);
+    }
+    hdr.insertAdjacentElement('afterend', actions);
+  }
+
+  const brandCtrl = wireBrandSelectorPair(
+    'fd-s02c-brand-select',
+    'fd-s02c-whitelabel-toggle',
+    'fd-s02c-pdf-brand-badge'
+  );
+  window.__fdSyncBrandSelectors = function (state) {
+    brandCtrl.syncFromState(state, false);
+  };
+
+  const previewIds = {
+    badgeId: 'fd-s02c-pdf-brand-badge',
+    filenameId: 'fd-s02c-pdf-filename',
+    openId: 'fd-s02c-open-pdf',
+    downloadId: 'fd-s02c-download-pdf',
+    emptyId: 'fd-s02c-pdf-empty',
+    iframeId: 'fd-s02c-pdf-iframe'
+  };
+
   const stdoutLog = document.getElementById('qa-stdout-log');
   const exitBadge = document.getElementById('qa-exit-code-badge');
 
   window.__fdCompile02c = function (onDone) {
+    const brandSel = brandCtrl.getSelection();
     compileBtn.disabled = true;
-    showToast('Compiling multi-section Deliverable PDF with Typst…', 'ok');
-    fetch('/api/stage02c/compile', {
+    showToast('Compiling multi-section Deliverable PDF with Typst…', 'ok', { persist: true });
+    return fetch('/api/stage02c/compile', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ matter_id: activeMatterId() })
+      body: JSON.stringify({
+        matter_id: activeMatterId(),
+        brand_override: brandSel.brand_override,
+        white_label: brandSel.white_label
+      })
     })
       .then(function (r) { return r.json().then(function (j) { return { ok: r.ok, data: j }; }); })
       .then(function (res) {
-        compileBtn.disabled = false;
         if (!res.ok || res.data.status !== 'PASS') {
           if (exitBadge) {
             exitBadge.textContent = 'EXIT CODE: 1 (HOLD)';
@@ -43,27 +279,39 @@ function wireStage02cCompiler() {
           }
           if (stdoutLog) stdoutLog.textContent = JSON.stringify(res.data, null, 2);
           showToast('Typst compile returned HOLD/ERROR', 'hold');
-          return;
+          return res;
         }
         if (stdoutLog) stdoutLog.textContent = res.data.stdout || 'Compiled successfully.';
         if (exitBadge) {
           exitBadge.textContent = 'EXIT CODE: 0 (PASS)';
           exitBadge.className = 'font-mono text-mono-sm px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary';
         }
-        if (openPdfLink && res.data.pdf_url) {
-          openPdfLink.href = res.data.pdf_url;
-          openPdfLink.hidden = false;
+        if (res.data.pdf_url) {
+          renderInlinePdfPreview(previewIds, {
+            pdfUrl: res.data.pdf_url,
+            pdfFile: res.data.pdf_file || '',
+            brand: res.data.brand || brandSel.brand_override,
+            whiteLabel: brandSel.white_label || res.data.brand === 'it_whitelabel'
+          });
         }
         showToast('Compiled ' + res.data.pdf_file + ' (' + res.data.pdf_bytes + ' bytes)', 'ok');
         if (typeof onDone === 'function') onDone(res.data);
+        return res;
       })
       .catch(function () {
-        compileBtn.disabled = false;
         showToast('Compile endpoint unreachable', 'hold');
+      })
+      .finally(function () {
+        compileBtn.disabled = false;
       });
   };
 
-  compileBtn.addEventListener('click', function () { window.__fdCompile02c(); });
+  compileBtn.addEventListener('click', function () {
+    withPendingButton(compileBtn, { pendingLabel: 'Compiling PDF…' }, function () {
+      return window.__fdCompile02c();
+    });
+  });
+  hydrateExistingPdfPreview('deliverable', previewIds);
 }
 
 function wireStageFooters() {
@@ -223,7 +471,8 @@ function wireStageFooters() {
       saveState({ selectedStage: '02' }, 'Stage 02c returned build to Stage 02');
       navigateTo(STAGE_ROUTES['02'], 'Returning to Stage 02 Build & Doc Executor');
     });
-    bindButtonByText('Approve 02c QA & Release to 03-M2', function () {
+    bindButtonByText('Approve 02c QA & Release to 03-M2', function (e) {
+      const triggerBtn = e && e.currentTarget ? e.currentTarget : null;
       const verdictBtn = document.getElementById('qa-verdict-toggle');
       if (verdictBtn && verdictBtn.dataset.status === 'HOLD') {
         showToast('Cannot release while COLAB QA is on HOLD', 'hold');
@@ -233,16 +482,60 @@ function wireStageFooters() {
         saveState({ selectedStage: '03-m2', gates: { '02c': 'APPROVED' } }, 'Stage 02c QA approved');
         navigateTo(STAGE_ROUTES['03-m2'], '02c Deliverable PDF compiled & QA approved · releasing to 03-M2');
       };
-      if (typeof window.__fdCompile02c === 'function') {
-        window.__fdCompile02c(proceed);
-      } else {
+      withPendingButton(triggerBtn, { pendingLabel: 'Compiling & Releasing…' }, function () {
+        if (typeof window.__fdCompile02c === 'function') {
+          return window.__fdCompile02c(proceed);
+        }
         proceed();
-      }
+      });
     });
   }
 
   if (path.includes('stage_03_rev_invoicer_mode_1_mode_2')) {
     mountStage03QuoteCalculator();
+
+    const s03BrandCtrl = wireBrandSelectorPair(
+      'fd-s03m2-brand-select',
+      'fd-s03m2-whitelabel-toggle',
+      'fd-s03m2-pdf-brand-badge'
+    );
+    const s03PreviewIds = {
+      badgeId: 'fd-s03m2-pdf-brand-badge',
+      filenameId: 'fd-s03m2-pdf-filename',
+      openId: 'fd-s03m2-open-pdf',
+      downloadId: 'fd-s03m2-download-pdf',
+      emptyId: 'fd-s03m2-pdf-empty',
+      iframeId: 'fd-s03m2-pdf-iframe'
+    };
+    const advanceBtn = document.getElementById('fd-s03m2-advance-btn');
+    const draftStatusEl = document.getElementById('fd-s03m2-draft-status');
+    const invoiceArtifactEl = document.getElementById('fd-s03m2-invoice-artifact-name');
+
+    function enableStage04Advance(label) {
+      if (advanceBtn) {
+        advanceBtn.disabled = false;
+      }
+      if (draftStatusEl && label) {
+        draftStatusEl.textContent = label;
+      }
+    }
+
+    const initialS03 = loadState();
+    if (initialS03.gates && initialS03.gates['03-m2'] === 'DRAFT_STAGED') {
+      enableStage04Advance('DRAFT STAGED · READY FOR STAGE 04');
+    }
+
+    window.__fdSyncBrandSelectors = function (state) {
+      s03BrandCtrl.syncFromState(state, false);
+      if (state && state.gates && state.gates['03-m2'] === 'DRAFT_STAGED') {
+        enableStage04Advance('DRAFT STAGED · READY FOR STAGE 04');
+      }
+    };
+
+    hydrateExistingPdfPreview('invoice', s03PreviewIds, function (pdfName) {
+      if (invoiceArtifactEl && pdfName) invoiceArtifactEl.textContent = pdfName;
+      enableStage04Advance('STAGED INVOICE FOUND · ' + pdfName);
+    });
 
     bindButtonByText('Hold / Flag Risk', function () {
       saveState({ gates: { '03-m1': 'HELD' } }, '03-M1 Commercial Gate held');
@@ -260,34 +553,75 @@ function wireStageFooters() {
       }, '03-M1 Quote approved at ' + fmtUsd(p.due, 2));
       navigateTo(STAGE_ROUTES['02'], '03-M1 Quote approved (' + fmtUsd(p.due, 2) + ') · unlocking Stage 02');
     });
-    bindButtonByText('Stage Draft & Advance to 04', function (e) {
+    bindButtonByText('Preview & Stage Invoice', function (e) {
       const triggerBtn = e && e.currentTarget ? e.currentTarget : null;
-      if (triggerBtn) triggerBtn.disabled = true;
       const p = resolveMatterPricing(loadState());
-      apiFetch('/api/stage03m2/invoice', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          matter_id: activeMatterId(),
-          pricing_tier: p.tier,
-          full_value_usd: p.full,
-          quote_usd: p.due
-        })
-      }).then(function (res) {
-        if (triggerBtn) triggerBtn.disabled = false;
-        if (!res.ok) {
-          showToast(res.errorMessage || 'Failed to stage invoice draft', 'error');
-          return;
-        }
-        const data = res.data;
-        if (data && data.invoice_pdf) {
-          saveState({ selectedStage: '04', gates: { '03-m2': 'DRAFT_STAGED' } }, '03-M2 compiled ' + data.invoice_pdf + ' & staged PLAIN_TEXT draft');
-          navigateTo(STAGE_ROUTES['04'], data.invoice_pdf + ' (' + fmtUsd(p.due, 2) + ') compiled & draft staged');
-        } else {
-          saveState({ selectedStage: '04', gates: { '03-m2': 'DRAFT_STAGED' } }, '03-M2 Gmail PLAIN_TEXT draft staged');
-          navigateTo(STAGE_ROUTES['04'], 'PLAIN_TEXT Gmail draft staged (no auto-send) · advancing to Stage 04');
-        }
+      const brandSel = s03BrandCtrl.getSelection();
+      withPendingButton(triggerBtn, {
+        pendingLabel: 'Staging Invoice…',
+        toastMessage: 'Compiling invoice PDF & staging PLAIN_TEXT Gmail draft…'
+      }, function () {
+        return apiFetch('/api/stage03m2/invoice', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            matter_id: activeMatterId(),
+            pricing_tier: p.tier,
+            full_value_usd: p.full,
+            quote_usd: p.due,
+            brand_override: brandSel.brand_override,
+            white_label: brandSel.white_label
+          })
+        }).then(function (res) {
+          if (!res.ok) {
+            showToast(res.errorMessage || 'Failed to stage invoice draft', 'error');
+            return;
+          }
+          const data = res.data || {};
+          const nextLocal = saveLocalOnly({
+            pricing_tier: p.tier,
+            full_value_usd: p.full,
+            quote_usd: p.due,
+            gates: { '03-m2': 'DRAFT_STAGED' }
+          });
+          if (typeof refreshStepperVisuals === 'function') {
+            refreshStepperVisuals(nextLocal);
+          }
+          const draftEl = document.getElementById('gmail-draft-preview');
+          if (draftEl && data.draft) {
+            draftEl.textContent = formatStagedGmailDraft(data.draft, data.invoice_pdf);
+            draftEl.dataset.fdStagedDraft = 'true';
+          }
+          if (invoiceArtifactEl && data.invoice_pdf) {
+            invoiceArtifactEl.textContent = data.invoice_pdf;
+          }
+          if (data.pdf_url) {
+            renderInlinePdfPreview(s03PreviewIds, {
+              pdfUrl: data.pdf_url,
+              pdfFile: data.invoice_pdf || '',
+              brand: data.brand || brandSel.brand_override,
+              whiteLabel: brandSel.white_label || data.brand === 'it_whitelabel'
+            });
+          }
+          enableStage04Advance(
+            data.invoice_pdf
+              ? ('DRAFT STAGED · ' + data.invoice_pdf)
+              : 'DRAFT STAGED · READY FOR STAGE 04'
+          );
+          showToast(
+            data.invoice_pdf
+              ? (data.invoice_pdf + ' (' + fmtUsd(p.due, 2) + ') compiled & draft staged · verify preview before advancing')
+              : 'PLAIN_TEXT Gmail draft staged (no auto-send) · verify preview before advancing',
+            'ok'
+          );
+        });
       });
+    });
+    bindButtonByText('Advance to Stage 04', function (e) {
+      const triggerBtn = e && e.currentTarget ? e.currentTarget : null;
+      if (triggerBtn && triggerBtn.disabled) return;
+      saveState({ selectedStage: '04', gates: { '03-m2': 'DRAFT_STAGED' } }, '03-M2 invoice verified · advancing to Stage 04');
+      navigateTo(STAGE_ROUTES['04'], 'Invoice verified & draft staged · advancing to Stage 04');
     });
   }
 
@@ -297,25 +631,28 @@ function wireStageFooters() {
     });
     bindButtonByText('Commit Catalog & Advance to 05', function (e) {
       const triggerBtn = e && e.currentTarget ? e.currentTarget : null;
-      if (triggerBtn) triggerBtn.disabled = true;
-      apiFetch('/api/stage04/commit', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ matter_id: activeMatterId() })
-      }).then(function (res) {
-        if (triggerBtn) triggerBtn.disabled = false;
-        if (!res.ok) {
-          showToast(res.errorMessage || 'Failed to commit catalog', 'error');
-          return;
-        }
-        const toggle = document.getElementById('catalog-version-toggle');
-        if (toggle && toggle.dataset.mode === 'DRAFT') {
-          toggle.click();
-        }
-        const data = res.data;
-        const fw = data && data.manifest ? data.manifest.qdrant_firewall : 'BLOCKED';
-        saveState({ selectedStage: '05', gates: { '04': 'COMMITTED_V1_1' } }, 'Stage 04 Catalog v1.1 committed · Qdrant ' + fw);
-        navigateTo(STAGE_ROUTES['05'], 'Catalog v1.1 committed (Qdrant 768-D: ' + fw + ') · advancing to Stage 05');
+      withPendingButton(triggerBtn, {
+        pendingLabel: 'Committing Catalog…',
+        toastMessage: 'Committing Catalog v1.1 & indexing Drive tree…'
+      }, function () {
+        return apiFetch('/api/stage04/commit', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ matter_id: activeMatterId() })
+        }).then(function (res) {
+          if (!res.ok) {
+            showToast(res.errorMessage || 'Failed to commit catalog', 'error');
+            return;
+          }
+          const toggle = document.getElementById('catalog-version-toggle');
+          if (toggle && toggle.dataset.mode === 'DRAFT') {
+            toggle.click();
+          }
+          const data = res.data;
+          const fw = data && data.manifest ? data.manifest.qdrant_firewall : 'BLOCKED';
+          saveState({ selectedStage: '05', gates: { '04': 'COMMITTED_V1_1' } }, 'Stage 04 Catalog v1.1 committed · Qdrant ' + fw);
+          navigateTo(STAGE_ROUTES['05'], 'Catalog v1.1 committed (Qdrant 768-D: ' + fw + ') · advancing to Stage 05');
+        });
       });
     });
   }
@@ -352,10 +689,7 @@ function wireStageFooters() {
         freezeSwitch.click();
       }
       saveState({ frozenRelease: true, selectedStage: '05', gates: { '05': 'SHIPPED_V1_1' } }, 'Release v1.1 frozen & shipped');
-      showToast('Release v1.1 FROZEN & SHIPPED · returning to Pipeline Rail', 'ok');
-      setTimeout(function () {
-        window.location.href = STAGE_ROUTES.rail;
-      }, 900);
+      navigateTo(STAGE_ROUTES.rail, 'Release v1.1 FROZEN & SHIPPED · returning to Pipeline Rail');
     });
 
     const shipFooter = document.querySelector('section[aria-label="Freeze and Ship Gate"] footer');
@@ -403,36 +737,166 @@ function wireMatterSwitcher() {
   nickBtn.textContent = saved.nickname ? ('“' + saved.nickname + '”') : '+ Nickname';
   nickBtn.addEventListener('click', function () {
     const current = loadState();
-    const input = window.prompt(
-      'Enter a custom callsign — OR paste a matter description (>3 words) to auto-nickname via local Ollama:',
-      current.nickname || current.intake_summary || ''
-    );
-    if (input == null) return;
-    const trimmed = input.trim();
-    if (!trimmed) return;
-    const wordCount = trimmed.split(/\s+/).length;
-    if (wordCount <= 3) {
-      const next = saveState({ nickname: trimmed }, 'Callsign set to ' + trimmed);
-      hydrateDynamicMatterDOM(next);
-      showToast('Callsign updated: “' + trimmed + '”', 'ok');
-    } else {
-      showToast('Generating callsign via local Ollama…', 'ok');
-      fetch('/api/matter/nickname', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ matter_id: activeMatterId(), content: trimmed })
-      })
-        .then(function (r) { return r.ok ? r.json() : null; })
-        .then(function (res) {
-          if (!res || !res.nickname) return;
-          const next = saveLocalOnly({ nickname: res.nickname, intake_summary: trimmed });
-          hydrateDynamicMatterDOM(next);
-          showToast('Ollama callsign: “' + res.nickname + '” (' + res.source + ')', 'ok');
-        })
-        .catch(function () {
-          showToast('Ollama nickname endpoint unreachable', 'hold');
-        });
+    let activeMode = 'manual';
+
+    const bodyWrap = document.createElement('div');
+    bodyWrap.className = 'flex flex-col gap-md';
+
+    const modeGroup = document.createElement('div');
+    modeGroup.className = 'grid grid-cols-2 gap-xs';
+    modeGroup.setAttribute('role', 'tablist');
+    modeGroup.setAttribute('aria-label', 'Callsign mode');
+
+    const manualTab = document.createElement('button');
+    manualTab.type = 'button';
+    manualTab.id = 'fd-callsign-mode-manual';
+    manualTab.dataset.callsignMode = 'manual';
+    manualTab.setAttribute('role', 'tab');
+    manualTab.textContent = 'Manual Callsign';
+
+    const ollamaTab = document.createElement('button');
+    ollamaTab.type = 'button';
+    ollamaTab.id = 'fd-callsign-mode-ollama';
+    ollamaTab.dataset.callsignMode = 'ollama';
+    ollamaTab.setAttribute('role', 'tab');
+    ollamaTab.textContent = 'Generate via Ollama';
+
+    modeGroup.appendChild(manualTab);
+    modeGroup.appendChild(ollamaTab);
+    bodyWrap.appendChild(modeGroup);
+
+    const manualWrap = document.createElement('div');
+    manualWrap.id = 'fd-callsign-manual-panel';
+    manualWrap.className = 'flex flex-col gap-xs';
+    const manualLabel = document.createElement('label');
+    manualLabel.className = 'font-label text-label-sm text-on-surface-variant';
+    manualLabel.textContent = 'CUSTOM CALLSIGN';
+    const manualInput = document.createElement('input');
+    manualInput.type = 'text';
+    manualInput.id = 'fd-callsign-manual-input';
+    manualInput.className = 'w-full px-md py-sm rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface focus:border-primary focus:outline-none';
+    manualInput.placeholder = 'e.g. Walnut Tree Stand';
+    manualInput.value = current.nickname || '';
+    manualWrap.appendChild(manualLabel);
+    manualWrap.appendChild(manualInput);
+    bodyWrap.appendChild(manualWrap);
+
+    const ollamaWrap = document.createElement('div');
+    ollamaWrap.id = 'fd-callsign-ollama-panel';
+    ollamaWrap.className = 'flex flex-col gap-xs';
+    ollamaWrap.hidden = true;
+    const ollamaLabel = document.createElement('label');
+    ollamaLabel.className = 'font-label text-label-sm text-on-surface-variant';
+    ollamaLabel.textContent = 'MATTER BRIEF FOR LOCAL OLLAMA';
+    const ollamaInput = document.createElement('textarea');
+    ollamaInput.id = 'fd-callsign-ollama-input';
+    ollamaInput.rows = 3;
+    ollamaInput.className = 'w-full px-md py-sm rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface focus:border-primary focus:outline-none';
+    ollamaInput.placeholder = 'Paste a project brief or scope summary to auto-generate a short callsign…';
+    ollamaInput.value = current.intake_summary || current.nickname || '';
+    ollamaWrap.appendChild(ollamaLabel);
+    ollamaWrap.appendChild(ollamaInput);
+    bodyWrap.appendChild(ollamaWrap);
+
+    const errEl = document.createElement('span');
+    errEl.className = 'font-mono text-mono-sm text-error';
+    errEl.hidden = true;
+    bodyWrap.appendChild(errEl);
+
+    let modalCtx = null;
+    function setMode(mode) {
+      activeMode = mode === 'ollama' ? 'ollama' : 'manual';
+      const isOllama = activeMode === 'ollama';
+      manualWrap.hidden = isOllama;
+      ollamaWrap.hidden = !isOllama;
+      errEl.hidden = true;
+
+      manualTab.setAttribute('aria-selected', String(!isOllama));
+      ollamaTab.setAttribute('aria-selected', String(isOllama));
+      manualTab.className = !isOllama
+        ? 'px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary font-mono text-mono-sm font-semibold cursor-pointer'
+        : 'px-sm py-xs rounded bg-surface text-on-surface-variant border border-outline-variant font-mono text-mono-sm hover:border-primary cursor-pointer';
+      ollamaTab.className = isOllama
+        ? 'px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary font-mono text-mono-sm font-semibold cursor-pointer'
+        : 'px-sm py-xs rounded bg-surface text-on-surface-variant border border-outline-variant font-mono text-mono-sm hover:border-primary cursor-pointer';
+
+      if (modalCtx && modalCtx.confirmBtn) {
+        modalCtx.confirmBtn.textContent = isOllama ? 'Generate Callsign' : 'Save Callsign';
+      }
+      const focusTarget = isOllama ? ollamaInput : manualInput;
+      if (typeof focusTarget.focus === 'function') focusTarget.focus();
     }
+
+    manualTab.addEventListener('click', function () { setMode('manual'); });
+    ollamaTab.addEventListener('click', function () { setMode('ollama'); });
+
+    openFlightdeckModal({
+      id: 'fd-callsign-modal',
+      title: 'Matter Callsign',
+      bodyNode: bodyWrap,
+      confirmLabel: 'Save Callsign',
+      cancelLabel: 'Cancel',
+      triggerEl: nickBtn,
+      initialFocus: manualInput,
+      onOpen: function (ctx) {
+        modalCtx = ctx;
+        setMode('manual');
+        manualInput.addEventListener('keydown', function (e) {
+          if (e.key === 'Enter' && ctx.confirmBtn) {
+            e.preventDefault();
+            ctx.confirmBtn.click();
+          }
+        });
+      },
+      onConfirm: function (ctx) {
+        errEl.hidden = true;
+        if (activeMode === 'manual') {
+          const trimmed = String(manualInput.value || '').trim();
+          if (!trimmed) {
+            errEl.textContent = 'Enter a callsign before saving.';
+            errEl.hidden = false;
+            manualInput.focus();
+            return false;
+          }
+          const next = saveState({ nickname: trimmed }, 'Callsign set to ' + trimmed);
+          hydrateDynamicMatterDOM(next);
+          showToast('Callsign updated: “' + trimmed + '”', 'ok');
+          return trimmed;
+        }
+        const brief = String(ollamaInput.value || '').trim();
+        if (!brief) {
+          errEl.textContent = 'Enter a matter brief for Ollama to generate a callsign.';
+          errEl.hidden = false;
+          ollamaInput.focus();
+          return false;
+        }
+        return withPendingButton(ctx.confirmBtn, {
+          pendingLabel: 'Generating…',
+          toastMessage: 'Generating callsign via local Ollama…'
+        }, function () {
+          return fetch('/api/matter/nickname', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ matter_id: activeMatterId(), content: brief })
+          })
+            .then(function (r) { return r.ok ? r.json() : null; })
+            .then(function (res) {
+              if (!res || !res.nickname) {
+                showToast('Ollama callsign generation failed', 'hold');
+                return false;
+              }
+              const next = saveLocalOnly({ nickname: res.nickname, intake_summary: brief });
+              hydrateDynamicMatterDOM(next);
+              showToast('Ollama callsign: “' + res.nickname + '” (' + res.source + ')', 'ok');
+              return res.nickname;
+            })
+            .catch(function () {
+              showToast('Ollama nickname endpoint unreachable', 'hold');
+              return false;
+            });
+        });
+      }
+    });
   });
   pillBox.insertAdjacentElement('afterend', nickBtn);
 
@@ -829,37 +1293,50 @@ function wireMatterSwitcher() {
   removeBtn.addEventListener('click', function () {
     const currentId = activeMatterId();
     const currentName = (loadState().nickname || currentId);
-    if (!window.confirm('Remove matter "' + currentName + '" (' + currentId + ')? Its database record and linked records will be deleted; generated files will remain.')) return;
-    removeBtn.disabled = true;
-    fetch('/api/matter/remove', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ matter_id: currentId })
-    })
-      .then(function (r) { return r.json().then(function (data) { return { ok: r.ok, data: data }; }); })
-      .then(function (res) {
-        removeBtn.disabled = false;
-        if (!res.ok) {
-          showToast(res.data.error === 'cannot_delete_last_matter' ? 'Cannot remove the last remaining matter' : (res.data.error || 'Failed to remove matter'), 'hold');
-          return;
-        }
-        resetMatterState({
-          matter_id: res.data.active_matter.matter_id,
-          nickname: res.data.active_matter.nickname || '',
-          intake_summary: res.data.active_matter.intake_summary || '',
-          entity: res.data.active_matter.entity || 'SpatialOps',
-          isolated: Boolean(res.data.active_matter.isolated),
-          selectedStage: res.data.active_matter.selectedStage || '00',
-          frozenRelease: Boolean(res.data.active_matter.frozenRelease),
-          gates: res.data.active_matter.gates || {},
-          lastRoute: STAGE_ROUTES.landing
-        });
-        navigateTo(STAGE_ROUTES.landing, 'Removed ' + currentId + ' · opened ' + res.data.active_matter.matter_id);
-      })
-      .catch(function () {
-        removeBtn.disabled = false;
-        showToast('Failed to remove matter · API unreachable', 'hold');
+    openConfirmModal({
+      id: 'fd-remove-matter-modal',
+      title: 'Remove Matter',
+      message: 'Remove matter "' + currentName + '" (' + currentId + ')? Its database record and linked records will be deleted; generated files will remain.',
+      confirmLabel: 'Remove Matter',
+      cancelLabel: 'Cancel',
+      tone: 'error',
+      triggerEl: removeBtn
+    }).then(function (confirmed) {
+      if (!confirmed) return;
+      withPendingButton(removeBtn, {
+        pendingLabel: 'Removing…',
+        toastMessage: 'Removing matter ' + currentId + '…',
+        toastTone: 'hold'
+      }, function () {
+        return fetch('/api/matter/remove', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ matter_id: currentId })
+        })
+          .then(function (r) { return r.json().then(function (data) { return { ok: r.ok, data: data }; }); })
+          .then(function (res) {
+            if (!res.ok) {
+              showToast(res.data.error === 'cannot_delete_last_matter' ? 'Cannot remove the last remaining matter' : (res.data.error || 'Failed to remove matter'), 'hold');
+              return;
+            }
+            resetMatterState({
+              matter_id: res.data.active_matter.matter_id,
+              nickname: res.data.active_matter.nickname || '',
+              intake_summary: res.data.active_matter.intake_summary || '',
+              entity: res.data.active_matter.entity || 'SpatialOps',
+              isolated: Boolean(res.data.active_matter.isolated),
+              selectedStage: res.data.active_matter.selectedStage || '00',
+              frozenRelease: Boolean(res.data.active_matter.frozenRelease),
+              gates: res.data.active_matter.gates || {},
+              lastRoute: STAGE_ROUTES.landing
+            });
+            navigateTo(STAGE_ROUTES.landing, 'Removed ' + currentId + ' · opened ' + res.data.active_matter.matter_id);
+          })
+          .catch(function () {
+            showToast('Failed to remove matter · API unreachable', 'hold');
+          });
       });
+    });
   });
 
   listBtn.addEventListener('click', function (e) {
@@ -963,9 +1440,33 @@ function wireMatterSwitcher() {
     }
   });
 
-  // + New Matter Modal (with Ollama Auto-Nickname & Stage 00 routing)
+  // + New Matter Modal (with Ollama Auto-Nickname, Starter Templates & Stage 00 routing)
   newBtn.addEventListener('click', function () {
     let modal = document.getElementById('fd-new-matter-modal');
+    function syncModalTemplates() {
+      const entitySel = document.getElementById('fd-new-matter-entity');
+      const chipsWrap = document.getElementById('fd-modal-template-chips');
+      const entityLbl = document.getElementById('fd-modal-template-entity');
+      const briefTa = document.getElementById('fd-new-matter-brief');
+      const isoCheck = document.getElementById('fd-new-matter-isolated');
+      if (!entitySel || !chipsWrap) return;
+      const entityVal = entitySel.value || 'SpatialOps';
+      if (entityLbl) entityLbl.textContent = entityVal;
+      if (typeof window.renderStarterTemplateChips === 'function') {
+        window.renderStarterTemplateChips(chipsWrap, entityVal, {
+          onSelect: function (tpl) {
+            if (briefTa) {
+              briefTa.value = tpl.brief;
+              briefTa.focus();
+            }
+            if (isoCheck) {
+              isoCheck.checked = Boolean(tpl.isolated);
+            }
+          }
+        });
+      }
+    }
+
     if (!modal) {
       modal = document.createElement('div');
       modal.id = 'fd-new-matter-modal';
@@ -977,6 +1478,13 @@ function wireMatterSwitcher() {
             '<button type="button" id="fd-modal-close" class="text-on-surface-variant hover:text-primary cursor-pointer"><span class="material-symbols-outlined">close</span></button>' +
           '</div>' +
           '<div class="flex flex-col gap-md">' +
+            '<div class="flex flex-col gap-xs">' +
+              '<div class="flex items-center justify-between gap-xs">' +
+                '<span class="font-label text-label-sm text-on-surface-variant">STARTER TEMPLATES</span>' +
+                '<span id="fd-modal-template-entity" class="font-mono text-mono-sm text-primary">SpatialOps</span>' +
+              '</div>' +
+              '<div id="fd-modal-template-chips" class="fd-template-chips" role="group" aria-label="Starter brief templates"></div>' +
+            '</div>' +
             '<label class="flex flex-col gap-xs">' +
               '<span class="font-label text-label-sm text-on-surface-variant">SCOPE BRIEF (LOCAL OLLAMA AUTO-NICKNAMES)</span>' +
               '<textarea id="fd-new-matter-brief" rows="2" placeholder="e.g., ESP32-P4 PoE enclosure + LVGL telemetry dashboard" class="px-md py-sm rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface focus:border-primary focus:outline-none"></textarea>' +
@@ -987,7 +1495,7 @@ function wireMatterSwitcher() {
                 '<option value="SpatialOps">SpatialOps, LLC</option>' +
                 '<option value="SLCreations">SLCreations</option>' +
                 '<option value="Defiant Fungi">Defiant Fungi (DBA)</option>' +
-                '<option value="FieldIT">FieldIT (SpatialOps, LLC)</option>' +
+                '<option value="FieldIT">FieldIT</option>' +
                 '<option value="FieldIT-WhiteLabel">FieldIT (White-Label · No Marks)</option>' +
               '</select>' +
             '</label>' +
@@ -1005,6 +1513,7 @@ function wireMatterSwitcher() {
 
       document.getElementById('fd-modal-close').addEventListener('click', function () { modal.hidden = true; });
       document.getElementById('fd-modal-cancel').addEventListener('click', function () { modal.hidden = true; });
+      document.getElementById('fd-new-matter-entity').addEventListener('change', syncModalTemplates);
       document.getElementById('fd-modal-create').addEventListener('click', function () {
         const createBtn = document.getElementById('fd-modal-create');
         const brief = (document.getElementById('fd-new-matter-brief').value || '').trim();
@@ -1022,7 +1531,16 @@ function wireMatterSwitcher() {
             createBtn.disabled = false;
             createBtn.textContent = 'Create & Enter Stage 00';
             modal.hidden = true;
-            if (created) switchMatter(created, true);
+            if (created) {
+              try {
+                const obKey = 'spatialops_flightdeck_onboarding_v1';
+                const obRaw = window.localStorage.getItem(obKey);
+                const ob = obRaw ? JSON.parse(obRaw) : {};
+                ob.firstRealMatterCreated = true;
+                window.localStorage.setItem(obKey, JSON.stringify(ob));
+              } catch (_) {}
+              switchMatter(created, true);
+            }
           })
           .catch(function () {
             createBtn.disabled = false;
@@ -1032,6 +1550,7 @@ function wireMatterSwitcher() {
       });
     }
     modal.hidden = false;
+    syncModalTemplates();
     const briefEl = document.getElementById('fd-new-matter-brief');
     if (briefEl) {
       briefEl.value = '';
@@ -1062,6 +1581,9 @@ function init() {
   wireMainFlightDeck();
   wireStageFooters();
   wireKeyboardShortcuts();
+  if (typeof replayPendingToast === 'function') {
+    replayPendingToast();
+  }
 }
 
 if (document.readyState === 'loading') {
