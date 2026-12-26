@@ -42,6 +42,7 @@ import shutil
 import sqlite3
 import sys
 import tempfile
+import threading
 import time
 import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
@@ -58,6 +59,44 @@ _DEFAULT_DATA_DIR = DATA_DIR
 DB_PATH = os.environ.get("FLIGHTDECK_DB_PATH", os.path.join(DATA_DIR, "flightdeck.db"))
 LEDGER_PATH = os.path.join(DATA_DIR, "rsi_ledger.json")
 STATE_PATH = os.path.join(DATA_DIR, "pipeline_state.json")
+
+_SUMMARY_CACHE_LOCK = threading.Lock()
+_SUMMARY_CACHE: Dict[str, Any] = {
+    "ledger_path": "",
+    "mtime_ns": None,
+    "generation": 0,
+    "current_score": None,
+}
+
+
+def reset_rsi_summary_cache() -> None:
+    """Clear the in-memory RSI summary cache (used by tests)."""
+    with _SUMMARY_CACHE_LOCK:
+        _SUMMARY_CACHE["ledger_path"] = ""
+        _SUMMARY_CACHE["mtime_ns"] = None
+        _SUMMARY_CACHE["generation"] = 0
+        _SUMMARY_CACHE["current_score"] = None
+
+
+def _update_rsi_summary_cache(
+    generation: int,
+    current_score: float,
+    ledger_path: Optional[str] = None,
+    mtime_ns: Optional[int] = None,
+) -> None:
+    path = ledger_path if ledger_path is not None else LEDGER_PATH
+    with _SUMMARY_CACHE_LOCK:
+        _SUMMARY_CACHE["ledger_path"] = path
+        _SUMMARY_CACHE["mtime_ns"] = mtime_ns
+        _SUMMARY_CACHE["generation"] = int(generation)
+        _SUMMARY_CACHE["current_score"] = float(current_score)
+
+
+def _ledger_mtime_ns(path: str) -> Optional[int]:
+    try:
+        return os.stat(path).st_mtime_ns
+    except OSError:
+        return None
 
 _GIT_BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]*$")
 
@@ -266,12 +305,18 @@ def evaluate_fitness() -> Dict[str, Any]:
         else:
             findings.append({"id": "FONTS_CSS_INCOMPLETE", "msg": "fonts.css missing required families or polluted"})
     if len(woff2s) >= 8:
-        valid_magic = all(open(w, "rb").read(4) == b"wOF2" for w in woff2s)
+        valid_magic = True
+        for w in woff2s:
+            with open(w, "rb") as wf:
+                if wf.read(4) != b"wOF2":
+                    valid_magic = False
+                    break
         if valid_magic:
             off_pts += 6.0
     if os.path.exists(tw_js) and os.path.getsize(tw_js) > 100_000:
         off_pts += 4.0
 
+    manifest_hash = hashlib.sha256()
     ext_leaks = 0
     preload_count = 0
     meta_theme_count = 0
@@ -281,8 +326,10 @@ def evaluate_fitness() -> Dict[str, Any]:
     broken_rel_links = 0
 
     for p in pages:
-        with open(p, "r", encoding="utf-8") as f:
-            html = f.read()
+        with open(p, "rb") as f:
+            raw_html = f.read()
+        manifest_hash.update(raw_html)
+        html = raw_html.decode("utf-8")
         if re.search(r"https?://(?:cdn\.tailwindcss\.com|fonts\.googleapis\.com|fonts\.gstatic\.com)", html):
             ext_leaks += 1
         if 'rel="preload"' in html and 'as="font"' in html:
@@ -315,9 +362,11 @@ def evaluate_fitness() -> Dict[str, Any]:
         route_pts += 5.0
     else:
         findings.append({"id": "MISSING_FAVICON_LINK", "msg": "Some pages lack /favicon.svg link"})
+    raw_ng: Optional[bytes] = None
     if os.path.exists(NGINX_CONF):
-        with open(NGINX_CONF, "r", encoding="utf-8") as f:
-            ng = f.read()
+        with open(NGINX_CONF, "rb") as f:
+            raw_ng = f.read()
+        ng = raw_ng.decode("utf-8")
         if "absolute_redirect off;" in ng and "/healthz" in ng:
             route_pts += 5.0
     else:
@@ -361,8 +410,12 @@ def evaluate_fitness() -> Dict[str, Any]:
     for fname in ("flightdeck-nav.js", "flightdeck-core.js", "flightdeck-shell.js", "flightdeck-stages.js", "flightdeck-stage02.js", "flightdeck-actions.js"):
         p_js = os.path.join(DASHBOARD_DIR, "assets", fname)
         if os.path.exists(p_js):
-            with open(p_js, "r", encoding="utf-8") as f:
-                combined_nav_js += f.read() + "\n"
+            with open(p_js, "rb") as f:
+                raw_js = f.read()
+            manifest_hash.update(raw_js)
+            combined_nav_js += raw_js.decode("utf-8") + "\n"
+    if raw_ng is not None:
+        manifest_hash.update(raw_ng)
     if combined_nav_js:
         if "/api/state" in combined_nav_js and "/api/rsi" in combined_nav_js:
             cont_pts += 7.0
@@ -393,7 +446,7 @@ def evaluate_fitness() -> Dict[str, Any]:
         "breakdown": breakdown,
         "findings": findings,
         "inner_quality": audit_inner_quality(),
-        "manifest_digest": compute_manifest_digest(),
+        "manifest_digest": manifest_hash.hexdigest()[:16],
         "evaluated_at": utc_now(),
     }
 
@@ -818,7 +871,37 @@ def run_single_generation(
     # Keep last 50 generations in ledger
     ledger["history"] = ledger["history"][-50:]
     save_json_atomic(LEDGER_PATH, ledger)
+    _update_rsi_summary_cache(gen_num, after["score"], LEDGER_PATH, _ledger_mtime_ns(LEDGER_PATH))
     return entry
+
+
+def get_rsi_summary() -> Dict[str, Any]:
+    """Return lightweight RSI generation and current_score from an mtime-backed in-memory cache."""
+    path = LEDGER_PATH
+    mtime_ns = _ledger_mtime_ns(path)
+    with _SUMMARY_CACHE_LOCK:
+        if (
+            _SUMMARY_CACHE["ledger_path"] == path
+            and _SUMMARY_CACHE["mtime_ns"] == mtime_ns
+            and _SUMMARY_CACHE["current_score"] is not None
+        ):
+            return {
+                "generation": _SUMMARY_CACHE["generation"],
+                "current_score": _SUMMARY_CACHE["current_score"],
+            }
+
+    ledger_data = load_json(path, None) if mtime_ns is not None else None
+    if isinstance(ledger_data, dict) and ledger_data.get("current_score") is not None:
+        gen = int(ledger_data.get("generation", 0))
+        score = float(ledger_data["current_score"])
+        _update_rsi_summary_cache(gen, score, path, mtime_ns)
+        return {"generation": gen, "current_score": score}
+
+    live_eval = evaluate_fitness()
+    gen = int((ledger_data or {}).get("generation", 0)) if isinstance(ledger_data, dict) else 0
+    score = float(live_eval["score"])
+    _update_rsi_summary_cache(gen, score, path, _ledger_mtime_ns(path))
+    return {"generation": gen, "current_score": score}
 
 
 def get_rsi_status() -> Dict[str, Any]:
@@ -828,6 +911,12 @@ def get_rsi_status() -> Dict[str, Any]:
     if ledger["baseline_score"] is None:
         ledger["baseline_score"] = live_eval["score"]
     ledger["last_evaluation"] = live_eval
+    _update_rsi_summary_cache(
+        int(ledger.get("generation", 0)),
+        float(live_eval["score"]),
+        LEDGER_PATH,
+        _ledger_mtime_ns(LEDGER_PATH),
+    )
     return ledger
 
 
