@@ -1094,7 +1094,7 @@
           <span>Launchpad Deck</span>
         </a>
         <span aria-hidden="true" class="text-[#334155]">·</span>
-        <a href="#pipeline-rail" class="text-[#7DD3FC] hover:text-[#00F2FF] hover:underline underline-offset-4 inline-flex items-center gap-1.5">
+        <a id="launchpad-rail-link" href="#pipeline-rail" class="text-[#7DD3FC] hover:text-[#00F2FF] hover:underline underline-offset-4 inline-flex items-center gap-1.5">
           <span>6-Stage Pipeline Rail</span>
           <span class="material-symbols-outlined text-sm fd-arrow-icon" aria-hidden="true">arrow_forward</span>
         </a>
@@ -1210,58 +1210,6 @@
         });
       });
 
-      const classToggleBtn = document.getElementById('classification-toggle');
-      if (classToggleBtn) {
-        classToggleBtn.addEventListener('click', function () {
-          const isIsolated = this.dataset.isolated === 'true';
-          const next = !isIsolated;
-          this.dataset.isolated = String(next);
-          const label = document.getElementById('classification-label');
-          const icon = document.getElementById('classification-icon');
-          const badge02b = document.getElementById('badge-02b');
-          const driveRoute = document.getElementById('drive-route-preview');
-          const qdrant04 = document.getElementById('qdrant-status-04');
-          const banner = document.getElementById('drawer-warning-banner');
-          const mid = (document.getElementById('active-matter-id') && document.getElementById('active-matter-id').textContent.trim()) || 'MAT-20261216-001';
-
-          if (next) {
-            this.className = 'inline-flex items-center gap-xs px-md py-xs rounded bg-secondary-container text-on-secondary-container border-2 border-secondary font-mono text-mono-sm transition-colors duration-state-change ease-state-change cursor-pointer';
-            if (icon) {
-              icon.textContent = 'shield_lock';
-              icon.className = 'material-symbols-outlined text-body-md text-secondary';
-            }
-            if (label) label.textContent = '[CLIENT-ISOLATED] · RAG BLOCKED';
-            if (badge02b) badge02b.hidden = false;
-            if (driveRoute) {
-              driveRoute.textContent = '/[CLIENT-ISOLATED]/' + mid + '/';
-              driveRoute.className = 'font-mono text-mono-sm px-xs py-0.5 rounded bg-secondary-container text-on-secondary-container border border-secondary text-balance';
-            }
-            if (qdrant04) {
-              qdrant04.textContent = 'BLOCKED';
-              qdrant04.className = 'px-xs py-0.5 rounded bg-secondary-container text-on-secondary-container border border-secondary';
-            }
-            if (banner) banner.hidden = false;
-          } else {
-            this.className = 'inline-flex items-center gap-xs px-md py-xs rounded bg-primary-container text-on-primary-container border border-primary font-mono text-mono-sm transition-colors duration-state-change ease-state-change cursor-pointer';
-            if (icon) {
-              icon.textContent = 'hub';
-              icon.className = 'material-symbols-outlined text-body-md text-primary';
-            }
-            if (label) label.textContent = 'INTERNAL · 768-D RAG';
-            if (badge02b) badge02b.hidden = true;
-            if (driveRoute) {
-              driveRoute.textContent = '/INTERNAL/' + mid + '/';
-              driveRoute.className = 'font-mono text-mono-sm text-tertiary';
-            }
-            if (qdrant04) {
-              qdrant04.textContent = 'INDEXED · 768-D';
-              qdrant04.className = 'text-success';
-            }
-            if (banner) banner.hidden = true;
-          }
-        });
-      }
-
       // --- LAUNCHPAD COMMAND DECK STATE & PORTFOLIO ---
       const STORAGE_KEY_PREFIX = 'flightdeck_state_v2:';
       const BILLING_PANEL_HIDDEN_KEY = 'spatialops_flightdeck_billing_panel_hidden_v1';
@@ -1338,12 +1286,44 @@
         return next;
       }
 
-      function routeForMatter(m, local) {
-        if (local && local.matter_id === m.matter_id && local.lastRoute && local.lastRoute !== '/' && local.lastRoute !== '/index.html') {
-          return local.lastRoute;
+      function getUrlMatterId() {
+        try {
+          const search = (window.location && window.location.search) || '';
+          if (!search) return '';
+          const val = new URLSearchParams(search).get('matter_id');
+          return val ? String(val).trim() : '';
+        } catch (err) {
+          console.warn('[flightdeck] getUrlMatterId failed:', err);
+          return '';
         }
-        const stg = (m && m.selectedStage) || '00';
-        return LP_STAGE_ROUTES[stg] || LP_STAGE_ROUTES.rail;
+      }
+
+      function buildMatterUrl(route, matterId) {
+        if (!route) return '';
+        const raw = String(route);
+        const hashIdx = raw.indexOf('#');
+        const beforeHash = hashIdx >= 0 ? raw.slice(0, hashIdx) : raw;
+        const hashPart = hashIdx >= 0 ? raw.slice(hashIdx) : '';
+        if (!beforeHash) return raw;
+        const mid = (matterId != null && String(matterId).trim()) ? String(matterId).trim() : '';
+        if (!mid) return raw;
+        const qIdx = beforeHash.indexOf('?');
+        const pathPart = qIdx >= 0 ? beforeHash.slice(0, qIdx) : beforeHash;
+        const queryPart = qIdx >= 0 ? beforeHash.slice(qIdx + 1) : '';
+        const params = new URLSearchParams(queryPart);
+        params.set('matter_id', mid);
+        return pathPart + '?' + params.toString() + hashPart;
+      }
+
+      function routeForMatter(m, local) {
+        let baseRoute = '';
+        if (local && local.matter_id === m.matter_id && local.lastRoute && local.lastRoute !== '/' && local.lastRoute !== '/index.html') {
+          baseRoute = local.lastRoute;
+        } else {
+          const stg = (m && m.selectedStage) || '00';
+          baseRoute = LP_STAGE_ROUTES[stg] || LP_STAGE_ROUTES.rail;
+        }
+        return buildMatterUrl(baseRoute, m && m.matter_id);
       }
 
       // Live FieldIT Plan Selection & Billing Status backed by GET /api/billing/status
@@ -1772,6 +1752,10 @@
         midEl.textContent = m.matter_id;
         descEl.textContent = m.entity + ' · ' + (STAGE_NAMES[stg] || ('Stage ' + stg)) + (m.isolated ? ' · [CLIENT-ISOLATED]' : ' · INTERNAL');
         openBtnLabel.textContent = 'Resume "' + displayNick + '" → Stage ' + stg.toUpperCase();
+        const railLink = document.getElementById('launchpad-rail-link');
+        if (railLink && m && m.matter_id) {
+          railLink.href = buildMatterUrl(LP_STAGE_ROUTES.rail, m.matter_id);
+        }
         if (resumeSampleBadge) resumeSampleBadge.hidden = !isSample;
         if (resumeSampleActions) resumeSampleActions.hidden = !isSample;
         syncRemoveSampleControls();
@@ -1819,7 +1803,9 @@
               return;
             }
 
+            const urlMid = getUrlMatterId();
             const active = (selectedMatter && matters.find(function (m) { return m.matter_id === selectedMatter.matter_id; }))
+              || (urlMid && matters.find(function (m) { return m.matter_id === urlMid; }))
               || matters.find(function (m) { return m.matter_id === local.matter_id; })
               || matters[0];
 
@@ -2028,7 +2014,8 @@
           });
           window.location.href = target;
         } else {
-          window.location.href = (local && local.lastRoute) || LP_STAGE_ROUTES.rail;
+          const fallbackMid = getUrlMatterId() || (local && local.matter_id) || '';
+          window.location.href = buildMatterUrl((local && local.lastRoute) || LP_STAGE_ROUTES.rail, fallbackMid);
         }
       });
 
@@ -2071,6 +2058,7 @@
             }
             const created = res.ok ? res.data : null;
             if (created && created.matter_id) {
+              const stage00Url = buildMatterUrl(LP_STAGE_ROUTES['00'], created.matter_id);
               saveLocal({
                 matter_id: created.matter_id,
                 nickname: created.nickname || '',
@@ -2080,14 +2068,18 @@
                 selectedStage: '00',
                 frozenRelease: false,
                 gates: created.gates || {},
-                lastRoute: LP_STAGE_ROUTES['00']
+                lastRoute: stage00Url
               });
+              window.location.href = stage00Url;
+              return;
             }
-            window.location.href = LP_STAGE_ROUTES['00'];
+            const fallbackUrl = buildMatterUrl(LP_STAGE_ROUTES['00'], getUrlMatterId() || loadLocal().matter_id);
+            window.location.href = fallbackUrl;
           })
           .catch(function () {
-            saveLocal({ selectedStage: '00', lastRoute: LP_STAGE_ROUTES['00'] });
-            window.location.href = LP_STAGE_ROUTES['00'];
+            const fallbackUrl = buildMatterUrl(LP_STAGE_ROUTES['00'], getUrlMatterId() || loadLocal().matter_id);
+            saveLocal({ selectedStage: '00', lastRoute: fallbackUrl });
+            window.location.href = fallbackUrl;
           });
       }
 
@@ -2202,14 +2194,6 @@
           applyDefaultLaunchpadIdentity();
         });
 
-      // Register root-scoped Service Worker for offline app-shell precaching
-      if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator && typeof navigator.serviceWorker.register === 'function') {
-        window.addEventListener('load', function () {
-          navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(function (err) {
-            console.warn('[flightdeck] SW registration failed:', err);
-          });
-        });
-      }
       // Live Health Probe
       fetch('/api/health')
         .then(function (r) { return r.json(); })
@@ -2221,6 +2205,20 @@
           }
         })
         .catch(function () {});
+
+      // Register root-scoped App-Shell Service Worker for offline reloads and stage navigation
+      if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator && typeof navigator.serviceWorker.register === 'function') {
+        const registerFlightDeckSW = function () {
+          navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(function (err) {
+            console.warn('[flightdeck] Service Worker registration failed:', err);
+          });
+        };
+        if (document.readyState === 'complete') {
+          registerFlightDeckSW();
+        } else {
+          window.addEventListener('load', registerFlightDeckSW);
+        }
+      }
     })();
   </script>
   <script src="/assets/flightdeck-shell.js?v=2"></script>
