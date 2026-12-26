@@ -125,7 +125,10 @@ MIME_MAP = {
 
 def _svg_brand_palette(entity: str) -> Dict[str, str]:
     """Return SVG colors and display label driven by backend/branding.py per avenue."""
-    brand = branding.load_brand(entity)
+    try:
+        brand = branding.load_brand(entity)
+    except ValueError:
+        brand = branding.load_brand("it_whitelabel", white_label=True)
     return {
         "label": brand["display_name"].upper(),
         "bg": brand["background"],
@@ -385,11 +388,15 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 self._send_json(400, {"error": "invalid_path"})
                 return True
             brief_l = f"{brief} {nick}".lower()
-            pal = _svg_brand_palette(entity)
+            try:
+                entity_key = branding.resolve_entity_key(entity)
+            except ValueError as exc:
+                self._send_json(422, {"status": "ERROR", "error": "invalid_brand", "detail": str(exc)})
+                return True
+            pal = _svg_brand_palette(entity_key)
             esc_nick = _svg_esc(nick)
             esc_mid = _svg_esc(mid)
             esc_brand = _svg_esc(pal["label"])
-            entity_key = branding.resolve_entity_key(entity)
             explicit_arch = str(body.get("cad_archetype") or disc.get("cad_archetype") or "").strip()
             cad_params = body.get("cad_params") if isinstance(body.get("cad_params"), dict) else {}
 
@@ -571,7 +578,12 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
         rev_params: Dict[str, Any] = {}
         preserved_geometry = False
 
-        pal = _svg_brand_palette(entity)
+        try:
+            entity_key = branding.resolve_entity_key(entity)
+        except ValueError as exc:
+            self._send_json(422, {"status": "ERROR", "error": "invalid_brand", "detail": str(exc)})
+            return True
+        pal = _svg_brand_palette(entity_key)
         esc_nick = _svg_esc(nick)
         esc_mid = _svg_esc(mid)
         esc_brand = _svg_esc(pal["label"])
@@ -766,7 +778,6 @@ translate([180, 0]) trunk_half_2d(true);
                         rev_params[pk] = pv
                 scad_src = rev_header + "\n" + updated_scad
             else:
-                entity_key = branding.resolve_entity_key(entity)
                 archetype_id = str(body.get("cad_archetype") or "").strip() or cad_router.select_template(f"{brief} {nick}")
                 allowed = cad_router.list_archetypes_for_entity(entity_key)
                 if allowed and archetype_id not in allowed:

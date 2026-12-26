@@ -10,11 +10,13 @@ import socket
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 try:
+    from backend import db as flightdeck_db
     from backend import ollama_helpers
 except ImportError:
+    import db as flightdeck_db  # type: ignore[no-redef]
     import ollama_helpers  # type: ignore[no-redef]
 
 CAD_SYSTEM_PROMPT = (
@@ -298,13 +300,67 @@ def _post_json(
         return json.loads(resp.read().decode("utf-8"))
 
 
+def _coerce_caller_isolated(isolated: Any) -> bool:
+    """Interpret caller-supplied isolated flag, failing closed on unrecognized values."""
+    if isolated is None:
+        return False
+    if isinstance(isolated, bool):
+        return isolated
+    if isinstance(isolated, (int, float)):
+        return bool(isolated)
+    if isinstance(isolated, str):
+        cleaned = isolated.strip().lower()
+        if cleaned in ("false", "0", "no", ""):
+            return False
+        return True
+    return True
+
+
+def resolve_cad_isolation(
+    matter_id: Optional[str] = None,
+    isolated: Optional[bool] = None,
+) -> Tuple[bool, str, Optional[str]]:
+    """Resolve effective CAD isolation (fail-closed).
+
+    Returns (effective_isolated, isolation_mode, normalized_matter_id).
+    Cloud routing (Colab/Gemini) is permitted ONLY when matter_id matches an exact
+    existing row in backend/db.py with isolated=False AND caller did not pass isolated=True.
+    """
+    mid = str(matter_id or "").strip() or None
+    caller_isolated = _coerce_caller_isolated(isolated)
+    if caller_isolated or not mid:
+        return True, "CLIENT-ISOLATED", mid
+
+    try:
+        matter = flightdeck_db.get_matter(mid)
+    except Exception as exc:
+        safe_msg = sanitize_error_text(exc)
+        print(f"[FlightDeck-CAD] Matter lookup failed ({safe_msg}); failing closed to CLIENT-ISOLATED.", flush=True)
+        return True, "CLIENT-ISOLATED", mid
+
+    if not isinstance(matter, dict) or matter.get("matter_id") != mid:
+        return True, "CLIENT-ISOLATED", mid
+
+    if bool(matter.get("isolated", True)):
+        return True, "CLIENT-ISOLATED", mid
+
+    return False, "INTERNAL", mid
+
+
 def generate_cad(
     prompt: str,
     model_alias: str = "cad-14b",
     system_prompt: str = CAD_SYSTEM_PROMPT,
     max_tokens: int = 2048,
     temperature: float = 0.25,
-) -> Dict[str, str]:
+    matter_id: Optional[str] = None,
+    isolated: Optional[bool] = None,
+) -> Dict[str, Any]:
+    effective_isolated, isolation_mode, resolved_matter_id = resolve_cad_isolation(
+        matter_id=matter_id,
+        isolated=isolated,
+    )
+
     colab_url = os.getenv("FLIGHTDECK_COLAB_URL", "").strip().rstrip("/")
     colab_key = os.getenv("FLIGHTDECK_COLAB_KEY", "").strip()
     gemini_key = (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip()
@@ -313,68 +369,75 @@ def generate_cad(
     if ollama_base.endswith("/api/generate"):
         ollama_base = ollama_base[: -len("/api/generate")]
     fallback_model = os.getenv("OLLAMA_FALLBACK_MODEL", os.getenv("OLLAMA_MODEL", "qwen2.5:3b-instruct")).strip()
-    ollama_timeout = float(os.getenv("OLLAMA_MAX_TIMEOUT", "8.0"))
+    ollama_timeout = float(os.getenv("OLLAMA_CAD_TIMEOUT", os.getenv("OLLAMA_MAX_TIMEOUT", "8.0")))
 
     messages: List[Dict[str, str]] = [
         {"role": "system", "content": system_prompt},
         {"role": "user", "content": prompt},
     ]
 
-    # 1. Optional Colab Multi-Model GPU Worker (only when explicitly configured & validated)
-    if colab_url:
-        try:
-            validated_colab_url = validate_colab_url(colab_url)
-            headers = {"Authorization": f"Bearer {colab_key}"} if colab_key else {}
-            resp = _post_json(
-                f"{validated_colab_url}/v1/chat/completions",
-                payload={
-                    "model": model_alias,
-                    "messages": messages,
-                    "max_tokens": max_tokens,
-                    "temperature": temperature,
-                    "repeat_penalty": 1.1,
-                    "min_p": 0.05,
-                },
-                headers=headers,
-                timeout=float(os.getenv("COLAB_CAD_TIMEOUT", "180.0")),
-            )
-            return {
-                "backend": "colab",
-                "model": str(resp.get("model") or model_alias),
-                "content": str(resp["choices"][0]["message"]["content"]),
-            }
-        except Exception as exc:
-            safe_msg = sanitize_error_text(exc, secrets=[colab_key])
-            print(f"[FlightDeck-CAD] Colab unreachable ({safe_msg}); trying Gemini/Ollama.", flush=True)
-
-    # 2. Primary cloud path: Gemini API (zero tunnels, zero VRAM limits)
-    if gemini_key:
-        try:
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{gemini_model}:generateContent"
-            resp = _post_json(
-                url,
-                payload={
-                    "systemInstruction": {"parts": [{"text": system_prompt}]},
-                    "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-                    "generationConfig": {
+    if not effective_isolated:
+        # 1. Optional Colab Multi-Model GPU Worker (only when verified INTERNAL & URL validated)
+        if colab_url:
+            try:
+                validated_colab_url = validate_colab_url(colab_url)
+                headers = {"Authorization": f"Bearer {colab_key}"} if colab_key else {}
+                resp = _post_json(
+                    f"{validated_colab_url}/v1/chat/completions",
+                    payload={
+                        "model": model_alias,
+                        "messages": messages,
+                        "max_tokens": max_tokens,
                         "temperature": temperature,
-                        "maxOutputTokens": max_tokens,
+                        "repeat_penalty": 1.1,
+                        "min_p": 0.05,
                     },
-                },
-                headers={"x-goog-api-key": gemini_key},
-                timeout=float(os.getenv("GEMINI_CAD_TIMEOUT", "30.0")),
-            )
-            text = resp["candidates"][0]["content"]["parts"][0]["text"]
-            return {
-                "backend": "gemini",
-                "model": gemini_model,
-                "content": str(text),
-            }
-        except Exception as exc:
-            safe_msg = sanitize_error_text(exc, secrets=[gemini_key])
-            print(f"[FlightDeck-CAD] Gemini unavailable ({safe_msg}); falling back to local Ollama.", flush=True)
+                    headers=headers,
+                    timeout=float(os.getenv("COLAB_CAD_TIMEOUT", "180.0")),
+                )
+                return {
+                    "backend": "colab",
+                    "model": str(resp.get("model") or model_alias),
+                    "content": str(resp["choices"][0]["message"]["content"]),
+                    "isolated": False,
+                    "isolation_mode": isolation_mode,
+                    "matter_id": resolved_matter_id,
+                }
+            except Exception as exc:
+                safe_msg = sanitize_error_text(exc, secrets=[colab_key])
+                print(f"[FlightDeck-CAD] Colab unreachable ({safe_msg}); trying Gemini/Ollama.", flush=True)
 
-    # 3. Fallback: Local Ollama qwen2.5:3b-instruct (strict timeout + shared 15s circuit breaker)
+        # 2. Primary cloud path: Gemini API (only when verified INTERNAL)
+        if gemini_key:
+            try:
+                url = f"https://generativelanguage.googleapis.com/v1beta/models/{gemini_model}:generateContent"
+                resp = _post_json(
+                    url,
+                    payload={
+                        "systemInstruction": {"parts": [{"text": system_prompt}]},
+                        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+                        "generationConfig": {
+                            "temperature": temperature,
+                            "maxOutputTokens": max_tokens,
+                        },
+                    },
+                    headers={"x-goog-api-key": gemini_key},
+                    timeout=float(os.getenv("GEMINI_CAD_TIMEOUT", "30.0")),
+                )
+                text = resp["candidates"][0]["content"]["parts"][0]["text"]
+                return {
+                    "backend": "gemini",
+                    "model": gemini_model,
+                    "content": str(text),
+                    "isolated": False,
+                    "isolation_mode": isolation_mode,
+                    "matter_id": resolved_matter_id,
+                }
+            except Exception as exc:
+                safe_msg = sanitize_error_text(exc, secrets=[gemini_key])
+                print(f"[FlightDeck-CAD] Gemini unavailable ({safe_msg}); falling back to local Ollama.", flush=True)
+
+    # 3. Local Ollama (mandatory for CLIENT-ISOLATED/unknown matters; fallback for INTERNAL)
     if ollama_helpers.is_ollama_circuit_open():
         raise RuntimeError("Ollama circuit breaker open (cooldown active); skipping local fallback request.")
 
@@ -398,6 +461,9 @@ def generate_cad(
         "backend": "ollama-fallback",
         "model": fallback_model,
         "content": str(resp["message"]["content"]),
+        "isolated": effective_isolated,
+        "isolation_mode": isolation_mode,
+        "matter_id": resolved_matter_id,
     }
 
 

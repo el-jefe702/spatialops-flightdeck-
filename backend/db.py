@@ -609,6 +609,46 @@ def quote_brake_error(
     }
 
 
+def get_matter(matter_id: Optional[str]) -> Optional[Dict[str, Any]]:
+    """Look up an exact matter row by matter_id without creating a DB or falling back to another row."""
+    mid = str(matter_id or "").strip()
+    if not mid:
+        return None
+    if not os.path.isfile(DB_PATH):
+        return None
+    conn = sqlite3.connect(DB_PATH, timeout=10.0)
+    try:
+        conn.row_factory = sqlite3.Row
+        row = conn.execute(
+            "SELECT matter_id, nickname, intake_summary, revision, entity, isolated, "
+            "selected_stage, frozen_release, archived, pricing_tier, full_value_usd, "
+            "overhead_floor_usd, quote_usd, created_at, updated_at "
+            "FROM matters WHERE matter_id = ?",
+            (mid,),
+        ).fetchone()
+        if not row:
+            return None
+        return {
+            "matter_id": row["matter_id"],
+            "nickname": row["nickname"] or "",
+            "intake_summary": row["intake_summary"] or "",
+            "revision": row["revision"],
+            "entity": row["entity"],
+            "isolated": bool(row["isolated"]),
+            "selectedStage": row["selected_stage"],
+            "frozenRelease": bool(row["frozen_release"]),
+            "archived": bool(row["archived"]),
+            "pricing_tier": row["pricing_tier"],
+            "full_value_usd": row["full_value_usd"],
+            "overhead_floor_usd": row["overhead_floor_usd"],
+            "quote_usd": row["quote_usd"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+    finally:
+        conn.close()
+
+
 def get_state(matter_id: Optional[str] = None) -> Dict[str, Any]:
     _ensure_initialized()
     with get_conn() as conn:
