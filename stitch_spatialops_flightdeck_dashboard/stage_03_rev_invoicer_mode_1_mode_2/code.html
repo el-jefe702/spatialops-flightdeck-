@@ -27,6 +27,18 @@
     }
     [hidden] { display: none !important; }
   </style>
+  <script>
+    (function () {
+      var h = (window.location.hash || '').toLowerCase();
+      if (h === '#mode-1' || h === '#mode-2') {
+        var mode = h === '#mode-2' ? '2' : '1';
+        var clean = window.location.pathname + '?mode=' + mode;
+        if (window.history && typeof window.history.replaceState === 'function') {
+          window.history.replaceState(null, '', clean);
+        }
+      }
+    })();
+  </script>
 </head>
 <body class="bg-surface text-on-surface font-body antialiased selection:bg-primary selection:text-on-primary">
   <a href="#main-content" class="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[100] focus:px-4 focus:py-2 focus:rounded focus:bg-[#00F2FF] focus:text-[#0B0A10] focus:border-2 focus:border-[#0B0A10] focus:font-mono focus:text-xs focus:font-bold focus:tracking-wide">Skip to main content</a>
@@ -102,17 +114,23 @@
           </div>
         </div>
 
-        <div class="flex items-center gap-md">
-          <span class="font-mono text-mono-sm px-md py-xs rounded bg-secondary-container text-on-secondary-container border border-secondary" data-design-text-token="mono-sm">HARD GATE: 01 → 03-M1 → 02</span>
-          <span class="font-mono text-mono-sm px-md py-xs rounded bg-surface-container border border-outline-variant text-warning" data-design-text-token="mono-sm">NO AUTO-SEND</span>
+        <div id="stage03-mode-switcher" role="tablist" aria-label="Stage 03 Rev-Invoicer Modes" class="fd-s03-tabs">
+          <button id="stage03-tab-m1" type="button" role="tab" aria-selected="true" aria-controls="mode-1" class="fd-s03-tab fd-s03-tab-active">
+            <span>03-M1 Quote Gate</span>
+          </button>
+          <button id="stage03-tab-m2" type="button" role="tab" aria-selected="false" aria-controls="mode-2" tabindex="-1" data-locked="true" title="Locked until Stage 02c QA is APPROVED (click to inspect prerequisites)" class="fd-s03-tab fd-s03-tab-locked">
+            <span id="stage03-tab-m2-lock-icon" class="material-symbols-outlined text-body-sm" aria-hidden="true">lock</span>
+            <span>03-M2 Audit &amp; Invoice</span>
+            <span id="stage03-tab-m2-lock-hint" class="fd-s03-tab-lock-hint">Locked until 02c QA</span>
+          </button>
         </div>
       </div>
 
-      <!-- WORKSPACE: MODE 1 (PRE-WORK QUOTE GATE) & MODE 2 (POST-COMPLETION AUDIT + INLINE PDF PREVIEW) -->
+      <!-- SINGLE-FOCUS WORKSPACE: MODE 1 (PRE-WORK QUOTE GATE) OR MODE 2 (POST-COMPLETION AUDIT + INLINE PDF PREVIEW) -->
       <div class="flex flex-col gap-2xl">
 
         <!-- MODE 1 — PRE-WORK QUOTE GATE -->
-        <section id="mode-1" aria-label="Mode 1 Pre-Work Quote Gate" class="panel-elevation border-2 border-secondary rounded-md p-xl flex flex-col justify-between gap-lg">
+        <section id="mode-1" role="tabpanel" aria-labelledby="stage03-tab-m1" aria-label="Mode 1 Pre-Work Quote Gate" class="panel-elevation fd-s03-focus-wrap fd-s03-quote-panel border-2 border-secondary rounded-md p-xl flex flex-col justify-between gap-lg">
           <div class="flex flex-col gap-md">
             <header class="flex items-center justify-between gap-md pb-md border-b border-outline-variant">
               <div class="flex items-center gap-sm">
@@ -315,15 +333,24 @@
         </section>
 
         <!-- MODE 2 — POST-COMPLETION AUDIT & INVOICE WITH SPLIT-PANE INLINE PDF PREVIEW -->
-        <section id="mode-2" aria-label="Mode 2 Post-Completion Audit and Invoice" class="panel-elevation border border-outline-variant rounded-md p-xl flex flex-col justify-between gap-lg">
+        <section id="mode-2" role="tabpanel" aria-labelledby="stage03-tab-m2" aria-label="Mode 2 Post-Completion Audit and Invoice" hidden class="panel-elevation border-2 border-outline-variant rounded-md p-xl flex flex-col justify-between gap-lg">
           <div class="flex flex-col gap-lg">
             <header class="flex flex-wrap items-center justify-between gap-md pb-md border-b border-outline-variant">
               <div class="flex items-center gap-sm">
                 <span class="font-headline text-headline-md text-tertiary px-sm py-xs rounded bg-tertiary-container border border-tertiary tabular-nums">03 · M2</span>
                 <h2 class="font-headline text-headline-md text-on-surface" data-design-text-token="headline-md">Post-Completion Audit &amp; Invoice</h2>
               </div>
-              <span class="font-mono text-mono-sm px-sm py-xs rounded bg-surface border border-outline-variant text-tertiary">2ND PASS AUDIT · LIVE PREVIEW</span>
+              <span id="stage03-m2-audit-badge" class="font-mono text-mono-sm px-sm py-xs rounded bg-secondary-container text-on-secondary-container border border-secondary">GATE LOCKED</span>
             </header>
+
+            <!-- Live Mode 2 Gate Lock Banner -->
+            <div id="stage03-m2-lock-banner" class="p-md rounded bg-secondary-container/40 border border-secondary flex flex-wrap items-center justify-between gap-md">
+              <div class="flex items-center gap-sm min-w-0">
+                <span class="material-symbols-outlined text-body-md text-on-secondary-container" aria-hidden="true">lock</span>
+                <span id="stage03-m2-lock-msg" class="font-mono text-mono-sm text-on-secondary-container">Invoicing locked until 03-M1, Stage 02, and Stage 02c QA pass. Next incomplete: 03-M1 Pre-Work Quote Gate.</span>
+              </div>
+              <a id="stage03-m2-next-stage-link" href="/stage_03_rev_invoicer_mode_1_mode_2/code.html?mode=1" data-target-stage="03-m1" class="inline-flex items-center gap-xs px-md py-xs rounded bg-primary-container text-on-primary-container border border-primary font-mono text-mono-sm hover:bg-primary hover:text-on-primary transition-colors duration-state-change ease-state-change shrink-0">Go to 03-M1 Quote Gate</a>
+            </div>
 
             <!-- Brand Profile & White-Label Override Controls -->
             <div class="fd-brand-selector-bar" role="group" aria-label="Invoice Brand and White-Label Controls">
@@ -345,14 +372,38 @@
               <span class="font-mono text-mono-sm text-on-surface-variant">Manual send only · auto_send disabled</span>
             </div>
 
-            <!-- Split-Pane: Left Audit Checks + Itemized Summary + Gmail Draft / Right Embedded Invoice PDF Preview -->
+            <!-- Split-Pane: Left Live Prerequisites, Itemized Summary & Plain-Text Gmail Draft / Right Embedded Invoice PDF Preview -->
             <div class="fd-pdf-split">
               <div class="flex flex-col gap-md min-w-0">
-                <!-- 1. Verification Status Rows -->
-                <div class="flex flex-col gap-xs">
+                <!-- 1. Live Prerequisite Gate Checklist, SQLite Sync & Typst Artifact -->
+                <div class="flex flex-col gap-sm">
+                  <span class="font-label text-label-sm text-on-surface-variant">LIVE PREREQUISITE GATES</span>
+                  <div id="stage03-m2-prereq-list" class="flex flex-col gap-xs">
+                    <div id="stage03-prereq-03-m1" data-passed="false" class="p-md rounded bg-surface border border-outline-variant flex items-center justify-between gap-md">
+                      <div class="flex items-center gap-sm">
+                        <span id="stage03-prereq-icon-03-m1" class="fd-s03-prereq-glyph is-pending" aria-hidden="true">•</span>
+                        <span class="font-body text-body-sm text-on-surface">03-M1 Pre-Work Quote Gate</span>
+                      </div>
+                      <span id="stage03-prereq-status-03-m1" class="font-mono text-mono-sm px-xs py-0.5 rounded border bg-surface-container text-warning border-warning/50 shrink-0">PENDING</span>
+                    </div>
+                    <div id="stage03-prereq-02" data-passed="false" class="p-md rounded bg-surface border border-outline-variant flex items-center justify-between gap-md">
+                      <div class="flex items-center gap-sm">
+                        <span id="stage03-prereq-icon-02" class="fd-s03-prereq-glyph is-pending" aria-hidden="true">•</span>
+                        <span class="font-body text-body-sm text-on-surface">Stage 02 Build &amp; Deliverables</span>
+                      </div>
+                      <span id="stage03-prereq-status-02" class="font-mono text-mono-sm px-xs py-0.5 rounded border bg-surface-container text-warning border-warning/50 shrink-0">PENDING</span>
+                    </div>
+                    <div id="stage03-prereq-02c" data-passed="false" class="p-md rounded bg-surface border border-outline-variant flex items-center justify-between gap-md">
+                      <div class="flex items-center gap-sm">
+                        <span id="stage03-prereq-icon-02c" class="fd-s03-prereq-glyph is-pending" aria-hidden="true">•</span>
+                        <span class="font-body text-body-sm text-on-surface">Stage 02c Pre-Compile QA</span>
+                      </div>
+                      <span id="stage03-prereq-status-02c" class="font-mono text-mono-sm px-xs py-0.5 rounded border bg-surface-container text-warning border-warning/50 shrink-0">PENDING</span>
+                    </div>
+                  </div>
                   <div class="px-md py-sm rounded bg-surface border border-outline-variant flex items-center justify-between gap-md">
                     <span id="fd-m2-sync-label" class="font-body text-body-sm text-on-surface">Line Items Synced (0 rows · SQLite)</span>
-                    <span class="font-mono text-mono-sm px-sm py-xs rounded bg-surface-container border border-primary text-primary">VERIFIED</span>
+                    <span class="font-mono text-mono-sm px-xs py-0.5 rounded bg-surface-container border border-outline-variant text-on-surface-variant">SQLITE</span>
                   </div>
                   <div class="px-md py-sm rounded bg-surface border border-outline-variant flex items-center justify-between gap-md">
                     <span class="font-body text-body-sm text-on-surface">Typst 0.15.1 Invoice Artifact</span>
@@ -438,11 +489,11 @@ Tier: Partner (-25%) | Net Total: $3,600.00</pre>
           <footer class="pt-lg border-t border-outline-variant flex flex-wrap items-center justify-between gap-md">
             <span id="fd-s03m2-draft-status" class="font-mono text-mono-sm text-on-surface-variant">AWAITING PREVIEW &amp; STAGE · v1.1</span>
             <div class="flex flex-wrap items-center gap-sm">
-              <button id="fd-s03m2-preview-stage-btn" type="button" data-component-id="button-secondary" data-component-type="button" data-component-variant="secondary" class="fd-btn-disabled-aware inline-flex items-center justify-center gap-sm px-lg py-sm rounded bg-primary-container text-on-primary-container border border-primary font-label text-label-lg hover:bg-primary hover:text-on-primary cursor-pointer transition-colors duration-state-change ease-state-change">
+              <button id="fd-s03m2-preview-stage-btn" type="button" disabled aria-disabled="true" data-component-id="button-secondary" data-component-type="button" data-component-variant="secondary" class="fd-btn-disabled-aware fd-s03-primary-btn inline-flex items-center justify-center gap-sm px-lg py-sm rounded bg-primary-container text-on-primary-container border border-primary font-label text-label-lg hover:bg-primary hover:text-on-primary cursor-pointer transition-colors duration-state-change ease-state-change">
                 <span class="material-symbols-outlined text-body-md" aria-hidden="true">picture_as_pdf</span>
                 <span data-design-text-token="label-lg">Preview &amp; Stage Invoice</span>
               </button>
-              <button id="fd-s03m2-advance-btn" type="button" disabled data-component-id="button-primary" data-component-type="button" data-component-variant="primary" class="fd-btn-disabled-aware inline-flex items-center justify-center gap-sm px-lg py-sm rounded bg-primary text-on-primary border border-primary font-label text-label-lg hover:bg-on-primary-container cursor-pointer transition-colors duration-state-change ease-state-change">
+              <button id="fd-s03m2-advance-btn" type="button" disabled aria-disabled="true" data-component-id="button-primary" data-component-type="button" data-component-variant="primary" class="fd-btn-disabled-aware fd-s03-primary-btn inline-flex items-center justify-center gap-sm px-lg py-sm rounded bg-primary text-on-primary border border-primary font-label text-label-lg hover:bg-on-primary-container cursor-pointer transition-colors duration-state-change ease-state-change">
                 <span data-design-text-token="label-lg">Advance to Stage 04</span>
                 <span class="material-symbols-outlined text-body-md" aria-hidden="true">arrow_forward</span>
               </button>
