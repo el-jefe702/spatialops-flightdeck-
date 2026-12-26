@@ -169,7 +169,7 @@ function formatStagedGmailDraft(draft, fallbackPdf) {
 function hydrateExistingPdfPreview(kind, ids, onFound) {
   const mid = activeMatterId();
   if (!mid || typeof fetch !== 'function') return;
-  fetch('/api/stage02/files?matter_id=' + encodeURIComponent(mid))
+  authFetch('/api/stage02/files?matter_id=' + encodeURIComponent(mid))
     .then(function (r) { return r && r.ok ? r.json() : null; })
     .then(function (data) {
       if (!data || !Array.isArray(data.files) || (data.matter_id && data.matter_id !== activeMatterId())) return;
@@ -261,7 +261,7 @@ function wireStage02cCompiler() {
     const brandSel = brandCtrl.getSelection();
     compileBtn.disabled = true;
     showToast('Compiling multi-section Deliverable PDF with Typst…', 'ok', { persist: true });
-    return fetch('/api/stage02c/compile', {
+    return authFetch('/api/stage02c/compile', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -410,7 +410,7 @@ function wireStageFooters() {
           }
           const finalTranscript = (ta && ta.value.trim()) || liveTranscript || 'Keep CAD tolerance at ±0.15mm and route quote through Partner -25% tier.';
           if (ta && !ta.value.trim()) ta.value = finalTranscript;
-          fetch('/api/stage01/voice', {
+          authFetch('/api/stage01/voice', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ matter_id: activeMatterId(), transcript: finalTranscript })
@@ -439,7 +439,7 @@ function wireStageFooters() {
       }
       const collected = typeof window.__fdCollectStage01Specs === 'function' ? window.__fdCollectStage01Specs() : null;
       if (collected && collected.questions && collected.questions.length) {
-        fetch('/api/stage01/lock_specs', {
+        authFetch('/api/stage01/lock_specs', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ matter_id: activeMatterId(), questions: collected.questions, voice_prompt: collected.voice_prompt }),
@@ -874,7 +874,7 @@ function wireMatterSwitcher() {
           pendingLabel: 'Generating…',
           toastMessage: 'Generating callsign via local Ollama…'
         }, function () {
-          return fetch('/api/matter/nickname', {
+          return authFetch('/api/matter/nickname', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ matter_id: activeMatterId(), content: brief })
@@ -1235,7 +1235,7 @@ function wireMatterSwitcher() {
     loading.textContent = 'Querying /api/matters…';
     listContainer.appendChild(loading);
 
-    fetch('/api/matters?' + params.toString())
+    authFetch('/api/matters?' + params.toString())
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (data) {
         if (seq !== fetchSeq) return;
@@ -1314,7 +1314,7 @@ function wireMatterSwitcher() {
         toastMessage: 'Removing matter ' + currentId + '…',
         toastTone: 'hold'
       }, function () {
-        return fetch('/api/matter/remove', {
+        return authFetch('/api/matter/remove', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ matter_id: currentId })
@@ -1539,7 +1539,7 @@ function wireMatterSwitcher() {
         const isolated = entity === 'FieldIT-WhiteLabel' ? true : document.getElementById('fd-new-matter-isolated').checked;
         createBtn.disabled = true;
         createBtn.textContent = brief ? 'Nicknaming via Ollama…' : 'Creating…';
-        fetch('/api/matters', {
+        authFetch('/api/matters', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ entity: entity, isolated: isolated, selectedStage: '00', intake_summary: brief })

@@ -3,8 +3,9 @@ from __future__ import annotations
 
 import sqlite3
 import sys
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, List
+from typing import Any, Iterator, List
 
 import pytest
 
@@ -79,10 +80,11 @@ def test_steady_state_reads_run_zero_ddl_or_writes(
     traced_sql: List[str] = []
     orig_get_conn = db.get_conn
 
-    def traced_get_conn() -> sqlite3.Connection:
-        conn = orig_get_conn()
-        conn.set_trace_callback(traced_sql.append)
-        return conn
+    @contextmanager
+    def traced_get_conn() -> Iterator[sqlite3.Connection]:
+        with orig_get_conn() as conn:
+            conn.set_trace_callback(traced_sql.append)
+            yield conn
 
     monkeypatch.setattr(db, "get_conn", traced_get_conn)
 
@@ -113,9 +115,11 @@ def test_write_helpers_reuse_single_connection_without_second_get_state(
     conn_opens = {"n": 0}
     orig_get_conn = db.get_conn
 
-    def counting_get_conn() -> sqlite3.Connection:
+    @contextmanager
+    def counting_get_conn() -> Iterator[sqlite3.Connection]:
         conn_opens["n"] += 1
-        return orig_get_conn()
+        with orig_get_conn() as conn:
+            yield conn
 
     monkeypatch.setattr(db, "get_conn", counting_get_conn)
 

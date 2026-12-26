@@ -179,8 +179,14 @@ def test_stage02c_compile_skips_symlinked_inputs_and_qa_scads(
 
     # Even when CAD check is waived, symlinked Spec/BOM/SVG inputs must still be skipped
     import subprocess
-    monkeypatch.setattr(subprocess, "check_output", lambda *a, **kw: "typst 0.15.1\n")
-    monkeypatch.setattr(subprocess, "check_call", lambda cmd, *a, **kw: Path(cmd[-1]).write_bytes(b"%PDF-1.4\n") and 0)
+
+    def _fake_run(cmd: list[str], *a: Any, **kw: Any) -> subprocess.CompletedProcess[str]:
+        if len(cmd) >= 2 and cmd[1] == "--version":
+            return subprocess.CompletedProcess(cmd, 0, stdout="typst 0.15.1 (mock)\n", stderr="")
+        Path(cmd[-1]).write_bytes(b"%PDF-1.4\n")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", _fake_run)
     h_waived = _DummyHandler("/api/stage02c/compile")
     routes_stage02c_04.handle_post_stage02c_04(
         h_waived,

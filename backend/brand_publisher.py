@@ -306,6 +306,10 @@ def render_tenant_index_html(
         "['SpatialOps', 'SLCreations', 'Defiant Fungi', 'FieldIT', 'FieldIT-WhiteLabel']",
         "['FieldIT', 'FieldIT-WhiteLabel']",
     )
+    out = out.replace(
+        "spatialops_flightdeck_billing_panel_hidden_v1",
+        f"fieldit_portal_{slug}_billing_panel_hidden_v1",
+    )
     out = out.replace("'SpatialOps'", "'FieldIT-WhiteLabel'")
     out = out.replace("&quot;SpatialOps&quot;", "&quot;FieldIT-WhiteLabel&quot;")
     out = out.replace(">SpatialOps, LLC<", f">{esc_name}<")
