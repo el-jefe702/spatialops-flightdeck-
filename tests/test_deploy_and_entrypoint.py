@@ -714,4 +714,3 @@ def test_self_repair_rebuilds_corrupted_nonempty_tailwind_and_runs_without_env_f
     compose_lines = [line for line in docker_log.read_text(encoding="utf-8").splitlines() if line.startswith("compose ")]
     assert compose_lines, "Expected docker compose rebuild after repairing tailwind.min.css"
     assert all("--env-file" not in line for line in compose_lines), f"Unexpected --env-file when .env absent: {compose_lines}"
-

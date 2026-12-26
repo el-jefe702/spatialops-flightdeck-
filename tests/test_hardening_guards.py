@@ -1010,4 +1010,3 @@ def test_rsi_cli_rejects_invalid_stage_branch() -> None:
     )
     assert proc.returncode == 2
     assert "Invalid stage_branch" in proc.stderr
-
