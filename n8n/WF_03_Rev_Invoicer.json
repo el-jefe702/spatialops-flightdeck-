@@ -45,7 +45,7 @@
       ],
       "parameters": {
         "mode": "runOnceForAllItems",
-        "jsCode": "const items = $input.all();\n\nreturn items.map((item) => {\n  const inp = (item && item.json && typeof item.json === 'object') ? item.json : {};\n  const entity = inp.entity || 'SpatialOps, LLC';\n  const mode = String(inp.mode || 'MODE_1_QUOTE').trim().toUpperCase();\n  const matterId = String(inp.matter_id || 'MAT-UNASSIGNED').trim();\n  const gross = Number(inp.gross_amount || 0);\n  const isFN = Boolean(inp.is_field_nation || false);\n  const platformFee = isFN ? Number((gross * 0.10).toFixed(2)) : 0;\n  const bookingMgrFee = isFN ? Number((gross * 0.25).toFixed(2)) : 0;\n  const netPayout = Number((gross - platformFee - bookingMgrFee).toFixed(2));\n  const to = inp.to ? String(inp.to).trim() : '';\n  const subject = `${entity} | ${mode === 'MODE_2_CLOSEOUT' ? 'Closeout Invoice' : 'Quote'} \\u2014 ${matterId}`;\n  const message = [\n    `${entity} \\u2014 ${matterId}`,\n    `Mode: ${mode}`,\n    `Gross: $${gross.toFixed(2)}`,\n    isFN ? `Field Nation Platform Fee (10%): -$${platformFee.toFixed(2)}` : null,\n    isFN ? `Booking Manager Fee (25%): -$${bookingMgrFee.toFixed(2)}` : null,\n    `Net Payout: $${netPayout.toFixed(2)}`,\n    '',\n    'Draft created automatically by WF_03_Rev_Invoicer. Review before sending.'\n  ].filter(Boolean).join('\\n');\n\n  return {\n    json: {\n      ...inp,\n      entity,\n      matter_id: matterId,\n      mode,\n      gross_amount: gross,\n      platform_fee_10pct: platformFee,\n      booking_mgr_fee_25pct: bookingMgrFee,\n      net_payout: netPayout,\n      to,\n      subject,\n      message,\n      create_gmail_draft: Boolean(inp.create_gmail_draft && to),\n      email_policy: 'PLAIN_TEXT_GMAIL_DRAFT_ONLY'\n    }\n  };\n});"
+        "jsCode": "const items = $input.all();\n\nreturn items.map((item, index) => {\n  const inp = (item && item.json && typeof item.json === 'object') ? item.json : {};\n  const entity = inp.entity || 'SpatialOps, LLC';\n  const brand = String(inp.brand || '').trim();\n  const isFieldIT = /field\\s*it|it_whitelabel|it\\s*field\\s*services/i.test(String(entity)) || /field\\s*it|it_whitelabel/i.test(brand);\n  const mode = String(inp.mode || 'MODE_1_QUOTE').trim().toUpperCase();\n  const matterId = String(inp.matter_id || 'MAT-UNASSIGNED').trim();\n  const gross = Number(inp.gross_amount || 0);\n  const isFN = Boolean(inp.is_field_nation || false);\n  const platformFee = isFN ? Number((gross * 0.10).toFixed(2)) : 0;\n  const bookingMgrFee = isFN ? Number((gross * 0.25).toFixed(2)) : 0;\n  const netPayout = Number((gross - platformFee - bookingMgrFee).toFixed(2));\n  const to = inp.to ? String(inp.to).trim() : '';\n  const subject = `${entity} | ${mode === 'MODE_2_CLOSEOUT' ? 'Closeout Invoice' : 'Quote'} \\u2014 ${matterId}`;\n  const message = [\n    `${entity} \\u2014 ${matterId}`,\n    `Mode: ${mode}`,\n    `Gross: $${gross.toFixed(2)}`,\n    isFN ? `Field Nation Platform Fee (10%): -$${platformFee.toFixed(2)}` : null,\n    isFN ? `Booking Manager Fee (25%): -$${bookingMgrFee.toFixed(2)}` : null,\n    `Net Payout: $${netPayout.toFixed(2)}`,\n    '',\n    isFieldIT\n      ? 'Routed to Stripe Billing (WF_Billing_Checkout_Portal). Internal Gmail drafts disabled for FieldIT.'\n      : 'Draft created automatically by WF_03_Rev_Invoicer. Review before sending.'\n  ].filter(Boolean).join('\\n');\n\n  return {\n    json: {\n      ...inp,\n      entity,\n      matter_id: matterId,\n      mode,\n      gross_amount: gross,\n      platform_fee_10pct: platformFee,\n      booking_mgr_fee_25pct: bookingMgrFee,\n      net_payout: netPayout,\n      to,\n      subject,\n      message,\n      is_fieldit_billing: isFieldIT,\n      route_to_stripe_billing: isFieldIT,\n      billing_route: isFieldIT ? 'STRIPE_BILLING_WORKFLOW' : 'INTERNAL_GMAIL_DRAFT',\n      billing_action: isFieldIT ? String(inp.billing_action || 'checkout').trim().toLowerCase() : '',\n      tenant_id: String(inp.tenant_id || 'fieldit-default').trim() || 'fieldit-default',\n      plan_code: String(inp.plan_code || 'starter').trim().toLowerCase(),\n      create_gmail_draft: isFieldIT ? false : Boolean(inp.create_gmail_draft && to),\n      email_policy: isFieldIT ? 'STRIPE_MANAGED_BILLING' : 'PLAIN_TEXT_GMAIL_DRAFT_ONLY'\n    },\n    pairedItem: { item: index }\n  };\n});"
       }
     },
     {
@@ -220,6 +220,57 @@
         "source": "database",
         "options": {}
       }
+    },
+    {
+      "id": "if-fieldit-stripe-billing",
+      "name": "FieldIT Stripe Billing?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        820,
+        300
+      ],
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "cond-fieldit-stripe",
+              "leftValue": "={{ $json.route_to_stripe_billing === true }}",
+              "rightValue": true,
+              "operator": {
+                "operation": "equals",
+                "type": "boolean"
+              }
+            }
+          ],
+          "options": {
+            "leftValue": "",
+            "typeValidation": "strict",
+            "caseSensitive": true,
+            "version": 2
+          }
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "exec-wf-billing-checkout-portal",
+      "name": "Invoke WF_Billing_Checkout_Portal",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        1180,
+        460
+      ],
+      "parameters": {
+        "workflowId": {
+          "mode": "name",
+          "value": "WF_Billing_Checkout_Portal"
+        },
+        "source": "database",
+        "options": {}
+      }
     }
   ],
   "connections": {
@@ -279,7 +330,36 @@
         [
           {
             "type": "main",
+            "node": "FieldIT Stripe Billing?",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "FieldIT Stripe Billing?": {
+      "main": [
+        [
+          {
+            "type": "main",
+            "node": "Invoke WF_Billing_Checkout_Portal",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "type": "main",
             "node": "Create Gmail Draft?",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Invoke WF_Billing_Checkout_Portal": {
+      "main": [
+        [
+          {
+            "type": "main",
+            "node": "Respond Quote OK (200)",
             "index": 0
           }
         ]

@@ -1,0 +1,443 @@
+{
+  "name": "WF_Billing_Checkout_Portal",
+  "active": true,
+  "settings": {
+    "callerPolicy": "workflowsFromSameOwner",
+    "executionTimeout": 60,
+    "executionOrder": "v1"
+  },
+  "nodes": [
+    {
+      "id": "trig-billing-checkout-portal-exec",
+      "name": "When Executed by Another Workflow",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1,
+      "position": [
+        180,
+        220
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "webhook-billing-checkout-portal",
+      "name": "Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        180,
+        420
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "billing-checkout-portal",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": true
+        }
+      }
+    },
+    {
+      "id": "set-billing-checkout-config",
+      "name": "Inject Billing Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        420,
+        320
+      ],
+      "parameters": {
+        "mode": "manual",
+        "includeOtherFields": true,
+        "assignments": {
+          "assignments": [
+            {
+              "id": "cfg-hmac-secret",
+              "name": "_billing_hmac_secret",
+              "value": "={{ $env.FLIGHTDECK_BILLING_HMAC_SECRET || '' }}",
+              "type": "string"
+            },
+            {
+              "id": "cfg-price-starter",
+              "name": "_price_starter",
+              "value": "={{ $env.STRIPE_PRICE_FIELDIT_STARTER || 'price_fieldit_starter' }}",
+              "type": "string"
+            },
+            {
+              "id": "cfg-price-pro",
+              "name": "_price_pro",
+              "value": "={{ $env.STRIPE_PRICE_FIELDIT_PRO || 'price_fieldit_pro' }}",
+              "type": "string"
+            },
+            {
+              "id": "cfg-price-enterprise",
+              "name": "_price_enterprise",
+              "value": "={{ $env.STRIPE_PRICE_FIELDIT_ENTERPRISE || 'price_fieldit_enterprise' }}",
+              "type": "string"
+            },
+            {
+              "id": "cfg-app-base-url",
+              "name": "_app_base_url",
+              "value": "={{ $env.FLIGHTDECK_PUBLIC_URL || 'http://127.0.0.1:8080' }}",
+              "type": "string"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "code-validate-billing-session",
+      "name": "Validate & Build Stripe Session Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        320
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const crypto = require('crypto');\nconst items = $input.all();\n\nfunction getHeader(headers, name) {\n  if (!headers || typeof headers !== 'object') return '';\n  const target = name.toLowerCase();\n  for (const [k, v] of Object.entries(headers)) {\n    if (String(k).toLowerCase() === target && v !== undefined && v !== null) {\n      return String(v).trim();\n    }\n  }\n  return '';\n}\n\nfunction unwrapBody(raw) {\n  if (!raw || typeof raw !== 'object') return {};\n  if (raw.body !== undefined && raw.body !== null) {\n    if (typeof raw.body === 'object' && !Array.isArray(raw.body)) return raw.body;\n    if (typeof raw.body === 'string') {\n      try {\n        const parsed = JSON.parse(raw.body);\n        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;\n      } catch (_) {\n        return {};\n      }\n    }\n  }\n  return raw;\n}\n\nfunction verifySignature(headers, rawBodyStr, secret, nowSec) {\n  if (!secret) return true;\n  const sigHdr = getHeader(headers, 'X-Billing-Signature');\n  if (!sigHdr) return false;\n  let ts = '';\n  let v1 = '';\n  for (const part of sigHdr.split(',')) {\n    const [k, v] = part.trim().split('=');\n    if (k === 't') ts = (v || '').trim();\n    if (k === 'v1') v1 = (v || '').trim().toLowerCase();\n  }\n  const tsNum = Number(ts);\n  if (!Number.isFinite(tsNum) || !v1 || Math.abs(nowSec - tsNum) > 300) return false;\n  const expected = crypto.createHmac('sha256', secret).update(`${tsNum}.${rawBodyStr}`).digest('hex');\n  const a = Buffer.from(v1, 'hex');\n  const b = Buffer.from(expected, 'hex');\n  return a.length === b.length && a.length > 0 && crypto.timingSafeEqual(a, b);\n}\n\nreturn items.map((item, index) => {\n  const raw = (item && item.json && typeof item.json === 'object') ? item.json : {};\n  const secret = String(raw._billing_hmac_secret || '').trim();\n  const baseUrl = String(raw._app_base_url || 'http://127.0.0.1:8080').replace(/\\/+$/, '');\n  const priceMap = {\n    starter: String(raw._price_starter || 'price_fieldit_starter'),\n    pro: String(raw._price_pro || 'price_fieldit_pro'),\n    enterprise: String(raw._price_enterprise || 'price_fieldit_enterprise')\n  };\n\n  const isWebhook = Boolean(raw.headers && typeof raw.headers === 'object');\n  const inp = unwrapBody(raw);\n  const rawBodyStr = typeof raw.rawBody === 'string'\n    ? raw.rawBody\n    : (typeof raw.body === 'string' ? raw.body : JSON.stringify(inp));\n  const nowSec = typeof raw._now_epoch === 'number' ? raw._now_epoch : Math.floor(Date.now() / 1000);\n\n  if (isWebhook && secret && !verifySignature(raw.headers, rawBodyStr, secret, nowSec)) {\n    return {\n      json: {\n        ok: false,\n        http_code: 401,\n        error: 'invalid_billing_signature',\n        message: 'Dedicated X-Billing-Signature HMAC verification failed.'\n      },\n      pairedItem: { item: index }\n    };\n  }\n\n  const action = String(inp.action || inp.billing_action || 'checkout').trim().toLowerCase();\n  const tenantId = String(inp.tenant_id || 'fieldit-default').trim() || 'fieldit-default';\n  const entity = String(inp.entity || 'FieldIT').trim() || 'FieldIT';\n  const planCode = String(inp.plan_code || 'starter').trim().toLowerCase();\n  const customerId = String(inp.stripe_customer_id || inp.customer_id || '').trim();\n  const customerEmail = String(inp.customer_email || inp.to || '').trim();\n\n  if (action !== 'checkout' && action !== 'portal') {\n    return {\n      json: {\n        ok: false,\n        http_code: 400,\n        error: 'invalid_billing_action',\n        message: 'action must be checkout or portal'\n      },\n      pairedItem: { item: index }\n    };\n  }\n\n  if (action === 'portal') {\n    if (!customerId) {\n      return {\n        json: {\n          ok: false,\n          http_code: 400,\n          error: 'missing_stripe_customer_id',\n          message: 'stripe_customer_id is required to create a Stripe Customer Portal session.'\n        },\n        pairedItem: { item: index }\n      };\n    }\n    const returnUrl = String(inp.return_url || `${baseUrl}/?billing=portal_return`).trim();\n    return {\n      json: {\n        ok: true,\n        action: 'portal',\n        tenant_id: tenantId,\n        entity,\n        stripe_customer_id: customerId,\n        return_url: returnUrl,\n        stripe_endpoint: 'https://api.stripe.com/v1/billing_portal/sessions',\n        stripe_form: {\n          customer: customerId,\n          return_url: returnUrl\n        }\n      },\n      pairedItem: { item: index }\n    };\n  }\n\n  const priceId = String(inp.stripe_price_id || priceMap[planCode] || '').trim();\n  if (!priceId) {\n    return {\n      json: {\n        ok: false,\n        http_code: 400,\n        error: 'unknown_plan_code',\n        plan_code: planCode,\n        message: `Unsupported FieldIT plan_code: ${planCode}`\n      },\n      pairedItem: { item: index }\n    };\n  }\n\n  const successUrl = String(inp.success_url || `${baseUrl}/?billing=success&session_id={CHECKOUT_SESSION_ID}`).trim();\n  const cancelUrl = String(inp.cancel_url || `${baseUrl}/?billing=canceled`).trim();\n  const stripeForm = {\n    mode: 'subscription',\n    success_url: successUrl,\n    cancel_url: cancelUrl,\n    'line_items[0][price]': priceId,\n    'line_items[0][quantity]': '1',\n    client_reference_id: tenantId,\n    'metadata[tenant_id]': tenantId,\n    'metadata[entity]': entity,\n    'metadata[plan_code]': planCode,\n    'subscription_data[metadata][tenant_id]': tenantId,\n    'subscription_data[metadata][entity]': entity,\n    'subscription_data[metadata][plan_code]': planCode\n  };\n  if (customerId) {\n    stripeForm.customer = customerId;\n  } else if (customerEmail) {\n    stripeForm.customer_email = customerEmail;\n  }\n\n  return {\n    json: {\n      ok: true,\n      action: 'checkout',\n      tenant_id: tenantId,\n      entity,\n      plan_code: planCode,\n      stripe_price_id: priceId,\n      success_url: successUrl,\n      cancel_url: cancelUrl,\n      stripe_endpoint: 'https://api.stripe.com/v1/checkout/sessions',\n      stripe_form: stripeForm\n    },\n    pairedItem: { item: index }\n  };\n});"
+      }
+    },
+    {
+      "id": "if-session-request-valid",
+      "name": "Valid Billing Session Request?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        900,
+        320
+      ],
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "cond-billing-ok",
+              "leftValue": "={{ $json.ok === true }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "options": {
+            "version": 2,
+            "typeValidation": "strict",
+            "leftValue": "",
+            "caseSensitive": true
+          }
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "if-checkout-vs-portal",
+      "name": "Checkout or Portal?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1140,
+        220
+      ],
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "cond-action-checkout",
+              "leftValue": "={{ $json.action === 'checkout' }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "options": {
+            "version": 2,
+            "typeValidation": "strict",
+            "leftValue": "",
+            "caseSensitive": true
+          }
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "http-stripe-checkout-session",
+      "name": "Stripe Create Checkout Session",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1400,
+        120
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.stripe.com/v1/checkout/sessions",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "stripeApi",
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "specifyBody": "keypair",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "mode",
+              "value": "subscription"
+            },
+            {
+              "name": "success_url",
+              "value": "={{ $json.success_url }}"
+            },
+            {
+              "name": "cancel_url",
+              "value": "={{ $json.cancel_url }}"
+            },
+            {
+              "name": "line_items[0][price]",
+              "value": "={{ $json.stripe_price_id }}"
+            },
+            {
+              "name": "line_items[0][quantity]",
+              "value": "1"
+            },
+            {
+              "name": "client_reference_id",
+              "value": "={{ $json.tenant_id }}"
+            },
+            {
+              "name": "metadata[tenant_id]",
+              "value": "={{ $json.tenant_id }}"
+            },
+            {
+              "name": "metadata[entity]",
+              "value": "={{ $json.entity }}"
+            },
+            {
+              "name": "metadata[plan_code]",
+              "value": "={{ $json.plan_code }}"
+            },
+            {
+              "name": "subscription_data[metadata][tenant_id]",
+              "value": "={{ $json.tenant_id }}"
+            },
+            {
+              "name": "subscription_data[metadata][plan_code]",
+              "value": "={{ $json.plan_code }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "http-stripe-portal-session",
+      "name": "Stripe Create Billing Portal Session",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1400,
+        320
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.stripe.com/v1/billing_portal/sessions",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "stripeApi",
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "specifyBody": "keypair",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "customer",
+              "value": "={{ $json.stripe_customer_id }}"
+            },
+            {
+              "name": "return_url",
+              "value": "={{ $json.return_url }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "respond-billing-session-ok",
+      "name": "Respond Session OK (200)",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        1680,
+        180
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: true, workflow: 'WF_Billing_Checkout_Portal', session_id: $json.id || '', url: $json.url || '', status: $json.status || 'open' }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    },
+    {
+      "id": "respond-billing-session-invalid",
+      "name": "Respond Validation Error",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        1140,
+        480
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: false, error: $json.error || 'invalid_request', message: $json.message || 'Invalid billing session request' }) }}",
+        "options": {
+          "responseCode": "={{ $json.http_code || 400 }}"
+        }
+      }
+    },
+    {
+      "id": "respond-billing-stripe-error",
+      "name": "Respond Stripe Error (502)",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        1680,
+        380
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: false, error: 'stripe_session_error', message: String($json.error?.message ?? $json.message ?? 'Stripe session creation failed') }) }}",
+        "options": {
+          "responseCode": 502
+        }
+      }
+    }
+  ],
+  "connections": {
+    "When Executed by Another Workflow": {
+      "main": [
+        [
+          {
+            "node": "Inject Billing Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook Trigger": {
+      "main": [
+        [
+          {
+            "node": "Inject Billing Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Inject Billing Config": {
+      "main": [
+        [
+          {
+            "node": "Validate & Build Stripe Session Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate & Build Stripe Session Request": {
+      "main": [
+        [
+          {
+            "node": "Valid Billing Session Request?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Valid Billing Session Request?": {
+      "main": [
+        [
+          {
+            "node": "Checkout or Portal?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Validation Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Checkout or Portal?": {
+      "main": [
+        [
+          {
+            "node": "Stripe Create Checkout Session",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Stripe Create Billing Portal Session",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Stripe Create Checkout Session": {
+      "main": [
+        [
+          {
+            "node": "Respond Session OK (200)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Stripe Error (502)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Stripe Create Billing Portal Session": {
+      "main": [
+        [
+          {
+            "node": "Respond Session OK (200)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Stripe Error (502)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}
