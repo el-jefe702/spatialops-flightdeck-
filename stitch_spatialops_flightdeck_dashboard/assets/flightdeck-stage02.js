@@ -33,6 +33,10 @@ function mountStage02DeliverableWorkbench() {
           '<span>Upload CAD / Asset</span>' +
           '<input id="fd-s02-upload-input" type="file" multiple class="sr-only">' +
         '</label>' +
+        '<button type="button" id="fd-s02-reinject-btn" class="inline-flex items-center gap-1 px-sm py-xs rounded bg-surface border border-primary font-mono text-mono-sm text-primary hover:bg-primary-container hover:text-on-primary-container cursor-pointer transition-colors">' +
+          '<span aria-hidden="true">↻</span>' +
+          '<span>Re-inject Code / Spec</span>' +
+        '</button>' +
         '<button type="button" id="fd-s02-new-file" class="px-sm py-xs rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface hover:border-primary cursor-pointer">+ New File</button>' +
         '<button type="button" id="fd-s02-copy-brief" class="inline-flex items-center gap-1 px-sm py-xs rounded bg-secondary-container text-on-secondary-container border border-secondary font-mono text-mono-sm hover:opacity-90 cursor-pointer">' +
           '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">content_copy</span>' +
@@ -45,7 +49,7 @@ function mountStage02DeliverableWorkbench() {
       '<span id="fd-s02-rev-badge" class="font-mono text-[10px] px-xs py-0.5 rounded bg-primary-container text-on-primary-container border border-primary shrink-0">REV 0/1 INCLUDED</span>' +
       '<span id="fd-s02-ref-badge" class="font-mono text-[10px] px-xs py-0.5 rounded bg-surface text-warning border border-warning shrink-0">NO REF PHOTO</span>' +
       '<label for="fd-s02-revise-input" class="font-label text-label-sm text-on-surface-variant shrink-0">Client revision feedback</label>' +
-      '<input id="fd-s02-revise-input" type="text" placeholder="Paste client feedback (require reference photo before round 2+)..." class="flex-1 min-w-[240px] px-sm py-xs rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface focus:border-secondary focus:outline-none">' +
+      '<textarea id="fd-s02-revise-input" rows="2" placeholder="Paste multiline client revision notes (require reference photo before round 2+)..." class="flex-1 min-w-[240px] px-sm py-xs rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface focus:border-secondary focus:outline-none"></textarea>' +
       '<button type="button" id="fd-s02-revise-btn" class="inline-flex items-center gap-1 px-md py-xs rounded bg-secondary-container text-on-secondary-container border border-secondary font-mono text-mono-sm font-semibold hover:opacity-90 cursor-pointer transition-colors shrink-0">' +
         '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">published_with_changes</span>' +
         '<span>Revise CAD + SVG (Next Rev)</span>' +
@@ -55,6 +59,7 @@ function mountStage02DeliverableWorkbench() {
         '<span>FAILED HARD</span>' +
       '</button>' +
     '</div>' +
+    '<div id="fd-s02-revise-error" hidden role="alert" class="fd-reinject-error"></div>' +
     '<div id="fd-s02-revise-draft-banner" hidden role="status" class="p-sm rounded bg-secondary-container border border-secondary flex flex-wrap items-center justify-between gap-sm font-mono text-mono-sm text-on-secondary-container">' +
       '<span id="fd-s02-revise-draft-msg">Unsaved revision feedback draft found.</span>' +
       '<div class="flex items-center gap-xs shrink-0">' +
@@ -64,6 +69,7 @@ function mountStage02DeliverableWorkbench() {
     '</div>' +
     '<div class="grid grid-cols-1 lg:grid-cols-[360px_1fr] gap-lg items-start">' +
       '<div class="flex flex-col gap-sm">' +
+        '<div id="fd-s02-dropzone-host"></div>' +
         '<span class="font-label text-label-sm text-on-surface-variant">PRODUCED MATTER FILES ON DISK</span>' +
         '<div id="fd-s02-file-list" class="flex flex-col gap-xs max-h-96 overflow-y-auto pr-xs">' +
           '<div class="p-md rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface-variant">Loading workspace files…</div>' +
@@ -735,10 +741,30 @@ function mountStage02DeliverableWorkbench() {
     });
   });
 
-  document.getElementById('fd-s02-upload-input').addEventListener('change', function () {
-    const files = Array.from(this.files || []);
-    if (!files.length) return;
-    files.forEach(function (file) {
+  function validateStage02FileClient(file) {
+    if (typeof validateStage02UploadFile === 'function') {
+      return validateStage02UploadFile(file);
+    }
+    return { ok: true, reason: '' };
+  }
+
+  let stage02Dropzone = null;
+
+  function uploadStage02Files(files, statusHelpers) {
+    const list = Array.from(files || []);
+    if (!list.length) return;
+    list.forEach(function (file) {
+      const check = validateStage02FileClient(file);
+      if (!check.ok) {
+        if (statusHelpers && typeof statusHelpers.addStatusItem === 'function') {
+          statusHelpers.addStatusItem(check.reason, 'error');
+        }
+        showToast(check.reason, 'error');
+        return;
+      }
+      const statusItem = statusHelpers && typeof statusHelpers.addStatusItem === 'function'
+        ? statusHelpers.addStatusItem('Uploading ' + file.name + '…', 'pending')
+        : null;
       const reader = new FileReader();
       reader.onload = function () {
         apiFetch('/api/stage02/save', {
@@ -747,16 +773,73 @@ function mountStage02DeliverableWorkbench() {
           body: JSON.stringify({ matter_id: activeMatterId(), name: file.name, base64_data: reader.result })
         }).then(function (res) {
           if (!res.ok) {
-            showToast(formatStage02SaveError(res, 'Upload failed for ' + file.name), 'error');
+            const errMsg = formatStage02SaveError(res, 'Upload failed for ' + file.name);
+            if (statusItem && statusHelpers && typeof statusHelpers.updateStatusItem === 'function') {
+              statusHelpers.updateStatusItem(statusItem, file.name + ': ' + errMsg, 'error');
+            }
+            showToast(errMsg, 'error');
             return;
           }
           const data = res.data || {};
+          const kbLabel = ((data.bytes || file.size || 0) / 1024).toFixed(1) + ' KB';
+          if (statusItem && statusHelpers && typeof statusHelpers.updateStatusItem === 'function') {
+            statusHelpers.updateStatusItem(statusItem, 'Uploaded ' + (data.saved || file.name) + ' (' + kbLabel + ')', 'ok');
+          }
           renderFileList(data.files || []);
-          showToast('Uploaded ' + data.saved + ' (' + (data.bytes / 1024).toFixed(1) + ' KB)', 'ok');
+          showToast('Uploaded ' + (data.saved || file.name) + ' (' + kbLabel + ')', 'ok');
         });
       };
       reader.readAsDataURL(file);
     });
+  }
+
+  const dropzoneHost = document.getElementById('fd-s02-dropzone-host');
+  if (dropzoneHost && typeof createFlightDeckDropzone === 'function') {
+    stage02Dropzone = createFlightDeckDropzone({
+      container: dropzoneHost,
+      id: 'fd-s02-dropzone',
+      title: 'Drop CAD, SVG, PDF, or JSON files here (max 10 MiB)',
+      hint: 'Allowed: .scad, .svg, .pdf, .json, .md, .csv (+15 more CAD/image/archive types)',
+      allowedExtensions: typeof ALLOWED_STAGE02_SAVE_EXTS !== 'undefined' ? ALLOWED_STAGE02_SAVE_EXTS : undefined,
+      maxBytes: typeof MAX_STAGE02_UPLOAD_BYTES !== 'undefined' ? MAX_STAGE02_UPLOAD_BYTES : 10 * 1024 * 1024,
+      multiple: true,
+      ariaLabel: 'Drop Stage 02 CAD, SVG, PDF, or JSON files here or press Enter to browse',
+      onFilesAccepted: function (accepted, helpers) {
+        uploadStage02Files(accepted, helpers);
+      },
+      onFilesRejected: function (rejected) {
+        if (rejected && rejected.length) {
+          showToast(rejected[0].reason, 'error');
+        }
+      }
+    });
+  }
+
+  const reinjectBtn = document.getElementById('fd-s02-reinject-btn');
+  if (reinjectBtn) {
+    reinjectBtn.addEventListener('click', function () {
+      if (typeof openReinjectModal === 'function') {
+        openReinjectModal({
+          defaultStage: '02',
+          triggerEl: reinjectBtn,
+          onSuccess: function () {
+            refreshFiles();
+          }
+        });
+      } else {
+        showToast('Re-inject module unavailable', 'error');
+      }
+    });
+  }
+
+  document.getElementById('fd-s02-upload-input').addEventListener('change', function () {
+    const files = Array.from(this.files || []);
+    if (!files.length) return;
+    if (stage02Dropzone && typeof stage02Dropzone.handleFileList === 'function') {
+      stage02Dropzone.handleFileList(files);
+    } else {
+      uploadStage02Files(files, null);
+    }
     this.value = '';
   });
 
@@ -777,9 +860,26 @@ function mountStage02DeliverableWorkbench() {
 
   const reviseBtn = document.getElementById('fd-s02-revise-btn');
   const reviseInput = document.getElementById('fd-s02-revise-input');
+  const reviseErrorEl = document.getElementById('fd-s02-revise-error');
+
+  function clearReviseError() {
+    if (reviseErrorEl) {
+      reviseErrorEl.textContent = '';
+      reviseErrorEl.hidden = true;
+    }
+  }
+
+  function showReviseError(text) {
+    if (reviseErrorEl) {
+      reviseErrorEl.textContent = text;
+      reviseErrorEl.hidden = false;
+    }
+  }
+
   if (reviseInput) {
     reviseInput.addEventListener('input', function () {
       hideReviseDraftBanner();
+      clearReviseError();
       const mid = activeMatterId();
       if (reviseInput.value.trim()) {
         if (typeof saveDraft === 'function') {
@@ -833,21 +933,26 @@ function mountStage02DeliverableWorkbench() {
       const atCap = revBadge && (revBadge.textContent.includes('CAP HIT') || revBadge.textContent.includes('OVERAGE'));
       function submitRevision() {
         const revisingMatter = activeMatterId();
+        clearReviseError();
         withPendingButton(reviseBtn, {
           pendingLabel: 'Revising CAD…',
           toastMessage: 'Revising parametric OpenSCAD & 2D SVG laser layout…'
         }, function () {
-          return authFetch('/api/stage02/revise', {
+          return apiFetch('/api/stage02/revise', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ matter_id: revisingMatter, feedback: fb })
           })
-            .then(function (r) { return r.ok ? r.json() : null; })
-            .then(function (res) {
-              if (!res) {
-                showToast('Revision failed', 'hold');
+            .then(function (apiRes) {
+              if (!apiRes || !apiRes.ok) {
+                const errInfo = typeof formatStructuredApiError === 'function'
+                  ? formatStructuredApiError(apiRes, 'Revision failed')
+                  : { fullText: (apiRes && apiRes.errorMessage) || 'Revision failed' };
+                showReviseError(errInfo.fullText);
+                showToast(errInfo.fullText, 'error');
                 return;
               }
+              const res = apiRes.data || {};
               const localPatch = { revision: res.revision };
               if (res.state && res.state.quote_usd != null) localPatch.quote_usd = res.state.quote_usd;
               if (res.state && res.state.full_value_usd != null) localPatch.full_value_usd = res.state.full_value_usd;
@@ -861,10 +966,16 @@ function mountStage02DeliverableWorkbench() {
               if (typeof clearDraft === 'function') {
                 clearDraft(revisingMatter, 'stage02_revise');
               }
-              showToast('Generated ' + res.revision + ' (' + res.params.branch_tiers + ' tiers' + (res.params.secondary_forks ? ' + forks' : '') + ') — previous rev preserved', 'ok');
+              const branchInfo = res.params
+                ? (' (' + res.params.branch_tiers + ' tiers' + (res.params.secondary_forks ? ' + forks' : '') + ')')
+                : '';
+              showToast('Generated ' + res.revision + branchInfo + ' — previous rev preserved', 'ok');
             })
-            .catch(function () {
-              showToast('Revision endpoint unreachable', 'hold');
+            .catch(function (err) {
+              console.warn('[flightdeck-stage02] revision request failed:', err);
+              const errMsg = err && err.message ? ('Revision endpoint error: ' + err.message) : 'Revision endpoint unreachable';
+              showReviseError(errMsg);
+              showToast(errMsg, 'error');
             });
         });
       }

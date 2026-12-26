@@ -27,6 +27,7 @@ const PRECACHE_URLS = [
   '/assets/flightdeck-core.js',
   '/assets/flightdeck-shell.js',
   '/assets/flightdeck-stages.js',
+  '/assets/flightdeck-upload.js',
   '/assets/flightdeck-stage02.js',
   '/assets/flightdeck-actions.js',
   '/assets/flightdeck-tma.js',

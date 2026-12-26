@@ -477,7 +477,7 @@ def test_injected_stage_form_controls_have_explicit_persistent_labels() -> None:
         ("flightdeck-shell.js", "fd-stage00-scope", "textarea"),
         ("flightdeck-stages.js", "fd-voice-prompt-box", "textarea"),
         ("flightdeck-actions.js", "fd-voice-textarea", "textarea"),
-        ("flightdeck-stage02.js", "fd-s02-revise-input", "input"),
+        ("flightdeck-stage02.js", "fd-s02-revise-input", "textarea"),
         ("flightdeck-stage02.js", "fd-stage02-editor", "textarea"),
     ]
     tailwind_css = (DASHBOARD_DIR / "assets" / "vendor" / "tailwind.min.css").read_text(encoding="utf-8")
