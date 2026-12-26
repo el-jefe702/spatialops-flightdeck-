@@ -115,6 +115,10 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         except ValueError as exc:
             self._send_json(422, {"status": "ERROR", "error": "invalid_brand", "detail": str(exc)})
             return True
+        display_nick = branding.scrub_parent_brands(nick) if white_label else nick
+        clean_brief = strip_forbidden_markers(brief)
+        if white_label:
+            clean_brief = branding.scrub_parent_brands(clean_brief)
         classification = "CLIENT-ISOLATED" if state.get("isolated") else "INTERNAL"
         full_val = float(state.get("full_value_usd") or state.get("quote_usd") or 220.0)
         quote_val = float(state["quote_usd"]) if state.get("quote_usd") is not None else full_val
@@ -140,6 +144,8 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         if spec_cand and os.path.isfile(spec_cand):
             with open(spec_cand, "r", encoding="utf-8", errors="replace") as sf:
                 spec_text = strip_forbidden_markers(sf.read()).strip()
+                if white_label:
+                    spec_text = branding.scrub_parent_brands(spec_text).strip()
 
         bom_lines = ""
         try:
@@ -149,6 +155,8 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         if bom_cand and os.path.isfile(bom_cand):
             with open(bom_cand, "r", encoding="utf-8", errors="replace") as bf:
                 bom_lines = strip_forbidden_markers(bf.read()).strip()
+                if white_label:
+                    bom_lines = branding.scrub_parent_brands(bom_lines).strip()
 
         # Check for latest schematic SVG (exact rev first, else newest)
         svg_rel_typst = ""
@@ -171,11 +179,13 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         )
 
         qa_block = '#section_bar("01", "Project Scope & Locked Discovery Specifications")\n'
-        if brief:
-            qa_block += f'#callout_box("SCOPE BRIEF", {typst_str(strip_forbidden_markers(brief))})\n#v(4pt)\n'
+        if clean_brief:
+            qa_block += f'#callout_box("SCOPE BRIEF", {typst_str(clean_brief)})\n#v(4pt)\n'
         if questions:
             q_rows = ",\n    ".join(
-                f"({typst_str(q.get('id', 'SPEC'))}, {typst_str(strip_forbidden_markers(q.get('question', '')))}, {typst_str(strip_forbidden_markers(q.get('answer', '')))},)"
+                f"({typst_str(q.get('id', 'SPEC'))}, "
+                f"{typst_str(branding.scrub_parent_brands(strip_forbidden_markers(q.get('question', ''))) if white_label else strip_forbidden_markers(q.get('question', '')))}, "
+                f"{typst_str(branding.scrub_parent_brands(strip_forbidden_markers(q.get('answer', ''))) if white_label else strip_forbidden_markers(q.get('answer', '')))},)"
                 for q in questions
             )
             qa_block += (
@@ -185,8 +195,8 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 f"  rows: (\n    {q_rows},\n  ),\n"
                 ")\n"
             )
-        elif not brief:
-            qa_block += f"{typst_escape(nick or mid)}\n"
+        elif not clean_brief:
+            qa_block += f"{typst_escape(display_nick or mid)}\n"
 
         spec_block = ""
         if spec_text:
@@ -257,7 +267,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             f'#show: brand_page_setup.with(doc_code: {typst_str(f"{mid} DELIVERABLE")}, classification: {typst_str(classification)}, rev: {typst_str(rev)})\n\n'
             f'#doc_masthead(\n'
             f'  "STAGE 02C · DELIVERABLE PACKAGE",\n'
-            f'  {typst_str(nick or mid)},\n'
+            f'  {typst_str(display_nick or mid)},\n'
             f'  subtitle: {typst_str(f"Matter {mid}")},\n'
             f'  matter_id: {typst_str(mid)},\n'
             f'  rev: {typst_str(rev)},\n'
@@ -395,6 +405,9 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         except ValueError as exc:
             self._send_json(422, {"status": "ERROR", "error": "invalid_brand", "detail": str(exc)})
             return True
+        if white_label:
+            summary = branding.scrub_parent_brands(summary)
+        display_nick = branding.scrub_parent_brands(nick) if white_label else nick
         classification = "CLIENT-ISOLATED" if state.get("isolated") else "INTERNAL"
         tier = str(body.get("pricing_tier") or state.get("pricing_tier", "PARTNER_25"))
         amount = float(body["quote_usd"]) if body.get("quote_usd") is not None else float(state.get("quote_usd", 165.0))
@@ -412,7 +425,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
 
         issuer = brand["issuer_line"]
         display_name = brand["display_name"]
-        project_line = f"{nick} ({mid})" if nick else mid
+        project_line = f"{display_nick} ({mid})" if display_nick else mid
         ts_override = body.get("creation_timestamp")
         if ts_override is None or (isinstance(ts_override, str) and not ts_override.strip()):
             ts_override = body.get("build_timestamp")
@@ -430,7 +443,10 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         bom_table_markup = ""
         if bom_cand and os.path.isfile(bom_cand):
             with open(bom_cand, "r", encoding="utf-8", errors="replace") as bf:
-                bom_table_markup = csv_bom_to_typst_table(strip_forbidden_markers(bf.read()))
+                bom_raw = strip_forbidden_markers(bf.read())
+                if white_label:
+                    bom_raw = branding.scrub_parent_brands(bom_raw)
+                bom_table_markup = csv_bom_to_typst_table(bom_raw)
         if not bom_table_markup:
             inv_rows = [
                 f'({typst_str(f"Project Execution — {project_line}")}, "Services", "1 lot", "${full_val:,.2f}", "${full_val:,.2f}",)',
@@ -493,20 +509,25 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             return
 
         credit_line = f"Courtesy / Tier Credit ({tier}): -${credit_val:,.2f}\n" if credit_val > 0 else f"Tier: {tier}\n"
+        draft_subject = f"[{display_name}] Invoice {inv_name} — {project_line}"
+        draft_body = (
+            f"Hello,\n\n"
+            f"Attached is invoice {inv_name}.pdf for {project_line} ({rev}).\n\n"
+            f"Full Custom Value: ${full_val:,.2f}\n"
+            f"{credit_line}"
+            f"Net Amount Due: ${amount:,.2f}\n\n"
+            f"Thank you,\n{issuer}"
+        )
+        if white_label:
+            draft_subject = branding.scrub_parent_brands(draft_subject)
+            draft_body = branding.scrub_parent_brands(draft_body)
         draft_payload = {
             "mode": "PLAIN_TEXT",
             "auto_send": False,
             "messages_send_disabled": True,
             "brand": brand["entity"],
-            "subject": f"[{display_name}] Invoice {inv_name} — {project_line}",
-            "body": (
-                f"Hello,\n\n"
-                f"Attached is invoice {inv_name}.pdf for {project_line} ({rev}).\n\n"
-                f"Full Custom Value: ${full_val:,.2f}\n"
-                f"{credit_line}"
-                f"Net Amount Due: ${amount:,.2f}\n\n"
-                f"Thank you,\n{issuer}"
-            ),
+            "subject": draft_subject,
+            "body": draft_body,
             "attachment": f"{inv_name}.pdf",
             "attachment_bytes": pdf_bytes,
             "staged_at": staged_at_now,
