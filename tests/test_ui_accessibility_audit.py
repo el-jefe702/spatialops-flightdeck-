@@ -507,3 +507,60 @@ def test_injected_stage_form_controls_have_explicit_persistent_labels() -> None:
         ), f"{filename}: <label for=\"{control_id}\"> must use FlightDeck label typography tokens"
         for cls in classes:
             assert cls in tailwind_css, f"{filename}: class '{cls}' on <label for=\"{control_id}\"> missing from tailwind.min.css"
+
+
+def test_diagnostics_drawer_focus_trap_contrast_and_stage_live_regions() -> None:
+    shell_js = (DASHBOARD_DIR / "assets" / "flightdeck-shell.js").read_text(encoding="utf-8")
+    assert "function ensureShellLiveRegion()" in shell_js
+    assert "function announceStatus(" in shell_js
+    assert "function createShellAccessibleDialog(" in shell_js
+    assert "createShellAccessibleDialog(drawer," in shell_js
+    assert "text-slate-500" not in shell_js, "flightdeck-shell.js must not use low-contrast text-slate-500"
+
+    assert len(STAGE_HTML_FILES) == 7
+    for html_path in STAGE_HTML_FILES:
+        rel = html_path.relative_to(REPO_ROOT)
+        content = html_path.read_text(encoding="utf-8")
+        assert 'id="fd-shell-live-region"' in content, f"{rel}: missing static #fd-shell-live-region"
+        assert 'aria-live="polite"' in content, f"{rel}: missing static aria-live=\"polite\" region"
+        assert "w-10 h-5" not in content, f"{rel}: switch control must meet >=24px desktop height (h-6)"
+
+
+def test_branding_html_uses_fieldsets_and_one_to_one_color_labels() -> None:
+    branding_html = (DASHBOARD_DIR / "branding.html").read_text(encoding="utf-8")
+    for pair in (
+        ("color-primary", "hex-primary"),
+        ("color-secondary", "hex-secondary"),
+        ("color-canvas", "hex-canvas"),
+        ("color-surface", "hex-surface"),
+    ):
+        for input_id in pair:
+            assert f'for="{input_id}"' in branding_html, f"branding.html missing explicit <label for=\"{input_id}\">"
+            assert f'id="{input_id}"' in branding_html
+
+    # Verify zero <label> elements wrap more than one labelable control
+    class _LabelControlCountParser(HTMLParser):
+        def __init__(self) -> None:
+            super().__init__()
+            self._in_label = False
+            self._count = 0
+            self.violations: list[int] = []
+
+        def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+            tag_l = tag.lower()
+            if tag_l == "label":
+                self._in_label = True
+                self._count = 0
+            elif self._in_label and tag_l in {"input", "select", "textarea", "button"}:
+                self._count += 1
+
+        def handle_endtag(self, tag: str) -> None:
+            if tag.lower() == "label" and self._in_label:
+                if self._count > 1:
+                    self.violations.append(self._count)
+                self._in_label = False
+
+    parser = _LabelControlCountParser()
+    parser.feed(branding_html)
+    assert not parser.violations, f"branding.html has <label> elements wrapping multiple controls: {parser.violations}"
+

@@ -25,7 +25,7 @@ ALL_HTML_FILES = [DASHBOARD_DIR / "index.html", *sorted(DASHBOARD_DIR.glob("*/co
 STAGE_AND_COCKPIT_HTML = sorted(DASHBOARD_DIR.glob("*/code.html"))
 
 EXPECTED_TMA_FRAME_ANCESTORS = (
-    "frame-ancestors 'self' https://web.telegram.org https://*.web.telegram.org https://t.me;"
+    "frame-ancestors 'self' https://web.telegram.org https://*.web.telegram.org https://t.me https://webk.telegram.org https://webz.telegram.org tg:;"
 )
 
 
@@ -77,7 +77,7 @@ def test_nginx_allows_telegram_framing_on_html_and_locks_down_non_html() -> None
     assert "frame-ancestors *" not in server_top
 
     locations = _extract_location_map(nginx)
-    for html_loc in ("= /", r"~* \.(?:html)$", "/"):
+    for html_loc in ("= /", "= /tma", r"~* \.(?:html)$", "/"):
         assert html_loc in locations, f"Missing HTML location {html_loc!r}"
         block = locations[html_loc]
         assert "X-Frame-Options" not in block, f"{html_loc} must omit X-Frame-Options"
