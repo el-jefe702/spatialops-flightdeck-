@@ -29,6 +29,7 @@ import ollama_helpers
 import recursive_self_improve as rsi
 from doc_helpers import (
     safe_slug, safe_slug_filename, safe_join, safe_revision, matter_dir, list_matter_files,
+    resolve_matter_artifact,
     typst_escape, typst_str, _inline_md_to_typst, md_to_typst,
     csv_bom_to_typst_table, strip_forbidden_markers, parse_discovery,
     fallback_discovery_questions, validate_matter_id, validate_revision,
@@ -485,6 +486,79 @@ def _validate_optional_matter_id(self: Any, body: Dict[str, Any]) -> Tuple[bool,
     except ValueError:
         self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(raw)})
         return False, None
+
+
+def _sync_bom_csv_text_for_revision(
+    src_text: str,
+    overage_count: int,
+    extra_fee_usd: float,
+    full_val: float,
+    quote_val: float,
+    tier: str,
+) -> str:
+    """Carry forward BOM CSV text to the next revision, upserting Client Revision Overage and recomputing totals."""
+    rows = [r for r in csv.reader(io.StringIO(src_text)) if any(c.strip() for c in r)]
+
+    if len(rows) < 2 or len(rows[0]) != 5:
+        return src_text
+
+    header = rows[0]
+    item_rows: List[List[str]] = []
+    memo_rows: List[List[str]] = []
+    for row in rows[1:]:
+        padded = [c.strip() for c in row[:5]] + [""] * max(0, 5 - len(row))
+        label_l = padded[0].lower()
+        cat_l = padded[1].lower()
+        if label_l == "client revision overage":
+            continue
+        if cat_l in ("subtotal", "credit", "total"):
+            continue
+        if cat_l == "memo":
+            memo_rows.append(padded)
+            continue
+        item_rows.append(padded)
+
+    out_rows: List[List[str]] = [header] + item_rows
+    if overage_count > 0:
+        out_rows.append(
+            ["Client Revision Overage", "Revision", f"{overage_count} rev", "40.00", f"{extra_fee_usd:.2f}"]
+        )
+    out_rows.extend(memo_rows)
+
+    credit_val = max(0.0, round(full_val - quote_val, 2))
+    out_rows.append(["Full Custom Value Subtotal", "Subtotal", "-", "-", f"{full_val:.2f}"])
+    if credit_val > 0:
+        out_rows.append([f"Courtesy / Tier Credit ({tier})", "Credit", "-", "-", f"-{credit_val:.2f}"])
+    out_rows.append(["Net Locked Quote Total", "TOTAL", "-", "-", f"{quote_val:.2f}"])
+
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerows(out_rows)
+    return buf.getvalue()
+
+
+def _sync_bom_csv_for_revision(
+    src_path: str,
+    dst_path: str,
+    overage_count: int,
+    extra_fee_usd: float,
+    full_val: float,
+    quote_val: float,
+    tier: str,
+) -> None:
+    """Carry forward a BOM CSV to the next revision, upserting Client Revision Overage and recomputing totals."""
+    with open(src_path, "r", encoding="utf-8", errors="replace", newline="") as sf:
+        src_text = sf.read()
+    out_text = _sync_bom_csv_text_for_revision(
+        src_text,
+        overage_count=overage_count,
+        extra_fee_usd=extra_fee_usd,
+        full_val=full_val,
+        quote_val=quote_val,
+        tier=tier,
+    )
+    with open(dst_path, "w", encoding="utf-8", newline="") as df:
+        df.write(out_text)
 
 
 def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
@@ -960,12 +1034,83 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
             self._send_json(400, {"error": "invalid_path"})
             return True
 
-        # Compute revision cap / overage & check for reference photo
-        cur_files = list_matter_files(mid)
-        rev_count = max(0, int(m_rev.group(2)) - 1) if m_rev else 1
+        generated: List[str] = [scad_name, svg_name]
+
+        # Compute revision cap / overage & incremental fee delta
         included_revs = 1
+        if m_rev:
+            cur_minor = int(m_rev.group(2))
+            new_minor = cur_minor + 1
+            prev_rev_count = max(0, cur_minor - 1)
+            rev_count = max(0, new_minor - 1)
+        else:
+            prev_rev_count = 0
+            rev_count = 1
+        prev_overage_count = max(0, prev_rev_count - included_revs)
         overage_count = max(0, rev_count - included_revs)
+        overage_delta_rounds = max(0, overage_count - prev_overage_count)
         extra_fee_usd = round(overage_count * 40.0, 2)
+        fee_delta_usd = round(overage_delta_rounds * 40.0, 2)
+
+        tier = str(state.get("pricing_tier") or "PARTNER_25")
+        cur_full_val = float(state["full_value_usd"]) if state.get("full_value_usd") is not None else 0.0
+        cur_quote_val = float(state["quote_usd"]) if state.get("quote_usd") is not None else cur_full_val
+        if fee_delta_usd > 0:
+            new_full_val = round(cur_full_val + fee_delta_usd, 2)
+            new_quote_val = 0.0 if tier == "PILOT_ZERO" else round(cur_quote_val + fee_delta_usd, 2)
+        else:
+            new_full_val = cur_full_val
+            new_quote_val = cur_quote_val
+
+        # Carry forward latest Spec (.md) with revision feedback entry if one exists
+        prev_spec_name = doc_helpers.resolve_matter_artifact_name(mid, slug, "Spec", ".md", rev=cur_rev)
+        prev_spec_raw = doc_helpers.get_matter_text(mid, prev_spec_name) if prev_spec_name else None
+        if prev_spec_raw is not None:
+            spec_name = f"{slug}_Spec_{new_rev}.md"
+            prev_spec_text = prev_spec_raw.rstrip()
+            clean_fb = strip_forbidden_markers(feedback)
+            rev_fee_label = (
+                f" (+${fee_delta_usd:.2f} overage; total overage +${extra_fee_usd:.2f})"
+                if fee_delta_usd > 0
+                else " (included revision)"
+            )
+            rev_entry = f"- **{new_rev}** (from {cur_rev}): {clean_fb}{rev_fee_label}\n"
+            if "## Revision Log" in prev_spec_text:
+                new_spec_text = prev_spec_text + "\n" + rev_entry
+            else:
+                new_spec_text = prev_spec_text + "\n\n## Revision Log\n\n" + rev_entry
+            try:
+                doc_helpers.put_matter_text(
+                    mid, spec_name, strip_forbidden_markers(new_spec_text), content_type="text/plain; charset=utf-8"
+                )
+            except ValueError:
+                self._send_json(400, {"error": "invalid_path"})
+                return True
+            generated.append(spec_name)
+
+        # Carry forward latest BOM (.csv), upserting overage row and syncing totals if one exists
+        prev_bom_name = doc_helpers.resolve_matter_artifact_name(mid, slug, "BOM_Pricing", ".csv", rev=cur_rev)
+        prev_bom_raw = doc_helpers.get_matter_text(mid, prev_bom_name) if prev_bom_name else None
+        if prev_bom_raw is not None:
+            bom_name = f"{slug}_BOM_Pricing_{new_rev}.csv"
+            synced_bom = _sync_bom_csv_text_for_revision(
+                prev_bom_raw,
+                overage_count=overage_count,
+                extra_fee_usd=extra_fee_usd,
+                full_val=new_full_val,
+                quote_val=new_quote_val,
+                tier=tier,
+            )
+            try:
+                doc_helpers.put_matter_text(
+                    mid, bom_name, synced_bom, content_type="text/csv; charset=utf-8"
+                )
+            except ValueError:
+                self._send_json(400, {"error": "invalid_path"})
+                return True
+            generated.append(bom_name)
+
+        cur_files = list_matter_files(mid)
         has_ref = any(f["name"].lower().endswith((".png", ".jpg", ".jpeg", ".webp")) for f in cur_files)
         fee_note = f" | OVERAGE +${extra_fee_usd:.2f}" if overage_count > 0 else ""
 
@@ -975,6 +1120,9 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
             "gates": {"02": "REVISED_" + new_rev.upper().replace(".", "_")},
             "event": f"Stage 02 revised {cur_rev} -> {new_rev} ({feedback[:70]}){fee_note}",
         }
+        if fee_delta_usd > 0:
+            rev_state_update["full_value_usd"] = new_full_val
+            rev_state_update["quote_usd"] = new_quote_val
         if cad_archetype_used:
             rev_state_update["cad_archetype"] = cad_archetype_used
         with STATE_LOCK:
@@ -994,7 +1142,7 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
                     "has_reference_photo": has_ref,
                 },
                 "params": rev_params,
-                "generated": [scad_name, svg_name],
+                "generated": generated,
                 "files": cur_files,
                 "state": state,
             },

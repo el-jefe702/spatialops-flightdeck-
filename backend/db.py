@@ -27,6 +27,7 @@ import re
 import sqlite3
 import sys
 import threading
+from contextlib import contextmanager
 from typing import Any, Dict, Iterator, List, Optional
 
 _OTHER_DB_MOD = sys.modules.get("backend.db") if __name__ == "db" else sys.modules.get("db")
@@ -491,13 +492,25 @@ def _ensure_initialized() -> None:
         _INITIALIZED_PATHS.add(key)
 
 
-def get_conn() -> sqlite3.Connection:
-    """Return a local SQLite connection (offline unit-test shim when DATABASE_URL is unset)."""
+@contextmanager
+def get_conn() -> Iterator[sqlite3.Connection]:
+    """Yield a local SQLite connection (offline unit-test shim when DATABASE_URL is unset)."""
     os.makedirs(DATA_DIR, exist_ok=True)
     conn = sqlite3.connect(DB_PATH, timeout=10.0)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys=ON;")
-    return conn
+    try:
+        conn.execute("PRAGMA foreign_keys=ON;")
+        conn.execute("PRAGMA synchronous=NORMAL;")
+        yield conn
+        conn.commit()
+    except BaseException:
+        try:
+            conn.rollback()
+        except sqlite3.Error:
+            pass
+        raise
+    finally:
+        conn.close()
 
 
 def _apply_postgres_schema(dsn: str) -> None:
@@ -651,7 +664,8 @@ def _init_sqlite_db() -> None:
                 payload_sha256 TEXT NOT NULL,
                 source TEXT NOT NULL DEFAULT 'n8n',
                 received_at TEXT NOT NULL,
-                PRIMARY KEY (tenant_id, idempotency_key)
+                PRIMARY KEY (tenant_id, idempotency_key),
+                FOREIGN KEY (matter_id) REFERENCES matters(matter_id) ON DELETE CASCADE
             );
 
             CREATE TABLE IF NOT EXISTS events (
@@ -748,6 +762,48 @@ def _init_sqlite_db() -> None:
             tcols = {r["name"] for r in conn.execute(f"PRAGMA table_info({tbl})").fetchall()}
             if "tenant_id" not in tcols:
                 conn.execute(f"ALTER TABLE {tbl} ADD COLUMN tenant_id TEXT NOT NULL DEFAULT 'internal'")
+        fk_rows = conn.execute("PRAGMA foreign_key_list(webhook_idempotency)").fetchall()
+        has_cascade_fk = any(
+            r["table"] == "matters"
+            and r["from"] == "matter_id"
+            and r["to"] == "matter_id"
+            and str(r["on_delete"]).upper() == "CASCADE"
+            for r in fk_rows
+        )
+        if not has_cascade_fk:
+            if not conn.in_transaction:
+                conn.execute("BEGIN IMMEDIATE")
+            conn.execute("DROP TABLE IF EXISTS webhook_idempotency_new")
+            conn.execute(
+                """
+                CREATE TABLE webhook_idempotency_new (
+                    tenant_id TEXT NOT NULL DEFAULT 'internal',
+                    idempotency_key TEXT NOT NULL,
+                    matter_id TEXT NOT NULL,
+                    payload_sha256 TEXT NOT NULL,
+                    source TEXT NOT NULL DEFAULT 'n8n',
+                    received_at TEXT NOT NULL,
+                    PRIMARY KEY (tenant_id, idempotency_key),
+                    FOREIGN KEY (matter_id) REFERENCES matters(matter_id) ON DELETE CASCADE
+                )
+                """
+            )
+            conn.execute(
+                """
+                INSERT INTO webhook_idempotency_new (
+                    tenant_id, idempotency_key, matter_id, payload_sha256, source, received_at
+                )
+                SELECT COALESCE(w.tenant_id, 'internal'), w.idempotency_key, w.matter_id,
+                       w.payload_sha256, w.source, w.received_at
+                FROM webhook_idempotency AS w
+                INNER JOIN matters AS m ON m.matter_id = w.matter_id
+                """
+            )
+            conn.execute("DROP TABLE webhook_idempotency")
+            conn.execute("ALTER TABLE webhook_idempotency_new RENAME TO webhook_idempotency")
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_webhook_idempotency_matter_id ON webhook_idempotency(matter_id)"
+            )
         cols = {r["name"] for r in conn.execute("PRAGMA table_info(matters)").fetchall()}
         if "nickname" not in cols:
             conn.execute("ALTER TABLE matters ADD COLUMN nickname TEXT NOT NULL DEFAULT ''")
@@ -1278,6 +1334,7 @@ def create_matter(
             )
             return _read_state(conn, mid, tenant_id=tid)
     with get_conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
         seed_matter(
             conn,
             mid,
@@ -1299,9 +1356,12 @@ def delete_matter(matter_id: str, tenant_id: Optional[str] = None) -> Dict[str, 
     mid = str(matter_id or "").strip()
     if not mid:
         raise ValueError("matter_id is required")
-    ph = "%s" if is_postgres_enabled() else "?"
+    is_pg = is_postgres_enabled()
+    ph = "%s" if is_pg else "?"
 
     def _run(conn: Any) -> Dict[str, Any]:
+        if not is_pg:
+            conn.execute("BEGIN IMMEDIATE")
         count = int(
             conn.execute(f"SELECT COUNT(*) AS c FROM matters WHERE tenant_id = {ph}", (tid,)).fetchone()["c"]
         )
@@ -1313,9 +1373,6 @@ def delete_matter(matter_id: str, tenant_id: Optional[str] = None) -> Dict[str, 
         if not exists:
             raise LookupError("matter_not_found")
         conn.execute(
-            f"DELETE FROM webhook_idempotency WHERE tenant_id = {ph} AND matter_id = {ph}", (tid, mid)
-        )
-        conn.execute(
             f"DELETE FROM matters WHERE tenant_id = {ph} AND matter_id = {ph}", (tid, mid)
         )
         next_row = conn.execute(
@@ -1326,7 +1383,7 @@ def delete_matter(matter_id: str, tenant_id: Optional[str] = None) -> Dict[str, 
             raise LookupError("matter_not_found")
         return _read_state(conn, next_row["matter_id"], tenant_id=tid)
 
-    if is_postgres_enabled():
+    if is_pg:
         with pg_transaction(tid) as conn:
             return _run(conn)
     with get_conn() as conn:
@@ -1377,6 +1434,7 @@ def record_hard_failure(matter_id: str, reason: str, tenant_id: Optional[str] = 
         return state
 
     with get_conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
         exists = conn.execute(
             "SELECT 1 FROM matters WHERE tenant_id = ? AND matter_id = ?", (tid, mid)
         ).fetchone()
@@ -1533,6 +1591,8 @@ def get_matter(matter_id: Optional[str], tenant_id: Optional[str] = None) -> Opt
     conn = sqlite3.connect(DB_PATH, timeout=10.0)
     try:
         conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys=ON;")
+        conn.execute("PRAGMA synchronous=NORMAL;")
         cols = {r["name"] for r in conn.execute("PRAGMA table_info(matters)").fetchall()}
         cad_col = "cad_archetype" if "cad_archetype" in cols else "'' AS cad_archetype"
         if "tenant_id" in cols:
@@ -1597,9 +1657,12 @@ def update_state(body: Dict[str, Any], tenant_id: Optional[str] = None) -> Dict[
     now = utc_now()
     is_pg = is_postgres_enabled()
     ph = "%s" if is_pg else "?"
+    event_msg: Optional[str] = None
 
     def _run(conn: Any) -> Dict[str, Any]:
-        nonlocal body, mid
+        nonlocal body, mid, event_msg
+        if not is_pg:
+            conn.execute("BEGIN IMMEDIATE")
         if mid:
             m = conn.execute(
                 f"SELECT matter_id FROM matters WHERE tenant_id = {ph} AND matter_id = {ph}",
@@ -1702,20 +1765,23 @@ def update_state(body: Dict[str, Any], tenant_id: Optional[str] = None) -> Dict[
                     )
 
         if isinstance(body.get("event"), str) and body["event"].strip():
-            msg = body["event"].strip()[:240]
+            event_msg = body["event"].strip()[:240]
             conn.execute(
                 f"INSERT INTO events (tenant_id, matter_id, ts, actor, msg) VALUES ({ph}, {ph}, {ph}, 'operator', {ph})",
-                (tid, mid, now, msg),
+                (tid, mid, now, event_msg),
             )
-            append_event_jsonl(mid, now, "operator", msg, tenant_id=tid)
 
-        return _read_state(conn, mid, tenant_id=tid)
+        return _read_state(conn, mid) if tenant_id is None else _read_state(conn, mid, tenant_id=tid)
 
     if is_pg:
         with pg_transaction(tid) as conn:
-            return _run(conn)
-    with get_conn() as conn:
-        return _run(conn)
+            state = _run(conn)
+    else:
+        with get_conn() as conn:
+            state = _run(conn)
+    if event_msg is not None and mid is not None:
+        append_event_jsonl(mid, now, "operator", event_msg, tenant_id=tid)
+    return state
 
 
 def append_event_jsonl(
@@ -1792,9 +1858,31 @@ def record_webhook(
     tid = _resolve_tenant(tenant_id)
     _ensure_initialized()
     now = utc_now()
-    ph = "%s" if is_postgres_enabled() else "?"
+    is_pg = is_postgres_enabled()
+    ph = "%s" if is_pg else "?"
+    event_msg: Optional[str] = None
+    resolved_mid: Optional[str] = None
 
     def _run(conn: Any) -> Dict[str, Any]:
+        nonlocal event_msg, resolved_mid
+        if not is_pg:
+            conn.execute("BEGIN IMMEDIATE")
+        if matter_id:
+            exists = conn.execute(
+                f"SELECT 1 FROM matters WHERE tenant_id = {ph} AND matter_id = {ph}",
+                (tid, matter_id),
+            ).fetchone()
+            if not exists:
+                raise LookupError(f"matter_not_found: {matter_id}")
+            mid = matter_id
+        else:
+            m = conn.execute(
+                f"SELECT matter_id FROM matters WHERE tenant_id = {ph} ORDER BY updated_at DESC LIMIT 1",
+                (tid,),
+            ).fetchone()
+            if not m:
+                raise LookupError("matter_not_found")
+            mid = m["matter_id"]
         existing = conn.execute(
             f"SELECT received_at FROM webhook_idempotency WHERE tenant_id = {ph} AND idempotency_key = {ph}",
             (tid, idem_key),
@@ -1806,23 +1894,6 @@ def record_webhook(
                 "idempotency_key": idem_key,
                 "first_seen_at": existing["received_at"],
             }
-        mid = matter_id
-        if mid:
-            exists = conn.execute(
-                f"SELECT 1 FROM matters WHERE tenant_id = {ph} AND matter_id = {ph}",
-                (tid, mid),
-            ).fetchone()
-            if not exists:
-                raise LookupError(f"matter_not_found: {mid}")
-        else:
-            m = conn.execute(
-                f"SELECT matter_id FROM matters WHERE tenant_id = {ph} ORDER BY updated_at DESC LIMIT 1",
-                (tid,),
-            ).fetchone()
-            if not m:
-                raise LookupError("matter_not_found")
-            mid = m["matter_id"]
-
         conn.execute(
             f"INSERT INTO webhook_idempotency (tenant_id, idempotency_key, matter_id, payload_sha256, source, received_at) VALUES ({ph}, {ph}, {ph}, {ph}, {ph}, {ph})",
             (tid, idem_key, mid, payload_sha256, source, now),
@@ -1831,16 +1902,16 @@ def record_webhook(
             f"UPDATE matters SET webhook_queue_count = webhook_queue_count + 1, updated_at = {ph} WHERE tenant_id = {ph} AND matter_id = {ph}",
             (now, tid, mid),
         )
-        msg = f"Ingested idempotent payload ({idem_key[:10]}...) from {source}"
+        event_msg = f"Ingested idempotent payload ({idem_key[:10]}...) from {source}"
         conn.execute(
             f"INSERT INTO events (tenant_id, matter_id, ts, actor, msg) VALUES ({ph}, {ph}, {ph}, 'webhook', {ph})",
-            (tid, mid, now, msg),
+            (tid, mid, now, event_msg),
         )
-        append_event_jsonl(mid, now, "webhook", msg, tenant_id=tid)
         q = conn.execute(
             f"SELECT webhook_queue_count FROM matters WHERE tenant_id = {ph} AND matter_id = {ph}",
             (tid, mid),
         ).fetchone()
+        resolved_mid = mid
         return {
             "status": "accepted",
             "tenant_id": tid,
@@ -1850,11 +1921,15 @@ def record_webhook(
             "received_at": now,
         }
 
-    if is_postgres_enabled():
+    if is_pg:
         with pg_transaction(tid) as conn:
-            return _run(conn)
-    with get_conn() as conn:
-        return _run(conn)
+            result = _run(conn)
+    else:
+        with get_conn() as conn:
+            result = _run(conn)
+    if event_msg is not None and resolved_mid is not None:
+        append_event_jsonl(resolved_mid, now, "webhook", event_msg, tenant_id=tid)
+    return result
 
 def _row_to_plan(r: Any) -> Dict[str, Any]:
     raw_features = r["features_json"] or "[]"
@@ -2322,6 +2397,8 @@ def upsert_tenant_brand(subdomain_slug: str, brand_config: Dict[str, Any]) -> Di
     )
 
     def _run(conn: Any, ph: str) -> Dict[str, Any]:
+        if ph == "?":
+            conn.execute("BEGIN IMMEDIATE")
         placeholders = ", ".join([ph] * 20)
         conn.execute(
             f"""
@@ -2422,6 +2499,7 @@ def delete_tenant_brand(subdomain_slug: str) -> bool:
             )
             return cur.rowcount > 0
     with get_conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
         cur = conn.execute(
             "DELETE FROM tenant_brands WHERE subdomain_slug = ?",
             (slug,),
