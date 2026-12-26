@@ -103,3 +103,47 @@ def test_stage02_and_stage04_rows_wrap_and_break_long_filenames() -> None:
     assert stage04_html.count("flex flex-wrap items-center justify-between gap-sm") >= 5
     assert stage04_html.count("min-w-0 break-words") >= 5
     assert stage04_html.count("shrink-0") >= 5
+
+
+def test_unified_target_size_tokens_and_stage03_mobile_card_deck() -> None:
+    polish_css = (ASSETS_DIR / "flightdeck-polish.css").read_text(encoding="utf-8")
+    assert "--fd-target-min: 24px;" in polish_css
+    assert "--fd-touch-min: 44px;" in polish_css
+    assert "--fd-interactive-min: var(--fd-target-min);" in polish_css
+    assert "@media (max-width: 639px), (pointer: coarse)" in polish_css
+    assert "min-width: var(--fd-interactive-min);" in polish_css
+    assert "min-height: var(--fd-interactive-min);" in polish_css
+    assert "width: 22px;" not in polish_css
+    assert "height: 22px;" not in polish_css
+
+    # #fd-line-items-table min-width: 640px is scoped to >=640px, not global
+    assert "@media (min-width: 640px) {\n  #fd-line-items-table {\n    min-width: 640px;" in polish_css
+    assert ".fd-grid-2,\n  .fd-grid-3," in polish_css
+    assert "grid-template-columns: minmax(0, 1fr) !important;" in polish_css
+
+    stage03_html = (DASHBOARD_DIR / "stage_03_rev_invoicer_mode_1_mode_2" / "code.html").read_text(encoding="utf-8")
+    for step_id in (
+        "fd-s03-step1-btn",
+        "fd-s03-step2-btn",
+        "fd-s03-step3-btn",
+        "fd-s03-step4-btn",
+        "fd-s03m2-step1-btn",
+        "fd-s03m2-step2-btn",
+        "fd-s03m2-step3-btn",
+        "fd-s03m2-step4-btn",
+    ):
+        assert f'id="{step_id}"' in stage03_html
+    assert 'id="fd-s03-sticky-bar"' in stage03_html
+    assert 'id="fd-s03-sticky-total"' in stage03_html
+    assert 'id="fd-s03-sticky-hold-btn"' in stage03_html
+    assert 'id="fd-s03-sticky-approve-btn"' in stage03_html
+    assert "w-10 h-5" not in stage03_html
+
+    stages_js = (ASSETS_DIR / "flightdeck-stages.js").read_text(encoding="utf-8")
+    assert "function mountStage03MobileAccordion()" in stages_js
+    assert "tdOrder.dataset.label = 'Order'" in stages_js
+    assert "fd-li-order-btn" in stages_js
+
+    core_js = (ASSETS_DIR / "flightdeck-core.js").read_text(encoding="utf-8")
+    assert "setTxt('fd-s03-sticky-total'" in core_js
+

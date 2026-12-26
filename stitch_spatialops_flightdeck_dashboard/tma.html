@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html class="dark" lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="color-scheme" content="dark light" />
+  <meta name="theme-color" content="#0B0A10" />
+  <title>SpatialOps FlightDeck — Telegram Mini App</title>
+  <script src="https://telegram.org/js/telegram-web-app.js" onerror="(function(){var s=document.createElement('script');s.src='/assets/vendor/telegram-web-app.js';document.head.appendChild(s);})();"></script>
+  <link rel="icon" href="/favicon.ico" sizes="any" />
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+  <link rel="manifest" href="/site.webmanifest" />
+  <link rel="preload" href="/assets/fonts/font_fd19e771c0.woff2" as="font" type="font/woff2" crossorigin />
+  <link rel="stylesheet" href="/assets/fonts/fonts.css?v=2" />
+  <link rel="stylesheet" href="/brand.css" />
+  <link rel="stylesheet" href="/assets/flightdeck-polish.css" />
+  <link rel="stylesheet" href="/assets/flightdeck-tma.css" />
+  <script src="/assets/flightdeck-tma.js" defer></script>
+  <script src="/assets/flightdeck-core.js?v=2" defer></script>
+  <script src="/assets/flightdeck-tma-app.js" defer></script>
+</head>
+<body data-tma-app="true">
+  <div class="tma-shell">
+    <!-- Top Command Header -->
+    <header class="tma-header">
+      <div class="tma-brand">
+        <div class="tma-brand-mark" aria-hidden="true">
+          <img src="/assets/brand/spatialops-compass-icon.png" alt="" />
+        </div>
+        <div class="tma-brand-text">
+          <span class="tma-brand-title">SpatialOps FlightDeck</span>
+          <span id="tma-header-matter" class="tma-brand-sub">FlightDeck Mobile Command</span>
+        </div>
+      </div>
+      <div id="tma-mode-pill" class="tma-mode-pill" role="status" aria-live="polite">
+        <span class="tma-dot" aria-hidden="true"></span>
+        <span id="tma-mode-pill-text">PREVIEW MODE</span>
+      </div>
+    </header>
+
+    <main id="main-content" class="tma-main">
+      <!-- Preview / Browser Fallback Notice -->
+      <div id="tma-preview-banner" class="tma-banner is-warn" role="status">
+        <span>Opened outside Telegram — running in desktop/browser preview mode. Open via <strong>/flightdeck</strong> in your Telegram bot for native auth &amp; haptics.</span>
+      </div>
+
+      <!-- VIEW 1: HOME / QUICK LAUNCHPAD -->
+      <section id="tma-view-home" class="tma-view" aria-label="Quick Launchpad">
+        <div class="tma-card tma-card-accent">
+          <div class="tma-card-header">
+            <h1 class="tma-section-title">Quick Launchpad</h1>
+            <span class="tma-badge tma-badge-internal">00 → 05 PIPELINE</span>
+          </div>
+          <div class="tma-btn-stack">
+            <button id="tma-btn-new-matter" type="button" class="tma-btn tma-btn-primary tma-btn-full">
+              <span class="material-symbols-outlined" aria-hidden="true">add_circle</span>
+              <span>+ New Matter (Stage 00)</span>
+            </button>
+            <div class="tma-btn-grid">
+              <button id="tma-btn-fieldit-wo" type="button" class="tma-btn tma-btn-secondary">
+                <span class="material-symbols-outlined" aria-hidden="true">build_circle</span>
+                <span>FieldIT Work Order (00b)</span>
+              </button>
+              <button id="tma-btn-health" type="button" class="tma-btn">
+                <span class="material-symbols-outlined" aria-hidden="true">speed</span>
+                <span>System &amp; n8n Health</span>
+              </button>
+            </div>
+            <div class="tma-btn-grid">
+              <a id="tma-btn-open-desktop" href="/" class="tma-btn">
+                <span class="material-symbols-outlined" aria-hidden="true">open_in_new</span>
+                <span>Open Full Desktop FlightDeck</span>
+              </a>
+              <a id="tma-btn-open-branding" href="/branding.html" class="tma-btn">
+                <span class="material-symbols-outlined" aria-hidden="true">tune</span>
+                <span>Brand Studio</span>
+              </a>
+            </div>
+          </div>
+        </div>
+
+        <div class="tma-card">
+          <div class="tma-card-header">
+            <h2 class="tma-section-title">Active Matters</h2>
+            <span id="tma-matters-count" class="tma-mono tma-muted">Loading…</span>
+          </div>
+          <div id="tma-matters-list" class="tma-matter-list" aria-live="polite">
+            <div class="tma-mono tma-muted">Fetching active matters…</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 2: MATTER PIPELINE FLOW -->
+      <section id="tma-view-pipeline" class="tma-view" aria-label="Matter Pipeline Flow" hidden>
+        <div class="tma-card tma-card-accent">
+          <div class="tma-card-header">
+            <h2 id="tma-pipeline-matter-title" class="tma-section-title">Matter Pipeline</h2>
+            <span id="tma-pipeline-iso-badge" class="tma-badge tma-badge-isolated">CLIENT-ISOLATED</span>
+          </div>
+          <div class="tma-field">
+            <label for="tma-pipeline-matter-select" class="tma-label">Active Matter</label>
+            <select id="tma-pipeline-matter-select" class="tma-select"></select>
+          </div>
+          <div class="tma-btn-row">
+            <span id="tma-pipeline-entity-badge" class="tma-badge tma-badge-internal">SpatialOps</span>
+            <a id="tma-btn-open-stage-window" href="/stage_00_intake_router_canonical_json/code.html" class="tma-btn tma-btn-compact">
+              <span class="material-symbols-outlined" aria-hidden="true">open_in_new</span>
+              <span>Open Full Stage Window</span>
+            </a>
+          </div>
+        </div>
+
+        <div class="tma-card">
+          <div class="tma-card-header">
+            <h2 class="tma-section-title">Stage Stepper</h2>
+            <span class="tma-mono tma-muted">Tap stage to switch</span>
+          </div>
+          <div id="tma-stage-stepper" class="tma-stepper" role="group" aria-label="Pipeline stages"></div>
+          <div class="tma-btn-grid">
+            <button id="tma-btn-prev-stage" type="button" class="tma-btn">← Prev Stage</button>
+            <button id="tma-btn-next-stage" type="button" class="tma-btn tma-btn-primary">Next Stage →</button>
+          </div>
+        </div>
+
+        <div class="tma-card">
+          <div class="tma-card-header">
+            <h2 id="tma-stage-action-title" class="tma-section-title">Stage Action</h2>
+          </div>
+          <div class="tma-field">
+            <label for="tma-stage-action-notes" class="tma-label">Action Notes / Scope Update</label>
+            <textarea id="tma-stage-action-notes" class="tma-textarea" rows="2" placeholder="Optional note for this stage action…"></textarea>
+          </div>
+          <div class="tma-btn-stack">
+            <button id="tma-btn-run-stage-action" type="button" class="tma-btn tma-btn-primary tma-btn-full">
+              Execute Stage Action
+            </button>
+            <button id="tma-btn-reinject" type="button" class="tma-btn tma-btn-secondary tma-btn-full">
+              <span class="material-symbols-outlined" aria-hidden="true">restart_alt</span>
+              <span>Reinject Matter (Stage 09)</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="tma-card">
+          <div class="tma-card-header">
+            <h2 class="tma-section-title">Deliverables &amp; PDFs</h2>
+            <button id="tma-btn-refresh-files" type="button" class="tma-btn tma-btn-compact">Refresh</button>
+          </div>
+          <div id="tma-deliverables-list" class="tma-btn-stack">
+            <div class="tma-mono tma-muted">Select a matter to view deliverables.</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 3: NEW MATTER INTAKE -->
+      <section id="tma-view-intake" class="tma-view" aria-label="New Matter Intake" hidden>
+        <form id="tma-intake-form" class="tma-card tma-card-accent">
+          <div class="tma-card-header">
+            <h2 class="tma-section-title">New Matter Intake (Stage 00)</h2>
+            <span id="tma-intake-iso-badge" class="tma-badge tma-badge-isolated">CLIENT-ISOLATED</span>
+          </div>
+
+          <div class="tma-field">
+            <span class="tma-label">Entity / Avenue</span>
+            <div id="tma-entity-grid" class="tma-entity-grid" role="group" aria-label="Select entity"></div>
+          </div>
+
+          <button id="tma-btn-toggle-isolation" type="button" class="tma-btn tma-btn-compact">
+            Switch to INTERNAL
+          </button>
+
+          <div class="tma-field">
+            <label for="tma-intake-title" class="tma-label">Matter Title / Nickname</label>
+            <input id="tma-intake-title" type="text" maxlength="100" class="tma-input" placeholder="e.g., ESP32-P4 Enclosure Rev B" />
+          </div>
+
+          <div class="tma-field">
+            <label for="tma-intake-scope" class="tma-label">Scope / Engineering Brief</label>
+            <textarea id="tma-intake-scope" class="tma-textarea" rows="4" placeholder="Describe deliverables, tolerances, site details, or work order scope…"></textarea>
+          </div>
+
+          <button id="tma-btn-submit-intake" type="submit" class="tma-btn tma-btn-primary tma-btn-full">
+            <span class="material-symbols-outlined" aria-hidden="true">rocket_launch</span>
+            <span>Create Matter &amp; Open Pipeline</span>
+          </button>
+        </form>
+      </section>
+
+      <!-- VIEW 4: DIAGNOSTICS & CONNECTION STATUS -->
+      <section id="tma-view-status" class="tma-view" aria-label="Diagnostics and Connection Status" hidden>
+        <div class="tma-card tma-card-accent">
+          <div class="tma-card-header">
+            <h2 class="tma-section-title">System &amp; Connection Diagnostics</h2>
+            <button id="tma-btn-run-diag" type="button" class="tma-btn tma-btn-compact">Re-check</button>
+          </div>
+          <div class="tma-kv-list">
+            <div class="tma-kv-row">
+              <span class="tma-kv-key">FlightDeck API</span>
+              <span id="tma-diag-api" class="tma-kv-val">Checking…</span>
+            </div>
+            <div class="tma-kv-row">
+              <span class="tma-kv-key">Telegram Auth</span>
+              <span id="tma-diag-auth" class="tma-kv-val">Checking…</span>
+            </div>
+            <div class="tma-kv-row">
+              <span class="tma-kv-key">WebApp Runtime</span>
+              <span id="tma-diag-telegram" class="tma-kv-val">Checking…</span>
+            </div>
+            <div class="tma-kv-row">
+              <span class="tma-kv-key">Offline Queue</span>
+              <span id="tma-diag-queue" class="tma-kv-val">Checking…</span>
+            </div>
+          </div>
+          <div class="tma-btn-row">
+            <button id="tma-btn-sync-queue" type="button" class="tma-btn tma-btn-compact">Sync Offline Queue</button>
+            <a href="/" class="tma-btn tma-btn-compact">Full Desktop HUD</a>
+          </div>
+        </div>
+
+        <div id="tma-troubleshoot-card" class="tma-card">
+          <h2 class="tma-section-title">Telegram Mini App Setup Checklist</h2>
+          <p class="tma-mono tma-muted" style="margin:0;">
+            1. Open via your Telegram bot <strong>/flightdeck</strong> button so <code>Telegram.WebApp.initData</code> is attached.<br />
+            2. Ensure <code>TELEGRAM_BOT_TOKEN</code> &amp; <code>TELEGRAM_ALLOWED_USER_IDS</code> are set in <code>.env</code>.<br />
+            3. Point BotFather WebApp URL to <code>https://fd.defiantfungi.com/tma</code> or <code>https://flightdeck.defiantfungi.com/tma</code>.
+          </p>
+        </div>
+      </section>
+    </main>
+
+    <!-- Bottom Thumb-Friendly Tab Bar -->
+    <nav class="tma-tabbar" aria-label="Mini App navigation">
+      <div class="tma-tabbar-inner" role="tablist">
+        <button type="button" role="tab" class="tma-tab is-active" data-view="home" aria-selected="true">
+          <span class="material-symbols-outlined" aria-hidden="true">home</span>
+          <span>Home</span>
+        </button>
+        <button type="button" role="tab" class="tma-tab" data-view="pipeline" aria-selected="false">
+          <span class="material-symbols-outlined" aria-hidden="true">view_kanban</span>
+          <span>Pipeline</span>
+        </button>
+        <button type="button" role="tab" class="tma-tab" data-view="intake" aria-selected="false">
+          <span class="material-symbols-outlined" aria-hidden="true">add_circle</span>
+          <span>Intake</span>
+        </button>
+        <button type="button" role="tab" class="tma-tab" data-view="status" aria-selected="false">
+          <span class="material-symbols-outlined" aria-hidden="true">speed</span>
+          <span>Status</span>
+        </button>
+      </div>
+    </nav>
+
+    <div id="tma-toast" class="tma-toast" role="status" aria-live="polite" hidden></div>
+  </div>
+</body>
+</html>

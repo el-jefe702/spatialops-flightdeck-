@@ -15,7 +15,7 @@ import recursive_self_improve as rsi  # noqa: E402
 
 INCLUDE_DIRECTIVE = "include /etc/nginx/snippets/security-headers.conf;"
 HTML_INCLUDE_DIRECTIVE = "include /etc/nginx/snippets/security-headers-html.conf;"
-HTML_LOCATION_KEYS = {"= /", r"~* \.(?:html)$", "/"}
+HTML_LOCATION_KEYS = {"= /", "= /tma", r"~* \.(?:html)$", "/"}
 
 
 def test_shared_security_headers_snippet_defines_all_headers_with_always() -> None:
@@ -43,7 +43,7 @@ def test_shared_security_headers_snippet_defines_all_headers_with_always() -> No
     html_csp_match = re.search(r'add_header\s+Content-Security-Policy\s+"([^"]+)"\s+always;', html_text)
     assert html_csp_match is not None, "HTML shared snippet must define Content-Security-Policy with always"
     html_csp = html_csp_match.group(1)
-    assert "frame-ancestors 'self' https://web.telegram.org https://*.web.telegram.org https://t.me" in html_csp
+    assert "frame-ancestors 'self' https://web.telegram.org https://*.web.telegram.org https://t.me https://webk.telegram.org https://webz.telegram.org tg:" in html_csp
     assert "object-src 'none'" in html_csp
 
 

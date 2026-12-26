@@ -1,0 +1,398 @@
+"""Regression tests for the shared slide-over Deliverable Lightbox and Print Pack Gallery."""
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+DASHBOARD_DIR = REPO_ROOT / "stitch_spatialops_flightdeck_dashboard"
+ASSETS_DIR = DASHBOARD_DIR / "assets"
+LIGHTBOX_JS = ASSETS_DIR / "flightdeck-lightbox.js"
+SHELL_JS = ASSETS_DIR / "flightdeck-shell.js"
+STAGE02_JS = ASSETS_DIR / "flightdeck-stage02.js"
+ACTIONS_JS = ASSETS_DIR / "flightdeck-actions.js"
+POLISH_CSS = ASSETS_DIR / "flightdeck-polish.css"
+SW_JS = DASHBOARD_DIR / "sw.js"
+NODE_BIN = shutil.which("node")
+
+
+def _run_node(script: str) -> dict:
+    assert NODE_BIN is not None, "node runtime is required for frontend JS tests"
+    res = subprocess.run(
+        [NODE_BIN],
+        input=script,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, f"Node script failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    return json.loads(res.stdout.strip().splitlines()[-1])
+
+
+def test_lightbox_script_included_on_all_flightdeck_pages_and_sw() -> None:
+    assert LIGHTBOX_JS.is_file(), "flightdeck-lightbox.js must exist"
+    html_pages = [DASHBOARD_DIR / "index.html", *sorted(DASHBOARD_DIR.glob("stage_*/code.html"))]
+    assert len(html_pages) == 8
+    for page in html_pages:
+        html = page.read_text(encoding="utf-8")
+        lb_pos = html.find("/assets/flightdeck-lightbox.js")
+        shell_pos = html.find("/assets/flightdeck-shell.js")
+        assert lb_pos != -1, f"{page.name} must include /assets/flightdeck-lightbox.js"
+        assert shell_pos != -1 and lb_pos < shell_pos, (
+            f"{page.name} must load flightdeck-lightbox.js before flightdeck-shell.js"
+        )
+
+    sw_src = SW_JS.read_text(encoding="utf-8")
+    assert "'/assets/flightdeck-lightbox.js'" in sw_src
+
+
+def test_shell_stage02_stage04_stage05_wiring_and_css_contracts() -> None:
+    shell_src = SHELL_JS.read_text(encoding="utf-8")
+    stage02_src = STAGE02_JS.read_text(encoding="utf-8")
+    actions_src = ACTIONS_JS.read_text(encoding="utf-8")
+    css = POLISH_CSS.read_text(encoding="utf-8")
+
+    # Mounted once by shell and cache cleared on matter switch
+    assert "window.mountDeliverableLightbox()" in shell_src
+    assert "window.clearDeliverableLightboxCache(" in shell_src
+    assert "openDeliverableLightbox(" in shell_src
+
+    # Stage 02 Preview button & binary openFile trigger
+    assert "fd-preview-file" in stage02_src
+    assert "openDeliverableLightbox(" in stage02_src
+
+    # Stage 04 Preview button & Stage 05 Preview Bundle button
+    assert "fd-preview-trigger-btn" in actions_src
+    assert "fd-preview-bundle-btn" in actions_src
+    assert "Preview Bundle" in actions_src
+    assert "bundleMode: true" in actions_src
+
+    # Responsive mobile rule and reduced motion coverage in polish CSS
+    assert ".fd-lightbox-drawer" in css
+    assert ".fd-lightbox-backdrop" in css
+    assert "@media (max-width: 767px)" in css
+
+
+@pytest.mark.skipif(NODE_BIN is None, reason="node runtime not available")
+def test_lightbox_rendering_keyboard_navigation_and_print_pack_compile_in_vm() -> None:
+    lb_src = LIGHTBOX_JS.read_text(encoding="utf-8")
+    script = f"""
+const vm = require('vm');
+
+class FakeClassList {{
+  constructor(el) {{ this.el = el; }}
+  _parts() {{ return (this.el.className || '').split(/\\s+/).filter(Boolean); }}
+  add(...names) {{
+    const set = new Set(this._parts());
+    names.forEach((n) => set.add(n));
+    this.el.className = Array.from(set).join(' ');
+  }}
+  remove(...names) {{
+    const drop = new Set(names);
+    this.el.className = this._parts().filter((n) => !drop.has(n)).join(' ');
+  }}
+  toggle(name, force) {{
+    const has = this._parts().includes(name);
+    const next = force !== undefined ? Boolean(force) : !has;
+    if (next) this.add(name); else this.remove(name);
+    return next;
+  }}
+  contains(name) {{ return this._parts().includes(name); }}
+}}
+
+class FakeEl {{
+  constructor(tag) {{
+    this.tagName = String(tag || 'DIV').toUpperCase();
+    this.id = '';
+    this.className = '';
+    this.hidden = false;
+    this.disabled = false;
+    this.checked = false;
+    this.value = '';
+    this.href = '';
+    this.src = '';
+    this.title = '';
+    this.alt = '';
+    this.type = '';
+    this.dataset = {{}};
+    this.attributes = {{}};
+    this.children = [];
+    this.parentElement = null;
+    this.listeners = {{}};
+    this._textContent = '';
+    this._innerHTML = '';
+    this.classList = new FakeClassList(this);
+  }}
+  get textContent() {{ return this._textContent; }}
+  set textContent(v) {{
+    this._textContent = String(v == null ? '' : v);
+    this.children = [];
+  }}
+  get innerHTML() {{ return this._innerHTML; }}
+  set innerHTML(v) {{
+    this._innerHTML = String(v == null ? '' : v);
+    this.children = [];
+    const idMatches = this._innerHTML.matchAll(/<([a-z0-9-]+)([^>]*)>/gi);
+    for (const m of idMatches) {{
+      const tag = m[1];
+      const attrs = m[2] || '';
+      const idMatch = attrs.match(/\\bid="([^"]+)"/);
+      if (idMatch) {{
+        const child = new FakeEl(tag);
+        child.id = idMatch[1];
+        const clsMatch = attrs.match(/\\bclass="([^"]+)"/);
+        if (clsMatch) child.className = clsMatch[1];
+        if (/\\bhidden\\b/.test(attrs)) child.hidden = true;
+        child.parentElement = this;
+        this.children.push(child);
+        if (tag.toLowerCase() === 'select') {{
+          const optMatches = this._innerHTML.matchAll(/<option value="([^"]+)">/gi);
+          for (const om of optMatches) {{
+            if (!child.value) child.value = om[1];
+          }}
+        }}
+      }}
+    }}
+  }}
+  appendChild(child) {{
+    child.parentElement = this;
+    this.children.push(child);
+    return child;
+  }}
+  setAttribute(k, v) {{ this.attributes[k] = String(v); }}
+  getAttribute(k) {{ return this.attributes[k] || null; }}
+  addEventListener(type, fn) {{
+    if (!this.listeners[type]) this.listeners[type] = [];
+    this.listeners[type].push(fn);
+  }}
+  dispatchEvent(evt) {{
+    const fns = this.listeners[evt.type] || [];
+    fns.forEach((fn) => fn(evt));
+  }}
+  click() {{ this.dispatchEvent({{ type: 'click', currentTarget: this, target: this, preventDefault() {{}} }}); }}
+  focus() {{ doc.activeElement = this; this._focused = true; }}
+  closest(sel) {{
+    let cur = this;
+    while (cur) {{
+      if (sel === '[hidden]' && cur.hidden) return cur;
+      cur = cur.parentElement;
+    }}
+    return null;
+  }}
+  querySelectorAll(sel) {{
+    const out = [];
+    const walk = (node) => {{
+      for (const ch of node.children) {{
+        if (sel === '.fd-lightbox-tpl-card' && ch.classList.contains('fd-lightbox-tpl-card')) out.push(ch);
+        else if (sel.includes('button') && ['BUTTON', 'A', 'INPUT', 'SELECT', 'TEXTAREA'].includes(ch.tagName) && !ch.disabled) out.push(ch);
+        walk(ch);
+      }}
+    }};
+    walk(this);
+    return out;
+  }}
+}}
+
+const docListeners = {{}};
+const doc = {{
+  body: new FakeEl('BODY'),
+  documentElement: {{ dataset: {{}} }},
+  activeElement: null,
+  createElement: (tag) => new FakeEl(tag),
+  getElementById(id) {{
+    let found = null;
+    const walk = (node) => {{
+      if (found) return;
+      if (node.id === id) {{ found = node; return; }}
+      for (const ch of node.children) walk(ch);
+    }};
+    walk(this.body);
+    return found;
+  }},
+  addEventListener(type, fn) {{
+    if (!docListeners[type]) docListeners[type] = [];
+    docListeners[type].push(fn);
+  }},
+  dispatchKey(key, extra) {{
+    const evt = Object.assign({{ type: 'keydown', key, shiftKey: false, target: doc.activeElement, preventDefault() {{ this.defaultPrevented = true; }} }}, extra || {{}});
+    (docListeners.keydown || []).forEach((fn) => fn(evt));
+    return evt;
+  }}
+}};
+
+const apiCalls = [];
+const authCalls = [];
+let currentState = {{ matter_id: 'MAT-20261216-001', entity: 'SpatialOps', isolated: true, revision: 'v1.1', nickname: 'Test Rig' }};
+
+const sandbox = {{
+  console,
+  document: doc,
+  window: {{}},
+  Date,
+  encodeURIComponent,
+  loadState: () => currentState,
+  activeMatterId: () => currentState.matter_id,
+  withTenantUrl: (u) => u,
+  fmtBytes: (b) => b + ' B',
+  escapeHtml: (s) => String(s),
+  showToast: () => {{}},
+  authFetch: (url) => {{
+    authCalls.push(url);
+    return Promise.resolve({{
+      ok: true,
+      status: 200,
+      json: () => Promise.resolve({{ name: '00_Intake.json', content: '{{"matter":"MAT-20261216-001"}}' }})
+    }});
+  }},
+  apiFetch: (url, opts) => {{
+    apiCalls.push({{ url, method: (opts && opts.method) || 'GET', body: opts && opts.body ? JSON.parse(opts.body) : null }});
+    if (url === '/api/print-pack/templates') {{
+      return Promise.resolve({{
+        ok: true,
+        status: 200,
+        data: {{
+          templates: [
+            {{ key: 'datasheet', title: '2-Page Datasheet', description: 'Spec sheet' }},
+            {{ key: 'cards', title: 'Business Cards', description: '10-up cards', supported_card_modes: ['business_card'] }}
+          ]
+        }}
+      }});
+    }}
+    return Promise.resolve({{
+      ok: true,
+      status: 200,
+      data: {{
+        status: 'PASS',
+        pdf_file: 'compiled_test.pdf',
+        pdf_url: '/api/stage02/file?matter_id=MAT-20261216-001&name=compiled_test.pdf',
+        pdf_bytes: 4096,
+        pdf_sha256: 'abcdef1234567890',
+        brand: (opts && opts.body && JSON.parse(opts.body).white_label) ? 'it_whitelabel' : 'SpatialOps',
+        white_label: Boolean(opts && opts.body && JSON.parse(opts.body).white_label)
+      }}
+    }});
+  }}
+}};
+sandbox.window = sandbox;
+vm.createContext(sandbox);
+vm.runInContext({json.dumps(lb_src)}, sandbox);
+
+(async () => {{
+  // 1. Idempotent mounting
+  const d1 = sandbox.mountDeliverableLightbox();
+  const d2 = sandbox.mountDeliverableLightbox();
+  const singleMount = (d1 === d2) && doc.body.children.filter((c) => c.id === 'fd-lightbox-drawer').length === 1;
+
+  // 2. Open with PDF, PNG, JSON, and blocked DB file in bundleMode
+  const triggerBtn = new FakeEl('BUTTON');
+  sandbox.openDeliverableLightbox({{
+    matterId: 'MAT-20261216-001',
+    bundleMode: true,
+    triggerEl: triggerBtn,
+    activeFileName: '02_Deliverable_Bundle_v1.1.pdf',
+    files: [
+      {{ name: 'flightdeck.db', bytes: 999, scope: 'root' }},
+      {{ name: '02_Deliverable_Bundle_v1.1.pdf', bytes: 2048, scope: 'deliverable' }},
+      {{ name: 'diagram.png', bytes: 1024, scope: 'deliverable' }},
+      {{ name: '00_Intake.json', bytes: 512, scope: 'workspace' }}
+    ]
+  }});
+
+  const stage = doc.getElementById('fd-lightbox-viewer-stage');
+  const pdfTag = stage.children[0] ? stage.children[0].tagName : '';
+  const pdfSrc = stage.children[0] ? stage.children[0].src : '';
+  const matterBadge = doc.getElementById('fd-lightbox-matter-badge').textContent;
+  const classBadge = doc.getElementById('fd-lightbox-class-badge').textContent;
+  const entityBadge = doc.getElementById('fd-lightbox-entity-badge').textContent;
+  const counter1 = doc.getElementById('fd-lightbox-counter').textContent;
+
+  // 3. Step right via ArrowRight -> PNG img
+  doc.dispatchKey('ArrowRight');
+  const imgWrap = stage.children[0];
+  const imgTag = imgWrap && imgWrap.children[0] ? imgWrap.children[0].tagName : '';
+
+  // 4. Step right via ArrowRight -> JSON pre fetched via authFetch
+  doc.dispatchKey('ArrowRight');
+  await new Promise((r) => setTimeout(r, 15));
+  const jsonTag = stage.children[0] ? stage.children[0].tagName : '';
+  const jsonText = stage.children[0] ? stage.children[0].textContent : '';
+
+  // 5. Switch to Print Pack Gallery tab & compile all 5 route categories
+  doc.getElementById('fd-lightbox-tab-printpack').click();
+  await new Promise((r) => setTimeout(r, 15));
+  const tplCards = doc.getElementById('fd-lb-pp-templates').children;
+  const compileBtn = doc.getElementById('fd-lb-pp-compile-btn');
+  const ppEndpointsHit = [];
+
+  for (const card of tplCards) {{
+    if (['datasheet', 'whitelabel_brand_kit', 'discovery_brief', 'quote_sow', 'handoff_signoff'].includes(card.dataset.tplKey)) {{
+      card.click();
+      if (card.dataset.tplKey === 'whitelabel_brand_kit') {{
+        doc.getElementById('fd-lb-pp-brand').value = 'FieldIT-WhiteLabel';
+        doc.getElementById('fd-lb-pp-whitelabel').checked = true;
+      }}
+      compileBtn.click();
+      await new Promise((r) => setTimeout(r, 15));
+      ppEndpointsHit.push(apiCalls[apiCalls.length - 1].url);
+    }}
+  }}
+  const compiledIframeCount = doc.getElementById('fd-lb-pp-preview-wrap').children.filter((c) => c.tagName === 'IFRAME').length;
+
+  // 6. Cache clear on matter switch
+  sandbox.clearDeliverableLightboxCache('MAT-20261217-002');
+  const switchedBadge = doc.getElementById('fd-lightbox-matter-badge').textContent;
+
+  // 7. Escape closes and restores focus to triggerBtn
+  doc.dispatchKey('Escape');
+  const closedHidden = doc.getElementById('fd-lightbox-drawer').hidden;
+  const focusRestored = doc.activeElement === triggerBtn;
+
+  console.log(JSON.stringify({{
+    singleMount,
+    pdfTag,
+    pdfSrc,
+    matterBadge,
+    classBadge,
+    entityBadge,
+    counter1,
+    imgTag,
+    jsonTag,
+    jsonPretty: jsonText.includes('\\n  "matter": "MAT-20261216-001"'),
+    authCallsCount: authCalls.length,
+    tplCardCount: tplCards.length,
+    ppEndpointsHit,
+    compiledIframeCount,
+    switchedBadge,
+    closedHidden,
+    focusRestored
+  }}));
+}})();
+"""
+    res = _run_node(script)
+    assert res["singleMount"] is True
+    assert res["pdfTag"] == "IFRAME"
+    assert "/api/stage02/file?matter_id=MAT-20261216-001&name=02_Deliverable_Bundle_v1.1.pdf" in res["pdfSrc"]
+    assert res["matterBadge"] == "MAT-20261216-001"
+    assert res["classBadge"] == "[CLIENT-ISOLATED]"
+    assert res["entityBadge"] == "SpatialOps, LLC"
+    assert res["counter1"] == "File 1 of 3"  # flightdeck.db filtered out in bundleMode
+    assert res["imgTag"] == "IMG"
+    assert res["jsonTag"] == "PRE"
+    assert res["jsonPretty"] is True
+    assert res["authCallsCount"] == 1
+    assert res["tplCardCount"] == 8  # 2 print-pack + 3 lifecycle + 3 dynamic
+    assert res["ppEndpointsHit"] == [
+        "/api/print-pack/compile",
+        "/api/stage01/discovery_brief",
+        "/api/stage03m1/quote_sow",
+        "/api/stage04/handoff_signoff",
+        "/api/templates/compile",
+    ]
+    assert res["compiledIframeCount"] == 1
+    assert res["switchedBadge"] == "MAT-20261217-002"
+    assert res["closedHidden"] is True
+    assert res["focusRestored"] is True

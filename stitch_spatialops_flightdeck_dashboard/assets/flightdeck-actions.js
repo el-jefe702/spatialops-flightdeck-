@@ -884,16 +884,35 @@ function wireStageFooters() {
                 ? 'p-md rounded bg-secondary-container border border-secondary flex items-center justify-between gap-sm'
                 : 'p-md rounded bg-surface border border-outline-variant flex items-center justify-between gap-sm';
               const link = document.createElement('a');
-              link.href = '/api/stage02/file?matter_id=' + encodeURIComponent(mid) + '&name=' + encodeURIComponent(f.name || '');
+              link.href = withTenantUrl('/api/stage02/file?matter_id=' + encodeURIComponent(mid) + '&name=' + encodeURIComponent(f.name || ''));
               link.target = '_blank';
               link.rel = 'noopener';
               link.className = (isDossier ? 'text-on-secondary-container' : 'text-tertiary') + ' hover:underline truncate';
               link.textContent = String(f.name || '');
+              const rightWrap = document.createElement('div');
+              rightWrap.className = 'flex items-center gap-sm shrink-0';
               const meta = document.createElement('span');
               meta.className = (isDossier ? 'text-on-secondary-container' : 'text-success') + ' shrink-0 tabular-nums';
               meta.textContent = String(f.scope || 'workspace').toUpperCase() + ' · ' + fmtBytes(f.bytes);
+              const previewBtn = document.createElement('button');
+              previewBtn.type = 'button';
+              previewBtn.className = 'fd-preview-trigger-btn';
+              previewBtn.textContent = 'Preview';
+              previewBtn.setAttribute('aria-label', 'Preview ' + String(f.name || 'file'));
+              previewBtn.addEventListener('click', function () {
+                if (typeof window.openDeliverableLightbox === 'function') {
+                  window.openDeliverableLightbox({
+                    matterId: mid,
+                    files: files,
+                    activeFileName: f.name,
+                    triggerEl: previewBtn
+                  });
+                }
+              });
+              rightWrap.appendChild(meta);
+              rightWrap.appendChild(previewBtn);
               row.appendChild(link);
-              row.appendChild(meta);
+              row.appendChild(rightWrap);
               listEl.appendChild(row);
             });
           }
@@ -962,6 +981,41 @@ function wireStageFooters() {
     const highlightedBundleBtnClass = 'inline-flex items-center justify-center gap-xs px-md py-sm rounded bg-primary-container text-on-primary-container border-2 border-primary font-label text-label-lg hover:bg-primary hover:text-on-primary cursor-pointer transition-colors duration-state-change ease-state-change shadow-xl';
 
     function ensureBundleDownloadButton() {
+      let previewBundleBtn = document.getElementById('fd-preview-bundle-btn');
+      if (!previewBundleBtn && shipFooter) {
+        previewBundleBtn = document.createElement('button');
+        previewBundleBtn.id = 'fd-preview-bundle-btn';
+        previewBundleBtn.type = 'button';
+        previewBundleBtn.className = defaultBundleBtnClass;
+        previewBundleBtn.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z" stroke-linecap="round" stroke-linejoin="round"/><circle cx="12" cy="12" r="3"/></svg><span>Preview Bundle</span>';
+        previewBundleBtn.addEventListener('click', function () {
+          const mid = activeMatterId();
+          previewBundleBtn.disabled = true;
+          apiFetch('/api/stage02/files?matter_id=' + encodeURIComponent(mid))
+            .then(function (res) {
+              previewBundleBtn.disabled = false;
+              if (!res || !res.ok || !res.data) {
+                showToast((res && res.errorMessage) || 'Failed to load bundle contents from /api/stage02/files', 'error');
+                return;
+              }
+              const files = Array.isArray(res.data.files) ? res.data.files : [];
+              if (typeof window.openDeliverableLightbox === 'function') {
+                window.openDeliverableLightbox({
+                  matterId: mid,
+                  files: files,
+                  bundleMode: true,
+                  triggerEl: previewBundleBtn
+                });
+              }
+            })
+            .catch(function (err) {
+              previewBundleBtn.disabled = false;
+              console.warn('[flightdeck] preview bundle failed:', err);
+              showToast('Unable to preview bundle contents', 'error');
+            });
+        });
+        shipFooter.appendChild(previewBundleBtn);
+      }
       let dlBtn = document.getElementById('fd-download-bundle-btn');
       if (!dlBtn && shipFooter) {
         dlBtn = document.createElement('a');
