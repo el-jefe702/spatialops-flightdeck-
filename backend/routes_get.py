@@ -79,8 +79,12 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         return
 
     if path == "/api/esp32/hud":
-        with STATE_LOCK:
-            state = db.get_state(matter_id)
+        try:
+            with STATE_LOCK:
+                state = db.get_state(matter_id)
+        except LookupError:
+            self._send_json(404, {"error": "matter_not_found", "matter_id": matter_id}, send_body=send_body)
+            return
         status = rsi.get_rsi_summary()
         gates = state.get("gates") or {}
         self._send_json(
@@ -151,8 +155,12 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         return
 
     if path == "/api/state":
-        with STATE_LOCK:
-            state = db.get_state(matter_id)
+        try:
+            with STATE_LOCK:
+                state = db.get_state(matter_id)
+        except LookupError:
+            self._send_json(404, {"error": "matter_not_found", "matter_id": matter_id}, send_body=send_body)
+            return
         self._send_json(200, state, send_body=send_body)
         return
 
@@ -163,8 +171,12 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         return
 
     if path == "/api/stage02/files":
-        with STATE_LOCK:
-            state = db.get_state(matter_id)
+        try:
+            with STATE_LOCK:
+                state = db.get_state(matter_id)
+        except LookupError:
+            self._send_json(404, {"error": "matter_not_found", "matter_id": matter_id}, send_body=send_body)
+            return
         mid = state["matter_id"]
         self._send_json(
             200,
@@ -178,8 +190,12 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         return
 
     if path == "/api/stage02/file":
-        with STATE_LOCK:
-            state = db.get_state(matter_id)
+        try:
+            with STATE_LOCK:
+                state = db.get_state(matter_id)
+        except LookupError:
+            self._send_json(404, {"error": "matter_not_found", "matter_id": matter_id}, send_body=send_body)
+            return
         try:
             mid = validate_matter_id(state["matter_id"])
         except ValueError:
@@ -258,8 +274,12 @@ def handle_get(self: Any, send_body: bool = True) -> None:
 
     if path == "/api/stage05/bundle":
         import zipfile
-        with STATE_LOCK:
-            state = db.get_state(matter_id)
+        try:
+            with STATE_LOCK:
+                state = db.get_state(matter_id)
+        except LookupError:
+            self._send_json(404, {"error": "matter_not_found", "matter_id": matter_id}, send_body=send_body)
+            return
         try:
             mid = validate_matter_id(state["matter_id"])
         except ValueError:

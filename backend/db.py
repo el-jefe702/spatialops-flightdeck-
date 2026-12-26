@@ -520,12 +520,13 @@ def record_hard_failure(matter_id: str, reason: str) -> Dict[str, Any]:
 
 
 def _read_state(conn: sqlite3.Connection, matter_id: Optional[str] = None) -> Dict[str, Any]:
-    if matter_id:
-        m = conn.execute("SELECT * FROM matters WHERE matter_id = ?", (matter_id,)).fetchone()
+    mid_arg = str(matter_id).strip() if matter_id is not None else ""
+    if mid_arg:
+        m = conn.execute("SELECT * FROM matters WHERE matter_id = ?", (mid_arg,)).fetchone()
     else:
         m = conn.execute("SELECT * FROM matters ORDER BY updated_at DESC LIMIT 1").fetchone()
     if not m:
-        m = conn.execute("SELECT * FROM matters ORDER BY updated_at DESC LIMIT 1").fetchone()
+        raise LookupError("matter_not_found")
     mid = m["matter_id"]
 
     gates = {
@@ -625,14 +626,17 @@ def get_state(matter_id: Optional[str] = None) -> Dict[str, Any]:
 def update_state(body: Dict[str, Any]) -> Dict[str, Any]:
     _ensure_initialized()
     now = utc_now()
-    mid = body.get("matter_id")
+    raw_mid = body.get("matter_id")
+    mid = str(raw_mid).strip() if raw_mid is not None else ""
     with get_conn() as conn:
         if mid:
             m = conn.execute("SELECT matter_id FROM matters WHERE matter_id = ?", (mid,)).fetchone()
             if not m:
-                seed_matter(conn, mid, body.get("entity", "SpatialOps"), bool(body.get("isolated", True)), now)
+                raise LookupError("matter_not_found")
         else:
             m = conn.execute("SELECT matter_id FROM matters ORDER BY updated_at DESC LIMIT 1").fetchone()
+            if not m:
+                raise LookupError("matter_not_found")
             mid = m["matter_id"]
 
         # When switching entity on a matter without a custom quote override, adopt the new entity's baseline pricing

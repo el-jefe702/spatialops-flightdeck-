@@ -232,8 +232,12 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
         ok_mid, req_mid = _validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
-        with STATE_LOCK:
-            state = db.get_state(req_mid)
+        try:
+            with STATE_LOCK:
+                state = db.get_state(req_mid)
+        except LookupError:
+            self._send_json(404, {"error": "matter_not_found", "matter_id": req_mid})
+            return True
         try:
             mid = validate_matter_id(state["matter_id"])
         except ValueError:
@@ -481,14 +485,18 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
                     vf.write(svg_src)
                 generated.extend([scad_name, svg_name])
 
-        with STATE_LOCK:
-            state = db.update_state(
-                {
-                    "matter_id": mid,
-                    "gates": {"02": "FILES_PRODUCED"},
-                    "event": f"Stage 02 generated {', '.join(generated)}" + (f" [archetype={cad_archetype_used}]" if cad_archetype_used else ""),
-                }
-            )
+        try:
+            with STATE_LOCK:
+                state = db.update_state(
+                    {
+                        "matter_id": mid,
+                        "gates": {"02": "FILES_PRODUCED"},
+                        "event": f"Stage 02 generated {', '.join(generated)}" + (f" [archetype={cad_archetype_used}]" if cad_archetype_used else ""),
+                    }
+                )
+        except LookupError:
+            self._send_json(404, {"error": "matter_not_found", "matter_id": mid})
+            return True
         resp_payload: Dict[str, Any] = {"generated": generated, "files": list_matter_files(mid), "state": state}
         if cad_archetype_used:
             resp_payload["cad_archetype"] = cad_archetype_used
@@ -499,8 +507,12 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
         ok_mid, req_mid = _validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
-        with STATE_LOCK:
-            state = db.get_state(req_mid)
+        try:
+            with STATE_LOCK:
+                state = db.get_state(req_mid)
+        except LookupError:
+            self._send_json(404, {"error": "matter_not_found", "matter_id": req_mid})
+            return True
         try:
             mid = validate_matter_id(state["matter_id"])
         except ValueError:
@@ -823,15 +835,19 @@ translate([180, 0]) trunk_half_2d(true);
         has_ref = any(f["name"].lower().endswith((".png", ".jpg", ".jpeg", ".webp")) for f in cur_files)
         fee_note = f" | OVERAGE +${extra_fee_usd:.2f}" if overage_count > 0 else ""
 
-        with STATE_LOCK:
-            state = db.update_state(
-                {
-                    "matter_id": mid,
-                    "revision": new_rev,
-                    "gates": {"02": "REVISED_" + new_rev.upper().replace(".", "_")},
-                    "event": f"Stage 02 revised {cur_rev} -> {new_rev} ({feedback[:70]}){fee_note}",
-                }
-            )
+        try:
+            with STATE_LOCK:
+                state = db.update_state(
+                    {
+                        "matter_id": mid,
+                        "revision": new_rev,
+                        "gates": {"02": "REVISED_" + new_rev.upper().replace(".", "_")},
+                        "event": f"Stage 02 revised {cur_rev} -> {new_rev} ({feedback[:70]}){fee_note}",
+                    }
+                )
+        except LookupError:
+            self._send_json(404, {"error": "matter_not_found", "matter_id": mid})
+            return True
         self._send_json(
             200,
             {
@@ -858,8 +874,12 @@ translate([180, 0]) trunk_half_2d(true);
         ok_mid, req_mid = _validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
-        with STATE_LOCK:
-            state = db.get_state(req_mid)
+        try:
+            with STATE_LOCK:
+                state = db.get_state(req_mid)
+        except LookupError:
+            self._send_json(404, {"error": "matter_not_found", "matter_id": req_mid})
+            return True
         try:
             mid = validate_matter_id(state["matter_id"])
         except ValueError:
@@ -936,14 +956,18 @@ translate([180, 0]) trunk_half_2d(true);
             with open(fpath, "w", encoding="utf-8") as tf:
                 tf.write(text_content)
         size = os.path.getsize(fpath)
-        with STATE_LOCK:
-            db.update_state(
-                {
-                    "matter_id": mid,
-                    "gates": {"02": "FILES_PRODUCED"},
-                    "event": f"Stage 02 saved {safe_name} ({size} bytes)",
-                }
-            )
+        try:
+            with STATE_LOCK:
+                db.update_state(
+                    {
+                        "matter_id": mid,
+                        "gates": {"02": "FILES_PRODUCED"},
+                        "event": f"Stage 02 saved {safe_name} ({size} bytes)",
+                    }
+                )
+        except LookupError:
+            self._send_json(404, {"error": "matter_not_found", "matter_id": mid})
+            return True
         self._send_json(200, {"saved": safe_name, "bytes": size, "files": list_matter_files(mid)})
         return
 

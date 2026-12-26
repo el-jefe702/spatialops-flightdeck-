@@ -95,8 +95,12 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         ok_mid, req_mid = _validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
-        with STATE_LOCK:
-            state = db.get_state(req_mid)
+        try:
+            with STATE_LOCK:
+                state = db.get_state(req_mid)
+        except LookupError:
+            self._send_json(404, {"error": "matter_not_found", "matter_id": req_mid})
+            return True
         try:
             mid = validate_matter_id(state["matter_id"])
         except ValueError:
@@ -354,14 +358,18 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 f"$ typst compile {os.path.basename(typ_path)} {pdf_name}\n"
                 f"[OK] compiled {pdf_name} ({pdf_bytes} bytes) · EXIT CODE: 0 (PASS)"
             )
-            with STATE_LOCK:
-                state = db.update_state(
-                    {
-                        "matter_id": mid,
-                        "gates": {"02c": "PASS"},
-                        "event": f"Stage 02c compiled {pdf_name} ({pdf_bytes} bytes · brand={brand['entity']})",
-                    }
-                )
+            try:
+                with STATE_LOCK:
+                    state = db.update_state(
+                        {
+                            "matter_id": mid,
+                            "gates": {"02c": "PASS"},
+                            "event": f"Stage 02c compiled {pdf_name} ({pdf_bytes} bytes · brand={brand['entity']})",
+                        }
+                    )
+            except LookupError:
+                self._send_json(404, {"error": "matter_not_found", "matter_id": mid})
+                return True
             self._send_json(
                 200,
                 {
@@ -385,8 +393,12 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         ok_mid, req_mid = _validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
-        with STATE_LOCK:
-            state = db.get_state(req_mid)
+        try:
+            with STATE_LOCK:
+                state = db.get_state(req_mid)
+        except LookupError:
+            self._send_json(404, {"error": "matter_not_found", "matter_id": req_mid})
+            return True
         try:
             mid = validate_matter_id(state["matter_id"])
         except ValueError:
@@ -535,17 +547,21 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         with open(draft_path, "w", encoding="utf-8") as f:
             json.dump(draft_payload, f, indent=2)
 
-        with STATE_LOCK:
-            state = db.update_state(
-                {
-                    "matter_id": mid,
-                    "pricing_tier": tier,
-                    "full_value_usd": full_val,
-                    "quote_usd": amount,
-                    "gates": {"03-m2": "DRAFT_STAGED"},
-                    "event": f"Stage 03-M2 compiled {inv_name}.pdf (Full ${full_val:,.2f}, Due ${amount:,.2f}, brand={brand['entity']}) & staged PLAIN_TEXT draft.",
-                }
-            )
+        try:
+            with STATE_LOCK:
+                state = db.update_state(
+                    {
+                        "matter_id": mid,
+                        "pricing_tier": tier,
+                        "full_value_usd": full_val,
+                        "quote_usd": amount,
+                        "gates": {"03-m2": "DRAFT_STAGED"},
+                        "event": f"Stage 03-M2 compiled {inv_name}.pdf (Full ${full_val:,.2f}, Due ${amount:,.2f}, brand={brand['entity']}) & staged PLAIN_TEXT draft.",
+                    }
+                )
+        except LookupError:
+            self._send_json(404, {"error": "matter_not_found", "matter_id": mid})
+            return True
 
         gmail_result = integrations.create_gmail_draft(draft_payload, pdf_path)
         pdf_name = f"{inv_name}.pdf"
@@ -570,8 +586,12 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         ok_mid, req_mid = _validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
-        with STATE_LOCK:
-            state = db.get_state(req_mid)
+        try:
+            with STATE_LOCK:
+                state = db.get_state(req_mid)
+        except LookupError:
+            self._send_json(404, {"error": "matter_not_found", "matter_id": req_mid})
+            return True
         try:
             mid = validate_matter_id(state["matter_id"])
         except ValueError:
@@ -669,14 +689,18 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         with open(manifest_path, "w", encoding="utf-8") as mf:
             json.dump(manifest, mf, indent=2)
 
-        with STATE_LOCK:
-            state = db.update_state(
-                {
-                    "matter_id": mid,
-                    "gates": {"04": "COMMITTED_V1_1"},
-                    "event": f"Stage 04 committed {drive_path} ({len(artifacts)} artifacts) · Qdrant 768-D {qdrant_firewall}.",
-                }
-            )
+        try:
+            with STATE_LOCK:
+                state = db.update_state(
+                    {
+                        "matter_id": mid,
+                        "gates": {"04": "COMMITTED_V1_1"},
+                        "event": f"Stage 04 committed {drive_path} ({len(artifacts)} artifacts) · Qdrant 768-D {qdrant_firewall}.",
+                    }
+                )
+        except LookupError:
+            self._send_json(404, {"error": "matter_not_found", "matter_id": mid})
+            return True
 
         # Two-tier Qdrant routing (private vault + sanitized entity KB + optional shared mirror)
         # Hard isolation: when Qdrant guard blocks, short-circuit completely with zero Gemini calls or shared Qdrant upserts.

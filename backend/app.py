@@ -430,8 +430,11 @@ def handle_reinject(matter_id: str, payload: Dict[str, Any]) -> Tuple[int, Dict[
         "gates": {"01": "LOCKED", next_code: "ACTIVE"},
         "event": f"Re-injected Stage {payload.get('source_stage', '01')} inference -> {payload.get('next_stage', next_code)}.",
     }
-    with STATE_LOCK:
-        state = db.update_state(update)
+    try:
+        with STATE_LOCK:
+            state = db.update_state(update)
+    except LookupError:
+        return 404, {"error": "matter_not_found", "matter_id": mid}
     return 200, {"ok": True, "matter_id": mid, "selectedStage": next_code, "state": state}
 
 
