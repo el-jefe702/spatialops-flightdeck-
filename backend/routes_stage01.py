@@ -25,7 +25,7 @@ from doc_helpers import (
     typst_escape, typst_str, _inline_md_to_typst, md_to_typst,
     csv_bom_to_typst_table, strip_forbidden_markers, parse_discovery,
     fallback_discovery_questions, validate_matter_id, validate_revision,
-    ensure_within_data_dir,
+    safe_join,
 )
 
 STATE_LOCK = db.STATE_LOCK
@@ -80,12 +80,9 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
             return True
         ts = db.utc_now()
         try:
-            lessons_dir = ensure_within_data_dir(os.path.join(db.DATA_DIR, "lessons"))
+            lessons_dir = safe_join(db.DATA_DIR, "lessons")
             os.makedirs(lessons_dir, exist_ok=True)
-            lesson_file = ensure_within_data_dir(
-                os.path.join(lessons_dir, f"Lessons_{matter_id}.md"),
-                base_dir=lessons_dir,
-            )
+            lesson_file = safe_join(lessons_dir, f"Lessons_{safe_slug(matter_id)}.md")
         except ValueError:
             self._send_json(400, {"error": "invalid_path"})
             return True
