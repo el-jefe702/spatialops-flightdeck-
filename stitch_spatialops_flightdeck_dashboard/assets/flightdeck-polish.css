@@ -59,7 +59,8 @@ pre[tabindex="0"]:focus-visible,
 [role="region"][tabindex="0"]:focus-visible,
 [role="button"]:focus-visible,
 [role="switch"]:focus-visible,
-[role="tab"]:focus-visible {
+[role="tab"]:focus-visible,
+.fd-file-upload-label:focus-within {
   outline: 2px solid #00F2FF !important;
   outline: 2px solid var(--fd-accent-cyan) !important;
   outline-offset: 2px !important;

@@ -499,14 +499,19 @@ def test_smoke_test_sends_api_token_and_cleans_up_disposable_matter(
                 body = (
                     '<html><head><link href="/assets/vendor/tailwind.min.css" rel="stylesheet">'
                     '<link href="/assets/fonts/fonts.css" rel="stylesheet">'
-                    '<script src="/assets/flightdeck-core.js"></script></head>'
-                    '<body>SpatialOps Flightdeck <div class="pipeline-rail"></div>'
+                    '<script src="/assets/flightdeck-core.js"></script></head><body>'
+                    'SpatialOps FlightDeck <section id="pipeline-rail"></section>'
                     + ("x" * 5200)
                     + "</body></html>"
                 ).encode("utf-8")
                 self.send_response(200)
                 self.end_headers()
                 self.wfile.write(body)
+                return
+            if self.path == "/spatialops_flight_deck/code.html":
+                self.send_response(404)
+                self.end_headers()
+                self.wfile.write(b"Not Found")
                 return
             if self.path == "/healthz":
                 self.send_response(200)
