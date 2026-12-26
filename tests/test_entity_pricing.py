@@ -164,6 +164,10 @@ def test_quote_estimation_and_stage02_bom_share_identical_rates(
         "/api/stage02/generate",
         {"matter_id": mid, "kind": "bom"},
     )
+    if entity == "UnknownEntity":
+        assert handler.status_code == 422
+        assert handler.json_body["error"] == "invalid_brand"
+        return
     assert handler.status_code == 200
     bom_files = [f for f in handler.json_body["generated"] if f.endswith(".csv")]
     assert len(bom_files) == 1
@@ -222,8 +226,8 @@ def test_stage02_bom_fails_closed_for_unknown_entity(
     state = db.update_state(
         {
             "entity": "UnknownEntity",
-            "nickname": "Parity Test UnknownEntity",
-            "intake_summary": "Pricing fail-closed check",
+            "nickname": "Unknown Entity Guard",
+            "intake_summary": "Fail-closed brand validation check",
             "full_value_usd": quote["full_value_usd"],
             "quote_usd": quote["partner_usd"],
             "overhead_floor_usd": quote["overhead_floor_usd"],
