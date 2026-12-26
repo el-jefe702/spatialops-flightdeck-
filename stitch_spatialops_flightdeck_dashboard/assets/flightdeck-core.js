@@ -51,6 +51,150 @@ const ENTITY_DISPLAY = {
   'FieldIT-WhiteLabel': 'FieldIT (White-Label)'
 };
 
+const ENTITY_STARTER_TEMPLATES = {
+  'SpatialOps': [
+    {
+      id: 'spatialops-esp32-hud',
+      label: 'ESP32-P4 Telemetry Rig',
+      brief: 'Design CNC 6061 aluminum enclosure, PoE carrier board, and LVGL telemetry dashboard for ESP32-P4 MIPI-DSI desk HUD (+/-0.15mm tolerance).',
+      isolated: true
+    },
+    {
+      id: 'spatialops-n8n-qdrant',
+      label: 'n8n + Qdrant Pipeline',
+      brief: 'Internal automation pipeline integrating n8n webhook router, SQLite WAL state store, and 768-D Qdrant RAG ingestion with deterministic QA gates.',
+      isolated: false
+    },
+    {
+      id: 'spatialops-typst-dossier',
+      label: 'Typst Dossier Automation',
+      brief: 'Automated client engineering dossier and quote/invoice PDF pipeline using Typst 0.15.1 templates with pre-compile QA verification.',
+      isolated: true
+    }
+  ],
+  'SLCreations': [
+    {
+      id: 'slcreations-cnc-bracket',
+      label: 'Custom CNC Bracket',
+      brief: 'Custom 6061-T6 aluminum mounting bracket — CAD modeling, 3-axis CNC machining, deburr/anodize finish, and +/-0.15mm dimensional inspection.',
+      isolated: true
+    },
+    {
+      id: 'slcreations-laser-enclosure',
+      label: 'Laser-Cut Enclosure',
+      brief: 'Precision laser-cut acrylic and birch ply instrument enclosure with engraved faceplate, brass standoffs, and bench assembly.',
+      isolated: true
+    },
+    {
+      id: 'slcreations-prototype-kit',
+      label: 'Short-Run Fixture Kit',
+      brief: 'Internal studio fixture and test jig fabrication run: 3D CAD, laser/CNC tooling, surface finishing, and BOM cost breakdown.',
+      isolated: false
+    }
+  ],
+  'Defiant Fungi': [
+    {
+      id: 'defiant-fruiting-sensors',
+      label: 'Fruiting Chamber Sensors',
+      brief: 'Environmental telemetry retrofit for fruiting chamber — RH/CO2 sensor array, intake fan automation, and batch yield logging.',
+      isolated: false
+    },
+    {
+      id: 'defiant-substrate-batch',
+      label: 'Substrate Batch Run',
+      brief: 'Client cultivation batch specification: sterilized hardwood/soy-hull substrate prep, autoclave cycle log, inoculation QA, and pack-out.',
+      isolated: true
+    },
+    {
+      id: 'defiant-spawn-sop',
+      label: 'Spawn Culture SOP',
+      brief: 'Standard operating procedure and lab prep checklist for liquid culture expansion, grain spawn colonization, and contamination triage.',
+      isolated: false
+    }
+  ],
+  'FieldIT': [
+    {
+      id: 'fieldit-poe-switch',
+      label: 'On-Site PoE Switch Roll',
+      brief: 'On-site network dispatch: rack-mount 24-port PoE+ switch installation, Cat6A patch verification, VLAN segmentation, and handoff report.',
+      isolated: true
+    },
+    {
+      id: 'fieldit-edge-gateway',
+      label: 'Edge Telemetry Gateway',
+      brief: 'Field deployment of ruggedized LTE/PoE edge gateway, UPS backup wiring, remote VPN tunnel validation, and site labeling.',
+      isolated: true
+    },
+    {
+      id: 'fieldit-rack-audit',
+      label: 'Rack & Cabling Audit',
+      brief: 'Internal field bench diagnostic and structured cabling audit: port mapping, thermal check, firmware baseline, and parts BOM.',
+      isolated: false
+    }
+  ],
+  'FieldIT-WhiteLabel': [
+    {
+      id: 'fieldit-wl-msp-dispatch',
+      label: 'White-Label MSP Dispatch',
+      brief: 'Partner-branded on-site network and workstation dispatch (zero SpatialOps/FieldIT marks) — rack cleanup, AP swap, and neutral client sign-off.',
+      isolated: true
+    },
+    {
+      id: 'fieldit-wl-site-survey',
+      label: 'Neutral Site Survey',
+      brief: 'Unbranded wireless and MDF site survey for MSP partner: heat-map assessment, PoE budget audit, and white-label remediation brief.',
+      isolated: true
+    },
+    {
+      id: 'fieldit-wl-hardware-swap',
+      label: 'Partner Hardware Swap',
+      brief: 'White-label firewall and switch cutover during maintenance window with neutral deliverables, photo verification, and partner escalation notes.',
+      isolated: true
+    }
+  ]
+};
+
+function getStarterTemplatesForEntity(entity) {
+  return ENTITY_STARTER_TEMPLATES[entity] || ENTITY_STARTER_TEMPLATES['SpatialOps'];
+}
+
+function renderStarterTemplateChips(container, entity, options) {
+  if (!container) return;
+  const opts = options || {};
+  const templates = getStarterTemplatesForEntity(entity);
+  container.textContent = '';
+
+  templates.forEach(function (tpl) {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'fd-template-chip';
+    chip.dataset.templateId = tpl.id;
+    chip.dataset.templateEntity = entity;
+    chip.setAttribute('aria-pressed', 'false');
+    chip.title = tpl.brief;
+    chip.textContent = '+ ' + tpl.label;
+
+    chip.addEventListener('click', function () {
+      container.querySelectorAll('.fd-template-chip').forEach(function (b) {
+        const active = b === chip;
+        b.classList.toggle('is-active', active);
+        b.setAttribute('aria-pressed', String(active));
+      });
+      if (typeof opts.onSelect === 'function') {
+        opts.onSelect(tpl);
+      }
+    });
+
+    container.appendChild(chip);
+  });
+}
+
+if (typeof window !== 'undefined') {
+  window.ENTITY_STARTER_TEMPLATES = ENTITY_STARTER_TEMPLATES;
+  window.getStarterTemplatesForEntity = getStarterTemplatesForEntity;
+  window.renderStarterTemplateChips = renderStarterTemplateChips;
+}
+
 const ENTITY_PRICING_PROFILES = {
   'SLCreations': {
     badge: 'STUDIO FABRICATION · $75/hr CAD · $40/hr Laser/CNC · $50/hr Finish · BOM ×1.4',
