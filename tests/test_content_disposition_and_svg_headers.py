@@ -178,7 +178,7 @@ def test_nginx_api_location_preserves_security_headers() -> None:
     nginx_expanded = nginx_conf.replace("include /etc/nginx/snippets/security-headers.conf;", sec_snippet)
     match = re.search(r"location\s+/api/\s*\{([^}]*)\}", nginx_expanded, flags=re.DOTALL)
     assert match is not None, "location /api/ block not found in nginx.conf"
-    api_block = match.group(1)
+    api_block = match.group(1).replace("include /etc/nginx/snippets/security-headers.conf;", sec_snippet)
 
     assert 'add_header Cache-Control "no-store";' in api_block
     effective_headers = api_block

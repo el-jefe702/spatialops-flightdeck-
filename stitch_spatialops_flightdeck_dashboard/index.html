@@ -1772,6 +1772,15 @@
         }
       });
 
+      // Register root-scoped Service Worker for offline app-shell precaching
+      if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator && typeof navigator.serviceWorker.register === 'function') {
+        window.addEventListener('load', function () {
+          navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(function (err) {
+            console.warn('[flightdeck] SW registration failed:', err);
+          });
+        });
+      }
+
       // Live Health Probe
       fetch('/api/health')
         .then(function (r) { return r.json(); })
