@@ -41,6 +41,24 @@
     return document.getElementById(id);
   }
 
+  function getActiveMatterParam() {
+    try {
+      const params = new URLSearchParams(window.location.search || '');
+      return (params.get('matter_id') || params.get('matter') || '').trim();
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function syncMatterNavLinks() {
+    const mid = getActiveMatterParam();
+    if (!mid) return;
+    const ret = $('btn-return-launchpad');
+    if (ret) ret.href = '/?matter_id=' + encodeURIComponent(mid);
+    const tma = $('btn-open-tma');
+    if (tma) tma.href = '/tma.html?matter=' + encodeURIComponent(mid);
+  }
+
   function showStatus(msg, isError) {
     const banner = $('brand-status-banner');
     if (!banner) return;
@@ -564,7 +582,9 @@
         const targetSlug = (kit && kit.slug) || state.slug;
         if (targetSlug) {
           FB.setActiveTenantSlug(targetSlug);
-          window.location.href = '/?tenant=' + encodeURIComponent(targetSlug);
+          const mid = getActiveMatterParam();
+          const matterSuffix = mid ? ('&matter_id=' + encodeURIComponent(mid)) : '';
+          window.location.href = '/?tenant=' + encodeURIComponent(targetSlug) + matterSuffix;
         }
       });
     });
@@ -579,6 +599,7 @@
     wireTabs();
     wireInputs();
     renderStyleChips();
+    syncMatterNavLinks();
 
     apiFetch('/api/branding/presets')
       .then(function (res) { return res && res.ok ? res.data : null; })

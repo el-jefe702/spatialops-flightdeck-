@@ -1170,9 +1170,9 @@ def test_infra_configs_hardened() -> None:
 
     primary_entries = re.findall(r"location\s+([^{]+?)\s*\{([^}]*)\}", server_blocks[0], flags=re.DOTALL)
     assert len(primary_entries) >= 7
-    html_location_keys = {"= /", r"~* \.(?:html)$", "/"}
+    html_location_keys = {"= /", "= /tma", r"~* \.(?:html)$", "/"}
     expected_tma_ancestors = (
-        "frame-ancestors 'self' https://web.telegram.org https://*.web.telegram.org https://t.me;"
+        "frame-ancestors 'self' https://web.telegram.org https://*.web.telegram.org https://t.me https://webk.telegram.org https://webz.telegram.org tg:;"
     )
     for raw_loc, block in primary_entries:
         loc = " ".join(raw_loc.split())

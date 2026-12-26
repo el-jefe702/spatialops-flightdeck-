@@ -41,7 +41,7 @@
     })();
   </script>
 </head>
-<body class="bg-surface text-on-surface font-body antialiased selection:bg-primary selection:text-on-primary">
+<body class="fd-stage03-page fd-has-sticky-bar bg-surface text-on-surface font-body antialiased selection:bg-primary selection:text-on-primary">
   <a href="#main-content" class="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[100] focus:px-4 focus:py-2 focus:rounded focus:bg-[#00F2FF] focus:text-[#0B0A10] focus:border-2 focus:border-[#0B0A10] focus:font-mono focus:text-xs focus:font-bold focus:tracking-wide">Skip to main content</a>
   <div class="min-h-[100dvh] flex flex-col bg-surface schematic-grid">
 
@@ -142,13 +142,22 @@
             </header>
 
             <!-- 1. Line-Item Quote Builder -->
+            <div class="fd-step-card" data-step-card="m1-1">
+              <button id="fd-s03-step1-btn" type="button" class="fd-step-card-header" aria-expanded="true" aria-controls="fd-s03-step1-body">
+                <span class="fd-step-card-heading">
+                  <span class="fd-step-card-title">1. Line Items</span>
+                  <span id="fd-s03-step1-summary" class="fd-step-summary-pill tabular-nums">3 items · $4,800.00</span>
+                </span>
+                <svg class="fd-step-chevron" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z" clip-rule="evenodd"/></svg>
+              </button>
+              <div id="fd-s03-step1-body" class="fd-step-card-body" data-collapsed="false">
             <div id="fd-quote-builder" class="flex flex-col gap-sm">
               <div class="flex flex-wrap items-center justify-between gap-xs">
                 <div class="flex flex-col gap-0.5">
                   <span class="font-label text-label-sm text-on-surface-variant uppercase tracking-wider">LINE-ITEM QUOTE BUILDER</span>
                   <span id="fd-calc-entity-badge" class="font-mono text-mono-sm text-tertiary"></span>
                 </div>
-                <div class="flex flex-wrap items-center gap-xs">
+                <div class="flex flex-wrap items-center gap-xs fd-s03-builder-actions">
                   <button type="button" id="fd-reset-defaults-btn" class="inline-flex items-center gap-1 px-sm py-xs rounded bg-surface-container border border-outline-variant text-on-surface-variant font-label text-label-sm hover:border-primary hover:text-primary cursor-pointer transition-colors">
                     <span class="material-symbols-outlined text-body-sm" aria-hidden="true">restart_alt</span>
                     <span>Reset Defaults</span>
@@ -165,7 +174,7 @@
               </div>
 
               <!-- Interactive Line-Item Table -->
-              <div class="rounded bg-surface border border-outline-variant overflow-x-auto">
+              <div class="fd-line-items-wrap rounded bg-surface border border-outline-variant overflow-x-auto">
                 <table id="fd-line-items-table" class="w-full text-left border-collapse">
                   <thead>
                     <tr class="bg-surface-container border-b border-outline-variant">
@@ -183,8 +192,19 @@
                 </table>
               </div>
             </div>
+              </div>
+            </div>
 
             <!-- 2. Compact 4-Button Tier Strip + PILOT-ZERO Toggle -->
+            <div class="fd-step-card" data-step-card="m1-2">
+              <button id="fd-s03-step2-btn" type="button" class="fd-step-card-header" aria-expanded="false" aria-controls="fd-s03-step2-body">
+                <span class="fd-step-card-heading">
+                  <span class="fd-step-card-title">2. Pricing Tier &amp; Override</span>
+                  <span id="fd-s03-step2-summary" class="fd-step-summary-pill tabular-nums">Partner (-25%) · $3,600.00</span>
+                </span>
+                <svg class="fd-step-chevron" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z" clip-rule="evenodd"/></svg>
+              </button>
+              <div id="fd-s03-step2-body" class="fd-step-card-body" data-collapsed="true">
             <div class="flex flex-wrap items-stretch justify-between gap-sm">
               <div class="grid grid-cols-2 sm:grid-cols-4 gap-xs flex-1 min-w-0">
                 <button type="button" data-tier="FULL" data-amount="$4,800.00" data-label="Full Value" aria-pressed="false" class="tier-btn p-sm rounded bg-surface border border-outline-variant text-left flex flex-col gap-0.5 hover:border-primary transition-colors duration-state-change ease-state-change cursor-pointer">
@@ -209,19 +229,30 @@
               </div>
 
               <div class="px-md py-sm rounded bg-surface border border-outline-variant flex items-center gap-sm shrink-0">
-                <button id="m1-pilot-zero" type="button" role="switch" aria-checked="false" aria-label="PILOT-ZERO Override ($0.00)" class="relative inline-flex items-center w-10 h-5 rounded-full bg-surface-container border border-outline-variant transition-colors duration-state-change ease-state-change shrink-0 cursor-pointer">
+                <button id="m1-pilot-zero" type="button" role="switch" aria-checked="false" aria-label="PILOT-ZERO Override ($0.00)" class="relative inline-flex items-center w-10 h-6 rounded-full bg-surface-container border border-outline-variant transition-colors duration-state-change ease-state-change shrink-0 cursor-pointer">
                   <span class="switch-thumb inline-block w-3.5 h-3.5 rounded-full bg-outline translate-x-0.5 transition-transform duration-state-change ease-state-change"></span>
                 </button>
                 <span class="font-mono text-mono-sm text-on-surface-variant">PILOT-ZERO ($0.00)</span>
               </div>
             </div>
+              </div>
+            </div>
 
             <!-- 3. Two-Column Client Billing & Commercial Terms -->
+            <div class="fd-step-card" data-step-card="m1-3">
+              <button id="fd-s03-step3-btn" type="button" class="fd-step-card-header" aria-expanded="false" aria-controls="fd-s03-step3-body">
+                <span class="fd-step-card-heading">
+                  <span class="fd-step-card-title">3. Bill To &amp; Commercial Terms</span>
+                  <span id="fd-s03-step3-summary" class="fd-step-summary-pill">Net 15</span>
+                </span>
+                <svg class="fd-step-chevron" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z" clip-rule="evenodd"/></svg>
+              </button>
+              <div id="fd-s03-step3-body" class="fd-step-card-body" data-collapsed="true">
             <div class="grid grid-cols-1 md:grid-cols-2 gap-md">
               <!-- Left Sub-Panel: BILL TO -->
               <div class="p-md rounded bg-surface-container border border-outline-variant flex flex-col gap-sm">
                 <span class="font-label text-label-sm text-on-surface-variant uppercase tracking-wider">BILL TO</span>
-                <div class="grid grid-cols-2 gap-xs">
+                <div class="fd-bill-grid grid grid-cols-2 gap-xs">
                   <label class="flex flex-col gap-0.5">
                     <span class="font-label text-label-sm text-on-surface-variant">Client Name</span>
                     <input id="fd-bill-name" type="text" placeholder="Elena Vance" class="fd-commercial-input w-full px-sm py-xs rounded bg-surface border border-outline-variant font-body text-body-sm text-on-surface focus:border-primary focus:outline-none">
@@ -231,7 +262,7 @@
                     <input id="fd-bill-company" type="text" placeholder="Apex Telemetry Systems" class="fd-commercial-input w-full px-sm py-xs rounded bg-surface border border-outline-variant font-body text-body-sm text-on-surface focus:border-primary focus:outline-none">
                   </label>
                 </div>
-                <div class="grid grid-cols-2 gap-xs">
+                <div class="fd-bill-grid grid grid-cols-2 gap-xs">
                   <label class="flex flex-col gap-0.5">
                     <span class="font-label text-label-sm text-on-surface-variant">Email</span>
                     <input id="fd-bill-email" type="email" placeholder="ap@client.io" class="fd-commercial-input w-full px-sm py-xs rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface focus:border-primary focus:outline-none">
@@ -293,8 +324,19 @@
                 </div>
               </div>
             </div>
+              </div>
+            </div>
 
             <!-- 4. Bottom 6-Metric Commercial Summary Bar -->
+            <div class="fd-step-card" data-step-card="m1-4">
+              <button id="fd-s03-step4-btn" type="button" class="fd-step-card-header" aria-expanded="false" aria-controls="fd-s03-step4-body">
+                <span class="fd-step-card-heading">
+                  <span class="fd-step-card-title">4. Commercial Summary</span>
+                  <span id="fd-s03-step4-summary" class="fd-step-summary-pill tabular-nums">$3,600.00 · Bal $3,600.00</span>
+                </span>
+                <svg class="fd-step-chevron" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z" clip-rule="evenodd"/></svg>
+              </button>
+              <div id="fd-s03-step4-body" class="fd-step-card-body" data-collapsed="true">
             <div class="p-md rounded bg-surface border border-outline-variant fd-summary-grid-6 tabular-nums">
               <div class="flex flex-col gap-0.5">
                 <span class="font-label text-label-sm text-on-surface-variant">Subtotal</span>
@@ -321,9 +363,11 @@
                 <span id="fd-sum-balance" class="font-mono text-mono-md text-on-surface">$3,600.00</span>
               </div>
             </div>
+              </div>
+            </div>
           </div>
 
-          <footer class="pt-md border-t border-outline-variant flex flex-wrap items-center justify-between gap-md">
+          <footer class="fd-s03-desktop-footer pt-md border-t border-outline-variant flex flex-wrap items-center justify-between gap-md">
             <button type="button" data-component-id="button-secondary" data-component-type="button" data-component-variant="secondary" class="inline-flex items-center justify-center gap-sm px-lg py-sm rounded bg-surface-container text-on-secondary-container border border-secondary font-label text-label-lg hover:bg-secondary-container transition-colors duration-state-change ease-state-change cursor-pointer">
               <span data-design-text-token="label-lg">Hold / Flag Risk</span>
             </button>
@@ -377,6 +421,15 @@
             <div class="fd-pdf-split">
               <div class="flex flex-col gap-md min-w-0">
                 <!-- 1. Live Prerequisite Gate Checklist, SQLite Sync & Typst Artifact -->
+                <div class="fd-step-card" data-step-card="m2-1">
+                  <button id="fd-s03m2-step1-btn" type="button" class="fd-step-card-header" aria-expanded="true" aria-controls="fd-s03m2-step1-body">
+                    <span class="fd-step-card-heading">
+                      <span class="fd-step-card-title">1. Prerequisite Gates</span>
+                      <span id="fd-s03m2-step1-summary" class="fd-step-summary-pill">Live Check</span>
+                    </span>
+                    <svg class="fd-step-chevron" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z" clip-rule="evenodd"/></svg>
+                  </button>
+                  <div id="fd-s03m2-step1-body" class="fd-step-card-body" data-collapsed="false">
                 <div class="flex flex-col gap-sm">
                   <span class="font-label text-label-sm text-on-surface-variant">LIVE PREREQUISITE GATES</span>
                   <div id="stage03-m2-prereq-list" class="flex flex-col gap-xs">
@@ -411,8 +464,19 @@
                     <span id="fd-s03m2-invoice-artifact-name" class="font-mono text-mono-sm text-tertiary">INV-MAT-20261216-001_v1.1.pdf</span>
                   </div>
                 </div>
+                  </div>
+                </div>
 
                 <!-- 2. Compact Itemized Invoice Summary Card -->
+                <div class="fd-step-card" data-step-card="m2-2">
+                  <button id="fd-s03m2-step2-btn" type="button" class="fd-step-card-header" aria-expanded="false" aria-controls="fd-s03m2-step2-body">
+                    <span class="fd-step-card-heading">
+                      <span class="fd-step-card-title">2. Invoice Summary</span>
+                      <span id="fd-s03m2-step2-summary" class="fd-step-summary-pill tabular-nums">$3,600.00 · Net 15</span>
+                    </span>
+                    <svg class="fd-step-chevron" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z" clip-rule="evenodd"/></svg>
+                  </button>
+                  <div id="fd-s03m2-step2-body" class="fd-step-card-body" data-collapsed="true">
                 <div class="p-md rounded bg-surface-container border border-outline-variant flex flex-col gap-sm">
                   <div class="grid grid-cols-2 gap-md pb-sm border-b border-outline-variant">
                     <div class="flex flex-col gap-0.5">
@@ -443,8 +507,19 @@
                     </div>
                   </div>
                 </div>
+                  </div>
+                </div>
 
                 <!-- 3. Versioned PLAIN_TEXT Gmail Draft Preview -->
+                <div class="fd-step-card" data-step-card="m2-3">
+                  <button id="fd-s03m2-step3-btn" type="button" class="fd-step-card-header" aria-expanded="false" aria-controls="fd-s03m2-step3-body">
+                    <span class="fd-step-card-heading">
+                      <span class="fd-step-card-title">3. Gmail Draft Preview</span>
+                      <span id="fd-s03m2-step3-summary" class="fd-step-summary-pill">PLAIN_TEXT</span>
+                    </span>
+                    <svg class="fd-step-chevron" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z" clip-rule="evenodd"/></svg>
+                  </button>
+                  <div id="fd-s03m2-step3-body" class="fd-step-card-body" data-collapsed="true">
                 <div class="rounded bg-surface border border-outline-variant overflow-hidden flex flex-col flex-1">
                   <div class="px-md py-sm bg-surface-container border-b border-outline-variant flex items-center justify-between gap-sm">
                     <span class="font-mono text-mono-sm text-on-surface-variant">VERSIONED GMAIL DRAFT (PLAIN_TEXT)</span>
@@ -456,9 +531,20 @@ Format: PLAIN_TEXT | Auto-Send: DISABLED
 Attached: INV-MAT-20261216-001_v1.1.pdf
 Tier: Partner (-25%) | Net Total: $3,600.00</pre>
                 </div>
+                  </div>
+                </div>
               </div>
 
               <!-- Right: Embedded Invoice PDF Preview Pane -->
+              <div class="fd-step-card" data-step-card="m2-4">
+                <button id="fd-s03m2-step4-btn" type="button" class="fd-step-card-header" aria-expanded="false" aria-controls="fd-s03m2-step4-body">
+                  <span class="fd-step-card-heading">
+                    <span class="fd-step-card-title">4. Invoice PDF Preview</span>
+                    <span id="fd-s03m2-step4-summary" class="fd-step-summary-pill">Not staged</span>
+                  </span>
+                  <svg class="fd-step-chevron" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z" clip-rule="evenodd"/></svg>
+                </button>
+                <div id="fd-s03m2-step4-body" class="fd-step-card-body" data-collapsed="true">
               <div id="fd-s03m2-pdf-pane" class="fd-pdf-preview-pane" aria-label="Invoice PDF Inline Preview">
                 <div class="fd-pdf-preview-header">
                   <div class="fd-pdf-preview-meta">
@@ -484,6 +570,8 @@ Tier: Partner (-25%) | Net Total: $3,600.00</pre>
                   <iframe id="fd-s03m2-pdf-iframe" title="Compiled Commercial Invoice PDF Preview" hidden class="fd-pdf-preview-frame"></iframe>
                 </div>
               </div>
+                </div>
+              </div>
             </div>
           </div>
 
@@ -506,8 +594,23 @@ Tier: Partner (-25%) | Net Total: $3,600.00</pre>
     </main>
   </div>
 
+  <!-- Mobile-Only Sticky Bottom Quote Approval Bar (<640px) -->
+  <div id="fd-s03-sticky-bar" class="fd-s03-sticky-bar" role="region" aria-label="Stage 03 Quote Approval Bar">
+    <div class="fd-s03-sticky-total-row">
+      <span class="fd-s03-sticky-label">Net Total</span>
+      <span id="fd-s03-sticky-total" class="fd-s03-sticky-amount tabular-nums">$3,600.00</span>
+    </div>
+    <div class="fd-s03-sticky-actions">
+      <button id="fd-s03-sticky-hold-btn" type="button" class="fd-s03-sticky-btn fd-s03-sticky-btn--secondary">Hold / Flag Risk</button>
+      <button id="fd-s03-sticky-approve-btn" type="button" class="fd-s03-sticky-btn fd-s03-sticky-btn--primary">Approve Quote &amp; Unlock 02</button>
+    </div>
+  </div>
+
+  <div id="fd-shell-live-region" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+
   <script src="/assets/flightdeck-core.js?v=3"></script>
   <script src="/assets/flightdeck-branding.js?v=1"></script>
+  <script src="/assets/flightdeck-lightbox.js?v=3"></script>
   <script src="/assets/flightdeck-shell.js?v=3"></script>
   <script src="/assets/flightdeck-stages.js?v=3"></script>
   <script src="/assets/flightdeck-stage02.js?v=3"></script>

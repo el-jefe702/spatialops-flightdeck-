@@ -89,6 +89,7 @@ function mountPipelineStepper() {
   nav.appendChild(right);
   header.insertAdjacentElement('afterend', nav);
 
+  mountStageFlowNav();
   refreshStepperVisuals(loadState());
 
   window.addEventListener('hashchange', function () {
@@ -97,6 +98,77 @@ function mountPipelineStepper() {
   window.addEventListener('popstate', function () {
     refreshStepperVisuals(loadState());
   });
+}
+
+function mountStageFlowNav() {
+  if (isMainFlightDeckPath()) return;
+  if (document.getElementById('fd-stage-flow-nav')) return;
+  const currentView = detectCurrentViewKey();
+  if (!currentView || currentView === 'landing' || currentView === 'rail') return;
+
+  const prevKey = (typeof PREV_STAGE_MAP !== 'undefined' && PREV_STAGE_MAP[currentView]) || 'landing';
+  const nextKey = (typeof NEXT_STAGE_MAP !== 'undefined' && NEXT_STAGE_MAP[currentView]) || 'rail';
+  const activeMid = activeMatterId();
+
+  function stageNavLabel(key) {
+    if (key === 'landing') return 'Launchpad';
+    if (key === 'rail') return 'Pipeline Rail';
+    const found = Array.isArray(PIPELINE_STEPS) ? PIPELINE_STEPS.find(function (s) { return s.key === key; }) : null;
+    return found ? found.label : ('Stage ' + String(key).toUpperCase());
+  }
+
+  const bar = document.createElement('nav');
+  bar.id = 'fd-stage-flow-nav';
+  bar.setAttribute('aria-label', 'Stage-to-stage navigation');
+  bar.className = 'w-full px-3 md:px-2xl py-sm border-t border-outline-variant bg-surface-container-low flex flex-wrap items-center justify-between gap-sm font-mono text-mono-sm';
+
+  const prevLink = document.createElement('a');
+  prevLink.id = 'fd-stage-prev-link';
+  prevLink.dataset.flowKey = prevKey;
+  prevLink.href = buildMatterUrl(STAGE_ROUTES[prevKey] || STAGE_ROUTES.landing, activeMid);
+  prevLink.className = 'inline-flex items-center gap-1.5 px-md py-xs rounded bg-surface border border-outline-variant text-on-surface-variant hover:border-primary hover:text-primary transition-colors';
+  prevLink.textContent = '← Previous: ' + stageNavLabel(prevKey);
+
+  const centerGroup = document.createElement('div');
+  centerGroup.className = 'flex flex-wrap items-center gap-xs';
+
+  const hubLink = document.createElement('a');
+  hubLink.id = 'fd-stage-hub-link';
+  hubLink.dataset.flowKey = 'landing';
+  hubLink.href = buildMatterUrl(STAGE_ROUTES.landing, activeMid);
+  hubLink.className = 'inline-flex items-center gap-1 px-sm py-xs rounded bg-surface border border-outline-variant text-on-surface-variant hover:border-primary hover:text-primary transition-colors';
+  hubLink.textContent = 'Dashboard / Launchpad';
+
+  const tmaLink = document.createElement('a');
+  tmaLink.id = 'fd-stage-tma-link';
+  tmaLink.dataset.flowKey = 'tma';
+  tmaLink.href = buildMatterUrl((STAGE_ROUTES && STAGE_ROUTES.tma) || '/tma.html', activeMid);
+  tmaLink.className = 'inline-flex items-center gap-1 px-sm py-xs rounded bg-surface border border-outline-variant text-on-surface-variant hover:border-primary hover:text-primary transition-colors';
+  tmaLink.textContent = 'Mini App';
+
+  centerGroup.appendChild(hubLink);
+  centerGroup.appendChild(tmaLink);
+
+  const nextLink = document.createElement('a');
+  nextLink.id = 'fd-stage-next-link';
+  nextLink.dataset.flowKey = nextKey;
+  nextLink.href = buildMatterUrl(STAGE_ROUTES[nextKey] || STAGE_ROUTES.rail, activeMid);
+  nextLink.className = 'inline-flex items-center gap-1.5 px-md py-xs rounded bg-primary-container border border-primary text-on-primary-container font-semibold hover:bg-primary hover:text-on-primary transition-colors';
+  nextLink.textContent = 'Next: ' + stageNavLabel(nextKey) + ' →';
+
+  bar.appendChild(prevLink);
+  bar.appendChild(centerGroup);
+  bar.appendChild(nextLink);
+
+  const footer = document.querySelector('footer');
+  const mainEl = document.querySelector('main');
+  if (footer && footer.parentElement) {
+    footer.parentElement.insertBefore(bar, footer);
+  } else if (mainEl && mainEl.parentElement) {
+    mainEl.insertAdjacentElement('afterend', bar);
+  } else if (document.body) {
+    document.body.appendChild(bar);
+  }
 }
 
 function refreshStepperVisuals(state) {
@@ -110,6 +182,28 @@ function refreshStepperVisuals(state) {
     const key = link.dataset.stepKey;
     if (key && STAGE_ROUTES[key]) {
       link.href = buildMatterUrl(STAGE_ROUTES[key], mid);
+    }
+  });
+
+  // Keep stage flow bar & static internal stage/rail/branding/tma links synced with active matter
+  const flowNav = document.getElementById('fd-stage-flow-nav');
+  if (flowNav) {
+    flowNav.querySelectorAll('a[data-flow-key]').forEach(function (link) {
+      const key = link.dataset.flowKey;
+      if (key && STAGE_ROUTES[key]) {
+        link.href = buildMatterUrl(STAGE_ROUTES[key], mid);
+      }
+    });
+  }
+  document.querySelectorAll('a[href]').forEach(function (a) {
+    const rawHref = a.getAttribute('href') || '';
+    if (
+      rawHref === '/#pipeline-rail' ||
+      rawHref.indexOf('/stage_') === 0 ||
+      rawHref === '/branding.html' ||
+      rawHref === '/tma.html'
+    ) {
+      a.href = buildMatterUrl(rawHref, mid);
     }
   });
 
@@ -573,6 +667,9 @@ function wireHeaderShell() {
   mountSyncStatusBadge();
   mountHeaderSyncPill(classBtn);
   wireResponsiveHeader();
+  if (typeof window.mountDeliverableLightbox === 'function') {
+    window.mountDeliverableLightbox();
+  }
   startLiveHealthPolling();
 
   // Fetch authoritative state for the active matter from SQLite WAL,
@@ -680,6 +777,9 @@ function wireHeaderShell() {
     applyEntityVisuals(merged.entity);
     if (classBtn) applyClassificationVisuals(classBtn, merged.isolated);
     hydrateDynamicMatterDOM(merged);
+    if (typeof window.clearDeliverableLightboxCache === 'function') {
+      window.clearDeliverableLightboxCache(merged.matter_id);
+    }
     if (typeof window.__fdSyncInspectorMeta === 'function') {
       window.__fdSyncInspectorMeta(merged);
     }
@@ -1554,16 +1654,35 @@ function renderInspectorArtifacts(files, matterId, errMsg) {
     const row = document.createElement('div');
     row.className = 'p-md rounded bg-surface border border-outline-variant flex items-center justify-between gap-sm';
     const link = document.createElement('a');
-    link.href = '/api/stage02/file?matter_id=' + encodeURIComponent(matterId) + '&name=' + encodeURIComponent(f.name || '');
+    link.href = withTenantUrl('/api/stage02/file?matter_id=' + encodeURIComponent(matterId) + '&name=' + encodeURIComponent(f.name || ''));
     link.target = '_blank';
     link.rel = 'noopener';
     link.className = 'font-mono text-mono-sm text-primary hover:underline truncate';
     link.textContent = String(f.name || '');
+    const rightWrap = document.createElement('div');
+    rightWrap.className = 'flex items-center gap-sm shrink-0';
     const meta = document.createElement('span');
     meta.className = 'font-mono text-mono-sm text-tertiary shrink-0 tabular-nums';
     meta.textContent = fmtBytes(f.bytes) + ' · ' + String(f.scope || 'workspace').toUpperCase();
+    const previewBtn = document.createElement('button');
+    previewBtn.type = 'button';
+    previewBtn.className = 'fd-preview-trigger-btn';
+    previewBtn.textContent = 'Preview';
+    previewBtn.setAttribute('aria-label', 'Preview ' + String(f.name || 'artifact'));
+    previewBtn.addEventListener('click', function () {
+      if (typeof window.openDeliverableLightbox === 'function') {
+        window.openDeliverableLightbox({
+          matterId: matterId,
+          files: files,
+          activeFileName: f.name,
+          triggerEl: previewBtn
+        });
+      }
+    });
+    rightWrap.appendChild(meta);
+    rightWrap.appendChild(previewBtn);
     row.appendChild(link);
-    row.appendChild(meta);
+    row.appendChild(rightWrap);
     panel.appendChild(row);
   });
 }
@@ -2092,6 +2211,112 @@ function _triggerDownloadUrl(url, fallbackFilename) {
   a.remove();
 }
 
+function ensureShellLiveRegion() {
+  let region = document.getElementById('fd-shell-live-region');
+  if (!region && document.body) {
+    region = document.createElement('div');
+    region.id = 'fd-shell-live-region';
+    region.className = 'sr-only';
+    region.setAttribute('role', 'status');
+    region.setAttribute('aria-live', 'polite');
+    region.setAttribute('aria-atomic', 'true');
+    document.body.appendChild(region);
+  }
+  return region;
+}
+window.ensureShellLiveRegion = ensureShellLiveRegion;
+
+function announceStatus(message, politeness) {
+  const region = ensureShellLiveRegion();
+  if (!region) return;
+  const text = String(message == null ? '' : message).trim();
+  if (!text) return;
+  if (politeness === 'assertive' || politeness === 'polite') {
+    region.setAttribute('aria-live', politeness);
+  } else {
+    region.setAttribute('aria-live', 'polite');
+  }
+  region.textContent = '';
+  const commit = function () {
+    region.textContent = text;
+  };
+  if (typeof window.requestAnimationFrame === 'function') {
+    window.requestAnimationFrame(commit);
+  } else {
+    setTimeout(commit, 16);
+  }
+}
+window.announceStatus = announceStatus;
+
+function createShellAccessibleDialog(modal, options) {
+  if (typeof createAccessibleDialog === 'function') {
+    return createAccessibleDialog(modal, options);
+  }
+  const opts = options || {};
+  modal.setAttribute('role', 'dialog');
+  modal.setAttribute('aria-modal', 'true');
+  if (opts.labelledBy) modal.setAttribute('aria-labelledby', opts.labelledBy);
+  if (!modal.hasAttribute('tabindex')) modal.setAttribute('tabindex', '-1');
+  const focusSelector = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+  let openerEl = null;
+  function getFocusables() {
+    return Array.from(modal.querySelectorAll(focusSelector)).filter(function (el) {
+      return !el.hidden && el.offsetParent !== null;
+    });
+  }
+  function close(closeOpts) {
+    if (modal.hidden) return;
+    modal.hidden = true;
+    const restore = !closeOpts || closeOpts.restoreFocus !== false;
+    if (typeof opts.onClose === 'function') opts.onClose();
+    const target = openerEl;
+    openerEl = null;
+    if (restore && target && typeof target.focus === 'function' && document.contains(target)) {
+      target.focus();
+    }
+  }
+  function open(triggerEl) {
+    openerEl = triggerEl || document.activeElement;
+    modal.hidden = false;
+    const initTarget = typeof opts.initialFocus === 'string'
+      ? modal.querySelector(opts.initialFocus)
+      : (typeof opts.initialFocus === 'function' ? opts.initialFocus() : getFocusables()[0]);
+    (initTarget || modal).focus();
+  }
+  document.addEventListener('keydown', function (e) {
+    if (modal.hidden) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      close({ restoreFocus: true });
+      return;
+    }
+    if (e.key === 'Tab') {
+      const focusables = getFocusables();
+      if (!focusables.length) {
+        e.preventDefault();
+        modal.focus();
+        return;
+      }
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (e.shiftKey) {
+        if (document.activeElement === first || !modal.contains(document.activeElement)) {
+          e.preventDefault();
+          last.focus();
+        }
+      } else if (document.activeElement === last || !modal.contains(document.activeElement)) {
+        e.preventDefault();
+        first.focus();
+      }
+    }
+  });
+  return { open: open, close: close };
+}
+window.createShellAccessibleDialog = createShellAccessibleDialog;
+if (typeof window.createAccessibleDialog !== 'function') {
+  window.createAccessibleDialog = createShellAccessibleDialog;
+}
+
 function openSystemDiagnosticsDrawer(triggerEl) {
   let backdrop = document.getElementById('fd-diagnostics-backdrop');
   if (!backdrop) {
@@ -2100,17 +2325,17 @@ function openSystemDiagnosticsDrawer(triggerEl) {
     backdrop.className = 'fd-diag-backdrop';
     backdrop.hidden = true;
     backdrop.innerHTML =
-      '<aside id="fd-diagnostics-drawer" class="fd-diag-drawer" role="dialog" aria-modal="true" aria-labelledby="fd-diag-title">' +
+      '<aside id="fd-diagnostics-drawer" class="fd-diag-drawer" role="dialog" aria-modal="true" aria-labelledby="fd-diag-title" hidden>' +
         '<div class="fd-portfolio-header">' +
           '<div class="fd-portfolio-title-wrap">' +
-            '<span class="material-symbols-outlined text-primary">monitor_heart</span>' +
+            '<span class="material-symbols-outlined text-primary" aria-hidden="true">monitor_heart</span>' +
             '<h2 id="fd-diag-title" class="fd-portfolio-title">System Diagnostics</h2>' +
             '<span id="fd-diag-overall-badge" class="fd-portfolio-count">CHECKING</span>' +
           '</div>' +
           '<div class="flex items-center gap-2">' +
             '<button id="fd-diag-refresh-btn" type="button" class="fd-portfolio-page-btn" title="Force live dependency probe">Refresh Probes</button>' +
             '<button id="fd-diag-close-btn" type="button" class="fd-portfolio-close" aria-label="Close System Diagnostics">' +
-              '<span class="material-symbols-outlined text-[18px]">close</span>' +
+              '<span class="material-symbols-outlined text-[18px]" aria-hidden="true">close</span>' +
             '</button>' +
           '</div>' +
         '</div>' +
@@ -2122,16 +2347,24 @@ function openSystemDiagnosticsDrawer(triggerEl) {
             '<button id="fd-diag-download-events" type="button" class="fd-portfolio-page-btn">Download Events (JSONL)</button>' +
             '<button id="fd-diag-download-bundle" type="button" class="fd-portfolio-page-btn">Download Diagnostics JSON</button>' +
           '</div>' +
-          '<span id="fd-diag-updated-at" class="text-[10px] font-mono text-slate-500"></span>' +
+          '<span id="fd-diag-updated-at" class="text-[10px] font-mono text-slate-400"></span>' +
         '</div>' +
       '</aside>';
     document.body.appendChild(backdrop);
 
-    const closeDrawer = function () {
-      backdrop.hidden = true;
-      if (backdrop._returnFocus && typeof backdrop._returnFocus.focus === 'function') {
-        backdrop._returnFocus.focus();
+    const drawer = backdrop.querySelector('#fd-diagnostics-drawer') || backdrop;
+    const dialog = createShellAccessibleDialog(drawer, {
+      labelledBy: 'fd-diag-title',
+      initialFocus: '#fd-diag-close-btn',
+      onClose: function () {
+        backdrop.hidden = true;
+        announceStatus('System Diagnostics closed');
       }
+    });
+    backdrop._fdDialog = dialog;
+
+    const closeDrawer = function () {
+      dialog.close({ restoreFocus: true });
     };
 
     backdrop.addEventListener('click', function (ev) {
@@ -2139,9 +2372,6 @@ function openSystemDiagnosticsDrawer(triggerEl) {
     });
     const closeBtn = backdrop.querySelector('#fd-diag-close-btn');
     if (closeBtn) closeBtn.addEventListener('click', closeDrawer);
-    document.addEventListener('keydown', function (ev) {
-      if (ev.key === 'Escape' && !backdrop.hidden) closeDrawer();
-    });
 
     const refreshBtn = backdrop.querySelector('#fd-diag-refresh-btn');
     if (refreshBtn) {
@@ -2152,6 +2382,7 @@ function openSystemDiagnosticsDrawer(triggerEl) {
         renderDiagnosticsBody(backdrop, data);
         refreshBtn.disabled = false;
         refreshBtn.textContent = 'Refresh Probes';
+        announceStatus('System Diagnostics probes refreshed');
       });
     }
 
@@ -2170,10 +2401,11 @@ function openSystemDiagnosticsDrawer(triggerEl) {
     }
   }
 
-  backdrop._returnFocus = triggerEl || document.activeElement;
   backdrop.hidden = false;
-  const closeBtn = backdrop.querySelector('#fd-diag-close-btn');
-  if (closeBtn) closeBtn.focus();
+  if (backdrop._fdDialog) {
+    backdrop._fdDialog.open(triggerEl || document.activeElement);
+  }
+  announceStatus('System Diagnostics opened');
 
   if (window.__fdLastHealth) {
     renderDiagnosticsBody(backdrop, window.__fdLastHealth);
@@ -2228,7 +2460,7 @@ function renderDiagnosticsBody(backdrop, health) {
       '<div class="flex items-center justify-between gap-2 text-xs font-mono py-1 border-b border-slate-800/80 last:border-b-0">' +
         '<div>' +
           '<span class="text-slate-200 font-semibold">' + _diagEscapeHtml(item.label) + '</span>' +
-          (detail ? '<div class="text-[10px] text-slate-500">' + _diagEscapeHtml(detail) + '</div>' : '') +
+          (detail ? '<div class="text-[10px] text-slate-400">' + _diagEscapeHtml(detail) + '</div>' : '') +
         '</div>' +
         '<div class="text-right shrink-0">' +
           '<span class="' + _diagToneClass(st) + ' font-bold uppercase">' + _diagEscapeHtml(st) + '</span>' +
