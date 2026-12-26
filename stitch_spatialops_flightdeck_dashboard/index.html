@@ -118,17 +118,33 @@
             <span id="brand-org-label" data-brand-slot="display_name" class="font-display font-semibold tracking-wider" style="color: var(--fd-accent-cyan);">FLIGHTDECK</span>
           </div>
           <div class="flex flex-wrap items-center gap-sm">
-            <span id="health-pill" class="tabular-nums px-2 py-0.5 rounded fd-hairline-border bg-[#0F172A] text-[#CBD5E1]">PROBING /API/HEALTH…</span>
+            <span id="health-pill" class="tabular-nums px-2 py-0.5 rounded fd-hairline-border bg-[#0F172A] text-[#CBD5E1]">Checking system status…</span>
             <a href="/branding.html" class="fd-btn px-2.5 py-0.5 rounded bg-[#0F172A] fd-hairline-border text-[#CBD5E1] hover:border-[#00F2FF] hover:text-[#F8FAFC]" title="White-Label Branding Onboarding & Visual Asset Studio">
               Brand Studio
             </a>
-            <a href="#pipeline-rail" class="fd-btn px-2.5 py-0.5 rounded bg-[#0F172A] fd-hairline-border text-[#00F2FF] hover:border-[#00F2FF] hover:text-[#F8FAFC] inline-flex items-center gap-xs">
-              <span>Pipeline Rail</span>
-              <span class="material-symbols-outlined text-xs fd-arrow-icon" aria-hidden="true">arrow_forward</span>
-            </a>
-            <a href="/api/esp32/hud" target="_blank" rel="noopener" class="fd-btn px-2.5 py-0.5 rounded bg-[#0F172A] fd-hairline-border text-[#7DD3FC] hover:border-[#00F2FF] hover:text-[#F8FAFC]" title="Compact JSON telemetry feed for ESP32-P4 LVGL HUD">
-              ESP32-P4 HUD JSON
-            </a>
+            <div class="fd-overflow-wrap">
+              <button
+                id="lp-more-menu-btn"
+                type="button"
+                class="fd-overflow-trigger"
+                aria-haspopup="menu"
+                aria-expanded="false"
+                aria-controls="lp-more-menu"
+              >
+                <span>More</span>
+                <span aria-hidden="true">▾</span>
+              </button>
+              <div id="lp-more-menu" class="fd-overflow-menu" role="menu" hidden>
+                <a href="#pipeline-rail" class="fd-overflow-item" role="menuitem">
+                  <span class="material-symbols-outlined text-body-sm" aria-hidden="true">view_kanban</span>
+                  <span>Pipeline Rail</span>
+                </a>
+                <a href="/api/esp32/hud" target="_blank" rel="noopener" class="fd-overflow-item" role="menuitem" title="Compact JSON telemetry feed for ESP32-P4 HUD">
+                  <span class="material-symbols-outlined text-body-sm" aria-hidden="true">developer_board</span>
+                  <span>ESP32-P4 HUD</span>
+                </a>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -159,7 +175,7 @@
             </div>
 
             <p data-brand-slot="tagline" class="font-mono text-xs uppercase tracking-[0.18em] text-[#CBD5E1]">
-              Deterministic 6-Stage Pipeline · Typst 0.15.1 · SQLite WAL · Local Ollama Callsigns
+              6-Stage Engineering &amp; Commercial Operations Pipeline
             </p>
           </div>
         </div>
@@ -203,8 +219,8 @@
           </div>
 
           <div id="billing-status-summary" class="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-[#CBD5E1] pt-1">
-            <span id="billing-plan-meta">Checking local SQLite entitlement cache…</span>
-            <span id="billing-usage-meta" class="tabular-nums text-[#7DD3FC]">SQLite WAL · Offline-Ready</span>
+            <span id="billing-plan-meta">Checking local entitlement cache…</span>
+            <span id="billing-usage-meta" class="tabular-nums text-[#7DD3FC]">Local Cache · Offline-Ready</span>
           </div>
 
           <p id="billing-action-msg" role="status" aria-live="polite" hidden class="font-mono text-[11px] px-2.5 py-1.5 rounded bg-[#0F172A] border border-[#00F2FF]/50 text-[#C4FAFF]"></p>
@@ -235,7 +251,7 @@
               </div>
 
               <label class="flex flex-col gap-1.5 text-left">
-                <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Matter Scope / Brief (Ollama Auto-Nicknames)</span>
+                <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Matter Scope / Brief</span>
                 <textarea
                   id="new-matter-brief"
                   rows="2"
@@ -260,7 +276,7 @@
                 </label>
 
                 <div class="flex flex-col gap-1">
-                  <span id="new-matter-iso-heading" class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">RAG Firewall</span>
+                  <span id="new-matter-iso-heading" class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Client Isolation</span>
                   <button
                     id="new-matter-iso-btn"
                     type="button"
@@ -307,7 +323,7 @@
                   <span id="resume-matter-id" class="font-mono text-xs text-[#7DD3FC] tabular-nums shrink-0">MAT-…</span>
                 </div>
                 <p id="resume-desc" class="font-mono text-xs text-[#CBD5E1]">
-                  Synchronizing saved checkpoint from SQLite WAL store…
+                  Loading saved matter checkpoint…
                 </p>
                 <div id="resume-sample-actions" hidden class="flex flex-wrap items-center justify-between gap-2 pt-2 mt-1 border-t border-[#1E293B]">
                   <span id="resume-sample-note" class="font-mono text-[11px] text-[#FDE68A]">Seeded demo record — create a real matter to unlock removal.</span>
@@ -326,7 +342,7 @@
               <!-- Searchable & Filterable Matters Portfolio List -->
               <div class="flex flex-col gap-2 text-left">
                 <div class="flex items-center justify-between gap-2">
-                  <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Matter Portfolio (SQLite WAL)</span>
+                  <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Matter Portfolio</span>
                   <span id="launchpad-count-badge" class="font-mono text-[11px] px-2 py-0.5 rounded bg-[#0B0A10] fd-hairline-border text-[#7DD3FC] tabular-nums">Loading…</span>
                 </div>
 
@@ -376,7 +392,7 @@
                 </div>
 
                 <div id="recent-matters-list" style="max-height:17rem; overflow-y:auto;" class="flex flex-col gap-1.5 pr-1">
-                  <div class="font-mono text-xs text-[#94A3B8] py-1">Fetching /api/matters…</div>
+                  <div class="font-mono text-xs text-[#94A3B8] py-1">Loading matters…</div>
                 </div>
                 <div id="launchpad-pagination" hidden class="flex items-center justify-between gap-2 pt-1 font-mono text-[11px] text-[#94A3B8]">
                   <span id="launchpad-showing-text" class="tabular-nums"></span>
@@ -1144,8 +1160,8 @@
           const cCount = Number(usage.compiles_this_month || 0);
           const cMax = Number(usage.max_compiles_per_month || 0);
           billingUsageMeta.textContent = mMax > 0
-            ? ('Matters ' + mCount + '/' + mMax + ' · Compiles ' + cCount + '/' + cMax + ' · SQLite WAL')
-            : ('FieldIT Matters: ' + mCount + ' · Compiles: ' + cCount + ' · SQLite WAL');
+            ? ('Matters ' + mCount + '/' + mMax + ' · Compiles ' + cCount + '/' + cMax + ' · Local Cache')
+            : ('FieldIT Matters: ' + mCount + ' · Compiles: ' + cCount + ' · Local Cache');
         }
 
         if (billingPortalBtn) {
@@ -1724,7 +1740,7 @@
         const isolated = isoBtn.dataset.isolated === 'true';
 
         newBtn.disabled = true;
-        newBtnLabel.textContent = brief ? 'Minting Matter & Calling Local Ollama…' : 'Initializing Matter…';
+        newBtnLabel.textContent = brief ? 'Creating matter & generating callsign…' : 'Initializing matter…';
 
         authFetch('/api/matters', {
           method: 'POST',
@@ -1792,6 +1808,31 @@
           briefInput.focus();
         }
       });
+
+      // Compact "More" overflow menu
+      const lpMoreBtn = document.getElementById('lp-more-menu-btn');
+      const lpMoreMenu = document.getElementById('lp-more-menu');
+      if (lpMoreBtn && lpMoreMenu) {
+        function setLpMoreOpen(open) {
+          lpMoreMenu.hidden = !open;
+          lpMoreBtn.setAttribute('aria-expanded', String(open));
+        }
+        lpMoreBtn.addEventListener('click', function (e) {
+          e.stopPropagation();
+          setLpMoreOpen(lpMoreMenu.hidden);
+        });
+        document.addEventListener('click', function (e) {
+          if (!lpMoreMenu.hidden && !lpMoreMenu.contains(e.target) && !lpMoreBtn.contains(e.target)) {
+            setLpMoreOpen(false);
+          }
+        });
+        document.addEventListener('keydown', function (e) {
+          if (e.key === 'Escape' && !lpMoreMenu.hidden) {
+            setLpMoreOpen(false);
+            lpMoreBtn.focus();
+          }
+        });
+      }
 
       // Live Tenant Brand Hydration (/api/tenant/brand)
       function applyTenantBrandToLaunchpad(brand) {
@@ -1865,7 +1906,7 @@
         .then(function (d) {
           const pill = document.getElementById('health-pill');
           if (pill && d && d.status === 'ok') {
-            pill.textContent = 'ONLINE · SQLITE-WAL · RSI GEN ' + d.rsi_generation + ' · FITNESS ' + d.fitness_score;
+            pill.textContent = 'System Online · Gen ' + d.rsi_generation + ' · Fitness ' + d.fitness_score;
             pill.className = 'tabular-nums px-2 py-0.5 rounded border border-[#22C55E]/40 bg-[#0F172A] text-[#22C55E]';
           }
         })

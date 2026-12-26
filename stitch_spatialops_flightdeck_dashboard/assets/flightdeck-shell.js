@@ -74,11 +74,7 @@ function mountPipelineStepper() {
       '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">search</span>' +
       '<span>Command</span>' +
       '<kbd class="px-1 rounded bg-surface-container border border-outline-variant text-[10px] text-primary">⌘K</kbd>' +
-    '</button>' +
-    '<a href="/api/esp32/hud" target="_blank" rel="noopener" class="inline-flex items-center gap-1 px-sm py-1 rounded bg-surface border border-outline-variant text-tertiary hover:border-primary transition-colors" title="Compact JSON telemetry endpoint for ESP32-P4 MIPI-DSI HUD">' +
-      '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">developer_board</span>' +
-      '<span>ESP32-P4 HUD</span>' +
-    '</a>';
+    '</button>';
 
   const cmdkBtn = right.querySelector('#fd-cmdk-trigger');
   if (cmdkBtn) {
@@ -114,9 +110,17 @@ function refreshStepperVisuals(state) {
     }
   });
 
+  const railPill = stepper.querySelector('[data-step-key="rail"]');
+  if (railPill) {
+    railPill.className = 'inline-flex items-center gap-1 px-sm py-1 rounded border font-mono text-mono-sm transition-colors shrink-0 ' +
+      (currentView === 'rail'
+        ? 'bg-primary-container border-primary text-on-primary-container font-semibold'
+        : 'bg-surface border-outline-variant text-on-surface-variant hover:border-primary hover:text-primary');
+  }
+
   stepper.querySelectorAll('.fd-step-pill').forEach(function (pill) {
     const key = pill.dataset.stepKey;
-    const isCurrent = currentView === key || (currentView === 'rail' && state && state.selectedStage === key);
+    const isCurrent = currentView === key;
     const verdict = (gates[key] || '').toUpperCase();
     const dot = pill.querySelector('.fd-step-dot');
 
@@ -304,7 +308,9 @@ function wireHeaderShell() {
       brandLink.href = targetHref;
       brandLink.dataset.wiredBrand = 'true';
       brandLink.className = (brandContainer.className ? brandContainer.className + ' ' : '') + 'fd-brand-lockup no-underline';
-      brandLink.title = 'Return to FlightDeck Command (/)';
+      brandLink.title = onMainPath
+        ? 'Scroll to top of Flightdeck Launchpad'
+        : 'Return to Flightdeck Launchpad';
       while (brandContainer.firstChild) {
         brandLink.appendChild(brandContainer.firstChild);
       }

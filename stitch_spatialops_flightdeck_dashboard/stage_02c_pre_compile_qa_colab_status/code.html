@@ -159,7 +159,7 @@
         <!-- TOP: PRE-COMPILE GATE CHECKS MATRIX -->
         <section aria-label="Pre-Compile Gate Checks" class="panel-elevation border border-outline-variant rounded-md p-xl flex flex-col gap-lg">
           <header class="flex items-center justify-between pb-md border-b border-outline-variant">
-            <h2 class="font-headline text-headline-md text-on-surface" data-design-text-token="headline-md">precompile_qa_stitch.py Checks</h2>
+            <h2 class="font-headline text-headline-md text-on-surface" data-design-text-token="headline-md">Pre-Compile Quality Checks</h2>
             <span class="font-mono text-mono-sm text-success tabular-nums" data-design-text-token="mono-sm">5 / 5 CLEARED</span>
           </header>
 
@@ -238,8 +238,8 @@
             <div class="fd-pdf-split">
               <div class="flex flex-col gap-xs min-w-0">
                 <span class="font-label text-label-sm text-on-surface-variant">TYPST COMPILER STDOUT</span>
-                <pre id="qa-stdout-log" tabindex="0" role="region" aria-label="Colab QA and Typst compiler stdout log" class="flex-1 p-lg rounded bg-surface border border-outline-variant font-mono text-mono-sm text-tertiary whitespace-pre-wrap break-words leading-relaxed">$ python3 /content/drive/MyDrive/precompile_qa_stitch.py --project-dir &#34;/content/drive/MyDrive&#34; --min-width 1800
-[22:44:11] scanning /content/drive/MyDrive for placeholders, TODOs, and raw Drive path leaks...
+                <pre id="qa-stdout-log" tabindex="0" role="region" aria-label="Colab QA and Typst compiler stdout log" class="flex-1 p-lg rounded bg-surface border border-outline-variant font-mono text-mono-sm text-tertiary whitespace-pre-wrap break-words leading-relaxed">$ precompile-qa --workspace &#34;Matter Workspace&#34; --min-width 1800
+[22:44:11] scanning workspace for placeholders, TODOs, and raw Drive path leaks...
 [22:44:12] image-audit: all referenced assets valid (&gt;= 1800px width)
 [22:44:12] typst compile --version 0.15.1 MAT-20261216-001_Deliverable_v1.1.typ
 [22:44:13] EXIT CODE: 0 (PASS) · clean &amp; ready for compiling</pre>
@@ -303,8 +303,8 @@
         text.textContent = 'COLAB QA: PASS';
         exitBadge.textContent = 'EXIT CODE: 0 (PASS)';
         exitBadge.className = 'font-mono text-mono-sm px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary';
-        stdoutLog.textContent = `$ python3 /content/drive/MyDrive/precompile_qa_stitch.py --project-dir "/content/drive/MyDrive" --min-width 1800
-[22:44:11] scanning /content/drive/MyDrive for placeholders, TODOs, and raw Drive path leaks...
+        stdoutLog.textContent = `$ precompile-qa --workspace "Matter Workspace" --min-width 1800
+[22:44:11] scanning workspace for placeholders, TODOs, and raw Drive path leaks...
 [22:44:12] image-audit: all referenced assets valid (>= 1800px width)
 [22:44:12] typst compile --version 0.15.1 MAT-20261216-001_Deliverable_v1.1.typ
 [22:44:13] EXIT CODE: 0 (PASS) · clean & ready for compiling`;
@@ -315,8 +315,8 @@
         text.textContent = 'COLAB QA: HOLD';
         exitBadge.textContent = 'EXIT CODE: 1 (HOLD)';
         exitBadge.className = 'font-mono text-mono-sm px-sm py-xs rounded bg-secondary-container text-on-secondary-container border border-secondary';
-        stdoutLog.textContent = `$ python3 /content/drive/MyDrive/precompile_qa_stitch.py --project-dir "/content/drive/MyDrive" --min-width 1800
-[22:44:11] scanning /content/drive/MyDrive for placeholders, TODOs, and raw Drive path leaks...
+        stdoutLog.textContent = `$ precompile-qa --workspace "Matter Workspace" --min-width 1800
+[22:44:11] scanning workspace for placeholders, TODOs, and raw Drive path leaks...
 [22:44:12] ERROR: detected unresolved TODO or raw Google Drive path leak
 [22:44:12] PIPELINE HALTED: broken draft prevented from compiling
 [22:44:12] EXIT CODE: 1 (HOLD)`;
