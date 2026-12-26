@@ -274,30 +274,6 @@
         updateDeliverableCount();
       });
     });
-
-    document.getElementById('classification-toggle').addEventListener('click', function () {
-      const isIsolated = this.dataset.isolated === 'true';
-      const next = !isIsolated;
-      this.dataset.isolated = String(next);
-      const label = document.getElementById('classification-label');
-      const icon = document.getElementById('classification-icon');
-      const card02b = document.getElementById('card-02b-metric');
-      const panel02b = document.getElementById('dossier-panel-02b');
-
-      if (next) {
-        this.className = 'inline-flex items-center gap-xs px-md py-xs rounded bg-secondary-container text-on-secondary-container border-2 border-secondary font-mono text-mono-sm cursor-pointer transition-colors duration-state-change ease-state-change';
-        icon.textContent = 'shield_lock';
-        label.textContent = '[CLIENT-ISOLATED] · RAG BLOCKED';
-        card02b.hidden = false;
-        panel02b.hidden = false;
-      } else {
-        this.className = 'inline-flex items-center gap-xs px-md py-xs rounded bg-primary-container text-on-primary-container border border-primary font-mono text-mono-sm cursor-pointer transition-colors duration-state-change ease-state-change';
-        icon.textContent = 'hub';
-        label.textContent = 'INTERNAL · 768-D RAG';
-        card02b.hidden = true;
-        panel02b.hidden = true;
-      }
-    });
   </script>
 
 

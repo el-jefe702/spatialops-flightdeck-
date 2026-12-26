@@ -268,7 +268,13 @@ def test_api_brand_and_stage02_files_and_openscad_have_zero_parent_marks(
     assert h_none.status_code == 404
 
     # 2. GET /api/stage02/files does not leak Windows C:\spatialops-flightdeck path
-    st = db.update_state({"entity": "FieldIT-WhiteLabel", "nickname": "Switch Install"})
+    st = db.update_state(
+        {
+            "entity": "FieldIT-WhiteLabel",
+            "nickname": "Switch Install",
+            "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED"},
+        }
+    )
     h_files = _DummyHandler(f"/api/stage02/files?matter_id={st['matter_id']}")
     routes_get.handle_get(h_files)
     assert h_files.status_code == 200
