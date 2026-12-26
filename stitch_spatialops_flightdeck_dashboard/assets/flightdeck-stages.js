@@ -248,7 +248,7 @@ function mountStage03QuoteCalculator() {
       '<span id="fd-courtesy-credit-readout" class="text-tertiary tabular-nums"></span>' +
       '<label class="inline-flex items-center gap-xs">' +
         '<span class="text-on-surface-variant">Direct Full $:</span>' +
-        '<input id="fd-in-full-override" type="number" step="5" min="0" class="w-24 px-sm py-0.5 rounded bg-surface-container border border-outline-variant text-primary font-semibold tabular-nums focus:border-primary focus:outline-none">' +
+        '<input id="fd-in-full-override" type="number" step="5" min="0" class="w-32 min-w-[8rem] px-sm py-0.5 rounded bg-surface-container border border-outline-variant text-primary font-semibold tabular-nums focus:border-primary focus:outline-none">' +
       '</label>' +
     '</div>';
 
@@ -391,15 +391,6 @@ function parseLocalDiscovery(state) {
     } catch (_) { console.warn("[flightdeck]", _); }
   }
   return { questions: [], voice_prompt: '', notes: '' };
-}
-
-function escapeHtml(s) {
-  return String(s == null ? '' : s)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
 }
 
 function copyTextWithToast(text, label) {

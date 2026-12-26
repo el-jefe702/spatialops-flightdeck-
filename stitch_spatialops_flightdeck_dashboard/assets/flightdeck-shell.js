@@ -8,10 +8,10 @@ function mountPipelineStepper() {
   const nav = document.createElement('nav');
   nav.id = 'fd-pipeline-stepper';
   nav.setAttribute('aria-label', 'Global Pipeline Stepper');
-  nav.className = 'bg-surface-container-low border-b border-outline-variant px-2xl py-xs flex flex-wrap items-center justify-between gap-sm z-20';
+  nav.className = 'bg-surface-container-low border-b border-outline-variant px-3 md:px-2xl py-1 md:py-xs flex flex-nowrap md:flex-wrap items-center justify-between gap-sm z-20';
 
   const left = document.createElement('div');
-  left.className = 'flex items-center gap-xs overflow-x-auto py-0.5';
+  left.className = 'flex items-center gap-xs overflow-x-auto no-scrollbar py-0.5 min-w-0 w-full xl:w-auto';
 
   // Launchpad (/) link
   const homeLink = document.createElement('a');
@@ -121,11 +121,16 @@ function refreshRailGateBadges(state) {
   document.querySelectorAll('.stage-card[data-stage]').forEach(function (card) {
     const stg = card.dataset.stage;
     const verdict = (gates[stg] || '').toUpperCase();
+    const isActive = state.selectedStage === stg;
     card.classList.remove('fd-stage-active', 'fd-stage-brake');
-    if (state.selectedStage === stg) {
+    if (isActive) {
       card.classList.add('fd-stage-active');
     } else if (stg === '03-m1' && verdict !== 'APPROVED') {
       card.classList.add('fd-stage-brake');
+    }
+    const trigger = card.querySelector('.stage-select-trigger');
+    if (trigger) {
+      trigger.setAttribute('aria-pressed', String(isActive));
     }
   });
 }
@@ -223,6 +228,7 @@ function wireHeaderShell() {
   }
 
   hydrateDynamicMatterDOM(state);
+  wireResponsiveHeader();
 
   // Fetch authoritative state for the active matter from SQLite WAL
   const queryMid = state.matter_id ? ('?matter_id=' + encodeURIComponent(state.matter_id)) : '';
@@ -253,6 +259,179 @@ function wireHeaderShell() {
       renderTriageStatusFromRemote(remote);
     })
     .catch(function (err) { console.warn("[flightdeck]", err); });
+}
+
+function wireResponsiveHeader() {
+  const header = document.querySelector('header');
+  if (!header || header.dataset.fdResponsiveWired) return;
+  header.dataset.fdResponsiveWired = 'true';
+  header.classList.add('fd-responsive-header', 'z-40');
+  header.classList.remove('z-20', 'z-30');
+
+  const directChildren = Array.prototype.slice.call(header.children);
+  const leftGroup = directChildren[0] || null;
+  const entityNav = header.querySelector('nav[aria-label="Entity switcher"]');
+  const rightGroup = directChildren.find(function (el) {
+    return el !== leftGroup && el !== entityNav;
+  }) || null;
+
+  if (!leftGroup) return;
+
+  // Keep desktop groups wrapping cleanly without squashing icons
+  leftGroup.classList.add('min-w-0', 'flex-1', 'md:flex-initial', 'md:flex-wrap');
+  if (entityNav) entityNav.classList.add('flex-wrap');
+  if (rightGroup) rightGroup.classList.add('flex-wrap');
+
+  // Hide verbose brand text & divider below md so mobile shows compact compass mark
+  const brandLockup = leftGroup.querySelector('.fd-brand-lockup') || leftGroup.firstElementChild;
+  if (brandLockup) {
+    brandLockup.classList.add('shrink-0');
+    if (brandLockup.classList.contains('pr-lg')) {
+      brandLockup.classList.remove('pr-lg');
+      brandLockup.classList.add('md:pr-lg');
+    }
+    if (brandLockup.classList.contains('border-r')) {
+      brandLockup.classList.remove('border-r');
+      brandLockup.classList.add('md:border-r');
+    }
+    const brandTextWrap = brandLockup.querySelector('div.flex.flex-col');
+    if (brandTextWrap) {
+      brandTextWrap.classList.add('hidden', 'md:flex');
+    }
+  }
+
+  // Style active matter ID + callsign pill for compact single-row mobile header
+  const matterIdEl = document.getElementById('active-matter-id');
+  const matterPillBox = matterIdEl ? matterIdEl.closest('div') : null;
+  const matterRow = matterPillBox ? matterPillBox.parentElement : null;
+  const matterControls = document.getElementById('fd-matter-controls');
+
+  if (matterPillBox) {
+    const matterLabel = matterPillBox.querySelector('span:first-child');
+    if (matterLabel && matterLabel !== matterIdEl && (matterLabel.textContent || '').trim() === 'MATTER') {
+      matterLabel.classList.add('hidden', 'md:inline');
+    }
+  }
+
+  if (matterRow) {
+    matterRow.classList.add('fd-mobile-matter-pill', 'md:flex-wrap');
+    Array.prototype.slice.call(matterRow.children).forEach(function (child) {
+      if (child.tagName === 'SPAN' && /^v\d+/i.test((child.textContent || '').trim())) {
+        child.classList.add('hidden', 'md:inline-flex');
+      }
+    });
+    const nickBtn = document.getElementById('active-matter-nickname');
+    if (nickBtn && !matterRow.querySelector('.fd-mobile-matter-sep')) {
+      const sepDot = document.createElement('span');
+      sepDot.className = 'fd-mobile-matter-sep md:hidden text-outline-variant text-xs shrink-0';
+      sepDot.setAttribute('aria-hidden', 'true');
+      sepDot.textContent = '·';
+      matterRow.insertBefore(sepDot, nickBtn);
+    }
+  }
+
+  // Create mobile Actions overflow toggle button
+  const actionsBtn = document.createElement('button');
+  actionsBtn.type = 'button';
+  actionsBtn.id = 'fd-header-actions-btn';
+  actionsBtn.className = 'md:hidden inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-surface border border-outline-variant font-label text-label-sm text-on-surface hover:border-primary hover:text-primary transition-colors shrink-0 cursor-pointer';
+  actionsBtn.setAttribute('aria-expanded', 'false');
+  actionsBtn.setAttribute('aria-controls', 'fd-header-actions-popover');
+  actionsBtn.setAttribute('aria-haspopup', 'true');
+  actionsBtn.innerHTML =
+    '<span>Actions</span>' +
+    '<svg class="fd-actions-chevron w-3.5 h-3.5 text-on-surface-variant shrink-0 transition-transform" fill="currentColor" viewBox="0 0 20 20" aria-hidden="true">' +
+      '<path fill-rule="evenodd" clip-rule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z"/>' +
+    '</svg>';
+  header.appendChild(actionsBtn);
+
+  // Create accessible mobile popover panel inside <header>
+  const popover = document.createElement('div');
+  popover.id = 'fd-header-actions-popover';
+  popover.setAttribute('role', 'region');
+  popover.setAttribute('aria-label', 'Header actions and status');
+  popover.hidden = true;
+  popover.className = 'md:hidden rounded-md bg-surface-container border-2 border-primary shadow-xl p-md flex flex-col gap-md';
+
+  const matterSection = document.createElement('div');
+  matterSection.className = 'flex flex-col gap-xs';
+  const matterHeading = document.createElement('span');
+  matterHeading.className = 'font-mono text-mono-sm text-on-surface-variant uppercase tracking-wider';
+  matterHeading.textContent = 'Matter Actions';
+  matterSection.appendChild(matterHeading);
+
+  const entitySection = document.createElement('div');
+  entitySection.className = 'flex flex-col gap-xs pt-sm border-t border-outline-variant';
+  const entityHeading = document.createElement('span');
+  entityHeading.className = 'font-mono text-mono-sm text-on-surface-variant uppercase tracking-wider';
+  entityHeading.textContent = 'Entity Switcher';
+  entitySection.appendChild(entityHeading);
+
+  const statusSection = document.createElement('div');
+  statusSection.className = 'flex flex-col gap-xs pt-sm border-t border-outline-variant';
+  const statusHeading = document.createElement('span');
+  statusHeading.className = 'font-mono text-mono-sm text-on-surface-variant uppercase tracking-wider';
+  statusHeading.textContent = 'Firewall & Queue Status';
+  statusSection.appendChild(statusHeading);
+
+  popover.appendChild(matterSection);
+  popover.appendChild(entitySection);
+  popover.appendChild(statusSection);
+  header.appendChild(popover);
+
+  function setPopoverOpen(open, restoreFocus) {
+    popover.hidden = !open;
+    actionsBtn.setAttribute('aria-expanded', String(open));
+    const chevron = actionsBtn.querySelector('.fd-actions-chevron');
+    if (chevron) chevron.classList.toggle('rotate-180', open);
+    if (!open && restoreFocus) {
+      actionsBtn.focus();
+    }
+  }
+
+  const mobileMq = window.matchMedia('(max-width: 767px)');
+
+  function syncHeaderSlotPlacement(isMobile) {
+    if (isMobile) {
+      if (matterControls) matterSection.appendChild(matterControls);
+      if (entityNav) entitySection.appendChild(entityNav);
+      if (rightGroup) statusSection.appendChild(rightGroup);
+      setPopoverOpen(false, false);
+    } else {
+      setPopoverOpen(false, false);
+      if (matterControls && matterRow) matterRow.appendChild(matterControls);
+      if (entityNav) header.insertBefore(entityNav, actionsBtn);
+      if (rightGroup) header.insertBefore(rightGroup, actionsBtn);
+    }
+  }
+
+  syncHeaderSlotPlacement(mobileMq.matches);
+  if (typeof mobileMq.addEventListener === 'function') {
+    mobileMq.addEventListener('change', function (e) { syncHeaderSlotPlacement(e.matches); });
+  } else if (typeof mobileMq.addListener === 'function') {
+    mobileMq.addListener(function (e) { syncHeaderSlotPlacement(e.matches); });
+  }
+
+  actionsBtn.addEventListener('click', function (e) {
+    e.stopPropagation();
+    setPopoverOpen(popover.hidden, false);
+  });
+
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && !popover.hidden) {
+      e.preventDefault();
+      setPopoverOpen(false, true);
+    }
+  });
+
+  document.addEventListener('click', function (e) {
+    if (popover.hidden) return;
+    const modal = document.getElementById('fd-new-matter-modal');
+    if (popover.contains(e.target) || actionsBtn.contains(e.target) || (modal && modal.contains(e.target))) {
+      return;
+    }
+    setPopoverOpen(false, false);
+  });
 }
 
 function renderStage00Payloads(state) {
@@ -475,33 +654,44 @@ function wireMainFlightDeck() {
     const route = STAGE_ROUTES[stageKey];
     if (!route) return;
 
-    card.addEventListener('click', function () {
-      syncActiveStage(stageKey);
-    });
-    card.addEventListener('dblclick', function () {
-      navigateTo(route);
-    });
+    const trigger = card.querySelector('.stage-select-trigger');
+    if (trigger) {
+      trigger.addEventListener('click', function () {
+        syncActiveStage(stageKey);
+      });
+      trigger.addEventListener('dblclick', function () {
+        navigateTo(route);
+      });
+    }
+
+    const openSpanId = 'stage-open-' + stageKey;
+    const titleId = trigger && trigger.id;
+    const titleText = trigger ? trigger.textContent.trim() : stageKey;
 
     const header = card.querySelector('header');
     if (header && !card.querySelector('.stage-open-link')) {
       const link = document.createElement('a');
       link.href = route;
       link.className = 'stage-open-link inline-flex items-center gap-0.5 px-xs py-0.5 rounded bg-surface border border-outline-variant font-mono text-mono-sm text-primary hover:border-primary';
-      link.title = 'Open dedicated stage workspace';
-      link.innerHTML = '<span>OPEN</span><span class="material-symbols-outlined text-body-sm" aria-hidden="true">arrow_outward</span>';
-      link.addEventListener('click', function (e) {
-        e.stopPropagation();
-      });
+      link.title = 'Open ' + titleText + ' workspace';
+      link.innerHTML = '<span id="' + openSpanId + '">OPEN</span><span class="material-symbols-outlined text-body-sm" aria-hidden="true">arrow_outward</span>';
+      if (titleId) {
+        link.setAttribute('aria-labelledby', openSpanId + ' ' + titleId);
+      } else {
+        link.setAttribute('aria-label', 'Open ' + titleText);
+      }
       header.appendChild(link);
     } else if (!header && !card.querySelector('.stage-open-link')) {
       const link = document.createElement('a');
       link.href = route;
       link.className = 'stage-open-link inline-flex items-center gap-0.5 px-xs py-0.5 rounded bg-surface border border-outline-variant font-mono text-mono-sm text-primary hover:border-primary shrink-0';
-      link.title = 'Open dedicated stage workspace';
-      link.innerHTML = '<span>OPEN</span>';
-      link.addEventListener('click', function (e) {
-        e.stopPropagation();
-      });
+      link.title = 'Open ' + titleText + ' workspace';
+      link.innerHTML = '<span id="' + openSpanId + '">OPEN</span>';
+      if (titleId) {
+        link.setAttribute('aria-labelledby', openSpanId + ' ' + titleId);
+      } else {
+        link.setAttribute('aria-label', 'Open ' + titleText);
+      }
       card.appendChild(link);
     }
   });
