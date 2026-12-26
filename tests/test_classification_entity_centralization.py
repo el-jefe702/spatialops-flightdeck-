@@ -8,7 +8,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 DASHBOARD_DIR = REPO_ROOT / "stitch_spatialops_flightdeck_dashboard"
 ASSETS_DIR = DASHBOARD_DIR / "assets"
 
-FLIGHT_DECK_HTML = DASHBOARD_DIR / "index.html"
+INDEX_HTML = DASHBOARD_DIR / "index.html"
+FLIGHT_DECK_HTML = DASHBOARD_DIR / "pipeline.html"
 STAGE_02_HTML = DASHBOARD_DIR / "stage_02_build_doc_executor_02b" / "code.html"
 STAGE_04_HTML = DASHBOARD_DIR / "stage_04_drive_catalog_architect" / "code.html"
 
@@ -36,7 +37,7 @@ def _extract_function_body(source: str, func_name: str) -> str:
 
 
 def test_no_inline_classification_or_entity_click_handlers() -> None:
-    html_paths = [FLIGHT_DECK_HTML, *sorted(DASHBOARD_DIR.glob("*/code.html"))]
+    html_paths = [INDEX_HTML, FLIGHT_DECK_HTML, *sorted(DASHBOARD_DIR.glob("*/code.html"))]
     for html_path in html_paths:
         inline_js = _extract_inline_scripts(html_path)
         assert "getElementById('classification-toggle')" not in inline_js, (

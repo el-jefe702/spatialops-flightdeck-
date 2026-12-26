@@ -15,6 +15,7 @@ const PRECACHE_URLS = [
   /* App-shell HTML routes */
   '/',
   '/index.html',
+  '/pipeline.html',
   '/tma.html',
   '/branding.html',
   '/stage_00_intake_router_canonical_json/code.html',

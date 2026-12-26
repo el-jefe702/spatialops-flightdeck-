@@ -15,7 +15,7 @@ def test_stage00_hides_backdrop_below_lg_and_expands_drawer_full_width() -> None
 
 
 def test_cockpit_widens_inspector_drawer_and_tightens_tabs() -> None:
-    html = (DASHBOARD_DIR / "index.html").read_text(encoding="utf-8")
+    html = (DASHBOARD_DIR / "pipeline.html").read_text(encoding="utf-8")
     assert "xl:grid-cols-[1fr_440px]" in html
     assert "xl:grid-cols-[1fr_400px]" not in html
     assert 'data-tab="logs"' in html

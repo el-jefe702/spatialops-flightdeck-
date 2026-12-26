@@ -5,8 +5,9 @@ import re
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DASHBOARD_DIR = REPO_ROOT / "stitch_spatialops_flightdeck_dashboard"
 INDEX_HTML = DASHBOARD_DIR / "index.html"
+PIPELINE_HTML = DASHBOARD_DIR / "pipeline.html"
 STAGE_HTML_FILES = sorted(DASHBOARD_DIR.glob("*/code.html"))
-ALL_DASHBOARD_HTML = [INDEX_HTML, *STAGE_HTML_FILES]
+ALL_DASHBOARD_HTML = [INDEX_HTML, PIPELINE_HTML, *STAGE_HTML_FILES]
 ACTIONS_JS = DASHBOARD_DIR / "assets" / "flightdeck-actions.js"
 STAGES_JS = DASHBOARD_DIR / "assets" / "flightdeck-stages.js"
 POLISH_CSS = DASHBOARD_DIR / "assets" / "flightdeck-polish.css"
@@ -182,7 +183,7 @@ def test_shared_a11y_helpers_and_widget_wiring() -> None:
     assert "initAccessibleTablists();" in actions_js
     for rel_html, expected_controls in (
         (
-            "index.html",
+            "pipeline.html",
             ["panel-checklist", "panel-json", "panel-artifacts", "panel-logs"],
         ),
         (
@@ -313,7 +314,7 @@ class _StageCardAuditParser(HTMLParser):
 
 
 def test_flight_deck_stage_cards_use_native_title_buttons() -> None:
-    flight_deck_html = INDEX_HTML
+    flight_deck_html = PIPELINE_HTML
     content = flight_deck_html.read_text(encoding="utf-8")
     parser = _StageCardAuditParser()
     parser.feed(content)

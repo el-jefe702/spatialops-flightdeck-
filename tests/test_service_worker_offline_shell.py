@@ -96,6 +96,7 @@ def test_sw_js_syntax_and_precache_coverage() -> None:
     for route in ALL_8_HTML_ROUTES:
         assert route in precache_set, f"Missing HTML route in PRECACHE_URLS: {route}"
     assert "/index.html" in precache_set
+    assert "/pipeline.html" in precache_set
 
     # All 5 shared JS modules
     for script in EXPECTED_FLIGHTDECK_JS:
