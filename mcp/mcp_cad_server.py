@@ -1,6 +1,7 @@
 import json
 import os
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Optional
@@ -79,6 +80,19 @@ def set_colab_url(url: str) -> dict:
     return {"status": "updated", "colab_url": cleaned}
 
 
+def _url_origin(url: str) -> tuple[str, str, Optional[int]]:
+    parsed = urllib.parse.urlsplit(url)
+    scheme = (parsed.scheme or "").lower()
+    hostname = (parsed.hostname or "").strip().lower().rstrip(".")
+    port = parsed.port
+    if port is None:
+        if scheme == "https":
+            port = 443
+        elif scheme == "http":
+            port = 80
+    return (scheme, hostname, port)
+
+
 @mcp.tool()
 def sync_colab_url(
     get_url: Optional[str] = None,
@@ -86,7 +100,9 @@ def sync_colab_url(
     timeout: float = 10.0,
 ) -> dict:
     """Fetch the latest stored Colab trycloudflare.com URL from n8n and sync in-process."""
-    endpoint = (get_url or _resolve_n8n_get_url()).strip().rstrip("/")
+    configured_endpoint = _resolve_n8n_get_url()
+    override_url = (get_url or "").strip().rstrip("/")
+    endpoint = override_url or configured_endpoint
     auth_token = (token if token is not None else os.getenv("FLIGHTDECK_N8N_WEBHOOK_TOKEN", "")).strip()
 
     if not endpoint:
@@ -101,6 +117,21 @@ def sync_colab_url(
             "status": "error",
             "error": f"Invalid n8n endpoint URL: {cad_client.sanitize_error_text(exc, secrets=[auth_token])}",
         }
+
+    if override_url and configured_endpoint:
+        try:
+            configured_origin = _url_origin(configured_endpoint)
+            override_origin = _url_origin(validated_endpoint)
+        except ValueError:
+            return {
+                "status": "error",
+                "error": "Configured n8n endpoint URL is malformed",
+            }
+        if override_origin != configured_origin:
+            return {
+                "status": "error",
+                "error": "n8n get_url origin does not match configured n8n endpoint",
+            }
 
     req = urllib.request.Request(
         validated_endpoint,
