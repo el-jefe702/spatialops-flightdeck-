@@ -67,7 +67,7 @@ COPY templates/ /app/templates/
 COPY stitch_spatialops_flightdeck_dashboard/assets/brand/ /app/templates/assets/brand/
 COPY scripts/ /app/scripts/
 
-RUN sed -i 's/\r$//' /app/scripts/*.sh /app/scripts/*.py /app/backend/*.py && chmod +x /app/scripts/*.sh /app/scripts/*.py /app/backend/app.py && mkdir -p /app/data
+RUN sed -i 's/\r$//' /app/scripts/*.sh /app/scripts/*.py /app/backend/*.py && chmod +x /app/scripts/*.sh /app/scripts/*.py /app/backend/app.py && mkdir -p /app/data /app/data/tenant_logos /usr/share/nginx/tenants
 
 EXPOSE 8080
 
