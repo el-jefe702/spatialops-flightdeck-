@@ -125,7 +125,10 @@ MIME_MAP = {
 
 def _svg_brand_palette(entity: str) -> Dict[str, str]:
     """Return SVG colors and display label driven by backend/branding.py per avenue."""
-    brand = branding.load_brand(entity)
+    try:
+        brand = branding.load_brand(entity)
+    except ValueError:
+        brand = branding.load_brand("it_whitelabel", white_label=True)
     return {
         "label": brand["display_name"].upper(),
         "bg": brand["background"],
@@ -247,7 +250,7 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
             entity_key = branding.resolve_entity_key(entity)
             brand = branding.load_brand(entity_key)
         except ValueError as exc:
-            self._send_json(400, {"error": "invalid_entity", "entity": str(entity), "detail": str(exc)})
+            self._send_json(422, {"status": "ERROR", "error": "invalid_brand", "detail": str(exc)})
             return True
         is_whitelabel = entity_key == "it_whitelabel"
         display_name = brand["display_name"]
@@ -509,7 +512,7 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
             entity_key = branding.resolve_entity_key(entity)
             brand = branding.load_brand(entity_key)
         except ValueError as exc:
-            self._send_json(400, {"error": "invalid_entity", "entity": str(entity), "detail": str(exc)})
+            self._send_json(422, {"status": "ERROR", "error": "invalid_brand", "detail": str(exc)})
             return True
         is_whitelabel = entity_key == "it_whitelabel"
         display_name = brand["display_name"]

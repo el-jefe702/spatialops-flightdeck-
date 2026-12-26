@@ -445,13 +445,16 @@ def test_unknown_entity_fails_closed_across_integrations_and_routes(
     monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "flightdeck.db"))
     db.init_db()
 
-    # integrations.push_two_tier must raise ValueError instead of falling back to spatialops
-    with pytest.raises(ValueError, match="Unknown entity alias"):
-        integ.push_two_tier(
-            {"matter_slug": "bad_ent", "entity": "Field-IT", "qdrant_firewall": "ALLOWED"},
-            [{"id": "d1", "text": "Rack layout"}],
-            {"isolated": False},
-        )
+    # integrations.push_two_tier must fail closed instead of falling back to spatialops
+    res_bad = integ.push_two_tier(
+        {"matter_slug": "bad_ent", "entity": "Field-IT", "qdrant_firewall": "ALLOWED"},
+        [{"id": "d1", "text": "Rack layout"}],
+        {"isolated": False},
+    )
+    assert res_bad["status"] == "BLOCKED"
+    assert res_bad["mode"] == "blocked_unknown_entity"
+    assert res_bad["kb_collection"] is None
+    assert res_bad["shared_collection"] is None
 
     st_bad = db.update_state(
         {
@@ -463,35 +466,36 @@ def test_unknown_entity_fails_closed_across_integrations_and_routes(
     )
     mid = st_bad["matter_id"]
 
-    # Stage 02 generate -> 400 invalid_entity
+    # Stage 02 generate -> 422 invalid_brand
     h_gen = _DummyHandler("/api/stage02/generate")
     routes_stage02.handle_post_stage02(h_gen, "/api/stage02/generate", {"matter_id": mid, "kind": "all"})
-    assert h_gen.status_code == 400
-    assert h_gen.json_body["error"] == "invalid_entity"
+    assert h_gen.status_code == 422
+    assert h_gen.json_body["error"] == "invalid_brand"
 
-    # Stage 02 revise -> 400 invalid_entity
+    # Stage 02 revise -> 422 invalid_brand
     h_rev = _DummyHandler("/api/stage02/revise")
     routes_stage02.handle_post_stage02(h_rev, "/api/stage02/revise", {"matter_id": mid, "feedback": "Wider slots"})
-    assert h_rev.status_code == 400
-    assert h_rev.json_body["error"] == "invalid_entity"
+    assert h_rev.status_code == 422
+    assert h_rev.json_body["error"] == "invalid_brand"
 
-    # Stage 02c compile -> 400 invalid_entity
+    # Stage 02c compile -> 422 invalid_brand
     h_02c = _DummyHandler("/api/stage02c/compile")
     routes_stage02c_04.handle_post_stage02c_04(h_02c, "/api/stage02c/compile", {"matter_id": mid})
-    assert h_02c.status_code == 400
-    assert h_02c.json_body["error"] == "invalid_entity"
+    assert h_02c.status_code == 422
+    assert h_02c.json_body["error"] == "invalid_brand"
 
-    # Stage 03-M2 invoice -> 400 invalid_entity
+    # Stage 03-M2 invoice -> 422 invalid_brand
     h_inv = _DummyHandler("/api/stage03m2/invoice")
     routes_stage02c_04.handle_post_stage02c_04(h_inv, "/api/stage03m2/invoice", {"matter_id": mid})
-    assert h_inv.status_code == 400
-    assert h_inv.json_body["error"] == "invalid_entity"
+    assert h_inv.status_code == 422
+    assert h_inv.json_body["error"] == "invalid_brand"
 
-    # Stage 04 commit (non-isolated) -> 400 invalid_entity
+    # Stage 04 commit (non-isolated) -> two-tier Qdrant routing fails closed as blocked_unknown_entity
     h_04 = _DummyHandler("/api/stage04/commit")
     routes_stage02c_04.handle_post_stage02c_04(h_04, "/api/stage04/commit", {"matter_id": mid})
-    assert h_04.status_code == 400
-    assert h_04.json_body["error"] == "invalid_entity"
+    assert h_04.status_code == 200
+    assert h_04.json_body["qdrant_two_tier"]["status"] == "BLOCKED"
+    assert h_04.json_body["qdrant_two_tier"]["mode"] == "blocked_unknown_entity"
 
 
 def test_stage02_generate_and_revise_use_display_name_and_scrub_parent_brands_for_fieldit(
@@ -632,12 +636,22 @@ def test_fieldit_locks_whitelabel_and_scrubs_stage02c_and_stage03m2(
         encoding="utf-8",
     )
 
-    # Stage 02c with brand_override="spatialops" must stay locked to it_whitelabel
+    # Stage 02c with conflicting brand_override="spatialops" must fail closed with 422
+    h_02c_bad = _DummyHandler("/api/stage02c/compile")
+    routes_stage02c_04.handle_post_stage02c_04(
+        h_02c_bad,
+        "/api/stage02c/compile",
+        {"matter_id": mid, "brand_override": "spatialops"},
+    )
+    assert h_02c_bad.status_code == 422
+    assert h_02c_bad.json_body["error"] == "invalid_brand"
+
+    # Stage 02c for FieldIT compiles as it_whitelabel and scrubs parent brands
     h_02c = _DummyHandler("/api/stage02c/compile")
     routes_stage02c_04.handle_post_stage02c_04(
         h_02c,
         "/api/stage02c/compile",
-        {"matter_id": mid, "brand_override": "spatialops"},
+        {"matter_id": mid},
     )
     assert h_02c.status_code == 200
     assert h_02c.json_body["brand"] == "it_whitelabel"
@@ -649,12 +663,22 @@ def test_fieldit_locks_whitelabel_and_scrubs_stage02c_and_stage03m2(
     for forbidden in ("spatialops", "slcreations", "defiant fungi"):
         assert forbidden not in typ_02c_body.lower()
 
-    # Stage 03-M2 with brand_override="spatialops" must stay locked to it_whitelabel
+    # Stage 03-M2 with conflicting brand_override="spatialops" must fail closed with 422
+    h_inv_bad = _DummyHandler("/api/stage03m2/invoice")
+    routes_stage02c_04.handle_post_stage02c_04(
+        h_inv_bad,
+        "/api/stage03m2/invoice",
+        {"matter_id": mid, "brand_override": "spatialops"},
+    )
+    assert h_inv_bad.status_code == 422
+    assert h_inv_bad.json_body["error"] == "invalid_brand"
+
+    # Stage 03-M2 for FieldIT compiles as it_whitelabel and scrubs parent brands
     h_inv = _DummyHandler("/api/stage03m2/invoice")
     routes_stage02c_04.handle_post_stage02c_04(
         h_inv,
         "/api/stage03m2/invoice",
-        {"matter_id": mid, "brand_override": "spatialops"},
+        {"matter_id": mid},
     )
     assert h_inv.status_code == 200
     assert h_inv.json_body["brand"] == "it_whitelabel"
