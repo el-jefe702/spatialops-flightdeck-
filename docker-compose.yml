@@ -5,7 +5,7 @@ services:
       dockerfile: Dockerfile
     container_name: spatialops-flightdeck
     ports:
-      - "${FLIGHTDECK_PORT:-8726}:8080"
+      - "127.0.0.1:${FLIGHTDECK_PORT:-8726}:8080"
     environment:
       - RSI_DAEMON_ENABLED=${RSI_DAEMON_ENABLED:-true}
       - RSI_INTERVAL_SECONDS=${RSI_INTERVAL_SECONDS:-7200}
@@ -17,6 +17,9 @@ services:
       - OLLAMA_EMBED_TIMEOUT=${OLLAMA_EMBED_TIMEOUT:-3.5}
       - FLIGHTDECK_COLAB_URL=${FLIGHTDECK_COLAB_URL:-}
       - FLIGHTDECK_COLAB_KEY=${FLIGHTDECK_COLAB_KEY:-}
+      - FLIGHTDECK_API_TOKEN=${FLIGHTDECK_API_TOKEN:-}
+      - CF_ACCESS_TEAM_DOMAIN=${CF_ACCESS_TEAM_DOMAIN:-}
+      - CF_ACCESS_AUD=${CF_ACCESS_AUD:-}
       - GEMINI_API_KEY=${GEMINI_API_KEY:-}
       - QDRANT_URL=${QDRANT_URL:-http://host.docker.internal:6333}
       - QDRANT_API_KEY=${QDRANT_API_KEY:?QDRANT_API_KEY must be set in .env}

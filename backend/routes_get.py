@@ -181,10 +181,15 @@ def handle_get(self: Any, send_body: bool = True) -> None:
             raw = bf.read()
         ext = os.path.splitext(req_name)[1].lower()
         ctype = MIME_MAP.get(ext, "application/octet-stream")
-        disp = "attachment" if qs.get("download", ["0"])[0] == "1" else "inline"
+        safe_inline_exts = {".pdf", ".png", ".jpg", ".jpeg", ".webp", ".svg", ".txt", ".md", ".csv", ".json"}
+        force_download = qs.get("download", ["0"])[0] == "1" or ext not in safe_inline_exts
+        disp = "attachment" if force_download else "inline"
+        safe_hdr_name = req_name.replace('"', "").replace("\r", "").replace("\n", "")
         self.send_response(200)
         self.send_header("Content-Type", ctype)
-        self.send_header("Content-Disposition", f'{disp}; filename="{req_name}"')
+        self.send_header("Content-Disposition", f'{disp}; filename="{safe_hdr_name}"')
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Security-Policy", "sandbox")
         self.send_header("Content-Length", str(len(raw)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
