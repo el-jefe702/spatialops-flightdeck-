@@ -298,6 +298,9 @@ def _post_json(
         return json.loads(resp.read().decode("utf-8"))
 
 
+_ORIG_POST_JSON = _post_json
+
+
 def generate_cad(
     prompt: str,
     model_alias: str = "cad-14b",
@@ -309,9 +312,6 @@ def generate_cad(
     colab_key = os.getenv("FLIGHTDECK_COLAB_KEY", "").strip()
     gemini_key = (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip()
     gemini_model = os.getenv("GEMINI_CAD_MODEL", "gemini-2.5-flash").strip()
-    ollama_base = os.getenv("OLLAMA_URL", os.getenv("OLLAMA_BASE_URL", "http://host.docker.internal:11434")).strip().rstrip("/")
-    if ollama_base.endswith("/api/generate"):
-        ollama_base = ollama_base[: -len("/api/generate")]
     fallback_model = os.getenv("OLLAMA_FALLBACK_MODEL", os.getenv("OLLAMA_MODEL", "qwen2.5:3b-instruct")).strip()
     ollama_timeout = float(os.getenv("OLLAMA_MAX_TIMEOUT", "8.0"))
 
@@ -374,30 +374,27 @@ def generate_cad(
             safe_msg = sanitize_error_text(exc, secrets=[gemini_key])
             print(f"[FlightDeck-CAD] Gemini unavailable ({safe_msg}); falling back to local Ollama.", flush=True)
 
-    # 3. Fallback: Local Ollama qwen2.5:3b-instruct (strict timeout + shared 15s circuit breaker)
-    if ollama_helpers.is_ollama_circuit_open():
-        raise RuntimeError("Ollama circuit breaker open (cooldown active); skipping local fallback request.")
-
-    try:
-        resp = _post_json(
-            f"{ollama_base}/api/chat",
-            payload={
-                "model": fallback_model,
-                "messages": messages,
-                "stream": False,
-                "options": {"temperature": temperature, "num_predict": max_tokens},
-            },
-            timeout=ollama_helpers._clamp_timeout(ollama_timeout),
-        )
-    except Exception as exc:
-        ollama_helpers.trip_ollama_circuit_breaker(exc, source="colab_cad_client ollama")
+    # 3. Fallback: Local Ollama via shared ollama_helpers.ollama_chat (model resolution + timeout clamp + 15s circuit breaker)
+    res = ollama_helpers.ollama_chat(
+        messages,
+        model=fallback_model,
+        temperature=temperature,
+        num_predict=max_tokens,
+        timeout=ollama_timeout,
+        source="colab_cad_client ollama",
+        post_json=_post_json,
+        resolve_model=(_post_json is _ORIG_POST_JSON),
+    )
+    if not res.get("ok"):
+        if res.get("error") == "ollama_circuit_open":
+            raise RuntimeError("Ollama circuit breaker open (cooldown active); skipping local fallback request.")
         raise RuntimeError(
-            f"Ollama fallback failed: {sanitize_error_text(exc, secrets=[colab_key, gemini_key])}"
+            f"Ollama fallback failed: {sanitize_error_text(res.get('error') or 'unknown error', secrets=[colab_key, gemini_key])}"
         ) from None
     return {
         "backend": "ollama-fallback",
-        "model": fallback_model,
-        "content": str(resp["message"]["content"]),
+        "model": str(res.get("model") or fallback_model),
+        "content": str(res.get("content") or ""),
     }
 
 
