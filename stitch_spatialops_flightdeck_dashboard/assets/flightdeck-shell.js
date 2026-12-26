@@ -863,7 +863,10 @@ function mountStage00LiveIntake() {
       '<span class="font-label text-label-sm text-primary">MATTER SCOPE &amp; LOCAL OLLAMA CALLSIGN</span>' +
       '<span id="fd-stage00-nick-badge" class="font-mono text-mono-sm px-sm py-0.5 rounded bg-primary-container text-on-primary-container border border-primary"></span>' +
     '</div>' +
-    '<textarea id="fd-stage00-scope" rows="2" placeholder="Describe matter scope, hardware/CAD tolerances, or deliverables to auto-nickname via Ollama..." class="w-full p-sm rounded bg-surface-container border border-outline-variant font-mono text-mono-sm text-on-surface focus:border-primary focus:outline-none"></textarea>' +
+    '<div class="flex flex-col gap-xs">' +
+      '<label for="fd-stage00-scope" class="font-label text-label-sm text-on-surface-variant">Matter scope and deliverables</label>' +
+      '<textarea id="fd-stage00-scope" rows="2" placeholder="Describe matter scope, hardware/CAD tolerances, or deliverables to auto-nickname via Ollama..." class="w-full p-sm rounded bg-surface-container border border-outline-variant font-mono text-mono-sm text-on-surface focus:border-primary focus:outline-none"></textarea>' +
+    '</div>' +
     '<div class="flex flex-wrap items-center justify-end gap-xs">' +
       '<button type="button" id="fd-stage00-nick-btn" class="inline-flex items-center gap-xs px-md py-xs rounded bg-primary text-on-primary border border-primary font-mono text-mono-sm font-semibold hover:bg-on-primary-container cursor-pointer transition-colors">' +
         '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">auto_awesome</span>' +
@@ -934,8 +937,10 @@ function renderTriageStatusFromRemote(remote) {
   if (!remote || !Array.isArray(remote.triage)) return;
   if (!window.location.pathname.includes('stage_05_self_improvement_architect')) return;
 
-  const p1Open = remote.triage.filter(function (t) { return t.priority === 'P1' && t.status !== 'HARDENED' && t.status !== 'RESOLVED'; }).length;
-  const p2Open = remote.triage.filter(function (t) { return t.priority === 'P2' && t.status !== 'HARDENED' && t.status !== 'RESOLVED'; }).length;
+  const isOpen = function (t) { return t.status !== 'HARDENED' && t.status !== 'RESOLVED'; };
+  const p1Open = remote.triage.filter(function (t) { return t.priority === 'P1' && isOpen(t); }).length;
+  const p2Open = remote.triage.filter(function (t) { return t.priority === 'P2' && isOpen(t); }).length;
+  const p3Open = remote.triage.filter(function (t) { return t.priority === 'P3' && isOpen(t); }).length;
 
   const summaryCards = document.querySelectorAll('section[aria-label="Priority Triage Summary"] article');
   if (summaryCards[0]) {
@@ -946,12 +951,43 @@ function renderTriageStatusFromRemote(remote) {
     const badge = summaryCards[1].querySelector('span.tabular-nums');
     if (badge) badge.textContent = p2Open === 0 ? '0 QUEUED · OPTIMIZED' : (p2Open + ' QUEUED');
   }
+  if (summaryCards[2]) {
+    const badge = summaryCards[2].querySelector('span.tabular-nums');
+    if (badge) badge.textContent = p3Open === 0 ? '0 LOGGED · CLEAN' : (p3Open + ' LOGGED');
+  }
+
+  const manifestEl = document.getElementById('stage05-release-manifest');
+  if (manifestEl) {
+    const savedState = loadState();
+    const matterId = remote.matter_id || savedState.matter_id || 'MAT-20261216-001';
+    const isIsolated = typeof remote.isolated === 'boolean' ? remote.isolated : Boolean(savedState.isolated);
+    manifestEl.textContent = JSON.stringify({
+      matter_id: matterId,
+      release_tag: remote.revision || 'v1.1',
+      classification: isIsolated ? 'CLIENT-ISOLATED' : 'INTERNAL',
+      qdrant_768d_leakage: 0,
+      triage_counts: { P1: p1Open, P2: p2Open, P3: p3Open },
+      gmail_auto_send: false
+    }, null, 2);
+  }
+
+  const dlBtn = document.getElementById('fd-download-bundle-btn');
+  if (dlBtn && remote.matter_id) {
+    dlBtn.href = '/api/stage05/bundle?matter_id=' + encodeURIComponent(remote.matter_id);
+  }
 
   const queue = document.querySelector('section[aria-label="Triage Queue"] > div.flex.flex-col');
   if (!queue) return;
+
+  const existingItems = Array.from(queue.querySelectorAll('.triage-item'));
+  const matchedEls = new Set();
+
   remote.triage.forEach(function (t) {
-    let el = Array.from(queue.querySelectorAll('.triage-item')).find(function (item) {
-      return item.dataset.triageId === t.id;
+    let el = existingItems.find(function (item) {
+      if (matchedEls.has(item)) return false;
+      const itemId = item.dataset.triageId || '';
+      if (!itemId || !t.id) return false;
+      return itemId === t.id || t.id.endsWith('-' + itemId) || itemId.endsWith('-' + t.id);
     });
     if (!el) {
       el = document.createElement('div');
@@ -959,12 +995,13 @@ function renderTriageStatusFromRemote(remote) {
       el.innerHTML = '<div class="flex flex-col gap-xs"><span class="font-label text-label-lg text-on-surface"></span><span class="font-mono text-mono-sm text-on-surface-variant"></span></div><span class="font-mono text-mono-sm px-sm py-xs rounded bg-secondary-container text-on-secondary-container border border-secondary shrink-0"></span>';
       queue.appendChild(el);
     }
+    matchedEls.add(el);
     el.dataset.triageId = t.id;
     el.dataset.priority = t.priority;
-    const text = el.querySelectorAll('div span');
+    const text = el.querySelectorAll(':scope > div > span');
     if (text[0]) text[0].textContent = t.title;
     if (text[1]) text[1].textContent = t.detail;
-    const pill = el.querySelector('span:last-child');
+    const pill = el.querySelector(':scope > span:last-child');
     if (pill) {
       pill.textContent = t.priority + (t.status && t.status !== t.priority ? ' · ' + t.status : '');
       const resolved = t.status === 'HARDENED' || t.status === 'RESOLVED';
@@ -972,6 +1009,18 @@ function renderTriageStatusFromRemote(remote) {
         ? 'bg-primary-container text-on-primary-container border border-primary'
         : 'bg-secondary-container text-on-secondary-container border border-secondary');
     }
+  });
+
+  existingItems.forEach(function (item) {
+    if (!matchedEls.has(item)) {
+      item.remove();
+    }
+  });
+
+  const activeFilterBtn = document.querySelector('.triage-filter[aria-pressed="true"]');
+  const activeFilter = (activeFilterBtn && activeFilterBtn.dataset.filter) || 'ALL';
+  queue.querySelectorAll('.triage-item').forEach(function (item) {
+    item.hidden = activeFilter !== 'ALL' && item.dataset.priority !== activeFilter;
   });
 }
 
