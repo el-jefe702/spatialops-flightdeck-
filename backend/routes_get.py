@@ -111,15 +111,27 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         return
 
     if path == "/api/rsi/status":
+        if not db.require_admin(self, send_body=send_body):
+            return
         with STATE_LOCK:
             status = rsi.get_rsi_status()
         self._send_json(200, status, send_body=send_body)
         return
 
     if path == "/api/esp32/hud":
-        tenant_id = _resolve_tenant_or_400(self, qs, send_body=send_body)
-        if tenant_id is None:
+        if not db.require_admin(self, send_body=send_body):
             return
+        has_explicit_tid = bool(
+            getattr(self, "tenant_id", None)
+            or (getattr(self, "headers", None) is not None and (self.headers.get("X-Tenant-Id") or self.headers.get("X-Tenant-ID")))
+            or (qs.get("tenant_id") and str(qs["tenant_id"][0] or "").strip())
+        )
+        if has_explicit_tid:
+            tenant_id = _resolve_tenant_or_400(self, qs, send_body=send_body)
+            if tenant_id is None:
+                return
+        else:
+            tenant_id = db.INTERNAL_TENANT_ID
         try:
             with STATE_LOCK:
                 state = db.get_state(tenant_id, matter_id)
@@ -160,8 +172,24 @@ def handle_get(self: Any, send_body: bool = True) -> None:
             return
         lim = int(qs.get("limit", ["200"])[0] or "200")
         fmt = (qs.get("format", ["json"])[0] or "json").lower()
-        with STATE_LOCK:
-            events = db.list_events(tenant_id, matter_id=matter_id, limit=lim)
+        principal = db.get_handler_principal(self)
+        if matter_id is not None:
+            ok_access, scoped_mid = db.check_matter_access(self, matter_id, send_body=send_body)
+            if not ok_access:
+                return
+            with STATE_LOCK:
+                events = db.list_events(tenant_id, matter_id=scoped_mid, limit=lim)
+        elif not principal.is_admin():
+            with STATE_LOCK:
+                events = db.list_events(
+                    tenant_id,
+                    matter_id=None,
+                    limit=lim,
+                    allowed_avenues=principal.allowed_avenues,
+                )
+        else:
+            with STATE_LOCK:
+                events = db.list_events(tenant_id, matter_id=None, limit=lim)
         if fmt == "jsonl":
             raw = "\n".join(json.dumps(e) for e in events).encode("utf-8") + (b"\n" if events else b"")
             self.send_response(200)
@@ -186,18 +214,25 @@ def handle_get(self: Any, send_body: bool = True) -> None:
             vals = qs.get(name)
             return vals[0] if vals else None
 
+        principal = db.get_handler_principal(self)
+        req_entity = _qs_first("entity")
+        if not principal.is_admin() and req_entity and req_entity.strip().lower() != "all":
+            if not db.require_avenue_access(self, req_entity, send_body=send_body):
+                return
+
         try:
             with STATE_LOCK:
                 result = db.query_matters(
                     tenant_id,
                     q=_qs_first("q"),
-                    entity=_qs_first("entity"),
+                    entity=req_entity,
                     stage=_qs_first("stage"),
                     isolated=_qs_first("isolated"),
                     archived=_qs_first("archived"),
                     sort=_qs_first("sort"),
                     limit=_qs_first("limit"),
                     offset=_qs_first("offset"),
+                    allowed_avenues=None if principal.is_admin() else principal.allowed_avenues,
                 )
         except ValueError as exc:
             self._send_json(
@@ -224,19 +259,21 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         tenant_id = _resolve_tenant_or_400(self, qs, send_body=send_body)
         if tenant_id is None:
             return
+        ok_access, scoped_mid = db.check_matter_access(self, matter_id, send_body=send_body)
+        if not ok_access:
+            return
         try:
             with STATE_LOCK:
-                state = db.get_state(tenant_id, matter_id)
+                state = db.get_state(tenant_id, scoped_mid)
         except LookupError:
             self._send_json(
                 404,
-                {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": matter_id},
+                {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": scoped_mid},
                 send_body=send_body,
             )
             return
         self._send_json(200, state, send_body=send_body)
         return
-
     if path == "/api/brand":
         headers = getattr(self, "headers", None)
         raw_slug = ""
@@ -276,13 +313,16 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         tenant_id = _resolve_tenant_or_400(self, qs, send_body=send_body)
         if tenant_id is None:
             return
+        ok_access, scoped_mid = db.check_matter_access(self, matter_id, send_body=send_body)
+        if not ok_access:
+            return
         try:
             with STATE_LOCK:
-                state = db.get_state(tenant_id, matter_id)
+                state = db.get_state(tenant_id, scoped_mid)
         except LookupError:
             self._send_json(
                 404,
-                {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": matter_id},
+                {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": scoped_mid},
                 send_body=send_body,
             )
             return
@@ -307,13 +347,16 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         tenant_id = _resolve_tenant_or_400(self, qs, send_body=send_body)
         if tenant_id is None:
             return
+        ok_access, scoped_mid = db.check_matter_access(self, matter_id, send_body=send_body)
+        if not ok_access:
+            return
         try:
             with STATE_LOCK:
-                state = db.get_state(tenant_id, matter_id)
+                state = db.get_state(tenant_id, scoped_mid)
         except LookupError:
             self._send_json(
                 404,
-                {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": matter_id},
+                {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": scoped_mid},
                 send_body=send_body,
             )
             return
@@ -399,13 +442,16 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         tenant_id = _resolve_tenant_or_400(self, qs, send_body=send_body)
         if tenant_id is None:
             return
+        ok_access, scoped_mid = db.check_matter_access(self, matter_id, send_body=send_body)
+        if not ok_access:
+            return
         try:
             with STATE_LOCK:
-                state = db.get_state(tenant_id, matter_id)
+                state = db.get_state(tenant_id, scoped_mid)
         except LookupError:
             self._send_json(
                 404,
-                {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": matter_id},
+                {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": scoped_mid},
                 send_body=send_body,
             )
             return
