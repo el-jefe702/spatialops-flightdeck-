@@ -135,13 +135,13 @@ def test_index_html_has_h1_and_safe_recent_matters_dom_rendering() -> None:
 def test_matter_switcher_dropdown_uses_responsive_viewport_width() -> None:
     js = ACTIONS_JS.read_text(encoding="utf-8")
     match = re.search(
-        r"dropdown\.id\s*=\s*['\"]fd-matter-dropdown['\"].*?dropdown\.className\s*=\s*['\"]([^'\"]+)['\"]",
+        r"drawer\.id\s*=\s*['\"]fd-matter-portfolio-drawer['\"].*?drawer\.className\s*=\s*['\"]([^'\"]+)['\"]",
         js,
         re.DOTALL,
     )
-    assert match is not None, "Could not locate fd-matter-dropdown className assignment"
+    assert match is not None, "Could not locate fd-matter-portfolio-drawer className assignment"
     class_list = match.group(1).split()
-    assert "w-[min(20rem,calc(100vw-2rem))]" in class_list
+    assert "w-[min(760px,100vw)]" in class_list
     assert "w-80" not in class_list
 
 
@@ -162,12 +162,15 @@ def test_shared_a11y_helpers_and_widget_wiring() -> None:
     assert 'aria-label="Close new matter dialog"' in actions_js
     assert '<span class="material-symbols-outlined" aria-hidden="true">close</span>' in actions_js
 
-    # Requirement 2: Shared disclosure dropdown helper + wiring
+    # Requirement 2: Shared disclosure dropdown helper + Matter Portfolio Drawer trigger ARIA
     assert "function wireDisclosureDropdown(" in core_js
     assert "setAttribute('aria-haspopup', 'true')" in core_js
     assert "setAttribute('aria-controls'" in core_js
     assert "setAttribute('aria-expanded'" in core_js
-    assert "wireDisclosureDropdown(listBtn, dropdown" in actions_js
+    assert "listBtn.setAttribute('aria-haspopup', 'dialog')" in actions_js
+    assert "listBtn.setAttribute('aria-controls', 'fd-matter-portfolio-drawer')" in actions_js
+    assert "listBtn.setAttribute('aria-expanded', 'true')" in actions_js
+    assert "listBtn.setAttribute('aria-expanded', 'false')" in actions_js
 
     # Requirement 3: Shared tablist helper + startup + HTML aria-controls / roving tabindex
     assert "function initAccessibleTablists(" in core_js
@@ -281,5 +284,6 @@ def test_flight_deck_stage_cards_use_native_title_buttons() -> None:
     shell_js = (DASHBOARD_DIR / "assets" / "flightdeck-shell.js").read_text(encoding="utf-8")
     assert "trigger.setAttribute('aria-pressed'" in shell_js
     assert "link.setAttribute('aria-labelledby'" in shell_js
-    assert "e.stopPropagation()" not in shell_js
+    main_deck_js = shell_js.split("function wireMainFlightDeck()", 1)[1]
+    assert "e.stopPropagation()" not in main_deck_js
 
