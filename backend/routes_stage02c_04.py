@@ -71,31 +71,89 @@ def _validate_optional_matter_id(self: Any, body: Dict[str, Any]) -> Tuple[bool,
         return False, None
 
 
-def _resolve_route_brand(state: Dict[str, Any], body: Dict[str, Any]) -> Tuple[Dict[str, str], bool]:
-    """Resolve brand for compile/invoice routes with fail-closed white-label locking."""
-    state_entity = state.get("entity", "SpatialOps")
+def _resolve_matter_brand(
+    self: Any,
+    state: Dict[str, Any],
+    body: Dict[str, Any],
+) -> Tuple[bool, Optional[Dict[str, str]], bool]:
+    """Validate matter entity and optional brand_override, failing closed on mismatch or white-label conflict."""
+    raw_state_entity = state.get("entity")
+    try:
+        state_key = branding.resolve_entity_key(raw_state_entity, white_label=False)
+    except ValueError as exc:
+        self._send_json(422, {"status": "ERROR", "error": "invalid_brand", "detail": str(exc)})
+        return False, None, False
+
+    explicit_white_label = bool(body.get("white_label", False))
     req_entity = body.get("entity")
-    req_white_label = bool(body.get("white_label", False))
-    brand_override = body.get("brand_override")
-
     if req_entity is not None:
-        state_key = branding.resolve_entity_key(state_entity, white_label=False)
-        req_key = branding.resolve_entity_key(req_entity, white_label=False)
+        try:
+            req_key = branding.resolve_entity_key(str(req_entity), white_label=False)
+        except ValueError as exc:
+            self._send_json(422, {"status": "ERROR", "error": "invalid_brand", "detail": str(exc)})
+            return False, None, False
         if state_key == "it_whitelabel" and req_key != "it_whitelabel":
-            raise ValueError(
-                f"Entity {req_entity!r} conflicts with white-label lock for matter entity {state_entity!r}"
+            self._send_json(
+                422,
+                {
+                    "status": "ERROR",
+                    "error": "invalid_brand",
+                    "detail": f"Entity {req_entity!r} conflicts with white-label lock for matter entity {raw_state_entity!r}",
+                },
             )
-        return branding.resolve_matter_brand(
-            req_entity,
-            brand_override=brand_override,
-            white_label=req_white_label or (state_key == "it_whitelabel"),
-        )
+            return False, None, False
+        effective_base_key = req_key
+        effective_raw_entity = req_entity
+        locked_white_label = explicit_white_label or (state_key == "it_whitelabel") or (req_key == "it_whitelabel")
+    else:
+        effective_base_key = state_key
+        effective_raw_entity = raw_state_entity
+        locked_white_label = explicit_white_label or (state_key == "it_whitelabel")
 
-    return branding.resolve_matter_brand(
-        state_entity,
-        brand_override=brand_override,
-        white_label=req_white_label,
-    )
+    raw_override = body.get("brand_override")
+    if raw_override is not None and str(raw_override).strip() != "":
+        try:
+            override_key = branding.resolve_entity_key(str(raw_override), white_label=False)
+        except ValueError as exc:
+            if locked_white_label:
+                self._send_json(422, {"status": "ERROR", "error": "invalid_brand", "detail": str(exc)})
+            else:
+                self._send_json(
+                    400,
+                    {"error": "invalid_brand_override", "brand_override": str(raw_override)},
+                )
+            return False, None, False
+        if locked_white_label and override_key != "it_whitelabel":
+            self._send_json(
+                422,
+                {
+                    "status": "ERROR",
+                    "error": "invalid_brand",
+                    "detail": (
+                        f"Brand override {raw_override!r} conflicts with white-label lock "
+                        f"for entity {effective_raw_entity!r}"
+                    ),
+                },
+            )
+            return False, None, False
+        allow_wl_downgrade = override_key == "it_whitelabel" and explicit_white_label
+        if override_key != effective_base_key and not allow_wl_downgrade:
+            self._send_json(
+                403,
+                {
+                    "error": "cross_entity_brand_override_forbidden",
+                    "message": (
+                        f"brand_override {str(raw_override)!r} ({override_key}) does not match "
+                        f"matter entity {str(effective_raw_entity)!r} ({effective_base_key})."
+                    ),
+                    "matter_entity": effective_base_key,
+                    "brand_override": override_key,
+                },
+            )
+            return False, None, False
+
+    brand = branding.load_brand(effective_base_key, white_label=locked_white_label)
+    return True, brand, locked_white_label
 
 
 def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
@@ -119,10 +177,8 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         slug = mid
         nick = state.get("nickname") or ""
         brief = state.get("intake_summary") or ""
-        try:
-            brand, white_label = _resolve_route_brand(state, body)
-        except ValueError as exc:
-            self._send_json(422, {"status": "ERROR", "error": "invalid_brand", "detail": str(exc)})
+        ok_brand, brand, white_label = _resolve_matter_brand(self, state, body)
+        if not ok_brand or brand is None:
             return True
         display_nick = branding.scrub_parent_brands(nick) if white_label else nick
         clean_brief = strip_forbidden_markers(brief)
@@ -176,8 +232,11 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         except ValueError:
             svg_cand = ""
         if svg_cand and os.path.isfile(svg_cand):
-            svg_rel_typst = branding.typst_asset_path(svg_cand)
             svg_name_found = os.path.basename(svg_cand)
+            if branding.is_within_typst_root(typ_path) and branding.is_within_typst_root(svg_cand):
+                svg_rel_typst = branding.typst_asset_path(svg_cand)
+            else:
+                svg_rel_typst = f"/assets/{svg_name_found}"
 
         kpi_block = (
             "#kpi_grid((\n"
@@ -350,14 +409,20 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
 
         try:
             ver = subprocess.check_output(["typst", "--version"], text=True).strip()
-            cmd = branding.typst_compile_cmd(
+            compile_assets = (
+                {svg_rel_typst: svg_cand}
+                if (svg_rel_typst and svg_cand and os.path.isfile(svg_cand))
+                else None
+            )
+            with branding.prepare_typst_compile(
                 typ_path,
                 pdf_path,
                 brand["entity"],
                 white_label=white_label,
                 creation_timestamp=build_ts_epoch,
-            )
-            subprocess.check_call(cmd)
+                assets=compile_assets,
+            ) as cmd:
+                subprocess.check_call(cmd)
             copied_pdf = safe_join(mdir, os.path.basename(pdf_path))
             shutil.copy2(pdf_path, copied_pdf)
             pdf_bytes = os.path.getsize(pdf_path)
@@ -438,10 +503,8 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         slug = mid
         nick = state.get("nickname") or ""
         summary = strip_forbidden_markers(state.get("intake_summary") or "")
-        try:
-            brand, white_label = _resolve_route_brand(state, body)
-        except ValueError as exc:
-            self._send_json(422, {"status": "ERROR", "error": "invalid_brand", "detail": str(exc)})
+        ok_brand, brand, white_label = _resolve_matter_brand(self, state, body)
+        if not ok_brand or brand is None:
             return True
         if white_label:
             summary = branding.scrub_parent_brands(summary)
@@ -535,14 +598,14 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             f.write(inv_typ)
 
         try:
-            cmd = branding.typst_compile_cmd(
+            with branding.prepare_typst_compile(
                 typ_path,
                 pdf_path,
                 brand["entity"],
                 white_label=white_label,
                 creation_timestamp=build_ts_epoch,
-            )
-            subprocess.check_call(cmd)
+            ) as cmd:
+                subprocess.check_call(cmd)
             pdf_bytes = os.path.getsize(pdf_path)
             pdf_sha256 = _sha256_file(pdf_path)
         except Exception as e:

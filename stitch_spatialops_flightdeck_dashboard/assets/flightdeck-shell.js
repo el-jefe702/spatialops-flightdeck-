@@ -19,7 +19,7 @@ function mountPipelineStepper() {
   const homeLink = document.createElement('a');
   homeLink.href = buildMatterUrl(STAGE_ROUTES.landing, activeMid);
   homeLink.dataset.stepKey = 'landing';
-  homeLink.className = 'inline-flex items-center gap-1 px-sm py-0.5 rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface-variant hover:border-primary hover:text-primary transition-colors shrink-0';
+  homeLink.className = 'inline-flex items-center gap-1 px-sm py-1 rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface-variant hover:border-primary hover:text-primary transition-colors shrink-0';
   homeLink.title = 'Return to Animated Flightdeck Launchpad (Alt+H)';
   homeLink.innerHTML = '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">home</span><span>Launchpad</span>';
   left.appendChild(homeLink);
@@ -30,7 +30,7 @@ function mountPipelineStepper() {
   railLink.href = buildMatterUrl(STAGE_ROUTES.rail, activeMid);
   railLink.dataset.stepKey = 'rail';
   railLink.title = '6-Stage Pipeline Command Rail (Alt+R)';
-  railLink.className = 'inline-flex items-center gap-1 px-sm py-0.5 rounded border font-mono text-mono-sm transition-colors shrink-0 ' +
+  railLink.className = 'inline-flex items-center gap-1 px-sm py-1 rounded border font-mono text-mono-sm transition-colors shrink-0 ' +
     (currentView === 'rail'
       ? 'bg-primary-container border-primary text-on-primary-container font-semibold'
       : 'bg-surface border-outline-variant text-on-surface-variant hover:border-primary hover:text-primary');
@@ -52,7 +52,7 @@ function mountPipelineStepper() {
     const a = document.createElement('a');
     a.href = buildMatterUrl(STAGE_ROUTES[step.key], activeMid);
     a.dataset.stepKey = step.key;
-    a.className = 'fd-step-pill inline-flex items-center gap-1.5 px-sm py-0.5 rounded border font-mono text-mono-sm transition-colors shrink-0';
+    a.className = 'fd-step-pill inline-flex items-center gap-1.5 px-sm py-1 rounded border font-mono text-mono-sm transition-colors shrink-0';
     const dot = document.createElement('span');
     dot.className = 'fd-step-dot w-1.5 h-1.5 rounded-full bg-outline-variant';
     const labelSpan = document.createElement('span');
@@ -65,12 +65,12 @@ function mountPipelineStepper() {
   const right = document.createElement('div');
   right.className = 'hidden xl:flex items-center gap-sm font-mono text-mono-sm text-on-surface-variant';
   right.innerHTML =
-    '<button type="button" id="fd-cmdk-trigger" class="inline-flex items-center gap-1.5 px-sm py-0.5 rounded bg-surface border border-outline-variant text-on-surface-variant hover:border-primary hover:text-primary transition-colors cursor-pointer" title="Open Command Palette (Cmd+K / Ctrl+K)">' +
+    '<button type="button" id="fd-cmdk-trigger" class="inline-flex items-center gap-1.5 px-sm py-1 rounded bg-surface border border-outline-variant text-on-surface-variant hover:border-primary hover:text-primary transition-colors cursor-pointer" title="Open Command Palette (Cmd+K / Ctrl+K)">' +
       '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">search</span>' +
       '<span>Command</span>' +
       '<kbd class="px-1 rounded bg-surface-container border border-outline-variant text-[10px] text-primary">⌘K</kbd>' +
     '</button>' +
-    '<a href="/api/esp32/hud" target="_blank" rel="noopener" class="inline-flex items-center gap-1 px-sm py-0.5 rounded bg-surface border border-outline-variant text-tertiary hover:border-primary transition-colors" title="Compact JSON telemetry endpoint for ESP32-P4 MIPI-DSI HUD">' +
+    '<a href="/api/esp32/hud" target="_blank" rel="noopener" class="inline-flex items-center gap-1 px-sm py-1 rounded bg-surface border border-outline-variant text-tertiary hover:border-primary transition-colors" title="Compact JSON telemetry endpoint for ESP32-P4 MIPI-DSI HUD">' +
       '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">developer_board</span>' +
       '<span>ESP32-P4 HUD</span>' +
     '</a>';
@@ -126,7 +126,7 @@ function refreshStepperVisuals(state) {
       dot.className = 'fd-step-dot w-1.5 h-1.5 rounded-full ' + (isCurrent ? 'bg-primary fd-live-dot' : dotColor);
     }
 
-    pill.className = 'fd-step-pill inline-flex items-center gap-1.5 px-sm py-0.5 rounded border font-mono text-mono-sm transition-colors shrink-0 ' +
+    pill.className = 'fd-step-pill inline-flex items-center gap-1.5 px-sm py-1 rounded border font-mono text-mono-sm transition-colors shrink-0 ' +
       (isCurrent
         ? 'bg-primary-container border-primary text-on-primary-container font-semibold'
         : 'bg-surface border-outline-variant text-on-surface-variant hover:border-primary hover:text-on-surface');
@@ -267,7 +267,9 @@ function wireHeaderShell() {
           if (stored && stored.matter_id && stored.matter_id !== urlMid) {
             fallbackMid = stored.matter_id;
           }
-        } catch (_) {}
+        } catch (err) {
+          console.warn('[flightdeck]', err);
+        }
         if (window.history && typeof window.history.replaceState === 'function') {
           const cleanUrl = buildMatterUrl(window.location.pathname + (window.location.hash || ''), fallbackMid);
           window.history.replaceState(null, '', cleanUrl);
