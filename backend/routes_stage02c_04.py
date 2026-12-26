@@ -21,6 +21,7 @@ import db
 import integrations
 import ollama_helpers
 import recursive_self_improve as rsi
+import typst_runner
 from doc_helpers import (
     safe_slug, safe_slug_filename, matter_dir, list_matter_files,
     typst_escape, typst_str, _inline_md_to_typst, md_to_typst,
@@ -64,7 +65,6 @@ def _validate_optional_matter_id(self: Any, body: Dict[str, Any]) -> Tuple[bool,
 
 def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
     if path == "/api/stage02c/compile":
-        import subprocess
         ok_mid, req_mid = _validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
@@ -268,51 +268,69 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             self._send_json(422, {"status": "HOLD", "exit_code": 1, "issues": qa_issues})
             return
 
+        build_log_path = ensure_within_data_dir(
+            os.path.join(mdir, f"{slug}_Deliverable_{rev}_build_log.json"),
+            base_dir=mdir,
+        )
+        strict_warnings_opt = body.get("strict_warnings")
         try:
-            ver = subprocess.check_output(["typst", "--version"], text=True).strip()
-            cmd = branding.typst_compile_cmd(typ_path, pdf_path, brand_key_in, white_label=white_label)
-            subprocess.check_call(cmd)
+            result = typst_runner.compile_typst(
+                typ_path,
+                pdf_path,
+                brand_key_in,
+                white_label=white_label,
+                build_log_path=build_log_path,
+                strict_warnings=strict_warnings_opt,
+            )
             copied_pdf = ensure_within_data_dir(os.path.join(mdir, os.path.basename(pdf_path)), base_dir=mdir)
             shutil.copy2(pdf_path, copied_pdf)
-            pdf_bytes = os.path.getsize(pdf_path)
+            pdf_bytes = result.pdf_bytes
             pdf_name = os.path.basename(pdf_path)
             pdf_url = f"/api/stage02/file?matter_id={urllib.parse.quote(mid)}&name={urllib.parse.quote(pdf_name)}"
             stdout = (
-                f"$ typst --version -> {ver}\n"
+                f"$ typst --version -> {result.typst_version}\n"
                 f"[BRAND] entity={brand['entity']} display='{brand['display_name']}' logo={'yes' if brand['logo_path'] else 'none'}\n"
                 f"[QA] scanning {os.path.basename(typ_path)} for forbidden tokens & raw Drive path leaks... PASS\n"
                 f"[INFO] embedded {len(questions)} locked specs, spec={bool(spec_text)}, bom={bool(bom_lines)}, svg={bool(svg_rel_typst)}, files={len(cur_files)}\n"
                 f"$ typst compile {os.path.basename(typ_path)} {pdf_name}\n"
-                f"[OK] compiled {pdf_name} ({pdf_bytes} bytes) · EXIT CODE: 0 (PASS)"
+                f"[OK] compiled {pdf_name} ({pdf_bytes} bytes · sha256={result.pdf_sha256} · warnings={result.warning_count}) · EXIT CODE: 0 (PASS)"
             )
             with STATE_LOCK:
                 state = db.update_state(
                     {
                         "matter_id": mid,
                         "gates": {"02c": "PASS"},
-                        "event": f"Stage 02c compiled {pdf_name} ({pdf_bytes} bytes · brand={brand['entity']})",
+                        "event": (
+                            f"Stage 02c compiled {pdf_name} ({pdf_bytes} bytes · brand={brand['entity']} "
+                            f"· sha256={result.pdf_sha256} · warnings={result.warning_count})"
+                        ),
                     }
                 )
             self._send_json(
                 200,
                 {
                     "status": "PASS",
-                    "exit_code": 0,
-                    "typst_version": ver,
+                    "exit_code": result.exit_code,
+                    "typst_version": result.typst_version,
                     "brand": brand["entity"],
                     "pdf_file": pdf_name,
                     "pdf_bytes": pdf_bytes,
+                    "pdf_sha256": result.pdf_sha256,
+                    "warnings": result.warnings,
+                    "warning_count": result.warning_count,
+                    "build_log": os.path.basename(build_log_path),
                     "pdf_url": pdf_url,
                     "stdout": stdout,
                     "state": state,
                 },
             )
+        except typst_runner.TypstError as e:
+            self._send_json(500, e.to_error_payload())
         except Exception as e:
-            self._send_json(500, {"status": "ERROR", "exit_code": 1, "error": str(e)})
+            self._send_json(500, {"status": "ERROR", "exit_code": 1, "error": str(e), "stderr": str(e)})
         return
 
     if path == "/api/stage03m2/invoice":
-        import subprocess
         ok_mid, req_mid = _validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
@@ -405,12 +423,28 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         with open(typ_path, "w", encoding="utf-8") as f:
             f.write(inv_typ)
 
+        build_log_path = ensure_within_data_dir(
+            os.path.join(mdir, f"{inv_name}_build_log.json"),
+            base_dir=mdir,
+        )
+        strict_warnings_opt = body.get("strict_warnings")
         try:
-            cmd = branding.typst_compile_cmd(typ_path, pdf_path, brand_key_in, white_label=white_label)
-            subprocess.check_call(cmd)
-            pdf_bytes = os.path.getsize(pdf_path)
+            result = typst_runner.compile_typst(
+                typ_path,
+                pdf_path,
+                brand_key_in,
+                white_label=white_label,
+                build_log_path=build_log_path,
+                strict_warnings=strict_warnings_opt,
+            )
+            copied_pdf = ensure_within_data_dir(os.path.join(mdir, os.path.basename(pdf_path)), base_dir=mdir)
+            shutil.copy2(pdf_path, copied_pdf)
+            pdf_bytes = result.pdf_bytes
+        except typst_runner.TypstError as e:
+            self._send_json(500, e.to_error_payload())
+            return
         except Exception as e:
-            self._send_json(500, {"status": "ERROR", "error": str(e)})
+            self._send_json(500, {"status": "ERROR", "exit_code": 1, "error": str(e), "stderr": str(e)})
             return
 
         credit_line = f"Courtesy / Tier Credit ({tier}): -${credit_val:,.2f}\n" if credit_val > 0 else f"Tier: {tier}\n"
@@ -430,6 +464,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             ),
             "attachment": f"{inv_name}.pdf",
             "attachment_bytes": pdf_bytes,
+            "attachment_sha256": result.pdf_sha256,
             "staged_at": ts_now,
         }
         with open(draft_path, "w", encoding="utf-8") as f:
@@ -443,7 +478,11 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
                     "full_value_usd": full_val,
                     "quote_usd": amount,
                     "gates": {"03-m2": "DRAFT_STAGED"},
-                    "event": f"Stage 03-M2 compiled {inv_name}.pdf (Full ${full_val:,.2f}, Due ${amount:,.2f}, brand={brand['entity']}) & staged PLAIN_TEXT draft.",
+                    "event": (
+                        f"Stage 03-M2 compiled {inv_name}.pdf (Full ${full_val:,.2f}, Due ${amount:,.2f}, "
+                        f"brand={brand['entity']}, sha256={result.pdf_sha256}, warnings={result.warning_count}) "
+                        f"& staged PLAIN_TEXT draft."
+                    ),
                 }
             )
 
@@ -453,9 +492,15 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             200,
             {
                 "status": "DRAFT_STAGED",
+                "exit_code": result.exit_code,
+                "typst_version": result.typst_version,
                 "brand": brand["entity"],
                 "invoice_pdf": f"{inv_name}.pdf",
                 "pdf_bytes": pdf_bytes,
+                "pdf_sha256": result.pdf_sha256,
+                "warnings": result.warnings,
+                "warning_count": result.warning_count,
+                "build_log": os.path.basename(build_log_path),
                 "draft": draft_payload,
                 "gmail": gmail_result,
                 "state": state,
