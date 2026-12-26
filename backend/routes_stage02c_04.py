@@ -366,7 +366,8 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         white_label = bool(body.get("white_label", False)) or entity == "FieldIT-WhiteLabel"
         brand_key_in = str(body.get("brand_override") or entity)
         brand = branding.load_brand(brand_key_in, white_label=white_label)
-        classification = "CLIENT-ISOLATED" if state.get("isolated") else "INTERNAL"
+        isolated = bool(state.get("isolated", True))
+        classification = "CLIENT-ISOLATED" if isolated else "INTERNAL"
         tier = str(body.get("pricing_tier") or state.get("pricing_tier", "PARTNER_25"))
         amount = float(body["quote_usd"]) if body.get("quote_usd") is not None else float(state.get("quote_usd", 165.0))
         full_val = float(body["full_value_usd"]) if body.get("full_value_usd") is not None else float(state.get("full_value_usd") or max(amount, 220.0))
@@ -469,6 +470,8 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             "auto_send": False,
             "messages_send_disabled": True,
             "brand": brand["entity"],
+            "isolated": isolated,
+            "classification": classification,
             "subject": f"[{display_name}] Invoice {inv_name} — {project_line}",
             "body": (
                 f"Hello,\n\n"
@@ -497,7 +500,14 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 }
             )
 
-        gmail_result = integrations.create_gmail_draft(draft_payload, pdf_path)
+        if not isolated:
+            gmail_result = integrations.create_gmail_draft(draft_payload, pdf_path)
+        else:
+            gmail_result = {
+                "mode": "blocked_client_isolated",
+                "status": "BLOCKED",
+                "reason": "[CLIENT-ISOLATED] active; Gmail and webhook draft sync blocked (local draft staged only).",
+            }
 
         self._send_json(
             200,
@@ -616,7 +626,9 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
                     two_tier_docs.append({"id": f"{slug}_spec_{rev}", "text": spec_txt})
 
         with ThreadPoolExecutor(max_workers=3) as pool:
-            fut_drive = pool.submit(integrations.sync_drive_catalog, manifest, manifest_path)
+            fut_drive = None
+            if not isolated:
+                fut_drive = pool.submit(integrations.sync_drive_catalog, manifest, manifest_path)
             fut_qdrant = pool.submit(integrations.push_qdrant_768d, manifest)
             fut_two_tier = None
             if not isolated and two_tier_docs:
@@ -629,7 +641,14 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 }
                 fut_two_tier = pool.submit(integrations.push_two_tier, two_tier_manifest, two_tier_docs, state)
 
-            drive_result = fut_drive.result()
+            if isolated or fut_drive is None:
+                drive_result = {
+                    "mode": "blocked_client_isolated",
+                    "status": "BLOCKED",
+                    "reason": "[CLIENT-ISOLATED] active; Google Drive and webhook catalog sync blocked (local manifest staged only).",
+                }
+            else:
+                drive_result = fut_drive.result()
             qdrant_result = fut_qdrant.result()
             if isolated:
                 two_tier_res = {
