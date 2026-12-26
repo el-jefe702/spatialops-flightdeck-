@@ -1,0 +1,357 @@
+"""Tests for opt-in Zola static site generation in POST /api/stage02c/compile."""
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import time
+import zipfile
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+BACKEND_DIR = REPO_ROOT / "backend"
+SCRIPTS_DIR = REPO_ROOT / "scripts"
+for p in (str(REPO_ROOT), str(BACKEND_DIR), str(SCRIPTS_DIR)):
+    if p not in sys.path:
+        sys.path.insert(0, p)
+
+import branding  # noqa: E402
+import db  # noqa: E402
+import doc_helpers  # noqa: E402
+import job_runner  # noqa: E402
+import routes_stage02c_04  # noqa: E402
+import zola_runner  # noqa: E402
+
+
+class _FakeHandler:
+    def __init__(self, headers: dict[str, str] | None = None) -> None:
+        self.headers: dict[str, str] = headers or {"X-Tenant-Id": "internal"}
+        self.status_code = 0
+        self.payload: dict[str, Any] = {}
+
+    def _send_json(self, code: int, payload: dict[str, Any]) -> None:
+        self.status_code = code
+        self.payload = payload
+
+
+def _setup_db(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(db, "DATA_DIR", str(data_dir))
+    monkeypatch.setattr(db, "DB_PATH", str(data_dir / "flightdeck.db"))
+    db.reset_init_state()
+    db.init_db()
+    return data_dir
+
+
+def _seed_ready_matter(
+    mid: str,
+    *,
+    entity: str = "SpatialOps",
+    nickname: str = "Telemetry Console",
+    intake_summary: str = "Desktop telemetry enclosure with laser faceplate",
+    discovery: dict[str, Any] | None = None,
+    spec_md: str = "# Spec\n\nLaser cut aluminum faceplate and enclosure.",
+    bom_csv: str = "Line Item,Category,Qty/Hrs,Unit Rate ($),Line Total ($)\nFaceplate,Fab,1,120.00,120.00\n",
+    svg_bytes: bytes | None = b'<svg xmlns="http://www.w3.org/2000/svg" width="100" height="50"></svg>',
+) -> None:
+    db.create_matter(
+        "internal",
+        mid,
+        entity=entity,
+        nickname=nickname,
+        intake_summary=intake_summary,
+    )
+    patch: dict[str, Any] = {
+        "matter_id": mid,
+        "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED"},
+    }
+    if discovery is not None:
+        patch["discovery"] = json.dumps(discovery)
+    db.update_state("internal", patch, allow_quote_approval=True)
+
+    if spec_md:
+        doc_helpers.put_matter_text(mid, f"{mid}_Spec_v1.1.md", spec_md, tenant_id="internal")
+    if bom_csv:
+        doc_helpers.put_matter_text(mid, f"{mid}_BOM_Pricing_v1.1.csv", bom_csv, tenant_id="internal")
+    if svg_bytes is not None:
+        doc_helpers.put_matter_bytes(mid, f"{mid}_LaserLayout_v1.1.svg", svg_bytes, tenant_id="internal")
+
+
+def _mock_typst_and_zola(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    zola_should_fail: bool = False,
+    captured_stage_files: dict[str, str] | None = None,
+    zola_calls: list[list[str]] | None = None,
+) -> None:
+    def _fake_run(cmd: list[str], *a: Any, **kw: Any) -> subprocess.CompletedProcess[str]:
+        exe = Path(cmd[0]).name.lower()
+        if "typst" in exe:
+            if len(cmd) >= 2 and cmd[1] == "--version":
+                return subprocess.CompletedProcess(cmd, 0, stdout="typst 0.15.1 (mock)\n", stderr="")
+            Path(cmd[-1]).write_bytes(b"%PDF-1.4\n%mock\n")
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+        if "zola" in exe:
+            if zola_calls is not None:
+                zola_calls.append(list(cmd))
+            if len(cmd) >= 2 and cmd[1] == "--version":
+                return subprocess.CompletedProcess(cmd, 0, stdout="zola 0.19.2\n", stderr="")
+            if zola_should_fail:
+                return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="Error: simulated zola template failure\n")
+            root_idx = cmd.index("--root") + 1
+            out_idx = cmd.index("--output-dir") + 1
+            stage_root = Path(cmd[root_idx])
+            out_dir = Path(cmd[out_idx])
+            if captured_stage_files is not None:
+                for rel in ("config.toml", "content/_index.md", "templates/index.html", "static/style.css"):
+                    p = stage_root / rel
+                    if p.is_file():
+                        captured_stage_files[rel] = p.read_text(encoding="utf-8")
+            out_dir.mkdir(parents=True, exist_ok=True)
+            index_md = (stage_root / "content" / "_index.md").read_text(encoding="utf-8")
+            (out_dir / "index.html").write_text(
+                f"<!DOCTYPE html><html><body><pre>{index_md}</pre></body></html>",
+                encoding="utf-8",
+            )
+            (out_dir / "style.css").write_text(
+                (stage_root / "static" / "style.css").read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
+            for asset in (stage_root / "static").glob("*.svg"):
+                (out_dir / asset.name).write_bytes(asset.read_bytes())
+            return subprocess.CompletedProcess(cmd, 0, stdout="Done in 12ms.\n", stderr="")
+        raise AssertionError(f"Unexpected subprocess command: {cmd}")
+
+    monkeypatch.setattr(subprocess, "run", _fake_run)
+
+
+def test_stage02c_default_omits_static_site_and_skips_zola(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _setup_db(monkeypatch, tmp_path)
+    zola_calls: list[list[str]] = []
+    _mock_typst_and_zola(monkeypatch, zola_calls=zola_calls)
+
+    mid = "MAT-20261226-101"
+    _seed_ready_matter(mid)
+
+    h = _FakeHandler()
+    routes_stage02c_04.handle_post_stage02c_04(h, "/api/stage02c/compile", {"matter_id": mid})
+    assert h.status_code == 200
+    assert h.payload["status"] == "PASS"
+    assert "site_build" not in h.payload
+    assert zola_calls == []
+    assert db.get_state("internal", mid)["gates"]["02c"] == "PASS"
+
+
+def test_stage02c_include_static_site_runs_after_state_update_and_returns_site_build(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _setup_db(monkeypatch, tmp_path)
+    zola_calls: list[list[str]] = []
+    _mock_typst_and_zola(monkeypatch, zola_calls=zola_calls)
+
+    mid = "MAT-20261226-102"
+    _seed_ready_matter(
+        mid,
+        discovery={
+            "questions": [
+                {"id": "SPEC-1", "question": "Panel material?", "answer": "3mm black anodized aluminum"}
+            ]
+        },
+    )
+
+    gate_when_zola_started: list[str] = []
+    orig_compile_zola = zola_runner.compile_zola_site
+
+    def _spy_compile_zola(*args: Any, **kwargs: Any) -> zola_runner.ZolaBuildResult:
+        gate_when_zola_started.append(db.get_state("internal", mid)["gates"]["02c"])
+        return orig_compile_zola(*args, **kwargs)
+
+    monkeypatch.setattr(routes_stage02c_04.zola_runner, "compile_zola_site", _spy_compile_zola)
+
+    h = _FakeHandler()
+    routes_stage02c_04.handle_post_stage02c_04(
+        h,
+        "/api/stage02c/compile",
+        {"matter_id": mid, "include_static_site": True},
+    )
+    assert h.status_code == 200
+    assert h.payload["status"] == "PASS"
+    assert gate_when_zola_started == ["PASS"]
+    assert len(zola_calls) == 2  # --version + build
+
+    site_build = h.payload["site_build"]
+    assert site_build["status"] == "PASS"
+    assert site_build["exit_code"] == 0
+    assert site_build["brand"] == "spatialops"
+    assert site_build["zola_version"] == "zola 0.19.2"
+    assert site_build["site_file"] == f"{mid}_Site_v1.1.zip"
+    assert site_build["file_count"] == 3  # index.html, style.css, LaserLayout.svg
+    assert len(site_build["index_sha256"]) == 64
+    assert len(site_build["site_sha256"]) == 64
+
+    zip_bytes = doc_helpers.get_matter_bytes(mid, f"{mid}_Site_v1.1.zip", tenant_id="internal")
+    assert zip_bytes is not None
+    zip_path = tmp_path / "out.zip"
+    zip_path.write_bytes(zip_bytes)
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        names = set(zf.namelist())
+        assert {"index.html", "style.css", f"{mid}_LaserLayout_v1.1.svg"}.issubset(names)
+
+    build_log_raw = doc_helpers.get_matter_text(mid, f"{mid}_Site_v1.1_build_log.json", tenant_id="internal")
+    assert build_log_raw is not None
+    parsed_log = json.loads(build_log_raw)
+    assert parsed_log["entity"] == "spatialops"
+    assert parsed_log["exit_code"] == 0
+
+
+def test_stage02c_white_label_scrubbing_applies_identically_to_typst_and_zola(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    data_dir = _setup_db(monkeypatch, tmp_path)
+    captured_stage: dict[str, str] = {}
+    _mock_typst_and_zola(monkeypatch, captured_stage_files=captured_stage)
+
+    mid = "MAT-20261226-103"
+    _seed_ready_matter(
+        mid,
+        entity="IT WhiteLabel",
+        nickname="SpatialOps Rack Deployment",
+        intake_summary="Prepared by SpatialOps, LLC and SLCreations for Defiant Fungi site",
+        discovery={
+            "questions": [
+                {
+                    "id": "WL-1",
+                    "question": "Does SpatialOps, LLC supply the rack?",
+                    "answer": "Delivered under SLCreations and Defiant Fungi field spec.",
+                }
+            ]
+        },
+        spec_md="# Build Spec\n\nSpatialOps, LLC approved rack kit by SLCreations.",
+        bom_csv="Line Item,Category,Qty/Hrs,Unit Rate ($),Line Total ($)\nSpatialOps Kit,Hardware,1,220.00,220.00\n",
+    )
+
+    h = _FakeHandler()
+    routes_stage02c_04.handle_post_stage02c_04(
+        h,
+        "/api/stage02c/compile",
+        {"matter_id": mid, "include_static_site": True},
+    )
+    assert h.status_code == 200
+    assert h.payload["brand"] == "it_whitelabel"
+    assert h.payload["site_build"]["status"] == "PASS"
+    assert h.payload["site_build"]["brand"] == "it_whitelabel"
+
+    typ_path = data_dir / "tenants" / "internal" / f"{mid}_Deliverable_v1.1.typ"
+    typ_content = typ_path.read_text(encoding="utf-8")
+    assert not branding.contains_parent_brand(typ_content)
+
+    assert "config.toml" in captured_stage
+    assert "content/_index.md" in captured_stage
+    assert "templates/index.html" in captured_stage
+    for rel_name, file_text in captured_stage.items():
+        assert not branding.contains_parent_brand(file_text), f"Parent brand leaked into {rel_name}"
+    assert "<script" not in captured_stage["templates/index.html"].lower()
+
+
+def test_stage02c_zola_failure_keeps_gate_pass_and_returns_200_with_site_build_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _setup_db(monkeypatch, tmp_path)
+    _mock_typst_and_zola(monkeypatch, zola_should_fail=True)
+
+    mid = "MAT-20261226-104"
+    _seed_ready_matter(mid)
+
+    h = _FakeHandler()
+    routes_stage02c_04.handle_post_stage02c_04(
+        h,
+        "/api/stage02c/compile",
+        {"matter_id": mid, "include_static_site": True},
+    )
+    assert h.status_code == 200
+    assert h.payload["status"] == "PASS"
+    assert h.payload["pdf_file"] == f"{mid}_Deliverable_v1.1.pdf"
+    assert h.payload["state"]["gates"]["02c"] == "PASS"
+
+    site_build = h.payload["site_build"]
+    assert site_build["status"] == "ERROR"
+    assert site_build["exit_code"] == 1
+    assert "simulated zola template failure" in site_build["stderr"]
+    assert site_build["brand"] == "spatialops"
+
+    persisted = db.get_state("internal", mid)
+    assert persisted["gates"]["02c"] == "PASS"
+    assert any("WARNING: static site build failed" in ev["msg"] for ev in persisted["events"])
+    assert "optional Zola static site build failed" in capsys.readouterr().err
+
+
+def test_stage02c_async_mode_registers_fifth_step_and_handles_non_blocking_failure(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _setup_db(monkeypatch, tmp_path)
+    _mock_typst_and_zola(monkeypatch)
+
+    def _fake_run_cancellable(self_ctx: Any, cmd: list[str], **kwargs: Any) -> tuple[int, str, str]:
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        return proc.returncode, proc.stdout or "", proc.stderr or ""
+
+    monkeypatch.setattr(job_runner.JobContext, "run_subprocess_cancellable", _fake_run_cancellable)
+
+    mid = "MAT-20261226-105"
+    _seed_ready_matter(mid)
+
+    def _boom(*args: Any, **kwargs: Any) -> zola_runner.ZolaBuildResult:
+        raise zola_runner.ZolaVersionError("Zola binary 'zola' not found.", exit_code=127, stderr="No such file")
+
+    monkeypatch.setattr(routes_stage02c_04.zola_runner, "compile_zola_site", _boom)
+
+    h = _FakeHandler()
+    routes_stage02c_04.handle_post_stage02c_04(
+        h,
+        "/api/stage02c/compile",
+        {"matter_id": mid, "async": True, "include_static_site": True},
+    )
+    assert h.status_code == 202
+    job_id = h.payload["job_id"]
+    step_ids = [s["id"] for s in h.payload["steps"]]
+    assert step_ids == ["prepare_typst", "qa_scan", "typst_compile", "state_update", "zola_site_build"]
+
+    deadline = time.monotonic() + 5.0
+    final_job: dict[str, Any] = {}
+    while time.monotonic() < deadline:
+        cur = job_runner.get_job(job_id)
+        if cur and cur["status"] in job_runner.TERMINAL_STATUSES:
+            final_job = cur
+            break
+        time.sleep(0.02)
+
+    assert final_job["status"] == "succeeded"
+    assert final_job["result"]["status"] == "PASS"
+    assert final_job["result"]["site_build"]["status"] == "ERROR"
+    assert final_job["result"]["site_build"]["exit_code"] == 127
+    assert db.get_state("internal", mid)["gates"]["02c"] == "PASS"
+
+
+def test_zola_runner_missing_binary_raises_version_error(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    def _missing(*args: Any, **kwargs: Any) -> Any:
+        raise FileNotFoundError("zola not found")
+
+    monkeypatch.setattr(subprocess, "run", _missing)
+    log_path = str(tmp_path / "zola_err.json")
+    with pytest.raises(zola_runner.ZolaVersionError) as exc_info:
+        zola_runner.compile_zola_site(
+            {"matter_id": "MAT-20261226-106"},
+            {"entity": "spatialops"},
+            str(tmp_path / "public"),
+            build_log_path=log_path,
+        )
+    assert exc_info.value.exit_code == 127
+    assert Path(log_path).is_file()
+    log_data = json.loads(Path(log_path).read_text(encoding="utf-8"))
+    assert log_data["exit_code"] == 127
