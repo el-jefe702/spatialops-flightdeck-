@@ -69,6 +69,27 @@ def ensure_within_data_dir(target_path: str, base_dir: Optional[str] = None) -> 
     return resolved
 
 
+def safe_join(base_dir: str, *parts: str) -> str:
+    """Join path parts under base_dir and enforce canonical containment via os.path.realpath."""
+    if not base_dir or not parts:
+        raise ValueError("path_outside_data_dir")
+    for part in parts:
+        if not isinstance(part, str) or not part or "\x00" in part:
+            raise ValueError("path_outside_data_dir")
+    target = os.path.join(base_dir, *parts)
+    return ensure_within_data_dir(target, base_dir=base_dir)
+
+
+def safe_revision(val: str) -> str:
+    """Sanitize a revision label to strict allowlist characters, stripping slashes and '..' segments."""
+    raw = str(val or "").strip()
+    cleaned = re.sub(r"[^A-Za-z0-9._\-]", "_", raw)
+    while ".." in cleaned:
+        cleaned = cleaned.replace("..", "_")
+    cleaned = cleaned.strip("._")[:32]
+    return cleaned or "v1.0"
+
+
 def is_blocked_db_file(filename: str) -> bool:
     base = os.path.basename(str(filename or "")).strip().lower()
     if not base:
@@ -184,11 +205,24 @@ def list_matter_files(matter_id: str) -> List[Dict[str, Any]]:
     return results
 
 
+_TYPST_SLASH_RE = re.compile(r"(https?://)|(/{2,})")
+_TYPST_LEADING_EQ_RE = re.compile(r"(?m)^([ \t]*)(=+)")
+_MD_FENCE_OPEN_RE = re.compile(r"^(`{3,})([^`]*)$")
+
+
 def typst_escape(text: str) -> str:
     s = str(text or "")
     s = s.replace("\\", "\\\\")
-    for ch in ("#", "$", "@", "<", ">", "*", "_", "[", "]", "`"):
+    for ch in ("#", "$", "@", "<", ">", "*", "_", "[", "]", "`", "~"):
         s = s.replace(ch, f"\\{ch}")
+    s = _TYPST_SLASH_RE.sub(
+        lambda m: m.group(1) if m.group(1) is not None else r"\/" * len(m.group(2)),
+        s,
+    )
+    s = _TYPST_LEADING_EQ_RE.sub(
+        lambda m: m.group(1) + r"\=" * len(m.group(2)),
+        s,
+    )
     return s
 
 
@@ -196,6 +230,25 @@ def typst_str(text: str) -> str:
     """Return a safely quoted Typst string literal."""
     s = str(text or "").replace("\\", "\\\\").replace('"', '\\"').replace("\r", " ").replace("\n", " ")
     return f'"{s}"'
+
+
+def _typst_raw_string(text: str) -> str:
+    """Return a safely quoted Typst string literal preserving newlines for #raw(...) arguments."""
+    s = (
+        str(text or "")
+        .replace("\\", "\\\\")
+        .replace('"', '\\"')
+        .replace("\r", "\\r")
+        .replace("\n", "\\n")
+    )
+    return f'"{s}"'
+
+
+def _emit_fenced_code_block(lines: List[str], lang: str) -> str:
+    code_arg = _typst_raw_string("\n".join(lines))
+    if lang:
+        return f"#raw(block: true, lang: {typst_str(lang)}, {code_arg})"
+    return f"#raw(block: true, {code_arg})"
 
 
 def _inline_md_to_typst(line: str) -> str:
@@ -206,8 +259,7 @@ def _inline_md_to_typst(line: str) -> str:
         if part.startswith("**") and part.endswith("**") and len(part) > 4:
             out.append(f"*{typst_escape(part[2:-2])}*")
         elif part.startswith("`") and part.endswith("`") and len(part) > 2:
-            inner = part[1:-1].replace("\\", "\\\\").replace('"', '\\"')
-            out.append(f'#raw("{inner}")')
+            out.append(f"#raw({_typst_raw_string(part[1:-1])})")
         else:
             out.append(typst_escape(part))
     return "".join(out)
@@ -218,8 +270,33 @@ def md_to_typst(md_text: str, drop_h1: bool = True) -> str:
     lines = str(md_text or "").splitlines()
     out: List[str] = []
     skipped_h1 = False
+    in_fence = False
+    fence_len = 0
+    fence_lang = ""
+    fence_lines: List[str] = []
+
     for raw_line in lines:
         s = raw_line.strip()
+        if in_fence:
+            if len(s) >= fence_len and s and set(s) == {"`"}:
+                out.append(_emit_fenced_code_block(fence_lines, fence_lang))
+                in_fence = False
+                fence_len = 0
+                fence_lang = ""
+                fence_lines = []
+            else:
+                fence_lines.append(raw_line)
+            continue
+
+        m_fence = _MD_FENCE_OPEN_RE.match(s)
+        if m_fence:
+            in_fence = True
+            fence_len = len(m_fence.group(1))
+            info = m_fence.group(2).strip()
+            fence_lang = info.split()[0] if info else ""
+            fence_lines = []
+            continue
+
         if not s:
             out.append("")
             continue
@@ -241,6 +318,10 @@ def md_to_typst(md_text: str, drop_h1: bool = True) -> str:
                 out.append(f"+ {_inline_md_to_typst(m_num.group(2))}")
         else:
             out.append(_inline_md_to_typst(s))
+
+    if in_fence:
+        out.append(_emit_fenced_code_block(fence_lines, fence_lang))
+
     return "\n".join(out).strip()
 
 

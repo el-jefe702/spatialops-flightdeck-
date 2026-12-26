@@ -6,17 +6,14 @@
   "logo_path": "/usr/share/nginx/html/assets/brand/defiant-fungi-logo.png",
   "primary": "#1C3A2A",
   "background": "#0B0B0B",
-  "secondary": "#10241A",
-  "highlight": "#C99A3B",
-  "highlight_light": "#E7B95A",
   "accent": "#E06A26",
   "panel": "#1C3A2A",
   "masthead_text": "#EDE5CF",
   "rule": "#C99A3B",
   "muted": "#B7A88E",
   "text": "#10241A",
-  "moon_white": "#F5F0E1",
   "font_heading": "UnifrakturCook",
   "font_body": "Barlow",
-  "font_mono": "JetBrains Mono"
+  "font_mono": "JetBrains Mono",
+  "font_caption": "Lora"
 }

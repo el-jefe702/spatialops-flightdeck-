@@ -243,11 +243,64 @@
             </p>
           </div>
 
-          <!-- Recent Matters Quick-Select List -->
-          <div class="flex flex-col gap-1.5 text-left">
-            <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Recent Matters in SQLite WAL</span>
-            <div id="recent-matters-list" class="max-h-28 overflow-y-auto flex flex-col gap-1.5 pr-1">
+          <!-- Searchable & Filterable Matters Portfolio List -->
+          <div class="flex flex-col gap-2 text-left">
+            <div class="flex items-center justify-between gap-2">
+              <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Matter Portfolio (SQLite WAL)</span>
+              <span id="launchpad-count-badge" class="font-mono text-[11px] px-2 py-0.5 rounded bg-[#0B0A10] border border-[#334155] text-[#7DD3FC] tabular-nums">Loading…</span>
+            </div>
+
+            <!-- Launchpad Filter Bar -->
+            <div class="flex flex-col gap-2 p-2.5 rounded-[4px] bg-[#0B0A10] border border-[#334155]">
+              <input
+                id="launchpad-search"
+                type="text"
+                placeholder="Search ID, nickname, or brief…"
+                aria-label="Search matters on launchpad"
+                class="w-full px-2.5 py-1.5 rounded-[4px] bg-[#0F172A] border border-[#334155] font-mono text-xs text-[#F8FAFC] placeholder-[#64748B] focus:border-[#00F2FF] focus:outline-none"
+              />
+              <div id="launchpad-entity-chips" class="flex flex-wrap items-center gap-1" role="group" aria-label="Filter launchpad matters by entity">
+                <button type="button" data-lp-entity="" class="fd-portfolio-chip is-active">All</button>
+                <button type="button" data-lp-entity="SpatialOps" class="fd-portfolio-chip">SpatialOps</button>
+                <button type="button" data-lp-entity="SLCreations" class="fd-portfolio-chip">SLCreations</button>
+                <button type="button" data-lp-entity="Defiant Fungi" class="fd-portfolio-chip">Defiant Fungi</button>
+                <button type="button" data-lp-entity="FieldIT" class="fd-portfolio-chip">FieldIT</button>
+              </div>
+              <div class="flex flex-wrap items-center gap-1.5">
+                <select id="launchpad-stage" aria-label="Filter by stage" class="fd-portfolio-select">
+                  <option value="">Stage: All</option>
+                  <option value="00">00</option>
+                  <option value="01">01</option>
+                  <option value="01b">01b</option>
+                  <option value="03-m1">03-M1</option>
+                  <option value="02">02</option>
+                  <option value="02b">02b</option>
+                  <option value="02c">02c</option>
+                  <option value="03-m2">03-M2</option>
+                  <option value="04">04</option>
+                  <option value="05">05</option>
+                </select>
+                <button type="button" id="launchpad-iso" data-iso-mode="all" class="fd-portfolio-chip">Isolation: All</button>
+                <label class="fd-portfolio-switch-label" style="font-size:11px;">
+                  <input id="launchpad-archived" type="checkbox" />
+                  <span>Archived</span>
+                </label>
+                <select id="launchpad-sort" aria-label="Sort matters" class="fd-portfolio-select" style="margin-left:auto;">
+                  <option value="updated_desc">Recently Updated</option>
+                  <option value="updated_asc">Oldest Updated</option>
+                  <option value="quote_desc">Quote Value</option>
+                  <option value="nickname_asc">Nickname (A-Z)</option>
+                  <option value="stage_asc">Stage (00-05)</option>
+                </select>
+              </div>
+            </div>
+
+            <div id="recent-matters-list" style="max-height:17rem; overflow-y:auto;" class="flex flex-col gap-1.5 pr-1">
               <div class="font-mono text-xs text-[#64748B] py-1">Fetching /api/matters…</div>
+            </div>
+            <div id="launchpad-pagination" hidden class="flex items-center justify-between gap-2 pt-1 font-mono text-[11px] text-[#94A3B8]">
+              <span id="launchpad-showing-text" class="tabular-nums"></span>
+              <button type="button" id="launchpad-show-all" class="fd-portfolio-page-btn">Show all</button>
             </div>
           </div>
         </div>
@@ -356,10 +409,36 @@
       const descEl = document.getElementById('resume-desc');
       const openBtnLabel = document.getElementById('btn-open-matter-label');
       const listEl = document.getElementById('recent-matters-list');
+      const countBadgeEl = document.getElementById('launchpad-count-badge');
+      const searchEl = document.getElementById('launchpad-search');
+      const stageEl = document.getElementById('launchpad-stage');
+      const isoFilterEl = document.getElementById('launchpad-iso');
+      const archivedEl = document.getElementById('launchpad-archived');
+      const sortEl = document.getElementById('launchpad-sort');
+      const paginationEl = document.getElementById('launchpad-pagination');
+      const showingTextEl = document.getElementById('launchpad-showing-text');
+      const showAllBtn = document.getElementById('launchpad-show-all');
+
+      const lpState = {
+        q: '',
+        entity: '',
+        stage: '',
+        isolated: 'all',
+        archived: false,
+        sort: 'updated_desc',
+        limit: 12,
+        showAll: false
+      };
+      let lpDebounce = null;
+      let lpFetchSeq = 0;
+
+      function fmtQuote(val) {
+        const n = Number(val) || 0;
+        return '$' + n.toLocaleString('en-US', { maximumFractionDigits: 0 });
+      }
 
       function selectMatterForResume(m) {
         selectedMatter = m;
-        const local = loadLocal();
         const stg = m.selectedStage || '00';
         const displayNick = m.nickname || 'Untitled Matter';
         badgeEl.textContent = 'STAGE ' + stg.toUpperCase();
@@ -375,45 +454,180 @@
         });
       }
 
-      fetch('/api/matters')
-        .then(function (r) { return r.ok ? r.json() : null; })
-        .then(function (data) {
-          const matters = (data && data.matters) || [];
-          const local = loadLocal();
-          if (!matters.length) {
-            nickEl.textContent = 'No matters yet';
-            descEl.textContent = 'Initialize your first matter on the left.';
-            listEl.innerHTML = '<div class="font-mono text-xs text-[#64748B]">Database empty.</div>';
-            return;
-          }
-          const active = matters.find(function (m) { return m.matter_id === local.matter_id; }) || matters[0];
-          listEl.innerHTML = '';
-          matters.slice(0, 6).forEach(function (m) {
-            const row = document.createElement('button');
-            row.type = 'button';
-            row.dataset.mid = m.matter_id;
-            const label = m.nickname ? (m.nickname + ' (' + m.matter_id + ')') : m.matter_id;
-            const labelSpan = document.createElement('span');
-            labelSpan.className = 'truncate';
-            labelSpan.textContent = label;
-            const stageSpan = document.createElement('span');
-            stageSpan.className = 'shrink-0 text-[10px] px-1.5 py-0.5 rounded bg-[#0F172A] border border-[#334155]';
-            stageSpan.textContent = String(m.selectedStage || '00').toUpperCase();
-            row.appendChild(labelSpan);
-            row.appendChild(stageSpan);
-            row.addEventListener('click', function () {
-              selectMatterForResume(m);
+      function loadLaunchpadMatters() {
+        const seq = ++lpFetchSeq;
+        const params = new URLSearchParams();
+        if (lpState.q) params.set('q', lpState.q);
+        if (lpState.entity) params.set('entity', lpState.entity);
+        if (lpState.stage) params.set('stage', lpState.stage);
+        if (lpState.isolated === 'true' || lpState.isolated === 'false') params.set('isolated', lpState.isolated);
+        if (lpState.archived) params.set('archived', 'all');
+        params.set('sort', lpState.sort || 'updated_desc');
+        if (!lpState.showAll) params.set('limit', String(lpState.limit));
+
+        fetch('/api/matters?' + params.toString())
+          .then(function (r) { return r.ok ? r.json() : null; })
+          .then(function (data) {
+            if (seq !== lpFetchSeq) return;
+            const matters = (data && data.matters) || [];
+            const totalCount = data && typeof data.total_count === 'number' ? data.total_count : matters.length;
+            const filteredCount = data && typeof data.filtered_count === 'number' ? data.filtered_count : matters.length;
+            countBadgeEl.textContent = filteredCount + ' of ' + totalCount + ' matters';
+
+            const local = loadLocal();
+            listEl.textContent = '';
+            if (!matters.length) {
+              if (!selectedMatter) {
+                nickEl.textContent = 'No matching matters';
+                descEl.textContent = 'Adjust filters or initialize a new matter on the left.';
+              }
+              const empty = document.createElement('div');
+              empty.className = 'font-mono text-xs text-[#64748B] py-2';
+              empty.textContent = 'No matters match the current filters.';
+              listEl.appendChild(empty);
+              paginationEl.hidden = true;
+              return;
+            }
+
+            const active = (selectedMatter && matters.find(function (m) { return m.matter_id === selectedMatter.matter_id; }))
+              || matters.find(function (m) { return m.matter_id === local.matter_id; })
+              || matters[0];
+
+            matters.forEach(function (m) {
+              const row = document.createElement('button');
+              row.type = 'button';
+              row.dataset.mid = m.matter_id;
+              const label = m.nickname ? (m.nickname + ' (' + m.matter_id + ')') : m.matter_id;
+              const leftGroup = document.createElement('span');
+              leftGroup.className = 'flex items-center gap-1.5 min-w-0 truncate';
+              const labelSpan = document.createElement('span');
+              labelSpan.className = 'truncate';
+              labelSpan.textContent = label;
+              leftGroup.appendChild(labelSpan);
+
+              if (m.archived) {
+                const archSpan = document.createElement('span');
+                archSpan.className = 'fd-portfolio-pill-archived';
+                archSpan.textContent = 'ARCHIVED';
+                leftGroup.appendChild(archSpan);
+              }
+
+              const metaGroup = document.createElement('span');
+              metaGroup.className = 'flex items-center gap-1.5 shrink-0';
+
+              const entSpan = document.createElement('span');
+              entSpan.className = 'text-[10px] text-[#94A3B8] hidden sm:inline';
+              entSpan.textContent = String(m.entity || 'SpatialOps');
+
+              const isoSpan = document.createElement('span');
+              isoSpan.className = m.isolated ? 'fd-portfolio-badge-iso' : 'fd-portfolio-badge-int';
+              isoSpan.textContent = m.isolated ? '[CLIENT-ISOLATED]' : 'INTERNAL';
+
+              const quoteSpan = document.createElement('span');
+              quoteSpan.className = 'text-[10px] text-[#CBD5E1] tabular-nums';
+              quoteSpan.textContent = fmtQuote(m.quote_usd);
+
+              const stageSpan = document.createElement('span');
+              stageSpan.className = 'shrink-0 text-[10px] px-1.5 py-0.5 rounded bg-[#0F172A] border border-[#334155]';
+              stageSpan.textContent = String(m.selectedStage || '00').toUpperCase();
+
+              metaGroup.appendChild(entSpan);
+              metaGroup.appendChild(isoSpan);
+              metaGroup.appendChild(quoteSpan);
+              metaGroup.appendChild(stageSpan);
+
+              row.appendChild(leftGroup);
+              row.appendChild(metaGroup);
+              row.addEventListener('click', function () {
+                selectMatterForResume(m);
+              });
+              row.addEventListener('dblclick', function () {
+                selectMatterForResume(m);
+                document.getElementById('btn-open-matter').click();
+              });
+              listEl.appendChild(row);
             });
-            listEl.appendChild(row);
+
+            if (filteredCount > matters.length) {
+              paginationEl.hidden = false;
+              showingTextEl.textContent = 'Showing ' + matters.length + ' of ' + filteredCount;
+              showAllBtn.textContent = 'Show all (' + filteredCount + ')';
+            } else if (lpState.showAll && filteredCount > lpState.limit) {
+              paginationEl.hidden = false;
+              showingTextEl.textContent = 'Showing all ' + filteredCount + ' matters';
+              showAllBtn.textContent = 'Show top ' + lpState.limit;
+            } else {
+              paginationEl.hidden = true;
+            }
+
+            selectMatterForResume(active);
+          })
+          .catch(function () {
+            const local = loadLocal();
+            nickEl.textContent = local.nickname || local.matter_id || 'Pipeline Rail';
+            midEl.textContent = local.matter_id || 'LOCAL';
+            descEl.textContent = 'Offline fallback — will resume from last browser route.';
+            countBadgeEl.textContent = 'OFFLINE';
           });
-          selectMatterForResume(active);
-        })
-        .catch(function () {
-          const local = loadLocal();
-          nickEl.textContent = local.nickname || local.matter_id || 'Pipeline Rail';
-          midEl.textContent = local.matter_id || 'LOCAL';
-          descEl.textContent = 'Offline fallback — will resume from last browser route.';
+      }
+
+      searchEl.addEventListener('input', function () {
+        clearTimeout(lpDebounce);
+        lpDebounce = setTimeout(function () {
+          lpState.q = searchEl.value.trim();
+          loadLaunchpadMatters();
+        }, 180);
+      });
+
+      document.querySelectorAll('#launchpad-entity-chips button[data-lp-entity]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          lpState.entity = btn.dataset.lpEntity || '';
+          document.querySelectorAll('#launchpad-entity-chips button[data-lp-entity]').forEach(function (b) {
+            b.classList.toggle('is-active', b === btn);
+          });
+          loadLaunchpadMatters();
         });
+      });
+
+      stageEl.addEventListener('change', function () {
+        lpState.stage = stageEl.value;
+        loadLaunchpadMatters();
+      });
+
+      isoFilterEl.addEventListener('click', function () {
+        isoFilterEl.classList.remove('is-isolated', 'is-internal');
+        if (lpState.isolated === 'all') {
+          lpState.isolated = 'true';
+          isoFilterEl.textContent = '[CLIENT-ISOLATED]';
+          isoFilterEl.classList.add('is-isolated');
+        } else if (lpState.isolated === 'true') {
+          lpState.isolated = 'false';
+          isoFilterEl.textContent = 'INTERNAL';
+          isoFilterEl.classList.add('is-internal');
+        } else {
+          lpState.isolated = 'all';
+          isoFilterEl.textContent = 'Isolation: All';
+        }
+        isoFilterEl.dataset.isoMode = lpState.isolated;
+        loadLaunchpadMatters();
+      });
+
+      archivedEl.addEventListener('change', function () {
+        lpState.archived = archivedEl.checked;
+        loadLaunchpadMatters();
+      });
+
+      sortEl.addEventListener('change', function () {
+        lpState.sort = sortEl.value;
+        loadLaunchpadMatters();
+      });
+
+      showAllBtn.addEventListener('click', function () {
+        lpState.showAll = !lpState.showAll;
+        loadLaunchpadMatters();
+      });
+
+      loadLaunchpadMatters();
 
       // Open Matter click -> save selection & navigate to exact stage
       document.getElementById('btn-open-matter').addEventListener('click', function () {

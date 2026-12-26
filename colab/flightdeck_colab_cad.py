@@ -63,14 +63,15 @@ if os.getenv("FLIGHTDECK_SKIP_BOOTSTRAP") != "1":
     if not Path("/usr/local/bin/cloudflared").exists():
         _install_cloudflared()
 
-def _resolve_model_dir() -> Path:
+def _resolve_model_dir(mount_drive: bool = False) -> Path:
     """Resolve model cache directory without failing on non-Colab systems where /content is not writable."""
     configured = os.environ.get("FLIGHTDECK_MODEL_DIR", "").strip()
     if configured:
         return Path(configured)
     try:
         from google.colab import drive
-        drive.mount("/content/drive", force_remount=False)
+        if mount_drive:
+            drive.mount("/content/drive", force_remount=False)
         return Path("/content/drive/MyDrive/flightdeck_models")
     except Exception:
         content_root = Path("/content")
@@ -80,8 +81,8 @@ def _resolve_model_dir() -> Path:
 
 
 def _ensure_model_dir(path: Optional[Path] = None) -> Path:
-    """Create the model directory on demand at runtime, falling back to a writable temp dir."""
-    target = path or MODEL_DIR
+    """Resolve and create the model directory on demand at runtime, falling back to a writable temp dir."""
+    target = Path(path) if path is not None else _resolve_model_dir(mount_drive=True)
     try:
         target.mkdir(parents=True, exist_ok=True)
         return target
@@ -91,7 +92,7 @@ def _ensure_model_dir(path: Optional[Path] = None) -> Path:
         return fallback
 
 
-MODEL_DIR = _resolve_model_dir()
+MODEL_DIR = _resolve_model_dir(mount_drive=False)
 
 from fastapi import Depends, FastAPI, Header, HTTPException
 from huggingface_hub import hf_hub_download
@@ -132,7 +133,7 @@ class ModelManager:
             if self.llm is not None:
                 del self.llm; self.llm = None; self.active_name = None; gc.collect()
             spec = MODEL_REGISTRY[alias]
-            model_dir = _ensure_model_dir(MODEL_DIR)
+            model_dir = _ensure_model_dir()
             model_path = hf_hub_download(repo_id=spec["repo_id"], filename=spec["filename"], local_dir=str(model_dir), token=HF_TOKEN)
             self.llm = Llama(model_path=model_path, n_gpu_layers=-1, n_ctx=spec["n_ctx"], flash_attn=True, verbose=False)
             self.active_name = alias
