@@ -175,7 +175,8 @@ def test_nginx_api_location_preserves_security_headers() -> None:
     """nginx.conf location /api/ preserves nosniff, Referrer-Policy, and X-Frame-Options alongside Cache-Control."""
     nginx_conf = (REPO_ROOT / "nginx.conf").read_text(encoding="utf-8")
     sec_snippet = (REPO_ROOT / "nginx-security-headers.conf").read_text(encoding="utf-8")
-    match = re.search(r"location\s+/api/\s*\{([^}]*)\}", nginx_conf, flags=re.DOTALL)
+    nginx_expanded = nginx_conf.replace("include /etc/nginx/snippets/security-headers.conf;", sec_snippet)
+    match = re.search(r"location\s+/api/\s*\{([^}]*)\}", nginx_expanded, flags=re.DOTALL)
     assert match is not None, "location /api/ block not found in nginx.conf"
     api_block = match.group(1).replace("include /etc/nginx/snippets/security-headers.conf;", sec_snippet)
 

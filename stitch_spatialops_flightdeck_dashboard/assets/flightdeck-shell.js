@@ -296,6 +296,18 @@ function wireHeaderShell() {
   // Fetch authoritative state for the active matter from SQLite WAL,
   // flushing any queued offline mutations first and guarding against overwriting newer local edits.
   const queryMid = state.matter_id ? ('?matter_id=' + encodeURIComponent(state.matter_id)) : '';
+  function parseRemoteStateResponse(r) {
+    if (r.ok) return r.json();
+    if ((r.status === 401 || r.status === 403) && typeof r.json === 'function') {
+      return r.json().catch(function () { return null; }).then(function (errData) {
+        if (errData && typeof errData.error === 'string' && errData.error.indexOf('TELEGRAM_') === 0) {
+          showToast(errData.message || 'Telegram session expired or unauthorized. Reopen the Mini App from Telegram.', 'error');
+        }
+        return null;
+      });
+    }
+    return null;
+  }
 
   function applyRemoteStateIfSafe(remote) {
     if (!remote || remote.matter_id !== activeMatterId()) return;
@@ -319,6 +331,7 @@ function wireHeaderShell() {
 
     const merged = saveLocalOnly({
       matter_id: remote.matter_id,
+      revision: remote.revision || 'v1.1',
       nickname: remote.nickname || '',
       intake_summary: remote.intake_summary || '',
       entity: remote.entity || state.entity,
@@ -348,8 +361,8 @@ function wireHeaderShell() {
   }
 
   function hydrateRemoteState() {
-    return fetch('/api/state' + queryMid)
-      .then(function (r) { return r.ok ? r.json() : null; })
+    return authFetch('/api/state' + queryMid)
+      .then(parseRemoteStateResponse)
       .then(function (remote) {
         if (!remote || remote.matter_id !== activeMatterId()) return;
         if (typeof hasIndexedDB === 'function' && !hasIndexedDB()) {
@@ -390,8 +403,8 @@ function wireHeaderShell() {
         const meta = getMatterSyncMeta(state.matter_id);
         const syncedTs = typeof parseIsoTimestamp === 'function' ? parseIsoTimestamp(meta.lastSyncedAt) : NaN;
         if (!isNaN(syncedTs)) {
-          return fetch('/api/state' + queryMid)
-            .then(function (r) { return r.ok ? r.json() : null; })
+          return authFetch('/api/state' + queryMid)
+            .then(parseRemoteStateResponse)
             .then(function (remote) {
               const remoteTs = remote && typeof parseIsoTimestamp === 'function'
                 ? parseIsoTimestamp(remote.updated_at)
@@ -775,7 +788,7 @@ function mountStage00LiveIntake() {
     }
     btn.disabled = true;
     showToast('Querying local Ollama for matter callsign…', 'ok');
-    fetch('/api/matter/nickname', {
+    authFetch('/api/matter/nickname', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ matter_id: activeMatterId(), content: content })
