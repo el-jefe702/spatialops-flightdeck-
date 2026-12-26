@@ -4,7 +4,7 @@
 #   1. Missing or corrupted local assets (fonts.css, .woff2 files, precompiled tailwind.min.css, favicon.svg)
 #      including detecting embedded HTML error pages inside fonts.css or missing @font-face rules
 #   2. Broken or unpatched HTML wiring (external CDN/font links, broken ../stage-02c-qa or ../flight-deck-pipeline links,
-#      missing favicon tag, or missing /assets/flightdeck-nav.js controller)
+#      missing favicon tag, or missing split /assets/flightdeck-*.js dashboard modules)
 #   3. Stopped, unhealthy, or stale Docker container (rebuilds & restarts via docker compose)
 # Finally runs scripts/smoke_test.py to confirm 100% pass.
 
@@ -159,7 +159,7 @@ for fam in "Space Grotesk" "Inter" "JetBrains Mono" "Material Symbols Outlined";
   fi
 done
 
-# 4. Idempotently repair HTML links, local asset tags (with cache-busting query), anchors, and flightdeck-nav.js injection
+# 4. Idempotently repair HTML links, local asset tags (with cache-busting query), anchors, and split dashboard JS modules
 REPAIRED_HTML=$(DASHBOARD_DIR="${DASHBOARD_DIR}" python3 - <<'PY'
 import glob, os, re
 
@@ -207,11 +207,24 @@ for path in sorted(glob.glob(f"{root}/*/code.html")):
         if 'id="mode-2"' not in html:
             html = html.replace('aria-label="Mode 2 Post-Completion Audit and Invoice"', 'id="mode-2" aria-label="Mode 2 Post-Completion Audit and Invoice"')
 
-    # Ensure shared navigation controller
-    if "/assets/flightdeck-nav.js" not in html:
-        html = html.replace("</body>", '  <script src="/assets/flightdeck-nav.js?v=2"></script>\n</body>')
-    else:
-        html = html.replace('<script src="/assets/flightdeck-nav.js"></script>', '<script src="/assets/flightdeck-nav.js?v=2"></script>')
+    # Strip any stale monolithic flightdeck-nav.js script tag and ensure all 5 split modules load in order with ?v=2
+    html = re.sub(
+        r'[ \t]*<script\s+src="/assets/flightdeck-nav\.js(?:\?[^"]*)?"[^>]*></script>\n?',
+        "",
+        html,
+    )
+    split_modules = (
+        "flightdeck-core.js",
+        "flightdeck-shell.js",
+        "flightdeck-stages.js",
+        "flightdeck-stage02.js",
+        "flightdeck-actions.js",
+    )
+    for mod in split_modules:
+        if f"/assets/{mod}" not in html:
+            html = html.replace("</body>", f'  <script src="/assets/{mod}?v=2"></script>\n</body>', 1)
+        else:
+            html = html.replace(f'<script src="/assets/{mod}"></script>', f'<script src="/assets/{mod}?v=2"></script>')
 
     if html != orig:
         with open(path, "w") as f:
