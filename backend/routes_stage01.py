@@ -26,7 +26,7 @@ from doc_helpers import (
     typst_escape, typst_str, _inline_md_to_typst, md_to_typst,
     csv_bom_to_typst_table, strip_forbidden_markers, parse_discovery,
     fallback_discovery_questions, validate_matter_id, validate_revision,
-    ensure_within_data_dir,
+    safe_join,
 )
 
 STATE_LOCK = db.STATE_LOCK
@@ -81,12 +81,9 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
             return True
         ts = db.utc_now()
         try:
-            lessons_dir = ensure_within_data_dir(os.path.join(db.DATA_DIR, "lessons"))
+            lessons_dir = safe_join(db.DATA_DIR, "lessons")
             os.makedirs(lessons_dir, exist_ok=True)
-            lesson_file = ensure_within_data_dir(
-                os.path.join(lessons_dir, f"Lessons_{matter_id}.md"),
-                base_dir=lessons_dir,
-            )
+            lesson_file = safe_join(lessons_dir, f"Lessons_{safe_slug(matter_id)}.md")
         except ValueError:
             self._send_json(400, {"error": "invalid_path"})
             return True
@@ -179,6 +176,16 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
             except ValueError:
                 self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(raw_mid)})
                 return True
+        if "entity" in sanitized_body:
+            raw_entity = sanitized_body.get("entity")
+            try:
+                branding.resolve_entity_key(raw_entity)
+            except ValueError:
+                self._send_json(400, {"error": "invalid_entity", "entity": str(raw_entity)})
+                return True
+            entity_val = str(raw_entity).strip()
+        else:
+            entity_val = "SpatialOps"
         raw_stage = sanitized_body.get("selectedStage")
         selected_stage = str(raw_stage).strip() if raw_stage is not None and str(raw_stage).strip() else "00"
         with STATE_LOCK:
@@ -198,7 +205,7 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 nickname, nick_source = self._generate_nickname(intake_summary)
             state = db.create_matter(
                 mid,
-                entity=str(sanitized_body.get("entity", "SpatialOps")),
+                entity=entity_val,
                 isolated=bool(sanitized_body.get("isolated", True)),
                 selected_stage=selected_stage,
                 nickname=nickname,
@@ -222,6 +229,14 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
             valid_rev = None
 
         sanitized_body = stage_guards.strip_untrusted_bypass_keys(body)
+        if "entity" in sanitized_body:
+            raw_entity = sanitized_body.get("entity")
+            try:
+                branding.resolve_entity_key(raw_entity)
+            except ValueError:
+                self._send_json(400, {"error": "invalid_entity", "entity": str(raw_entity)})
+                return True
+            sanitized_body["entity"] = str(raw_entity).strip()
         if valid_mid is not None:
             sanitized_body["matter_id"] = valid_mid
         if valid_rev is not None:
@@ -253,20 +268,27 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
         cycles = max(1, min(int(body.get("cycles", 1) or 1), 5))
         max_mut = max(1, min(int(body.get("max_mutations", 2) or 2), 5))
         approve_mut = bool(body.get("approve_mutations", False))
-        stage_branch = str(body.get("stage_branch") or "").strip()
         try:
-            stage_branch = rsi.validate_git_branch_name(stage_branch)
+            stage_branch = rsi.validate_stage_branch(body.get("stage_branch"))
         except ValueError as exc:
             self._send_json(400, {"error": "invalid_stage_branch", "message": str(exc)})
             return True
         runs = []
         with STATE_LOCK:
-            for _ in range(cycles):
-                entry = rsi.run_single_generation(
-                    max_mutations_per_gen=max_mut,
-                    allow_mutations=approve_mut,
-                    stage_branch=stage_branch,
-                )
+            for cycle_idx in range(cycles):
+                try:
+                    entry = rsi.run_single_generation(
+                        max_mutations_per_gen=max_mut,
+                        allow_mutations=approve_mut,
+                        stage_branch=stage_branch,
+                        reuse_current_branch=(cycle_idx > 0),
+                    )
+                except rsi.StageBranchExistsError as exc:
+                    self._send_json(409, {"error": "stage_branch_exists", "message": str(exc)})
+                    return True
+                except rsi.StageBranchError as exc:
+                    self._send_json(500, {"error": "stage_branch_checkout_failed", "message": str(exc)})
+                    return True
                 runs.append(entry)
                 if not entry["applied_mutations"] and cycles > 1:
                     break
@@ -342,7 +364,16 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
             return True
         with STATE_LOCK:
             cur = db.get_state(valid_mid)
-        ent = str(body.get("entity") or cur.get("entity") or "SpatialOps")
+        if "entity" in body and body.get("entity") is not None:
+            raw_ent = body.get("entity")
+            try:
+                branding.resolve_entity_key(raw_ent)
+            except ValueError:
+                self._send_json(400, {"error": "invalid_entity", "entity": str(raw_ent)})
+                return True
+            ent = str(raw_ent).strip()
+        else:
+            ent = str(cur.get("entity") or "SpatialOps")
         content = str(body.get("content") or cur.get("intake_summary") or cur.get("nickname") or "").strip()
         est = self._estimate_entity_quote(ent, content)
         tier = str(body.get("pricing_tier") or cur.get("pricing_tier") or "PARTNER_25")
