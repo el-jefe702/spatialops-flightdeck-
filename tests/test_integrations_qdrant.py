@@ -165,3 +165,255 @@ def test_cleanup_qdrant_stage_removes_pushed_and_keeps_failed(
     )
     assert not (stage_root / "acme_01").exists()
     assert (stage_root / "failed_02").exists()
+
+
+def test_push_two_tier_routes_it_whitelabel_and_stages_correct_entity(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    import json
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("FLIGHTDECK_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.delenv("QDRANT_URL", raising=False)
+    monkeypatch.delenv("QDRANT_API_KEY", raising=False)
+    monkeypatch.setattr(integ, "embed_768", lambda text: ([], "ollama_unavailable"))
+    monkeypatch.setattr(integ, "embed_gemini_768", lambda text: ([], "gemini_key_unset"))
+
+    for variant in ("FieldIT-WhiteLabel", "FieldIT WhiteLabel", "it_whitelabel"):
+        res = integ.push_two_tier(
+            {
+                "matter_slug": "wl_rack_01",
+                "entity": variant,
+                "qdrant_firewall": "ALLOWED",
+                "isolated": False,
+            },
+            [{"id": "d1", "text": "White-label FieldIT rack layout marker WL-KB-LEAK"}],
+            {"isolated": False},
+        )
+        assert res["kb_collection"] == "flightdeck_it_whitelabel_768d"
+        assert res["kb_collection"] != "flightdeck_spatialops_768d"
+        assert res["shared_collection"] is None
+
+        stage_dir = tmp_path / "data" / "qdrant_stage" / "wl_rack_01"
+        bundle = json.loads((stage_dir / "two_tier_bundle.json").read_text(encoding="utf-8"))
+        assert bundle["kb_collection"] == "flightdeck_it_whitelabel_768d"
+        pending_shared = json.loads((stage_dir / "shared_gemini_pending.json").read_text(encoding="utf-8"))
+        assert pending_shared
+        assert all(item["entity"] == "it_whitelabel" for item in pending_shared)
+        assert all(item["mirror_shared"] is False for item in pending_shared)
+        pending_vault = json.loads((stage_dir / "vault_nomic_pending.json").read_text(encoding="utf-8"))
+        assert pending_vault
+        assert all(item["entity"] == "it_whitelabel" for item in pending_vault)
+
+
+@pytest.mark.parametrize("bad_entity", ["UnknownEntity", "BogusCorp", ""])
+def test_push_two_tier_rejects_unknown_entity(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    bad_entity: str,
+) -> None:
+    monkeypatch.setenv("FLIGHTDECK_DATA_DIR", str(tmp_path / "data"))
+    with pytest.raises(ValueError, match="Unrecognized"):
+        integ.push_two_tier(
+            {"matter_slug": "bad_01", "entity": bad_entity, "qdrant_firewall": "ALLOWED"},
+            [{"id": "d1", "text": "Some technical notes"}],
+            {"isolated": False},
+        )
+
+
+class _DummyRouteHandler:
+    def __init__(self) -> None:
+        self.status_code: int = 0
+        self.json_body: dict[str, Any] = {}
+
+    def _send_json(self, code: int, obj: dict[str, Any]) -> None:
+        self.status_code = code
+        self.json_body = obj
+
+    def _generate_nickname(self, content: str) -> tuple[str, str]:
+        return ("Test Nick", "test")
+
+
+def test_matter_creation_and_state_reject_unknown_entity(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    backend_dir = str(REPO_ROOT / "backend")
+    if backend_dir not in sys.path:
+        sys.path.insert(0, backend_dir)
+    import db as backend_db  # noqa: E402
+    import routes_stage01  # noqa: E402
+
+    monkeypatch.setattr(backend_db, "DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(backend_db, "DB_PATH", str(tmp_path / "flightdeck.db"))
+    backend_db.reset_init_state()
+    backend_db.init_db()
+
+    # Unknown entity rejected on POST /api/matters and never persisted
+    h_bad = _DummyRouteHandler()
+    routes_stage01.handle_post_stage01(
+        h_bad,
+        "/api/matters",
+        {"matter_id": "MAT-20261226-901", "entity": "UnknownEntity", "isolated": True},
+    )
+    assert h_bad.status_code == 400
+    assert h_bad.json_body["error"] == "invalid_entity"
+    ids = [m["matter_id"] for m in backend_db.list_matters(archived="all")]
+    assert "MAT-20261226-901" not in ids
+
+    # Normalized variant "FieldIT WhiteLabel" is accepted
+    h_ok = _DummyRouteHandler()
+    routes_stage01.handle_post_stage01(
+        h_ok,
+        "/api/matters",
+        {"matter_id": "MAT-20261226-902", "entity": "FieldIT WhiteLabel", "isolated": True},
+    )
+    assert h_ok.status_code == 201
+    assert h_ok.json_body["matter_id"] == "MAT-20261226-902"
+
+    # Unknown entity rejected on POST /api/state
+    h_state_bad = _DummyRouteHandler()
+    routes_stage01.handle_post_stage01(
+        h_state_bad,
+        "/api/state",
+        {"matter_id": "MAT-20261226-902", "entity": "UnknownEntity"},
+    )
+    assert h_state_bad.status_code == 400
+    assert h_state_bad.json_body["error"] == "invalid_entity"
+
+
+def test_stage02c_and_stage03m2_reject_cross_entity_brand_override_and_isolate_whitelabel(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    import subprocess
+
+    backend_dir = str(REPO_ROOT / "backend")
+    if backend_dir not in sys.path:
+        sys.path.insert(0, backend_dir)
+    import db as backend_db  # noqa: E402
+    import routes_stage02c_04  # noqa: E402
+
+    monkeypatch.setattr(backend_db, "DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(backend_db, "DB_PATH", str(tmp_path / "flightdeck.db"))
+    backend_db.reset_init_state()
+    backend_db.init_db()
+
+    backend_db.create_matter("MAT-20261226-002", entity="SLCreations", isolated=True)
+    backend_db.create_matter("MAT-20261226-003", entity="FieldIT WhiteLabel", isolated=True)
+
+    # 1) SLCreations invoice rejects cross-entity brand_override="spatialops" and writes no .typ file
+    h_inv_bad = _DummyRouteHandler()
+    routes_stage02c_04.handle_post_stage02c_04(
+        h_inv_bad,
+        "/api/stage03m2/invoice",
+        {"matter_id": "MAT-20261226-002", "brand_override": "spatialops"},
+    )
+    assert h_inv_bad.status_code == 403
+    assert h_inv_bad.json_body["error"] == "cross_entity_brand_override_forbidden"
+    assert not (tmp_path / "INV-MAT-20261226-002_v1.1.typ").exists()
+
+    # 2) SLCreations compile rejects cross-entity brand_override="spatialops" and writes no .typ file
+    h_cmp_bad = _DummyRouteHandler()
+    routes_stage02c_04.handle_post_stage02c_04(
+        h_cmp_bad,
+        "/api/stage02c/compile",
+        {"matter_id": "MAT-20261226-002", "brand_override": "spatialops"},
+    )
+    assert h_cmp_bad.status_code == 403
+    assert h_cmp_bad.json_body["error"] == "cross_entity_brand_override_forbidden"
+    assert not (tmp_path / "MAT-20261226-002_Deliverable_v1.1.typ").exists()
+
+    # 3) Unknown brand_override fails closed with 400
+    h_inv_unknown = _DummyRouteHandler()
+    routes_stage02c_04.handle_post_stage02c_04(
+        h_inv_unknown,
+        "/api/stage03m2/invoice",
+        {"matter_id": "MAT-20261226-002", "brand_override": "UnknownBrand"},
+    )
+    assert h_inv_unknown.status_code == 400
+    assert h_inv_unknown.json_body["error"] == "invalid_brand_override"
+
+    # 4) "FieldIT WhiteLabel" invoice resolves to it_whitelabel and never emits SpatialOps, LLC
+    def _fake_check_call(cmd: list[str], *args: Any, **kwargs: Any) -> int:
+        pdf_out = Path(cmd[-1])
+        pdf_out.write_bytes(b"%PDF-1.4\n%mock\n")
+        return 0
+
+    monkeypatch.setattr(subprocess, "check_call", _fake_check_call)
+    h_wl = _DummyRouteHandler()
+    routes_stage02c_04.handle_post_stage02c_04(
+        h_wl,
+        "/api/stage03m2/invoice",
+        {"matter_id": "MAT-20261226-003"},
+    )
+    assert h_wl.status_code == 200
+    assert h_wl.json_body["brand"] == "it_whitelabel"
+    inv_typ = (tmp_path / "INV-MAT-20261226-003_v1.1.typ").read_text(encoding="utf-8")
+    inv_body = "\n".join(line for line in inv_typ.splitlines() if not line.startswith("#import "))
+    assert "SpatialOps, LLC" not in inv_typ
+    assert 'callout_box("ISSUED BY", "SpatialOps, LLC' not in inv_typ
+    assert "spatialops" not in inv_body.lower()
+    assert "spatialops" not in h_wl.json_body["draft"]["subject"].lower()
+    assert "spatialops" not in h_wl.json_body["draft"]["body"].lower()
+
+    # 5) Explicit white_label=True downgrade on SLCreations is allowed without brand_override
+    h_wl_down = _DummyRouteHandler()
+    routes_stage02c_04.handle_post_stage02c_04(
+        h_wl_down,
+        "/api/stage03m2/invoice",
+        {"matter_id": "MAT-20261226-002", "white_label": True},
+    )
+    assert h_wl_down.status_code == 200
+    assert h_wl_down.json_body["brand"] == "it_whitelabel"
+
+
+def test_stage04_commit_fieldit_whitelabel_never_routes_to_spatialops(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    import json
+
+    backend_dir = str(REPO_ROOT / "backend")
+    if backend_dir not in sys.path:
+        sys.path.insert(0, backend_dir)
+    import db as backend_db  # noqa: E402
+    import integrations as backend_integ  # noqa: E402
+    import routes_stage02c_04  # noqa: E402
+
+    monkeypatch.setattr(backend_db, "DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(backend_db, "DB_PATH", str(tmp_path / "flightdeck.db"))
+    monkeypatch.setenv("FLIGHTDECK_DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("QDRANT_URL", raising=False)
+    monkeypatch.delenv("QDRANT_API_KEY", raising=False)
+    monkeypatch.setattr(backend_integ, "embed_768", lambda text: ([], "ollama_unavailable"))
+    monkeypatch.setattr(backend_integ, "embed_gemini_768", lambda text: ([], "gemini_key_unset"))
+    backend_db.reset_init_state()
+    backend_db.init_db()
+
+    backend_db.create_matter(
+        "MAT-20261226-001",
+        entity="FieldIT-WhiteLabel",
+        isolated=False,
+        intake_summary="White-label FieldIT rack layout marker WL-KB-LEAK",
+    )
+
+    h = _DummyRouteHandler()
+    routes_stage02c_04.handle_post_stage02c_04(
+        h,
+        "/api/stage04/commit",
+        {"matter_id": "MAT-20261226-001"},
+    )
+    assert h.status_code == 200
+    two_tier = h.json_body["qdrant_two_tier"]
+    assert two_tier["kb_collection"] == "flightdeck_it_whitelabel_768d"
+    assert two_tier["kb_collection"] != "flightdeck_spatialops_768d"
+
+    stage_dir = tmp_path / "qdrant_stage" / "mat_20261226_001"
+    for staged_file in stage_dir.glob("*.json"):
+        raw = staged_file.read_text(encoding="utf-8")
+        assert '"entity": "spatialops"' not in raw
+        assert "flightdeck_spatialops_768d" not in raw
+    bundle = json.loads((stage_dir / "two_tier_bundle.json").read_text(encoding="utf-8"))
+    assert bundle["kb_collection"] == "flightdeck_it_whitelabel_768d"

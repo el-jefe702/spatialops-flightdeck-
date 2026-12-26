@@ -62,6 +62,52 @@ def _validate_optional_matter_id(self: Any, body: Dict[str, Any]) -> Tuple[bool,
         return False, None
 
 
+def _resolve_matter_brand(
+    self: Any,
+    state: Dict[str, Any],
+    body: Dict[str, Any],
+) -> Tuple[bool, Optional[Dict[str, str]], bool]:
+    """Validate matter entity and optional brand_override, failing closed on mismatch."""
+    raw_entity = state.get("entity")
+    try:
+        matter_entity_key = branding.resolve_entity_key(raw_entity)
+    except ValueError:
+        self._send_json(400, {"error": "invalid_entity", "entity": str(raw_entity)})
+        return False, None, False
+
+    explicit_white_label = bool(body.get("white_label", False))
+    white_label = explicit_white_label or (matter_entity_key == "it_whitelabel")
+
+    raw_override = body.get("brand_override")
+    if raw_override is not None and str(raw_override).strip() != "":
+        try:
+            override_key = branding.resolve_entity_key(str(raw_override))
+        except ValueError:
+            self._send_json(
+                400,
+                {"error": "invalid_brand_override", "brand_override": str(raw_override)},
+            )
+            return False, None, False
+        allow_wl_downgrade = override_key == "it_whitelabel" and explicit_white_label
+        if override_key != matter_entity_key and not allow_wl_downgrade:
+            self._send_json(
+                403,
+                {
+                    "error": "cross_entity_brand_override_forbidden",
+                    "message": (
+                        f"brand_override {str(raw_override)!r} ({override_key}) does not match "
+                        f"matter entity {str(raw_entity)!r} ({matter_entity_key})."
+                    ),
+                    "matter_entity": matter_entity_key,
+                    "brand_override": override_key,
+                },
+            )
+            return False, None, False
+
+    brand = branding.load_brand(matter_entity_key, white_label=white_label)
+    return True, brand, white_label
+
+
 def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
     if path == "/api/stage02c/compile":
         import subprocess
@@ -83,10 +129,10 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         slug = mid
         nick = state.get("nickname") or ""
         brief = state.get("intake_summary") or ""
-        entity = state.get("entity", "SpatialOps")
-        white_label = bool(body.get("white_label", False)) or entity == "FieldIT-WhiteLabel"
-        brand_key_in = str(body.get("brand_override") or entity)
-        brand = branding.load_brand(brand_key_in, white_label=white_label)
+        ok_brand, brand, white_label = _resolve_matter_brand(self, state, body)
+        if not ok_brand or brand is None:
+            return True
+        brand_key_in = brand["entity"]
         classification = "CLIENT-ISOLATED" if state.get("isolated") else "INTERNAL"
         full_val = float(state.get("full_value_usd") or state.get("quote_usd") or 220.0)
         quote_val = float(state["quote_usd"]) if state.get("quote_usd") is not None else full_val
@@ -362,10 +408,10 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         slug = mid
         nick = state.get("nickname") or ""
         summary = strip_forbidden_markers(state.get("intake_summary") or "")
-        entity = state.get("entity", "SpatialOps")
-        white_label = bool(body.get("white_label", False)) or entity == "FieldIT-WhiteLabel"
-        brand_key_in = str(body.get("brand_override") or entity)
-        brand = branding.load_brand(brand_key_in, white_label=white_label)
+        ok_brand, brand, white_label = _resolve_matter_brand(self, state, body)
+        if not ok_brand or brand is None:
+            return True
+        brand_key_in = brand["entity"]
         classification = "CLIENT-ISOLATED" if state.get("isolated") else "INTERNAL"
         tier = str(body.get("pricing_tier") or state.get("pricing_tier", "PARTNER_25"))
         amount = float(body["quote_usd"]) if body.get("quote_usd") is not None else float(state.get("quote_usd", 165.0))
@@ -530,6 +576,13 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             self._send_json(400, {"error": "invalid_revision", "revision": str(state.get("revision"))})
             return True
         isolated = bool(state.get("isolated", True))
+        commit_entity_key = ""
+        if not isolated:
+            try:
+                commit_entity_key = branding.resolve_entity_key(state.get("entity"))
+            except ValueError:
+                self._send_json(400, {"error": "invalid_entity", "entity": str(state.get("entity"))})
+                return True
         route_prefix = "/[CLIENT-ISOLATED]/" if isolated else "/INTERNAL/"
         drive_path = f"{route_prefix}{mid}/"
 
@@ -624,7 +677,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
                     **manifest,
                     "matter_slug": slug,
                     "isolated": False,
-                    "entity": branding.resolve_entity_key(str(state.get("entity", "SpatialOps"))),
+                    "entity": commit_entity_key,
                     "qdrant_firewall": "ALLOWED",
                 }
                 fut_two_tier = pool.submit(integrations.push_two_tier, two_tier_manifest, two_tier_docs, state)

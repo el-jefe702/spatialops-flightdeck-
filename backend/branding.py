@@ -32,25 +32,34 @@ _ENTITY_ALIASES: Dict[str, str] = {
     "fieldit": "it_whitelabel",
     "slcreations": "slcreations",
     "slcreations, llc": "slcreations",
-    "defiant_fungi": "defiant_fungi",
     "defiant fungi": "defiant_fungi",
-    "defiant-fungi": "defiant_fungi",
     "defiant fungi (dba)": "defiant_fungi",
-    "it_whitelabel": "it_whitelabel",
-    "fieldit-whitelabel": "it_whitelabel",
-    "fieldit_whitelabel": "it_whitelabel",
-    "fieldit (white-label)": "it_whitelabel",
+    "it whitelabel": "it_whitelabel",
+    "it white label": "it_whitelabel",
+    "fieldit whitelabel": "it_whitelabel",
+    "fieldit white label": "it_whitelabel",
+    "fieldit (white label)": "it_whitelabel",
+    "fieldit (whitelabel)": "it_whitelabel",
     "whitelabel": "it_whitelabel",
-    "white_label": "it_whitelabel",
+    "white label": "it_whitelabel",
 }
 
+_ENTITY_SEP_RE = re.compile(r"[-_\s]+")
 
-def resolve_entity_key(entity: str, white_label: bool = False) -> str:
-    """Normalize UI/API entity names to canonical brand config keys."""
+
+def resolve_entity_key(entity: Optional[str], white_label: bool = False) -> str:
+    """Normalize UI/API entity names to canonical brand config keys (fail-closed)."""
+    if entity is None or not str(entity).strip():
+        if white_label:
+            return "it_whitelabel"
+        raise ValueError(f"Unrecognized or empty entity: {entity!r}")
+    normalized = _ENTITY_SEP_RE.sub(" ", str(entity).strip().lower())
+    resolved = _ENTITY_ALIASES.get(normalized)
+    if resolved is None:
+        raise ValueError(f"Unrecognized entity: {entity!r}")
     if white_label:
         return "it_whitelabel"
-    raw = str(entity or "spatialops").strip().lower()
-    return _ENTITY_ALIASES.get(raw, "spatialops")
+    return resolved
 
 
 def _to_typst_root_path(path: str) -> str:
