@@ -831,7 +831,7 @@ function openFlightdeckModal(options) {
         overlay.hidden = true;
       }
       if (previousFocus && typeof previousFocus.focus === 'function') {
-        try { previousFocus.focus(); } catch (_) {}
+        try { previousFocus.focus(); } catch (err) { console.warn('[flightdeck] Failed to restore modal focus:', err); }
       }
       resolve(value);
     }
@@ -909,7 +909,7 @@ function openFlightdeckModal(options) {
     }
     const initialTarget = opts.initialFocus || confirmBtn || cancelBtn || closeBtn;
     if (initialTarget && typeof initialTarget.focus === 'function') {
-      try { initialTarget.focus(); } catch (_) {}
+      try { initialTarget.focus(); } catch (err) { console.warn('[flightdeck] Failed to focus modal target:', err); }
     }
   });
 }
@@ -978,7 +978,7 @@ function openPromptModal(options) {
         });
       }
       if (typeof inputEl.select === 'function' && inputEl.value) {
-        try { inputEl.select(); } catch (_) {}
+        try { inputEl.select(); } catch (err) { console.warn('[flightdeck] Failed to select prompt input:', err); }
       }
     },
     onConfirm: function () {
