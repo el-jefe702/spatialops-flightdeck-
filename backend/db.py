@@ -336,6 +336,7 @@ def init_db() -> None:
                     tagline TEXT NOT NULL DEFAULT '',
                     issuer_line TEXT NOT NULL,
                     logo_path TEXT NOT NULL DEFAULT '',
+                    logo_mime TEXT NOT NULL DEFAULT '',
                     primary_color TEXT NOT NULL,
                     background_color TEXT NOT NULL,
                     accent_color TEXT NOT NULL,
@@ -1970,14 +1971,35 @@ def get_usage_summary(tenant_id: str = "default", month_prefix: Optional[str] = 
         }
 
 
+TENANT_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+
+
+def validate_tenant_id(tenant_id: Any = None) -> str:
+    """Validate and normalize a tenant identifier (defaults to 'default')."""
+    if tenant_id is None:
+        env_tid = os.environ.get("FLIGHTDECK_TENANT_ID", "default").strip().lower()
+        tid = env_tid or "default"
+    else:
+        if not isinstance(tenant_id, str):
+            raise ValueError("invalid_tenant_id")
+        tid = tenant_id.strip().lower()
+        if not tid:
+            tid = os.environ.get("FLIGHTDECK_TENANT_ID", "default").strip().lower() or "default"
+    if not TENANT_ID_RE.fullmatch(tid):
+        raise ValueError(f"invalid_tenant_id: {tid!r}")
+    return tid
+
+
 def _row_to_tenant_brand(row: sqlite3.Row) -> Dict[str, Any]:
     return {
         "subdomain_slug": row["subdomain_slug"],
+        "tenant_id": row["subdomain_slug"],
         "entity": row["entity"],
         "display_name": row["display_name"],
         "tagline": row["tagline"],
         "issuer_line": row["issuer_line"],
         "logo_path": row["logo_path"],
+        "logo_mime": row["logo_mime"],
         "primary": row["primary_color"],
         "background": row["background_color"],
         "accent": row["accent_color"],
@@ -1995,9 +2017,13 @@ def _row_to_tenant_brand(row: sqlite3.Row) -> Dict[str, Any]:
     }
 
 
-def upsert_tenant_brand(subdomain_slug: str, brand_config: Dict[str, Any]) -> Dict[str, Any]:
+def upsert_tenant_brand(
+    subdomain_slug: Optional[str],
+    brand_config: Dict[str, Any],
+    logo_mime: Optional[str] = None,
+) -> Dict[str, Any]:
     """Insert or update a schema-valid white-label tenant brand row in SQLite."""
-    slug = validate_tenant_slug(subdomain_slug)
+    slug = validate_tenant_id(subdomain_slug)
     if not isinstance(brand_config, dict):
         raise ValueError("brand_config must be a dict")
     _ensure_initialized()
@@ -2007,21 +2033,31 @@ def upsert_tenant_brand(subdomain_slug: str, brand_config: Dict[str, Any]) -> Di
         raise ValueError(f"Tenant brand entity must be 'it_whitelabel', got {entity!r}")
     with get_conn() as conn:
         conn.execute("BEGIN IMMEDIATE")
+        existing = conn.execute(
+            "SELECT logo_mime FROM tenant_brands WHERE subdomain_slug = ?",
+            (slug,),
+        ).fetchone()
+        eff_mime = (
+            str(logo_mime)
+            if logo_mime is not None
+            else (str(existing["logo_mime"]) if existing and brand_config.get("logo_path") else "")
+        )
         conn.execute(
             """
             INSERT INTO tenant_brands (
-                subdomain_slug, entity, display_name, tagline, issuer_line, logo_path,
+                subdomain_slug, entity, display_name, tagline, issuer_line, logo_path, logo_mime,
                 primary_color, background_color, accent_color, panel_color,
                 masthead_text_color, rule_color, muted_color, text_color,
                 font_heading, font_body, font_mono, font_caption,
                 created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(subdomain_slug) DO UPDATE SET
                 entity = excluded.entity,
                 display_name = excluded.display_name,
                 tagline = excluded.tagline,
                 issuer_line = excluded.issuer_line,
                 logo_path = excluded.logo_path,
+                logo_mime = excluded.logo_mime,
                 primary_color = excluded.primary_color,
                 background_color = excluded.background_color,
                 accent_color = excluded.accent_color,
@@ -2043,6 +2079,7 @@ def upsert_tenant_brand(subdomain_slug: str, brand_config: Dict[str, Any]) -> Di
                 str(brand_config.get("tagline", "")),
                 str(brand_config["issuer_line"]),
                 str(brand_config.get("logo_path", "")),
+                eff_mime,
                 str(brand_config["primary"]),
                 str(brand_config["background"]),
                 str(brand_config["accent"]),
@@ -2066,23 +2103,60 @@ def upsert_tenant_brand(subdomain_slug: str, brand_config: Dict[str, Any]) -> Di
         return _row_to_tenant_brand(row)
 
 
-def get_tenant_brand(subdomain_slug: Optional[str]) -> Optional[Dict[str, Any]]:
-    """Look up an exact tenant_brands row by subdomain_slug without fallback."""
-    if not subdomain_slug or not str(subdomain_slug).strip():
-        return None
+def update_tenant_brand_logo(
+    tenant_id: Optional[str],
+    logo_path: str,
+    logo_mime: str,
+    fallback_config: Optional[Dict[str, str]] = None,
+) -> Dict[str, Any]:
+    """Attach an uploaded logo reference to a tenant_brands row, seeding defaults if needed."""
+    tid = validate_tenant_id(tenant_id)
+    _ensure_initialized()
+    now = utc_now()
+    with get_conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        existing = conn.execute(
+            "SELECT * FROM tenant_brands WHERE subdomain_slug = ?", (tid,)
+        ).fetchone()
+        if existing:
+            conn.execute(
+                "UPDATE tenant_brands SET logo_path = ?, logo_mime = ?, updated_at = ? WHERE subdomain_slug = ?",
+                (logo_path, logo_mime, now, tid),
+            )
+            row = conn.execute(
+                "SELECT * FROM tenant_brands WHERE subdomain_slug = ?", (tid,)
+            ).fetchone()
+            return _row_to_tenant_brand(row)
+    if fallback_config is None:
+        raise LookupError(f"tenant_brand_not_found: {tid}")
+    seeded = dict(fallback_config)
+    seeded["logo_path"] = logo_path
+    return upsert_tenant_brand(tid, seeded, logo_mime=logo_mime)
+
+
+def get_tenant_brand(subdomain_slug: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """Look up an exact tenant_brands row without creating a DB if DB_PATH does not exist."""
     try:
-        slug = validate_tenant_slug(str(subdomain_slug))
+        slug = validate_tenant_id(subdomain_slug)
     except ValueError:
         return None
     if not os.path.isfile(DB_PATH):
         return None
-    _ensure_initialized()
-    with get_conn() as conn:
+    conn = sqlite3.connect(DB_PATH, timeout=10.0)
+    try:
+        conn.row_factory = sqlite3.Row
+        has_tbl = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'tenant_brands'"
+        ).fetchone()
+        if not has_tbl:
+            return None
         row = conn.execute(
             "SELECT * FROM tenant_brands WHERE subdomain_slug = ?",
             (slug,),
         ).fetchone()
         return _row_to_tenant_brand(row) if row else None
+    finally:
+        conn.close()
 
 
 def list_tenant_brands() -> List[Dict[str, Any]]:
@@ -2095,9 +2169,9 @@ def list_tenant_brands() -> List[Dict[str, Any]]:
         return [_row_to_tenant_brand(r) for r in rows]
 
 
-def delete_tenant_brand(subdomain_slug: str) -> bool:
-    """Delete a tenant_brands row by subdomain_slug; return True if a row was removed."""
-    slug = validate_tenant_slug(subdomain_slug)
+def delete_tenant_brand(subdomain_slug: Optional[str] = None) -> bool:
+    """Delete a tenant_brands row by subdomain_slug/tenant_id; return True if a row was removed."""
+    slug = validate_tenant_id(subdomain_slug)
     _ensure_initialized()
     with get_conn() as conn:
         conn.execute("BEGIN IMMEDIATE")

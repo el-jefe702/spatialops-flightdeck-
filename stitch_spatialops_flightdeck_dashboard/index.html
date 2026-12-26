@@ -1801,6 +1801,72 @@
         }
       });
 
+      // Live Tenant Brand Hydration (/api/tenant/brand)
+      function applyTenantBrandToLaunchpad(brand) {
+        if (!brand || typeof brand !== 'object') return;
+        const rootStyle = document.documentElement.style;
+        if (brand.primary) rootStyle.setProperty('--fd-brand-primary', brand.primary);
+        if (brand.accent) rootStyle.setProperty('--fd-brand-accent', brand.accent);
+        if (brand.background) rootStyle.setProperty('--fd-brand-bg', brand.background);
+        if (brand.panel) rootStyle.setProperty('--fd-brand-panel', brand.panel);
+        if (brand.masthead_text) rootStyle.setProperty('--fd-brand-text', brand.masthead_text);
+        if (brand.font_heading) rootStyle.setProperty('--fd-brand-font-heading', "'" + brand.font_heading + "', sans-serif");
+        if (brand.font_body) rootStyle.setProperty('--fd-brand-font-body', "'" + brand.font_body + "', sans-serif");
+        if (brand.font_mono) rootStyle.setProperty('--fd-brand-font-mono', "'" + brand.font_mono + "', monospace");
+
+        const displayName = String(brand.display_name || 'White-Label Operations').trim();
+        document.title = displayName + ' — Flightdeck Command';
+        const orgEl = document.getElementById('brand-org-label');
+        if (orgEl) {
+          orgEl.textContent = displayName.toUpperCase();
+          if (brand.primary) orgEl.style.color = brand.primary;
+        }
+        const heroTitle = document.getElementById('brand-hero-title');
+        if (heroTitle) heroTitle.textContent = displayName;
+        const heroSub = document.getElementById('brand-hero-subtitle');
+        if (heroSub && brand.primary) heroSub.style.color = brand.primary;
+
+        const logoImg = document.getElementById('brand-hero-logo');
+        const compassSvg = document.getElementById('brand-hero-compass');
+        if (brand.logo_url && logoImg) {
+          logoImg.src = brand.logo_url;
+          logoImg.alt = displayName;
+          logoImg.hidden = false;
+          if (compassSvg) compassSvg.style.display = 'none';
+        }
+
+        const isWhiteLabelMode = Boolean(brand.white_label_mode || brand.configured);
+        if (isWhiteLabelMode) {
+          const allowedWlEntities = ['FieldIT', 'FieldIT-WhiteLabel', 'it_whitelabel'];
+          if (entitySelect) {
+            Array.from(entitySelect.options).forEach(function (opt) {
+              if (allowedWlEntities.indexOf(opt.value) === -1) {
+                opt.remove();
+              } else if (opt.value === 'FieldIT-WhiteLabel') {
+                opt.textContent = displayName + ' (White-Label)';
+              } else if (opt.value === 'FieldIT') {
+                opt.textContent = displayName;
+              }
+            });
+            entitySelect.value = 'FieldIT-WhiteLabel';
+            syncLaunchpadTemplates();
+          }
+          document.querySelectorAll('#launchpad-entity-chips button[data-lp-entity]').forEach(function (btn) {
+            const val = btn.dataset.lpEntity;
+            if (val && val !== 'all' && allowedWlEntities.indexOf(val) === -1) {
+              btn.hidden = true;
+            }
+          });
+        }
+      }
+
+      fetch('/api/tenant/brand')
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (brand) {
+          if (brand) applyTenantBrandToLaunchpad(brand);
+        })
+        .catch(function () {});
+
       // Register root-scoped Service Worker for offline app-shell precaching
       if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator && typeof navigator.serviceWorker.register === 'function') {
         window.addEventListener('load', function () {
@@ -1809,7 +1875,6 @@
           });
         });
       }
-
       // Live Health Probe
       fetch('/api/health')
         .then(function (r) { return r.json(); })
