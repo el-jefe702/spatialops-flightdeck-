@@ -1,3 +1,26 @@
+FROM debian:bookworm-slim AS tailwind-builder
+
+ARG TAILWIND_VERSION=3.4.17
+ARG TAILWIND_SHA256=7d24f7fa191d2193b78cd5f5a42a6093e14409521908529f42d80b11fde1f1d4
+
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends curl ca-certificates \
+  && curl -fsSL "https://github.com/tailwindlabs/tailwindcss/releases/download/v${TAILWIND_VERSION}/tailwindcss-linux-x64" -o /usr/local/bin/tailwindcss \
+  && echo "${TAILWIND_SHA256}  /usr/local/bin/tailwindcss" | sha256sum -c - \
+  && chmod +x /usr/local/bin/tailwindcss \
+  && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /build
+COPY tailwind.config.js /build/tailwind.config.js
+COPY styles/tailwind-input.css /build/styles/tailwind-input.css
+COPY stitch_spatialops_flightdeck_dashboard/ /build/stitch_spatialops_flightdeck_dashboard/
+
+RUN /usr/local/bin/tailwindcss \
+  -c /build/tailwind.config.js \
+  -i /build/styles/tailwind-input.css \
+  -o /build/tailwind.min.css \
+  --minify
+
 FROM nginx:alpine
 
 ARG TYPST_VERSION=0.15.1
@@ -23,6 +46,7 @@ WORKDIR /app
 
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 COPY stitch_spatialops_flightdeck_dashboard/ /usr/share/nginx/html/
+COPY --from=tailwind-builder /build/tailwind.min.css /usr/share/nginx/html/assets/vendor/tailwind.min.css
 COPY backend/ /app/backend/
 COPY cad/ /app/cad/
 COPY templates/ /app/templates/

@@ -181,3 +181,121 @@ def test_rsi_audit_only_does_not_mutate_and_splits_counters(
     assert entry["audit_cycle"] == 1
     assert entry["generation"] == 0
     assert entry["applied_mutations"] == []
+
+
+def test_nginx_static_asset_caching_and_js_gzip() -> None:
+    import re
+
+    nginx = (REPO_ROOT / "nginx.conf").read_text(encoding="utf-8")
+
+    # 1. text/javascript included alongside application/javascript in gzip_types
+    gzip_match = re.search(r"gzip_types\s+([^;]+);", nginx)
+    assert gzip_match is not None
+    gzip_types = gzip_match.group(1).split()
+    assert "application/javascript" in gzip_types
+    assert "text/javascript" in gzip_types
+    assert "text/css" in gzip_types
+
+    # 2. Immutable 1-year caching for hashed WOFF2 fonts with all 4 security headers
+    woff2_match = re.search(
+        r"location\s+~\*\s+\^/assets/fonts/\.\*\\\.woff2\$\s*\{([^}]*)\}",
+        nginx,
+        re.DOTALL,
+    )
+    assert woff2_match is not None, "Missing immutable location block for /assets/fonts/*.woff2"
+    woff2_block = woff2_match.group(1)
+    assert 'Cache-Control "public, max-age=31536000, immutable"' in woff2_block
+    for hdr in ("X-Content-Type-Options", "Referrer-Policy", "X-Frame-Options", "Content-Security-Policy"):
+        assert hdr in woff2_block
+
+    # 3. Bounded 24h caching for /assets/ with all 4 security headers (no longer no-cache)
+    assets_match = re.search(r"location\s+/assets/\s*\{([^}]*)\}", nginx, re.DOTALL)
+    assert assets_match is not None
+    assets_block = assets_match.group(1)
+    assert 'Cache-Control "public, max-age=86400"' in assets_block
+    assert 'Cache-Control "no-cache"' not in assets_block
+    for hdr in ("X-Content-Type-Options", "Referrer-Policy", "X-Frame-Options", "Content-Security-Policy"):
+        assert hdr in assets_block
+
+    # 4. HTML routes keep no-store revalidation
+    html_match = re.search(r"location\s+~\*\s+\\\.\(\?:html\)\$\s*\{([^}]*)\}", nginx, re.DOTALL)
+    assert html_match is not None
+    assert "no-store" in html_match.group(1)
+
+    # 5. RSI fitness evaluation maintains full delivery_hardening & offline_sovereignty scores
+    fitness = rsi.evaluate_fitness()
+    assert fitness["breakdown"]["delivery_hardening"] == 15.0
+    assert fitness["breakdown"]["offline_sovereignty"] == 20.0
+    ok, _ = rsi.verify_invariants()
+    assert ok is True
+
+
+def test_precompiled_tailwind_css_replaces_runtime_compiler() -> None:
+    dash = REPO_ROOT / "stitch_spatialops_flightdeck_dashboard"
+    tw_css = dash / "assets" / "vendor" / "tailwind.min.css"
+    tw_js = dash / "assets" / "vendor" / "tailwindcss.js"
+
+    assert tw_css.is_file(), "Precompiled tailwind.min.css must exist"
+    assert not tw_js.exists(), "Runtime tailwindcss.js compiler must be removed"
+    size = tw_css.stat().st_size
+    assert 5_000 < size < 100_000, f"Unexpected tailwind.min.css size: {size}"
+
+    css_text = tw_css.read_text(encoding="utf-8")
+    for selector in (
+        ".bg-surface",
+        ".text-on-surface",
+        ".bg-primary-container",
+        ".px-md",
+        ".text-mono-sm",
+        ".duration-state-change",
+        "min(20rem,calc(100vw - 2rem))",
+        ".sr-only",
+        ".focus\\:not-sr-only",
+    ):
+        assert selector in css_text, f"Missing expected utility {selector!r} in tailwind.min.css"
+
+    all_html = [dash / "index.html", *sorted(dash.glob("*/code.html"))]
+    assert len(all_html) == 9
+    for page in all_html:
+        html = page.read_text(encoding="utf-8")
+        assert "/assets/vendor/tailwind.min.css" in html, f"{page.name} missing tailwind.min.css link"
+        assert "tailwindcss.js" not in html, f"{page.name} still references tailwindcss.js"
+        assert "cdn.tailwindcss.com" not in html, f"{page.name} references external Tailwind CDN"
+        assert 'id="tailwind-config"' not in html, f"{page.name} still embeds inline tailwind-config"
+
+    dockerfile = (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")
+    assert "AS tailwind-builder" in dockerfile
+    assert "TAILWIND_VERSION=" in dockerfile
+    assert "TAILWIND_SHA256=" in dockerfile
+    assert "COPY --from=tailwind-builder /build/tailwind.min.css /usr/share/nginx/html/assets/vendor/tailwind.min.css" in dockerfile
+
+
+def test_material_symbols_woff2_subsetted_and_font_display_swap() -> None:
+    import re
+    import subset_material_symbols as sms
+
+    dash = REPO_ROOT / "stitch_spatialops_flightdeck_dashboard"
+    fonts_css = (dash / "assets" / "fonts" / "fonts.css").read_text(encoding="utf-8")
+    ms_block = re.search(
+        r"@font-face\s*\{[^}]*font-family:\s*'Material Symbols Outlined'[^}]*\}",
+        fonts_css,
+        re.DOTALL,
+    )
+    assert ms_block is not None
+    assert "font-display: swap;" in ms_block.group(0)
+    assert "font-display: block;" not in ms_block.group(0)
+
+    font_path = dash / "assets" / "fonts" / "font_fd19e771c0.woff2"
+    raw = font_path.read_bytes()
+    assert raw[:4] == b"wOF2"
+    assert 1_000 < len(raw) < 100_000, f"Expected subsetted WOFF2 < 100 KB, got {len(raw)} bytes"
+
+    icons = sms.collect_used_icons(dash)
+    assert len(icons) >= 40
+    try:
+        import fontTools  # noqa: F401
+    except ImportError:
+        return
+    ok, missing = sms.verify_ligatures_in_font(font_path, icons)
+    assert ok, f"Subsetted Material Symbols WOFF2 missing ligatures: {missing}"
+

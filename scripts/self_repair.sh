@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SpatialOps Flight Deck — Self-Repair & Verification Script
 # Automatically detects and repairs:
-#   1. Missing or corrupted local assets (fonts.css, .woff2 files, vendored tailwindcss.js, favicon.svg)
+#   1. Missing or corrupted local assets (fonts.css, .woff2 files, precompiled tailwind.min.css, favicon.svg)
 #      including detecting embedded HTML error pages inside fonts.css or missing @font-face rules
 #   2. Broken or unpatched HTML wiring (external CDN/font links, broken ../stage-02c-qa or ../flight-deck-pipeline links,
 #      missing favicon tag, or missing /assets/flightdeck-nav.js controller)
@@ -34,11 +34,11 @@ SVG
   NEEDS_REBUILD=1
 fi
 
-# 2. Verify / repair vendored Tailwind CSS runtime
+# 2. Verify / rebuild precompiled Tailwind CSS stylesheet
 mkdir -p "${VENDOR_DIR}"
-if [[ ! -s "${VENDOR_DIR}/tailwindcss.js" ]] || [[ $(wc -c < "${VENDOR_DIR}/tailwindcss.js") -lt 100000 ]]; then
-  log "Re-downloading vendored Tailwind CSS runtime..."
-  curl -fsSL "https://cdn.tailwindcss.com?plugins=forms,container-queries" -o "${VENDOR_DIR}/tailwindcss.js"
+if [[ ! -s "${VENDOR_DIR}/tailwind.min.css" ]] || [[ $(wc -c < "${VENDOR_DIR}/tailwind.min.css") -lt 5000 ]]; then
+  log "Rebuilding precompiled Tailwind CSS stylesheet..."
+  bash "${PROJECT_DIR}/scripts/build_tailwind.sh"
   NEEDS_REBUILD=1
 fi
 
@@ -72,7 +72,7 @@ urls = [
     "https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@700&display=swap",
     "https://fonts.googleapis.com/css2?family=Inter:wght@400%3B500%3B600&display=swap",
     "https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400%3B500&display=swap",
-    "https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=block",
+    "https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=swap",
 ]
 combined, downloaded = [], {}
 for u in urls:
@@ -98,6 +98,12 @@ with open(os.path.join(font_dir, "fonts.css"), "w") as f:
     f.write("\n".join(combined))
 print(f"[self-repair] Bundled {len(downloaded)} verified WOFF2 binaries.")
 PY
+  if python3 -c "import fontTools, brotli" >/dev/null 2>&1; then
+    log "Subsetting Material Symbols WOFF2 to used icons..."
+    python3 "${PROJECT_DIR}/scripts/subset_material_symbols.py"
+  else
+    log "Note: fontTools/brotli not installed; skipping Material Symbols WOFF2 subsetting."
+  fi
   NEEDS_REBUILD=1
 fi
 
@@ -112,10 +118,10 @@ for path in sorted(glob.glob(f"{root}/*/code.html")):
         orig = f.read()
     html = orig
 
-    # Replace external Tailwind CDN with local bundle
+    # Replace external Tailwind CDN with local precompiled stylesheet
     html = re.sub(
         r'<script\s+src="https://cdn\.tailwindcss\.com[^"]*"[^>]*></script>',
-        '<script src="/assets/vendor/tailwindcss.js"></script>',
+        '<link rel="stylesheet" href="/assets/vendor/tailwind.min.css">',
         html,
     )
     # Replace external Google Fonts links with local fonts.css
