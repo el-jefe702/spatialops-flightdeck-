@@ -320,12 +320,12 @@
   <!-- Footer Command Links -->
   <footer class="w-full max-w-5xl mx-auto pt-3 border-t border-[#334155]/70 flex flex-wrap items-center justify-between gap-4 font-mono text-xs text-[#CBD5E1]">
     <div class="flex items-center gap-4">
-      <a href="/spatialops_flight_deck/code.html" class="text-[#00F2FF] hover:underline underline-offset-4 flex items-center gap-1">
+      <a id="launchpad-rail-link" href="/spatialops_flight_deck/code.html" class="text-[#00F2FF] hover:underline underline-offset-4 flex items-center gap-1">
         <span>Enter Full 6-Stage Pipeline Rail</span>
         <span class="material-symbols-outlined text-sm">arrow_forward</span>
       </a>
     </div>
-    <span class="text-[11px] text-[#64748B]">KEYBOARD: [N] Focus New Brief · [ENTER] Launch</span>
+    <span class="text-[11px] text-[#64748B]">KEYBOARD: [N] Focus New Brief · [Ctrl/Cmd+Enter] Launch</span>
   </footer>
 
   <script>
@@ -376,12 +376,43 @@
         return next;
       }
 
-      function routeForMatter(m, local) {
-        if (local && local.matter_id === m.matter_id && local.lastRoute && local.lastRoute !== '/' && local.lastRoute !== '/index.html') {
-          return local.lastRoute;
+      function getUrlMatterId() {
+        try {
+          const search = (window.location && window.location.search) || '';
+          if (!search) return '';
+          const val = new URLSearchParams(search).get('matter_id');
+          return val ? String(val).trim() : '';
+        } catch (_) {
+          return '';
         }
-        const stg = (m && m.selectedStage) || '00';
-        return STAGE_ROUTES[stg] || STAGE_ROUTES.rail;
+      }
+
+      function buildMatterUrl(route, matterId) {
+        if (!route) return '';
+        const raw = String(route);
+        const hashIdx = raw.indexOf('#');
+        const beforeHash = hashIdx >= 0 ? raw.slice(0, hashIdx) : raw;
+        const hashPart = hashIdx >= 0 ? raw.slice(hashIdx) : '';
+        if (!beforeHash) return raw;
+        const mid = (matterId != null && String(matterId).trim()) ? String(matterId).trim() : '';
+        if (!mid) return raw;
+        const qIdx = beforeHash.indexOf('?');
+        const pathPart = qIdx >= 0 ? beforeHash.slice(0, qIdx) : beforeHash;
+        const queryPart = qIdx >= 0 ? beforeHash.slice(qIdx + 1) : '';
+        const params = new URLSearchParams(queryPart);
+        params.set('matter_id', mid);
+        return pathPart + '?' + params.toString() + hashPart;
+      }
+
+      function routeForMatter(m, local) {
+        let baseRoute = '';
+        if (local && local.matter_id === m.matter_id && local.lastRoute && local.lastRoute !== '/' && local.lastRoute !== '/index.html') {
+          baseRoute = local.lastRoute;
+        } else {
+          const stg = (m && m.selectedStage) || '00';
+          baseRoute = STAGE_ROUTES[stg] || STAGE_ROUTES.rail;
+        }
+        return buildMatterUrl(baseRoute, m && m.matter_id);
       }
 
       // Isolation Toggle for New Matter
@@ -446,6 +477,10 @@
         midEl.textContent = m.matter_id;
         descEl.textContent = m.entity + ' · ' + (STAGE_NAMES[stg] || ('Stage ' + stg)) + (m.isolated ? ' · [CLIENT-ISOLATED]' : ' · INTERNAL');
         openBtnLabel.textContent = 'Resume "' + displayNick + '" → Stage ' + stg.toUpperCase();
+        const railLink = document.getElementById('launchpad-rail-link');
+        if (railLink && m && m.matter_id) {
+          railLink.href = buildMatterUrl(STAGE_ROUTES.rail, m.matter_id);
+        }
 
         Array.from(listEl.querySelectorAll('button[data-mid]')).forEach(function (btn) {
           const active = btn.dataset.mid === m.matter_id;
@@ -489,7 +524,9 @@
               return;
             }
 
+            const urlMid = getUrlMatterId();
             const active = (selectedMatter && matters.find(function (m) { return m.matter_id === selectedMatter.matter_id; }))
+              || (urlMid && matters.find(function (m) { return m.matter_id === urlMid; }))
               || matters.find(function (m) { return m.matter_id === local.matter_id; })
               || matters[0];
 
@@ -646,7 +683,8 @@
           });
           window.location.href = target;
         } else {
-          window.location.href = (local && local.lastRoute) || STAGE_ROUTES.rail;
+          const fallbackMid = getUrlMatterId() || (local && local.matter_id) || '';
+          window.location.href = buildMatterUrl((local && local.lastRoute) || STAGE_ROUTES.rail, fallbackMid);
         }
       });
 
@@ -676,6 +714,7 @@
           .then(function (r) { return r.ok ? r.json() : null; })
           .then(function (created) {
             if (created && created.matter_id) {
+              const stage00Url = buildMatterUrl(STAGE_ROUTES['00'], created.matter_id);
               saveLocal({
                 matter_id: created.matter_id,
                 nickname: created.nickname || '',
@@ -685,14 +724,18 @@
                 selectedStage: '00',
                 frozenRelease: false,
                 gates: created.gates || {},
-                lastRoute: STAGE_ROUTES['00']
+                lastRoute: stage00Url
               });
+              window.location.href = stage00Url;
+              return;
             }
-            window.location.href = STAGE_ROUTES['00'];
+            const fallbackUrl = buildMatterUrl(STAGE_ROUTES['00'], getUrlMatterId() || loadLocal().matter_id);
+            window.location.href = fallbackUrl;
           })
           .catch(function () {
-            saveLocal({ selectedStage: '00', lastRoute: STAGE_ROUTES['00'] });
-            window.location.href = STAGE_ROUTES['00'];
+            const fallbackUrl = buildMatterUrl(STAGE_ROUTES['00'], getUrlMatterId() || loadLocal().matter_id);
+            saveLocal({ selectedStage: '00', lastRoute: fallbackUrl });
+            window.location.href = fallbackUrl;
           });
       }
 

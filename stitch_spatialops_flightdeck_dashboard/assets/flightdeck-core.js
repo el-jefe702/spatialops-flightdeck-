@@ -162,15 +162,69 @@ function defaultState() {
   };
 }
 
+function getUrlMatterId() {
+  try {
+    const search = (typeof window !== 'undefined' && window.location && window.location.search) || '';
+    if (!search) return '';
+    if (typeof URLSearchParams === 'function') {
+      const val = new URLSearchParams(search).get('matter_id');
+      return val ? String(val).trim() : '';
+    }
+    const m = search.match(/[?&]matter_id=([^&#]*)/);
+    return m ? decodeURIComponent(m[1].replace(/\+/g, ' ')).trim() : '';
+  } catch (_) {
+    return '';
+  }
+}
+
+function buildMatterUrl(route, matterId) {
+  if (!route) return '';
+  const raw = String(route);
+  const hashIdx = raw.indexOf('#');
+  const beforeHash = hashIdx >= 0 ? raw.slice(0, hashIdx) : raw;
+  const hashPart = hashIdx >= 0 ? raw.slice(hashIdx) : '';
+  if (!beforeHash) return raw;
+
+  const mid = (matterId != null && String(matterId).trim())
+    ? String(matterId).trim()
+    : activeMatterId();
+  if (!mid) return raw;
+
+  const qIdx = beforeHash.indexOf('?');
+  const pathPart = qIdx >= 0 ? beforeHash.slice(0, qIdx) : beforeHash;
+  const queryPart = qIdx >= 0 ? beforeHash.slice(qIdx + 1) : '';
+
+  if (typeof URLSearchParams === 'function') {
+    const params = new URLSearchParams(queryPart);
+    params.set('matter_id', mid);
+    return pathPart + '?' + params.toString() + hashPart;
+  }
+
+  const pairs = queryPart
+    ? queryPart.split('&').filter(function (p) { return p && !p.startsWith('matter_id='); })
+    : [];
+  pairs.push('matter_id=' + encodeURIComponent(mid));
+  return pathPart + '?' + pairs.join('&') + hashPart;
+}
+
 function loadState() {
   const defaults = defaultState();
+  const urlMid = getUrlMatterId();
+  let stored = null;
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return defaults;
-    return Object.assign({}, defaults, JSON.parse(raw));
+    if (raw) stored = JSON.parse(raw);
   } catch (_) {
-    return defaults;
+    stored = null;
   }
+  if (urlMid) {
+    if (stored && stored.matter_id === urlMid) {
+      return Object.assign({}, defaults, stored, { matter_id: urlMid });
+    }
+    return Object.assign({}, defaults, { matter_id: urlMid });
+  }
+  if (!stored) return defaults;
+  return Object.assign({}, defaults, stored);
 }
 
 function resetMatterState(patch) {
@@ -329,19 +383,22 @@ function showToast(message, tone) {
   }, isError ? 4500 : 2800);
 }
 
-function navigateTo(route, toastMessage) {
+function navigateTo(route, toastMessage, matterId) {
   if (!route) return;
+  const target = buildMatterUrl(route, matterId);
   if (toastMessage) {
     showToast(toastMessage, 'ok');
     setTimeout(function () {
-      window.location.href = route;
+      window.location.href = target;
     }, 180);
   } else {
-    window.location.href = route;
+    window.location.href = target;
   }
 }
 
 function activeMatterId() {
+  const urlMid = getUrlMatterId();
+  if (urlMid) return urlMid;
   return loadState().matter_id || 'MAT-20261216-001';
 }
 

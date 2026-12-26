@@ -13,9 +13,12 @@ function mountPipelineStepper() {
   const left = document.createElement('div');
   left.className = 'flex items-center gap-xs overflow-x-auto no-scrollbar py-0.5 min-w-0 w-full xl:w-auto';
 
+  const activeMid = activeMatterId();
+
   // Launchpad (/) link
   const homeLink = document.createElement('a');
-  homeLink.href = STAGE_ROUTES.landing;
+  homeLink.href = buildMatterUrl(STAGE_ROUTES.landing, activeMid);
+  homeLink.dataset.stepKey = 'landing';
   homeLink.className = 'inline-flex items-center gap-1 px-sm py-0.5 rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface-variant hover:border-primary hover:text-primary transition-colors shrink-0';
   homeLink.title = 'Return to Animated Flightdeck Launchpad (Alt+H)';
   homeLink.innerHTML = '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">home</span><span>Launchpad</span>';
@@ -24,7 +27,7 @@ function mountPipelineStepper() {
   // Rail link
   const currentView = detectCurrentViewKey();
   const railLink = document.createElement('a');
-  railLink.href = STAGE_ROUTES.rail;
+  railLink.href = buildMatterUrl(STAGE_ROUTES.rail, activeMid);
   railLink.dataset.stepKey = 'rail';
   railLink.title = '6-Stage Pipeline Command Rail (Alt+R)';
   railLink.className = 'inline-flex items-center gap-1 px-sm py-0.5 rounded border font-mono text-mono-sm transition-colors shrink-0 ' +
@@ -47,7 +50,7 @@ function mountPipelineStepper() {
       left.appendChild(conn);
     }
     const a = document.createElement('a');
-    a.href = STAGE_ROUTES[step.key];
+    a.href = buildMatterUrl(STAGE_ROUTES[step.key], activeMid);
     a.dataset.stepKey = step.key;
     a.className = 'fd-step-pill inline-flex items-center gap-1.5 px-sm py-0.5 rounded border font-mono text-mono-sm transition-colors shrink-0';
     const dot = document.createElement('span');
@@ -62,10 +65,24 @@ function mountPipelineStepper() {
   const right = document.createElement('div');
   right.className = 'hidden xl:flex items-center gap-sm font-mono text-mono-sm text-on-surface-variant';
   right.innerHTML =
+    '<button type="button" id="fd-cmdk-trigger" class="inline-flex items-center gap-1.5 px-sm py-0.5 rounded bg-surface border border-outline-variant text-on-surface-variant hover:border-primary hover:text-primary transition-colors cursor-pointer" title="Open Command Palette (Cmd+K / Ctrl+K)">' +
+      '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">search</span>' +
+      '<span>Command</span>' +
+      '<kbd class="px-1 rounded bg-surface-container border border-outline-variant text-[10px] text-primary">⌘K</kbd>' +
+    '</button>' +
     '<a href="/api/esp32/hud" target="_blank" rel="noopener" class="inline-flex items-center gap-1 px-sm py-0.5 rounded bg-surface border border-outline-variant text-tertiary hover:border-primary transition-colors" title="Compact JSON telemetry endpoint for ESP32-P4 MIPI-DSI HUD">' +
       '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">developer_board</span>' +
       '<span>ESP32-P4 HUD</span>' +
     '</a>';
+
+  const cmdkBtn = right.querySelector('#fd-cmdk-trigger');
+  if (cmdkBtn) {
+    cmdkBtn.addEventListener('click', function () {
+      if (typeof window.openCommandPalette === 'function') {
+        window.openCommandPalette(cmdkBtn);
+      }
+    });
+  }
 
   nav.appendChild(left);
   nav.appendChild(right);
@@ -83,6 +100,14 @@ function refreshStepperVisuals(state) {
   if (!stepper) return;
   const currentView = detectCurrentViewKey();
   const gates = (state && state.gates) || {};
+  const mid = (state && state.matter_id) || activeMatterId();
+
+  stepper.querySelectorAll('a[data-step-key]').forEach(function (link) {
+    const key = link.dataset.stepKey;
+    if (key && STAGE_ROUTES[key]) {
+      link.href = buildMatterUrl(STAGE_ROUTES[key], mid);
+    }
+  });
 
   stepper.querySelectorAll('.fd-step-pill').forEach(function (pill) {
     const key = pill.dataset.stepKey;
@@ -226,11 +251,62 @@ function wireHeaderShell() {
   wireResponsiveHeader();
 
   // Fetch authoritative state for the active matter from SQLite WAL
+  const urlMid = typeof getUrlMatterId === 'function' ? getUrlMatterId() : '';
   const queryMid = state.matter_id ? ('?matter_id=' + encodeURIComponent(state.matter_id)) : '';
   fetch('/api/state' + queryMid)
     .then(function (r) { return r.ok ? r.json() : null; })
     .then(function (remote) {
-      if (!remote || remote.matter_id !== activeMatterId()) return;
+      if (!remote) return;
+      if (remote.matter_id !== activeMatterId()) {
+        // Unknown ?matter_id= in URL: fall back to localStorage matter or server default
+        if (!urlMid) return;
+        let fallbackMid = remote.matter_id;
+        try {
+          const raw = window.localStorage.getItem(STORAGE_KEY);
+          const stored = raw ? JSON.parse(raw) : null;
+          if (stored && stored.matter_id && stored.matter_id !== urlMid) {
+            fallbackMid = stored.matter_id;
+          }
+        } catch (_) {}
+        if (window.history && typeof window.history.replaceState === 'function') {
+          const cleanUrl = buildMatterUrl(window.location.pathname + (window.location.hash || ''), fallbackMid);
+          window.history.replaceState(null, '', cleanUrl);
+        }
+        if (fallbackMid !== remote.matter_id) {
+          fetch('/api/state?matter_id=' + encodeURIComponent(fallbackMid))
+            .then(function (r2) { return r2.ok ? r2.json() : null; })
+            .then(function (fallbackRemote) {
+              if (!fallbackRemote) return;
+              const mergedFallback = saveLocalOnly({
+                matter_id: fallbackRemote.matter_id,
+                nickname: fallbackRemote.nickname || '',
+                intake_summary: fallbackRemote.intake_summary || '',
+                entity: fallbackRemote.entity || state.entity,
+                isolated: typeof fallbackRemote.isolated === 'boolean' ? fallbackRemote.isolated : state.isolated,
+                selectedStage: fallbackRemote.selectedStage || state.selectedStage,
+                frozenRelease: Boolean(fallbackRemote.frozenRelease),
+                archived: Boolean(fallbackRemote.archived),
+                pricing_tier: fallbackRemote.pricing_tier || undefined,
+                full_value_usd: fallbackRemote.full_value_usd != null ? fallbackRemote.full_value_usd : undefined,
+                overhead_floor_usd: fallbackRemote.overhead_floor_usd != null ? fallbackRemote.overhead_floor_usd : undefined,
+                quote_usd: fallbackRemote.quote_usd != null ? fallbackRemote.quote_usd : undefined,
+                quote_breakdown: fallbackRemote.quote_breakdown || '',
+                discovery_json: fallbackRemote.discovery_json || '',
+                webhookQueueCount: fallbackRemote.webhookQueueCount != null ? fallbackRemote.webhookQueueCount : state.webhookQueueCount,
+                gates: fallbackRemote.gates || {}
+              });
+              applyEntityVisuals(mergedFallback.entity);
+              if (classBtn) applyClassificationVisuals(classBtn, mergedFallback.isolated);
+              hydrateDynamicMatterDOM(mergedFallback);
+              if (typeof window.__fdSyncInspectorMeta === 'function') {
+                window.__fdSyncInspectorMeta(mergedFallback);
+              }
+              renderTriageStatusFromRemote(fallbackRemote);
+            })
+            .catch(function (err) { console.warn("[flightdeck]", err); });
+          return;
+        }
+      }
       const merged = saveLocalOnly({
         matter_id: remote.matter_id,
         nickname: remote.nickname || '',
@@ -623,7 +699,7 @@ function wireMainFlightDeck() {
   if (drawerHeader && !openStageLink) {
     openStageLink = document.createElement('a');
     openStageLink.id = 'drawer-open-stage-link';
-    openStageLink.href = STAGE_ROUTES[activeStage] || STAGE_ROUTES['03-m1'];
+    openStageLink.href = buildMatterUrl(STAGE_ROUTES[activeStage] || STAGE_ROUTES['03-m1']);
     openStageLink.className = 'inline-flex items-center gap-xs px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary font-mono text-mono-sm hover:bg-primary hover:text-on-primary transition-colors duration-state-change ease-state-change';
     openStageLink.innerHTML = '<span>OPEN VIEW</span><span class="material-symbols-outlined text-body-sm" aria-hidden="true">open_in_new</span>';
     drawerHeader.appendChild(openStageLink);
@@ -638,7 +714,7 @@ function wireMainFlightDeck() {
     refreshRailGateBadges(next);
     setTimeout(function () { refreshRailDrawerJson(next); }, 0);
     if (openStageLink) {
-      openStageLink.href = STAGE_ROUTES[stageKey];
+      openStageLink.href = buildMatterUrl(STAGE_ROUTES[stageKey]);
     }
   }
 
@@ -664,7 +740,7 @@ function wireMainFlightDeck() {
     const header = card.querySelector('header');
     if (header && !card.querySelector('.stage-open-link')) {
       const link = document.createElement('a');
-      link.href = route;
+      link.href = buildMatterUrl(route);
       link.className = 'stage-open-link inline-flex items-center gap-0.5 px-xs py-0.5 rounded bg-surface border border-outline-variant font-mono text-mono-sm text-primary hover:border-primary';
       link.title = 'Open ' + titleText + ' workspace';
       link.innerHTML = '<span id="' + openSpanId + '">OPEN</span><span class="material-symbols-outlined text-body-sm" aria-hidden="true">arrow_outward</span>';
@@ -676,7 +752,7 @@ function wireMainFlightDeck() {
       header.appendChild(link);
     } else if (!header && !card.querySelector('.stage-open-link')) {
       const link = document.createElement('a');
-      link.href = route;
+      link.href = buildMatterUrl(route);
       link.className = 'stage-open-link inline-flex items-center gap-0.5 px-xs py-0.5 rounded bg-surface border border-outline-variant font-mono text-mono-sm text-primary hover:border-primary shrink-0';
       link.title = 'Open ' + titleText + ' workspace';
       link.innerHTML = '<span id="' + openSpanId + '">OPEN</span>';
