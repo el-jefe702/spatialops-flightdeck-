@@ -35,6 +35,8 @@ button:focus-visible,
 input:focus-visible,
 select:focus-visible,
 textarea:focus-visible,
+pre[tabindex="0"]:focus-visible,
+[role="region"][tabindex="0"]:focus-visible,
 [role="button"]:focus-visible,
 [role="switch"]:focus-visible,
 [role="tab"]:focus-visible {

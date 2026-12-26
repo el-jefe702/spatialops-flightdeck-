@@ -102,18 +102,34 @@ def test_launchpad_matter_switcher_and_stage00_badge_use_text_content() -> None:
     assert "nickBadge.textContent" in stage00_body
 
 
-def test_nginx_csp_headers_enforced_on_html_locations() -> None:
+def _expanded_nginx_conf() -> str:
     nginx = (REPO_ROOT / "nginx.conf").read_text(encoding="utf-8")
-    html_csp_lines = re.findall(
-        r'add_header\s+Content-Security-Policy\s+"([^"]+)"\s+always;', nginx
+    sec_snippet = (REPO_ROOT / "nginx-security-headers.conf").read_text(encoding="utf-8")
+    html_sec_snippet = (REPO_ROOT / "nginx-security-headers-html.conf").read_text(encoding="utf-8")
+    return nginx.replace(
+        "include /etc/nginx/snippets/security-headers.conf;", sec_snippet
+    ).replace(
+        "include /etc/nginx/snippets/security-headers-html.conf;", html_sec_snippet
     )
-    assert len(html_csp_lines) >= 4
-    html_policies = [p for p in html_csp_lines if "base-uri 'self'" in p]
-    assert len(html_policies) >= 4, "Expected server, /, *.html, and fallback / CSP policies"
+
+
+def test_nginx_csp_headers_enforced_on_html_locations() -> None:
+    nginx = _expanded_nginx_conf()
+    server_only = re.sub(r"location\s+[^{]+\{[^}]*\}", "", nginx, flags=re.DOTALL)
+    location_map = {
+        " ".join(loc.split()): body
+        for loc, body in re.findall(r"location\s+([^{]+?)\s*\{([^}]*)\}", nginx, flags=re.DOTALL)
+    }
+    html_blocks = [server_only] + [location_map[k] for k in ("= /", r"~* \.(?:html)$", "/")]
     expected_ancestors = (
         "frame-ancestors 'self' https://web.telegram.org https://*.web.telegram.org https://t.me"
     )
-    for policy in html_policies:
+    for block in html_blocks:
+        csp_matches = re.findall(
+            r'add_header\s+Content-Security-Policy\s+"([^"]+)"\s+always;', block
+        )
+        assert csp_matches, "Expected Content-Security-Policy directive in HTML block"
+        policy = csp_matches[0]
         assert "default-src 'self'" in policy
         assert "script-src 'self' 'unsafe-inline'" in policy
         assert "object-src 'none'" in policy
@@ -123,7 +139,7 @@ def test_nginx_csp_headers_enforced_on_html_locations() -> None:
 
 
 def _extract_html_csp_from_nginx() -> str:
-    nginx = (REPO_ROOT / "nginx.conf").read_text(encoding="utf-8")
+    nginx = _expanded_nginx_conf()
     matches = re.findall(r'add_header\s+Content-Security-Policy\s+"([^"]+)"\s+always;', nginx)
     for policy in matches:
         if "base-uri 'self'" in policy:

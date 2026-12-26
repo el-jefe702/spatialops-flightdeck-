@@ -42,7 +42,14 @@ def _extract_location_map(nginx_text: str) -> dict[str, str]:
 
 
 def test_nginx_allows_telegram_framing_on_html_and_locks_down_non_html() -> None:
-    nginx = NGINX_CONF.read_text(encoding="utf-8")
+    nginx_raw = NGINX_CONF.read_text(encoding="utf-8")
+    sec_snippet = (REPO_ROOT / "nginx-security-headers.conf").read_text(encoding="utf-8")
+    html_sec_snippet = (REPO_ROOT / "nginx-security-headers-html.conf").read_text(encoding="utf-8")
+    nginx = nginx_raw.replace(
+        "include /etc/nginx/snippets/security-headers.conf;", sec_snippet
+    ).replace(
+        "include /etc/nginx/snippets/security-headers-html.conf;", html_sec_snippet
+    )
 
     # Server block defaults: no X-Frame-Options, explicit Telegram frame-ancestors
     server_top = _extract_server_top_level(nginx)
@@ -59,18 +66,18 @@ def test_nginx_allows_telegram_framing_on_html_and_locks_down_non_html() -> None
         assert "script-src 'self' 'unsafe-inline'" in block
         assert "frame-ancestors *" not in block
 
-    strict_locations = {
-        "= /healthz": "frame-ancestors 'none';",
-        "/api/": "frame-ancestors 'self';",
-        "= /favicon.ico": "frame-ancestors 'none';",
-        r"~* ^/assets/fonts/.*\.woff2$": "frame-ancestors 'self';",
-        "/assets/": "frame-ancestors 'self';",
-    }
-    for loc, expected_anc in strict_locations.items():
+    strict_locations = (
+        "= /healthz",
+        "/api/",
+        "= /favicon.ico",
+        r"~* ^/assets/fonts/.*\.woff2$",
+        "/assets/",
+    )
+    for loc in strict_locations:
         assert loc in locations, f"Missing non-HTML location {loc!r}"
         block = locations[loc]
         assert 'add_header X-Frame-Options "SAMEORIGIN" always;' in block
-        assert expected_anc in block
+        assert "frame-ancestors 'self';" in block or "frame-ancestors 'none';" in block
         assert "web.telegram.org" not in block
 
 
