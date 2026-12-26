@@ -3,6 +3,10 @@
 
 
 const STORAGE_KEY = 'spatialops_flightdeck_state_v1';
+const OFFLINE_QUEUE_STORAGE_KEY = 'spatialops_flightdeck_offline_queue_v1';
+const SYNC_META_STORAGE_KEY = 'spatialops_flightdeck_sync_meta_v1';
+const OFFLINE_DB_NAME = 'spatialops_flightdeck_offline_v1';
+const OFFLINE_STORE_NAME = 'mutation_queue';
 
 const STAGE_ROUTES = {
   'landing': '/',
@@ -267,29 +271,435 @@ function apiFetch(url, options) {
     });
 }
 
+let _offlineDbPromise = null;
+let _offlineFlushPromise = null;
+let _isFlushingOfflineQueue = false;
+let _pendingOfflineCount = 0;
+let _offlineQueueVersion = 0;
+let _offlineNextFallbackId = 1;
+const _syncStatusListeners = [];
+
+function parseIsoTimestamp(ts) {
+  if (!ts || typeof ts !== 'string') return NaN;
+  const parsed = Date.parse(ts);
+  return isNaN(parsed) ? NaN : parsed;
+}
+
+function isBrowserOnline() {
+  return typeof navigator === 'undefined' || navigator.onLine !== false;
+}
+
+function hasIndexedDB() {
+  return typeof indexedDB !== 'undefined' && indexedDB !== null && typeof indexedDB.open === 'function';
+}
+
+function loadSyncMeta() {
+  try {
+    const raw = window.localStorage.getItem(SYNC_META_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch (_) {
+    return {};
+  }
+}
+
+function saveSyncMeta(meta) {
+  try {
+    window.localStorage.setItem(SYNC_META_STORAGE_KEY, JSON.stringify(meta || {}));
+  } catch (_) { console.warn('[flightdeck]', _); }
+}
+
+function getMatterSyncMeta(matterId) {
+  const mid = matterId || activeMatterId();
+  const all = loadSyncMeta();
+  const entry = all[mid];
+  if (!entry || typeof entry !== 'object') {
+    return { lastSyncedAt: null, lastLocalEditAt: null };
+  }
+  return {
+    lastSyncedAt: entry.lastSyncedAt || null,
+    lastLocalEditAt: entry.lastLocalEditAt || null
+  };
+}
+
+function recordMatterSyncedAt(matterId, isoTs) {
+  if (!matterId) return;
+  const all = loadSyncMeta();
+  const prev = all[matterId] && typeof all[matterId] === 'object' ? all[matterId] : {};
+  all[matterId] = Object.assign({}, prev, {
+    lastSyncedAt: isoTs || new Date().toISOString()
+  });
+  saveSyncMeta(all);
+}
+
+function recordMatterLocalEditAt(matterId, isoTs) {
+  if (!matterId) return;
+  const all = loadSyncMeta();
+  const prev = all[matterId] && typeof all[matterId] === 'object' ? all[matterId] : {};
+  all[matterId] = Object.assign({}, prev, {
+    lastLocalEditAt: isoTs || new Date().toISOString()
+  });
+  saveSyncMeta(all);
+}
+
+function readLocalOfflineQueue() {
+  try {
+    const raw = window.localStorage.getItem(OFFLINE_QUEUE_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (_) {
+    return [];
+  }
+}
+
+function writeLocalOfflineQueue(items) {
+  try {
+    window.localStorage.setItem(OFFLINE_QUEUE_STORAGE_KEY, JSON.stringify(Array.isArray(items) ? items : []));
+  } catch (_) { console.warn('[flightdeck]', _); }
+}
+
+function hasSynchronousPendingQueue(matterId) {
+  const items = readLocalOfflineQueue();
+  if (!matterId) return items.length > 0;
+  return items.some(function (item) { return item && item.matter_id === matterId; });
+}
+
+function openOfflineDb() {
+  if (!hasIndexedDB()) return Promise.resolve(null);
+  if (_offlineDbPromise) return _offlineDbPromise;
+  _offlineDbPromise = new Promise(function (resolve) {
+    try {
+      const req = indexedDB.open(OFFLINE_DB_NAME, 1);
+      req.onupgradeneeded = function (event) {
+        const db = event.target.result;
+        if (!db.objectStoreNames.contains(OFFLINE_STORE_NAME)) {
+          db.createObjectStore(OFFLINE_STORE_NAME, { keyPath: 'id', autoIncrement: true });
+        }
+      };
+      req.onsuccess = function (event) {
+        resolve(event.target.result);
+      };
+      req.onerror = function () {
+        _offlineDbPromise = null;
+        resolve(null);
+      };
+    } catch (_) {
+      _offlineDbPromise = null;
+      resolve(null);
+    }
+  });
+  return _offlineDbPromise;
+}
+
+function getSyncBadgeState() {
+  const online = isBrowserOnline();
+  let status = 'online';
+  if (_isFlushingOfflineQueue) {
+    status = 'syncing';
+  } else if (!online) {
+    status = 'offline';
+  }
+  return {
+    status: status,
+    pendingCount: _pendingOfflineCount,
+    online: online
+  };
+}
+
+function notifySyncStatusChange() {
+  const snapshot = getSyncBadgeState();
+  _syncStatusListeners.forEach(function (fn) {
+    try {
+      fn(snapshot);
+    } catch (_) { console.warn('[flightdeck]', _); }
+  });
+}
+
+function onSyncStatusChange(fn) {
+  if (typeof fn !== 'function') return;
+  _syncStatusListeners.push(fn);
+  try {
+    fn(getSyncBadgeState());
+  } catch (_) { console.warn('[flightdeck]', _); }
+}
+
+function getOfflineQueue() {
+  return openOfflineDb().then(function (db) {
+    if (!db) {
+      const localItems = readLocalOfflineQueue();
+      localItems.sort(function (a, b) { return (a.id || 0) - (b.id || 0); });
+      return localItems;
+    }
+    return new Promise(function (resolve) {
+      try {
+        const tx = db.transaction(OFFLINE_STORE_NAME, 'readonly');
+        const store = tx.objectStore(OFFLINE_STORE_NAME);
+        const req = store.getAll();
+        req.onsuccess = function () {
+          const items = Array.isArray(req.result) ? req.result : [];
+          items.sort(function (a, b) { return (a.id || 0) - (b.id || 0); });
+          resolve(items);
+        };
+        req.onerror = function () {
+          resolve(readLocalOfflineQueue());
+        };
+      } catch (_) {
+        resolve(readLocalOfflineQueue());
+      }
+    });
+  });
+}
+
+function getOfflineQueueCount(matterId) {
+  const versionAtStart = _offlineQueueVersion;
+  return getOfflineQueue().then(function (items) {
+    if (versionAtStart === _offlineQueueVersion) {
+      _pendingOfflineCount = items.length;
+    }
+    if (!matterId) return items.length;
+    return items.filter(function (item) { return item && item.matter_id === matterId; }).length;
+  });
+}
+
+function refreshOfflineQueueCount() {
+  const versionAtStart = _offlineQueueVersion;
+  return getOfflineQueueCount().then(function (count) {
+    if (versionAtStart === _offlineQueueVersion) {
+      _pendingOfflineCount = count;
+      notifySyncStatusChange();
+    }
+    return _pendingOfflineCount;
+  });
+}
+
+function enqueueOfflineMutation(payload, previousSelectedStage) {
+  _offlineQueueVersion += 1;
+  const record = {
+    matter_id: payload && payload.matter_id ? payload.matter_id : activeMatterId(),
+    payload: payload,
+    previousSelectedStage: previousSelectedStage,
+    enqueuedAt: new Date().toISOString()
+  };
+  return openOfflineDb().then(function (db) {
+    if (!db) {
+      const items = readLocalOfflineQueue();
+      const maxId = items.reduce(function (m, it) { return Math.max(m, Number(it.id) || 0); }, 0);
+      record.id = Math.max(maxId + 1, _offlineNextFallbackId++);
+      items.push(record);
+      writeLocalOfflineQueue(items);
+      _pendingOfflineCount = items.length;
+      notifySyncStatusChange();
+      return record;
+    }
+    return new Promise(function (resolve) {
+      try {
+        const tx = db.transaction(OFFLINE_STORE_NAME, 'readwrite');
+        const store = tx.objectStore(OFFLINE_STORE_NAME);
+        const req = store.add(record);
+        req.onsuccess = function (event) {
+          record.id = event.target.result;
+          refreshOfflineQueueCount().then(function () { resolve(record); });
+        };
+        req.onerror = function () {
+          const items = readLocalOfflineQueue();
+          const maxId = items.reduce(function (m, it) { return Math.max(m, Number(it.id) || 0); }, 0);
+          record.id = Math.max(maxId + 1, _offlineNextFallbackId++);
+          items.push(record);
+          writeLocalOfflineQueue(items);
+          _pendingOfflineCount = items.length;
+          notifySyncStatusChange();
+          resolve(record);
+        };
+      } catch (_) {
+        const items = readLocalOfflineQueue();
+        const maxId = items.reduce(function (m, it) { return Math.max(m, Number(it.id) || 0); }, 0);
+        record.id = Math.max(maxId + 1, _offlineNextFallbackId++);
+        items.push(record);
+        writeLocalOfflineQueue(items);
+        _pendingOfflineCount = items.length;
+        notifySyncStatusChange();
+        resolve(record);
+      }
+    });
+  });
+}
+
+function removeOfflineMutation(id) {
+  _offlineQueueVersion += 1;
+  return openOfflineDb().then(function (db) {
+    if (!db) {
+      const items = readLocalOfflineQueue().filter(function (it) { return it && it.id !== id; });
+      writeLocalOfflineQueue(items);
+      _pendingOfflineCount = items.length;
+      return;
+    }
+    return new Promise(function (resolve) {
+      try {
+        const tx = db.transaction(OFFLINE_STORE_NAME, 'readwrite');
+        const store = tx.objectStore(OFFLINE_STORE_NAME);
+        const req = store.delete(id);
+        req.onsuccess = function () { resolve(); };
+        req.onerror = function () { resolve(); };
+      } catch (_) {
+        resolve();
+      }
+    });
+  });
+}
+
+function flushOfflineQueue() {
+  if (_offlineFlushPromise) return _offlineFlushPromise;
+  if (!isBrowserOnline()) {
+    return refreshOfflineQueueCount().then(function (count) {
+      return { flushed: 0, remaining: count, hadError: false, offline: true };
+    });
+  }
+
+  _offlineFlushPromise = getOfflineQueue()
+    .then(function (items) {
+      _pendingOfflineCount = items.length;
+      if (!items.length) {
+        notifySyncStatusChange();
+        return { flushed: 0, remaining: 0, hadError: false };
+      }
+
+      _isFlushingOfflineQueue = true;
+      notifySyncStatusChange();
+
+      let flushed = 0;
+      let hadError = false;
+      let chain = Promise.resolve();
+
+      items.forEach(function (item) {
+        chain = chain.then(function () {
+          if (hadError || !isBrowserOnline()) {
+            hadError = true;
+            return;
+          }
+          return apiFetch('/api/state', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(item.payload),
+            keepalive: true
+          }).then(function (res) {
+            if (res.ok) {
+              flushed += 1;
+              recordMatterSyncedAt(
+                item.matter_id,
+                (res.data && res.data.updated_at) || new Date().toISOString()
+              );
+              return removeOfflineMutation(item.id).then(function () {
+                _pendingOfflineCount = Math.max(0, _pendingOfflineCount - 1);
+                notifySyncStatusChange();
+              });
+            }
+            if (res.status === 409 && res.data && res.data.error === 'QUOTE_BRAKE_ENGAGED') {
+              return removeOfflineMutation(item.id).then(function () {
+                if (item.matter_id === activeMatterId() && item.previousSelectedStage !== undefined) {
+                  const reverted = saveLocalOnly({ selectedStage: item.previousSelectedStage });
+                  if (typeof refreshStepperVisuals === 'function') {
+                    refreshStepperVisuals(reverted);
+                  }
+                }
+                if (typeof showToast === 'function' && typeof document !== 'undefined' && document.body) {
+                  showToast((res.data && res.data.message) || res.errorMessage, 'error');
+                }
+                _pendingOfflineCount = Math.max(0, _pendingOfflineCount - 1);
+                notifySyncStatusChange();
+              });
+            }
+            hadError = true;
+          });
+        });
+      });
+
+      return chain.then(function () {
+        _isFlushingOfflineQueue = false;
+        return refreshOfflineQueueCount().then(function (remaining) {
+          if (flushed > 0 && !hadError && typeof showToast === 'function' && typeof document !== 'undefined' && document.body) {
+            showToast('Synced ' + flushed + ' offline update' + (flushed === 1 ? '' : 's'), 'ok');
+          }
+          return { flushed: flushed, remaining: remaining, hadError: hadError };
+        });
+      });
+    })
+    .catch(function (err) {
+      _isFlushingOfflineQueue = false;
+      console.warn('[flightdeck] flushOfflineQueue failed:', err);
+      return refreshOfflineQueueCount().then(function (remaining) {
+        return { flushed: 0, remaining: remaining, hadError: true };
+      });
+    })
+    .then(function (result) {
+      _offlineFlushPromise = null;
+      return result;
+    });
+
+  return _offlineFlushPromise;
+}
+
+function registerServiceWorker() {
+  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+  if (typeof navigator.serviceWorker.register !== 'function') return;
+  const doRegister = function () {
+    navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(function (err) {
+      console.warn('[flightdeck] Service Worker registration failed:', err);
+    });
+  };
+  if (typeof document !== 'undefined' && document.readyState === 'complete') {
+    doRegister();
+  } else if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('load', doRegister);
+  }
+}
+
 function syncRemoteState(patch, eventMessage, previousSelectedStage) {
   const current = loadState();
   const prevStage = previousSelectedStage !== undefined ? previousSelectedStage : current.selectedStage;
   const payload = Object.assign({ matter_id: current.matter_id }, patch);
   if (eventMessage) payload.event = eventMessage;
+  recordMatterLocalEditAt(payload.matter_id, new Date().toISOString());
+
+  if (!isBrowserOnline()) {
+    return enqueueOfflineMutation(payload, prevStage).then(function () {
+      return {
+        ok: false,
+        status: 0,
+        queued: true,
+        data: null,
+        errorMessage: 'Offline · queued for sync'
+      };
+    });
+  }
+
   return apiFetch('/api/state', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
     keepalive: true
   }).then(function (res) {
-    if (!res.ok) {
-      if (res.status === 409 && res.data && res.data.error === 'QUOTE_BRAKE_ENGAGED') {
-        const reverted = prevStage !== undefined ? saveLocalOnly({ selectedStage: prevStage }) : loadState();
-        if (typeof refreshStepperVisuals === 'function') {
-          refreshStepperVisuals(reverted);
-        }
-        showToast((res.data && res.data.message) || res.errorMessage, 'error');
-        return res;
-      }
-      console.warn('[flightdeck] /api/state sync failed:', res.status, res.errorMessage);
+    if (res.ok) {
+      recordMatterSyncedAt(
+        payload.matter_id,
+        (res.data && res.data.updated_at) || new Date().toISOString()
+      );
+      notifySyncStatusChange();
+      return res;
     }
-    return res;
+    if (res.status === 409 && res.data && res.data.error === 'QUOTE_BRAKE_ENGAGED') {
+      const reverted = prevStage !== undefined ? saveLocalOnly({ selectedStage: prevStage }) : loadState();
+      if (typeof refreshStepperVisuals === 'function') {
+        refreshStepperVisuals(reverted);
+      }
+      showToast((res.data && res.data.message) || res.errorMessage, 'error');
+      return res;
+    }
+    console.warn('[flightdeck] /api/state sync failed, queueing offline:', res.status, res.errorMessage);
+    return enqueueOfflineMutation(payload, prevStage).then(function () {
+      return Object.assign({}, res, { queued: true });
+    });
   });
 }
 
@@ -660,4 +1070,15 @@ function refreshStage03PricingUI(state) {
       'Net Amount Due: ' + fmtUsd(p.due, 2);
   }
 }
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('online', function () {
+    notifySyncStatusChange();
+    flushOfflineQueue();
+  });
+  window.addEventListener('offline', function () {
+    notifySyncStatusChange();
+  });
+}
+registerServiceWorker();
 
