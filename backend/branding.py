@@ -141,12 +141,14 @@ def typst_brand_args(entity: str, white_label: bool = False) -> List[str]:
 def typst_compile_cmd(
     typ_path: str, pdf_path: str, entity: str, white_label: bool = False
 ) -> List[str]:
-    """Build the full `typst compile` command with --root and brand --input flags."""
+    """Build the full `typst compile` command with --root, --creation-timestamp 0, and brand --input flags."""
     return [
         "typst",
         "compile",
         "--root",
         _typst_root_dir(typ_path),
+        "--creation-timestamp",
+        "0",
         *typst_brand_args(entity, white_label=white_label),
         typ_path,
         pdf_path,

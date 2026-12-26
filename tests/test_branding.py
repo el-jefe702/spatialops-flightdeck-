@@ -62,7 +62,22 @@ def test_typst_compile_cmd_includes_root_and_brand_inputs() -> None:
         "Defiant Fungi",
     )
     assert cmd[:3] == ["typst", "compile", "--root"]
+    ts_idx = cmd.index("--creation-timestamp")
+    assert cmd[ts_idx + 1] == "0"
     joined = " ".join(cmd)
     assert "brand_entity=defiant_fungi" in joined
     assert "brand_rule=#C99A3B" in joined
     assert "brand_font_heading=UnifrakturCook" in joined
+
+
+def test_typst_compile_cmd_always_sets_epoch_zero_creation_timestamp() -> None:
+    for entity in ("SpatialOps", "SLCreations", "Defiant Fungi", "FieldIT", "FieldIT-WhiteLabel"):
+        cmd = branding.typst_compile_cmd(
+            str(REPO_ROOT / "data" / "doc.typ"),
+            str(REPO_ROOT / "data" / "doc.pdf"),
+            entity,
+            white_label=(entity == "FieldIT-WhiteLabel"),
+        )
+        assert "--creation-timestamp" in cmd
+        ts_idx = cmd.index("--creation-timestamp")
+        assert cmd[ts_idx + 1] == "0"
