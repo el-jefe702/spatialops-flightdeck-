@@ -527,14 +527,17 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             )
 
         gmail_result = integrations.create_gmail_draft(draft_payload, pdf_path)
+        pdf_name = f"{inv_name}.pdf"
+        pdf_url = f"/api/stage02/file?matter_id={urllib.parse.quote(mid)}&name={urllib.parse.quote(pdf_name)}"
 
         self._send_json(
             200,
             {
                 "status": "DRAFT_STAGED",
                 "brand": brand["entity"],
-                "invoice_pdf": f"{inv_name}.pdf",
+                "invoice_pdf": pdf_name,
                 "pdf_bytes": pdf_bytes,
+                "pdf_url": pdf_url,
                 "draft": draft_payload,
                 "gmail": gmail_result,
                 "state": state,
