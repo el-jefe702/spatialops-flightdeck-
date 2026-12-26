@@ -100,6 +100,9 @@ def test_generate_cad_uses_gemini_when_colab_unset(monkeypatch: pytest.MonkeyPat
         "https://abc-123.trycloudflare.com/v1/chat/completions",
         "https://abc-123.trycloudflare.com?foo=bar",
         "https://abc-123.trycloudflare.com#frag",
+        "https://abc-123.trycloudflare.com:8443",
+        "https://abc-123.trycloudflare.com:80",
+        "https://abc-123.trycloudflare.com:8080",
         "https://user@abc-123.trycloudflare.com",
         "https://user:pass@abc-123.trycloudflare.com",
         "https://LOCALHOST",
@@ -130,6 +133,10 @@ def test_validate_colab_url_allows_trycloudflare_and_handles_offline_dns(
     )
     assert (
         client.validate_colab_url("https://Valid-Slug-123.TryCloudflare.Com/")
+        == "https://valid-slug-123.trycloudflare.com"
+    )
+    assert (
+        client.validate_colab_url("https://Valid-Slug-123.TryCloudflare.Com:443/")
         == "https://valid-slug-123.trycloudflare.com"
     )
 
@@ -212,7 +219,12 @@ def test_generate_cad_rejects_unvalidated_colab_destinations(
     monkeypatch.setenv("FLIGHTDECK_COLAB_KEY", "INERT_COLAB_KEY_MARKER")
     monkeypatch.setenv("OLLAMA_URL", "http://127.0.0.1:11434")
 
-    for bad_url in ("http://127.0.0.1:9999", "https://169.254.169.254", "https://evil.example.com"):
+    for bad_url in (
+        "http://127.0.0.1:9999",
+        "https://169.254.169.254",
+        "https://evil.example.com",
+        "https://abc-123.trycloudflare.com:8443",
+    ):
         posted.clear()
         monkeypatch.setenv("FLIGHTDECK_COLAB_URL", bad_url)
         out = client.generate_cad("inert test prompt", matter_id="MAT-20261225-001")

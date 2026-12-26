@@ -395,3 +395,317 @@ def test_entrypoint_forwards_sigterm_cleanly_to_all_children(tmp_path: Path) -> 
         if proc.poll() is None:
             proc.kill()
             proc.wait(timeout=3)
+
+
+def test_entrypoint_restarts_crashed_rsi_daemon_and_exits_after_max_restarts(tmp_path: Path) -> None:
+    bin_dir = tmp_path / "bin"
+    state_dir = tmp_path / "state"
+    data_dir = tmp_path / "data"
+    state_dir.mkdir(parents=True, exist_ok=True)
+    rsi_starts = state_dir / "rsi_starts.log"
+
+    stub_python = f"""#!/bin/sh
+script="$1"
+case "$script" in
+  *app.py)
+    echo $$ > "{state_dir}/backend.pid"
+    trap 'echo TERM > "{state_dir}/backend.sig"; exit 0' TERM INT
+    while true; do sleep 1 & wait $!; done
+    ;;
+  *recursive_self_improve.py)
+    echo $$ >> "{rsi_starts}"
+    exit 1
+    ;;
+esac
+"""
+    stub_nginx = f"""#!/bin/sh
+echo $$ > "{state_dir}/nginx.pid"
+trap 'echo TERM > "{state_dir}/nginx.sig"; exit 0' TERM INT
+while true; do sleep 1 & wait $!; done
+"""
+    _make_executable(bin_dir / "python3", stub_python)
+    _make_executable(bin_dir / "nginx", stub_nginx)
+
+    env = os.environ.copy()
+    env["PATH"] = f"{bin_dir}:{env['PATH']}"
+    env["QDRANT_API_KEY"] = "entrypoint-test-key"
+    env["FLIGHTDECK_ROOT"] = str(REPO_ROOT)
+    env["FLIGHTDECK_DATA_DIR"] = str(data_dir)
+    env["RSI_DAEMON_ENABLED"] = "true"
+    env["RSI_START_DELAY"] = "0"
+    env["RSI_MAX_RESTARTS"] = "2"
+    env["RSI_BACKOFF_BASE"] = "0"
+    env["RSI_BACKOFF_MAX"] = "0"
+
+    proc = subprocess.Popen(
+        ["sh", str(ENTRYPOINT_SCRIPT)],
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        rc = proc.wait(timeout=10)
+        stderr = proc.stderr.read() if proc.stderr else ""
+        assert rc != 0
+        # Initial launch + 2 restarts = 3 total starts before exceeding RSI_MAX_RESTARTS=2
+        starts = [line for line in rsi_starts.read_text(encoding="utf-8").splitlines() if line.strip()]
+        assert len(starts) == 3
+        assert "exceeded max restarts" in stderr
+        assert _wait_for_file(state_dir / "backend.sig", timeout=2.0) == "TERM"
+        assert _wait_for_file(state_dir / "nginx.sig", timeout=2.0) == "TERM"
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=3)
+
+
+def test_smoke_test_sends_api_token_and_cleans_up_disposable_matter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import io
+    import json
+    import sys
+    import zipfile
+
+    if str(REPO_ROOT / "scripts") not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT / "scripts"))
+    import smoke_test
+
+    api_requests: list[tuple[str, str, str | None, dict | None]] = []
+    expected_token = "smoke-secret-token-42"
+
+    class _SmokeHandler(http.server.BaseHTTPRequestHandler):
+        def _record_and_check_auth(self, method: str, payload: dict | None = None) -> bool:
+            tok = self.headers.get("X-FlightDeck-Token")
+            if self.path.startswith("/api/"):
+                api_requests.append((method, self.path, tok, payload))
+                if self.path != "/api/health" and tok != expected_token:
+                    self.send_response(401)
+                    self.end_headers()
+                    self.wfile.write(b'{"error":"UNAUTHORIZED"}')
+                    return False
+            return True
+
+        def do_GET(self):
+            if not self._record_and_check_auth("GET"):
+                return
+            if self.path == "/":
+                body = (
+                    '<html><head><link href="/assets/vendor/tailwind.min.css" rel="stylesheet">'
+                    '<link href="/assets/fonts/fonts.css" rel="stylesheet">'
+                    '<script src="/assets/flightdeck-core.js"></script></head><body>'
+                    'SpatialOps Flightdeck <div id="pipeline-rail"></div>'
+                    + ("x" * 5200)
+                    + "</body></html>"
+                ).encode("utf-8")
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if self.path == "/spatialops_flight_deck/code.html":
+                self.send_response(404)
+                self.end_headers()
+                return
+            if self.path == "/healthz":
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b'{"status":"ok"}')
+                return
+            if self.path == "/assets/fonts/fonts.css":
+                css = "\n".join(
+                    [
+                        "@font-face { font-family: 'Space Grotesk'; src: url(/assets/fonts/f1.woff2); }",
+                        "@font-face { font-family: 'Inter'; src: url(/assets/fonts/f2.woff2); }",
+                        "@font-face { font-family: 'JetBrains Mono'; src: url(/assets/fonts/f3.woff2); }",
+                        "@font-face { font-family: 'Material Symbols Outlined'; src: url(/assets/fonts/f4.woff2); }",
+                        "url(/assets/fonts/f5.woff2) url(/assets/fonts/f6.woff2) url(/assets/fonts/f7.woff2) url(/assets/fonts/f8.woff2)",
+                        ".material-symbols-outlined { font-family: 'Material Symbols Outlined'; }",
+                    ]
+                ).encode("utf-8")
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(css)
+                return
+            if self.path.endswith(".woff2"):
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"wOF2" + b"\x00" * 1200)
+                return
+            if self.path.endswith(".png"):
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"\x89PNG" + b"\x00" * 32)
+                return
+            if self.path.endswith("/code.html"):
+                html = (
+                    '<html><head><link href="/assets/vendor/tailwind.min.css" rel="stylesheet">'
+                    '<link href="/assets/fonts/fonts.css" rel="stylesheet">'
+                    '<script src="/assets/flightdeck-core.js"></script></head><body>'
+                    + ("x" * 5200)
+                    + "</body></html>"
+                ).encode("utf-8")
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(html)
+                return
+            if self.path.startswith("/api/stage02/files"):
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(json.dumps({"files": ["a.md", "b.csv", "c.scad", "d.svg"]}).encode("utf-8"))
+                return
+            if self.path.startswith("/api/stage02/pdf"):
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"%PDF-1.7\n" + b"0" * 600)
+                return
+            if self.path.startswith("/api/stage05/bundle"):
+                buf = io.BytesIO()
+                with zipfile.ZipFile(buf, "w") as zf:
+                    zf.writestr("spec.md", "# spec")
+                    zf.writestr("bom.csv", "item,qty\n")
+                    zf.writestr("part.scad", "cube(1);")
+                    zf.writestr("dossier.pdf", "%PDF-1.7")
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(buf.getvalue())
+                return
+            if self.path.startswith("/api/"):
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b'{"status":"ok","service":"spatialops-flightdeck-api"}')
+                return
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"ok")
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            raw = self.rfile.read(length) if length else b"{}"
+            payload = json.loads(raw.decode("utf-8"))
+            if not self._record_and_check_auth("POST", payload):
+                return
+            if self.path == "/api/matters":
+                resp = {"matter_id": payload["matter_id"], "status": "created"}
+                self.send_response(201)
+                self.end_headers()
+                self.wfile.write(json.dumps(resp).encode("utf-8"))
+                return
+            if self.path == "/api/matter/nickname":
+                resp = {"nickname": "Test Callsign", "source": "stub", "state": {"nickname": "Test Callsign"}}
+            elif self.path == "/api/webhook/intake":
+                seen = sum(1 for m, p, _, _ in api_requests if m == "POST" and p == "/api/webhook/intake")
+                resp = {"status": "accepted" if seen == 1 else "deduplicated"}
+            elif self.path == "/api/stage01/discover":
+                resp = {"questions": ["q1", "q2", "q3"], "voice_prompt": "Ask me", "source": "stub"}
+            elif self.path == "/api/stage02/generate":
+                resp = {"generated": ["a.md", "b.csv", "c.scad", "d.svg"]}
+            elif self.path == "/api/stage02/save":
+                resp = {"saved": payload.get("name")}
+            elif self.path == "/api/stage02c/compile":
+                resp = {"status": "PASS", "pdf_bytes": 610, "pdf_file": "out.pdf", "pdf_url": "/api/stage02/pdf"}
+            elif self.path == "/api/matter/remove":
+                resp = {"status": "removed", "removed_matter_id": payload["matter_id"]}
+            else:
+                resp = {"status": "ok"}
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(json.dumps(resp).encode("utf-8"))
+
+        def log_message(self, format, *args):
+            pass
+
+    httpd = socketserver.TCPServer(("127.0.0.1", 0), _SmokeHandler)
+    port = httpd.server_address[1]
+    t = threading.Thread(target=httpd.serve_forever, daemon=True)
+    t.start()
+    try:
+        monkeypatch.setattr(smoke_test, "BASE_URL", f"http://127.0.0.1:{port}")
+        monkeypatch.setattr(smoke_test, "API_TOKEN", expected_token)
+        rc = smoke_test.main()
+        assert rc == 0
+
+        # Every /api/* request carried X-FlightDeck-Token
+        assert api_requests
+        assert all(tok == expected_token for _, _, tok, _ in api_requests)
+
+        # Disposable matter was created, used, and removed; MAT-20261216-001 was never mutated
+        created_reqs = [p for m, path, _, p in api_requests if m == "POST" and path == "/api/matters"]
+        removed_reqs = [p for m, path, _, p in api_requests if m == "POST" and path == "/api/matter/remove"]
+        assert len(created_reqs) == 1
+        assert len(removed_reqs) == 1
+        smoke_mid = created_reqs[0]["matter_id"]
+        assert smoke_mid != "MAT-20261216-001"
+        assert removed_reqs[0]["matter_id"] == smoke_mid
+        for _, path, _, payload in api_requests:
+            if isinstance(payload, dict) and "matter_id" in payload:
+                assert payload["matter_id"] != "MAT-20261216-001"
+            assert "MAT-20261216-001" not in path
+
+        # Also verify unset token omits X-FlightDeck-Token cleanly (loopback REQUIRE_CF_ACCESS_JWT=false mode)
+        monkeypatch.setattr(smoke_test, "API_TOKEN", "")
+        assert "X-FlightDeck-Token" not in smoke_test._api_headers("/api/state")
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_self_repair_rebuilds_corrupted_nonempty_tailwind_and_runs_without_env_file(
+    tmp_path: Path,
+) -> None:
+    import shutil
+
+    proj = tmp_path / "proj"
+    shutil.copytree(REPO_ROOT / "scripts", proj / "scripts")
+    shutil.copytree(
+        REPO_ROOT / "stitch_spatialops_flightdeck_dashboard",
+        proj / "stitch_spatialops_flightdeck_dashboard",
+    )
+    assert not (proj / ".env").exists()
+
+    # Corrupt tailwind.min.css with non-empty bytes
+    orig_tw = REPO_ROOT / "stitch_spatialops_flightdeck_dashboard" / "assets" / "vendor" / "tailwind.min.css"
+    tw = proj / "stitch_spatialops_flightdeck_dashboard" / "assets" / "vendor" / "tailwind.min.css"
+    tw.write_text("/* corrupted non-empty tailwind */\n", encoding="utf-8")
+
+    # Stub build_tailwind.sh to record invocation and restore the valid checksummed tailwind.min.css
+    tw_rebuilt_marker = tmp_path / "tailwind_rebuilt.txt"
+    _make_executable(
+        proj / "scripts" / "build_tailwind.sh",
+        f'#!/usr/bin/env bash\ncp "{orig_tw}" "{tw}"\necho rebuilt > "{tw_rebuilt_marker}"\n',
+    )
+    # Stub smoke_test.py to succeed immediately
+    _make_executable(proj / "scripts" / "smoke_test.py", "#!/usr/bin/env python3\nimport sys; sys.exit(0)\n")
+
+    bin_dir = tmp_path / "bin"
+    docker_log = tmp_path / "docker.log"
+    _make_executable(
+        bin_dir / "docker",
+        f'#!/usr/bin/env bash\necho "$@" >> "{docker_log}"\n'
+        'if [[ "$1" == "inspect" ]]; then echo "true"; exit 0; fi\n'
+        'if [[ "$1" == "port" ]]; then echo "127.0.0.1:8726"; exit 0; fi\n'
+        'exit 0\n',
+    )
+    _make_executable(bin_dir / "ss", "#!/usr/bin/env bash\nexit 1\n")
+    _make_executable(
+        bin_dir / "curl",
+        '#!/usr/bin/env bash\necho \'{"status":"ok","service":"spatialops-flightdeck-api"}\'\n',
+    )
+
+    env = os.environ.copy()
+    env["PATH"] = f"{bin_dir}:{env['PATH']}"
+    env["FLIGHTDECK_HEALTH_TIMEOUT"] = "2"
+
+    res = subprocess.run(
+        ["bash", str(proj / "scripts" / "self_repair.sh")],
+        cwd=proj,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert res.returncode == 0, f"stdout={res.stdout}\nstderr={res.stderr}"
+    assert tw_rebuilt_marker.exists(), "Corrupted non-empty tailwind.min.css did not trigger rebuild"
+    compose_lines = [line for line in docker_log.read_text(encoding="utf-8").splitlines() if line.startswith("compose ")]
+    assert compose_lines, "Expected docker compose rebuild after repairing tailwind.min.css"
+    assert all("--env-file" not in line for line in compose_lines), f"Unexpected --env-file when .env absent: {compose_lines}"
+
