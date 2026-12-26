@@ -137,46 +137,54 @@ def _generate_nickname(content: str) -> tuple[str, str]:
     return nickname, source
 
 
+ENTITY_PRICING_PROFILES: Dict[str, Dict[str, Any]] = {
+    "SLCreations": {
+        "design_rate": 75.0,
+        "machine_rate": 40.0,
+        "finish_rate": 50.0,
+        "bom_mult": 1.40,
+        "base_fee": 0.0,
+        "defaults": {"design_hrs": 1.6, "machine_hrs": 0.75, "finish_hrs": 0.70, "bom_usd": 25.0},
+        "hint": "physical studio craft (laser cutting, CNC routing, 3D printing, bespoke gifts/wood/acrylic). Typical single bespoke item: design_hrs 1.0-2.5, machine_hrs 0.4-1.5, finish_hrs 0.5-1.2, bom_usd 15-50.",
+    },
+    "FieldIT": {
+        "design_rate": 140.0,
+        "machine_rate": 0.0,
+        "finish_rate": 0.0,
+        "bom_mult": 1.20,
+        "base_fee": 95.0,
+        "defaults": {"design_hrs": 2.5, "machine_hrs": 0.0, "finish_hrs": 0.0, "bom_usd": 62.5},
+        "hint": "on-site IT/network/rack field work order. design_hrs = on-site tech hours (1.0-8.0), machine_hrs = 0, finish_hrs = 0, bom_usd = cables/hardware parts (0-400).",
+    },
+    "Defiant Fungi": {
+        "design_rate": 40.0,
+        "machine_rate": 0.0,
+        "finish_rate": 0.0,
+        "bom_mult": 2.50,
+        "base_fee": 0.0,
+        "defaults": {"design_hrs": 1.5, "machine_hrs": 0.0, "finish_hrs": 0.0, "bom_usd": 48.0},
+        "hint": "mycology cultivation kit or batch run. design_hrs = lab/prep hours (0.5-6.0), machine_hrs = 0, finish_hrs = 0, bom_usd = raw substrate/spawn/packaging COGS (15-200).",
+    },
+    "SpatialOps": {
+        "design_rate": 150.0,
+        "machine_rate": 0.0,
+        "finish_rate": 0.0,
+        "bom_mult": 1.15,
+        "base_fee": 0.0,
+        "defaults": {"design_hrs": 30.0, "machine_hrs": 0.0, "finish_hrs": 0.0, "bom_usd": 260.87},
+        "hint": "systems architecture, CAD automation, XR, or software pipeline build. design_hrs = engineering hours (8-60), machine_hrs = 0, finish_hrs = 0, bom_usd = cloud/compute/hardware pass-through (50-800).",
+    },
+}
+
+
+def get_entity_pricing_profile(entity: str) -> Dict[str, Any]:
+    """Return the shared pricing profile for an entity, aliasing FieldIT-WhiteLabel to FieldIT and falling back to SpatialOps."""
+    key = "FieldIT" if entity == "FieldIT-WhiteLabel" else entity
+    return ENTITY_PRICING_PROFILES.get(key, ENTITY_PRICING_PROFILES["SpatialOps"])
+
+
 def _estimate_entity_quote(entity: str, content: str) -> Dict[str, Any]:
-    profiles: Dict[str, Dict[str, Any]] = {
-        "SLCreations": {
-            "design_rate": 75.0,
-            "machine_rate": 40.0,
-            "finish_rate": 50.0,
-            "bom_mult": 1.40,
-            "base_fee": 0.0,
-            "defaults": {"design_hrs": 1.6, "machine_hrs": 0.75, "finish_hrs": 0.70, "bom_usd": 25.0},
-            "hint": "physical studio craft (laser cutting, CNC routing, 3D printing, bespoke gifts/wood/acrylic). Typical single bespoke item: design_hrs 1.0-2.5, machine_hrs 0.4-1.5, finish_hrs 0.5-1.2, bom_usd 15-50.",
-        },
-        "FieldIT": {
-            "design_rate": 140.0,
-            "machine_rate": 0.0,
-            "finish_rate": 0.0,
-            "bom_mult": 1.20,
-            "base_fee": 95.0,
-            "defaults": {"design_hrs": 2.5, "machine_hrs": 0.0, "finish_hrs": 0.0, "bom_usd": 62.5},
-            "hint": "on-site IT/network/rack field work order. design_hrs = on-site tech hours (1.0-8.0), machine_hrs = 0, finish_hrs = 0, bom_usd = cables/hardware parts (0-400).",
-        },
-        "Defiant Fungi": {
-            "design_rate": 40.0,
-            "machine_rate": 0.0,
-            "finish_rate": 0.0,
-            "bom_mult": 2.50,
-            "base_fee": 0.0,
-            "defaults": {"design_hrs": 1.5, "machine_hrs": 0.0, "finish_hrs": 0.0, "bom_usd": 48.0},
-            "hint": "mycology cultivation kit or batch run. design_hrs = lab/prep hours (0.5-6.0), machine_hrs = 0, finish_hrs = 0, bom_usd = raw substrate/spawn/packaging COGS (15-200).",
-        },
-        "SpatialOps": {
-            "design_rate": 150.0,
-            "machine_rate": 0.0,
-            "finish_rate": 0.0,
-            "bom_mult": 1.15,
-            "base_fee": 0.0,
-            "defaults": {"design_hrs": 30.0, "machine_hrs": 0.0, "finish_hrs": 0.0, "bom_usd": 260.87},
-            "hint": "systems architecture, CAD automation, XR, or software pipeline build. design_hrs = engineering hours (8-60), machine_hrs = 0, finish_hrs = 0, bom_usd = cloud/compute/hardware pass-through (50-800).",
-        },
-    }
-    prof = profiles.get("FieldIT" if entity == "FieldIT-WhiteLabel" else entity, profiles["SpatialOps"])
+    prof = get_entity_pricing_profile(entity)
     vals = dict(prof["defaults"])
     source = "preset"
 
