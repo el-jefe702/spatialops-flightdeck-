@@ -1,6 +1,17 @@
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
-    rev: v5.0.0
+    rev: v6.0.0
     hooks:
       - id: fix-byte-order-marker
+      - id: trailing-whitespace
+        exclude: ^stitch_spatialops_flightdeck_dashboard/assets/(vendor|fonts)/
+      - id: end-of-file-fixer
+        exclude: ^stitch_spatialops_flightdeck_dashboard/assets/(vendor|fonts)/
+      - id: check-yaml
       - id: check-json
+      - id: check-merge-conflict
+
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.6
+    hooks:
+      - id: ruff-check
