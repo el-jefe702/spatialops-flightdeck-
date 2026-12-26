@@ -800,20 +800,75 @@ function defaultState() {
   };
 }
 
+function getUrlMatterId() {
+  try {
+    const search = (typeof window !== 'undefined' && window.location && window.location.search) || '';
+    if (!search) return '';
+    if (typeof URLSearchParams === 'function') {
+      const val = new URLSearchParams(search).get('matter_id');
+      return val ? String(val).trim() : '';
+    }
+    const m = search.match(/[?&]matter_id=([^&#]*)/);
+    return m ? decodeURIComponent(m[1].replace(/\+/g, ' ')).trim() : '';
+  } catch (_) {
+    return '';
+  }
+}
+
+function buildMatterUrl(route, matterId) {
+  if (!route) return '';
+  const raw = String(route);
+  const hashIdx = raw.indexOf('#');
+  const beforeHash = hashIdx >= 0 ? raw.slice(0, hashIdx) : raw;
+  const hashPart = hashIdx >= 0 ? raw.slice(hashIdx) : '';
+  if (!beforeHash) return raw;
+
+  const mid = (matterId != null && String(matterId).trim())
+    ? String(matterId).trim()
+    : activeMatterId();
+  if (!mid) return raw;
+
+  const qIdx = beforeHash.indexOf('?');
+  const pathPart = qIdx >= 0 ? beforeHash.slice(0, qIdx) : beforeHash;
+  const queryPart = qIdx >= 0 ? beforeHash.slice(qIdx + 1) : '';
+
+  if (typeof URLSearchParams === 'function') {
+    const params = new URLSearchParams(queryPart);
+    params.set('matter_id', mid);
+    return pathPart + '?' + params.toString() + hashPart;
+  }
+
+  const pairs = queryPart
+    ? queryPart.split('&').filter(function (p) { return p && !p.startsWith('matter_id='); })
+    : [];
+  pairs.push('matter_id=' + encodeURIComponent(mid));
+  return pathPart + '?' + pairs.join('&') + hashPart;
+}
+
 function loadState() {
   const defaults = defaultState();
+  const urlMid = getUrlMatterId();
   const key = getTenantStorageKey();
+  let stored = null;
   if (!key) {
-    return _inMemoryState ? Object.assign({}, defaults, _inMemoryState) : defaults;
+    stored = _inMemoryState || null;
+  } else {
+    try {
+      const raw = window.localStorage.getItem(key);
+      if (raw) stored = JSON.parse(raw);
+    } catch (err) {
+      console.warn('[flightdeck] loadState fallback:', err);
+      stored = _inMemoryState || null;
+    }
   }
-  try {
-    const raw = window.localStorage.getItem(key);
-    if (!raw) return defaults;
-    return Object.assign({}, defaults, JSON.parse(raw));
-  } catch (err) {
-    console.warn('[flightdeck] loadState fallback:', err);
-    return _inMemoryState ? Object.assign({}, defaults, _inMemoryState) : defaults;
+  if (urlMid) {
+    if (stored && stored.matter_id === urlMid) {
+      return Object.assign({}, defaults, stored, { matter_id: urlMid });
+    }
+    return Object.assign({}, defaults, { matter_id: urlMid });
   }
+  if (!stored) return defaults;
+  return Object.assign({}, defaults, stored);
 }
 
 function resetMatterState(patch) {
@@ -2323,8 +2378,22 @@ function replayPendingToast() {
   }
 }
 
-function navigateTo(route, toastMessage, tone) {
+function navigateTo(route, toastMessage, toneOrOptions, matterIdArg) {
   if (!route) return;
+  let tone = 'ok';
+  let matterId = matterIdArg;
+  if (toneOrOptions && typeof toneOrOptions === 'object') {
+    if (toneOrOptions.tone) tone = toneOrOptions.tone;
+    if (toneOrOptions.matterId != null) matterId = toneOrOptions.matterId;
+  } else if (typeof toneOrOptions === 'string' && toneOrOptions.trim()) {
+    const val = toneOrOptions.trim();
+    if (val === 'ok' || val === 'hold' || val === 'err' || val === 'warn' || val === 'info') {
+      tone = val;
+    } else if (matterId == null) {
+      matterId = val;
+    }
+  }
+  const target = buildMatterUrl(route, matterId);
   if (toastMessage) {
     try {
       if (window.sessionStorage) {
@@ -2337,7 +2406,7 @@ function navigateTo(route, toastMessage, tone) {
       console.warn('[flightdeck] sessionStorage unavailable for pending toast:', _);
     }
   }
-  window.location.href = route;
+  window.location.href = target;
 }
 
 function withPendingButton(button, options, asyncFn) {
@@ -2541,7 +2610,7 @@ function openFlightdeckModal(options) {
         overlay.hidden = true;
       }
       if (previousFocus && typeof previousFocus.focus === 'function') {
-        try { previousFocus.focus(); } catch (err) { console.warn('[flightdeck]', err); }
+        try { previousFocus.focus(); } catch (err) { console.warn('[FlightDeck] Restore modal focus failed:', err); }
       }
       resolve(value);
     }
@@ -2619,7 +2688,7 @@ function openFlightdeckModal(options) {
     }
     const initialTarget = opts.initialFocus || confirmBtn || cancelBtn || closeBtn;
     if (initialTarget && typeof initialTarget.focus === 'function') {
-      try { initialTarget.focus(); } catch (err) { console.warn('[flightdeck]', err); }
+      try { initialTarget.focus(); } catch (err) { console.warn('[FlightDeck] Initial modal focus failed:', err); }
     }
   });
 }
@@ -2688,7 +2757,7 @@ function openPromptModal(options) {
         });
       }
       if (typeof inputEl.select === 'function' && inputEl.value) {
-        try { inputEl.select(); } catch (err) { console.warn('[flightdeck]', err); }
+        try { inputEl.select(); } catch (err) { console.warn('[FlightDeck] Modal input select failed:', err); }
       }
     },
     onConfirm: function () {
@@ -2705,6 +2774,8 @@ function openPromptModal(options) {
 }
 
 function activeMatterId() {
+  const urlMid = getUrlMatterId();
+  if (urlMid) return urlMid;
   return loadState().matter_id || 'MAT-20261216-001';
 }
 
@@ -2752,11 +2823,17 @@ function applyClassificationVisuals(btn, isIsolated) {
 
   if (isIsolated) {
     btn.className = 'inline-flex items-center gap-xs px-md py-xs rounded bg-secondary-container text-on-secondary-container border-2 border-secondary font-mono text-mono-sm transition-colors duration-state-change ease-state-change cursor-pointer';
-    if (icon) icon.textContent = 'shield_lock';
+    if (icon) {
+      icon.textContent = 'shield_lock';
+      icon.className = 'material-symbols-outlined text-body-md text-secondary';
+    }
     if (label) label.textContent = '[CLIENT-ISOLATED] · RAG BLOCKED';
   } else {
     btn.className = 'inline-flex items-center gap-xs px-md py-xs rounded bg-primary-container text-on-primary-container border border-primary font-mono text-mono-sm transition-colors duration-state-change ease-state-change cursor-pointer';
-    if (icon) icon.textContent = 'hub';
+    if (icon) {
+      icon.textContent = 'hub';
+      icon.className = 'material-symbols-outlined text-body-md text-primary';
+    }
     if (label) label.textContent = 'INTERNAL · 768-D RAG';
   }
 
@@ -2771,10 +2848,14 @@ function applyClassificationVisuals(btn, isIsolated) {
   const driveRoute = document.getElementById('drive-route-preview');
   if (driveRoute) {
     driveRoute.textContent = (isIsolated ? '/[CLIENT-ISOLATED]/' : '/INTERNAL/') + mid + '/';
+    driveRoute.className = isIsolated
+      ? 'font-mono text-mono-sm text-secondary'
+      : 'font-mono text-mono-sm text-tertiary';
   }
   const qdrant04 = document.getElementById('qdrant-status-04');
   if (qdrant04) {
     qdrant04.textContent = isIsolated ? 'BLOCKED' : 'INDEXED · 768-D';
+    qdrant04.className = isIsolated ? 'text-secondary' : 'text-success';
   }
   const routeMetric = document.getElementById('metric-route-tree');
   if (routeMetric) routeMetric.textContent = isIsolated ? '[CLIENT-ISOLATED]' : 'INTERNAL';
@@ -2786,6 +2867,18 @@ function applyClassificationVisuals(btn, isIsolated) {
   if (qdrantState) qdrantState.textContent = isIsolated ? 'Blocked · Isolated' : 'Indexed · 42 Chunks';
   const qdrantCol = document.getElementById('metric-qdrant-collection');
   if (qdrantCol) qdrantCol.textContent = isIsolated ? 'drive_knowledge_768d: 0' : 'drive_knowledge_768d: 42';
+  const fwBox = document.getElementById('qdrant-firewall-box');
+  if (fwBox) {
+    fwBox.className = isIsolated
+      ? 'p-md rounded bg-secondary-container border border-secondary flex items-start gap-sm'
+      : 'p-md rounded bg-primary-container border border-primary flex items-start gap-sm';
+  }
+  const fwText = document.getElementById('qdrant-firewall-text');
+  if (fwText) {
+    fwText.innerHTML = isIsolated
+      ? '<strong>[CLIENT-ISOLATED]</strong> active: vectors are blocked from <span class="font-mono">drive_knowledge_768d</span> to prevent cross-entity RAG retrieval.'
+      : '<strong>INTERNAL</strong> classification: 42 verified chunks indexed into <span class="font-mono">drive_knowledge_768d</span>.';
+  }
 }
 
 function hydrateDynamicMatterDOM(state) {
@@ -2827,8 +2920,8 @@ function hydrateDynamicMatterDOM(state) {
   const p = resolveMatterPricing(state);
 
   // Replace hardcoded MAT-20261216-001 & $3,600.00 quote placeholders across all stage subheaders, parity cards & drawers
-  document.querySelectorAll('main span, aside span, main p, aside p, #drive-route-preview').forEach(function (el) {
-    if (el.id === 'active-matter-id' || el.id === 'active-quote-total' || el.closest('.tier-btn') || el.children.length > 0) return;
+  document.querySelectorAll('main span, aside span, main p, aside p').forEach(function (el) {
+    if (el.id === 'active-matter-id' || el.id === 'active-quote-total' || el.id === 'drive-route-preview' || el.closest('.tier-btn') || el.children.length > 0) return;
     if (!el.dataset.fdTpl) {
       const rawTxt = el.textContent || '';
       if (rawTxt.includes('MAT-20261216-001') || rawTxt.includes('$3,600') || rawTxt.includes('3600.00')) {
@@ -2845,6 +2938,10 @@ function hydrateDynamicMatterDOM(state) {
         .replace(/\$3,600/g, fmtUsd(p.due, 0));
     }
   });
+  const driveRouteEl = document.getElementById('drive-route-preview');
+  if (driveRouteEl) {
+    driveRouteEl.textContent = (state.isolated ? '/[CLIENT-ISOLATED]/' : '/INTERNAL/') + mid + '/';
+  }
 
   refreshRailDrawerJson(state);
 
@@ -2859,6 +2956,34 @@ function hydrateDynamicMatterDOM(state) {
     }, null, 2);
   }
 
+  // Keep Stage 05 Release Manifest metadata and bundle download URL synced with active matter
+  const stage05Manifest = document.getElementById('stage05-release-manifest');
+  if (stage05Manifest) {
+    let parsedManifest = {
+      matter_id: mid,
+      release_tag: state.revision || 'v1.1',
+      classification: state.isolated ? 'CLIENT-ISOLATED' : 'INTERNAL',
+      qdrant_768d_leakage: 0,
+      triage_counts: { P1: 1, P2: 2, P3: 4 },
+      gmail_auto_send: false
+    };
+    try {
+      const existing = JSON.parse(stage05Manifest.textContent || '{}');
+      if (existing && typeof existing === 'object') {
+        parsedManifest = Object.assign(parsedManifest, existing);
+      }
+    } catch (_) { /* keep default manifest shape */ }
+    parsedManifest.matter_id = mid;
+    parsedManifest.release_tag = state.revision || parsedManifest.release_tag || 'v1.1';
+    parsedManifest.classification = state.isolated ? 'CLIENT-ISOLATED' : 'INTERNAL';
+    stage05Manifest.textContent = JSON.stringify(parsedManifest, null, 2);
+  }
+
+  const stage05BundleBtn = document.getElementById('fd-download-bundle-btn');
+  if (stage05BundleBtn) {
+    stage05BundleBtn.href = '/api/stage05/bundle?matter_id=' + encodeURIComponent(mid);
+  }
+
   // Update Stage 00 Canonical JSON, Pipeline Rail 03-M1 summary, & Stage 03 Calculator
   refreshRailQuotePills(state);
   refreshStage03PricingUI(state);
@@ -2870,29 +2995,197 @@ function hydrateDynamicMatterDOM(state) {
   }
 }
 
+function calculateDueDateClient(issueDate, paymentTerms, customDueDate) {
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const rawIssue = String(issueDate || '').trim().slice(0, 10);
+  const baseDate = /^\d{4}-\d{2}-\d{2}$/.test(rawIssue) ? new Date(rawIssue + 'T00:00:00Z') : new Date(todayIso + 'T00:00:00Z');
+  const terms = String(paymentTerms || 'Net 15').trim();
+  if (terms === 'Custom') {
+    const rawCustom = String(customDueDate || '').trim().slice(0, 10);
+    return /^\d{4}-\d{2}-\d{2}$/.test(rawCustom) ? rawCustom : baseDate.toISOString().slice(0, 10);
+  }
+  const daysMap = { 'Due on Receipt': 0, 'Net 15': 15, 'Net 30': 30, 'Net 45': 45 };
+  const days = daysMap[terms] != null ? daysMap[terms] : 15;
+  const due = new Date(baseDate.getTime() + days * 86400000);
+  return due.toISOString().slice(0, 10);
+}
+
+function buildEntityDefaultLineItems(entity, breakdown) {
+  const ent = entity === 'FieldIT-WhiteLabel' ? 'FieldIT' : (entity || 'SpatialOps');
+  if (breakdown && typeof breakdown === 'object' && ('design_hrs' in breakdown || 'machine_hrs' in breakdown || 'finish_hrs' in breakdown || 'bom_usd' in breakdown)) {
+    const d = Math.max(0, Number(breakdown.design_hrs) || 0);
+    const m = Math.max(0, Number(breakdown.machine_hrs) || 0);
+    const f = Math.max(0, Number(breakdown.finish_hrs) || 0);
+    const b = Math.max(0, Number(breakdown.bom_usd) || 0);
+    const rows = [];
+    if (ent === 'SLCreations') {
+      if (d > 0) rows.push({ title: 'CAD / Design', category: 'Engineering', quantity: d, unit_label: 'hrs', unit_rate: 75, taxable: true });
+      if (m > 0) rows.push({ title: 'Laser / CNC Fabrication', category: 'Fabrication', quantity: m, unit_label: 'hrs', unit_rate: 40, taxable: true });
+      if (f > 0) rows.push({ title: 'Finish & Assembly', category: 'Services', quantity: f, unit_label: 'hrs', unit_rate: 50, taxable: true });
+      if (b > 0) rows.push({ title: 'Raw Materials (x1.40)', category: 'Materials', quantity: 1, unit_label: 'lot', unit_rate: Math.round(b * 1.40 * 100) / 100, taxable: true });
+    } else if (ent === 'FieldIT') {
+      rows.push({ title: 'Field Dispatch / Roll Fee', category: 'Dispatch', quantity: 1, unit_label: 'ea', unit_rate: 95, taxable: false });
+      if (d > 0) rows.push({ title: 'On-Site Technician Labor', category: 'Services', quantity: d, unit_label: 'hrs', unit_rate: 140, taxable: false });
+      if (b > 0) rows.push({ title: 'Hardware & Cabling Parts (x1.20)', category: 'Materials', quantity: 1, unit_label: 'lot', unit_rate: Math.round(b * 1.20 * 100) / 100, taxable: true });
+    } else if (ent === 'Defiant Fungi') {
+      if (d > 0) rows.push({ title: 'Lab & Cultivation Prep', category: 'Cultivation', quantity: d, unit_label: 'hrs', unit_rate: 40, taxable: false });
+      if (b > 0) rows.push({ title: 'Substrate & Spawn COGS (x2.50)', category: 'Materials', quantity: 1, unit_label: 'kit', unit_rate: Math.round(b * 2.50 * 100) / 100, taxable: true });
+    } else {
+      if (d > 0) rows.push({ title: 'Principal Systems Engineering', category: 'Engineering', quantity: d, unit_label: 'hrs', unit_rate: 150, taxable: true });
+      if (b > 0) rows.push({ title: 'Cloud & Hardware BOM (x1.15)', category: 'Materials', quantity: 1, unit_label: 'lot', unit_rate: Math.round(b * 1.15 * 100) / 100, taxable: true });
+    }
+    if (rows.length) {
+      return rows.map(function (r, idx) {
+        return Object.assign({ sort_order: idx, line_total: Math.round(r.quantity * r.unit_rate * 100) / 100 }, r);
+      });
+    }
+  }
+
+  let seed;
+  if (ent === 'SLCreations') {
+    seed = [
+      { title: 'CAD / Design', category: 'Engineering', quantity: 1.6, unit_label: 'hrs', unit_rate: 75, taxable: true },
+      { title: 'Laser / CNC Fabrication', category: 'Fabrication', quantity: 0.75, unit_label: 'hrs', unit_rate: 40, taxable: true },
+      { title: 'Finish & Assembly', category: 'Services', quantity: 0.70, unit_label: 'hrs', unit_rate: 50, taxable: true },
+      { title: 'Raw Materials (x1.40)', category: 'Materials', quantity: 1, unit_label: 'lot', unit_rate: 35, taxable: true }
+    ];
+  } else if (ent === 'FieldIT') {
+    seed = [
+      { title: 'Field Dispatch / Roll Fee', category: 'Dispatch', quantity: 1, unit_label: 'ea', unit_rate: 95, taxable: false },
+      { title: 'On-Site Technician Labor', category: 'Services', quantity: 2.5, unit_label: 'hrs', unit_rate: 140, taxable: false },
+      { title: 'Hardware & Cabling Parts (x1.20)', category: 'Materials', quantity: 1, unit_label: 'lot', unit_rate: 75, taxable: true }
+    ];
+  } else if (ent === 'Defiant Fungi') {
+    seed = [
+      { title: 'Lab & Cultivation Prep', category: 'Cultivation', quantity: 1.5, unit_label: 'hrs', unit_rate: 40, taxable: false },
+      { title: 'Substrate & Spawn Batch (x2.50)', category: 'Materials', quantity: 1, unit_label: 'kit', unit_rate: 120, taxable: true }
+    ];
+  } else {
+    seed = [
+      { title: 'Telemetry Rig Pipeline Architecture', category: 'Engineering', quantity: 24, unit_label: 'hrs', unit_rate: 150, taxable: true },
+      { title: 'Edge Sensor Harness & Enclosure BOM', category: 'Materials', quantity: 1, unit_label: 'lot', unit_rate: 840, taxable: true },
+      { title: 'On-Site Commissioning & QA Sign-Off', category: 'Services', quantity: 4, unit_label: 'hrs', unit_rate: 90, taxable: false }
+    ];
+  }
+  return seed.map(function (r, idx) {
+    return Object.assign({ sort_order: idx, line_total: Math.round(r.quantity * r.unit_rate * 100) / 100 }, r);
+  });
+}
+
+function computeQuoteTotalsClient(state) {
+  const s = state || loadState();
+  const prof = profileForEntity(s.entity || 'SpatialOps');
+  const items = Array.isArray(s.quote_line_items) ? s.quote_line_items : [];
+  let subtotal = 0;
+  let rawTaxable = 0;
+  if (items.length > 0) {
+    items.forEach(function (it) {
+      const q = Math.max(0, Number(it.quantity) || 0);
+      const r = Math.max(0, Number(it.unit_rate) || 0);
+      const lt = Math.round(q * r * 100) / 100;
+      subtotal += lt;
+      if (it.taxable !== false) rawTaxable += lt;
+    });
+    subtotal = Math.round(subtotal * 100) / 100;
+    rawTaxable = Math.round(rawTaxable * 100) / 100;
+  } else {
+    subtotal = Number(s.full_value_usd);
+    if (!subtotal || (s.entity && s.entity !== 'SpatialOps' && subtotal === 4800 && !s.quote_breakdown)) {
+      subtotal = prof.fullDefault;
+    }
+    subtotal = Math.round(Math.max(0, subtotal || 0) * 100) / 100;
+    rawTaxable = subtotal;
+  }
+
+  let floor = Number(s.overhead_floor_usd);
+  if (!floor || floor > subtotal) {
+    floor = Math.min(prof.floorDefault, subtotal || prof.floorDefault);
+  }
+  floor = Math.round(Math.max(0, floor) * 100) / 100;
+
+  const tier = String(s.pricing_tier || 'PARTNER_25').toUpperCase();
+  const isLegacyUntouched = Boolean(s.entity && s.entity !== 'SpatialOps' && Number(s.full_value_usd) === 4800 && !s.quote_breakdown);
+  let discounted = Math.round(subtotal * 0.75 * 100) / 100;
+  if (tier === 'FULL' || tier === 'FULL_VALUE') discounted = subtotal;
+  else if (tier === 'FF' || tier === 'FF_50') discounted = Math.round(subtotal * 0.50 * 100) / 100;
+  else if (tier === 'OVERHEAD' || tier === 'OVERHEAD_FLOOR') discounted = subtotal > 0 ? Math.min(subtotal, floor) : 0;
+  else if (tier === 'PILOT_ZERO') discounted = 0;
+  if (!items.length && tier !== 'PILOT_ZERO' && s.quote_usd != null && Number.isFinite(Number(s.quote_usd)) && !isLegacyUntouched) {
+    discounted = Math.round(Math.max(0, Number(s.quote_usd)) * 100) / 100;
+  }
+
+  const tierCredit = Math.max(0, Math.round((subtotal - discounted) * 100) / 100);
+  const taxExempt = Boolean(s.tax_exempt);
+  const effTaxRate = taxExempt ? 0 : Math.round(Math.max(0, Math.min(100, Number(s.tax_rate_pct) || 0)) * 10000) / 10000;
+
+  let taxableAmount = 0;
+  let taxAmount = 0;
+  let netTotal = 0;
+  let depositDue = 0;
+  let balanceDue = 0;
+
+  if (tier !== 'PILOT_ZERO' && subtotal > 0 && discounted > 0) {
+    const ratio = discounted / subtotal;
+    taxableAmount = Math.round(rawTaxable * ratio * 100) / 100;
+    taxAmount = Math.round(taxableAmount * (effTaxRate / 100) * 100) / 100;
+    netTotal = Math.round((discounted + taxAmount) * 100) / 100;
+    const depType = String(s.deposit_type || 'percent').toLowerCase();
+    const depVal = Math.max(0, Number(s.deposit_value) || 0);
+    if (depType === 'flat') {
+      depositDue = Math.round(Math.min(netTotal, depVal) * 100) / 100;
+    } else {
+      depositDue = Math.round(netTotal * (Math.min(100, depVal) / 100) * 100) / 100;
+    }
+    balanceDue = Math.round(Math.max(0, netTotal - depositDue) * 100) / 100;
+  }
+
+  const issueDate = String(s.issue_date || '').trim().slice(0, 10) || new Date().toISOString().slice(0, 10);
+  const paymentTerms = String(s.payment_terms || 'Net 15').trim();
+  const dueDate = calculateDueDateClient(issueDate, paymentTerms, s.due_date);
+
+  return {
+    subtotal: subtotal,
+    tier_credit: tierCredit,
+    discounted_subtotal: discounted,
+    taxable_amount: taxableAmount,
+    effective_tax_rate_pct: effTaxRate,
+    tax_amount: taxAmount,
+    net_total: netTotal,
+    deposit_due: depositDue,
+    balance_due: balanceDue,
+    line_item_count: items.length,
+    issue_date: issueDate,
+    payment_terms: paymentTerms,
+    due_date: dueDate,
+    floor: floor
+  };
+}
+
 function resolveMatterPricing(state) {
   const s = state || loadState();
   const prof = profileForEntity(s.entity || 'SpatialOps');
-  let full = Number(s.full_value_usd);
-  let floor = Number(s.overhead_floor_usd);
-  // If non-SpatialOps matter still holds untouched $4800/$3600 local cache, use entity profile defaults
-  if (!full || (s.entity && s.entity !== 'SpatialOps' && full === 4800 && !s.quote_breakdown)) {
-    full = prof.fullDefault;
-    floor = prof.floorDefault;
-  }
-  if (!floor || floor > full) {
-    floor = Math.min(prof.floorDefault, full);
-  }
+  const totals = computeQuoteTotalsClient(s);
+  const full = totals.subtotal;
+  const floor = totals.floor;
   const partner = Math.round(full * 0.75 * 100) / 100;
   const ff = Math.round(full * 0.50 * 100) / 100;
   const tier = s.pricing_tier || 'PARTNER_25';
-  let due = partner;
   let tierLabel = 'Partner (-25%)';
-  if (tier === 'FULL' || tier === 'FULL_VALUE') { due = full; tierLabel = 'Full Value'; }
-  else if (tier === 'FF' || tier === 'FF_50') { due = ff; tierLabel = 'F&F Floor (-50%)'; }
-  else if (tier === 'OVERHEAD' || tier === 'OVERHEAD_FLOOR') { due = floor; tierLabel = '100% Overhead Recovery'; }
-  else if (tier === 'PILOT_ZERO') { due = 0; tierLabel = 'PILOT-ZERO'; }
-  return { full: full, partner: partner, ff: ff, floor: floor, due: due, tier: tier, tierLabel: tierLabel, prof: prof };
+  if (tier === 'FULL' || tier === 'FULL_VALUE') tierLabel = 'Full Value';
+  else if (tier === 'FF' || tier === 'FF_50') tierLabel = 'F&F Floor (-50%)';
+  else if (tier === 'OVERHEAD' || tier === 'OVERHEAD_FLOOR') tierLabel = 'Overhead';
+  else if (tier === 'PILOT_ZERO') tierLabel = 'PILOT-ZERO';
+  return {
+    full: full,
+    partner: partner,
+    ff: ff,
+    floor: floor,
+    due: totals.net_total,
+    tier: tier,
+    tierLabel: tierLabel,
+    prof: prof,
+    totals: totals
+  };
 }
 
 function refreshRailDrawerJson(state) {
@@ -2937,88 +3230,107 @@ function refreshStage03PricingUI(state) {
   if (!window.location.pathname.includes('stage_03_rev_invoicer_mode_1_mode_2')) return;
   const s = state || loadState();
   const p = resolveMatterPricing(s);
+  const t = p.totals;
   const mid = s.matter_id || 'MAT-20261216-001';
   const rev = s.revision || 'v1.1';
   const nick = s.nickname || '';
   const ent = s.entity || 'SpatialOps';
+  const entDisplay = ENTITY_DISPLAY[ent] || ent;
 
   const badge = document.getElementById('fd-calc-entity-badge');
   if (badge) badge.textContent = p.prof.badge;
-
-  const lblDesign = document.getElementById('fd-lbl-design');
-  const lblMachine = document.getElementById('fd-lbl-machine');
-  const lblFinish = document.getElementById('fd-lbl-finish');
-  const lblBom = document.getElementById('fd-lbl-bom');
-  if (lblDesign) lblDesign.textContent = p.prof.designLabel;
-  if (lblMachine) lblMachine.textContent = p.prof.machineLabel;
-  if (lblFinish) lblFinish.textContent = p.prof.finishLabel;
-  if (lblBom) lblBom.textContent = p.prof.bomLabel;
-
-  const wrapMachine = document.getElementById('fd-wrap-machine');
-  const wrapFinish = document.getElementById('fd-wrap-finish');
-  if (wrapMachine) wrapMachine.hidden = p.prof.machineRate === 0;
-  if (wrapFinish) wrapFinish.hidden = p.prof.finishRate === 0;
-
-  let bd = p.prof.defaults;
-  if (s.quote_breakdown) {
-    try {
-      bd = typeof s.quote_breakdown === 'string' ? JSON.parse(s.quote_breakdown) : s.quote_breakdown;
-    } catch (_) { console.warn("[flightdeck]", _); }
-  }
-  const inDesign = document.getElementById('fd-in-design');
-  const inMachine = document.getElementById('fd-in-machine');
-  const inFinish = document.getElementById('fd-in-finish');
-  const inBom = document.getElementById('fd-in-bom');
-  const inFullOverride = document.getElementById('fd-in-full-override');
-  if (inDesign && document.activeElement !== inDesign && bd.design_hrs != null) inDesign.value = bd.design_hrs;
-  if (inMachine && document.activeElement !== inMachine && bd.machine_hrs != null) inMachine.value = bd.machine_hrs;
-  if (inFinish && document.activeElement !== inFinish && bd.finish_hrs != null) inFinish.value = bd.finish_hrs;
-  if (inBom && document.activeElement !== inBom && bd.bom_usd != null) inBom.value = bd.bom_usd;
-  if (inFullOverride && document.activeElement !== inFullOverride) inFullOverride.value = p.full.toFixed(2);
 
   const tierMap = {
     'FULL': { val: p.full, code: 'FULL', label: 'Full Value' },
     'PARTNER': { val: p.partner, code: 'PARTNER_25', label: 'Partner (-25%)' },
     'FF': { val: p.ff, code: 'FF_50', label: 'F&F Floor (-50%)' },
-    'OVERHEAD': { val: p.floor, code: 'OVERHEAD_FLOOR', label: '100% Overhead Recovery' }
+    'OVERHEAD': { val: p.floor, code: 'OVERHEAD_FLOOR', label: 'Overhead' }
   };
 
   document.querySelectorAll('.tier-btn').forEach(function (btn) {
-    const t = btn.dataset.tier;
-    const cfg = tierMap[t];
+    const tk = btn.dataset.tier;
+    const cfg = tierMap[tk];
     if (!cfg) return;
     const formatted = fmtUsd(cfg.val, 2);
     btn.dataset.amount = formatted;
     const valSpan = btn.querySelector('span:last-child');
     if (valSpan) valSpan.textContent = formatted;
+    const lblSpan = btn.querySelector('span:first-child');
 
     const isActive = (p.tier !== 'PILOT_ZERO') && (
-      (t === 'FULL' && (p.tier === 'FULL' || p.tier === 'FULL_VALUE')) ||
-      (t === 'PARTNER' && (p.tier === 'PARTNER_25' || p.tier === 'PARTNER')) ||
-      (t === 'FF' && (p.tier === 'FF_50' || p.tier === 'FF')) ||
-      (t === 'OVERHEAD' && (p.tier === 'OVERHEAD_FLOOR' || p.tier === 'OVERHEAD'))
+      (tk === 'FULL' && (p.tier === 'FULL' || p.tier === 'FULL_VALUE')) ||
+      (tk === 'PARTNER' && (p.tier === 'PARTNER_25' || p.tier === 'PARTNER')) ||
+      (tk === 'FF' && (p.tier === 'FF_50' || p.tier === 'FF')) ||
+      (tk === 'OVERHEAD' && (p.tier === 'OVERHEAD_FLOOR' || p.tier === 'OVERHEAD'))
     );
     btn.setAttribute('aria-pressed', String(isActive));
     btn.className = isActive
-      ? 'tier-btn p-md rounded bg-primary-container border-2 border-primary text-left flex flex-col gap-xs transition-colors duration-state-change ease-state-change cursor-pointer'
-      : 'tier-btn p-md rounded bg-surface border border-outline-variant text-left flex flex-col gap-xs hover:border-outline transition-colors duration-state-change ease-state-change cursor-pointer';
+      ? 'tier-btn p-sm rounded bg-primary-container border-2 border-primary text-left flex flex-col gap-0.5 transition-colors duration-state-change ease-state-change cursor-pointer'
+      : 'tier-btn p-sm rounded bg-surface border border-outline-variant text-left flex flex-col gap-0.5 hover:border-primary transition-colors duration-state-change ease-state-change cursor-pointer';
+    if (lblSpan) {
+      lblSpan.className = isActive
+        ? 'font-label text-label-sm text-primary'
+        : ('font-label text-label-sm ' + (tk === 'OVERHEAD' ? 'text-tertiary' : 'text-on-surface-variant'));
+    }
   });
 
-  const isLegacyUntouched = Boolean(s.entity && s.entity !== 'SpatialOps' && Number(s.full_value_usd) === 4800 && !s.quote_breakdown);
-  const dueVal = (s.quote_usd != null && Number.isFinite(Number(s.quote_usd)) && !isLegacyUntouched)
-    ? Number(s.quote_usd)
-    : p.due;
+  const pilotSwitch = document.getElementById('m1-pilot-zero');
+  if (pilotSwitch) {
+    const isPilot = p.tier === 'PILOT_ZERO';
+    pilotSwitch.setAttribute('aria-checked', String(isPilot));
+    const thumb = pilotSwitch.querySelector('.switch-thumb');
+    if (isPilot) {
+      pilotSwitch.classList.remove('bg-surface-container', 'border-outline-variant');
+      pilotSwitch.classList.add('bg-primary-container', 'border-primary');
+      if (thumb) {
+        thumb.classList.remove('bg-outline', 'translate-x-0.5');
+        thumb.classList.add('bg-primary', 'translate-x-5');
+      }
+    } else {
+      pilotSwitch.classList.add('bg-surface-container', 'border-outline-variant');
+      pilotSwitch.classList.remove('bg-primary-container', 'border-primary');
+      if (thumb) {
+        thumb.classList.add('bg-outline', 'translate-x-0.5');
+        thumb.classList.remove('bg-primary', 'translate-x-5');
+      }
+    }
+  }
 
-  const totalEl = document.getElementById('active-quote-total');
-  if (totalEl) totalEl.textContent = fmtUsd(dueVal, 2);
+  // Update Mode 1 6-metric commercial summary bar
+  const setTxt = function (id, val) {
+    const el = document.getElementById(id);
+    if (el) el.textContent = val;
+  };
+  setTxt('fd-sum-subtotal', fmtUsd(t.subtotal, 2));
+  setTxt('fd-sum-credit-label', p.tier === 'PILOT_ZERO' ? 'Pilot Credit' : (p.tierLabel.split(' ')[0] + ' Credit'));
+  setTxt('fd-sum-credit', t.tier_credit > 0 ? ('-' + fmtUsd(t.tier_credit, 2)) : '$0.00');
+  setTxt('fd-sum-tax-label', s.tax_exempt ? 'Tax (Exempt)' : ('Tax (' + t.effective_tax_rate_pct + '%)'));
+  setTxt('fd-sum-tax', fmtUsd(t.tax_amount, 2));
+  setTxt('active-quote-total', fmtUsd(t.net_total, 2));
+  setTxt('fd-sum-deposit', fmtUsd(t.deposit_due, 2));
+  setTxt('fd-sum-balance', fmtUsd(t.balance_due, 2));
+  setTxt('fd-deposit-preview', fmtUsd(t.deposit_due, 2));
 
-  const credit = Math.max(0, Math.round((p.full - dueVal) * 100) / 100);
   const creditReadout = document.getElementById('fd-courtesy-credit-readout');
   if (creditReadout) {
-    creditReadout.textContent = credit > 0
-      ? ('Full Custom Value: ' + fmtUsd(p.full, 2) + '  |  Courtesy / Tier Credit: -' + fmtUsd(credit, 2))
-      : ('Full Custom Value: ' + fmtUsd(p.full, 2) + ' (No discount applied)');
+    creditReadout.textContent = t.tier_credit > 0
+      ? ('Full Custom Value: ' + fmtUsd(t.subtotal, 2) + '  |  Courtesy / Tier Credit: -' + fmtUsd(t.tier_credit, 2))
+      : ('Full Custom Value: ' + fmtUsd(t.subtotal, 2) + ' (No discount applied)');
   }
+
+  // Update Mode 2 verification rows & invoice summary card
+  const rowCount = Array.isArray(s.quote_line_items) ? s.quote_line_items.length : 0;
+  setTxt('fd-m2-sync-label', 'Line Items Synced (' + rowCount + (rowCount === 1 ? ' row' : ' rows') + ' · SQLite)');
+  const invPdfName = 'INV-' + mid + '_' + rev + '.pdf';
+  setTxt('fd-m2-pdf-name', invPdfName);
+  setTxt('fd-s03m2-invoice-artifact-name', invPdfName);
+  setTxt('fd-m2-issued-by', entDisplay);
+  const billToDisplay = s.client_company || s.client_name || '—';
+  setTxt('fd-m2-bill-to', billToDisplay);
+  setTxt('fd-m2-terms-due', t.payment_terms + ' · Due ' + t.due_date);
+  setTxt('fd-m2-net-total', fmtUsd(t.net_total, 2));
+  setTxt('fd-m2-deposit-due', fmtUsd(t.deposit_due, 2));
+  setTxt('fd-m2-balance-due', fmtUsd(t.balance_due, 2));
 
   const draftStatusEl = document.getElementById('fd-s03m2-draft-status') || document.getElementById('stage03-draft-rev-label');
   if (draftStatusEl) {
@@ -3032,19 +3344,39 @@ function refreshStage03PricingUI(state) {
     }
   }
 
+  // Update Mode 2 PLAIN_TEXT Gmail draft preview
   const draftEl = document.getElementById('gmail-draft-preview');
   if (draftEl && !(draftEl.dataset && draftEl.dataset.fdStagedDraft === 'true')) {
     const proj = nick ? (nick + ' (' + mid + ')') : mid;
-    const creditLine = credit > 0
-      ? ('Courtesy / Tier Credit (' + p.tierLabel + '): -' + fmtUsd(credit, 2) + '\n')
-      : ('Tier: ' + p.tierLabel + '\n');
+    const toLine = s.client_email ? ('To: ' + s.client_email + '\n') : '';
+    const greeting = s.client_name ? (s.client_name + ',') : 'Hello,';
+    const creditLine = t.tier_credit > 0
+      ? ('  Tier Credit : -' + fmtUsd(t.tier_credit, 2) + ' (' + p.tierLabel + ')\n')
+      : '';
+    const taxLine = s.tax_exempt
+      ? '  Sales Tax   : $0.00 (Tax Exempt)\n'
+      : ('  Sales Tax   : ' + fmtUsd(t.tax_amount, 2) + ' (' + t.effective_tax_rate_pct + '%)\n');
+    const depLine = t.deposit_due > 0
+      ? ('  Deposit Due : ' + fmtUsd(t.deposit_due, 2) + (String(s.deposit_type || 'percent') === 'percent' ? (' (' + (Number(s.deposit_value) || 0) + '%)') : ' (Flat)') + '\n' +
+         '  Balance Due : ' + fmtUsd(t.balance_due, 2) + '\n')
+      : '';
     draftEl.textContent =
-      'Subject: [' + ent + '] Invoice INV-' + mid + '_' + rev + ' — ' + proj + '\n' +
-      'Format: PLAIN_TEXT | Auto-Send: DISABLED\n\n' +
-      'Attached: INV-' + mid + '_' + rev + '.pdf\n' +
-      'Full Custom Value: ' + fmtUsd(p.full, 2) + '\n' +
+      toLine +
+      'Subject: [' + entDisplay + '] Invoice INV-' + mid + '_' + rev + ' · Net Total ' + fmtUsd(t.net_total, 2) + '\n\n' +
+      greeting + '\n\n' +
+      'Attached is the Stage 03 verified invoice (' + rev + ') for ' + proj + '.\n\n' +
+      '  Subtotal    : ' + fmtUsd(t.subtotal, 2) + '\n' +
       creditLine +
-      'Net Amount Due: ' + fmtUsd(dueVal, 2);
+      taxLine +
+      '  Net Total   : ' + fmtUsd(t.net_total, 2) + '\n' +
+      depLine +
+      '  Due Date    : ' + t.due_date + ' (' + t.payment_terms + ')\n\n' +
+      'Format: PLAIN_TEXT | Auto-Send: DISABLED\n' +
+      '— ' + entDisplay;
+  }
+
+  if (typeof window.__fdSyncStage03Builder === 'function') {
+    window.__fdSyncStage03Builder(s);
   }
 }
 

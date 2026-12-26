@@ -484,7 +484,7 @@ def test_toast_persistent_default_timeout_dismiss_and_navigate_replay() -> None:
     assert out["persistCreatedTimer"] is False
     assert out["persistFlag"] == "true"
     assert out["navCreatedTimer"] is False
-    assert out["navHref"] == "/stage_04_drive_catalog_architect/code.html"
+    assert out["navHref"] == "/stage_04_drive_catalog_architect/code.html?matter_id=MAT-20261216-001"
     assert out["hasStoredToast"] is True
     assert out["replayedVisible"] is True
     assert out["replayedText"] == "Draft staged for Stage 04"
