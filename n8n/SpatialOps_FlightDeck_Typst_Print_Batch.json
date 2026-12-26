@@ -3,178 +3,225 @@
   "name": "SpatialOps FlightDeck - Typst Print Batch (HTTP Runner)",
   "active": true,
   "settings": {
-    "availableInMCP": true,
-    "executionTimeout": 120,
     "executionOrder": "v1",
-    "callerPolicy": "workflowsFromSameOwner",
     "binaryMode": "separate",
     "timeSavedMode": "fixed",
-    "errorWorkflow": "51wm6aCPgbnUSRSC"
+    "callerPolicy": "workflowsFromSameOwner",
+    "availableInMCP": true,
+    "errorWorkflow": "51wm6aCPgbnUSRSC",
+    "executionTimeout": 120
   },
   "nodes": [
     {
-      "retryOnFail": true,
-      "waitBetweenTries": 2000,
-      "onError": "continueErrorOutput",
-      "type": "n8n-nodes-base.httpRequest",
       "parameters": {
+        "method": "POST",
         "url": "http://host.docker.internal:8787/print-batch",
-        "genericAuthType": "httpHeaderAuth",
-        "specifyBody": "json",
         "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { matter_id: $json.matter_id, isolation: $json.isolation, isolated: $json.isolated, qdrant_768d_indexing: $json.qdrant_768d_indexing, allow_qdrant_768d: $json.allow_qdrant_768d, payload_b64: $json.payload_b64 } }}",
         "options": {
           "timeout": 30000
         },
-        "method": "POST",
-        "jsonBody": "={{ { matter_id: $json.matter_id, isolation: $json.isolation, isolated: $json.isolated, qdrant_768d_indexing: $json.qdrant_768d_indexing, allow_qdrant_768d: $json.allow_qdrant_768d, payload_b64: $json.payload_b64 } }}",
-        "authentication": "genericCredentialType"
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
       },
-      "maxTries": 2,
       "id": "5ae3e7e5-69d6-498c-b6ea-60159cd435eb",
       "name": "POST Host Print Runner",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
       "position": [
         176,
         -128
       ],
-      "typeVersion": 4.2
+      "onError": "continueErrorOutput",
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000
     },
     {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "flightdeck-print-batch",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "37a59b1a-cf47-4e41-aae7-656261d7ff88",
       "name": "Webhook Intake1",
       "type": "n8n-nodes-base.webhook",
-      "webhookId": "6967f6b3-4e6b-4ca1-9e97-2c152ec9b8ca",
-      "parameters": {
-        "authentication": "headerAuth",
-        "path": "flightdeck-print-batch",
-        "options": {},
-        "responseMode": "responseNode",
-        "httpMethod": "POST"
-      },
+      "typeVersion": 2,
       "position": [
         -352,
         -128
       ],
-      "id": "37a59b1a-cf47-4e41-aae7-656261d7ff88",
-      "typeVersion": 2
+      "webhookId": "6967f6b3-4e6b-4ca1-9e97-2c152ec9b8ca"
     },
     {
-      "typeVersion": 2,
-      "type": "n8n-nodes-base.code",
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const CANONICAL_MATTER_ID_RE = /^MAT-\\d{8}-\\d{3}$/;\nconst guarded = ($input.item && $input.item.json && typeof $input.item.json === 'object') ? $input.item.json : {};\nconst rawInput = guarded.payload !== undefined\n  ? guarded.payload\n  : (guarded.body !== undefined ? guarded.body : guarded);\n\nlet payload = rawInput;\nif (typeof rawInput === 'string') {\n  try {\n    payload = JSON.parse(rawInput);\n  } catch (err) {\n    return {\n      json: {\n        valid: false,\n        error: 'INVALID_PAYLOAD',\n        message: `Invalid print payload JSON: ${err && err.message ? err.message : 'parse error'}`,\n      },\n    };\n  }\n}\n\nif (!payload || typeof payload !== 'object' || Array.isArray(payload)) {\n  return {\n    json: {\n      valid: false,\n      error: 'INVALID_PAYLOAD',\n      message: 'Invalid print payload: expected a JSON object.',\n    },\n  };\n}\n\nconst rawMatterId = payload.matter_id !== undefined && payload.matter_id !== null\n  ? payload.matter_id\n  : guarded.matter_id;\nconst matterId = typeof rawMatterId === 'string' ? rawMatterId.trim() : '';\n\nif (!CANONICAL_MATTER_ID_RE.test(matterId)) {\n  return {\n    json: {\n      valid: false,\n      error: 'INVALID_MATTER_ID',\n      message: 'Invalid or missing matter_id: expected canonical format MAT-YYYYMMDD-NNN.',\n    },\n  };\n}\n\nconst isIsolated = (guarded.isolation !== 'INTERNAL') || guarded.isolated === true;\nconst isolation = isIsolated ? 'CLIENT-ISOLATED' : 'INTERNAL';\nconst qdrantIndexing = !isIsolated && guarded.qdrant_768d_indexing !== false && guarded.allow_qdrant_768d !== false;\nconst normalizedPayload = {\n  ...payload,\n  matter_id: matterId,\n  isolation,\n  isolated: isIsolated,\n  qdrant_768d_indexing: qdrantIndexing,\n  allow_qdrant_768d: qdrantIndexing,\n};\nconst jsonStr = JSON.stringify(normalizedPayload);\nconst payload_b64 = Buffer.from(jsonStr, 'utf8').toString('base64');\n\nreturn {\n  json: {\n    valid: true,\n    matter_id: matterId,\n    isolation,\n    isolated: isIsolated,\n    qdrant_768d_indexing: qdrantIndexing,\n    allow_qdrant_768d: qdrantIndexing,\n    payload_b64,\n  },\n};"
+      },
+      "id": "f19b75ce-7211-4b0c-b400-2ea22709c37a",
       "name": "Encode Payload B",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
       "position": [
         -96,
         -128
-      ],
-      "parameters": {
-        "mode": "runOnceForEachItem",
-        "jsCode": "const guarded = $input.item.json || {};\nconst rawInput = guarded.payload ?? guarded.body ?? guarded;\nconst payload = typeof rawInput === 'string' ? JSON.parse(rawInput) : rawInput;\n\nif (!payload || typeof payload !== 'object') {\n  throw new Error('Invalid print payload object.');\n}\n\nconst isIsolated = (guarded.isolation !== 'INTERNAL') || guarded.isolated === true;\nconst isolation = isIsolated ? 'CLIENT-ISOLATED' : 'INTERNAL';\nconst qdrantIndexing = !isIsolated && guarded.qdrant_768d_indexing !== false && guarded.allow_qdrant_768d !== false;\nconst matterId = payload.matter_id ?? guarded.matter_id ?? 'DRAFT';\nconst normalizedPayload = {\n  ...payload,\n  isolation,\n  isolated: isIsolated,\n  qdrant_768d_indexing: qdrantIndexing,\n  allow_qdrant_768d: qdrantIndexing,\n};\nconst jsonStr = JSON.stringify(normalizedPayload);\nconst payload_b64 = Buffer.from(jsonStr, 'utf8').toString('base64');\n\nreturn {\n  json: {\n    matter_id: matterId,\n    isolation,\n    isolated: isIsolated,\n    qdrant_768d_indexing: qdrantIndexing,\n    allow_qdrant_768d: qdrantIndexing,\n    payload_b64\n  }\n};"
-      },
-      "id": "f19b75ce-7211-4b0c-b400-2ea22709c37a"
+      ]
     },
     {
+      "id": "14db3419-9e29-4454-a0ca-fa6dc16e9a0c",
       "name": "Valid Print Payload?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
       "position": [
         64,
         -128
       ],
-      "type": "n8n-nodes-base.if",
-      "id": "14db3419-9e29-4454-a0ca-fa6dc16e9a0c",
       "parameters": {
         "conditions": {
-          "options": {
-            "version": 2,
-            "caseSensitive": true,
-            "leftValue": "",
-            "typeValidation": "strict"
-          },
+          "combinator": "and",
           "conditions": [
             {
-              "rightValue": true,
+              "id": "valid-payload-check",
               "leftValue": "={{ $json.valid === true }}",
               "operator": {
-                "type": "boolean",
-                "operation": "equals"
+                "operation": "equals",
+                "type": "boolean"
               },
-              "id": "valid-payload-check"
+              "rightValue": true
             }
           ],
-          "combinator": "and"
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          }
         },
         "options": {}
-      },
-      "typeVersion": 2.2
+      }
     },
     {
-      "name": "Respond Invalid Payload (400)",
       "id": "94a80c6a-a445-4a79-87dd-6cb872b17c3e",
-      "parameters": {
-        "responseBody": "={{ JSON.stringify({ ok: false, status: \"ERROR\", http_code: 400, error: $json.error || \"INVALID_PAYLOAD\", message: $json.message || \"Invalid print payload\" }) }}",
-        "options": {
-          "responseCode": 400
-        },
-        "respondWith": "json"
-      },
+      "name": "Respond Invalid Payload (400)",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
       "position": [
         320,
         80
       ],
-      "typeVersion": 1.5,
-      "type": "n8n-nodes-base.respondToWebhook"
+      "parameters": {
+        "options": {
+          "responseCode": 400
+        },
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: false, status: \"ERROR\", http_code: 400, error: $json.error || \"INVALID_PAYLOAD\", message: $json.message || \"Invalid print payload\" }) }}"
+      }
     },
     {
+      "id": "9727d5ae-ffef-4efb-9a04-d946127aa197",
       "name": "Respond Print Batch OK (200)",
       "type": "n8n-nodes-base.respondToWebhook",
-      "id": "9727d5ae-ffef-4efb-9a04-d946127aa197",
+      "typeVersion": 1.5,
       "position": [
         528,
         -224
       ],
-      "typeVersion": 1.5,
       "parameters": {
-        "respondWith": "firstIncomingItem",
         "options": {
           "responseCode": 200
-        }
+        },
+        "respondWith": "firstIncomingItem"
       }
     },
     {
+      "id": "b275424e-81d6-4749-ac2e-dbec8b99eee0",
+      "name": "Respond Print Batch Error (502)",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
       "position": [
         528,
         -32
       ],
       "parameters": {
-        "respondWith": "json",
         "options": {
           "responseCode": 502
         },
+        "respondWith": "json",
         "responseBody": "={{ JSON.stringify({ ok: false, status: \"ERROR\", http_code: 502, error: \"PRINT_RUNNER_ERROR\", message: String($json.error?.message ?? $json.message ?? \"Host print runner request failed\") }) }}"
-      },
-      "typeVersion": 1.5,
-      "name": "Respond Print Batch Error (502)",
-      "type": "n8n-nodes-base.respondToWebhook",
-      "id": "b275424e-81d6-4749-ac2e-dbec8b99eee0"
+      }
     },
     {
-      "name": "Invoke Isolation Guard",
-      "typeVersion": 1.2,
-      "type": "n8n-nodes-base.executeWorkflow",
-      "parameters": {
-        "workflowId": {
-          "value": "HHsaJGvWPIAg0JIU",
-          "cachedResultName": "WF_Common_Isolation_Guard",
-          "mode": "id",
-          "__rl": true
-        },
-        "source": "database",
-        "options": {}
-      },
       "id": "exec-isolation-guard-printbatch",
+      "name": "Invoke Isolation Guard",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
       "position": [
         -224,
         -128
-      ]
+      ],
+      "parameters": {
+        "options": {},
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "cachedResultName": "WF_Common_Isolation_Guard",
+          "mode": "id",
+          "value": "HHsaJGvWPIAg0JIU"
+        }
+      }
     }
   ],
   "connections": {
+    "Encode Payload B": {
+      "main": [
+        [
+          {
+            "node": "Valid Print Payload?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Valid Print Payload?": {
+      "main": [
+        [
+          {
+            "node": "POST Host Print Runner",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Invalid Payload (400)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "POST Host Print Runner": {
+      "main": [
+        [
+          {
+            "node": "Respond Print Batch OK (200)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Print Batch Error (502)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
     "Webhook Intake1": {
       "main": [
         [
@@ -190,55 +237,8 @@
       "main": [
         [
           {
-            "type": "main",
             "node": "Encode Payload B",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Valid Print Payload?": {
-      "main": [
-        [
-          {
             "type": "main",
-            "index": 0,
-            "node": "POST Host Print Runner"
-          }
-        ],
-        [
-          {
-            "type": "main",
-            "node": "Respond Invalid Payload (400)",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Encode Payload B": {
-      "main": [
-        [
-          {
-            "type": "main",
-            "node": "Valid Print Payload?",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "POST Host Print Runner": {
-      "main": [
-        [
-          {
-            "type": "main",
-            "node": "Respond Print Batch OK (200)",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "type": "main",
-            "node": "Respond Print Batch Error (502)",
             "index": 0
           }
         ]

@@ -1,0 +1,54 @@
+{
+  "output_mode": "print",
+  "page_size": "us-letter",
+  "show_crop_marks": true,
+  "white_label": false,
+  "doc_code": "WB-MYCO-204",
+  "rev": "v1.0",
+  "classification": "SOP FIELD MANUAL",
+  "edition": "PRESS-READY BINDER EDITION",
+  "title": "Clean-Room Cultivation & Batch Traceability Manual",
+  "subtitle": "Standard Operating Procedures for Substrate Prep, Sterilization & Fruiting QA",
+  "prepared_for": "Cultivation & Quality Assurance Operators",
+  "cover_summary": "Ink-safe printable binder manual designed for clean-room clipboards and lab benches. Features large pen-friendly checkboxes, ruled batch log lines, and 0.125 in print bleed.",
+  "how_to_use": "Print double-sided on 28lb uncoated stock for clean pen writing. Log sterilization cycle metrics, inoculation lot codes, and environmental setpoints for every batch.",
+  "modules": [
+    {
+      "number": "01",
+      "title": "Substrate Hydration & Sterilization Cycle",
+      "duration": "35 MIN",
+      "objective": "Prepare standardized hardwood pellet/bran fruiting blocks at 60-62% hydration and validate autoclave cycle.",
+      "steps": [
+        "Weigh hardwood pellets and bran supplement per batch recipe sheet",
+        "Verify 60-62% hydration via squeeze test and moisture meter",
+        "Seal filter-patch bags and attach heat-sensitive autoclave indicator tape",
+        "Log peak pressure (15 PSI) and hold duration (150 min) below"
+      ],
+      "callout_title": "CONTAMINATION CONTROL",
+      "callout_body": "Never open filter-patch bags outside laminar flow hood airflow. Reject any block with broken seals or unactivated indicator tape.",
+      "notes_title": "MODULE 01 · AUTOCLAVE RUN LOG & LOT NUMBERS",
+      "notes_lines": 6
+    },
+    {
+      "number": "02",
+      "title": "Incubation, Fruiting & Packaging Traceability",
+      "duration": "25 MIN",
+      "objective": "Track colonization milestones, fruiting chamber RH/CO2 setpoints, and harvest lot labeling.",
+      "steps": [
+        "Verify laminar flow hood pre-run (15 min) and 70% IPA surface wipe",
+        "Record inoculation date, strain ID, and spawn ratio on every block",
+        "Confirm fruiting chamber setpoints (Temp, RH%, CO2 PPM) daily",
+        "Apply harvest lot code and storage care card to finished packs"
+      ],
+      "callout_title": "LOT TRACEABILITY GATE",
+      "callout_body": "Every finished retail or wholesale pack must trace back to a logged sterilization run and strain ID in this binder.",
+      "notes_title": "MODULE 02 · ENVIRONMENTAL READINGS & HARVEST YIELD",
+      "notes_lines": 6
+    }
+  ],
+  "signoff": {
+    "heading": "Batch Release & QA Sign-Off",
+    "statement": "All SOP checkpoints and traceability records for this batch are complete and verified.",
+    "fields": ["Cultivation Operator", "QA Reviewer", "Batch Lot Code", "Release Date"]
+  }
+}
