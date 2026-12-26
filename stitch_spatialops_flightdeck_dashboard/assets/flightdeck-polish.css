@@ -25,6 +25,9 @@
   --fd-duration-view: 180ms;
   --fd-duration-hover: 150ms;
   --fd-duration-progress: 300ms;
+  --fd-target-min: 24px;
+  --fd-touch-min: 44px;
+  --fd-interactive-min: var(--fd-target-min);
 }
 
 html,
@@ -799,9 +802,14 @@ pre {
 
 #fd-line-items-table {
   width: 100%;
-  min-width: 640px;
-  table-layout: fixed;
   border-collapse: collapse;
+}
+
+@media (min-width: 640px) {
+  #fd-line-items-table {
+    min-width: 640px;
+    table-layout: fixed;
+  }
 }
 
 #fd-line-items-table th:nth-child(1),
@@ -1106,8 +1114,9 @@ pre {
   font-family: 'JetBrains Mono', monospace;
   font-size: 13px;
   line-height: 1;
-  width: 22px;
-  height: 22px;
+  min-width: var(--fd-interactive-min);
+  min-height: var(--fd-interactive-min);
+  padding: 0 6px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -3510,3 +3519,539 @@ pre {
     transition-duration: 100ms !important;
   }
 }
+
+/* ==========================================================================
+   Unified Interactive Target-Size Tokens (WCAG 2.2 SC 2.5.8 + 44px Mobile)
+   ========================================================================== */
+@media (max-width: 639px), (pointer: coarse) {
+  :root {
+    --fd-interactive-min: var(--fd-touch-min);
+  }
+}
+
+/* Desktop >=24px baseline across switches, checkboxes, reorder controls, and action links */
+[role="switch"] {
+  min-width: 40px;
+  min-height: var(--fd-interactive-min);
+}
+
+input[type="checkbox"] {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--fd-interactive-min);
+  height: var(--fd-interactive-min);
+  min-width: var(--fd-interactive-min);
+  min-height: var(--fd-interactive-min);
+  margin: 0;
+  padding: 0;
+  border: 0 !important;
+  background: transparent !important;
+  cursor: pointer;
+  flex-shrink: 0;
+  vertical-align: middle;
+}
+
+input[type="checkbox"]::before {
+  content: '';
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  border: 1.5px solid #475569;
+  background-color: #0B0A10;
+  transition: background-color 120ms ease-out, border-color 120ms ease-out;
+  box-sizing: border-box;
+}
+
+input[type="checkbox"]:checked::before {
+  background-color: #00F2FF;
+  border-color: #00F2FF;
+}
+
+input[type="checkbox"]:checked::after {
+  content: '';
+  position: absolute;
+  width: 5px;
+  height: 9px;
+  border-right: 2px solid #0B0A10;
+  border-bottom: 2px solid #0B0A10;
+  transform: rotate(45deg) translate(-1px, -1px);
+}
+
+.fd-li-order-btn,
+.fd-li-delete-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--fd-interactive-min);
+  min-height: var(--fd-interactive-min);
+  border-radius: 6px;
+}
+
+.stage-open-link,
+#toggle-json-00,
+#fd-inspector-archive-btn,
+#launchpad-rail-link,
+a[href="#launchpad-deck"],
+.fd-prompt-chip,
+.fd-template-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--fd-interactive-min);
+  min-width: var(--fd-interactive-min);
+}
+
+.fd-li-tax-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.fd-li-tax-label {
+  display: none;
+}
+
+/* Desktop: Stage 03 step cards stay fully expanded with accordion headers hidden */
+.fd-step-card-header {
+  display: none;
+}
+
+.fd-step-card-body {
+  display: block;
+}
+
+.fd-s03-sticky-bar {
+  display: none;
+}
+
+/* ==========================================================================
+   Mobile (<640px): 44px Touch Targets, Responsive Grids, Stage 03 Card-Deck
+   ========================================================================== */
+@media (max-width: 639px) {
+  /* Enforce 44x44px touch hit areas on all visible interactive controls */
+  a[href]:not(.sr-only),
+  button:not(.sr-only),
+  input:not([type="hidden"]):not(.sr-only),
+  select:not(.sr-only),
+  [role="button"]:not(.sr-only),
+  [role="switch"]:not(.sr-only),
+  [role="tab"]:not(.sr-only) {
+    min-height: var(--fd-touch-min);
+    min-width: var(--fd-touch-min);
+  }
+
+  .fd-btn-primary,
+  .fd-btn-secondary {
+    min-height: var(--fd-touch-min) !important;
+  }
+
+  header.fd-responsive-header .fd-brand-lockup {
+    min-width: var(--fd-touch-min);
+    min-height: var(--fd-touch-min);
+    justify-content: center;
+  }
+
+  header.fd-responsive-header #active-matter-nickname {
+    min-height: var(--fd-touch-min);
+    min-width: var(--fd-touch-min);
+  }
+
+  #fd-pipeline-stepper a {
+    min-height: var(--fd-touch-min);
+    display: inline-flex;
+    align-items: center;
+  }
+
+  /* Collapse multi-column grids to single column on narrow mobile screens */
+  .fd-grid-2,
+  .fd-grid-3,
+  .fd-bill-grid {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+
+  /* Stage 03 compact mobile shell padding and sticky-bar clearance */
+  html:has(body.fd-has-sticky-bar) {
+    scroll-padding-bottom: calc(160px + var(--fd-safe-bottom));
+  }
+
+  body.fd-stage03-page #main-content {
+    padding: 0.75rem !important;
+    gap: 0.75rem !important;
+  }
+
+  body.fd-stage03-page.fd-has-sticky-bar #main-content {
+    padding-bottom: calc(156px + var(--fd-safe-bottom)) !important;
+  }
+
+  body.fd-stage03-page #mode-1,
+  body.fd-stage03-page #mode-2 {
+    padding: 0.75rem !important;
+    gap: 0.75rem !important;
+  }
+
+  body.fd-stage03-page .fd-s03-tabs {
+    width: 100%;
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  body.fd-stage03-page .fd-s03-tab {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  /* Keep toasts above sticky approval bar on Stage 03 mobile */
+  body.fd-has-sticky-bar .fd-toast {
+    left: max(0.75rem, var(--fd-safe-left));
+    right: max(0.75rem, var(--fd-safe-right));
+    bottom: calc(136px + var(--fd-safe-bottom));
+    max-width: none;
+  }
+
+  /* Hide duplicate Mode 1 desktop footer on mobile since sticky bar replaces it */
+  body.fd-stage03-page .fd-s03-desktop-footer {
+    display: none !important;
+  }
+
+  /* Collapsible Mobile Step Cards */
+  .fd-step-card {
+    border-radius: 12px;
+    background: rgba(7, 11, 20, 0.85);
+    border: 1px solid #1E293B;
+    overflow: clip;
+  }
+
+  .fd-step-card-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    width: 100%;
+    min-height: var(--fd-touch-min);
+    padding: 0.625rem 0.75rem;
+    background: rgba(17, 25, 44, 0.75);
+    border: 0;
+    color: #F8FAFC;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .fd-step-card-header[aria-expanded="false"] {
+    background: transparent;
+  }
+
+  .fd-step-card-heading {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.375rem 0.5rem;
+    min-width: 0;
+  }
+
+  .fd-step-card-title {
+    font-size: 0.75rem;
+    font-weight: 600;
+    color: #F8FAFC;
+  }
+
+  .fd-step-summary-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.125rem 0.5rem;
+    border-radius: 9999px;
+    background: #11192C;
+    border: 1px solid #334155;
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 10px;
+    color: #22D3EE;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .fd-step-chevron {
+    color: #94A3B8;
+    width: 18px;
+    height: 18px;
+    transition: transform 180ms ease-out, color 180ms ease-out;
+    flex-shrink: 0;
+  }
+
+  .fd-step-card-header[aria-expanded="true"] .fd-step-chevron {
+    color: #22D3EE;
+    transform: rotate(180deg);
+  }
+
+  .fd-step-card-body {
+    padding: 0.75rem;
+    border-top: 1px solid rgba(30, 41, 59, 0.85);
+  }
+
+  .fd-step-card-body[data-collapsed="true"] {
+    display: none;
+  }
+
+  /* Stage 03 Builder Action Buttons full-width stacked or wrapped cleanly */
+  .fd-s03-builder-actions {
+    width: 100%;
+  }
+
+  .fd-s03-builder-actions > button {
+    flex: 1 1 auto;
+    justify-content: center;
+  }
+
+  #fd-add-line-item-btn {
+    width: 100%;
+  }
+
+  /* Stacked Mobile Line-Item Cards (replaces horizontal scrolling table) */
+  .fd-line-items-wrap {
+    border: 0 !important;
+    background: transparent !important;
+    overflow: visible !important;
+  }
+
+  #fd-line-items-table,
+  #fd-line-items-table tbody {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    width: 100%;
+    min-width: 0 !important;
+    table-layout: auto !important;
+  }
+
+  #fd-line-items-table thead {
+    display: none;
+  }
+
+  #fd-line-items-table tr.fd-line-item-empty {
+    display: block;
+    border-radius: 8px;
+    background: #0F172A;
+    border: 1px solid #1E293B;
+  }
+
+  #fd-line-items-table tr.fd-line-item-empty td {
+    display: block;
+    width: 100% !important;
+  }
+
+  #fd-line-items-table tr.fd-line-item-row {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0.5rem;
+    padding: 0.75rem;
+    border-radius: 8px;
+    background: #0F172A;
+    border: 1px solid #1E293B;
+  }
+
+  #fd-line-items-table tr.fd-line-item-row td {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    width: auto !important;
+    padding: 0 !important;
+    text-align: left !important;
+    min-width: 0;
+  }
+
+  #fd-line-items-table tr.fd-line-item-row td.fd-li-cell-title::before,
+  #fd-line-items-table tr.fd-line-item-row td.fd-li-cell-category::before,
+  #fd-line-items-table tr.fd-line-item-row td.fd-li-cell-qty::before,
+  #fd-line-items-table tr.fd-line-item-row td.fd-li-cell-rate::before,
+  #fd-line-items-table tr.fd-line-item-row td.fd-li-cell-total::before {
+    content: attr(data-label);
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 10px;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: #94A3B8;
+  }
+
+  #fd-line-items-table tr.fd-line-item-row td.fd-li-cell-title {
+    grid-column: 1 / -1;
+    grid-row: 1;
+  }
+
+  #fd-line-items-table tr.fd-line-item-row td.fd-li-cell-category {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+
+  #fd-line-items-table tr.fd-line-item-row td.fd-li-cell-qty {
+    grid-column: 1 / -1;
+    grid-row: 3;
+  }
+
+  #fd-line-items-table tr.fd-line-item-row td.fd-li-cell-rate {
+    grid-column: 1 / 2;
+    grid-row: 4;
+  }
+
+  #fd-line-items-table tr.fd-line-item-row td.fd-li-cell-total {
+    grid-column: 2 / 4;
+    grid-row: 4;
+    justify-content: flex-start;
+  }
+
+  #fd-line-items-table tr.fd-line-item-row td.fd-li-cell-order {
+    grid-column: 1 / 2;
+    grid-row: 5;
+    padding-top: 0.5rem !important;
+    border-top: 1px solid rgba(30, 41, 59, 0.85);
+    justify-content: center;
+  }
+
+  #fd-line-items-table tr.fd-line-item-row td.fd-li-cell-tax {
+    grid-column: 2 / 3;
+    grid-row: 5;
+    padding-top: 0.5rem !important;
+    border-top: 1px solid rgba(30, 41, 59, 0.85);
+    align-items: center;
+    justify-content: center;
+  }
+
+  #fd-line-items-table tr.fd-line-item-row td.fd-li-cell-del {
+    grid-column: 3 / 4;
+    grid-row: 5;
+    padding-top: 0.5rem !important;
+    border-top: 1px solid rgba(30, 41, 59, 0.85);
+    align-items: flex-end;
+    justify-content: center;
+  }
+
+  #fd-line-items-table tr.fd-line-item-row td.fd-li-cell-qty > div {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 0.25rem;
+    justify-content: stretch;
+  }
+
+  #fd-line-items-table tr.fd-line-item-row td.fd-li-cell-qty input[type="number"],
+  #fd-line-items-table tr.fd-line-item-row td.fd-li-cell-qty input[type="text"],
+  #fd-line-items-table tr.fd-line-item-row td.fd-li-cell-rate input[type="number"],
+  #fd-line-items-table tr.fd-line-item-row td.fd-li-cell-title input,
+  #fd-line-items-table tr.fd-line-item-row td.fd-li-cell-category select {
+    width: 100% !important;
+    min-width: 0 !important;
+    min-height: var(--fd-touch-min);
+    background-color: #070B14;
+    border: 1px solid #334155;
+    border-radius: 8px;
+    padding: 0 0.5rem;
+    text-align: left;
+  }
+
+  #fd-line-items-table tr.fd-line-item-row .fd-li-order-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+  }
+
+  #fd-line-items-table tr.fd-line-item-row .fd-li-order-btn,
+  #fd-line-items-table tr.fd-line-item-row .fd-li-delete-btn {
+    width: var(--fd-touch-min);
+    height: var(--fd-touch-min);
+    border-radius: 8px;
+    background: #070B14;
+    border: 1px solid #1E293B;
+  }
+
+  #fd-line-items-table tr.fd-line-item-row .fd-li-tax-pill {
+    min-height: var(--fd-touch-min);
+    padding: 0 0.5rem 0 0;
+    border-radius: 8px;
+    background: #070B14;
+    border: 1px solid #1E293B;
+    gap: 0.25rem;
+  }
+
+  #fd-line-items-table tr.fd-line-item-row .fd-li-tax-label {
+    display: inline;
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 12px;
+    color: #CBD5E1;
+  }
+
+  /* Stage 03 Sticky Bottom Approval Bar */
+  .fd-s03-sticky-bar {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 40;
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    padding: 0.625rem max(0.75rem, var(--fd-safe-right)) max(0.75rem, var(--fd-safe-bottom)) max(0.75rem, var(--fd-safe-left));
+    background: #0B1120;
+    border-top: 1px solid #1E293B;
+  }
+
+  .fd-s03-sticky-bar[hidden] {
+    display: none !important;
+  }
+
+  .fd-s03-sticky-total-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+  }
+
+  .fd-s03-sticky-label {
+    font-size: 12px;
+    font-weight: 500;
+    color: #CBD5E1;
+  }
+
+  .fd-s03-sticky-amount {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 1.125rem;
+    font-weight: 700;
+    color: #00F2FF;
+  }
+
+  .fd-s03-sticky-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.625rem;
+  }
+
+  .fd-s03-sticky-btn {
+    min-height: var(--fd-touch-min);
+    padding: 0.5rem 0.625rem;
+    border-radius: 8px;
+    font-size: 12px;
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    cursor: pointer;
+    line-height: 1.2;
+  }
+
+  .fd-s03-sticky-btn--secondary {
+    background: rgba(74, 4, 78, 0.25);
+    border: 1px solid #D030F0;
+    color: #F0ABFC;
+  }
+
+  .fd-s03-sticky-btn--primary {
+    background: #00F2FF;
+    border: 1px solid #00F2FF;
+    color: #0B0A10;
+    font-weight: 700;
+  }
+}
+

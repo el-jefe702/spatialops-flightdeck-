@@ -417,6 +417,7 @@ function mountStage03QuoteCalculator() {
     tbody.textContent = '';
     if (!workingItems.length) {
       const emptyTr = document.createElement('tr');
+      emptyTr.className = 'fd-line-item-empty';
       const emptyTd = document.createElement('td');
       emptyTd.colSpan = 8;
       emptyTd.className = 'py-md px-md text-center font-mono text-mono-sm text-on-surface-variant';
@@ -462,13 +463,14 @@ function mountStage03QuoteCalculator() {
 
       // 1. Order / Reorder buttons
       const tdOrder = document.createElement('td');
-      tdOrder.className = 'py-xs px-xs text-center';
+      tdOrder.className = 'fd-li-cell-order py-xs px-xs text-center';
+      tdOrder.dataset.label = 'Order';
       const orderWrap = document.createElement('div');
-      orderWrap.className = 'inline-flex items-center gap-0.5';
+      orderWrap.className = 'fd-li-order-group inline-flex items-center gap-0.5';
 
       const upBtn = document.createElement('button');
       upBtn.type = 'button';
-      upBtn.className = 'text-on-surface-variant hover:text-primary disabled:opacity-30 cursor-pointer p-0.5';
+      upBtn.className = 'fd-li-order-btn text-on-surface-variant hover:text-primary disabled:opacity-30 cursor-pointer p-0.5';
       upBtn.setAttribute('aria-label', 'Move row up');
       upBtn.disabled = idx === 0;
       upBtn.textContent = '↑';
@@ -476,7 +478,7 @@ function mountStage03QuoteCalculator() {
 
       const downBtn = document.createElement('button');
       downBtn.type = 'button';
-      downBtn.className = 'text-on-surface-variant hover:text-primary disabled:opacity-30 cursor-pointer p-0.5';
+      downBtn.className = 'fd-li-order-btn text-on-surface-variant hover:text-primary disabled:opacity-30 cursor-pointer p-0.5';
       downBtn.setAttribute('aria-label', 'Move row down');
       downBtn.disabled = idx === workingItems.length - 1;
       downBtn.textContent = '↓';
@@ -489,7 +491,8 @@ function mountStage03QuoteCalculator() {
 
       // 2. Title input
       const tdTitle = document.createElement('td');
-      tdTitle.className = 'py-xs px-sm';
+      tdTitle.className = 'fd-li-cell-title py-xs px-sm';
+      tdTitle.dataset.label = 'Line Item';
       const titleInput = document.createElement('input');
       titleInput.type = 'text';
       titleInput.className = 'fd-li-input w-full font-body text-body-sm';
@@ -508,7 +511,8 @@ function mountStage03QuoteCalculator() {
 
       // 3. Category select
       const tdCat = document.createElement('td');
-      tdCat.className = 'py-xs px-xs';
+      tdCat.className = 'fd-li-cell-category py-xs px-xs';
+      tdCat.dataset.label = 'Category';
       const catSelect = document.createElement('select');
       catSelect.className = 'fd-li-select w-full font-label';
       catSelect.setAttribute('aria-label', 'Line item category');
@@ -530,7 +534,8 @@ function mountStage03QuoteCalculator() {
 
       // 4. Qty + Unit
       const tdQty = document.createElement('td');
-      tdQty.className = 'py-xs px-xs';
+      tdQty.className = 'fd-li-cell-qty py-xs px-xs';
+      tdQty.dataset.label = 'Qty / Unit';
       const qtyWrap = document.createElement('div');
       qtyWrap.className = 'flex items-center justify-end gap-1';
 
@@ -556,7 +561,8 @@ function mountStage03QuoteCalculator() {
 
       // 5. Rate
       const tdRate = document.createElement('td');
-      tdRate.className = 'py-xs px-xs';
+      tdRate.className = 'fd-li-cell-rate py-xs px-xs';
+      tdRate.dataset.label = 'Rate ($)';
       const rateInput = document.createElement('input');
       rateInput.type = 'number';
       rateInput.min = '0';
@@ -569,7 +575,10 @@ function mountStage03QuoteCalculator() {
 
       // 6. Taxable checkbox
       const tdTax = document.createElement('td');
-      tdTax.className = 'py-xs px-xs text-center';
+      tdTax.className = 'fd-li-cell-tax py-xs px-xs text-center';
+      tdTax.dataset.label = 'Tax';
+      const taxLabel = document.createElement('label');
+      taxLabel.className = 'fd-li-tax-pill';
       const taxChk = document.createElement('input');
       taxChk.type = 'checkbox';
       taxChk.className = 'w-4 h-4 rounded bg-surface-container border-outline-variant text-primary cursor-pointer focus:ring-0';
@@ -579,12 +588,18 @@ function mountStage03QuoteCalculator() {
         item.taxable = taxChk.checked;
         commitQuoteToServer(true);
       });
-      tdTax.appendChild(taxChk);
+      const taxText = document.createElement('span');
+      taxText.className = 'fd-li-tax-label';
+      taxText.textContent = 'Tax';
+      taxLabel.appendChild(taxChk);
+      taxLabel.appendChild(taxText);
+      tdTax.appendChild(taxLabel);
       tr.appendChild(tdTax);
 
       // 7. Total cell
       const tdTotal = document.createElement('td');
-      tdTotal.className = 'py-xs px-sm text-right font-mono text-mono-sm text-on-surface font-semibold tabular-nums';
+      tdTotal.className = 'fd-li-cell-total py-xs px-sm text-right font-mono text-mono-sm text-on-surface font-semibold tabular-nums';
+      tdTotal.dataset.label = 'Total';
       const updateRowTotal = function () {
         const lt = Math.round(Math.max(0, Number(item.quantity) || 0) * Math.max(0, Number(item.unit_rate) || 0) * 100) / 100;
         item.line_total = lt;
@@ -613,10 +628,11 @@ function mountStage03QuoteCalculator() {
 
       // 8. Delete button
       const tdDel = document.createElement('td');
-      tdDel.className = 'py-xs px-xs text-center';
+      tdDel.className = 'fd-li-cell-del py-xs px-xs text-center';
+      tdDel.dataset.label = 'Delete';
       const delBtn = document.createElement('button');
       delBtn.type = 'button';
-      delBtn.className = 'text-on-surface-variant hover:text-error cursor-pointer p-0.5 transition-colors';
+      delBtn.className = 'fd-li-delete-btn text-on-surface-variant hover:text-error cursor-pointer p-0.5 transition-colors';
       delBtn.setAttribute('aria-label', 'Delete line item');
       const delIcon = document.createElement('span');
       delIcon.className = 'material-symbols-outlined text-body-sm';
@@ -802,6 +818,28 @@ function mountStage03QuoteCalculator() {
   lastHydratedSignature = JSON.stringify(initState.quote_line_items || []);
   renderTable();
   refreshStage03PricingUI(initState);
+  mountStage03MobileAccordion();
+}
+
+function mountStage03MobileAccordion() {
+  const headers = document.querySelectorAll('.fd-step-card-header[aria-controls]');
+  if (!headers.length) return;
+  headers.forEach(function (btn) {
+    if (btn.dataset.fdAccordionWired === 'true') return;
+    btn.dataset.fdAccordionWired = 'true';
+    btn.addEventListener('click', function () {
+      const bodyId = btn.getAttribute('aria-controls');
+      const body = bodyId ? document.getElementById(bodyId) : null;
+      if (!body) return;
+      const nextExpanded = btn.getAttribute('aria-expanded') !== 'true';
+      btn.setAttribute('aria-expanded', String(nextExpanded));
+      body.dataset.collapsed = nextExpanded ? 'false' : 'true';
+      const titleEl = btn.querySelector('.fd-step-card-title');
+      if (typeof window.announceStatus === 'function' && titleEl) {
+        window.announceStatus(titleEl.textContent.trim() + (nextExpanded ? ' expanded' : ' collapsed'));
+      }
+    });
+  });
 }
 
 function mountStage03ModeSwitcher() {
@@ -821,6 +859,13 @@ function mountStage03ModeSwitcher() {
 
     panelM1.hidden = !isM1;
     panelM2.hidden = isM1;
+    const stickyBar = document.getElementById('fd-s03-sticky-bar');
+    if (stickyBar) {
+      stickyBar.hidden = !isM1;
+    }
+    if (document.body) {
+      document.body.classList.toggle('fd-has-sticky-bar', isM1);
+    }
 
     tabM1.setAttribute('aria-selected', String(isM1));
     tabM2.setAttribute('aria-selected', String(!isM1));
