@@ -50,8 +50,10 @@ def test_polish_css_has_no_infinite_animations_or_drop_shadows() -> None:
 def test_launchpad_index_html_is_flat_and_uses_overflow_menu_and_plain_copy() -> None:
     html = INDEX_HTML.read_text(encoding="utf-8")
 
-    # Flatness: no radial glow, scanline bar, rotating reticles, drop shadows, or infinite loops
+    # Flatness: no radial glow, backdrop-filter, scanline bar, rotating reticles, drop shadows, or infinite loops
     assert "radial-gradient(" not in html
+    assert "backdrop-filter" not in html
+    assert "fd-lp-glow-cyan" not in html
     assert "fd-scanline-bar" not in html
     assert "fd-reticle-outer" not in html
     assert "fd-reticle-inner" not in html
@@ -59,6 +61,34 @@ def test_launchpad_index_html_is_flat_and_uses_overflow_menu_and_plain_copy() ->
     assert "@keyframes" not in html
     assert "drop-shadow-" not in html
     assert "shadow-[" not in html
+
+    # No hardcoded demo matter ID in index.html or pipeline.html
+    assert "MAT-20261216-001" not in html
+    pipeline_html = (DASHBOARD_DIR / "pipeline.html").read_text(encoding="utf-8")
+    assert "MAT-20261216-001" not in pipeline_html
+
+    # Onboarding & Billing consolidated into a compact hidden modal
+    assert 'id="onboarding-billing-modal"' in html
+    assert 'aria-controls="onboarding-billing-modal"' in html
+    assert 'id="onboarding-dismiss-btn"' in html
+    assert 'id="first-run-checklist"' in html
+    assert 'id="launchpad-onboarding-card"' in html
+
+    # entitySelect declared before applyDefaultLaunchpadIdentity / applyTenantBrandToLaunchpad
+    entity_decl_pos = html.find("const entitySelect = document.getElementById('new-matter-entity');")
+    default_id_pos = html.find("function applyDefaultLaunchpadIdentity()")
+    tenant_brand_pos = html.find("function applyTenantBrandToLaunchpad(")
+    assert entity_decl_pos != -1
+    assert default_id_pos != -1 and entity_decl_pos < default_id_pos
+    assert tenant_brand_pos != -1 and entity_decl_pos < tenant_brand_pos
+
+    # Explicit aria-label on all portfolio entity filter chip buttons
+    chips_match = re.search(r'<div id="launchpad-entity-chips".*?</div>', html, re.DOTALL)
+    assert chips_match is not None
+    chip_buttons = re.findall(r"<button\b[^>]*>", chips_match.group(0))
+    assert len(chip_buttons) >= 6
+    for btn_tag in chip_buttons:
+        assert 'aria-label="' in btn_tag, f"Portfolio filter chip missing aria-label: {btn_tag}"
 
     # Compact More overflow menu houses /api/esp32/hud
     assert 'id="lp-more-menu-btn"' in html

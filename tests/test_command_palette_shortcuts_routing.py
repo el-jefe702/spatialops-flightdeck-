@@ -535,7 +535,7 @@ def test_stepper_links_preserve_matter_id_and_hash_fragments() -> None:
     out = _run_node(script)
     links = out["links"]
     assert links["landing"] == "/?matter_id=MAT-STEPPER-42"
-    assert links["rail"] == "/?matter_id=MAT-STEPPER-42#pipeline-rail"
+    assert links["rail"] == "/pipeline.html?matter_id=MAT-STEPPER-42"
     assert links["00"] == "/stage_00_intake_router_canonical_json/code.html?matter_id=MAT-STEPPER-42"
     assert links["03-m1"] == "/stage_03_rev_invoicer_mode_1_mode_2/code.html?mode=1&matter_id=MAT-STEPPER-42"
     assert links["03-m2"] == "/stage_03_rev_invoicer_mode_1_mode_2/code.html?mode=2&matter_id=MAT-STEPPER-42"

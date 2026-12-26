@@ -10,6 +10,7 @@ DASHBOARD_DIR = REPO_ROOT / "stitch_spatialops_flightdeck_dashboard"
 ASSETS_DIR = DASHBOARD_DIR / "assets"
 POLISH_CSS = ASSETS_DIR / "flightdeck-polish.css"
 INDEX_HTML = DASHBOARD_DIR / "index.html"
+PIPELINE_HTML = DASHBOARD_DIR / "pipeline.html"
 LEGACY_RAIL_DIR = DASHBOARD_DIR / "spatialops_flight_deck"
 STAGE_HTML_FILES = sorted(DASHBOARD_DIR.glob("stage_*/code.html"))
 CORE_JS = ASSETS_DIR / "flightdeck-core.js"
@@ -169,11 +170,13 @@ def test_launchpad_html_uses_flat_precision_tokens_and_keycap_hints() -> None:
 def test_rail_html_and_js_hooks_use_flat_toasts_stepper_and_staggered_reveals() -> None:
     index_html = INDEX_HTML.read_text(encoding="utf-8")
     assert "linear-gradient(180deg, #111C33" not in index_html
-    assert "fd-rail-progress-bar" in index_html
-    assert "fd-progress-track" in index_html
-    assert "fd-progress-fill" in index_html
-    assert "fd-btn-primary" in index_html
-    assert "fd-btn-secondary" in index_html
+    pipeline_html = PIPELINE_HTML.read_text(encoding="utf-8")
+    assert "linear-gradient(180deg, #111C33" not in pipeline_html
+    assert "fd-rail-progress-bar" in pipeline_html
+    assert "fd-progress-track" in pipeline_html
+    assert "fd-progress-fill" in pipeline_html
+    assert "fd-btn-primary" in pipeline_html
+    assert "fd-btn-secondary" in pipeline_html
 
     core_js = CORE_JS.read_text(encoding="utf-8")
     assert "fd-toast" in core_js
@@ -198,16 +201,22 @@ def test_legacy_dashboard_removed_and_all_stage_views_polished() -> None:
     assert not LEGACY_RAIL_DIR.exists(), "Legacy spatialops_flight_deck directory must be removed"
     assert len(STAGE_HTML_FILES) == 7, f"Expected 7 active stage views, found {len(STAGE_HTML_FILES)}"
 
-    # Consolidated index.html must have unique DOM IDs and both launchpad + pipeline rail
+    # Dedicated Launchpad (index.html) and Pipeline Rail (pipeline.html) must each have unique DOM IDs
     index_html = INDEX_HTML.read_text(encoding="utf-8")
     ids = re.findall(r'(?<=\s)id="([^"]+)"', index_html)
-    assert len(ids) == len(set(ids)), "Consolidated index.html must not contain duplicate DOM IDs"
+    assert len(ids) == len(set(ids)), "Launchpad index.html must not contain duplicate DOM IDs"
     assert 'id="launchpad-deck"' in index_html
-    assert 'id="pipeline-rail"' in index_html
+    assert 'id="pipeline-rail"' not in index_html
+
+    pipeline_html = PIPELINE_HTML.read_text(encoding="utf-8")
+    pipeline_ids = re.findall(r'(?<=\s)id="([^"]+)"', pipeline_html)
+    assert len(pipeline_ids) == len(set(pipeline_ids)), "pipeline.html must not contain duplicate DOM IDs"
+    assert 'id="pipeline-rail"' in pipeline_html
 
     # Zero stale references to /spatialops_flight_deck/code.html across dashboard assets & HTML
     checked_files = [
         INDEX_HTML,
+        PIPELINE_HTML,
         *STAGE_HTML_FILES,
         DASHBOARD_DIR / "site.webmanifest",
         POLISH_CSS,
@@ -225,7 +234,7 @@ def test_legacy_dashboard_removed_and_all_stage_views_polished() -> None:
         text = stage_html.read_text(encoding="utf-8")
         assert "linear-gradient(180deg, #111C33" not in text, f"{rel} still contains legacy gradient override"
         assert "focus:shadow-[0_0_20px_rgba(0,242,255,0.55)]" not in text, f"{rel} still contains neon focus glow"
-        assert "/#pipeline-rail" in text, f"{rel} must link back to consolidated /#pipeline-rail"
+        assert "/pipeline.html" in text, f"{rel} must link back to dedicated /pipeline.html"
 
     # Shared polish CSS must not contain legacy onboarding gradient or low-contrast placeholder #64748B
     css = POLISH_CSS.read_text(encoding="utf-8")

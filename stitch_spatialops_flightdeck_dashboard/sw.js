@@ -12,9 +12,10 @@ const STATIC_CACHE = CACHE_NAME;
 const LEGACY_CACHE_PREFIXES = ['flightdeck-static-', 'flightdeck-app-shell-', 'flightdeck-shell-'];
 
 const PRECACHE_URLS = [
-  /* 8 HTML app-shell routes */
+  /* 9 HTML app-shell routes */
   '/',
   '/index.html',
+  '/pipeline.html',
   '/stage_00_intake_router_canonical_json/code.html',
   '/stage_01_build_solution_planner_01b/code.html',
   '/stage_02_build_doc_executor_02b/code.html',
