@@ -164,6 +164,11 @@ def test_quote_estimation_and_stage02_bom_share_identical_rates(
         "/api/stage02/generate",
         {"matter_id": mid, "kind": "bom"},
     )
+    if entity == "UnknownEntity":
+        # Fail-closed avenue isolation rejects unknown entities at Stage 02
+        assert handler.status_code == 422
+        assert handler.json_body["error"] == "invalid_brand"
+        return
     assert handler.status_code == 200
     bom_files = [f for f in handler.json_body["generated"] if f.endswith(".csv")]
     assert len(bom_files) == 1
