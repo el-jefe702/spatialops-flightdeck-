@@ -105,21 +105,21 @@ function mountStage05RSIPanel() {
       'Fitness: ' + (data.current_score != null ? data.current_score : 'unknown') + ' / 100',
       'Baseline: ' + (data.baseline_score != null ? data.baseline_score : 'unknown'),
       'Findings: ' + findings.length,
-      findings.length ? findings.map(function (f) { return '- [' + (f.id || 'finding') + '] ' + (f.msg || ''); }).join('\\n') : '- No findings reported.',
+      findings.length ? findings.map(function (f) { return '- [' + (f.id || 'finding') + '] ' + (f.msg || ''); }).join('\n') : '- No findings reported.',
       'Verification: ' + (latest.verification || 'See evaluation details.')
-    ].join('\\n');
+    ].join('\n');
     const pending = latest.pending_proposals || [];
     const applied = latest.applied_mutations || [];
     const actionsText = [
       'RSI ACTIONS REPORT',
       'Mode: ' + (latest.mode || 'audit_only'),
       'Mutations applied: ' + applied.length,
-      applied.length ? applied.map(function (m) { return '- APPLIED ' + m.id + ': ' + m.summary; }).join('\\n') : '- No mutations applied.',
+      applied.length ? applied.map(function (m) { return '- APPLIED ' + m.id + ': ' + m.summary; }).join('\n') : '- No mutations applied.',
       'Pending proposals: ' + pending.length,
-      pending.length ? pending.map(function (p) { return '- PENDING ' + p.mutation_id + ' (' + p.finding_id + '): ' + p.reason; }).join('\\n') : '- No pending proposals.',
+      pending.length ? pending.map(function (p) { return '- PENDING ' + p.mutation_id + ' (' + p.finding_id + '): ' + p.reason; }).join('\n') : '- No pending proposals.',
       'Rolled back: ' + Boolean(latest.rolled_back),
       'Verification: ' + (latest.verification || 'Not reported.')
-    ].join('\\n');
+    ].join('\n');
     if (auditReport) auditReport.textContent = auditText;
     if (actionsReport) actionsReport.textContent = actionsText;
     if (auditDownload) {
