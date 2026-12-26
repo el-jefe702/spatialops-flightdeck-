@@ -365,6 +365,289 @@ def test_stage04_commit_isolated_matter_makes_zero_gemini_or_qdrant_calls(
     assert qdrant_puts == []
 
 
+def test_stage03m2_invoice_blocks_external_sync_when_isolated_or_missing_and_syncs_when_internal(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import subprocess
+    import urllib.request
+
+    db.reset_init_state()
+    monkeypatch.setattr(db, "DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "flightdeck.db"))
+    db.init_db()
+
+    def _fake_typst_run(cmd: List[str], *args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if len(cmd) >= 2 and cmd[1] == "--version":
+            return subprocess.CompletedProcess(cmd, 0, stdout="typst 0.15.1 (mock)\n", stderr="")
+        Path(cmd[-1]).write_bytes(b"%PDF-1.4\n%stub\n")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", _fake_typst_run)
+
+    gmail_calls: List[Dict[str, Any]] = []
+    urlopen_calls: List[Any] = []
+    monkeypatch.setattr(
+        routes_stage02c_04.integrations,
+        "create_gmail_draft",
+        lambda payload, pdf_path: gmail_calls.append({"payload": payload, "pdf_path": pdf_path})
+        or {"mode": "gmail_api", "draft_id": "draft-123", "auto_send": False},
+    )
+    monkeypatch.setattr(
+        urllib.request,
+        "urlopen",
+        lambda *args, **kwargs: urlopen_calls.append((args, kwargs)),
+    )
+
+    # Case A: isolated=True -> local draft staged, zero outbound Gmail/webhook calls
+    st_iso = db.create_matter("MAT-20261225-301", entity="SpatialOps", isolated=True, intake_summary="NDA invoice")
+    h_iso = _DummyHandler("/api/stage03m2/invoice")
+    routes_stage02c_04.handle_post_stage02c_04(h_iso, "/api/stage03m2/invoice", {"matter_id": st_iso["matter_id"]})
+    assert h_iso.status_code == 200
+    assert h_iso.json_body["status"] == "DRAFT_STAGED"
+    assert h_iso.json_body["draft"]["isolated"] is True
+    assert h_iso.json_body["draft"]["classification"] == "CLIENT-ISOLATED"
+    assert h_iso.json_body["gmail"]["mode"] == "blocked_client_isolated"
+    assert h_iso.json_body["gmail"]["status"] == "BLOCKED"
+    assert gmail_calls == []
+    assert urlopen_calls == []
+    staged_draft = json.loads((tmp_path / f"INV-{st_iso['matter_id']}_v1.1_gmail_draft.json").read_text(encoding="utf-8"))
+    assert staged_draft["isolated"] is True
+    assert staged_draft["classification"] == "CLIENT-ISOLATED"
+
+    # Case B: missing 'isolated' key in state -> fails closed (treated as isolated=True)
+    orig_get_state = db.get_state
+
+    def _state_without_isolated(req_mid: Any = None) -> Dict[str, Any]:
+        st = dict(orig_get_state(req_mid))
+        st.pop("isolated", None)
+        return st
+
+    monkeypatch.setattr(db, "get_state", _state_without_isolated)
+    h_missing = _DummyHandler("/api/stage03m2/invoice")
+    routes_stage02c_04.handle_post_stage02c_04(h_missing, "/api/stage03m2/invoice", {"matter_id": st_iso["matter_id"]})
+    assert h_missing.status_code == 200
+    assert h_missing.json_body["draft"]["isolated"] is True
+    assert h_missing.json_body["draft"]["classification"] == "CLIENT-ISOLATED"
+    assert h_missing.json_body["gmail"]["mode"] == "blocked_client_isolated"
+    assert h_missing.json_body["gmail"]["status"] == "BLOCKED"
+    assert gmail_calls == []
+    monkeypatch.setattr(db, "get_state", orig_get_state)
+
+    # Case C: isolated=False -> invokes create_gmail_draft normally
+    st_open = db.create_matter("MAT-20261225-302", entity="SpatialOps", isolated=False, intake_summary="Internal invoice")
+    h_open = _DummyHandler("/api/stage03m2/invoice")
+    routes_stage02c_04.handle_post_stage02c_04(h_open, "/api/stage03m2/invoice", {"matter_id": st_open["matter_id"]})
+    assert h_open.status_code == 200
+    assert h_open.json_body["draft"]["isolated"] is False
+    assert h_open.json_body["draft"]["classification"] == "INTERNAL"
+    assert h_open.json_body["gmail"]["mode"] == "gmail_api"
+    assert h_open.json_body["gmail"]["draft_id"] == "draft-123"
+    assert len(gmail_calls) == 1
+    assert gmail_calls[0]["payload"]["isolated"] is False
+    assert gmail_calls[0]["payload"]["classification"] == "INTERNAL"
+
+
+def test_stage04_commit_blocks_drive_sync_when_isolated_and_syncs_when_internal(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import urllib.request
+
+    db.reset_init_state()
+    monkeypatch.setattr(db, "DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "flightdeck.db"))
+    db.init_db()
+
+    drive_calls: List[Dict[str, Any]] = []
+    urlopen_calls: List[Any] = []
+    monkeypatch.setattr(
+        routes_stage02c_04.integrations,
+        "sync_drive_catalog",
+        lambda manifest, manifest_path: drive_calls.append({"manifest": manifest, "manifest_path": manifest_path})
+        or {"mode": "gdrive_api", "file_id": "drive-file-1"},
+    )
+    monkeypatch.setattr(
+        routes_stage02c_04.integrations,
+        "push_qdrant_768d",
+        lambda manifest, state=None: {"status": "BLOCKED"} if manifest.get("qdrant_firewall") == "BLOCKED" else {"status": "INDEXED"},
+    )
+    monkeypatch.setattr(
+        routes_stage02c_04.integrations,
+        "push_two_tier",
+        lambda manifest, docs, state: {"mode": "local_staged", "status": "OK"},
+    )
+    monkeypatch.setattr(
+        urllib.request,
+        "urlopen",
+        lambda *args, **kwargs: urlopen_calls.append((args, kwargs)),
+    )
+
+    # Isolated matter: zero sync_drive_catalog calls, local manifest still staged
+    st_iso = db.create_matter("MAT-20261225-401", entity="SpatialOps", isolated=True, intake_summary="Secret client NDA")
+    h_iso = _DummyHandler("/api/stage04/commit")
+    routes_stage02c_04.handle_post_stage02c_04(h_iso, "/api/stage04/commit", {"matter_id": st_iso["matter_id"]})
+    assert h_iso.status_code == 200
+    assert h_iso.json_body["drive"]["mode"] == "blocked_client_isolated"
+    assert h_iso.json_body["drive"]["status"] == "BLOCKED"
+    assert drive_calls == []
+    assert urlopen_calls == []
+    assert (tmp_path / f"{st_iso['matter_id']}_catalog_manifest.json").is_file()
+
+    # Non-isolated matter: sync_drive_catalog called normally
+    st_open = db.create_matter("MAT-20261225-402", entity="SpatialOps", isolated=False, intake_summary="Internal R&D")
+    h_open = _DummyHandler("/api/stage04/commit")
+    routes_stage02c_04.handle_post_stage02c_04(h_open, "/api/stage04/commit", {"matter_id": st_open["matter_id"]})
+    assert h_open.status_code == 200
+    assert h_open.json_body["drive"]["mode"] == "gdrive_api"
+    assert h_open.json_body["drive"]["file_id"] == "drive-file-1"
+    assert len(drive_calls) == 1
+    assert drive_calls[0]["manifest"]["classification"] == "INTERNAL"
+
+
+def test_create_gmail_draft_and_sync_drive_catalog_enforce_isolation_guards(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import urllib.request
+
+    monkeypatch.setenv("GMAIL_ACCESS_TOKEN", "live-gmail-token")
+    monkeypatch.setenv("GDRIVE_ACCESS_TOKEN", "live-gdrive-token")
+    monkeypatch.setenv("N8N_PUSH_WEBHOOK_URL", "https://n8n.defiantfungi.com/webhook/push")
+    monkeypatch.setenv("N8N_WEBHOOK_TOKEN", "live-webhook-token")
+
+    urlopen_calls: List[Any] = []
+    monkeypatch.setattr(
+        urllib.request,
+        "urlopen",
+        lambda *args, **kwargs: urlopen_calls.append((args, kwargs)),
+    )
+
+    pdf_path = tmp_path / "INV-MAT-20261225-500_v1.1.pdf"
+    pdf_path.write_bytes(b"%PDF-1.4\n")
+    manifest_path = tmp_path / "MAT-20261225-500_catalog_manifest.json"
+    manifest_path.write_text("{}", encoding="utf-8")
+
+    # create_gmail_draft isolation triggers
+    for kwargs in (
+        {"draft_payload": {"subject": "s", "body": "b"}, "isolated": True},
+        {"draft_payload": {"subject": "s", "body": "b", "isolated": True}, "isolated": False},
+        {"draft_payload": {"subject": "s", "body": "b", "classification": "CLIENT-ISOLATED"}, "isolated": False},
+    ):
+        res = integ.create_gmail_draft(kwargs["draft_payload"], str(pdf_path), isolated=kwargs["isolated"])
+        assert res["mode"] == "blocked_client_isolated"
+        assert res["status"] == "BLOCKED"
+
+    # sync_drive_catalog isolation triggers
+    for kwargs in (
+        {"manifest": {"matter_id": "MAT-1"}, "isolated": True},
+        {"manifest": {"matter_id": "MAT-1", "isolated": True}, "isolated": False},
+        {"manifest": {"matter_id": "MAT-1", "classification": "CLIENT-ISOLATED"}, "isolated": False},
+        {"manifest": {"matter_id": "MAT-1", "qdrant_firewall": "BLOCKED"}, "isolated": False},
+        {"manifest": {"matter_id": "MAT-1", "qdrant_firewall": "ISOLATED"}, "isolated": False},
+    ):
+        res = integ.sync_drive_catalog(kwargs["manifest"], str(manifest_path), isolated=kwargs["isolated"])
+        assert res["mode"] == "blocked_client_isolated"
+        assert res["status"] == "BLOCKED"
+
+    assert urlopen_calls == []
+
+
+def test_post_n8n_webhook_enforces_allowlist_bearer_auth_and_error_redaction(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import socket
+    import urllib.request
+
+    # Deterministic public IP resolution for test hostnames
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, port, *args, **kwargs: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))
+        ],
+    )
+
+    sent_requests: List[urllib.request.Request] = []
+
+    class _FakeResp:
+        status = 200
+
+        def __enter__(self) -> "_FakeResp":
+            return self
+
+        def __exit__(self, *args: Any) -> bool:
+            return False
+
+        def read(self) -> bytes:
+            return b'{"ok":true}'
+
+    def _fake_urlopen(req: urllib.request.Request, timeout: float = 6) -> _FakeResp:
+        sent_requests.append(req)
+        return _FakeResp()
+
+    monkeypatch.setattr(urllib.request, "urlopen", _fake_urlopen)
+
+    # 1. Host allowlist & SSRF rejection (even with valid token)
+    monkeypatch.delenv("N8N_WEBHOOK_ALLOWED_HOSTS", raising=False)
+    monkeypatch.setenv("N8N_WEBHOOK_TOKEN", "wh-secret-token-999")
+    for bad_url in (
+        "https://evil.example.com/webhook/push",
+        "http://n8n.defiantfungi.com/webhook/push",
+        "https://127.0.0.1/webhook/push",
+        "https://169.254.169.254/latest/meta-data/",
+    ):
+        monkeypatch.setenv("N8N_PUSH_WEBHOOK_URL", bad_url)
+        res = integ._post_n8n_webhook({"action": "drive_catalog"})
+        assert res["mode"] == "local_staged"
+        assert res["status"] == "BLOCKED"
+        assert res.get("n8n_error")
+    assert sent_requests == []
+
+    # 2. Missing bearer tokens -> fails closed
+    monkeypatch.setenv("N8N_PUSH_WEBHOOK_URL", "https://n8n.defiantfungi.com/webhook/push")
+    monkeypatch.delenv("N8N_WEBHOOK_TOKEN", raising=False)
+    monkeypatch.delenv("FLIGHTDECK_API_TOKEN", raising=False)
+    res_no_tok = integ._post_n8n_webhook({"action": "drive_catalog"})
+    assert res_no_tok["mode"] == "local_staged"
+    assert res_no_tok["status"] == "BLOCKED"
+    assert "N8N_WEBHOOK_TOKEN" in res_no_tok["n8n_error"]
+    assert sent_requests == []
+
+    # 3. Default allowlist + N8N_WEBHOOK_TOKEN -> sends Bearer header
+    monkeypatch.setenv("N8N_WEBHOOK_TOKEN", "primary-webhook-secret-726")
+    res_ok = integ._post_n8n_webhook({"action": "gmail_draft"})
+    assert res_ok["mode"] == "n8n_webhook"
+    assert res_ok["status"] == 200
+    assert len(sent_requests) == 1
+    assert sent_requests[0].full_url == "https://n8n.defiantfungi.com/webhook/push"
+    assert sent_requests[0].get_header("Authorization") == "Bearer primary-webhook-secret-726"
+
+    # 4. Custom N8N_WEBHOOK_ALLOWED_HOSTS + FLIGHTDECK_API_TOKEN fallback
+    sent_requests.clear()
+    monkeypatch.setenv("N8N_WEBHOOK_ALLOWED_HOSTS", "hooks.partner.example, n8n.internal.example")
+    monkeypatch.setenv("N8N_PUSH_WEBHOOK_URL", "https://hooks.partner.example/webhook/flightdeck")
+    monkeypatch.delenv("N8N_WEBHOOK_TOKEN", raising=False)
+    monkeypatch.setenv("FLIGHTDECK_API_TOKEN", "fallback-flightdeck-token-888")
+    res_fallback = integ._post_n8n_webhook({"action": "drive_catalog"})
+    assert res_fallback["mode"] == "n8n_webhook"
+    assert res_fallback["status"] == 200
+    assert len(sent_requests) == 1
+    assert sent_requests[0].get_header("Authorization") == "Bearer fallback-flightdeck-token-888"
+
+    # 5. Error redaction strips leaked bearer token
+    secret_tok = "ultra-secret-n8n-token-xyz"
+    monkeypatch.setenv("N8N_WEBHOOK_TOKEN", secret_tok)
+    monkeypatch.setattr(
+        urllib.request,
+        "urlopen",
+        lambda req, timeout=6: (_ for _ in ()).throw(
+            RuntimeError(f"upstream failed with Authorization: Bearer {secret_tok}")
+        ),
+    )
+    res_err = integ._post_n8n_webhook({"action": "drive_catalog"})
+    assert res_err["mode"] == "local_staged"
+    assert secret_tok not in res_err["n8n_error"]
+    assert "[REDACTED]" in res_err["n8n_error"]
+
+
 # ---------------------------------------------------------------------------
 # 8. Brand & Collection Isolation (FieldIT / it_whitelabel & Stage 02 SVGs)
 # ---------------------------------------------------------------------------
@@ -538,7 +821,11 @@ def test_stage02_generate_and_revise_use_display_name_and_scrub_parent_brands_fo
             )
 
     h_gen = _OllamaHandler("/api/stage02/generate")
-    routes_stage02.handle_post_stage02(h_gen, "/api/stage02/generate", {"matter_id": mid, "kind": "all"})
+    routes_stage02.handle_post_stage02(
+        h_gen,
+        "/api/stage02/generate",
+        {"matter_id": mid, "kind": "all", "cad_archetype": "enclosure_box"},
+    )
     assert h_gen.status_code == 200
 
     spec_file = next(f for f in h_gen.json_body["generated"] if f.endswith(".md"))
@@ -601,16 +888,14 @@ def test_fieldit_locks_whitelabel_and_scrubs_stage02c_and_stage03m2(
 
     captured_cmds: List[List[str]] = []
 
-    def _fake_check_output(cmd: List[str], **kwargs: Any) -> str:
-        return "typst 0.13.1"
-
-    def _fake_check_call(cmd: List[str], **kwargs: Any) -> int:
+    def _fake_run(cmd: List[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if len(cmd) >= 2 and cmd[1] == "--version":
+            return subprocess.CompletedProcess(cmd, 0, stdout="typst 0.15.1 (mock)\n", stderr="")
         captured_cmds.append(list(cmd))
         Path(cmd[-1]).write_bytes(b"%PDF-1.4\n%mock\n")
-        return 0
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
-    monkeypatch.setattr(subprocess, "check_output", _fake_check_output)
-    monkeypatch.setattr(subprocess, "check_call", _fake_check_call)
+    monkeypatch.setattr(subprocess, "run", _fake_run)
     monkeypatch.setattr(integ, "create_gmail_draft", lambda payload, pdf: {"status": "staged_mock"})
 
     st_fit = db.update_state(
@@ -699,7 +984,7 @@ def test_fieldit_locks_whitelabel_and_scrubs_stage02c_and_stage03m2(
         assert "slcreations" not in lower
         assert "defiant fungi" not in lower
 
-    # Non-white-label brand_override continues to work for SpatialOps
+    # Cross-entity brand_override is rejected fail-closed (403), while same-entity alias works for SpatialOps
     st_so = db.update_state(
         {
             "entity": "SpatialOps",
@@ -707,14 +992,23 @@ def test_fieldit_locks_whitelabel_and_scrubs_stage02c_and_stage03m2(
             "intake_summary": "SpatialOps, LLC custom fabrication",
         }
     )
+    h_so_cross = _DummyHandler("/api/stage02c/compile")
+    routes_stage02c_04.handle_post_stage02c_04(
+        h_so_cross,
+        "/api/stage02c/compile",
+        {"matter_id": st_so["matter_id"], "brand_override": "SLCreations"},
+    )
+    assert h_so_cross.status_code == 403
+    assert h_so_cross.json_body["error"] == "cross_entity_brand_override_forbidden"
+
     h_so_02c = _DummyHandler("/api/stage02c/compile")
     routes_stage02c_04.handle_post_stage02c_04(
         h_so_02c,
         "/api/stage02c/compile",
-        {"matter_id": st_so["matter_id"], "brand_override": "SLCreations"},
+        {"matter_id": st_so["matter_id"], "brand_override": "SpatialOps, LLC"},
     )
     assert h_so_02c.status_code == 200
-    assert h_so_02c.json_body["brand"] == "slcreations"
+    assert h_so_02c.json_body["brand"] == "spatialops"
     so_typ = (tmp_path / f"{st_so['matter_id']}_Deliverable_{st_so['revision']}.typ").read_text(encoding="utf-8")
     assert "SpatialOps, LLC" in so_typ
 
@@ -800,10 +1094,214 @@ def test_infra_configs_hardened() -> None:
     assert "/healthz" not in healthcheck_block, "Dockerfile HEALTHCHECK must not fall back to static /healthz"
 
     nginx = (REPO_ROOT / "nginx.conf").read_text(encoding="utf-8")
-    location_blocks = re.findall(r"location\s+[^{]+\{([^}]*)\}", nginx, flags=re.DOTALL)
-    assert len(location_blocks) >= 7
-    for block in location_blocks:
+    sec_snippet = (REPO_ROOT / "nginx-security-headers.conf").read_text(encoding="utf-8")
+    html_sec_snippet = (REPO_ROOT / "nginx-security-headers-html.conf").read_text(encoding="utf-8")
+    nginx_expanded = nginx.replace(
+        "include /etc/nginx/snippets/security-headers.conf;", sec_snippet
+    ).replace(
+        "include /etc/nginx/snippets/security-headers-html.conf;", html_sec_snippet
+    )
+    server_blocks: list[str] = []
+    scan_idx = 0
+    while True:
+        start = nginx_expanded.find("server {", scan_idx)
+        if start == -1:
+            break
+        depth = 0
+        for pos in range(start, len(nginx_expanded)):
+            ch = nginx_expanded[pos]
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    server_blocks.append(nginx_expanded[start : pos + 1])
+                    scan_idx = pos + 1
+                    break
+        else:
+            raise AssertionError("Unclosed server {} block in nginx.conf")
+    assert server_blocks, "Expected at least one server {} block in nginx.conf"
+
+    primary_entries = re.findall(r"location\s+([^{]+?)\s*\{([^}]*)\}", server_blocks[0], flags=re.DOTALL)
+    assert len(primary_entries) >= 7
+    html_location_keys = {"= /", r"~* \.(?:html)$", "/"}
+    expected_tma_ancestors = (
+        "frame-ancestors 'self' https://web.telegram.org https://*.web.telegram.org https://t.me;"
+    )
+    for raw_loc, block in primary_entries:
+        loc = " ".join(raw_loc.split())
         assert "X-Content-Type-Options" in block
         assert "Referrer-Policy" in block
-        assert "X-Frame-Options" in block
         assert "Content-Security-Policy" in block
+        assert "frame-ancestors *" not in block
+        if loc in html_location_keys:
+            assert "X-Frame-Options" not in block, f"HTML location {loc!r} must omit X-Frame-Options for Telegram WebView"
+            assert expected_tma_ancestors in block, f"HTML location {loc!r} must allow explicit Telegram frame-ancestors"
+        else:
+            assert 'X-Frame-Options "SAMEORIGIN"' in block, f"Non-HTML location {loc!r} must retain X-Frame-Options SAMEORIGIN"
+            assert (
+                "frame-ancestors 'self';" in block or "frame-ancestors 'none';" in block
+            ), f"Non-HTML location {loc!r} must retain strict frame-ancestors"
+
+    for extra_server in server_blocks[1:]:
+        for raw_loc, block in re.findall(r"location\s+([^{]+?)\s*\{([^}]*)\}", extra_server, flags=re.DOTALL):
+            loc = " ".join(raw_loc.split())
+            assert "X-Content-Type-Options" in block
+            assert "Referrer-Policy" in block
+            assert "Content-Security-Policy" in block
+            assert "frame-ancestors *" not in block
+            assert 'X-Frame-Options "SAMEORIGIN"' in block, f"Tenant location {loc!r} must retain X-Frame-Options SAMEORIGIN"
+            assert (
+                "frame-ancestors 'self';" in block or "frame-ancestors 'none';" in block
+            ), f"Tenant location {loc!r} must retain strict frame-ancestors"
+
+
+def test_dockerfile_typst_download_enforces_tls_and_sha256(tmp_path: Path) -> None:
+    import http.server
+    import shlex
+    import shutil
+    import ssl
+    import subprocess
+    import threading
+
+    dockerfile = (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")
+
+    # Verify pinned version and 64-hex SHA-256 digest
+    assert re.search(r"^ARG TYPST_VERSION=[0-9]+\.[0-9]+\.[0-9]+\b", dockerfile, re.MULTILINE)
+    assert re.search(r"^ARG TYPST_SHA256=[0-9a-f]{64}\b", dockerfile, re.MULTILINE)
+    assert "typst/typst/releases/latest" not in dockerfile
+
+    # Extract the Typst curl command and verify its flags and ordering before tar -xf
+    typst_curl_match = re.search(
+        r"curl\s+([^\n]+typst-x86_64-unknown-linux-musl\.tar\.xz[^\n]*)",
+        dockerfile,
+    )
+    assert typst_curl_match is not None, "Typst curl download command not found in Dockerfile"
+    raw_cmd = typst_curl_match.group(0).rstrip("\\").strip()
+    tokens = shlex.split(raw_cmd)
+    assert tokens[0] == "curl"
+
+    url_idx = next(i for i, tok in enumerate(tokens) if "typst-x86_64-unknown-linux-musl.tar.xz" in tok)
+    curl_flags = tokens[1:url_idx]
+
+    # Ensure no insecure TLS flags and strict HTTPS / TLS 1.2+ enforcement
+    for flag in curl_flags:
+        assert flag not in ("-k", "--insecure")
+        if flag.startswith("-") and not flag.startswith("--"):
+            assert "k" not in flag, f"Insecure -k flag found in {flag}"
+    assert "--proto" in curl_flags
+    assert curl_flags[curl_flags.index("--proto") + 1] == "=https"
+    assert "--tlsv1.2" in curl_flags
+
+    # Verify sha256sum -c runs after downloading /tmp/typst.tar.xz and before tar -xf
+    dl_pos = dockerfile.index("-o /tmp/typst.tar.xz")
+    sha_pos = dockerfile.index('echo "${TYPST_SHA256}  /tmp/typst.tar.xz" | sha256sum -c -')
+    tar_pos = dockerfile.index("tar -xf /tmp/typst.tar.xz")
+    assert dl_pos < sha_pos < tar_pos
+
+    # Live regression check against a local untrusted self-signed HTTPS server
+    curl_bin = shutil.which("curl")
+    openssl_bin = shutil.which("openssl")
+    assert curl_bin is not None, "curl must be installed to run TLS verification test"
+    assert openssl_bin is not None, "openssl must be installed to run TLS verification test"
+
+    cert_file = tmp_path / "selfsigned.crt"
+    key_file = tmp_path / "selfsigned.key"
+    subprocess.run(
+        [
+            openssl_bin,
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-keyout",
+            str(key_file),
+            "-out",
+            str(cert_file),
+            "-days",
+            "1",
+            "-nodes",
+            "-subj",
+            "/CN=127.0.0.1",
+        ],
+        check=True,
+        capture_output=True,
+    )
+
+    class _MarkerHandler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802
+            body = b"INERT_TLS_BYPASS_MARKER"
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), _MarkerHandler)
+    port = server.server_address[1]
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(certfile=str(cert_file), keyfile=str(key_file))
+    server.socket = ctx.wrap_socket(server.socket, server_side=True)
+
+    # Strip retry flags when running curl locally against expected error endpoints
+    # so --retry-all-errors does not sleep/timeout on intentional exit codes 60 / 1.
+    local_curl_flags: List[str] = []
+    idx = 0
+    while idx < len(curl_flags):
+        flag = curl_flags[idx]
+        if flag in ("--retry", "--retry-delay"):
+            idx += 2
+            continue
+        if flag == "--retry-all-errors" or flag.startswith(("--retry=", "--retry-delay=")):
+            idx += 1
+            continue
+        local_curl_flags.append(flag)
+        idx += 1
+
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        out_https = tmp_path / "typst_https.tar.xz"
+        res_https = subprocess.run(
+            [
+                curl_bin,
+                *local_curl_flags,
+                f"https://127.0.0.1:{port}/typst-x86_64-unknown-linux-musl.tar.xz",
+                "-o",
+                str(out_https),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        # curl exit code 60: peer certificate cannot be authenticated with given CA certificates
+        assert res_https.returncode == 60, (
+            f"Expected curl exit 60 for untrusted self-signed cert, got {res_https.returncode}: {res_https.stderr}"
+        )
+        assert not out_https.exists() or b"INERT_TLS_BYPASS_MARKER" not in out_https.read_bytes()
+
+        # Verify --proto =https rejects plaintext HTTP downgrade attempts (exit code 1)
+        out_http = tmp_path / "typst_http.tar.xz"
+        res_http = subprocess.run(
+            [
+                curl_bin,
+                *local_curl_flags,
+                f"http://127.0.0.1:{port}/typst-x86_64-unknown-linux-musl.tar.xz",
+                "-o",
+                str(out_http),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        assert res_http.returncode == 1, (
+            f"Expected curl exit 1 for blocked HTTP protocol, got {res_http.returncode}: {res_http.stderr}"
+        )
+        assert not out_http.exists()
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)

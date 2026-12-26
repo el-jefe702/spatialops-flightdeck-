@@ -1,0 +1,677 @@
+{
+  "id": "hGcFFX7VD9uWbkx7",
+  "name": "WF_00_Intake_Router",
+  "active": true,
+  "settings": {
+    "executionTimeout": 60,
+    "executionOrder": "v1",
+    "errorWorkflow": "51wm6aCPgbnUSRSC",
+    "availableInMCP": true
+  },
+  "nodes": [
+    {
+      "name": "When Executed by Another Workflow",
+      "parameters": {
+        "inputSource": "passthrough"
+      },
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        96
+      ],
+      "id": "2c456571-5f3e-4fc4-9437-57f705d82606",
+      "type": "n8n-nodes-base.executeWorkflowTrigger"
+    },
+    {
+      "name": "Normalize & Validate Intake",
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const avenueMap = {\n  'SO,LLC': 'SpatialOps, LLC',\n  'SPATIALOPS': 'SpatialOps, LLC',\n  'SPATIALOPS, LLC': 'SpatialOps, LLC',\n  'SLC, LLC': 'SLCreations, LLC',\n  'SLCREATIONS': 'SLCreations, LLC',\n  'SLCREATIONS, LLC': 'SLCreations, LLC',\n  'DF': 'Defiant Fungi',\n  'DEFIANT FUNGI': 'Defiant Fungi',\n  'FIELDIT': 'FieldIT',\n  'FIELD IT': 'FieldIT',\n  'FIELDIT-WHITELABEL': 'FieldIT'\n};\n\nreturn $input.all().map((item, index) => {\n  const raw = item?.json ?? {};\n  const input = (raw.body && typeof raw.body === 'object') ? raw.body : raw;\n  const webhookUrl = String(raw.webhookUrl || input.webhookUrl || '').toLowerCase();\n  const isFieldItWebhook = webhookUrl.includes('wf-00b-fieldit-wo') || String(input.source || '').toLowerCase().includes('fieldit');\n\n  let rawAvenue = String(input.avenue || input.entity || '').trim();\n  let rawIsolation = String(input.isolation || '').trim().toUpperCase();\n  let dispatchDateRaw = input.dispatch_date ? String(input.dispatch_date).trim() : '';\n  let summary = String(input.summary || input.message || '').trim();\n  const clientName = String(input.client_name || input.client || '').trim();\n\n  if (input.source === 'telegram' && (input.args || input.rawText)) {\n    const text = String(input.args || input.rawText).trim();\n    if (!summary) summary = text;\n    const tokens = text.split(/\\s+/);\n    for (const token of tokens) {\n      if (['SO,LLC', 'SPATIALOPS', 'SLC, LLC', 'SLCREATIONS', 'DF', 'DEFIANT FUNGI', 'FIELDIT', 'FIELD IT'].includes(token.toUpperCase())) {\n        if (!rawAvenue) rawAvenue = token;\n      }\n      if (['CLIENT_ISOLATED', 'CLIENT-ISOLATED', 'INTERNAL'].includes(token.toUpperCase())) {\n        if (!rawIsolation) rawIsolation = token.toUpperCase();\n      }\n      if (/^\\d{4}-\\d{2}-\\d{2}$/.test(token)) {\n        if (!dispatchDateRaw) dispatchDateRaw = token;\n      }\n    }\n  }\n\n  if (!rawAvenue) rawAvenue = isFieldItWebhook ? 'FieldIT' : 'SO,LLC';\n  if (!rawIsolation) rawIsolation = clientName ? 'CLIENT_ISOLATED' : 'INTERNAL';\n\n  const canonicalAvenue = avenueMap[rawAvenue.toUpperCase()] || (isFieldItWebhook ? 'FieldIT' : 'SpatialOps, LLC');\n  const isClientIsolated = rawIsolation === 'CLIENT_ISOLATED' || rawIsolation === 'CLIENT-ISOLATED' || Boolean(clientName) || input.is_client_isolated === true || input.isolated === true;\n  const isolation = isClientIsolated ? 'CLIENT_ISOLATED' : 'INTERNAL';\n\n  let weekendBlocked = false;\n  let dispatchDayName = null;\n\n  if (canonicalAvenue === 'FieldIT' && dispatchDateRaw) {\n    const parsed = new Date(dispatchDateRaw.includes('T') ? dispatchDateRaw : `${dispatchDateRaw}T12:00:00Z`);\n    if (!Number.isNaN(parsed.getTime())) {\n      const day = parsed.getUTCDay();\n      const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];\n      dispatchDayName = days[day];\n      if (day === 0 || day === 6) {\n        weekendBlocked = true;\n      }\n    }\n  }\n\n  const now = new Date();\n  const dateStamp = now.toISOString().slice(0, 10).replace(/-/g, '');\n  const explicitMatterId = input.matter_id !== undefined && input.matter_id !== null\n    ? String(input.matter_id).trim()\n    : '';\n  const invalidMatterId = Boolean(explicitMatterId) && !/^MAT-\\d{8}-\\d{3}$/.test(explicitMatterId);\n  const matterId = explicitMatterId || `MAT-${dateStamp}-000`;\n\n  return {\n    json: {\n      matter_id: matterId,\n      invalid_matter_id: invalidMatterId,\n      avenue: canonicalAvenue,\n      client_name: clientName,\n      isolation,\n      is_client_isolated: isClientIsolated,\n      allow_qdrant_768d: !isClientIsolated,\n      qdrant_collection: isClientIsolated ? null : 'drive_knowledge_768d',\n      source: String(input.source || (isFieldItWebhook ? 'fieldit-wo-webhook' : 'n8n-subworkflow')),\n      summary: summary,\n      dispatch_date: dispatchDateRaw || null,\n      dispatch_day: dispatchDayName,\n      weekend_blocked: weekendBlocked,\n      received_at: now.toISOString()\n    },\n    pairedItem: { item: index }\n  };\n});"
+      },
+      "typeVersion": 2,
+      "id": "9e1e220b-921c-428e-8a8a-965c4cd73089",
+      "type": "n8n-nodes-base.code",
+      "position": [
+        224,
+        96
+      ]
+    },
+    {
+      "type": "n8n-nodes-base.if",
+      "name": "Guardrail: FieldIT Weekend?",
+      "parameters": {
+        "options": {},
+        "conditions": {
+          "options": {
+            "version": 2,
+            "typeValidation": "strict",
+            "leftValue": "",
+            "caseSensitive": true
+          },
+          "conditions": [
+            {
+              "id": "cond-weekend",
+              "rightValue": true,
+              "operator": {
+                "operation": "equals",
+                "type": "boolean"
+              },
+              "leftValue": "={{ $json.weekend_blocked }}"
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "typeVersion": 2.2,
+      "position": [
+        448,
+        96
+      ],
+      "id": "1de2cac1-d296-4cf4-ba37-d0d137254259"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "name": "status",
+              "id": "rej-1",
+              "type": "string",
+              "value": "REJECTED_WEEKEND_DISPATCH"
+            },
+            {
+              "id": "rej-2",
+              "value": "=Blocked by FieldIT guardrail: {{ $json.dispatch_date }} falls on a {{ $json.dispatch_day }}. No Saturday or Sunday service calls are permitted.",
+              "name": "reason",
+              "type": "string"
+            },
+            {
+              "id": "rej-3",
+              "value": "={{ $json.matter_id }}",
+              "type": "string",
+              "name": "matter_id"
+            },
+            {
+              "value": "={{ $json.avenue }}",
+              "type": "string",
+              "id": "rej-4",
+              "name": "avenue"
+            },
+            {
+              "value": "={{ $json.isolation }}",
+              "name": "isolation",
+              "type": "string",
+              "id": "rej-5"
+            },
+            {
+              "value": "={{ $json.isolated }}",
+              "name": "isolated",
+              "id": "rej-5b",
+              "type": "boolean"
+            },
+            {
+              "id": "rej-6",
+              "type": "boolean",
+              "value": false,
+              "name": "allow_qdrant_768d"
+            },
+            {
+              "value": false,
+              "name": "qdrant_768d_indexing",
+              "id": "rej-6b",
+              "type": "boolean"
+            },
+            {
+              "id": "rej-7",
+              "value": "HOLD_RESCHEDULE_MON_FRI",
+              "type": "string",
+              "name": "next_stage"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "typeVersion": 3.4,
+      "name": "Reject Weekend Dispatch",
+      "position": [
+        672,
+        0
+      ],
+      "id": "e4945a65-f559-453e-8d0d-622c56d1ac86",
+      "type": "n8n-nodes-base.set"
+    },
+    {
+      "type": "n8n-nodes-base.if",
+      "id": "e9dada8a-eb43-41ec-80dd-49ba88dd37fd",
+      "typeVersion": 2.2,
+      "name": "Enforce CLIENT_ISOLATED?",
+      "position": [
+        672,
+        192
+      ],
+      "parameters": {
+        "options": {},
+        "conditions": {
+          "conditions": [
+            {
+              "leftValue": "={{ $json.is_client_isolated }}",
+              "operator": {
+                "operation": "equals",
+                "type": "boolean"
+              },
+              "id": "cond-iso",
+              "rightValue": true
+            }
+          ],
+          "options": {
+            "typeValidation": "strict",
+            "version": 2,
+            "leftValue": "",
+            "caseSensitive": true
+          },
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "aca8f2d4-89ee-421d-82d6-c7772bfebf9c",
+      "position": [
+        896,
+        96
+      ],
+      "typeVersion": 3.4,
+      "parameters": {
+        "options": {},
+        "assignments": {
+          "assignments": [
+            {
+              "type": "string",
+              "id": "iso-1",
+              "value": "ACCEPTED_CLIENT_ISOLATED",
+              "name": "status"
+            },
+            {
+              "id": "iso-2",
+              "value": "={{ $json.matter_id }}",
+              "name": "matter_id",
+              "type": "string"
+            },
+            {
+              "name": "avenue",
+              "type": "string",
+              "value": "={{ $json.avenue }}",
+              "id": "iso-3"
+            },
+            {
+              "name": "isolation",
+              "id": "iso-4",
+              "value": "CLIENT-ISOLATED",
+              "type": "string"
+            },
+            {
+              "type": "boolean",
+              "id": "iso-4b",
+              "value": true,
+              "name": "isolated"
+            },
+            {
+              "name": "allow_qdrant_768d",
+              "id": "iso-5",
+              "value": false,
+              "type": "boolean"
+            },
+            {
+              "name": "qdrant_768d_indexing",
+              "value": false,
+              "type": "boolean",
+              "id": "iso-5b"
+            },
+            {
+              "value": "BLOCKED",
+              "type": "string",
+              "name": "qdrant_collection",
+              "id": "iso-6"
+            },
+            {
+              "type": "string",
+              "value": "CLIENT_ISOLATED_DRIVE_FOLDER_ONLY",
+              "name": "storage_scope",
+              "id": "iso-7"
+            },
+            {
+              "id": "iso-8",
+              "type": "string",
+              "name": "next_stage",
+              "value": "WF_01_Lock_Gate_Planner"
+            },
+            {
+              "name": "summary",
+              "value": "={{ $json.summary }}",
+              "type": "string",
+              "id": "iso-9"
+            },
+            {
+              "id": "iso-10",
+              "name": "dispatch_date",
+              "value": "={{ $json.dispatch_date }}",
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.set",
+      "name": "Return Isolated Canonical Intake"
+    },
+    {
+      "typeVersion": 3.4,
+      "type": "n8n-nodes-base.set",
+      "position": [
+        896,
+        288
+      ],
+      "name": "Return Internal Canonical Intake",
+      "parameters": {
+        "options": {},
+        "assignments": {
+          "assignments": [
+            {
+              "id": "int-1",
+              "value": "ACCEPTED_INTERNAL",
+              "type": "string",
+              "name": "status"
+            },
+            {
+              "value": "={{ $json.matter_id }}",
+              "id": "int-2",
+              "type": "string",
+              "name": "matter_id"
+            },
+            {
+              "value": "={{ $json.avenue }}",
+              "id": "int-3",
+              "name": "avenue",
+              "type": "string"
+            },
+            {
+              "value": "INTERNAL",
+              "type": "string",
+              "id": "int-4",
+              "name": "isolation"
+            },
+            {
+              "id": "int-4b",
+              "type": "boolean",
+              "value": false,
+              "name": "isolated"
+            },
+            {
+              "type": "boolean",
+              "value": "={{ $json.allow_qdrant_768d }}",
+              "name": "allow_qdrant_768d",
+              "id": "int-5"
+            },
+            {
+              "value": "={{ $json.qdrant_768d_indexing }}",
+              "name": "qdrant_768d_indexing",
+              "type": "boolean",
+              "id": "int-5b"
+            },
+            {
+              "type": "string",
+              "name": "qdrant_collection",
+              "id": "int-6",
+              "value": "={{ $json.qdrant_collection }}"
+            },
+            {
+              "value": "={{ $json.qdrant_768d_indexing ? 'INTERNAL_DRIVE_AND_768D_QDRANT' : 'INTERNAL_DRIVE_ONLY_NO_QDRANT' }}",
+              "id": "int-7",
+              "type": "string",
+              "name": "storage_scope"
+            },
+            {
+              "value": "WF_01_Lock_Gate_Planner",
+              "id": "int-8",
+              "name": "next_stage",
+              "type": "string"
+            },
+            {
+              "type": "string",
+              "name": "summary",
+              "value": "={{ $json.summary }}",
+              "id": "int-9"
+            },
+            {
+              "value": "={{ $json.dispatch_date }}",
+              "id": "int-10",
+              "name": "dispatch_date",
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "id": "8b213842-31d9-46a7-92f7-28e97c42b834"
+    },
+    {
+      "parameters": {
+        "responseMode": "responseNode",
+        "httpMethod": "POST",
+        "path": "wf-00-intake",
+        "authentication": "headerAuth"
+      },
+      "position": [
+        0,
+        288
+      ],
+      "webhookId": "76226394-88b1-4323-be2e-7c8dd9cc4bb9",
+      "typeVersion": 2,
+      "id": "webhook-wf_00_intake",
+      "name": "Webhook Trigger",
+      "type": "n8n-nodes-base.webhook"
+    },
+    {
+      "id": "webhook-wf_00b_fieldit_wo",
+      "webhookId": "f00b1234-5678-4abc-def0-1234567890ab",
+      "position": [
+        0,
+        480
+      ],
+      "typeVersion": 2,
+      "name": "FieldIT WO Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "parameters": {
+        "authentication": "headerAuth",
+        "httpMethod": "POST",
+        "responseMode": "responseNode",
+        "path": "wf-00b-fieldit-wo"
+      }
+    },
+    {
+      "name": "Valid Matter ID?",
+      "typeVersion": 2.2,
+      "parameters": {
+        "options": {},
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.invalid_matter_id !== true }}",
+              "operator": {
+                "operation": "equals",
+                "type": "boolean"
+              },
+              "id": "cond-valid-mid",
+              "rightValue": true
+            }
+          ],
+          "options": {
+            "leftValue": "",
+            "version": 2,
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          }
+        }
+      },
+      "position": [
+        340,
+        96
+      ],
+      "type": "n8n-nodes-base.if",
+      "id": "0f421a99-1598-42cb-872b-08824150ebf3"
+    },
+    {
+      "name": "Respond Invalid Matter ID (400)",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "parameters": {
+        "responseBody": "={{ JSON.stringify({ ok: false, status: \"INVALID_MATTER_ID\", error: \"invalid_matter_id\", http_code: 400, matter_id: $json.matter_id, message: \"matter_id must match ^MAT-\\\\d{8}-\\\\d{3}$\" }) }}",
+        "options": {
+          "responseCode": 400
+        },
+        "respondWith": "json"
+      },
+      "id": "b0b37cb8-f16a-45e5-a17e-0b4a6b00dc48",
+      "typeVersion": 1.5,
+      "position": [
+        560,
+        384
+      ]
+    },
+    {
+      "name": "Respond Weekend Rejected (422)",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "id": "953531fb-7a18-480d-8d6d-c9e13cd0625b",
+      "parameters": {
+        "respondWith": "firstIncomingItem",
+        "options": {
+          "responseCode": 422
+        }
+      },
+      "typeVersion": 1.5,
+      "position": [
+        912,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "firstIncomingItem",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "0f5fc15d-da7c-44a9-9694-28918ac7e38a",
+      "position": [
+        1120,
+        96
+      ],
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "name": "Respond Isolated Intake (200)"
+    },
+    {
+      "typeVersion": 1.5,
+      "id": "fb86c54f-5d5b-4695-bcda-79365761a407",
+      "name": "Respond Internal Intake (200)",
+      "parameters": {
+        "respondWith": "firstIncomingItem",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "position": [
+        1120,
+        288
+      ]
+    },
+    {
+      "name": "Force FieldIT WO Defaults",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "jsCode": "return $input.all().map((item, index) => {\n  const raw = item?.json ?? {};\n  const input = (raw.body && typeof raw.body === 'object') ? raw.body : raw;\n  return {\n    json: {\n      ...input,\n      avenue: 'FieldIT',\n      isolation: 'CLIENT-ISOLATED',\n      isolated: true,\n      client_isolated: true,\n      qdrant_768d_indexing: false,\n      allow_qdrant_768d: false\n    },\n    pairedItem: { item: index }\n  };\n});",
+        "mode": "runOnceForAllItems"
+      },
+      "id": "force-fieldit-wo-defaults",
+      "position": [
+        160,
+        480
+      ]
+    },
+    {
+      "name": "Invoke Isolation Guard",
+      "parameters": {
+        "workflowId": {
+          "mode": "id",
+          "__rl": true,
+          "cachedResultName": "WF_Common_Isolation_Guard",
+          "value": "HHsaJGvWPIAg0JIU"
+        },
+        "source": "database",
+        "options": {}
+      },
+      "typeVersion": 1.2,
+      "id": "exec-isolation-guard-wf00",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "position": [
+        192,
+        224
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook Trigger": {
+      "main": [
+        [
+          {
+            "type": "main",
+            "node": "Invoke Isolation Guard",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Valid Matter ID?": {
+      "main": [
+        [
+          {
+            "type": "main",
+            "node": "Guardrail: FieldIT Weekend?",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Invalid Matter ID (400)",
+            "index": 0,
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Return Isolated Canonical Intake": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Respond Isolated Intake (200)",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "When Executed by Another Workflow": {
+      "main": [
+        [
+          {
+            "type": "main",
+            "node": "Invoke Isolation Guard",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Invoke Isolation Guard": {
+      "main": [
+        [
+          {
+            "node": "Normalize & Validate Intake",
+            "index": 0,
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Normalize & Validate Intake": {
+      "main": [
+        [
+          {
+            "type": "main",
+            "index": 0,
+            "node": "Valid Matter ID?"
+          }
+        ]
+      ]
+    },
+    "Guardrail: FieldIT Weekend?": {
+      "main": [
+        [
+          {
+            "type": "main",
+            "index": 0,
+            "node": "Reject Weekend Dispatch"
+          }
+        ],
+        [
+          {
+            "type": "main",
+            "index": 0,
+            "node": "Enforce CLIENT_ISOLATED?"
+          }
+        ]
+      ]
+    },
+    "Return Internal Canonical Intake": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Respond Internal Intake (200)",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "FieldIT WO Webhook": {
+      "main": [
+        [
+          {
+            "node": "Force FieldIT WO Defaults",
+            "index": 0,
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Enforce CLIENT_ISOLATED?": {
+      "main": [
+        [
+          {
+            "type": "main",
+            "index": 0,
+            "node": "Return Isolated Canonical Intake"
+          }
+        ],
+        [
+          {
+            "index": 0,
+            "node": "Return Internal Canonical Intake",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Force FieldIT WO Defaults": {
+      "main": [
+        [
+          {
+            "type": "main",
+            "index": 0,
+            "node": "Invoke Isolation Guard"
+          }
+        ]
+      ]
+    },
+    "Reject Weekend Dispatch": {
+      "main": [
+        [
+          {
+            "node": "Respond Weekend Rejected (422)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "description": "Canonical intake router sub-workflow for SpatialOps, LLC FlightDeck. Enforces brand casing, no-weekend FieldIT dispatch guardrail, and CLIENT_ISOLATED vs INTERNAL Qdrant 768-D isolation gate."
+}

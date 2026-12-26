@@ -29,13 +29,18 @@ def test_polish_css_has_no_infinite_animations_or_drop_shadows() -> None:
     ):
         assert banned_keyframe not in css, f"Removed keyframe {banned_keyframe} still present in flightdeck-polish.css"
 
-    assert "@keyframes" not in css
-    assert "infinite" not in css
-    assert "drop-shadow(" not in css
-    assert "backdrop-filter:" not in css
     # Only explicit `box-shadow: none;` is permitted
     for match in re.finditer(r"box-shadow\s*:\s*([^;]+);", css):
         assert match.group(1).strip() == "none", f"Unexpected box-shadow: {match.group(0)}"
+
+    # No decorative infinite loops (only functional loading .fd-spinner may spin infinitely)
+    css_no_comments = re.sub(r"/\*.*?\*/", "", css, flags=re.DOTALL)
+    for line in css_no_comments.splitlines():
+        if "infinite" in line:
+            assert "fd-spin" in line, f"Unexpected infinite animation in flightdeck-polish.css: {line.strip()}"
+
+    assert "drop-shadow(" not in css
+    assert "backdrop-filter:" not in css
 
     # WCAG AA focus rings and tabular-nums preserved
     assert ":focus-visible" in css
@@ -107,7 +112,7 @@ def test_shell_stepper_no_dual_highlight_and_accurate_brand_tooltip() -> None:
     # Brand tooltip matches single-click navigation (no broken dblclick promise)
     assert "Double-click" not in shell_js
     assert "Return to Flightdeck Launchpad" in shell_js
-    assert "Open 6-Stage Pipeline Rail" in shell_js
+    assert "Scroll to top of Flightdeck Launchpad" in shell_js
 
 
 def test_actions_moves_remove_and_hud_into_overflow_menu() -> None:
@@ -119,7 +124,7 @@ def test_actions_moves_remove_and_hud_into_overflow_menu() -> None:
     assert "moreMenu.appendChild(removeBtn);" in actions_js
     assert "wrap.appendChild(removeBtn);" not in actions_js
     assert "hudLink.href = '/api/esp32/hud';" in actions_js
-    assert "fetch('/api/matter/remove'" in actions_js
+    assert "authFetch('/api/matter/remove'" in actions_js
 
 
 def test_stage02_and_stage02c_use_plain_copy_without_script_or_windows_paths() -> None:
