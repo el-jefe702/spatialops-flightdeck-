@@ -1,0 +1,184 @@
+{
+  "id": "SFqWe8jCsfwMZE1O",
+  "name": "WF_02_Build_Executor",
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "executionTimeout": 360,
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": "51wm6aCPgbnUSRSC"
+  },
+  "nodes": [
+    {
+      "id": "trig-wf_02_build_executor",
+      "name": "When Executed by Another Workflow",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1,
+      "position": [
+        200,
+        300
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "guard-wf_02_build_executor",
+      "name": "Guardrail & Boundary Check",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        460,
+        300
+      ],
+      "parameters": {
+        "jsCode": "const items = $input.all();\nconst CANONICAL_MATTER_ID_RE = /^MAT-\\d{8}-\\d{3}$/;\n\nfunction unwrapPayload(raw) {\n  if (!raw || typeof raw !== 'object') return {};\n  if (raw.body !== undefined && raw.body !== null) {\n    if (typeof raw.body === 'object' && !Array.isArray(raw.body)) {\n      return raw.body;\n    }\n    if (typeof raw.body === 'string') {\n      const trimmed = raw.body.trim();\n      if (trimmed.startsWith('{') && trimmed.endsWith('}')) {\n        try {\n          const parsed = JSON.parse(trimmed);\n          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {\n            return parsed;\n          }\n        } catch (_) {\n          return {};\n        }\n      }\n    }\n  }\n  return raw;\n}\n\nreturn items.map((item) => {\n  const raw = (item && item.json && typeof item.json === 'object') ? item.json : {};\n  const inp = unwrapPayload(raw);\n\n  const rawIso = String(inp.isolation ?? inp.classification ?? '')\n    .trim()\n    .replace(/^\\[|\\]$/g, '')\n    .trim()\n    .toUpperCase()\n    .replace(/[\\s-]+/g, '_');\n  const clientName = String(inp.client_name || inp.client || '').trim();\n  const boolIsolated =\n    inp.isolated === true ||\n    inp.client_isolated === true ||\n    inp.is_client_isolated === true ||\n    String(inp.isolated || '').trim().toLowerCase() === 'true';\n  const isExplicitInternal = !boolIsolated && !Boolean(clientName) && rawIso === 'INTERNAL';\n  const isIsolated = !isExplicitInternal;\n  const isolation = isIsolated ? 'CLIENT_ISOLATED' : 'INTERNAL';\n  const qdrantIndexing = !isIsolated && inp.qdrant_768d_indexing !== false && inp.allow_qdrant_768d !== false;\n  const entity = inp.entity || 'SpatialOps, LLC';\n  const stage = 'WF_02_Build_Executor';\n\n  const rawMatterId =\n    inp.matter_id !== undefined && inp.matter_id !== null && String(inp.matter_id).trim() !== ''\n      ? String(inp.matter_id).trim()\n      : (inp.matterId !== undefined && inp.matterId !== null && String(inp.matterId).trim() !== ''\n        ? String(inp.matterId).trim()\n        : '');\n  const normalizedMatterId = rawMatterId ? rawMatterId.toUpperCase() : null;\n  const invalidMatterId = Boolean(normalizedMatterId) && !CANONICAL_MATTER_ID_RE.test(normalizedMatterId);\n\n  const cadFile = inp.cad_file || inp.stl_path || null;\n  const cadBom = {\n    cad_file: cadFile,\n    mcp_engine: \"http://host.docker.internal:8000\",\n    tools: [\"analyze_3d_mesh\", \"render_cad_preview\", \"execute_blender_render\"]\n  };\n\n  return {\n    json: {\n      ...inp,\n      ok: !invalidMatterId,\n      invalid_matter_id: invalidMatterId,\n      ...(invalidMatterId ? { error: 'invalid_matter_id' } : {}),\n      stage,\n      entity,\n      isolation,\n      isolated: isIsolated,\n      qdrant_768d_indexing: qdrantIndexing,\n      allow_qdrant_768d: qdrantIndexing,\n      qdrant_allowed: qdrantIndexing,\n      qdrant_collection: qdrantIndexing ? 'drive_knowledge_768d' : 'BLOCKED',\n      matter_id: normalizedMatterId,\n      cad_bom: cadBom,\n      note: \"02-build-and-doc-executor: Enforce 1/1 revision cap & CAD/BOM mesh analysis + doc build.\"\n    }\n  };\n});",
+        "mode": "runOnceForAllItems"
+      }
+    },
+    {
+      "id": "9aaf5185-b6c1-4df9-9c39-7529376a214d",
+      "name": "Is CLIENT_ISOLATED?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        700,
+        300
+      ],
+      "parameters": {
+        "options": {},
+        "conditions": {
+          "combinator": "and",
+          "options": {
+            "version": 2,
+            "typeValidation": "strict",
+            "leftValue": "",
+            "caseSensitive": true
+          },
+          "conditions": [
+            {
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              },
+              "leftValue": "={{ $json.isolated === true || $json.isolation === 'CLIENT_ISOLATED' || $json.isolation === 'CLIENT-ISOLATED' }}",
+              "id": "iso-check"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "e6340b83-879c-40c6-81ff-a010d8730c7d",
+      "name": "Execute WF_02b_Client_Dossier",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        980,
+        200
+      ],
+      "parameters": {
+        "workflowId": {
+          "mode": "id",
+          "cachedResultName": "WF_02b_Client_Dossier",
+          "__rl": true,
+          "value": "iTt97kBXJL3CJIWg"
+        },
+        "source": "database",
+        "options": {}
+      }
+    },
+    {
+      "id": "862724f8-377b-4d12-960d-9dd061ca5816",
+      "name": "Execute WF_02c_Verified_Docs",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        980,
+        400
+      ],
+      "parameters": {
+        "options": {},
+        "source": "database",
+        "workflowId": {
+          "cachedResultName": "WF_02c_Verified_Docs",
+          "value": "ay9WOz67AWetyzOh",
+          "mode": "id",
+          "__rl": true
+        }
+      }
+    },
+    {
+      "id": "exec-isolation-guard-wf02",
+      "name": "Invoke Isolation Guard",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        340,
+        300
+      ],
+      "parameters": {
+        "workflowId": {
+          "value": "HHsaJGvWPIAg0JIU",
+          "cachedResultName": "WF_Common_Isolation_Guard",
+          "mode": "id",
+          "__rl": true
+        },
+        "source": "database",
+        "options": {}
+      }
+    }
+  ],
+  "connections": {
+    "Invoke Isolation Guard": {
+      "main": [
+        [
+          {
+            "node": "Guardrail & Boundary Check",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Guardrail & Boundary Check": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Is CLIENT_ISOLATED?",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "When Executed by Another Workflow": {
+      "main": [
+        [
+          {
+            "node": "Invoke Isolation Guard",
+            "index": 0,
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Is CLIENT_ISOLATED?": {
+      "main": [
+        [
+          {
+            "node": "Execute WF_02b_Client_Dossier",
+            "index": 0,
+            "type": "main"
+          }
+        ],
+        [
+          {
+            "type": "main",
+            "index": 0,
+            "node": "Execute WF_02c_Verified_Docs"
+          }
+        ]
+      ]
+    }
+  }
+}
