@@ -138,6 +138,51 @@
             </label>
           </div>
 
+          <!-- Opt-in Static Website (Zola 0.23.6) -->
+          <div id="website-config-section" class="flex flex-col gap-3 pt-3 fd-hairline-t">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <label for="toggle-website-enabled" class="flex items-center gap-2.5 cursor-pointer select-none">
+                <input id="toggle-website-enabled" name="website_enabled" type="checkbox" aria-controls="website-fields-panel" aria-expanded="false" class="h-4 w-4 rounded border border-[#334155] bg-[#0B0D14] accent-[#00F2FF] cursor-pointer" />
+                <span class="font-mono text-[11px] uppercase tracking-wider text-[#F8FAFC] font-semibold">Enable Static Website (Zola 0.23.6)</span>
+              </label>
+              <span class="font-mono text-[10px] px-2 py-0.5 rounded bg-[#0B0A10] fd-hairline-border text-[#7DD3FC]">OPT-IN · ZERO-JS</span>
+            </div>
+
+            <div id="website-fields-panel" hidden class="flex flex-col gap-3">
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <label class="flex flex-col gap-1">
+                  <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Site Title</span>
+                  <input id="input-site-title" name="site_title" type="text" maxlength="120" value="" placeholder="e.g., Apex Field Operations Portal" class="fd-input px-3 py-2 font-mono text-xs" />
+                </label>
+                <label class="flex flex-col gap-1">
+                  <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Base URL (HTTPS)</span>
+                  <input id="input-base-url" name="base_url" type="url" maxlength="200" value="" placeholder="https://ops.partner.example" class="fd-input px-3 py-2 font-mono text-xs" />
+                </label>
+              </div>
+
+              <label class="flex flex-col gap-1">
+                <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Site Description</span>
+                <input id="input-site-description" name="site_description" type="text" maxlength="240" value="" placeholder="Concise summary for the tenant static site" class="fd-input px-3 py-2 font-mono text-xs" />
+              </label>
+
+              <label class="flex flex-col gap-1">
+                <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Landing Page Body (Markdown)</span>
+                <textarea id="input-index-body" name="index_body" rows="4" maxlength="4000" placeholder="Welcome copy and service overview rendered into _index.md (zero parent marks)..." class="fd-input px-3 py-2 font-mono text-xs"></textarea>
+              </label>
+
+              <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <button id="btn-build-site" type="button" class="fd-btn px-3 py-1.5 rounded bg-[#0F172A] fd-hairline-border font-mono text-xs text-[#7DD3FC] hover:border-[#00F2FF] hover:text-[#F8FAFC] cursor-pointer">
+                  Build Static Site
+                </button>
+                <span id="site-build-meta" class="font-mono text-[10px] text-[#94A3B8]">
+                  Deterministic Zola 0.23.6 · SHA-256 manifest
+                </span>
+              </div>
+
+              <div id="site-build-status" role="status" aria-live="polite" hidden class="px-3 py-2 rounded fd-hairline-border bg-[#0B0A10] font-mono text-[11px] text-[#CBD5E1]"></div>
+            </div>
+          </div>
+
           <p class="font-mono text-[11px] text-[#94A3B8] pt-1">
             Isolation Policy: Parent-brand identifiers are blocked at validation and never used as fallbacks.
           </p>

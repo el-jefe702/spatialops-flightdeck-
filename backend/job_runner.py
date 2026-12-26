@@ -74,6 +74,7 @@ class JobContext:
         *,
         poll_interval: float = 0.05,
         timeout: float | None = None,
+        env: dict[str, str] | None = None,
     ) -> tuple[int, str, str]:
         """Run a subprocess while honoring cooperative job cancellation."""
         self.check_canceled()
@@ -82,6 +83,7 @@ class JobContext:
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            env=env,
         )
         self.register_process(proc)
         deadline = (time.monotonic() + float(timeout)) if timeout is not None else None

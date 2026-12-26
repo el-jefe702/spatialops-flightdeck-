@@ -478,10 +478,9 @@ def _md_table_cell(value: Any) -> str:
     return str(value or "").replace("|", "\\|").replace("\r\n", " ").replace("\n", " ").strip()
 
 
-def _render_index_markdown(payload: dict[str, Any]) -> str:
-    """Render Zola `content/_index.md` from the shared scrubbed Stage 02c payload."""
+def render_stage02c_markdown_body(payload: dict[str, Any]) -> str:
+    """Render Stage 02c deliverable markdown sections (without frontmatter) for Zola index_body."""
     mid = str(payload.get("matter_id") or "")
-    rev = str(payload.get("revision") or "v1.1")
     display_nick = str(payload.get("display_nick") or mid)
     intake_summary = str(payload.get("intake_summary") or "").strip()
     questions = list(payload.get("questions") or [])
@@ -489,32 +488,11 @@ def _render_index_markdown(payload: dict[str, Any]) -> str:
     bom_lines = str(payload.get("bom_lines") or "").strip()
     svg_name = str(payload.get("svg_name") or "").strip()
     has_svg = bool(svg_name and payload.get("svg_bytes"))
-    classification = str(payload.get("classification") or "INTERNAL")
     full_val = float(payload.get("full_val") or 0.0)
     quote_val = float(payload.get("quote_val") or 0.0)
     credit_val = float(payload.get("credit_val") or 0.0)
     tier = str(payload.get("tier") or "")
     cur_files = list(payload.get("cur_files") or [])
-    build_ts_iso = str(payload.get("build_ts_iso") or "")
-
-    frontmatter_lines = [
-        "+++",
-        f"title = {_toml_str(display_nick)}",
-        f"description = {_toml_str(f'Matter {mid} ({rev}) Deliverable Portal')}",
-        "",
-        "[extra]",
-        f"matter_id = {_toml_str(mid)}",
-        f"revision = {_toml_str(rev)}",
-        f"classification = {_toml_str(classification)}",
-        f"build_timestamp = {_toml_str(build_ts_iso)}",
-        f"full_value = {_toml_str(f'${full_val:,.2f}')}",
-        f"credit_value = {_toml_str(f'-${credit_val:,.2f}')}",
-        f"quote_value = {_toml_str(f'${quote_val:,.2f}')}",
-        f"tier = {_toml_str(tier)}",
-        f"svg_asset = {_toml_str(os.path.basename(svg_name) if has_svg else '')}",
-        "+++",
-        "",
-    ]
 
     sections: list[str] = []
     sections.append("## 01. Project Scope & Locked Discovery Specifications\n")
@@ -573,7 +551,42 @@ def _render_index_markdown(payload: dict[str, Any]) -> str:
     else:
         sections.append("No additional workspace files attached yet.\n")
 
-    return "\n".join(frontmatter_lines) + "\n".join(sections)
+    return "\n".join(sections)
+
+
+def _render_index_markdown(payload: dict[str, Any]) -> str:
+    """Render Zola `content/_index.md` from the shared scrubbed Stage 02c payload."""
+    mid = str(payload.get("matter_id") or "")
+    rev = str(payload.get("revision") or "v1.1")
+    display_nick = str(payload.get("display_nick") or mid)
+    svg_name = str(payload.get("svg_name") or "").strip()
+    has_svg = bool(svg_name and payload.get("svg_bytes"))
+    classification = str(payload.get("classification") or "INTERNAL")
+    full_val = float(payload.get("full_val") or 0.0)
+    quote_val = float(payload.get("quote_val") or 0.0)
+    credit_val = float(payload.get("credit_val") or 0.0)
+    tier = str(payload.get("tier") or "")
+    build_ts_iso = str(payload.get("build_ts_iso") or "")
+
+    frontmatter_lines = [
+        "+++",
+        f"title = {_toml_str(display_nick)}",
+        f"description = {_toml_str(f'Matter {mid} ({rev}) Deliverable Portal')}",
+        "",
+        "[extra]",
+        f"matter_id = {_toml_str(mid)}",
+        f"revision = {_toml_str(rev)}",
+        f"classification = {_toml_str(classification)}",
+        f"build_timestamp = {_toml_str(build_ts_iso)}",
+        f"full_value = {_toml_str(f'${full_val:,.2f}')}",
+        f"credit_value = {_toml_str(f'-${credit_val:,.2f}')}",
+        f"quote_value = {_toml_str(f'${quote_val:,.2f}')}",
+        f"tier = {_toml_str(tier)}",
+        f"svg_asset = {_toml_str(os.path.basename(svg_name) if has_svg else '')}",
+        "+++",
+        "",
+    ]
+    return "\n".join(frontmatter_lines) + render_stage02c_markdown_body(payload)
 
 
 def _render_style_css(brand: dict[str, str]) -> str:
@@ -742,6 +755,7 @@ def stage_zola_project(
     index_body: str = "",
     base_url: str = "https://example.invalid",
     extra_pages: list[dict[str, str]] | None = None,
+    extra_static_files: dict[str, bytes] | None = None,
     tenant_id: str | None = None,
     tenant_slug: str | None = None,
     source_date_epoch: int = 0,
@@ -805,6 +819,18 @@ def stage_zola_project(
     )
     with open(os.path.join(stage_dir, "static", "brand.css"), "w", encoding="utf-8") as fh:
         fh.write(brand_css)
+
+    if extra_static_files:
+        static_root = os.path.join(stage_dir, "static")
+        for raw_name, raw_bytes in sorted(extra_static_files.items()):
+            safe_name = os.path.basename(str(raw_name or "").strip())
+            if not safe_name or safe_name in (".", "..") or "/" in safe_name or "\\" in safe_name:
+                continue
+            if os.path.splitext(safe_name)[1].lower() in _JS_EXTENSIONS:
+                raise ValueError(f"Forbidden JavaScript static asset: {safe_name}")
+            if isinstance(raw_bytes, (bytes, bytearray)) and len(raw_bytes) > 0:
+                with open(os.path.join(static_root, safe_name), "wb") as sfh:
+                    sfh.write(bytes(raw_bytes))
 
     raw_title = (site_title or f"{loaded_brand['display_name']} Deliverable").strip()
     raw_desc = (site_description or loaded_brand.get("tagline") or "Static deliverable bundle").strip()
@@ -1146,6 +1172,7 @@ def build_zola_site(
     index_body: str = "",
     base_url: str = "https://example.invalid",
     extra_pages: list[dict[str, str]] | None = None,
+    extra_static_files: dict[str, bytes] | None = None,
     build_log_path: str | None = None,
     manifest_path: str | None = None,
     expected_version: str = REQUIRED_ZOLA_VERSION,
@@ -1228,6 +1255,7 @@ def build_zola_site(
                 index_body=index_body,
                 base_url=base_url,
                 extra_pages=extra_pages,
+                extra_static_files=extra_static_files,
                 tenant_id=tenant_id,
                 tenant_slug=tenant_slug,
                 source_date_epoch=epoch,

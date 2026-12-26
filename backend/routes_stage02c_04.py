@@ -802,18 +802,39 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
         def _step_zola_site_build(ctx: job_runner.JobContext) -> str:
             ctx.check_canceled()
             payload = dict(ctx.data.get("stage02c_payload") or {})
+            build_ts_epoch = ctx.data.get("build_ts_epoch")
+            site_title = str(payload.get("display_nick") or mid or "Deliverable")
+            site_description = f"Matter {mid} ({rev}) Deliverable Portal"
+            index_body = zola_runner.render_stage02c_markdown_body(payload)
+            extra_static: dict[str, bytes] | None = None
+            svg_name = str(payload.get("svg_name") or "").strip()
+            svg_bytes_val = payload.get("svg_bytes")
+            if svg_name and isinstance(svg_bytes_val, (bytes, bytearray)) and len(svg_bytes_val) > 0:
+                extra_static = {os.path.basename(svg_name): bytes(svg_bytes_val)}
+
+            def _run_zola_cancellable(cmd: list[str], env: dict[str, str] | None = None) -> tuple[int, str, str]:
+                return ctx.run_subprocess_cancellable(cmd, env=env)
+
             try:
                 with tempfile.TemporaryDirectory(prefix="flightdeck_zola_02c_") as tmp_dir:
                     tmp_out_dir = os.path.join(tmp_dir, "public")
                     tmp_zip_path = os.path.join(tmp_dir, site_zip_name)
                     tmp_log_path = os.path.join(tmp_dir, site_build_log_name)
-                    result = zola_runner.compile_zola_site(
-                        payload,
-                        brand,
+                    result = zola_runner.build_zola_site(
                         tmp_out_dir,
+                        brand["entity"],
                         white_label=white_label,
+                        site_title=site_title,
+                        site_description=site_description,
+                        index_body=index_body,
+                        base_url="https://deliverable.invalid",
+                        extra_static_files=extra_static,
                         build_log_path=tmp_log_path,
-                        run_cmd=ctx.run_subprocess_cancellable if is_async else None,
+                        expected_version=zola_runner.REQUIRED_ZOLA_VERSION,
+                        source_date_epoch=build_ts_epoch,
+                        tenant_id=body.get("tenant_id") if isinstance(body, dict) else tenant_id,
+                        tenant_slug=brand.get("tenant_slug"),
+                        run_cmd=_run_zola_cancellable if is_async else None,
                     )
                     zip_bytes, zip_sha256 = zola_runner.archive_site_dir(tmp_out_dir, tmp_zip_path)
                     with open(tmp_zip_path, "rb") as zf:
@@ -869,6 +890,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                     "file_count": result.file_count,
                     "total_bytes": result.total_bytes,
                     "index_sha256": result.index_sha256,
+                    "manifest_sha256": result.manifest_sha256,
                     "built_at": built_at,
                     "build_log": site_build_log_name,
                 }
@@ -884,6 +906,8 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                 err_exit = int(getattr(exc, "exit_code", 1))
                 err_stderr = str(getattr(exc, "stderr", "") or str(exc))
                 err_zola_ver = str(getattr(exc, "zola_version", "") or "")
+                err_status = str(getattr(exc, "status", "ERROR") or "ERROR")
+                err_code = str(getattr(exc, "error_code", "") or "")
                 with STATE_LOCK:
                     updated_state = db.update_state(
                         tenant_id,
@@ -896,14 +920,17 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                         },
                     )
                 ctx.data["state"] = updated_state
-                ctx.data["site_build"] = {
-                    "status": "ERROR",
+                site_err: dict[str, Any] = {
+                    "status": err_status,
                     "exit_code": err_exit,
                     "error": str(exc),
                     "stderr": err_stderr,
                     "zola_version": err_zola_ver,
                     "brand": brand["entity"],
                 }
+                if err_code:
+                    site_err["error_code"] = err_code
+                ctx.data["site_build"] = site_err
                 return f"Static site build failed (non-blocking): {exc}"
 
         def _finalize_02c(ctx: job_runner.JobContext) -> dict[str, Any]:

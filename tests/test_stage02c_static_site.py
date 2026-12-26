@@ -99,7 +99,7 @@ def _mock_typst_and_zola(
             if zola_calls is not None:
                 zola_calls.append(list(cmd))
             if len(cmd) >= 2 and cmd[1] == "--version":
-                return subprocess.CompletedProcess(cmd, 0, stdout="zola 0.19.2\n", stderr="")
+                return subprocess.CompletedProcess(cmd, 0, stdout="zola 0.23.6\n", stderr="")
             if zola_should_fail:
                 return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="Error: simulated zola template failure\n")
             root_idx = cmd.index("--root") + 1
@@ -107,7 +107,14 @@ def _mock_typst_and_zola(
             stage_root = Path(cmd[root_idx])
             out_dir = Path(cmd[out_idx])
             if captured_stage_files is not None:
-                for rel in ("config.toml", "content/_index.md", "templates/index.html", "static/style.css"):
+                for rel in (
+                    "config.toml",
+                    "content/_index.md",
+                    "templates/base.html",
+                    "templates/index.html",
+                    "static/brand.css",
+                    "static/site.css",
+                ):
                     p = stage_root / rel
                     if p.is_file():
                         captured_stage_files[rel] = p.read_text(encoding="utf-8")
@@ -117,12 +124,14 @@ def _mock_typst_and_zola(
                 f"<!DOCTYPE html><html><body><pre>{index_md}</pre></body></html>",
                 encoding="utf-8",
             )
-            (out_dir / "style.css").write_text(
-                (stage_root / "static" / "style.css").read_text(encoding="utf-8"),
-                encoding="utf-8",
-            )
-            for asset in (stage_root / "static").glob("*.svg"):
-                (out_dir / asset.name).write_bytes(asset.read_bytes())
+            static_dir = stage_root / "static"
+            if static_dir.is_dir():
+                for asset in static_dir.rglob("*"):
+                    if asset.is_file():
+                        rel_asset = asset.relative_to(static_dir)
+                        dst_asset = out_dir / rel_asset
+                        dst_asset.parent.mkdir(parents=True, exist_ok=True)
+                        dst_asset.write_bytes(asset.read_bytes())
             return subprocess.CompletedProcess(cmd, 0, stdout="Done in 12ms.\n", stderr="")
         raise AssertionError(f"Unexpected subprocess command: {cmd}")
 
@@ -166,13 +175,13 @@ def test_stage02c_include_static_site_runs_after_state_update_and_returns_site_b
     )
 
     gate_when_zola_started: list[str] = []
-    orig_compile_zola = zola_runner.compile_zola_site
+    orig_build_zola = zola_runner.build_zola_site
 
-    def _spy_compile_zola(*args: Any, **kwargs: Any) -> zola_runner.ZolaBuildResult:
+    def _spy_build_zola(*args: Any, **kwargs: Any) -> zola_runner.ZolaBuildResult:
         gate_when_zola_started.append(db.get_state("internal", mid)["gates"]["02c"])
-        return orig_compile_zola(*args, **kwargs)
+        return orig_build_zola(*args, **kwargs)
 
-    monkeypatch.setattr(routes_stage02c_04.zola_runner, "compile_zola_site", _spy_compile_zola)
+    monkeypatch.setattr(routes_stage02c_04.zola_runner, "build_zola_site", _spy_build_zola)
 
     h = _FakeHandler()
     routes_stage02c_04.handle_post_stage02c_04(
@@ -189,10 +198,11 @@ def test_stage02c_include_static_site_runs_after_state_update_and_returns_site_b
     assert site_build["status"] == "PASS"
     assert site_build["exit_code"] == 0
     assert site_build["brand"] == "spatialops"
-    assert site_build["zola_version"] == "zola 0.19.2"
+    assert site_build["zola_version"] == "zola 0.23.6"
     assert site_build["site_file"] == f"{mid}_Site_v1.1.zip"
-    assert site_build["file_count"] == 3  # index.html, style.css, LaserLayout.svg
+    assert site_build["file_count"] >= 4  # index.html, brand.css, site.css, LaserLayout.svg (+ optional brand logo)
     assert len(site_build["index_sha256"]) == 64
+    assert len(site_build["manifest_sha256"]) == 64
     assert len(site_build["site_sha256"]) == 64
 
     zip_bytes = doc_helpers.get_matter_bytes(mid, f"{mid}_Site_v1.1.zip", tenant_id="internal")
@@ -201,7 +211,7 @@ def test_stage02c_include_static_site_runs_after_state_update_and_returns_site_b
     zip_path.write_bytes(zip_bytes)
     with zipfile.ZipFile(zip_path, "r") as zf:
         names = set(zf.namelist())
-        assert {"index.html", "style.css", f"{mid}_LaserLayout_v1.1.svg"}.issubset(names)
+        assert {"index.html", "brand.css", "site.css", "manifest.json", f"{mid}_LaserLayout_v1.1.svg"}.issubset(names)
 
     build_log_raw = doc_helpers.get_matter_text(mid, f"{mid}_Site_v1.1_build_log.json", tenant_id="internal")
     assert build_log_raw is not None
@@ -309,7 +319,7 @@ def test_stage02c_async_mode_registers_fifth_step_and_handles_non_blocking_failu
     def _boom(*args: Any, **kwargs: Any) -> zola_runner.ZolaBuildResult:
         raise zola_runner.ZolaVersionError("Zola binary 'zola' not found.", exit_code=127, stderr="No such file")
 
-    monkeypatch.setattr(routes_stage02c_04.zola_runner, "compile_zola_site", _boom)
+    monkeypatch.setattr(routes_stage02c_04.zola_runner, "build_zola_site", _boom)
 
     h = _FakeHandler()
     routes_stage02c_04.handle_post_stage02c_04(

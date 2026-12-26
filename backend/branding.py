@@ -176,7 +176,18 @@ def validate_tenant_brand_config(
     candidate = {
         k: v
         for k, v in data.items()
-        if k not in ("subdomain_slug", "tenant_id", "logo_mime", "created_at", "updated_at")
+        if k not in (
+            "subdomain_slug",
+            "tenant_id",
+            "logo_mime",
+            "created_at",
+            "updated_at",
+            "website_enabled",
+            "site_title",
+            "site_description",
+            "base_url",
+            "index_body",
+        )
     }
     unknown = sorted(set(candidate.keys()) - schema_keys)
     if unknown:
@@ -351,6 +362,15 @@ def _resolve_logo_path(
         for cand in candidates:
             if os.path.isfile(cand) and _is_within_dir(cand, tenant_store):
                 return os.path.realpath(cand)
+        wl_assets_dir = os.path.abspath(os.path.join(db_mod.DATA_DIR, "tenants", slug, "assets"))
+        wl_candidates: list[str] = []
+        if os.path.isabs(logo):
+            wl_candidates.append(logo)
+        elif basename and basename not in (".", ".."):
+            wl_candidates.append(os.path.join(wl_assets_dir, basename))
+        for cand in wl_candidates:
+            if os.path.isfile(cand) and _is_within_dir(cand, wl_assets_dir):
+                return os.path.realpath(cand)
         tenant_resolved = resolve_tenant_logo_path(logo, tenant_id=slug)
         if tenant_resolved:
             return tenant_resolved
@@ -359,6 +379,18 @@ def _resolve_logo_path(
         tenant_resolved = resolve_tenant_logo_path(logo, tenant_id=tenant_id)
         if tenant_resolved:
             return tenant_resolved
+        db_mod = _get_db_module()
+        tid = db_mod.resolve_brand_tenant_id(tenant_id)
+        wl_assets_dir = os.path.abspath(os.path.join(db_mod.DATA_DIR, "tenants", tid, "assets"))
+        basename = os.path.basename(logo)
+        wl_candidates = []
+        if os.path.isabs(logo):
+            wl_candidates.append(logo)
+        elif basename and basename not in (".", ".."):
+            wl_candidates.append(os.path.join(wl_assets_dir, basename))
+        for cand in wl_candidates:
+            if os.path.isfile(cand) and _is_within_dir(cand, wl_assets_dir):
+                return os.path.realpath(cand)
     root = os.path.abspath(_PROJECT_ROOT)
     templates_brand_dir = os.path.join(root, "templates", "assets", "brand")
     assets_brand_dir = os.path.join(

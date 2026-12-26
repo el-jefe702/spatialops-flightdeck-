@@ -15,6 +15,7 @@ import hashlib
 import json
 import os
 import re
+import urllib.parse
 import xml.etree.ElementTree as ET
 from typing import Any
 from xml.sax.saxutils import escape as xml_escape
@@ -205,6 +206,13 @@ NEUTRAL_WHITELABEL_DEFAULT: dict[str, Any] = {
         "backdrop_style": "coordinate-grid",
         "custom_assets": {},
     },
+    "website": {
+        "website_enabled": False,
+        "site_title": "",
+        "site_description": "",
+        "base_url": "",
+        "index_body": "",
+    },
 }
 
 
@@ -223,6 +231,77 @@ def assert_no_parent_brands(value: Any, field_name: str) -> str:
             f"Field '{field_name}' contains a restricted parent-brand identifier and cannot be used in a white-label tenant."
         )
     return text
+
+
+def _coerce_bool(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        return value.strip().lower() in {"1", "true", "yes", "on"}
+    return False
+
+
+def validate_website_base_url(value: Any, *, required: bool = False) -> str:
+    """Validate an optional or required HTTPS base_url for a white-label Zola site."""
+    text = assert_no_parent_brands(value, "base_url")
+    if not text:
+        if required:
+            raise ValueError("Field 'base_url' must be a valid HTTPS URL.")
+        return ""
+    if len(text) > 200:
+        raise ValueError("Field 'base_url' must be 200 characters or fewer.")
+    if any(ch.isspace() or ord(ch) < 32 for ch in text):
+        raise ValueError("Field 'base_url' must not contain whitespace or control characters.")
+    parsed = urllib.parse.urlparse(text)
+    if parsed.scheme.lower() != "https":
+        raise ValueError("Field 'base_url' must use the https:// scheme.")
+    if not parsed.netloc or "@" in parsed.netloc:
+        raise ValueError("Field 'base_url' must include a valid host without credentials.")
+    if parsed.query or parsed.fragment:
+        raise ValueError("Field 'base_url' must not contain query parameters or fragments.")
+    hostname = (parsed.hostname or "").lower()
+    if not hostname or not DOMAIN_RE.fullmatch(hostname):
+        raise ValueError(f"Invalid hostname in 'base_url': {hostname!r}")
+    try:
+        _ = parsed.port
+    except ValueError as exc:
+        raise ValueError("Field 'base_url' contains an invalid port.") from exc
+    return text.rstrip("/")
+
+
+def validate_website_config(raw_payload: dict[str, Any]) -> dict[str, Any]:
+    """Validate opt-in static website settings for a white-label tenant brand kit."""
+    raw_web_candidate = raw_payload.get("website")
+    raw_web: dict[str, Any] = raw_web_candidate if isinstance(raw_web_candidate, dict) else {}
+
+    def _pick(key: str, default: Any = "") -> Any:
+        if key in raw_web:
+            return raw_web[key]
+        if key in raw_payload:
+            return raw_payload[key]
+        return default
+
+    website_enabled = _coerce_bool(_pick("website_enabled", False))
+    site_title = assert_no_parent_brands(_pick("site_title", ""), "site_title")
+    if len(site_title) > 120:
+        raise ValueError("Field 'site_title' must be 120 characters or fewer.")
+    site_description = assert_no_parent_brands(_pick("site_description", ""), "site_description")
+    if len(site_description) > 240:
+        raise ValueError("Field 'site_description' must be 240 characters or fewer.")
+    base_url = validate_website_base_url(_pick("base_url", ""), required=False)
+    index_body = assert_no_parent_brands(_pick("index_body", ""), "index_body")
+    if len(index_body) > 4000:
+        raise ValueError("Field 'index_body' must be 4000 characters or fewer.")
+
+    return {
+        "website_enabled": website_enabled,
+        "site_title": site_title,
+        "site_description": site_description,
+        "base_url": base_url,
+        "index_body": index_body,
+    }
 
 
 def validate_tenant_slug(slug: Any) -> str:
@@ -868,6 +947,8 @@ def build_brand_kit_payload(
         for slot in sorted(GENERATED_ASSET_SLOTS)
     }
 
+    website = validate_website_config(raw_payload)
+
     now_iso = dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     return {
         "schema_version": "1.0",
@@ -894,13 +975,66 @@ def build_brand_kit_payload(
             "asset_urls": asset_urls,
             "generated_urls": generated_urls,
         },
+        "website": website,
+        "website_enabled": website["website_enabled"],
+        "site_title": website["site_title"],
+        "site_description": website["site_description"],
+        "base_url": website["base_url"],
+        "index_body": website["index_body"],
         "generated_svgs": svg_pack,
         "updated_at": now_iso,
     }
 
 
+def _sync_brand_kit_to_db(clean_slug: str, kit: dict[str, Any]) -> dict[str, Any]:
+    """Persist the white-label brand kit and website fields into db.tenant_brands."""
+    identity = kit.get("identity") or {}
+    tokens = kit.get("tokens") or {}
+    visuals = kit.get("visuals") or {}
+    custom_assets = visuals.get("custom_assets") or {}
+    website = kit.get("website") or {}
+
+    logo_meta = custom_assets.get("logo") or custom_assets.get("mark") or {}
+    logo_path = str(logo_meta.get("filename") or "")
+    logo_mime: str | None = str(logo_meta.get("content_type") or "") or None
+    if not logo_path:
+        existing_db = db.get_tenant_brand(clean_slug)
+        if existing_db and existing_db.get("logo_path"):
+            logo_path = str(existing_db["logo_path"])
+            logo_mime = str(existing_db.get("logo_mime") or "") or None
+
+    db_cfg: dict[str, Any] = {
+        "entity": "it_whitelabel",
+        "display_name": str(identity.get("brand_name") or clean_slug),
+        "tagline": str(identity.get("tagline") or ""),
+        "issuer_line": str(
+            identity.get("footer_label")
+            or f"{identity.get('brand_name') or clean_slug} · Private Workspace"
+        ),
+        "logo_path": logo_path,
+        "primary": str(tokens.get("accent_primary") or "#38BDF8"),
+        "background": str(tokens.get("bg_canvas") or "#0B0D14"),
+        "accent": str(tokens.get("accent_secondary") or "#818CF8"),
+        "panel": str(tokens.get("bg_panel") or "#111827"),
+        "masthead_text": str(tokens.get("text_primary") or "#F8FAFC"),
+        "rule": str(tokens.get("border_hairline") or "#1E293B"),
+        "muted": str(tokens.get("text_muted") or "#94A3B8"),
+        "text": str(tokens.get("text_primary") or "#F8FAFC"),
+        "font_heading": str(tokens.get("font_display") or "Space Grotesk"),
+        "font_body": str(tokens.get("font_body") or "Inter"),
+        "font_mono": str(tokens.get("font_mono") or "JetBrains Mono"),
+        "font_caption": str(tokens.get("font_mono") or "JetBrains Mono"),
+        "website_enabled": bool(website.get("website_enabled", False)),
+        "site_title": str(website.get("site_title") or ""),
+        "site_description": str(website.get("site_description") or ""),
+        "base_url": str(website.get("base_url") or ""),
+        "index_body": str(website.get("index_body") or ""),
+    }
+    return db.upsert_tenant_brand(clean_slug, db_cfg, logo_mime=logo_mime)
+
+
 def save_tenant_brand(slug: str, raw_payload: dict[str, Any]) -> dict[str, Any]:
-    """Validate and persist a tenant brand kit under <DATA_DIR>/tenants/<slug>/brand.json."""
+    """Validate and persist a tenant brand kit under <DATA_DIR>/tenants/<slug>/brand.json and db.tenant_brands."""
     clean_slug = validate_tenant_slug(slug)
     tdir = _tenant_dir(clean_slug)
     brand_path = safe_join(tdir, "brand.json")
@@ -923,6 +1057,7 @@ def save_tenant_brand(slug: str, raw_payload: dict[str, Any]) -> dict[str, Any]:
     with open(tmp_path, "w", encoding="utf-8") as fh:
         json.dump(kit, fh, indent=2)
     os.replace(tmp_path, brand_path)
+    _sync_brand_kit_to_db(clean_slug, kit)
     return kit
 
 
@@ -937,6 +1072,66 @@ def load_tenant_brand(slug: str) -> dict[str, Any]:
         data = json.load(fh)
     if not isinstance(data, dict):
         raise ValueError("Corrupted tenant brand kit JSON.")
+    raw_web_candidate = data.get("website")
+    raw_web: dict[str, Any] = raw_web_candidate if isinstance(raw_web_candidate, dict) else {}
+    db_row = db.get_tenant_brand(clean_slug)
+    website = {
+        "website_enabled": bool(
+            raw_web["website_enabled"]
+            if "website_enabled" in raw_web
+            else (
+                data["website_enabled"]
+                if "website_enabled" in data
+                else (db_row.get("website_enabled", False) if db_row else False)
+            )
+        ),
+        "site_title": str(
+            raw_web.get("site_title")
+            if "site_title" in raw_web
+            else (
+                data.get("site_title")
+                if "site_title" in data
+                else (db_row.get("site_title", "") if db_row else "")
+            )
+            or ""
+        ),
+        "site_description": str(
+            raw_web.get("site_description")
+            if "site_description" in raw_web
+            else (
+                data.get("site_description")
+                if "site_description" in data
+                else (db_row.get("site_description", "") if db_row else "")
+            )
+            or ""
+        ),
+        "base_url": str(
+            raw_web.get("base_url")
+            if "base_url" in raw_web
+            else (
+                data.get("base_url")
+                if "base_url" in data
+                else (db_row.get("base_url", "") if db_row else "")
+            )
+            or ""
+        ),
+        "index_body": str(
+            raw_web.get("index_body")
+            if "index_body" in raw_web
+            else (
+                data.get("index_body")
+                if "index_body" in data
+                else (db_row.get("index_body", "") if db_row else "")
+            )
+            or ""
+        ),
+    }
+    data["website"] = website
+    data["website_enabled"] = website["website_enabled"]
+    data["site_title"] = website["site_title"]
+    data["site_description"] = website["site_description"]
+    data["base_url"] = website["base_url"]
+    data["index_body"] = website["index_body"]
     return data
 
 
@@ -1018,8 +1213,12 @@ def save_tenant_asset(
             with open(tmp_path, "w", encoding="utf-8") as fh:
                 json.dump(kit, fh, indent=2)
             os.replace(tmp_path, brand_path)
+            if clean_slot in ("logo", "mark"):
+                _sync_brand_kit_to_db(clean_slug, kit)
         except (LookupError, ValueError, OSError, json.JSONDecodeError) as exc:
             print(f"[tenant-branding] failed syncing asset metadata into brand.json: {exc}", flush=True)
+    elif clean_slot in ("logo", "mark") and db.get_tenant_brand(clean_slug) is not None:
+        db.update_tenant_brand_logo(clean_slug, meta["filename"], canonical_ctype)
 
     return meta
 
@@ -1070,6 +1269,13 @@ def build_export_manifest(slug: str) -> dict[str, Any]:
         "css_variables": kit["css_variables"],
         "wcag_contrast": kit["wcag_contrast"],
         "visuals": kit["visuals"],
+        "website": kit.get("website") or {
+            "website_enabled": False,
+            "site_title": "",
+            "site_description": "",
+            "base_url": "",
+            "index_body": "",
+        },
         "generated_svgs": kit["generated_svgs"],
         "exported_at": dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
