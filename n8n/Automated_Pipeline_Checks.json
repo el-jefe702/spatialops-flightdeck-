@@ -1,0 +1,147 @@
+{
+  "id": "uCMJICS5EbQRQt48",
+  "name": "Automated Pipeline Checks (Pre-Flight Gate)",
+  "active": true,
+  "settings": {
+    "availableInMCP": true,
+    "errorWorkflow": "51wm6aCPgbnUSRSC",
+    "executionOrder": "v1",
+    "timeSavedMode": "fixed",
+    "executionTimeout": 120,
+    "binaryMode": "separate"
+  },
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "daysInterval": 1,
+              "field": "days"
+            }
+          ]
+        }
+      },
+      "position": [
+        0,
+        0
+      ],
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "id": "trig-schedule-preflight",
+      "name": "Schedule Trigger"
+    },
+    {
+      "type": "n8n-nodes-base.code",
+      "name": "Execute Pre-Flight Checks",
+      "parameters": {
+        "jsCode": "const fd = $('Check FlightDeck Health').first()?.json ?? {};\nconst qd = $('Check Qdrant 768-D Collection').first()?.json ?? {};\n\nconst formatError = (err) => {\n  if (!err) return null;\n  if (typeof err === 'string') return err;\n  return err.message || err.description || JSON.stringify(err);\n};\n\nconst fdError = formatError(fd.error);\nconst fdStatus = fdError ? null : (fd.status ?? null);\nconst flightdeckPassed = !fdError && (fdStatus === 'ok' || fdStatus === 'healthy' || fd.ok === true);\nconst flightdeckHealth = {\n  endpoint: 'http://host.docker.internal:8726/api/health',\n  status: fdStatus,\n  error: fdError,\n  passed: flightdeckPassed,\n};\n\nconst qdError = formatError(qd.error);\nconst qdResult = (!qdError && qd.result && typeof qd.result === 'object') ? qd.result : {};\nconst vectorsCfg = qdResult.config?.params?.vectors;\nconst vectorDim = typeof vectorsCfg?.size === 'number'\n  ? vectorsCfg.size\n  : (vectorsCfg && typeof vectorsCfg === 'object'\n      ? (Object.values(vectorsCfg).find(v => v && typeof v.size === 'number')?.size ?? null)\n      : null);\nconst qdStatus = qdError ? null : (qdResult.status ?? qd.status ?? null);\nconst qdPoints = typeof qdResult.points_count === 'number' ? qdResult.points_count : null;\nconst qdrantPassed = !qdError && qdStatus === 'green' && vectorDim === 768;\nconst qdrantWatchdog = {\n  endpoint: 'http://qdrant:6333/collections/drive_knowledge_768d',\n  collection: 'drive_knowledge_768d',\n  status: qdStatus,\n  vector_dim: vectorDim,\n  points_count: qdPoints,\n  error: qdError,\n  passed: qdrantPassed,\n};\n\nconst allPassed = flightdeckHealth.passed && qdrantWatchdog.passed;\nconst anyPassed = flightdeckHealth.passed || qdrantWatchdog.passed;\nconst preflightGateStatus = allPassed\n  ? 'PREFLIGHT_PASSED'\n  : (anyPassed ? 'PREFLIGHT_DEGRADED' : 'PREFLIGHT_FAILED');\n\nconst report = {\n  preflight_gate_status: preflightGateStatus,\n  all_passed: allPassed,\n  flightdeck_health: flightdeckHealth,\n  qdrant_watchdog: qdrantWatchdog,\n  checked_at: new Date().toISOString(),\n};\n\nreturn [{ json: report }];"
+      },
+      "position": [
+        224,
+        0
+      ],
+      "id": "code-execute-preflight-checks",
+      "typeVersion": 2
+    },
+    {
+      "typeVersion": 4.2,
+      "onError": "continueRegularOutput",
+      "maxTries": 3,
+      "parameters": {
+        "options": {
+          "timeout": 10000
+        },
+        "url": "http://host.docker.internal:8726/api/health",
+        "method": "GET"
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "waitBetweenTries": 1000,
+      "retryOnFail": true,
+      "position": [
+        224,
+        0
+      ],
+      "name": "Check FlightDeck Health",
+      "id": "36c57416-5262-4f3f-a326-78ec03e070b7"
+    },
+    {
+      "maxTries": 3,
+      "type": "n8n-nodes-base.httpRequest",
+      "onError": "continueRegularOutput",
+      "id": "e2727e53-7594-4be7-86f3-6e8d3d730bb8",
+      "waitBetweenTries": 1000,
+      "retryOnFail": true,
+      "position": [
+        448,
+        0
+      ],
+      "typeVersion": 4.2,
+      "parameters": {
+        "url": "http://qdrant:6333/collections/drive_knowledge_768d",
+        "options": {
+          "timeout": 10000
+        },
+        "method": "GET"
+      },
+      "name": "Check Qdrant 768-D Collection"
+    },
+    {
+      "typeVersion": 1,
+      "parameters": {},
+      "id": "9e187028-a430-44b5-b4ef-17bc4e0e6ae8",
+      "name": "When Executed by Another Workflow",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "position": [
+        0,
+        224
+      ]
+    }
+  ],
+  "connections": {
+    "Check FlightDeck Health": {
+      "main": [
+        [
+          {
+            "type": "main",
+            "node": "Check Qdrant 768-D Collection",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Qdrant 768-D Collection": {
+      "main": [
+        [
+          {
+            "type": "main",
+            "index": 0,
+            "node": "Execute Pre-Flight Checks"
+          }
+        ]
+      ]
+    },
+    "When Executed by Another Workflow": {
+      "main": [
+        [
+          {
+            "type": "main",
+            "index": 0,
+            "node": "Check FlightDeck Health"
+          }
+        ]
+      ]
+    },
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "type": "main",
+            "node": "Check FlightDeck Health",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}

@@ -1,0 +1,78 @@
+{
+  "output_mode": "print",
+  "page_size": "us-letter",
+  "show_crop_marks": true,
+  "white_label": true,
+  "brand": {
+    "entity": "it_whitelabel",
+    "display_name": "Apex FieldIT Services",
+    "tagline": "ON-SITE INFRASTRUCTURE · NETWORK & RACK DISPATCH",
+    "issuer_line": "Apex FieldIT Services · Regional Technical Dispatch",
+    "primary": "#0284C7",
+    "background": "#0F172A",
+    "accent": "#475569",
+    "panel": "#1E293B",
+    "masthead_text": "#F8FAFC",
+    "rule": "#0284C7",
+    "muted": "#64748B",
+    "text": "#0F172A",
+    "font_heading": "Inter",
+    "font_body": "Inter",
+    "font_mono": "JetBrains Mono",
+    "font_caption": "Inter"
+  },
+  "doc_code": "FIT-DS-409",
+  "rev": "v1.0",
+  "classification": "WHITE-LABEL TENANT",
+  "doc_label": "MANAGED DISPATCH DATASHEET",
+  "title": "On-Site Telecom Closet & PoE+ Switch Cutover",
+  "subtitle": "Structured Cat6A patching, VLAN cutover verification, and zero-downtime handoff",
+  "sku": "SKU-FIT-CUT-48",
+  "release_date": "2026-Q4",
+  "executive_summary": "Turnkey off-hours network closet modernization delivered under your partner brand. Includes pre-staged switch configs, labeled Cat6A harnesses, UPS headroom checks, and signed photo handoff.",
+  "kpis": [
+    {"label": "CUTOVER", "value": "< 4 HRS", "note": "Off-hours maintenance"},
+    {"label": "CABLING", "value": "Cat6A", "note": "10GbE certified drops"},
+    {"label": "POE BUDGET", "value": "740W", "note": "PoE+ switch verified"},
+    {"label": "BRANDING", "value": "100% WL", "note": "Zero upstream marks"}
+  ],
+  "value_props": [
+    {
+      "tag": "01 · PRE-STAGED HARDWARE",
+      "title": "Bench-Tested Before Arrival",
+      "body": "Switches, transceivers, and patch cables are firmware-locked and port-mapped before technician dispatch."
+    },
+    {
+      "tag": "02 · CLEAN RACK DRESSING",
+      "title": "Labeled & Documented Drops",
+      "body": "Every patch cord carries machine-printed port IDs matching the delivered Excel/PDF port schedule."
+    }
+  ],
+  "specs_headers": ["SERVICE ITEM", "24-PORT CLOSET", "48-PORT CLOSET", "MULTI-IDF CAMPUS"],
+  "specs_rows": [
+    ["Patch Harness", "24x Cat6A Slim", "48x Cat6A Slim", "Custom Count"],
+    ["UPS Verification", "Load & Runtime Test", "Dual-Feed Check", "Full Rack Audit"],
+    ["Acceptance Pack", "Port Map + Photos", "Port Map + Throughput", "Executive Sign-Off"]
+  ],
+  "pricing": {
+    "headline": "Standard 48-Port Closet Modernization",
+    "sku_badge": "SKU-FIT-CUT-48",
+    "price": "$1,850",
+    "unit": "fixed-scope dispatch",
+    "details": "Includes off-hours technician dispatch, labeled Cat6A harness kit, throughput certification, and white-label handoff binder.",
+    "bullets": [
+      "Strict partner white-label isolation enforced",
+      "Rollback plan documented prior to cutover",
+      "Same-week regional scheduling"
+    ]
+  },
+  "compliance_note": "Strictly isolated white-label release. All upstream parent brand identifiers are scrubbed prior to compilation.",
+  "cta": {
+    "heading": "Dispatch a Certified Field Technician",
+    "subtext": "Provide site closet photos and port count for same-day fixed-scope scheduling.",
+    "url": "https://apexfieldit.example.com/dispatch",
+    "email": "dispatch@apexfieldit.example.com",
+    "phone": "+1 (801) 555-0122",
+    "location": "Mountain West Regional Dispatch"
+  }
+}

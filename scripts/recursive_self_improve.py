@@ -258,7 +258,11 @@ def save_json_atomic(path: str, payload: Any) -> None:
 
 
 def html_files() -> List[str]:
-    return sorted(glob.glob(os.path.join(DASHBOARD_DIR, "*", "code.html")))
+    files = sorted(glob.glob(os.path.join(DASHBOARD_DIR, "*", "code.html")))
+    index_path = os.path.join(DASHBOARD_DIR, "index.html")
+    if os.path.isfile(index_path):
+        files.insert(0, index_path)
+    return files
 
 
 def compute_manifest_digest() -> str:
@@ -460,7 +464,7 @@ def evaluate_fitness() -> Dict[str, Any]:
             nav_js_pages += 1
         if "/favicon.svg" in html:
             favicon_pages += 1
-        if "../stage-02c-qa/" in html or "../flight-deck-pipeline/" in html:
+        if "../stage-02c-qa/" in html or "../flight-deck-pipeline/" in html or "/spatialops_flight_deck/" in html:
             broken_rel_links += 1
 
     if ext_leaks == 0:
