@@ -1,0 +1,18 @@
+{
+  "output_mode": "print",
+  "page_size": "us-letter",
+  "show_crop_marks": true,
+  "white_label": false,
+  "card_mode": "business_card",
+  "doc_code": "CRD-BIZ-10UP",
+  "person_name": "Alex Rivera",
+  "person_title": "Director of Systems & Fabrication",
+  "department": "DETERMINISTIC OPS · CAD & FIELD",
+  "email": "a.rivera@example.com",
+  "phone": "+1 (801) 555-0194",
+  "website": "https://operations.example.com",
+  "location": "Salt Lake City, UT",
+  "qr_url": "https://operations.example.com/vcard/a-rivera",
+  "back_headline": "Precision Systems & Print-Ready Deliverables",
+  "back_subtext": "Scan for instant portfolio access, turnkey fabrication rates, and direct project intake."
+}
