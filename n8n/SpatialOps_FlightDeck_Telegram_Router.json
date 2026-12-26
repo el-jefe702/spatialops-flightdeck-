@@ -553,7 +553,16 @@
       ],
       "parameters": {
         "genericAuthType": "httpHeaderAuth",
-        "jsonBody": "={{ JSON.stringify({ source: 'telegram', chatId: $json.chatId, matterId: $json.matterId, args: $json.args, userId: $json.userId }) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Tenant-Id",
+              "value": "={{ $json.tenantId || $json.tenant_id || 'internal' }}"
+            }
+          ]
+        },
+        "jsonBody": "={{ JSON.stringify({ tenant_id: $json.tenantId || $json.tenant_id || 'internal', source: 'telegram', chatId: $json.chatId, matterId: $json.matterId, args: $json.args, userId: $json.userId }) }}",
         "url": "=http://flightdeck:8000/api/matters/{{ encodeURIComponent($json.matterId) }}/reinject",
         "specifyBody": "json",
         "sendBody": true,

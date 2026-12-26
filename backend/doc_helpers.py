@@ -39,6 +39,14 @@ def validate_matter_id(matter_id: Any) -> str:
     return mid
 
 
+def is_valid_tenant_id(tenant_id: Any) -> bool:
+    return db.is_valid_tenant_id(tenant_id)
+
+
+def validate_tenant_id(tenant_id: Any) -> str:
+    return db.validate_tenant_id(tenant_id)
+
+
 def is_valid_revision(revision: Any) -> bool:
     if not isinstance(revision, str):
         return False
@@ -138,19 +146,40 @@ def safe_slug_filename(name: str) -> str:
     return f"{clean_stem}{clean_ext}"
 
 
-def matter_dir(matter_id: str) -> str:
-    mid = validate_matter_id(matter_id)
-    d = safe_join(db.DATA_DIR, safe_slug(mid))
-    os.makedirs(d, exist_ok=True)
+def tenant_dir(tenant_id: str, *, create: bool = False) -> str:
+    """Resolve data/tenants/<tenant_id> and enforce canonical containment within db.DATA_DIR."""
+    tid = validate_tenant_id(tenant_id)
+    d = safe_join(db.DATA_DIR, "tenants", tid)
+    if create:
+        os.makedirs(d, exist_ok=True)
     return ensure_within_data_dir(d)
 
 
-def list_matter_files(matter_id: str) -> List[Dict[str, Any]]:
+def lessons_dir(tenant_id: str, *, create: bool = True) -> str:
+    """Resolve data/tenants/<tenant_id>/lessons with canonical containment within tenant root."""
+    tdir = tenant_dir(tenant_id, create=create)
+    d = safe_join(tdir, "lessons")
+    if create:
+        os.makedirs(d, exist_ok=True)
+    return ensure_within_data_dir(d, base_dir=tdir)
+
+
+def matter_dir(tenant_id: str, matter_id: str) -> str:
+    """Resolve data/tenants/<tenant_id>/<matter_id> with canonical containment within tenant root."""
+    tdir = tenant_dir(tenant_id, create=True)
+    mid = validate_matter_id(matter_id)
+    d = safe_join(tdir, safe_slug(mid))
+    os.makedirs(d, exist_ok=True)
+    return ensure_within_data_dir(d, base_dir=tdir)
+
+
+def list_matter_files(tenant_id: str, matter_id: str) -> List[Dict[str, Any]]:
+    tdir = tenant_dir(tenant_id, create=False)
     mid = validate_matter_id(matter_id)
     results: List[Dict[str, Any]] = []
     seen = set()
 
-    mdir = safe_join(db.DATA_DIR, safe_slug(mid))
+    mdir = safe_join(tdir, safe_slug(mid))
     if os.path.isdir(mdir):
         ws_results: List[Dict[str, Any]] = []
         with os.scandir(mdir) as entries:
@@ -180,15 +209,15 @@ def list_matter_files(matter_id: str) -> List[Dict[str, Any]]:
         ws_results.sort(key=lambda item: item["name"])
         results.extend(ws_results)
 
-    if os.path.isdir(db.DATA_DIR):
+    if os.path.isdir(tdir):
         root_results: List[Dict[str, Any]] = []
-        with os.scandir(db.DATA_DIR) as entries:
+        with os.scandir(tdir) as entries:
             for entry in entries:
                 fname = entry.name
                 if fname in seen or not matches_matter_root_file(fname, mid):
                     continue
                 try:
-                    ensure_within_data_dir(entry.path)
+                    ensure_within_data_dir(entry.path, base_dir=tdir)
                     if not entry.is_file(follow_symlinks=True):
                         continue
                     st = entry.stat(follow_symlinks=True)

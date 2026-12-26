@@ -35,7 +35,7 @@ MINIMAL_PDF = b"%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n"
 class _DummyHandler:
     def __init__(self, path: str = "") -> None:
         self.path = path
-        self.headers: Dict[str, str] = {}
+        self.headers: Dict[str, str] = {"X-Tenant-Id": "internal"}
         self.status_code: int = 0
         self.headers_out: Dict[str, str] = {}
         self.json_body: Any = None
@@ -70,11 +70,13 @@ def test_stage03m2_invoice_returns_pdf_url_and_supports_whitelabel(
     """POST /api/stage03m2/invoice returns pdf_url, honors brand_override/white_label, and keeps auto_send disabled."""
     _init_temp_db(monkeypatch, tmp_path)
     state = db.update_state(
+        "internal",
         {
+            "matter_id": db.DEFAULT_MATTER_ID,
             "entity": "SpatialOps",
             "nickname": "Field Switch Rack",
             "intake_summary": "Rack remediation and field cabling",
-        }
+        },
     )
     mid = state["matter_id"]
     rev = state.get("revision", "v1.1")
@@ -109,7 +111,7 @@ def test_stage03m2_invoice_returns_pdf_url_and_supports_whitelabel(
     assert h.status_code == 200
     body = h.json_body
     expected_pdf = f"INV-{mid}_{rev}.pdf"
-    expected_url = f"/api/stage02/file?matter_id={urllib.parse.quote(mid)}&name={urllib.parse.quote(expected_pdf)}"
+    expected_url = f"/api/stage02/file?tenant_id=internal&matter_id={urllib.parse.quote(mid)}&name={urllib.parse.quote(expected_pdf)}"
 
     assert body["status"] == "DRAFT_STAGED"
     assert body["brand"] == "it_whitelabel"
@@ -133,14 +135,16 @@ def test_stage02_file_pdf_headers_allow_same_origin_iframe_and_keep_sandbox_on_n
 ) -> None:
     """GET /api/stage02/file serves PDFs for same-origin iframe embedding while keeping sandbox on .svg and .txt."""
     data_dir = _init_temp_db(monkeypatch, tmp_path)
-    mid_a = db.get_state()["matter_id"]
-    state_b = db.create_matter("MAT-20261226-099", entity="SpatialOps", nickname="Other Matter")
+    mid_a = db.get_state("internal", db.DEFAULT_MATTER_ID)["matter_id"]
+    state_b = db.create_matter("internal", "MAT-20261226-099", entity="SpatialOps", nickname="Other Matter")
     mid_b = state_b["matter_id"]
 
+    tdir = data_dir / "tenants" / "internal"
+    tdir.mkdir(parents=True, exist_ok=True)
     inv_pdf_name = f"INV-{mid_a}_v1.1.pdf"
-    (data_dir / inv_pdf_name).write_bytes(MINIMAL_PDF)
+    (tdir / inv_pdf_name).write_bytes(MINIMAL_PDF)
 
-    mdir_a = data_dir / mid_a
+    mdir_a = tdir / mid_a
     mdir_a.mkdir(parents=True, exist_ok=True)
     (mdir_a / "notes.txt").write_text("hello", encoding="utf-8")
     (mdir_a / "layout.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg"></svg>', encoding="utf-8")

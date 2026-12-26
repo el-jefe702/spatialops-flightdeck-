@@ -55,12 +55,12 @@ def test_get_state_exposes_immutable_created_at(
     db.reset_init_state()
     db.init_db()
 
-    created = db.create_matter("MAT-20261225-100", entity="SpatialOps", nickname="Immutability Check")
+    created = db.create_matter("internal", "MAT-20261225-100", entity="SpatialOps", nickname="Immutability Check")
     assert created.get("created_at")
     first_created_at = created["created_at"]
 
     time.sleep(1.1)
-    updated = db.update_state({"matter_id": "MAT-20261225-100", "nickname": "Updated Nickname"})
+    updated = db.update_state("internal", {"matter_id": "MAT-20261225-100", "nickname": "Updated Nickname"})
     assert updated["created_at"] == first_created_at
     assert updated["updated_at"] != first_created_at
 

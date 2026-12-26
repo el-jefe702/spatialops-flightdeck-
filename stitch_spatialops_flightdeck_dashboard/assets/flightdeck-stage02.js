@@ -208,12 +208,12 @@ function mountStage02DeliverableWorkbench() {
     activeFileEditable = Boolean(fileObj.editable);
     isEditorDirty = false;
     editorNameEl.textContent = name + ' (' + (fileObj.bytes / 1024).toFixed(1) + ' KB)';
-    dlLink.href = '/api/stage02/file?matter_id=' + encodeURIComponent(mid) + '&name=' + encodeURIComponent(name) + '&download=1';
+    dlLink.href = withTenantUrl('/api/stage02/file?matter_id=' + encodeURIComponent(mid) + '&name=' + encodeURIComponent(name) + '&download=1');
     dlLink.hidden = false;
 
     if (name.toLowerCase().endsWith('.svg')) {
       activeSvgName = name;
-      svgImg.src = '/api/stage02/file?matter_id=' + encodeURIComponent(mid) + '&name=' + encodeURIComponent(name) + '&t=' + Date.now();
+      svgImg.src = withTenantUrl('/api/stage02/file?matter_id=' + encodeURIComponent(mid) + '&name=' + encodeURIComponent(name) + '&t=' + Date.now());
       svgWrap.hidden = false;
     }
 
@@ -301,7 +301,7 @@ function mountStage02DeliverableWorkbench() {
         const openBtn = row.querySelector('.fd-open-file');
         if (openBtn) openBtn.textContent = f.editable ? 'Edit' : 'View';
         const dlEl = row.querySelector('.fd-s02-file-dl');
-        if (dlEl) dlEl.href = '/api/stage02/file?matter_id=' + encodeURIComponent(mid) + '&name=' + encodeURIComponent(f.name) + '&download=1';
+        if (dlEl) dlEl.href = withTenantUrl('/api/stage02/file?matter_id=' + encodeURIComponent(mid) + '&name=' + encodeURIComponent(f.name) + '&download=1');
       });
     } else {
       fileListEl.innerHTML = '';
@@ -317,7 +317,7 @@ function mountStage02DeliverableWorkbench() {
           '</div>' +
           '<div class="flex items-center gap-1 shrink-0">' +
             '<button type="button" class="fd-open-file px-xs py-0.5 rounded bg-primary-container text-on-primary-container border border-primary font-mono text-[10px] cursor-pointer">' + (f.editable ? 'Edit' : 'View') + '</button>' +
-            '<a href="/api/stage02/file?matter_id=' + encodeURIComponent(mid) + '&name=' + encodeURIComponent(f.name) + '&download=1" class="fd-s02-file-dl px-xs py-0.5 rounded bg-surface-container text-tertiary border border-outline-variant font-mono text-[10px] hover:border-primary">DL</a>' +
+            '<a href="' + withTenantUrl('/api/stage02/file?matter_id=' + encodeURIComponent(mid) + '&name=' + encodeURIComponent(f.name) + '&download=1') + '" class="fd-s02-file-dl px-xs py-0.5 rounded bg-surface-container text-tertiary border border-outline-variant font-mono text-[10px] hover:border-primary">DL</a>' +
           '</div>';
         row.querySelector('.fd-open-file').addEventListener('click', function () {
           const currentFile = latestFiles.find(function (item) { return item.name === f.name; }) || f;
@@ -341,7 +341,7 @@ function mountStage02DeliverableWorkbench() {
     } else if (!activeSvgName || !svgFiles.some(function (f) { return f.name === activeSvgName; })) {
       const firstSvg = svgFiles[0];
       activeSvgName = firstSvg.name;
-      svgImg.src = '/api/stage02/file?matter_id=' + encodeURIComponent(mid) + '&name=' + encodeURIComponent(firstSvg.name) + '&t=' + Date.now();
+      svgImg.src = withTenantUrl('/api/stage02/file?matter_id=' + encodeURIComponent(mid) + '&name=' + encodeURIComponent(firstSvg.name) + '&t=' + Date.now());
       svgWrap.hidden = false;
     } else {
       svgWrap.hidden = false;
@@ -464,7 +464,7 @@ function mountStage02DeliverableWorkbench() {
         isEditorDirty = false;
       }
       if (savingFile === activeSvgName) {
-        svgImg.src = '/api/stage02/file?matter_id=' + encodeURIComponent(activeMatterId()) + '&name=' + encodeURIComponent(activeSvgName) + '&t=' + Date.now();
+        svgImg.src = withTenantUrl('/api/stage02/file?matter_id=' + encodeURIComponent(activeMatterId()) + '&name=' + encodeURIComponent(activeSvgName) + '&t=' + Date.now());
       }
       renderFileList(data.files || []);
       showToast('Saved ' + data.saved + ' (' + data.bytes + ' bytes)', 'ok');

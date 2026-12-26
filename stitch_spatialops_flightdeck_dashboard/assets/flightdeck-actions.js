@@ -185,7 +185,7 @@ function hydrateExistingPdfPreview(kind, ids, onFound) {
         });
       }
       if (!match || !match.name) return;
-      const pdfUrl = '/api/stage02/file?matter_id=' + encodeURIComponent(mid) + '&name=' + encodeURIComponent(match.name);
+      const pdfUrl = withTenantUrl('/api/stage02/file?matter_id=' + encodeURIComponent(mid) + '&name=' + encodeURIComponent(match.name));
       const curState = loadState();
       const opt = normalizeBrandOption(curState.entity);
       renderInlinePdfPreview(ids, {
@@ -696,7 +696,7 @@ function wireStageFooters() {
     if (shipFooter && !document.getElementById('fd-download-bundle-btn')) {
       const dlBtn = document.createElement('a');
       dlBtn.id = 'fd-download-bundle-btn';
-      dlBtn.href = '/api/stage05/bundle?matter_id=' + encodeURIComponent(activeMatterId());
+      dlBtn.href = withTenantUrl('/api/stage05/bundle?matter_id=' + encodeURIComponent(activeMatterId()));
       dlBtn.className = 'inline-flex items-center justify-center gap-xs px-md py-sm rounded bg-surface-container text-tertiary border border-tertiary font-label text-label-lg hover:bg-tertiary-container cursor-pointer transition-colors duration-state-change ease-state-change';
       dlBtn.innerHTML = '<span class="material-symbols-outlined text-body-md" aria-hidden="true">download</span><span>Release .zip</span>';
       shipFooter.appendChild(dlBtn);

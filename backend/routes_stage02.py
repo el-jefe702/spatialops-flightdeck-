@@ -454,13 +454,29 @@ def _validate_optional_matter_id(self: Any, body: Dict[str, Any]) -> Tuple[bool,
         return False, None
 
 
+def _resolve_tenant_or_400(self: Any, body: Dict[str, Any]) -> Optional[str]:
+    try:
+        return db.resolve_request_tenant_id(self, body=body)
+    except ValueError as exc:
+        err_code = str(exc).split(":", 1)[0]
+        self._send_json(400, {"error": err_code, "message": str(exc)})
+        return None
+
+
 def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
     if path == "/api/stage02/generate":
+        tenant_id = _resolve_tenant_or_400(self, body)
+        if tenant_id is None:
+            return True
         ok_mid, req_mid = _validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
-        with STATE_LOCK:
-            state = db.get_state(req_mid)
+        try:
+            with STATE_LOCK:
+                state = db.get_state(tenant_id, req_mid)
+        except LookupError:
+            self._send_json(404, {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": req_mid})
+            return True
         try:
             mid = validate_matter_id(state["matter_id"])
         except ValueError:
@@ -493,7 +509,7 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
         disc = parse_discovery(state)
         questions = disc.get("questions") or fallback_discovery_questions(entity, brief)
         kind = str(body.get("kind") or "all").lower()
-        mdir = matter_dir(mid)
+        mdir = matter_dir(tenant_id, mid)
         generated: List[str] = []
 
         if kind in ("spec", "all"):
@@ -706,24 +722,32 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
 
         with STATE_LOCK:
             state = db.update_state(
+                tenant_id,
                 {
                     "matter_id": mid,
                     "gates": {"02": "FILES_PRODUCED"},
                     "event": f"Stage 02 generated {', '.join(generated)}" + (f" [archetype={cad_archetype_used}]" if cad_archetype_used else ""),
-                }
+                },
             )
-        resp_payload: Dict[str, Any] = {"generated": generated, "files": list_matter_files(mid), "state": state}
+        resp_payload: Dict[str, Any] = {"generated": generated, "files": list_matter_files(tenant_id, mid), "state": state}
         if cad_archetype_used:
             resp_payload["cad_archetype"] = cad_archetype_used
         self._send_json(200, resp_payload)
-        return
+        return True
 
     if path == "/api/stage02/revise":
+        tenant_id = _resolve_tenant_or_400(self, body)
+        if tenant_id is None:
+            return True
         ok_mid, req_mid = _validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
-        with STATE_LOCK:
-            state = db.get_state(req_mid)
+        try:
+            with STATE_LOCK:
+                state = db.get_state(tenant_id, req_mid)
+        except LookupError:
+            self._send_json(404, {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": req_mid})
+            return True
         try:
             mid = validate_matter_id(state["matter_id"])
         except ValueError:
@@ -762,7 +786,7 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
             new_rev = "v1.2"
         new_rev = validate_revision(new_rev)
 
-        mdir = matter_dir(mid)
+        mdir = matter_dir(tenant_id, mid)
         scad_name = f"{slug}_Parametric_{new_rev}.scad"
         svg_name = f"{slug}_LaserLayout_{new_rev}.svg"
         try:
@@ -917,7 +941,7 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
             vf.write(svg_src)
 
         # Compute revision cap / overage & check for reference photo
-        cur_files = list_matter_files(mid)
+        cur_files = list_matter_files(tenant_id, mid)
         rev_count = max(0, int(m_rev.group(2)) - 1) if m_rev else 1
         included_revs = 1
         overage_count = max(0, rev_count - included_revs)
@@ -927,12 +951,13 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
 
         with STATE_LOCK:
             state = db.update_state(
+                tenant_id,
                 {
                     "matter_id": mid,
                     "revision": new_rev,
                     "gates": {"02": "REVISED_" + new_rev.upper().replace(".", "_")},
                     "event": f"Stage 02 revised {cur_rev} -> {new_rev} ({feedback[:70]}){fee_note}",
-                }
+                },
             )
         self._send_json(
             200,
@@ -954,14 +979,21 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 "state": state,
             },
         )
-        return
+        return True
 
     if path == "/api/stage02/save":
+        tenant_id = _resolve_tenant_or_400(self, body)
+        if tenant_id is None:
+            return True
         ok_mid, req_mid = _validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
-        with STATE_LOCK:
-            state = db.get_state(req_mid)
+        try:
+            with STATE_LOCK:
+                state = db.get_state(tenant_id, req_mid)
+        except LookupError:
+            self._send_json(404, {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": req_mid})
+            return True
         try:
             mid = validate_matter_id(state["matter_id"])
         except ValueError:
@@ -982,7 +1014,7 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 },
             )
             return True
-        mdir = matter_dir(mid)
+        mdir = matter_dir(tenant_id, mid)
         try:
             fpath = safe_join(mdir, safe_name)
         except ValueError:
@@ -1040,13 +1072,14 @@ def handle_post_stage02(self: Any, path: str, body: Dict[str, Any]) -> bool:
         size = os.path.getsize(fpath)
         with STATE_LOCK:
             db.update_state(
+                tenant_id,
                 {
                     "matter_id": mid,
                     "gates": {"02": "FILES_PRODUCED"},
                     "event": f"Stage 02 saved {safe_name} ({size} bytes)",
-                }
+                },
             )
-        self._send_json(200, {"saved": safe_name, "bytes": size, "files": list_matter_files(mid)})
-        return
+        self._send_json(200, {"saved": safe_name, "bytes": size, "files": list_matter_files(tenant_id, mid)})
+        return True
 
     return False

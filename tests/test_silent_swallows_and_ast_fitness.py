@@ -185,6 +185,7 @@ def test_stage01_discover_invalid_ollama_json_logs_and_falls_back(
 
     class _Stage01Handler:
         def __init__(self) -> None:
+            self.headers: Dict[str, str] = {"X-Tenant-Id": "internal"}
             self.sent: List[Tuple[int, Any]] = []
 
         def _ollama_generate(self, *args: Any, **kwargs: Any) -> Tuple[str, str]:
@@ -219,10 +220,11 @@ def test_stage02_bom_invalid_quote_breakdown_logs_and_falls_back(
     monkeypatch.setattr(db, "DATA_DIR", str(data_dir))
     monkeypatch.setattr(db, "DB_PATH", str(db_path))
     db.init_db()
-    db.update_state({"matter_id": "MAT-20261216-001", "quote_breakdown": "{corrupt_json"})
+    db.update_state("internal", {"matter_id": "MAT-20261216-001", "quote_breakdown": "{corrupt_json"})
 
     class _Stage02Handler:
         def __init__(self) -> None:
+            self.headers: Dict[str, str] = {"X-Tenant-Id": "internal"}
             self.sent: List[Tuple[int, Any]] = []
 
         def _send_json(self, code: int, payload: Any) -> None:

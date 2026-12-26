@@ -34,13 +34,13 @@ def test_init_db_runs_once_per_path_and_reruns_on_path_change_or_reset(
     monkeypatch.setattr(db, "DATA_DIR", str(dir_a))
     monkeypatch.setattr(db, "DB_PATH", str(db_a))
 
-    db.get_state()
-    db.list_matters()
-    db.list_events()
-    db.update_state({"matter_id": "MAT-20261216-001", "nickname": "Updated Rig"})
-    db.create_matter("MAT-20261225-101", entity="SLCreations")
-    db.delete_matter("MAT-20261225-101")
-    db.record_webhook("idem-1", "sha-1", "n8n", matter_id="MAT-20261216-001")
+    db.get_state("internal")
+    db.list_matters("internal")
+    db.list_events("internal")
+    db.update_state("internal", {"matter_id": "MAT-20261216-001", "nickname": "Updated Rig"})
+    db.create_matter("internal", "MAT-20261225-101", entity="SLCreations")
+    db.delete_matter("internal", "MAT-20261225-101")
+    db.record_webhook("internal", "idem-1", "sha-1", "n8n", matter_id="MAT-20261216-001")
 
     assert len(calls) == 1
     assert calls[0] == str(db_a)
@@ -51,14 +51,14 @@ def test_init_db_runs_once_per_path_and_reruns_on_path_change_or_reset(
     monkeypatch.setattr(db, "DATA_DIR", str(dir_b))
     monkeypatch.setattr(db, "DB_PATH", str(db_b))
 
-    db.get_state()
-    db.list_matters()
+    db.get_state("internal")
+    db.list_matters("internal")
     assert len(calls) == 2
     assert calls[1] == str(db_b)
 
     # reset_init_state() allows re-initialization at the same path
     db.reset_init_state()
-    db.get_state()
+    db.get_state("internal")
     assert len(calls) == 3
     assert calls[2] == str(db_b)
 
@@ -86,9 +86,9 @@ def test_steady_state_reads_run_zero_ddl_or_writes(
 
     monkeypatch.setattr(db, "get_conn", traced_get_conn)
 
-    db.get_state()
-    db.list_matters()
-    db.list_events()
+    db.get_state("internal")
+    db.list_matters("internal")
+    db.list_events("internal")
 
     assert traced_sql, "Expected SQL trace statements"
     for stmt in traced_sql:
@@ -120,22 +120,22 @@ def test_write_helpers_reuse_single_connection_without_second_get_state(
     monkeypatch.setattr(db, "get_conn", counting_get_conn)
 
     conn_opens["n"] = 0
-    s1 = db.create_matter("MAT-20261225-102", entity="SpatialOps")
+    s1 = db.create_matter("internal", "MAT-20261225-102", entity="SpatialOps")
     assert s1["matter_id"] == "MAT-20261225-102"
     assert conn_opens["n"] == 1
 
     conn_opens["n"] = 0
-    s2 = db.update_state({"matter_id": "MAT-20261225-102", "nickname": "Reused Conn"})
+    s2 = db.update_state("internal", {"matter_id": "MAT-20261225-102", "nickname": "Reused Conn"})
     assert s2["nickname"] == "Reused Conn"
     assert conn_opens["n"] == 1
 
     conn_opens["n"] = 0
-    s3 = db.record_hard_failure("MAT-20261225-102", "Tolerance failure")
+    s3 = db.record_hard_failure("internal", "MAT-20261225-102", "Tolerance failure")
     assert s3["frozenRelease"] is True
     assert conn_opens["n"] == 1
 
     conn_opens["n"] = 0
-    s4 = db.delete_matter("MAT-20261225-102")
+    s4 = db.delete_matter("internal", "MAT-20261225-102")
     assert s4["matter_id"] == "MAT-20261216-001"
     assert conn_opens["n"] == 1
 
@@ -162,9 +162,9 @@ def test_failed_init_db_does_not_cache_path(
     monkeypatch.setattr(db, "init_db", flaky_init)
 
     with pytest.raises(RuntimeError, match="transient disk error"):
-        db.get_state()
+        db.get_state("internal")
 
     # Second attempt must retry and succeed
-    state = db.get_state()
+    state = db.get_state("internal")
     assert state["matter_id"] == "MAT-20261216-001"
     assert attempts["n"] == 2

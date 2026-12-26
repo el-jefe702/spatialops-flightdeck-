@@ -369,10 +369,84 @@ function extractApiErrorMessage(data, status, fallback) {
   return fallback || 'Network error · backend unreachable';
 }
 
+const TENANT_STORAGE_KEY = 'spatialops_flightdeck_tenant_v1';
+const TENANT_SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,62}$/;
+
+function getActiveTenantId() {
+  try {
+    if (typeof window !== 'undefined' && window.location && typeof URLSearchParams === 'function') {
+      const qs = new URLSearchParams(window.location.search || '');
+      const fromUrl = (qs.get('tenant_id') || '').trim().toLowerCase();
+      if (TENANT_SLUG_RE.test(fromUrl)) {
+        try {
+          localStorage.setItem(TENANT_STORAGE_KEY, fromUrl);
+        } catch (err) {
+          console.warn('[flightdeck]', err);
+        }
+        return fromUrl;
+      }
+    }
+  } catch (err) {
+    console.warn('[flightdeck]', err);
+  }
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const stored = (localStorage.getItem(TENANT_STORAGE_KEY) || '').trim().toLowerCase();
+      if (TENANT_SLUG_RE.test(stored)) return stored;
+    }
+  } catch (err) {
+    console.warn('[flightdeck]', err);
+  }
+  return 'internal';
+}
+
+function withTenantUrl(url) {
+  const str = String(url || '');
+  if (!str.startsWith('/api/') || /[?&]tenant_id=/.test(str)) return str;
+  const sep = str.indexOf('?') === -1 ? '?' : '&';
+  return str + sep + 'tenant_id=' + encodeURIComponent(getActiveTenantId());
+}
+
+function withTenantHeaders(headers) {
+  const tid = getActiveTenantId();
+  if (typeof Headers !== 'undefined' && headers instanceof Headers) {
+    const out = new Headers(headers);
+    if (!out.has('X-Tenant-Id')) out.set('X-Tenant-Id', tid);
+    return out;
+  }
+  const copy = Object.assign({}, headers || {});
+  const hasKey = Object.keys(copy).some(function (k) { return k.toLowerCase() === 'x-tenant-id'; });
+  if (!hasKey) copy['X-Tenant-Id'] = tid;
+  return copy;
+}
+
+if (typeof window !== 'undefined') {
+  window.getActiveTenantId = getActiveTenantId;
+  window.withTenantUrl = withTenantUrl;
+  window.withTenantHeaders = withTenantHeaders;
+  if (typeof window.fetch === 'function' && !window.__fdTenantFetchWrapped) {
+    const _origFetch = window.fetch.bind(window);
+    window.fetch = function (input, init) {
+      const url = typeof input === 'string' ? input : (input && input.url ? input.url : '');
+      if (typeof url === 'string' && url.startsWith('/api/')) {
+        const nextInit = Object.assign({}, init || {});
+        nextInit.headers = withTenantHeaders(nextInit.headers);
+        return _origFetch(input, nextInit);
+      }
+      return _origFetch(input, init);
+    };
+    window.__fdTenantFetchWrapped = true;
+  }
+}
+
 function apiFetch(url, options) {
   return Promise.resolve()
     .then(function () {
-      return fetch(url, options);
+      const nextOpts = Object.assign({}, options || {});
+      if (typeof url === 'string' && url.startsWith('/api/')) {
+        nextOpts.headers = withTenantHeaders(nextOpts.headers);
+      }
+      return fetch(url, nextOpts);
     })
     .then(function (r) {
       const readBody = typeof r.text === 'function'

@@ -22,7 +22,7 @@ import integrations
 import ollama_helpers
 import recursive_self_improve as rsi
 from doc_helpers import (
-    safe_slug, safe_slug_filename, matter_dir, list_matter_files,
+    safe_slug, safe_slug_filename, tenant_dir, lessons_dir, matter_dir, list_matter_files,
     typst_escape, typst_str, _inline_md_to_typst, md_to_typst,
     csv_bom_to_typst_table, strip_forbidden_markers, parse_discovery,
     fallback_discovery_questions, validate_matter_id, validate_revision,
@@ -64,8 +64,20 @@ def _validate_optional_matter_id(self: Any, body: Dict[str, Any]) -> Tuple[bool,
         return False, None
 
 
+def _resolve_tenant_or_400(self: Any, body: Dict[str, Any]) -> Optional[str]:
+    try:
+        return db.resolve_request_tenant_id(self, body=body)
+    except ValueError as exc:
+        err_code = str(exc).split(":", 1)[0]
+        self._send_json(400, {"error": err_code, "message": str(exc)})
+        return None
+
+
 def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
     if path == "/api/matter/fail_hard":
+        tenant_id = _resolve_tenant_or_400(self, body)
+        if tenant_id is None:
+            return True
         raw_mid = body.get("matter_id")
         if raw_mid is None or (isinstance(raw_mid, str) and not raw_mid.strip()):
             self._send_json(400, {"error": "matter_id is required"})
@@ -81,14 +93,20 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
             return True
         ts = db.utc_now()
         try:
-            lessons_dir = safe_join(db.DATA_DIR, "lessons")
-            os.makedirs(lessons_dir, exist_ok=True)
-            lesson_file = safe_join(lessons_dir, f"Lessons_{safe_slug(matter_id)}.md")
+            with STATE_LOCK:
+                state = db.record_hard_failure(tenant_id, matter_id, reason)
+        except LookupError:
+            self._send_json(404, {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": matter_id})
+            return True
+        try:
+            ldir = lessons_dir(tenant_id, create=True)
+            lesson_file = safe_join(ldir, f"Lessons_{safe_slug(matter_id)}.md")
         except ValueError:
             self._send_json(400, {"error": "invalid_path"})
             return True
         entry = (
             f"\n## FAILED_HARD Entry — {ts}\n\n"
+            f"- **Tenant ID:** `{tenant_id}`\n"
             f"- **Matter ID:** `{matter_id}`\n"
             f"- **Reason:** {reason}\n"
             f"- **Source:** Flightdeck Stage 02 `FAILED HARD` button\n"
@@ -98,16 +116,11 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
             if mode == "w":
                 fh.write(f"# Post-Mortem Lessons — {matter_id}\n")
             fh.write(entry)
-        try:
-            with STATE_LOCK:
-                state = db.record_hard_failure(matter_id, reason)
-        except LookupError:
-            self._send_json(404, {"error": "matter_not_found", "matter_id": matter_id})
-            return True
         self._send_json(
             200,
             {
                 "status": "failed_hard",
+                "tenant_id": tenant_id,
                 "matter_id": matter_id,
                 "selectedStage": "05",
                 "project_ended": True,
@@ -121,6 +134,9 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
         return True
 
     if path == "/api/matter/nickname":
+        tenant_id = _resolve_tenant_or_400(self, body)
+        if tenant_id is None:
+            return True
         content = str(body.get("content") or body.get("summary") or body.get("intake_summary") or "").strip()
         ok_mid, matter_id = _validate_optional_matter_id(self, body)
         if not ok_mid:
@@ -131,19 +147,27 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
         nickname, source = self._generate_nickname(content)
         state = None
         if matter_id:
-            with STATE_LOCK:
-                state = db.update_state(
-                    {
-                        "matter_id": matter_id,
-                        "nickname": nickname,
-                        "intake_summary": content,
-                        "event": f"Matter nicknamed '{nickname}' via {source}",
-                    }
-                )
+            try:
+                with STATE_LOCK:
+                    state = db.update_state(
+                        tenant_id,
+                        {
+                            "matter_id": matter_id,
+                            "nickname": nickname,
+                            "intake_summary": content,
+                            "event": f"Matter nicknamed '{nickname}' via {source}",
+                        },
+                    )
+            except LookupError:
+                self._send_json(404, {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": matter_id})
+                return True
         self._send_json(200, {"nickname": nickname, "source": source, "state": state})
         return True
 
     if path == "/api/matter/remove":
+        tenant_id = _resolve_tenant_or_400(self, body)
+        if tenant_id is None:
+            return True
         raw_mid = body.get("matter_id")
         if raw_mid is None or (isinstance(raw_mid, str) and not raw_mid.strip()):
             self._send_json(400, {"error": "matter_id is required"})
@@ -155,26 +179,32 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
             return True
         try:
             with STATE_LOCK:
-                state = db.delete_matter(mid)
+                state = db.delete_matter(tenant_id, mid)
         except LookupError:
-            self._send_json(404, {"error": "matter_not_found", "matter_id": mid})
+            self._send_json(404, {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": mid})
             return True
         except ValueError as exc:
             self._send_json(409, {"error": str(exc)})
             return True
-        self._send_json(200, {"status": "removed", "removed_matter_id": mid, "active_matter": state})
+        self._send_json(
+            200,
+            {"status": "removed", "tenant_id": tenant_id, "removed_matter_id": mid, "active_matter": state},
+        )
         return True
 
     if path == "/api/matters":
+        tenant_id = _resolve_tenant_or_400(self, body)
+        if tenant_id is None:
+            return True
         raw_mid = body.get("matter_id")
-        if raw_mid is None or (isinstance(raw_mid, str) and not raw_mid.strip()):
-            mid = f"MAT-{db.utc_now()[:10].replace('-', '')}-{len(db.list_matters(archived='all')) + 1:03d}"
-        else:
+        if raw_mid is not None and not (isinstance(raw_mid, str) and not raw_mid.strip()):
             try:
-                mid = validate_matter_id(raw_mid)
+                mid: Optional[str] = validate_matter_id(raw_mid)
             except ValueError:
                 self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(raw_mid)})
                 return True
+        else:
+            mid = None
         if "entity" in body:
             raw_entity = body.get("entity")
             try:
@@ -191,7 +221,10 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
         if not nickname and intake_summary:
             nickname, nick_source = self._generate_nickname(intake_summary)
         with STATE_LOCK:
+            if mid is None:
+                mid = db.next_matter_id(tenant_id)
             state = db.create_matter(
+                tenant_id,
                 mid,
                 entity=entity_val,
                 isolated=bool(body.get("isolated", True)),
@@ -204,6 +237,9 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
         return True
 
     if path == "/api/state":
+        tenant_id = _resolve_tenant_or_400(self, body)
+        if tenant_id is None:
+            return True
         ok_mid, valid_mid = _validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
@@ -230,35 +266,49 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
         if valid_rev is not None:
             sanitized_body["revision"] = valid_rev
 
-        with STATE_LOCK:
-            current = db.get_state(valid_mid)
-            raw_target_stage = sanitized_body.get("selectedStage")
-            target_stage = str(raw_target_stage).strip() if raw_target_stage is not None else None
-            incoming_gates = sanitized_body.get("gates") if isinstance(sanitized_body.get("gates"), dict) else {}
-            m1_verdict = str(
-                incoming_gates.get("03-m1", current.get("gates", {}).get("03-m1", "UNAPPROVED")) or "UNAPPROVED"
-            ).strip()
-            # Never trust caller-supplied pilot_zero/bypass flags; enforce 03-M1 / PILOT-ZERO gate on all post-quote stages.
-            if target_stage is not None and target_stage not in PRE_QUOTE_STAGES:
-                if m1_verdict not in ("APPROVED", "PILOT_ZERO"):
-                    self._send_json(
-                        409,
-                        {
-                            "error": "QUOTE_BRAKE_ENGAGED",
-                            "message": (
-                                "03-M1 Commercial Quote Gate must be APPROVED (or PILOT_ZERO signed off) "
-                                f"before transitioning to Stage {target_stage}."
-                            ),
-                            "target_stage": target_stage,
-                            "current_03_m1": m1_verdict,
-                        },
-                    )
-                    return True
-            state = db.update_state(sanitized_body)
+        try:
+            with STATE_LOCK:
+                current = db.get_state(tenant_id, valid_mid)
+                raw_target_stage = sanitized_body.get("selectedStage")
+                target_stage = str(raw_target_stage).strip() if raw_target_stage is not None else None
+                incoming_gates = sanitized_body.get("gates") if isinstance(sanitized_body.get("gates"), dict) else {}
+                m1_verdict = str(
+                    incoming_gates.get("03-m1", current.get("gates", {}).get("03-m1", "UNAPPROVED")) or "UNAPPROVED"
+                ).strip()
+                # Never trust caller-supplied pilot_zero/bypass flags; enforce 03-M1 / PILOT-ZERO gate on all post-quote stages.
+                if target_stage is not None and target_stage not in PRE_QUOTE_STAGES:
+                    if m1_verdict not in ("APPROVED", "PILOT_ZERO"):
+                        self._send_json(
+                            409,
+                            {
+                                "error": "QUOTE_BRAKE_ENGAGED",
+                                "message": (
+                                    "03-M1 Commercial Quote Gate must be APPROVED (or PILOT_ZERO signed off) "
+                                    f"before transitioning to Stage {target_stage}."
+                                ),
+                                "target_stage": target_stage,
+                                "current_03_m1": m1_verdict,
+                            },
+                        )
+                        return True
+                state = db.update_state(tenant_id, sanitized_body)
+        except LookupError:
+            self._send_json(404, {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": valid_mid})
+            return True
         self._send_json(200, state)
         return True
 
     if path == "/api/rsi/run":
+        tenant_id: Optional[str] = None
+        has_tenant_hint = bool(
+            (isinstance(body, dict) and (body.get("tenant_id") is not None or body.get("tenantId") is not None))
+            or (getattr(self, "headers", None) is not None and (self.headers.get("X-Tenant-Id") or self.headers.get("X-Tenant-ID")))
+            or ("tenant_id=" in str(getattr(self, "path", "") or ""))
+        )
+        if has_tenant_hint:
+            tenant_id = _resolve_tenant_or_400(self, body)
+            if tenant_id is None:
+                return True
         ok_mid, valid_mid = _validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
@@ -290,40 +340,62 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 if not entry["applied_mutations"] and cycles > 1:
                     break
             status = rsi.get_rsi_status()
-            state = db.get_state(valid_mid)
+            state = None
+            if tenant_id is not None:
+                try:
+                    state = db.get_state(tenant_id, valid_mid)
+                except LookupError:
+                    self._send_json(404, {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": valid_mid})
+                    return True
         self._send_json(200, {"runs": runs, "rsi": status, "state": state})
         return True
 
     if path == "/api/webhook/intake":
+        tenant_id = _resolve_tenant_or_400(self, body)
+        if tenant_id is None:
+            return True
         ok_mid, valid_mid = _validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
         canonical = json.dumps(body, sort_keys=True)
         payload_sha = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
         idem_key = self.headers.get("Idempotency-Key") or payload_sha[:24]
-        with STATE_LOCK:
-            result = db.record_webhook(
-                idem_key=idem_key,
-                payload_sha256=payload_sha,
-                source=str(body.get("source", "n8n")),
-                matter_id=valid_mid,
-            )
+        try:
+            with STATE_LOCK:
+                result = db.record_webhook(
+                    tenant_id,
+                    idem_key=idem_key,
+                    payload_sha256=payload_sha,
+                    source=str(body.get("source", "n8n")),
+                    matter_id=valid_mid,
+                )
+        except LookupError:
+            self._send_json(404, {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": valid_mid})
+            return True
         self._send_json(200, result)
         return True
 
     if path == "/api/stage01/voice":
+        tenant_id = _resolve_tenant_or_400(self, body)
+        if tenant_id is None:
+            return True
         ok_mid, valid_mid = _validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
         transcript = str(body.get("transcript") or "Keep CAD tolerance at ±0.15mm and route quote through Partner -25% tier.").strip()
-        with STATE_LOCK:
-            state = db.update_state(
-                {
-                    "matter_id": valid_mid,
-                    "gates": {"01": "FACTS_EXTRACTED"},
-                    "event": f"Stage 01 Voice Interview extracted facts from transcript: {transcript[:100]}",
-                }
-            )
+        try:
+            with STATE_LOCK:
+                state = db.update_state(
+                    tenant_id,
+                    {
+                        "matter_id": valid_mid,
+                        "gates": {"01": "FACTS_EXTRACTED"},
+                        "event": f"Stage 01 Voice Interview extracted facts from transcript: {transcript[:100]}",
+                    },
+                )
+        except LookupError:
+            self._send_json(404, {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": valid_mid})
+            return True
         self._send_json(
             200,
             {
@@ -336,6 +408,9 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
         return True
 
     if path == "/api/stage01b/score":
+        tenant_id = _resolve_tenant_or_400(self, body)
+        if tenant_id is None:
+            return True
         ok_mid, valid_mid = _validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
@@ -344,23 +419,35 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
         speed = float(body.get("speed", 60))
         score = round((margin * 0.4) + (repeatability * 0.35) + (speed * 0.25), 1)
         verdict = "PILOT_PASS" if score >= 70.0 else "HOLD_REVIEW"
-        with STATE_LOCK:
-            state = db.update_state(
-                {
-                    "matter_id": valid_mid,
-                    "gates": {"01b": verdict},
-                    "event": f"Stage 01b Million-O-Meter scored {score}/100 ({verdict})",
-                }
-            )
+        try:
+            with STATE_LOCK:
+                state = db.update_state(
+                    tenant_id,
+                    {
+                        "matter_id": valid_mid,
+                        "gates": {"01b": verdict},
+                        "event": f"Stage 01b Million-O-Meter scored {score}/100 ({verdict})",
+                    },
+                )
+        except LookupError:
+            self._send_json(404, {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": valid_mid})
+            return True
         self._send_json(200, {"score": score, "verdict": verdict, "state": state})
         return True
 
     if path == "/api/stage03m1/estimate":
+        tenant_id = _resolve_tenant_or_400(self, body)
+        if tenant_id is None:
+            return True
         ok_mid, valid_mid = _validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
-        with STATE_LOCK:
-            cur = db.get_state(valid_mid)
+        try:
+            with STATE_LOCK:
+                cur = db.get_state(tenant_id, valid_mid)
+        except LookupError:
+            self._send_json(404, {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": valid_mid})
+            return True
         if "entity" in body and body.get("entity") is not None:
             raw_ent = body.get("entity")
             try:
@@ -386,6 +473,7 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
             chosen = est["partner_usd"]
         with STATE_LOCK:
             state = db.update_state(
+                tenant_id,
                 {
                     "matter_id": cur["matter_id"],
                     "entity": ent,
@@ -395,7 +483,7 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
                     "quote_usd": chosen,
                     "quote_breakdown": est["inputs"],
                     "event": f"03-M1 estimated {ent} Full Value ${est['full_value_usd']:,.2f} ({est['source']})",
-                }
+                },
             )
         est["quote_usd"] = chosen
         est["state"] = state
@@ -403,11 +491,18 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
         return True
 
     if path == "/api/stage01/discover":
+        tenant_id = _resolve_tenant_or_400(self, body)
+        if tenant_id is None:
+            return True
         ok_mid, valid_mid = _validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
-        with STATE_LOCK:
-            state = db.get_state(valid_mid)
+        try:
+            with STATE_LOCK:
+                state = db.get_state(tenant_id, valid_mid)
+        except LookupError:
+            self._send_json(404, {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": valid_mid})
+            return True
         mid = state["matter_id"]
         nick = state.get("nickname") or ""
         entity = state.get("entity", "SpatialOps")
@@ -466,22 +561,30 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
         }
         with STATE_LOCK:
             state = db.update_state(
+                tenant_id,
                 {
                     "matter_id": mid,
                     "intake_summary": brief,
                     "discovery_json": discovery_payload,
                     "event": f"Stage 01 generated {len(questions)} discovery specs ({source})",
-                }
+                },
             )
         self._send_json(200, {"questions": questions, "voice_prompt": voice_prompt, "source": source, "state": state})
-        return
+        return True
 
     if path == "/api/stage01/lock_specs":
+        tenant_id = _resolve_tenant_or_400(self, body)
+        if tenant_id is None:
+            return True
         ok_mid, valid_mid = _validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
-        with STATE_LOCK:
-            state = db.get_state(valid_mid)
+        try:
+            with STATE_LOCK:
+                state = db.get_state(tenant_id, valid_mid)
+        except LookupError:
+            self._send_json(404, {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": valid_mid})
+            return True
         mid = state["matter_id"]
         existing = parse_discovery(state)
         questions = body.get("questions") if isinstance(body.get("questions"), list) else existing.get("questions", [])
@@ -490,14 +593,15 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
         payload = {"questions": questions, "notes": notes, "voice_prompt": voice_prompt}
         with STATE_LOCK:
             state = db.update_state(
+                tenant_id,
                 {
                     "matter_id": mid,
                     "discovery_json": payload,
                     "gates": {"01": "SPECS_LOCKED"},
                     "event": f"Stage 01 locked {len(questions)} builder discovery specs",
-                }
+                },
             )
         self._send_json(200, {"status": "locked", "state": state})
-        return
+        return True
 
     return False

@@ -47,7 +47,7 @@
     </div>
     <div class="flex flex-wrap items-center gap-3">
       <span id="health-pill" class="tabular-nums px-2 py-0.5 rounded fd-hairline-border bg-[#0F172A] text-[#CBD5E1]">PROBING /API/HEALTH…</span>
-      <a href="/api/esp32/hud" target="_blank" rel="noopener" class="fd-btn px-2.5 py-0.5 rounded bg-[#0F172A] fd-hairline-border text-[#7DD3FC] hover:border-[#00F2FF] hover:text-[#F8FAFC]" title="Compact JSON telemetry feed for ESP32-P4 LVGL HUD">
+      <a id="fd-hud-link" href="/api/esp32/hud?tenant_id=internal" target="_blank" rel="noopener" class="fd-btn px-2.5 py-0.5 rounded bg-[#0F172A] fd-hairline-border text-[#7DD3FC] hover:border-[#00F2FF] hover:text-[#F8FAFC]" title="Compact JSON telemetry feed for ESP32-P4 LVGL HUD">
         ESP32-P4 HUD JSON
       </a>
     </div>
@@ -574,9 +574,10 @@
         buttons.forEach(function (b) { b.disabled = true; });
         if (triggerBtn) triggerBtn.textContent = 'Removing…';
 
+        const activeTenant = (typeof window.getActiveTenantId === 'function') ? window.getActiveTenantId() : 'internal';
         fetch('/api/matter/remove', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', 'X-Tenant-Id': activeTenant },
           body: JSON.stringify({ matter_id: DEMO_MATTER_ID })
         })
           .then(function (r) { return r.json().then(function (data) { return { ok: r.ok, data: data }; }); })
@@ -652,7 +653,10 @@
         params.set('sort', lpState.sort || 'updated_desc');
         if (!lpState.showAll) params.set('limit', String(lpState.limit));
 
-        fetch('/api/matters?' + params.toString())
+        const activeTenant = (typeof window.getActiveTenantId === 'function') ? window.getActiveTenantId() : 'internal';
+        fetch('/api/matters?' + params.toString(), {
+          headers: { 'X-Tenant-Id': activeTenant }
+        })
           .then(function (r) { return r.ok ? r.json() : null; })
           .then(function (data) {
             if (seq !== lpFetchSeq) return;
@@ -892,9 +896,10 @@
         newBtn.disabled = true;
         newBtnLabel.textContent = brief ? 'Minting Matter & Calling Local Ollama…' : 'Initializing Matter…';
 
+        const activeTenant = (typeof window.getActiveTenantId === 'function') ? window.getActiveTenantId() : 'internal';
         fetch('/api/matters', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', 'X-Tenant-Id': activeTenant },
           body: JSON.stringify({
             entity: entity,
             isolated: isolated,

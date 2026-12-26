@@ -22,7 +22,7 @@ import integrations
 import ollama_helpers
 import recursive_self_improve as rsi
 from doc_helpers import (
-    safe_slug, safe_slug_filename, safe_join, safe_revision, matter_dir, list_matter_files,
+    safe_slug, safe_slug_filename, safe_join, safe_revision, tenant_dir, matter_dir, list_matter_files,
     typst_escape, typst_str, _inline_md_to_typst, md_to_typst,
     csv_bom_to_typst_table, strip_forbidden_markers, parse_discovery,
     fallback_discovery_questions, validate_matter_id, validate_revision,
@@ -69,6 +69,15 @@ def _validate_optional_matter_id(self: Any, body: Dict[str, Any]) -> Tuple[bool,
     except ValueError:
         self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(raw)})
         return False, None
+
+
+def _resolve_tenant_or_400(self: Any, body: Dict[str, Any]) -> Optional[str]:
+    try:
+        return db.resolve_request_tenant_id(self, body=body)
+    except ValueError as exc:
+        err_code = str(exc).split(":", 1)[0]
+        self._send_json(400, {"error": err_code, "message": str(exc)})
+        return None
 
 
 def _resolve_matter_brand(
@@ -159,11 +168,18 @@ def _resolve_matter_brand(
 def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
     if path == "/api/stage02c/compile":
         import subprocess
+        tenant_id = _resolve_tenant_or_400(self, body)
+        if tenant_id is None:
+            return True
         ok_mid, req_mid = _validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
-        with STATE_LOCK:
-            state = db.get_state(req_mid)
+        try:
+            with STATE_LOCK:
+                state = db.get_state(tenant_id, req_mid)
+        except LookupError:
+            self._send_json(404, {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": req_mid})
+            return True
         try:
             mid = validate_matter_id(state["matter_id"])
         except ValueError:
@@ -189,12 +205,13 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         quote_val = float(state["quote_usd"]) if state.get("quote_usd") is not None else full_val
         credit_val = max(0.0, round(full_val - quote_val, 2))
         tier = str(state.get("pricing_tier", "PARTNER_25"))
-        mdir = matter_dir(mid)
+        tdir = tenant_dir(tenant_id, create=True)
+        mdir = matter_dir(tenant_id, mid)
 
         try:
-            typ_path = safe_join(db.DATA_DIR, f"{slug}_Deliverable_{rev}.typ")
-            pdf_path = safe_join(db.DATA_DIR, f"{slug}_Deliverable_{rev}.pdf")
-            meta_path = safe_join(db.DATA_DIR, f"{slug}_Deliverable_{rev}.meta.json")
+            typ_path = safe_join(tdir, f"{slug}_Deliverable_{rev}.typ")
+            pdf_path = safe_join(tdir, f"{slug}_Deliverable_{rev}.pdf")
+            meta_path = safe_join(tdir, f"{slug}_Deliverable_{rev}.meta.json")
         except ValueError:
             self._send_json(400, {"error": "invalid_path"})
             return True
@@ -311,7 +328,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             os.path.basename(meta_path),
         }
         cur_files = [
-            fi for fi in list_matter_files(mid)
+            fi for fi in list_matter_files(tenant_id, mid)
             if fi.get("name") not in self_generated_names
         ]
         manifest_block = '\n#section_bar("04", "Produced Project Files & CAD Artifacts")\n'
@@ -430,6 +447,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             compiled_at = db.utc_now()
             pdf_name = os.path.basename(pdf_path)
             meta_payload = {
+                "tenant_id": tenant_id,
                 "matter_id": mid,
                 "revision": rev,
                 "stage": "02c",
@@ -446,7 +464,10 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 json.dump(meta_payload, mf, indent=2)
             copied_meta = safe_join(mdir, os.path.basename(meta_path))
             shutil.copy2(meta_path, copied_meta)
-            pdf_url = f"/api/stage02/file?matter_id={urllib.parse.quote(mid)}&name={urllib.parse.quote(pdf_name)}"
+            pdf_url = (
+                f"/api/stage02/file?tenant_id={urllib.parse.quote(tenant_id)}"
+                f"&matter_id={urllib.parse.quote(mid)}&name={urllib.parse.quote(pdf_name)}"
+            )
             stdout = (
                 f"$ typst --version -> {ver}\n"
                 f"[BRAND] entity={brand['entity']} display='{brand['display_name']}' logo={'yes' if brand['logo_path'] else 'none'}\n"
@@ -457,11 +478,12 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             )
             with STATE_LOCK:
                 state = db.update_state(
+                    tenant_id,
                     {
                         "matter_id": mid,
                         "gates": {"02c": "PASS"},
                         "event": f"Stage 02c compiled {pdf_name} ({pdf_bytes} bytes · brand={brand['entity']})",
-                    }
+                    },
                 )
             self._send_json(
                 200,
@@ -485,11 +507,18 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
 
     if path == "/api/stage03m2/invoice":
         import subprocess
+        tenant_id = _resolve_tenant_or_400(self, body)
+        if tenant_id is None:
+            return True
         ok_mid, req_mid = _validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
-        with STATE_LOCK:
-            state = db.get_state(req_mid)
+        try:
+            with STATE_LOCK:
+                state = db.get_state(tenant_id, req_mid)
+        except LookupError:
+            self._send_json(404, {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": req_mid})
+            return True
         try:
             mid = validate_matter_id(state["matter_id"])
         except ValueError:
@@ -516,12 +545,13 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         full_val = float(body["full_value_usd"]) if body.get("full_value_usd") is not None else float(state.get("full_value_usd") or max(amount, 220.0))
         credit_val = max(0.0, round(full_val - amount, 2))
 
+        tdir = tenant_dir(tenant_id, create=True)
         inv_name = f"INV-{mid}_{rev}"
         try:
-            typ_path = safe_join(db.DATA_DIR, f"{inv_name}.typ")
-            pdf_path = safe_join(db.DATA_DIR, f"{inv_name}.pdf")
-            meta_path = safe_join(db.DATA_DIR, f"{inv_name}.meta.json")
-            draft_path = safe_join(db.DATA_DIR, f"{inv_name}_gmail_draft.json")
+            typ_path = safe_join(tdir, f"{inv_name}.typ")
+            pdf_path = safe_join(tdir, f"{inv_name}.pdf")
+            meta_path = safe_join(tdir, f"{inv_name}.meta.json")
+            draft_path = safe_join(tdir, f"{inv_name}_gmail_draft.json")
         except ValueError:
             self._send_json(400, {"error": "invalid_path"})
             return True
@@ -538,7 +568,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         staged_at_now = db.utc_now()
 
         # Read BOM CSV if produced so invoice itemizes actual line items
-        mdir = matter_dir(mid)
+        mdir = matter_dir(tenant_id, mid)
         try:
             bom_cand = safe_join(mdir, f"{slug}_BOM_Pricing_{rev}.csv")
         except ValueError:
@@ -614,6 +644,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
 
         compiled_at = staged_at_now
         meta_payload = {
+            "tenant_id": tenant_id,
             "matter_id": mid,
             "revision": rev,
             "stage": "03-m2",
@@ -643,6 +674,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             draft_subject = branding.scrub_parent_brands(draft_subject)
             draft_body = branding.scrub_parent_brands(draft_body)
         draft_payload = {
+            "tenant_id": tenant_id,
             "mode": "PLAIN_TEXT",
             "auto_send": False,
             "messages_send_disabled": True,
@@ -660,6 +692,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
 
         with STATE_LOCK:
             state = db.update_state(
+                tenant_id,
                 {
                     "matter_id": mid,
                     "pricing_tier": tier,
@@ -667,7 +700,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
                     "quote_usd": amount,
                     "gates": {"03-m2": "DRAFT_STAGED"},
                     "event": f"Stage 03-M2 compiled {inv_name}.pdf (Full ${full_val:,.2f}, Due ${amount:,.2f}, brand={brand['entity']}) & staged PLAIN_TEXT draft.",
-                }
+                },
             )
 
         if not isolated:
@@ -679,7 +712,10 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 "reason": "[CLIENT-ISOLATED] active; Gmail and webhook draft sync blocked (local draft staged only).",
             }
         pdf_name = f"{inv_name}.pdf"
-        pdf_url = f"/api/stage02/file?matter_id={urllib.parse.quote(mid)}&name={urllib.parse.quote(pdf_name)}"
+        pdf_url = (
+            f"/api/stage02/file?tenant_id={urllib.parse.quote(tenant_id)}"
+            f"&matter_id={urllib.parse.quote(mid)}&name={urllib.parse.quote(pdf_name)}"
+        )
 
         self._send_json(
             200,
@@ -699,11 +735,18 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         return
 
     if path == "/api/stage04/commit":
+        tenant_id = _resolve_tenant_or_400(self, body)
+        if tenant_id is None:
+            return True
         ok_mid, req_mid = _validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
-        with STATE_LOCK:
-            state = db.get_state(req_mid)
+        try:
+            with STATE_LOCK:
+                state = db.get_state(tenant_id, req_mid)
+        except LookupError:
+            self._send_json(404, {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": req_mid})
+            return True
         try:
             mid = validate_matter_id(state["matter_id"])
         except ValueError:
@@ -718,12 +761,13 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         route_prefix = "/[CLIENT-ISOLATED]/" if isolated else "/INTERNAL/"
         drive_path = f"{route_prefix}{mid}/"
 
-        # Gather compiled & produced artifacts from both matter workspace and root data/
+        # Gather compiled & produced artifacts from both matter workspace and tenant root dir
         slug = safe_slug(mid)
         artifacts = []
         seen_files = set()
+        tdir = tenant_dir(tenant_id, create=True)
         try:
-            mdir = safe_join(db.DATA_DIR, slug)
+            mdir = safe_join(tdir, slug)
         except ValueError:
             self._send_json(400, {"error": "invalid_path"})
             return True
@@ -741,13 +785,13 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
                     sha = hashlib.sha256(af.read()).hexdigest()[:16]
                 artifacts.append({"file": f"deliverables/{fname}", "sha256_prefix": sha, "bytes": os.path.getsize(fpath)})
                 seen_files.add(fname)
-        for fname in sorted(os.listdir(db.DATA_DIR)):
+        for fname in sorted(os.listdir(tdir)):
             if fname in seen_files or "catalog_manifest" in fname:
                 continue
             if not matches_matter_root_file(fname, mid):
                 continue
             try:
-                fpath = safe_join(db.DATA_DIR, fname)
+                fpath = safe_join(tdir, fname)
             except ValueError:
                 continue
             if not os.path.isfile(fpath):
@@ -778,6 +822,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
             qdrant_768d_indexing = not isolated
 
         manifest = {
+            "tenant_id": tenant_id,
             "matter_id": mid,
             "revision": rev,
             "entity": resolved_entity_key if resolved_entity_key is not None else raw_entity,
@@ -798,7 +843,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
         manifest["qdrant_firewall"] = qdrant_firewall
         manifest["qdrant_chunks_indexed"] = qdrant_indexed
         try:
-            manifest_path = safe_join(db.DATA_DIR, f"{mid}_catalog_manifest.json")
+            manifest_path = safe_join(tdir, f"{mid}_catalog_manifest.json")
         except ValueError:
             self._send_json(400, {"error": "invalid_path"})
             return True
@@ -807,11 +852,12 @@ def handle_post_stage02c_04(self: Any, path: str, body: Dict[str, Any]) -> bool:
 
         with STATE_LOCK:
             state = db.update_state(
+                tenant_id,
                 {
                     "matter_id": mid,
                     "gates": {"04": "COMMITTED_V1_1"},
                     "event": f"Stage 04 committed {drive_path} ({len(artifacts)} artifacts) · Qdrant 768-D {qdrant_firewall}.",
-                }
+                },
             )
 
         # Two-tier Qdrant routing (private vault + sanitized entity KB + optional shared mirror)

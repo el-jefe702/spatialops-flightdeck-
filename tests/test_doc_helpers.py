@@ -23,8 +23,9 @@ def test_list_matter_files_ordering_dedup_exclusions_and_symlink_containment(
     tmp_path: Path,
 ) -> None:
     data_dir = tmp_path / "data"
+    tenant_root = data_dir / "tenants" / "internal"
     mid = "MAT-20261225-001"
-    ws_dir = data_dir / mid
+    ws_dir = tenant_root / mid
     ws_dir.mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(db, "DATA_DIR", str(data_dir))
 
@@ -36,21 +37,21 @@ def test_list_matter_files_ordering_dedup_exclusions_and_symlink_containment(
     (ws_dir / f"{mid}_shared.md").write_text("workspace copy", encoding="utf-8")
 
     # Root files (matching prefixes + duplicate of workspace + other matter + DB files)
-    (data_dir / f"{mid}_shared.md").write_text("root copy", encoding="utf-8")
-    (data_dir / f"{mid}_catalog_manifest.json").write_text("{}", encoding="utf-8")
-    (data_dir / f"INV-{mid}_v1.1.pdf").write_bytes(b"%PDF-1.4")
-    (data_dir / f"{mid}_leak.db").write_bytes(b"db")
-    (data_dir / "MAT-20261225-002_other.md").write_text("other matter", encoding="utf-8")
+    (tenant_root / f"{mid}_shared.md").write_text("root copy", encoding="utf-8")
+    (tenant_root / f"{mid}_catalog_manifest.json").write_text("{}", encoding="utf-8")
+    (tenant_root / f"INV-{mid}_v1.1.pdf").write_bytes(b"%PDF-1.4")
+    (tenant_root / f"{mid}_leak.db").write_bytes(b"db")
+    (tenant_root / "MAT-20261225-002_other.md").write_text("other matter", encoding="utf-8")
 
-    # In-dir symlink is allowed; escape symlink outside DATA_DIR is blocked
+    # In-dir symlink is allowed; escape symlink outside tenant root is blocked
     in_dir_target = ws_dir / "a_bom.csv"
     os.symlink(in_dir_target, ws_dir / "m_link_inside.csv")
     outside_file = tmp_path / "outside_secret.txt"
     outside_file.write_text("secret", encoding="utf-8")
     os.symlink(outside_file, ws_dir / "b_escape_link.txt")
-    os.symlink(outside_file, data_dir / f"{mid}_escape.txt")
+    os.symlink(outside_file, tenant_root / f"{mid}_escape.txt")
 
-    files = doc_helpers.list_matter_files(mid)
+    files = doc_helpers.list_matter_files("internal", mid)
     names_and_scopes = [(f["name"], f["scope"]) for f in files]
 
     assert names_and_scopes == [
@@ -72,15 +73,16 @@ def test_list_matter_files_filters_before_stat_on_large_root_dir(
     tmp_path: Path,
 ) -> None:
     data_dir = tmp_path / "data"
-    data_dir.mkdir(parents=True, exist_ok=True)
+    tenant_root = data_dir / "tenants" / "internal"
+    tenant_root.mkdir(parents=True, exist_ok=True)
     mid = "MAT-20261225-042"
     monkeypatch.setattr(db, "DATA_DIR", str(data_dir))
 
     # Populate 1,000 unrelated root entries and 2 matching files
     for i in range(1000):
-        (data_dir / f"MAT-20261201-{i:03d}_artifact.json").write_text("{}", encoding="utf-8")
-    (data_dir / f"{mid}_report.md").write_text("# Report", encoding="utf-8")
-    (data_dir / f"INV-{mid}_v1.1.pdf").write_bytes(b"%PDF")
+        (tenant_root / f"MAT-20261201-{i:03d}_artifact.json").write_text("{}", encoding="utf-8")
+    (tenant_root / f"{mid}_report.md").write_text("# Report", encoding="utf-8")
+    (tenant_root / f"INV-{mid}_v1.1.pdf").write_bytes(b"%PDF")
 
     stat_calls = {"n": 0}
     orig_scandir = os.scandir
@@ -112,7 +114,7 @@ def test_list_matter_files_filters_before_stat_on_large_root_dir(
 
     monkeypatch.setattr(os, "scandir", lambda p: _CountingScandir(p))
 
-    files = doc_helpers.list_matter_files(mid)
+    files = doc_helpers.list_matter_files("internal", mid)
     assert [f["name"] for f in files] == [f"INV-{mid}_v1.1.pdf", f"{mid}_report.md"]
     # Only the 2 matching entries should incur is_file() + stat() (4 calls total), never all 1,002 entries
     assert stat_calls["n"] == 4

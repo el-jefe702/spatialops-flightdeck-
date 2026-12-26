@@ -147,6 +147,7 @@ def test_stage04_commit_isolated_matter_keeps_pending_shared_zero(
 
     mid = "MAT-20261225-081"
     db.create_matter(
+        "internal",
         mid,
         entity="SpatialOps",
         isolated=True,
@@ -162,6 +163,7 @@ def test_stage04_commit_isolated_matter_keeps_pending_shared_zero(
 
     class _FakeHandler:
         def __init__(self) -> None:
+            self.headers: dict[str, str] = {"X-Tenant-Id": "internal"}
             self.status_code: int | None = None
             self.payload: Any = None
 
@@ -200,6 +202,7 @@ def test_stage04_commit_allowed_matter_forwards_client_name_and_denylist(
 
     mid = "MAT-20261225-082"
     db.create_matter(
+        "internal",
         mid,
         entity="SpatialOps",
         isolated=False,
@@ -209,8 +212,8 @@ def test_stage04_commit_allowed_matter_forwards_client_name_and_denylist(
 
     orig_update_state = db.update_state
 
-    def fake_update_state(patch: dict[str, Any]) -> dict[str, Any]:
-        st = orig_update_state(patch)
+    def fake_update_state(tenant_id: str, patch: dict[str, Any]) -> dict[str, Any]:
+        st = orig_update_state(tenant_id, patch)
         st["client_name"] = "Acme Aerospace"
         st["client_denylist"] = ["FalconX"]
         return st
@@ -228,6 +231,7 @@ def test_stage04_commit_allowed_matter_forwards_client_name_and_denylist(
 
     class _FakeHandler:
         def __init__(self) -> None:
+            self.headers: dict[str, str] = {"X-Tenant-Id": "internal"}
             self.status_code: int | None = None
             self.payload: Any = None
 
@@ -384,6 +388,7 @@ def test_push_two_tier_rejects_unknown_entity(
 
 class _DummyRouteHandler:
     def __init__(self) -> None:
+        self.headers: dict[str, str] = {"X-Tenant-Id": "internal"}
         self.status_code: int = 0
         self.json_body: dict[str, Any] = {}
 
@@ -419,7 +424,7 @@ def test_matter_creation_and_state_reject_unknown_entity(
     )
     assert h_bad.status_code == 400
     assert h_bad.json_body["error"] == "invalid_entity"
-    ids = [m["matter_id"] for m in backend_db.list_matters(archived="all")]
+    ids = [m["matter_id"] for m in backend_db.list_matters("internal", archived="all")]
     assert "MAT-20261226-901" not in ids
 
     # Normalized variant "FieldIT WhiteLabel" is accepted
@@ -460,8 +465,8 @@ def test_stage02c_and_stage03m2_reject_cross_entity_brand_override_and_isolate_w
     backend_db.reset_init_state()
     backend_db.init_db()
 
-    backend_db.create_matter("MAT-20261226-002", entity="SLCreations", isolated=True)
-    backend_db.create_matter("MAT-20261226-003", entity="FieldIT WhiteLabel", isolated=True)
+    backend_db.create_matter("internal", "MAT-20261226-002", entity="SLCreations", isolated=True)
+    backend_db.create_matter("internal", "MAT-20261226-003", entity="FieldIT WhiteLabel", isolated=True)
 
     # 1) SLCreations invoice rejects cross-entity brand_override="spatialops" and writes no .typ file
     h_inv_bad = _DummyRouteHandler()
@@ -510,7 +515,7 @@ def test_stage02c_and_stage03m2_reject_cross_entity_brand_override_and_isolate_w
     )
     assert h_wl.status_code == 200
     assert h_wl.json_body["brand"] == "it_whitelabel"
-    inv_typ = (tmp_path / "INV-MAT-20261226-003_v1.1.typ").read_text(encoding="utf-8")
+    inv_typ = (tmp_path / "tenants" / "internal" / "INV-MAT-20261226-003_v1.1.typ").read_text(encoding="utf-8")
     inv_body = "\n".join(line for line in inv_typ.splitlines() if not line.startswith("#import "))
     assert "SpatialOps, LLC" not in inv_typ
     assert 'callout_box("ISSUED BY", "SpatialOps, LLC' not in inv_typ
@@ -551,6 +556,7 @@ def test_stage04_commit_fieldit_whitelabel_never_routes_to_spatialops(
     backend_db.init_db()
 
     backend_db.create_matter(
+        "internal",
         "MAT-20261226-001",
         entity="FieldIT-WhiteLabel",
         isolated=False,
@@ -708,6 +714,7 @@ def test_stage04_commit_blocks_whitelabel_and_opt_out_indexing(
 
     class _DummyHandler:
         def __init__(self) -> None:
+            self.headers: dict[str, str] = {"X-Tenant-Id": "internal"}
             self.status_code: int | None = None
             self.payload: Any = None
 
@@ -718,7 +725,7 @@ def test_stage04_commit_blocks_whitelabel_and_opt_out_indexing(
     # Case 1: non-isolated FieldIT / FieldIT-WhiteLabel matter must be blocked fail-closed
     for entity in ("FieldIT", "FieldIT-WhiteLabel"):
         mid = f"MAT-20261225-{101 if entity == 'FieldIT' else 102}"
-        db.create_matter(mid, entity=entity, isolated=False, intake_summary="White-label field rack notes")
+        db.create_matter("internal", mid, entity=entity, isolated=False, intake_summary="White-label field rack notes")
         h = _DummyHandler()
         routes_stage02c_04.handle_post_stage02c_04(h, "/api/stage04/commit", {"matter_id": mid})
         assert h.status_code == 200
@@ -730,7 +737,7 @@ def test_stage04_commit_blocks_whitelabel_and_opt_out_indexing(
 
     # Case 2: non-isolated SpatialOps matter with qdrant_768d_indexing=False must be blocked fail-closed
     mid_opt = "MAT-20261225-103"
-    db.create_matter(mid_opt, entity="SpatialOps", isolated=False, intake_summary="Opt-out indexing matter")
+    db.create_matter("internal", mid_opt, entity="SpatialOps", isolated=False, intake_summary="Opt-out indexing matter")
     h_opt = _DummyHandler()
     routes_stage02c_04.handle_post_stage02c_04(
         h_opt,
@@ -767,6 +774,7 @@ def test_stage04_commit_propagates_client_name_and_denylist_to_push_two_tier(
 
     mid = "MAT-20261225-104"
     db.create_matter(
+        "internal",
         mid,
         entity="SpatialOps",
         isolated=False,
@@ -802,6 +810,7 @@ def test_stage04_commit_propagates_client_name_and_denylist_to_push_two_tier(
 
     class _DummyHandler:
         def __init__(self) -> None:
+            self.headers: dict[str, str] = {"X-Tenant-Id": "internal"}
             self.status_code: int | None = None
             self.payload: Any = None
 

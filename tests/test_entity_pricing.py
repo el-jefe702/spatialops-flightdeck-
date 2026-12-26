@@ -27,7 +27,7 @@ from backend import routes_stage02  # noqa: E402
 class _DummyHandler:
     def __init__(self, path: str = "") -> None:
         self.path = path
-        self.headers: Dict[str, str] = {}
+        self.headers: Dict[str, str] = {"X-Tenant-Id": "internal"}
         self.status_code: int = 0
         self.headers_out: Dict[str, str] = {}
         self.json_body: Any = None
@@ -146,7 +146,9 @@ def test_quote_estimation_and_stage02_bom_share_identical_rates(
     prof = ollama_helpers.get_entity_pricing_profile(entity)
 
     state = db.update_state(
+        "internal",
         {
+            "matter_id": db.DEFAULT_MATTER_ID,
             "entity": entity,
             "nickname": f"Parity Test {entity}",
             "intake_summary": "Pricing parity check",
@@ -154,7 +156,7 @@ def test_quote_estimation_and_stage02_bom_share_identical_rates(
             "quote_usd": quote["partner_usd"],
             "overhead_floor_usd": quote["overhead_floor_usd"],
             "quote_breakdown": "",
-        }
+        },
     )
     mid = state["matter_id"]
 
@@ -172,7 +174,7 @@ def test_quote_estimation_and_stage02_bom_share_identical_rates(
     bom_files = [f for f in handler.json_body["generated"] if f.endswith(".csv")]
     assert len(bom_files) == 1
 
-    bom_path = data_dir / mid / bom_files[0]
+    bom_path = data_dir / "tenants" / "internal" / mid / bom_files[0]
     with bom_path.open("r", encoding="utf-8", newline="") as bf:
         rows = list(csv.reader(bf))
 
@@ -233,7 +235,9 @@ def test_single_profile_update_propagates_to_quote_and_bom(
     assert quote["full_value_usd"] == expected_full
 
     state = db.update_state(
+        "internal",
         {
+            "matter_id": db.DEFAULT_MATTER_ID,
             "entity": "FieldIT-WhiteLabel",
             "nickname": "Rate Propagation Check",
             "intake_summary": "Verify single source of truth",
@@ -241,7 +245,7 @@ def test_single_profile_update_propagates_to_quote_and_bom(
             "quote_usd": quote["partner_usd"],
             "overhead_floor_usd": quote["overhead_floor_usd"],
             "quote_breakdown": "",
-        }
+        },
     )
     mid = state["matter_id"]
 
@@ -253,7 +257,7 @@ def test_single_profile_update_propagates_to_quote_and_bom(
     )
     assert handler.status_code == 200
     bom_name = [f for f in handler.json_body["generated"] if f.endswith(".csv")][0]
-    with (data_dir / mid / bom_name).open("r", encoding="utf-8", newline="") as bf:
+    with (data_dir / "tenants" / "internal" / mid / bom_name).open("r", encoding="utf-8", newline="") as bf:
         rows = list(csv.reader(bf))
 
     row_map = {row[0]: row for row in rows[1:]}

@@ -447,16 +447,33 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
             if len(parts) == 4:
                 matter_id = parts[2]
                 payload = body if isinstance(body, dict) else {}
-                status_code, result = handle_reinject(matter_id, payload)
+                try:
+                    tenant_id = db.resolve_request_tenant_id(self, body=payload)
+                except ValueError as exc:
+                    err_code = str(exc).split(":", 1)[0]
+                    self._send_json(400, {"error": err_code, "message": str(exc)})
+                    return
+                status_code, result = handle_reinject(matter_id, payload, tenant_id=tenant_id)
                 self._send_json(status_code, result)
                 return
         self._send_json(404, {"error": "not_found", "path": path})
 
 
-def handle_reinject(matter_id: str, payload: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+def handle_reinject(
+    matter_id: str,
+    payload: Dict[str, Any],
+    tenant_id: Optional[str] = None,
+) -> Tuple[int, Dict[str, Any]]:
     """Upsert a Stage 01 inference payload into a matter and advance it to the next stage."""
     import re
     from doc_helpers import validate_matter_id, validate_revision
+
+    raw_tid = tenant_id if tenant_id is not None else payload.get("tenant_id")
+    try:
+        tid = db.validate_tenant_id(raw_tid)
+    except ValueError as exc:
+        err_code = str(exc).split(":", 1)[0]
+        return 400, {"error": err_code, "message": str(exc)}
 
     try:
         mid = validate_matter_id(matter_id)
@@ -491,8 +508,8 @@ def handle_reinject(matter_id: str, payload: Dict[str, Any]) -> Tuple[int, Dict[
         "event": f"Re-injected Stage {payload.get('source_stage', '01')} inference -> {payload.get('next_stage', next_code)}.",
     }
     with STATE_LOCK:
-        state = db.update_state(update)
-    return 200, {"ok": True, "matter_id": mid, "selectedStage": next_code, "state": state}
+        state = db.update_state(tid, update, create_if_missing=True)
+    return 200, {"ok": True, "tenant_id": tid, "matter_id": mid, "selectedStage": next_code, "state": state}
 
 
 def handle_ollama_tags(force_refresh: bool = False) -> Tuple[int, Dict[str, Any]]:

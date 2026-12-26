@@ -60,8 +60,8 @@ def test_cad_generate_enforces_matter_isolation_end_to_end(monkeypatch, tmp_path
     monkeypatch.setattr(db, "DB_PATH", str(db_path))
     db.reset_init_state()
     db.init_db()
-    db.create_matter("MAT-20261225-101", entity="SpatialOps", isolated=False, nickname="Internal CAD")
-    db.create_matter("MAT-20261225-102", entity="SpatialOps", isolated=True, nickname="Client CAD")
+    db.create_matter("internal", "MAT-20261225-101", entity="SpatialOps", isolated=False, nickname="Internal CAD")
+    db.create_matter("internal", "MAT-20261225-102", entity="SpatialOps", isolated=True, nickname="Client CAD")
     ollama_helpers.reset_ollama_circuit_breaker()
 
     monkeypatch.setenv("FLIGHTDECK_COLAB_URL", "https://gpu.trycloudflare.com")

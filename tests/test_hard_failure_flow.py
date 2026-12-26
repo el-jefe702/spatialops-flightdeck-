@@ -11,6 +11,7 @@ import routes_stage01
 
 class FakeHandler:
     def __init__(self) -> None:
+        self.headers = {"X-Tenant-Id": "internal"}
         self.payload = None
         self.status_code = None
 
@@ -23,7 +24,7 @@ def test_hard_failure_ends_project_and_queues_reason_for_stage05(monkeypatch, tm
     monkeypatch.setattr(db, "DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "data" / "flightdeck.db"))
     db.init_db()
-    db.create_matter("MAT-20261225-099")
+    db.create_matter("internal", "MAT-20261225-099")
 
     handler = FakeHandler()
     reason = "CAD geometry intersects the enclosure wall"

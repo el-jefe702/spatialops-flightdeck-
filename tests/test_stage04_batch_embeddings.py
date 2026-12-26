@@ -209,7 +209,7 @@ def test_stage04_commit_runs_drive_qdrant_and_two_tier_concurrently(
     monkeypatch.setattr(db, "DB_PATH", str(db_path))
     db.init_db()
     mid = "MAT-20261225-077"
-    db.create_matter(mid, entity="SpatialOps", isolated=False, intake_summary="Precision sensor housing")
+    db.create_matter("internal", mid, entity="SpatialOps", isolated=False, intake_summary="Precision sensor housing")
 
     barrier = threading.Barrier(3, timeout=2.0)
     ran: List[str] = []
@@ -235,6 +235,7 @@ def test_stage04_commit_runs_drive_qdrant_and_two_tier_concurrently(
 
     class _FakePostHandler:
         def __init__(self) -> None:
+            self.headers: Dict[str, str] = {"X-Tenant-Id": "internal"}
             self.status_code: int | None = None
             self.payload: Any = None
 
