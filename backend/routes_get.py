@@ -10,7 +10,7 @@ from typing import Any, Optional
 import db
 import recursive_self_improve as rsi
 from doc_helpers import (
-    safe_slug, list_matter_files, validate_matter_id, ensure_within_data_dir,
+    safe_slug, list_matter_files, validate_matter_id, safe_join,
     is_blocked_db_file, matches_matter_root_file, sanitize_content_disposition_filename,
 )
 
@@ -33,6 +33,13 @@ MIME_MAP = {
     ".webp": "image/webp",
     ".zip": "application/zip",
 }
+
+
+def _format_content_disposition(disposition: str, filename: str, fallback: str = "download") -> str:
+    """Format a safe Content-Disposition header using an allowlist-sanitized filename."""
+    disp = "attachment" if disposition == "attachment" else "inline"
+    safe_name = sanitize_content_disposition_filename(filename, fallback=fallback)
+    return f'{disp}; filename="{safe_name}"'
 
 
 def handle_get(self: Any, send_body: bool = True) -> None:
@@ -98,7 +105,8 @@ def handle_get(self: Any, send_body: bool = True) -> None:
             raw = "\n".join(json.dumps(e) for e in events).encode("utf-8") + (b"\n" if events else b"")
             self.send_response(200)
             self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
-            self.send_header("Content-Disposition", 'attachment; filename="flightdeck_events.jsonl"')
+            self.send_header("Content-Disposition", _format_content_disposition("attachment", "flightdeck_events.jsonl"))
+            self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Content-Length", str(len(raw)))
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
@@ -150,7 +158,11 @@ def handle_get(self: Any, send_body: bool = True) -> None:
     if path == "/api/stage02/files":
         with STATE_LOCK:
             state = db.get_state(matter_id)
-        mid = state["matter_id"]
+        try:
+            mid = validate_matter_id(state["matter_id"])
+        except ValueError:
+            self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))}, send_body=send_body)
+            return
         self._send_json(
             200,
             {
@@ -188,15 +200,15 @@ def handle_get(self: Any, send_body: bool = True) -> None:
             return
         fpath = ""
         try:
-            mdir = ensure_within_data_dir(os.path.join(db.DATA_DIR, mid))
-            cand_ws = ensure_within_data_dir(os.path.join(mdir, req_name), base_dir=mdir)
+            mdir = safe_join(db.DATA_DIR, safe_slug(mid))
+            cand_ws = safe_join(mdir, req_name)
             if os.path.isfile(cand_ws):
                 fpath = cand_ws
         except ValueError:
             fpath = ""
         if not fpath and matches_matter_root_file(req_name, mid):
             try:
-                cand_root = ensure_within_data_dir(os.path.join(db.DATA_DIR, req_name))
+                cand_root = safe_join(db.DATA_DIR, req_name)
                 if os.path.isfile(cand_root):
                     fpath = cand_root
             except ValueError:
@@ -220,12 +232,18 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         safe_inline_exts = {".pdf", ".png", ".jpg", ".jpeg", ".webp", ".svg", ".txt", ".md", ".csv", ".json"}
         force_download = qs.get("download", ["0"])[0] == "1" or ext not in safe_inline_exts
         disp = "attachment" if force_download else "inline"
-        safe_hdr_name = sanitize_content_disposition_filename(req_name, fallback="download")
-        csp = "sandbox; default-src 'none'" if ctype == "image/svg+xml" else "sandbox"
+        if ctype == "image/svg+xml":
+            csp = "sandbox; default-src 'none'"
+        elif ext == ".pdf":
+            csp = "default-src 'self'; script-src 'none'; object-src 'self'; frame-ancestors 'self'"
+        else:
+            csp = "sandbox"
         self.send_response(200)
         self.send_header("Content-Type", ctype)
-        self.send_header("Content-Disposition", f'{disp}; filename="{safe_hdr_name}"')
+        self.send_header("Content-Disposition", _format_content_disposition(disp, req_name, fallback="download"))
         self.send_header("X-Content-Type-Options", "nosniff")
+        if ext == ".pdf":
+            self.send_header("X-Frame-Options", "SAMEORIGIN")
         self.send_header("Content-Security-Policy", csp)
         self.send_header("Content-Length", str(len(raw)))
         self.send_header("Cache-Control", "no-store")
@@ -243,18 +261,21 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         except ValueError:
             self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))}, send_body=send_body)
             return
-        slug = mid
+        slug = safe_slug(mid)
         rev = str(state.get("revision") or "v1.1")
         buf = io.BytesIO()
         included = []
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-            mdir = ensure_within_data_dir(os.path.join(db.DATA_DIR, slug))
-            if os.path.isdir(mdir):
+            try:
+                mdir = safe_join(db.DATA_DIR, slug)
+            except ValueError:
+                mdir = ""
+            if mdir and os.path.isdir(mdir):
                 for fname in sorted(os.listdir(mdir)):
                     if is_blocked_db_file(fname):
                         continue
                     try:
-                        fpath = ensure_within_data_dir(os.path.join(mdir, fname), base_dir=mdir)
+                        fpath = safe_join(mdir, fname)
                     except ValueError:
                         continue
                     if os.path.isfile(fpath):
@@ -266,7 +287,7 @@ def handle_get(self: Any, send_body: bool = True) -> None:
                     if not matches_matter_root_file(fname, mid):
                         continue
                     try:
-                        fpath = ensure_within_data_dir(os.path.join(db.DATA_DIR, fname))
+                        fpath = safe_join(db.DATA_DIR, fname)
                     except ValueError:
                         continue
                     if not os.path.isfile(fpath):
@@ -290,13 +311,15 @@ def handle_get(self: Any, send_body: bool = True) -> None:
                 ),
             )
         raw = buf.getvalue()
-        safe_bundle_name = sanitize_content_disposition_filename(
-            f"{slug}_release_bundle_{rev}.zip",
-            fallback=f"{slug}_release_bundle.zip",
-        )
+        safe_rev = sanitize_content_disposition_filename(rev, fallback="v1.1")
+        bundle_filename = f"{slug}_release_bundle_{safe_rev}.zip"
         self.send_response(200)
         self.send_header("Content-Type", "application/zip")
-        self.send_header("Content-Disposition", f'attachment; filename="{safe_bundle_name}"')
+        self.send_header(
+            "Content-Disposition",
+            _format_content_disposition("attachment", bundle_filename, fallback=f"{slug}_release_bundle_v1.1.zip"),
+        )
+        self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Length", str(len(raw)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
