@@ -451,7 +451,10 @@ function hideToast() {
   const host = document.getElementById('flightdeck-toast');
   if (!host) return;
   clearTimeout(host._timer);
+  clearTimeout(host._leaveTimer);
   host._timer = null;
+  host._leaveTimer = null;
+  host.classList.remove('fd-toast--leaving');
   host.dataset.persist = 'false';
   host.hidden = true;
 }
@@ -475,13 +478,13 @@ function showToast(message, tone, options) {
   host.setAttribute('aria-live', isError ? 'assertive' : 'polite');
   host.dataset.tone = tone || 'ok';
   host.dataset.persist = String(persist);
-  let borderClass = 'border-primary bg-primary-container text-on-primary-container';
+  let toneClass = 'fd-toast--ok border-primary bg-surface-container text-on-surface';
   if (isError) {
-    borderClass = 'border-error bg-surface-container text-error';
+    toneClass = 'fd-toast--error border-error bg-surface-container text-error';
   } else if (tone === 'hold') {
-    borderClass = 'border-secondary bg-secondary-container text-on-secondary-container';
+    toneClass = 'fd-toast--hold border-secondary bg-surface-container text-on-secondary-container';
   }
-  host.className = 'fixed bottom-5 right-5 z-50 px-md py-sm rounded border-2 font-mono text-mono-sm shadow-lg transition-opacity duration-150 max-w-md flex items-center justify-between gap-sm ' + borderClass;
+  host.className = 'fd-toast ' + toneClass;
   host.textContent = String(message == null ? '' : message);
   const dismissBtn = document.createElement('button');
   dismissBtn.type = 'button';
@@ -494,10 +497,16 @@ function showToast(message, tone, options) {
   host.appendChild(dismissBtn);
   host.hidden = false;
   clearTimeout(host._timer);
+  clearTimeout(host._leaveTimer);
   host._timer = null;
+  host._leaveTimer = null;
   if (!persist) {
     host._timer = setTimeout(function () {
-      host.hidden = true;
+      host.classList.add('fd-toast--leaving');
+      host._leaveTimer = setTimeout(function () {
+        host.hidden = true;
+        host.classList.remove('fd-toast--leaving');
+      }, 180);
     }, duration);
   }
 }
@@ -735,7 +744,7 @@ function openFlightdeckModal(options) {
         overlay.hidden = true;
       }
       if (previousFocus && typeof previousFocus.focus === 'function') {
-        try { previousFocus.focus(); } catch (_) { console.warn('[flightdeck]', _); }
+        try { previousFocus.focus(); } catch (err) { console.warn('[flightdeck]', err); }
       }
       resolve(value);
     }
@@ -813,7 +822,7 @@ function openFlightdeckModal(options) {
     }
     const initialTarget = opts.initialFocus || confirmBtn || cancelBtn || closeBtn;
     if (initialTarget && typeof initialTarget.focus === 'function') {
-      try { initialTarget.focus(); } catch (_) { console.warn('[flightdeck]', _); }
+      try { initialTarget.focus(); } catch (err) { console.warn('[flightdeck]', err); }
     }
   });
 }
@@ -882,7 +891,7 @@ function openPromptModal(options) {
         });
       }
       if (typeof inputEl.select === 'function' && inputEl.value) {
-        try { inputEl.select(); } catch (_) { console.warn('[flightdeck]', _); }
+        try { inputEl.select(); } catch (err) { console.warn('[flightdeck]', err); }
       }
     },
     onConfirm: function () {
