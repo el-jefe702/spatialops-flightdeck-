@@ -125,6 +125,7 @@ def test_stage02_revise_ignores_symlinked_scad_outside_mdir(
 ) -> None:
     _init_temp_db(monkeypatch, tmp_path)
     mid = db.get_state()["matter_id"]
+    db.update_state({"matter_id": mid, "gates": {"03-m1": "APPROVED"}}, allow_quote_approval=True)
     mdir = Path(doc_helpers.matter_dir(mid))
 
     outside_secret = tmp_path / "outside_secret.scad"
@@ -151,7 +152,15 @@ def test_stage02c_compile_skips_symlinked_inputs_and_qa_scads(
 ) -> None:
     data_dir = _init_temp_db(monkeypatch, tmp_path)
     mid = db.get_state()["matter_id"]
-    db.update_state({"matter_id": mid, "nickname": "Balsa Mustang Flyer", "intake_summary": "mustang glider"})
+    db.update_state(
+        {
+            "matter_id": mid,
+            "nickname": "Balsa Mustang Flyer",
+            "intake_summary": "mustang glider",
+            "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED"},
+        },
+        allow_quote_approval=True,
+    )
     mdir = Path(doc_helpers.matter_dir(mid))
 
     outside_secret = tmp_path / "outside_secret.txt"
@@ -202,7 +211,15 @@ def test_stage04_commit_skips_symlinked_spec_for_two_tier_indexing(
 ) -> None:
     _init_temp_db(monkeypatch, tmp_path)
     mid = db.get_state()["matter_id"]
-    db.update_state({"matter_id": mid, "isolated": False, "intake_summary": "Internal build"})
+    db.update_state(
+        {
+            "matter_id": mid,
+            "isolated": False,
+            "intake_summary": "Internal build",
+            "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS"},
+        },
+        allow_quote_approval=True,
+    )
     mdir = Path(doc_helpers.matter_dir(mid))
 
     outside_secret = tmp_path / "outside_spec.md"
@@ -230,7 +247,10 @@ def test_write_target_symlink_escape_returns_400_without_overwriting_outside_fil
 ) -> None:
     data_dir = _init_temp_db(monkeypatch, tmp_path)
     mid = db.get_state()["matter_id"]
-    db.update_state({"matter_id": mid, "gates": {"03-m1": "APPROVED"}}, allow_quote_approval=True)
+    db.update_state(
+        {"matter_id": mid, "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS"}},
+        allow_quote_approval=True,
+    )
     mdir = Path(doc_helpers.matter_dir(mid))
 
     outside_target = tmp_path / "protected_outside.txt"
@@ -258,7 +278,10 @@ def test_normal_matter_id_and_revision_filenames_preserved(
 ) -> None:
     data_dir = _init_temp_db(monkeypatch, tmp_path)
     mid = "MAT-20261216-001"
-    db.update_state({"matter_id": mid, "gates": {"03-m1": "APPROVED"}}, allow_quote_approval=True)
+    db.update_state(
+        {"matter_id": mid, "gates": {"03-m1": "APPROVED", "02c": "PASS"}},
+        allow_quote_approval=True,
+    )
     mdir = data_dir / mid
 
     monkeypatch.setattr(integrations, "sync_drive_catalog", lambda manifest, path: {"status": "ok"})

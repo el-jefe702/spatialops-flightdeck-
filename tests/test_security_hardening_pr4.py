@@ -314,6 +314,7 @@ def test_exact_matter_lookup_blocks_cross_matter_substring_disclosure(
     assert b"matter B own" in h_own.wfile.getvalue()
 
     # Stage 05 bundle for Matter B must not include Matter A's file or any .db files
+    db.update_state({"matter_id": mid_b, "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS", "04": "COMMITTED_V1_1"}}, allow_quote_approval=True)
     h_bundle = _DummyHandler(f"/api/stage05/bundle?matter_id={mid_b}")
     routes_get.handle_get(h_bundle)
     assert h_bundle.status_code == 200
@@ -487,6 +488,7 @@ def test_content_disposition_sanitization_blocks_crlf_quotes_and_separators(
         assert h.status_code == 400
 
     # /api/stage05/bundle sanitizes revision even if DB contains a poisoned revision value
+    db.update_state({"matter_id": mid, "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS", "04": "COMMITTED_V1_1"}}, allow_quote_approval=True)
     with db.get_conn() as conn:
         conn.execute(
             "UPDATE matters SET revision = ? WHERE matter_id = ?",

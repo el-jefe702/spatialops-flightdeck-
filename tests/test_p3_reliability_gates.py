@@ -180,6 +180,7 @@ def test_stage02_generate_uses_cad_router_and_enforces_schema(
         nickname="SOAC Angled Console",
         intake_summary="Sloped desktop console housing for telemetry display",
     )
+    db.update_state({"matter_id": "MAT-20261225-010", "gates": {"03-m1": "APPROVED"}}, allow_quote_approval=True)
 
     called: Dict[str, Any] = {}
     orig_render = cad_router.render_sandboxed_scad
@@ -290,7 +291,10 @@ def test_stage02c_enforces_reference_photo_gate(
     monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "data" / "flightdeck.db"))
     db.init_db()
     db.create_matter("MAT-20261225-012", entity="SpatialOps", nickname="Ref Gate Test")
-    db.update_state({"matter_id": "MAT-20261225-012", "revision": "v1.2", "gates": {"02": "REVISED_V1_2"}})
+    db.update_state(
+        {"matter_id": "MAT-20261225-012", "revision": "v1.2", "gates": {"03-m1": "APPROVED", "02": "REVISED_V1_2"}},
+        allow_quote_approval=True,
+    )
 
     # Without reference photo on v1.2, Stage 02c must HOLD with 422
     h_missing = FakeHandler()

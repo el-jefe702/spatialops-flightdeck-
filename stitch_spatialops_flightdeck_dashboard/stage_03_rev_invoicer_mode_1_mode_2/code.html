@@ -113,7 +113,7 @@
 
         <!-- MODE 1 — PRE-WORK QUOTE GATE -->
         <section id="mode-1" aria-label="Mode 1 Pre-Work Quote Gate" class="panel-elevation border-2 border-secondary rounded-md p-xl flex flex-col justify-between gap-lg">
-          <div class="flex flex-col gap-lg">
+          <div class="flex flex-col gap-md">
             <header class="flex items-center justify-between gap-md pb-md border-b border-outline-variant">
               <div class="flex items-center gap-sm">
                 <span class="font-headline text-headline-md text-on-secondary-container px-sm py-xs rounded bg-secondary-container border border-secondary tabular-nums">03 · M1</span>
@@ -122,58 +122,193 @@
               <span class="font-mono text-mono-sm px-sm py-xs rounded bg-secondary-container text-on-secondary-container border border-secondary">QUOTE BRAKE</span>
             </header>
 
-            <p class="font-body text-body-sm text-on-surface-variant" data-design-text-token="body-sm">
-              Positioned between Stage 01 and Stage 02. Select commercial tier or engage PILOT-ZERO before unlocking build execution.
-            </p>
+            <!-- 1. Line-Item Quote Builder -->
+            <div id="fd-quote-builder" class="flex flex-col gap-sm">
+              <div class="flex flex-wrap items-center justify-between gap-xs">
+                <div class="flex flex-col gap-0.5">
+                  <span class="font-label text-label-sm text-on-surface-variant uppercase tracking-wider">LINE-ITEM QUOTE BUILDER</span>
+                  <span id="fd-calc-entity-badge" class="font-mono text-mono-sm text-tertiary"></span>
+                </div>
+                <div class="flex flex-wrap items-center gap-xs">
+                  <button type="button" id="fd-reset-defaults-btn" class="inline-flex items-center gap-1 px-sm py-xs rounded bg-surface-container border border-outline-variant text-on-surface-variant font-label text-label-sm hover:border-primary hover:text-primary cursor-pointer transition-colors">
+                    <span class="material-symbols-outlined text-body-sm" aria-hidden="true">restart_alt</span>
+                    <span>Reset Defaults</span>
+                  </button>
+                  <button type="button" id="fd-ollama-estimate-btn" class="inline-flex items-center gap-1 px-sm py-xs rounded bg-surface-container border border-outline-variant text-on-surface font-label text-label-sm hover:border-primary hover:text-primary cursor-pointer transition-colors">
+                    <span class="material-symbols-outlined text-body-sm" aria-hidden="true">auto_awesome</span>
+                    <span>Estimate from Scope</span>
+                  </button>
+                  <button type="button" id="fd-add-line-item-btn" class="inline-flex items-center gap-1 px-sm py-xs rounded bg-primary-container border border-primary text-primary font-label text-label-sm hover:bg-primary hover:text-on-primary cursor-pointer transition-colors">
+                    <span class="material-symbols-outlined text-body-sm" aria-hidden="true">add</span>
+                    <span>Add Line Item</span>
+                  </button>
+                </div>
+              </div>
 
-            <!-- Pricing Tier Selector -->
-            <div class="grid grid-cols-2 lg:grid-cols-4 gap-sm">
-              <button type="button" data-tier="FULL" data-amount="$4,800.00" data-label="Full Value" aria-pressed="false" class="tier-btn p-md rounded bg-surface border border-outline-variant text-left flex flex-col gap-xs hover:border-outline transition-colors duration-state-change ease-state-change">
-                <span class="font-label text-label-sm text-on-surface-variant">Full Value</span>
-                <span class="font-mono text-headline-md text-on-surface tabular-nums">$4,800.00</span>
-              </button>
-
-              <button type="button" data-tier="PARTNER" data-amount="$3,600.00" data-label="Partner (-25%)" aria-pressed="true" class="tier-btn p-md rounded bg-primary-container border-2 border-primary text-left flex flex-col gap-xs transition-colors duration-state-change ease-state-change">
-                <span class="font-label text-label-sm text-on-primary-container">Partner (-25%)</span>
-                <span class="font-mono text-headline-md text-on-primary-container tabular-nums">$3,600.00</span>
-              </button>
-
-              <button type="button" data-tier="FF" data-amount="$2,400.00" data-label="F&amp;F Floor (-50%)" aria-pressed="false" class="tier-btn p-md rounded bg-surface border border-outline-variant text-left flex flex-col gap-xs hover:border-outline transition-colors duration-state-change ease-state-change">
-                <span class="font-label text-label-sm text-on-surface-variant">F&amp;F Floor (-50%)</span>
-                <span class="font-mono text-headline-md text-on-surface tabular-nums">$2,400.00</span>
-              </button>
-
-              <button type="button" data-tier="OVERHEAD" data-amount="$1,420.00" data-label="100% Overhead Recovery" aria-pressed="false" class="tier-btn p-md rounded bg-surface border border-outline-variant text-left flex flex-col gap-xs hover:border-outline transition-colors duration-state-change ease-state-change">
-                <span class="font-label text-label-sm text-tertiary">100% Overhead Recovery</span>
-                <span class="font-mono text-headline-md text-on-surface tabular-nums">$1,420.00</span>
-              </button>
+              <!-- Interactive Line-Item Table -->
+              <div class="rounded bg-surface border border-outline-variant overflow-x-auto">
+                <table id="fd-line-items-table" class="w-full text-left border-collapse">
+                  <thead>
+                    <tr class="bg-surface-container border-b border-outline-variant">
+                      <th scope="col" class="py-sm px-xs font-label text-label-sm text-on-surface-variant uppercase text-center w-12">Order</th>
+                      <th scope="col" class="py-sm px-sm font-label text-label-sm text-on-surface-variant uppercase">Line Item</th>
+                      <th scope="col" class="py-sm px-xs font-label text-label-sm text-on-surface-variant uppercase w-28">Category</th>
+                      <th scope="col" class="py-sm px-xs font-label text-label-sm text-on-surface-variant uppercase text-right w-32">Qty / Unit</th>
+                      <th scope="col" class="py-sm px-xs font-label text-label-sm text-on-surface-variant uppercase text-right w-24">Rate ($)</th>
+                      <th scope="col" class="py-sm px-xs font-label text-label-sm text-on-surface-variant uppercase text-center w-10">Tax</th>
+                      <th scope="col" class="py-sm px-sm font-label text-label-sm text-on-surface-variant uppercase text-right w-24">Total</th>
+                      <th scope="col" class="py-sm px-xs w-8"><span class="sr-only">Delete</span></th>
+                    </tr>
+                  </thead>
+                  <tbody id="fd-line-items-tbody" class="divide-y divide-outline-variant"></tbody>
+                </table>
+              </div>
             </div>
 
-            <div class="grid grid-cols-1 lg:grid-cols-2 gap-sm items-stretch">
-              <!-- PILOT-ZERO Toggle Row -->
-              <div class="p-md rounded bg-surface border border-outline-variant flex items-center justify-between gap-md">
-                <div class="flex flex-col">
-                  <span class="font-mono text-mono-md text-on-surface">PILOT-ZERO Override ($0.00)</span>
-                  <span class="font-body text-body-sm text-on-surface-variant">Logs internal R&amp;D / pilot credit with zero client billing.</span>
-                </div>
-                <button id="m1-pilot-zero" type="button" role="switch" aria-checked="false" aria-label="PILOT-ZERO Override" class="relative inline-flex items-center w-10 h-5 rounded-full bg-surface-container border border-outline-variant transition-colors duration-state-change ease-state-change shrink-0">
-                  <span class="switch-thumb inline-block w-3.5 h-3.5 rounded-full bg-outline translate-x-0.5 transition-transform duration-state-change ease-state-change"></span>
+            <!-- 2. Compact 4-Button Tier Strip + PILOT-ZERO Toggle -->
+            <div class="flex flex-wrap items-stretch justify-between gap-sm">
+              <div class="grid grid-cols-2 sm:grid-cols-4 gap-xs flex-1 min-w-0">
+                <button type="button" data-tier="FULL" data-amount="$4,800.00" data-label="Full Value" aria-pressed="false" class="tier-btn p-sm rounded bg-surface border border-outline-variant text-left flex flex-col gap-0.5 hover:border-primary transition-colors duration-state-change ease-state-change cursor-pointer">
+                  <span class="font-label text-label-sm text-on-surface-variant">Full Value</span>
+                  <span class="font-mono text-mono-md text-on-surface tabular-nums font-semibold">$4,800.00</span>
+                </button>
+
+                <button type="button" data-tier="PARTNER" data-amount="$3,600.00" data-label="Partner (-25%)" aria-pressed="true" class="tier-btn p-sm rounded bg-primary-container border-2 border-primary text-left flex flex-col gap-0.5 transition-colors duration-state-change ease-state-change cursor-pointer">
+                  <span class="font-label text-label-sm text-primary">Partner (-25%)</span>
+                  <span class="font-mono text-mono-md text-on-primary-container tabular-nums font-semibold">$3,600.00</span>
+                </button>
+
+                <button type="button" data-tier="FF" data-amount="$2,400.00" data-label="F&amp;F Floor (-50%)" aria-pressed="false" class="tier-btn p-sm rounded bg-surface border border-outline-variant text-left flex flex-col gap-0.5 hover:border-primary transition-colors duration-state-change ease-state-change cursor-pointer">
+                  <span class="font-label text-label-sm text-on-surface-variant">F&amp;F Floor (-50%)</span>
+                  <span class="font-mono text-mono-md text-on-surface tabular-nums font-semibold">$2,400.00</span>
+                </button>
+
+                <button type="button" data-tier="OVERHEAD" data-amount="$1,420.00" data-label="Overhead" aria-pressed="false" class="tier-btn p-sm rounded bg-surface border border-outline-variant text-left flex flex-col gap-0.5 hover:border-primary transition-colors duration-state-change ease-state-change cursor-pointer">
+                  <span class="font-label text-label-sm text-tertiary">Overhead</span>
+                  <span class="font-mono text-mono-md text-on-surface tabular-nums font-semibold">$1,420.00</span>
                 </button>
               </div>
 
-              <!-- Active Commercial Lock Summary -->
-              <div class="p-md rounded bg-surface border border-outline-variant flex items-center justify-between font-mono text-mono-sm tabular-nums">
-                <span class="text-on-surface-variant">LOCKED QUOTE TOTAL</span>
-                <span id="active-quote-total" class="text-primary text-headline-md">$3,600.00</span>
+              <div class="px-md py-sm rounded bg-surface border border-outline-variant flex items-center gap-sm shrink-0">
+                <button id="m1-pilot-zero" type="button" role="switch" aria-checked="false" aria-label="PILOT-ZERO Override ($0.00)" class="relative inline-flex items-center w-10 h-5 rounded-full bg-surface-container border border-outline-variant transition-colors duration-state-change ease-state-change shrink-0 cursor-pointer">
+                  <span class="switch-thumb inline-block w-3.5 h-3.5 rounded-full bg-outline translate-x-0.5 transition-transform duration-state-change ease-state-change"></span>
+                </button>
+                <span class="font-mono text-mono-sm text-on-surface-variant">PILOT-ZERO ($0.00)</span>
+              </div>
+            </div>
+
+            <!-- 3. Two-Column Client Billing & Commercial Terms -->
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-md">
+              <!-- Left Sub-Panel: BILL TO -->
+              <div class="p-md rounded bg-surface-container border border-outline-variant flex flex-col gap-sm">
+                <span class="font-label text-label-sm text-on-surface-variant uppercase tracking-wider">BILL TO</span>
+                <div class="grid grid-cols-2 gap-xs">
+                  <label class="flex flex-col gap-0.5">
+                    <span class="font-label text-label-sm text-on-surface-variant">Client Name</span>
+                    <input id="fd-bill-name" type="text" placeholder="Elena Vance" class="fd-commercial-input w-full px-sm py-xs rounded bg-surface border border-outline-variant font-body text-body-sm text-on-surface focus:border-primary focus:outline-none">
+                  </label>
+                  <label class="flex flex-col gap-0.5">
+                    <span class="font-label text-label-sm text-on-surface-variant">Company</span>
+                    <input id="fd-bill-company" type="text" placeholder="Apex Telemetry Systems" class="fd-commercial-input w-full px-sm py-xs rounded bg-surface border border-outline-variant font-body text-body-sm text-on-surface focus:border-primary focus:outline-none">
+                  </label>
+                </div>
+                <div class="grid grid-cols-2 gap-xs">
+                  <label class="flex flex-col gap-0.5">
+                    <span class="font-label text-label-sm text-on-surface-variant">Email</span>
+                    <input id="fd-bill-email" type="email" placeholder="ap@client.io" class="fd-commercial-input w-full px-sm py-xs rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface focus:border-primary focus:outline-none">
+                  </label>
+                  <label class="flex flex-col gap-0.5">
+                    <span class="font-label text-label-sm text-on-surface-variant">Billing Address</span>
+                    <input id="fd-bill-address" type="text" placeholder="440 Industrial Way, Reno, NV" class="fd-commercial-input w-full px-sm py-xs rounded bg-surface border border-outline-variant font-body text-body-sm text-on-surface focus:border-primary focus:outline-none">
+                  </label>
+                </div>
+              </div>
+
+              <!-- Right Sub-Panel: TERMS & TAX -->
+              <div class="p-md rounded bg-surface-container border border-outline-variant flex flex-col gap-sm">
+                <span class="font-label text-label-sm text-on-surface-variant uppercase tracking-wider">TERMS &amp; TAX</span>
+                <div class="fd-grid-2">
+                  <div class="flex flex-col gap-0.5 min-w-0">
+                    <div class="flex items-center justify-between gap-xs">
+                      <label for="fd-tax-rate" class="font-label text-label-sm text-on-surface-variant">Tax (%)</label>
+                      <label class="inline-flex items-center gap-1 cursor-pointer shrink-0">
+                        <input id="fd-tax-exempt" type="checkbox" class="rounded bg-surface border-outline-variant text-primary focus:ring-0">
+                        <span class="font-label text-label-sm text-on-surface-variant">Exempt</span>
+                      </label>
+                    </div>
+                    <input id="fd-tax-rate" type="number" min="0" max="100" step="0.01" value="0" class="fd-commercial-input w-full px-sm py-xs rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface tabular-nums focus:border-primary focus:outline-none">
+                  </div>
+                  <div class="flex flex-col gap-0.5 min-w-0">
+                    <div class="flex items-center justify-between gap-xs">
+                      <label for="fd-deposit-value" class="font-label text-label-sm text-on-surface-variant">Deposit</label>
+                      <span id="fd-deposit-preview" class="font-mono text-mono-sm text-tertiary tabular-nums">$0.00</span>
+                    </div>
+                    <div class="flex items-center gap-xs">
+                      <select id="fd-deposit-type" aria-label="Deposit type" class="px-sm py-xs rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface focus:border-primary focus:outline-none shrink-0">
+                        <option value="percent">%</option>
+                        <option value="flat">$</option>
+                      </select>
+                      <input id="fd-deposit-value" type="number" min="0" step="0.01" value="0" class="fd-commercial-input w-full min-w-0 px-sm py-xs rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface tabular-nums focus:border-primary focus:outline-none">
+                    </div>
+                  </div>
+                </div>
+                <div class="fd-grid-3">
+                  <label class="flex flex-col gap-0.5">
+                    <span class="font-label text-label-sm text-on-surface-variant">Payment Terms</span>
+                    <select id="fd-payment-terms" class="fd-commercial-input w-full px-xs py-xs rounded bg-surface border border-outline-variant font-body text-body-sm text-on-surface focus:border-primary focus:outline-none">
+                      <option value="Due on Receipt">Due on Receipt</option>
+                      <option value="Net 15" selected>Net 15</option>
+                      <option value="Net 30">Net 30</option>
+                      <option value="Net 45">Net 45</option>
+                      <option value="Custom">Custom</option>
+                    </select>
+                  </label>
+                  <label class="flex flex-col gap-0.5">
+                    <span class="font-label text-label-sm text-on-surface-variant">Issue Date</span>
+                    <input id="fd-issue-date" type="date" class="fd-commercial-input w-full px-xs py-xs rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface tabular-nums focus:border-primary focus:outline-none">
+                  </label>
+                  <label class="flex flex-col gap-0.5">
+                    <span class="font-label text-label-sm text-on-surface-variant">Due Date</span>
+                    <input id="fd-due-date" type="date" class="fd-commercial-input w-full px-xs py-xs rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface tabular-nums focus:border-primary focus:outline-none">
+                  </label>
+                </div>
+              </div>
+            </div>
+
+            <!-- 4. Bottom 6-Metric Commercial Summary Bar -->
+            <div class="p-md rounded bg-surface border border-outline-variant fd-summary-grid-6 tabular-nums">
+              <div class="flex flex-col gap-0.5">
+                <span class="font-label text-label-sm text-on-surface-variant">Subtotal</span>
+                <span id="fd-sum-subtotal" class="font-mono text-mono-md text-on-surface">$4,800.00</span>
+              </div>
+              <div class="flex flex-col gap-0.5">
+                <span id="fd-sum-credit-label" class="font-label text-label-sm text-on-surface-variant">Tier Credit</span>
+                <span id="fd-sum-credit" class="font-mono text-mono-md text-secondary">-$1,200.00</span>
+              </div>
+              <div class="flex flex-col gap-0.5">
+                <span id="fd-sum-tax-label" class="font-label text-label-sm text-on-surface-variant">Tax (0%)</span>
+                <span id="fd-sum-tax" class="font-mono text-mono-md text-on-surface">$0.00</span>
+              </div>
+              <div class="flex flex-col gap-0.5">
+                <span class="font-label text-label-sm text-on-surface-variant">Net Total</span>
+                <span id="active-quote-total" class="font-mono text-headline-md text-primary font-bold">$3,600.00</span>
+              </div>
+              <div class="flex flex-col gap-0.5">
+                <span class="font-label text-label-sm text-on-surface-variant">Deposit Due</span>
+                <span id="fd-sum-deposit" class="font-mono text-mono-md text-tertiary font-semibold">$0.00</span>
+              </div>
+              <div class="flex flex-col gap-0.5">
+                <span class="font-label text-label-sm text-on-surface-variant">Balance</span>
+                <span id="fd-sum-balance" class="font-mono text-mono-md text-on-surface">$3,600.00</span>
               </div>
             </div>
           </div>
 
-          <footer class="pt-lg border-t border-outline-variant flex flex-wrap items-center justify-between gap-md">
-            <button type="button" data-component-id="button-secondary" data-component-type="button" data-component-variant="secondary" class="inline-flex items-center justify-center gap-sm px-lg py-sm rounded bg-surface-container text-on-secondary-container border border-secondary font-label text-label-lg hover:bg-secondary-container transition-colors duration-state-change ease-state-change">
+          <footer class="pt-md border-t border-outline-variant flex flex-wrap items-center justify-between gap-md">
+            <button type="button" data-component-id="button-secondary" data-component-type="button" data-component-variant="secondary" class="inline-flex items-center justify-center gap-sm px-lg py-sm rounded bg-surface-container text-on-secondary-container border border-secondary font-label text-label-lg hover:bg-secondary-container transition-colors duration-state-change ease-state-change cursor-pointer">
               <span data-design-text-token="label-lg">Hold / Flag Risk</span>
             </button>
-            <button type="button" data-component-id="button-primary" data-component-type="button" data-component-variant="primary" class="inline-flex items-center justify-center gap-sm px-lg py-sm rounded bg-primary text-on-primary border border-primary font-label text-label-lg hover:bg-on-primary-container transition-colors duration-state-change ease-state-change">
+            <button type="button" data-component-id="button-primary" data-component-type="button" data-component-variant="primary" class="inline-flex items-center justify-center gap-sm px-lg py-sm rounded bg-primary text-on-primary border border-primary font-label text-label-lg hover:bg-on-primary-container transition-colors duration-state-change ease-state-change cursor-pointer">
               <span data-design-text-token="label-lg">Approve Quote &amp; Unlock 02</span>
             </button>
           </footer>
@@ -210,32 +345,64 @@
               <span class="font-mono text-mono-sm text-on-surface-variant">Manual send only · auto_send disabled</span>
             </div>
 
-            <!-- Split-Pane: Left Plain-Text Gmail Draft / Right Embedded Invoice PDF Preview -->
+            <!-- Split-Pane: Left Audit Checks + Itemized Summary + Gmail Draft / Right Embedded Invoice PDF Preview -->
             <div class="fd-pdf-split">
               <div class="flex flex-col gap-md min-w-0">
-                <!-- Deliverable & Typst Audit Checks -->
-                <div class="flex flex-col gap-sm">
-                  <div class="p-md rounded bg-surface border border-outline-variant flex items-center justify-between gap-md">
-                    <span class="font-body text-body-sm text-on-surface">Final Deliverables Verified (Docs, Sheets, PDF, Code)</span>
-                    <span class="font-mono text-mono-sm text-success">VERIFIED</span>
+                <!-- 1. Verification Status Rows -->
+                <div class="flex flex-col gap-xs">
+                  <div class="px-md py-sm rounded bg-surface border border-outline-variant flex items-center justify-between gap-md">
+                    <span id="fd-m2-sync-label" class="font-body text-body-sm text-on-surface">Line Items Synced (0 rows · SQLite)</span>
+                    <span class="font-mono text-mono-sm px-sm py-xs rounded bg-surface-container border border-primary text-primary">VERIFIED</span>
                   </div>
-                  <div class="p-md rounded bg-surface border border-outline-variant flex items-center justify-between gap-md">
+                  <div class="px-md py-sm rounded bg-surface border border-outline-variant flex items-center justify-between gap-md">
                     <span class="font-body text-body-sm text-on-surface">Typst 0.15.1 Invoice Artifact</span>
                     <span id="fd-s03m2-invoice-artifact-name" class="font-mono text-mono-sm text-tertiary">INV-MAT-20261216-001_v1.1.pdf</span>
                   </div>
                 </div>
 
-                <!-- Versioned PLAIN_TEXT Gmail Draft Preview -->
-                <div class="flex flex-col gap-xs flex-1">
-                  <div class="flex items-center justify-between">
-                    <span class="font-label text-label-sm text-on-surface-variant">VERSIONED GMAIL DRAFT (PLAIN_TEXT)</span>
-                    <span class="font-mono text-mono-sm text-warning">MANUAL SEND ONLY</span>
+                <!-- 2. Compact Itemized Invoice Summary Card -->
+                <div class="p-md rounded bg-surface-container border border-outline-variant flex flex-col gap-sm">
+                  <div class="grid grid-cols-2 gap-md pb-sm border-b border-outline-variant">
+                    <div class="flex flex-col gap-0.5">
+                      <span class="font-label text-label-sm text-on-surface-variant uppercase">ISSUED BY</span>
+                      <span id="fd-m2-issued-by" class="font-body text-body-md text-on-surface font-semibold">SpatialOps, LLC</span>
+                    </div>
+                    <div class="flex flex-col gap-0.5">
+                      <span class="font-label text-label-sm text-on-surface-variant uppercase">BILL TO</span>
+                      <span id="fd-m2-bill-to" class="font-body text-body-md text-on-surface font-semibold">—</span>
+                    </div>
                   </div>
-                  <pre id="gmail-draft-preview" tabindex="0" role="region" aria-label="Versioned Gmail plain-text draft preview" class="flex-1 p-md rounded bg-surface border border-outline-variant font-mono text-mono-sm text-tertiary whitespace-pre-wrap break-words leading-relaxed">Subject: [SpatialOps] Invoice INV-20261216-001 — MAT-20261216-001 (v1.1)
+                  <div class="flex items-center justify-between font-mono text-mono-sm text-on-surface-variant">
+                    <span>TERMS</span>
+                    <span id="fd-m2-terms-due" class="text-on-surface tabular-nums">Net 15</span>
+                  </div>
+                  <div class="fd-grid-3 pt-sm border-t border-outline-variant tabular-nums">
+                    <div class="flex flex-col gap-0.5">
+                      <span class="font-label text-label-sm text-on-surface-variant">Net Total</span>
+                      <span id="fd-m2-net-total" class="font-mono text-headline-md text-primary font-bold">$3,600.00</span>
+                    </div>
+                    <div class="flex flex-col gap-0.5">
+                      <span class="font-label text-label-sm text-on-surface-variant">Deposit Due</span>
+                      <span id="fd-m2-deposit-due" class="font-mono text-mono-md text-tertiary font-semibold">$0.00</span>
+                    </div>
+                    <div class="flex flex-col gap-0.5">
+                      <span class="font-label text-label-sm text-on-surface-variant">Balance</span>
+                      <span id="fd-m2-balance-due" class="font-mono text-mono-md text-on-surface">$3,600.00</span>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- 3. Versioned PLAIN_TEXT Gmail Draft Preview -->
+                <div class="rounded bg-surface border border-outline-variant overflow-hidden flex flex-col flex-1">
+                  <div class="px-md py-sm bg-surface-container border-b border-outline-variant flex items-center justify-between gap-sm">
+                    <span class="font-mono text-mono-sm text-on-surface-variant">VERSIONED GMAIL DRAFT (PLAIN_TEXT)</span>
+                    <span class="font-mono text-mono-sm px-xs py-0.5 rounded bg-surface border border-secondary text-secondary">MANUAL SEND ONLY</span>
+                  </div>
+                  <pre id="gmail-draft-preview" tabindex="0" role="region" aria-label="Versioned Gmail plain-text draft preview" class="flex-1 p-md font-mono text-mono-sm text-tertiary leading-relaxed whitespace-pre-wrap break-words tabular-nums">Subject: [SpatialOps] Invoice INV-MAT-20261216-001_v1.1 · Net Total $3,600.00
 Format: PLAIN_TEXT | Auto-Send: DISABLED
 
-Attached: MAT-20261216-001_Invoice_v1.1.pdf
-Tier: Partner (-25%) | Amount Due: $3,600.00</pre>
+Attached: INV-MAT-20261216-001_v1.1.pdf
+Tier: Partner (-25%) | Net Total: $3,600.00</pre>
                 </div>
               </div>
 
@@ -287,77 +454,9 @@ Tier: Partner (-25%) | Amount Due: $3,600.00</pre>
     </main>
   </div>
 
-  <script>
-    let currentTierLabel = 'Partner (-25%)';
-    let currentTierAmount = '$3,600.00';
-
-    function updateDraftPreview(label, amount) {
-      const s = typeof loadState === 'function' ? loadState() : {};
-      const mid = s.matter_id || 'MAT-20261216-001';
-      const rev = s.revision || 'v1.1';
-      const ent = s.entity || 'SpatialOps';
-      const proj = s.nickname ? `${s.nickname} (${mid})` : mid;
-      document.getElementById('active-quote-total').textContent = amount;
-      document.getElementById('gmail-draft-preview').textContent =
-`Subject: [${ent}] Invoice INV-${mid}_${rev} — ${proj}
-Format: PLAIN_TEXT | Auto-Send: DISABLED
-
-Attached: INV-${mid}_${rev}.pdf
-Tier: ${label} | Amount Due: ${amount}`;
-      const draftStatusEl = document.getElementById('fd-s03m2-draft-status') || document.getElementById('stage03-draft-rev-label');
-      if (draftStatusEl) {
-        const isStaged = Boolean(s.gates && s.gates['03-m2'] === 'DRAFT_STAGED');
-        if (draftStatusEl.id === 'fd-s03m2-draft-status') {
-          if (!isStaged) draftStatusEl.textContent = `AWAITING PREVIEW & STAGE · ${rev}`;
-        } else {
-          draftStatusEl.textContent = `DRAFT SAVED · ${rev}`;
-        }
-      }
-    }
-
-    document.querySelectorAll('.tier-btn').forEach(btn => {
-      btn.addEventListener('click', () => {
-        const pilotSwitch = document.getElementById('m1-pilot-zero');
-        if (pilotSwitch.getAttribute('aria-checked') === 'true') {
-          pilotSwitch.click();
-        }
-        document.querySelectorAll('.tier-btn').forEach(b => {
-          b.setAttribute('aria-pressed', 'false');
-          b.className = 'tier-btn p-md rounded bg-surface border border-outline-variant text-left flex flex-col gap-xs hover:border-outline transition-colors duration-state-change ease-state-change';
-        });
-        btn.setAttribute('aria-pressed', 'true');
-        btn.className = 'tier-btn p-md rounded bg-primary-container border-2 border-primary text-left flex flex-col gap-xs transition-colors duration-state-change ease-state-change';
-        currentTierLabel = btn.dataset.label;
-        currentTierAmount = btn.dataset.amount;
-        updateDraftPreview(currentTierLabel, currentTierAmount);
-      });
-    });
-
-    document.getElementById('m1-pilot-zero').addEventListener('click', function () {
-      const checked = this.getAttribute('aria-checked') === 'true';
-      const next = !checked;
-      this.setAttribute('aria-checked', String(next));
-      const thumb = this.querySelector('.switch-thumb');
-      if (next) {
-        this.classList.remove('bg-surface-container', 'border-outline-variant');
-        this.classList.add('bg-primary-container', 'border-primary');
-        thumb.classList.remove('bg-outline', 'translate-x-0.5');
-        thumb.classList.add('bg-primary', 'translate-x-5');
-        updateDraftPreview('PILOT-ZERO', '$0.00');
-      } else {
-        this.classList.add('bg-surface-container', 'border-outline-variant');
-        this.classList.remove('bg-primary-container', 'border-primary');
-        thumb.classList.add('bg-outline', 'translate-x-0.5');
-        thumb.classList.remove('bg-primary', 'translate-x-5');
-        updateDraftPreview(currentTierLabel, currentTierAmount);
-      }
-    });
-  </script>
-
-
-  <script src="/assets/flightdeck-core.js?v=2"></script>
-  <script src="/assets/flightdeck-shell.js?v=2"></script>
-  <script src="/assets/flightdeck-stages.js?v=2"></script>
-  <script src="/assets/flightdeck-stage02.js?v=2"></script>
-  <script src="/assets/flightdeck-actions.js?v=2"></script>
+  <script src="/assets/flightdeck-core.js?v=3"></script>
+  <script src="/assets/flightdeck-shell.js?v=3"></script>
+  <script src="/assets/flightdeck-stages.js?v=3"></script>
+  <script src="/assets/flightdeck-stage02.js?v=3"></script>
+  <script src="/assets/flightdeck-actions.js?v=3"></script>
 </body></html>

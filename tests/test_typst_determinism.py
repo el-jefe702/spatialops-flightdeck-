@@ -85,6 +85,7 @@ def test_stage02c_compile_is_byte_identical_across_all_avenues_with_delay(
             nickname=f"{entity} Determinism Rig",
             intake_summary=f"Deterministic Stage 02c compile check for {entity}.",
         )
+        db.update_state({"matter_id": mid, "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED"}}, allow_quote_approval=True)
         created_timestamps[mid] = st["created_at"]
         mdir = data_dir / mid
         mdir.mkdir(parents=True, exist_ok=True)
@@ -168,6 +169,7 @@ def test_stage03m2_invoice_is_byte_identical_across_all_avenues_with_delay(
             nickname=f"{entity} Invoice Rig",
             intake_summary=f"Deterministic Stage 03-M2 invoice check for {entity}.",
         )
+        db.update_state({"matter_id": mid, "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS"}}, allow_quote_approval=True)
         created_timestamps[mid] = st["created_at"]
 
     # First invoice pass across all 5 avenues

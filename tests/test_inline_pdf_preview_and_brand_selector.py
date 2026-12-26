@@ -74,7 +74,9 @@ def test_stage03m2_invoice_returns_pdf_url_and_supports_whitelabel(
             "entity": "SpatialOps",
             "nickname": "Field Switch Rack",
             "intake_summary": "Rack remediation and field cabling",
-        }
+            "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS"},
+        },
+        allow_quote_approval=True,
     )
     mid = state["matter_id"]
     rev = state.get("revision", "v1.1")

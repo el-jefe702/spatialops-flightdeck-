@@ -22,6 +22,7 @@ import db
 import integrations
 import ollama_helpers
 import recursive_self_improve as rsi
+import stage_guards
 from doc_helpers import (
     safe_slug, safe_slug_filename, matter_dir, list_matter_files,
     typst_escape, typst_str, _inline_md_to_typst, md_to_typst,
@@ -32,8 +33,8 @@ from doc_helpers import (
 
 STATE_LOCK = db.STATE_LOCK
 RSI_LOCK = threading.Lock()
-PRE_QUOTE_STAGES = {"00", "01", "01b", "03-m1"}
-_UNTRUSTED_BYPASS_KEYS = {"pilot_zero", "bypass_quote_brake", "skip_quote_brake", "force"}
+PRE_QUOTE_STAGES = stage_guards.PRE_QUOTE_STAGES
+_UNTRUSTED_BYPASS_KEYS = stage_guards.UNTRUSTED_BYPASS_KEYS
 EDITABLE_EXTS = {".md", ".csv", ".scad", ".svg", ".txt", ".json", ".typ", ".py", ".xml", ".yaml", ".yml"}
 MIME_MAP = {
     ".pdf": "application/pdf",
@@ -187,15 +188,16 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
         if not db.require_write(self):
             return True
         principal = db.get_handler_principal(self)
-        ok_mid, mid = _validate_optional_matter_id(self, body)
+        sanitized_body = stage_guards.strip_untrusted_bypass_keys(body)
+        ok_mid, mid = _validate_optional_matter_id(self, sanitized_body)
         if not ok_mid:
             return True
         if mid is not None:
             ok_access, _ = db.check_matter_access(self, mid, allow_missing=True)
             if not ok_access:
                 return True
-        if "entity" in body:
-            raw_entity = body.get("entity")
+        if "entity" in sanitized_body:
+            raw_entity = sanitized_body.get("entity")
             try:
                 branding.resolve_entity_key(raw_entity)
             except ValueError:
@@ -209,12 +211,23 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
         if not db.require_avenue_access(self, entity_val):
             return True
         matter_tenant_id = (
-            str(body.get("tenant_id") or "").strip()
+            str(sanitized_body.get("tenant_id") or "").strip()
             if principal.is_admin()
             else principal.tenant_id
         )
-        intake_summary = str(body.get("intake_summary") or body.get("content") or "").strip()
-        nickname = str(body.get("nickname") or "").strip()
+        raw_stage = sanitized_body.get("selectedStage")
+        selected_stage = str(raw_stage).strip() if raw_stage is not None and str(raw_stage).strip() else "00"
+        ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
+            "POST /api/matters",
+            None,
+            matter_id=mid or "",
+            target_stage=selected_stage,
+        )
+        if not ok_guard:
+            self._send_json(guard_code, guard_err)
+            return True
+        intake_summary = str(sanitized_body.get("intake_summary") or sanitized_body.get("content") or "").strip()
+        nickname = str(sanitized_body.get("nickname") or "").strip()
         nick_source = "manual" if nickname else "none"
         if not nickname and intake_summary:
             nickname, nick_source = self._generate_nickname(intake_summary)
@@ -223,8 +236,8 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 state = db.create_matter(
                     mid,
                     entity=entity_val,
-                    isolated=bool(body.get("isolated", True)),
-                    selected_stage=str(body.get("selectedStage", "00")),
+                    isolated=bool(sanitized_body.get("isolated", True)),
+                    selected_stage=selected_stage,
                     nickname=nickname,
                     intake_summary=intake_summary,
                     tenant_id=matter_tenant_id,
@@ -258,7 +271,7 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
         else:
             valid_rev = None
 
-        sanitized_body = {k: v for k, v in body.items() if k not in _UNTRUSTED_BYPASS_KEYS}
+        sanitized_body = stage_guards.strip_untrusted_bypass_keys(body)
         if "entity" in sanitized_body:
             raw_entity = sanitized_body.get("entity")
             try:
@@ -294,29 +307,16 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
             raw_target_stage = sanitized_body.get("selectedStage")
             target_stage = str(raw_target_stage).strip() if raw_target_stage is not None else None
             incoming_gates = sanitized_body.get("gates") if isinstance(sanitized_body.get("gates"), dict) else {}
-
-            # Block inline 03-M1 approval through generic POST /api/state updates.
-            if "03-m1" in incoming_gates:
-                requested_m1 = str(incoming_gates.get("03-m1") or "").strip().upper()
-                if requested_m1 in ("APPROVED", "PILOT_ZERO"):
-                    self._send_json(
-                        409,
-                        db.quote_brake_error(
-                            persisted_state,
-                            target_stage=target_stage or "02",
-                            detail=(
-                                "03-M1 Commercial Quote Gate cannot be approved inline via POST /api/state; "
-                                "use POST /api/stage03m1/approve."
-                            ),
-                        ),
-                    )
-                    return True
-
-            # Never trust caller-supplied pilot_zero/bypass flags or inline gates; enforce from persisted SQLite state.
-            if target_stage is not None and target_stage not in PRE_QUOTE_STAGES:
-                if not db.is_quote_gate_cleared(persisted_state):
-                    self._send_json(409, db.quote_brake_error(persisted_state, target_stage=target_stage))
-                    return True
+            ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
+                "POST /api/state",
+                persisted_state,
+                matter_id=str(persisted_state.get("matter_id") or scoped_mid or ""),
+                target_stage=target_stage,
+                incoming_gates=incoming_gates,
+            )
+            if not ok_guard:
+                self._send_json(guard_code, guard_err)
+                return True
             state = db.update_state(sanitized_body)
         self._send_json(200, state)
         return True
@@ -528,6 +528,37 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
         )
         return True
 
+    if path == "/api/stage03m1/quote":
+        ok_mid, valid_mid = _validate_optional_matter_id(self, body)
+        if not ok_mid:
+            return True
+        payload = dict(body)
+        if payload.get("reset_defaults"):
+            with STATE_LOCK:
+                cur = db.get_state(valid_mid)
+            ent = str(payload.get("entity") or cur.get("entity") or "SpatialOps")
+            defs = db.entity_defaults(ent)
+            payload["line_items"] = db.default_line_items_for_entity(ent)
+            payload["overhead_floor_usd"] = defs["overhead"]
+            payload.setdefault("event", f"03-M1 reset quote line items to {ent} entity defaults")
+        try:
+            with STATE_LOCK:
+                state = db.save_quote_bundle(valid_mid, payload)
+        except LookupError:
+            self._send_json(404, {"error": "matter_not_found", "matter_id": valid_mid})
+            return True
+        self._send_json(
+            200,
+            {
+                "status": "saved",
+                "matter_id": state["matter_id"],
+                "line_items": state.get("quote_line_items") or [],
+                "totals": state.get("quote_totals") or {},
+                "state": state,
+            },
+        )
+        return True
+
     if path == "/api/stage03m1/estimate":
         if not db.require_write(self):
             return True
@@ -554,30 +585,28 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
         content = str(body.get("content") or cur.get("intake_summary") or cur.get("nickname") or "").strip()
         est = self._estimate_entity_quote(ent, content)
         tier = str(body.get("pricing_tier") or cur.get("pricing_tier") or "PARTNER_25")
-        if tier in ("FULL", "FULL_VALUE"):
-            chosen = est["full_value_usd"]
-        elif tier in ("FF", "FF_50"):
-            chosen = est["ff_usd"]
-        elif tier in ("OVERHEAD", "OVERHEAD_FLOOR"):
-            chosen = est["overhead_floor_usd"]
-        elif tier == "PILOT_ZERO":
-            chosen = 0.0
-        else:
-            chosen = est["partner_usd"]
+        est_items = db.default_line_items_for_entity(ent, est.get("inputs"))
         with STATE_LOCK:
-            state = db.update_state(
+            db.update_state(
                 {
                     "matter_id": cur["matter_id"],
                     "entity": ent,
-                    "pricing_tier": tier,
-                    "full_value_usd": est["full_value_usd"],
-                    "overhead_floor_usd": est["overhead_floor_usd"],
-                    "quote_usd": chosen,
                     "quote_breakdown": est["inputs"],
-                    "event": f"03-M1 estimated {ent} Full Value ${est['full_value_usd']:,.2f} ({est['source']})",
                 }
             )
-        est["quote_usd"] = chosen
+            state = db.save_quote_bundle(
+                cur["matter_id"],
+                {
+                    "pricing_tier": tier,
+                    "overhead_floor_usd": est["overhead_floor_usd"],
+                    "line_items": est_items,
+                    "event": f"03-M1 estimated {ent} Full Value ${est['full_value_usd']:,.2f} ({est['source']}, {len(est_items)} line items)",
+                },
+            )
+        totals = state.get("quote_totals") or {}
+        est["quote_usd"] = totals.get("net_total", state.get("quote_usd", est["partner_usd"]))
+        est["line_items"] = state.get("quote_line_items") or est_items
+        est["totals"] = totals
         est["state"] = state
         self._send_json(200, est)
         return True
