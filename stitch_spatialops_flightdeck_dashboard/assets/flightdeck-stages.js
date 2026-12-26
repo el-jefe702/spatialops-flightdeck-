@@ -367,6 +367,8 @@ function mountStage03QuoteCalculator() {
       })
     );
     lastHydratedSignature = JSON.stringify(nextLocal.quote_line_items || []);
+    const draftEl = document.getElementById('gmail-draft-preview');
+    if (draftEl) delete draftEl.dataset.fdStagedDraft;
     refreshStage03PricingUI(nextLocal);
 
     const doFetch = function () {
