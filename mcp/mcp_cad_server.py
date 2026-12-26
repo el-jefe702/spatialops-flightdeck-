@@ -101,8 +101,8 @@ def sync_colab_url(
 ) -> dict:
     """Fetch the latest stored Colab trycloudflare.com URL from n8n and sync in-process."""
     configured_endpoint = _resolve_n8n_get_url()
-    override_url = (get_url or "").strip().rstrip("/")
-    endpoint = override_url or configured_endpoint
+    caller_get_url = (get_url or "").strip().rstrip("/")
+    endpoint = caller_get_url or configured_endpoint
     auth_token = (token if token is not None else os.getenv("FLIGHTDECK_N8N_WEBHOOK_TOKEN", "")).strip()
 
     if not endpoint:
@@ -112,26 +112,15 @@ def sync_colab_url(
 
     try:
         validated_endpoint = cad_client.validate_n8n_url(endpoint)
+        if caller_get_url and configured_endpoint:
+            validated_configured = cad_client.validate_n8n_url(configured_endpoint)
+            if _url_origin(validated_endpoint) != _url_origin(validated_configured):
+                raise ValueError("Caller-supplied get_url origin does not match configured n8n endpoint")
     except ValueError as exc:
         return {
             "status": "error",
             "error": f"Invalid n8n endpoint URL: {cad_client.sanitize_error_text(exc, secrets=[auth_token])}",
         }
-
-    if override_url and configured_endpoint:
-        try:
-            configured_origin = _url_origin(configured_endpoint)
-            override_origin = _url_origin(validated_endpoint)
-        except ValueError:
-            return {
-                "status": "error",
-                "error": "Configured n8n endpoint URL is malformed",
-            }
-        if override_origin != configured_origin:
-            return {
-                "status": "error",
-                "error": "n8n get_url origin does not match configured n8n endpoint",
-            }
 
     req = urllib.request.Request(
         validated_endpoint,
@@ -195,12 +184,16 @@ def cad_generate(
     max_tokens: int = 2048,
     temperature: float = 0.25,
     system_prompt: Optional[str] = None,
+    matter_id: Optional[str] = None,
+    isolated: Optional[bool] = None,
 ) -> dict:
-    """Generate CAD code via Colab multi-model worker with automatic Ollama fallback."""
-    kwargs = {
+    """Generate CAD code via Colab/Gemini (verified INTERNAL matters only) or local Ollama."""
+    kwargs: dict = {
         "model_alias": model_alias,
         "max_tokens": max_tokens,
         "temperature": temperature,
+        "matter_id": matter_id,
+        "isolated": isolated,
     }
     if system_prompt:
         kwargs["system_prompt"] = system_prompt
