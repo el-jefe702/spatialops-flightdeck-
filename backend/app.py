@@ -25,6 +25,7 @@ PROJECT_DIR = os.environ.get("FLIGHTDECK_ROOT", os.path.dirname(SCRIPT_DIR))
 sys.path.insert(0, SCRIPT_DIR)
 sys.path.insert(0, os.path.join(PROJECT_DIR, "scripts"))
 
+import billing  # noqa: E402
 import db  # noqa: E402
 import integrations  # noqa: E402
 import ollama_helpers  # noqa: E402
@@ -249,7 +250,7 @@ def check_request_auth(headers: Any, path: str) -> Tuple[bool, int, Dict[str, st
     Cf-Connecting-Ip / Cf-Access-Authenticated-User-Email headers.
     """
     clean_path = (path or "").split("?", 1)[0]
-    if clean_path == "/api/health":
+    if clean_path in {"/api/health", "/api/billing/webhook"}:
         return True, 200, {}
 
     expected_tok = os.environ.get("FLIGHTDECK_API_TOKEN", "").strip()
@@ -325,6 +326,8 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
         pass
 
     def _send_json(self, code: int, payload: Any, send_body: bool = True) -> None:
+        self._last_status_code = int(code)
+        self._last_json_payload = payload
         raw = json.dumps(payload).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -338,10 +341,10 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
     def do_HEAD(self) -> None:
         self._handle_get(send_body=False)
 
-    def _read_json_body(self) -> Optional[Dict[str, Any]]:
+    def _read_raw_body(self) -> Optional[bytes]:
         raw_len = (self.headers.get("Content-Length") or "").strip()
         if not raw_len:
-            return {}
+            return b""
         try:
             length = int(raw_len)
         except ValueError:
@@ -361,7 +364,7 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
             self._send_json(400, {"error": "invalid_content_length", "message": "Content-Length must be non-negative."})
             return None
         if length == 0:
-            return {}
+            return b""
         if length > MAX_JSON_BODY_BYTES:
             print(
                 f"[flightdeck-api] POST {self.path} rejected (413): Content-Length {length} exceeds {MAX_JSON_BODY_BYTES} bytes",
@@ -377,7 +380,14 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
                 },
             )
             return None
-        raw = self.rfile.read(length)
+        return self.rfile.read(length)
+
+    def _read_json_body(self) -> Optional[Dict[str, Any]]:
+        raw = self._read_raw_body()
+        if raw is None:
+            return None
+        if not raw:
+            return {}
         try:
             data = json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
@@ -398,6 +408,62 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
             return None
         return data
 
+    def _resolve_request_tenant_id(self, body: Optional[Dict[str, Any]] = None, qs: Optional[Dict[str, List[str]]] = None) -> str:
+        raw: Any = None
+        if isinstance(body, dict) and body.get("tenant_id") is not None and str(body.get("tenant_id")).strip():
+            raw = body.get("tenant_id")
+        elif isinstance(qs, dict) and qs.get("tenant_id") and str(qs["tenant_id"][0]).strip():
+            raw = qs["tenant_id"][0]
+        else:
+            hdr_tid = _get_header(self.headers, "X-Tenant-Id")
+            if hdr_tid:
+                raw = hdr_tid
+        return billing.normalize_tenant_id(raw, default="default")
+
+    def _resolve_billable_context(
+        self, path: str, body: Dict[str, Any]
+    ) -> Tuple[Optional[str], Optional[str]]:
+        """Return (effective_entity, matter_id) for entitlement enforcement without mutating state."""
+        req_mid: Optional[str] = None
+        if path.startswith("/api/matters/") and path.endswith("/reinject"):
+            parts = path.strip("/").split("/")
+            if len(parts) == 4:
+                req_mid = parts[2]
+        elif isinstance(body, dict) and body.get("matter_id"):
+            req_mid = str(body.get("matter_id")).strip()
+
+        req_entity = body.get("entity") if isinstance(body, dict) else None
+        if path == "/api/matters":
+            ent = str(req_entity).strip() if req_entity is not None and str(req_entity).strip() else "SpatialOps"
+            return ent, req_mid
+
+        existing_entity: Optional[str] = None
+        if req_mid:
+            existing = db.get_matter(req_mid)
+            if existing:
+                existing_entity = str(existing.get("entity") or "")
+        elif os.path.isfile(db.DB_PATH):
+            try:
+                with STATE_LOCK:
+                    cur_state = db.get_state(None)
+                existing_entity = str(cur_state.get("entity") or "")
+                req_mid = cur_state.get("matter_id")
+            except Exception as exc:
+                print(
+                    f"[flightdeck-api] Failed to resolve active matter for entitlement check: {type(exc).__name__}",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                existing_entity = None
+
+        if req_entity is not None and str(req_entity).strip():
+            req_ent_str = str(req_entity).strip()
+            if not billing.is_internal_avenue(req_ent_str):
+                return req_ent_str, req_mid
+        if existing_entity and not billing.is_internal_avenue(existing_entity):
+            return existing_entity, req_mid
+        return (str(req_entity).strip() if req_entity else existing_entity), req_mid
+
     def do_GET(self) -> None:
         self._handle_get(send_body=True)
 
@@ -407,8 +473,23 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
             self._send_json(code, err, send_body=send_body)
             return
         parsed = urllib.parse.urlsplit(self.path)
+        qs = urllib.parse.parse_qs(parsed.query)
+        if parsed.path == "/api/billing/plans":
+            with STATE_LOCK:
+                plans = db.list_plans(active_only=True)
+            self._send_json(200, {"ok": True, "plans": plans}, send_body=send_body)
+            return
+        if parsed.path == "/api/billing/status":
+            try:
+                tenant_id = self._resolve_request_tenant_id(qs=qs)
+            except ValueError as exc:
+                self._send_json(400, {"ok": False, "error": str(exc)}, send_body=send_body)
+                return
+            with STATE_LOCK:
+                status_payload = billing.get_billing_status(tenant_id=tenant_id)
+            self._send_json(200, status_payload, send_body=send_body)
+            return
         if parsed.path == "/api/ollama/tags":
-            qs = urllib.parse.parse_qs(parsed.query)
             force_refresh = (qs.get("refresh", ["0"])[0] or "0").strip() in {"1", "true", "yes"}
             status_code, result = handle_ollama_tags(force_refresh=force_refresh)
             self._send_json(status_code, result, send_body=send_body)
@@ -422,8 +503,56 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
         if not ok:
             self._send_json(code, err)
             return
+
+        # Stripe webhook MUST verify HMAC-SHA256 on exact raw request bytes before JSON parsing.
+        if path == "/api/billing/webhook":
+            raw_body = self._read_raw_body()
+            if raw_body is None:
+                return
+            sig_header = _get_header(self.headers, "Stripe-Signature")
+            with STATE_LOCK:
+                status_code, result = billing.handle_webhook(raw_body, sig_header)
+            self._send_json(status_code, result)
+            return
+
         body = self._read_json_body()
         if body is None:
+            return
+
+        if path == "/api/billing/checkout":
+            try:
+                tenant_id = self._resolve_request_tenant_id(body=body)
+            except ValueError as exc:
+                self._send_json(400, {"ok": False, "error": str(exc)})
+                return
+            plan_id = str(body.get("plan_id") or "").strip()
+            success_url = str(body.get("success_url") or "").strip()
+            cancel_url = str(body.get("cancel_url") or "").strip()
+            seats = body.get("seats", 1)
+            customer_email = body.get("customer_email")
+            status_code, result = billing.create_checkout_session(
+                tenant_id=tenant_id,
+                plan_id=plan_id,
+                success_url=success_url,
+                cancel_url=cancel_url,
+                seats=seats,
+                customer_email=customer_email,
+            )
+            self._send_json(status_code, result)
+            return
+
+        if path == "/api/billing/portal":
+            try:
+                tenant_id = self._resolve_request_tenant_id(body=body)
+            except ValueError as exc:
+                self._send_json(400, {"ok": False, "error": str(exc)})
+                return
+            return_url = str(body.get("return_url") or "").strip()
+            status_code, result = billing.create_portal_session(
+                tenant_id=tenant_id,
+                return_url=return_url,
+            )
+            self._send_json(status_code, result)
             return
 
         if path == "/api/ollama/embeddings":
@@ -435,22 +564,68 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
             self._send_json(status_code, result)
             return
 
-        if routes_stage01.handle_post_stage01(self, path, body) is not False:
-            return
-        if routes_stage02.handle_post_stage02(self, path, body) is not False:
-            return
-        if routes_stage02c_04.handle_post_stage02c_04(self, path, body) is not False:
-            return
+        # Offline-first cached entitlement & quota gate for billable Stage 00–05 mutations.
+        billable_action = billing.billable_action_for_path(path)
+        effective_entity: Optional[str] = None
+        billable_matter_id: Optional[str] = None
+        billable_tenant_id = "default"
+        entitlement_result: Optional[Dict[str, Any]] = None
+        if billable_action is not None:
+            try:
+                billable_tenant_id = self._resolve_request_tenant_id(body=body)
+            except ValueError as exc:
+                self._send_json(400, {"ok": False, "error": str(exc)})
+                return
+            effective_entity, billable_matter_id = self._resolve_billable_context(path, body)
+            with STATE_LOCK:
+                entitlement_result = billing.check_entitlement(
+                    effective_entity,
+                    tenant_id=billable_tenant_id,
+                    action=billable_action,
+                )
+            if not entitlement_result.get("allowed"):
+                self._send_json(int(entitlement_result.get("http_status", 402)), entitlement_result)
+                return
 
-        if path.startswith("/api/matters/") and path.endswith("/reinject"):
+        self._last_status_code = 0
+        self._last_json_payload = None
+        dispatched = False
+        if routes_stage01.handle_post_stage01(self, path, body) is not False:
+            dispatched = True
+        elif routes_stage02.handle_post_stage02(self, path, body) is not False:
+            dispatched = True
+        elif routes_stage02c_04.handle_post_stage02c_04(self, path, body) is not False:
+            dispatched = True
+        elif path.startswith("/api/matters/") and path.endswith("/reinject"):
             parts = path.strip("/").split("/")
             if len(parts) == 4:
                 matter_id = parts[2]
                 payload = body if isinstance(body, dict) else {}
                 status_code, result = handle_reinject(matter_id, payload)
                 self._send_json(status_code, result)
-                return
-        self._send_json(404, {"error": "not_found", "path": path})
+                dispatched = True
+
+        if not dispatched:
+            self._send_json(404, {"error": "not_found", "path": path})
+            return
+
+        if (
+            billable_action is not None
+            and entitlement_result is not None
+            and not entitlement_result.get("bypassed")
+            and 200 <= int(getattr(self, "_last_status_code", 0)) < 300
+        ):
+            recorded_mid = billable_matter_id
+            if isinstance(self._last_json_payload, dict) and self._last_json_payload.get("matter_id"):
+                recorded_mid = str(self._last_json_payload["matter_id"])
+            with STATE_LOCK:
+                billing.record_billable_usage(
+                    effective_entity,
+                    billable_tenant_id,
+                    billable_action,
+                    matter_id=recorded_mid,
+                    metadata={"path": path},
+                )
 
 
 def handle_reinject(matter_id: str, payload: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:

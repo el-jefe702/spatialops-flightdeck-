@@ -90,6 +90,16 @@ def test_onboarding_templates_demo_badge_e2e_playwright(
     monkeypatch.delenv("CF_ACCESS_TEAM_DOMAIN", raising=False)
     monkeypatch.delenv("CF_ACCESS_AUD", raising=False)
     db.init_db()
+    db.upsert_subscription(
+        "default",
+        "fieldit_pro",
+        stripe_customer_id="cus_e2e_seed",
+        stripe_subscription_id="sub_e2e_seed",
+        status="active",
+        seat_count=5,
+        active_seats=1,
+        provisioned=True,
+    )
 
     html_csp = _extract_html_csp_from_nginx()
 

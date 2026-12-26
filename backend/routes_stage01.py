@@ -190,6 +190,9 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
         nick_source = "manual" if nickname else "none"
         if not nickname and intake_summary:
             nickname, nick_source = self._generate_nickname(intake_summary)
+        tenant_id = str(body.get("tenant_id") or "").strip()
+        if not tenant_id and hasattr(self, "headers") and self.headers is not None:
+            tenant_id = str(self.headers.get("X-Tenant-Id") or "").strip()
         with STATE_LOCK:
             state = db.create_matter(
                 mid,
@@ -198,6 +201,7 @@ def handle_post_stage01(self: Any, path: str, body: Dict[str, Any]) -> bool:
                 selected_stage=str(body.get("selectedStage", "00")),
                 nickname=nickname,
                 intake_summary=intake_summary,
+                tenant_id=tenant_id,
             )
         state["nickname_source"] = nick_source
         self._send_json(201, state)

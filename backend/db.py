@@ -80,6 +80,42 @@ DEFAULT_TRIAGE = [
     ("TRIAGE-P3-001", "P3", "Compress 04 Drive Catalog manifest snapshots", "Archive older v1.0 drafts after 30 days", "LOGGED"),
 ]
 
+DEFAULT_PLANS: List[Dict[str, Any]] = [
+    {
+        "plan_id": "fieldit_starter",
+        "name": "FieldIT Starter",
+        "description": "Solo field operator workspace with white-label deliverables and offline entitlement caching.",
+        "stripe_price_id": "price_fieldit_starter_monthly",
+        "monthly_price_cents": 4900,
+        "currency": "usd",
+        "seat_limit": 2,
+        "monthly_matter_quota": 15,
+        "monthly_compile_quota": 40,
+    },
+    {
+        "plan_id": "fieldit_pro",
+        "name": "FieldIT Pro",
+        "description": "Growing field IT crew with multi-seat access, higher monthly matter quotas, and priority Typst compiles.",
+        "stripe_price_id": "price_fieldit_pro_monthly",
+        "monthly_price_cents": 14900,
+        "currency": "usd",
+        "seat_limit": 10,
+        "monthly_matter_quota": 100,
+        "monthly_compile_quota": 300,
+    },
+    {
+        "plan_id": "fieldit_enterprise",
+        "name": "FieldIT Enterprise",
+        "description": "Multi-site MSP fleet workspace with high-volume matter throughput and extended seat capacity.",
+        "stripe_price_id": "price_fieldit_enterprise_monthly",
+        "monthly_price_cents": 39900,
+        "currency": "usd",
+        "seat_limit": 50,
+        "monthly_matter_quota": 1000,
+        "monthly_compile_quota": 3000,
+    },
+]
+
 
 def utc_now() -> str:
     return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -133,6 +169,7 @@ def init_db() -> None:
                     intake_summary TEXT NOT NULL DEFAULT '',
                     discovery_json TEXT NOT NULL DEFAULT '',
                     archived INTEGER NOT NULL DEFAULT 0,
+                    tenant_id TEXT NOT NULL DEFAULT '',
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
@@ -174,10 +211,68 @@ def init_db() -> None:
                     FOREIGN KEY (matter_id) REFERENCES matters(matter_id) ON DELETE CASCADE
                 );
 
+                CREATE TABLE IF NOT EXISTS plans (
+                    plan_id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    description TEXT NOT NULL DEFAULT '',
+                    stripe_price_id TEXT NOT NULL DEFAULT '',
+                    monthly_price_cents INTEGER NOT NULL DEFAULT 0,
+                    currency TEXT NOT NULL DEFAULT 'usd',
+                    seat_limit INTEGER NOT NULL DEFAULT 1,
+                    monthly_matter_quota INTEGER NOT NULL DEFAULT 10,
+                    monthly_compile_quota INTEGER NOT NULL DEFAULT 30,
+                    active INTEGER NOT NULL DEFAULT 1,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS subscriptions (
+                    tenant_id TEXT PRIMARY KEY,
+                    plan_id TEXT NOT NULL,
+                    stripe_customer_id TEXT NOT NULL DEFAULT '',
+                    stripe_subscription_id TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'inactive',
+                    seat_count INTEGER NOT NULL DEFAULT 1,
+                    active_seats INTEGER NOT NULL DEFAULT 1,
+                    current_period_start TEXT,
+                    current_period_end TEXT,
+                    grace_until TEXT,
+                    cancel_at_period_end INTEGER NOT NULL DEFAULT 0,
+                    provisioned INTEGER NOT NULL DEFAULT 0,
+                    last_payment_error TEXT NOT NULL DEFAULT '',
+                    last_synced_at TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    FOREIGN KEY (plan_id) REFERENCES plans(plan_id)
+                );
+
+                CREATE TABLE IF NOT EXISTS usage_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    tenant_id TEXT NOT NULL,
+                    matter_id TEXT,
+                    event_type TEXT NOT NULL,
+                    quantity INTEGER NOT NULL DEFAULT 1,
+                    billing_period TEXT NOT NULL,
+                    metadata_json TEXT NOT NULL DEFAULT '{}',
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS stripe_webhook_events (
+                    event_id TEXT PRIMARY KEY,
+                    event_type TEXT NOT NULL,
+                    tenant_id TEXT NOT NULL DEFAULT '',
+                    payload_sha256 TEXT NOT NULL,
+                    received_at TEXT NOT NULL
+                );
+
                 CREATE INDEX IF NOT EXISTS idx_events_matter_id ON events(matter_id, id DESC);
                 CREATE INDEX IF NOT EXISTS idx_triage_items_matter_id ON triage_items(matter_id);
                 CREATE INDEX IF NOT EXISTS idx_matters_updated_at ON matters(updated_at DESC);
                 CREATE INDEX IF NOT EXISTS idx_webhook_idempotency_matter_id ON webhook_idempotency(matter_id);
+                CREATE INDEX IF NOT EXISTS idx_subscriptions_stripe_customer ON subscriptions(stripe_customer_id);
+                CREATE INDEX IF NOT EXISTS idx_subscriptions_stripe_sub ON subscriptions(stripe_subscription_id);
+                CREATE INDEX IF NOT EXISTS idx_usage_events_tenant_period ON usage_events(tenant_id, billing_period, event_type);
+                CREATE INDEX IF NOT EXISTS idx_usage_events_matter_id ON usage_events(matter_id);
                 """
             )
             cols = {r["name"] for r in conn.execute("PRAGMA table_info(matters)").fetchall()}
@@ -195,6 +290,33 @@ def init_db() -> None:
                 conn.execute("ALTER TABLE matters ADD COLUMN discovery_json TEXT NOT NULL DEFAULT ''")
             if "archived" not in cols:
                 conn.execute("ALTER TABLE matters ADD COLUMN archived INTEGER NOT NULL DEFAULT 0")
+            if "tenant_id" not in cols:
+                conn.execute("ALTER TABLE matters ADD COLUMN tenant_id TEXT NOT NULL DEFAULT ''")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_matters_tenant_id ON matters(tenant_id)")
+            now_seed = utc_now()
+            for plan in DEFAULT_PLANS:
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO plans (
+                        plan_id, name, description, stripe_price_id, monthly_price_cents,
+                        currency, seat_limit, monthly_matter_quota, monthly_compile_quota,
+                        active, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+                    """,
+                    (
+                        plan["plan_id"],
+                        plan["name"],
+                        plan["description"],
+                        plan["stripe_price_id"],
+                        plan["monthly_price_cents"],
+                        plan["currency"],
+                        plan["seat_limit"],
+                        plan["monthly_matter_quota"],
+                        plan["monthly_compile_quota"],
+                        now_seed,
+                        now_seed,
+                    ),
+                )
             conn.execute(
                 "UPDATE matters SET nickname = '726 Telemetry Rig' WHERE matter_id = 'MAT-20261216-001' AND (nickname IS NULL OR nickname = '')"
             )
@@ -226,6 +348,7 @@ def seed_matter(
     selected_stage: str = "00",
     nickname: str = "",
     intake_summary: str = "",
+    tenant_id: str = "",
 ) -> None:
     matter_id = validate_matter_id(matter_id)
     defs = entity_defaults(entity)
@@ -235,8 +358,8 @@ def seed_matter(
             matter_id, revision, entity, isolated, selected_stage, frozen_release,
             pricing_tier, full_value_usd, overhead_floor_usd, quote_usd, quote_breakdown,
             webhook_queue_count, idempotency_locked,
-            nickname, intake_summary, created_at, updated_at
-        ) VALUES (?, 'v1.1', ?, ?, ?, 0, 'PARTNER_25', ?, ?, ?, '', 4, 1, ?, ?, ?, ?)
+            nickname, intake_summary, tenant_id, created_at, updated_at
+        ) VALUES (?, 'v1.1', ?, ?, ?, 0, 'PARTNER_25', ?, ?, ?, '', 4, 1, ?, ?, ?, ?, ?)
         """,
         (
             matter_id,
@@ -248,6 +371,7 @@ def seed_matter(
             defs["partner"],
             nickname,
             intake_summary,
+            str(tenant_id or "").strip(),
             now,
             now,
         ),
@@ -456,6 +580,7 @@ def create_matter(
     selected_stage: str = "00",
     nickname: str = "",
     intake_summary: str = "",
+    tenant_id: str = "",
 ) -> Dict[str, Any]:
     mid = validate_matter_id(matter_id)
     _ensure_initialized()
@@ -470,6 +595,7 @@ def create_matter(
             selected_stage=selected_stage,
             nickname=nickname,
             intake_summary=intake_summary,
+            tenant_id=tenant_id,
         )
         return _read_state(conn, mid)
 
@@ -801,3 +927,379 @@ def record_webhook(idem_key: str, payload_sha256: str, source: str, matter_id: O
             "matter_id": mid,
             "queue_depth": q["webhook_queue_count"] if q else 1,
         }
+
+
+# ---------------------------------------------------------------------------
+# Billing, Plans, Subscriptions, Usage Metering & Stripe Event Idempotency
+# ---------------------------------------------------------------------------
+
+
+def current_billing_period(now_ts: Optional[float] = None) -> str:
+    if now_ts is None:
+        now_dt = dt.datetime.now(dt.timezone.utc)
+    else:
+        now_dt = dt.datetime.fromtimestamp(float(now_ts), tz=dt.timezone.utc)
+    return now_dt.strftime("%Y-%m")
+
+
+def _plan_row_to_dict(row: sqlite3.Row) -> Dict[str, Any]:
+    return {
+        "plan_id": row["plan_id"],
+        "name": row["name"],
+        "description": row["description"] or "",
+        "stripe_price_id": row["stripe_price_id"] or "",
+        "monthly_price_cents": int(row["monthly_price_cents"] or 0),
+        "currency": row["currency"] or "usd",
+        "seat_limit": int(row["seat_limit"] or 1),
+        "monthly_matter_quota": int(row["monthly_matter_quota"] or 0),
+        "monthly_compile_quota": int(row["monthly_compile_quota"] or 0),
+        "active": bool(row["active"]),
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
+
+
+def _subscription_row_to_dict(row: sqlite3.Row) -> Dict[str, Any]:
+    return {
+        "tenant_id": row["tenant_id"],
+        "plan_id": row["plan_id"],
+        "stripe_customer_id": row["stripe_customer_id"] or "",
+        "stripe_subscription_id": row["stripe_subscription_id"] or "",
+        "status": row["status"] or "inactive",
+        "seat_count": int(row["seat_count"] or 1),
+        "active_seats": int(row["active_seats"] or 1),
+        "current_period_start": row["current_period_start"],
+        "current_period_end": row["current_period_end"],
+        "grace_until": row["grace_until"],
+        "cancel_at_period_end": bool(row["cancel_at_period_end"]),
+        "provisioned": bool(row["provisioned"]),
+        "last_payment_error": row["last_payment_error"] or "",
+        "last_synced_at": row["last_synced_at"],
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
+
+
+def list_plans(active_only: bool = True) -> List[Dict[str, Any]]:
+    _ensure_initialized()
+    with get_conn() as conn:
+        if active_only:
+            rows = conn.execute(
+                "SELECT * FROM plans WHERE active = 1 ORDER BY monthly_price_cents ASC, plan_id ASC"
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM plans ORDER BY monthly_price_cents ASC, plan_id ASC"
+            ).fetchall()
+        return [_plan_row_to_dict(r) for r in rows]
+
+
+def get_plan(plan_id: str) -> Optional[Dict[str, Any]]:
+    pid = str(plan_id or "").strip()
+    if not pid:
+        return None
+    _ensure_initialized()
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM plans WHERE plan_id = ?", (pid,)).fetchone()
+        return _plan_row_to_dict(row) if row else None
+
+
+def get_plan_by_stripe_price(stripe_price_id: str) -> Optional[Dict[str, Any]]:
+    price_id = str(stripe_price_id or "").strip()
+    if not price_id:
+        return None
+    _ensure_initialized()
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM plans WHERE stripe_price_id = ? LIMIT 1", (price_id,)
+        ).fetchone()
+        return _plan_row_to_dict(row) if row else None
+
+
+def get_subscription(tenant_id: str) -> Optional[Dict[str, Any]]:
+    tid = str(tenant_id or "").strip()
+    if not tid:
+        return None
+    _ensure_initialized()
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM subscriptions WHERE tenant_id = ?", (tid,)
+        ).fetchone()
+        return _subscription_row_to_dict(row) if row else None
+
+
+def find_subscription_by_stripe(
+    stripe_subscription_id: str = "",
+    stripe_customer_id: str = "",
+) -> Optional[Dict[str, Any]]:
+    sub_id = str(stripe_subscription_id or "").strip()
+    cust_id = str(stripe_customer_id or "").strip()
+    if not sub_id and not cust_id:
+        return None
+    _ensure_initialized()
+    with get_conn() as conn:
+        if sub_id:
+            row = conn.execute(
+                "SELECT * FROM subscriptions WHERE stripe_subscription_id = ? LIMIT 1",
+                (sub_id,),
+            ).fetchone()
+            if row:
+                return _subscription_row_to_dict(row)
+        if cust_id:
+            row = conn.execute(
+                "SELECT * FROM subscriptions WHERE stripe_customer_id = ? LIMIT 1",
+                (cust_id,),
+            ).fetchone()
+            if row:
+                return _subscription_row_to_dict(row)
+        return None
+
+
+def upsert_subscription(
+    tenant_id: str,
+    plan_id: Optional[str] = None,
+    *,
+    stripe_customer_id: Optional[str] = None,
+    stripe_subscription_id: Optional[str] = None,
+    status: Optional[str] = None,
+    seat_count: Optional[int] = None,
+    active_seats: Optional[int] = None,
+    current_period_start: Optional[str] = None,
+    current_period_end: Optional[str] = None,
+    grace_until: Optional[str] = None,
+    clear_grace_until: bool = False,
+    cancel_at_period_end: Optional[bool] = None,
+    provisioned: Optional[bool] = None,
+    last_payment_error: Optional[str] = None,
+    last_synced_at: Optional[str] = None,
+) -> Dict[str, Any]:
+    tid = str(tenant_id or "").strip()
+    if not tid:
+        raise ValueError("tenant_id is required")
+    _ensure_initialized()
+    now = utc_now()
+    with get_conn() as conn:
+        existing = conn.execute(
+            "SELECT * FROM subscriptions WHERE tenant_id = ?", (tid,)
+        ).fetchone()
+        resolved_plan = str(plan_id or "").strip() or (
+            existing["plan_id"] if existing else "fieldit_starter"
+        )
+        plan_exists = conn.execute(
+            "SELECT 1 FROM plans WHERE plan_id = ?", (resolved_plan,)
+        ).fetchone()
+        if not plan_exists:
+            resolved_plan = "fieldit_starter"
+
+        cust_val = (
+            str(stripe_customer_id).strip()
+            if stripe_customer_id is not None
+            else (existing["stripe_customer_id"] if existing else "")
+        )
+        sub_val = (
+            str(stripe_subscription_id).strip()
+            if stripe_subscription_id is not None
+            else (existing["stripe_subscription_id"] if existing else "")
+        )
+        status_val = (
+            str(status).strip().lower()
+            if status is not None
+            else (existing["status"] if existing else "inactive")
+        )
+        seats_val = (
+            max(1, int(seat_count))
+            if seat_count is not None
+            else (int(existing["seat_count"]) if existing else 1)
+        )
+        active_seats_val = (
+            max(1, int(active_seats))
+            if active_seats is not None
+            else (int(existing["active_seats"]) if existing else 1)
+        )
+        period_start_val = (
+            current_period_start
+            if current_period_start is not None
+            else (existing["current_period_start"] if existing else None)
+        )
+        period_end_val = (
+            current_period_end
+            if current_period_end is not None
+            else (existing["current_period_end"] if existing else None)
+        )
+        if clear_grace_until:
+            grace_val = None
+        elif grace_until is not None:
+            grace_val = grace_until
+        else:
+            grace_val = existing["grace_until"] if existing else None
+        cancel_val = (
+            (1 if cancel_at_period_end else 0)
+            if cancel_at_period_end is not None
+            else (int(existing["cancel_at_period_end"]) if existing else 0)
+        )
+        prov_val = (
+            (1 if provisioned else 0)
+            if provisioned is not None
+            else (int(existing["provisioned"]) if existing else 0)
+        )
+        pay_err_val = (
+            str(last_payment_error)
+            if last_payment_error is not None
+            else (existing["last_payment_error"] if existing else "")
+        )
+        synced_val = (
+            last_synced_at
+            if last_synced_at is not None
+            else (existing["last_synced_at"] if existing else now)
+        )
+        created_val = existing["created_at"] if existing else now
+
+        conn.execute(
+            """
+            INSERT INTO subscriptions (
+                tenant_id, plan_id, stripe_customer_id, stripe_subscription_id,
+                status, seat_count, active_seats, current_period_start,
+                current_period_end, grace_until, cancel_at_period_end,
+                provisioned, last_payment_error, last_synced_at, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(tenant_id) DO UPDATE SET
+                plan_id = excluded.plan_id,
+                stripe_customer_id = excluded.stripe_customer_id,
+                stripe_subscription_id = excluded.stripe_subscription_id,
+                status = excluded.status,
+                seat_count = excluded.seat_count,
+                active_seats = excluded.active_seats,
+                current_period_start = excluded.current_period_start,
+                current_period_end = excluded.current_period_end,
+                grace_until = excluded.grace_until,
+                cancel_at_period_end = excluded.cancel_at_period_end,
+                provisioned = excluded.provisioned,
+                last_payment_error = excluded.last_payment_error,
+                last_synced_at = excluded.last_synced_at,
+                updated_at = excluded.updated_at
+            """,
+            (
+                tid,
+                resolved_plan,
+                cust_val,
+                sub_val,
+                status_val,
+                seats_val,
+                active_seats_val,
+                period_start_val,
+                period_end_val,
+                grace_val,
+                cancel_val,
+                prov_val,
+                pay_err_val,
+                synced_val,
+                created_val,
+                now,
+            ),
+        )
+        row = conn.execute(
+            "SELECT * FROM subscriptions WHERE tenant_id = ?", (tid,)
+        ).fetchone()
+        return _subscription_row_to_dict(row)
+
+
+def record_usage_event(
+    tenant_id: str,
+    event_type: str,
+    matter_id: Optional[str] = None,
+    quantity: int = 1,
+    metadata: Optional[Dict[str, Any]] = None,
+    billing_period: Optional[str] = None,
+) -> Dict[str, Any]:
+    tid = str(tenant_id or "default").strip() or "default"
+    etype = str(event_type or "").strip()
+    if not etype:
+        raise ValueError("event_type is required")
+    qty = max(1, int(quantity or 1))
+    period = str(billing_period or "").strip() or current_billing_period()
+    meta_json = json.dumps(metadata or {}, sort_keys=True)
+    now = utc_now()
+    _ensure_initialized()
+    with get_conn() as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO usage_events (
+                tenant_id, matter_id, event_type, quantity, billing_period, metadata_json, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (tid, matter_id, etype, qty, period, meta_json, now),
+        )
+        return {
+            "id": int(cur.lastrowid or 0),
+            "tenant_id": tid,
+            "matter_id": matter_id,
+            "event_type": etype,
+            "quantity": qty,
+            "billing_period": period,
+            "created_at": now,
+        }
+
+
+def get_monthly_usage(
+    tenant_id: str,
+    billing_period: Optional[str] = None,
+) -> Dict[str, int]:
+    tid = str(tenant_id or "default").strip() or "default"
+    period = str(billing_period or "").strip() or current_billing_period()
+    _ensure_initialized()
+    with get_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT event_type, COALESCE(SUM(quantity), 0) AS total
+            FROM usage_events
+            WHERE tenant_id = ? AND billing_period = ?
+            GROUP BY event_type
+            """,
+            (tid, period),
+        ).fetchall()
+    counts: Dict[str, int] = {str(r["event_type"]): int(r["total"] or 0) for r in rows}
+    matters_used = counts.get("matter_create", 0)
+    compiles_used = counts.get("typst_compile", 0) + counts.get("invoice_compile", 0)
+    return {
+        "matters_used": matters_used,
+        "compiles_used": compiles_used,
+        "total_events": sum(counts.values()),
+        "by_type": counts,  # type: ignore[dict-item]
+    }
+
+
+def record_stripe_webhook_event(
+    event_id: str,
+    event_type: str,
+    tenant_id: str,
+    payload_sha256: str,
+) -> Dict[str, Any]:
+    eid = str(event_id or "").strip()
+    if not eid:
+        raise ValueError("event_id is required")
+    _ensure_initialized()
+    now = utc_now()
+    with get_conn() as conn:
+        existing = conn.execute(
+            "SELECT received_at FROM stripe_webhook_events WHERE event_id = ?",
+            (eid,),
+        ).fetchone()
+        if existing:
+            return {
+                "accepted": False,
+                "event_id": eid,
+                "first_seen_at": existing["received_at"],
+            }
+        conn.execute(
+            """
+            INSERT INTO stripe_webhook_events (event_id, event_type, tenant_id, payload_sha256, received_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (eid, str(event_type or ""), str(tenant_id or ""), str(payload_sha256 or ""), now),
+        )
+        return {
+            "accepted": True,
+            "event_id": eid,
+            "received_at": now,
+        }
+

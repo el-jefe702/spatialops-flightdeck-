@@ -85,25 +85,37 @@
       </p>
     </section>
 
-    <!-- Dismissible First-Run Getting Started Checklist -->
-    <section id="launchpad-onboarding-card" aria-label="Getting Started Checklist" class="fd-onboarding-card panel-elevation">
+    <!-- Server-Backed Workspace Onboarding & FieldIT Billing Provisioning -->
+    <section id="launchpad-onboarding-card" aria-label="Workspace Onboarding and FieldIT Billing" class="fd-onboarding-card panel-elevation">
       <div class="flex flex-wrap items-center justify-between gap-2">
-        <div class="flex items-center gap-2">
+        <div class="flex flex-wrap items-center gap-2">
           <svg width="16" height="16" class="text-[#00F2FF] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M9 11l3 3L22 4" />
             <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" />
           </svg>
-          <h2 class="font-display text-sm font-bold tracking-tight text-[#F8FAFC]">Getting Started · First-Run Checklist</h2>
+          <h2 class="font-display text-sm font-bold tracking-tight text-[#F8FAFC]">Workspace Onboarding · FieldIT SaaS Provisioning</h2>
           <span id="onboarding-progress-pill" class="font-mono text-[10px] px-2 py-0.5 rounded bg-[#00363A] text-[#C4FAFF] border border-[#00F2FF]/60 tabular-nums">0 / 4 complete</span>
+          <span id="billing-status-pill" class="fd-billing-status-pill is-required">CHECKING BILLING…</span>
         </div>
-        <button
-          id="onboarding-dismiss-btn"
-          type="button"
-          class="font-mono text-[11px] px-2 py-0.5 rounded bg-[#0F172A] border border-[#334155] text-[#CBD5E1] hover:border-[#00F2FF] hover:text-[#00F2FF] cursor-pointer transition-colors"
-        >
-          Dismiss
-        </button>
+        <div class="flex items-center gap-2">
+          <button
+            id="billing-portal-btn"
+            type="button"
+            hidden
+            class="font-mono text-[11px] px-2.5 py-0.5 rounded bg-[#0F172A] border border-[#00F2FF]/60 text-[#C4FAFF] hover:bg-[#00363A] hover:text-[#F8FAFC] cursor-pointer transition-colors"
+          >
+            Manage Billing Portal
+          </button>
+          <button
+            id="onboarding-dismiss-btn"
+            type="button"
+            class="font-mono text-[11px] px-2 py-0.5 rounded bg-[#0F172A] border border-[#334155] text-[#CBD5E1] hover:border-[#00F2FF] hover:text-[#00F2FF] cursor-pointer transition-colors"
+          >
+            Dismiss
+          </button>
+        </div>
       </div>
+
       <div id="onboarding-steps-list" class="fd-onboarding-steps">
         <div class="fd-onboarding-step" data-onboarding-step="entitySelected">
           <span class="fd-onboarding-check" aria-hidden="true">1</span>
@@ -121,6 +133,48 @@
           <span class="fd-onboarding-check" aria-hidden="true">4</span>
           <span>Optional: remove sample MAT-20261216-001 once a real matter exists</span>
         </div>
+      </div>
+
+      <!-- Server-Backed FieldIT Subscription, Quotas & Stripe Checkout -->
+      <div id="billing-onboarding-panel" class="fd-billing-section" aria-label="FieldIT Plan and Quota Status">
+        <div class="flex flex-wrap items-center justify-between gap-2 text-left">
+          <div class="flex flex-wrap items-center gap-2 font-mono text-[11px]">
+            <span class="text-[#94A3B8] uppercase tracking-wider">FieldIT Plan:</span>
+            <span id="billing-plan-name" class="text-[#F8FAFC] font-semibold">Loading…</span>
+            <span id="billing-period-label" class="text-[#7DD3FC] tabular-nums"></span>
+          </div>
+          <span class="font-mono text-[10px] text-[#94A3B8]">
+            Internal avenues (SpatialOps, SLCreations, Defiant Fungi) bypass Stripe gates
+          </span>
+        </div>
+
+        <div id="billing-feedback-msg" hidden role="status" aria-live="polite" class="fd-billing-feedback"></div>
+
+        <div id="billing-quota-grid" hidden class="fd-billing-quota-grid" aria-label="Cached Plan Quotas">
+          <div class="fd-billing-quota-card">
+            <div class="flex items-center justify-between font-mono text-[10px]">
+              <span class="text-[#94A3B8] uppercase">Active Seats</span>
+              <span id="billing-quota-seats" class="text-[#F8FAFC] tabular-nums">0 / 0</span>
+            </div>
+            <div class="fd-quota-track"><div id="billing-quota-seats-bar" class="fd-quota-fill" style="width:0%"></div></div>
+          </div>
+          <div class="fd-billing-quota-card">
+            <div class="flex items-center justify-between font-mono text-[10px]">
+              <span class="text-[#94A3B8] uppercase">Monthly Matters</span>
+              <span id="billing-quota-matters" class="text-[#F8FAFC] tabular-nums">0 / 0</span>
+            </div>
+            <div class="fd-quota-track"><div id="billing-quota-matters-bar" class="fd-quota-fill" style="width:0%"></div></div>
+          </div>
+          <div class="fd-billing-quota-card">
+            <div class="flex items-center justify-between font-mono text-[10px]">
+              <span class="text-[#94A3B8] uppercase">Monthly Compiles</span>
+              <span id="billing-quota-compiles" class="text-[#F8FAFC] tabular-nums">0 / 0</span>
+            </div>
+            <div class="fd-quota-track"><div id="billing-quota-compiles-bar" class="fd-quota-fill" style="width:0%"></div></div>
+          </div>
+        </div>
+
+        <div id="billing-plans-grid" class="fd-billing-plans-grid" role="group" aria-label="FieldIT Subscription Plans"></div>
       </div>
     </section>
 
@@ -456,6 +510,280 @@
         });
       }
       renderOnboarding();
+
+      // Server-Backed FieldIT Billing, Stripe Checkout & Customer Portal
+      const billingStatusPill = document.getElementById('billing-status-pill');
+      const billingPlanNameEl = document.getElementById('billing-plan-name');
+      const billingPeriodLabel = document.getElementById('billing-period-label');
+      const billingPortalBtn = document.getElementById('billing-portal-btn');
+      const billingFeedbackEl = document.getElementById('billing-feedback-msg');
+      const billingQuotaGrid = document.getElementById('billing-quota-grid');
+      const billingPlansGrid = document.getElementById('billing-plans-grid');
+      const billingSeatsEl = document.getElementById('billing-quota-seats');
+      const billingSeatsBar = document.getElementById('billing-quota-seats-bar');
+      const billingMattersEl = document.getElementById('billing-quota-matters');
+      const billingMattersBar = document.getElementById('billing-quota-matters-bar');
+      const billingCompilesEl = document.getElementById('billing-quota-compiles');
+      const billingCompilesBar = document.getElementById('billing-quota-compiles-bar');
+
+      let billingPlansCache = [];
+      let billingStatusCache = null;
+
+      function setBillingFeedback(message, tone) {
+        if (!billingFeedbackEl) return;
+        if (!message) {
+          billingFeedbackEl.hidden = true;
+          billingFeedbackEl.textContent = '';
+          billingFeedbackEl.className = 'fd-billing-feedback';
+          return;
+        }
+        billingFeedbackEl.hidden = false;
+        billingFeedbackEl.textContent = message;
+        billingFeedbackEl.className = 'fd-billing-feedback' + (tone === 'error' ? ' is-error' : tone === 'success' ? ' is-success' : '');
+      }
+
+      function setQuotaMeter(labelEl, barEl, used, limit) {
+        const u = Number(used) || 0;
+        const lim = Number(limit) || 0;
+        if (labelEl) labelEl.textContent = u + ' / ' + lim;
+        if (barEl) {
+          const pct = lim > 0 ? Math.min(100, Math.round((u / lim) * 100)) : 0;
+          barEl.style.width = pct + '%';
+          barEl.className = 'fd-quota-fill' + (pct >= 100 ? ' is-full' : pct >= 80 ? ' is-warn' : '');
+        }
+      }
+
+      function fmtPlanPrice(cents, currency) {
+        const amt = (Number(cents) || 0) / 100;
+        const cur = String(currency || 'usd').toUpperCase();
+        return (cur === 'USD' ? '$' : cur + ' ') + amt.toLocaleString('en-US', { maximumFractionDigits: 0 }) + '/mo';
+      }
+
+      function startStripeCheckout(planId, triggerBtn) {
+        if (!planId) return;
+        const origText = triggerBtn ? triggerBtn.textContent : '';
+        if (triggerBtn) {
+          triggerBtn.disabled = true;
+          triggerBtn.textContent = 'Creating Stripe Checkout…';
+        }
+        setBillingFeedback('', '');
+        const origin = window.location.origin || '';
+        const basePath = window.location.pathname || '/';
+        fetch('/api/billing/checkout', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            plan_id: planId,
+            seats: 1,
+            success_url: origin + basePath + '?checkout=success&plan=' + encodeURIComponent(planId),
+            cancel_url: origin + basePath + '?checkout=canceled'
+          })
+        })
+          .then(function (r) {
+            return r.json().then(function (data) { return { ok: r.ok, data: data }; });
+          })
+          .then(function (res) {
+            if (!res.ok || !res.data || !res.data.url) {
+              const msg = (res.data && (res.data.message || res.data.error)) || 'Unable to start Stripe Checkout.';
+              setBillingFeedback(msg, 'error');
+              if (triggerBtn) {
+                triggerBtn.disabled = false;
+                triggerBtn.textContent = origText;
+              }
+              return;
+            }
+            const url = String(res.data.url);
+            if (/^https?:\/\//i.test(url)) {
+              window.location.href = url;
+            } else {
+              setBillingFeedback('Received invalid Stripe Checkout redirect URL.', 'error');
+              if (triggerBtn) {
+                triggerBtn.disabled = false;
+                triggerBtn.textContent = origText;
+              }
+            }
+          })
+          .catch(function () {
+            setBillingFeedback('Network error while contacting /api/billing/checkout.', 'error');
+            if (triggerBtn) {
+              triggerBtn.disabled = false;
+              triggerBtn.textContent = origText;
+            }
+          });
+      }
+
+      function openStripePortal() {
+        if (!billingPortalBtn) return;
+        const origText = billingPortalBtn.textContent;
+        billingPortalBtn.disabled = true;
+        billingPortalBtn.textContent = 'Opening Portal…';
+        setBillingFeedback('', '');
+        const origin = window.location.origin || '';
+        const basePath = window.location.pathname || '/';
+        fetch('/api/billing/portal', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            return_url: origin + basePath
+          })
+        })
+          .then(function (r) {
+            return r.json().then(function (data) { return { ok: r.ok, data: data }; });
+          })
+          .then(function (res) {
+            if (!res.ok || !res.data || !res.data.url) {
+              const msg = (res.data && (res.data.message || res.data.error)) || 'Unable to open Stripe Customer Portal.';
+              setBillingFeedback(msg, 'error');
+              billingPortalBtn.disabled = false;
+              billingPortalBtn.textContent = origText;
+              return;
+            }
+            const url = String(res.data.url);
+            if (/^https?:\/\//i.test(url)) {
+              window.location.href = url;
+            } else {
+              setBillingFeedback('Received invalid Customer Portal redirect URL.', 'error');
+              billingPortalBtn.disabled = false;
+              billingPortalBtn.textContent = origText;
+            }
+          })
+          .catch(function () {
+            setBillingFeedback('Network error while contacting /api/billing/portal.', 'error');
+            billingPortalBtn.disabled = false;
+            billingPortalBtn.textContent = origText;
+          });
+      }
+
+      if (billingPortalBtn) {
+        billingPortalBtn.addEventListener('click', openStripePortal);
+      }
+
+      function renderBillingPlans(plans, statusData) {
+        if (!billingPlansGrid) return;
+        billingPlansGrid.textContent = '';
+        const activePlanId = statusData && statusData.plan ? statusData.plan.plan_id : '';
+        const isActiveSub = Boolean(statusData && statusData.entitlement && statusData.entitlement.allowed);
+        (plans || []).forEach(function (plan) {
+          const isCurrent = Boolean(isActiveSub && activePlanId === plan.plan_id);
+          const card = document.createElement('div');
+          card.className = 'fd-billing-plan-card' + (isCurrent ? ' is-current' : '');
+          card.dataset.planId = plan.plan_id;
+
+          const topRow = document.createElement('div');
+          topRow.className = 'flex items-baseline justify-between gap-2';
+          const nameEl = document.createElement('span');
+          nameEl.className = 'font-display text-xs font-bold text-[#F8FAFC]';
+          nameEl.textContent = plan.name;
+          const priceEl = document.createElement('span');
+          priceEl.className = 'font-mono text-xs font-bold text-[#00F2FF] tabular-nums';
+          priceEl.textContent = fmtPlanPrice(plan.monthly_price_cents, plan.currency);
+          topRow.appendChild(nameEl);
+          topRow.appendChild(priceEl);
+
+          const metaEl = document.createElement('div');
+          metaEl.className = 'font-mono text-[10px] text-[#94A3B8] tabular-nums';
+          metaEl.textContent =
+            plan.seat_limit + ' seats · ' +
+            plan.monthly_matter_quota + ' matters/mo · ' +
+            plan.monthly_compile_quota + ' compiles/mo';
+
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.dataset.checkoutPlan = plan.plan_id;
+          if (isCurrent) {
+            btn.className = 'font-mono text-[11px] py-1.5 px-2.5 rounded bg-[#052E16] border border-[#22C55E]/60 text-[#BBF7D0] cursor-default';
+            btn.textContent = 'Current Active Plan';
+            btn.disabled = true;
+          } else {
+            btn.className = 'fd-btn font-mono text-[11px] py-1.5 px-2.5 rounded bg-[#0F172A] border border-[#00F2FF]/60 text-[#C4FAFF] hover:bg-[#00363A] hover:text-[#F8FAFC] cursor-pointer transition-colors';
+            btn.textContent = isActiveSub ? 'Switch via Stripe Checkout' : 'Subscribe via Stripe Checkout';
+            btn.addEventListener('click', function () {
+              startStripeCheckout(plan.plan_id, btn);
+            });
+          }
+
+          card.appendChild(topRow);
+          card.appendChild(metaEl);
+          card.appendChild(btn);
+          billingPlansGrid.appendChild(card);
+        });
+      }
+
+      function renderBillingStatus(statusData) {
+        billingStatusCache = statusData;
+        if (!statusData) return;
+        const ent = statusData.entitlement || {};
+        const sub = statusData.subscription || null;
+        const plan = statusData.plan || null;
+        const usage = statusData.usage || {};
+
+        if (billingPlanNameEl) {
+          billingPlanNameEl.textContent = plan ? plan.name : 'No Active Subscription';
+        }
+        if (billingPeriodLabel) {
+          billingPeriodLabel.textContent = statusData.billing_period ? ('· Period ' + statusData.billing_period) : '';
+        }
+        if (billingStatusPill) {
+          if (ent.allowed && ent.in_grace_period) {
+            billingStatusPill.textContent = 'GRACE WINDOW · ACTIVE';
+            billingStatusPill.className = 'fd-billing-status-pill is-grace';
+          } else if (ent.allowed) {
+            billingStatusPill.textContent = statusData.provisioned ? 'ACTIVE · PROVISIONED' : 'ACTIVE';
+            billingStatusPill.className = 'fd-billing-status-pill is-active';
+          } else {
+            billingStatusPill.textContent = 'SUBSCRIPTION REQUIRED';
+            billingStatusPill.className = 'fd-billing-status-pill is-required';
+          }
+        }
+        if (billingPortalBtn) {
+          billingPortalBtn.hidden = !statusData.has_stripe_customer;
+        }
+        if (billingQuotaGrid) {
+          billingQuotaGrid.hidden = !plan;
+        }
+        if (plan) {
+          setQuotaMeter(billingSeatsEl, billingSeatsBar, usage.active_seats, usage.seat_limit);
+          setQuotaMeter(billingMattersEl, billingMattersBar, usage.matters_used, usage.matters_limit);
+          setQuotaMeter(billingCompilesEl, billingCompilesBar, usage.compiles_used, usage.compiles_limit);
+        }
+        if (sub && sub.last_payment_error && ent.in_grace_period) {
+          setBillingFeedback(
+            'Payment past due — offline grace window active until ' + (ent.grace_until || 'expiry') + '. Update card in Billing Portal.',
+            'error'
+          );
+        }
+        renderBillingPlans(billingPlansCache, statusData);
+      }
+
+      function loadBillingOnboarding() {
+        const urlParams = new URLSearchParams(window.location.search || '');
+        const checkoutFlag = urlParams.get('checkout');
+        if (checkoutFlag === 'success') {
+          setBillingFeedback('Stripe Checkout completed — syncing verified workspace entitlements from SQLite…', 'success');
+        } else if (checkoutFlag === 'canceled') {
+          setBillingFeedback('Stripe Checkout was canceled. Select a FieldIT plan below whenever you are ready.', '');
+        }
+        Promise.all([
+          fetch('/api/billing/plans').then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }),
+          fetch('/api/billing/status').then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; })
+        ]).then(function (results) {
+          const plansRes = results[0];
+          const statusRes = results[1];
+          if (plansRes && Array.isArray(plansRes.plans)) {
+            billingPlansCache = plansRes.plans;
+          }
+          if (statusRes && statusRes.ok) {
+            renderBillingStatus(statusRes);
+          } else {
+            if (billingStatusPill) {
+              billingStatusPill.textContent = 'OFFLINE CACHE';
+              billingStatusPill.className = 'fd-billing-status-pill is-grace';
+            }
+            if (billingPlanNameEl) billingPlanNameEl.textContent = 'Local Entitlement Cache';
+          }
+        });
+      }
+      loadBillingOnboarding();
 
       // Isolation Toggle for New Matter
       const isoBtn = document.getElementById('new-matter-iso-btn');
@@ -902,8 +1230,22 @@
             intake_summary: brief
           })
         })
-          .then(function (r) { return r.ok ? r.json() : null; })
-          .then(function (created) {
+          .then(function (r) {
+            return r.json().catch(function () { return null; }).then(function (data) {
+              return { ok: r.ok, status: r.status, data: data };
+            });
+          })
+          .then(function (res) {
+            if (!res.ok && (res.status === 402 || res.status === 403)) {
+              newBtn.disabled = false;
+              newBtnLabel.textContent = 'Initialize Matter & Enter Stage 00';
+              saveOnboarding({ dismissed: false });
+              const errMsg = (res.data && (res.data.message || res.data.error)) || 'Active FieldIT subscription required to create matters.';
+              setBillingFeedback(errMsg, 'error');
+              loadBillingOnboarding();
+              return;
+            }
+            const created = res.ok ? res.data : null;
             if (created && created.matter_id) {
               saveOnboarding({ entitySelected: true, firstRealMatterCreated: true });
               saveLocal({

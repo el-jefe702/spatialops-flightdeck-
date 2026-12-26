@@ -1,0 +1,923 @@
+#!/usr/bin/env python3
+"""
+SpatialOps FlightDeck — Pure-Stdlib Stripe Billing & Cached Entitlement Gates.
+
+Zero third-party dependencies: uses urllib.request, hmac, hashlib, and json only.
+Enforces FieldIT SaaS subscriptions, seat limits, and monthly quotas from local
+SQLite tables with configurable offline grace periods and zero synchronous Stripe
+calls on Stage 00–05 pipeline hot paths.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import hmac
+import json
+import os
+import re
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from typing import Any, Dict, List, Optional, Tuple
+
+import branding
+import db
+
+INTERNAL_AVENUE_KEYS = frozenset({"spatialops", "slcreations", "defiant_fungi"})
+ACTIVE_SUBSCRIPTION_STATUSES = frozenset({"active", "trialing"})
+_HTTP_URL_RE = re.compile(r"^https?://[^\s]+$", re.IGNORECASE)
+_TENANT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+
+BILLABLE_STAGE_ROUTES: Dict[str, str] = {
+    "/api/matters": "matter_create",
+    "/api/state": "stage_mutation",
+    "/api/matter/nickname": "stage_mutation",
+    "/api/matter/fail_hard": "stage_mutation",
+    "/api/stage01/voice": "stage_mutation",
+    "/api/stage01b/score": "stage_mutation",
+    "/api/stage01/discover": "stage_mutation",
+    "/api/stage01/lock_specs": "stage_mutation",
+    "/api/stage03m1/estimate": "stage_mutation",
+    "/api/stage02/generate": "stage_mutation",
+    "/api/stage02/revise": "stage_mutation",
+    "/api/stage02/save": "stage_mutation",
+    "/api/stage02/upload": "stage_mutation",
+    "/api/stage02c/compile": "typst_compile",
+    "/api/stage03m2/invoice": "invoice_compile",
+    "/api/stage04/commit": "stage_mutation",
+}
+
+
+def _stripe_api_base() -> str:
+    return os.environ.get("STRIPE_API_BASE", "https://api.stripe.com").strip().rstrip("/")
+
+
+def _stripe_secret_key() -> str:
+    return os.environ.get("STRIPE_SECRET_KEY", "").strip()
+
+
+def _stripe_webhook_secret() -> str:
+    return os.environ.get("STRIPE_WEBHOOK_SECRET", "").strip()
+
+
+def get_webhook_tolerance_seconds() -> int:
+    raw = os.environ.get("STRIPE_WEBHOOK_TOLERANCE_SECONDS", "300").strip()
+    try:
+        return max(1, int(raw))
+    except ValueError:
+        return 300
+
+
+def get_offline_grace_hours() -> float:
+    raw = os.environ.get("BILLING_OFFLINE_GRACE_HOURS", "72").strip()
+    try:
+        return max(0.0, float(raw))
+    except ValueError:
+        return 72.0
+
+
+def normalize_tenant_id(raw: Any, default: str = "default") -> str:
+    val = str(raw or "").strip()
+    if not val:
+        return default
+    if not _TENANT_ID_RE.fullmatch(val):
+        raise ValueError("invalid_tenant_id")
+    return val
+
+
+def is_internal_avenue(entity: Optional[str]) -> bool:
+    """Return True if entity belongs to an internal avenue exempt from Stripe billing."""
+    if entity is None or not str(entity).strip():
+        return True
+    try:
+        key = branding.resolve_entity_key(str(entity).strip(), white_label=False)
+    except ValueError:
+        return False
+    return key in INTERNAL_AVENUE_KEYS
+
+
+def billable_action_for_path(path: str) -> Optional[str]:
+    clean = (path or "").split("?", 1)[0]
+    if clean in BILLABLE_STAGE_ROUTES:
+        return BILLABLE_STAGE_ROUTES[clean]
+    if clean.startswith("/api/matters/") and clean.endswith("/reinject"):
+        return "stage_mutation"
+    return None
+
+
+def _iso_from_unix(ts: Any) -> Optional[str]:
+    if ts is None or isinstance(ts, bool):
+        return None
+    try:
+        val = float(ts)
+    except (TypeError, ValueError):
+        return None
+    return dt.datetime.fromtimestamp(val, tz=dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _unix_from_iso(iso_str: Optional[str]) -> Optional[float]:
+    if not iso_str:
+        return None
+    raw = str(iso_str).strip()
+    if not raw:
+        return None
+    try:
+        if raw.endswith("Z"):
+            raw = raw[:-1] + "+00:00"
+        parsed = dt.datetime.fromisoformat(raw)
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=dt.timezone.utc)
+        return parsed.timestamp()
+    except ValueError:
+        return None
+
+
+def _resolve_plan_stripe_price(plan: Dict[str, Any]) -> str:
+    env_key = f"STRIPE_PRICE_{str(plan.get('plan_id') or '').upper()}"
+    override = os.environ.get(env_key, "").strip()
+    if override:
+        return override
+    return str(plan.get("stripe_price_id") or "").strip()
+
+
+def _validate_redirect_url(url: Any, field_name: str) -> str:
+    raw = str(url or "").strip()
+    if not raw or not _HTTP_URL_RE.match(raw):
+        raise ValueError(f"invalid_{field_name}")
+    return raw
+
+
+# ---------------------------------------------------------------------------
+# HMAC-SHA256 Stripe Webhook Signature Verification
+# ---------------------------------------------------------------------------
+
+
+def verify_stripe_signature(
+    raw_body: bytes,
+    sig_header: str,
+    *,
+    secret: Optional[str] = None,
+    now: Optional[float] = None,
+    tolerance_seconds: Optional[int] = None,
+) -> Tuple[bool, str]:
+    """Verify Stripe-Signature header using HMAC-SHA256 and timestamp replay tolerance.
+
+    Always verifies against raw request bytes (before JSON parsing) and fails closed
+    on missing secret, malformed header, expired/future timestamp, or HMAC mismatch.
+    """
+    webhook_secret = _stripe_webhook_secret() if secret is None else str(secret).strip()
+    if not webhook_secret:
+        return False, "stripe_webhook_secret_not_configured"
+    if not isinstance(raw_body, (bytes, bytearray)):
+        return False, "invalid_raw_payload"
+    header_val = str(sig_header or "").strip()
+    if not header_val:
+        return False, "missing_stripe_signature"
+
+    timestamp_str = ""
+    v1_signatures: List[str] = []
+    for part in header_val.split(","):
+        item = part.strip()
+        if not item or "=" not in item:
+            continue
+        k, v = item.split("=", 1)
+        k = k.strip()
+        v = v.strip()
+        if k == "t" and not timestamp_str:
+            timestamp_str = v
+        elif k == "v1" and v:
+            v1_signatures.append(v)
+
+    if not timestamp_str or not v1_signatures:
+        return False, "malformed_stripe_signature"
+    try:
+        ts_int = int(timestamp_str)
+    except ValueError:
+        return False, "invalid_signature_timestamp"
+
+    current_ts = time.time() if now is None else float(now)
+    tol = get_webhook_tolerance_seconds() if tolerance_seconds is None else max(1, int(tolerance_seconds))
+    if abs(current_ts - float(ts_int)) > float(tol):
+        return False, "timestamp_out_of_tolerance"
+
+    signed_payload = f"{ts_int}.".encode("utf-8") + bytes(raw_body)
+    expected_sig = hmac.new(
+        webhook_secret.encode("utf-8"),
+        signed_payload,
+        hashlib.sha256,
+    ).hexdigest()
+
+    for candidate in v1_signatures:
+        if hmac.compare_digest(candidate, expected_sig):
+            return True, ""
+    return False, "signature_mismatch"
+
+
+def build_stripe_signature_header(
+    raw_body: bytes,
+    secret: str,
+    timestamp: Optional[int] = None,
+) -> str:
+    """Helper to construct a valid Stripe-Signature header (used by tests/tools)."""
+    ts_int = int(time.time()) if timestamp is None else int(timestamp)
+    signed_payload = f"{ts_int}.".encode("utf-8") + bytes(raw_body)
+    sig = hmac.new(secret.encode("utf-8"), signed_payload, hashlib.sha256).hexdigest()
+    return f"t={ts_int},v1={sig}"
+
+
+# ---------------------------------------------------------------------------
+# Stdlib Stripe REST API Client (Checkout & Customer Portal)
+# ---------------------------------------------------------------------------
+
+
+def stripe_api_post(
+    endpoint: str,
+    params: Dict[str, Any],
+    *,
+    timeout: float = 15.0,
+) -> Tuple[bool, int, Dict[str, Any]]:
+    """Send a form-encoded POST request to the Stripe REST API using urllib.request."""
+    api_key = _stripe_secret_key()
+    if not api_key:
+        return (
+            False,
+            503,
+            {
+                "ok": False,
+                "error": "stripe_not_configured",
+                "message": "STRIPE_SECRET_KEY is not configured on the server.",
+            },
+        )
+
+    url = f"{_stripe_api_base()}/{endpoint.lstrip('/')}"
+    encoded = urllib.parse.urlencode(
+        [(str(k), str(v)) for k, v in params.items() if v is not None and str(v) != ""]
+    ).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=encoded,
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/x-www-form-urlencoded",
+            "Accept": "application/json",
+            "User-Agent": "SpatialOpsFlightDeck/1.2",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8")
+            data = json.loads(raw) if raw else {}
+            return True, int(getattr(resp, "status", 200)), data
+    except urllib.error.HTTPError as exc:
+        err_msg = f"Stripe API returned HTTP {exc.code}."
+        stripe_code = "stripe_api_error"
+        try:
+            err_body = exc.read().decode("utf-8", errors="replace")
+            parsed_err = json.loads(err_body)
+            if isinstance(parsed_err, dict) and isinstance(parsed_err.get("error"), dict):
+                stripe_err = parsed_err["error"]
+                if stripe_err.get("message"):
+                    err_msg = str(stripe_err["message"])
+                if stripe_err.get("code"):
+                    stripe_code = str(stripe_err["code"])
+        except Exception as parse_exc:
+            print(
+                f"[flightdeck-billing] Stripe error body parse fallback ({exc.code}): {type(parse_exc).__name__}",
+                file=sys.stderr,
+                flush=True,
+            )
+        print(
+            f"[flightdeck-billing] Stripe POST {endpoint} failed ({exc.code}): {stripe_code}",
+            file=sys.stderr,
+            flush=True,
+        )
+        return False, int(exc.code), {"ok": False, "error": stripe_code, "message": err_msg}
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        print(
+            f"[flightdeck-billing] Stripe POST {endpoint} network error: {type(exc).__name__}",
+            file=sys.stderr,
+            flush=True,
+        )
+        return (
+            False,
+            502,
+            {
+                "ok": False,
+                "error": "stripe_network_error",
+                "message": "Unable to reach Stripe API.",
+            },
+        )
+
+
+def create_checkout_session(
+    tenant_id: str,
+    plan_id: str,
+    success_url: str,
+    cancel_url: str,
+    *,
+    seats: int = 1,
+    customer_email: Optional[str] = None,
+) -> Tuple[int, Dict[str, Any]]:
+    """Create a Stripe Checkout Session for a FieldIT tenant subscription."""
+    try:
+        tid = normalize_tenant_id(tenant_id)
+        ok_success = _validate_redirect_url(success_url, "success_url")
+        ok_cancel = _validate_redirect_url(cancel_url, "cancel_url")
+    except ValueError as exc:
+        return 400, {"ok": False, "error": str(exc), "message": f"Invalid parameter: {exc}"}
+
+    plan = db.get_plan(plan_id)
+    if not plan or not plan.get("active"):
+        return 404, {"ok": False, "error": "plan_not_found", "plan_id": str(plan_id or "")}
+
+    try:
+        seat_qty = int(seats or 1)
+    except (TypeError, ValueError):
+        return 400, {"ok": False, "error": "invalid_seats", "message": "seats must be a positive integer."}
+    if seat_qty < 1 or seat_qty > int(plan["seat_limit"]):
+        return (
+            400,
+            {
+                "ok": False,
+                "error": "seat_count_out_of_range",
+                "message": f"seats must be between 1 and {plan['seat_limit']} for {plan['name']}.",
+                "seat_limit": plan["seat_limit"],
+            },
+        )
+
+    price_id = _resolve_plan_stripe_price(plan)
+    if not price_id:
+        return 500, {"ok": False, "error": "plan_missing_stripe_price", "plan_id": plan["plan_id"]}
+
+    existing_sub = db.get_subscription(tid)
+    params: Dict[str, Any] = {
+        "mode": "subscription",
+        "line_items[0][price]": price_id,
+        "line_items[0][quantity]": seat_qty,
+        "success_url": ok_success,
+        "cancel_url": ok_cancel,
+        "client_reference_id": tid,
+        "metadata[tenant_id]": tid,
+        "metadata[plan_id]": plan["plan_id"],
+        "metadata[seat_count]": seat_qty,
+        "subscription_data[metadata][tenant_id]": tid,
+        "subscription_data[metadata][plan_id]": plan["plan_id"],
+    }
+    if existing_sub and existing_sub.get("stripe_customer_id"):
+        params["customer"] = existing_sub["stripe_customer_id"]
+    elif customer_email and str(customer_email).strip():
+        params["customer_email"] = str(customer_email).strip()
+
+    ok, code, resp = stripe_api_post("/v1/checkout/sessions", params)
+    if not ok:
+        return code, resp
+
+    session_url = str(resp.get("url") or "").strip()
+    session_id = str(resp.get("id") or "").strip()
+    if not session_url or not session_id:
+        return (
+            502,
+            {
+                "ok": False,
+                "error": "invalid_stripe_response",
+                "message": "Stripe Checkout response missing session id or url.",
+            },
+        )
+
+    return (
+        200,
+        {
+            "ok": True,
+            "session_id": session_id,
+            "url": session_url,
+            "tenant_id": tid,
+            "plan_id": plan["plan_id"],
+            "seats": seat_qty,
+        },
+    )
+
+
+def create_portal_session(
+    tenant_id: str,
+    return_url: str,
+) -> Tuple[int, Dict[str, Any]]:
+    """Create a Stripe Customer Portal Session for an existing FieldIT subscriber."""
+    try:
+        tid = normalize_tenant_id(tenant_id)
+        ok_return = _validate_redirect_url(return_url, "return_url")
+    except ValueError as exc:
+        return 400, {"ok": False, "error": str(exc), "message": f"Invalid parameter: {exc}"}
+
+    sub = db.get_subscription(tid)
+    customer_id = str(sub.get("stripe_customer_id") or "").strip() if sub else ""
+    if not customer_id:
+        return (
+            404,
+            {
+                "ok": False,
+                "error": "no_stripe_customer",
+                "message": "No Stripe customer is linked to this tenant yet. Complete Checkout first.",
+                "tenant_id": tid,
+            },
+        )
+
+    ok, code, resp = stripe_api_post(
+        "/v1/billing_portal/sessions",
+        {
+            "customer": customer_id,
+            "return_url": ok_return,
+        },
+    )
+    if not ok:
+        return code, resp
+
+    portal_url = str(resp.get("url") or "").strip()
+    portal_id = str(resp.get("id") or "").strip()
+    if not portal_url:
+        return (
+            502,
+            {
+                "ok": False,
+                "error": "invalid_stripe_response",
+                "message": "Stripe Customer Portal response missing url.",
+            },
+        )
+
+    return (
+        200,
+        {
+            "ok": True,
+            "session_id": portal_id,
+            "url": portal_url,
+            "tenant_id": tid,
+        },
+    )
+
+
+# ---------------------------------------------------------------------------
+# Idempotent Stripe Webhook Event Handling
+# ---------------------------------------------------------------------------
+
+
+def _extract_plan_id_from_sub_obj(obj: Dict[str, Any]) -> Optional[str]:
+    meta = obj.get("metadata") if isinstance(obj.get("metadata"), dict) else {}
+    if meta.get("plan_id"):
+        return str(meta["plan_id"]).strip()
+    items = obj.get("items")
+    if isinstance(items, dict) and isinstance(items.get("data"), list) and items["data"]:
+        first = items["data"][0]
+        if isinstance(first, dict):
+            price = first.get("price")
+            price_id = price.get("id") if isinstance(price, dict) else (price if isinstance(price, str) else "")
+            if price_id:
+                matched = db.get_plan_by_stripe_price(str(price_id))
+                if matched:
+                    return matched["plan_id"]
+                for plan in db.list_plans(active_only=False):
+                    if _resolve_plan_stripe_price(plan) == str(price_id):
+                        return plan["plan_id"]
+    return None
+
+
+def _extract_seats_from_sub_obj(obj: Dict[str, Any]) -> Optional[int]:
+    items = obj.get("items")
+    if isinstance(items, dict) and isinstance(items.get("data"), list) and items["data"]:
+        first = items["data"][0]
+        if isinstance(first, dict) and first.get("quantity") is not None:
+            try:
+                return max(1, int(first["quantity"]))
+            except (TypeError, ValueError):
+                pass
+    if obj.get("quantity") is not None:
+        try:
+            return max(1, int(obj["quantity"]))
+        except (TypeError, ValueError):
+            pass
+    meta = obj.get("metadata") if isinstance(obj.get("metadata"), dict) else {}
+    if meta.get("seat_count") is not None:
+        try:
+            return max(1, int(meta["seat_count"]))
+        except (TypeError, ValueError):
+            pass
+    return None
+
+
+def _resolve_webhook_tenant(obj: Dict[str, Any]) -> str:
+    meta = obj.get("metadata") if isinstance(obj.get("metadata"), dict) else {}
+    for candidate in (meta.get("tenant_id"), obj.get("client_reference_id")):
+        if candidate and str(candidate).strip():
+            return str(candidate).strip()
+
+    sub_details = obj.get("subscription_details")
+    if isinstance(sub_details, dict) and isinstance(sub_details.get("metadata"), dict):
+        tid = str(sub_details["metadata"].get("tenant_id") or "").strip()
+        if tid:
+            return tid
+
+    sub_id = str(obj.get("subscription") or (obj.get("id") if str(obj.get("object") or "") == "subscription" else "") or "").strip()
+    cust_id = str(obj.get("customer") or "").strip()
+    existing = db.find_subscription_by_stripe(stripe_subscription_id=sub_id, stripe_customer_id=cust_id)
+    if existing:
+        return existing["tenant_id"]
+    return "default"
+
+
+def handle_webhook(
+    raw_body: bytes,
+    sig_header: str,
+    *,
+    now: Optional[float] = None,
+) -> Tuple[int, Dict[str, Any]]:
+    """Verify Stripe-Signature on raw bytes, reject replayed event IDs, and sync local state."""
+    valid, reason = verify_stripe_signature(raw_body, sig_header, now=now)
+    if not valid:
+        return (
+            401,
+            {
+                "ok": False,
+                "error": "invalid_stripe_signature",
+                "reason": reason,
+            },
+        )
+
+    try:
+        event = json.loads(raw_body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return 400, {"ok": False, "error": "invalid_json", "message": "Webhook payload must be valid UTF-8 JSON."}
+
+    if not isinstance(event, dict):
+        return 400, {"ok": False, "error": "invalid_event", "message": "Webhook payload must be a JSON object."}
+
+    event_id = str(event.get("id") or "").strip()
+    event_type = str(event.get("type") or "").strip()
+    if not event_id or not event_type:
+        return 400, {"ok": False, "error": "missing_event_fields", "message": "Stripe event must include id and type."}
+
+    data_wrap = event.get("data") if isinstance(event.get("data"), dict) else {}
+    obj = data_wrap.get("object") if isinstance(data_wrap.get("object"), dict) else {}
+    tenant_id = _resolve_webhook_tenant(obj)
+    payload_sha = hashlib.sha256(bytes(raw_body)).hexdigest()
+
+    idem = db.record_stripe_webhook_event(event_id, event_type, tenant_id, payload_sha)
+    if not idem.get("accepted"):
+        return (
+            409,
+            {
+                "ok": False,
+                "error": "replayed_stripe_event",
+                "event_id": event_id,
+                "first_seen_at": idem.get("first_seen_at"),
+            },
+        )
+
+    now_ts = time.time() if now is None else float(now)
+    now_iso = _iso_from_unix(now_ts) or db.utc_now()
+    subscription: Optional[Dict[str, Any]] = None
+    handled = True
+
+    if event_type == "checkout.session.completed":
+        meta = obj.get("metadata") if isinstance(obj.get("metadata"), dict) else {}
+        plan_id = str(meta.get("plan_id") or "fieldit_starter").strip()
+        seat_count = _extract_seats_from_sub_obj(obj) or 1
+        cust_id = str(obj.get("customer") or "").strip()
+        sub_id = str(obj.get("subscription") or "").strip()
+        period_end = _iso_from_unix(obj.get("expires_at")) or _iso_from_unix(now_ts + 30 * 86400)
+        subscription = db.upsert_subscription(
+            tenant_id,
+            plan_id,
+            stripe_customer_id=cust_id or None,
+            stripe_subscription_id=sub_id or None,
+            status="active",
+            seat_count=seat_count,
+            current_period_start=now_iso,
+            current_period_end=period_end,
+            clear_grace_until=True,
+            cancel_at_period_end=False,
+            provisioned=True,
+            last_payment_error="",
+            last_synced_at=now_iso,
+        )
+
+    elif event_type in ("customer.subscription.created", "customer.subscription.updated"):
+        sub_id = str(obj.get("id") or "").strip()
+        cust_id = str(obj.get("customer") or "").strip()
+        status = str(obj.get("status") or "active").strip().lower()
+        plan_id = _extract_plan_id_from_sub_obj(obj)
+        seat_count = _extract_seats_from_sub_obj(obj)
+        period_start = _iso_from_unix(obj.get("current_period_start"))
+        period_end = _iso_from_unix(obj.get("current_period_end"))
+        cancel_at_end = bool(obj.get("cancel_at_period_end", False))
+        is_active_like = status in ACTIVE_SUBSCRIPTION_STATUSES
+        grace_iso = None
+        if status == "past_due":
+            grace_iso = _iso_from_unix(now_ts + get_offline_grace_hours() * 3600.0)
+        subscription = db.upsert_subscription(
+            tenant_id,
+            plan_id,
+            stripe_customer_id=cust_id or None,
+            stripe_subscription_id=sub_id or None,
+            status=status,
+            seat_count=seat_count,
+            current_period_start=period_start,
+            current_period_end=period_end,
+            grace_until=grace_iso,
+            clear_grace_until=is_active_like,
+            cancel_at_period_end=cancel_at_end,
+            provisioned=True if is_active_like else None,
+            last_payment_error="" if is_active_like else None,
+            last_synced_at=now_iso,
+        )
+
+    elif event_type == "customer.subscription.deleted":
+        sub_id = str(obj.get("id") or "").strip()
+        cust_id = str(obj.get("customer") or "").strip()
+        period_end = _iso_from_unix(obj.get("current_period_end")) or now_iso
+        subscription = db.upsert_subscription(
+            tenant_id,
+            stripe_customer_id=cust_id or None,
+            stripe_subscription_id=sub_id or None,
+            status="canceled",
+            current_period_end=period_end,
+            clear_grace_until=True,
+            cancel_at_period_end=False,
+            last_synced_at=now_iso,
+        )
+
+    elif event_type == "invoice.payment_failed":
+        sub_id = str(obj.get("subscription") or "").strip()
+        cust_id = str(obj.get("customer") or "").strip()
+        grace_iso = _iso_from_unix(now_ts + get_offline_grace_hours() * 3600.0)
+        err_detail = str(
+            (obj.get("last_finalization_error") or {}).get("message")
+            if isinstance(obj.get("last_finalization_error"), dict)
+            else obj.get("failure_reason") or "Invoice payment failed."
+        )
+        subscription = db.upsert_subscription(
+            tenant_id,
+            stripe_customer_id=cust_id or None,
+            stripe_subscription_id=sub_id or None,
+            status="past_due",
+            grace_until=grace_iso,
+            last_payment_error=err_detail[:240],
+            last_synced_at=now_iso,
+        )
+    else:
+        handled = False
+
+    return (
+        200,
+        {
+            "ok": True,
+            "handled": handled,
+            "event_id": event_id,
+            "event_type": event_type,
+            "tenant_id": tenant_id,
+            "subscription": subscription,
+        },
+    )
+
+
+# ---------------------------------------------------------------------------
+# Offline-First Cached Entitlement & Quota Middleware
+# ---------------------------------------------------------------------------
+
+
+def check_entitlement(
+    entity: Optional[str],
+    tenant_id: str = "default",
+    action: str = "stage_mutation",
+    *,
+    now: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Evaluate cached SQLite subscription, seat limits, and monthly quotas.
+
+    Never makes network calls to Stripe. Internal avenues (SpatialOps, LLC,
+    SLCreations, LLC, and Defiant Fungi) always bypass subscription gates.
+    """
+    if is_internal_avenue(entity):
+        return {
+            "allowed": True,
+            "bypassed": True,
+            "reason": "internal_avenue_bypass",
+            "http_status": 200,
+            "in_grace_period": False,
+        }
+
+    tid = normalize_tenant_id(tenant_id)
+    now_ts = time.time() if now is None else float(now)
+    grace_hours = get_offline_grace_hours()
+    grace_seconds = grace_hours * 3600.0
+
+    sub = db.get_subscription(tid)
+    if not sub:
+        return {
+            "allowed": False,
+            "bypassed": False,
+            "http_status": 402,
+            "error": "subscription_required",
+            "reason": "subscription_required",
+            "message": "An active FieldIT subscription is required before creating or mutating matters.",
+            "tenant_id": tid,
+            "in_grace_period": False,
+        }
+
+    plan = db.get_plan(sub["plan_id"]) or db.get_plan("fieldit_starter")
+    if not plan:
+        return {
+            "allowed": False,
+            "bypassed": False,
+            "http_status": 402,
+            "error": "plan_not_found",
+            "reason": "plan_not_found",
+            "message": "Assigned billing plan was not found.",
+            "tenant_id": tid,
+            "in_grace_period": False,
+        }
+
+    status = str(sub.get("status") or "inactive").lower()
+    period_end_ts = _unix_from_iso(sub.get("current_period_end"))
+    grace_until_ts = _unix_from_iso(sub.get("grace_until"))
+    in_grace = False
+    effective_grace_until: Optional[str] = sub.get("grace_until")
+
+    if status in ACTIVE_SUBSCRIPTION_STATUSES:
+        if period_end_ts is not None and now_ts > period_end_ts:
+            offline_deadline = max(
+                period_end_ts + grace_seconds,
+                grace_until_ts or 0.0,
+            )
+            if now_ts <= offline_deadline:
+                in_grace = True
+                effective_grace_until = _iso_from_unix(offline_deadline)
+            else:
+                return {
+                    "allowed": False,
+                    "bypassed": False,
+                    "http_status": 402,
+                    "error": "subscription_expired",
+                    "reason": "subscription_expired",
+                    "message": "Cached subscription period and offline grace window have expired.",
+                    "tenant_id": tid,
+                    "status": status,
+                    "in_grace_period": False,
+                }
+    elif status == "past_due":
+        if grace_until_ts is not None and now_ts <= grace_until_ts:
+            in_grace = True
+            effective_grace_until = _iso_from_unix(grace_until_ts)
+        else:
+            return {
+                "allowed": False,
+                "bypassed": False,
+                "http_status": 402,
+                "error": "payment_past_due",
+                "reason": "payment_past_due",
+                "message": "Subscription payment is past due and the grace period has expired. Update payment method in Billing Portal.",
+                "tenant_id": tid,
+                "status": status,
+                "in_grace_period": False,
+            }
+    else:
+        return {
+            "allowed": False,
+            "bypassed": False,
+            "http_status": 402,
+            "error": "subscription_inactive",
+            "reason": f"subscription_{status}",
+            "message": f"Subscription status is '{status}'. Activate a FieldIT plan to continue.",
+            "tenant_id": tid,
+            "status": status,
+            "in_grace_period": False,
+        }
+
+    seat_limit = int(plan["seat_limit"])
+    purchased_seats = int(sub["seat_count"])
+    active_seats = int(sub["active_seats"])
+    effective_seat_cap = min(seat_limit, max(1, purchased_seats))
+    if active_seats > seat_limit or active_seats > effective_seat_cap:
+        return {
+            "allowed": False,
+            "bypassed": False,
+            "http_status": 403,
+            "error": "seat_limit_exceeded",
+            "reason": "seat_limit_exceeded",
+            "message": f"Active seats ({active_seats}) exceed allowed plan seats ({effective_seat_cap}).",
+            "tenant_id": tid,
+            "active_seats": active_seats,
+            "seat_limit": effective_seat_cap,
+            "in_grace_period": in_grace,
+        }
+
+    period = db.current_billing_period(now_ts)
+    usage = db.get_monthly_usage(tid, billing_period=period)
+    if action == "matter_create" and usage["matters_used"] >= int(plan["monthly_matter_quota"]):
+        return {
+            "allowed": False,
+            "bypassed": False,
+            "http_status": 402,
+            "error": "monthly_matter_quota_exceeded",
+            "reason": "monthly_matter_quota_exceeded",
+            "message": (
+                f"Monthly matter quota reached ({usage['matters_used']}/{plan['monthly_matter_quota']}) "
+                f"on {plan['name']}. Upgrade plan in Billing Portal."
+            ),
+            "tenant_id": tid,
+            "matters_used": usage["matters_used"],
+            "monthly_matter_quota": int(plan["monthly_matter_quota"]),
+            "in_grace_period": in_grace,
+        }
+
+    if action in ("typst_compile", "invoice_compile") and usage["compiles_used"] >= int(plan["monthly_compile_quota"]):
+        return {
+            "allowed": False,
+            "bypassed": False,
+            "http_status": 402,
+            "error": "monthly_compile_quota_exceeded",
+            "reason": "monthly_compile_quota_exceeded",
+            "message": (
+                f"Monthly compile quota reached ({usage['compiles_used']}/{plan['monthly_compile_quota']}) "
+                f"on {plan['name']}. Upgrade plan in Billing Portal."
+            ),
+            "tenant_id": tid,
+            "compiles_used": usage["compiles_used"],
+            "monthly_compile_quota": int(plan["monthly_compile_quota"]),
+            "in_grace_period": in_grace,
+        }
+
+    return {
+        "allowed": True,
+        "bypassed": False,
+        "http_status": 200,
+        "reason": "grace_period_active" if in_grace else "active_subscription",
+        "tenant_id": tid,
+        "plan_id": plan["plan_id"],
+        "status": status,
+        "in_grace_period": in_grace,
+        "grace_until": effective_grace_until,
+        "billing_period": period,
+    }
+
+
+def record_billable_usage(
+    entity: Optional[str],
+    tenant_id: str,
+    action: str,
+    *,
+    matter_id: Optional[str] = None,
+    metadata: Optional[Dict[str, Any]] = None,
+    now: Optional[float] = None,
+) -> Optional[Dict[str, Any]]:
+    """Append a local metered usage event for non-internal FieldIT avenues."""
+    if is_internal_avenue(entity):
+        return None
+    tid = normalize_tenant_id(tenant_id)
+    period = db.current_billing_period(now)
+    return db.record_usage_event(
+        tid,
+        action,
+        matter_id=matter_id,
+        quantity=1,
+        metadata=metadata,
+        billing_period=period,
+    )
+
+
+def get_billing_status(
+    tenant_id: str = "default",
+    *,
+    now: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Return local cached subscription, plan, quota, and entitlement summary for UI/API."""
+    tid = normalize_tenant_id(tenant_id)
+    now_ts = time.time() if now is None else float(now)
+    period = db.current_billing_period(now_ts)
+    sub = db.get_subscription(tid)
+    plan = db.get_plan(sub["plan_id"]) if sub else None
+    usage = db.get_monthly_usage(tid, billing_period=period)
+    entitlement = check_entitlement("FieldIT", tenant_id=tid, action="stage_mutation", now=now_ts)
+
+    return {
+        "ok": True,
+        "tenant_id": tid,
+        "billing_period": period,
+        "provisioned": bool(sub and sub.get("provisioned") and entitlement.get("allowed")),
+        "has_stripe_customer": bool(sub and sub.get("stripe_customer_id")),
+        "stripe_configured": bool(_stripe_secret_key()),
+        "offline_grace_hours": get_offline_grace_hours(),
+        "subscription": sub,
+        "plan": plan,
+        "entitlement": entitlement,
+        "usage": {
+            "matters_used": usage["matters_used"],
+            "matters_limit": int(plan["monthly_matter_quota"]) if plan else 0,
+            "compiles_used": usage["compiles_used"],
+            "compiles_limit": int(plan["monthly_compile_quota"]) if plan else 0,
+            "active_seats": int(sub["active_seats"]) if sub else 0,
+            "seat_limit": min(int(plan["seat_limit"]), max(1, int(sub["seat_count"]))) if (sub and plan) else 0,
+            "total_events": usage["total_events"],
+        },
+        "internal_avenues_exempt": ["SpatialOps, LLC", "SLCreations, LLC", "Defiant Fungi"],
+    }
