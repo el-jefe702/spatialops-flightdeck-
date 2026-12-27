@@ -13,6 +13,7 @@ import urllib.parse
 from typing import Any
 
 import auth
+import billing
 import branding
 import cad_router
 import db
@@ -291,6 +292,20 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
         if not db.require_write(self):
             return True
         body = stage_guards.strip_untrusted_bypass_keys(body)
+        waiver_flags = stage_guards.extract_stage02c_waiver_flags(body)
+        principal = db.get_handler_principal(self)
+        if waiver_flags and not principal.is_admin():
+            self._send_json(
+                403,
+                {
+                    "error": "FORBIDDEN_ADMIN_ONLY",
+                    "message": "Stage 02c QA waivers require internal_admin role.",
+                    "role": principal.role,
+                    "tenant_id": principal.tenant_id,
+                    "waiver_flags": waiver_flags,
+                },
+            )
+            return True
         tenant_id = _resolve_tenant_or_400(self, body)
         if tenant_id is None:
             return True
@@ -526,17 +541,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                 if marker in typ_source:
                     qa_issues.append(f"Detected forbidden marker: {marker}")
 
-            waiver_flags: list[str] = []
-            if bool(body.get("waive_cad_check", False)):
-                waiver_flags.append("waive_cad_check=true")
-            if body.get("cad_required") is False:
-                waiver_flags.append("cad_required=false")
-            if bool(body.get("waive_reference_photo", False)):
-                waiver_flags.append("waive_reference_photo=true")
-            if body.get("reference_photo_required") is False:
-                waiver_flags.append("reference_photo_required=false")
-
-            # Hard CAD template mismatch gate (bypassed when waive_cad_check=true or cad_required=false)
+            # Hard CAD template mismatch gate (bypassed only by internal_admin waiver flags)
             waive_cad = bool(body.get("waive_cad_check", False)) or (body.get("cad_required") is False)
             non_box_ctx = f"{brief} {nick}".lower()
             is_non_box = any(k in non_box_ctx for k in ("mustang", "balsa", "aircraft", "glider", "flyer", "tree", "jewelry", "p35", "p-35"))
@@ -591,6 +596,18 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                             f"CAD_TEMPLATE_MISMATCH: no valid matching .scad archetype ({'; '.join(detail_parts)}; "
                             "pass waive_cad_check=true to override)"
                         )
+                elif locked_arch or is_non_box:
+                    active_entity = str(brand.get("entity") or "").strip().lower()
+                    detail_parts = ["no .scad files found"]
+                    if is_non_box:
+                        detail_parts.append("non-box project")
+                    if locked_arch:
+                        detail_parts.append(f"expected archetype '{locked_arch}'")
+                    detail_parts.append(f"entity='{active_entity}'")
+                    qa_issues.append(
+                        f"CAD_TEMPLATE_MISMATCH: missing required .scad file ({'; '.join(detail_parts)}; "
+                        "pass waive_cad_check=true to override)"
+                    )
 
             # Reference-photo gate: enforce when explicitly required or on revision round 2+ (unless waived)
             waive_ref = bool(body.get("waive_reference_photo", False)) or (body.get("reference_photo_required") is False)
@@ -618,12 +635,20 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                     )
 
             if waiver_flags:
+                principal_id = principal.user_id or principal.email or principal.role
+                if principal.email and principal.email != principal_id:
+                    principal_label = f"{principal_id} ({principal.email})"
+                else:
+                    principal_label = principal_id
                 with STATE_LOCK:
                     db.update_state(
                         tenant_id,
                         {
                             "matter_id": mid,
-                            "event": f"Stage 02c QA waiver applied: {', '.join(waiver_flags)}",
+                            "event": (
+                                f"Stage 02c QA waiver applied by {principal_label} "
+                                f"({principal.role}): {', '.join(waiver_flags)}"
+                            ),
                         },
                     )
 
@@ -851,26 +876,27 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                 raise
             except Exception as exc:
                 print(
-                    f"[stage02c] optional Zola static site build failed for {mid}: {exc}",
+                    f"[stage02c] Zola static site build failed for {mid}: {exc}",
                     file=sys.stderr,
                     flush=True,
                 )
                 err_exit = int(getattr(exc, "exit_code", 1))
                 err_stderr = str(getattr(exc, "stderr", "") or str(exc))
                 err_zola_ver = str(getattr(exc, "zola_version", "") or "")
+                err_code = str(getattr(exc, "error_code", "") or "zola_build_failed")
                 with STATE_LOCK:
-                    updated_state = db.update_state(
+                    hold_state = db.update_state(
                         tenant_id,
                         {
                             "matter_id": mid,
+                            "gates": {"02c": "HOLD"},
                             "event": (
-                                f"Stage 02c WARNING: static site build failed "
+                                f"Stage 02c HOLD: static site build failed "
                                 f"(brand={brand['entity']} · exit_code={err_exit}): {exc}"
                             )[:240],
                         },
                     )
-                ctx.data["state"] = updated_state
-                ctx.data["site_build"] = {
+                site_err = {
                     "status": "ERROR",
                     "exit_code": err_exit,
                     "error": str(exc),
@@ -878,7 +904,19 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                     "zola_version": err_zola_ver,
                     "brand": brand["entity"],
                 }
-                return f"Static site build failed (non-blocking): {exc}"
+                ctx.data["state"] = hold_state
+                ctx.data["site_build"] = site_err
+                ctx.data["error_result"] = {
+                    "status": "ERROR",
+                    "error_code": err_code,
+                    "exit_code": err_exit,
+                    "error": str(exc),
+                    "stderr": err_stderr,
+                    "brand": brand["entity"],
+                    "site_build": site_err,
+                    "state": hold_state,
+                }
+                raise
 
         def _finalize_02c(ctx: job_runner.JobContext) -> dict[str, Any]:
             resp: dict[str, Any] = {
@@ -905,10 +943,10 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             ("prepare_typst", "Assemble Typst Deliverable Source", _step_prepare_typst),
             ("qa_scan", "Run Pre-Compile QA & Firewall Checks", _step_qa_scan),
             ("typst_compile", "Compile PDF with Typst", _step_typst_compile),
-            ("state_update", "Record Gate 02c PASS", _step_state_update),
         ]
         if include_static_site:
             steps.append(("zola_site_build", "Compile Branded Static Site with Zola", _step_zola_site_build))
+        steps.append(("state_update", "Record Gate 02c PASS", _step_state_update))
 
         if is_async:
             try:
@@ -943,16 +981,19 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             raise
         try:
             _step_typst_compile(sync_ctx)
-            _step_state_update(sync_ctx)
             if include_static_site:
                 _step_zola_site_build(sync_ctx)
+            _step_state_update(sync_ctx)
             self._send_json(200, _finalize_02c(sync_ctx))
         except LookupError:
             self._send_json(404, {"error": "matter_not_found", "matter_id": mid})
         except typst_runner.TypstError as e:
             self._send_json(500, e.to_error_payload())
         except Exception as e:
-            self._send_json(500, {"status": "ERROR", "exit_code": 1, "error": str(e), "stderr": str(e)})
+            if isinstance(sync_ctx.data.get("error_result"), dict):
+                self._send_json(500, sync_ctx.data["error_result"])
+            else:
+                self._send_json(500, {"status": "ERROR", "exit_code": 1, "error": str(e), "stderr": str(e)})
         return True
 
     if path == "/api/stage03m2/invoice":
@@ -1303,12 +1344,49 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             mid, inv_meta_name, json.dumps(meta_payload, indent=2), content_type="application/json; charset=utf-8", scope="root"
         )
 
+        include_payment_link = bool(body.get("include_payment_link", False))
+        payment_status = str(state.get("payment_status") or "UNPAID").strip().upper()
+        if payment_status not in db.VALID_PAYMENT_STATUSES:
+            payment_status = "UNPAID"
+        payment_link_url = str(state.get("payment_link_url") or "").strip()
+        generated_payment_link_url = ""
+        payment_link_result: dict[str, Any] = {
+            "ok": False,
+            "status": "NOT_REQUESTED",
+            "payment_link_url": payment_link_url,
+        }
+        if include_payment_link:
+            charge_amount = deposit_due if deposit_due > 0 else net_total
+            charge_kind = "deposit" if deposit_due > 0 else "full"
+            charge_label = "Deposit" if charge_kind == "deposit" else "Total"
+            _, payment_link_result = billing.create_matter_payment_link(
+                tenant_id=tenant_id,
+                matter_id=mid,
+                amount_usd=charge_amount,
+                description=f"Invoice {inv_name} ({charge_label})",
+                entity=brand["entity"],
+                white_label=white_label,
+                isolated=isolated,
+                customer_email=client_email or None,
+                payment_kind=charge_kind,
+                success_url=body.get("payment_success_url"),
+                cancel_url=body.get("payment_cancel_url"),
+            )
+            if payment_link_result.get("ok") and payment_link_result.get("payment_link_url"):
+                generated_payment_link_url = str(payment_link_result["payment_link_url"]).strip()
+                payment_link_url = generated_payment_link_url
+
         greeting = f"{client_name}," if client_name else "Hello,"
         credit_line = f"Courtesy / Tier Credit ({tier}): -${credit_val:,.2f}\n" if credit_val > 0 else f"Tier: {tier}\n"
         tax_line = "Sales Tax: $0.00 (Tax Exempt)\n" if tax_exempt else f"Sales Tax ({eff_tax_rate:g}%): ${tax_amount:,.2f}\n"
         deposit_line = (
             f"Deposit Due: ${deposit_due:,.2f} | Balance Due: ${balance_due:,.2f}\n"
             if deposit_due > 0
+            else ""
+        )
+        pay_online_line = (
+            f"Pay Online ({'Deposit' if deposit_due > 0 else 'Total'}): {generated_payment_link_url}\n"
+            if generated_payment_link_url
             else ""
         )
         draft_subject = f"[{display_name}] Invoice {inv_name} · Net Total ${net_total:,.2f}"
@@ -1320,7 +1398,8 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             f"{tax_line}"
             f"Net Total: ${net_total:,.2f}\n"
             f"{deposit_line}"
-            f"Payment Terms: {payment_terms} (Due {due_date})\n\n"
+            f"Payment Terms: {payment_terms} (Due {due_date})\n"
+            f"{pay_online_line}\n"
             f"Thank you,\n{issuer}"
         )
         if white_label:
@@ -1346,6 +1425,8 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             "net_total": net_total,
             "deposit_due": deposit_due,
             "balance_due": balance_due,
+            "payment_status": payment_status,
+            "payment_link_url": payment_link_url,
             "source_mode": source_mode,
             "isolated": isolated,
             "classification": classification,
@@ -1360,24 +1441,26 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             mid, inv_draft_name, json.dumps(draft_payload, indent=2), content_type="application/json; charset=utf-8", scope="root"
         )
 
+        state_patch: dict[str, Any] = {
+            "matter_id": mid,
+            "pricing_tier": tier,
+            "full_value_usd": full_val,
+            "quote_usd": net_total,
+            "gates": {"03-m2": "DRAFT_STAGED"},
+            "event": (
+                f"Stage 03-M2 compiled {inv_pdf_name} (Full ${full_val:,.2f}, Net ${net_total:,.2f}, "
+                f"Tax ${tax_amount:,.2f}, Due {due_date}, brand={brand['entity']}, "
+                f"sha256={result.pdf_sha256}, warnings={result.warning_count}) "
+                f"& staged PLAIN_TEXT draft"
+                + (" with Stripe payment link." if generated_payment_link_url else ".")
+            ),
+        }
+        if generated_payment_link_url:
+            state_patch["payment_link_url"] = generated_payment_link_url
+
         try:
             with STATE_LOCK:
-                state = db.update_state(
-                    tenant_id,
-                    {
-                        "matter_id": mid,
-                        "pricing_tier": tier,
-                        "full_value_usd": full_val,
-                        "quote_usd": net_total,
-                        "gates": {"03-m2": "DRAFT_STAGED"},
-                        "event": (
-                            f"Stage 03-M2 compiled {inv_pdf_name} (Full ${full_val:,.2f}, Net ${net_total:,.2f}, "
-                            f"Tax ${tax_amount:,.2f}, Due {due_date}, brand={brand['entity']}, "
-                            f"sha256={result.pdf_sha256}, warnings={result.warning_count}) "
-                            f"& staged PLAIN_TEXT draft."
-                        ),
-                    },
-                )
+                state = db.update_state(tenant_id, state_patch)
         except LookupError:
             self._send_json(404, {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": mid})
             return True
@@ -1411,8 +1494,85 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                 "warnings": result.warnings,
                 "warning_count": result.warning_count,
                 "build_log": inv_build_log_name,
+                "payment_status": state.get("payment_status") or payment_status,
+                "payment_link_url": state.get("payment_link_url") or payment_link_url,
+                "payment_link": payment_link_result,
                 "draft": draft_payload,
                 "gmail": gmail_result,
+                "state": state,
+            },
+        )
+        return True
+
+    if path == "/api/stage03m2/payment-status":
+        if not db.require_write(self):
+            return True
+        body = stage_guards.strip_untrusted_bypass_keys(body)
+        tenant_id = _resolve_tenant_or_400(self, body)
+        if tenant_id is None:
+            return True
+        ok_mid, req_mid = _validate_optional_matter_id(self, body)
+        if not ok_mid:
+            return True
+        ok_access, scoped_mid = db.check_matter_access(self, req_mid)
+        if not ok_access:
+            return True
+        next_status = str(body.get("payment_status") or "").strip().upper()
+        if next_status not in db.VALID_PAYMENT_STATUSES:
+            self._send_json(
+                400,
+                {
+                    "error": "invalid_payment_status",
+                    "payment_status": next_status,
+                    "allowed": sorted(db.VALID_PAYMENT_STATUSES),
+                },
+            )
+            return True
+        note = strip_forbidden_markers(str(body.get("note") or "")).strip()[:160]
+        try:
+            with STATE_LOCK:
+                current = db.get_state(tenant_id, scoped_mid)
+                mid = validate_matter_id(current["matter_id"])
+                now = db.utc_now()
+                deposit_paid_at = str(current.get("deposit_paid_at") or "").strip()
+                paid_at = str(current.get("paid_at") or "").strip()
+                if next_status == "DEPOSIT_PAID":
+                    deposit_paid_at = deposit_paid_at or now
+                    paid_at = ""
+                elif next_status == "PAID":
+                    paid_at = now
+                    dep_due = float((current.get("quote_totals") or {}).get("deposit_due") or 0.0)
+                    if dep_due > 0 and not deposit_paid_at:
+                        deposit_paid_at = now
+                else:
+                    deposit_paid_at = ""
+                    paid_at = ""
+                ev_msg = f"Stage 03-M2 payment status updated to {next_status}" + (f" ({note})" if note else ".")
+                state = db.update_state(
+                    tenant_id,
+                    {
+                        "matter_id": mid,
+                        "payment_status": next_status,
+                        "deposit_paid_at": deposit_paid_at,
+                        "paid_at": paid_at,
+                        "event": ev_msg,
+                    },
+                )
+        except ValueError:
+            self._send_json(400, {"error": "invalid_matter_id"})
+            return True
+        except LookupError:
+            self._send_json(404, {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": scoped_mid})
+            return True
+        self._send_json(
+            200,
+            {
+                "ok": True,
+                "matter_id": mid,
+                "payment_status": state.get("payment_status") or next_status,
+                "deposit_paid_at": state.get("deposit_paid_at") or "",
+                "paid_at": state.get("paid_at") or "",
+                "payment_link_url": state.get("payment_link_url") or "",
                 "state": state,
             },
         )
