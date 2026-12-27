@@ -77,7 +77,7 @@ def test_stage02c_compile_is_byte_identical_across_all_avenues_with_delay(
     db.reset_init_state()
     db.init_db()
 
-    tenant_dir = data_dir / "tenants" / "internal"
+    tdir = data_dir / "tenants" / "internal"
     created_timestamps: dict[str, str] = {}
     for mid, entity in AVENUES:
         st = db.create_matter(
@@ -90,7 +90,7 @@ def test_stage02c_compile_is_byte_identical_across_all_avenues_with_delay(
         )
         db.update_state("internal", {"matter_id": mid, "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED"}}, allow_quote_approval=True)
         created_timestamps[mid] = st["created_at"]
-        mdir = tenant_dir / mid
+        mdir = tdir / mid
         mdir.mkdir(parents=True, exist_ok=True)
         (mdir / f"{mid}_Spec_v1.1.md").write_text(
             f"# Build Spec\n\nDeterministic assembly specification for {entity}.\n",
@@ -106,8 +106,8 @@ def test_stage02c_compile_is_byte_identical_across_all_avenues_with_delay(
         )
         assert handler.status_code == 200, f"Run 1 failed for {entity}: {handler.payload}"
         assert handler.payload["status"] == "PASS"
-        pdf_path = tenant_dir / f"{mid}_Deliverable_v1.1.pdf"
-        typ_path = tenant_dir / f"{mid}_Deliverable_v1.1.typ"
+        pdf_path = tdir / f"{mid}_Deliverable_v1.1.pdf"
+        typ_path = tdir / f"{mid}_Deliverable_v1.1.typ"
         assert pdf_path.is_file()
         assert typ_path.is_file()
 
@@ -133,8 +133,8 @@ def test_stage02c_compile_is_byte_identical_across_all_avenues_with_delay(
         assert handler.status_code == 200, f"Run 2 failed for {entity}: {handler.payload}"
         assert handler.payload["status"] == "PASS"
 
-        pdf_path = tenant_dir / f"{mid}_Deliverable_v1.1.pdf"
-        typ_path = tenant_dir / f"{mid}_Deliverable_v1.1.typ"
+        pdf_path = tdir / f"{mid}_Deliverable_v1.1.pdf"
+        typ_path = tdir / f"{mid}_Deliverable_v1.1.typ"
         second_hash = _sha256_file(pdf_path)
         assert second_hash == first_hashes[mid], (
             f"Stage 02c SHA-256 mismatch for {entity}: {first_hashes[mid]} != {second_hash}"
@@ -163,7 +163,7 @@ def test_stage03m2_invoice_is_byte_identical_across_all_avenues_with_delay(
     db.reset_init_state()
     db.init_db()
 
-    tenant_dir = data_dir / "tenants" / "internal"
+    tdir = data_dir / "tenants" / "internal"
     created_timestamps: dict[str, str] = {}
     for mid, entity in AVENUES:
         st = db.create_matter(
@@ -187,8 +187,8 @@ def test_stage03m2_invoice_is_byte_identical_across_all_avenues_with_delay(
         )
         assert handler.status_code == 200, f"Run 1 failed for {entity}: {handler.payload}"
         assert handler.payload["status"] == "DRAFT_STAGED"
-        pdf_path = tenant_dir / f"INV-{mid}_v1.1.pdf"
-        typ_path = tenant_dir / f"INV-{mid}_v1.1.typ"
+        pdf_path = tdir / f"INV-{mid}_v1.1.pdf"
+        typ_path = tdir / f"INV-{mid}_v1.1.typ"
         assert pdf_path.is_file()
         assert typ_path.is_file()
 
@@ -217,7 +217,7 @@ def test_stage03m2_invoice_is_byte_identical_across_all_avenues_with_delay(
         assert handler.status_code == 200, f"Run 2 failed for {entity}: {handler.payload}"
         assert handler.payload["status"] == "DRAFT_STAGED"
 
-        pdf_path = tenant_dir / f"INV-{mid}_v1.1.pdf"
+        pdf_path = tdir / f"INV-{mid}_v1.1.pdf"
         second_hash = _sha256_file(pdf_path)
         assert second_hash == first_hashes[mid], (
             f"Stage 03-M2 SHA-256 mismatch for {entity}: {first_hashes[mid]} != {second_hash}"
