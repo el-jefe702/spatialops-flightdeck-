@@ -378,3 +378,147 @@ def test_real_zola_compile_repeatable_zero_js_all_brands(
     assert "index.html" in res1.files
     assert "brand.css" in res1.files
     assert "site.css" in res1.files
+
+
+def test_render_index_markdown_escapes_html_across_untrusted_fields() -> None:
+    md_fallback = zola_runner._render_index_markdown(
+        {
+            "matter_id": "MAT-20261226-201",
+            "display_nick": '<script>alert("nick")</script> & Bracket',
+            "intake_summary": "",
+            "questions": [],
+            "spec_text": (
+                "### Tolerance\n"
+                "- Gap < 5mm\n"
+                "> Blockquote with A & B and <div data-fd-marker=\"x\">raw</div>\n"
+            ),
+            "bom_lines": 'Item,Notes\n"<b>Bolt</b>","M4 < 10mm & SS"\n',
+            "cur_files": [{"name": "<bad>.step", "scope": "cad", "bytes": 42}],
+        }
+    )
+    # Body fallback display_nick escaped
+    assert '&lt;script&gt;alert("nick")&lt;/script&gt; &amp; Bracket' in md_fallback
+    assert '<script>alert("nick")</script>' not in md_fallback.split("+++", 2)[2]
+    # Spec markdown structure preserved while HTML escaped
+    assert "### Tolerance" in md_fallback
+    assert "- Gap &lt; 5mm" in md_fallback
+    assert '> Blockquote with A &amp; B and &lt;div data-fd-marker="x"&gt;raw&lt;/div&gt;' in md_fallback
+    # BOM and files escaped
+    assert "&lt;b&gt;Bolt&lt;/b&gt;" in md_fallback
+    assert "M4 &lt; 10mm &amp; SS" in md_fallback
+    assert "&lt;bad&gt;.step" in md_fallback
+
+
+def test_render_style_css_sanitizes_malformed_fonts_and_hex_colors() -> None:
+    malicious_brand = {
+        "primary": "#00F2FF; } body { background: url(javascript:alert(1)); }",
+        "background": "not-a-hex",
+        "accent": "#123456",
+        "panel": "#0F172A",
+        "masthead_text": "rgb(0,0,0)",
+        "rule": "#GGGGGG",
+        "muted": "#94A3B8",
+        "text": "#0F172A",
+        "font_heading": 'Inter"; } body { background: red; }',
+        "font_body": "Space Grotesk",
+        "font_mono": "JetBrains Mono; color: red",
+    }
+    css = zola_runner._render_style_css(malicious_brand)
+    assert "javascript:" not in css
+    assert "background: red" not in css
+    assert "--brand-primary: #00F2FF;" in css
+    assert "--brand-bg: #0B0A10;" in css
+    assert "--brand-accent: #123456;" in css
+    assert "--brand-masthead-text: #F8FAFC;" in css
+    assert "--brand-rule: #00F2FF;" in css
+    assert "--font-heading: system-ui, sans-serif;" in css
+    assert "--font-body: 'Space Grotesk', system-ui, sans-serif;" in css
+    assert "--font-mono: ui-monospace, monospace;" in css
+
+
+def test_validate_compiled_site_flags_event_handlers_and_embedded_tags_without_false_positives(
+    tmp_path: Path,
+) -> None:
+    clean_dir = tmp_path / "clean"
+    clean_dir.mkdir()
+    (clean_dir / "index.html").write_text(
+        (
+            "<!DOCTYPE html><html><body>"
+            '<div data-online="true">Clearance &lt; 5mm for A &amp; B, position=1, on=off</div>'
+            '<p>&lt;img src=x onerror="alert(1)"&gt; &lt;iframe src="x"&gt;&lt;/iframe&gt;</p>'
+            "</body></html>"
+        ),
+        encoding="utf-8",
+    )
+    assert zola_runner.validate_compiled_site(str(clean_dir)) == []
+
+    for label, snippet, expected_substr in (
+        ("onerror", '<img src="x" onerror="alert(1)">', "event handler"),
+        ("onclick", "<div onclick=alert(1)>hi</div>", "event handler"),
+        ("iframe", '<iframe src="https://evil.example"></iframe>', "embedded tag"),
+        ("object", '<object data="x.swf"></object>', "embedded tag"),
+        ("embed", '<embed src="x.swf">', "embedded tag"),
+    ):
+        bad_dir = tmp_path / f"bad_{label}"
+        bad_dir.mkdir()
+        (bad_dir / "index.html").write_text(
+            f"<!DOCTYPE html><html><body>{snippet}</body></html>",
+            encoding="utf-8",
+        )
+        violations = zola_runner.validate_compiled_site(str(bad_dir))
+        assert violations, f"Expected violation for {label}"
+        assert any(expected_substr in v for v in violations)
+
+
+@pytest.mark.parametrize(
+    "case_name,filename,file_content,white_label,expected_substr",
+    [
+        ("js_file", "zero_js_canary.js", "console.log(1);\n", False, "zero_js_canary.js"),
+        ("script_tag", "index.html", "<html><body><script>alert(1)</script></body></html>", False, "<script>"),
+        ("javascript_uri", "index.html", '<html><body><a href="javascript:alert(1)">x</a></body></html>', False, "javascript:"),
+        ("event_handler", "index.html", '<html><body><img src="x" onerror="alert(1)"></body></html>', False, "event handler"),
+        ("iframe_tag", "index.html", '<html><body><iframe src="https://evil.example"></iframe></body></html>', False, "embedded tag"),
+        ("whitelabel_leak", "index.html", "<html><body>Issued by SpatialOps, LLC</body></html>", True, "parent-brand"),
+    ],
+)
+def test_compile_zola_site_enforces_validate_compiled_site(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    case_name: str,
+    filename: str,
+    file_content: str,
+    white_label: bool,
+    expected_substr: str,
+) -> None:
+    monkeypatch.setattr(
+        zola_runner,
+        "verify_zola_version",
+        lambda **kw: f"zola {zola_runner.REQUIRED_ZOLA_VERSION}",
+    )
+
+    def _fake_run(cmd: list[str]) -> tuple[int, str, str]:
+        out_dir = Path(cmd[cmd.index("--output-dir") + 1])
+        out_dir.mkdir(parents=True, exist_ok=True)
+        (out_dir / "index.html").write_text("<!DOCTYPE html><html><body>OK</body></html>", encoding="utf-8")
+        (out_dir / filename).write_text(file_content, encoding="utf-8")
+        return 0, "Done.\n", ""
+
+    log_path = tmp_path / f"{case_name}_log.json"
+    with pytest.raises(zola_runner.ZolaBuildError) as exc_info:
+        zola_runner.compile_zola_site(
+            {"matter_id": f"MAT-20261226-{case_name}"},
+            {"entity": "it_whitelabel" if white_label else "spatialops"},
+            str(tmp_path / f"out_{case_name}"),
+            white_label=white_label,
+            build_log_path=str(log_path),
+            run_cmd=_fake_run,
+        )
+
+    assert exc_info.value.error_code == "zola_security_violation"
+    assert expected_substr in str(exc_info.value)
+    assert log_path.is_file()
+    log_data = json.loads(log_path.read_text(encoding="utf-8"))
+    assert log_data["error_code"] == "zola_security_violation"
+    assert log_data["status"] == "ERROR"
+    assert log_data["violations"]
+

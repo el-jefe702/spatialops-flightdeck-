@@ -70,7 +70,7 @@ def _seed_ready_matter(
         "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED"},
     }
     if discovery is not None:
-        patch["discovery"] = json.dumps(discovery)
+        patch["discovery_json"] = json.dumps(discovery)
     db.update_state("internal", patch, allow_quote_approval=True)
 
     if spec_md:
@@ -357,6 +357,119 @@ def test_zola_runner_missing_binary_raises_version_error(monkeypatch: pytest.Mon
     assert log_data["exit_code"] == 127
 
 
+def test_stage02c_escapes_raw_html_markers_and_preserves_markdown_and_technical_text(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _setup_db(monkeypatch, tmp_path)
+    captured_stage: dict[str, str] = {}
+    _mock_typst_and_zola(monkeypatch, captured_stage_files=captured_stage)
+
+    marker = '<div data-fd-marker="raw-html-test">MARKER</div>'
+    img_xss = '<img src=x onerror="alert(1)">'
+    iframe_xss = '<iframe src="https://evil.example"></iframe>'
+
+    mid = "MAT-20261226-107"
+    _seed_ready_matter(
+        mid,
+        nickname="Bracket < 5mm & Mount",
+        intake_summary=f"Enclosure scope {marker} for A & B",
+        discovery={
+            "questions": [
+                {
+                    "id": "SPEC-<1>",
+                    "question": f"Does panel allow {img_xss}?",
+                    "answer": f"No, tolerance < 5mm and {iframe_xss}",
+                }
+            ]
+        },
+        spec_md=(
+            "## Assembly Notes\n\n"
+            "- Clearance < 5mm for A & B rails\n"
+            "> Note: Verify A & B gap < 5mm before torque\n"
+            f"> Raw tag test: {marker}\n"
+            f"{img_xss}\n"
+        ),
+        bom_csv=(
+            "Line Item,Category,Qty/Hrs,Unit Rate ($),Line Total ($)\n"
+            f"Panel {marker},Fab,1,120.00,120.00\n"
+        ),
+    )
+
+    h = _FakeHandler()
+    routes_stage02c_04.handle_post_stage02c_04(
+        h,
+        "/api/stage02c/compile",
+        {"matter_id": mid, "include_static_site": True},
+    )
+    assert h.status_code == 200
+    assert h.payload["status"] == "PASS"
+    assert h.payload["site_build"]["status"] == "PASS"
+
+    staged_md = captured_stage["content/_index.md"]
+    assert marker not in staged_md
+    assert img_xss not in staged_md
+    assert iframe_xss not in staged_md
+    assert '&lt;div data-fd-marker="raw-html-test"&gt;MARKER&lt;/div&gt;' in staged_md
+    assert '&lt;img src=x onerror="alert(1)"&gt;' in staged_md
+    assert '&lt;iframe src="https://evil.example"&gt;&lt;/iframe&gt;' in staged_md
+    # Markdown structure and technical expressions preserved
+    assert "## Assembly Notes" in staged_md
+    assert "- Clearance &lt; 5mm for A &amp; B rails" in staged_md
+    assert "> Note: Verify A &amp; B gap &lt; 5mm before torque" in staged_md
+
+    zip_bytes = doc_helpers.get_matter_bytes(mid, f"{mid}_Site_v1.1.zip", tenant_id="internal")
+    assert zip_bytes is not None
+    zip_path = tmp_path / "escaped.zip"
+    zip_path.write_bytes(zip_bytes)
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        index_html = zf.read("index.html").decode("utf-8")
+    assert marker not in index_html
+    assert img_xss not in index_html
+    assert iframe_xss not in index_html
+    assert '&lt;div data-fd-marker="raw-html-test"&gt;MARKER&lt;/div&gt;' in index_html
+
+
+def test_stage02c_rejects_zero_js_canary_and_does_not_archive_violating_zip(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _setup_db(monkeypatch, tmp_path)
+
+    def _fake_run_with_js_canary(cmd: list[str], *a: Any, **kw: Any) -> subprocess.CompletedProcess[str]:
+        exe = Path(cmd[0]).name.lower()
+        if "typst" in exe:
+            if len(cmd) >= 2 and cmd[1] == "--version":
+                return subprocess.CompletedProcess(cmd, 0, stdout="typst 0.15.1 (mock)\n", stderr="")
+            Path(cmd[-1]).write_bytes(b"%PDF-1.4\n%mock\n")
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+        if "zola" in exe:
+            if len(cmd) >= 2 and cmd[1] == "--version":
+                return subprocess.CompletedProcess(cmd, 0, stdout="zola 0.23.6\n", stderr="")
+            out_dir = Path(cmd[cmd.index("--output-dir") + 1])
+            out_dir.mkdir(parents=True, exist_ok=True)
+            (out_dir / "index.html").write_text("<!DOCTYPE html><html><body>OK</body></html>", encoding="utf-8")
+            (out_dir / "zero_js_canary.js").write_text("console.log('canary');\n", encoding="utf-8")
+            return subprocess.CompletedProcess(cmd, 0, stdout="Done.\n", stderr="")
+        raise AssertionError(f"Unexpected subprocess command: {cmd}")
+
+    monkeypatch.setattr(subprocess, "run", _fake_run_with_js_canary)
+
+    mid = "MAT-20261226-108"
+    _seed_ready_matter(mid)
+
+    h = _FakeHandler()
+    routes_stage02c_04.handle_post_stage02c_04(
+        h,
+        "/api/stage02c/compile",
+        {"matter_id": mid, "include_static_site": True},
+    )
+    assert h.status_code == 200
+    assert h.payload["status"] == "PASS"
+    assert db.get_state("internal", mid)["gates"]["02c"] == "PASS"
+    assert h.payload["site_build"]["status"] == "ERROR"
+    assert "zero_js_canary.js" in h.payload["site_build"]["stderr"]
+    assert doc_helpers.get_matter_bytes(mid, f"{mid}_Site_v1.1.zip", tenant_id="internal") is None
+
+
 def test_stage02c_static_site_persists_site_tree_and_passes_stage05_bundle(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -366,7 +479,7 @@ def test_stage02c_static_site_persists_site_tree_and_passes_stage05_bundle(
     _setup_db(monkeypatch, tmp_path)
     _mock_typst_and_zola(monkeypatch)
 
-    mid = "MAT-20261226-107"
+    mid = "MAT-20261226-109"
     _seed_ready_matter(mid)
 
     h = _FakeHandler()
@@ -446,7 +559,7 @@ def test_stage02c_store_matter_site_tree_failure_is_non_blocking(
 
     monkeypatch.setattr(doc_helpers, "store_matter_site_tree", _boom_store)
 
-    mid = "MAT-20261226-108"
+    mid = "MAT-20261226-110"
     _seed_ready_matter(mid)
 
     h = _FakeHandler()
@@ -469,7 +582,7 @@ def test_stage02c_zola_failure_still_persists_build_log(
     _setup_db(monkeypatch, tmp_path)
     _mock_typst_and_zola(monkeypatch, zola_should_fail=True)
 
-    mid = "MAT-20261226-109"
+    mid = "MAT-20261226-111"
     _seed_ready_matter(mid)
 
     h = _FakeHandler()

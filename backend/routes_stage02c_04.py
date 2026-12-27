@@ -56,12 +56,6 @@ def _has_valid_image_magic(path: str, ext: str) -> bool:
     return _has_valid_image_magic_bytes(head, ext)
 
 
-def _sha256_file(path: str) -> str:
-    """Return the full lowercase hex SHA-256 digest of the file at path."""
-    return typst_runner.sha256_file(path)
-
-
-
 def _validate_optional_matter_id(self: Any, body: dict[str, Any]) -> tuple[bool, str | None]:
     raw = body.get("matter_id")
     if raw is None or (isinstance(raw, str) and raw.strip() == ""):
@@ -188,26 +182,6 @@ def _resolve_matter_brand(
         self._send_json(422, {"status": "ERROR", "error": "invalid_brand", "detail": str(exc)})
         return False, None, False
     return True, brand, locked_white_label
-
-
-def _load_authorized_state(self: Any, matter_id: str | None) -> dict[str, Any] | None:
-    """Fetch matter state while enforcing write permission, tenant ownership, and allowed_avenues."""
-    if not auth.authorize_write(self):
-        return None
-    tid = auth.scoped_tenant_id(self) or "internal"
-    if matter_id is not None:
-        existing = db.get_matter(matter_id, tenant_id=tid)
-        if existing is not None and not auth.authorize_matter(self, existing, require_write=True):
-            return None
-    try:
-        with STATE_LOCK:
-            state = db.get_state(tid, matter_id)
-    except LookupError:
-        self._send_json(404, {"error": "matter_not_found", "tenant_id": tid, "matter_id": matter_id or ""})
-        return None
-    if not auth.authorize_matter(self, state, require_write=True):
-        return None
-    return state
 
 
 def _parse_bool_flag(raw: Any, default: bool = False) -> bool:
