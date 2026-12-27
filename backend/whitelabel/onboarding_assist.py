@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import logging
 import os
 import re
 import socket
@@ -30,6 +31,8 @@ except ImportError:
     from backend import ollama_helpers  # type: ignore[no-redef]
     from backend.whitelabel import engine as tb  # type: ignore[no-redef]
 
+
+logger = logging.getLogger(__name__)
 
 MAX_SCRAPE_BYTES = 512 * 1024  # 512 KiB
 MAX_SCRAPE_REDIRECTS = 3
@@ -540,6 +543,7 @@ def _call_gemini_json(
         }
     except Exception as exc:
         safe_err = str(exc).replace(api_key, "[REDACTED]")
+        logger.warning("Gemini onboarding assist request failed: %s", safe_err)
         return {
             "ok": False,
             "error": "gemini_request_failed",

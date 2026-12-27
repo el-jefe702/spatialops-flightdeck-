@@ -39,19 +39,23 @@
       <span class="text-[#00F2FF] tracking-wider">GUIDED TENANT ONBOARDING</span>
     </div>
     <div class="flex flex-wrap items-center gap-2.5">
-      <label for="saved-tenants-select" class="text-[#94A3B8]">Saved Tenants:</label>
-      <select id="saved-tenants-select" aria-label="Load saved tenant brand kit" class="fd-input px-2.5 py-1 font-mono text-[11px] text-[#F8FAFC]">
-        <option value="">New White-Label Tenant…</option>
-      </select>
+      <label for="saved-tenants-select" class="flex items-center gap-1.5">
+        <span class="text-[#94A3B8]">Saved Tenants:</span>
+        <select id="saved-tenants-select" aria-label="Load saved tenant brand kit" class="fd-input px-2.5 py-1 font-mono text-[11px] text-[#F8FAFC]">
+          <option value="">New White-Label Tenant…</option>
+        </select>
+      </label>
       <button id="btn-toggle-assistant" type="button" aria-expanded="true" aria-controls="onboarding-assistant-panel" class="fd-btn px-2.5 py-1 rounded bg-[#0F172A] fd-hairline-border text-[#00F2FF] hover:border-[#00F2FF] hover:text-[#F8FAFC] cursor-pointer">
         AI Assistant
       </button>
-      <a id="btn-open-tma" href="/tma.html" class="fd-btn px-2.5 py-1 rounded bg-[#0F172A] fd-hairline-border text-[#7DD3FC] hover:border-[#00F2FF] hover:text-[#F8FAFC]">
-        Telegram Mini App
-      </a>
-      <a id="btn-return-launchpad" href="/" class="fd-btn px-2.5 py-1 rounded bg-[#0F172A] fd-hairline-border text-[#CBD5E1] hover:border-[#00F2FF] hover:text-[#F8FAFC]">
-        ← Return to Launchpad
-      </a>
+      <nav aria-label="Brand Studio navigation" class="flex flex-wrap items-center gap-2.5">
+        <a id="btn-open-tma" href="/tma.html" class="fd-btn px-2.5 py-1 rounded bg-[#0F172A] fd-hairline-border text-[#7DD3FC] hover:border-[#00F2FF] hover:text-[#F8FAFC]">
+          Telegram Mini App
+        </a>
+        <a id="btn-return-launchpad" href="/" class="fd-btn px-2.5 py-1 rounded bg-[#0F172A] fd-hairline-border text-[#CBD5E1] hover:border-[#00F2FF] hover:text-[#F8FAFC]">
+          ← Return to Launchpad
+        </a>
+      </nav>
     </div>
   </header>
 
@@ -74,6 +78,9 @@
         <button id="btn-export-kit" type="button" class="fd-btn px-3 py-1.5 rounded bg-[#0F172A] fd-hairline-border font-mono text-xs text-[#7DD3FC] hover:border-[#00F2FF] hover:text-[#F8FAFC] cursor-pointer">
           Export Manifest JSON
         </button>
+        <button id="btn-export-brand-kit-pdf" type="button" class="fd-btn px-3 py-1.5 rounded bg-[#0F172A] fd-hairline-border font-mono text-xs text-[#7DD3FC] hover:border-[#00F2FF] hover:text-[#F8FAFC] cursor-pointer">
+          Preview / Download Brand Kit PDF
+        </button>
         <button id="btn-save-kit" type="button" data-tma-primary-action="Save Brand Kit" class="fd-btn-primary px-4 py-1.5 font-display text-xs tracking-wide cursor-pointer">
           Save Brand Kit
         </button>
@@ -82,6 +89,9 @@
         </button>
       </div>
     </div>
+
+    <!-- Compact Top-Inline Auth Banner Slot -->
+    <div id="fd-auth-banner-slot" data-auth-banner-slot="true" hidden></div>
 
     <!-- Live Status / Validation Banner -->
     <div id="brand-status-banner" role="status" aria-live="polite" hidden class="px-4 py-2.5 rounded fd-hairline-border bg-[#0F172A] font-mono text-xs text-[#CBD5E1]"></div>
@@ -202,6 +212,12 @@
           <p class="font-mono text-[11px] text-[#94A3B8] pt-1">
             Isolation Policy: Parent-brand identifiers are blocked at validation and never used as fallbacks.
           </p>
+
+          <div class="fd-step-nav fd-step-nav--end">
+            <button id="btn-step-next-visuals" type="button" data-step-target="visuals" class="fd-btn fd-step-btn-next">
+              Next: Visual Assets &amp; Logo Kit →
+            </button>
+          </div>
         </div>
 
         <!-- STEP 2: BRAND KIT & LOGOS -->
@@ -229,7 +245,7 @@
               </div>
               <div class="flex items-center gap-2">
                 <input id="upload-mark" type="file" accept=".svg,.png,.webp,image/svg+xml,image/png,image/webp" class="font-mono text-[11px] text-[#CBD5E1]" aria-label="Upload custom brand mark" />
-                <button id="btn-clear-mark" type="button" class="fd-btn px-2 py-1 rounded bg-[#0F172A] fd-hairline-border font-mono text-[10px] text-[#CBD5E1] hover:border-[#FF5449] cursor-pointer">Clear</button>
+                <button id="btn-reset-mark" type="button" data-reset-slot="mark" class="fd-btn fd-asset-reset-btn" aria-label="Reset custom brand mark to generated SVG">Reset</button>
               </div>
             </div>
 
@@ -240,7 +256,7 @@
               </div>
               <div class="flex items-center gap-2">
                 <input id="upload-logo" type="file" accept=".svg,.png,.webp,image/svg+xml,image/png,image/webp" class="font-mono text-[11px] text-[#CBD5E1]" aria-label="Upload custom primary logo" />
-                <button id="btn-clear-logo" type="button" class="fd-btn px-2 py-1 rounded bg-[#0F172A] fd-hairline-border font-mono text-[10px] text-[#CBD5E1] hover:border-[#FF5449] cursor-pointer">Clear</button>
+                <button id="btn-reset-logo" type="button" data-reset-slot="logo" class="fd-btn fd-asset-reset-btn" aria-label="Reset custom primary logo to generated SVG">Reset</button>
               </div>
             </div>
 
@@ -251,7 +267,7 @@
               </div>
               <div class="flex items-center gap-2">
                 <input id="upload-hero_graphic" type="file" accept=".svg,.png,.webp,image/svg+xml,image/png,image/webp" class="font-mono text-[11px] text-[#CBD5E1]" aria-label="Upload custom hero graphic" />
-                <button id="btn-clear-hero_graphic" type="button" class="fd-btn px-2 py-1 rounded bg-[#0F172A] fd-hairline-border font-mono text-[10px] text-[#CBD5E1] hover:border-[#FF5449] cursor-pointer">Clear</button>
+                <button id="btn-reset-hero_graphic" type="button" data-reset-slot="hero_graphic" class="fd-btn fd-asset-reset-btn" aria-label="Reset custom hero graphic to generated SVG">Reset</button>
               </div>
             </div>
           </div>
@@ -314,6 +330,15 @@
             </div>
 
             <div id="gen-frozen-note" hidden class="font-mono text-[10px] text-[#4ADE80]"></div>
+          </div>
+
+          <div class="fd-step-nav">
+            <button id="btn-step-prev-identity" type="button" data-step-target="identity" class="fd-btn fd-step-btn-prev">
+              ← Previous: Identity
+            </button>
+            <button id="btn-step-next-theme" type="button" data-step-target="theme" class="fd-btn fd-step-btn-next">
+              Next: Theme &amp; WCAG Tokens →
+            </button>
           </div>
         </div>
 
@@ -399,6 +424,12 @@
               <span id="wcag-summary-pill" class="fd-wcag-badge is-pass">CHECKING…</span>
             </div>
             <div id="wcag-checks-grid" class="fd-wcag-grid"></div>
+          </div>
+
+          <div class="fd-step-nav">
+            <button id="btn-step-prev-visuals" type="button" data-step-target="visuals" class="fd-btn fd-step-btn-prev">
+              ← Previous: Visual Assets &amp; Logo Kit
+            </button>
           </div>
         </div>
 

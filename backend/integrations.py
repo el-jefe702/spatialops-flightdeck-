@@ -12,6 +12,7 @@ from __future__ import annotations
 import base64
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
+import hmac
 import json
 import os
 import re
@@ -238,22 +239,33 @@ def _post_n8n_webhook(
     try:
         token = _acquire_n8n_oauth_jwt()
     except Exception as exc:
+        sanitized = colab_cad_client.sanitize_error_text(exc)
+        print(f"[flightdeck-integrations] n8n OAuth2 token request failed: {sanitized}", file=sys.stderr, flush=True)
         return {
             "mode": "local_staged",
             "status": "BLOCKED",
-            "n8n_error": f"OAuth2 client-credentials token request failed: {colab_cad_client.sanitize_error_text(exc)}",
+            "n8n_error": f"OAuth2 client-credentials token request failed: {sanitized}",
         }
     if not token:
         token = (
             os.environ.get("N8N_INTERNAL_SERVICE_TOKEN", "").strip()
             or os.environ.get("N8N_WEBHOOK_TOKEN", "").strip()
-            or os.environ.get("FLIGHTDECK_API_TOKEN", "").strip()
         )
     if not token:
         return {
             "mode": "local_staged",
             "status": "BLOCKED",
-            "n8n_error": "OIDC client credentials, N8N_INTERNAL_SERVICE_TOKEN, N8N_WEBHOOK_TOKEN, or FLIGHTDECK_API_TOKEN is required for outbound n8n webhook requests",
+            "n8n_error": "OIDC client credentials, N8N_INTERNAL_SERVICE_TOKEN, or N8N_WEBHOOK_TOKEN is required for outbound n8n webhook requests",
+        }
+    inbound_api_token = os.environ.get("FLIGHTDECK_API_TOKEN", "").strip()
+    if inbound_api_token and hmac.compare_digest(
+        token.encode("utf-8"),
+        inbound_api_token.encode("utf-8"),
+    ):
+        return {
+            "mode": "local_staged",
+            "status": "BLOCKED",
+            "n8n_error": "Outbound n8n webhook token must not match inbound FLIGHTDECK_API_TOKEN; configure a dedicated OIDC client credential, N8N_INTERNAL_SERVICE_TOKEN, or N8N_WEBHOOK_TOKEN",
         }
 
     headers = {
@@ -279,9 +291,11 @@ def _post_n8n_webhook(
         with urllib.request.urlopen(req, timeout=6) as resp:
             return {"mode": "n8n_webhook", "status": resp.status, "response": resp.read().decode("utf-8", errors="replace")[:300]}
     except Exception as e:
+        sanitized = colab_cad_client.sanitize_error_text(e, secrets=[token])
+        print(f"[flightdeck-integrations] n8n webhook POST failed: {sanitized}", file=sys.stderr, flush=True)
         return {
             "mode": "local_staged",
-            "n8n_error": colab_cad_client.sanitize_error_text(e, secrets=[token]),
+            "n8n_error": sanitized,
         }
 
 
@@ -393,6 +407,11 @@ def create_gmail_draft(draft_payload: dict[str, Any], pdf_path: str, isolated: b
             res = json.loads(resp.read().decode("utf-8"))
             return {"mode": "gmail_api", "draft_id": res.get("id"), "auto_send": False}
     except Exception as e:
+        print(
+            f"[flightdeck-integrations] Gmail draft request failed: {colab_cad_client.sanitize_error_text(e, secrets=[token])}",
+            file=sys.stderr,
+            flush=True,
+        )
         return {"mode": "local_staged", "error": str(e)}
 
 
@@ -458,6 +477,11 @@ def sync_drive_catalog(manifest: dict[str, Any], manifest_path: str, isolated: b
             res = json.loads(resp.read().decode("utf-8"))
             return {"mode": "gdrive_api", "file_id": res.get("id")}
     except Exception as e:
+        print(
+            f"[flightdeck-integrations] Google Drive upload failed: {colab_cad_client.sanitize_error_text(e, secrets=[token])}",
+            file=sys.stderr,
+            flush=True,
+        )
         return {"mode": "local_staged", "error": str(e)}
 
 
@@ -490,7 +514,7 @@ def white_label(text: str, extra_terms: list | None = None) -> str:
     return re.sub(r"[ \t]{2,}", " ", cleaned).strip()
 
 
-def embed_768(text: str) -> tuple[list, str]:
+def embed_768(text: str, *, _timeout_override: float | None = None) -> tuple[list, str]:
     """Local Ollama nomic-embed-text (768-D) for zero-egress client_<slug>_nomic_768d vaults.
     No hashed fallback: on failure/timeout returns ([], reason) so caller stages for retry.
     """
@@ -501,6 +525,8 @@ def embed_768(text: str) -> tuple[list, str]:
     base = ollama_helpers._ollama_base_url()
     model = os.environ.get("OLLAMA_EMBED_MODEL", "nomic-embed-text")
     timeout = ollama_helpers._clamp_timeout(ollama_helpers.parse_positive_float_env("OLLAMA_EMBED_TIMEOUT", 3.5))
+    if _timeout_override is not None and _timeout_override > 0.0:
+        timeout = min(timeout, float(_timeout_override))
     succeeded = False
     tripped = False
     try:
@@ -546,6 +572,14 @@ def embed_ollama_batch(texts: list[str]) -> list[tuple[list, str]]:
     base = ollama_helpers._ollama_base_url()
     model = os.environ.get("OLLAMA_EMBED_MODEL", "nomic-embed-text")
     timeout = ollama_helpers._clamp_timeout(ollama_helpers.parse_positive_float_env("OLLAMA_EMBED_TIMEOUT", 3.5))
+    batch_budget = min(
+        ollama_helpers.parse_positive_float_env(
+            "OLLAMA_EMBED_BATCH_TIMEOUT",
+            ollama_helpers.OLLAMA_HARD_MAX_TIMEOUT,
+        ),
+        ollama_helpers.OLLAMA_HARD_MAX_TIMEOUT,
+    )
+    deadline = time.monotonic() + batch_budget
     succeeded = False
     tripped = False
     handoff = False
@@ -585,7 +619,14 @@ def embed_ollama_batch(texts: list[str]) -> list[tuple[list, str]]:
             handoff = True
             if is_probe:
                 ollama_helpers.release_ollama_probe_slot(reopen=False)
-            return [embed_768(t) for t in texts]
+            results: list[tuple[list, str]] = []
+            for idx, t in enumerate(texts):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0.0:
+                    results.extend([([], "ollama_timeout")] * (len(texts) - idx))
+                    break
+                results.append(embed_768(t, _timeout_override=min(timeout, remaining)))
+            return results
         ollama_helpers.trip_ollama_circuit_breaker(http_err, source="ollama batch embed")
         tripped = True
         return [([], "ollama_unavailable") for _ in texts]
@@ -1182,6 +1223,7 @@ def push_two_tier(
             result["staged_purged"] = []
     except Exception as e:
         result["error"] = str(e)[:200]
+        print(f"[flightdeck-integrations] Qdrant stage cleanup failed: {type(e).__name__}: {result['error']}", file=sys.stderr, flush=True)
     return result
 
 
@@ -1331,6 +1373,11 @@ def push_qdrant_768d(
             res = json.loads(resp.read().decode("utf-8"))
             return {"status": "INDEXED", "qdrant_status": res.get("status"), "point_id": point_id, "embedding_model": SHARED_REQUIRED_EMBED_MODEL}
     except Exception as e:
+        print(
+            f"[flightdeck-integrations] Qdrant shared push failed (drive_knowledge_768d): {colab_cad_client.sanitize_error_text(e, secrets=[api_key])}",
+            file=sys.stderr,
+            flush=True,
+        )
         return {"status": "ALLOWED_LOCAL_FALLBACK", "error": str(e)}
 
 
