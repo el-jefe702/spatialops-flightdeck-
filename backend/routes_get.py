@@ -735,6 +735,141 @@ def handle_get(self: Any, send_body: bool = True) -> None:
                     return
                 verified_site_entries.append((f"deliverables/site/{site_rev}/{clean_rel}", site_data, actual_sha))
 
+        def _fail_pdf_integrity(detail: str, pdf_file: str) -> None:
+            self._send_json(
+                409,
+                {
+                    "error": "pdf_integrity_error",
+                    "detail": detail,
+                    "tenant_id": tenant_id,
+                    "matter_id": mid,
+                    "pdf_file": pdf_file,
+                },
+                send_body=send_body,
+            )
+
+        state_entity = state.get("entity")
+        state_entity_norm = state_entity.strip() if isinstance(state_entity, str) and state_entity.strip() else ""
+        verified_pdf_bytes: dict[str, tuple[bytes, str]] = {}
+        pdf_verifications: list[dict[str, Any]] = []
+        for item in flat_objects:
+            fname = str(item.get("name") or "")
+            if not fname or is_blocked_db_file(fname) or not fname.lower().endswith(".pdf"):
+                continue
+            try:
+                pdf_data = doc_helpers.get_matter_bytes(mid, fname, tenant_id=tenant_id)
+            except ValueError as exc:
+                _fail_pdf_integrity(f"Invalid PDF filename {fname}: {exc}", fname)
+                return
+            if pdf_data is None:
+                _fail_pdf_integrity(f"Missing PDF file: {fname}", fname)
+                return
+
+            sidecar_name: str | None = None
+            sidecar_raw: bytes | None = None
+            for cand_meta in (f"{fname[:-4]}.meta.json", f"{fname}.meta.json"):
+                try:
+                    raw_meta = doc_helpers.get_matter_bytes(mid, cand_meta, tenant_id=tenant_id)
+                except ValueError:
+                    raw_meta = None
+                if raw_meta is not None:
+                    sidecar_name = cand_meta
+                    sidecar_raw = raw_meta
+                    break
+            if sidecar_name is None or sidecar_raw is None:
+                _fail_pdf_integrity(f"Missing PDF sidecar for {fname}", fname)
+                return
+
+            try:
+                meta = json.loads(sidecar_raw.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                _fail_pdf_integrity(f"Corrupt PDF sidecar {sidecar_name}: {exc}", fname)
+                return
+            if not isinstance(meta, dict):
+                _fail_pdf_integrity(f"Invalid PDF sidecar {sidecar_name}: expected JSON object", fname)
+                return
+
+            exp_sha = meta.get("pdf_sha256")
+            exp_bytes = meta.get("pdf_bytes")
+            if not isinstance(exp_sha, str) or not exp_sha.strip():
+                _fail_pdf_integrity(f"Missing or invalid pdf_sha256 in {sidecar_name}", fname)
+                return
+            if isinstance(exp_bytes, bool) or not isinstance(exp_bytes, int) or exp_bytes < 0:
+                _fail_pdf_integrity(f"Missing or invalid pdf_bytes in {sidecar_name}", fname)
+                return
+
+            actual_sha = hashlib.sha256(pdf_data).hexdigest()
+            actual_bytes = len(pdf_data)
+            if actual_sha != exp_sha.strip().lower():
+                _fail_pdf_integrity(f"SHA-256 mismatch for {fname}", fname)
+                return
+            if actual_bytes != exp_bytes:
+                _fail_pdf_integrity(
+                    f"Byte-length mismatch for {fname}: expected {exp_bytes}, got {actual_bytes}",
+                    fname,
+                )
+                return
+
+            meta_mid = meta.get("matter_id")
+            if meta_mid is not None:
+                if not isinstance(meta_mid, str) or (meta_mid.strip() and meta_mid.strip() != mid):
+                    _fail_pdf_integrity(f"Sidecar matter_id mismatch in {sidecar_name}", fname)
+                    return
+
+            meta_tid = meta.get("tenant_id")
+            if meta_tid is not None:
+                if not isinstance(meta_tid, str) or (meta_tid.strip() and meta_tid.strip() != tenant_id):
+                    _fail_pdf_integrity(f"Sidecar tenant_id mismatch in {sidecar_name}", fname)
+                    return
+
+            for pdf_key in ("pdf_file", "pdf"):
+                meta_pdf_ref = meta.get(pdf_key)
+                if meta_pdf_ref is not None:
+                    if not isinstance(meta_pdf_ref, str) or meta_pdf_ref != fname:
+                        _fail_pdf_integrity(f"Sidecar {pdf_key} mismatch in {sidecar_name}", fname)
+                        return
+
+            meta_brand = meta.get("brand")
+            meta_brand_val: str | None = None
+            if meta_brand is not None:
+                if not isinstance(meta_brand, str):
+                    _fail_pdf_integrity(f"Invalid brand in {sidecar_name}", fname)
+                    return
+                if meta_brand.strip():
+                    meta_brand_val = meta_brand.strip()
+                    if state_entity_norm and meta_brand_val != state_entity_norm:
+                        _fail_pdf_integrity(
+                            f"Sidecar brand mismatch in {sidecar_name}: expected {state_entity_norm}, got {meta_brand_val}",
+                            fname,
+                        )
+                        return
+
+            meta_stage = meta.get("stage")
+            raw_typst_version = meta.get("typst_version")
+            typst_version_val: str | None = None
+            if raw_typst_version is not None:
+                if not isinstance(raw_typst_version, str) or not raw_typst_version.strip():
+                    _fail_pdf_integrity(f"Invalid typst_version in {sidecar_name}", fname)
+                    return
+                typst_version_val = raw_typst_version.strip()
+            elif meta_stage == "02c":
+                _fail_pdf_integrity(f"Missing typst_version for stage 02c in {sidecar_name}", fname)
+                return
+
+            arc = fname if item.get("scope") == "root" else f"deliverables/{fname}"
+            verified_pdf_bytes[fname] = (pdf_data, actual_sha)
+            pdf_verifications.append(
+                {
+                    "path": arc,
+                    "sidecar": sidecar_name,
+                    "pdf_sha256": actual_sha,
+                    "pdf_bytes": actual_bytes,
+                    "brand": meta_brand_val,
+                    "typst_version": typst_version_val,
+                    "verified": True,
+                }
+            )
+
         buf = io.BytesIO()
         included: list[str] = []
         file_entries: list[dict[str, Any]] = []
@@ -743,19 +878,24 @@ def handle_get(self: Any, send_body: bool = True) -> None:
                 fname = str(item.get("name") or "")
                 if not fname or is_blocked_db_file(fname):
                     continue
-                try:
-                    data = doc_helpers.get_matter_bytes(mid, fname, tenant_id=tenant_id)
-                except ValueError:
-                    continue
-                if data is None:
-                    continue
+                if fname in verified_pdf_bytes:
+                    data, file_sha = verified_pdf_bytes[fname]
+                else:
+                    try:
+                        raw_data = doc_helpers.get_matter_bytes(mid, fname, tenant_id=tenant_id)
+                    except ValueError:
+                        continue
+                    if raw_data is None:
+                        continue
+                    data = raw_data
+                    file_sha = hashlib.sha256(data).hexdigest()
                 arc = fname if item.get("scope") == "root" else f"deliverables/{fname}"
                 zf.writestr(arc, data)
                 included.append(arc)
                 file_entries.append(
                     {
                         "path": arc,
-                        "sha256": hashlib.sha256(data).hexdigest(),
+                        "sha256": file_sha,
                         "bytes": len(data),
                     }
                 )
@@ -783,6 +923,7 @@ def handle_get(self: Any, send_body: bool = True) -> None:
                         "files": included,
                         "file_entries": file_entries,
                         "site_revisions": all_site_revs,
+                        "pdf_verifications": pdf_verifications,
                         "sha256_verified": True,
                         "generated_at": db.utc_now(),
                     },

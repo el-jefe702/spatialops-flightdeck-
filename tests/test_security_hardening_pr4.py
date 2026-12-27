@@ -299,9 +299,25 @@ def test_exact_matter_lookup_blocks_cross_matter_substring_disclosure(
     cross_file = f"{mid_a}_ref_{mid_b}_Deliverable_v1.1.pdf"
     own_file_b = f"{mid_b}_Deliverable_v1.1.pdf"
     inv_file_b = f"INV-{mid_b}_v1.1.pdf"
+    own_file_b_bytes = b"%PDF-1.4 matter B own"
+    inv_file_b_bytes = b"%PDF-1.4 matter B invoice"
     (tenant_root / cross_file).write_bytes(b"%PDF-1.4 matter A secret")
-    (tenant_root / own_file_b).write_bytes(b"%PDF-1.4 matter B own")
-    (tenant_root / inv_file_b).write_bytes(b"%PDF-1.4 matter B invoice")
+    (tenant_root / own_file_b).write_bytes(own_file_b_bytes)
+    (tenant_root / inv_file_b).write_bytes(inv_file_b_bytes)
+    import hashlib
+    for _pdf_name, _pdf_raw in ((own_file_b, own_file_b_bytes), (inv_file_b, inv_file_b_bytes)):
+        (tenant_root / f"{_pdf_name[:-4]}.meta.json").write_text(
+            json.dumps(
+                {
+                    "tenant_id": "internal",
+                    "matter_id": mid_b,
+                    "pdf_file": _pdf_name,
+                    "pdf_bytes": len(_pdf_raw),
+                    "pdf_sha256": hashlib.sha256(_pdf_raw).hexdigest(),
+                }
+            ),
+            encoding="utf-8",
+        )
 
     # Matter B must NOT list or download Matter A's file
     files_b = [f["name"] for f in doc_helpers.list_matter_files("internal", mid_b)]
