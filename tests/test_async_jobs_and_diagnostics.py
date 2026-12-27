@@ -5,6 +5,7 @@ diagnostics export, and frontend job runner / diagnostics drawer behavior.
 from __future__ import annotations
 
 import gc
+import http.client
 import json
 import shutil
 import subprocess
@@ -12,6 +13,7 @@ import sys
 import threading
 import time
 import warnings
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +25,7 @@ if str(REPO_ROOT / "backend") not in sys.path:
 if str(REPO_ROOT / "scripts") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
+import app as flightdeck_app  # noqa: E402
 import db  # noqa: E402
 import health_diagnostics as hd  # noqa: E402
 import integrations  # noqa: E402
@@ -877,3 +880,317 @@ global.fetch = async (url, opts) => {{
     assert out["postCount"] == 1
     assert out["pollCount"] >= 2
     assert out["drawerExists"] is True
+
+
+# ---------------------------------------------------------------------------
+# 5. Tenant Scoping & Write RBAC on Jobs API and Diagnostics Export
+# ---------------------------------------------------------------------------
+
+
+def _start_api_server() -> tuple[ThreadingHTTPServer, int]:
+    server = ThreadingHTTPServer(("127.0.0.1", 0), flightdeck_app.FlightDeckAPIHandler)
+    port = int(server.server_address[1])
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server, port
+
+
+def _http_json(
+    port: int,
+    method: str,
+    path: str,
+    *,
+    token: str,
+    body: dict[str, Any] | None = None,
+    extra_headers: dict[str, str] | None = None,
+) -> tuple[int, Any]:
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    headers: dict[str, str] = {"Authorization": f"Bearer {token}"}
+    if extra_headers:
+        headers.update(extra_headers)
+    raw_body: bytes | None = None
+    if body is not None:
+        raw_body = json.dumps(body).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    try:
+        conn.request(method, path, body=raw_body, headers=headers)
+        resp = conn.getresponse()
+        raw = resp.read()
+        try:
+            parsed = json.loads(raw.decode("utf-8"))
+        except Exception:
+            parsed = raw.decode("utf-8", errors="replace")
+        return resp.status, parsed
+    finally:
+        conn.close()
+
+
+def test_job_runner_tenant_scoping_unit() -> None:
+    jr.reset_job_runner()
+    step_started = threading.Event()
+    release_step = threading.Event()
+
+    def victim_step(ctx: jr.JobContext) -> str:
+        step_started.set()
+        release_step.wait(timeout=3.0)
+        return "done"
+
+    def fail_step(ctx: jr.JobContext) -> str:
+        raise RuntimeError("boom")
+
+    with db.tenant_scope("tenant-victim"):
+        active_snap = jr.start_job(
+            stage="02",
+            matter_id="MAT-20261225-201",
+            steps=[("s1", "Victim Step", victim_step)],
+        )
+        failed_snap = jr.start_job(
+            stage="04",
+            matter_id="MAT-20261225-202",
+            steps=[("s1", "Fail Step", fail_step)],
+        )
+
+    assert step_started.wait(timeout=2.0)
+    with db.tenant_scope("tenant-victim"):
+        _wait_for_job_terminal(failed_snap["job_id"])
+
+    # Cross-tenant caller cannot see, cancel, or retry victim jobs
+    with db.tenant_scope("tenant-attacker"):
+        assert jr.get_job(active_snap["job_id"]) is None
+        assert jr.list_jobs() == []
+        assert jr.cancel_job(active_snap["job_id"]) is None
+        retried, err = jr.retry_job(failed_snap["job_id"])
+        assert retried is None
+        assert err == "job_not_found"
+
+    # Explicit allow_all_tenants=True or matching tenant_id can inspect victim jobs
+    with db.tenant_scope("tenant-attacker"):
+        assert jr.get_job(active_snap["job_id"], allow_all_tenants=True) is not None
+        all_ids = {j["job_id"] for j in jr.list_jobs(allow_all_tenants=True)}
+        assert active_snap["job_id"] in all_ids
+        assert failed_snap["job_id"] in all_ids
+        assert jr.get_job(active_snap["job_id"], tenant_id="tenant-victim") is not None
+
+    # Victim job was NOT canceled by attacker
+    with db.tenant_scope("tenant-victim"):
+        still_running = jr.get_job(active_snap["job_id"])
+        assert still_running is not None
+        assert still_running["status"] in ("pending", "running")
+
+    release_step.set()
+    with db.tenant_scope("tenant-victim"):
+        final = _wait_for_job_terminal(active_snap["job_id"])
+        assert final["status"] == "succeeded"
+
+
+def test_jobs_api_tenant_scoping_and_write_rbac_e2e(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _init_temp_db(monkeypatch, tmp_path)
+    monkeypatch.setenv("REQUIRE_CF_ACCESS_JWT", "true")
+    monkeypatch.delenv("FLIGHTDECK_API_TOKEN", raising=False)
+
+    victim_op_key = db.create_tenant_api_key(
+        tenant_id="tenant-victim",
+        role="tenant_operator",
+        allowed_avenues=["FieldIT"],
+        label="Victim Operator",
+    )["api_key"]
+    victim_viewer_key = db.create_tenant_api_key(
+        tenant_id="tenant-victim",
+        role="tenant_viewer",
+        allowed_avenues=["FieldIT"],
+        label="Victim Viewer",
+    )["api_key"]
+    attacker_viewer_key = db.create_tenant_api_key(
+        tenant_id="tenant-attacker",
+        role="tenant_viewer",
+        allowed_avenues=["FieldIT"],
+        label="Attacker Viewer",
+    )["api_key"]
+    attacker_op_key = db.create_tenant_api_key(
+        tenant_id="tenant-attacker",
+        role="tenant_operator",
+        allowed_avenues=["FieldIT"],
+        label="Attacker Operator",
+    )["api_key"]
+    admin_key = db.create_tenant_api_key(
+        tenant_id="internal",
+        role="internal_admin",
+        allowed_avenues=["SpatialOps", "FieldIT"],
+        label="Internal Admin",
+    )["api_key"]
+
+    step_started = threading.Event()
+    allow_finish = threading.Event()
+
+    def victim_step(ctx: jr.JobContext) -> str:
+        step_started.set()
+        allow_finish.wait(timeout=5.0)
+        return "ok"
+
+    def internal_step(ctx: jr.JobContext) -> str:
+        return "internal-ok"
+
+    with db.tenant_scope("tenant-victim"):
+        victim_job = jr.start_job(
+            stage="02",
+            matter_id="MAT-20261225-301",
+            steps=[("s1", "Victim Step", victim_step)],
+        )
+    victim_job_id = victim_job["job_id"]
+    assert step_started.wait(timeout=2.0)
+
+    with db.tenant_scope("internal"):
+        internal_job = jr.start_job(
+            stage="02",
+            matter_id="MAT-20261225-302",
+            steps=[("s1", "Internal Step", internal_step)],
+        )
+        _wait_for_job_terminal(internal_job["job_id"])
+    internal_job_id = internal_job["job_id"]
+
+    server, port = _start_api_server()
+    try:
+        # 1. Cross-tenant tenant_viewer: hidden from list/get, 403 on cancel/retry
+        st_list, list_resp = _http_json(port, "GET", "/api/jobs?all_tenants=1", token=attacker_viewer_key)
+        assert st_list == 200
+        assert all(j["job_id"] != victim_job_id for j in list_resp["jobs"])
+
+        st_get, get_resp = _http_json(port, "GET", f"/api/jobs/{victim_job_id}?all_tenants=1", token=attacker_viewer_key)
+        assert st_get == 404
+        assert get_resp["error"] == "job_not_found"
+
+        st_cancel, cancel_resp = _http_json(
+            port, "POST", f"/api/jobs/{victim_job_id}/cancel", token=attacker_viewer_key, body={}
+        )
+        assert st_cancel == 403
+        assert cancel_resp["error"] == "FORBIDDEN_READ_ONLY"
+
+        st_retry, retry_resp = _http_json(
+            port, "POST", f"/api/jobs/{victim_job_id}/retry", token=attacker_viewer_key, body={}
+        )
+        assert st_retry == 403
+        assert retry_resp["error"] == "FORBIDDEN_READ_ONLY"
+
+        # 2. Cross-tenant tenant_operator: hidden from list/get, 404 on cancel/retry (no IDOR probing)
+        st_list, list_resp = _http_json(port, "GET", "/api/jobs?all_tenants=1", token=attacker_op_key)
+        assert st_list == 200
+        assert all(j["job_id"] != victim_job_id for j in list_resp["jobs"])
+
+        st_get, get_resp = _http_json(port, "GET", f"/api/jobs/{victim_job_id}", token=attacker_op_key)
+        assert st_get == 404
+        assert get_resp["error"] == "job_not_found"
+
+        st_cancel, cancel_resp = _http_json(
+            port, "POST", f"/api/jobs/{victim_job_id}/cancel", token=attacker_op_key, body={}
+        )
+        assert st_cancel == 404
+        assert cancel_resp["error"] == "job_not_found"
+
+        st_retry, retry_resp = _http_json(
+            port, "POST", f"/api/jobs/{victim_job_id}/retry", token=attacker_op_key, body={}
+        )
+        assert st_retry == 404
+        assert retry_resp["error"] == "job_not_found"
+
+        # 3. Same-tenant tenant_viewer: can read own tenant jobs, but 403 on cancel/retry
+        st_list, list_resp = _http_json(port, "GET", "/api/jobs", token=victim_viewer_key)
+        assert st_list == 200
+        assert [j["job_id"] for j in list_resp["jobs"]] == [victim_job_id]
+
+        st_get, get_resp = _http_json(port, "GET", f"/api/jobs/{victim_job_id}", token=victim_viewer_key)
+        assert st_get == 200
+        assert get_resp["job_id"] == victim_job_id
+
+        st_cancel, cancel_resp = _http_json(
+            port, "POST", f"/api/jobs/{victim_job_id}/cancel", token=victim_viewer_key, body={}
+        )
+        assert st_cancel == 403
+        assert cancel_resp["error"] == "FORBIDDEN_READ_ONLY"
+
+        st_retry, retry_resp = _http_json(
+            port, "POST", f"/api/jobs/{victim_job_id}/retry", token=victim_viewer_key, body={}
+        )
+        assert st_retry == 403
+        assert retry_resp["error"] == "FORBIDDEN_READ_ONLY"
+
+        # 4. internal_admin: scoped to internal by default; cross-tenant only when explicitly requested
+        st_list, list_resp = _http_json(port, "GET", "/api/jobs", token=admin_key)
+        assert st_list == 200
+        assert {j["job_id"] for j in list_resp["jobs"]} == {internal_job_id}
+
+        st_get, _ = _http_json(port, "GET", f"/api/jobs/{victim_job_id}", token=admin_key)
+        assert st_get == 404
+
+        st_list_all, list_all_resp = _http_json(port, "GET", "/api/jobs?all_tenants=1", token=admin_key)
+        assert st_list_all == 200
+        assert {j["job_id"] for j in list_all_resp["jobs"]} == {internal_job_id, victim_job_id}
+
+        st_get_all, get_all_resp = _http_json(
+            port, "GET", f"/api/jobs/{victim_job_id}?all_tenants=1", token=admin_key
+        )
+        assert st_get_all == 200
+        assert get_all_resp["job_id"] == victim_job_id
+
+        st_get_hdr, get_hdr_resp = _http_json(
+            port,
+            "GET",
+            f"/api/jobs/{victim_job_id}",
+            token=admin_key,
+            extra_headers={"X-Tenant-Id": "tenant-victim"},
+        )
+        assert st_get_hdr == 200
+        assert get_hdr_resp["job_id"] == victim_job_id
+
+        # 5. Same-tenant tenant_operator: can cancel (200) and retry (202) own tenant's job
+        st_cancel, cancel_resp = _http_json(
+            port, "POST", f"/api/jobs/{victim_job_id}/cancel", token=victim_op_key, body={}
+        )
+        assert st_cancel == 200
+        assert cancel_resp["status"] == "canceled"
+
+        allow_finish.set()
+        with db.tenant_scope("tenant-victim"):
+            _wait_for_job_terminal(victim_job_id)
+
+        st_retry, retry_resp = _http_json(
+            port, "POST", f"/api/jobs/{victim_job_id}/retry", token=victim_op_key, body={}
+        )
+        assert st_retry == 202
+        assert retry_resp["retry_count"] == 1
+        with db.tenant_scope("tenant-victim"):
+            final = _wait_for_job_terminal(victim_job_id)
+            assert final["status"] == "succeeded"
+    finally:
+        allow_finish.set()
+        server.shutdown()
+        server.server_close()
+
+
+def test_diagnostics_export_respects_tenant_job_scope(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _init_temp_db(monkeypatch, tmp_path)
+
+    with db.tenant_scope("tenant-victim"):
+        victim_job = jr.start_job(
+            stage="02",
+            matter_id="MAT-20261225-401",
+            steps=[("s1", "Victim Step", lambda ctx: "victim")],
+        )
+        _wait_for_job_terminal(victim_job["job_id"])
+
+    with db.tenant_scope("tenant-attacker"):
+        attacker_job = jr.start_job(
+            stage="02",
+            matter_id="MAT-20261225-402",
+            steps=[("s1", "Attacker Step", lambda ctx: "attacker")],
+        )
+        _wait_for_job_terminal(attacker_job["job_id"])
+        bundle = hd.build_diagnostics_export()
+
+    exported_ids = {j["job_id"] for j in bundle["jobs"]}
+    assert attacker_job["job_id"] in exported_ids
+    assert victim_job["job_id"] not in exported_ids
+
