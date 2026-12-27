@@ -4405,6 +4405,7 @@ input[type="checkbox"]:checked::after {
 #fd-inspector-archive-btn,
 #launchpad-rail-link,
 a[href="#launchpad-deck"],
+footer a,
 .fd-prompt-chip,
 .fd-template-chip {
   display: inline-flex;
