@@ -540,15 +540,48 @@ def request_n8n_billing_session(
         return 400, {"ok": False, "error": "invalid_billing_action", "message": "action must be 'checkout' or 'portal'."}
 
     tenant_id = str(payload.get("tenant_id") or DEFAULT_BILLING_TENANT_ID).strip() or DEFAULT_BILLING_TENANT_ID
-    plan_code = str(payload.get("plan_code") or "starter").strip().lower()
+    raw_plan = str(payload.get("plan_code") or payload.get("plan_id") or "starter").strip().lower()
+    seat_qty = 1
     if act == "checkout":
-        plan = db.get_plan(plan_code)
+        plan = db.get_plan(raw_plan)
         if not plan:
-            return 400, {"ok": False, "error": "unknown_plan_code", "plan_code": plan_code}
+            return 400, {"ok": False, "error": "unknown_plan_code", "plan_code": raw_plan}
+        plan_code = str(plan.get("plan_code") or raw_plan).strip().lower()
+        try:
+            seat_qty = int(payload.get("seats", 1) or 1)
+        except (TypeError, ValueError):
+            return 400, {"ok": False, "error": "invalid_seats", "message": "seats must be a positive integer."}
+        seat_limit = int(plan.get("seat_limit") or 1)
+        if seat_qty < 1 or seat_qty > seat_limit:
+            return (
+                400,
+                {
+                    "ok": False,
+                    "error": "seat_count_out_of_range",
+                    "message": f"seats must be between 1 and {seat_limit} for {plan['name']}.",
+                    "seat_limit": seat_limit,
+                },
+            )
     else:
         plan = None
+        plan_code = raw_plan
 
     sub = db.get_subscription(tenant_id)
+    if act == "checkout" and sub:
+        sub_id = str(sub.get("stripe_subscription_id") or "").strip()
+        sub_status = str(sub.get("status") or "").strip().lower()
+        if sub_id and sub_status in billing.ACTIVE_SUBSCRIPTION_STATUSES:
+            return (
+                409,
+                {
+                    "ok": False,
+                    "error": "active_subscription_exists",
+                    "message": "An active subscription already exists for this tenant. Use /api/billing/portal to change plans or seat count.",
+                    "tenant_id": tenant_id,
+                    "stripe_subscription_id": sub_id,
+                    "portal_endpoint": "/api/billing/portal",
+                },
+            )
     customer_id = str(
         payload.get("stripe_customer_id")
         or (sub.get("stripe_customer_id") if sub else "")
@@ -581,8 +614,11 @@ def request_n8n_billing_session(
         "tenant_id": tenant_id,
         "entity": str(payload.get("entity") or "FieldIT").strip(),
         "plan_code": plan_code,
+        "seats": seat_qty,
         "stripe_price_id": plan["stripe_price_id"] if plan else "",
         "stripe_customer_id": customer_id,
+        "stripe_subscription_id": str(sub.get("stripe_subscription_id") or "").strip() if sub else "",
+        "flow_type": str(payload.get("flow_type") or "").strip(),
         "customer_email": str(payload.get("customer_email") or "").strip(),
         "success_url": str(payload.get("success_url") or "").strip(),
         "cancel_url": str(payload.get("cancel_url") or "").strip(),
@@ -1988,9 +2024,11 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
                         self._send_json(400, {"ok": False, "error": str(exc)})
                         return
                     return_url = str(body.get("return_url") or "").strip()
+                    flow_type = str(body.get("flow_type") or "").strip() or None
                     status_code, result = billing.create_portal_session(
                         tenant_id=tenant_id,
                         return_url=return_url,
+                        flow_type=flow_type,
                     )
                 self._send_json(status_code, result)
                 return
