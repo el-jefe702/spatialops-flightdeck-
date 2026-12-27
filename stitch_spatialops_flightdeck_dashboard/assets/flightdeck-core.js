@@ -785,10 +785,15 @@ function fmtUsd(val, decimals) {
   return '$' + n.toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
 }
 
-function fmtBytes(bytes) {
+function fmtBytes(bytes, options) {
+  const opts = options && typeof options === 'object' ? options : {};
+  const mbDecimals = typeof opts.mbDecimals === 'number' ? opts.mbDecimals : 1;
+  const kbDecimals = typeof opts.kbDecimals === 'number' ? opts.kbDecimals : 1;
+  const mbUnit = typeof opts.mbUnit === 'string' ? opts.mbUnit : 'MB';
+  const kbUnit = typeof opts.kbUnit === 'string' ? opts.kbUnit : 'KB';
   const n = Number(bytes) || 0;
-  if (n >= 1048576) return (n / 1048576).toFixed(1) + ' MB';
-  if (n >= 1024) return (n / 1024).toFixed(1) + ' KB';
+  if (n >= 1048576) return (n / 1048576).toFixed(mbDecimals) + ' ' + mbUnit;
+  if (n >= 1024) return (n / 1024).toFixed(kbDecimals) + ' ' + kbUnit;
   return n + ' B';
 }
 
