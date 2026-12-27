@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import json
 import pathlib
+import re
 import sys
 from typing import Any
 
@@ -58,6 +59,15 @@ FORBIDDEN_CREDENTIAL_TOKENS: tuple[str, ...] = (
     "MSkcwvDpuMpDwZ3E",
     "JD5zSp6ecQFXD9UP",
 )
+
+FORBIDDEN_HOST_AND_ROUTE_TOKENS: tuple[str, ...] = (
+    "flightdeck:8000",
+    "0.0.0.0:8000",
+    "/v1/publish",
+    "/api/docs/draft",
+)
+
+MCP_SERVER_ASSIGNMENT_LINE_RE = re.compile(r"\bmcp_server\b\s*[:=].*")
 
 
 def _node_by_name(wf: dict[str, Any], name: str) -> dict[str, Any] | None:
@@ -148,9 +158,11 @@ def check_n8n_directory(n8n_dir: pathlib.Path) -> list[dict[str, str]]:
                 seen_ids[wf_id] = path
                 by_id[wf_id] = wf
 
-        # Secret & credential hygiene
+        # Secret & credential hygiene + dead host/route guardrails
         for node in wf.get("nodes") or []:
-            if isinstance(node, dict) and "credentials" in node:
+            if not isinstance(node, dict):
+                continue
+            if "credentials" in node:
                 findings.append(
                     {
                         "rule": "leaked-credentials-block",
@@ -158,6 +170,46 @@ def check_n8n_directory(n8n_dir: pathlib.Path) -> list[dict[str, str]]:
                         "message": f"Node '{node.get('name')}' contains a live 'credentials' block; strip before committing.",
                     }
                 )
+
+            node_type = str(node.get("type") or "")
+            node_name = str(node.get("name") or node.get("id") or "<unnamed-node>")
+            params = node.get("parameters")
+            if not isinstance(params, dict):
+                params = {}
+
+            if node_type in ("n8n-nodes-base.httpRequest", "n8n-nodes-base.httpRequestTool"):
+                url = str(params.get("url") or "")
+                for forbidden in FORBIDDEN_HOST_AND_ROUTE_TOKENS:
+                    if forbidden in url:
+                        findings.append(
+                            {
+                                "rule": "forbidden-http-host-or-route",
+                                "source": path.name,
+                                "message": (
+                                    f"HTTP Request node '{node_name}' targets forbidden host/route "
+                                    f"'{forbidden}' in url: {url!r}."
+                                ),
+                            }
+                        )
+
+            if node_type == "n8n-nodes-base.code":
+                js_code = params.get("jsCode")
+                if isinstance(js_code, str) and js_code.strip():
+                    cleaned_js = lint_n8n_workflows.strip_js_comments(js_code)
+                    for match in MCP_SERVER_ASSIGNMENT_LINE_RE.finditer(cleaned_js):
+                        assignment_line = match.group(0)
+                        for forbidden in FORBIDDEN_HOST_AND_ROUTE_TOKENS:
+                            if forbidden in assignment_line:
+                                findings.append(
+                                    {
+                                        "rule": "forbidden-code-mcp-server",
+                                        "source": path.name,
+                                        "message": (
+                                            f"Code node '{node_name}' assigns forbidden host/route "
+                                            f"'{forbidden}' to mcp_server: {assignment_line.strip()!r}."
+                                        ),
+                                    }
+                                )
         for token in FORBIDDEN_CREDENTIAL_TOKENS:
             if token in raw_text:
                 findings.append(
