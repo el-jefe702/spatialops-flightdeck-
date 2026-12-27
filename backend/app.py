@@ -540,15 +540,48 @@ def request_n8n_billing_session(
         return 400, {"ok": False, "error": "invalid_billing_action", "message": "action must be 'checkout' or 'portal'."}
 
     tenant_id = str(payload.get("tenant_id") or DEFAULT_BILLING_TENANT_ID).strip() or DEFAULT_BILLING_TENANT_ID
-    plan_code = str(payload.get("plan_code") or "starter").strip().lower()
+    raw_plan = str(payload.get("plan_code") or payload.get("plan_id") or "starter").strip().lower()
+    seat_qty = 1
     if act == "checkout":
-        plan = db.get_plan(plan_code)
+        plan = db.get_plan(raw_plan)
         if not plan:
-            return 400, {"ok": False, "error": "unknown_plan_code", "plan_code": plan_code}
+            return 400, {"ok": False, "error": "unknown_plan_code", "plan_code": raw_plan}
+        plan_code = str(plan.get("plan_code") or raw_plan).strip().lower()
+        try:
+            seat_qty = int(payload.get("seats", 1) or 1)
+        except (TypeError, ValueError):
+            return 400, {"ok": False, "error": "invalid_seats", "message": "seats must be a positive integer."}
+        seat_limit = int(plan.get("seat_limit") or 1)
+        if seat_qty < 1 or seat_qty > seat_limit:
+            return (
+                400,
+                {
+                    "ok": False,
+                    "error": "seat_count_out_of_range",
+                    "message": f"seats must be between 1 and {seat_limit} for {plan['name']}.",
+                    "seat_limit": seat_limit,
+                },
+            )
     else:
         plan = None
+        plan_code = raw_plan
 
     sub = db.get_subscription(tenant_id)
+    if act == "checkout" and sub:
+        sub_id = str(sub.get("stripe_subscription_id") or "").strip()
+        sub_status = str(sub.get("status") or "").strip().lower()
+        if sub_id and sub_status in billing.ACTIVE_SUBSCRIPTION_STATUSES:
+            return (
+                409,
+                {
+                    "ok": False,
+                    "error": "active_subscription_exists",
+                    "message": "An active subscription already exists for this tenant. Use /api/billing/portal to change plans or seat count.",
+                    "tenant_id": tenant_id,
+                    "stripe_subscription_id": sub_id,
+                    "portal_endpoint": "/api/billing/portal",
+                },
+            )
     customer_id = str(
         payload.get("stripe_customer_id")
         or (sub.get("stripe_customer_id") if sub else "")
@@ -581,8 +614,11 @@ def request_n8n_billing_session(
         "tenant_id": tenant_id,
         "entity": str(payload.get("entity") or "FieldIT").strip(),
         "plan_code": plan_code,
+        "seats": seat_qty,
         "stripe_price_id": plan["stripe_price_id"] if plan else "",
         "stripe_customer_id": customer_id,
+        "stripe_subscription_id": str(sub.get("stripe_subscription_id") or "").strip() if sub else "",
+        "flow_type": str(payload.get("flow_type") or "").strip(),
         "customer_email": str(payload.get("customer_email") or "").strip(),
         "success_url": str(payload.get("success_url") or "").strip(),
         "cancel_url": str(payload.get("cancel_url") or "").strip(),
@@ -776,7 +812,9 @@ def verify_cf_access_jwt(
 ) -> tuple[bool, str, dict[str, Any] | None]:
     """Cryptographically verify a Cloudflare Access JWT (RS256, exp/nbf, aud, iss).
 
-    Requires CF_ACCESS_AUD and either CF_ACCESS_TEAM_DOMAIN or CF_ACCESS_JWKS_URL.
+    Requires CF_ACCESS_AUD and either CF_ACCESS_TEAM_DOMAIN or both
+    CF_ACCESS_JWKS_URL and CF_ACCESS_ISSUER. Enforces a maximum token lifetime
+    via CF_ACCESS_MAX_TOKEN_LIFETIME (default 86400s / 24h).
     Returns (valid, error_reason, verified_claims_dict_or_none).
     """
     team_domain = _normalize_cf_team_domain(os.environ.get("CF_ACCESS_TEAM_DOMAIN", ""))
@@ -792,15 +830,36 @@ def verify_cf_access_jwt(
             "Cloudflare Access JWT verification is not configured (set CF_ACCESS_TEAM_DOMAIN and CF_ACCESS_AUD).",
             None,
         )
+    expected_iss = (
+        f"https://{team_domain}"
+        if team_domain
+        else os.environ.get("CF_ACCESS_ISSUER", "").strip().rstrip("/")
+    )
+    if not expected_iss:
+        return (
+            False,
+            "Cloudflare Access JWT issuer verification is not configured (set CF_ACCESS_TEAM_DOMAIN or CF_ACCESS_ISSUER).",
+            None,
+        )
     leeway = float(os.environ.get("CF_ACCESS_JWT_LEEWAY", "30"))
-    expected_iss = f"https://{team_domain}" if team_domain else ""
+    raw_max_life = os.environ.get(
+        "CF_ACCESS_MAX_TOKEN_LIFETIME", str(int(auth.DEFAULT_MAX_CF_ACCESS_TOKEN_LIFETIME))
+    ).strip()
+    try:
+        max_lifetime = (
+            float(raw_max_life) if raw_max_life else auth.DEFAULT_MAX_CF_ACCESS_TOKEN_LIFETIME
+        )
+    except ValueError:
+        return False, "Invalid CF_ACCESS_MAX_TOKEN_LIFETIME configuration.", None
+    if max_lifetime <= 0:
+        return False, "CF_ACCESS_MAX_TOKEN_LIFETIME must be positive.", None
     valid, payload, reason = auth.verify_rs256_jwt(
         token,
         jwks_url=jwks_url,
         expected_auds=expected_auds,
         expected_issuer=expected_iss,
         leeway=leeway,
-        max_lifetime_seconds=None,
+        max_lifetime_seconds=max_lifetime,
         fetch_jwks_fn=_fetch_cf_jwks,
         verify_sig_fn=_verify_rs256_jwk,
         now=now,
@@ -1175,7 +1234,7 @@ def verify_oidc_jwt(
 ) -> tuple[bool, AuthPrincipal | None, str]:
     """Cryptographically verify an OIDC RS256 JWT and extract AuthPrincipal.
 
-    Requires OIDC_AUDIENCE and either OIDC_JWKS_URL or OIDC_ISSUER.
+    Requires OIDC_ISSUER and OIDC_AUDIENCE (with optional OIDC_JWKS_URL override).
     Enforces RS256 signature, exp/nbf, issuer, audience, short-lived max lifetime
     (default 900s / 15 min), and tenant/role/avenue claims.
     """
@@ -1186,11 +1245,11 @@ def verify_oidc_jwt(
     expected_auds = [
         a.strip() for a in os.environ.get("OIDC_AUDIENCE", "").split(",") if a.strip()
     ]
-    if not jwks_url or not expected_auds:
+    if not issuer or not jwks_url or not expected_auds:
         return (
             False,
             None,
-            "OIDC JWT verification is not configured (set OIDC_ISSUER/OIDC_JWKS_URL and OIDC_AUDIENCE).",
+            "OIDC JWT verification is not configured (set OIDC_ISSUER and OIDC_AUDIENCE).",
         )
     leeway = float(os.environ.get("OIDC_JWT_LEEWAY", "30"))
     raw_max_life = os.environ.get("OIDC_MAX_TOKEN_LIFETIME", str(int(auth.DEFAULT_MAX_OIDC_TOKEN_LIFETIME))).strip()
@@ -1967,9 +2026,11 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
                         self._send_json(400, {"ok": False, "error": str(exc)})
                         return
                     return_url = str(body.get("return_url") or "").strip()
+                    flow_type = str(body.get("flow_type") or "").strip() or None
                     status_code, result = billing.create_portal_session(
                         tenant_id=tenant_id,
                         return_url=return_url,
+                        flow_type=flow_type,
                     )
                 self._send_json(status_code, result)
                 return
