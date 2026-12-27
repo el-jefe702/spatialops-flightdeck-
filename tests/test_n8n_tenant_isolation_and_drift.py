@@ -708,31 +708,66 @@ def test_integrations_block_gmail_and_drive_for_external_tenant_payloads(tmp_pat
 
 
 # ---------------------------------------------------------------------------
-# Acceptance Criterion 7: All 24 tracked workflows pass drift & HTTP resilience checks
+# Acceptance Criterion 7: All 24 tracked workflows pass drift, timeout & HTTP resilience checks
 # ---------------------------------------------------------------------------
 def test_n8n_drift_check_passes_for_repo_and_fails_on_drift(tmp_path: Path) -> None:
     # Repo n8n/ directory must track all 24 workflows with 0 findings and no root export drift
     assert len(list(N8N_DIR.glob("*.json"))) == 24
     assert len(check_n8n_drift.EXPECTED_WORKFLOW_IDS) == 24
     assert check_n8n_drift.check_n8n_directory(N8N_DIR, repo_root=REPO_ROOT) == []
+    assert check_n8n_drift.check_n8n_directory(N8N_DIR) == []
     assert not (REPO_ROOT / "n8n-flightdeck-colab-url-sync.json").exists()
 
-    # Copy all 24 workflows into tmp_path/n8n, then introduce drift + leaked credential
+    # Telegram Router Ollama probe must cap timeout at 15000ms with retryOnFail disabled
+    router_wf = _load_wf("SpatialOps_FlightDeck_Telegram_Router.json")
+    ollama_probe = _get_node(router_wf, "Check Ollama (Sablier)")
+    assert ollama_probe["parameters"]["url"] == "http://caddy:11434/api/tags"
+    assert ollama_probe["parameters"]["options"]["timeout"] == 15000
+    assert ollama_probe["retryOnFail"] is False
+    assert ollama_probe["onError"] == "continueRegularOutput"
+
+    # Copy all 24 workflows into an isolated tmp_path/n8n layout
     n8n_copy = tmp_path / "n8n"
     n8n_copy.mkdir()
     for src in N8N_DIR.glob("*.json"):
         (n8n_copy / src.name).write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
+    assert check_n8n_drift.check_n8n_directory(n8n_copy, repo_root=tmp_path) == []
+
+    # Introduce drift:
+    # 1. Missing billing workflow + missing core workflow
+    (n8n_copy / "WF_Billing_Stripe_Webhook.json").unlink()
     (n8n_copy / "WF_04_Drive_Catalog.json").unlink()
+    # 2. Drifted root n8n-*.json workflow export
+    (tmp_path / "n8n-flightdeck-colab-url-sync.json").write_text("{}", encoding="utf-8")
+    # 3. Leaked live credential ID aU4jDp80s2oqIVR3
     wf03_tmp = n8n_copy / "WF_03_Rev_Invoicer.json"
     wf03_tmp.write_text(
-        wf03_tmp.read_text(encoding="utf-8").replace("WF_03_Rev_Invoicer", "WF_03_Rev_Invoicer gXO4TxzGWO2SBo5R"),
+        wf03_tmp.read_text(encoding="utf-8").replace(
+            "WF_03_Rev_Invoicer",
+            "WF_03_Rev_Invoicer aU4jDp80s2oqIVR3",
+        ),
         encoding="utf-8",
     )
+    # 4. Ollama HTTP timeout exceeding 15000ms
+    router_tmp = n8n_copy / "SpatialOps_FlightDeck_Telegram_Router.json"
+    router_data = json.loads(router_tmp.read_text(encoding="utf-8"))
+    for node in router_data["nodes"]:
+        if node.get("name") == "Check Ollama (Sablier)":
+            node["parameters"]["options"]["timeout"] = 180000
+    router_tmp.write_text(json.dumps(router_data, indent=2), encoding="utf-8")
 
     findings = check_n8n_drift.check_n8n_directory(n8n_copy, repo_root=tmp_path)
     rules = {f["rule"] for f in findings}
     assert "missing-live-workflow" in rules
+    assert "root-level-workflow-export" in rules
     assert "leaked-credential-id" in rules
+    assert "ollama-timeout-exceeded" in rules
+
+    missing_messages = [f["message"] for f in findings if f["rule"] == "missing-live-workflow"]
+    assert any("WF_Billing_Stripe_Webhook" in msg for msg in missing_messages)
+    assert any("f0w1yNOJCJuRaUic" in msg for msg in missing_messages)
+    cred_messages = [f["message"] for f in findings if f["rule"] == "leaked-credential-id"]
+    assert any("aU4jDp80s2oqIVR3" in msg for msg in cred_messages)
 
 
 def test_tier3_redis_lock_uses_onerror_instead_of_legacy_continue_on_fail() -> None:
@@ -811,4 +846,3 @@ def test_drift_check_catches_http_resilience_and_root_workflow_regressions(tmp_p
     assert "root-level-workflow-export" in rules
     assert "leaked-credential-id" in rules
     assert "leaked-credentials-block" in rules
-

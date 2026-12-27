@@ -411,7 +411,7 @@
       "onError": "continueRegularOutput",
       "parameters": {
         "options": {
-          "timeout": 180000
+          "timeout": 15000
         },
         "url": "http://caddy:11434/api/tags",
         "sendHeaders": true,
@@ -425,7 +425,7 @@
         }
       },
       "name": "Check Ollama (Sablier)",
-      "retryOnFail": true,
+      "retryOnFail": false,
       "id": "edfaf724-f7a7-407a-9cc0-6153ea35a7c1",
       "waitBetweenTries": 2000,
       "maxTries": 3,
