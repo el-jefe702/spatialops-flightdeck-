@@ -1114,15 +1114,29 @@ def build_brand_kit_payload(
     }
 
 
-def _kit_to_db_brand_config(kit: dict[str, Any]) -> dict[str, Any]:
+def _tenant_assets_dir(slug: str) -> str:
+    """Return the canonical tenant-isolated asset directory under FLIGHTDECK_TENANT_ASSETS_DIR."""
+    clean = validate_tenant_slug(slug)
+    return safe_join(branding.get_tenant_assets_dir(), clean)
+
+
+def _kit_to_brand_config(
+    slug: str,
+    kit: dict[str, Any],
+    existing_logo_path: str = "",
+) -> dict[str, str]:
+    """Map a Studio brand kit payload to the canonical brand.schema.json tenant_brands fields."""
     ident = kit.get("identity") or {}
     tokens = kit.get("tokens") or {}
+    brand_name = str(ident.get("brand_name") or slug).strip()
+    footer_label = str(ident.get("footer_label") or "").strip()
+    issuer_line = footer_label or f"{brand_name} · Technical Dispatch Operations"
     return {
         "entity": "it_whitelabel",
-        "display_name": str(ident.get("brand_name") or kit["slug"]),
+        "display_name": brand_name,
         "tagline": str(ident.get("tagline") or ""),
-        "issuer_line": str(ident.get("footer_label") or ident.get("brand_name") or kit["slug"]),
-        "logo_path": "",
+        "issuer_line": issuer_line,
+        "logo_path": str(existing_logo_path or ""),
         "primary": str(tokens.get("accent_primary") or "#38BDF8"),
         "background": str(tokens.get("bg_canvas") or "#0B0D14"),
         "accent": str(tokens.get("accent_secondary") or "#818CF8"),
@@ -1130,35 +1144,95 @@ def _kit_to_db_brand_config(kit: dict[str, Any]) -> dict[str, Any]:
         "masthead_text": str(tokens.get("text_primary") or "#F8FAFC"),
         "rule": str(tokens.get("accent_primary") or "#38BDF8"),
         "muted": str(tokens.get("text_muted") or "#94A3B8"),
-        "text": str(tokens.get("text_primary") or "#F8FAFC"),
-        "font_heading": str(tokens.get("font_display") or "Inter"),
+        "text": "#0F172A",
+        "font_heading": str(tokens.get("font_display") or "Space Grotesk"),
         "font_body": str(tokens.get("font_body") or "Inter"),
         "font_mono": str(tokens.get("font_mono") or "JetBrains Mono"),
         "font_caption": str(tokens.get("font_body") or "Inter"),
     }
 
 
-def save_tenant_brand(slug: str, raw_payload: dict[str, Any]) -> dict[str, Any]:
-    """Validate and persist a tenant brand kit under <DATA_DIR>/tenants/<slug>/brand.json and tenant_brands DB."""
-    clean_slug = validate_tenant_slug(slug)
-    tdir = _tenant_dir(clean_slug)
-    brand_path = safe_join(tdir, "brand.json")
+def _row_to_studio_kit(clean_slug: str, row: dict[str, Any]) -> dict[str, Any]:
+    """Hydrate a Studio brand kit from a tenant_brands row (using studio_kit_json or columns)."""
+    row_site_cfg = dict(row.get("site_config") or {}) if isinstance(row.get("site_config"), dict) else {}
+    if row_site_cfg and "enabled" not in row_site_cfg:
+        row_site_cfg["enabled"] = bool(row.get("site_enabled"))
 
+    raw_kit = str(row.get("studio_kit_json") or "").strip()
+    if raw_kit:
+        try:
+            parsed = json.loads(raw_kit)
+            if isinstance(parsed, dict):
+                if row_site_cfg:
+                    parsed["site"] = row_site_cfg
+                elif "site" not in parsed or not isinstance(parsed.get("site"), dict):
+                    ident = parsed.get("identity") or {}
+                    parsed["site"] = validate_site_config(
+                        {"enabled": bool(row.get("site_enabled"))},
+                        slug=clean_slug,
+                        brand_name=str(ident.get("brand_name") or row.get("display_name") or clean_slug),
+                        tagline=str(ident.get("tagline") or row.get("tagline") or ""),
+                        support_label=str(ident.get("support_label") or ""),
+                    )
+                if row.get("updated_at"):
+                    parsed["updated_at"] = row["updated_at"]
+                return parsed
+        except json.JSONDecodeError as exc:
+            print(f"[tenant-branding] invalid studio_kit_json for {clean_slug}: {exc}", flush=True)
+
+    reconstructed_input: dict[str, Any] = {
+        "identity": {
+            "brand_name": row.get("display_name") or clean_slug,
+            "tagline": row.get("tagline") or "",
+            "footer_label": row.get("issuer_line") or "",
+        },
+        "theme": {
+            "primary": row.get("primary") or "#38BDF8",
+            "secondary": row.get("accent") or "#818CF8",
+            "canvas": row.get("background") or "#0B0D14",
+            "surface": row.get("panel") or "#111827",
+            "font_display": row.get("font_heading") or "Space Grotesk",
+            "font_body": row.get("font_body") or "Inter",
+            "font_mono": row.get("font_mono") or "JetBrains Mono",
+        },
+    }
+    existing_site = row_site_cfg or {"enabled": bool(row.get("site_enabled"))}
+    kit = build_brand_kit_payload(clean_slug, reconstructed_input, existing_site=existing_site)
+    if row.get("updated_at"):
+        kit["updated_at"] = row["updated_at"]
+    return kit
+
+
+def save_tenant_brand(slug: str, raw_payload: dict[str, Any]) -> dict[str, Any]:
+    """Validate and persist a tenant brand kit to db.tenant_brands (single source of truth)."""
+    clean_slug = validate_tenant_slug(slug)
+
+    existing_row = db.get_tenant_brand(clean_slug)
     existing_assets: dict[str, Any] = {}
     existing_site: dict[str, Any] | None = None
-    if os.path.isfile(brand_path):
-        try:
-            with open(brand_path, "r", encoding="utf-8") as fh:
-                prev = json.load(fh)
-            if isinstance(prev, dict):
-                if isinstance(prev.get("visuals"), dict):
-                    prev_assets = prev["visuals"].get("custom_assets")
-                    if isinstance(prev_assets, dict):
-                        existing_assets = dict(prev_assets)
-                if isinstance(prev.get("site"), dict):
-                    existing_site = dict(prev["site"])
-        except (OSError, json.JSONDecodeError) as exc:
-            print(f"[tenant-branding] failed reading existing brand.json for {clean_slug}: {exc}", flush=True)
+    existing_logo_path = ""
+    existing_logo_mime: str | None = None
+    if existing_row is not None:
+        existing_logo_path = str(existing_row.get("logo_path") or "")
+        if existing_row.get("logo_mime"):
+            existing_logo_mime = str(existing_row["logo_mime"])
+        if isinstance(existing_row.get("site_config"), dict) and existing_row["site_config"]:
+            existing_site = dict(existing_row["site_config"])
+            if "enabled" not in existing_site:
+                existing_site["enabled"] = bool(existing_row.get("site_enabled"))
+        raw_prev_kit = str(existing_row.get("studio_kit_json") or "").strip()
+        if raw_prev_kit:
+            try:
+                prev = json.loads(raw_prev_kit)
+                if isinstance(prev, dict):
+                    if isinstance(prev.get("visuals"), dict):
+                        prev_assets = prev["visuals"].get("custom_assets")
+                        if isinstance(prev_assets, dict):
+                            existing_assets = dict(prev_assets)
+                    if existing_site is None and isinstance(prev.get("site"), dict):
+                        existing_site = dict(prev["site"])
+            except json.JSONDecodeError as exc:
+                print(f"[tenant-branding] failed parsing existing studio_kit_json for {clean_slug}: {exc}", flush=True)
 
     kit = build_brand_kit_payload(
         clean_slug,
@@ -1166,63 +1240,59 @@ def save_tenant_brand(slug: str, raw_payload: dict[str, Any]) -> dict[str, Any]:
         existing_custom_assets=existing_assets,
         existing_site=existing_site,
     )
-    os.makedirs(tdir, exist_ok=True)
-    tmp_path = brand_path + ".tmp"
-    with open(tmp_path, "w", encoding="utf-8") as fh:
-        json.dump(kit, fh, indent=2)
-    os.replace(tmp_path, brand_path)
-
+    brand_cfg = _kit_to_brand_config(clean_slug, kit, existing_logo_path=existing_logo_path)
+    validated = branding.validate_tenant_brand_config(
+        clean_slug, brand_cfg, source=f"studio:{clean_slug}"
+    )
     site_cfg = kit.get("site") if isinstance(kit.get("site"), dict) else {}
-    existing_db_row = db.get_tenant_brand(clean_slug)
-    db_cfg = _kit_to_db_brand_config(kit)
-    if existing_db_row and existing_db_row.get("logo_path"):
-        db_cfg["logo_path"] = str(existing_db_row["logo_path"])
-    db.upsert_tenant_brand(
+    saved = db.upsert_tenant_brand(
         clean_slug,
-        db_cfg,
+        validated,
+        logo_mime=existing_logo_mime,
+        studio_kit_json=json.dumps(kit),
         site_enabled=bool(site_cfg.get("enabled", False)),
         site_config=site_cfg,
     )
+    if saved.get("updated_at"):
+        kit["updated_at"] = saved["updated_at"]
     return kit
 
 
 def load_tenant_brand(slug: str) -> dict[str, Any]:
-    """Fail-closed load of a persisted tenant brand kit. Raises LookupError if absent."""
+    """Fail-closed load of a persisted tenant brand kit from db.tenant_brands."""
     clean_slug = validate_tenant_slug(slug)
-    tdir = _tenant_dir(clean_slug)
-    brand_path = safe_join(tdir, "brand.json")
-    if not os.path.isfile(brand_path):
+    row = db.get_tenant_brand(clean_slug)
+    if row is None:
         raise LookupError(f"Tenant brand kit not found: {clean_slug}")
-    with open(brand_path, "r", encoding="utf-8") as fh:
-        data = json.load(fh)
-    if not isinstance(data, dict):
-        raise ValueError("Corrupted tenant brand kit JSON.")
-    return data
+    return _row_to_studio_kit(clean_slug, row)
 
 
-def list_tenant_brands() -> list[dict[str, Any]]:
-    """List saved white-label tenant summaries."""
-    root = _tenants_root()
-    if not os.path.isdir(root):
-        return []
+def list_tenant_brands(tenant_id: str | None = None) -> list[dict[str, Any]]:
+    """List saved white-label tenant summaries from db.tenant_brands."""
+    rows = db.list_tenant_brands(tenant_id=tenant_id)
     out: list[dict[str, Any]] = []
-    for entry in sorted(os.listdir(root)):
-        if not TENANT_SLUG_RE.fullmatch(entry):
+    for row in rows:
+        slug = str(row.get("subdomain_slug") or "")
+        if not TENANT_SLUG_RE.fullmatch(slug):
             continue
-        try:
-            kit = load_tenant_brand(entry)
-        except (LookupError, ValueError, OSError, json.JSONDecodeError) as exc:
-            print(f"[tenant-branding] skipping unreadable tenant {entry}: {exc}", flush=True)
-            continue
-        ident = kit.get("identity") or {}
-        theme = kit.get("theme") or {}
+        ident: dict[str, Any] = {}
+        theme: dict[str, Any] = {}
+        raw_kit = str(row.get("studio_kit_json") or "").strip()
+        if raw_kit:
+            try:
+                parsed = json.loads(raw_kit)
+                if isinstance(parsed, dict):
+                    ident = parsed.get("identity") or {}
+                    theme = parsed.get("theme") or {}
+            except json.JSONDecodeError as exc:
+                print(f"[tenant-branding] skipping invalid studio_kit_json for {slug}: {exc}", flush=True)
         out.append({
-            "slug": kit.get("slug", entry),
-            "brand_name": ident.get("brand_name", entry),
+            "slug": slug,
+            "brand_name": ident.get("brand_name") or row.get("display_name") or slug,
             "workspace_title": ident.get("workspace_title", ""),
-            "primary": theme.get("primary", "#38BDF8"),
-            "secondary": theme.get("secondary", "#818CF8"),
-            "updated_at": kit.get("updated_at", ""),
+            "primary": theme.get("primary") or row.get("primary") or "#38BDF8",
+            "secondary": theme.get("secondary") or row.get("accent") or "#818CF8",
+            "updated_at": row.get("updated_at", ""),
         })
     return out
 
@@ -1234,13 +1304,12 @@ def save_tenant_asset(
     content_type: str,
     raw_bytes: bytes,
 ) -> dict[str, Any]:
-    """Validate, sanitize, and store a tenant-scoped custom visual asset."""
+    """Validate, sanitize, and store a tenant-scoped custom visual asset in FLIGHTDECK_TENANT_ASSETS_DIR."""
     clean_slug = validate_tenant_slug(slug)
     ext, canonical_ctype, clean_bytes = validate_uploaded_asset(slot, filename, content_type, raw_bytes)
     clean_slot = str(slot).strip().lower()
 
-    tdir = _tenant_dir(clean_slug)
-    assets_dir = safe_join(tdir, "assets")
+    assets_dir = _tenant_assets_dir(clean_slug)
     os.makedirs(assets_dir, exist_ok=True)
 
     # Remove any prior extension for the same slot so resolution is deterministic
@@ -1264,22 +1333,40 @@ def save_tenant_asset(
         "updated_at": dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
 
-    # Update brand.json if present so asset_urls stay in sync
-    brand_path = safe_join(tdir, "brand.json")
-    if os.path.isfile(brand_path):
+    existing_row = db.get_tenant_brand(clean_slug)
+    updated_kit_json: str | None = None
+    if existing_row is not None:
         try:
-            kit = load_tenant_brand(clean_slug)
+            kit = _row_to_studio_kit(clean_slug, existing_row)
             visuals = kit.setdefault("visuals", {})
             custom_assets = visuals.setdefault("custom_assets", {})
             custom_assets[clean_slot] = meta
             asset_urls = visuals.setdefault("asset_urls", {})
             asset_urls[clean_slot] = meta["url"]
-            tmp_path = brand_path + ".tmp"
-            with open(tmp_path, "w", encoding="utf-8") as fh:
-                json.dump(kit, fh, indent=2)
-            os.replace(tmp_path, brand_path)
-        except (LookupError, ValueError, OSError, json.JSONDecodeError) as exc:
-            print(f"[tenant-branding] failed syncing asset metadata into brand.json: {exc}", flush=True)
+            updated_kit_json = json.dumps(kit)
+        except (ValueError, TypeError) as exc:
+            print(f"[tenant-branding] failed syncing asset metadata into studio_kit_json: {exc}", flush=True)
+
+    if clean_slot == "logo":
+        rel_logo_path = f"{clean_slug}/{clean_slot}{ext}"
+        defaults = branding.load_static_brand_defaults("it_whitelabel")
+        db.update_tenant_brand_logo(
+            clean_slug,
+            rel_logo_path,
+            canonical_ctype,
+            fallback_config=defaults,
+            studio_kit_json=updated_kit_json,
+        )
+    elif existing_row is not None and updated_kit_json is not None:
+        validated = branding.validate_tenant_brand_config(
+            clean_slug, existing_row, source=f"studio:{clean_slug}"
+        )
+        db.upsert_tenant_brand(
+            clean_slug,
+            validated,
+            logo_mime=existing_row.get("logo_mime") or None,
+            studio_kit_json=updated_kit_json,
+        )
 
     return meta
 
@@ -1305,8 +1392,7 @@ def resolve_tenant_asset(slug: str, slot: str, generated: bool = False) -> tuple
     if clean_slot not in ALLOWED_ASSET_SLOTS:
         raise LookupError(f"Unknown asset slot: {clean_slot}")
 
-    tdir = _tenant_dir(clean_slug)
-    assets_dir = safe_join(tdir, "assets")
+    assets_dir = _tenant_assets_dir(clean_slug)
     for ext, ctype in ((".svg", "image/svg+xml"), (".png", "image/png"), (".webp", "image/webp")):
         cand = safe_join(assets_dir, f"{clean_slot}{ext}")
         if os.path.isfile(cand):
@@ -1406,9 +1492,15 @@ def build_and_publish_tenant_site(
 
     # Ensure tenant_brands DB row exists and reflects site_enabled=True before compiling/publishing.
     if db_row is None and kit is not None:
+        validated = branding.validate_tenant_brand_config(
+            clean_slug,
+            _kit_to_brand_config(clean_slug, kit),
+            source=f"studio:{clean_slug}",
+        )
         db.upsert_tenant_brand(
             clean_slug,
-            _kit_to_db_brand_config(kit),
+            validated,
+            studio_kit_json=json.dumps(kit),
             site_enabled=True,
             site_config=site_cfg,
         )
@@ -1487,18 +1579,17 @@ def build_and_publish_tenant_site(
         "preview_url": f"https://{clean_slug}.fieldit.app/site/",
     }
     site_cfg["last_build"] = last_build
-    db.update_tenant_site_settings(clean_slug, site_enabled=True, site_config=site_cfg)
-
+    updated_kit_json: str | None = None
     if kit is not None:
         kit["site"] = site_cfg
         kit["updated_at"] = dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-        tdir = _tenant_dir(clean_slug)
-        os.makedirs(tdir, exist_ok=True)
-        brand_path = safe_join(tdir, "brand.json")
-        tmp_path = brand_path + ".tmp"
-        with open(tmp_path, "w", encoding="utf-8") as fh:
-            json.dump(kit, fh, indent=2)
-        os.replace(tmp_path, brand_path)
+        updated_kit_json = json.dumps(kit)
+    db.update_tenant_site_settings(
+        clean_slug,
+        site_enabled=True,
+        site_config=site_cfg,
+        studio_kit_json=updated_kit_json,
+    )
 
     return {
         "ok": True,

@@ -103,6 +103,7 @@ def test_schema_constraints_and_rls_metadata() -> None:
             "webhook_idempotency",
             "events",
             "matter_sequences",
+            "tenant_brands",
         ]
         for tbl in expected_tables:
             cur.execute(

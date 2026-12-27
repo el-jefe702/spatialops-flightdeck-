@@ -7,10 +7,17 @@ from typing import Any
 
 import db
 import zola_runner
+from whitelabel import asset_generator as ag
 from whitelabel import engine as tb
 from doc_helpers import sanitize_content_disposition_filename
 
 STATE_LOCK = db.STATE_LOCK
+
+
+def _resolve_actor(handler: Any) -> str:
+    principal = db.get_handler_principal(handler)
+    user_id = str(getattr(principal, "user_id", "") or "").strip()
+    return user_id or "operator"
 
 
 def _send_binary(
@@ -37,9 +44,79 @@ def _send_binary(
         handler.wfile.write(raw)
 
 
+def _collect_requested_tenants(
+    handler: Any,
+    target_slug: str | None = None,
+    qs: dict[str, Any] | None = None,
+    body: dict[str, Any] | None = None,
+) -> list[str]:
+    """Collect all caller-supplied tenant identifiers from path, query, headers, and JSON body."""
+    found: list[str] = []
+    if target_slug is not None and str(target_slug).strip():
+        found.append(str(target_slug).strip())
+    if qs:
+        for key in ("tenant_id", "tenant_slug"):
+            vals = qs.get(key)
+            if vals and str(vals[0] or "").strip():
+                found.append(str(vals[0]).strip())
+    headers = getattr(handler, "headers", None)
+    if headers is not None:
+        for hname in ("X-FlightDeck-Tenant", "X-Tenant-Id", "X-FlightDeck-Tenant-Id", "X-Tenant-Slug"):
+            hval = db._get_header_ci(headers, hname)
+            if hval:
+                found.append(hval)
+    if isinstance(body, dict):
+        for bkey in ("tenant_id", "slug", "tenant_slug"):
+            bval = body.get(bkey)
+            if bval is not None and str(bval).strip():
+                found.append(str(bval).strip())
+    return found
+
+
+def _enforce_tenant_scope(
+    handler: Any,
+    *,
+    target_slug: str | None = None,
+    qs: dict[str, Any] | None = None,
+    body: dict[str, Any] | None = None,
+    send_body: bool = True,
+) -> tuple[bool, db.AuthPrincipal]:
+    """Enforce principal.tenant_id scoping (fail closed with 403 on cross-tenant requests)."""
+    principal = db.get_handler_principal(handler)
+    if principal.is_admin():
+        return True, principal
+    bound_tid = str(principal.tenant_id or "").strip()
+    if not bound_tid:
+        handler._send_json(
+            403,
+            {
+                "error": "FORBIDDEN_TENANT_SCOPE",
+                "message": "Authenticated principal is missing a tenant scope.",
+            },
+            send_body=send_body,
+        )
+        return False, principal
+    for candidate in _collect_requested_tenants(handler, target_slug=target_slug, qs=qs, body=body):
+        if candidate.lower() != bound_tid.lower():
+            handler._send_json(
+                403,
+                {
+                    "error": "FORBIDDEN_TENANT_SCOPE",
+                    "message": "Requested tenant does not match authenticated tenant.",
+                    "tenant_id": bound_tid,
+                },
+                send_body=send_body,
+            )
+            return False, principal
+    return True, principal
+
+
 def handle_get_branding(handler: Any, path: str, qs: dict[str, Any], send_body: bool = True) -> bool:
     """Handle GET requests for /api/branding/* and /api/tenants/*. Returns True if handled."""
     if path == "/api/branding/presets":
+        ok, _ = _enforce_tenant_scope(handler, qs=qs, send_body=send_body)
+        if not ok:
+            return True
         default_kit = tb.build_brand_kit_payload(
             tb.NEUTRAL_WHITELABEL_DEFAULT["slug"],
             tb.NEUTRAL_WHITELABEL_DEFAULT,
@@ -59,8 +136,15 @@ def handle_get_branding(handler: Any, path: str, qs: dict[str, Any], send_body: 
         return True
 
     if path == "/api/tenants":
+        ok, principal = _enforce_tenant_scope(handler, qs=qs, send_body=send_body)
+        if not ok:
+            return True
         with STATE_LOCK:
-            tenants = tb.list_tenant_brands()
+            tenants = (
+                tb.list_tenant_brands()
+                if principal.is_admin()
+                else tb.list_tenant_brands(tenant_id=principal.tenant_id)
+            )
         handler._send_json(200, {"count": len(tenants), "tenants": tenants}, send_body=send_body)
         return True
 
@@ -79,6 +163,9 @@ def handle_get_branding(handler: Any, path: str, qs: dict[str, Any], send_body: 
     resource = parts[3]
 
     if resource == "brand" and len(parts) == 4:
+        ok, _ = _enforce_tenant_scope(handler, target_slug=slug, qs=qs, send_body=send_body)
+        if not ok:
+            return True
         try:
             with STATE_LOCK:
                 kit = tb.load_tenant_brand(slug)
@@ -92,6 +179,9 @@ def handle_get_branding(handler: Any, path: str, qs: dict[str, Any], send_body: 
         return True
 
     if resource == "brand" and len(parts) == 5 and parts[4] == "export":
+        ok, _ = _enforce_tenant_scope(handler, target_slug=slug, qs=qs, send_body=send_body)
+        if not ok:
+            return True
         try:
             with STATE_LOCK:
                 manifest = tb.build_export_manifest(slug)
@@ -113,6 +203,9 @@ def handle_get_branding(handler: Any, path: str, qs: dict[str, Any], send_body: 
         return True
 
     if resource == "assets" and len(parts) == 5:
+        ok, _ = _enforce_tenant_scope(handler, target_slug=slug, qs=qs, send_body=send_body)
+        if not ok:
+            return True
         slot = parts[4]
         generated = (qs.get("generated", ["0"])[0] or "0").strip().lower() in {"1", "true", "yes"}
         try:
@@ -128,6 +221,9 @@ def handle_get_branding(handler: Any, path: str, qs: dict[str, Any], send_body: 
         return True
 
     if resource == "site" and len(parts) == 4:
+        ok, _ = _enforce_tenant_scope(handler, target_slug=slug, qs=qs, send_body=send_body)
+        if not ok:
+            return True
         try:
             with STATE_LOCK:
                 kit = tb.load_tenant_brand(slug)
@@ -144,13 +240,55 @@ def handle_get_branding(handler: Any, path: str, qs: dict[str, Any], send_body: 
         handler._send_json(200, {"ok": True, "slug": kit["slug"], "site": site_cfg}, send_body=send_body)
         return True
 
+    if resource == "generative":
+        if len(parts) == 4 or (len(parts) == 5 and parts[4] == "status"):
+            try:
+                with STATE_LOCK:
+                    status_payload = ag.get_staging_status(slug)
+            except ValueError as exc:
+                handler._send_json(400, {"error": "invalid_tenant_slug", "message": str(exc)}, send_body=send_body)
+                return True
+            handler._send_json(200, status_payload, send_body=send_body)
+            return True
+
+        if len(parts) == 7 and parts[4] == "drafts" and parts[6] == "preview":
+            slot = parts[5]
+            try:
+                with STATE_LOCK:
+                    raw, ctype, fname = ag.resolve_staged_draft(slug, slot)
+            except ValueError as exc:
+                handler._send_json(400, {"error": "invalid_draft_request", "message": str(exc)}, send_body=send_body)
+                return True
+            except LookupError as exc:
+                handler._send_json(404, {"error": "draft_not_found", "message": str(exc)}, send_body=send_body)
+                return True
+            _send_binary(handler, raw, ctype, "inline", fname, send_body=send_body)
+            return True
+
     return False
 
 
-def handle_post_branding(handler: Any, path: str, body: dict[str, Any]) -> bool:
+def handle_post_branding(
+    handler: Any,
+    path: str,
+    body: dict[str, Any],
+    qs: dict[str, Any] | None = None,
+) -> bool:
     """Handle POST requests for /api/tenants/preview, /api/tenants/<slug>/brand, and /assets."""
+    if qs is None:
+        raw_url = str(getattr(handler, "path", path) or path)
+        qs = urllib.parse.parse_qs(urllib.parse.urlsplit(raw_url).query)
+
     if path == "/api/tenants/preview":
-        slug = str(body.get("slug") or "partner-preview").strip()
+        ok, principal = _enforce_tenant_scope(handler, qs=qs, body=body)
+        if not ok:
+            return True
+        default_slug = (
+            principal.tenant_id
+            if (not principal.is_admin() and principal.tenant_id)
+            else "partner-preview"
+        )
+        slug = str(body.get("slug") or default_slug).strip()
         try:
             kit = tb.build_brand_kit_payload(slug, body)
         except ValueError as exc:
@@ -167,6 +305,9 @@ def handle_post_branding(handler: Any, path: str, body: dict[str, Any]) -> bool:
         if not db.require_write(handler):
             return True
         slug = parts[2]
+        ok, _ = _enforce_tenant_scope(handler, target_slug=slug, qs=qs, body=body)
+        if not ok:
+            return True
         try:
             with STATE_LOCK:
                 result = tb.build_and_publish_tenant_site(slug, body)
@@ -202,14 +343,17 @@ def handle_post_branding(handler: Any, path: str, body: dict[str, Any]) -> bool:
         handler._send_json(200, result)
         return True
 
-    if len(parts) != 4:
+    if len(parts) < 4:
         return False
 
     slug = parts[2]
     resource = parts[3]
 
-    if resource == "brand":
+    if resource == "brand" and len(parts) == 4:
         if not db.require_write(handler):
+            return True
+        ok, _ = _enforce_tenant_scope(handler, target_slug=slug, qs=qs, body=body)
+        if not ok:
             return True
         try:
             with STATE_LOCK:
@@ -220,8 +364,11 @@ def handle_post_branding(handler: Any, path: str, body: dict[str, Any]) -> bool:
         handler._send_json(200, {"ok": True, "brand_kit": kit})
         return True
 
-    if resource == "assets":
+    if resource == "assets" and len(parts) == 4:
         if not db.require_write(handler):
+            return True
+        ok, _ = _enforce_tenant_scope(handler, target_slug=slug, qs=qs, body=body)
+        if not ok:
             return True
         slot = str(body.get("slot") or "").strip().lower()
         filename = str(body.get("filename") or f"{slot}.svg").strip()
@@ -245,5 +392,102 @@ def handle_post_branding(handler: Any, path: str, body: dict[str, Any]) -> bool:
             return True
         handler._send_json(200, {"ok": True, "asset": meta})
         return True
+
+    if resource == "generative" and len(parts) == 5:
+        if not db.require_write(handler):
+            return True
+        action = parts[4]
+        actor = _resolve_actor(handler)
+
+        if action == "consent":
+            raw_consent = body.get("cloud_egress_consent")
+            if not isinstance(raw_consent, bool):
+                handler._send_json(
+                    422,
+                    {
+                        "error": "invalid_consent_payload",
+                        "message": "Field 'cloud_egress_consent' must be a boolean.",
+                    },
+                )
+                return True
+            try:
+                with STATE_LOCK:
+                    record = ag.set_tenant_egress_consent(slug, raw_consent, updated_by=actor)
+            except ValueError as exc:
+                handler._send_json(422, {"error": "invalid_tenant_slug", "message": str(exc)})
+                return True
+            handler._send_json(200, {"ok": True, "consent": record})
+            return True
+
+        if action == "draft":
+            slot = str(body.get("slot") or "mark").strip().lower()
+            prompt = str(body.get("prompt") or "").strip()
+            classification = str(body.get("classification") or "CLIENT-ISOLATED").strip()
+            entity = str(body.get("entity") or "it_whitelabel").strip()
+            brand_name = str(body.get("brand_name") or "").strip()
+            try:
+                provenance = ag.generate_staged_draft(
+                    slug,
+                    slot,
+                    prompt,
+                    classification=classification,
+                    entity=entity,
+                    brand_name=brand_name,
+                )
+            except ag.CloudEgressBlockedError as exc:
+                handler._send_json(
+                    403,
+                    {"error": "cloud_egress_consent_required", "message": str(exc)},
+                )
+                return True
+            except ValueError as exc:
+                handler._send_json(
+                    422,
+                    {"error": "invalid_generation_prompt", "message": str(exc)},
+                )
+                return True
+            except ag.GenerativeProviderError as exc:
+                handler._send_json(
+                    502,
+                    {"error": "generative_provider_error", "message": str(exc)},
+                )
+                return True
+            handler._send_json(
+                200,
+                {"ok": True, "draft": provenance, "preview_url": provenance["preview_url"]},
+            )
+            return True
+
+        if action == "approve":
+            slot = str(body.get("slot") or "mark").strip().lower()
+            try:
+                with STATE_LOCK:
+                    asset_meta, provenance = ag.approve_and_freeze_draft(
+                        slug,
+                        slot,
+                        approved_by=actor,
+                    )
+            except LookupError as exc:
+                handler._send_json(404, {"error": "draft_not_found", "message": str(exc)})
+                return True
+            except ValueError as exc:
+                handler._send_json(422, {"error": "invalid_asset_approval", "message": str(exc)})
+                return True
+            handler._send_json(200, {"ok": True, "asset": asset_meta, "provenance": provenance})
+            return True
+
+        if action == "reject":
+            slot = str(body.get("slot") or "mark").strip().lower()
+            try:
+                with STATE_LOCK:
+                    result = ag.reject_staged_draft(slug, slot)
+            except LookupError as exc:
+                handler._send_json(404, {"error": "draft_not_found", "message": str(exc)})
+                return True
+            except ValueError as exc:
+                handler._send_json(422, {"error": "invalid_draft_reject", "message": str(exc)})
+                return True
+            handler._send_json(200, {"ok": True, **result})
+            return True
 
     return False
