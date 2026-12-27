@@ -7,6 +7,8 @@ import io
 import json
 import os
 import sys
+import tempfile
+import threading
 import types
 import urllib.parse
 import zipfile
@@ -57,14 +59,23 @@ class _FakeS3Client:
     """In-memory S3 client matching the subset of boto3 S3 APIs used by doc_helpers."""
 
     def __init__(self) -> None:
+        self._lock = threading.Lock()
         self.buckets: dict[str, dict[str, bytes]] = {}
+        self.metadata: dict[str, dict[str, dict[str, str]]] = {}
+        self.get_keys: list[str] = []
+        self.head_keys: list[str] = []
+        self.put_keys: list[str] = []
 
     def head_bucket(self, Bucket: str) -> dict[str, Any]:
-        self.buckets.setdefault(Bucket, {})
+        with self._lock:
+            self.buckets.setdefault(Bucket, {})
+            self.metadata.setdefault(Bucket, {})
         return {}
 
     def create_bucket(self, Bucket: str, **_kwargs: Any) -> dict[str, Any]:
-        self.buckets.setdefault(Bucket, {})
+        with self._lock:
+            self.buckets.setdefault(Bucket, {})
+            self.metadata.setdefault(Bucket, {})
         return {}
 
     def put_object(
@@ -75,21 +86,50 @@ class _FakeS3Client:
         ContentType: str = "application/octet-stream",
         Metadata: dict[str, str] | None = None,
     ) -> dict[str, Any]:
-        self.buckets.setdefault(Bucket, {})[Key] = bytes(Body)
+        raw = bytes(Body)
+        meta = {str(k).lower(): str(v) for k, v in (Metadata or {}).items()}
+        with self._lock:
+            self.buckets.setdefault(Bucket, {})[Key] = raw
+            self.metadata.setdefault(Bucket, {})[Key] = meta
+            self.put_keys.append(Key)
         return {}
 
-    def get_object(self, Bucket: str, Key: str) -> dict[str, Any]:
-        bucket_map = self.buckets.get(Bucket, {})
-        if Key not in bucket_map:
-            from botocore.exceptions import ClientError
+    def head_object(self, Bucket: str, Key: str) -> dict[str, Any]:
+        with self._lock:
+            self.head_keys.append(Key)
+            bucket_map = self.buckets.get(Bucket, {})
+            if Key not in bucket_map:
+                from botocore.exceptions import ClientError
 
-            raise ClientError({"Error": {"Code": "NoSuchKey", "Message": "Not found"}}, "GetObject")
-        return {"Body": io.BytesIO(bucket_map[Key])}
+                raise ClientError(
+                    {
+                        "Error": {"Code": "404", "Message": "Not Found"},
+                        "ResponseMetadata": {"HTTPStatusCode": 404},
+                    },
+                    "HeadObject",
+                )
+            raw = bucket_map[Key]
+            meta = dict(self.metadata.get(Bucket, {}).get(Key, {}))
+        return {"ContentLength": len(raw), "Metadata": meta}
+
+    def get_object(self, Bucket: str, Key: str) -> dict[str, Any]:
+        with self._lock:
+            self.get_keys.append(Key)
+            bucket_map = self.buckets.get(Bucket, {})
+            if Key not in bucket_map:
+                from botocore.exceptions import ClientError
+
+                raise ClientError({"Error": {"Code": "NoSuchKey", "Message": "Not found"}}, "GetObject")
+            raw = bucket_map[Key]
+        return {"Body": io.BytesIO(raw)}
 
     def delete_objects(self, Bucket: str, Delete: dict[str, Any]) -> dict[str, Any]:
-        bucket_map = self.buckets.setdefault(Bucket, {})
-        for obj in Delete.get("Objects", []):
-            bucket_map.pop(obj["Key"], None)
+        with self._lock:
+            bucket_map = self.buckets.setdefault(Bucket, {})
+            meta_map = self.metadata.setdefault(Bucket, {})
+            for obj in Delete.get("Objects", []):
+                bucket_map.pop(obj["Key"], None)
+                meta_map.pop(obj["Key"], None)
         return {}
 
     def get_paginator(self, op_name: str) -> Any:
@@ -539,3 +579,240 @@ def test_stage04_commit_makes_zero_qdrant_or_llm_calls_for_site_files_and_keeps_
     assert qdrant_calls[0]["classification"] == "CLIENT-ISOLATED"
     # Stage 04 manifest artifacts never include nested site/ files
     assert all("site/v1.1" not in a["file"] for a in qdrant_calls[0]["artifacts"])
+
+
+def test_s3_client_config_sets_max_pool_connections_at_least_16(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, Any] = {}
+
+    class _StubConfig:
+        def __init__(self, **kwargs: Any) -> None:
+            self.kwargs = kwargs
+
+    class _StubBoto3:
+        @staticmethod
+        def client(service: str, **kwargs: Any) -> dict[str, Any]:
+            captured["service"] = service
+            captured["kwargs"] = kwargs
+            return {"service": service}
+
+    botocore_mod = types.ModuleType("botocore")
+    botocore_cfg_mod = types.ModuleType("botocore.config")
+    botocore_cfg_mod.Config = _StubConfig  # type: ignore[attr-defined]
+    botocore_mod.config = botocore_cfg_mod  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "boto3", _StubBoto3)  # type: ignore[arg-type]
+    monkeypatch.setitem(sys.modules, "botocore", botocore_mod)
+    monkeypatch.setitem(sys.modules, "botocore.config", botocore_cfg_mod)
+    monkeypatch.setenv("S3_BUCKET", "pool-check-bucket")
+    doc_helpers.reset_storage_cache()
+
+    client = doc_helpers._get_s3_client()
+    assert client == {"service": "s3"}
+    cfg = captured["kwargs"]["config"]
+    assert isinstance(cfg, _StubConfig)
+    assert cfg.kwargs["max_pool_connections"] >= 16
+
+
+def test_parallel_site_tree_upload_preserves_sorted_order_and_propagates_errors(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _init_temp_db(monkeypatch, tmp_path)
+    fake_s3 = _install_fake_s3(monkeypatch)
+
+    mid = "MAT-20261226-011"
+    rev = "v1.1"
+    pub = tmp_path / "many_pub" / "public"
+    pub.mkdir(parents=True, exist_ok=True)
+    expected_paths: list[str] = []
+    expected_total_bytes = 0
+    for idx in range(20):
+        rel = f"dir_{idx % 4}/page_{idx:02d}.html"
+        p = pub / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        payload = f"<html>page {idx:02d}</html>".encode("utf-8")
+        p.write_bytes(payload)
+        expected_paths.append(rel)
+        expected_total_bytes += len(payload)
+    expected_paths.sort()
+
+    res = doc_helpers.store_matter_site_tree(mid, rev, pub, tenant_id="tenant-alpha", isolated=True)
+    assert [e["path"] for e in res["files"]] == expected_paths
+    assert res["manifest"]["file_count"] == 20
+    assert res["manifest"]["total_bytes"] == expected_total_bytes
+
+    # Worker exceptions must propagate cleanly without being swallowed
+    orig_put = fake_s3.put_object
+
+    def _failing_put(Bucket: str, Key: str, Body: bytes, **kwargs: Any) -> dict[str, Any]:
+        if Key.endswith("page_10.html"):
+            from botocore.exceptions import ClientError
+
+            raise ClientError({"Error": {"Code": "InternalError", "Message": "Injected S3 failure"}}, "PutObject")
+        return orig_put(Bucket, Key, Body, **kwargs)
+
+    monkeypatch.setattr(fake_s3, "put_object", _failing_put)
+    with pytest.raises(Exception, match="Injected S3 failure"):
+        doc_helpers.store_matter_site_tree(mid, rev, pub, tenant_id="tenant-alpha", isolated=True)
+
+
+def test_single_get_exact_revision_artifact_resolution_and_head_exists(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _init_temp_db(monkeypatch, tmp_path)
+    fake_s3 = _install_fake_s3(monkeypatch)
+
+    mid = "MAT-20261226-012"
+    slug = doc_helpers.safe_slug(mid)
+    doc_helpers.put_matter_text(mid, f"{slug}_Spec_v1.0.md", "# Spec v1.0", tenant_id="tenant-alpha")
+    doc_helpers.put_matter_text(mid, f"{slug}_Spec_v1.1.md", "# Spec v1.1", tenant_id="tenant-alpha")
+    doc_helpers.put_matter_text(mid, f"{slug}_BOM_Pricing_v1.1.csv", "Item,Qty\nA,1\n", tenant_id="tenant-alpha")
+    doc_helpers.put_matter_bytes(mid, f"{slug}_LaserLayout_v1.1.svg", b"<svg/>", tenant_id="tenant-alpha")
+
+    # resolve_matter_artifact_name uses head_object (0 get_object calls) on exact hit
+    fake_s3.get_keys.clear()
+    fake_s3.head_keys.clear()
+    assert (
+        doc_helpers.resolve_matter_artifact_name(mid, slug, "Spec", ".md", rev="v1.1", tenant_id="tenant-alpha")
+        == f"{slug}_Spec_v1.1.md"
+    )
+    assert len(fake_s3.head_keys) == 1
+    assert fake_s3.get_keys == []
+
+    # resolve_and_get_matter_text / bytes do 1 GET each on exact-revision hit (3 total for 3 artifacts)
+    fake_s3.get_keys.clear()
+    fake_s3.head_keys.clear()
+    spec_name, spec_txt = doc_helpers.resolve_and_get_matter_text(
+        mid, slug, "Spec", ".md", rev="v1.1", tenant_id="tenant-alpha"
+    )
+    bom_name, bom_txt = doc_helpers.resolve_and_get_matter_text(
+        mid, slug, "BOM_Pricing", ".csv", rev="v1.1", tenant_id="tenant-alpha"
+    )
+    svg_name, svg_raw = doc_helpers.resolve_and_get_matter_bytes(
+        mid, slug, "LaserLayout", ".svg", rev="v1.1", tenant_id="tenant-alpha"
+    )
+    assert spec_name == f"{slug}_Spec_v1.1.md" and spec_txt == "# Spec v1.1"
+    assert bom_name == f"{slug}_BOM_Pricing_v1.1.csv" and bom_txt == "Item,Qty\nA,1\n"
+    assert svg_name == f"{slug}_LaserLayout_v1.1.svg" and svg_raw == b"<svg/>"
+    assert len(fake_s3.get_keys) == 3
+    assert fake_s3.head_keys == []
+
+    # Fallback to highest revision when requested exact revision does not exist
+    fb_name, fb_txt = doc_helpers.resolve_and_get_matter_text(
+        mid, slug, "Spec", ".md", rev="v9.9", tenant_id="tenant-alpha"
+    )
+    assert fb_name == f"{slug}_Spec_v1.1.md"
+    assert fb_txt == "# Spec v1.1"
+
+
+def test_stage04_build_manifest_uses_head_metadata_and_falls_back_for_legacy_objects(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _init_temp_db(monkeypatch, tmp_path)
+    fake_s3 = _install_fake_s3(monkeypatch)
+
+    mid = "MAT-20261226-013"
+    _enable_stage05_gates("tenant-alpha", mid, isolated=True)
+    # Modern object uploaded with put_matter_text (carries Metadata["sha256"])
+    doc_helpers.put_matter_text(mid, f"{mid}_Spec_v1.1.md", "# Modern Spec", tenant_id="tenant-alpha")
+    # Legacy object stored directly in S3 without Metadata["sha256"]
+    legacy_payload = b"legacy-bom-content"
+    legacy_key = doc_helpers.matter_object_key(mid, f"{mid}_Legacy_v1.0.csv", tenant_id="tenant-alpha")
+    fake_s3.buckets["flightdeck-test-bucket"][legacy_key] = legacy_payload
+    fake_s3.metadata["flightdeck-test-bucket"][legacy_key] = {}
+
+    captured_manifests: list[dict[str, Any]] = []
+    monkeypatch.setattr(integrations, "push_qdrant_768d", lambda m, s=None: captured_manifests.append(m) or {"status": "BLOCKED"})
+    monkeypatch.setattr(integrations, "sync_drive_catalog", lambda *a, **kw: {"status": "blocked"})
+
+    fake_s3.get_keys.clear()
+    fake_s3.head_keys.clear()
+    h = _DummyHandler("/api/stage04/commit", tenant_id="tenant-alpha")
+    routes_stage02c_04.handle_post_stage02c_04(h, "/api/stage04/commit", {"matter_id": mid})
+    assert h.status_code == 200
+    assert len(captured_manifests) == 1
+
+    artifacts_by_file = {a["file"]: a for a in captured_manifests[0]["artifacts"]}
+    assert artifacts_by_file[f"deliverables/{mid}_Spec_v1.1.md"]["sha256_prefix"] == hashlib.sha256(b"# Modern Spec").hexdigest()[:16]
+    assert artifacts_by_file[f"deliverables/{mid}_Spec_v1.1.md"]["bytes"] == len(b"# Modern Spec")
+    assert artifacts_by_file[f"deliverables/{mid}_Legacy_v1.0.csv"]["sha256_prefix"] == hashlib.sha256(legacy_payload).hexdigest()[:16]
+    assert artifacts_by_file[f"deliverables/{mid}_Legacy_v1.0.csv"]["bytes"] == len(legacy_payload)
+
+    # Modern object used head_object only (never get_object); legacy object fell back to get_object
+    modern_key = doc_helpers.matter_object_key(mid, f"{mid}_Spec_v1.1.md", tenant_id="tenant-alpha")
+    assert modern_key in fake_s3.head_keys
+    assert legacy_key in fake_s3.head_keys
+    assert modern_key not in fake_s3.get_keys
+    assert legacy_key in fake_s3.get_keys
+
+
+def test_stage05_bundle_deduplicates_site_manifest_closes_spool_on_409_and_matches_local_s3_hashes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # 1. Local mode bundle
+    _init_temp_db(monkeypatch, tmp_path / "local_run")
+    mid = "MAT-20261226-014"
+    rev = "v1.1"
+    _enable_stage05_gates("tenant-alpha", mid, isolated=True)
+    doc_helpers.put_matter_text(mid, f"{mid}_Spec_{rev}.md", "# Parity Spec\n", tenant_id="tenant-alpha")
+    pub = _build_sample_zola_public(tmp_path / "parity_pub")
+    doc_helpers.store_matter_site_tree(mid, rev, pub, tenant_id="tenant-alpha", isolated=True)
+
+    h_local = _DummyHandler(f"/api/stage05/bundle?matter_id={mid}", tenant_id="tenant-alpha")
+    routes_get.handle_get(h_local)
+    assert h_local.status_code == 200
+    local_zip_bytes = h_local.wfile.getvalue()
+    assert h_local.headers_out["Content-Length"] == str(len(local_zip_bytes))
+    with zipfile.ZipFile(io.BytesIO(local_zip_bytes), "r") as zf_local:
+        local_names = zf_local.namelist()
+        local_manifest = json.loads(zf_local.read("release_bundle_manifest.json").decode("utf-8"))
+
+    # 2. S3 mode bundle with identical files
+    _init_temp_db(monkeypatch, tmp_path / "s3_run")
+    fake_s3 = _install_fake_s3(monkeypatch)
+    _enable_stage05_gates("tenant-alpha", mid, isolated=True)
+    doc_helpers.put_matter_text(mid, f"{mid}_Spec_{rev}.md", "# Parity Spec\n", tenant_id="tenant-alpha")
+    doc_helpers.store_matter_site_tree(mid, rev, pub, tenant_id="tenant-alpha", isolated=True)
+
+    created_spools: list[Any] = []
+    orig_spooled = tempfile.SpooledTemporaryFile
+
+    def _tracking_spooled(*args: Any, **kwargs: Any) -> Any:
+        sp = orig_spooled(*args, **kwargs)
+        created_spools.append(sp)
+        return sp
+
+    monkeypatch.setattr(tempfile, "SpooledTemporaryFile", _tracking_spooled)
+
+    fake_s3.get_keys.clear()
+    h_s3 = _DummyHandler(f"/api/stage05/bundle?matter_id={mid}", tenant_id="tenant-alpha")
+    routes_get.handle_get(h_s3)
+    assert h_s3.status_code == 200
+    s3_zip_bytes = h_s3.wfile.getvalue()
+    assert h_s3.headers_out["Content-Length"] == str(len(s3_zip_bytes))
+    assert len(created_spools) == 1
+    assert created_spools[0].closed
+
+    # Zero duplicate site_manifest.json downloads
+    manifest_key = doc_helpers.matter_object_key(mid, doc_helpers.site_manifest_filename(mid, rev), tenant_id="tenant-alpha")
+    assert fake_s3.get_keys.count(manifest_key) == 1
+
+    with zipfile.ZipFile(io.BytesIO(s3_zip_bytes), "r") as zf_s3:
+        s3_names = zf_s3.namelist()
+        s3_manifest = json.loads(zf_s3.read("release_bundle_manifest.json").decode("utf-8"))
+
+    # Identical entry order and manifest file hashes between local and S3 modes
+    assert s3_names == local_names
+    assert s3_manifest["files"] == local_manifest["files"]
+    assert s3_manifest["file_entries"] == local_manifest["file_entries"]
+
+    # 3. HTTP 409 integrity failure closes SpooledTemporaryFile cleanly
+    tamper_key = doc_helpers.matter_site_object_key(mid, rev, "index.html", tenant_id="tenant-alpha")
+    fake_s3.buckets["flightdeck-test-bucket"][tamper_key] = b"<html>CORRUPT</html>"
+    h_409 = _DummyHandler(f"/api/stage05/bundle?matter_id={mid}", tenant_id="tenant-alpha")
+    routes_get.handle_get(h_409)
+    assert h_409.status_code == 409
+    assert h_409.json_body["error"] == "site_integrity_error"
+    assert len(created_spools) == 2
+    assert created_spools[1].closed
+

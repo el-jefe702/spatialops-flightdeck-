@@ -193,11 +193,11 @@ vm.runInContext(swCode, swSandbox);
     respondWith() {{ swIntercepted = true; }}
   }});
 
-  // 5. Core /assets/ cache-first with ?v=2 query string hits precache without network
+  // 5. Core /assets/ cache-first with ?v=3 query string hits precache without network
   networkCalls = [];
   let assetPromise;
   listeners.fetch({{
-    request: {{ method: 'GET', url: 'http://localhost/assets/flightdeck-core.js?v=2', mode: 'no-cors' }},
+    request: {{ method: 'GET', url: 'http://localhost/assets/flightdeck-core.js?v=3', mode: 'no-cors' }},
     respondWith(p) {{ assetPromise = p; }}
   }});
   const assetResp = await assetPromise;

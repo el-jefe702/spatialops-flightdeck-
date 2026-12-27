@@ -379,6 +379,156 @@ def test_save_json_atomic_thread_safe_and_cleans_up_temp_on_error(tmp_path: Path
     assert not leftovers, f"Partial temp files left behind: {leftovers}"
 
 
+def test_get_rsi_status_does_not_hold_state_lock_and_has_single_handler(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    routes_src = (REPO_ROOT / "backend" / "routes_get.py").read_text(encoding="utf-8")
+    assert routes_src.count('if path == "/api/rsi/status":') == 1
+
+    entered = threading.Event()
+    release = threading.Event()
+    errors: list[BaseException] = []
+
+    def slow_rsi_status(force_refresh: bool = False) -> dict[str, Any]:
+        del force_refresh
+        entered.set()
+        release.wait(timeout=3.0)
+        return {"generation": 4, "current_score": 97.5, "history": []}
+
+    monkeypatch.setattr(routes_get.rsi, "get_rsi_status", slow_rsi_status)
+
+    handler = _FakeGetHandler("/api/rsi/status")
+
+    def run_status() -> None:
+        try:
+            routes_get.handle_get(handler)
+        except BaseException as exc:  # pragma: no cover
+            errors.append(exc)
+
+    t = threading.Thread(target=run_status, daemon=True)
+    t.start()
+    assert entered.wait(timeout=2.0), "GET /api/rsi/status did not enter get_rsi_status()"
+
+    acquired = routes_get.STATE_LOCK.acquire(blocking=False)
+    try:
+        assert acquired, "GET /api/rsi/status held global STATE_LOCK while executing"
+    finally:
+        if acquired:
+            routes_get.STATE_LOCK.release()
+        release.set()
+
+    t.join(timeout=3.0)
+    assert not errors
+    assert handler.status_code == 200
+    assert handler.payload["generation"] == 4
+    assert handler.payload["current_score"] == 97.5
+
+
+def test_audit_inner_quality_caches_by_mtime_and_size_and_recomputes_on_change(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    rsi.reset_rsi_audit_cache()
+    (tmp_path / "backend").mkdir()
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "dash" / "assets").mkdir(parents=True)
+    (tmp_path / "data" / "MAT-1").mkdir(parents=True)
+
+    py_file = tmp_path / "backend" / "sample_mod.py"
+    py_file.write_text("def ok():\n    return 1\n", encoding="utf-8")
+
+    lesson_file = tmp_path / "data" / "MAT-1" / "MAT-1_Lessons_01.md"
+    lesson_file.write_text("All good\n", encoding="utf-8")
+
+    scad_file = tmp_path / "data" / "MAT-1" / "MAT-1_Parametric_01.scad"
+    scad_file.write_text("// Custom bracket\n", encoding="utf-8")
+
+    monkeypatch.setattr(rsi, "PROJECT_DIR", str(tmp_path))
+    monkeypatch.setattr(rsi, "DASHBOARD_DIR", str(tmp_path / "dash"))
+    monkeypatch.setattr(rsi, "DATA_DIR", str(tmp_path / "data"))
+
+    orig_counter = rsi.count_python_silent_swallows
+    ast_calls: list[str] = []
+
+    def counting_swallows(source: str, filename: str = "<string>") -> int:
+        ast_calls.append(filename)
+        return orig_counter(source, filename)
+
+    monkeypatch.setattr(rsi, "count_python_silent_swallows", counting_swallows)
+
+    # First call populates cache
+    first = rsi.audit_inner_quality()
+    assert first["silent_swallows_total"] == 0
+    assert first["failed_hard_count"] == 0
+    assert first["cad_template_mismatches"] == 0
+    assert len(ast_calls) == 1
+
+    # Second call with unchanged files hits cache without re-running AST audit
+    second = rsi.audit_inner_quality()
+    assert second == first
+    assert len(ast_calls) == 1
+
+    # Modifying the Python file immediately invalidates its cache entry
+    py_file.write_text(
+        "def bad():\n    try:\n        return 1\n    except Exception:\n        return {}\n",
+        encoding="utf-8",
+    )
+    lesson_file.write_text("Status: FAILED_HARD during compile\n", encoding="utf-8")
+    scad_file.write_text("// Parametric Enclosure / Mounting Plate for balsa glider\n", encoding="utf-8")
+
+    third = rsi.audit_inner_quality()
+    assert len(ast_calls) == 2
+    assert third["silent_swallows_total"] == 1
+    assert third["failed_hard_count"] == 1
+    assert third["cad_template_mismatches"] == 1
+
+    # Resetting the audit cache forces a fresh parse even when files are unchanged
+    rsi.reset_rsi_audit_cache()
+    fourth = rsi.audit_inner_quality()
+    assert len(ast_calls) == 3
+    assert fourth["silent_swallows_total"] == 1
+
+
+def test_evaluate_fitness_caches_static_assets_while_reading_live_sqlite_triage(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    db.reset_init_state()
+    rsi.reset_rsi_audit_cache()
+    data_dir = tmp_path / "data"
+    db_path = data_dir / "flightdeck.db"
+    monkeypatch.setattr(db, "DATA_DIR", str(data_dir))
+    monkeypatch.setattr(db, "DB_PATH", str(db_path))
+    monkeypatch.setattr(rsi, "DATA_DIR", str(data_dir))
+    monkeypatch.setattr(rsi, "DB_PATH", str(db_path))
+    monkeypatch.setattr(rsi, "LEDGER_PATH", str(data_dir / "rsi_ledger.json"))
+    monkeypatch.setattr(rsi, "STATE_PATH", str(data_dir / "pipeline_state.json"))
+    db.init_db()
+    db.seed_demo_matter()
+
+    orig_nginx_check = rsi._nginx_has_shared_security_headers
+    nginx_calls = 0
+
+    def counting_nginx_check(ng: str) -> bool:
+        nonlocal nginx_calls
+        nginx_calls += 1
+        return orig_nginx_check(ng)
+
+    monkeypatch.setattr(rsi, "_nginx_has_shared_security_headers", counting_nginx_check)
+
+    ev1 = rsi.evaluate_fitness()
+    assert nginx_calls == 1
+    assert ev1["breakdown"]["triage_closure"] == 15.0
+
+    # Mutate SQLite triage state without touching static assets
+    db.record_hard_failure("internal", "MAT-20261216-001", "Simulated P1 failure")
+    ev2 = rsi.evaluate_fitness()
+    assert nginx_calls == 1, "Static asset checks should be served from cache when files are unchanged"
+    assert ev2["breakdown"]["triage_closure"] < 15.0
+    assert any(f["id"] == "TRIAGE_P1_OPEN" for f in ev2["findings"])
+    assert ev2["manifest_digest"] == ev1["manifest_digest"]
+
+
 def test_rsi_status_uses_cached_ledger_and_supports_explicit_refresh(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -620,4 +770,3 @@ def test_rsi_status_does_not_hold_state_lock_on_default_or_refresh(
     # 3. Verify backend/routes_get.py only defines a single GET /api/rsi/status handler
     routes_src = (REPO_ROOT / "backend" / "routes_get.py").read_text(encoding="utf-8")
     assert routes_src.count('if path == "/api/rsi/status":') == 1
-
