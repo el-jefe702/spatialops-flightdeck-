@@ -64,7 +64,7 @@ _ENTITY_ALIASES: dict[str, str] = {
 _ENTITY_SEP_RE = re.compile(r"[-_\s]+")
 
 _PARENT_BRAND_RE = re.compile(
-    r"SpatialOps(?:\s*,?\s*LLC)?|SLCreations(?:\s*,?\s*LLC)?|Defiant[\s_-]*Fungi",
+    r"SpatialOps(?:\s*,?\s*LLC)?|SLCreations(?:\s*,?\s*LLC)?|Defiant[\s_-]*Fungi|Flight\s*Deck|FieldIT",
     re.IGNORECASE,
 )
 

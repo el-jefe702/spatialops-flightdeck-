@@ -99,7 +99,7 @@ def test_nginx_conf_includes_shared_security_headers_in_server_and_every_locatio
         assert expected_include in loc_body, f"primary location {loc} is missing {expected_include}"
 
     # Additional server blocks (e.g. *.fieldit.app tenant portal) allow Telegram framing on HTML routes and keep strict headers on non-HTML routes
-    tenant_html_locations = {"= /", "= /index.html", "= /portal/code.html", r"~* \.(?:html)$", "/"}
+    tenant_html_locations = {"= /", "= /index.html", "= /tma", "= /portal/code.html", r"~* \.(?:html)$", "/"}
     for extra_server in server_blocks[1:]:
         extra_server_only = re.sub(r"location\s+[^{]+\{[^}]*\}", "", extra_server, flags=re.DOTALL)
         assert HTML_INCLUDE_DIRECTIVE in extra_server_only

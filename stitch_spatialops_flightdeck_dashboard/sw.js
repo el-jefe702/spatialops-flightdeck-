@@ -5,7 +5,7 @@
  */
 'use strict';
 
-const CACHE_VERSION = 'v1';
+const CACHE_VERSION = 'v2';
 const CACHE_PREFIX = 'flightdeck-static-';
 const CACHE_NAME = CACHE_PREFIX + CACHE_VERSION;
 const STATIC_CACHE = CACHE_NAME;
@@ -52,8 +52,6 @@ const PRECACHE_URLS = [
   '/apple-touch-icon.png',
   '/icon-192.png',
   '/icon-512.png',
-  '/assets/brand/spatialops-compass-icon.png',
-  '/assets/brand/spatialops-flightdeck-wordmark.png',
 
   /* All 17 local WOFF2 font files */
   '/assets/fonts/font_27e1b5c320.woff2',

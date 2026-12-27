@@ -1165,7 +1165,7 @@ const swCode = fs.readFileSync({json.dumps(str(sw_path))}, 'utf8');
     out = _run_node(script)
     assert out["skipWaitingCalled"] is True
     assert out["claimCalled"] is True
-    assert out["activeCaches"] == ["flightdeck-static-v1"]
+    assert out["activeCaches"] == ["flightdeck-static-v2"]
     assert out["apiResponded"] is False
     assert out["fontFromCache"] is True
     assert out["hasCoreJs"] is True

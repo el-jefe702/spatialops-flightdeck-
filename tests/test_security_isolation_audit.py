@@ -1189,7 +1189,7 @@ def test_infra_configs_hardened() -> None:
                 "frame-ancestors 'self';" in block or "frame-ancestors 'none';" in block
             ), f"Non-HTML location {loc!r} must retain strict frame-ancestors"
 
-    tenant_html_location_keys = {"= /", "= /index.html", "= /portal/code.html", r"~* \.(?:html)$", "/"}
+    tenant_html_location_keys = {"= /", "= /index.html", "= /tma", "= /portal/code.html", r"~* \.(?:html)$", "/"}
     for extra_server in server_blocks[1:]:
         for raw_loc, block in re.findall(r"location\s+([^{]+?)\s*\{([^}]*)\}", extra_server, flags=re.DOTALL):
             loc = " ".join(raw_loc.split())
