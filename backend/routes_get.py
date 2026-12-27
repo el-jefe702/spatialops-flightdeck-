@@ -171,8 +171,7 @@ def handle_get(self: Any, send_body: bool = True) -> None:
     if path == "/api/rsi/status":
         if not db.require_admin(self, send_body=send_body):
             return
-        with STATE_LOCK:
-            status = rsi.get_rsi_status()
+        status = rsi.get_rsi_status()
         self._send_json(200, status, send_body=send_body)
         return
 
@@ -380,14 +379,6 @@ def handle_get(self: Any, send_body: bool = True) -> None:
             },
             send_body=send_body,
         )
-        return
-
-    if path == "/api/rsi/status":
-        if not db.require_admin(self, send_body=send_body):
-            return
-        with STATE_LOCK:
-            status = rsi.get_rsi_status()
-        self._send_json(200, status, send_body=send_body)
         return
 
     if path == "/api/brand":
