@@ -166,6 +166,150 @@ function formatStagedGmailDraft(draft, fallbackPdf) {
   return lines.join('\n');
 }
 
+function formatCompactBytes(bytes) {
+  const n = Number(bytes);
+  if (!Number.isFinite(n) || n < 0) return '';
+  if (n < 1024) return n + ' B';
+  if (n < 1024 * 1024) return Math.round(n / 1024) + ' KB';
+  return (n / (1024 * 1024)).toFixed(2) + ' MB';
+}
+
+function renderStaticSiteOutput(siteBuild, matterId) {
+  const card = document.getElementById('fd-s02c-site-card');
+  if (!card || !siteBuild) return;
+  const statusEl = document.getElementById('fd-s02c-site-status');
+  const filenameEl = document.getElementById('fd-s02c-site-filename');
+  const detailsEl = document.getElementById('fd-s02c-site-details');
+  const logLink = document.getElementById('fd-s02c-site-log-link');
+  const dlLink = document.getElementById('fd-s02c-site-download-link');
+  const mid = matterId || activeMatterId();
+  const isPass = siteBuild.status === 'PASS';
+
+  card.hidden = false;
+  if (isPass) {
+    card.classList.remove('is-error');
+  } else {
+    card.classList.add('is-error');
+  }
+
+  if (statusEl) {
+    statusEl.textContent = isPass ? 'PASS' : 'ERROR';
+    if (isPass) {
+      statusEl.classList.remove('is-error');
+      statusEl.classList.add('is-pass');
+    } else {
+      statusEl.classList.remove('is-pass');
+      statusEl.classList.add('is-error');
+    }
+  }
+
+  if (isPass) {
+    const siteFile = String(siteBuild.site_file || '');
+    if (filenameEl) {
+      filenameEl.textContent = siteFile;
+      filenameEl.hidden = !siteFile;
+    }
+    const parts = [];
+    if (typeof siteBuild.file_count === 'number' && Number.isFinite(siteBuild.file_count)) {
+      parts.push(siteBuild.file_count + (siteBuild.file_count === 1 ? ' file' : ' files'));
+    }
+    const sizeText = formatCompactBytes(siteBuild.site_bytes);
+    if (sizeText) parts.push(sizeText);
+    const rawSha = String(siteBuild.site_sha256 || siteBuild.index_sha256 || '');
+    if (rawSha) parts.push('SHA-256 ' + rawSha.slice(0, 8));
+    if (siteBuild.site_tree_persisted) parts.push('Stage 05 Tree Synced');
+    if (detailsEl) detailsEl.textContent = parts.join(' \u00b7 ');
+
+    if (dlLink) {
+      if (siteBuild.site_url) {
+        const sep = siteBuild.site_url.includes('?') ? '&' : '?';
+        dlLink.href = withTenantUrl(siteBuild.site_url + sep + 'download=1');
+        if (siteFile) dlLink.setAttribute('download', siteFile);
+        dlLink.hidden = false;
+      } else {
+        dlLink.hidden = true;
+      }
+    }
+  } else {
+    if (filenameEl) {
+      filenameEl.textContent = 'Static site build failed';
+      filenameEl.hidden = false;
+    }
+    if (detailsEl) {
+      detailsEl.textContent = String(siteBuild.error || siteBuild.stderr || 'Zola static site build failed.');
+    }
+    if (dlLink) {
+      dlLink.hidden = true;
+    }
+  }
+
+  if (logLink) {
+    if (siteBuild.build_log && mid) {
+      logLink.href = withTenantUrl(
+        '/api/stage02/file?matter_id=' + encodeURIComponent(mid) + '&name=' + encodeURIComponent(siteBuild.build_log)
+      );
+      logLink.hidden = false;
+    } else {
+      logLink.hidden = true;
+    }
+  }
+}
+
+function hydrateExistingStaticSite(files, mid, rev) {
+  if (!Array.isArray(files) || !mid || !document.getElementById('fd-s02c-site-card')) return;
+  const exactZip = mid + '_Site_' + rev + '.zip';
+  let zipMatch = files.find(function (f) { return f && f.name === exactZip; });
+  if (!zipMatch) {
+    const zipPrefix = mid + '_Site_';
+    zipMatch = files.find(function (f) {
+      return f && typeof f.name === 'string' && f.name.startsWith(zipPrefix) && f.name.toLowerCase().endsWith('.zip');
+    });
+  }
+  if (!zipMatch || !zipMatch.name) return;
+
+  const matchedRev = (function () {
+    const prefix = mid + '_Site_';
+    if (zipMatch.name.startsWith(prefix) && zipMatch.name.toLowerCase().endsWith('.zip')) {
+      return zipMatch.name.slice(prefix.length, -4) || rev;
+    }
+    return rev;
+  })();
+
+  const exactLog = mid + '_Site_' + matchedRev + '_build_log.json';
+  const logMatch = files.find(function (f) { return f && f.name === exactLog; }) ||
+    files.find(function (f) {
+      return f && typeof f.name === 'string' && f.name.startsWith(mid + '_Site_') && f.name.endsWith('_build_log.json');
+    });
+  const exactManifest = mid + '_StaticSite_' + matchedRev + '.site_manifest.json';
+  const manifestMatch = files.find(function (f) { return f && f.name === exactManifest; });
+
+  const siteUrl = '/api/stage02/file?matter_id=' + encodeURIComponent(mid) + '&name=' + encodeURIComponent(zipMatch.name);
+  const basePayload = {
+    status: 'PASS',
+    site_file: zipMatch.name,
+    site_bytes: zipMatch.bytes,
+    site_url: siteUrl,
+    build_log: logMatch && logMatch.name ? logMatch.name : '',
+    site_tree_persisted: Boolean(manifestMatch)
+  };
+  renderStaticSiteOutput(basePayload, mid);
+
+  if (logMatch && logMatch.name && typeof fetch === 'function') {
+    const logUrl = '/api/stage02/file?matter_id=' + encodeURIComponent(mid) + '&name=' + encodeURIComponent(logMatch.name);
+    authFetch(logUrl)
+      .then(function (r) { return r && r.ok && typeof r.json === 'function' ? r.json() : null; })
+      .then(function (logData) {
+        if (!logData || activeMatterId() !== mid) return;
+        const enriched = Object.assign({}, basePayload);
+        if (typeof logData.file_count === 'number') enriched.file_count = logData.file_count;
+        if (typeof logData.index_sha256 === 'string' && logData.index_sha256) enriched.index_sha256 = logData.index_sha256;
+        if (typeof logData.site_sha256 === 'string' && logData.site_sha256) enriched.site_sha256 = logData.site_sha256;
+        renderStaticSiteOutput(enriched, mid);
+      })
+      .catch(function (err) { console.warn('[flightdeck]', err); });
+  }
+}
+
 function hydrateExistingPdfPreview(kind, ids, onFound) {
   const mid = activeMatterId();
   if (!mid || typeof fetch !== 'function') return;
@@ -174,6 +318,9 @@ function hydrateExistingPdfPreview(kind, ids, onFound) {
     .then(function (data) {
       if (!data || !Array.isArray(data.files) || (data.matter_id && data.matter_id !== activeMatterId())) return;
       const rev = String(loadState().revision || 'v1.1');
+      if (kind === 'deliverable') {
+        hydrateExistingStaticSite(data.files, mid, rev);
+      }
       const exactName = kind === 'invoice'
         ? ('INV-' + mid + '_' + rev + '.pdf')
         : (mid + '_Deliverable_' + rev + '.pdf');
@@ -265,9 +412,11 @@ function wireStage02cCompiler() {
 
   const stdoutLog = document.getElementById('qa-stdout-log');
   const exitBadge = document.getElementById('qa-exit-code-badge');
+  const staticSiteToggle = document.getElementById('fd-s02c-static-site-toggle');
 
   window.__fdCompile02c = function (onDone) {
     const brandSel = brandCtrl.getSelection();
+    const includeStaticSite = Boolean(staticSiteToggle && staticSiteToggle.checked);
     return runAsyncStageJob({
       stageKey: 'stage02c-compile',
       title: 'STAGE 02C · PRE-COMPILE QA & TYPST BUILD',
@@ -275,13 +424,16 @@ function wireStage02cCompiler() {
       body: {
         matter_id: activeMatterId(),
         brand_override: brandSel.brand_override,
-        white_label: brandSel.white_label
+        white_label: brandSel.white_label,
+        include_static_site: includeStaticSite
       },
       lockButtons: [compileBtn],
       triggerBtn: compileBtn,
       timelineId: 'fd-s02c-job-timeline',
       mountAnchor: mountAnchor,
-      startToast: 'Compiling multi-section Deliverable PDF with Typst…',
+      startToast: includeStaticSite
+        ? 'Compiling Deliverable PDF (Typst) and Static Site (Zola)…'
+        : 'Compiling multi-section Deliverable PDF with Typst…',
       onSuccess: function (data) {
         if (!data || data.status !== 'PASS') {
           const nextHold = saveLocalOnly({ gates: { '02c': 'HOLD' } });
@@ -289,6 +441,9 @@ function wireStage02cCompiler() {
           if (exitBadge) {
             exitBadge.textContent = 'EXIT CODE: 1 (HOLD)';
             exitBadge.className = 'font-mono text-mono-sm px-sm py-xs rounded bg-secondary-container text-on-secondary-container border border-secondary';
+          }
+          if (data && data.site_build) {
+            renderStaticSiteOutput(data.site_build, activeMatterId());
           }
           if (stdoutLog) stdoutLog.textContent = JSON.stringify(data || {}, null, 2);
           showToast('Typst compile returned HOLD/ERROR', 'hold');
@@ -309,7 +464,16 @@ function wireStage02cCompiler() {
             whiteLabel: brandSel.white_label || data.brand === 'it_whitelabel'
           });
         }
-        showToast('Compiled ' + data.pdf_file + ' (' + data.pdf_bytes + ' bytes)', 'ok');
+        if (data.site_build) {
+          renderStaticSiteOutput(data.site_build, activeMatterId());
+          if (data.site_build.status === 'ERROR') {
+            showToast('Compiled ' + data.pdf_file + ' · Static site build warning', 'hold');
+          } else {
+            showToast('Compiled ' + data.pdf_file + ' + ' + (data.site_build.site_file || 'static site'), 'ok');
+          }
+        } else {
+          showToast('Compiled ' + data.pdf_file + ' (' + data.pdf_bytes + ' bytes)', 'ok');
+        }
         if (typeof onDone === 'function') onDone(data);
       },
       onFailure: function (errMsg, jobOrRes) {
@@ -319,6 +483,9 @@ function wireStage02cCompiler() {
         if (exitBadge) {
           exitBadge.textContent = 'EXIT CODE: 1 (HOLD)';
           exitBadge.className = 'font-mono text-mono-sm px-sm py-xs rounded bg-secondary-container text-on-secondary-container border border-secondary';
+        }
+        if (detail && detail.site_build) {
+          renderStaticSiteOutput(detail.site_build, activeMatterId());
         }
         if (stdoutLog) stdoutLog.textContent = JSON.stringify(detail, null, 2);
         showToast(errMsg || 'Typst compile returned HOLD/ERROR', 'error');
@@ -346,7 +513,9 @@ function wireStageFooters() {
   }
 
   if (path.includes('stage_00_intake_router_canonical_json')) {
-    mountStage00LiveIntake();
+    if (typeof mountStage00LiveIntake === 'function') {
+      mountStage00LiveIntake();
+    }
     bindButtonByText('Lock Constants & Route to 01', function () {
       const scopeTa = document.getElementById('fd-stage00-scope');
       const patch = { selectedStage: '01', gates: { '00': 'LOCKED' } };
@@ -366,7 +535,9 @@ function wireStageFooters() {
   }
 
   if (path.includes('stage_01_build_solution_planner_01b')) {
-    mountStage01DiscoveryWorkbench();
+    if (typeof mountStage01DiscoveryWorkbench === 'function') {
+      mountStage01DiscoveryWorkbench();
+    }
     const voiceBtn = document.getElementById('voice-interview-btn');
     const transcriptBox = document.getElementById('voice-transcript-box');
     let recognition = null;
@@ -603,7 +774,9 @@ function wireStageFooters() {
   }
 
   if (path.includes('stage_02_build_doc_executor_02b')) {
-    mountStage02DeliverableWorkbench();
+    if (typeof mountStage02DeliverableWorkbench === 'function') {
+      mountStage02DeliverableWorkbench();
+    }
     bindButtonByText('Flag Parity Drift / Hold', function () {
       saveState({ gates: { '02': 'PARITY_HOLD' } }, 'Stage 02 flagged parity drift');
       showToast('Parity drift flagged · build held prior to 02c QA', 'hold');
@@ -637,7 +810,9 @@ function wireStageFooters() {
   }
 
   if (path.includes('stage_03_rev_invoicer_mode_1_mode_2')) {
-    mountStage03QuoteCalculator();
+    if (typeof mountStage03QuoteCalculator === 'function') {
+      mountStage03QuoteCalculator();
+    }
     if (typeof mountStage03ModeSwitcher === 'function') {
       mountStage03ModeSwitcher();
     }
@@ -1057,7 +1232,9 @@ function wireStageFooters() {
   }
 
   if (path.includes('stage_05_self_improvement_architect')) {
-    mountStage05RSIPanel();
+    if (typeof mountStage05RSIPanel === 'function') {
+      mountStage05RSIPanel();
+    }
 
     const freezeSwitch = document.getElementById('freeze-toggle');
     const saved = loadState();
