@@ -960,6 +960,90 @@ pre {
   scrollbar-width: none;
 }
 
+/* Subtle flat right-edge scroll-fade cue on horizontally overflowing stage stepper */
+.fd-stepper-scroll-fade {
+  -webkit-mask-image: linear-gradient(to right, #000 84%, transparent 100%);
+  mask-image: linear-gradient(to right, #000 84%, transparent 100%);
+}
+
+/* Compact single-row desktop chrome (>=1280px) so header + stepper stay within two clean rows */
+@media (min-width: 1280px) {
+  header.fd-responsive-header {
+    padding: 0.45rem 1rem !important;
+    gap: 0.5rem !important;
+    flex-wrap: nowrap !important;
+  }
+
+  header.fd-responsive-header > div,
+  header.fd-responsive-header > nav {
+    flex-wrap: nowrap !important;
+    gap: 0.375rem !important;
+    flex-shrink: 0;
+  }
+
+  header.fd-responsive-header .fd-brand-lockup {
+    padding-right: 0.625rem !important;
+  }
+
+  header.fd-responsive-header [data-brand-slot="topbar-title"],
+  header.fd-responsive-header [data-brand-slot="header_title"] {
+    font-size: 0.8125rem !important;
+    line-height: 1.15 !important;
+    white-space: nowrap;
+  }
+
+  header.fd-responsive-header [data-brand-slot="topbar-subtitle"],
+  header.fd-responsive-header [data-brand-slot="header_subtitle"] {
+    font-size: 10px !important;
+    line-height: 1.15 !important;
+    white-space: nowrap;
+  }
+
+  header.fd-responsive-header nav[aria-label="Entity switcher"] button,
+  header.fd-responsive-header #classification-toggle,
+  header.fd-responsive-header #fd-matter-controls > button,
+  header.fd-responsive-header #fd-matter-controls .fd-overflow-trigger {
+    padding: 0.2rem 0.45rem !important;
+    font-size: 11px !important;
+    white-space: nowrap;
+  }
+
+  header.fd-responsive-header .fd-mobile-matter-pill {
+    flex-wrap: nowrap !important;
+    gap: 0.3rem !important;
+  }
+
+  header.fd-responsive-header .fd-mobile-matter-pill > div {
+    padding: 0.2rem 0.45rem !important;
+  }
+
+  header.fd-responsive-header #active-matter-id,
+  header.fd-responsive-header #active-matter-nickname {
+    font-size: 11px !important;
+    white-space: nowrap;
+  }
+}
+
+/* Prevent horizontal crowding on 1280px-1535px viewports by hiding redundant secondary header labels */
+@media (min-width: 1280px) and (max-width: 1535px) {
+  header.fd-responsive-header .fd-mobile-matter-pill > div > span:first-child:not(#active-matter-id),
+  header.fd-responsive-header .fd-mobile-matter-pill > span:not(.fd-mobile-matter-sep),
+  header.fd-responsive-header nav[aria-label="Entity switcher"] .material-symbols-outlined,
+  header.fd-responsive-header nav[aria-label="Entity switcher"] > span,
+  header.fd-responsive-header #fd-health-pill-btn,
+  header.fd-responsive-header #fd-sync-status-pill {
+    display: none !important;
+  }
+
+  header.fd-responsive-header #fd-matter-controls {
+    gap: 0.25rem !important;
+  }
+
+  header.fd-responsive-header #fd-matter-controls .material-symbols-outlined {
+    display: none !important;
+  }
+}
+
 /* Compact mobile header (<768px) and accessible Actions overflow popover */
 @media (max-width: 767px) {
   header.fd-responsive-header {
@@ -977,6 +1061,7 @@ pre {
   header.fd-responsive-header .fd-mobile-matter-pill {
     display: flex;
     align-items: center;
+    justify-content: center;
     gap: 0.375rem;
     min-width: 0;
     flex: 1 1 auto;
@@ -1031,6 +1116,20 @@ pre {
     padding-bottom: calc(0.75rem + var(--fd-safe-bottom));
     overflow-y: auto;
     box-shadow: none;
+  }
+
+  #fd-header-actions-popover #active-matter-nickname {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    min-height: var(--fd-touch-min);
+    padding: 0.375rem 0.625rem !important;
+    border: 1px solid var(--fd-border-hairline) !important;
+    border-radius: 4px;
+    background: var(--fd-bg-canvas) !important;
+    overflow: visible;
+    white-space: normal;
   }
 
   #fd-header-actions-popover #fd-matter-controls {
@@ -2968,6 +3067,35 @@ pre {
   justify-content: space-between;
   gap: 0.5rem 1rem;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+.fd-lifecycle-bar.fd-lifecycle-inline {
+  background: transparent;
+  border-bottom: 0;
+  padding: 0;
+  gap: 0.4rem;
+  flex-wrap: nowrap;
+}
+
+.fd-lifecycle-bar.fd-lifecycle-inline .fd-lifecycle-group {
+  flex-wrap: nowrap;
+  gap: 0.4rem;
+}
+
+#fd-stepper-right .fd-lifecycle-bar.fd-lifecycle-inline #fd-lifecycle-matter-id,
+#fd-stepper-right .fd-lifecycle-bar.fd-lifecycle-inline #fd-lifecycle-boundary-pill {
+  display: none;
+}
+
+#fd-header-actions-popover .fd-lifecycle-bar.fd-lifecycle-inline {
+  flex-wrap: wrap;
+  padding-top: 0.5rem;
+  margin-top: 0.25rem;
+  border-top: 1px solid var(--fd-border-hairline);
+}
+
+#fd-header-actions-popover .fd-lifecycle-bar.fd-lifecycle-inline .fd-lifecycle-group {
+  flex-wrap: wrap;
 }
 
 @media (max-width: 767px) {

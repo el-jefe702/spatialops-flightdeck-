@@ -147,3 +147,48 @@ def test_unified_target_size_tokens_and_stage03_mobile_card_deck() -> None:
     core_js = (ASSETS_DIR / "flightdeck-core.js").read_text(encoding="utf-8")
     assert "setTxt('fd-s03-sticky-total'" in core_js
 
+
+def test_compact_responsive_headers_overflow_menus_and_unified_brand_lockup() -> None:
+    index_html = (DASHBOARD_DIR / "index.html").read_text(encoding="utf-8")
+    assert "function syncLaunchpadNavOverflow(" in index_html
+    assert 'id="lp-more-menu-btn"' in index_html
+    assert 'id="lp-more-menu"' in index_html
+    assert 'id="nav-brand-studio-link"' in index_html
+
+    branding_html = (DASHBOARD_DIR / "branding.html").read_text(encoding="utf-8")
+    assert 'id="branding-more-menu-btn"' in branding_html
+    assert 'id="branding-more-menu"' in branding_html
+    assert "function syncBrandingOverflow(" in branding_html
+
+    branding_css = (ASSETS_DIR / "flightdeck-branding.css").read_text(encoding="utf-8")
+    assert "#saved-tenants-select {" in branding_css
+    assert "padding-right: 2.25rem;" in branding_css
+
+    stage03_html = (DASHBOARD_DIR / "stage_03_rev_invoicer_mode_1_mode_2" / "code.html").read_text(encoding="utf-8")
+    assert "flex flex-wrap items-center gap-sm sm:gap-lg min-w-0" in stage03_html
+    assert "shrink-0 whitespace-nowrap" in stage03_html
+
+    shell_js = (ASSETS_DIR / "flightdeck-shell.js").read_text(encoding="utf-8")
+    assert "function syncStepperFade()" in shell_js
+    assert "fd-stepper-scroll-fade" in shell_js
+    assert "fd-lifecycle-inline" in shell_js
+    assert "if (nickBtn) matterSection.appendChild(nickBtn);" in shell_js
+
+    polish_css = (ASSETS_DIR / "flightdeck-polish.css").read_text(encoding="utf-8")
+    assert ".fd-stepper-scroll-fade {" in polish_css
+    assert ".fd-lifecycle-bar.fd-lifecycle-inline {" in polish_css
+    assert "#fd-header-actions-popover #active-matter-nickname {" in polish_css
+
+    all_11_routes = [
+        DASHBOARD_DIR / "index.html",
+        DASHBOARD_DIR / "branding.html",
+        DASHBOARD_DIR / "tma.html",
+        DASHBOARD_DIR / "pipeline.html",
+        *sorted(DASHBOARD_DIR.glob("stage_*/code.html")),
+    ]
+    assert len(all_11_routes) == 11
+    for route_path in all_11_routes:
+        text = route_path.read_text(encoding="utf-8")
+        assert "SPATIALOPS // FLIGHT DECK" in text, f"{route_path.name} missing unified brand lockup"
+
+

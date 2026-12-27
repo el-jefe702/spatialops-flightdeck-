@@ -22,10 +22,11 @@ function mountPipelineStepper() {
   const nav = document.createElement('nav');
   nav.id = 'fd-pipeline-stepper';
   nav.setAttribute('aria-label', 'Global Pipeline Stepper');
-  nav.className = 'bg-surface-container-low border-b border-outline-variant px-3 md:px-2xl py-1 md:py-xs flex flex-nowrap md:flex-wrap items-center justify-between gap-sm z-20';
+  nav.className = 'bg-surface-container-low border-b border-outline-variant px-3 md:px-2xl py-1 flex flex-nowrap items-center justify-between gap-sm z-20';
 
   const left = document.createElement('div');
-  left.className = 'flex items-center gap-xs overflow-x-auto no-scrollbar py-0.5 min-w-0 w-full xl:w-auto';
+  left.id = 'fd-pipeline-stepper-track';
+  left.className = 'flex items-center gap-xs overflow-x-auto no-scrollbar py-0.5 min-w-0 flex-1';
 
   const activeMid = activeMatterId();
 
@@ -77,9 +78,10 @@ function mountPipelineStepper() {
   });
 
   const right = document.createElement('div');
-  right.className = 'hidden xl:flex items-center gap-sm font-mono text-mono-sm text-on-surface-variant';
+  right.id = 'fd-stepper-right';
+  right.className = 'hidden md:flex items-center gap-sm font-mono text-mono-sm text-on-surface-variant shrink-0';
   right.innerHTML =
-    '<button type="button" id="fd-cmdk-trigger" class="inline-flex items-center gap-1.5 px-sm py-1 rounded bg-surface border border-outline-variant text-on-surface-variant hover:border-primary hover:text-primary transition-colors cursor-pointer" title="Open Command Palette (Cmd+K / Ctrl+K)">' +
+    '<button type="button" id="fd-cmdk-trigger" class="inline-flex items-center gap-1.5 px-sm py-1 rounded bg-surface border border-outline-variant text-on-surface-variant hover:border-primary hover:text-primary transition-colors cursor-pointer shrink-0" title="Open Command Palette (Cmd+K / Ctrl+K)">' +
       '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">search</span>' +
       '<span>Command</span>' +
       '<kbd class="px-1 rounded bg-surface-container border border-outline-variant text-[10px] text-primary">⌘K</kbd>' +
@@ -97,6 +99,19 @@ function mountPipelineStepper() {
   nav.appendChild(left);
   nav.appendChild(right);
   header.insertAdjacentElement('afterend', nav);
+
+  function syncStepperFade() {
+    const hasOverflow = left.scrollWidth > left.clientWidth + 2;
+    const atEnd = (left.scrollLeft + left.clientWidth) >= (left.scrollWidth - 2);
+    left.classList.toggle('fd-stepper-scroll-fade', hasOverflow && !atEnd);
+  }
+  left.addEventListener('scroll', syncStepperFade, { passive: true });
+  window.addEventListener('resize', syncStepperFade, { passive: true });
+  syncStepperFade();
+  if (typeof window.requestAnimationFrame === 'function') {
+    window.requestAnimationFrame(syncStepperFade);
+  }
+  window.setTimeout(syncStepperFade, 180);
 
   mountStageFlowNav();
   refreshStepperVisuals(loadState());
@@ -1084,6 +1099,7 @@ function wireResponsiveHeader() {
   entitySection.appendChild(entityHeading);
 
   const statusSection = document.createElement('div');
+  statusSection.id = 'fd-header-status-section';
   statusSection.className = 'flex flex-col gap-xs pt-sm border-t border-outline-variant';
   const statusHeading = document.createElement('span');
   statusHeading.className = 'font-mono text-mono-sm text-on-surface-variant uppercase tracking-wider';
@@ -1108,16 +1124,40 @@ function wireResponsiveHeader() {
   const mobileMq = window.matchMedia('(max-width: 767px)');
 
   function syncHeaderSlotPlacement(isMobile) {
+    const nickBtn = document.getElementById('active-matter-nickname');
+    const sepDot = matterRow ? matterRow.querySelector('.fd-mobile-matter-sep') : null;
+    const lifecycleBar = document.getElementById('fd-lifecycle-status-bar');
+    const stepperRight = document.getElementById('fd-stepper-right');
+    const cmdkTrigger = document.getElementById('fd-cmdk-trigger');
+
     if (isMobile) {
+      if (sepDot) sepDot.hidden = true;
+      if (nickBtn) matterSection.appendChild(nickBtn);
       if (matterControls) matterSection.appendChild(matterControls);
       if (entityNav) entitySection.appendChild(entityNav);
       if (rightGroup) statusSection.appendChild(rightGroup);
+      if (lifecycleBar) statusSection.appendChild(lifecycleBar);
       setPopoverOpen(false, false);
     } else {
       setPopoverOpen(false, false);
+      if (sepDot) sepDot.hidden = false;
+      if (nickBtn && matterRow) {
+        if (matterControls && matterControls.parentElement === matterRow) {
+          matterRow.insertBefore(nickBtn, matterControls);
+        } else {
+          matterRow.appendChild(nickBtn);
+        }
+      }
       if (matterControls && matterRow) matterRow.appendChild(matterControls);
       if (entityNav) header.insertBefore(entityNav, actionsBtn);
       if (rightGroup) header.insertBefore(rightGroup, actionsBtn);
+      if (lifecycleBar && stepperRight) {
+        if (cmdkTrigger && cmdkTrigger.parentElement === stepperRight) {
+          stepperRight.insertBefore(lifecycleBar, cmdkTrigger);
+        } else {
+          stepperRight.appendChild(lifecycleBar);
+        }
+      }
     }
   }
 
@@ -2787,7 +2827,24 @@ function mountLifecycleStatusBar() {
 
   bar.appendChild(left);
   bar.appendChild(right);
-  anchor.insertAdjacentElement('afterend', bar);
+
+  const stepperRight = document.getElementById('fd-stepper-right');
+  const cmdkTrigger = document.getElementById('fd-cmdk-trigger');
+  const statusSection = document.getElementById('fd-header-status-section');
+  const isMobileViewport = typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 767px)').matches;
+
+  if (stepperRight) {
+    bar.classList.add('fd-lifecycle-inline');
+    if (isMobileViewport && statusSection) {
+      statusSection.appendChild(bar);
+    } else if (cmdkTrigger && cmdkTrigger.parentElement === stepperRight) {
+      stepperRight.insertBefore(bar, cmdkTrigger);
+    } else {
+      stepperRight.appendChild(bar);
+    }
+  } else {
+    anchor.insertAdjacentElement('afterend', bar);
+  }
 
   refreshLifecycleStatusBar(loadState());
 }
