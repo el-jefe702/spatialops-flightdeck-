@@ -235,21 +235,23 @@ def _assemble_stage02c_payload(
         )
 
     # Read produced Spec & BOM from tenant-scoped object storage if present (exact rev first, else highest rev)
-    spec_name_found = doc_helpers.resolve_matter_artifact_name(mid, slug, "Spec", ".md", rev=rev) or ""
-    spec_raw = (doc_helpers.get_matter_text(mid, spec_name_found) or "") if spec_name_found else ""
+    spec_name_opt, spec_raw_opt = doc_helpers.resolve_and_get_matter_text(mid, slug, "Spec", ".md", rev=rev)
+    spec_name_found = spec_name_opt or ""
+    spec_raw = spec_raw_opt or ""
     spec_text = strip_forbidden_markers(spec_raw).strip()
     if white_label and spec_text:
         spec_text = branding.scrub_parent_brands(spec_text).strip()
 
-    bom_name_found = doc_helpers.resolve_matter_artifact_name(mid, slug, "BOM_Pricing", ".csv", rev=rev) or ""
-    bom_raw_text = (doc_helpers.get_matter_text(mid, bom_name_found) or "") if bom_name_found else ""
+    bom_name_opt, bom_raw_opt = doc_helpers.resolve_and_get_matter_text(mid, slug, "BOM_Pricing", ".csv", rev=rev)
+    bom_name_found = bom_name_opt or ""
+    bom_raw_text = bom_raw_opt or ""
     bom_lines = strip_forbidden_markers(bom_raw_text).strip()
     if white_label and bom_lines:
         bom_lines = branding.scrub_parent_brands(bom_lines).strip()
 
     # Check for latest schematic SVG in tenant-scoped object storage (exact rev first, else highest rev)
-    svg_name_found = doc_helpers.resolve_matter_artifact_name(mid, slug, "LaserLayout", ".svg", rev=rev) or ""
-    svg_bytes = doc_helpers.get_matter_bytes(mid, svg_name_found) if svg_name_found else None
+    svg_name_opt, svg_bytes = doc_helpers.resolve_and_get_matter_bytes(mid, slug, "LaserLayout", ".svg", rev=rev)
+    svg_name_found = svg_name_opt or ""
     svg_rel_typst = f"/assets/{svg_name_found}" if svg_bytes else ""
 
     cur_files = [
@@ -1085,8 +1087,9 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
         staged_at_now = db.utc_now()
 
         # Priority: 1) quote_line_items, 2) BOM CSV from tenant-scoped storage (exact rev first, else highest rev), 3) legacy quote_breakdown, 4) 1-row lump sum
-        bom_name_found = doc_helpers.resolve_matter_artifact_name(mid, slug, "BOM_Pricing", ".csv", rev=rev, tenant_id=tenant_id)
-        bom_raw = doc_helpers.get_matter_text(mid, bom_name_found, tenant_id=tenant_id) if bom_name_found else None
+        bom_name_found, bom_raw = doc_helpers.resolve_and_get_matter_text(
+            mid, slug, "BOM_Pricing", ".csv", rev=rev, tenant_id=tenant_id
+        )
         bom_table_markup = ""
         source_mode = "lump_sum"
 
@@ -1467,17 +1470,40 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
         def _step_build_manifest(ctx: job_runner.JobContext) -> str:
             ctx.check_canceled()
             # Gather compiled & produced artifacts from tenant-scoped object storage
-            artifacts = []
-            for item in doc_helpers.list_matter_objects(mid, tenant_id=tenant_id):
+            candidate_items = [
+                item
+                for item in doc_helpers.list_matter_objects(mid, tenant_id=tenant_id)
+                if (fname := str(item.get("name") or ""))
+                and not is_blocked_db_file(fname)
+                and "catalog_manifest" not in fname
+            ]
+            s3_mode = doc_helpers.is_s3_enabled()
+
+            def _resolve_artifact_entry(item: dict[str, Any]) -> dict[str, Any] | None:
                 fname = str(item.get("name") or "")
-                if not fname or is_blocked_db_file(fname) or "catalog_manifest" in fname:
-                    continue
+                rel_name = fname if item.get("scope") == "root" else f"deliverables/{fname}"
+                if s3_mode:
+                    key = str(item.get("key") or doc_helpers.matter_object_key(mid, fname, tenant_id=tenant_id))
+                    head = doc_helpers.head_key_metadata(key)
+                    if head is None:
+                        return None
+                    meta_sha = str(head.get("sha256") or "").strip().lower()
+                    if len(meta_sha) >= 16:
+                        size_bytes = int(head["bytes"]) if head.get("bytes") is not None else int(item.get("bytes", 0))
+                        return {"file": rel_name, "sha256_prefix": meta_sha[:16], "bytes": size_bytes}
                 raw_art = doc_helpers.get_matter_bytes(mid, fname, tenant_id=tenant_id)
                 if raw_art is None:
-                    continue
+                    return None
                 sha = hashlib.sha256(raw_art).hexdigest()[:16]
-                rel_name = fname if item.get("scope") == "root" else f"deliverables/{fname}"
-                artifacts.append({"file": rel_name, "sha256_prefix": sha, "bytes": len(raw_art)})
+                return {"file": rel_name, "sha256_prefix": sha, "bytes": len(raw_art)}
+
+            if s3_mode and len(candidate_items) > 1:
+                doc_helpers.ensure_s3_bucket()
+                with ThreadPoolExecutor(max_workers=min(8, len(candidate_items))) as pool:
+                    resolved_entries = list(pool.map(_resolve_artifact_entry, candidate_items))
+            else:
+                resolved_entries = [_resolve_artifact_entry(item) for item in candidate_items]
+            artifacts = [entry for entry in resolved_entries if entry is not None]
 
             # Hard Qdrant 768-D fail-closed isolation firewall
             raw_entity = str(state.get("entity", "SpatialOps"))
@@ -1604,8 +1630,8 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             if (not qdrant_blocked) or allow_fieldit_tenant_vault:
                 if cur_state.get("intake_summary"):
                     two_tier_docs.append({"id": f"{slug}_intake", "text": str(cur_state["intake_summary"])})
-                spec_name_found = doc_helpers.resolve_matter_artifact_name(mid, slug, "Spec", ".md", rev=rev)
-                spec_txt = (doc_helpers.get_matter_text(mid, spec_name_found) or "").strip() if spec_name_found else ""
+                spec_name_found, spec_raw_opt = doc_helpers.resolve_and_get_matter_text(mid, slug, "Spec", ".md", rev=rev)
+                spec_txt = (spec_raw_opt or "").strip() if spec_name_found else ""
                 if spec_txt:
                     two_tier_docs.append({"id": f"{slug}_spec_{rev}", "text": spec_txt})
 
