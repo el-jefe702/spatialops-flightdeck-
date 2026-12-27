@@ -100,6 +100,7 @@ const stageRoutePaths = Array.from(new Set(
 // Mock Service Worker global environment
 const cacheStorage = new Map();
 cacheStorage.set('flightdeck-app-shell-v0', new Map([['/old.html', {{ status: 200, body: 'old' }}]]));
+cacheStorage.set('flightdeck-static-v1', new Map([['/legacy.html', {{ status: 200, body: 'legacy-v1' }}]]));
 cacheStorage.set('unrelated-cache', new Map([['/keep.txt', {{ status: 200, body: 'keep' }}]]));
 
 function makeCacheObj(name) {{
@@ -174,8 +175,8 @@ vm.runInContext(swCode, swSandbox);
   listeners.activate({{ waitUntil(p) {{ activatePromise = p; }} }});
   await activatePromise;
 
-  const activeCacheKeys = Array.from(cacheStorage.get('flightdeck-static-v1').keys());
-  const missingStageRoutes = stageRoutePaths.filter(p => !activeCacheKeys.includes(p));
+  const activeCacheKeys = Array.from(cacheStorage.get('flightdeck-static-v2').keys());
+  const precachedSecondaryStages = stageRoutePaths.filter(p => p !== '/' && activeCacheKeys.includes(p));
 
   // 3. /api/ must NOT be intercepted
   let apiIntercepted = false;
@@ -191,7 +192,7 @@ vm.runInContext(swCode, swSandbox);
     respondWith() {{ swIntercepted = true; }}
   }});
 
-  // 5. /assets/ cache-first with ?v=2 query string hits cache without network
+  // 5. Core /assets/ cache-first with ?v=2 query string hits precache without network
   networkCalls = [];
   let assetPromise;
   listeners.fetch({{
@@ -201,7 +202,39 @@ vm.runInContext(swCode, swSandbox);
   const assetResp = await assetPromise;
   const assetNetworkCalls = networkCalls.slice();
 
-  // 6. Navigation request offline falls back to cached HTML
+  // 6. Runtime on-demand caching of secondary JS module & non-preloaded font
+  networkCalls = [];
+  let pendingWaits = [];
+  let secondaryJsPromise1;
+  listeners.fetch({{
+    request: {{ method: 'GET', url: 'http://localhost/assets/flightdeck-stages.js', mode: 'no-cors' }},
+    respondWith(p) {{ secondaryJsPromise1 = p; }},
+    waitUntil(p) {{ pendingWaits.push(p); }}
+  }});
+  await secondaryJsPromise1;
+  await Promise.all(pendingWaits);
+  const secondaryFirstCalls = networkCalls.slice();
+
+  networkCalls = [];
+  let secondaryJsPromise2;
+  listeners.fetch({{
+    request: {{ method: 'GET', url: 'http://localhost/assets/flightdeck-stages.js', mode: 'no-cors' }},
+    respondWith(p) {{ secondaryJsPromise2 = p; }}
+  }});
+  const secondaryJsResp2 = await secondaryJsPromise2;
+  const secondarySecondCalls = networkCalls.slice();
+
+  // 7. Online navigation to stage 03 caches it on demand; offline reload serves cached HTML
+  pendingWaits = [];
+  let onlineNavPromise;
+  listeners.fetch({{
+    request: {{ method: 'GET', url: 'http://localhost/stage_03_rev_invoicer_mode_1_mode_2/code.html', mode: 'navigate' }},
+    respondWith(p) {{ onlineNavPromise = p; }},
+    waitUntil(p) {{ pendingWaits.push(p); }}
+  }});
+  await onlineNavPromise;
+  await Promise.all(pendingWaits);
+
   networkOnline = false;
   let navPromise;
   listeners.fetch({{
@@ -210,17 +243,39 @@ vm.runInContext(swCode, swSandbox);
   }});
   const navOfflineResp = await navPromise;
 
+  // 8. Offline navigation to unvisited route and /index.html falls back to precached '/'
+  let unvisitedNavPromise;
+  listeners.fetch({{
+    request: {{ method: 'GET', url: 'http://localhost/stage_05_self_improvement_architect/code.html', mode: 'navigate' }},
+    respondWith(p) {{ unvisitedNavPromise = p; }}
+  }});
+  const unvisitedOfflineResp = await unvisitedNavPromise;
+
+  let indexAliasPromise;
+  listeners.fetch({{
+    request: {{ method: 'GET', url: 'http://localhost/index.html', mode: 'navigate' }},
+    respondWith(p) {{ indexAliasPromise = p; }}
+  }});
+  const indexAliasOfflineResp = await indexAliasPromise;
+
   process.stdout.write(JSON.stringify({{
     skipWaitingCalled,
     clientsClaimCalled,
     oldCacheDeleted: !cacheStorage.has('flightdeck-app-shell-v0'),
+    legacyV1Deleted: !cacheStorage.has('flightdeck-static-v1'),
     unrelatedCacheKept: cacheStorage.has('unrelated-cache'),
-    missingStageRoutes,
+    precacheCount: activeCacheKeys.length,
+    precachedSecondaryStages,
     apiIntercepted,
     swIntercepted,
     assetBody: assetResp && assetResp.body,
     assetNetworkCalls,
-    navOfflineBody: navOfflineResp && navOfflineResp.body
+    secondaryFirstCalls,
+    secondarySecondCalls,
+    secondaryCachedBody: secondaryJsResp2 && secondaryJsResp2.body,
+    navOfflineBody: navOfflineResp && navOfflineResp.body,
+    unvisitedOfflineBody: unvisitedOfflineResp && unvisitedOfflineResp.body,
+    indexAliasOfflineBody: indexAliasOfflineResp && indexAliasOfflineResp.body
   }}) + '\\n');
 }})();
 """
@@ -228,13 +283,20 @@ vm.runInContext(swCode, swSandbox);
     assert out["skipWaitingCalled"] is True
     assert out["clientsClaimCalled"] is True
     assert out["oldCacheDeleted"] is True
+    assert out["legacyV1Deleted"] is True
     assert out["unrelatedCacheKept"] is True
-    assert out["missingStageRoutes"] == [], f"Missing stage routes in SW precache: {out['missingStageRoutes']}"
+    assert out["precacheCount"] == 12
+    assert out["precachedSecondaryStages"] == []
     assert out["apiIntercepted"] is False
     assert out["swIntercepted"] is False
     assert out["assetBody"] == "live:/assets/flightdeck-core.js"
     assert out["assetNetworkCalls"] == []
-    assert out["navOfflineBody"] == "live:/stage_03_rev_invoicer_mode_1_mode_2/code.html"
+    assert out["secondaryFirstCalls"] == ["/assets/flightdeck-stages.js"]
+    assert out["secondarySecondCalls"] == []
+    assert out["secondaryCachedBody"] == "cached:/assets/flightdeck-stages.js"
+    assert out["navOfflineBody"] == "cached:/stage_03_rev_invoicer_mode_1_mode_2/code.html"
+    assert out["unvisitedOfflineBody"] == "live:/"
+    assert out["indexAliasOfflineBody"] == "live:/"
 
 
 @pytest.mark.skipif(NODE_BIN is None, reason="node runtime not available")
@@ -566,7 +628,7 @@ def test_playwright_sw_precache_offline_navigation_and_sync_replay(
                 """async () => {
                     const reg = await navigator.serviceWorker.ready;
                     const cacheNames = await caches.keys();
-                    const shellCache = await caches.open('flightdeck-static-v1');
+                    const shellCache = await caches.open('flightdeck-static-v2');
                     const reqs = await shellCache.keys();
                     return {
                         activeScript: reg.active ? reg.active.scriptURL : null,
@@ -576,19 +638,13 @@ def test_playwright_sw_precache_offline_navigation_and_sync_replay(
                 }"""
             )
             assert sw_info["activeScript"] and sw_info["activeScript"].endswith("/sw.js")
-            assert "flightdeck-static-v1" in sw_info["cacheNames"]
+            assert "flightdeck-static-v2" in sw_info["cacheNames"]
             for expected_path in (
                 "/",
-                "/stage_00_intake_router_canonical_json/code.html",
-                "/stage_01_build_solution_planner_01b/code.html",
-                "/stage_02_build_doc_executor_02b/code.html",
-                "/stage_02c_pre_compile_qa_colab_status/code.html",
-                "/stage_03_rev_invoicer_mode_1_mode_2/code.html",
-                "/stage_04_drive_catalog_architect/code.html",
-                "/stage_05_self_improvement_architect/code.html",
                 "/assets/flightdeck-core.js",
                 "/assets/flightdeck-shell.js",
                 "/assets/vendor/tailwind.min.css",
+                "/assets/fonts/font_fd19e771c0.woff2",
             ):
                 assert expected_path in sw_info["cachedPaths"], f"{expected_path} missing from SW cache"
 
@@ -596,6 +652,18 @@ def test_playwright_sw_precache_offline_navigation_and_sync_replay(
             page.reload(wait_until="networkidle")
             assert page.evaluate("Boolean(navigator.serviceWorker.controller)") is True
             assert page.locator("#fd-sync-status-badge").get_attribute("data-sync-state") == "online"
+
+            # Visit stage routes online so runtime caching populates STATIC_CACHE on demand
+            for stage_slug in (
+                "stage_01_build_solution_planner_01b/code.html",
+                "stage_02_build_doc_executor_02b/code.html",
+                "stage_03_rev_invoicer_mode_1_mode_2/code.html",
+            ):
+                page.goto(f"{base_url}/{stage_slug}", wait_until="networkidle")
+                page.wait_for_selector("#fd-sync-status-badge", state="visible", timeout=5000)
+
+            page.goto(f"{base_url}/stage_00_intake_router_canonical_json/code.html", wait_until="networkidle")
+            page.wait_for_selector("#fd-sync-status-badge", state="visible", timeout=5000)
 
             # 2. Switch offline -> navigate across stages via navigateTo()
             context.set_offline(True)

@@ -47,7 +47,8 @@ def test_lightbox_script_included_on_all_flightdeck_pages_and_sw() -> None:
         )
 
     sw_src = SW_JS.read_text(encoding="utf-8")
-    assert "'/assets/flightdeck-lightbox.js'" in sw_src
+    assert "'/assets/flightdeck-lightbox.js'" not in sw_src
+    assert "pathname.startsWith('/assets/')" in sw_src
 
 
 def test_shell_stage02_stage04_stage05_wiring_and_css_contracts() -> None:
