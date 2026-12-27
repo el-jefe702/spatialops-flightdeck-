@@ -545,8 +545,149 @@ def test_launchpad_hint_and_url_routing_in_index_html() -> None:
     index_html = (DASHBOARD_DIR / "index.html").read_text(encoding="utf-8")
     core_js = (ASSETS_DIR / "flightdeck-core.js").read_text(encoding="utf-8")
     assert "Ctrl/Cmd+Enter</kbd>" in index_html
+    assert "Cmd/Ctrl+K</kbd>" in index_html
     assert "[ENTER] Launch" not in index_html
     assert '<script src="/assets/flightdeck-core.js?v=2"></script>' in index_html
+    assert '<script src="/assets/flightdeck-actions.js?v=2"></script>' in index_html
+    assert "STAGE_ROUTES['0' + k]" in index_html
+    assert "STAGE_ROUTES[k]" not in index_html
     assert "function buildMatterUrl(" in core_js
     assert "function getUrlMatterId(" in core_js
     assert "buildMatterUrl(STAGE_ROUTES['00'], created.matter_id)" in index_html
+
+
+@pytest.mark.skipif(NODE_BIN is None, reason="node runtime not available")
+def test_launchpad_wires_command_palette_without_shell_chrome_and_skips_duplicate_alt_shortcuts() -> None:
+    script = _HARNESS + """
+(async () => {
+  const { sandbox, doc, win } = createEnv({
+    pathname: '/',
+    search: '?matter_id=MAT-LAUNCHPAD-900'
+  });
+  loadScript(sandbox, 'flightdeck-core.js');
+  loadScript(sandbox, 'flightdeck-shell.js');
+  loadScript(sandbox, 'flightdeck-actions.js');
+
+  const stepperMounted = Boolean(doc.getElementById('fd-pipeline-stepper'));
+  const headerActionsMounted = Boolean(doc.getElementById('fd-header-actions-btn'));
+  const backdrop = doc.getElementById('fd-cmdk-backdrop');
+  const paletteMounted = Boolean(backdrop);
+  const initiallyHidden = backdrop ? backdrop.hidden : false;
+
+  // Cmd+K opens palette on Launchpad
+  doc.dispatch('keydown', { key: 'k', metaKey: true, target: doc.body });
+  const openedWithCmdK = backdrop ? !backdrop.hidden : false;
+
+  // Escape closes it
+  doc.dispatch('keydown', { key: 'Escape', target: doc.getElementById('fd-cmdk-input') });
+  const closedOnEscape = backdrop ? backdrop.hidden : false;
+
+  // Ctrl+K inside editable input still opens palette on Launchpad
+  const inputEl = doc.createElement('input');
+  doc.dispatch('keydown', { key: 'k', ctrlKey: true, target: inputEl });
+  const openedFromInput = backdrop ? !backdrop.hidden : false;
+  doc.dispatch('keydown', { key: 'Escape' });
+
+  // flightdeck-actions.js Alt+* shortcuts must be skipped on Launchpad so Launchpad keeps selectedMatter precedence
+  const startHref = win.location.href;
+  doc.dispatch('keydown', { key: '1', altKey: true, target: doc.body });
+  doc.dispatch('keydown', { key: 'r', altKey: true, target: doc.body });
+  const actionsSkippedAlt = win.location.href === startHref;
+
+  process.stdout.write(JSON.stringify({
+    stepperMounted,
+    headerActionsMounted,
+    paletteMounted,
+    initiallyHidden,
+    openedWithCmdK,
+    closedOnEscape,
+    openedFromInput,
+    actionsSkippedAlt
+  }) + '\\n');
+})();
+"""
+    out = _run_node(script)
+    assert out["stepperMounted"] is False
+    assert out["headerActionsMounted"] is False
+    assert out["paletteMounted"] is True
+    assert out["initiallyHidden"] is True
+    assert out["openedWithCmdK"] is True
+    assert out["closedOnEscape"] is True
+    assert out["openedFromInput"] is True
+    assert out["actionsSkippedAlt"] is True
+
+
+@pytest.mark.skipif(NODE_BIN is None, reason="node runtime not available")
+def test_launchpad_alt_stage_shortcuts_resolve_zero_padded_routes_with_selected_matter() -> None:
+    index_html = (DASHBOARD_DIR / "index.html").read_text(encoding="utf-8")
+    marker = "document.addEventListener('keydown', function (e) {"
+    end_idx = index_html.index("      // Compact \"More\" overflow menu")
+    start_idx = index_html.rindex(marker, 0, end_idx)
+    handler_snippet = index_html[start_idx:end_idx]
+
+    script = _HARNESS + f"""
+(async () => {{
+  const {{ sandbox, doc, win }} = createEnv({{
+    pathname: '/',
+    search: '?matter_id=MAT-URL-FALLBACK',
+    storage: {{
+      'flightdeck_state_v2': JSON.stringify({{ matter_id: 'MAT-LOCAL-FALLBACK' }})
+    }}
+  }});
+  loadScript(sandbox, 'flightdeck-core.js');
+  loadScript(sandbox, 'flightdeck-shell.js');
+  loadScript(sandbox, 'flightdeck-actions.js');
+
+  let briefFocused = false;
+  sandbox.briefInput = {{ focus() {{ briefFocused = true; }} }};
+  sandbox.selectedMatter = {{ matter_id: 'MAT-SELECTED-777' }};
+  vm.runInContext({json.dumps(handler_snippet)}, sandbox, {{ filename: 'launchpad-keydown.js' }});
+
+  const results = {{}};
+  for (const key of ['0', '1', '2', '3', '4', '5', 'r']) {{
+    win.location.href = 'http://localhost/?matter_id=MAT-URL-FALLBACK';
+    doc.dispatch('keydown', {{ key, altKey: true, target: doc.body }});
+    results[key] = win.location.href;
+  }}
+
+  // Unmapped Alt+9 must not reload or overwrite href
+  win.location.href = 'http://localhost/?matter_id=MAT-URL-FALLBACK';
+  doc.dispatch('keydown', {{ key: '9', altKey: true, target: doc.body }});
+  const unmappedStayed = win.location.href === 'http://localhost/?matter_id=MAT-URL-FALLBACK';
+
+  // Editable targets must suppress Alt+0..5
+  const inputEl = doc.createElement('input');
+  const textareaEl = doc.createElement('textarea');
+  const selectEl = doc.createElement('select');
+  const editableDiv = doc.createElement('div');
+  editableDiv.isContentEditable = true;
+  win.location.href = 'http://localhost/?matter_id=MAT-URL-FALLBACK';
+  doc.dispatch('keydown', {{ key: '0', altKey: true, target: inputEl }});
+  doc.dispatch('keydown', {{ key: '1', altKey: true, target: textareaEl }});
+  doc.dispatch('keydown', {{ key: '2', altKey: true, target: selectEl }});
+  doc.dispatch('keydown', {{ key: '5', altKey: true, target: editableDiv }});
+  const editableSuppressed = win.location.href === 'http://localhost/?matter_id=MAT-URL-FALLBACK';
+
+  // Alt+N focuses briefInput
+  doc.dispatch('keydown', {{ key: 'n', altKey: true, target: doc.body }});
+
+  process.stdout.write(JSON.stringify({{
+    results,
+    unmappedStayed,
+    editableSuppressed,
+    briefFocused
+  }}) + '\\n');
+}})();
+"""
+    out = _run_node(script)
+    assert out["results"]["0"] == "/stage_00_intake_router_canonical_json/code.html?matter_id=MAT-SELECTED-777"
+    assert out["results"]["1"] == "/stage_01_build_solution_planner_01b/code.html?matter_id=MAT-SELECTED-777"
+    assert out["results"]["2"] == "/stage_02_build_doc_executor_02b/code.html?matter_id=MAT-SELECTED-777"
+    assert out["results"]["3"] == "/stage_03_rev_invoicer_mode_1_mode_2/code.html?mode=1&matter_id=MAT-SELECTED-777"
+    assert out["results"]["4"] == "/stage_04_drive_catalog_architect/code.html?matter_id=MAT-SELECTED-777"
+    assert out["results"]["5"] == "/stage_05_self_improvement_architect/code.html?matter_id=MAT-SELECTED-777"
+    assert out["results"]["r"] == "/pipeline.html?matter_id=MAT-SELECTED-777"
+    assert out["unmappedStayed"] is True
+    assert out["editableSuppressed"] is True
+    assert out["briefFocused"] is True
+

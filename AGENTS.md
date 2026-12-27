@@ -33,7 +33,7 @@ pytest -v
 # 2. Lint (strict Ruff F-rule baseline configured in pyproject.toml)
 ruff check .
 
-# 3. Static type checking (explicit package bases; 4-file legacy ratchet in pyproject.toml)
+# 3. Static type checking (explicit package bases; 10-module legacy ratchet in pyproject.toml)
 mypy backend/ scripts/smoke_test.py
 
 # 4. Standalone BOM, ast.parse(), and json.loads() check (enforced by .github/workflows/encoding-check.yml)
@@ -46,7 +46,7 @@ pre-commit run --all-files
 ## Guardrails & Conventions
 
 - **Ruff (`pyproject.toml`)**: `[tool.ruff.lint]` enforces strict `F` rules with zero disabled rules. Do not suppress findings with `# noqa` or ignore non-zero exit codes.
-- **Mypy ratchet (`pyproject.toml`)**: Only the 4 legacy modules (`backend.db`, `backend.routes_stage01`, `backend.routes_stage02`, `backend.routes_stage02c_04`) have `ignore_errors = true`. All other modules are checked strictly; do not add new modules to the override list.
+- **Mypy ratchet (`pyproject.toml`)**: Only the 10 legacy modules (`backend.app`, `backend.auth`, `backend.billing`, `backend.db`, `backend.print_pack`, `backend.routes_get`, `backend.routes_stage01`, `backend.routes_stage02`, `backend.routes_stage02c_04`, `backend.whitelabel.engine`) have `ignore_errors = true`. All other modules are checked strictly; do not add new modules to the override list.
 - **Import compatibility**: `backend/app.py` adds `backend/` to `sys.path` at runtime while tests such as `tests/test_branding.py` import `from backend import branding`. Preserve both import paths and keep `backend/__init__.py` intact.
 - **Clean working tree**: Local runs of `pytest`, `ruff check .`, and `mypy backend/` must leave zero untracked cache files in `git status`.
 
@@ -74,22 +74,27 @@ Run these commands from the repository root to match the three parallel GitHub A
 ### 1. Unit Tests (`test` job)
 
 ```bash
+typst --version # must report 0.15.1 (matching Dockerfile TYPST_SHA256)
 pytest -v
+python scripts/verify_typst_parity.py
 ```
 
-- Runs all test modules in `tests/` in strict mode.
+- Runs all test modules in `tests/` in strict mode, including all Typst live-compilation, determinism, and white-label brand tests (zero Typst skips).
+- Runs `python scripts/verify_typst_parity.py` to confirm deterministic PDF compilation (`"status": "PASS"`) across all five brand entities (`SpatialOps`, `SLCreations`, `Defiant Fungi`, `FieldIT`, `FieldIT-WhiteLabel`).
 - Do not skip or ignore `tests/test_colab_webhook.py` or mask test failures.
-- Requires only Python 3.12+ and `pytest` (`python -m pip install pytest`); no external secrets (`QDRANT_API_KEY`, `GEMINI_API_KEY`, etc.) are needed.
+- Requires Python 3.12+, `pytest` (`python -m pip install pytest`), and the pinned `typst` `0.15.1` binary on `PATH` (SHA-256 `a6d077d0a95eed5a2eba715b2dae06be954f624ccbf85758a03f389ded33118c` for `typst-x86_64-unknown-linux-musl.tar.xz`, matching `Dockerfile` and `REQUIRED_TYPST_VERSION` in `backend/typst_runner.py`), plus the pinned brand fonts (`Inter`, `JetBrains Mono`, `Space Grotesk`, `UnifrakturMaguntia`, `UnifrakturCook`, `Barlow`, `Lora` — installed locally or via `TYPST_FONT_PATHS`, matching `Dockerfile`) so zero-warning template tests pass; no external secrets (`QDRANT_API_KEY`, `GEMINI_API_KEY`, etc.) are needed.
 
 ### 2. Syntax & Lint Checks (`lint` job)
 
 ```bash
 find . -name '*.py' -not -path './.git/*' -not -path './.venv/*' -not -path './venv/*' -print0 | xargs -0 python -m py_compile
-ruff check --select E9,F63,F7,F82 .
+ruff check .
+mypy backend/ scripts/smoke_test.py
 ```
 
 - Compiles all Python source files with `py_compile`.
-- Runs Ruff in strict mode (`--select E9,F63,F7,F82`) to fail with a non-zero exit code on syntax errors, fatal Pyflakes issues, and undefined names (`python -m pip install ruff`).
+- Runs Ruff (`ruff>=0.17.6`) using `[tool.ruff.lint]` (`select = ["F"]`) in `pyproject.toml` to fail with a non-zero exit code on any Pyflakes defect.
+- Runs `mypy` (`mypy>=1.10`) using `[tool.mypy]` and the 10-module legacy ratchet in `pyproject.toml` to fail with a non-zero exit code on type errors in any non-excluded module.
 
 ### 3. Docker Image Build (`docker-build` job)
 

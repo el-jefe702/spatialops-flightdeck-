@@ -754,6 +754,138 @@ a.tma-skip-link:not(:focus):not(:focus-visible) {
   flex: 1;
 }
 
+/* Site Photos Card */
+.tma-badge-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex-shrink: 0;
+}
+
+.tma-svg-icon {
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.tma-svg-accent {
+  color: var(--tma-accent);
+}
+
+.tma-svg-warn {
+  color: var(--tma-warn);
+  margin-top: 1px;
+}
+
+.tma-photo-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tma-photo-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  min-height: 58px;
+  border-radius: var(--tma-radius);
+  border: 1px solid var(--tma-border);
+  background: var(--tma-surface-elev);
+}
+
+.tma-photo-row-main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+
+.tma-photo-thumb {
+  width: 44px;
+  height: 44px;
+  border-radius: 6px;
+  object-fit: cover;
+  border: 1px solid var(--tma-border);
+  background: var(--tma-bg);
+  flex-shrink: 0;
+  display: block;
+}
+
+.tma-photo-thumb-fallback {
+  width: 44px;
+  height: 44px;
+  border-radius: 6px;
+  border: 1px solid var(--tma-border);
+  background: var(--tma-bg);
+  color: var(--tma-muted);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.tma-photo-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.tma-photo-name {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--tma-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tma-photo-sub {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 10px;
+  color: var(--tma-muted);
+}
+
+.tma-photo-ready {
+  color: var(--tma-success);
+  font-weight: 600;
+}
+
+.tma-photo-verified {
+  color: var(--tma-success);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.tma-photo-capture-btn {
+  min-height: 48px;
+  background: var(--tma-bg);
+  border-color: var(--tma-border);
+}
+
+.tma-photo-capture-btn:hover,
+.tma-photo-capture-btn:focus-visible {
+  background: var(--tma-surface-elev);
+  border-color: var(--tma-accent);
+}
+
+.tma-photo-warning {
+  justify-content: flex-start;
+  align-items: flex-start;
+  gap: 8px;
+  color: var(--tma-text);
+}
+
 /* Bottom Tab Navigation */
 .tma-tabbar {
   position: fixed;
@@ -835,6 +967,126 @@ a.tma-skip-link:not(:focus):not(:focus-visible) {
 
 .tma-toast.is-ok {
   border-color: var(--tma-success);
+}
+
+/* Shared FlightDeck Confirmation Modal (tma.html does not load Tailwind utilities) */
+body[data-tma-app="true"] .fd-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  background: rgba(11, 10, 16, 0.72);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+
+body[data-tma-app="true"] .fd-modal-panel {
+  width: 100%;
+  max-width: 420px;
+  background: var(--tma-surface);
+  color: var(--tma-text);
+  border: 2px solid var(--tma-border-strong);
+  border-radius: var(--tma-radius);
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+body[data-tma-app="true"] .fd-modal-panel.border-secondary {
+  border-color: var(--tma-secondary);
+}
+
+body[data-tma-app="true"] .fd-modal-panel.border-error {
+  border-color: var(--tma-danger);
+}
+
+body[data-tma-app="true"] .fd-modal-panel > div:first-child {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--tma-border);
+}
+
+body[data-tma-app="true"] .fd-modal-panel h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--tma-text);
+}
+
+body[data-tma-app="true"] .fd-modal-close {
+  appearance: none;
+  background: transparent;
+  border: 1px solid var(--tma-border);
+  border-radius: 6px;
+  color: var(--tma-muted);
+  min-width: 36px;
+  min-height: 36px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+body[data-tma-app="true"] .fd-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+body[data-tma-app="true"] .fd-modal-body p {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--tma-muted);
+}
+
+body[data-tma-app="true"] .fd-modal-panel > div:last-child {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--tma-border);
+}
+
+body[data-tma-app="true"] .fd-modal-cancel,
+body[data-tma-app="true"] .fd-modal-confirm {
+  appearance: none;
+  min-height: var(--tma-touch);
+  padding: 0 14px;
+  border-radius: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+body[data-tma-app="true"] .fd-modal-cancel {
+  background: var(--tma-surface-elev);
+  color: var(--tma-text);
+  border: 1px solid var(--tma-border);
+}
+
+body[data-tma-app="true"] .fd-modal-confirm {
+  background: var(--tma-accent);
+  color: var(--tma-accent-text);
+  border: 1px solid var(--tma-accent);
+}
+
+body[data-tma-app="true"] .fd-modal-panel.border-secondary .fd-modal-confirm {
+  background: var(--tma-secondary);
+  color: #FFFFFF;
+  border-color: var(--tma-secondary);
+}
+
+body[data-tma-app="true"] .fd-modal-panel.border-error .fd-modal-confirm {
+  background: var(--tma-danger);
+  color: #FFFFFF;
+  border-color: var(--tma-danger);
 }
 
 /* Keep shared flightdeck-core.js toasts above the TMA bottom tabbar */
