@@ -250,7 +250,12 @@ const sandbox = {{
     }});
   }},
   apiFetch: (url, opts) => {{
-    apiCalls.push({{ url, method: (opts && opts.method) || 'GET', body: opts && opts.body ? JSON.parse(opts.body) : null }});
+    apiCalls.push({{
+      url,
+      method: (opts && opts.method) || 'GET',
+      body: opts && opts.body ? JSON.parse(opts.body) : null,
+      skipOfflineQueue: Boolean(opts && opts.skipOfflineQueue)
+    }});
     if (url === '/api/print-pack/templates') {{
       return Promise.resolve({{
         ok: true,
@@ -330,7 +335,7 @@ vm.runInContext({json.dumps(lb_src)}, sandbox);
   const ppEndpointsHit = [];
 
   for (const card of tplCards) {{
-    if (['datasheet', 'whitelabel_brand_kit', 'discovery_brief', 'quote_sow', 'handoff_signoff'].includes(card.dataset.tplKey)) {{
+    if (['datasheet', 'whitelabel_brand_kit', 'letterhead', 'discovery_brief', 'quote_sow', 'handoff_signoff'].includes(card.dataset.tplKey)) {{
       card.click();
       if (card.dataset.tplKey === 'whitelabel_brand_kit') {{
         doc.getElementById('fd-lb-pp-brand').value = 'FieldIT-WhiteLabel';
@@ -341,6 +346,9 @@ vm.runInContext({json.dumps(lb_src)}, sandbox);
       ppEndpointsHit.push(apiCalls[apiCalls.length - 1].url);
     }}
   }}
+  const compileCalls = apiCalls.filter((c) => c.method === 'POST');
+  const allCompileSkipOfflineQueue = compileCalls.length === 6 && compileCalls.every((c) => c.skipOfflineQueue === true);
+  const ppStatusAfterLoad = doc.getElementById('fd-lb-pp-status').textContent;
   const compiledIframeCount = doc.getElementById('fd-lb-pp-preview-wrap').children.filter((c) => c.tagName === 'IFRAME').length;
 
   // 6. Cache clear on matter switch
@@ -366,6 +374,8 @@ vm.runInContext({json.dumps(lb_src)}, sandbox);
     authCallsCount: authCalls.length,
     tplCardCount: tplCards.length,
     ppEndpointsHit,
+    allCompileSkipOfflineQueue,
+    ppStatusAfterLoad,
     compiledIframeCount,
     switchedBadge,
     closedHidden,
@@ -385,15 +395,293 @@ vm.runInContext({json.dumps(lb_src)}, sandbox);
     assert res["jsonTag"] == "PRE"
     assert res["jsonPretty"] is True
     assert res["authCallsCount"] == 1
-    assert res["tplCardCount"] == 8  # 2 print-pack + 3 lifecycle + 3 dynamic
+    assert res["tplCardCount"] == 9  # 2 print-pack + 3 lifecycle + 4 dynamic
     assert res["ppEndpointsHit"] == [
         "/api/print-pack/compile",
         "/api/stage01/discovery_brief",
         "/api/stage03m1/quote_sow",
         "/api/stage04/handoff_signoff",
         "/api/templates/compile",
+        "/api/templates/letterhead/compile",
     ]
+    assert res["allCompileSkipOfflineQueue"] is True
     assert res["compiledIframeCount"] == 1
     assert res["switchedBadge"] == "MAT-20261217-002"
     assert res["closedHidden"] is True
     assert res["focusRestored"] is True
+
+
+@pytest.mark.skipif(NODE_BIN is None, reason="node runtime not available")
+@pytest.mark.parametrize(
+    "case_name,doc_dataset,hostname",
+    [
+        ("tenant_slug", {"tenantSlug": "acme-ops"}, "localhost"),
+        ("fieldit_subdomain", {}, "acme-ops.fieldit.app"),
+    ],
+)
+def test_lightbox_white_label_pre_hydration_guards_in_vm(
+    case_name: str,
+    doc_dataset: dict[str, str],
+    hostname: str,
+) -> None:
+    lb_src = LIGHTBOX_JS.read_text(encoding="utf-8")
+    script = f"""
+const vm = require('vm');
+class FakeClassList {{
+  constructor(el) {{ this.el = el; }}
+  _parts() {{ return (this.el.className || '').split(/\\s+/).filter(Boolean); }}
+  add(...names) {{ const s = new Set(this._parts()); names.forEach((n) => s.add(n)); this.el.className = Array.from(s).join(' '); }}
+  remove(...names) {{ const d = new Set(names); this.el.className = this._parts().filter((n) => !d.has(n)).join(' '); }}
+  toggle(name, force) {{ const next = force !== undefined ? Boolean(force) : !this._parts().includes(name); if (next) this.add(name); else this.remove(name); return next; }}
+  contains(name) {{ return this._parts().includes(name); }}
+}}
+class FakeEl {{
+  constructor(tag) {{
+    this.tagName = String(tag || 'DIV').toUpperCase();
+    this.id = ''; this.className = ''; this.hidden = false; this.disabled = false;
+    this.checked = false; this.value = ''; this.href = ''; this.src = ''; this.title = '';
+    this.dataset = {{}}; this.attributes = {{}}; this.children = []; this.parentElement = null;
+    this.listeners = {{}}; this._textContent = ''; this._innerHTML = '';
+    this.classList = new FakeClassList(this);
+  }}
+  get textContent() {{ return this._textContent; }}
+  set textContent(v) {{ this._textContent = String(v == null ? '' : v); this.children = []; }}
+  get innerHTML() {{ return this._innerHTML; }}
+  set innerHTML(v) {{
+    this._innerHTML = String(v == null ? '' : v);
+    this.children = [];
+    for (const m of this._innerHTML.matchAll(/<([a-z0-9-]+)([^>]*)>/gi)) {{
+      const tag = m[1], attrs = m[2] || '';
+      const idMatch = attrs.match(/\\bid="([^"]+)"/);
+      if (idMatch) {{
+        const child = new FakeEl(tag);
+        child.id = idMatch[1];
+        if (/\\bhidden\\b/.test(attrs)) child.hidden = true;
+        child.parentElement = this;
+        this.children.push(child);
+      }}
+    }}
+  }}
+  appendChild(c) {{ c.parentElement = this; this.children.push(c); return c; }}
+  setAttribute(k, v) {{ this.attributes[k] = String(v); }}
+  addEventListener(t, fn) {{ (this.listeners[t] = this.listeners[t] || []).push(fn); }}
+  click() {{ (this.listeners.click || []).forEach((fn) => fn({{ type: 'click', currentTarget: this, target: this, preventDefault() {{}} }})); }}
+  focus() {{}}
+  querySelectorAll() {{ return []; }}
+}}
+const doc = {{
+  body: new FakeEl('BODY'),
+  documentElement: {{ dataset: {json.dumps(doc_dataset)} }},
+  createElement: (t) => new FakeEl(t),
+  getElementById(id) {{
+    let found = null;
+    const walk = (n) => {{ if (found) return; if (n.id === id) {{ found = n; return; }} for (const c of n.children) walk(c); }};
+    walk(this.body);
+    return found;
+  }},
+  addEventListener() {{}}
+}};
+const sandbox = {{
+  console,
+  document: doc,
+  window: {{}},
+  location: {{ hostname: {json.dumps(hostname)} }},
+  Date,
+  encodeURIComponent,
+  loadState: () => ({{ matter_id: 'MAT-20261226-001', entity: 'SpatialOps', isolated: true }}),
+  activeMatterId: () => 'MAT-20261226-001',
+  withTenantUrl: (u) => u,
+  apiFetch: () => Promise.resolve({{ ok: true, status: 200, data: {{ templates: [] }} }})
+}};
+sandbox.window = sandbox;
+vm.createContext(sandbox);
+vm.runInContext({json.dumps(lb_src)}, sandbox);
+
+(async () => {{
+  sandbox.openDeliverableLightbox({{ matterId: 'MAT-20261226-001', files: [] }});
+  doc.getElementById('fd-lightbox-tab-printpack').click();
+  await new Promise((r) => setTimeout(r, 15));
+  const sel = doc.getElementById('fd-lb-pp-brand');
+  const wl = doc.getElementById('fd-lb-pp-whitelabel');
+  const optValues = sel.children.map((o) => o.value);
+  const optLabels = sel.children.map((o) => o.textContent);
+  console.log(JSON.stringify({{
+    case_name: {json.dumps(case_name)},
+    optValues,
+    optLabels,
+    selectedValue: sel.value,
+    wlChecked: wl.checked,
+    wlDisabled: wl.disabled
+  }}));
+}})();
+"""
+    res = _run_node(script)
+    assert res["optValues"] == ["FieldIT-WhiteLabel"]
+    assert res["selectedValue"] == "FieldIT-WhiteLabel"
+    assert res["wlChecked"] is True
+    assert res["wlDisabled"] is True
+    for label in res["optLabels"]:
+        low = label.lower()
+        assert "spatialops" not in low
+        assert "slcreations" not in low
+        assert "defiant fungi" not in low
+
+
+@pytest.mark.skipif(NODE_BIN is None, reason="node runtime not available")
+def test_branding_studio_brand_kit_pdf_button_and_compile_in_vm() -> None:
+    branding_html = (DASHBOARD_DIR / "branding.html").read_text(encoding="utf-8")
+    branding_ui_src = (ASSETS_DIR / "flightdeck-branding-ui.js").read_text(encoding="utf-8")
+
+    assert 'id="btn-export-brand-kit-pdf"' in branding_html
+    assert "Preview / Download Brand Kit PDF" in branding_html
+
+    script = f"""
+const vm = require('vm');
+
+class FakeEl {{
+  constructor(id, value) {{
+    this.id = id || '';
+    this.value = value || '';
+    this.hidden = false;
+    this.disabled = false;
+    this.checked = false;
+    this.textContent = '';
+    this.style = {{}};
+    this.dataset = {{}};
+    this.listeners = {{}};
+    this.children = [];
+  }}
+  addEventListener(t, fn) {{ (this.listeners[t] = this.listeners[t] || []).push(fn); }}
+  click() {{ (this.listeners.click || []).forEach((fn) => fn({{ type: 'click', target: this }})); }}
+  appendChild(c) {{ this.children.push(c); return c; }}
+  remove() {{}}
+  setAttribute() {{}}
+}}
+
+const elements = {{
+  'input-brand-name': new FakeEl('input-brand-name', 'Apex Field Systems'),
+  'input-slug': new FakeEl('input-slug', 'apex-field'),
+  'input-workspace-title': new FakeEl('input-workspace-title', 'OPERATIONS COMMAND'),
+  'input-domain': new FakeEl('input-domain', 'ops.apexfield.example'),
+  'input-tagline': new FakeEl('input-tagline', 'Deterministic Field Engineering'),
+  'input-footer-label': new FakeEl('input-footer-label', 'Apex Field Systems'),
+  'input-support-label': new FakeEl('input-support-label', 'noc@apexfield.example'),
+  'hex-primary': new FakeEl('hex-primary', '#38BDF8'),
+  'hex-secondary': new FakeEl('hex-secondary', '#818CF8'),
+  'hex-canvas': new FakeEl('hex-canvas', '#0B0D14'),
+  'hex-surface': new FakeEl('hex-surface', '#111827'),
+  'select-font-display': new FakeEl('select-font-display', 'Space Grotesk'),
+  'select-font-body': new FakeEl('select-font-body', 'Inter'),
+  'btn-save-draft': new FakeEl('btn-save-draft'),
+  'btn-save-kit': new FakeEl('btn-save-kit'),
+  'btn-export-kit': new FakeEl('btn-export-kit'),
+  'btn-export-brand-kit-pdf': new FakeEl('btn-export-brand-kit-pdf'),
+  'btn-apply-launchpad': new FakeEl('btn-apply-launchpad'),
+  'saved-tenants-select': new FakeEl('saved-tenants-select'),
+  'brand-status-banner': new FakeEl('brand-status-banner'),
+}};
+elements['btn-export-brand-kit-pdf'].textContent = 'Preview / Download Brand Kit PDF';
+elements['brand-status-banner'].hidden = true;
+
+const apiCalls = [];
+const openedUrls = [];
+const doc = {{
+  readyState: 'complete',
+  body: new FakeEl('body'),
+  getElementById: (id) => elements[id] || null,
+  querySelectorAll: () => [],
+  createElement: (tag) => new FakeEl(tag),
+  addEventListener() {{}}
+}};
+
+const sandbox = {{
+  console,
+  document: doc,
+  window: {{}},
+  location: {{ search: '?matter_id=MAT-20261226-001', href: '' }},
+  URLSearchParams,
+  setTimeout,
+  clearTimeout,
+  encodeURIComponent,
+  FlightDeckBranding: {{
+    containsParentBrand: (s) => /spatialops|slcreations|defiant fungi/i.test(String(s || '')),
+    getActiveTenantSlug: () => '',
+    loadLocalDraft: () => null,
+    saveLocalDraft: () => {{}},
+    setActiveTenantSlug: () => {{}}
+  }},
+  withTenantUrl: (u) => u,
+  open: (url, target, features) => {{
+    openedUrls.push({{ url, target, features }});
+    return {{ closed: false }};
+  }},
+  apiFetch: (url, opts) => {{
+    apiCalls.push({{
+      url,
+      method: (opts && opts.method) || 'GET',
+      body: opts && opts.body ? JSON.parse(opts.body) : null,
+      skipOfflineQueue: Boolean(opts && opts.skipOfflineQueue)
+    }});
+    if (url === '/api/templates/compile') {{
+      return Promise.resolve({{
+        ok: true,
+        status: 200,
+        data: {{
+          status: 'PASS',
+          matter_id: 'MAT-20261226-001',
+          pdf_file: 'MAT-20261226-001_WhiteLabel_Brand_Kit_v1.1.pdf',
+          pdf_url: '/api/stage02/file?tenant_id=internal&matter_id=MAT-20261226-001&name=MAT-20261226-001_WhiteLabel_Brand_Kit_v1.1.pdf',
+          pdf_bytes: 12345,
+          pdf_sha256: 'deadbeef0123456789abcdef'
+        }}
+      }});
+    }}
+    return Promise.resolve({{ ok: true, status: 200, data: {{ presets: [], tenants: [] }} }});
+  }}
+}};
+sandbox.window = sandbox;
+vm.createContext(sandbox);
+vm.runInContext({json.dumps(branding_ui_src)}, sandbox);
+
+(async () => {{
+  await new Promise((r) => setTimeout(r, 20));
+  elements['btn-export-brand-kit-pdf'].click();
+  await new Promise((r) => setTimeout(r, 20));
+  const compileCall = apiCalls.find((c) => c.url === '/api/templates/compile');
+  console.log(JSON.stringify({{
+    compileCall,
+    openedUrls,
+    bannerHidden: elements['brand-status-banner'].hidden,
+    bannerText: elements['brand-status-banner'].textContent,
+    btnDisabledAfter: elements['btn-export-brand-kit-pdf'].disabled
+  }}));
+}})();
+"""
+    res = _run_node(script)
+    assert res["compileCall"] is not None
+    assert res["compileCall"]["method"] == "POST"
+    assert res["compileCall"]["skipOfflineQueue"] is True
+    assert res["compileCall"]["body"]["template"] == "whitelabel_brand_kit"
+    assert res["compileCall"]["body"]["white_label"] is True
+    assert len(res["openedUrls"]) == 1
+    assert "MAT-20261226-001_WhiteLabel_Brand_Kit_v1.1.pdf" in res["openedUrls"][0]["url"]
+    assert res["bannerHidden"] is False
+    assert "MAT-20261226-001_WhiteLabel_Brand_Kit_v1.1.pdf" in res["bannerText"]
+    assert res["btnDisabledAfter"] is False
+
+
+def test_typst_parent_mark_and_masthead_wrap_guards() -> None:
+    pp_helpers = (REPO_ROOT / "templates" / "print_pack_helpers.typ").read_text(encoding="utf-8")
+    fn_start = pp_helpers.index("#let _contains_parent_mark(s)")
+    fn_block = pp_helpers[fn_start : fn_start + 350]
+    for token in ("spatialops", "slcreations", "defiant fungi", "flightdeck", "flight deck", "fieldit"):
+        assert f'"{token}"' in fn_block, f"_contains_parent_mark must match {token!r}"
+
+    brand_theme = (REPO_ROOT / "templates" / "brand_theme.typ").read_text(encoding="utf-8")
+    mh_start = brand_theme.index("#let doc_masthead(")
+    mh_end = brand_theme.index("#let doc_header(")
+    masthead_block = brand_theme[mh_start:mh_end]
+    assert "stack(" not in masthead_block, "doc_masthead must not use non-wrapping stack(dir: ltr)"
+    assert "meta_pill(" in masthead_block
+    assert "box(" in masthead_block
+

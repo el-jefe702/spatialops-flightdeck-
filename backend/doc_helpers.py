@@ -7,8 +7,10 @@ import branding
 import db
 try:
     import runner_utils
+    import template_catalog as _template_catalog
 except ImportError:  # pragma: no cover - package-style import fallback
     from backend import runner_utils  # type: ignore[no-redef]
+    from backend import template_catalog as _template_catalog  # type: ignore[no-redef]
 
 EDITABLE_EXTS = {".md", ".csv", ".scad", ".svg", ".txt", ".json", ".typ", ".py", ".xml", ".yaml", ".yml"}
 CANONICAL_MATTER_ID_RE = re.compile(r"^MAT-\d{8}-\d{3}$")
@@ -1283,78 +1285,10 @@ def strip_forbidden_markers(text: str) -> str:
     return out
 
 
-_TEMPLATE_PARTIALS = {"brand_theme.typ"}
+_TEMPLATE_PARTIALS = set(_template_catalog.TEMPLATE_PARTIALS)
 _LETTERHEAD_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".svg"}
 
-TEMPLATE_REGISTRY: dict[str, dict[str, Any]] = {
-    "letterhead": {
-        "name": "letterhead",
-        "filename": "letterhead.typ",
-        "description": "Multi-brand executive business letterhead supporting dark masthead and clean light header styles, structured sections, callouts, tables, and signature blocks.",
-        "example_payload": "templates/examples/letterhead_sample.json",
-        "supports_payload_file": True,
-        "supports_inline_payload": True,
-        "header_styles": ["dark", "light"],
-        "compile_endpoint": "/api/templates/letterhead/compile",
-    },
-    "whitelabel_brand_kit": {
-        "name": "whitelabel_brand_kit",
-        "filename": "whitelabel_brand_kit.typ",
-        "description": "White-label tenant brand kit & styleguide dossier with WCAG palette swatches, bundled font specimens, logo lockup previews, and zero-parent-mark verification.",
-        "example_payload": "templates/examples/whitelabel_brand_kit.json",
-        "supports_payload_file": True,
-        "supports_inline_payload": True,
-        "compile_endpoint": "/api/templates/compile",
-    },
-    "field_runsheet": {
-        "name": "field_runsheet",
-        "filename": "field_runsheet.typ",
-        "description": "FieldIT / white-label field dispatch and off-hours cutover runsheet with site/rack access, VLAN/IP plan, PoE+ switch port map, cutover checklist, and rollback sign-off.",
-        "example_payload": "templates/examples/field_runsheet.json",
-        "supports_payload_file": True,
-        "supports_inline_payload": True,
-        "compile_endpoint": "/api/templates/compile",
-    },
-    "qa_audit_certificate": {
-        "name": "qa_audit_certificate",
-        "filename": "qa_audit_certificate.typ",
-        "description": "Stage 05 QA, isolation, and SHA-256 deterministic build parity audit certificate with optional verified stamp and auditor sign-off.",
-        "example_payload": "templates/examples/qa_audit_certificate.json",
-        "supports_payload_file": True,
-        "supports_inline_payload": True,
-        "compile_endpoint": "/api/templates/compile",
-    },
-    "discovery_brief": {
-        "name": "discovery_brief",
-        "filename": "discovery_brief.typ",
-        "stage": "01",
-        "description": "Stage 01 Discovery & Solution Architecture Brief with executive scope, SPEC-01..SPEC-04 Q&A, site constraints, architecture deliverables, risks, scope boundaries, and sign-off.",
-        "example_payload": "templates/examples/discovery_brief.sample.json",
-        "supports_payload_file": True,
-        "supports_inline_payload": True,
-        "compile_endpoint": "/api/stage01/discovery_brief",
-    },
-    "quote_sow": {
-        "name": "quote_sow",
-        "filename": "quote_sow.typ",
-        "stage": "03-m1",
-        "description": "Stage 03-M1 Commercial Quote / SOW & Acceptance Proposal with scope tiers, itemized BOM + labor table, courtesy credits, totals, payment terms, acceptance sign-off, and verified status stamp.",
-        "example_payload": "templates/examples/quote_sow.sample.json",
-        "supports_payload_file": True,
-        "supports_inline_payload": True,
-        "compile_endpoint": "/api/stage03m1/quote_sow",
-    },
-    "handoff_signoff": {
-        "name": "handoff_signoff",
-        "filename": "handoff_signoff.typ",
-        "stage": "04",
-        "description": "Stage 04 Client Handoff & Acceptance Sign-Off Pack with KPI summary, SHA-256 deliverable manifest, acceptance test verification, warranty/support window, and final acceptance sign-off.",
-        "example_payload": "templates/examples/handoff_signoff.sample.json",
-        "supports_payload_file": True,
-        "supports_inline_payload": True,
-        "compile_endpoint": "/api/stage04/handoff_signoff",
-    },
-}
+TEMPLATE_REGISTRY: dict[str, dict[str, Any]] = _template_catalog.build_template_registry()
 
 
 def list_typst_templates(templates_dir: str | None = None) -> list[dict[str, Any]]:
@@ -1515,26 +1449,7 @@ def fallback_discovery_questions(entity: str, brief: str) -> list[dict[str, str]
     ]
 
 
-LIFECYCLE_TEMPLATES: dict[str, dict[str, str]] = {
-    "discovery_brief": {
-        "template_rel": "templates/discovery_brief.typ",
-        "sample_rel": "templates/examples/discovery_brief.sample.json",
-        "stage": "01",
-        "filename_prefix": "DiscoveryBrief",
-    },
-    "quote_sow": {
-        "template_rel": "templates/quote_sow.typ",
-        "sample_rel": "templates/examples/quote_sow.sample.json",
-        "stage": "03-m1",
-        "filename_prefix": "QuoteSOW",
-    },
-    "handoff_signoff": {
-        "template_rel": "templates/handoff_signoff.typ",
-        "sample_rel": "templates/examples/handoff_signoff.sample.json",
-        "stage": "04",
-        "filename_prefix": "HandoffSignOff",
-    },
-}
+LIFECYCLE_TEMPLATES: dict[str, dict[str, str]] = _template_catalog.build_lifecycle_templates()
 
 STAMP_APPROVED_STATUSES = {"VERIFIED", "APPROVED", "ACCEPTED"}
 

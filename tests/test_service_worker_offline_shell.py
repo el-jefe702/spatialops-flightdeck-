@@ -66,6 +66,9 @@ FORBIDDEN_PRECACHE_URLS: tuple[str, ...] = (
     "/assets/flightdeck-stages.js",
     "/assets/flightdeck-stage02.js",
     "/assets/flightdeck-actions.js",
+    "/assets/flightdeck-branding.js",
+    "/assets/flightdeck-branding-ui.js",
+    "/assets/flightdeck-branding.css",
     "/pipeline.html",
     "/branding.html",
 )
@@ -98,7 +101,9 @@ def test_sw_js_syntax_and_precache_coverage() -> None:
 
     version_match = re.search(r"const\s+CACHE_VERSION\s*=\s*['\"]([^'\"]+)['\"]", sw_src)
     assert version_match is not None
-    assert version_match.group(1) != "v1", "CACHE_VERSION must be bumped past v1 to purge legacy precache"
+    assert version_match.group(1) not in ("v1", "v2"), (
+        "CACHE_VERSION must be bumped past v2 to purge legacy precache"
+    )
     assert "CACHE_NAME" in sw_src
     assert "caches.delete" in sw_src
     assert "self.addEventListener('install'" in sw_src
@@ -382,7 +387,7 @@ def test_playwright_offline_cockpit_reload_and_all_8_stage_navigations(
             assert sw_info["scope"] == f"{base_url}/"
             assert sw_info["activeState"] == "activated"
             assert sw_info["scriptURL"] == f"{base_url}/sw.js"
-            assert "flightdeck-static-v2" in sw_info["cacheKeys"]
+            assert "flightdeck-static-v3" in sw_info["cacheKeys"]
             assert 12 <= sw_info["cachedCount"] < 35
 
             # Visit a secondary stage route online to verify on-demand runtime caching

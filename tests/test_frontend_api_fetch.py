@@ -516,9 +516,11 @@ def test_stage05_rsi_status_inline_retry_and_run_error() -> None:
     script = _DOM_HARNESS_PREFIX + """
 (async () => {
   let statusCalls = 0;
+  const statusUrls = [];
   const fetchImpl = async (url) => {
-    if (url === '/api/rsi/status') {
+    if (url === '/api/rsi/status' || url === '/api/rsi/status?refresh=1') {
       statusCalls++;
+      statusUrls.push(url);
       if (statusCalls === 1) {
         return { ok: false, status: 502, text: async () => 'Bad Gateway' };
       }
@@ -603,6 +605,7 @@ def test_stage05_rsi_status_inline_retry_and_run_error() -> None:
     hasRetry,
     hasErrorBorder,
     statusCalls,
+    statusUrls,
     recoveredScore,
     recoveredBorderCleared,
     runReenabled,
@@ -616,6 +619,7 @@ def test_stage05_rsi_status_inline_retry_and_run_error() -> None:
     assert out["hasRetry"] is True
     assert out["hasErrorBorder"] is True
     assert out["statusCalls"] == 2
+    assert out["statusUrls"] == ["/api/rsi/status", "/api/rsi/status?refresh=1"]
     assert "98 / 100" in out["recoveredScore"]
     assert out["recoveredBorderCleared"] is True
     assert out["runReenabled"] is True
@@ -1085,6 +1089,7 @@ const swCode = fs.readFileSync({json.dumps(str(sw_path))}, 'utf8');
   const cacheBuckets = new Map();
   cacheBuckets.set('flightdeck-static-v0', new Map([['/old.css', 'old']]));
   cacheBuckets.set('flightdeck-static-v1', new Map([['/legacy.css', 'legacy']]));
+  cacheBuckets.set('flightdeck-static-v2', new Map([['/legacy-v2.css', 'legacy-v2']]));
   let skipWaitingCalled = false;
   let claimCalled = false;
   let fetchCalls = [];
@@ -1204,7 +1209,7 @@ const swCode = fs.readFileSync({json.dumps(str(sw_path))}, 'utf8');
     out = _run_node(script)
     assert out["skipWaitingCalled"] is True
     assert out["claimCalled"] is True
-    assert out["activeCaches"] == ["flightdeck-static-v2"]
+    assert out["activeCaches"] == ["flightdeck-static-v3"]
     assert out["apiResponded"] is False
     assert out["coreFontFromCache"] is True
     assert out["runtimeFontFirstFromNetwork"] is True

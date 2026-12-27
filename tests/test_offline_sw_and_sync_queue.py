@@ -101,6 +101,7 @@ const stageRoutePaths = Array.from(new Set(
 const cacheStorage = new Map();
 cacheStorage.set('flightdeck-app-shell-v0', new Map([['/old.html', {{ status: 200, body: 'old' }}]]));
 cacheStorage.set('flightdeck-static-v1', new Map([['/legacy.html', {{ status: 200, body: 'legacy-v1' }}]]));
+cacheStorage.set('flightdeck-static-v2', new Map([['/legacy-v2.html', {{ status: 200, body: 'legacy-v2' }}]]));
 cacheStorage.set('unrelated-cache', new Map([['/keep.txt', {{ status: 200, body: 'keep' }}]]));
 
 function makeCacheObj(name) {{
@@ -175,7 +176,7 @@ vm.runInContext(swCode, swSandbox);
   listeners.activate({{ waitUntil(p) {{ activatePromise = p; }} }});
   await activatePromise;
 
-  const activeCacheKeys = Array.from(cacheStorage.get('flightdeck-static-v2').keys());
+  const activeCacheKeys = Array.from(cacheStorage.get('flightdeck-static-v3').keys());
   const precachedSecondaryStages = stageRoutePaths.filter(p => p !== '/' && activeCacheKeys.includes(p));
 
   // 3. /api/ must NOT be intercepted
@@ -263,6 +264,7 @@ vm.runInContext(swCode, swSandbox);
     clientsClaimCalled,
     oldCacheDeleted: !cacheStorage.has('flightdeck-app-shell-v0'),
     legacyV1Deleted: !cacheStorage.has('flightdeck-static-v1'),
+    legacyV2Deleted: !cacheStorage.has('flightdeck-static-v2'),
     unrelatedCacheKept: cacheStorage.has('unrelated-cache'),
     precacheCount: activeCacheKeys.length,
     precachedSecondaryStages,
@@ -284,6 +286,7 @@ vm.runInContext(swCode, swSandbox);
     assert out["clientsClaimCalled"] is True
     assert out["oldCacheDeleted"] is True
     assert out["legacyV1Deleted"] is True
+    assert out["legacyV2Deleted"] is True
     assert out["unrelatedCacheKept"] is True
     assert out["precacheCount"] == 12
     assert out["precachedSecondaryStages"] == []
@@ -628,7 +631,7 @@ def test_playwright_sw_precache_offline_navigation_and_sync_replay(
                 """async () => {
                     const reg = await navigator.serviceWorker.ready;
                     const cacheNames = await caches.keys();
-                    const shellCache = await caches.open('flightdeck-static-v2');
+                    const shellCache = await caches.open('flightdeck-static-v3');
                     const reqs = await shellCache.keys();
                     return {
                         activeScript: reg.active ? reg.active.scriptURL : null,
@@ -638,7 +641,7 @@ def test_playwright_sw_precache_offline_navigation_and_sync_replay(
                 }"""
             )
             assert sw_info["activeScript"] and sw_info["activeScript"].endswith("/sw.js")
-            assert "flightdeck-static-v2" in sw_info["cacheNames"]
+            assert "flightdeck-static-v3" in sw_info["cacheNames"]
             for expected_path in (
                 "/",
                 "/assets/flightdeck-core.js",
