@@ -33,7 +33,7 @@ pytest -v
 # 2. Lint (strict Ruff F-rule baseline configured in pyproject.toml)
 ruff check .
 
-# 3. Static type checking (explicit package bases; 4-file legacy ratchet in pyproject.toml)
+# 3. Static type checking (explicit package bases; 10-module legacy ratchet in pyproject.toml)
 mypy backend/ scripts/smoke_test.py
 
 # 4. Standalone BOM, ast.parse(), and json.loads() check (enforced by .github/workflows/encoding-check.yml)
@@ -46,7 +46,7 @@ pre-commit run --all-files
 ## Guardrails & Conventions
 
 - **Ruff (`pyproject.toml`)**: `[tool.ruff.lint]` enforces strict `F` rules with zero disabled rules. Do not suppress findings with `# noqa` or ignore non-zero exit codes.
-- **Mypy ratchet (`pyproject.toml`)**: Only the 4 legacy modules (`backend.db`, `backend.routes_stage01`, `backend.routes_stage02`, `backend.routes_stage02c_04`) have `ignore_errors = true`. All other modules are checked strictly; do not add new modules to the override list.
+- **Mypy ratchet (`pyproject.toml`)**: Only the 10 legacy modules (`backend.app`, `backend.auth`, `backend.billing`, `backend.db`, `backend.print_pack`, `backend.routes_get`, `backend.routes_stage01`, `backend.routes_stage02`, `backend.routes_stage02c_04`, `backend.whitelabel.engine`) have `ignore_errors = true`. All other modules are checked strictly; do not add new modules to the override list.
 - **Import compatibility**: `backend/app.py` adds `backend/` to `sys.path` at runtime while tests such as `tests/test_branding.py` import `from backend import branding`. Preserve both import paths and keep `backend/__init__.py` intact.
 - **Clean working tree**: Local runs of `pytest`, `ruff check .`, and `mypy backend/` must leave zero untracked cache files in `git status`.
 
@@ -88,11 +88,13 @@ python scripts/verify_typst_parity.py
 
 ```bash
 find . -name '*.py' -not -path './.git/*' -not -path './.venv/*' -not -path './venv/*' -print0 | xargs -0 python -m py_compile
-ruff check --select E9,F63,F7,F82 .
+ruff check .
+mypy backend/ scripts/smoke_test.py
 ```
 
 - Compiles all Python source files with `py_compile`.
-- Runs Ruff in strict mode (`--select E9,F63,F7,F82`) to fail with a non-zero exit code on syntax errors, fatal Pyflakes issues, and undefined names (`python -m pip install ruff`).
+- Runs Ruff (`ruff>=0.17.6`) using `[tool.ruff.lint]` (`select = ["F"]`) in `pyproject.toml` to fail with a non-zero exit code on any Pyflakes defect.
+- Runs `mypy` (`mypy>=1.10`) using `[tool.mypy]` and the 10-module legacy ratchet in `pyproject.toml` to fail with a non-zero exit code on type errors in any non-excluded module.
 
 ### 3. Docker Image Build (`docker-build` job)
 
