@@ -3,14 +3,16 @@ from __future__ import annotations
 
 import base64
 import binascii
+from collections import deque
+from concurrent.futures import Future, ThreadPoolExecutor
 from email.parser import BytesParser
 from email.policy import default as email_default_policy
 import hashlib
-import io
 import json
 import os
 import re
 import sys
+import tempfile
 import urllib.parse
 from typing import Any
 
@@ -19,6 +21,7 @@ import db
 import doc_helpers
 import health_diagnostics
 import job_runner
+import quality_gates
 import recursive_self_improve as rsi
 import stage_guards
 from whitelabel import routes as routes_branding
@@ -76,6 +79,26 @@ def _resolve_tenant_or_400(self: Any, qs: dict[str, list[str]], send_body: bool 
         err_code = str(exc).split(":", 1)[0]
         self._send_json(400, {"error": err_code, "message": str(exc)}, send_body=send_body)
         return None
+
+
+def _resolve_job_tenant_filter(
+    self: Any, qs: dict[str, list[str]], send_body: bool = True
+) -> tuple[bool, str | None]:
+    principal = db.get_handler_principal(self)
+    if principal.is_admin():
+        raw_tid = (qs.get("tenant_id", [""])[0] or "").strip()
+        if not raw_tid:
+            return True, None
+        try:
+            return True, db.validate_tenant_id(raw_tid)
+        except ValueError as exc:
+            err_code = str(exc).split(":", 1)[0]
+            self._send_json(400, {"error": err_code, "message": str(exc)}, send_body=send_body)
+            return False, None
+    tenant_id = _resolve_tenant_or_400(self, qs, send_body=send_body)
+    if tenant_id is None:
+        return False, None
+    return True, tenant_id
 
 
 def handle_get(self: Any, send_body: bool = True) -> None:
@@ -151,15 +174,20 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         return
 
     if path == "/api/jobs":
+        ok_tid, job_tenant_id = _resolve_job_tenant_filter(self, qs, send_body=send_body)
+        if not ok_tid:
+            return
         stage_filter = (qs.get("stage", [""])[0] or "").strip() or None
         lim = int(qs.get("limit", ["50"])[0] or "50")
         all_tenants_flag = (
-            str(qs.get("all_tenants", ["0"])[0] or "0").strip().lower() in {"1", "true", "yes"}
+            job_tenant_id is None
+            and str(qs.get("all_tenants", ["0"])[0] or "0").strip().lower() in {"1", "true", "yes"}
             and db.get_handler_principal(self).is_admin()
         )
         jobs = job_runner.list_jobs(
             matter_id=matter_id,
             stage=stage_filter,
+            tenant_id=job_tenant_id,
             limit=lim,
             allow_all_tenants=all_tenants_flag,
         )
@@ -169,11 +197,19 @@ def handle_get(self: Any, send_body: bool = True) -> None:
     if path.startswith("/api/jobs/"):
         parts = path.strip("/").split("/")
         if len(parts) == 3 and parts[0] == "api" and parts[1] == "jobs":
+            ok_tid, job_tenant_id = _resolve_job_tenant_filter(self, qs, send_body=send_body)
+            if not ok_tid:
+                return
             all_tenants_flag = (
-                str(qs.get("all_tenants", ["0"])[0] or "0").strip().lower() in {"1", "true", "yes"}
+                job_tenant_id is None
+                and str(qs.get("all_tenants", ["0"])[0] or "0").strip().lower() in {"1", "true", "yes"}
                 and db.get_handler_principal(self).is_admin()
             )
-            job = job_runner.get_job(parts[2], allow_all_tenants=all_tenants_flag)
+            job = job_runner.get_job(
+                parts[2],
+                tenant_id=job_tenant_id,
+                allow_all_tenants=all_tenants_flag,
+            )
             if job is None:
                 self._send_json(404, {"error": "job_not_found", "job_id": parts[2]}, send_body=send_body)
                 return
@@ -181,6 +217,8 @@ def handle_get(self: Any, send_body: bool = True) -> None:
             return
 
     if path == "/api/diagnostics/export":
+        if not db.require_admin(self, send_body=send_body):
+            return
         lim = int(qs.get("limit", ["200"])[0] or "200")
         bundle = health_diagnostics.build_diagnostics_export(matter_id=matter_id, event_limit=lim)
         raw = json.dumps(bundle, indent=2).encode("utf-8")
@@ -688,13 +726,41 @@ def handle_get(self: Any, send_body: bool = True) -> None:
             )
 
         all_site_revs = sorted(set(site_objects_by_rev.keys()) | manifest_revs)
-        verified_site_entries: list[tuple[str, bytes, str]] = []
-        for site_rev in all_site_revs:
-            manifest_fname = doc_helpers.site_manifest_filename(mid, site_rev)
-            raw_site_manifest = doc_helpers.get_matter_bytes(mid, manifest_fname, tenant_id=tenant_id)
+        s3_mode = doc_helpers.is_s3_enabled()
+        bundle_max_workers = 8
+        bundle_batch_size = 8
+        spool_max_bytes = 256 * 1024
+        stream_chunk_bytes = 65536
+
+        if s3_mode:
+            doc_helpers.ensure_s3_bucket()
+
+        cached_flat_bytes: dict[str, bytes] = {}
+        manifest_names_by_rev = {
+            site_rev: doc_helpers.site_manifest_filename(mid, site_rev)
+            for site_rev in all_site_revs
+        }
+        if s3_mode and len(all_site_revs) > 1:
+            with ThreadPoolExecutor(max_workers=min(bundle_max_workers, len(all_site_revs))) as manifest_pool:
+                fetched_manifests = list(
+                    manifest_pool.map(
+                        lambda sr: doc_helpers.get_matter_bytes(mid, manifest_names_by_rev[sr], tenant_id=tenant_id),
+                        all_site_revs,
+                    )
+                )
+        else:
+            fetched_manifests = [
+                doc_helpers.get_matter_bytes(mid, manifest_names_by_rev[sr], tenant_id=tenant_id)
+                for sr in all_site_revs
+            ]
+
+        validated_site_plans: list[tuple[str, list[tuple[str, str, int]]]] = []
+        for site_rev, raw_site_manifest in zip(all_site_revs, fetched_manifests):
+            manifest_fname = manifest_names_by_rev[site_rev]
             if raw_site_manifest is None:
                 _fail_site_integrity(f"Missing site manifest: {manifest_fname}", site_rev)
                 return
+            cached_flat_bytes[manifest_fname] = raw_site_manifest
             try:
                 site_manifest = json.loads(raw_site_manifest.decode("utf-8"))
             except (UnicodeDecodeError, json.JSONDecodeError) as exc:
@@ -746,133 +812,293 @@ def handle_get(self: Any, send_body: bool = True) -> None:
                 )
                 return
 
-            for clean_rel in sorted(expected_by_path.keys()):
-                exp_sha, exp_bytes = expected_by_path[clean_rel]
-                try:
-                    site_data = doc_helpers.get_matter_site_file(
-                        mid, site_rev, clean_rel, tenant_id=tenant_id
-                    )
-                except ValueError as exc:
-                    _fail_site_integrity(f"Invalid site file site/{site_rev}/{clean_rel}: {exc}", site_rev)
-                    return
-                if site_data is None:
-                    _fail_site_integrity(f"Missing site file: site/{site_rev}/{clean_rel}", site_rev)
-                    return
-                actual_sha = hashlib.sha256(site_data).hexdigest()
-                if actual_sha != exp_sha or len(site_data) != exp_bytes:
-                    _fail_site_integrity(f"SHA-256 mismatch for site/{site_rev}/{clean_rel}", site_rev)
-                    return
-                verified_site_entries.append((f"deliverables/site/{site_rev}/{clean_rel}", site_data, actual_sha))
+            validated_site_plans.append(
+                (
+                    site_rev,
+                    [
+                        (clean_rel, expected_by_path[clean_rel][0], expected_by_path[clean_rel][1])
+                        for clean_rel in sorted(expected_by_path.keys())
+                    ],
+                )
+            )
 
-        buf = io.BytesIO()
-        included: list[str] = []
-        file_entries: list[dict[str, Any]] = []
-        pdf_manifest_verifications: list[dict[str, Any]] = []
-        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-            for item in flat_objects:
+        def _fail_bundle_integrity(
+            error_code: str,
+            detail: str,
+            *,
+            extra: dict[str, Any] | None = None,
+        ) -> None:
+            payload: dict[str, Any] = {
+                "error": error_code,
+                "detail": detail,
+                "message": detail,
+                "tenant_id": tenant_id,
+                "matter_id": mid,
+                "revision": rev,
+            }
+            if extra:
+                payload.update(extra)
+            self._send_json(409, payload, send_body=send_body)
+
+        flat_candidates = [
+            item
+            for item in flat_objects
+            if (fname := str(item.get("name") or "")) and not is_blocked_db_file(fname)
+        ]
+
+        def _fetch_flat_object(fname: str) -> tuple[bytes | None, Exception | None]:
+            try:
+                return doc_helpers.get_matter_bytes(mid, fname, tenant_id=tenant_id), None
+            except Exception as exc:
+                print(
+                    f"[flightdeck-stage05] Failed reading flat deliverable {tenant_id}/{mid}/{fname}: "
+                    f"{type(exc).__name__}: {exc}",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                return None, exc
+
+        def _fetch_site_object(site_rev: str, clean_rel: str) -> tuple[bytes | None, ValueError | None]:
+            try:
+                return (
+                    doc_helpers.get_matter_site_file(mid, site_rev, clean_rel, tenant_id=tenant_id),
+                    None,
+                )
+            except ValueError as exc:
+                return None, exc
+
+        spool = tempfile.SpooledTemporaryFile(max_size=spool_max_bytes)
+        bundle_pool: ThreadPoolExecutor | None = (
+            ThreadPoolExecutor(max_workers=bundle_max_workers) if s3_mode else None
+        )
+        try:
+            def _iter_bounded(
+                items: list[Any],
+                worker: Any,
+            ) -> Any:
+                if bundle_pool is None or len(items) <= 1:
+                    for it_item in items:
+                        yield it_item, worker(it_item)
+                    return
+                pending: deque[tuple[Any, Future[Any]]] = deque()
+                it = iter(items)
+                try:
+                    for _ in range(bundle_batch_size):
+                        try:
+                            nxt = next(it)
+                        except StopIteration:
+                            break
+                        pending.append((nxt, bundle_pool.submit(worker, nxt)))
+                    while pending:
+                        cur_item, fut = pending.popleft()
+                        res = fut.result()
+                        try:
+                            nxt = next(it)
+                        except StopIteration:
+                            pass
+                        else:
+                            pending.append((nxt, bundle_pool.submit(worker, nxt)))
+                        yield cur_item, res
+                finally:
+                    for _rem_item, rem_fut in pending:
+                        rem_fut.cancel()
+
+            def _fetch_flat_item(item: dict[str, Any]) -> tuple[bytes | None, Exception | None]:
                 fname = str(item.get("name") or "")
-                if not fname or is_blocked_db_file(fname):
-                    continue
-                arc = fname if item.get("scope") == "root" else f"deliverables/{fname}"
-                if fname.lower().endswith(".pdf"):
-                    pdf_rec = verified_pdf_by_name.get(fname)
-                    if pdf_rec is None:
-                        self._send_json(
-                            409,
-                            {
-                                "error": "PDF_INTEGRITY_FAILED",
-                                "message": f"PDF sidecar verification failed for {fname}: unverified PDF detected during bundling",
-                                "matter_id": mid,
-                                "tenant_id": tenant_id,
-                                "pdf_file": fname,
-                                "sidecar": None,
-                                "detail": f"Unverified PDF detected during bundling: {fname}",
-                                "blocking_gate": {
-                                    "stage": "05",
-                                    "verdict": "PDF_INTEGRITY_FAILED",
-                                    "required": "valid .meta.json sidecar with matching SHA-256 and metadata",
+                if fname in cached_flat_bytes or fname.lower().endswith(".pdf"):
+                    return None, None
+                return _fetch_flat_object(fname)
+
+            included: list[str] = []
+            file_entries: list[dict[str, Any]] = []
+            pdf_manifest_verifications: list[dict[str, Any]] = []
+            flat_by_name: dict[str, tuple[bytes, str]] = {}
+            flat_by_arc: dict[str, tuple[bytes, str]] = {}
+            with zipfile.ZipFile(spool, "w", zipfile.ZIP_DEFLATED) as zf:
+                for item, (fetched_data, fetch_err) in _iter_bounded(flat_candidates, _fetch_flat_item):
+                    fname = str(item.get("name") or "")
+                    arc = fname if item.get("scope") == "root" else f"deliverables/{fname}"
+                    data: bytes | None
+                    if fname.lower().endswith(".pdf"):
+                        pdf_rec = verified_pdf_by_name.get(fname)
+                        if pdf_rec is None:
+                            self._send_json(
+                                409,
+                                {
+                                    "error": "PDF_INTEGRITY_FAILED",
+                                    "message": f"PDF sidecar verification failed for {fname}: unverified PDF detected during bundling",
+                                    "matter_id": mid,
+                                    "tenant_id": tenant_id,
                                     "pdf_file": fname,
+                                    "sidecar": None,
+                                    "detail": f"Unverified PDF detected during bundling: {fname}",
+                                    "blocking_gate": {
+                                        "stage": "05",
+                                        "verdict": "PDF_INTEGRITY_FAILED",
+                                        "required": "valid .meta.json sidecar with matching SHA-256 and metadata",
+                                        "pdf_file": fname,
+                                    },
                                 },
-                            },
-                            send_body=send_body,
+                                send_body=send_body,
+                            )
+                            return
+                        data = pdf_rec["data"]
+                        file_sha = str(pdf_rec["pdf_sha256"])
+                        pdf_manifest_verifications.append(
+                            {
+                                "path": arc,
+                                "sidecar": pdf_rec["sidecar"],
+                                "pdf_sha256": file_sha,
+                                "pdf_bytes": int(pdf_rec["pdf_bytes"]),
+                                "brand": pdf_rec["brand"],
+                                "typst_version": pdf_rec["typst_version"],
+                                "verified": True,
+                            }
                         )
-                        return
-                    data = pdf_rec["data"]
-                    file_sha = str(pdf_rec["pdf_sha256"])
-                    pdf_manifest_verifications.append(
+                    else:
+                        if fname in cached_flat_bytes:
+                            data = cached_flat_bytes.pop(fname)
+                        else:
+                            if fetch_err is not None:
+                                _fail_bundle_integrity(
+                                    "bundle_integrity_error",
+                                    f"Failed to read flat deliverable {fname}: {fetch_err}",
+                                    extra={"file": fname},
+                                )
+                                return
+                            data = fetched_data
+                        if data is None:
+                            _fail_bundle_integrity(
+                                "bundle_integrity_error",
+                                f"Missing or unreadable flat deliverable: {fname}",
+                                extra={"file": fname},
+                            )
+                            return
+                        file_sha = hashlib.sha256(data).hexdigest()
+                    assert data is not None
+                    flat_by_name[fname] = (data, file_sha)
+                    flat_by_arc[arc] = (data, file_sha)
+                    zf.writestr(arc, data)
+                    included.append(arc)
+                    file_entries.append(
                         {
                             "path": arc,
-                            "sidecar": pdf_rec["sidecar"],
-                            "pdf_sha256": file_sha,
-                            "pdf_bytes": int(pdf_rec["pdf_bytes"]),
-                            "brand": pdf_rec["brand"],
-                            "typst_version": pdf_rec["typst_version"],
-                            "verified": True,
+                            "sha256": file_sha,
+                            "bytes": len(data),
                         }
                     )
-                else:
-                    try:
-                        data = doc_helpers.get_matter_bytes(mid, fname, tenant_id=tenant_id)
-                    except ValueError:
-                        continue
-                    if data is None:
-                        continue
-                    file_sha = hashlib.sha256(data).hexdigest()
-                zf.writestr(arc, data)
-                included.append(arc)
-                file_entries.append(
-                    {
-                        "path": arc,
-                        "sha256": file_sha,
-                        "bytes": len(data),
-                    }
+
+                try:
+                    verified_sidecar_count = quality_gates.verify_pdf_sidecars(
+                        mid, tenant_id, flat_by_name
+                    )
+                    catalog_manifest_present, verified_catalog_count = quality_gates.verify_catalog_manifest(
+                        mid, tenant_id, flat_by_name, flat_by_arc
+                    )
+                    quality_flares = quality_gates.audit_matter_quality(
+                        mid,
+                        tenant_id=tenant_id,
+                        flat_data_by_name={fname: data for fname, (data, _) in flat_by_name.items()},
+                    )
+                except quality_gates.BundleIntegrityError as exc:
+                    _fail_bundle_integrity(exc.error_code, exc.detail, extra=exc.extra)
+                    return
+
+                if quality_flares:
+                    first_flare = quality_flares[0]
+                    _fail_bundle_integrity(
+                        "quality_gate_failed",
+                        f"Matter quality gate blocked release ({first_flare['kind']}): {first_flare['msg']}",
+                        extra={"flares": quality_flares, "file": first_flare.get("file", "")},
+                    )
+                    return
+
+                for site_rev, site_entries_plan in validated_site_plans:
+                    for (clean_rel, exp_sha, exp_bytes), (site_data, val_err) in _iter_bounded(
+                        site_entries_plan,
+                        lambda spec, _sr=site_rev: _fetch_site_object(_sr, spec[0]),
+                    ):
+                        if val_err is not None:
+                            _fail_site_integrity(
+                                f"Invalid site file site/{site_rev}/{clean_rel}: {val_err}",
+                                site_rev,
+                            )
+                            return
+                        if site_data is None:
+                            _fail_site_integrity(
+                                f"Missing site file: site/{site_rev}/{clean_rel}",
+                                site_rev,
+                            )
+                            return
+                        actual_sha = hashlib.sha256(site_data).hexdigest()
+                        if actual_sha != exp_sha or len(site_data) != exp_bytes:
+                            _fail_site_integrity(
+                                f"SHA-256 mismatch for site/{site_rev}/{clean_rel}",
+                                site_rev,
+                            )
+                            return
+                        arc = f"deliverables/site/{site_rev}/{clean_rel}"
+                        zf.writestr(arc, site_data)
+                        included.append(arc)
+                        file_entries.append(
+                            {
+                                "path": arc,
+                                "sha256": actual_sha,
+                                "bytes": len(site_data),
+                            }
+                        )
+
+                zf.writestr(
+                    "release_bundle_manifest.json",
+                    json.dumps(
+                        {
+                            "tenant_id": tenant_id,
+                            "matter_id": mid,
+                            "nickname": state.get("nickname", ""),
+                            "revision": rev,
+                            "entity": state.get("entity"),
+                            "classification": "CLIENT-ISOLATED" if state.get("isolated") else "INTERNAL",
+                            "frozen_release": bool(state.get("frozenRelease")),
+                            "files": included,
+                            "file_entries": file_entries,
+                            "pdf_verifications": pdf_manifest_verifications,
+                            "site_revisions": all_site_revs,
+                            "verified_sidecar_count": verified_sidecar_count,
+                            "verified_catalog_count": verified_catalog_count,
+                            "catalog_manifest_present": catalog_manifest_present,
+                            "quality_gate_passed": True,
+                            "sha256_verified": True,
+                            "generated_at": db.utc_now(),
+                        },
+                        indent=2,
+                    ),
                 )
-            for arc, site_data, actual_sha in verified_site_entries:
-                zf.writestr(arc, site_data)
-                included.append(arc)
-                file_entries.append(
-                    {
-                        "path": arc,
-                        "sha256": actual_sha,
-                        "bytes": len(site_data),
-                    }
-                )
-            zf.writestr(
-                "release_bundle_manifest.json",
-                json.dumps(
-                    {
-                        "tenant_id": tenant_id,
-                        "matter_id": mid,
-                        "nickname": state.get("nickname", ""),
-                        "revision": rev,
-                        "entity": state.get("entity"),
-                        "classification": "CLIENT-ISOLATED" if state.get("isolated") else "INTERNAL",
-                        "frozen_release": bool(state.get("frozenRelease")),
-                        "files": included,
-                        "file_entries": file_entries,
-                        "pdf_verifications": pdf_manifest_verifications,
-                        "site_revisions": all_site_revs,
-                        "sha256_verified": True,
-                        "generated_at": db.utc_now(),
-                    },
-                    indent=2,
-                ),
+
+            spool.seek(0, os.SEEK_END)
+            content_length = spool.tell()
+            spool.seek(0)
+            safe_rev = sanitize_content_disposition_filename(rev, fallback="v1.1")
+            bundle_filename = f"{slug}_release_bundle_{safe_rev}.zip"
+            self.send_response(200)
+            self.send_header("Content-Type", "application/zip")
+            self.send_header(
+                "Content-Disposition",
+                _format_content_disposition("attachment", bundle_filename, fallback=f"{slug}_release_bundle_v1.1.zip"),
             )
-        raw = buf.getvalue()
-        safe_rev = sanitize_content_disposition_filename(rev, fallback="v1.1")
-        bundle_filename = f"{slug}_release_bundle_{safe_rev}.zip"
-        self.send_response(200)
-        self.send_header("Content-Type", "application/zip")
-        self.send_header(
-            "Content-Disposition",
-            _format_content_disposition("attachment", bundle_filename, fallback=f"{slug}_release_bundle_v1.1.zip"),
-        )
-        self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Content-Length", str(len(raw)))
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        if send_body:
-            self.wfile.write(raw)
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Length", str(content_length))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            if send_body:
+                while True:
+                    chunk = spool.read(stream_chunk_bytes)
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+        finally:
+            if bundle_pool is not None:
+                bundle_pool.shutdown(wait=True, cancel_futures=True)
+            spool.close()
         return
 
     if routes_branding.handle_get_branding(self, path, qs, send_body=send_body):

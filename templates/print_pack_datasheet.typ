@@ -83,9 +83,9 @@
 #let b = resolve_brand(data)
 #let cfg = resolve_output_config(data, landscape: false)
 
-#let doc_code = str(data.at("doc_code", default: "DS-2026-01"))
-#let rev = str(data.at("rev", default: "v1.0"))
-#let classification = str(data.at("classification", default: "COMMERCIAL RELEASE"))
+#let doc_code = get_str(data, "doc_code", fallback: "DS-2026-01")
+#let rev = get_str(data, "rev", fallback: "v1.0")
+#let classification = get_str(data, "classification", fallback: "COMMERCIAL RELEASE")
 
 #set page(
   width: cfg.page_w,
@@ -142,23 +142,23 @@
 #pp_masthead(
   b,
   cfg,
-  str(data.at("doc_label", default: "PRODUCT & SERVICE DATASHEET")),
-  str(data.at("title", default: "")),
-  subtitle: str(data.at("subtitle", default: "")),
+  get_str(data, "doc_label", fallback: "PRODUCT & SERVICE DATASHEET"),
+  get_str(data, "title"),
+  subtitle: get_str(data, "subtitle"),
   pills: (
-    (k: "SKU", v: str(data.at("sku", default: ""))),
+    (k: "SKU", v: get_str(data, "sku")),
     (k: "DOC", v: doc_code),
     (k: "REV", v: rev),
-    (k: "RELEASE", v: str(data.at("release_date", default: ""))),
+    (k: "RELEASE", v: get_str(data, "release_date")),
   ),
 )
 
 #v(6pt)
-#pp_callout(b, "EXECUTIVE OVERVIEW", str(data.at("executive_summary", default: "")))
+#pp_callout(b, "EXECUTIVE OVERVIEW", get_str(data, "executive_summary"))
 #v(6pt)
 
 // KPI Grid
-#let kpis = data.at("kpis", default: ())
+#let kpis = get_list(data, "kpis")
 #if kpis.len() > 0 [
   #grid(
     columns: (1fr,) * calc.min(4, kpis.len()),
@@ -171,12 +171,13 @@
       stroke: (top: 2.4pt + if cfg.is_print { b.panel } else { b.rule }, rest: 0.6pt + border_subtle),
       breakable: false,
     )[
-      #text(font: b.mono_font, size: 6.2pt, weight: "bold", fill: text_secondary, tracking: 0.05em)[#k.at("label", default: "")]
+      #let k_note = get_str(k, "note")
+      #text(font: b.mono_font, size: 6.2pt, weight: "bold", fill: text_secondary, tracking: 0.05em)[#get_str(k, "label")]
       #v(2.5pt)
-      #text(font: b.heading_font, size: 13pt, weight: "bold", fill: b.panel)[#k.at("value", default: "")]
-      #if str(k.at("note", default: "")) != "" [
+      #text(font: b.heading_font, size: 13pt, weight: "bold", fill: b.panel)[#get_str(k, "value")]
+      #if k_note != "" [
         #v(1.5pt)
-        #text(font: b.caption_font, style: b.caption_style, size: 7pt, fill: text_secondary)[#k.at("note", default: "")]
+        #text(font: b.caption_font, style: b.caption_style, size: 7pt, fill: text_secondary)[#k_note]
       ]
     ]),
   )
@@ -185,7 +186,7 @@
 
 #pp_section_bar(b, "01", "Key Value Propositions & Operational Highlights")
 
-#let props = data.at("value_props", default: ())
+#let props = get_list(data, "value_props")
 #grid(
   columns: (1fr, 1fr),
   gutter: 9pt,
@@ -197,11 +198,11 @@
     stroke: (left: 2.8pt + b.accent, rest: 0.6pt + border_subtle),
     breakable: false,
   )[
-    #text(font: b.mono_font, size: 6.4pt, weight: "bold", fill: b.accent, tracking: 0.05em)[#p.at("tag", default: "")]
+    #text(font: b.mono_font, size: 6.4pt, weight: "bold", fill: b.accent, tracking: 0.05em)[#get_str(p, "tag")]
     #v(2.5pt)
-    #text(font: b.heading_font, size: 10pt, weight: "bold", fill: b.panel)[#p.at("title", default: "")]
+    #text(font: b.heading_font, size: 10pt, weight: "bold", fill: b.panel)[#get_str(p, "title")]
     #v(3pt)
-    #text(font: b.body_font, size: 8.4pt, fill: b.text)[#p.at("body", default: "")]
+    #text(font: b.body_font, size: 8.4pt, fill: b.text)[#get_str(p, "body")]
   ]),
 )
 
@@ -210,8 +211,8 @@
 
 #pp_section_bar(b, "02", "Technical Specifications & Tier Comparison")
 
-#let s_headers = data.at("specs_headers", default: ())
-#let s_rows = data.at("specs_rows", default: ())
+#let s_headers = get_list(data, "specs_headers")
+#let s_rows = get_list(data, "specs_rows")
 #if s_headers.len() > 0 [
   #let col_spec = (1.15fr,) + (1fr,) * (s_headers.len() - 1)
   #pp_table(
@@ -226,7 +227,7 @@
 #v(8pt)
 #pp_section_bar(b, "03", "Pricing, SKU & Commercial Licensing")
 
-#let pr = data.at("pricing", default: (:))
+#let pr = get_dict(data, "pricing")
 #block(
   width: 100%,
   fill: if cfg.is_print { surface_light } else { surface_tint },
@@ -240,11 +241,11 @@
     gutter: 12pt,
     align: (left + top, right + top),
     [
-      #text(font: b.mono_font, size: 6.8pt, weight: "bold", fill: b.accent, tracking: 0.06em)[#pr.at("sku_badge", default: "")]
+      #text(font: b.mono_font, size: 6.8pt, weight: "bold", fill: b.accent, tracking: 0.06em)[#get_str(pr, "sku_badge")]
       #v(2pt)
-      #text(font: b.heading_font, size: 11.5pt, weight: "bold", fill: b.panel)[#pr.at("headline", default: "")]
+      #text(font: b.heading_font, size: 11.5pt, weight: "bold", fill: b.panel)[#get_str(pr, "headline")]
       #v(4pt)
-      #text(font: b.body_font, size: 8.5pt, fill: b.text)[#pr.at("details", default: "")]
+      #text(font: b.body_font, size: 8.5pt, fill: b.text)[#get_str(pr, "details")]
     ],
     block(
       fill: white,
@@ -253,13 +254,13 @@
       inset: (x: 12pt, y: 8pt),
     )[
       #align(center)[
-        #text(font: b.heading_font, size: 18pt, weight: "bold", fill: b.panel)[#pr.at("price", default: "")]
+        #text(font: b.heading_font, size: 18pt, weight: "bold", fill: b.panel)[#get_str(pr, "price")]
         #linebreak()
-        #text(font: b.mono_font, size: 6.4pt, fill: text_secondary)[#pr.at("unit", default: "")]
+        #text(font: b.mono_font, size: 6.4pt, fill: text_secondary)[#get_str(pr, "unit")]
       ]
     ],
   )
-  #let p_bullets = pr.at("bullets", default: ())
+  #let p_bullets = get_list(pr, "bullets")
   #if p_bullets.len() > 0 [
     #v(6pt)
     #line(length: 100%, stroke: 0.5pt + border_subtle)
@@ -270,19 +271,19 @@
       ..p_bullets.map(item => [
         #text(font: b.mono_font, size: 7.5pt, weight: "bold", fill: b.accent)[+]
         #h(3pt)
-        #text(font: b.body_font, size: 8pt, fill: b.text)[#item]
+        #text(font: b.body_font, size: 8pt, fill: b.text)[#(if item == none { "" } else { str(item) })]
       ]),
     )
   ]
 ]
 
 #v(7pt)
-#pp_callout(b, "QUALITY ASSURANCE & ISOLATION", str(data.at("compliance_note", default: "")))
+#pp_callout(b, "QUALITY ASSURANCE & ISOLATION", get_str(data, "compliance_note"))
 
 #v(1fr)
 
 // QR / CTA Contact Footer Block
-#let cta = data.at("cta", default: (:))
+#let cta = get_dict(data, "cta")
 #block(
   width: 100%,
   fill: if cfg.is_print { surface_light } else { b.bg },
@@ -303,17 +304,17 @@
     gutter: 12pt,
     align: (left + horizon, right + horizon),
     [
-      #text(font: b.heading_font, size: 11pt, weight: "bold", fill: cta_title_col)[#cta.at("heading", default: "")]
+      #text(font: b.heading_font, size: 11pt, weight: "bold", fill: cta_title_col)[#get_str(cta, "heading")]
       #v(2.5pt)
-      #text(font: b.body_font, size: 8.2pt, fill: cta_sub_col)[#cta.at("subtext", default: "")]
+      #text(font: b.body_font, size: 8.2pt, fill: cta_sub_col)[#get_str(cta, "subtext")]
       #v(5pt)
-      #text(font: b.mono_font, size: 7.2pt, weight: "bold", fill: cta_accent_col)[#cta.at("email", default: "")]
-      #text(font: b.mono_font, size: 7pt, fill: cta_sub_col)[ · #cta.at("phone", default: "")]
+      #text(font: b.mono_font, size: 7.2pt, weight: "bold", fill: cta_accent_col)[#get_str(cta, "email")]
+      #text(font: b.mono_font, size: 7pt, fill: cta_sub_col)[ · #get_str(cta, "phone")]
       #linebreak()
-      #text(font: b.mono_font, size: 6.6pt, fill: cta_sub_col)[#cta.at("url", default: "") · #cta.at("location", default: "")]
+      #text(font: b.mono_font, size: 6.6pt, fill: cta_sub_col)[#get_str(cta, "url") · #get_str(cta, "location")]
     ],
     qr_badge(
-      str(cta.at("url", default: b.name)),
+      get_str(cta, "url", fallback: b.name),
       size: 46pt,
       dark: b.panel,
       light: white,

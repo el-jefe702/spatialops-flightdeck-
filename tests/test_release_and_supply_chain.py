@@ -2,6 +2,7 @@ import hashlib
 import importlib.util
 import os
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -163,7 +164,7 @@ def test_ci_and_release_workflows_triggers_timeouts_and_pip_caching():
     # 3. ci.yml must key pip cache on requirements-dev.txt + pyproject.toml and use pinned installs
     ci_text = CI_WORKFLOW_PATH.read_text(encoding="utf-8")
     assert 'cache-dependency-path: ".github/workflows/ci.yml"' not in ci_text
-    assert not re.search(r"pip install[^\n]*\b(?:pytest|ruff|mypy)\b", ci_text)
+    assert not re.search(r"pip install[^\n]*\b(?:pytest|ruff|mypy|fonttools|brotli)\b", ci_text)
     ci_jobs = _extract_workflow_jobs(ci_text)
     for job_id in ("test", "lint"):
         job_body = ci_jobs[job_id]
@@ -173,9 +174,11 @@ def test_ci_and_release_workflows_triggers_timeouts_and_pip_caching():
         ), f"ci.yml:{job_id} must key pip cache on requirements-dev.txt and pyproject.toml"
         assert "python -m pip install -r requirements-dev.txt" in job_body
 
-    # 4. requirements-dev.txt must pin pytest, ruff, and mypy with ==
+    # 4. requirements-dev.txt must pin pytest, fonttools, brotli, ruff, and mypy with ==
     req_text = REQUIREMENTS_DEV_PATH.read_text(encoding="utf-8")
     assert re.search(r"^pytest==[0-9]+(?:\.[0-9]+)+$", req_text, re.MULTILINE)
+    assert re.search(r"^fonttools==[0-9]+(?:\.[0-9]+)+$", req_text, re.MULTILINE)
+    assert re.search(r"^brotli==[0-9]+(?:\.[0-9]+)+$", req_text, re.MULTILINE)
     assert re.search(r"^ruff==[0-9]+(?:\.[0-9]+)+$", req_text, re.MULTILINE)
     assert re.search(r"^mypy==[0-9]+(?:\.[0-9]+)+$", req_text, re.MULTILINE)
 
@@ -193,6 +196,115 @@ def test_ci_and_encoding_workflows_pin_actions_to_full_sha():
         assert re.search(r"^permissions:\n  contents: read\b", text, re.MULTILINE), (
             f"Missing read-only contents permission in {workflow_path.name}"
         )
+
+
+def _parse_release_staged_paths(workflow_text: str) -> tuple[set[str], set[str]]:
+    staged_files: set[str] = set()
+    staged_dirs: set[str] = set()
+    for line in workflow_text.splitlines():
+        stripped = line.strip()
+        if not stripped.startswith("cp "):
+            continue
+        tokens = shlex.split(stripped)
+        if not tokens or tokens[0] != "cp":
+            continue
+        if tokens[-1].rstrip("/") != "${STAGE_DIR}":
+            continue
+        flags = [tok for tok in tokens[1:-1] if tok.startswith("-")]
+        sources = [tok.removeprefix("./").rstrip("/") for tok in tokens[1:-1] if not tok.startswith("-")]
+        if any(flag in ("-R", "-r", "--recursive") for flag in flags):
+            staged_dirs.update(sources)
+        else:
+            staged_files.update(sources)
+    return staged_files, staged_dirs
+
+
+def _is_path_staged(rel_path: str, staged_files: set[str], staged_dirs: set[str]) -> bool:
+    normalized = rel_path.removeprefix("./").rstrip("/")
+    if normalized in staged_files or normalized in staged_dirs:
+        return True
+    parts = Path(normalized).parts
+    return any("/".join(parts[:i]) in staged_dirs for i in range(1, len(parts)))
+
+
+def test_release_workflow_stages_required_docker_and_compose_paths():
+    workflow_text = WORKFLOW_PATH.read_text(encoding="utf-8")
+    staged_files, staged_dirs = _parse_release_staged_paths(workflow_text)
+
+    assert staged_files, "Expected file cp staging command in release.yml"
+    assert staged_dirs, "Expected recursive cp -R staging command in release.yml"
+
+    for rel_file in staged_files:
+        assert (ROOT / rel_file).is_file(), f"Staged file missing in repo: {rel_file}"
+    for rel_dir in staged_dirs:
+        assert (ROOT / rel_dir).is_dir(), f"Staged directory missing in repo: {rel_dir}"
+
+    # 1. Every host build-context COPY source in Dockerfile (excluding multi-stage COPY --from=...)
+    dockerfile_sources: list[str] = []
+    for raw_line in DOCKERFILE_PATH.read_text(encoding="utf-8").splitlines():
+        match = re.match(r"^\s*COPY\s+(.+)$", raw_line, re.IGNORECASE)
+        if not match:
+            continue
+        tokens = shlex.split(match.group(1))
+        flags = [tok for tok in tokens if tok.startswith("--")]
+        if any(flag.startswith("--from=") for flag in flags):
+            continue
+        positional = [tok for tok in tokens if not tok.startswith("--")]
+        assert len(positional) >= 2, f"Unexpected COPY syntax in Dockerfile: {raw_line}"
+        dockerfile_sources.extend(positional[:-1])
+
+    assert dockerfile_sources, "Expected at least one host COPY source in Dockerfile"
+    missing_docker_sources = [
+        src for src in dockerfile_sources if not _is_path_staged(src, staged_files, staged_dirs)
+    ]
+    assert not missing_docker_sources, (
+        f"Dockerfile COPY sources missing from release.yml staging: {missing_docker_sources}"
+    )
+
+    # 2. Every Git-tracked relative bind mount in docker-compose.yml
+    tracked_files = set(
+        subprocess.check_output(["git", "ls-files"], cwd=ROOT, text=True).splitlines()
+    )
+    compose_lines = COMPOSE_PATH.read_text(encoding="utf-8").splitlines()
+    tracked_bind_mounts: list[str] = []
+    in_volumes = False
+    volumes_indent = -1
+    for raw_line in compose_lines:
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(raw_line) - len(raw_line.lstrip(" "))
+        if re.match(r"^volumes:\s*$", stripped):
+            in_volumes = True
+            volumes_indent = indent
+            continue
+        if in_volumes and indent <= volumes_indent:
+            in_volumes = False
+        if not in_volumes:
+            continue
+        mount_match = re.match(r'^-\s*["\']?(\./[^:"\'\s]+):', stripped)
+        if not mount_match:
+            continue
+        host_path = mount_match.group(1).removeprefix("./").rstrip("/")
+        is_tracked = host_path in tracked_files or any(
+            tf.startswith(f"{host_path}/") for tf in tracked_files
+        )
+        if is_tracked:
+            tracked_bind_mounts.append(host_path)
+
+    assert tracked_bind_mounts, "Expected at least one Git-tracked bind mount in docker-compose.yml"
+    missing_compose_mounts = [
+        mount for mount in tracked_bind_mounts if not _is_path_staged(mount, staged_files, staged_dirs)
+    ]
+    assert not missing_compose_mounts, (
+        f"Git-tracked docker-compose.yml bind mounts missing from release.yml staging: {missing_compose_mounts}"
+    )
+
+    # 3. .dockerignore must be staged so tarball docker build matches repo context rules
+    assert (ROOT / ".dockerignore").is_file()
+    assert _is_path_staged(".dockerignore", staged_files, staged_dirs), (
+        ".dockerignore must be staged in release.yml"
+    )
 
 
 def test_docker_compose_pins_cloudflared_with_digest_and_no_latest():
