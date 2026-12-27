@@ -1772,7 +1772,6 @@ def generate_next_matter_id(
     tid = _resolve_tenant(tenant_id)
     date_ymd = (date_str or utc_now()[:10]).replace("-", "")
     is_pg = not isinstance(conn, sqlite3.Connection)
-    ph = "%s" if is_pg else "?"
     if is_pg:
         seq_row = conn.execute(
             "SELECT last_seq FROM matter_sequences WHERE tenant_id = %s AND date_ymd = %s FOR UPDATE",
@@ -3142,7 +3141,6 @@ def _read_state(
     return {
         "empty": False,
         "has_matters": True,
-        "tenant_id": tid,
         "matter_id": mid,
         "nickname": m["nickname"] or "",
         "intake_summary": m["intake_summary"] or "",
