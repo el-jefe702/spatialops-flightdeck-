@@ -2030,6 +2030,9 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
                 if len(parts) == 4 and parts[0] == "api" and parts[1] == "jobs":
                     job_id = parts[2]
                     action = parts[3]
+                    if action in ("cancel", "retry"):
+                        if not db.require_write(self):
+                            return
                     if action == "cancel":
                         job = job_runner.cancel_job(job_id)
                         if job is None:
