@@ -16,6 +16,7 @@ import auth
 import branding
 import db
 import doc_helpers
+import integrations
 import job_runner
 import recursive_self_improve as rsi
 import stage_guards
@@ -340,6 +341,11 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
             )
             return True
 
+        ok_body_iso, body_iso_err, _ = integrations.validate_ingress_isolation_fields(body)
+        if not ok_body_iso and body_iso_err is not None:
+            self._send_json(400, body_iso_err)
+            return True
+
         column_map = body.get("column_map") if isinstance(body.get("column_map"), dict) else None
         errors: list[dict[str, Any]] = []
         validated_rows: list[dict[str, Any]] = []
@@ -393,6 +399,20 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
                 )
                 continue
 
+            # Validate optional canonical classification / isolation fields on the raw row
+            ok_row_cls, row_cls_err, row_canonical_cls = integrations.validate_ingress_isolation_fields(
+                raw_row, allow_empty_string=True
+            )
+            if not ok_row_cls and row_cls_err is not None:
+                errors.append(
+                    {
+                        "row": idx,
+                        "matter_id": mid,
+                        **row_cls_err,
+                    }
+                )
+                continue
+
             # Validate isolated & preserve FieldIT-WhiteLabel isolation defaults
             ok_iso, parsed_iso = _parse_import_bool(row.get("isolated"))
             if not ok_iso:
@@ -401,12 +421,18 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
                         "row": idx,
                         "matter_id": mid,
                         "error": "invalid_isolated",
-                        "message": f"Invalid isolated value '{row.get('isolated')}'. Use true/false.",
+                        "allowed": list(integrations.CANONICAL_ISOLATION_VALUES),
+                        "message": (
+                            f"Invalid isolated value '{row.get('isolated')}'. "
+                            f"Use true/false or canonical values: {', '.join(integrations.CANONICAL_ISOLATION_VALUES)}."
+                        ),
                     }
                 )
                 continue
+            if row_canonical_cls is not None and parsed_iso is None:
+                parsed_iso = row_canonical_cls == integrations.IsolationClassification.CLIENT_ISOLATED.value
             if entity == "FieldIT-WhiteLabel":
-                if parsed_iso is False:
+                if parsed_iso is False or row_canonical_cls == integrations.IsolationClassification.INTERNAL.value:
                     errors.append(
                         {
                             "row": idx,
@@ -558,7 +584,18 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
             resolved_key = "spatialops"
         if not db.require_avenue_access(self, entity):
             return True
-        isolated = True if resolved_key == "it_whitelabel" else bool(sanitized_body.get("isolated", True))
+        ok_iso_cls, iso_cls_err, canonical_cls = integrations.validate_ingress_isolation_fields(sanitized_body)
+        if not ok_iso_cls and iso_cls_err is not None:
+            self._send_json(400, iso_cls_err)
+            return True
+        if resolved_key == "it_whitelabel":
+            isolated = True
+        elif "isolated" in sanitized_body:
+            isolated = bool(sanitized_body.get("isolated", True))
+        elif canonical_cls is not None:
+            isolated = canonical_cls == integrations.IsolationClassification.CLIENT_ISOLATED.value
+        else:
+            isolated = True
         raw_stage = sanitized_body.get("selectedStage")
         selected_stage = str(raw_stage).strip() if raw_stage is not None and str(raw_stage).strip() else "00"
         ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
@@ -619,6 +656,12 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
             valid_rev = None
 
         sanitized_body = stage_guards.strip_untrusted_bypass_keys(body)
+        ok_iso_cls, iso_cls_err, canonical_cls = integrations.validate_ingress_isolation_fields(sanitized_body)
+        if not ok_iso_cls and iso_cls_err is not None:
+            self._send_json(400, iso_cls_err)
+            return True
+        if canonical_cls is not None and "isolated" not in sanitized_body:
+            sanitized_body["isolated"] = canonical_cls == integrations.IsolationClassification.CLIENT_ISOLATED.value
         if "entity" in sanitized_body:
             raw_entity = sanitized_body.get("entity")
             try:
@@ -835,6 +878,10 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
             return True
         ok_access, scoped_mid = db.check_matter_access(self, valid_mid)
         if not ok_access:
+            return True
+        ok_iso_cls, iso_cls_err, _ = integrations.validate_ingress_isolation_fields(body)
+        if not ok_iso_cls and iso_cls_err is not None:
+            self._send_json(400, iso_cls_err)
             return True
         canonical = json.dumps(body, sort_keys=True)
         payload_sha = hashlib.sha256(canonical.encode("utf-8")).hexdigest()

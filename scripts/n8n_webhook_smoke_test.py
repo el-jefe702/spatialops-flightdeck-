@@ -199,10 +199,10 @@ def run_smoke_suite(
     data = _extract_dict(parsed)
     ep1_ok &= record(
         code == 200
-        and data.get("isolation") == "CLIENT_ISOLATED"
+        and data.get("isolation") == "CLIENT-ISOLATED"
         and data.get("allow_qdrant_768d") is False
         and bool(CANONICAL_MATTER_ID_RE.fullmatch(str(data.get("matter_id", "")))),
-        f"1c. POST {path1} classifies body.client as CLIENT_ISOLATED and blocks Qdrant",
+        f"1c. POST {path1} classifies body.client as CLIENT-ISOLATED and blocks Qdrant",
         f"status={code}, isolation={data.get('isolation')}, allow_qdrant_768d={data.get('allow_qdrant_768d')}",
     )
     if ep1_ok:
@@ -318,9 +318,9 @@ def run_smoke_suite(
     ep3_ok &= record(
         code == 200
         and data.get("entity") == "FieldIT"
-        and data.get("isolation") == "CLIENT_ISOLATED"
+        and data.get("isolation") == "CLIENT-ISOLATED"
         and data.get("dry_run") is True,
-        f"3c. POST {path3} preserves FieldIT and classifies body.client as CLIENT_ISOLATED in dry_run",
+        f"3c. POST {path3} preserves FieldIT and classifies body.client as CLIENT-ISOLATED in dry_run",
         f"status={code}, entity={data.get('entity')}, isolation={data.get('isolation')}, dry_run={data.get('dry_run')}",
     )
     if ep3_ok:
@@ -482,11 +482,11 @@ def run_smoke_suite(
     ep6_ok &= record(
         code == 200
         and data.get("dry_run") is True
-        and data.get("isolation") == "CLIENT_ISOLATED"
+        and data.get("isolation") == "CLIENT-ISOLATED"
         and data.get("qdrant_allowed") is False
         and "0.0.0.0" not in mcp_server
         and bool(mcp_server),
-        f"6c. POST {path6} dry-run enforces CLIENT_ISOLATED and uses routable mcp_server URL",
+        f"6c. POST {path6} dry-run enforces CLIENT-ISOLATED and uses routable mcp_server URL",
         f"status={code}, dry_run={data.get('dry_run')}, isolation={data.get('isolation')}, mcp_server={mcp_server!r}",
     )
     if ep6_ok:
@@ -517,7 +517,7 @@ def run_smoke_suite(
     data = _extract_dict(parsed)
     ep7_ok &= record(
         code == 200 and data.get("ok") is True and data.get("qdrant_allowed") is False,
-        f"7b. POST {path7} accepts authenticated request and enforces CLIENT_ISOLATED",
+        f"7b. POST {path7} accepts authenticated request and enforces CLIENT-ISOLATED",
         f"status={code}, ok={data.get('ok')}, qdrant_allowed={data.get('qdrant_allowed')}",
     )
     if ep7_ok:

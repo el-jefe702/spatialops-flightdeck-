@@ -248,3 +248,26 @@ def test_guard_rejects_missing_or_invalid_tenant_id_for_fieldit(bad_tenant: Any)
     assert res["tenant_id"] is None
     assert res["tenant_id_valid"] is False
     assert res["tenant_vault_collection"] == "BLOCKED"
+
+
+@pytest.mark.parametrize(
+    "raw_iso",
+    ["CLIENT_ISOLATED", "client_isolated", "client-isolated", "[CLIENT-ISOLATED]", "UNKNOWN"],
+)
+def test_guard_flags_non_canonical_inputs_while_emitting_canonical_client_isolated(raw_iso: str) -> None:
+    [res] = _run_guard_js([{"tenant_id": "spatialops", "isolation": raw_iso}])
+    assert res["isolation"] == "CLIENT-ISOLATED"
+    assert res["classification"] == "CLIENT-ISOLATED"
+    assert res["isolated"] is True
+    assert res["non_canonical_isolation"] is True
+    assert res["isolation_warning"] == "non_canonical_isolation_input"
+    assert res["raw_isolation_input"] == raw_iso.strip()
+
+
+@pytest.mark.parametrize("canonical_iso", ["CLIENT-ISOLATED", "INTERNAL"])
+def test_guard_does_not_flag_canonical_isolation_inputs(canonical_iso: str) -> None:
+    [res] = _run_guard_js([{"tenant_id": "spatialops", "isolation": canonical_iso}])
+    assert res["isolation"] == canonical_iso
+    assert res["non_canonical_isolation"] is False
+    assert "isolation_warning" not in res
+

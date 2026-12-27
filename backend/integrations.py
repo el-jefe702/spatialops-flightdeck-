@@ -24,6 +24,7 @@ import urllib.parse
 import urllib.request
 import uuid
 from email.message import EmailMessage
+from enum import Enum
 from typing import Any
 
 try:
@@ -103,6 +104,156 @@ def _require_qdrant_api_key(api_key: str) -> str:
 
 
 TENANT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+class IsolationClassification(str, Enum):
+    """Canonical isolation classification enum enforced at API/webhook ingress."""
+
+    CLIENT_ISOLATED = "CLIENT-ISOLATED"
+    INTERNAL = "INTERNAL"
+
+
+CANONICAL_ISOLATION_VALUES: tuple[str, ...] = (
+    IsolationClassification.CLIENT_ISOLATED.value,
+    IsolationClassification.INTERNAL.value,
+)
+_CANONICAL_ISOLATION_SET = frozenset(CANONICAL_ISOLATION_VALUES)
+
+
+def validate_isolation_classification(
+    raw: Any,
+    *,
+    field_name: str = "classification",
+) -> str | None:
+    """Strictly validate an optional ingress isolation/classification field.
+
+    Returns None if raw is None. Otherwise requires an exact canonical enum
+    string ('CLIENT-ISOLATED' or 'INTERNAL') and raises ValueError on any
+    non-canonical value (including underscore variants like 'CLIENT_ISOLATED').
+    """
+    if raw is None:
+        return None
+    if not isinstance(raw, str):
+        raise ValueError(
+            f"Invalid {field_name} value {raw!r}. "
+            f"Allowed canonical values: {', '.join(CANONICAL_ISOLATION_VALUES)}."
+        )
+    cleaned = raw.strip()
+    if cleaned not in _CANONICAL_ISOLATION_SET:
+        raise ValueError(
+            f"Invalid {field_name} value {raw!r}. "
+            f"Allowed canonical values: {', '.join(CANONICAL_ISOLATION_VALUES)}."
+        )
+    return cleaned
+
+
+def validate_ingress_isolation_fields(
+    body: dict[str, Any] | None,
+    *,
+    allow_empty_string: bool = False,
+) -> tuple[bool, dict[str, Any] | None, str | None]:
+    """Validate optional 'classification' and 'isolation' fields on ingress payloads.
+
+    Returns (is_valid, error_payload_or_None, canonical_value_or_None).
+    """
+    if not isinstance(body, dict):
+        return True, None, None
+
+    containers: list[tuple[str, dict[str, Any]]] = [("", body)]
+    nested = body.get("payload")
+    if isinstance(nested, dict):
+        containers.append(("payload.", nested))
+
+    resolved: dict[str, str] = {}
+    for prefix, container in containers:
+        for key in ("classification", "isolation"):
+            if key not in container or container.get(key) is None:
+                continue
+            raw_val = container.get(key)
+            if allow_empty_string and isinstance(raw_val, str) and raw_val.strip() == "":
+                continue
+            field_label = f"{prefix}{key}"
+            try:
+                canonical = validate_isolation_classification(raw_val, field_name=field_label)
+            except ValueError as exc:
+                return (
+                    False,
+                    {
+                        "error": "invalid_isolation_classification",
+                        "field": field_label,
+                        "value": raw_val,
+                        "allowed": list(CANONICAL_ISOLATION_VALUES),
+                        "message": str(exc),
+                    },
+                    None,
+                )
+            if canonical is not None:
+                resolved[field_label] = canonical
+
+    distinct = set(resolved.values())
+    if len(distinct) > 1:
+        return (
+            False,
+            {
+                "error": "conflicting_isolation_classification",
+                "fields": resolved,
+                "allowed": list(CANONICAL_ISOLATION_VALUES),
+                "message": (
+                    "Conflicting isolation/classification values provided. "
+                    f"Allowed canonical values: {', '.join(CANONICAL_ISOLATION_VALUES)}."
+                ),
+            },
+            None,
+        )
+    canonical_value = next(iter(distinct)) if distinct else None
+    return True, None, canonical_value
+
+
+def normalize_isolation_classification(raw: Any) -> str:
+    """Defense-in-depth fail-closed egress normalizer for isolation labels.
+
+    Returns '' when raw is None or blank so callers can fall back to boolean flags.
+    Normalizes any non-empty variant (including underscore 'CLIENT_ISOLATED',
+    bracketed '[CLIENT-ISOLATED]', or unknown strings) fail-closed to
+    'CLIENT-ISOLATED'; returns 'INTERNAL' only for explicit 'INTERNAL'.
+    """
+    if raw is None:
+        return ""
+    text = str(raw).strip()
+    if not text:
+        return ""
+    cleaned = re.sub(r"^\[+|\]+$", "", text).strip().upper()
+    cleaned = re.sub(r"[\s_-]+", "-", cleaned)
+    if cleaned == IsolationClassification.INTERNAL.value:
+        return IsolationClassification.INTERNAL.value
+    return IsolationClassification.CLIENT_ISOLATED.value
+
+
+def _is_truthy_isolated_flag(val: Any) -> bool:
+    if val is None or val is False or val == 0:
+        return False
+    if val is True or val == 1:
+        return True
+    if isinstance(val, str):
+        s = val.strip().lower()
+        if s in ("", "false", "0", "no", "n"):
+            return False
+        return True
+    return bool(val)
+
+
+def is_isolated_classification(payload: dict[str, Any] | None) -> bool:
+    """Return True (fail closed) if payload signals CLIENT-ISOLATED via flags or labels."""
+    if not isinstance(payload, dict):
+        return False
+    for flag_key in ("isolated", "client_isolated", "is_client_isolated"):
+        if _is_truthy_isolated_flag(payload.get(flag_key)):
+            return True
+    for label_key in ("classification", "isolation"):
+        normalized = normalize_isolation_classification(payload.get(label_key))
+        if normalized and normalized != IsolationClassification.INTERNAL.value:
+            return True
+    return False
 INTERNAL_TENANT_IDS = frozenset({
     "spatialops",
     "spatialops-llc",
@@ -341,14 +492,13 @@ def dispatch_tenant_n8n_workflow(
 
 def create_gmail_draft(draft_payload: dict[str, Any], pdf_path: str, isolated: bool = False) -> dict[str, Any]:
     payload = draft_payload if isinstance(draft_payload, dict) else {}
-    classification = str(payload.get("classification") or "").strip().upper()
     external = bool(payload.get("is_external_tenant")) or is_external_tenant(
         payload.get("tenant_id"),
         entity=payload.get("entity"),
         avenue=payload.get("avenue"),
         brand=payload.get("brand"),
     )
-    if isolated or external or bool(payload.get("isolated")) or classification == "CLIENT-ISOLATED":
+    if isolated or external or is_isolated_classification(payload):
         return {
             "mode": "blocked_client_isolated",
             "status": "BLOCKED",
@@ -398,7 +548,6 @@ def create_gmail_draft(draft_payload: dict[str, Any], pdf_path: str, isolated: b
 
 def sync_drive_catalog(manifest: dict[str, Any], manifest_path: str, isolated: bool = False) -> dict[str, Any]:
     m = manifest if isinstance(manifest, dict) else {}
-    classification = str(m.get("classification") or "").strip().upper()
     qdrant_firewall = str(m.get("qdrant_firewall") or "").strip().upper()
     external = bool(m.get("is_external_tenant")) or is_external_tenant(
         m.get("tenant_id"),
@@ -409,8 +558,7 @@ def sync_drive_catalog(manifest: dict[str, Any], manifest_path: str, isolated: b
     if (
         isolated
         or external
-        or bool(m.get("isolated"))
-        or classification == "CLIENT-ISOLATED"
+        or is_isolated_classification(m)
         or qdrant_firewall in {"BLOCKED", "ISOLATED"}
     ):
         return {
@@ -835,9 +983,7 @@ def _shared_qdrant_block_reason(
         indexing = source.get("qdrant_768d_indexing")
         if indexing is False or (isinstance(indexing, str) and indexing.strip().lower() == "false"):
             return "blocked_client_isolated"
-        if source.get("isolated") is True:
-            return "blocked_client_isolated"
-        if str(source.get("classification") or "").strip().upper() == "CLIENT-ISOLATED":
+        if is_isolated_classification(source):
             return "blocked_client_isolated"
         if str(source.get("qdrant_firewall") or "").strip().upper() in {"BLOCKED", "ISOLATED"}:
             return "blocked_client_isolated"

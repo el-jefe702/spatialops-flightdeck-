@@ -137,7 +137,7 @@ def test_guardrail_case_insensitive_client_isolated_preserves_brand(
             }
         ],
     )
-    assert res["isolation"] == "CLIENT_ISOLATED"
+    assert res["isolation"] == "CLIENT-ISOLATED"
     assert res["isolated"] is True
     assert res["qdrant_allowed"] is False
     assert res["qdrant_768d_indexing"] is False
@@ -185,7 +185,7 @@ def test_wf02_preserves_all_build_fields_without_forcing_dry_run() -> None:
     assert res["dry_run"] is False
     assert res["brand"] == "slcreations"
     assert res["cad_archetype"] == "bracket"
-    assert res["isolation"] == "CLIENT_ISOLATED"
+    assert res["isolation"] == "CLIENT-ISOLATED"
 
 
 def test_wf03_preserves_quote_fields_and_computes_non_zero_invoice() -> None:
@@ -218,7 +218,7 @@ def test_wf03_preserves_quote_fields_and_computes_non_zero_invoice() -> None:
     assert computed["net_payout"] == 780
     assert computed["create_gmail_draft"] is True
     assert computed["to"] == "client@example.com"
-    assert computed["isolation"] == "CLIENT_ISOLATED"
+    assert computed["isolation"] == "CLIENT-ISOLATED"
 
 
 def test_wf05_preserves_audit_metrics_and_emits_iterate_and_wrapped_templates() -> None:
@@ -242,7 +242,7 @@ def test_wf05_preserves_audit_metrics_and_emits_iterate_and_wrapped_templates() 
     [scored] = _run_code_node(scorer_js, [guarded])
     assert scored["gate"] == "ITERATE"
     assert scored["p1_blockers"] == 2
-    assert scored["isolation"] == "CLIENT_ISOLATED"
+    assert scored["isolation"] == "CLIENT-ISOLATED"
     assert scored["brand"] == "spatialops"
 
     for node_name in ("Emit SHIP (Call a Win)", "Emit ITERATE (P1-P3 Action List)"):

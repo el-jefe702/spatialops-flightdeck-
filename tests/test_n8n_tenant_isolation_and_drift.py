@@ -96,7 +96,7 @@ def test_wf03_blocks_external_fieldit_gmail_draft_while_preserving_internal() ->
     [guarded] = _run_code_node(guard_js, [ext_payload])
     assert guarded["is_external_tenant"] is True
     assert guarded["internal_connectors_allowed"] is False
-    assert guarded["isolation"] == "CLIENT_ISOLATED"
+    assert guarded["isolation"] == "CLIENT-ISOLATED"
 
     [computed] = _run_code_node(compute_js, [guarded])
     assert computed["create_gmail_draft"] is False
@@ -264,7 +264,7 @@ def test_dynamic_intake_compiler_namespaces_pdf_paths_and_blocks_traversal() -> 
     )
     assert res_a["compiled_pdf"] == "/data/compiled/tenant-alpha/MAT-20261226-201.pdf"
     assert res_b["compiled_pdf"] == "/data/compiled/tenant-beta/MAT-20261226-201.pdf"
-    assert res_a["isolation"] == "CLIENT_ISOLATED"
+    assert res_a["isolation"] == "CLIENT-ISOLATED"
     assert res_a["tenant_id"] == "tenant-alpha"
 
     # Path traversal attempts must fail closed
