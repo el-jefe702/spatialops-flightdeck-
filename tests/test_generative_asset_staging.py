@@ -247,7 +247,7 @@ def test_opted_in_draft_stages_only_in_staging_and_preserves_brand_json(
     assert (staging_dir / "mark.draft.png").is_file()
     assert (staging_dir / "mark.provenance.json").is_file()
     assert db.get_tenant_brand("apex-field") == brand_before
-    assert not (tmp_path / "tenant_assets" / "apex-field" / "mark.png").exists()
+    assert not (Path(tb._tenant_assets_dir("apex-field")) / "mark.png").exists()
 
     # Verify preview route serves staged bytes with strict headers
     h_prev = _DummyHandler("/api/tenants/apex-field/generative/drafts/mark/preview")
@@ -320,7 +320,7 @@ def test_approve_and_freeze_validates_freezes_sha256_and_records_approver(
     assert prov["sha256"] == asset["sha256"]
 
     # Frozen file exists in tenant assets/ and is sanitized
-    frozen_path = tmp_path / "tenant_assets" / "apex-field" / "mark.svg"
+    frozen_path = Path(tb._tenant_assets_dir("apex-field")) / "mark.svg"
     assert frozen_path.is_file()
     frozen_bytes = frozen_path.read_bytes()
     assert b"<script" not in frozen_bytes.lower()
@@ -443,7 +443,7 @@ def test_provider_errors_redact_api_key(
 def test_typst_and_zola_compile_paths_are_offline_and_deterministic_with_frozen_asset(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    data_dir = _init_temp_data(monkeypatch, tmp_path)
+    _init_temp_data(monkeypatch, tmp_path)
     _seed_tenant("apex-field")
 
     # Verify compile modules do not import asset_generator or read staging directories
@@ -455,7 +455,7 @@ def test_typst_and_zola_compile_paths_are_offline_and_deterministic_with_frozen_
 
     # Freeze a generative asset into tenant storage
     meta = tb.save_tenant_asset("apex-field", "mark", "mark.svg", "image/svg+xml", VALID_SVG)
-    frozen_path = tmp_path / "tenant_assets" / "apex-field" / meta["filename"]
+    frozen_path = Path(tb._tenant_assets_dir("apex-field")) / meta["filename"]
     assert frozen_path.is_file()
 
     # Run two consecutive Typst 0.15.1 compile passes with fixed creation_timestamp
