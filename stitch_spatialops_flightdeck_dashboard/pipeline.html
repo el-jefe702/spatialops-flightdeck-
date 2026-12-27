@@ -120,9 +120,9 @@
               <span class="inline-flex items-center gap-xs"><span class="w-2.5 h-2.5 rounded-sm bg-secondary inline-block"></span> COMMERCIAL / ISOLATION GATE</span>
               <span class="inline-flex items-center gap-xs"><span class="w-2.5 h-2.5 rounded-sm bg-outline-variant inline-block"></span> DOWNSTREAM QUEUED</span>
             </div>
-            <div class="w-full flex items-center gap-md pt-xs" aria-label="Pipeline completion progress">
+            <div class="w-full flex items-center gap-md pt-xs">
               <span class="font-mono text-mono-sm text-on-surface-variant shrink-0">PIPELINE PROGRESS</span>
-              <div class="fd-progress-track flex-1" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="fd-rail-progress-bar">
+              <div class="fd-progress-track flex-1" role="progressbar" aria-label="Pipeline completion progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="fd-rail-progress-bar">
                 <div class="fd-progress-fill" id="fd-rail-progress-fill" style="width: 0%;"></div>
               </div>
               <span class="font-mono text-mono-sm text-tertiary tabular-nums shrink-0" id="fd-rail-progress-pct">0%</span>
@@ -446,12 +446,12 @@
     <!-- FOOTER COMMAND LINKS -->
     <footer class="w-full px-2xl py-md bg-surface-container fd-hairline-t flex flex-wrap items-center justify-between gap-4 font-mono text-xs text-[#CBD5E1]">
       <div class="flex flex-wrap items-center gap-4">
-        <a href="/" class="text-[#00F2FF] hover:underline underline-offset-4 inline-flex items-center gap-xs">
+        <a href="/" class="text-[#00F2FF] hover:underline underline-offset-4 inline-flex items-center gap-xs py-1">
           <span class="material-symbols-outlined text-sm" aria-hidden="true">home</span>
           <span>Launchpad Deck</span>
         </a>
         <span aria-hidden="true" class="text-[#334155]">·</span>
-        <a href="/branding.html" class="text-[#7DD3FC] hover:text-[#00F2FF] hover:underline underline-offset-4 inline-flex items-center gap-1.5">
+        <a href="/branding.html" class="text-[#7DD3FC] hover:text-[#00F2FF] hover:underline underline-offset-4 inline-flex items-center gap-1.5 py-1">
           <span>Brand Studio</span>
         </a>
         <span data-brand-slot="footer-brand" hidden class="text-[#94A3B8]"></span>
@@ -472,7 +472,6 @@
   </div>
 
   <script src="/assets/flightdeck-core.js?v=2"></script>
-  <script src="/assets/flightdeck-templates.js"></script>
   <script src="/assets/flightdeck-branding.js?v=1"></script>
   <script>
     (function () {

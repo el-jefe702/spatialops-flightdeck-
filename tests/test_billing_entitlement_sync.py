@@ -814,3 +814,113 @@ def test_n8n_billing_fail_closed_auth_stripe_form_and_subworkflow_wiring() -> No
     assert err_targets == ["Respond Billing Error (502)"]
     err_node = _get_node(wf03, "Respond Billing Error (502)")
     assert err_node["parameters"]["options"]["responseCode"] == 502
+
+
+def test_n8n_checkout_validates_and_forwards_seats_and_guards_active_sub(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _setup_isolated_db(monkeypatch, tmp_path)
+    wf_cp = _load_wf("WF_Billing_Checkout_Portal.json")
+    cp_js = _get_node(wf_cp, "Validate & Build Stripe Session Request")["parameters"]["jsCode"]
+
+    # Valid seat counts across Starter (1..2), Pro (1..10), Enterprise (1..50)
+    pro_out: dict[str, Any] = {}
+    for plan_code, seats in (("starter", 2), ("pro", 5), ("enterprise", 50)):
+        [out] = _run_code_node(
+            cp_js,
+            [
+                {
+                    "action": "checkout",
+                    "tenant_id": f"tenant_{plan_code}",
+                    "entity": "FieldIT",
+                    "plan_code": plan_code,
+                    "seats": seats,
+                }
+            ],
+        )
+        assert out["ok"] is True
+        assert out["seats"] == seats
+        assert out["stripe_form"]["line_items[0][quantity]"] == str(seats)
+        assert out["stripe_form"]["metadata[seat_count]"] == str(seats)
+        assert out["stripe_form"]["subscription_data[metadata][seat_count]"] == str(seats)
+        if plan_code == "pro":
+            pro_out = out
+
+    # Out-of-range seats rejected with 400
+    for plan_code, bad_seats in (("starter", 3), ("pro", 0), ("pro", 11), ("enterprise", 51)):
+        [err] = _run_code_node(
+            cp_js,
+            [
+                {
+                    "action": "checkout",
+                    "tenant_id": "tenant_bad_seats",
+                    "plan_code": plan_code,
+                    "seats": bad_seats,
+                }
+            ],
+        )
+        assert err["ok"] is False
+        assert err["http_code"] == 400
+        assert err["error"] == "seat_count_out_of_range"
+
+    # Verify HTTP Request node dynamically encodes seats from $json.stripe_form instead of hardcoded "1"
+    http_node = _get_node(wf_cp, "Stripe Create Checkout Session")
+    assert http_node["parameters"]["specifyBody"] == "string"
+    body_expr = str(http_node["parameters"]["body"]).strip()
+    assert body_expr.startswith("={{") and body_expr.endswith("}}")
+    inner_expr = body_expr[3:-2].strip()
+    [encoded_res] = _run_code_node(
+        f"const $json = $input.all()[0].json; return [{{ json: {{ encoded: ({inner_expr}) }} }}];",
+        [pro_out],
+    )
+    encoded_body = encoded_res["encoded"]
+    assert "line_items%5B0%5D%5Bquantity%5D=5" in encoded_body
+    assert "metadata%5Bseat_count%5D=5" in encoded_body
+    assert "subscription_data%5Bmetadata%5D%5Bseat_count%5D=5" in encoded_body
+
+    # Backend n8n bridge forwards seats and blocks active subscribers with 409
+    monkeypatch.setenv("N8N_BILLING_CHECKOUT_PORTAL_URL", "https://n8n.example.test/webhook/billing-checkout-portal")
+    captured_payloads: list[dict[str, Any]] = []
+
+    class _FakeResp:
+        def read(self) -> bytes:
+            return json.dumps({"ok": True, "url": "https://checkout.stripe.test/n8n_1", "session_id": "cs_n8n_1"}).encode("utf-8")
+
+        def __enter__(self) -> "_FakeResp":
+            return self
+
+        def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> bool:
+            return False
+
+    def _fake_urlopen(req: urllib.request.Request, timeout: float = 10.0) -> _FakeResp:
+        captured_payloads.append(json.loads((req.data or b"{}").decode("utf-8")))
+        return _FakeResp()
+
+    monkeypatch.setattr(urllib.request, "urlopen", _fake_urlopen)
+
+    code, res = billing.request_n8n_billing_session(
+        "checkout",
+        {"tenant_id": "tenant_n8n_new", "plan_id": "fieldit_pro", "seats": 5},
+    )
+    assert code == 200
+    assert res["ok"] is True
+    assert captured_payloads[-1]["seats"] == 5
+    assert captured_payloads[-1]["plan_code"] == "pro"
+
+    # Active subscriber is rejected with 409 without calling n8n
+    db.upsert_subscription(
+        "tenant_n8n_active",
+        "fieldit_starter",
+        stripe_customer_id="cus_n8n_act",
+        stripe_subscription_id="sub_n8n_act",
+        status="active",
+        provisioned=True,
+    )
+    prior_calls = len(captured_payloads)
+    code_409, res_409 = billing.request_n8n_billing_session(
+        "checkout",
+        {"tenant_id": "tenant_n8n_active", "plan_id": "fieldit_pro", "seats": 5},
+    )
+    assert code_409 == 409
+    assert res_409["error"] == "active_subscription_exists"
+    assert len(captured_payloads) == prior_calls
