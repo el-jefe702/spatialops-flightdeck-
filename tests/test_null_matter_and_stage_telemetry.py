@@ -426,6 +426,7 @@ def test_stage_telemetry_hydration_updates_stage01_02_02c_04_from_live_data() ->
   });
 
   env02c.load('flightdeck-core.js');
+  env02c.load('flightdeck-stages.js');
   const s02cState = {
     matter_id: 'MAT-20261226-001',
     isolated: true,
@@ -445,6 +446,7 @@ def test_stage_telemetry_hydration_updates_stage01_02_02c_04_from_live_data() ->
   env02.register('span', 's02-metric-qa-status', 'Pending');
   env02.register('span', 's02-metric-qa-sub', 'COLAB QA: NOT RUN');
   env02.load('flightdeck-core.js');
+  env02.load('flightdeck-stages.js');
   env02.sandbox.hydrateStage02Telemetry(s02cState);
 
   // Stage 04 telemetry hydration
@@ -453,6 +455,7 @@ def test_stage_telemetry_hydration_updates_stage01_02_02c_04_from_live_data() ->
   env04.register('button', 'catalog-version-toggle');
   env04.register('span', 'catalog-version-label', 'CATALOG: DRAFT v1.1');
   env04.load('flightdeck-core.js');
+  env04.load('flightdeck-stages.js');
   env04.sandbox.hydrateStage04Telemetry({
     matter_id: 'MAT-20261226-001',
     revision: 'v1.2',

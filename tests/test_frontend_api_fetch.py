@@ -1089,8 +1089,11 @@ const swCode = fs.readFileSync({json.dumps(str(sw_path))}, 'utf8');
   const listeners = {{}};
   const cacheBuckets = new Map();
   cacheBuckets.set('flightdeck-static-v0', new Map([['/old.css', 'old']]));
+  cacheBuckets.set('flightdeck-static-v1', new Map([['/legacy.css', 'legacy']]));
+  cacheBuckets.set('flightdeck-static-v2', new Map([['/legacy-v2.css', 'legacy-v2']]));
   let skipWaitingCalled = false;
   let claimCalled = false;
+  let fetchCalls = [];
 
   const caches = {{
     async open(name) {{
@@ -1123,7 +1126,17 @@ const swCode = fs.readFileSync({json.dumps(str(sw_path))}, 'utf8');
     URL,
     Promise,
     console: {{ warn() {{}}, log() {{}}, error() {{}} }},
-    fetch: async (req) => ({{ ok: true, type: 'basic', url: req.url, clone() {{ return this; }} }})
+    fetch: async (req) => {{
+      const u = typeof req === 'string' ? req : req.url;
+      fetchCalls.push(u);
+      return {{
+        ok: true,
+        type: 'basic',
+        url: u,
+        fromNetwork: true,
+        clone() {{ return {{ ok: true, type: 'basic', url: u, cached: true }}; }}
+      }};
+    }}
   }};
   vm.createContext(sandbox);
   vm.runInContext(swCode, sandbox, {{ filename: 'sw.js' }});
@@ -1133,9 +1146,12 @@ const swCode = fs.readFileSync({json.dumps(str(sw_path))}, 'utf8');
   listeners.install({{ waitUntil(p) {{ waitP = p; }} }});
   await waitP;
 
-  // Trigger activate -> old cache must be purged
+  // Trigger activate -> old caches (v0 and legacy v1) must be purged
   listeners.activate({{ waitUntil(p) {{ waitP = p; }} }});
   await waitP;
+
+  const activeCaches = Array.from(cacheBuckets.keys());
+  const precachedAtInstall = Array.from(cacheBuckets.get(activeCaches[0]).keys());
 
   // Trigger fetch for /api/matters -> must NOT call respondWith or cache
   let apiResponded = false;
@@ -1144,38 +1160,67 @@ const swCode = fs.readFileSync({json.dumps(str(sw_path))}, 'utf8');
     respondWith() {{ apiResponded = true; }}
   }});
 
-  // Trigger fetch for static .woff2 font -> must serve from cache
-  let fontResP = null;
+  // Trigger fetch for preloaded core .woff2 font -> must serve immediately from precache
+  let coreFontResP = null;
+  listeners.fetch({{
+    request: {{ method: 'GET', url: 'https://flightdeck.local/assets/fonts/font_fd19e771c0.woff2' }},
+    respondWith(p) {{ coreFontResP = p; }}
+  }});
+  const coreFontRes = await coreFontResP;
+
+  // Trigger fetch for non-preloaded .woff2 font -> populates cache on first use, serves from cache on second
+  fetchCalls = [];
+  let pendingWaits = [];
+  let runtimeFontRes1P = null;
   listeners.fetch({{
     request: {{ method: 'GET', url: 'https://flightdeck.local/assets/fonts/font_27e1b5c320.woff2' }},
-    respondWith(p) {{ fontResP = p; }}
+    respondWith(p) {{ runtimeFontRes1P = p; }},
+    waitUntil(p) {{ pendingWaits.push(p); }}
   }});
-  const fontRes = await fontResP;
+  const runtimeFontRes1 = await runtimeFontRes1P;
+  await Promise.all(pendingWaits);
+  const runtimeFontFirstFetchCount = fetchCalls.length;
 
-  const activeCaches = Array.from(cacheBuckets.keys());
-  const precached = Array.from(cacheBuckets.get(activeCaches[0]).keys());
+  fetchCalls = [];
+  let runtimeFontRes2P = null;
+  listeners.fetch({{
+    request: {{ method: 'GET', url: 'https://flightdeck.local/assets/fonts/font_27e1b5c320.woff2' }},
+    respondWith(p) {{ runtimeFontRes2P = p; }}
+  }});
+  const runtimeFontRes2 = await runtimeFontRes2P;
+  const runtimeFontSecondFetchCount = fetchCalls.length;
 
   process.stdout.write(JSON.stringify({{
     skipWaitingCalled,
     claimCalled,
     activeCaches,
     apiResponded,
-    fontFromCache: Boolean(fontRes && fontRes.cached),
-    hasCoreJs: precached.includes('/assets/flightdeck-core.js'),
-    hasFontsCss: precached.includes('/assets/fonts/fonts.css'),
-    woff2Count: precached.filter(u => u.endsWith('.woff2')).length
+    coreFontFromCache: Boolean(coreFontRes && coreFontRes.cached),
+    runtimeFontFirstFromNetwork: Boolean(runtimeFontRes1 && runtimeFontRes1.fromNetwork),
+    runtimeFontFirstFetchCount,
+    runtimeFontSecondFromCache: Boolean(runtimeFontRes2 && runtimeFontRes2.cached),
+    runtimeFontSecondFetchCount,
+    hasCoreJs: precachedAtInstall.includes('/assets/flightdeck-core.js'),
+    hasFontsCss: precachedAtInstall.includes('/assets/fonts/fonts.css'),
+    precacheCount: precachedAtInstall.length,
+    woff2Count: precachedAtInstall.filter(u => u.endsWith('.woff2')).length
   }}) + '\\n');
 }})();
 """
     out = _run_node(script)
     assert out["skipWaitingCalled"] is True
     assert out["claimCalled"] is True
-    assert out["activeCaches"] == ["flightdeck-static-v2"]
+    assert out["activeCaches"] == ["flightdeck-static-v3"]
     assert out["apiResponded"] is False
-    assert out["fontFromCache"] is True
+    assert out["coreFontFromCache"] is True
+    assert out["runtimeFontFirstFromNetwork"] is True
+    assert out["runtimeFontFirstFetchCount"] == 1
+    assert out["runtimeFontSecondFromCache"] is True
+    assert out["runtimeFontSecondFetchCount"] == 0
     assert out["hasCoreJs"] is True
     assert out["hasFontsCss"] is True
-    assert out["woff2Count"] == 17
+    assert out["precacheCount"] == 12
+    assert out["woff2Count"] == 1
 
 
 def test_index_html_uses_tenant_scoped_storage_and_offline_queue_badge() -> None:

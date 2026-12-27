@@ -178,7 +178,7 @@
                 <table id="fd-line-items-table" class="w-full text-left border-collapse">
                   <thead>
                     <tr class="bg-surface-container border-b border-outline-variant">
-                      <th scope="col" class="py-sm px-xs font-label text-label-sm text-on-surface-variant uppercase text-center w-12">Order</th>
+                      <th scope="col" class="py-sm px-xs font-label text-label-sm text-on-surface-variant uppercase text-center w-16 min-w-[64px]">Order</th>
                       <th scope="col" class="py-sm px-sm font-label text-label-sm text-on-surface-variant uppercase">Line Item</th>
                       <th scope="col" class="py-sm px-xs font-label text-label-sm text-on-surface-variant uppercase w-28">Category</th>
                       <th scope="col" class="py-sm px-xs font-label text-label-sm text-on-surface-variant uppercase text-right w-32">Qty / Unit</th>
@@ -492,6 +492,13 @@
                     <span>TERMS</span>
                     <span id="fd-m2-terms-due" class="text-on-surface tabular-nums">Net 15</span>
                   </div>
+                  <div class="flex flex-wrap items-center justify-between gap-sm font-mono text-mono-sm text-on-surface-variant">
+                    <span>PAYMENT STATUS</span>
+                    <div class="flex items-center gap-xs">
+                      <span id="fd-m2-payment-status-badge" class="font-mono text-mono-sm px-xs py-0.5 rounded border bg-surface text-warning border-warning/50">UNPAID</span>
+                      <span id="fd-m2-payment-timestamp" hidden class="font-mono text-mono-sm text-on-surface-variant tabular-nums"></span>
+                    </div>
+                  </div>
                   <div class="fd-grid-3 pt-sm border-t border-outline-variant tabular-nums">
                     <div class="flex flex-col gap-0.5">
                       <span class="font-label text-label-sm text-on-surface-variant">Net Total</span>
@@ -504,6 +511,20 @@
                     <div class="flex flex-col gap-0.5">
                       <span class="font-label text-label-sm text-on-surface-variant">Balance</span>
                       <span id="fd-m2-balance-due" class="font-mono text-mono-md text-on-surface">$3,600.00</span>
+                    </div>
+                  </div>
+                  <div class="pt-sm border-t border-outline-variant flex flex-col gap-xs">
+                    <label for="fd-s03m2-include-payment-link" class="flex items-center justify-between gap-sm cursor-pointer">
+                      <span class="flex items-center gap-xs font-body text-body-sm text-on-surface">
+                        <input id="fd-s03m2-include-payment-link" type="checkbox" class="rounded border-outline-variant bg-surface text-primary cursor-pointer"/>
+                        <span>Include Stripe payment link in draft</span>
+                      </span>
+                      <span class="font-mono text-mono-sm text-on-surface-variant">OPTIONAL</span>
+                    </label>
+                    <span id="fd-m2-payment-link-note" class="font-mono text-mono-sm text-on-surface-variant">Generates a one-time Stripe checkout URL for deposit (if set) or net total; skipped in [CLIENT-ISOLATED] mode.</span>
+                    <div id="fd-m2-payment-link-row" hidden class="flex items-center gap-xs pt-xs">
+                      <input id="fd-m2-payment-link-url" type="text" readonly value="" aria-label="Stripe payment link URL" class="flex-1 min-w-0 px-sm py-xs rounded bg-surface border border-outline-variant font-mono text-mono-sm text-tertiary"/>
+                      <button id="fd-m2-copy-payment-link-btn" type="button" class="px-sm py-xs rounded bg-surface border border-outline-variant text-on-surface font-label text-label-sm hover:border-primary cursor-pointer shrink-0">Copy Link</button>
                     </div>
                   </div>
                 </div>
@@ -576,7 +597,14 @@ Tier: Partner (-25%) | Net Total: $0.00</pre>
           </div>
 
           <footer class="pt-lg border-t border-outline-variant flex flex-wrap items-center justify-between gap-md">
-            <span id="fd-s03m2-draft-status" class="font-mono text-mono-sm text-on-surface-variant">AWAITING PREVIEW &amp; STAGE · v1.1</span>
+            <div class="flex flex-wrap items-center gap-sm">
+              <span id="fd-s03m2-draft-status" class="font-mono text-mono-sm text-on-surface-variant">AWAITING PREVIEW &amp; STAGE · v1.1</span>
+              <div class="flex flex-wrap items-center gap-xs" role="group" aria-label="Manual invoice payment status controls">
+                <button id="fd-s03m2-mark-deposit-btn" type="button" aria-pressed="false" class="px-sm py-xs rounded bg-surface border border-outline-variant text-on-surface font-label text-label-sm hover:border-primary cursor-pointer transition-colors duration-state-change ease-state-change">Mark Deposit Paid</button>
+                <button id="fd-s03m2-mark-paid-btn" type="button" aria-pressed="false" class="px-sm py-xs rounded bg-surface border border-outline-variant text-on-surface font-label text-label-sm hover:border-success cursor-pointer transition-colors duration-state-change ease-state-change">Mark Paid</button>
+                <button id="fd-s03m2-mark-unpaid-btn" type="button" hidden class="px-sm py-xs rounded bg-surface border border-outline-variant text-on-surface-variant font-label text-label-sm hover:border-warning cursor-pointer transition-colors duration-state-change ease-state-change">Reset Unpaid</button>
+              </div>
+            </div>
             <div class="flex flex-wrap items-center gap-sm">
               <button id="fd-s03m2-preview-stage-btn" type="button" disabled aria-disabled="true" data-component-id="button-secondary" data-component-type="button" data-component-variant="secondary" class="fd-btn-disabled-aware fd-s03-primary-btn inline-flex items-center justify-center gap-sm px-lg py-sm rounded bg-primary-container text-on-primary-container border border-primary font-label text-label-lg hover:bg-primary hover:text-on-primary cursor-pointer transition-colors duration-state-change ease-state-change">
                 <span class="material-symbols-outlined text-body-md" aria-hidden="true">picture_as_pdf</span>

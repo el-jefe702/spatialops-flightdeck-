@@ -98,7 +98,7 @@ function mountPipelineStepper() {
   nav.appendChild(right);
   header.insertAdjacentElement('afterend', nav);
 
-  mountStageFlowNav();
+  if (typeof mountStageFlowNav === 'function') mountStageFlowNav();
   refreshStepperVisuals(loadState());
   mountLifecycleStatusBar();
 
@@ -108,77 +108,6 @@ function mountPipelineStepper() {
   window.addEventListener('popstate', function () {
     refreshStepperVisuals(loadState());
   });
-}
-
-function mountStageFlowNav() {
-  if (isMainFlightDeckPath()) return;
-  if (document.getElementById('fd-stage-flow-nav')) return;
-  const currentView = detectCurrentViewKey();
-  if (!currentView || currentView === 'landing' || currentView === 'rail') return;
-
-  const prevKey = (typeof PREV_STAGE_MAP !== 'undefined' && PREV_STAGE_MAP[currentView]) || 'landing';
-  const nextKey = (typeof NEXT_STAGE_MAP !== 'undefined' && NEXT_STAGE_MAP[currentView]) || 'rail';
-  const activeMid = activeMatterId();
-
-  function stageNavLabel(key) {
-    if (key === 'landing') return 'Launchpad';
-    if (key === 'rail') return 'Pipeline Rail';
-    const found = Array.isArray(PIPELINE_STEPS) ? PIPELINE_STEPS.find(function (s) { return s.key === key; }) : null;
-    return found ? found.label : ('Stage ' + String(key).toUpperCase());
-  }
-
-  const bar = document.createElement('nav');
-  bar.id = 'fd-stage-flow-nav';
-  bar.setAttribute('aria-label', 'Stage-to-stage navigation');
-  bar.className = 'w-full px-3 md:px-2xl py-sm border-t border-outline-variant bg-surface-container-low flex flex-wrap items-center justify-between gap-sm font-mono text-mono-sm';
-
-  const prevLink = document.createElement('a');
-  prevLink.id = 'fd-stage-prev-link';
-  prevLink.dataset.flowKey = prevKey;
-  prevLink.href = buildMatterUrl(STAGE_ROUTES[prevKey] || STAGE_ROUTES.landing, activeMid);
-  prevLink.className = 'inline-flex items-center gap-1.5 px-md py-xs rounded bg-surface border border-outline-variant text-on-surface-variant hover:border-primary hover:text-primary transition-colors';
-  prevLink.textContent = '← Previous: ' + stageNavLabel(prevKey);
-
-  const centerGroup = document.createElement('div');
-  centerGroup.className = 'flex flex-wrap items-center gap-xs';
-
-  const hubLink = document.createElement('a');
-  hubLink.id = 'fd-stage-hub-link';
-  hubLink.dataset.flowKey = 'landing';
-  hubLink.href = buildMatterUrl(STAGE_ROUTES.landing, activeMid);
-  hubLink.className = 'inline-flex items-center gap-1 px-sm py-xs rounded bg-surface border border-outline-variant text-on-surface-variant hover:border-primary hover:text-primary transition-colors';
-  hubLink.textContent = 'Dashboard / Launchpad';
-
-  const tmaLink = document.createElement('a');
-  tmaLink.id = 'fd-stage-tma-link';
-  tmaLink.dataset.flowKey = 'tma';
-  tmaLink.href = buildMatterUrl((STAGE_ROUTES && STAGE_ROUTES.tma) || '/tma.html', activeMid);
-  tmaLink.className = 'inline-flex items-center gap-1 px-sm py-xs rounded bg-surface border border-outline-variant text-on-surface-variant hover:border-primary hover:text-primary transition-colors';
-  tmaLink.textContent = 'Mini App';
-
-  centerGroup.appendChild(hubLink);
-  centerGroup.appendChild(tmaLink);
-
-  const nextLink = document.createElement('a');
-  nextLink.id = 'fd-stage-next-link';
-  nextLink.dataset.flowKey = nextKey;
-  nextLink.href = buildMatterUrl(STAGE_ROUTES[nextKey] || STAGE_ROUTES.rail, activeMid);
-  nextLink.className = 'inline-flex items-center gap-1.5 px-md py-xs rounded bg-primary-container border border-primary text-on-primary-container font-semibold hover:bg-primary hover:text-on-primary transition-colors';
-  nextLink.textContent = 'Next: ' + stageNavLabel(nextKey) + ' →';
-
-  bar.appendChild(prevLink);
-  bar.appendChild(centerGroup);
-  bar.appendChild(nextLink);
-
-  const footer = document.querySelector('footer');
-  const mainEl = document.querySelector('main');
-  if (footer && footer.parentElement) {
-    footer.parentElement.insertBefore(bar, footer);
-  } else if (mainEl && mainEl.parentElement) {
-    mainEl.insertAdjacentElement('afterend', bar);
-  } else if (document.body) {
-    document.body.appendChild(bar);
-  }
 }
 
 function refreshStepperVisuals(state) {
@@ -828,57 +757,37 @@ function wireHeaderShell() {
     }
 
     const hydrateFn = typeof applyRemoteHydration === 'function' ? applyRemoteHydration : saveLocalOnly;
+    const remoteFields = {
+      revision: remote.revision || 'v1.1',
+      pricing_tier: remote.pricing_tier || undefined,
+      full_value_usd: remote.full_value_usd != null ? remote.full_value_usd : undefined,
+      overhead_floor_usd: remote.overhead_floor_usd != null ? remote.overhead_floor_usd : undefined,
+      quote_usd: remote.quote_usd != null ? remote.quote_usd : undefined,
+      quote_breakdown: remote.quote_breakdown || '',
+      quote_line_items: Array.isArray(remote.quote_line_items) ? remote.quote_line_items : [],
+      tax_rate_pct: remote.tax_rate_pct != null ? remote.tax_rate_pct : 0,
+      tax_exempt: Boolean(remote.tax_exempt),
+      deposit_type: remote.deposit_type || 'percent',
+      deposit_value: remote.deposit_value != null ? remote.deposit_value : 0,
+      payment_terms: remote.payment_terms || 'Net 15',
+      issue_date: remote.issue_date || '',
+      due_date: remote.due_date || '',
+      client_name: remote.client_name || '',
+      client_company: remote.client_company || '',
+      client_email: remote.client_email || '',
+      client_address: remote.client_address || '',
+      payment_status: remote.payment_status || 'UNPAID',
+      payment_link_url: remote.payment_link_url || '',
+      deposit_paid_at: remote.deposit_paid_at || '',
+      paid_at: remote.paid_at || '',
+      quote_totals: remote.quote_totals || null,
+      discovery_json: remote.discovery_json || '',
+      webhookQueueCount: remote.webhookQueueCount != null ? remote.webhookQueueCount : state.webhookQueueCount,
+      updated_at: remote.updated_at || undefined
+    };
     const remotePatch = typeof buildMatterStatePatch === 'function'
-      ? buildMatterStatePatch(remote, {
-        revision: remote.revision || 'v1.1',
-        pricing_tier: remote.pricing_tier || undefined,
-        full_value_usd: remote.full_value_usd != null ? remote.full_value_usd : undefined,
-        overhead_floor_usd: remote.overhead_floor_usd != null ? remote.overhead_floor_usd : undefined,
-        quote_usd: remote.quote_usd != null ? remote.quote_usd : undefined,
-        quote_breakdown: remote.quote_breakdown || '',
-        quote_line_items: Array.isArray(remote.quote_line_items) ? remote.quote_line_items : [],
-        tax_rate_pct: remote.tax_rate_pct != null ? remote.tax_rate_pct : 0,
-        tax_exempt: Boolean(remote.tax_exempt),
-        deposit_type: remote.deposit_type || 'percent',
-        deposit_value: remote.deposit_value != null ? remote.deposit_value : 0,
-        payment_terms: remote.payment_terms || 'Net 15',
-        issue_date: remote.issue_date || '',
-        due_date: remote.due_date || '',
-        client_name: remote.client_name || '',
-        client_company: remote.client_company || '',
-        client_email: remote.client_email || '',
-        client_address: remote.client_address || '',
-        quote_totals: remote.quote_totals || null,
-        discovery_json: remote.discovery_json || '',
-        webhookQueueCount: remote.webhookQueueCount != null ? remote.webhookQueueCount : state.webhookQueueCount,
-        updated_at: remote.updated_at || undefined
-      }, state)
-      : {
-        matter_id: remote.matter_id,
-        revision: remote.revision || 'v1.1',
-        pricing_tier: remote.pricing_tier || undefined,
-        full_value_usd: remote.full_value_usd != null ? remote.full_value_usd : undefined,
-        overhead_floor_usd: remote.overhead_floor_usd != null ? remote.overhead_floor_usd : undefined,
-        quote_usd: remote.quote_usd != null ? remote.quote_usd : undefined,
-        quote_breakdown: remote.quote_breakdown || '',
-        quote_line_items: Array.isArray(remote.quote_line_items) ? remote.quote_line_items : [],
-        tax_rate_pct: remote.tax_rate_pct != null ? remote.tax_rate_pct : 0,
-        tax_exempt: Boolean(remote.tax_exempt),
-        deposit_type: remote.deposit_type || 'percent',
-        deposit_value: remote.deposit_value != null ? remote.deposit_value : 0,
-        payment_terms: remote.payment_terms || 'Net 15',
-        issue_date: remote.issue_date || '',
-        due_date: remote.due_date || '',
-        client_name: remote.client_name || '',
-        client_company: remote.client_company || '',
-        client_email: remote.client_email || '',
-        client_address: remote.client_address || '',
-        quote_totals: remote.quote_totals || null,
-        discovery_json: remote.discovery_json || '',
-        webhookQueueCount: remote.webhookQueueCount != null ? remote.webhookQueueCount : state.webhookQueueCount,
-        updated_at: remote.updated_at || undefined,
-        gates: remote.gates || {}
-      };
+      ? buildMatterStatePatch(remote, remoteFields, state)
+      : Object.assign({ matter_id: remote.matter_id, gates: remote.gates || {} }, remoteFields);
     const merged = hydrateFn(remotePatch);
     if (!trackedInOutbox && typeof recordMatterSyncedAt === 'function') {
       recordMatterSyncedAt(remote.matter_id, remote.updated_at || new Date().toISOString());
@@ -2887,41 +2796,6 @@ function refreshLifecycleStatusBar(state) {
 }
 window.__fdRefreshLifecycleBar = refreshLifecycleStatusBar;
 
-function _syncStage05FreezeVisuals(state) {
-  if (!window.location || !window.location.pathname.includes('stage_05_self_improvement_architect')) return;
-  const freezeSwitch = document.getElementById('freeze-toggle');
-  const badge = document.getElementById('ship-status-badge');
-  const frozen = Boolean(state && state.frozenRelease);
-  if (freezeSwitch) {
-    freezeSwitch.setAttribute('aria-checked', String(frozen));
-    const thumb = freezeSwitch.querySelector('.switch-thumb');
-    if (frozen) {
-      freezeSwitch.classList.remove('bg-surface-container', 'border-outline-variant');
-      freezeSwitch.classList.add('bg-primary-container', 'border-primary');
-      if (thumb) {
-        thumb.classList.remove('bg-outline', 'translate-x-0.5');
-        thumb.classList.add('bg-primary', 'translate-x-5');
-      }
-    } else {
-      freezeSwitch.classList.add('bg-surface-container', 'border-outline-variant');
-      freezeSwitch.classList.remove('bg-primary-container', 'border-primary');
-      if (thumb) {
-        thumb.classList.add('bg-outline', 'translate-x-0.5');
-        thumb.classList.remove('bg-primary', 'translate-x-5');
-      }
-    }
-  }
-  if (badge) {
-    if (frozen) {
-      badge.textContent = 'RELEASE: FROZEN v1.1 · READY TO SHIP';
-      badge.className = 'font-mono text-mono-sm px-md py-xs rounded bg-primary-container border border-primary text-on-primary-container';
-    } else {
-      badge.textContent = 'RELEASE: UNFROZEN';
-      badge.className = 'font-mono text-mono-sm px-md py-xs rounded bg-surface-container border border-outline-variant text-warning';
-    }
-  }
-}
-
 function openMatterCloseoutModal(options) {
   const opts = options || {};
   const initialState = opts.stateSnapshot || loadState();
@@ -3012,7 +2886,7 @@ function openMatterCloseoutModal(options) {
       refreshStepperVisuals(merged);
       refreshRailGateBadges(merged);
       refreshLifecycleStatusBar(merged);
-      _syncStage05FreezeVisuals(merged);
+      if (typeof _syncStage05FreezeVisuals === 'function') _syncStage05FreezeVisuals(merged);
       if (typeof window.__fdSyncInspectorMeta === 'function') {
         window.__fdSyncInspectorMeta(merged);
       }
