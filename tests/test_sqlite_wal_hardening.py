@@ -8,6 +8,7 @@ import socket
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -85,10 +86,10 @@ def test_write_helpers_execute_begin_immediate(
     orig_get_conn = db.get_conn
 
     @contextmanager
-    def tracing_get_conn() -> Iterator[sqlite3.Connection]:
+    def tracing_get_conn(db_path: str | None = None, *, readonly: bool = False) -> Iterator[sqlite3.Connection]:
         batch: list[str] = []
         traced_batches.append(batch)
-        with orig_get_conn() as conn:
+        with orig_get_conn(db_path, readonly=readonly) as conn:
             conn.set_trace_callback(batch.append)
             yield conn
 
@@ -540,3 +541,359 @@ def test_sigterm_shuts_down_app_and_truncates_wal(tmp_path: Path) -> None:
         if proc.poll() is None:
             proc.kill()
             proc.communicate(timeout=5.0)
+
+
+def test_all_protected_write_helpers_execute_begin_immediate_first(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _setup_isolated_db(monkeypatch, tmp_path)
+    db.init_db()
+    db.create_matter("internal", "MAT-20261227-101", entity="SpatialOps")
+
+    traced_batches: list[list[str]] = []
+    orig_get_conn = db.get_conn
+
+    @contextmanager
+    def tracing_get_conn(db_path: str | None = None, *, readonly: bool = False) -> Iterator[sqlite3.Connection]:
+        batch: list[str] = []
+        traced_batches.append(batch)
+        with orig_get_conn(db_path, readonly=readonly) as conn:
+            conn.set_trace_callback(batch.append)
+            yield conn
+
+    monkeypatch.setattr(db, "get_conn", tracing_get_conn)
+
+    def _assert_immediate_first(label: str) -> None:
+        assert traced_batches, f"{label}: expected at least one traced SQLite batch"
+        batch = traced_batches[-1]
+        assert batch, f"{label}: expected SQL statements in traced batch"
+        assert batch[0].strip().upper().startswith("BEGIN IMMEDIATE"), (
+            f"{label}: expected BEGIN IMMEDIATE as first SQL statement, got {batch[0]!r}"
+        )
+
+    # 1. ensure_tenant
+    db.ensure_tenant("tenant-trace-a", name="Tenant Trace A")
+    _assert_immediate_first("ensure_tenant")
+
+    # 2. next_matter_id
+    db.next_matter_id("tenant-trace-a", date_ymd="20261227")
+    _assert_immediate_first("next_matter_id")
+
+    # 3. seed_demo_matter
+    db.seed_demo_matter("tenant-trace-a")
+    _assert_immediate_first("seed_demo_matter")
+
+    # 4. clear_demo_matters
+    db.clear_demo_matters("tenant-trace-a")
+    _assert_immediate_first("clear_demo_matters")
+
+    # 5. replace_quote_line_items
+    replaced = db.replace_quote_line_items(
+        "internal",
+        "MAT-20261227-101",
+        [{"title": "PCB Layout", "quantity": 1, "unit_rate": 500.0}],
+    )
+    _assert_immediate_first("replace_quote_line_items")
+    assert len(replaced) == 1
+
+    # 6. add_quote_line_item
+    added = db.add_quote_line_item(
+        "internal",
+        "MAT-20261227-101",
+        {"title": "Enclosure CAD", "quantity": 2, "unit_rate": 250.0},
+    )
+    _assert_immediate_first("add_quote_line_item")
+
+    # 7. update_quote_line_item
+    updated = db.update_quote_line_item(
+        "internal",
+        "MAT-20261227-101",
+        int(added["id"]),
+        {"quantity": 3},
+    )
+    _assert_immediate_first("update_quote_line_item")
+    assert updated is not None
+
+    # 8. reorder_quote_line_items
+    db.reorder_quote_line_items(
+        "internal",
+        "MAT-20261227-101",
+        [int(added["id"]), int(replaced[0]["id"])],
+    )
+    _assert_immediate_first("reorder_quote_line_items")
+
+    # 9. delete_quote_line_item
+    deleted = db.delete_quote_line_item("internal", "MAT-20261227-101", int(added["id"]))
+    _assert_immediate_first("delete_quote_line_item")
+    assert deleted is True
+
+    # 10. save_quote_bundle
+    db.save_quote_bundle(
+        "internal",
+        "MAT-20261227-101",
+        {"client_name": "Trace Client", "client_email": "trace@example.com"},
+    )
+    _assert_immediate_first("save_quote_bundle")
+
+    # 11. create_tenant_api_key
+    created_key = db.create_tenant_api_key("tenant-trace-a", role="tenant_operator", label="trace-key")
+    _assert_immediate_first("create_tenant_api_key")
+
+    # 12. revoke_tenant_api_key
+    revoked = db.revoke_tenant_api_key(key_id=int(created_key["id"]))
+    _assert_immediate_first("revoke_tenant_api_key")
+    assert revoked is True
+
+    # 13. apply_billing_sync_event
+    sync_res = db.apply_billing_sync_event(
+        event_id="evt-trace-sync-1",
+        tenant_id="tenant-trace-a",
+        event_type="billing.sync",
+        payload_sha256="sha-trace-sync-1",
+        plan_data=None,
+        subscription_data={"plan_code": "starter", "status": "active"},
+    )
+    _assert_immediate_first("apply_billing_sync_event")
+    assert sync_res["applied"] is True
+
+    # 14. upsert_subscription
+    db.upsert_subscription("tenant-trace-a", "starter", status="active")
+    _assert_immediate_first("upsert_subscription")
+
+    # 15. record_usage_event
+    db.record_usage_event("tenant-trace-a", "typst_compile", matter_id="MAT-20261227-101")
+    _assert_immediate_first("record_usage_event")
+
+    # 16. record_stripe_webhook_event
+    stripe_res = db.record_stripe_webhook_event(
+        "evt-trace-stripe-1",
+        "invoice.paid",
+        "tenant-trace-a",
+        "sha-trace-stripe-1",
+    )
+    _assert_immediate_first("record_stripe_webhook_event")
+    assert stripe_res["accepted"] is True
+
+    # 17. Batch import write block in routes_stage01
+    class _FakeImportHandler:
+        def __init__(self) -> None:
+            self.headers: dict[str, str] = {"X-Tenant-Id": "tenant-trace-a"}
+            self.path: str = "/api/matters/import"
+            self.status_code: int | None = None
+            self.payload: Any = None
+
+        def _send_json(self, status_code: int, payload: Any, send_body: bool = True) -> None:
+            self.status_code = status_code
+            self.payload = payload
+
+    import_handler = _FakeImportHandler()
+    handled = routes_stage01.handle_post_stage01(
+        import_handler,
+        "/api/matters/import",
+        {"matters": [{"entity": "SpatialOps", "nickname": "Batch Trace Matter"}]},
+    )
+    assert handled is True
+    assert import_handler.status_code == 201
+    _assert_immediate_first("routes_stage01.batch_import")
+
+    # Verify read-only get_conn() callers stay in deferred mode (no BEGIN IMMEDIATE)
+    db.get_state("internal", "MAT-20261227-101")
+    assert not any(
+        s.strip().upper().startswith("BEGIN IMMEDIATE") for s in traced_batches[-1]
+    )
+
+
+def test_concurrent_record_stripe_webhook_event_atomic_dedup(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _setup_isolated_db(monkeypatch, tmp_path)
+    db.init_db()
+
+    num_threads = 12
+    for round_idx in range(5):
+        event_id = f"evt_stripe_race_{round_idx}"
+        barrier = threading.Barrier(num_threads)
+        results: list[dict[str, Any]] = []
+        errors: list[BaseException] = []
+        lock = threading.Lock()
+
+        def worker(idx: int) -> None:
+            try:
+                barrier.wait(timeout=5.0)
+                res = db.record_stripe_webhook_event(
+                    event_id,
+                    "customer.subscription.updated",
+                    "tenant-stripe",
+                    f"sha-{round_idx}-{idx}",
+                )
+                with lock:
+                    results.append(res)
+            except BaseException as exc:  # pragma: no cover - assertion target
+                with lock:
+                    errors.append(exc)
+
+        threads = [threading.Thread(target=worker, args=(i,)) for i in range(num_threads)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=15.0)
+
+        assert errors == [], f"Unexpected errors in round {round_idx}: {errors}"
+        assert len(results) == num_threads
+        accepted = [r for r in results if r["accepted"]]
+        deduped = [r for r in results if not r["accepted"]]
+        assert len(accepted) == 1
+        assert len(deduped) == num_threads - 1
+        first_seen = accepted[0]["received_at"]
+        assert all(r["first_seen_at"] == first_seen for r in deduped)
+
+
+def test_concurrent_apply_billing_sync_event_atomic_dedup(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _setup_isolated_db(monkeypatch, tmp_path)
+    db.init_db()
+
+    num_threads = 12
+    for round_idx in range(5):
+        event_id = f"evt_billing_race_{round_idx}"
+        barrier = threading.Barrier(num_threads)
+        results: list[dict[str, Any]] = []
+        errors: list[BaseException] = []
+        lock = threading.Lock()
+
+        def worker(idx: int) -> None:
+            try:
+                barrier.wait(timeout=5.0)
+                res = db.apply_billing_sync_event(
+                    event_id=event_id,
+                    tenant_id="tenant-billing",
+                    event_type="billing.sync",
+                    payload_sha256=f"sha-sync-{round_idx}-{idx}",
+                    plan_data=None,
+                    subscription_data={"plan_code": "starter", "status": "active"},
+                )
+                with lock:
+                    results.append(res)
+            except BaseException as exc:  # pragma: no cover - assertion target
+                with lock:
+                    errors.append(exc)
+
+        threads = [threading.Thread(target=worker, args=(i,)) for i in range(num_threads)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=15.0)
+
+        assert errors == [], f"Unexpected errors in round {round_idx}: {errors}"
+        assert len(results) == num_threads
+        applied = [r for r in results if r["applied"] and not r["deduplicated"]]
+        deduped = [r for r in results if not r["applied"] and r["deduplicated"]]
+        assert len(applied) == 1
+        assert len(deduped) == num_threads - 1
+        first_seen = applied[0]["received_at"]
+        assert all(r["first_seen_at"] == first_seen for r in deduped)
+
+
+def test_concurrent_add_quote_line_item_unique_sequential_sort_order(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _setup_isolated_db(monkeypatch, tmp_path)
+    db.init_db()
+    db.create_matter("internal", "MAT-20261227-201", entity="SpatialOps")
+
+    num_threads = 8
+    barrier = threading.Barrier(num_threads)
+    results: list[dict[str, Any]] = []
+    errors: list[BaseException] = []
+    lock = threading.Lock()
+
+    def worker(idx: int) -> None:
+        try:
+            barrier.wait(timeout=5.0)
+            item = db.add_quote_line_item(
+                "internal",
+                "MAT-20261227-201",
+                {
+                    "title": f"Concurrent Item {idx}",
+                    "quantity": 1,
+                    "unit_rate": 100.0 + idx,
+                },
+            )
+            with lock:
+                results.append(item)
+        except BaseException as exc:  # pragma: no cover - assertion target
+            with lock:
+                errors.append(exc)
+
+    threads = [threading.Thread(target=worker, args=(i,)) for i in range(num_threads)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=15.0)
+
+    assert errors == [], f"Unexpected errors: {errors}"
+    assert len(results) == num_threads
+    assert sorted(item["sort_order"] for item in results) == list(range(num_threads))
+
+    persisted = db.list_quote_line_items("internal", "MAT-20261227-201")
+    assert [item["sort_order"] for item in persisted] == list(range(num_threads))
+
+
+def test_concurrent_save_quote_bundle_disjoint_fields_no_lost_updates(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _setup_isolated_db(monkeypatch, tmp_path)
+    db.init_db()
+    db.create_matter("internal", "MAT-20261227-301", entity="SpatialOps")
+
+    for round_idx in range(40):
+        expected_name = f"Client Round {round_idx}"
+        expected_email = f"round{round_idx}@spatialops.test"
+        barrier = threading.Barrier(2)
+        errors: list[BaseException] = []
+        lock = threading.Lock()
+
+        def save_patch(patch: dict[str, Any]) -> None:
+            try:
+                barrier.wait(timeout=5.0)
+                db.save_quote_bundle("internal", "MAT-20261227-301", patch)
+            except BaseException as exc:  # pragma: no cover - assertion target
+                with lock:
+                    errors.append(exc)
+
+        t1 = threading.Thread(target=save_patch, args=({"client_name": expected_name},))
+        t2 = threading.Thread(target=save_patch, args=({"client_email": expected_email},))
+        t1.start()
+        t2.start()
+        t1.join(timeout=15.0)
+        t2.join(timeout=15.0)
+
+        assert errors == [], f"Unexpected errors in round {round_idx}: {errors}"
+        state = db.get_state("internal", "MAT-20261227-301")
+        assert state["client_name"] == expected_name, f"Lost client_name update in round {round_idx}"
+        assert state["client_email"] == expected_email, f"Lost client_email update in round {round_idx}"
+
+
+def test_generate_next_matter_id_filters_sqlite_by_tenant_id(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _setup_isolated_db(monkeypatch, tmp_path)
+    db.init_db()
+    db.ensure_tenant("tenant-alpha")
+    db.ensure_tenant("tenant-beta")
+    db.create_matter("tenant-alpha", "MAT-20261227-005", entity="SpatialOps")
+
+    with db.get_conn() as conn:
+        next_beta = db.generate_next_matter_id(conn, date_str="2026-12-27", tenant_id="tenant-beta")
+        next_alpha = db.generate_next_matter_id(conn, date_str="2026-12-27", tenant_id="tenant-alpha")
+
+    assert next_beta == "MAT-20261227-001"
+    assert next_alpha == "MAT-20261227-006"
+
