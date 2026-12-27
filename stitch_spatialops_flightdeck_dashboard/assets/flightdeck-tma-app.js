@@ -343,9 +343,14 @@
 
   function loadMatters() {
     var listEl = $('tma-matters-list');
+    var countEl = $('tma-matters-count');
     return tmaApiFetch('/api/matters?limit=20')
       .then(function (r) {
-        if (!r.ok) throw new Error('HTTP ' + r.status);
+        if (!r.ok) {
+          var httpErr = new Error('HTTP ' + r.status);
+          httpErr.status = r.status;
+          throw httpErr;
+        }
         return r.json();
       })
       .then(function (data) {
@@ -372,11 +377,18 @@
       })
       .catch(function (err) {
         console.warn('[tma] loadMatters failed:', err);
+        var errStatus = err && typeof err.status === 'number' ? err.status : 0;
+        var isAuthErr = errStatus === 401 || errStatus === 403 || /\bHTTP\s+(401|403)\b/.test(String((err && err.message) || ''));
+        if (countEl && !state.matters.length) {
+          countEl.textContent = isAuthErr ? 'Auth required' : 'Unavailable';
+        }
         if (listEl && !state.matters.length) {
           listEl.textContent = '';
           var msg = document.createElement('div');
           msg.className = 'tma-mono tma-muted';
-          msg.textContent = 'Unable to load matters (' + err.message + '). Check Diagnostics tab.';
+          msg.textContent = isAuthErr
+            ? 'Authentication required to load matters (' + (err && err.message ? err.message : 'HTTP 403') + '). Check Diagnostics tab.'
+            : 'Unable to load matters (' + ((err && err.message) || 'offline') + '). Check Diagnostics tab.';
           listEl.appendChild(msg);
         }
         return [];
