@@ -104,6 +104,35 @@
   }
 
   function tmaApiFetch(url, options) {
+    if (typeof globalScope.apiFetch === 'function') {
+      return globalScope.apiFetch(url, options).then(function (res) {
+        var parsed = res && typeof res === 'object' ? res : { ok: false, status: 0, data: null };
+        return {
+          ok: Boolean(parsed.ok),
+          status: Number(parsed.status) || 0,
+          queued: Boolean(parsed.queued),
+          idempotencyKey: parsed.idempotencyKey || '',
+          errorMessage: parsed.errorMessage || '',
+          data: parsed.data,
+          json: function () {
+            if (parsed.data !== undefined && parsed.data !== null) {
+              return Promise.resolve(parsed.data);
+            }
+            if (parsed.queued) {
+              return Promise.resolve({
+                queued: true,
+                idempotencyKey: parsed.idempotencyKey || '',
+                message: parsed.errorMessage || 'Offline · queued for sync'
+              });
+            }
+            return Promise.resolve({
+              error: parsed.errorMessage || ('HTTP ' + (Number(parsed.status) || 0)),
+              message: parsed.errorMessage || ('HTTP ' + (Number(parsed.status) || 0))
+            });
+          }
+        };
+      });
+    }
     if (typeof globalScope.authFetch === 'function') {
       return globalScope.authFetch(url, options);
     }
@@ -610,6 +639,10 @@
 
     return reqPromise
       .then(function (r) {
+        if (r && r.queued) {
+          showTmaToast(r.errorMessage || 'Offline · queued for sync', 'ok');
+          return null;
+        }
         return r.json().catch(function () { return {}; }).then(function (data) {
           if (!r.ok) {
             throw new Error((data && (data.message || data.error)) || ('HTTP ' + r.status));
@@ -643,6 +676,10 @@
       body: JSON.stringify({ matter_id: mid, source: 'telegram-mini-app' })
     })
       .then(function (r) {
+        if (r && r.queued) {
+          showTmaToast(r.errorMessage || 'Offline · queued for sync', 'ok');
+          return null;
+        }
         return r.json().catch(function () { return {}; }).then(function (data) {
           if (!r.ok) {
             throw new Error((data && (data.message || data.error)) || ('HTTP ' + r.status));
@@ -740,6 +777,10 @@
       body: JSON.stringify(payload)
     })
       .then(function (r) {
+        if (r && r.queued) {
+          showTmaToast(r.errorMessage || 'Offline · queued for sync', 'ok');
+          return null;
+        }
         return r.json().catch(function () { return {}; }).then(function (data) {
           if (!r.ok) {
             throw new Error((data && (data.message || data.error)) || ('HTTP ' + r.status));

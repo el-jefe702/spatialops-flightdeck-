@@ -336,7 +336,8 @@
     apiFetch('/api/tenants/preview', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload)
+      body: JSON.stringify(payload),
+      skipOfflineQueue: true
     })
       .then(function (res) {
         if (!res || !res.ok) {
@@ -418,7 +419,8 @@
           filename: file.name,
           content_type: file.type || '',
           content_base64: dataUrl
-        })
+        }),
+        skipOfflineQueue: true
       })
         .then(function (res) {
           if (!res || !res.ok) {
