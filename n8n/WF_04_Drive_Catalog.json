@@ -28,7 +28,7 @@
       "name": "Guardrail & Boundary Check",
       "type": "n8n-nodes-base.code",
       "parameters": {
-        "jsCode": "const CANONICAL_MATTER_ID_RE = /^MAT-\\d{8}-\\d{3}$/;\nconst INTERNAL_TENANT_IDS = new Set([\n  'spatialops',\n  'spatialops-llc',\n  'spatialops_llc',\n  'slcreations',\n  'slcreations-llc',\n  'slcreations_llc',\n  'defiant-fungi',\n  'defiant_fungi',\n  'defiantfungi',\n  'internal',\n]);\n\nfunction isFieldItToken(val) {\n  if (val === undefined || val === null) return false;\n  const norm = String(val).trim().toLowerCase().replace(/[^a-z0-9]+/g, '');\n  return norm === 'fieldit' || norm === 'fielditwhitelabel' || norm === 'itwhitelabel' || norm === 'itfieldservices';\n}\n\nreturn $input.all().map((item, index) => {\n  const inp = item?.json ?? {};\n  const tenantId = String(inp.tenant_id || inp.tenantId || '').trim();\n  const isFieldIt =\n    isFieldItToken(inp.avenue) ||\n    isFieldItToken(inp.entity) ||\n    isFieldItToken(inp.brand);\n  const isExternalTenant =\n    inp.is_external_tenant === true ||\n    inp.internal_connectors_allowed === false ||\n    isFieldIt ||\n    (Boolean(tenantId) && !INTERNAL_TENANT_IDS.has(tenantId.toLowerCase()));\n\n  const isIsolated = isExternalTenant || (inp.isolation !== 'INTERNAL') || inp.isolated === true;\n  const isolation = isIsolated ? 'CLIENT-ISOLATED' : 'INTERNAL';\n  const qdrantIndexing = !isIsolated && !isExternalTenant && inp.qdrant_768d_indexing !== false && inp.allow_qdrant_768d !== false;\n  const entity = inp.entity || 'SpatialOps, LLC';\n  const stage = 'WF_04_Drive_Catalog';\n\n  const rawMatterId = String(inp.matter_id || inp.matterId || '').trim();\n  const normalizedMatterId = rawMatterId ? rawMatterId.toUpperCase() : null;\n  const invalidMatterId = Boolean(normalizedMatterId) && !CANONICAL_MATTER_ID_RE.test(normalizedMatterId);\n\n  return {\n    json: {\n      ...inp,\n      ok: !invalidMatterId,\n      invalid_matter_id: invalidMatterId,\n      ...(invalidMatterId ? { error: 'invalid_matter_id' } : {}),\n      stage,\n      entity,\n      tenant_id: tenantId || null,\n      is_external_tenant: isExternalTenant,\n      internal_connectors_allowed: !isExternalTenant,\n      isolation,\n      isolated: isIsolated,\n      qdrant_768d_indexing: qdrantIndexing,\n      allow_qdrant_768d: qdrantIndexing,\n      qdrant_allowed: qdrantIndexing,\n      qdrant_collection: qdrantIndexing ? 'drive_knowledge_768d' : 'BLOCKED',\n      matter_id: normalizedMatterId,\n      note: \"04-drive-catalog-architect: Drive org, dedup, RAG-safe copies. Never send unsolicited emails; update existing Gmail draft only.\"\n    },\n    pairedItem: { item: index }\n  };\n});",
+        "jsCode": "const CANONICAL_MATTER_ID_RE = /^MAT-\\d{8}-\\d{3}$/;\nconst INTERNAL_TENANT_IDS = new Set([\n  'spatialops',\n  'spatialops-llc',\n  'spatialops_llc',\n  'slcreations',\n  'slcreations-llc',\n  'slcreations_llc',\n  'defiant-fungi',\n  'defiant_fungi',\n  'defiantfungi',\n  'internal',\n]);\n\nfunction isFieldItToken(val) {\n  if (val === undefined || val === null) return false;\n  const norm = String(val).trim().toLowerCase().replace(/[^a-z0-9]+/g, '');\n  return norm === 'fieldit' || norm === 'fielditwhitelabel' || norm === 'itwhitelabel' || norm === 'itfieldservices';\n}\n\nreturn $input.all().map((item, index) => {\n  const inp = item?.json ?? {};\n  const tenantId = String(inp.tenant_id || inp.tenantId || '').trim();\n  const isFieldIt =\n    isFieldItToken(inp.avenue) ||\n    isFieldItToken(inp.entity) ||\n    isFieldItToken(inp.brand);\n  const isExternalTenant =\n    inp.is_external_tenant === true ||\n    inp.internal_connectors_allowed === false ||\n    isFieldIt ||\n    (Boolean(tenantId) && !INTERNAL_TENANT_IDS.has(tenantId.toLowerCase()));\n\n  const isIsolated = isExternalTenant || (inp.isolation !== 'INTERNAL') || inp.isolated === true;\n  const isolation = isIsolated ? 'CLIENT_ISOLATED' : 'INTERNAL';\n  const qdrantIndexing = !isIsolated && !isExternalTenant && inp.qdrant_768d_indexing !== false && inp.allow_qdrant_768d !== false;\n  const entity = inp.entity || 'SpatialOps, LLC';\n  const stage = 'WF_04_Drive_Catalog';\n\n  const rawMatterId = String(inp.matter_id || inp.matterId || '').trim();\n  const normalizedMatterId = rawMatterId ? rawMatterId.toUpperCase() : null;\n  const invalidMatterId = Boolean(normalizedMatterId) && !CANONICAL_MATTER_ID_RE.test(normalizedMatterId);\n\n  return {\n    json: {\n      ...inp,\n      ok: !invalidMatterId,\n      invalid_matter_id: invalidMatterId,\n      ...(invalidMatterId ? { error: 'invalid_matter_id' } : {}),\n      stage,\n      entity,\n      tenant_id: tenantId || null,\n      is_external_tenant: isExternalTenant,\n      internal_connectors_allowed: !isExternalTenant,\n      isolation,\n      isolated: isIsolated,\n      qdrant_768d_indexing: qdrantIndexing,\n      allow_qdrant_768d: qdrantIndexing,\n      qdrant_allowed: qdrantIndexing,\n      qdrant_collection: qdrantIndexing ? 'drive_knowledge_768d' : 'BLOCKED',\n      matter_id: normalizedMatterId,\n      note: \"04-drive-catalog-architect: Drive org, dedup, RAG-safe copies. Never send unsolicited emails; update existing Gmail draft only.\"\n    },\n    pairedItem: { item: index }\n  };\n});",
         "mode": "runOnceForAllItems"
       },
       "position": [
@@ -47,7 +47,7 @@
       "id": "be6ddbb0-375d-4a89-81fe-ca4b01832a8c",
       "name": "Drive Org & Dedup Engine",
       "parameters": {
-        "jsCode": "const INTERNAL_TENANT_IDS = new Set([\n  'spatialops',\n  'spatialops-llc',\n  'spatialops_llc',\n  'slcreations',\n  'slcreations-llc',\n  'slcreations_llc',\n  'defiant-fungi',\n  'defiant_fungi',\n  'defiantfungi',\n  'internal',\n]);\n\nfunction isFieldItToken(val) {\n  if (val === undefined || val === null) return false;\n  const norm = String(val).trim().toLowerCase().replace(/[^a-z0-9]+/g, '');\n  return norm === 'fieldit' || norm === 'fielditwhitelabel' || norm === 'itwhitelabel' || norm === 'itfieldservices';\n}\n\nreturn $input.all().map((item, index) => {\n  const inp = item?.json ?? {};\n  const entity = inp.entity || 'SpatialOps, LLC';\n  const rawTenant = String(inp.tenant_id || inp.tenantId || '').trim();\n  const safeTenant = /^[A-Za-z0-9_-]{1,64}$/.test(rawTenant) ? rawTenant : 'external-tenant';\n  const isFieldIt =\n    isFieldItToken(inp.avenue) ||\n    isFieldItToken(entity) ||\n    isFieldItToken(inp.brand);\n  const isExternalTenant =\n    inp.is_external_tenant === true ||\n    inp.internal_connectors_allowed === false ||\n    isFieldIt ||\n    (Boolean(rawTenant) && !INTERNAL_TENANT_IDS.has(rawTenant.toLowerCase()));\n\n  const isIsolated = isExternalTenant || (inp.isolation !== 'INTERNAL') || inp.isolated === true;\n  const isolation = isIsolated ? 'CLIENT-ISOLATED' : 'INTERNAL';\n  const qdrantIndexing = !isIsolated && !isExternalTenant && inp.qdrant_768d_indexing !== false && inp.allow_qdrant_768d !== false;\n  const matterId = String(inp.matter_id || inp.matterId || 'MAT-UNASSIGNED').trim();\n\n  let driveBase;\n  if (isExternalTenant) {\n    driveBase = `tenants/${safeTenant}/matters/${matterId}`;\n  } else if (isIsolated) {\n    driveBase = `G:\\\\My Drive\\\\SpatialOps_Client_Isolated\\\\${matterId}`;\n  } else {\n    driveBase = `G:\\\\My Drive\\\\SpatialOps_Internal\\\\${matterId}`;\n  }\n\n  const rawFiles = Array.isArray(inp.files) ? inp.files : (inp.content || inp.args || inp.rawText ? [String(inp.content || inp.args || inp.rawText).trim()] : []);\n  const seen = new Set();\n  const uniqueFiles = [];\n  const duplicates = [];\n  for (const f of rawFiles) {\n    const key = (typeof f === 'string' ? f : (f.sha256 || f.name || JSON.stringify(f))).toString().trim().toLowerCase();\n    if (!key) continue;\n    if (seen.has(key)) {\n      duplicates.push(f);\n    } else {\n      seen.add(key);\n      uniqueFiles.push(f);\n    }\n  }\n\n  return {\n    json: {\n      ok: true,\n      stage: 'WF_04_Drive_Catalog',\n      entity,\n      tenant_id: rawTenant || null,\n      is_external_tenant: isExternalTenant,\n      internal_connectors_allowed: !isExternalTenant,\n      drive_search_allowed: !isExternalTenant,\n      matter_id: matterId,\n      isolation,\n      isolated: isIsolated,\n      qdrant_768d_indexing: qdrantIndexing,\n      allow_qdrant_768d: qdrantIndexing,\n      qdrant_collection: qdrantIndexing ? 'drive_knowledge_768d' : 'BLOCKED',\n      rag_copy_allowed: qdrantIndexing && uniqueFiles.length > 0,\n      drive_base_path: driveBase,\n      unique_count: uniqueFiles.length,\n      duplicate_count: duplicates.length,\n      unique_files: uniqueFiles,\n      duplicates,\n      email_policy: 'UPDATE_EXISTING_GMAIL_DRAFT_ONLY'\n    },\n    pairedItem: { item: index }\n  };\n});",
+        "jsCode": "const INTERNAL_TENANT_IDS = new Set([\n  'spatialops',\n  'spatialops-llc',\n  'spatialops_llc',\n  'slcreations',\n  'slcreations-llc',\n  'slcreations_llc',\n  'defiant-fungi',\n  'defiant_fungi',\n  'defiantfungi',\n  'internal',\n]);\n\nfunction isFieldItToken(val) {\n  if (val === undefined || val === null) return false;\n  const norm = String(val).trim().toLowerCase().replace(/[^a-z0-9]+/g, '');\n  return norm === 'fieldit' || norm === 'fielditwhitelabel' || norm === 'itwhitelabel' || norm === 'itfieldservices';\n}\n\nreturn $input.all().map((item, index) => {\n  const inp = item?.json ?? {};\n  const entity = inp.entity || 'SpatialOps, LLC';\n  const rawTenant = String(inp.tenant_id || inp.tenantId || '').trim();\n  const safeTenant = /^[A-Za-z0-9_-]{1,64}$/.test(rawTenant) ? rawTenant : 'external-tenant';\n  const isFieldIt =\n    isFieldItToken(inp.avenue) ||\n    isFieldItToken(entity) ||\n    isFieldItToken(inp.brand);\n  const isExternalTenant =\n    inp.is_external_tenant === true ||\n    inp.internal_connectors_allowed === false ||\n    isFieldIt ||\n    (Boolean(rawTenant) && !INTERNAL_TENANT_IDS.has(rawTenant.toLowerCase()));\n\n  const isIsolated = isExternalTenant || (inp.isolation !== 'INTERNAL') || inp.isolated === true;\n  const isolation = isIsolated ? 'CLIENT_ISOLATED' : 'INTERNAL';\n  const qdrantIndexing = !isIsolated && !isExternalTenant && inp.qdrant_768d_indexing !== false && inp.allow_qdrant_768d !== false;\n  const matterId = String(inp.matter_id || inp.matterId || 'MAT-UNASSIGNED').trim();\n\n  let driveBase;\n  if (isExternalTenant) {\n    driveBase = `tenants/${safeTenant}/matters/${matterId}`;\n  } else if (isIsolated) {\n    driveBase = `G:\\\\My Drive\\\\SpatialOps_Client_Isolated\\\\${matterId}`;\n  } else {\n    driveBase = `G:\\\\My Drive\\\\SpatialOps_Internal\\\\${matterId}`;\n  }\n\n  const rawFiles = Array.isArray(inp.files) ? inp.files : (inp.content || inp.args || inp.rawText ? [String(inp.content || inp.args || inp.rawText).trim()] : []);\n  const seen = new Set();\n  const uniqueFiles = [];\n  const duplicates = [];\n  for (const f of rawFiles) {\n    const key = (typeof f === 'string' ? f : (f.sha256 || f.name || JSON.stringify(f))).toString().trim().toLowerCase();\n    if (!key) continue;\n    if (seen.has(key)) {\n      duplicates.push(f);\n    } else {\n      seen.add(key);\n      uniqueFiles.push(f);\n    }\n  }\n\n  return {\n    json: {\n      ok: true,\n      stage: 'WF_04_Drive_Catalog',\n      entity,\n      tenant_id: rawTenant || null,\n      is_external_tenant: isExternalTenant,\n      internal_connectors_allowed: !isExternalTenant,\n      drive_search_allowed: !isExternalTenant,\n      matter_id: matterId,\n      isolation,\n      isolated: isIsolated,\n      qdrant_768d_indexing: qdrantIndexing,\n      allow_qdrant_768d: qdrantIndexing,\n      qdrant_collection: qdrantIndexing ? 'drive_knowledge_768d' : 'BLOCKED',\n      rag_copy_allowed: qdrantIndexing && uniqueFiles.length > 0,\n      drive_base_path: driveBase,\n      unique_count: uniqueFiles.length,\n      duplicate_count: duplicates.length,\n      unique_files: uniqueFiles,\n      duplicates,\n      email_policy: 'UPDATE_EXISTING_GMAIL_DRAFT_ONLY'\n    },\n    pairedItem: { item: index }\n  };\n});",
         "mode": "runOnceForAllItems"
       }
     },
@@ -387,6 +387,56 @@
         },
         "options": {}
       }
+    },
+    {
+      "id": "if-isolation-guard-passed-wf04",
+      "name": "Isolation Guard Passed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        520,
+        360
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-iso-pass-wf04",
+              "leftValue": "={{ $json.rejected !== true && $json.tenant_valid === true }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "respond-tenant-rejected-400-wf04",
+      "name": "Respond Tenant Rejected (400)",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        740,
+        560
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: false, rejected: true, tenant_valid: false, status: \"TENANT_REJECTED\", error: $json.error || \"missing_tenant_id\", http_code: 400 }) }}",
+        "options": {
+          "responseCode": 400
+        }
+      }
     }
   ],
   "connections": {
@@ -490,9 +540,9 @@
       "main": [
         [
           {
+            "node": "Isolation Guard Passed?",
             "type": "main",
-            "index": 0,
-            "node": "Guardrail & Boundary Check"
+            "index": 0
           }
         ]
       ]
@@ -543,6 +593,24 @@
           }
         ],
         []
+      ]
+    },
+    "Isolation Guard Passed?": {
+      "main": [
+        [
+          {
+            "type": "main",
+            "index": 0,
+            "node": "Guardrail & Boundary Check"
+          }
+        ],
+        [
+          {
+            "node": "Respond Tenant Rejected (400)",
+            "type": "main",
+            "index": 0
+          }
+        ]
       ]
     }
   }
