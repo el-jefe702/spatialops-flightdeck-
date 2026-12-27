@@ -237,9 +237,10 @@ def stripe_api_post(
     params: Dict[str, Any],
     *,
     timeout: float = 15.0,
+    api_key_override: Optional[str] = None,
 ) -> Tuple[bool, int, Dict[str, Any]]:
     """Send a form-encoded POST request to the Stripe REST API using urllib.request."""
-    api_key = _stripe_secret_key()
+    api_key = str(api_key_override).strip() if api_key_override is not None else _stripe_secret_key()
     if not api_key:
         return (
             False,
@@ -921,3 +922,76 @@ def get_billing_status(
         },
         "internal_avenues_exempt": ["SpatialOps, LLC", "SLCreations, LLC", "Defiant Fungi"],
     }
+
+
+def _resolve_invoice_stripe_key(tenant_id: str, entity: str, white_label: bool) -> Tuple[str, str]:
+    """Resolve Stripe secret key for matter invoice links without leaking parent credentials."""
+    if white_label or not is_internal_avenue(entity):
+        env_suffix = re.sub(r"[^A-Za-z0-9]+", "_", tenant_id).strip("_").upper()
+        tenant_key = os.environ.get(f"STRIPE_SECRET_KEY_TENANT_{env_suffix}", "").strip() if env_suffix else ""
+        return (tenant_key, "tenant_key") if tenant_key else ("", "external_tenant_stripe_blocked")
+    internal_key = _stripe_secret_key()
+    return (internal_key, "internal_key") if internal_key else ("", "stripe_not_configured")
+
+
+def create_matter_payment_link(
+    tenant_id: str,
+    matter_id: str,
+    amount_usd: float,
+    description: str,
+    *,
+    entity: str = "SpatialOps",
+    white_label: bool = False,
+    isolated: bool = False,
+    customer_email: Optional[str] = None,
+    payment_kind: str = "full",
+    success_url: Optional[str] = None,
+    cancel_url: Optional[str] = None,
+) -> Tuple[int, Dict[str, Any]]:
+    """Create a one-time Stripe Checkout URL for a Stage 03 Mode 2 invoice via stripe_api_post."""
+    if isolated:
+        return 200, {"ok": False, "status": "SKIPPED_ISOLATED", "reason": "client_isolated", "payment_link_url": ""}
+    try:
+        tid = normalize_tenant_id(tenant_id)
+    except ValueError as exc:
+        return 400, {"ok": False, "status": "ERROR", "reason": str(exc), "payment_link_url": ""}
+    api_key, key_source = _resolve_invoice_stripe_key(tid, entity, white_label)
+    if not api_key:
+        status = "BLOCKED_WHITE_LABEL" if key_source == "external_tenant_stripe_blocked" else "UNCONFIGURED"
+        return 200, {"ok": False, "status": status, "reason": key_source, "payment_link_url": ""}
+    amount_cents = int(round(float(amount_usd or 0.0) * 100))
+    if amount_cents <= 0:
+        return 200, {"ok": False, "status": "SKIPPED_ZERO_AMOUNT", "reason": "zero_amount", "payment_link_url": ""}
+    clean_desc = (branding.scrub_parent_brands(description) if white_label else str(description)).strip()[:120] or f"Invoice {matter_id}"
+    default_ok = os.environ.get("STRIPE_INVOICE_SUCCESS_URL", "https://pay.local/success").strip()
+    default_cancel = os.environ.get("STRIPE_INVOICE_CANCEL_URL", "https://pay.local/cancel").strip()
+    try:
+        ok_url = _validate_redirect_url(success_url or default_ok, "success_url")
+        ko_url = _validate_redirect_url(cancel_url or default_cancel, "cancel_url")
+    except ValueError as exc:
+        return 400, {"ok": False, "status": "ERROR", "reason": str(exc), "payment_link_url": ""}
+    params: Dict[str, Any] = {
+        "mode": "payment",
+        "line_items[0][price_data][currency]": "usd",
+        "line_items[0][price_data][unit_amount]": amount_cents,
+        "line_items[0][price_data][product_data][name]": clean_desc,
+        "line_items[0][quantity]": 1,
+        "success_url": ok_url,
+        "cancel_url": ko_url,
+        "client_reference_id": str(matter_id),
+        "metadata[tenant_id]": tid,
+        "metadata[matter_id]": str(matter_id),
+        "metadata[payment_kind]": str(payment_kind or "full"),
+        "payment_intent_data[metadata][tenant_id]": tid,
+        "payment_intent_data[metadata][matter_id]": str(matter_id),
+    }
+    if customer_email and str(customer_email).strip():
+        params["customer_email"] = str(customer_email).strip()
+    ok, code, resp = stripe_api_post("/v1/checkout/sessions", params, api_key_override=api_key)
+    if not ok:
+        return code, {"ok": False, "status": "ERROR", "reason": str(resp.get("error") or "stripe_error"), "message": str(resp.get("message") or ""), "payment_link_url": ""}
+    url = str(resp.get("url") or "").strip()
+    if not url:
+        return 502, {"ok": False, "status": "ERROR", "reason": "invalid_stripe_response", "payment_link_url": ""}
+    return 200, {"ok": True, "status": "CREATED", "session_id": str(resp.get("id") or ""), "payment_link_url": url, "amount_cents": amount_cents, "payment_kind": str(payment_kind or "full"), "key_source": key_source}
+
