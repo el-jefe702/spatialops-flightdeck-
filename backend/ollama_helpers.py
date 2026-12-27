@@ -63,8 +63,11 @@ def _ollama_base_url() -> str:
     return base_env[: -len("/api/generate")] if base_env.endswith("/api/generate") else base_env
 
 
+OLLAMA_HARD_MAX_TIMEOUT = 15.0
+
+
 def _clamp_timeout(requested: float) -> float:
-    max_timeout = parse_positive_float_env("OLLAMA_MAX_TIMEOUT", 8.0)
+    max_timeout = min(parse_positive_float_env("OLLAMA_MAX_TIMEOUT", 8.0), OLLAMA_HARD_MAX_TIMEOUT)
     try:
         req = float(requested)
     except (TypeError, ValueError):
@@ -152,7 +155,13 @@ def _trip_breaker(exc: Exception, source: str = "ollama generate") -> None:
     trip_ollama_circuit_breaker(exc, source=source)
 
 
-def _resolve_ollama_model(base_url: str, preferred: str, *, _probe_held: bool = False) -> str | None:
+def _resolve_ollama_model(
+    base_url: str,
+    preferred: str,
+    *,
+    _probe_held: bool = False,
+    deadline: float | None = None,
+) -> str | None:
     effective_base = (base_url or "").strip().rstrip("/") or _ollama_base_url()
     now = time.monotonic()
     is_probe = False
@@ -174,6 +183,12 @@ def _resolve_ollama_model(base_url: str, preferred: str, *, _probe_held: bool = 
 
     if not names:
         tags_timeout = _clamp_timeout(parse_positive_float_env("OLLAMA_TAGS_TIMEOUT", 1.5))
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.0:
+                _trip_breaker(TimeoutError("ollama tags deadline exceeded"), source="ollama tags")
+                return None
+            tags_timeout = min(tags_timeout, remaining)
         succeeded = False
         tripped = False
         try:
@@ -323,9 +338,14 @@ def ollama_chat(
     succeeded = False
     tripped = False
     model_to_use = preferred
+    total_budget = _clamp_timeout(timeout)
+    deadline = time.monotonic() + total_budget
+    tags_fetched = False
     try:
         if resolve_model:
-            resolved = _resolve_ollama_model(base_url, preferred, _probe_held=True)
+            with _BREAKER_LOCK:
+                tags_cached_at_before = _BREAKER_STATE["tags_cache"][0]
+            resolved = _resolve_ollama_model(base_url, preferred, _probe_held=True, deadline=deadline)
             if not resolved:
                 circuit_open = is_ollama_circuit_open()
                 tripped = circuit_open
@@ -341,6 +361,8 @@ def ollama_chat(
                     "message_obj": {"role": "assistant", "content": ""},
                     "output": "",
                 }
+            with _BREAKER_LOCK:
+                tags_fetched = _BREAKER_STATE["tags_cache"][0] != tags_cached_at_before
             model_to_use = resolved
 
         payload: dict[str, Any] = {
@@ -352,7 +374,13 @@ def ollama_chat(
         if format_mode:
             payload["format"] = format_mode
 
-        clamped_timeout = _clamp_timeout(timeout)
+        if tags_fetched:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.0:
+                raise TimeoutError("Ollama chat deadline exceeded after model resolution")
+            clamped_timeout = min(total_budget, remaining)
+        else:
+            clamped_timeout = total_budget
         if post_json is not None:
             resp = post_json(f"{base_url}/api/chat", payload=payload, timeout=clamped_timeout)
         else:
@@ -406,11 +434,25 @@ def _ollama_generate(prompt: str, json_mode: bool = False, num_predict: int = 40
 
     succeeded = False
     tripped = False
+    total_budget = _clamp_timeout(timeout)
+    deadline = time.monotonic() + total_budget
     try:
-        model_to_use = _resolve_ollama_model(base_url, preferred, _probe_held=True)
+        with _BREAKER_LOCK:
+            tags_cached_at_before = _BREAKER_STATE["tags_cache"][0]
+        model_to_use = _resolve_ollama_model(base_url, preferred, _probe_held=True, deadline=deadline)
         if not model_to_use:
             tripped = is_ollama_circuit_open()
             return "", "fallback"
+        with _BREAKER_LOCK:
+            tags_fetched = _BREAKER_STATE["tags_cache"][0] != tags_cached_at_before
+
+        if tags_fetched:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.0:
+                raise TimeoutError("Ollama generate deadline exceeded after model resolution")
+            gen_timeout = min(total_budget, remaining)
+        else:
+            gen_timeout = total_budget
 
         payload: dict[str, Any] = {
             "model": model_to_use,
@@ -426,7 +468,7 @@ def _ollama_generate(prompt: str, json_mode: bool = False, num_predict: int = 40
             headers={"Content-Type": "application/json"},
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=_clamp_timeout(timeout)) as resp:
+        with urllib.request.urlopen(req, timeout=gen_timeout) as resp:
             raw = str(json.loads(resp.read().decode("utf-8")).get("response") or "")
         record_ollama_breaker_success(is_probe)
         succeeded = True

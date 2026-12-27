@@ -74,10 +74,12 @@ class _FakeHTTPResponse:
 
 def _init_temp_data(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     data_dir = tmp_path / "data"
+    assets_dir = tmp_path / "tenant_assets"
     data_dir.mkdir(parents=True, exist_ok=True)
+    assets_dir.mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(db, "DATA_DIR", str(data_dir))
     monkeypatch.setattr(db, "DB_PATH", str(data_dir / "flightdeck.db"))
-    monkeypatch.setenv("FLIGHTDECK_TENANT_ASSETS_DIR", str(data_dir / "tenant_assets"))
+    monkeypatch.setenv("FLIGHTDECK_TENANT_ASSETS_DIR", str(assets_dir))
     db.reset_init_state()
     db.init_db()
     return data_dir
@@ -441,7 +443,7 @@ def test_provider_errors_redact_api_key(
 def test_typst_and_zola_compile_paths_are_offline_and_deterministic_with_frozen_asset(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    data_dir = _init_temp_data(monkeypatch, tmp_path)
+    _init_temp_data(monkeypatch, tmp_path)
     _seed_tenant("apex-field")
 
     # Verify compile modules do not import asset_generator or read staging directories

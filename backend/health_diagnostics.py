@@ -46,6 +46,10 @@ _PROBE_STATE: dict[str, Any] = getattr(_OTHER_HD_MOD, "_PROBE_STATE", None) or {
     "refresh_in_flight": False,
     "probes": {},
 }
+_other_queue_cache = getattr(_OTHER_HD_MOD, "_QUEUE_SCAN_CACHE", None)
+_QUEUE_SCAN_CACHE: dict[tuple[str, str | None], dict[str, Any]] = (
+    _other_queue_cache if isinstance(_other_queue_cache, dict) else {}
+)
 
 _SENSITIVE_KEY_RE = re.compile(
     r"(?:api[_-]?key|token|secret|password|passwd|authorization|cookie|credential|client_email|email|phone)",
@@ -53,21 +57,28 @@ _SENSITIVE_KEY_RE = re.compile(
 )
 
 
+def _invalidate_queue_scan_cache() -> None:
+    """Clear cached pending vector queue scan results."""
+    with _PROBE_LOCK:
+        _QUEUE_SCAN_CACHE.clear()
+
+
 def reset_health_probe_cache() -> None:
-    """Clear cached dependency probe results (used by unit tests)."""
+    """Clear cached dependency probe and queue scan results (used by unit tests)."""
     with _PROBE_LOCK:
         _PROBE_STATE["cached_at"] = 0.0
         _PROBE_STATE["refresh_in_flight"] = False
         _PROBE_STATE["probes"] = {}
+        _QUEUE_SCAN_CACHE.clear()
 
 
 def _probe_timeout() -> float:
-    raw = float(os.environ.get("FLIGHTDECK_HEALTH_PROBE_TIMEOUT", "0.8"))
+    raw = ollama_helpers.parse_positive_float_env("FLIGHTDECK_HEALTH_PROBE_TIMEOUT", 0.8)
     return max(0.1, min(raw, 1.4))
 
 
 def _probe_ttl() -> float:
-    raw = float(os.environ.get("FLIGHTDECK_HEALTH_PROBE_TTL", "10.0"))
+    raw = ollama_helpers.parse_positive_float_env("FLIGHTDECK_HEALTH_PROBE_TTL", 10.0)
     return max(1.0, min(raw, 60.0))
 
 
@@ -130,29 +141,57 @@ def _http_probe(url: str, *, timeout: float, headers: dict[str, str] | None = No
         return "degraded", latency_ms, _redact_string(f"HTTP {http_err.code}"), None
     except Exception as exc:
         latency_ms = max(1, int((time.monotonic() - t0) * 1000))
-        return "offline", latency_ms, _redact_string(str(exc))[:180], None
+        redacted = _redact_string(str(exc))[:180]
+        print(f"[health-diagnostics] HTTP probe failed: {type(exc).__name__}: {redacted}", file=sys.stderr, flush=True)
+        return "offline", latency_ms, redacted, None
 
 
 def _probe_ollama() -> dict[str, Any]:
     base = ollama_helpers._ollama_base_url()
     if not base:
         return {"status": "unconfigured", "latency_ms": None, "error": None, "checked_at": db.utc_now()}
-    if ollama_helpers.is_ollama_circuit_open():
+    allowed, is_probe = ollama_helpers.acquire_ollama_breaker_slot()
+    if not allowed:
         return {
             "status": "degraded",
             "latency_ms": None,
             "error": "Circuit breaker open",
             "checked_at": db.utc_now(),
         }
-    st, lat, err, data = _http_probe(f"{base}/api/tags", timeout=_probe_timeout())
-    models_count = len((data or {}).get("models") or []) if isinstance(data, dict) else None
-    return {
-        "status": st,
-        "latency_ms": lat,
-        "error": err,
-        "models_count": models_count,
-        "checked_at": db.utc_now(),
-    }
+    succeeded = False
+    tripped = False
+    try:
+        st, lat, err, data = _http_probe(f"{base}/api/tags", timeout=_probe_timeout())
+        if st == "ok":
+            ollama_helpers.record_ollama_breaker_success(is_probe)
+            succeeded = True
+        else:
+            ollama_helpers.trip_ollama_circuit_breaker(
+                RuntimeError(err or f"ollama health probe {st}"),
+                source="health probe ollama",
+            )
+            tripped = True
+        models_count = len((data or {}).get("models") or []) if isinstance(data, dict) else None
+        return {
+            "status": st,
+            "latency_ms": lat,
+            "error": err,
+            "models_count": models_count,
+            "checked_at": db.utc_now(),
+        }
+    except Exception as exc:
+        ollama_helpers.trip_ollama_circuit_breaker(exc, source="health probe ollama")
+        tripped = True
+        return {
+            "status": "offline",
+            "latency_ms": None,
+            "error": _redact_string(str(exc))[:180],
+            "models_count": None,
+            "checked_at": db.utc_now(),
+        }
+    finally:
+        if is_probe and not succeeded and not tripped:
+            ollama_helpers.release_ollama_probe_slot(reopen=True, reason="ollama health probe did not complete")
 
 
 def _resolve_n8n_probe_url() -> str:
@@ -243,13 +282,89 @@ def _trigger_async_probe_refresh() -> None:
     threading.Thread(target=_worker, name="fd-health-probe", daemon=True).start()
 
 
-def scan_pending_vector_queues(matter_id: str | None = None) -> dict[str, Any]:
+def _stat_file_meta(path: str) -> tuple[int, int] | None:
+    try:
+        st = os.stat(path)
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
+def _queue_stage_signature(stage_root: str, target_slug: str | None) -> tuple[Any, ...] | None:
+    """Build a lightweight stat-only signature for qdrant_stage directories and pending queue files."""
+    try:
+        root_stat = os.stat(stage_root)
+    except OSError:
+        return None
+
+    entries: list[tuple[str, int, tuple[int, int] | None, tuple[int, int] | None]] = []
+    if target_slug:
+        sub = os.path.join(stage_root, target_slug)
+        try:
+            sub_stat = os.stat(sub)
+        except OSError:
+            sub_stat = None
+        if sub_stat is not None and os.path.isdir(sub):
+            entries.append(
+                (
+                    target_slug,
+                    sub_stat.st_mtime_ns,
+                    _stat_file_meta(os.path.join(sub, "vault_nomic_pending.json")),
+                    _stat_file_meta(os.path.join(sub, "shared_gemini_pending.json")),
+                )
+            )
+    else:
+        try:
+            with os.scandir(stage_root) as it:
+                for entry in it:
+                    try:
+                        if not entry.is_dir():
+                            continue
+                        sub_stat = entry.stat()
+                    except OSError:
+                        continue
+                    sub_path = entry.path
+                    entries.append(
+                        (
+                            entry.name,
+                            sub_stat.st_mtime_ns,
+                            _stat_file_meta(os.path.join(sub_path, "vault_nomic_pending.json")),
+                            _stat_file_meta(os.path.join(sub_path, "shared_gemini_pending.json")),
+                        )
+                    )
+        except OSError:
+            return None
+        entries.sort(key=lambda item: item[0])
+
+    return (root_stat.st_mtime_ns, tuple(entries))
+
+
+def scan_pending_vector_queues(
+    matter_id: str | None = None,
+    *,
+    force_refresh: bool = False,
+) -> dict[str, Any]:
     """Scan disk-staged vault_nomic_pending.json and shared_gemini_pending.json queues."""
     stage_root = os.path.join(db.DATA_DIR, "qdrant_stage")
     target_slug: str | None = None
     if matter_id:
         valid_mid = validate_matter_id(matter_id)
         target_slug = re.sub(r"[^a-z0-9]+", "_", valid_mid.lower()).strip("_")
+
+    cache_key = (stage_root, target_slug)
+    signature = _queue_stage_signature(stage_root, target_slug)
+    now_mono = time.monotonic()
+    ttl = _probe_ttl()
+
+    if not force_refresh:
+        with _PROBE_LOCK:
+            cached = _QUEUE_SCAN_CACHE.get(cache_key)
+            if (
+                cached is not None
+                and cached.get("signature") == signature
+                and (now_mono - float(cached.get("cached_at") or 0.0)) <= ttl
+            ):
+                return copy.deepcopy(cached["result"])
 
     vault_total = 0
     shared_total = 0
@@ -268,7 +383,8 @@ def scan_pending_vector_queues(matter_id: str | None = None) -> dict[str, Any]:
             s_count = 0
             if os.path.isfile(v_path):
                 try:
-                    data = json.loads(open(v_path, "r", encoding="utf-8").read())
+                    with open(v_path, "r", encoding="utf-8") as fh:
+                        data = json.load(fh)
                     if isinstance(data, list):
                         v_count = len(data)
                 except Exception as exc:
@@ -276,7 +392,8 @@ def scan_pending_vector_queues(matter_id: str | None = None) -> dict[str, Any]:
                     v_count = 0
             if os.path.isfile(s_path):
                 try:
-                    data = json.loads(open(s_path, "r", encoding="utf-8").read())
+                    with open(s_path, "r", encoding="utf-8") as fh:
+                        data = json.load(fh)
                     if isinstance(data, list):
                         s_count = len(data)
                 except Exception as exc:
@@ -293,12 +410,19 @@ def scan_pending_vector_queues(matter_id: str | None = None) -> dict[str, Any]:
                     }
                 )
 
-    return {
+    result = {
         "vault_nomic_pending": vault_total,
         "shared_gemini_pending": shared_total,
         "total_pending": vault_total + shared_total,
         "matters": matters,
     }
+    with _PROBE_LOCK:
+        _QUEUE_SCAN_CACHE[cache_key] = {
+            "cached_at": time.monotonic(),
+            "signature": signature,
+            "result": copy.deepcopy(result),
+        }
+    return result
 
 
 def get_health_telemetry(*, refresh_sync: bool = False) -> dict[str, Any]:
@@ -324,7 +448,7 @@ def get_health_telemetry(*, refresh_sync: bool = False) -> dict[str, Any]:
     embed_breakers = integrations.get_embed_breaker_state()
     ollama_embed_breaker = embed_breakers["ollama_embed"]
     gemini_embed_breaker = embed_breakers["gemini_embed"]
-    pending_queues = scan_pending_vector_queues()
+    pending_queues = scan_pending_vector_queues(force_refresh=refresh_sync)
 
     ollama_probe = probes.get("ollama") or {
         "status": "degraded" if ollama_gen_breaker["circuit_open"] else "unknown",
@@ -471,176 +595,183 @@ def replay_pending_queues(*, matter_id: str | None = None) -> dict[str, Any]:
     import hashlib
     import uuid as uuid_mod
 
-    for entry in sorted(os.listdir(stage_root)):
-        if target_slug and entry != target_slug:
-            continue
-        sub = os.path.join(stage_root, entry)
-        if not os.path.isdir(sub):
-            continue
+    try:
+        for entry in sorted(os.listdir(stage_root)):
+            if target_slug and entry != target_slug:
+                continue
+            sub = os.path.join(stage_root, entry)
+            if not os.path.isdir(sub):
+                continue
 
-        isolated = _is_slug_client_isolated(entry)
-        v_path = os.path.join(sub, "vault_nomic_pending.json")
-        s_path = os.path.join(sub, "shared_gemini_pending.json")
-        m_replayed_v = 0
-        m_replayed_s = 0
-        m_rem_v = 0
-        m_rem_s = 0
-        m_blocked = False
-        m_error: str | None = None
+            isolated = _is_slug_client_isolated(entry)
+            v_path = os.path.join(sub, "vault_nomic_pending.json")
+            s_path = os.path.join(sub, "shared_gemini_pending.json")
+            m_replayed_v = 0
+            m_replayed_s = 0
+            m_rem_v = 0
+            m_rem_s = 0
+            m_blocked = False
+            m_error: str | None = None
 
-        # Replay Tier 1 private vault (local Ollama nomic-embed-text)
-        if os.path.isfile(v_path):
-            try:
-                v_items = json.loads(open(v_path, "r", encoding="utf-8").read())
-            except Exception as exc:
-                print(f"[health-diagnostics] vault_nomic_pending replay parse failed ({v_path}): {exc}", file=sys.stderr, flush=True)
-                v_items = []
-            if isinstance(v_items, list) and v_items:
-                texts = [str(it.get("text") or "") for it in v_items]
-                emb_results = integrations.embed_ollama_batch(texts)
-                vault_col = f"client_{entry}_nomic_768d"
-                pts: list[dict[str, Any]] = []
-                still_pending: list[dict[str, Any]] = []
-                for item, (vec, src) in zip(v_items, emb_results):
-                    if src == "ollama" and len(vec) == 768:
-                        doc_id = str(item.get("doc_id") or "doc")
-                        c_idx = int(item.get("chunk_index") or 0)
-                        ch = str(item.get("text") or "")
-                        pid = str(uuid_mod.UUID(hashlib.md5(f"{vault_col}:{doc_id}:{c_idx}:{ch}".encode()).hexdigest()))
-                        pts.append(
-                            {
-                                "id": pid,
-                                "vector": vec,
-                                "payload": {
-                                    "tier": "client_isolated",
-                                    "matter_slug": entry,
-                                    "entity": str(item.get("entity") or "spatialops"),
-                                    "doc_id": doc_id,
-                                    "embedding_model": "nomic-embed-text",
-                                    "dimensions": 768,
-                                    "text": ch,
-                                },
-                            }
-                        )
-                    else:
-                        updated_item = dict(item)
-                        updated_item["reason"] = src
-                        still_pending.append(updated_item)
-
-                if pts:
-                    if qdrant_url and qdrant_key:
-                        try:
-                            integrations._qdrant_put(qdrant_url, qdrant_key, vault_col, pts)
-                            m_replayed_v += len(pts)
-                        except Exception as exc:
-                            m_error = _redact_string(str(exc))[:180]
-                            still_pending = list(v_items)
-                    else:
-                        m_replayed_v += len(pts)
-
-                m_rem_v = len(still_pending)
-                if still_pending:
-                    with open(v_path, "w", encoding="utf-8") as fh:
-                        json.dump(still_pending, fh, indent=2)
-                else:
-                    try:
-                        os.remove(v_path)
-                    except OSError:
-                        pass
-
-        # Replay Tier 2 / Shared Gemini queue (STRICTLY BLOCKED for [CLIENT-ISOLATED] matters)
-        if os.path.isfile(s_path):
-            try:
-                s_items = json.loads(open(s_path, "r", encoding="utf-8").read())
-            except Exception as exc:
-                print(f"[health-diagnostics] shared_gemini_pending replay parse failed ({s_path}): {exc}", file=sys.stderr, flush=True)
-                s_items = []
-            if isinstance(s_items, list) and s_items:
-                if isolated:
-                    m_blocked = True
-                    m_rem_s = len(s_items)
-                    blocked_isolated_matters.append(entry)
-                else:
-                    texts = [str(it.get("text") or "") for it in s_items]
-                    emb_results = integrations.embed_gemini_batch(texts)
-                    kb_by_col: dict[str, list[dict[str, Any]]] = {}
-                    shared_pts: list[dict[str, Any]] = []
-                    still_pending_s: list[dict[str, Any]] = []
-                    succeeded_count = 0
-                    for item, (vec, src) in zip(s_items, emb_results):
-                        if src == integrations.SHARED_REQUIRED_EMBED_MODEL and len(vec) == 768:
-                            raw_ent = str(item.get("entity") or "spatialops").strip()
-                            try:
-                                ent_key = branding.resolve_entity_key(raw_ent)
-                            except ValueError as exc:
-                                updated_item = dict(item)
-                                updated_item["reason"] = f"blocked_unknown_entity: {exc}"
-                                still_pending_s.append(updated_item)
-                                continue
-                            kb_col = f"flightdeck_{ent_key}_768d"
+            # Replay Tier 1 private vault (local Ollama nomic-embed-text)
+            if os.path.isfile(v_path):
+                try:
+                    with open(v_path, "r", encoding="utf-8") as fh:
+                        v_items = json.load(fh)
+                except Exception as exc:
+                    print(f"[health-diagnostics] vault_nomic_pending replay parse failed ({v_path}): {exc}", file=sys.stderr, flush=True)
+                    v_items = []
+                if isinstance(v_items, list) and v_items:
+                    texts = [str(it.get("text") or "") for it in v_items]
+                    emb_results = integrations.embed_ollama_batch(texts)
+                    vault_col = f"client_{entry}_nomic_768d"
+                    pts: list[dict[str, Any]] = []
+                    still_pending: list[dict[str, Any]] = []
+                    for item, (vec, src) in zip(v_items, emb_results):
+                        if src == "ollama" and len(vec) == 768:
                             doc_id = str(item.get("doc_id") or "doc")
                             c_idx = int(item.get("chunk_index") or 0)
-                            clean = str(item.get("text") or "")
-                            kb_id = str(uuid_mod.UUID(hashlib.md5(f"{kb_col}:{doc_id}:{c_idx}:{clean}".encode()).hexdigest()))
-                            kb_payload = {
-                                "tier": "internal_sanitized",
-                                "entity": ent_key,
-                                "doc_id": doc_id,
-                                "embedding_model": integrations.SHARED_REQUIRED_EMBED_MODEL,
-                                "dimensions": 768,
-                                "text": clean,
-                            }
-                            kb_by_col.setdefault(kb_col, []).append({"id": kb_id, "vector": vec, "payload": kb_payload})
-                            if item.get("mirror_shared") and ent_key != "it_whitelabel":
-                                shared_id = str(uuid_mod.UUID(hashlib.md5(f"{shared_col}:{doc_id}:{c_idx}:{clean}".encode()).hexdigest()))
-                                shared_pts.append({"id": shared_id, "vector": vec, "payload": {**kb_payload, "source_scope": "two_tier_kb"}})
-                            succeeded_count += 1
+                            ch = str(item.get("text") or "")
+                            pid = str(uuid_mod.UUID(hashlib.md5(f"{vault_col}:{doc_id}:{c_idx}:{ch}".encode()).hexdigest()))
+                            pts.append(
+                                {
+                                    "id": pid,
+                                    "vector": vec,
+                                    "payload": {
+                                        "tier": "client_isolated",
+                                        "matter_slug": entry,
+                                        "entity": str(item.get("entity") or "spatialops"),
+                                        "doc_id": doc_id,
+                                        "embedding_model": "nomic-embed-text",
+                                        "dimensions": 768,
+                                        "text": ch,
+                                    },
+                                }
+                            )
                         else:
                             updated_item = dict(item)
                             updated_item["reason"] = src
-                            still_pending_s.append(updated_item)
+                            still_pending.append(updated_item)
 
-                    if succeeded_count > 0:
+                    if pts:
                         if qdrant_url and qdrant_key:
                             try:
-                                for kb_col, pts in kb_by_col.items():
-                                    integrations._qdrant_put(qdrant_url, qdrant_key, kb_col, pts)
-                                if shared_pts:
-                                    integrations._qdrant_put(qdrant_url, qdrant_key, shared_col, shared_pts)
-                                m_replayed_s += succeeded_count
+                                integrations._qdrant_put(qdrant_url, qdrant_key, vault_col, pts)
+                                m_replayed_v += len(pts)
                             except Exception as exc:
                                 m_error = _redact_string(str(exc))[:180]
-                                still_pending_s = list(s_items)
+                                print(f"[health-diagnostics] vault Qdrant replay failed ({vault_col}): {type(exc).__name__}: {m_error}", file=sys.stderr, flush=True)
+                                still_pending = list(v_items)
                         else:
-                            m_replayed_s += succeeded_count
+                            m_replayed_v += len(pts)
 
-                    m_rem_s = len(still_pending_s)
-                    if still_pending_s:
-                        with open(s_path, "w", encoding="utf-8") as fh:
-                            json.dump(still_pending_s, fh, indent=2)
+                    m_rem_v = len(still_pending)
+                    if still_pending:
+                        with open(v_path, "w", encoding="utf-8") as fh:
+                            json.dump(still_pending, fh, indent=2)
                     else:
                         try:
-                            os.remove(s_path)
+                            os.remove(v_path)
                         except OSError:
                             pass
 
-        replayed_vault += m_replayed_v
-        replayed_shared += m_replayed_s
-        remaining_vault += m_rem_v
-        remaining_shared += m_rem_s
-        if any((m_replayed_v, m_replayed_s, m_rem_v, m_rem_s, m_blocked, m_error)):
-            matter_summaries.append(
-                {
-                    "slug": entry,
-                    "isolated": isolated,
-                    "blocked_isolated": m_blocked,
-                    "replayed_vault": m_replayed_v,
-                    "replayed_shared": m_replayed_s,
-                    "remaining_vault": m_rem_v,
-                    "remaining_shared": m_rem_s,
-                    "error": m_error,
-                }
-            )
+            # Replay Tier 2 / Shared Gemini queue (STRICTLY BLOCKED for [CLIENT-ISOLATED] matters)
+            if os.path.isfile(s_path):
+                try:
+                    with open(s_path, "r", encoding="utf-8") as fh:
+                        s_items = json.load(fh)
+                except Exception as exc:
+                    print(f"[health-diagnostics] shared_gemini_pending replay parse failed ({s_path}): {exc}", file=sys.stderr, flush=True)
+                    s_items = []
+                if isinstance(s_items, list) and s_items:
+                    if isolated:
+                        m_blocked = True
+                        m_rem_s = len(s_items)
+                        blocked_isolated_matters.append(entry)
+                    else:
+                        texts = [str(it.get("text") or "") for it in s_items]
+                        emb_results = integrations.embed_gemini_batch(texts)
+                        kb_by_col: dict[str, list[dict[str, Any]]] = {}
+                        shared_pts: list[dict[str, Any]] = []
+                        still_pending_s: list[dict[str, Any]] = []
+                        succeeded_count = 0
+                        for item, (vec, src) in zip(s_items, emb_results):
+                            if src == integrations.SHARED_REQUIRED_EMBED_MODEL and len(vec) == 768:
+                                raw_ent = str(item.get("entity") or "spatialops").strip()
+                                try:
+                                    ent_key = branding.resolve_entity_key(raw_ent)
+                                except ValueError as exc:
+                                    updated_item = dict(item)
+                                    updated_item["reason"] = f"blocked_unknown_entity: {exc}"
+                                    still_pending_s.append(updated_item)
+                                    continue
+                                kb_col = f"flightdeck_{ent_key}_768d"
+                                doc_id = str(item.get("doc_id") or "doc")
+                                c_idx = int(item.get("chunk_index") or 0)
+                                clean = str(item.get("text") or "")
+                                kb_id = str(uuid_mod.UUID(hashlib.md5(f"{kb_col}:{doc_id}:{c_idx}:{clean}".encode()).hexdigest()))
+                                kb_payload = {
+                                    "tier": "internal_sanitized",
+                                    "entity": ent_key,
+                                    "doc_id": doc_id,
+                                    "embedding_model": integrations.SHARED_REQUIRED_EMBED_MODEL,
+                                    "dimensions": 768,
+                                    "text": clean,
+                                }
+                                kb_by_col.setdefault(kb_col, []).append({"id": kb_id, "vector": vec, "payload": kb_payload})
+                                if item.get("mirror_shared") and ent_key != "it_whitelabel":
+                                    shared_id = str(uuid_mod.UUID(hashlib.md5(f"{shared_col}:{doc_id}:{c_idx}:{clean}".encode()).hexdigest()))
+                                    shared_pts.append({"id": shared_id, "vector": vec, "payload": {**kb_payload, "source_scope": "two_tier_kb"}})
+                                succeeded_count += 1
+                            else:
+                                updated_item = dict(item)
+                                updated_item["reason"] = src
+                                still_pending_s.append(updated_item)
+
+                        if succeeded_count > 0:
+                            if qdrant_url and qdrant_key:
+                                try:
+                                    for kb_col, pts in kb_by_col.items():
+                                        integrations._qdrant_put(qdrant_url, qdrant_key, kb_col, pts)
+                                    if shared_pts:
+                                        integrations._qdrant_put(qdrant_url, qdrant_key, shared_col, shared_pts)
+                                    m_replayed_s += succeeded_count
+                                except Exception as exc:
+                                    m_error = _redact_string(str(exc))[:180]
+                                    print(f"[health-diagnostics] shared Qdrant replay failed: {type(exc).__name__}: {m_error}", file=sys.stderr, flush=True)
+                                    still_pending_s = list(s_items)
+                            else:
+                                m_replayed_s += succeeded_count
+
+                        m_rem_s = len(still_pending_s)
+                        if still_pending_s:
+                            with open(s_path, "w", encoding="utf-8") as fh:
+                                json.dump(still_pending_s, fh, indent=2)
+                        else:
+                            try:
+                                os.remove(s_path)
+                            except OSError:
+                                pass
+
+            replayed_vault += m_replayed_v
+            replayed_shared += m_replayed_s
+            remaining_vault += m_rem_v
+            remaining_shared += m_rem_s
+            if any((m_replayed_v, m_replayed_s, m_rem_v, m_rem_s, m_blocked, m_error)):
+                matter_summaries.append(
+                    {
+                        "slug": entry,
+                        "isolated": isolated,
+                        "blocked_isolated": m_blocked,
+                        "replayed_vault": m_replayed_v,
+                        "replayed_shared": m_replayed_s,
+                        "remaining_vault": m_rem_v,
+                        "remaining_shared": m_rem_s,
+                        "error": m_error,
+                    }
+                )
+    finally:
+        _invalidate_queue_scan_cache()
 
     return {
         "replayed_vault": replayed_vault,

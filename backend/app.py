@@ -324,11 +324,19 @@ def handle_internal_billing_sync(
     )
 
 
+_UNSET: Any = object()
+
+
 def evaluate_billing_entitlement(
     entity: Any,
     tenant_id: str = DEFAULT_BILLING_TENANT_ID,
     action: str = "mutation",
     now: float | None = None,
+    *,
+    subscription: Any = _UNSET,
+    plan: Any = _UNSET,
+    usage: Any = _UNSET,
+    plans: Any = _UNSET,
 ) -> dict[str, Any]:
     """Evaluate local SQLite subscription status, grace windows, and usage quotas."""
     ent_str = str(entity or "SpatialOps").strip() or "SpatialOps"
@@ -345,10 +353,15 @@ def evaluate_billing_entitlement(
     now_dt = _now_utc(now)
     stale_hours = stale_sync_grace_hours()
 
-    with STATE_LOCK:
-        sub = db.get_subscription(tid)
-        plan = db.get_plan(sub["plan_code"]) if sub else None
-        usage = db.get_usage_summary(tid)
+    if subscription is _UNSET or plan is _UNSET or usage is _UNSET:
+        with STATE_LOCK:
+            sub = db.get_subscription(tid) if subscription is _UNSET else subscription
+            resolved_plan = (db.get_plan(sub["plan_code"]) if sub else None) if plan is _UNSET else plan
+            resolved_usage = db.get_usage_summary(tid) if usage is _UNSET else usage
+    else:
+        sub = subscription
+        resolved_plan = plan
+        resolved_usage = usage
 
     if not sub:
         if is_strict_billing_enforcement_enabled():
@@ -359,7 +372,7 @@ def evaluate_billing_entitlement(
                 "message": "An active FieldIT subscription is required before running billable pipeline stages.",
                 "entity": ent_str,
                 "tenant_id": tid,
-                "usage": usage,
+                "usage": resolved_usage,
             }
         return {
             "allowed": True,
@@ -367,7 +380,7 @@ def evaluate_billing_entitlement(
             "reason": "unconfigured_local_mode",
             "entity": ent_str,
             "tenant_id": tid,
-            "usage": usage,
+            "usage": resolved_usage,
         }
 
     status = str(sub.get("status") or "inactive").lower()
@@ -392,8 +405,8 @@ def evaluate_billing_entitlement(
                 "entity": ent_str,
                 "tenant_id": tid,
                 "subscription": sub,
-                "plan": plan,
-                "usage": usage,
+                "plan": resolved_plan,
+                "usage": resolved_usage,
                 "stale_sync": True,
             }
     elif status == "past_due":
@@ -407,8 +420,8 @@ def evaluate_billing_entitlement(
                 "entity": ent_str,
                 "tenant_id": tid,
                 "subscription": sub,
-                "plan": plan,
-                "usage": usage,
+                "plan": resolved_plan,
+                "usage": resolved_usage,
             }
     else:
         return {
@@ -419,42 +432,42 @@ def evaluate_billing_entitlement(
             "entity": ent_str,
             "tenant_id": tid,
             "subscription": sub,
-            "plan": plan,
-            "usage": usage,
+            "plan": resolved_plan,
+            "usage": resolved_usage,
         }
 
-    if plan:
-        max_matters = int(plan.get("max_matters") or 0)
-        max_compiles = int(plan.get("max_compiles_per_month") or 0)
-        if action == "matter_create" and max_matters > 0 and usage["active_fieldit_matters"] >= max_matters:
+    if resolved_plan:
+        max_matters = int(resolved_plan.get("max_matters") or 0)
+        max_compiles = int(resolved_plan.get("max_compiles_per_month") or 0)
+        if action == "matter_create" and max_matters > 0 and resolved_usage["active_fieldit_matters"] >= max_matters:
             return {
                 "allowed": False,
                 "exempt": False,
                 "reason": "quota_max_matters_exceeded",
                 "message": (
-                    f"Plan '{plan['display_name']}' limit reached ({usage['active_fieldit_matters']}/{max_matters} active FieldIT matters). "
+                    f"Plan '{resolved_plan['display_name']}' limit reached ({resolved_usage['active_fieldit_matters']}/{max_matters} active FieldIT matters). "
                     "Upgrade your plan or archive completed matters."
                 ),
                 "entity": ent_str,
                 "tenant_id": tid,
                 "subscription": sub,
-                "plan": plan,
-                "usage": usage,
+                "plan": resolved_plan,
+                "usage": resolved_usage,
             }
-        if action == "compile" and max_compiles > 0 and usage["compiles_this_month"] >= max_compiles:
+        if action == "compile" and max_compiles > 0 and resolved_usage["compiles_this_month"] >= max_compiles:
             return {
                 "allowed": False,
                 "exempt": False,
                 "reason": "quota_max_compiles_exceeded",
                 "message": (
-                    f"Plan '{plan['display_name']}' monthly compile quota reached "
-                    f"({usage['compiles_this_month']}/{max_compiles} compiles this month)."
+                    f"Plan '{resolved_plan['display_name']}' monthly compile quota reached "
+                    f"({resolved_usage['compiles_this_month']}/{max_compiles} compiles this month)."
                 ),
                 "entity": ent_str,
                 "tenant_id": tid,
                 "subscription": sub,
-                "plan": plan,
-                "usage": usage,
+                "plan": resolved_plan,
+                "usage": resolved_usage,
             }
 
     reason = "past_due_within_grace" if status == "past_due" else status
@@ -465,8 +478,8 @@ def evaluate_billing_entitlement(
         "entity": ent_str,
         "tenant_id": tid,
         "subscription": sub,
-        "plan": plan,
-        "usage": usage,
+        "plan": resolved_plan,
+        "usage": resolved_usage,
         "stale_sync": False,
     }
 
@@ -475,17 +488,37 @@ def get_billing_status(
     tenant_id: str = DEFAULT_BILLING_TENANT_ID,
     entity: str = "FieldIT",
     now: float | None = None,
+    *,
+    subscription: Any = _UNSET,
+    plan: Any = _UNSET,
+    usage: Any = _UNSET,
+    plans: Any = _UNSET,
 ) -> dict[str, Any]:
     """Build local SQLite billing status payload for GET /api/billing/status."""
     tid = str(tenant_id or DEFAULT_BILLING_TENANT_ID).strip() or DEFAULT_BILLING_TENANT_ID
     ent = str(entity or "FieldIT").strip() or "FieldIT"
-    with STATE_LOCK:
-        plans = db.list_plans(active_only=True)
-        sub = db.get_subscription(tid)
-        plan = db.get_plan(sub["plan_code"]) if sub else None
-        usage = db.get_usage_summary(tid)
+    if plans is _UNSET or subscription is _UNSET or plan is _UNSET or usage is _UNSET:
+        with STATE_LOCK:
+            resolved_plans = db.list_plans(active_only=True) if plans is _UNSET else plans
+            sub = db.get_subscription(tid) if subscription is _UNSET else subscription
+            resolved_plan = (db.get_plan(sub["plan_code"]) if sub else None) if plan is _UNSET else plan
+            resolved_usage = db.get_usage_summary(tid) if usage is _UNSET else usage
+    else:
+        resolved_plans = plans
+        sub = subscription
+        resolved_plan = plan
+        resolved_usage = usage
 
-    decision = evaluate_billing_entitlement(ent, tenant_id=tid, action="mutation", now=now)
+    decision = evaluate_billing_entitlement(
+        ent,
+        tenant_id=tid,
+        action="mutation",
+        now=now,
+        subscription=sub,
+        plan=resolved_plan,
+        usage=resolved_usage,
+        plans=resolved_plans,
+    )
     stale_hours = stale_sync_grace_hours()
     now_dt = _now_utc(now)
     last_synced_at = sub["last_synced_at"] if sub else ""
@@ -505,14 +538,14 @@ def get_billing_status(
         "reason": decision.get("reason", "unsubscribed"),
         "status": sub["status"] if sub else "unsubscribed",
         "subscription": sub,
-        "plan": plan,
-        "plans": plans,
+        "plan": resolved_plan,
+        "plans": resolved_plans,
         "usage": {
-            "active_fieldit_matters": usage["active_fieldit_matters"],
-            "compiles_this_month": usage["compiles_this_month"],
-            "events_this_month": usage["events_this_month"],
-            "max_matters": int(plan["max_matters"]) if plan else 0,
-            "max_compiles_per_month": int(plan["max_compiles_per_month"]) if plan else 0,
+            "active_fieldit_matters": resolved_usage["active_fieldit_matters"],
+            "compiles_this_month": resolved_usage["compiles_this_month"],
+            "events_this_month": resolved_usage["events_this_month"],
+            "max_matters": int(resolved_plan["max_matters"]) if resolved_plan else 0,
+            "max_compiles_per_month": int(resolved_plan["max_compiles_per_month"]) if resolved_plan else 0,
         },
         "sync": {
             "source": "sqlite-wal",
@@ -533,27 +566,65 @@ def get_billing_status(
 def request_n8n_billing_session(
     action: str,
     payload: dict[str, Any],
+    *,
+    tenant_id: str,
+    allow_customer_override: bool = False,
 ) -> tuple[int, dict[str, Any]]:
     """Forward user-initiated Checkout or Customer Portal requests to n8n WF_Billing_Checkout_Portal."""
     act = str(action or "").strip().lower()
     if act not in ("checkout", "portal"):
         return 400, {"ok": False, "error": "invalid_billing_action", "message": "action must be 'checkout' or 'portal'."}
 
-    tenant_id = str(payload.get("tenant_id") or DEFAULT_BILLING_TENANT_ID).strip() or DEFAULT_BILLING_TENANT_ID
-    plan_code = str(payload.get("plan_code") or "starter").strip().lower()
+    resolved_tenant_id = str(tenant_id or "").strip()
+    if not resolved_tenant_id:
+        return 400, {"ok": False, "error": "invalid_tenant_id", "message": "tenant_id is required."}
+    raw_plan = str(payload.get("plan_code") or payload.get("plan_id") or "starter").strip().lower()
+    seat_qty = 1
     if act == "checkout":
-        plan = db.get_plan(plan_code)
+        plan = db.get_plan(raw_plan)
         if not plan:
-            return 400, {"ok": False, "error": "unknown_plan_code", "plan_code": plan_code}
+            return 400, {"ok": False, "error": "unknown_plan_code", "plan_code": raw_plan}
+        plan_code = str(plan.get("plan_code") or raw_plan).strip().lower()
+        try:
+            seat_qty = int(payload.get("seats", 1) or 1)
+        except (TypeError, ValueError):
+            return 400, {"ok": False, "error": "invalid_seats", "message": "seats must be a positive integer."}
+        seat_limit = int(plan.get("seat_limit") or 1)
+        if seat_qty < 1 or seat_qty > seat_limit:
+            return (
+                400,
+                {
+                    "ok": False,
+                    "error": "seat_count_out_of_range",
+                    "message": f"seats must be between 1 and {seat_limit} for {plan['name']}.",
+                    "seat_limit": seat_limit,
+                },
+            )
     else:
         plan = None
+        plan_code = raw_plan
 
-    sub = db.get_subscription(tenant_id)
-    customer_id = str(
-        payload.get("stripe_customer_id")
-        or (sub.get("stripe_customer_id") if sub else "")
-        or ""
-    ).strip()
+    sub = db.get_subscription(resolved_tenant_id)
+    if act == "checkout" and sub:
+        sub_id = str(sub.get("stripe_subscription_id") or "").strip()
+        sub_status = str(sub.get("status") or "").strip().lower()
+        if sub_id and sub_status in billing.ACTIVE_SUBSCRIPTION_STATUSES:
+            return (
+                409,
+                {
+                    "ok": False,
+                    "error": "active_subscription_exists",
+                    "message": "An active subscription already exists for this tenant. Use /api/billing/portal to change plans or seat count.",
+                    "tenant_id": resolved_tenant_id,
+                    "stripe_subscription_id": sub_id,
+                    "portal_endpoint": "/api/billing/portal",
+                },
+            )
+    override_customer_id = str(payload.get("stripe_customer_id") or "").strip() if allow_customer_override else ""
+    customer_id = (
+        override_customer_id
+        or str((sub.get("stripe_customer_id") if sub else "") or "").strip()
+    )
     if act == "portal" and not customer_id:
         return (
             400,
@@ -578,11 +649,14 @@ def request_n8n_billing_session(
 
     req_body = {
         "action": act,
-        "tenant_id": tenant_id,
+        "tenant_id": resolved_tenant_id,
         "entity": str(payload.get("entity") or "FieldIT").strip(),
         "plan_code": plan_code,
+        "seats": seat_qty,
         "stripe_price_id": plan["stripe_price_id"] if plan else "",
         "stripe_customer_id": customer_id,
+        "stripe_subscription_id": str(sub.get("stripe_subscription_id") or "").strip() if sub else "",
+        "flow_type": str(payload.get("flow_type") or "").strip(),
         "customer_email": str(payload.get("customer_email") or "").strip(),
         "success_url": str(payload.get("success_url") or "").strip(),
         "cancel_url": str(payload.get("cancel_url") or "").strip(),
@@ -611,7 +685,7 @@ def request_n8n_billing_session(
                 "ok": True,
                 "action": act,
                 "workflow": "WF_Billing_Checkout_Portal",
-                "tenant_id": tenant_id,
+                "tenant_id": resolved_tenant_id,
                 "plan_code": plan_code if act == "checkout" else (sub["plan_code"] if sub else ""),
                 "url": resp_data.get("url") or resp_data.get("checkout_url") or resp_data.get("portal_url") or "",
                 "session_id": resp_data.get("session_id") or resp_data.get("id") or "",
@@ -776,7 +850,9 @@ def verify_cf_access_jwt(
 ) -> tuple[bool, str, dict[str, Any] | None]:
     """Cryptographically verify a Cloudflare Access JWT (RS256, exp/nbf, aud, iss).
 
-    Requires CF_ACCESS_AUD and either CF_ACCESS_TEAM_DOMAIN or CF_ACCESS_JWKS_URL.
+    Requires CF_ACCESS_AUD and either CF_ACCESS_TEAM_DOMAIN or both
+    CF_ACCESS_JWKS_URL and CF_ACCESS_ISSUER. Enforces a maximum token lifetime
+    via CF_ACCESS_MAX_TOKEN_LIFETIME (default 86400s / 24h).
     Returns (valid, error_reason, verified_claims_dict_or_none).
     """
     team_domain = _normalize_cf_team_domain(os.environ.get("CF_ACCESS_TEAM_DOMAIN", ""))
@@ -792,15 +868,36 @@ def verify_cf_access_jwt(
             "Cloudflare Access JWT verification is not configured (set CF_ACCESS_TEAM_DOMAIN and CF_ACCESS_AUD).",
             None,
         )
+    expected_iss = (
+        f"https://{team_domain}"
+        if team_domain
+        else os.environ.get("CF_ACCESS_ISSUER", "").strip().rstrip("/")
+    )
+    if not expected_iss:
+        return (
+            False,
+            "Cloudflare Access JWT issuer verification is not configured (set CF_ACCESS_TEAM_DOMAIN or CF_ACCESS_ISSUER).",
+            None,
+        )
     leeway = float(os.environ.get("CF_ACCESS_JWT_LEEWAY", "30"))
-    expected_iss = f"https://{team_domain}" if team_domain else ""
+    raw_max_life = os.environ.get(
+        "CF_ACCESS_MAX_TOKEN_LIFETIME", str(int(auth.DEFAULT_MAX_CF_ACCESS_TOKEN_LIFETIME))
+    ).strip()
+    try:
+        max_lifetime = (
+            float(raw_max_life) if raw_max_life else auth.DEFAULT_MAX_CF_ACCESS_TOKEN_LIFETIME
+        )
+    except ValueError:
+        return False, "Invalid CF_ACCESS_MAX_TOKEN_LIFETIME configuration.", None
+    if max_lifetime <= 0:
+        return False, "CF_ACCESS_MAX_TOKEN_LIFETIME must be positive.", None
     valid, payload, reason = auth.verify_rs256_jwt(
         token,
         jwks_url=jwks_url,
         expected_auds=expected_auds,
         expected_issuer=expected_iss,
         leeway=leeway,
-        max_lifetime_seconds=None,
+        max_lifetime_seconds=max_lifetime,
         fetch_jwks_fn=_fetch_cf_jwks,
         verify_sig_fn=_verify_rs256_jwk,
         now=now,
@@ -809,19 +906,6 @@ def verify_cf_access_jwt(
     if not valid or payload is None:
         return False, reason, None
     return True, "", dict(payload)
-
-
-def verify_cf_access_jwt_with_principal(
-    token: str, now: float | None = None
-) -> tuple[bool, AuthPrincipal | None, str]:
-    """Cryptographically verify a Cloudflare Access JWT and return (valid, principal, reason)."""
-    valid, reason, claims = verify_cf_access_jwt(token, now=now)
-    if not valid or claims is None:
-        return False, None, reason
-    principal, map_err = _resolve_cf_jwt_principal(claims)
-    if principal is None:
-        return False, None, map_err
-    return True, principal, ""
 
 
 def _resolve_cf_jwt_principal(claims: dict[str, Any]) -> tuple[AuthPrincipal | None, str]:
@@ -1056,7 +1140,8 @@ def verify_telegram_init_data(init_data: str, now: float | None = None) -> tuple
 
     try:
         pairs = urllib.parse.parse_qsl(raw, keep_blank_values=True, strict_parsing=False)
-    except Exception:
+    except Exception as exc:
+        print(f"[flightdeck-auth] Telegram initData query parse failed: {type(exc).__name__}", file=sys.stderr, flush=True)
         return (
             False,
             401,
@@ -1151,7 +1236,8 @@ def verify_telegram_init_data(init_data: str, now: float | None = None) -> tuple
         )
     try:
         user_obj = json.loads(user_raw)
-    except Exception:
+    except Exception as exc:
+        print(f"[flightdeck-auth] Telegram initData user JSON parse failed: {type(exc).__name__}", file=sys.stderr, flush=True)
         return (
             False,
             401,
@@ -1188,7 +1274,7 @@ def verify_oidc_jwt(
 ) -> tuple[bool, AuthPrincipal | None, str]:
     """Cryptographically verify an OIDC RS256 JWT and extract AuthPrincipal.
 
-    Requires OIDC_AUDIENCE and either OIDC_JWKS_URL or OIDC_ISSUER.
+    Requires OIDC_ISSUER and OIDC_AUDIENCE (with optional OIDC_JWKS_URL override).
     Enforces RS256 signature, exp/nbf, issuer, audience, short-lived max lifetime
     (default 900s / 15 min), and tenant/role/avenue claims.
     """
@@ -1199,11 +1285,11 @@ def verify_oidc_jwt(
     expected_auds = [
         a.strip() for a in os.environ.get("OIDC_AUDIENCE", "").split(",") if a.strip()
     ]
-    if not jwks_url or not expected_auds:
+    if not issuer or not jwks_url or not expected_auds:
         return (
             False,
             None,
-            "OIDC JWT verification is not configured (set OIDC_ISSUER/OIDC_JWKS_URL and OIDC_AUDIENCE).",
+            "OIDC JWT verification is not configured (set OIDC_ISSUER and OIDC_AUDIENCE).",
         )
     leeway = float(os.environ.get("OIDC_JWT_LEEWAY", "30"))
     raw_max_life = os.environ.get("OIDC_MAX_TOKEN_LIFETIME", str(int(auth.DEFAULT_MAX_OIDC_TOKEN_LIFETIME))).strip()
@@ -1426,14 +1512,6 @@ def check_request_auth(headers: Any, path: str) -> AuthResult:
     )
 
 
-def authenticate_request(
-    headers: Any, path: str
-) -> tuple[bool, int, dict[str, str], AuthPrincipal | None]:
-    """Fail-closed authentication & route-level RBAC guard for /api/* routes."""
-    res = check_request_auth(headers, path)
-    return res[0], res[1], res[2], res.principal
-
-
 class FlightDeckAPIHandler(BaseHTTPRequestHandler):
     server_version = "SpatialOpsFlightDeckAPI/1.2"
     _ollama_generate = staticmethod(ollama_helpers._ollama_generate)
@@ -1529,10 +1607,16 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
             return None
         return self._parse_json_object(raw)
 
-    def _resolve_request_tenant_id(self, body: dict[str, Any] | None = None, qs: dict[str, list[str]] | None = None) -> str:
+    def _resolve_request_tenant_id(
+        self,
+        body: dict[str, Any] | None = None,
+        qs: dict[str, list[str]] | None = None,
+        *,
+        default: str = "default",
+    ) -> str:
         principal = db.get_handler_principal(self)
         if not principal.is_admin() and principal.tenant_id:
-            return billing.normalize_tenant_id(principal.tenant_id, default="default")
+            return billing.normalize_tenant_id(principal.tenant_id, default=default)
         raw: Any = None
         if isinstance(body, dict) and body.get("tenant_id") is not None and str(body.get("tenant_id")).strip():
             raw = body.get("tenant_id")
@@ -1542,7 +1626,43 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
             hdr_tid = _get_header(self.headers, "X-Tenant-Id")
             if hdr_tid:
                 raw = hdr_tid
-        return billing.normalize_tenant_id(raw, default="default")
+        return billing.normalize_tenant_id(raw, default=default)
+
+    def _resolve_billing_tenant_id(
+        self,
+        body: dict[str, Any] | None,
+        *,
+        default_tenant_id: str = "default",
+    ) -> tuple[str | None, Any]:
+        """Resolve and authorize the effective billing tenant_id for checkout/portal endpoints."""
+        principal = db.get_handler_principal(self)
+        try:
+            if principal.is_admin():
+                return self._resolve_request_tenant_id(body=body, default=default_tenant_id), principal
+            if not principal.tenant_id:
+                self._send_json(
+                    403,
+                    {
+                        "error": "FORBIDDEN_TENANT_SCOPE",
+                        "message": "Authenticated principal is missing a tenant scope.",
+                    },
+                )
+                return None, principal
+            body_tid = str(body.get("tenant_id") or "").strip() if isinstance(body, dict) else ""
+            hdr_tid = str(_get_header(self.headers, "X-Tenant-Id") or "").strip()
+            if (body_tid and body_tid != principal.tenant_id) or (hdr_tid and hdr_tid != principal.tenant_id):
+                self._send_json(
+                    403,
+                    {
+                        "error": "FORBIDDEN_TENANT_SCOPE",
+                        "message": "Requested tenant_id does not match authenticated tenant.",
+                    },
+                )
+                return None, principal
+            return billing.normalize_tenant_id(principal.tenant_id, default=DEFAULT_BILLING_TENANT_ID), principal
+        except ValueError as exc:
+            self._send_json(400, {"ok": False, "error": str(exc)})
+            return None, principal
 
     def _resolve_billable_context(
         self, path: str, body: dict[str, Any], tenant_id: str | None = None
@@ -1686,9 +1806,27 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
                     self._send_json(400, {"ok": False, "error": str(exc)}, send_body=send_body)
                     return
                 entity = (qs.get("entity", ["FieldIT"])[0] or "FieldIT").strip()
+                now_ts = time.time()
+                billing_period = db.current_billing_period(now_ts)
                 with STATE_LOCK:
-                    stdlib_status = billing.get_billing_status(tenant_id=tenant_id)
-                sync_status = get_billing_status(tenant_id=tenant_id, entity=entity)
+                    snapshot = db.get_billing_status_snapshot(tenant_id, billing_period=billing_period)
+                stdlib_status = billing.get_billing_status(
+                    tenant_id=tenant_id,
+                    now=now_ts,
+                    subscription=snapshot["subscription"],
+                    plan=snapshot["plan"],
+                    usage=snapshot["monthly_usage"],
+                    plans=snapshot["plans"],
+                )
+                sync_status = get_billing_status(
+                    tenant_id=tenant_id,
+                    entity=entity,
+                    now=now_ts,
+                    subscription=snapshot["subscription"],
+                    plan=snapshot["plan"],
+                    usage=snapshot["usage_summary"],
+                    plans=snapshot["plans"],
+                )
                 merged_usage = dict(stdlib_status.get("usage") or {})
                 merged_usage.update(sync_status.get("usage") or {})
                 merged_status = dict(sync_status)
@@ -1934,22 +2072,20 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
                     os.environ.get("N8N_BILLING_CHECKOUT_PORTAL_URL", "").strip()
                     and not os.environ.get("STRIPE_SECRET_KEY", "").strip()
                 )
+                tenant_id, principal = self._resolve_billing_tenant_id(
+                    body,
+                    default_tenant_id=DEFAULT_BILLING_TENANT_ID if use_n8n_billing else "default",
+                )
+                if tenant_id is None:
+                    return
                 if use_n8n_billing:
-                    status_code, result = request_n8n_billing_session("checkout", body)
+                    status_code, result = request_n8n_billing_session(
+                        "checkout",
+                        body,
+                        tenant_id=tenant_id,
+                        allow_customer_override=principal.is_admin(),
+                    )
                 else:
-                    principal = db.get_handler_principal(self)
-                    try:
-                        if principal.is_admin():
-                            tenant_id = self._resolve_request_tenant_id(body=body)
-                        else:
-                            req_tid = str(body.get("tenant_id") or _get_header(self.headers, "X-Tenant-Id") or "").strip()
-                            if req_tid and req_tid != principal.tenant_id:
-                                self._send_json(403, {"error": "FORBIDDEN_TENANT_SCOPE", "message": "Requested tenant_id does not match authenticated tenant."})
-                                return
-                            tenant_id = billing.normalize_tenant_id(principal.tenant_id, default=DEFAULT_BILLING_TENANT_ID)
-                    except ValueError as exc:
-                        self._send_json(400, {"ok": False, "error": str(exc)})
-                        return
                     plan_id = str(body.get("plan_id") or body.get("plan_code") or "").strip()
                     success_url = str(body.get("success_url") or "").strip()
                     cancel_url = str(body.get("cancel_url") or "").strip()
@@ -1973,26 +2109,26 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
                     os.environ.get("N8N_BILLING_CHECKOUT_PORTAL_URL", "").strip()
                     and not os.environ.get("STRIPE_SECRET_KEY", "").strip()
                 )
+                tenant_id, principal = self._resolve_billing_tenant_id(
+                    body,
+                    default_tenant_id=DEFAULT_BILLING_TENANT_ID if use_n8n_billing else "default",
+                )
+                if tenant_id is None:
+                    return
                 if use_n8n_billing:
-                    status_code, result = request_n8n_billing_session("portal", body)
+                    status_code, result = request_n8n_billing_session(
+                        "portal",
+                        body,
+                        tenant_id=tenant_id,
+                        allow_customer_override=principal.is_admin(),
+                    )
                 else:
-                    principal = db.get_handler_principal(self)
-                    try:
-                        if principal.is_admin():
-                            tenant_id = self._resolve_request_tenant_id(body=body)
-                        else:
-                            req_tid = str(body.get("tenant_id") or _get_header(self.headers, "X-Tenant-Id") or "").strip()
-                            if req_tid and req_tid != principal.tenant_id:
-                                self._send_json(403, {"error": "FORBIDDEN_TENANT_SCOPE", "message": "Requested tenant_id does not match authenticated tenant."})
-                                return
-                            tenant_id = billing.normalize_tenant_id(principal.tenant_id, default=DEFAULT_BILLING_TENANT_ID)
-                    except ValueError as exc:
-                        self._send_json(400, {"ok": False, "error": str(exc)})
-                        return
                     return_url = str(body.get("return_url") or "").strip()
+                    flow_type = str(body.get("flow_type") or "").strip() or None
                     status_code, result = billing.create_portal_session(
                         tenant_id=tenant_id,
                         return_url=return_url,
+                        flow_type=flow_type,
                     )
                 self._send_json(status_code, result)
                 return
@@ -2032,6 +2168,9 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
                 if len(parts) == 4 and parts[0] == "api" and parts[1] == "jobs":
                     job_id = parts[2]
                     action = parts[3]
+                    if action in ("cancel", "retry"):
+                        if not db.require_write(self):
+                            return
                     if action == "cancel":
                         job = job_runner.cancel_job(job_id)
                         if job is None:

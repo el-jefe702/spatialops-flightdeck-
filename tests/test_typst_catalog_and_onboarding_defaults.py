@@ -609,7 +609,7 @@ def test_all_compile_routes_propagate_tenant_brand_and_merge_defaults(
         "POST",
         "/api/stage02c/compile",
         headers=auth_hdr,
-        payload={"matter_id": mid, "waive_cad_check": True, "waive_reference_photo": True},
+        payload={"matter_id": mid},
     )
     assert code == 200, s02c
     assert s02c["brand"] == "it_whitelabel"
