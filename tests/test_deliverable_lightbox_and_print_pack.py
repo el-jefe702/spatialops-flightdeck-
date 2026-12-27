@@ -684,3 +684,507 @@ def test_typst_parent_mark_and_masthead_wrap_guards() -> None:
     assert "meta_pill(" in masthead_block
     assert "box(" in masthead_block
 
+
+@pytest.mark.skipif(NODE_BIN is None, reason="node runtime not available")
+def test_lightbox_content_inputs_json_validation_and_matter_reset_in_vm() -> None:
+    lb_src = LIGHTBOX_JS.read_text(encoding="utf-8")
+    script = f"""
+const vm = require('vm');
+
+class FakeClassList {{
+  constructor(el) {{ this.el = el; }}
+  _parts() {{ return (this.el.className || '').split(/\\s+/).filter(Boolean); }}
+  add(...names) {{
+    const set = new Set(this._parts());
+    names.forEach((n) => set.add(n));
+    this.el.className = Array.from(set).join(' ');
+  }}
+  remove(...names) {{
+    const drop = new Set(names);
+    this.el.className = this._parts().filter((n) => !drop.has(n)).join(' ');
+  }}
+  toggle(name, force) {{
+    const has = this._parts().includes(name);
+    const next = force !== undefined ? Boolean(force) : !has;
+    if (next) this.add(name); else this.remove(name);
+    return next;
+  }}
+  contains(name) {{ return this._parts().includes(name); }}
+}}
+
+class FakeEl {{
+  constructor(tag) {{
+    this.tagName = String(tag || 'DIV').toUpperCase();
+    this.id = '';
+    this.className = '';
+    this.hidden = false;
+    this.disabled = false;
+    this.checked = false;
+    this.open = false;
+    this.value = '';
+    this.href = '';
+    this.src = '';
+    this.title = '';
+    this.dataset = {{}};
+    this.attributes = {{}};
+    this.children = [];
+    this.parentElement = null;
+    this.listeners = {{}};
+    this._textContent = '';
+    this._innerHTML = '';
+    this.classList = new FakeClassList(this);
+  }}
+  get textContent() {{ return this._textContent; }}
+  set textContent(v) {{ this._textContent = String(v == null ? '' : v); this.children = []; }}
+  get innerHTML() {{ return this._innerHTML; }}
+  set innerHTML(v) {{
+    this._innerHTML = String(v == null ? '' : v);
+    this.children = [];
+    for (const m of this._innerHTML.matchAll(/<([a-z0-9-]+)([^>]*)>/gi)) {{
+      const tag = m[1], attrs = m[2] || '';
+      const idMatch = attrs.match(/\\bid="([^"]+)"/);
+      if (idMatch) {{
+        const child = new FakeEl(tag);
+        child.id = idMatch[1];
+        const clsMatch = attrs.match(/\\bclass="([^"]+)"/);
+        if (clsMatch) child.className = clsMatch[1];
+        if (/\\bhidden\\b/.test(attrs)) child.hidden = true;
+        child.parentElement = this;
+        this.children.push(child);
+        if (tag.toLowerCase() === 'select') {{
+          const optMatch = this._innerHTML.slice(m.index).match(/<option value="([^"]+)">/i);
+          if (optMatch) child.value = optMatch[1];
+        }}
+      }}
+    }}
+  }}
+  appendChild(c) {{ c.parentElement = this; this.children.push(c); return c; }}
+  setAttribute(k, v) {{ this.attributes[k] = String(v); }}
+  getAttribute(k) {{ return this.attributes[k] || null; }}
+  addEventListener(t, fn) {{ (this.listeners[t] = this.listeners[t] || []).push(fn); }}
+  click() {{ (this.listeners.click || []).forEach((fn) => fn({{ type: 'click', currentTarget: this, target: this, preventDefault() {{}} }})); }}
+  focus() {{}}
+  querySelectorAll(sel) {{
+    const out = [];
+    const walk = (node) => {{
+      for (const ch of node.children) {{
+        if (sel === '.fd-lightbox-tpl-card' && ch.classList.contains('fd-lightbox-tpl-card')) out.push(ch);
+        walk(ch);
+      }}
+    }};
+    walk(this);
+    return out;
+  }}
+}}
+
+const doc = {{
+  body: new FakeEl('BODY'),
+  documentElement: {{ dataset: {{}} }},
+  createElement: (t) => new FakeEl(t),
+  getElementById(id) {{
+    let found = null;
+    const walk = (n) => {{ if (found) return; if (n.id === id) {{ found = n; return; }} for (const c of n.children) walk(c); }};
+    walk(this.body);
+    return found;
+  }},
+  addEventListener() {{}}
+}};
+
+const compileCalls = [];
+const toasts = [];
+let currentState = {{ matter_id: 'MAT-20261227-001', entity: 'SpatialOps', isolated: true, revision: 'v1.1', nickname: 'Default Rig' }};
+
+const sandbox = {{
+  console: {{ warn: () => {{}}, log: () => {{}}, error: () => {{}} }},
+  document: doc,
+  window: {{}},
+  Date,
+  encodeURIComponent,
+  loadState: () => currentState,
+  activeMatterId: () => currentState.matter_id,
+  withTenantUrl: (u) => u,
+  fmtBytes: (b) => b + ' B',
+  escapeHtml: (s) => String(s),
+  showToast: (msg, tone) => toasts.push({{ msg, tone }}),
+  apiFetch: (url, opts) => {{
+    if (url === '/api/print-pack/templates') {{
+      return Promise.resolve({{
+        ok: true,
+        status: 200,
+        data: {{
+          templates: [
+            {{ key: 'datasheet', title: '2-Page Datasheet', description: 'Spec sheet' }},
+            {{ key: 'cards', title: 'Business Cards', description: '10-up cards' }}
+          ]
+        }}
+      }});
+    }}
+    const parsedBody = opts && opts.body ? JSON.parse(opts.body) : null;
+    compileCalls.push({{ url, body: parsedBody }});
+    return Promise.resolve({{
+      ok: true,
+      status: 200,
+      data: {{
+        status: 'PASS',
+        pdf_file: 'out.pdf',
+        pdf_url: '/api/stage02/file?matter_id=' + currentState.matter_id + '&name=out.pdf',
+        pdf_bytes: 2048,
+        pdf_sha256: '1234567890abcdef'
+      }}
+    }});
+  }}
+}};
+sandbox.window = sandbox;
+vm.createContext(sandbox);
+vm.runInContext({json.dumps(lb_src)}, sandbox);
+
+(async () => {{
+  sandbox.openDeliverableLightbox({{ matterId: 'MAT-20261227-001', tab: 'print-pack', files: [] }});
+  await new Promise((r) => setTimeout(r, 15));
+
+  const cards = doc.getElementById('fd-lb-pp-templates').children;
+  const findCard = (k) => cards.find((c) => c.dataset.tplKey === k);
+  const compileBtn = doc.getElementById('fd-lb-pp-compile-btn');
+  const statusEl = doc.getElementById('fd-lb-pp-status');
+
+  // 1. Letterhead visibility & blank default omission
+  findCard('letterhead').click();
+  const lhVis = {{
+    lhHidden: doc.getElementById('fd-lb-lh-fields').hidden,
+    ppHidden: doc.getElementById('fd-lb-pp-content-fields').hidden,
+    contactsHidden: doc.getElementById('fd-lb-pp-card-contacts').hidden,
+    jsonHidden: doc.getElementById('fd-lb-pp-json-details').hidden
+  }};
+  compileBtn.click();
+  await new Promise((r) => setTimeout(r, 15));
+  const lhBlankReq = compileCalls[compileCalls.length - 1];
+
+  // 2. Letterhead with recipient, subject, multi-paragraph body, and JSON override
+  doc.getElementById('fd-lb-lh-recipient-name').value = '  Jordan Mercer  ';
+  doc.getElementById('fd-lb-lh-recipient-org').value = 'Acme Industrial';
+  doc.getElementById('fd-lb-lh-subject').value = 'Milestone Signoff';
+  doc.getElementById('fd-lb-lh-body').value = 'First paragraph line.\\n\\nSecond paragraph.\\r\\n\\r\\nThird paragraph.';
+  doc.getElementById('fd-lb-pp-json-override').value = '{{"closing": "Best regards,", "recipient": {{"title": "VP Ops"}}}}';
+  compileBtn.click();
+  await new Promise((r) => setTimeout(r, 15));
+  const lhPopulatedReq = compileCalls[compileCalls.length - 1];
+
+  // 3. Invalid JSON override rejected inline (letterhead) without POST
+  const countBeforeInvalidLh = compileCalls.length;
+  doc.getElementById('fd-lb-pp-json-override').value = '{{not valid json';
+  compileBtn.click();
+  await new Promise((r) => setTimeout(r, 15));
+  const invalidLhRejected = compileCalls.length === countBeforeInvalidLh;
+  const invalidLhStatus = statusEl.textContent;
+
+  // 4. Print-pack datasheet visibility + custom title/subtitle + valid JSON override
+  findCard('datasheet').click();
+  const dsVis = {{
+    lhHidden: doc.getElementById('fd-lb-lh-fields').hidden,
+    ppHidden: doc.getElementById('fd-lb-pp-content-fields').hidden,
+    contactsHidden: doc.getElementById('fd-lb-pp-card-contacts').hidden,
+    jsonHidden: doc.getElementById('fd-lb-pp-json-details').hidden
+  }};
+  doc.getElementById('fd-lb-pp-title').value = 'Telemetry Kit v2';
+  doc.getElementById('fd-lb-pp-subtitle').value = 'Ruggedized enclosure specs';
+  doc.getElementById('fd-lb-pp-json-override').value = '{{"doc_code": "DS-2026-99"}}';
+  compileBtn.click();
+  await new Promise((r) => setTimeout(r, 15));
+  const dsReq = compileCalls[compileCalls.length - 1];
+
+  // 5. Non-object JSON override (array) rejected inline (print-pack) without POST
+  const countBeforeArray = compileCalls.length;
+  doc.getElementById('fd-lb-pp-json-override').value = '["not", "an", "object"]';
+  compileBtn.click();
+  await new Promise((r) => setTimeout(r, 15));
+  const arrayOverrideRejected = compileCalls.length === countBeforeArray;
+  const arrayOverrideStatus = statusEl.textContent;
+
+  // 6. Print-pack cards visibility + contact fields (partial fill omits blank fields)
+  doc.getElementById('fd-lb-pp-json-override').value = '';
+  doc.getElementById('fd-lb-pp-title').value = '';
+  doc.getElementById('fd-lb-pp-subtitle').value = '';
+  findCard('cards').click();
+  const cardsVis = {{
+    contactsHidden: doc.getElementById('fd-lb-pp-card-contacts').hidden,
+    cardModeHidden: doc.getElementById('fd-lb-pp-cardmode-wrap').hidden
+  }};
+  doc.getElementById('fd-lb-pp-person-name').value = 'Alex Rivera';
+  doc.getElementById('fd-lb-pp-person-title').value = 'Lead Field Engineer';
+  doc.getElementById('fd-lb-pp-email').value = 'alex@example.com';
+  doc.getElementById('fd-lb-pp-phone').value = '   ';
+  doc.getElementById('fd-lb-pp-json-details').open = true;
+  compileBtn.click();
+  await new Promise((r) => setTimeout(r, 15));
+  const cardsReq = compileCalls[compileCalls.length - 1];
+
+  // 7. Matter switch clears all user-entered inputs and collapses JSON details
+  sandbox.clearDeliverableLightboxCache('MAT-20261227-002');
+  const inputsAfterSwitch = {{
+    lhRecipientName: doc.getElementById('fd-lb-lh-recipient-name').value,
+    lhRecipientOrg: doc.getElementById('fd-lb-lh-recipient-org').value,
+    lhSubject: doc.getElementById('fd-lb-lh-subject').value,
+    lhBody: doc.getElementById('fd-lb-lh-body').value,
+    ppTitle: doc.getElementById('fd-lb-pp-title').value,
+    ppSubtitle: doc.getElementById('fd-lb-pp-subtitle').value,
+    ppPersonName: doc.getElementById('fd-lb-pp-person-name').value,
+    ppPersonTitle: doc.getElementById('fd-lb-pp-person-title').value,
+    ppEmail: doc.getElementById('fd-lb-pp-email').value,
+    ppPhone: doc.getElementById('fd-lb-pp-phone').value,
+    ppJson: doc.getElementById('fd-lb-pp-json-override').value,
+    jsonDetailsOpen: doc.getElementById('fd-lb-pp-json-details').open
+  }};
+
+  console.log(JSON.stringify({{
+    lhVis,
+    lhBlankReq,
+    lhPopulatedReq,
+    invalidLhRejected,
+    invalidLhStatus,
+    dsVis,
+    dsReq,
+    arrayOverrideRejected,
+    arrayOverrideStatus,
+    cardsVis,
+    cardsReq,
+    inputsAfterSwitch
+  }}));
+}})();
+"""
+    res = _run_node(script)
+
+    # 1. Letterhead visibility and blank omission
+    assert res["lhVis"] == {"lhHidden": False, "ppHidden": True, "contactsHidden": True, "jsonHidden": False}
+    assert res["lhBlankReq"]["url"] == "/api/templates/letterhead/compile"
+    assert "payload" not in res["lhBlankReq"]["body"]
+
+    # 2. Letterhead populated payload
+    lh_payload = res["lhPopulatedReq"]["body"]["payload"]
+    assert lh_payload["recipient"] == {
+        "name": "Jordan Mercer",
+        "organization": "Acme Industrial",
+        "title": "VP Ops",
+    }
+    assert lh_payload["subject"] == "Milestone Signoff"
+    assert lh_payload["paragraphs"] == [
+        "First paragraph line.",
+        "Second paragraph.",
+        "Third paragraph.",
+    ]
+    assert lh_payload["closing"] == "Best regards,"
+
+    # 3. Malformed JSON rejected inline without request
+    assert res["invalidLhRejected"] is True
+    assert "Invalid JSON" in res["invalidLhStatus"]
+
+    # 4. Datasheet visibility and payload
+    assert res["dsVis"] == {"lhHidden": True, "ppHidden": False, "contactsHidden": True, "jsonHidden": False}
+    assert res["dsReq"]["url"] == "/api/print-pack/compile"
+    assert res["dsReq"]["body"]["payload"] == {
+        "title": "Telemetry Kit v2",
+        "matter_id": "MAT-20261227-001",
+        "subtitle": "Ruggedized enclosure specs",
+        "doc_code": "DS-2026-99",
+    }
+
+    # 5. Non-object JSON override rejected inline without request
+    assert res["arrayOverrideRejected"] is True
+    assert "must be a JSON object" in res["arrayOverrideStatus"]
+
+    # 6. Cards visibility and contact fields (blank phone omitted)
+    assert res["cardsVis"] == {"contactsHidden": False, "cardModeHidden": False}
+    cards_payload = res["cardsReq"]["body"]["payload"]
+    assert cards_payload["title"] == "Default Rig"
+    assert cards_payload["person_name"] == "Alex Rivera"
+    assert cards_payload["person_title"] == "Lead Field Engineer"
+    assert cards_payload["email"] == "alex@example.com"
+    assert "phone" not in cards_payload
+    assert "subtitle" not in cards_payload
+
+    # 7. Matter switch clears all inputs
+    assert res["inputsAfterSwitch"] == {
+        "lhRecipientName": "",
+        "lhRecipientOrg": "",
+        "lhSubject": "",
+        "lhBody": "",
+        "ppTitle": "",
+        "ppSubtitle": "",
+        "ppPersonName": "",
+        "ppPersonTitle": "",
+        "ppEmail": "",
+        "ppPhone": "",
+        "ppJson": "",
+        "jsonDetailsOpen": False,
+    }
+
+
+@pytest.mark.skipif(NODE_BIN is None, reason="node runtime not available")
+def test_lightbox_print_pack_catalog_failure_and_retry_recovery_in_vm() -> None:
+    lb_src = LIGHTBOX_JS.read_text(encoding="utf-8")
+    script = f"""
+const vm = require('vm');
+
+class FakeClassList {{
+  constructor(el) {{ this.el = el; }}
+  _parts() {{ return (this.el.className || '').split(/\\s+/).filter(Boolean); }}
+  add(...names) {{ const s = new Set(this._parts()); names.forEach((n) => s.add(n)); this.el.className = Array.from(s).join(' '); }}
+  remove(...names) {{ const d = new Set(names); this.el.className = this._parts().filter((n) => !d.has(n)).join(' '); }}
+  toggle(name, force) {{ const next = force !== undefined ? Boolean(force) : !this._parts().includes(name); if (next) this.add(name); else this.remove(name); return next; }}
+  contains(name) {{ return this._parts().includes(name); }}
+}}
+
+class FakeEl {{
+  constructor(tag) {{
+    this.tagName = String(tag || 'DIV').toUpperCase();
+    this.id = ''; this.className = ''; this.hidden = false; this.disabled = false;
+    this.checked = false; this.open = false; this.value = ''; this.href = ''; this.src = ''; this.title = '';
+    this.dataset = {{}}; this.attributes = {{}}; this.children = []; this.parentElement = null;
+    this.listeners = {{}}; this._textContent = ''; this._innerHTML = '';
+    this.classList = new FakeClassList(this);
+  }}
+  get textContent() {{ return this._textContent; }}
+  set textContent(v) {{ this._textContent = String(v == null ? '' : v); this.children = []; }}
+  get innerHTML() {{ return this._innerHTML; }}
+  set innerHTML(v) {{
+    this._innerHTML = String(v == null ? '' : v);
+    this.children = [];
+    for (const m of this._innerHTML.matchAll(/<([a-z0-9-]+)([^>]*)>/gi)) {{
+      const tag = m[1], attrs = m[2] || '';
+      const idMatch = attrs.match(/\\bid="([^"]+)"/);
+      if (idMatch) {{
+        const child = new FakeEl(tag);
+        child.id = idMatch[1];
+        if (/\\bhidden\\b/.test(attrs)) child.hidden = true;
+        child.parentElement = this;
+        this.children.push(child);
+      }}
+    }}
+  }}
+  appendChild(c) {{ c.parentElement = this; this.children.push(c); return c; }}
+  setAttribute(k, v) {{ this.attributes[k] = String(v); }}
+  addEventListener(t, fn) {{ (this.listeners[t] = this.listeners[t] || []).push(fn); }}
+  click() {{ (this.listeners.click || []).forEach((fn) => fn({{ type: 'click', currentTarget: this, target: this, preventDefault() {{}} }})); }}
+  focus() {{}}
+  querySelectorAll() {{ return []; }}
+}}
+
+const doc = {{
+  body: new FakeEl('BODY'),
+  documentElement: {{ dataset: {{}} }},
+  createElement: (t) => new FakeEl(t),
+  getElementById(id) {{
+    let found = null;
+    const walk = (n) => {{ if (found) return; if (n.id === id) {{ found = n; return; }} for (const c of n.children) walk(c); }};
+    walk(this.body);
+    return found;
+  }},
+  addEventListener() {{}}
+}};
+
+let catalogFetchCount = 0;
+const sandbox = {{
+  console: {{ warn: () => {{}}, log: () => {{}}, error: () => {{}} }},
+  document: doc,
+  window: {{}},
+  Date,
+  encodeURIComponent,
+  loadState: () => ({{ matter_id: 'MAT-20261227-001', entity: 'SpatialOps', isolated: true }}),
+  activeMatterId: () => 'MAT-20261227-001',
+  withTenantUrl: (u) => u,
+  fmtBytes: (b) => b + ' B',
+  escapeHtml: (s) => String(s),
+  apiFetch: (url) => {{
+    if (url === '/api/print-pack/templates') {{
+      catalogFetchCount += 1;
+      if (catalogFetchCount === 1) {{
+        return Promise.resolve({{ ok: false, status: 503, data: {{ error: 'unavailable' }} }});
+      }}
+      if (catalogFetchCount === 2) {{
+        return Promise.reject(new Error('network reset'));
+      }}
+      return Promise.resolve({{
+        ok: true,
+        status: 200,
+        data: {{
+          templates: [
+            {{ key: 'datasheet', title: '2-Page Datasheet', description: 'Spec sheet' }},
+            {{ key: 'cards', title: 'Business Cards', description: '10-up cards' }}
+          ]
+        }}
+      }});
+    }}
+    return Promise.resolve({{ ok: true, status: 200, data: {{}} }});
+  }}
+}};
+sandbox.window = sandbox;
+vm.createContext(sandbox);
+vm.runInContext({json.dumps(lb_src)}, sandbox);
+
+(async () => {{
+  // Attempt 1: HTTP 503 failure -> Retry button visible, lifecycle/dynamic still rendered (7 cards)
+  sandbox.openDeliverableLightbox({{ matterId: 'MAT-20261227-001', tab: 'print-pack', files: [] }});
+  await new Promise((r) => setTimeout(r, 15));
+  const retryBtn = doc.getElementById('fd-lb-pp-retry-btn');
+  const statusEl = doc.getElementById('fd-lb-pp-status');
+  const afterHttpError = {{
+    fetchCount: catalogFetchCount,
+    retryHidden: retryBtn.hidden,
+    retryDisabled: retryBtn.disabled,
+    cardCount: doc.getElementById('fd-lb-pp-templates').children.length,
+    status: statusEl.textContent
+  }};
+
+  // Attempt 2: Network throw on Retry click -> still not cached, Retry remains visible
+  retryBtn.click();
+  await new Promise((r) => setTimeout(r, 15));
+  const afterThrow = {{
+    fetchCount: catalogFetchCount,
+    retryHidden: retryBtn.hidden,
+    cardCount: doc.getElementById('fd-lb-pp-templates').children.length,
+    status: statusEl.textContent
+  }};
+
+  // Attempt 3: Retry click succeeds -> 9 cards (2 print-pack + 7 lifecycle/dynamic), Retry hidden
+  retryBtn.click();
+  await new Promise((r) => setTimeout(r, 15));
+  const afterSuccess = {{
+    fetchCount: catalogFetchCount,
+    retryHidden: retryBtn.hidden,
+    cardCount: doc.getElementById('fd-lb-pp-templates').children.length,
+    status: statusEl.textContent
+  }};
+
+  // Attempt 4: Re-opening Print Pack tab uses cached catalog (no 4th fetch)
+  doc.getElementById('fd-lightbox-tab-files').click();
+  doc.getElementById('fd-lightbox-tab-printpack').click();
+  await new Promise((r) => setTimeout(r, 15));
+  const fetchCountAfterCacheHit = catalogFetchCount;
+
+  console.log(JSON.stringify({{
+    afterHttpError,
+    afterThrow,
+    afterSuccess,
+    fetchCountAfterCacheHit
+  }}));
+}})();
+"""
+    res = _run_node(script)
+    assert res["afterHttpError"]["fetchCount"] == 1
+    assert res["afterHttpError"]["retryHidden"] is False
+    assert res["afterHttpError"]["retryDisabled"] is False
+    assert res["afterHttpError"]["cardCount"] == 7
+    assert "unavailable" in res["afterHttpError"]["status"].lower()
+
+    assert res["afterThrow"]["fetchCount"] == 2
+    assert res["afterThrow"]["retryHidden"] is False
+    assert res["afterThrow"]["cardCount"] == 7
+    assert "unable to load" in res["afterThrow"]["status"].lower()
+
+    assert res["afterSuccess"]["fetchCount"] == 3
+    assert res["afterSuccess"]["retryHidden"] is True
+    assert res["afterSuccess"]["cardCount"] == 9
+    assert "2 print pack templates" in res["afterSuccess"]["status"]
+
+    assert res["fetchCountAfterCacheHit"] == 3
+
+
