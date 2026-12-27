@@ -822,7 +822,8 @@ function wireHeaderShell() {
           if (!urlMid) return;
           let fallbackMid = remote.matter_id;
           try {
-            const raw = window.localStorage.getItem(STORAGE_KEY);
+            const storageKey = typeof getTenantStorageKey === 'function' ? getTenantStorageKey() : null;
+            const raw = storageKey ? window.localStorage.getItem(storageKey) : null;
             const stored = raw ? JSON.parse(raw) : null;
             if (stored && stored.matter_id && stored.matter_id !== urlMid) {
               fallbackMid = stored.matter_id;

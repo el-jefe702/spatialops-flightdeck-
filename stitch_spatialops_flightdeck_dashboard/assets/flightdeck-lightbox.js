@@ -762,7 +762,8 @@
     const reqOpts = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payloadBody)
+      body: JSON.stringify(payloadBody),
+      skipOfflineQueue: true
     };
     const call = typeof apiFetch === 'function'
       ? apiFetch(tpl.endpoint, reqOpts)
