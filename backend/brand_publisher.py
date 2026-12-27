@@ -10,13 +10,16 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import hashlib
 import html
+import io
 import json
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
+import zlib
 from typing import Any
 
 _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -38,14 +41,6 @@ DEFAULT_SUBDOMAIN_BASE = os.environ.get(
     "FLIGHTDECK_SUBDOMAIN_BASE", "fieldit.app"
 ).strip().lstrip(".") or "fieldit.app"
 
-_CORE_BUNDLE_FILES = (
-    "brand.css",
-    "brand.json",
-    "favicon.svg",
-    "index.html",
-    "site.webmanifest",
-)
-
 
 def get_tenants_output_dir() -> str:
     """Resolve the active static tenants directory, honoring runtime env overrides."""
@@ -64,10 +59,17 @@ def _format_utc_mtime(path: str) -> str:
     return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _build_public_meta(slug: str, validated: dict[str, str], logo_url: str) -> dict[str, Any]:
+def _build_public_meta(
+    slug: str,
+    validated: dict[str, str],
+    logo_url: str,
+    tenant_id: str = "",
+) -> dict[str, Any]:
     """Build the canonical brand.json public metadata dict for a tenant."""
+    resolved_tid = (tenant_id or slug).strip() or slug
     return {
         "subdomain_slug": slug,
+        "tenant_id": resolved_tid,
         "entity": "it_whitelabel",
         "white_label": True,
         "display_name": validated["display_name"],
@@ -99,7 +101,35 @@ def _file_sha256(path: str) -> str:
             digest.update(chunk)
     return digest.hexdigest()
 
+TENANT_HTML_PAGES: tuple[str, ...] = (
+    "index.html",
+    "pipeline.html",
+    "tma.html",
+    "branding.html",
+    "stage_00_intake_router_canonical_json/code.html",
+    "stage_01_build_solution_planner_01b/code.html",
+    "stage_02_build_doc_executor_02b/code.html",
+    "stage_02c_pre_compile_qa_colab_status/code.html",
+    "stage_03_rev_invoicer_mode_1_mode_2/code.html",
+    "stage_04_drive_catalog_architect/code.html",
+    "stage_05_self_improvement_architect/code.html",
+)
+
+TENANT_PWA_ICON_SIZES: dict[str, int] = {
+    "apple-touch-icon.png": 180,
+    "icon-192.png": 192,
+    "icon-512.png": 512,
+}
+
+_CORE_BUNDLE_FILES: tuple[str, ...] = tuple(
+    sorted(
+        ("brand.css", "brand.json", "favicon.svg", "site.webmanifest")
+        + TENANT_HTML_PAGES
+    )
+) + tuple(sorted(TENANT_PWA_ICON_SIZES.keys()))
+
 _ALLOWED_LOGO_EXTS = frozenset({".png", ".svg", ".jpg", ".jpeg", ".webp", ".ico"})
+_RASTER_LOGO_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp"})
 _MIME_BY_EXT = {
     ".png": "image/png",
     ".svg": "image/svg+xml",
@@ -109,6 +139,18 @@ _MIME_BY_EXT = {
     ".ico": "image/x-icon",
 }
 _SAFE_CSS_FONT_RE = re.compile(r"^[A-Za-z0-9 _-]+$")
+_HARD_PARENT_BRAND_RE = re.compile(
+    r"SpatialOps(?:\s*,?\s*LLC)?|SLCreations(?:\s*,?\s*LLC)?|Defiant[\s_-]*Fungi",
+    re.IGNORECASE,
+)
+_SHARED_ASSET_PATH_RE = re.compile(
+    r"/assets/flightdeck-[a-z0-9._-]+\.(?:js|css)(?:\?[^\"'\s>]*)?",
+    re.IGNORECASE,
+)
+_TECHNICAL_HTML_ATTR_RE = re.compile(
+    r'(?:value="FieldIT-WhiteLabel"|data-lp-entity="FieldIT-WhiteLabel"|data-entity="FieldIT"|id="tma-btn-fieldit-wo")',
+)
+_SCRIPT_BLOCK_RE = re.compile(r"<script\b[^>]*>.*?</script>", re.IGNORECASE | re.DOTALL)
 
 
 def _css_font_token(font_name: str, fallback: str) -> str:
@@ -122,7 +164,20 @@ def _css_string_escape(val: str) -> str:
     return str(val or "").replace("\\", "\\\\").replace('"', '\\"').replace("\n", " ").replace("\r", "")
 
 
-def _assert_clean_output(content: str, label: str) -> None:
+def _assert_clean_output(content: str, label: str, *, html_mode: bool = False) -> None:
+    if html_mode:
+        if _HARD_PARENT_BRAND_RE.search(content):
+            raise ValueError(
+                f"Refusing to publish {label}: detected forbidden parent brand mark in rendered output"
+            )
+        scrubbed_for_check = _SCRIPT_BLOCK_RE.sub("", content)
+        scrubbed_for_check = _SHARED_ASSET_PATH_RE.sub("/assets/shared-runtime", scrubbed_for_check)
+        scrubbed_for_check = _TECHNICAL_HTML_ATTR_RE.sub("", scrubbed_for_check)
+        if branding._PARENT_BRAND_RE.search(scrubbed_for_check):
+            raise ValueError(
+                f"Refusing to publish {label}: detected forbidden parent brand mark in rendered output"
+            )
+        return
     if branding._PARENT_BRAND_RE.search(content):
         raise ValueError(
             f"Refusing to publish {label}: detected forbidden parent brand mark in rendered output"
@@ -206,12 +261,26 @@ def render_tenant_manifest(
                 "purpose": "any",
             }
         )
-    icons.append(
-        {
-            "src": "/favicon.svg",
-            "sizes": "any",
-            "type": "image/svg+xml",
-        }
+    icons.extend(
+        [
+            {
+                "src": "/icon-192.png",
+                "sizes": "192x192",
+                "type": "image/png",
+                "purpose": "any",
+            },
+            {
+                "src": "/icon-512.png",
+                "sizes": "512x512",
+                "type": "image/png",
+                "purpose": "any",
+            },
+            {
+                "src": "/favicon.svg",
+                "sizes": "any",
+                "type": "image/svg+xml",
+            },
+        ]
     )
     manifest = {
         "name": f"{display_name} — Operations Portal",
@@ -226,6 +295,164 @@ def render_tenant_manifest(
     raw = json.dumps(manifest, indent=2) + "\n"
     _assert_clean_output(raw, f"{slug}/site.webmanifest")
     return raw
+
+
+def _hex_to_rgb(hex_color: str, fallback: tuple[int, int, int]) -> tuple[int, int, int]:
+    cleaned = str(hex_color or "").strip().lstrip("#")
+    if re.fullmatch(r"[0-9a-fA-F]{6}", cleaned):
+        return (
+            int(cleaned[0:2], 16),
+            int(cleaned[2:4], 16),
+            int(cleaned[4:6], 16),
+        )
+    return fallback
+
+
+def _png_chunk(chunk_type: bytes, data: bytes) -> bytes:
+    crc = zlib.crc32(chunk_type + data) & 0xFFFFFFFF
+    return struct.pack("!I", len(data)) + chunk_type + data + struct.pack("!I", crc)
+
+
+def _encode_geometric_png(
+    size: int,
+    bg_rgb: tuple[int, int, int],
+    primary_rgb: tuple[int, int, int],
+    accent_rgb: tuple[int, int, int],
+) -> bytes:
+    """Pure-stdlib RGBA PNG encoder producing a neutral geometric tenant emblem."""
+    cx = (size - 1) / 2.0
+    cy = (size - 1) / 2.0
+    outer_r2 = (size * 0.38) ** 2
+    inner_r2 = (size * 0.24) ** 2
+    dot_r2 = (size * 0.08) ** 2
+    bg_px = bytes((bg_rgb[0], bg_rgb[1], bg_rgb[2], 255))
+    pri_px = bytes((primary_rgb[0], primary_rgb[1], primary_rgb[2], 255))
+    acc_px = bytes((accent_rgb[0], accent_rgb[1], accent_rgb[2], 255))
+
+    rows = bytearray()
+    for y in range(size):
+        rows.append(0)  # PNG filter type 0 (None)
+        dy = y - cy
+        dy2 = dy * dy
+        for x in range(size):
+            dx = x - cx
+            d2 = dx * dx + dy2
+            if d2 <= dot_r2:
+                rows.extend(acc_px)
+            elif inner_r2 <= d2 <= outer_r2:
+                rows.extend(pri_px)
+            else:
+                rows.extend(bg_px)
+
+    ihdr = struct.pack("!IIBBBBB", size, size, 8, 6, 0, 0, 0)
+    idat = zlib.compress(bytes(rows), level=6)
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + _png_chunk(b"IHDR", ihdr)
+        + _png_chunk(b"IDAT", idat)
+        + _png_chunk(b"IEND", b"")
+    )
+
+
+def render_tenant_pwa_icons(
+    brand: dict[str, str],
+    *,
+    resolved_logo: str = "",
+) -> dict[str, bytes]:
+    """Generate tenant-branded PNG PWA icons (180, 192, 512) with zero parent assets."""
+    bg_rgb = _hex_to_rgb(brand.get("background", ""), (11, 13, 20))
+    primary_rgb = _hex_to_rgb(brand.get("primary", ""), (56, 189, 248))
+    accent_rgb = _hex_to_rgb(brand.get("accent", ""), (148, 163, 184))
+    panel_rgb = _hex_to_rgb(brand.get("panel", ""), (30, 41, 59))
+    masthead_rgb = _hex_to_rgb(brand.get("masthead_text", ""), (248, 250, 252))
+
+    icons: dict[str, bytes] = {}
+    pil_image_mod: Any = None
+    pil_draw_mod: Any = None
+    try:
+        from PIL import Image as _PilImage
+        from PIL import ImageDraw as _PilImageDraw
+
+        pil_image_mod = _PilImage
+        pil_draw_mod = _PilImageDraw
+    except ImportError:
+        pil_image_mod = None
+        pil_draw_mod = None
+
+    use_raster_logo = bool(
+        pil_image_mod is not None
+        and resolved_logo
+        and os.path.isfile(resolved_logo)
+        and os.path.splitext(resolved_logo)[1].lower() in _RASTER_LOGO_EXTS
+    )
+
+    for filename, size in TENANT_PWA_ICON_SIZES.items():
+        if pil_image_mod is not None:
+            canvas = pil_image_mod.new("RGBA", (size, size), (*bg_rgb, 255))
+            rendered_logo = False
+            if use_raster_logo:
+                try:
+                    with pil_image_mod.open(resolved_logo) as src_img:
+                        logo_rgba = src_img.convert("RGBA")
+                        pad = max(8, int(size * 0.14))
+                        max_dim = max(1, size - (2 * pad))
+                        logo_rgba.thumbnail((max_dim, max_dim))
+                        ox = (size - logo_rgba.width) // 2
+                        oy = (size - logo_rgba.height) // 2
+                        canvas.alpha_composite(logo_rgba, (ox, oy))
+                        rendered_logo = True
+                except (OSError, ValueError) as exc:
+                    print(
+                        f"[brand-publisher] Falling back to geometric icon for {filename}: {exc}",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                    rendered_logo = False
+            if not rendered_logo and pil_draw_mod is not None:
+                draw = pil_draw_mod.Draw(canvas)
+                m_outer = int(size * 0.125)
+                m_inner = int(size * 0.25)
+                stroke_w = max(2, size // 32)
+                draw.ellipse(
+                    (m_outer, m_outer, size - m_outer, size - m_outer),
+                    outline=(*panel_rgb, 255),
+                    width=stroke_w,
+                )
+                draw.ellipse(
+                    (m_inner, m_inner, size - m_inner, size - m_inner),
+                    outline=(*primary_rgb, 255),
+                    width=stroke_w,
+                )
+                mid = size // 2
+                draw.polygon(
+                    [
+                        (mid, int(size * 0.16)),
+                        (int(size * 0.59), mid),
+                        (mid, int(size * 0.42)),
+                        (int(size * 0.41), mid),
+                    ],
+                    fill=(*primary_rgb, 255),
+                )
+                draw.polygon(
+                    [
+                        (mid, int(size * 0.84)),
+                        (int(size * 0.59), mid),
+                        (mid, int(size * 0.58)),
+                        (int(size * 0.41), mid),
+                    ],
+                    outline=(*accent_rgb, 255),
+                )
+                dot_r = max(3, size // 22)
+                draw.ellipse(
+                    (mid - dot_r, mid - dot_r, mid + dot_r, mid + dot_r),
+                    fill=(*masthead_rgb, 255),
+                )
+            buf = io.BytesIO()
+            canvas.save(buf, format="PNG", optimize=True)
+            icons[filename] = buf.getvalue()
+        else:
+            icons[filename] = _encode_geometric_png(size, bg_rgb, primary_rgb, accent_rgb)
+    return icons
 
 
 def render_tenant_favicon_svg(slug: str, brand: dict[str, str]) -> str:
@@ -245,14 +472,40 @@ def render_tenant_favicon_svg(slug: str, brand: dict[str, str]) -> str:
     return svg
 
 
-def render_tenant_index_html(
+def _scrub_page_title(page_name: str, esc_name: str, original_title: str) -> str:
+    if page_name == "index.html":
+        return f"<title>{esc_name} — Operations Portal</title>"
+    if page_name == "pipeline.html":
+        return f"<title>{esc_name} — Pipeline Rail</title>"
+    if page_name == "tma.html":
+        return f"<title>{esc_name} — Mobile Command</title>"
+    if page_name == "branding.html":
+        return f"<title>{esc_name} — Branding Studio</title>"
+    inner = re.sub(r"</?title[^>]*>", "", original_title, flags=re.IGNORECASE | re.DOTALL).strip()
+    inner = re.sub(
+        r"\s*[—-]\s*(?:SpatialOps\s+)?Flight\s*Deck(?:\s+Command)?",
+        "",
+        inner,
+        flags=re.IGNORECASE,
+    ).strip()
+    inner = branding.scrub_parent_brands(inner).strip(" —-")
+    if inner:
+        return f"<title>{inner} — {esc_name}</title>"
+    return f"<title>{esc_name} — Operations Portal</title>"
+
+
+def render_tenant_html(
     slug: str,
     brand: dict[str, str],
     template_html: str,
+    *,
     logo_url: str = "",
+    tenant_id: str = "",
+    page_name: str = "index.html",
 ) -> str:
-    """Pre-render index.html for a tenant subdomain with zero parent-brand marks."""
+    """Pre-render any portal HTML page for a tenant subdomain with zero parent-brand marks."""
     esc_slug = html.escape(slug, quote=True)
+    esc_tid = html.escape((tenant_id or slug).strip() or slug, quote=True)
     esc_name = html.escape(brand["display_name"], quote=True)
     esc_upper_name = html.escape(brand["display_name"].upper(), quote=True)
     esc_tagline = html.escape(
@@ -264,12 +517,12 @@ def render_tenant_index_html(
 
     out = template_html
 
-    # Inject tenant metadata attributes on <html> before any JS runs
+    # Inject tenant metadata attributes (including data-tenant-id) on <html> before any JS runs
     out = re.sub(
         r"<html\b([^>]*)>",
         (
-            f'<html\\1 data-tenant-id="{esc_slug}" '
-            f'data-tenant-slug="{esc_slug}" '
+            f'<html\\1 data-tenant-slug="{esc_slug}" '
+            f'data-tenant-id="{esc_tid}" '
             f'data-tenant-name="{esc_name}" '
             f'data-tenant-logo="{esc_logo}">'
         ),
@@ -286,15 +539,15 @@ def render_tenant_index_html(
     )
     out = re.sub(
         r"<title[^>]*>.*?</title>",
-        f"<title>{esc_name} — Operations Portal</title>",
+        lambda m: _scrub_page_title(page_name, esc_name, m.group(0)),
         out,
         count=1,
         flags=re.DOTALL,
     )
 
-    # Populate brand slots pre-paint
+    # Populate brand slots pre-paint across index, pipeline, and all 7 stage pages
     out = re.sub(
-        r'(<span[^>]*data-brand-slot="header_title"[^>]*>).*?(</span>)',
+        r'(<span[^>]*data-brand-slot="(?:header_title|topbar-title)"[^>]*>).*?(</span>)',
         rf"\1{esc_upper_name} // OPERATIONS\2",
         out,
         flags=re.DOTALL,
@@ -343,14 +596,22 @@ def render_tenant_index_html(
             flags=re.DOTALL,
         )
 
-    # Strip internal-only UI notices and entity options/chips so raw HTML has zero parent marks
+    # Replace parent brand PNG logos (e.g. tma.html header icon) with tenant logo
+    out = re.sub(
+        r'/assets/brand/spatialops-[^"\'\s>]+',
+        esc_logo,
+        out,
+        flags=re.IGNORECASE,
+    )
+
+    # Strip internal-only UI notices and parent entity options/chips
     out = re.sub(
         r'\s*<span[^>]*data-internal-only="true"[^>]*>.*?</span>',
         "",
         out,
         flags=re.DOTALL,
     )
-    for internal_val in ("SpatialOps", "SLCreations", "Defiant Fungi"):
+    for internal_val in ("SpatialOps", "SLCreations", "Defiant Fungi", "FieldIT"):
         out = re.sub(
             rf'\s*<option\s+value="{re.escape(internal_val)}"[^>]*>.*?</option>',
             "",
@@ -363,6 +624,7 @@ def render_tenant_index_html(
             out,
             flags=re.DOTALL,
         )
+    for internal_val in ("SpatialOps", "SLCreations", "Defiant Fungi"):
         out = re.sub(
             rf'\s*<button[^>]*data-entity="{re.escape(internal_val)}"[^>]*>.*?</button>',
             "",
@@ -370,33 +632,147 @@ def render_tenant_index_html(
             flags=re.DOTALL,
         )
 
-    # Rewrite internal route/storage identifiers in tenant HTML to neutral portal paths
+    # Relabel remaining white-label entity controls to the tenant's display name
+    out = re.sub(
+        r'(<option\s+value="FieldIT-WhiteLabel"[^>]*>).*?(</option>)',
+        rf"\1{esc_name} (White-Label)\2",
+        out,
+        flags=re.DOTALL,
+    )
+    out = re.sub(
+        r'(<button[^>]*data-lp-entity="FieldIT-WhiteLabel"[^>]*>).*?(</button>)',
+        rf"\1{esc_name}\2",
+        out,
+        flags=re.DOTALL,
+    )
+    out = re.sub(
+        r'(<button[^>]*data-entity="FieldIT"[^>]*>.*?<span[^>]*>).*?(</span>.*?</button>)',
+        rf"\1{esc_name}\2",
+        out,
+        flags=re.DOTALL,
+    )
+
+    # Scrub HTML comments so no parent brand strings remain in markup
+    out = re.sub(
+        r"<!--(.*?)-->",
+        lambda m: f"<!-- {branding.scrub_parent_brands(m.group(1)).strip() or 'Portal Section'} -->",
+        out,
+        flags=re.DOTALL,
+    )
+
+    # Rewrite internal route/storage identifiers and inline script defaults
     out = out.replace("/spatialops_flight_deck/code.html", "/")
-    out = out.replace("spatialops_flightdeck_state_v1", f"fieldit_portal_{slug}_state_v1")
-    out = out.replace("spatialops_flightdeck_onboarding_v1", f"fieldit_portal_{slug}_onboarding_v1")
+    out = out.replace("spatialops_flightdeck_state_v1", f"portal_{slug}_state_v1")
+    out = out.replace("spatialops_flightdeck_onboarding_v1", f"portal_{slug}_onboarding_v1")
     out = out.replace(
         "['SpatialOps', 'SLCreations', 'Defiant Fungi', 'FieldIT', 'FieldIT-WhiteLabel']",
-        "['FieldIT', 'FieldIT-WhiteLabel']",
+        "['FieldIT-WhiteLabel']",
     )
     out = out.replace(
         "spatialops_flightdeck_billing_panel_hidden_v1",
-        f"fieldit_portal_{slug}_billing_panel_hidden_v1",
+        f"portal_{slug}_billing_panel_hidden_v1",
     )
+    out = re.sub(
+        r"\s*SpatialOps:\s*'SpatialOps, LLC',\s*",
+        "\n",
+        out,
+    )
+    out = re.sub(
+        r"\s*SLCreations:\s*'SLCreations, LLC',\s*",
+        "\n",
+        out,
+    )
+    out = re.sub(
+        r"\s*'Defiant Fungi':\s*'Defiant Fungi \(DBA\)',\s*",
+        "\n",
+        out,
+    )
+    out = out.replace("'SpatialOps, LLC'", f"'{esc_name}'")
     out = out.replace("'SpatialOps'", "'FieldIT-WhiteLabel'")
     out = out.replace("&quot;SpatialOps&quot;", "&quot;FieldIT-WhiteLabel&quot;")
+    out = out.replace("&#34;SpatialOps, LLC&#34;", f"&#34;{esc_name}&#34;")
+    out = out.replace("&#34;SpatialOps&#34;", f"&#34;{esc_name}&#34;")
+    out = out.replace("mcp://spatialops-router/ingest", "mcp://portal-router/ingest")
+
+    # Scrub visible parent/sibling/product brand strings across all 11 pages
+    out = re.sub(
+        r"SpatialOps\s*//\s*Flight\s*Deck",
+        lambda _: esc_upper_name,
+        out,
+        flags=re.IGNORECASE,
+    )
+    out = out.replace("SpatialOps FlightDeck", esc_name)
+    out = out.replace("SpatialOps Flight Deck", esc_name)
+    out = out.replace("FlightDeck Mobile Command", "Operations Mobile Command")
+    out = out.replace("Open Full Desktop FlightDeck", "Open Full Desktop Portal")
+    out = out.replace("FlightDeck API", "Operations API")
+    out = out.replace("<strong>/flightdeck</strong>", "<strong>/portal</strong>")
+    out = out.replace("FieldIT Work Order (00b)", "Field Work Order (00b)")
+    out = out.replace("https://fd.defiantfungi.com/tma", "/tma")
+    out = out.replace("https://flightdeck.defiantfungi.com/tma", "/tma")
+    out = out.replace("Workspace Onboarding &amp; FieldIT Billing", "Workspace Onboarding &amp; Billing")
+    out = out.replace("Workspace Onboarding and FieldIT Billing", "Workspace Onboarding and Billing")
+    out = out.replace("Onboarding Checklist and FieldIT Billing Quotas", "Onboarding Checklist and Workspace Quotas")
+    out = out.replace("(including FieldIT White-Label)", "(White-Label Workspace)")
+    out = out.replace("FieldIT Plan and Quota Status", "Workspace Plan and Quota Status")
+    out = out.replace("FieldIT Plan:", "Workspace Plan:")
+    out = out.replace("FieldIT Subscription Plans", "Workspace Subscription Plans")
+    out = out.replace(
+        "Internal avenues (SpatialOps, SLCreations, Defiant Fungi) bypass Stripe gates",
+        "Enterprise workspaces manage quotas via account administration",
+    )
+    out = out.replace("FieldIT-WhiteLabel isolation defaults", "White-label isolation defaults")
+    out = out.replace("Select a FieldIT plan", "Select a workspace plan")
+    out = out.replace("Active FieldIT subscription required", "Active workspace subscription required")
+    out = out.replace(" — Flightdeck Command", " — Operations Portal")
+    out = out.replace("SpatialOps, LLC · EIN-BOUND", f"{esc_name} · ISOLATED")
+    out = out.replace("Entity &amp; Firewall: SpatialOps, LLC", f"Entity &amp; Firewall: {esc_name}")
+    out = out.replace("Subject: [SpatialOps] Invoice", f"Subject: [{esc_name}] Invoice")
     out = out.replace(">SpatialOps, LLC<", f">{esc_name}<")
     out = out.replace(">SpatialOps<", f">{esc_name}<")
 
-    # Neutralize any remaining aria-label references
+    # Neutralize default subdomain-live-link placeholder in branding.html
     out = re.sub(
-        r'aria-label="[^"]*(?:SpatialOps|SLCreations|Defiant\s+Fungi)[^"]*"',
+        r'(<a[^>]*id="subdomain-live-link"[^>]*\bhref=")[^"]*("[^>]*>).*?(</a>)',
+        rf'\1/\2{esc_name} Portal\3',
+        out,
+        flags=re.DOTALL,
+    )
+
+    # Neutralize any remaining aria-label or title references
+    out = re.sub(
+        r'aria-label="[^"]*(?:SpatialOps|SLCreations|Defiant[\s_-]*Fungi|Flight\s*Deck|FieldIT)[^"]*"',
         f'aria-label="{esc_name} Portal"',
         out,
         flags=re.IGNORECASE,
     )
+    out = re.sub(
+        r'title="[^"]*(?:SpatialOps|SLCreations|Defiant[\s_-]*Fungi|Flight\s*Deck|FieldIT)[^"]*"',
+        f'title="{esc_name} Portal"',
+        out,
+        flags=re.IGNORECASE,
+    )
 
-    _assert_clean_output(out, f"{slug}/index.html")
+    _assert_clean_output(out, f"{slug}/{page_name}", html_mode=True)
     return out
+
+
+def render_tenant_index_html(
+    slug: str,
+    brand: dict[str, str],
+    template_html: str,
+    logo_url: str = "",
+    tenant_id: str = "",
+) -> str:
+    """Pre-render index.html for a tenant subdomain with zero parent-brand marks."""
+    return render_tenant_html(
+        slug,
+        brand,
+        template_html,
+        logo_url=logo_url,
+        tenant_id=tenant_id,
+        page_name="index.html",
+    )
 
 
 def _atomic_swap_symlink(target_dir: str, release_dir: str) -> None:
@@ -455,6 +831,7 @@ def publish_tenant_brand(
     if row is None:
         raise LookupError(f"Tenant brand not found in database: {slug!r}")
 
+    tenant_id = str(row.get("tenant_id") or slug).strip() or slug
     validated = branding.validate_tenant_brand_config(
         slug, row, source=f"tenant_brands:{slug}"
     )
@@ -469,9 +846,11 @@ def publish_tenant_brand(
     os.makedirs(releases_root, exist_ok=True)
 
     dash_root = os.path.abspath(dashboard_dir or DEFAULT_DASHBOARD_DIR)
-    template_index_path = os.path.join(dash_root, "index.html")
-    with open(template_index_path, "r", encoding="utf-8") as fh:
-        template_html = fh.read()
+    page_templates: dict[str, str] = {}
+    for rel_page in TENANT_HTML_PAGES:
+        tpl_path = os.path.join(dash_root, rel_page)
+        with open(tpl_path, "r", encoding="utf-8") as fh:
+            page_templates[rel_page] = fh.read()
 
     stage_dir = tempfile.mkdtemp(prefix=f".staging-{slug}-", dir=releases_root)
     release_dir = ""
@@ -490,30 +869,47 @@ def publish_tenant_brand(
         css_content = render_tenant_brand_css(slug, validated, logo_url=logo_url)
         manifest_content = render_tenant_manifest(slug, validated, logo_url=logo_url)
         favicon_svg = render_tenant_favicon_svg(slug, validated)
-        index_html = render_tenant_index_html(
-            slug, validated, template_html, logo_url=logo_url
-        )
-        public_meta = _build_public_meta(slug, validated, logo_url)
+        pwa_icons = render_tenant_pwa_icons(validated, resolved_logo=resolved_logo)
+        public_meta = _build_public_meta(slug, validated, logo_url, tenant_id=tenant_id)
         meta_json = json.dumps(public_meta, indent=2) + "\n"
         _assert_clean_output(meta_json, f"{slug}/brand.json")
 
-        files_to_write = {
+        files_to_write: dict[str, str] = {
             "brand.css": css_content,
             "site.webmanifest": manifest_content,
             "favicon.svg": favicon_svg,
-            "index.html": index_html,
             "brand.json": meta_json,
         }
+        for rel_page, tpl_html in page_templates.items():
+            files_to_write[rel_page] = render_tenant_html(
+                slug,
+                validated,
+                tpl_html,
+                logo_url=logo_url,
+                tenant_id=tenant_id,
+                page_name=rel_page,
+            )
+
         bundle_hash = hashlib.sha256()
         for rel_name, text in sorted(files_to_write.items()):
             encoded = text.encode("utf-8")
             bundle_hash.update(rel_name.encode("utf-8"))
             bundle_hash.update(encoded)
             out_path = os.path.join(stage_dir, rel_name)
+            os.makedirs(os.path.dirname(out_path), exist_ok=True)
             with open(out_path, "wb") as out_fh:
                 out_fh.write(encoded)
                 out_fh.flush()
                 os.fsync(out_fh.fileno())
+
+        for icon_name, icon_bytes in sorted(pwa_icons.items()):
+            bundle_hash.update(icon_name.encode("utf-8"))
+            bundle_hash.update(icon_bytes)
+            icon_path = os.path.join(stage_dir, icon_name)
+            with open(icon_path, "wb") as icon_fh:
+                icon_fh.write(icon_bytes)
+                icon_fh.flush()
+                os.fsync(icon_fh.fileno())
 
         release_name = f"{slug}-{bundle_hash.hexdigest()[:12]}-{os.getpid()}"
         release_dir = os.path.join(releases_root, release_name)
@@ -526,15 +922,21 @@ def publish_tenant_brand(
         _prune_old_releases(releases_root, slug, release_name)
         published_at = _format_utc_mtime(os.path.join(target_link, "brand.css"))
 
+        published_files = sorted(
+            list(files_to_write.keys())
+            + list(pwa_icons.keys())
+            + ([logo_url.lstrip("/")] if logo_url else [])
+        )
         return {
             "status": "published",
             "published": True,
             "subdomain_slug": slug,
+            "tenant_id": tenant_id,
             "subdomain_url": build_subdomain_url(slug),
             "bundle_path": target_link,
             "release_path": release_dir,
             "logo_url": logo_url or "/favicon.svg",
-            "files": sorted(files_to_write.keys()) + ([logo_url.lstrip("/")] if logo_url else []),
+            "files": published_files,
             "sha256": bundle_hash.hexdigest(),
             "published_at": published_at,
         }
@@ -622,7 +1024,12 @@ def get_tenant_publish_status(
                 if disk_css == expected_css and os.path.isfile(brand_json_path):
                     with open(brand_json_path, "r", encoding="utf-8") as fh:
                         disk_meta = json.load(fh)
-                    expected_meta = _build_public_meta(slug, validated, logo_url)
+                    expected_meta = _build_public_meta(
+                        slug,
+                        validated,
+                        logo_url,
+                        tenant_id=str(row.get("tenant_id") or slug).strip() or slug,
+                    )
                     if disk_meta == expected_meta:
                         status = "published"
         except (ValueError, OSError, json.JSONDecodeError):

@@ -521,16 +521,221 @@ function switchTenant(nextTenantId) {
   });
 }
 
+function _parseJsonStringSafe(raw) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || (trimmed[0] !== '{' && trimmed[0] !== '[')) return null;
+  try {
+    const parsed = JSON.parse(trimmed);
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch (err) {
+    console.warn('[flightdeck] JSON parse skipped for offline mutation payload:', err);
+    return null;
+  }
+}
+
+function _extractOfflineMutationMatterId(item, parsedData) {
+  if (parsedData && typeof parsedData === 'object') {
+    if (parsedData.server_state && typeof parsedData.server_state.matter_id === 'string' && parsedData.server_state.matter_id.trim()) {
+      return parsedData.server_state.matter_id.trim();
+    }
+    if (typeof parsedData.matter_id === 'string' && parsedData.matter_id.trim()) {
+      return parsedData.matter_id.trim();
+    }
+  }
+  const bodyObj = item && typeof item.body === 'string' ? _parseJsonStringSafe(item.body) : null;
+  if (bodyObj && typeof bodyObj.matter_id === 'string' && bodyObj.matter_id.trim()) {
+    return bodyObj.matter_id.trim();
+  }
+  const urlStr = item && typeof item.url === 'string' ? item.url : '';
+  if (urlStr) {
+    const qMatch = urlStr.match(/[?&](?:matter_id|matter)=([^&#]+)/);
+    if (qMatch && qMatch[1]) {
+      try {
+        return decodeURIComponent(qMatch[1]).trim();
+      } catch (err) {
+        console.warn('[flightdeck] decodeURIComponent failed for offline mutation URL:', err);
+        return qMatch[1].trim();
+      }
+    }
+    const pMatch = urlStr.match(/\/api\/matters\/(MAT-[^/?#]+)/);
+    if (pMatch && pMatch[1]) {
+      return pMatch[1].trim();
+    }
+  }
+  return '';
+}
+
+function _readResponsePayloadSafe(r) {
+  if (!r) return Promise.resolve(null);
+  if (typeof r.text === 'function') {
+    return Promise.resolve()
+      .then(function () { return r.text(); })
+      .then(function (txt) {
+        return _parseJsonStringSafe(txt);
+      })
+      .catch(function (err) {
+        console.warn('[flightdeck] reading 409 response text failed:', err);
+        return null;
+      });
+  }
+  if (typeof r.json === 'function') {
+    return Promise.resolve()
+      .then(function () { return r.json(); })
+      .catch(function (err) {
+        console.warn('[flightdeck] reading 409 response json failed:', err);
+        return null;
+      });
+  }
+  return Promise.resolve(null);
+}
+
+function _clearOfflineMutationsForMatter(matterId, linkedMutationId, tenantId) {
+  const tid = tenantId !== undefined ? normalizeTenantId(tenantId) : getActiveTenantId();
+  if (!tid || !getIndexedDBRef()) {
+    return Promise.resolve(0);
+  }
+  return readOfflineMutations(tid)
+    .then(function (items) {
+      const toDelete = [];
+      items.forEach(function (it) {
+        if (!it || it.id === undefined || it.id === null) return;
+        const matchesId = linkedMutationId !== undefined && linkedMutationId !== null && it.id === linkedMutationId;
+        const itemMid = _extractOfflineMutationMatterId(it, null);
+        if (matchesId || (matterId && itemMid && itemMid === matterId)) {
+          toDelete.push(it.id);
+        }
+      });
+      if (!toDelete.length && linkedMutationId !== undefined && linkedMutationId !== null) {
+        toDelete.push(linkedMutationId);
+      }
+      let chain = Promise.resolve();
+      toDelete.forEach(function (id) {
+        chain = chain.then(function () {
+          return deleteOfflineMutation(id, tid);
+        });
+      });
+      return chain.then(function () {
+        return getPendingMutationCount(tid).then(function (remaining) {
+          emitQueueUpdatedEvent(tid, remaining);
+          return toDelete.length;
+        });
+      });
+    })
+    .catch(function (err) {
+      console.warn('[flightdeck] _clearOfflineMutationsForMatter failed:', err);
+      return 0;
+    });
+}
+
+function _retryOfflineMutationForce(matterId, conflict) {
+  const mid = matterId || activeMatterId();
+  const c = conflict || getMatterConflict(mid);
+  const tid = (c && c.offlineTenantId) || getActiveTenantId();
+  const linkedId = c && c.offlineMutationId !== undefined ? c.offlineMutationId : null;
+  const fallbackMut = c && c.offlineMutation ? c.offlineMutation : null;
+
+  const lookupPromise = (linkedId !== null && tid && getIndexedDBRef())
+    ? readOfflineMutations(tid).then(function (items) {
+        const found = items.find(function (it) { return it && it.id === linkedId; });
+        return found || fallbackMut;
+      })
+    : Promise.resolve(fallbackMut);
+
+  return lookupPromise.then(function (mut) {
+    if (!mut || !mut.url) {
+      setMatterConflict(mid, null);
+      emitSyncStatusChange();
+      return { status: 'synced', remaining: 0, lastResponse: null };
+    }
+    const headers = normalizeRequestHeaders(mut.headers || {});
+    const headerKeys = Object.keys(headers);
+    for (let i = 0; i < headerKeys.length; i++) {
+      if (headerKeys[i].toLowerCase() === 'idempotency-key') {
+        delete headers[headerKeys[i]];
+      }
+    }
+    headers['Idempotency-Key'] = generateIdempotencyKey();
+
+    let nextBody = mut.body;
+    const bodyObj = typeof mut.body === 'string' ? _parseJsonStringSafe(mut.body) : null;
+    if (bodyObj && !Array.isArray(bodyObj)) {
+      const cloned = Object.assign({}, bodyObj);
+      delete cloned.base_updated_at;
+      nextBody = JSON.stringify(cloned);
+    }
+
+    const reqOpts = {
+      method: mut.method || 'POST',
+      headers: headers
+    };
+    if (nextBody !== undefined) {
+      reqOpts.body = nextBody;
+    }
+
+    return authFetch(mut.url, reqOpts).then(function (r) {
+      const status = Number(r && r.status) || 0;
+      return _readResponsePayloadSafe(r).then(function (data) {
+        if (r && r.ok) {
+          const delPromise = (mut.id !== undefined && mut.id !== null && tid && getIndexedDBRef())
+            ? deleteOfflineMutation(mut.id, tid)
+            : Promise.resolve();
+          return delPromise.then(function () {
+            setMatterConflict(mid, null);
+            const srvTs = data && (data.updated_at || (data.state && data.state.updated_at));
+            if (srvTs) {
+              setMatterUpdatedAt(mid, srvTs);
+              if (mid === activeMatterId()) {
+                saveLocalOnly({ updated_at: srvTs });
+              }
+            }
+            emitSyncStatusChange();
+            return getPendingMutationCount(tid).then(function (remaining) {
+              emitQueueUpdatedEvent(tid, remaining);
+              return { status: 'synced', remaining: remaining, lastResponse: { ok: true, status: status, data: data } };
+            });
+          });
+        }
+        if (status === 409) {
+          const serverState = (data && data.server_state && typeof data.server_state === 'object') ? data.server_state : null;
+          setMatterConflict(mid, {
+            message: (data && (data.message || data.error)) || 'Sync conflict (HTTP 409) while retrying offline edit.',
+            serverState: serverState,
+            baseUpdatedAt: (data && data.base_updated_at) || (c && c.baseUpdatedAt) || getMatterSyncMeta(mid).updated_at || null,
+            serverUpdatedAt: (data && data.server_updated_at) || (serverState && serverState.updated_at) || null,
+            source: 'indexeddb',
+            offlineMutationId: mut.id !== undefined ? mut.id : linkedId,
+            offlineTenantId: tid,
+            offlineMutation: Object.assign({}, mut, { patch: bodyObj || (fallbackMut && fallbackMut.patch) || null })
+          });
+          emitSyncStatusChange();
+          return {
+            status: 'conflict',
+            lastResponse: { ok: false, status: 409, data: data, errorMessage: (data && (data.message || data.error)) || 'HTTP 409' }
+          };
+        }
+        return {
+          status: 'error',
+          lastResponse: { ok: false, status: status, data: data, errorMessage: (data && (data.message || data.error)) || ('HTTP ' + status) }
+        };
+      });
+    });
+  });
+}
+
 function replayOfflineQueue(tenantId) {
   const tid = tenantId !== undefined ? normalizeTenantId(tenantId) : getActiveTenantId();
   if (!tid || !getIndexedDBRef() || _replayingQueue) {
-    return Promise.resolve({ replayed: 0, droppedAuth: 0, droppedClientError: 0, remaining: 0 });
+    return Promise.resolve({ replayed: 0, droppedAuth: 0, droppedClientError: 0, conflicts: 0, conflictMatterId: '', remaining: 0 });
   }
   _replayingQueue = true;
   let replayed = 0;
   let droppedAuth = 0;
   let droppedClientError = 0;
+  let conflicts = 0;
+  let conflictMatterId = '';
   let authPrompted = false;
+  const haltedMatters = Object.create(null);
 
   return readOfflineMutations(tid)
     .then(function (items) {
@@ -540,6 +745,10 @@ function replayOfflineQueue(tenantId) {
       items.forEach(function (item) {
         chain = chain.then(function () {
           if (stopped) return undefined;
+          const itemMatterKey = _extractOfflineMutationMatterId(item, null);
+          if (itemMatterKey && haltedMatters[itemMatterKey]) {
+            return undefined;
+          }
           const reqOpts = {
             method: item.method || 'POST',
             headers: item.headers || {}
@@ -566,13 +775,49 @@ function replayOfflineQueue(tenantId) {
                   }
                 });
               }
+              if (status === 409) {
+                return _readResponsePayloadSafe(r).then(function (data) {
+                  const itemBodyObj = typeof item.body === 'string' ? _parseJsonStringSafe(item.body) : null;
+                  const resolvedMid = _extractOfflineMutationMatterId(item, data) || activeMatterId();
+                  const serverState = (data && data.server_state && typeof data.server_state === 'object') ? data.server_state : null;
+                  conflicts += 1;
+                  if (!conflictMatterId && resolvedMid) {
+                    conflictMatterId = resolvedMid;
+                  }
+                  if (resolvedMid) {
+                    haltedMatters[resolvedMid] = true;
+                  }
+                  if (itemMatterKey) {
+                    haltedMatters[itemMatterKey] = true;
+                  }
+                  setMatterConflict(resolvedMid, {
+                    message: (data && (data.message || data.error)) || 'Sync conflict (HTTP 409) while replaying offline changes.',
+                    serverState: serverState,
+                    baseUpdatedAt: (data && data.base_updated_at) || (itemBodyObj && itemBodyObj.base_updated_at) || getMatterSyncMeta(resolvedMid).updated_at || null,
+                    serverUpdatedAt: (data && data.server_updated_at) || (serverState && serverState.updated_at) || null,
+                    source: 'indexeddb',
+                    offlineMutationId: item.id,
+                    offlineTenantId: tid,
+                    offlineMutation: {
+                      id: item.id,
+                      url: item.url,
+                      method: item.method || 'POST',
+                      headers: item.headers || {},
+                      body: item.body,
+                      patch: itemBodyObj
+                    }
+                  });
+                  emitSyncStatusChange();
+                  if (typeof showToast === 'function' && typeof document !== 'undefined' && document && document.body) {
+                    showToast('Sync conflict · click Review Conflict to compare changes', 'error');
+                  }
+                });
+              }
               if (status >= 400 && status < 500) {
                 droppedClientError += 1;
                 return deleteOfflineMutation(item.id, tid).then(function () {
                   const actionLabel = (item && item.method ? item.method + ' ' : '') + ((item && item.url) || 'offline action');
-                  const reasonText = status === 409
-                    ? 'Conflict (HTTP 409) while syncing ' + actionLabel + ' — please review and re-apply.'
-                    : 'Offline change rejected (HTTP ' + status + ') for ' + actionLabel + ' — please review and re-apply.';
+                  const reasonText = 'Offline change rejected (HTTP ' + status + ') for ' + actionLabel + ' — please review and re-apply.';
                   if (typeof showToast === 'function' && typeof document !== 'undefined' && document && document.body) {
                     showToast(reasonText, 'error', { persist: true });
                   }
@@ -601,13 +846,15 @@ function replayOfflineQueue(tenantId) {
         replayed: replayed,
         droppedAuth: droppedAuth,
         droppedClientError: droppedClientError,
+        conflicts: conflicts,
+        conflictMatterId: conflictMatterId,
         remaining: remaining
       };
     })
     .catch(function (err) {
       _replayingQueue = false;
       console.warn('[flightdeck] replayOfflineQueue failed:', err);
-      return { replayed: replayed, droppedAuth: droppedAuth, droppedClientError: droppedClientError, remaining: 0 };
+      return { replayed: replayed, droppedAuth: droppedAuth, droppedClientError: droppedClientError, conflicts: conflicts, conflictMatterId: conflictMatterId, remaining: 0 };
     });
 }
 
@@ -2051,170 +2298,196 @@ function _handleBillingEntitlementStatus(res, opts) {
 }
 
 let _authBannerDismissedKey = '';
+const _byId = (id) => (typeof document !== 'undefined' && typeof document.getElementById === 'function' ? document.getElementById(id) : null);
+const _qs = (sel) => (typeof document !== 'undefined' && typeof document.querySelector === 'function' ? document.querySelector(sel) : null);
 
-function _formatConciseAuthNotice(status, data, rawMessage) {
+function _formatAuthNotificationText(status, rawMessage, data) {
   const errCode = data && typeof data.error === 'string' ? data.error.trim().toUpperCase() : '';
-  const msg = String(rawMessage || '').trim();
-  const isRawBackendAuthScheme =
-    errCode === 'CF_ACCESS_REQUIRED' ||
-    /Verified OIDC JWT|Cloudflare Access JWT|FLIGHTDECK_API_TOKEN|X-FlightDeck-Token|Telegram initData|scoped API key|Local auth opt-out/i.test(msg);
+  const cleanRaw = String(rawMessage || '').trim();
+  const isVerbose = errCode === 'CF_ACCESS_REQUIRED' || /Verified OIDC JWT|Cloudflare Access|X-FlightDeck-Token|Authorization:\s*Bearer|FLIGHTDECK_API_TOKEN|Telegram initData|scoped API key|Local auth opt-out/i.test(cleanRaw);
   if (isTelegramAuthError(status, data)) {
-    return msg && !isRawBackendAuthScheme && msg.length <= 120
-      ? msg
-      : 'Telegram session expired. Reopen the Mini App from Telegram.';
+    return cleanRaw && !isVerbose && cleanRaw.length <= 120 ? cleanRaw : 'Telegram session expired or unauthorized. Reopen FlightDeck from Telegram.';
   }
-  const isBrandingStudio = Boolean(
-    typeof document !== 'undefined' &&
-    document.body &&
-    document.body.dataset &&
-    document.body.dataset.brandingStudio
-  );
-
+  const isBranding = Boolean(typeof document !== 'undefined' && document.body && document.body.dataset && document.body.dataset.brandingStudio);
   if (status === 401) {
-    if (!msg || isRawBackendAuthScheme || msg.length > 96) {
-      return isBrandingStudio
-        ? 'Session expired. Sign in again to save brand kits; local SVG preview is active.'
-        : 'Session expired or unauthorized. Sign in again to continue.';
-    }
-    return msg;
+    return cleanRaw && cleanRaw.length <= 110 && !isVerbose ? cleanRaw : 'Session expired — sign in or enter an API token.';
   }
+  if (data && (data.error === 'FORBIDDEN_ADMIN_ONLY' || data.error === 'FORBIDDEN_TENANT_SCOPE') && cleanRaw && cleanRaw.length <= 120) return cleanRaw;
+  if (cleanRaw && cleanRaw.length <= 110 && !isVerbose) return cleanRaw;
+  return isBranding ? 'Sign in required — previewing locally with procedural SVGs.' : 'Sign in required — sign in or enter an API token.';
+}
 
-  if (status === 403) {
-    if (!msg || isRawBackendAuthScheme) {
-      return isBrandingStudio
-        ? 'Sign in required to save brand kits to the server. Local SVG preview is active.'
-        : 'Sign in required for server actions. Local read-only view is active.';
-    }
-    return msg;
+function _mountAuthNotificationSlot() {
+  if (typeof document === 'undefined' || !document.createElement) return null;
+  let slot = _byId('fd-auth-notification-slot');
+  if (slot) return slot;
+  const mk = (tag, cls, attrs, txt) => {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (attrs) Object.keys(attrs).forEach((k) => { if (k === 'id' || k === 'type' || k === 'hidden') n[k] = attrs[k]; else n.setAttribute(k, attrs[k]); });
+    if (txt) n.textContent = txt;
+    return n;
+  };
+  slot = mk('section', 'fd-auth-slot', { id: 'fd-auth-notification-slot', role: 'region', 'aria-label': 'Authentication status', hidden: true });
+  if (slot.dataset) { slot.dataset.tone = 'error'; slot.dataset.authSlot = 'true'; }
+  const bar = mk('div', 'fd-auth-bar fd-auth-banner', { id: 'flightdeck-auth-banner', role: 'status', 'aria-live': 'polite', hidden: true });
+  const copy = mk('div', 'fd-auth-bar-copy fd-auth-banner-content');
+  if (typeof document.createElementNS === 'function') {
+    const ns = (t, a) => { const n = document.createElementNS('http://www.w3.org/2000/svg', t); Object.keys(a).forEach((k) => n.setAttribute(k, a[k])); return n; };
+    const svg = ns('svg', { class: 'fd-auth-icon', viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': '2', 'aria-hidden': 'true' });
+    svg.appendChild(ns('path', { d: 'M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z' }));
+    svg.appendChild(ns('line', { x1: '12', y1: '9', x2: '12', y2: '13' }));
+    svg.appendChild(ns('line', { x1: '12', y1: '17', x2: '12.01', y2: '17' }));
+    copy.appendChild(svg);
   }
+  const msgEl = mk('span', 'fd-auth-message fd-auth-banner-msg', { id: 'flightdeck-auth-banner-msg', role: 'alert', 'aria-live': 'assertive' });
+  copy.appendChild(mk('span', 'fd-auth-status-label fd-auth-banner-tag', null, 'STATUS:'));
+  copy.appendChild(msgEl);
+  const actions = mk('div', 'fd-auth-bar-actions');
+  const toggleBtn = mk('button', 'fd-auth-btn fd-auth-btn--accent', { id: 'fd-auth-toggle-drawer', type: 'button', 'aria-expanded': 'false', 'aria-controls': 'fd-auth-signin-drawer' }, 'Sign In / Token');
+  actions.appendChild(toggleBtn);
+  const dismissBtn = mk('button', 'fd-auth-btn fd-auth-btn--ghost fd-auth-banner-dismiss', { id: 'fd-auth-dismiss-btn', type: 'button', 'aria-label': 'Dismiss authentication notice' }, 'Dismiss');
+  bar.appendChild(copy); bar.appendChild(actions); bar.appendChild(dismissBtn);
 
-  return msg || 'Authentication required.';
+  const drawer = mk('form', 'fd-auth-drawer', { id: 'fd-auth-signin-drawer', hidden: true });
+  const fieldWrap = mk('div', 'fd-auth-drawer-field');
+  const tokenInput = mk('input', 'fd-auth-token-input', { id: 'fd-auth-token-input', type: 'password', autocomplete: 'off', spellcheck: 'false', placeholder: 'Enter token or session key...' });
+  fieldWrap.appendChild(mk('label', 'fd-auth-drawer-label', { for: 'fd-auth-token-input' }, 'API TOKEN OR SESSION KEY'));
+  fieldWrap.appendChild(tokenInput);
+  const drawerActions = mk('div', 'fd-auth-drawer-actions');
+  const oidcBtn = mk('button', 'fd-auth-btn fd-auth-btn--ghost', { id: 'fd-auth-oidc-btn', type: 'button' }, 'Sign in with OIDC');
+  drawerActions.appendChild(mk('button', 'fd-auth-btn fd-auth-btn--solid', { id: 'fd-auth-submit-btn', type: 'submit' }, 'Authenticate & Retry'));
+  drawerActions.appendChild(oidcBtn);
+  drawer.appendChild(fieldWrap); drawer.appendChild(drawerActions);
+  slot.appendChild(bar); slot.appendChild(drawer);
+  slot._barEl = bar; slot._msgEl = msgEl; slot._toggleBtn = toggleBtn; slot._drawerEl = drawer; slot._tokenInput = tokenInput;
+
+  toggleBtn.addEventListener('click', () => toggleAuthDrawer());
+  dismissBtn.addEventListener('click', () => hideAuthNotification(true));
+  drawer.addEventListener('submit', (ev) => {
+    if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
+    const rawToken = String(tokenInput.value || '').trim();
+    if (!rawToken) {
+      msgEl.textContent = 'Enter an API token or session key to authenticate.';
+      if (typeof tokenInput.focus === 'function') tokenInput.focus();
+      return;
+    }
+    setAuthToken(rawToken);
+    tokenInput.value = '';
+    _authBannerDismissedKey = '';
+    hideAuthNotification(false);
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+      try {
+        const retryEvent = typeof CustomEvent === 'function' ? new CustomEvent('flightdeck:auth-retry', { detail: { hasToken: true } }) : (typeof Event === 'function' ? new Event('flightdeck:auth-retry') : null);
+        if (retryEvent) window.dispatchEvent(retryEvent);
+      } catch (err) { console.warn('[flightdeck] auth-retry event dispatch failed:', err); }
+    }
+  });
+  oidcBtn.addEventListener('click', () => {
+    initOidcAuth()
+      .then((res) => { if (res && res.config) startOidcLogin(res.config); else msgEl.textContent = 'OIDC login is not configured — enter an API token instead.'; })
+      .catch((err) => { console.warn('[flightdeck] OIDC sign-in trigger failed:', err); msgEl.textContent = 'Unable to reach OIDC configuration — enter an API token instead.'; });
+  });
+
+  const bannerHost = _qs('[data-auth-banner-slot]');
+  if (bannerHost && typeof bannerHost.appendChild === 'function') {
+    bannerHost.hidden = false; bannerHost.appendChild(slot);
+  } else {
+    const header = _qs('header');
+    if (header && header.parentNode && typeof header.parentNode.insertBefore === 'function') {
+      header.parentNode.insertBefore(slot, header.nextSibling || null);
+    } else {
+      const mainEl = _qs('main');
+      if (mainEl && typeof mainEl.insertBefore === 'function') mainEl.insertBefore(slot, mainEl.firstChild || null);
+      else if (mainEl && typeof mainEl.appendChild === 'function') mainEl.appendChild(slot);
+      else if (document.body) {
+        if (typeof document.body.insertBefore === 'function' && document.body.firstChild) document.body.insertBefore(slot, document.body.firstChild);
+        else if (typeof document.body.appendChild === 'function') document.body.appendChild(slot);
+      }
+    }
+  }
+  return slot;
 }
 
 function hasActiveAuthBanner() {
-  if (typeof document === 'undefined' || typeof document.getElementById !== 'function') {
-    return false;
-  }
-  const el = document.getElementById('flightdeck-auth-banner');
-  return Boolean(el && !el.hidden);
+  const bar = _byId('flightdeck-auth-banner');
+  const slot = _byId('fd-auth-notification-slot');
+  return bar && slot ? Boolean(!bar.hidden && !slot.hidden) : Boolean((bar && !bar.hidden) || (slot && !slot.hidden));
 }
 
-function hideAuthBanner(markDismissed) {
-  if (typeof document === 'undefined' || typeof document.getElementById !== 'function') {
-    return;
+function showAuthNotification(status, message, data) {
+  const displayText = _formatAuthNotificationText(status, message, data);
+  const authKey = String(status || 403) + ':' + displayText;
+  if (_authBannerDismissedKey && _authBannerDismissedKey === authKey) return displayText;
+  const slot = _mountAuthNotificationSlot();
+  if (!slot) return displayText;
+  const bannerHost = _qs('[data-auth-banner-slot]');
+  if (bannerHost) bannerHost.hidden = false;
+  const bar = slot._barEl || _byId('flightdeck-auth-banner');
+  if (slot.dataset) { slot.dataset.status = String(status || ''); slot.dataset.tone = 'error'; slot.dataset.authKey = authKey; }
+  if (bar && bar.dataset) { bar.dataset.status = String(status || ''); bar.dataset.authKey = authKey; }
+  const msgEl = slot._msgEl || _byId('flightdeck-auth-banner-msg');
+  if (msgEl) msgEl.textContent = displayText; else slot.textContent = displayText;
+  if (bar) bar.hidden = false;
+  slot.hidden = false;
+  return displayText;
+}
+
+function hideAuthNotification(markDismissed) {
+  const slot = _byId('fd-auth-notification-slot');
+  const bar = (slot && slot._barEl) || _byId('flightdeck-auth-banner');
+  if (markDismissed) _authBannerDismissedKey = (bar && bar.dataset && bar.dataset.authKey) || (slot && slot.dataset && slot.dataset.authKey) || 'dismissed';
+  if (bar) bar.hidden = true;
+  if (slot) {
+    slot.hidden = true;
+    const drawer = slot._drawerEl || _byId('fd-auth-signin-drawer');
+    const toggleBtn = slot._toggleBtn || _byId('fd-auth-toggle-drawer');
+    if (drawer) drawer.hidden = true;
+    if (toggleBtn) toggleBtn.setAttribute('aria-expanded', 'false');
   }
-  const el = document.getElementById('flightdeck-auth-banner');
-  if (el) {
-    if (markDismissed) {
-      _authBannerDismissedKey = (el.dataset && el.dataset.authKey) || 'dismissed';
-    }
-    el.hidden = true;
-  }
-  if (typeof document.querySelector === 'function') {
-    const slot = document.querySelector('[data-auth-banner-slot]');
-    if (slot) slot.hidden = true;
-  }
+  const bannerHost = _qs('[data-auth-banner-slot]');
+  if (bannerHost) bannerHost.hidden = true;
 }
 
 function showAuthBanner(message, status) {
-  if (typeof document === 'undefined' || !document.body) {
-    return false;
-  }
-  const canMountInline =
-    typeof document.querySelector === 'function' ||
-    typeof document.body.insertBefore === 'function';
-  if (!canMountInline) {
-    return false;
-  }
-
-  const noticeText = String(message || 'Sign in required for server actions.').trim();
-  const authKey = String(status || 403) + ':' + noticeText;
-  if (_authBannerDismissedKey && _authBannerDismissedKey === authKey) {
-    return true;
-  }
-
-  let banner = typeof document.getElementById === 'function'
-    ? document.getElementById('flightdeck-auth-banner')
-    : null;
-  if (!banner) {
-    banner = document.createElement('div');
-    banner.id = 'flightdeck-auth-banner';
-    banner.className = 'fd-auth-banner';
-    banner.setAttribute('role', 'status');
-    banner.setAttribute('aria-live', 'polite');
-
-    const content = document.createElement('div');
-    content.className = 'fd-auth-banner-content';
-
-    const tag = document.createElement('span');
-    tag.className = 'fd-auth-banner-tag';
-    tag.textContent = 'AUTH';
-
-    const divider = document.createElement('span');
-    divider.className = 'fd-auth-banner-divider';
-    divider.setAttribute('aria-hidden', 'true');
-
-    const msgSpan = document.createElement('span');
-    msgSpan.className = 'fd-auth-banner-msg';
-    msgSpan.id = 'flightdeck-auth-banner-msg';
-
-    content.appendChild(tag);
-    content.appendChild(divider);
-    content.appendChild(msgSpan);
-
-    const dismissBtn = document.createElement('button');
-    dismissBtn.type = 'button';
-    dismissBtn.className = 'fd-auth-banner-dismiss';
-    dismissBtn.setAttribute('aria-label', 'Dismiss authentication notice');
-    dismissBtn.textContent = 'Dismiss';
-    dismissBtn.addEventListener('click', function () {
-      hideAuthBanner(true);
-    });
-
-    banner.appendChild(content);
-    banner.appendChild(dismissBtn);
-
-    const slot = typeof document.querySelector === 'function'
-      ? document.querySelector('[data-auth-banner-slot]')
-      : null;
-    if (slot && typeof slot.appendChild === 'function') {
-      slot.hidden = false;
-      slot.appendChild(banner);
-    } else {
-      const mainEl = typeof document.querySelector === 'function'
-        ? document.querySelector('main')
-        : null;
-      if (mainEl && typeof mainEl.insertBefore === 'function') {
-        mainEl.insertBefore(banner, mainEl.firstChild || null);
-      } else if (mainEl && typeof mainEl.appendChild === 'function') {
-        mainEl.appendChild(banner);
-      } else if (typeof document.body.insertBefore === 'function') {
-        document.body.insertBefore(banner, document.body.firstChild || null);
-      } else {
-        document.body.appendChild(banner);
-      }
-    }
-  } else if (typeof document.querySelector === 'function') {
-    const slot = document.querySelector('[data-auth-banner-slot]');
-    if (slot) slot.hidden = false;
-  }
-
-  if (banner.dataset) {
-    banner.dataset.status = String(status || '');
-    banner.dataset.authKey = authKey;
-  }
-  const msgEl = typeof document.getElementById === 'function'
-    ? document.getElementById('flightdeck-auth-banner-msg')
-    : null;
-  if (msgEl) {
-    msgEl.textContent = noticeText;
-  }
-  banner.hidden = false;
+  if (typeof document === 'undefined' || !document.body) return false;
+  showAuthNotification(status || 403, message, null);
   return true;
 }
 
+function hideAuthBanner(markDismissed) { hideAuthNotification(markDismissed); }
+
+function toggleAuthDrawer(forceOpen) {
+  const slot = _mountAuthNotificationSlot();
+  if (!slot) return false;
+  const bar = slot._barEl || _byId('flightdeck-auth-banner');
+  const drawer = slot._drawerEl || _byId('fd-auth-signin-drawer');
+  const toggleBtn = slot._toggleBtn || _byId('fd-auth-toggle-drawer');
+  const tokenInput = slot._tokenInput || _byId('fd-auth-token-input');
+  if (!drawer) return false;
+  const nextOpen = typeof forceOpen === 'boolean' ? forceOpen : Boolean(drawer.hidden);
+  const bannerHost = _qs('[data-auth-banner-slot]');
+  if (bannerHost) bannerHost.hidden = false;
+  slot.hidden = false;
+  if (bar) bar.hidden = false;
+  drawer.hidden = !nextOpen;
+  if (toggleBtn) toggleBtn.setAttribute('aria-expanded', String(nextOpen));
+  if (nextOpen && tokenInput && typeof tokenInput.focus === 'function') tokenInput.focus();
+  return nextOpen;
+}
+
+if (typeof window !== 'undefined') {
+  Object.assign(window, { showAuthNotification, hideAuthNotification, toggleAuthDrawer, hasActiveAuthBanner, showAuthBanner, hideAuthBanner });
+}
+
 function _handleNonOidcAuthStatus(res) {
-  if (!res || res.ok) return res;
+  if (!res) return res;
+  if (res.ok) {
+    if (getAuthToken() && hasActiveAuthBanner()) {
+      hideAuthNotification(false);
+    }
+    return res;
+  }
   const status = Number(res.status) || 0;
   const data = res.data;
   const fallbackMsg = isTelegramAuthError(status, data)
@@ -2223,17 +2496,23 @@ function _handleNonOidcAuthStatus(res) {
   let errorMessage = res.errorMessage || extractApiErrorMessage(data, status, fallbackMsg);
   if (status === 401) {
     clearAuthSession();
-    errorMessage = _formatConciseAuthNotice(status, data, errorMessage);
-    if (!showAuthBanner(errorMessage, status) && typeof showToast === 'function') {
-      showToast(errorMessage, 'error');
+    if (!data || (!data.message && !data.error)) {
+      errorMessage = isTelegramAuthError(status, data)
+        ? fallbackMsg
+        : 'Session expired or API key revoked (HTTP 401). Please re-authenticate.';
     }
+    errorMessage = showAuthNotification(401, errorMessage, data);
   } else if (status === 403) {
-    errorMessage = _formatConciseAuthNotice(status, data, errorMessage);
+    if (!data || (!data.message && !data.error)) {
+      errorMessage = isTelegramAuthError(status, data)
+        ? fallbackMsg
+        : 'Permission denied for your tenant or role (HTTP 403).';
+    }
     const handledByPaywallModal = isBillingPaywallResponse(status, data) &&
       typeof window !== 'undefined' &&
       typeof window.openBillingRecoveryModal === 'function';
-    if (!handledByPaywallModal && !showAuthBanner(errorMessage, status) && typeof showToast === 'function') {
-      showToast(errorMessage, 'error');
+    if (!handledByPaywallModal) {
+      errorMessage = showAuthNotification(403, errorMessage, data);
     }
   }
   return {
@@ -3497,6 +3776,9 @@ function saveState(patch, eventMessage, options) {
   if (typeof refreshStepperVisuals === 'function') {
     refreshStepperVisuals(next);
   }
+  if (typeof refreshStage02ParityGuardUI === 'function') {
+    refreshStage02ParityGuardUI(next);
+  }
   if (typeof window !== 'undefined' && typeof window.__fdRefreshLifecycleBar === 'function') {
     window.__fdRefreshLifecycleBar(next);
   }
@@ -4190,20 +4472,29 @@ function computeConflictFieldDiff(matterId, conflictOverride) {
   const mergedGates = {};
   let hasMergedGates = false;
 
-  queue.forEach(function (entry) {
-    if (!entry || !entry.patch || typeof entry.patch !== 'object') return;
-    if (entry.matter_id && entry.matter_id !== mid) return;
-    Object.keys(entry.patch).forEach(function (k) {
+  function _mergePatchObject(patchObj) {
+    if (!patchObj || typeof patchObj !== 'object') return;
+    Object.keys(patchObj).forEach(function (k) {
       if (_CONFLICT_IGNORED_KEYS[k]) return;
-      if (k === 'gates' && entry.patch.gates && typeof entry.patch.gates === 'object') {
-        Object.keys(entry.patch.gates).forEach(function (gk) {
-          mergedGates[gk] = entry.patch.gates[gk];
+      if (k === 'gates' && patchObj.gates && typeof patchObj.gates === 'object') {
+        Object.keys(patchObj.gates).forEach(function (gk) {
+          mergedGates[gk] = patchObj.gates[gk];
           hasMergedGates = true;
         });
       } else {
-        mergedPatch[k] = entry.patch[k];
+        mergedPatch[k] = patchObj[k];
       }
     });
+  }
+
+  if (conflict && conflict.offlineMutation && conflict.offlineMutation.patch && typeof conflict.offlineMutation.patch === 'object') {
+    _mergePatchObject(conflict.offlineMutation.patch);
+  }
+
+  queue.forEach(function (entry) {
+    if (!entry || !entry.patch || typeof entry.patch !== 'object') return;
+    if (entry.matter_id && entry.matter_id !== mid) return;
+    _mergePatchObject(entry.patch);
   });
 
   const topKeys = Object.keys(mergedPatch).sort(function (a, b) {
@@ -4260,12 +4551,13 @@ function computeConflictFieldDiff(matterId, conflictOverride) {
     });
   }
 
+  const hasLinkedOffline = Boolean(conflict && (conflict.offlineMutationId !== undefined && conflict.offlineMutationId !== null));
   return {
     matterId: mid,
     baseUpdatedAt: (conflict && conflict.baseUpdatedAt) || (meta && meta.updated_at) || '',
     serverUpdatedAt: (conflict && (conflict.serverUpdatedAt || (conflict.serverState && conflict.serverState.updated_at))) || '',
     message: (conflict && conflict.message) || 'Matter state was updated by another session since your last sync.',
-    pendingCount: queue.length,
+    pendingCount: queue.length + (hasLinkedOffline && queue.length === 0 ? 1 : 0),
     serverState: serverState,
     diffs: diffs
   };
@@ -4494,7 +4786,29 @@ function openConflictResolutionModal(options) {
         if (busy) return;
         clearModalError();
         setBusy(true);
-        flushOutbox(mid, { force: true, bypassBackoff: true })
+        const currentConflict = getMatterConflict(mid);
+        const hasLinkedIdb = Boolean(
+          currentConflict &&
+          (currentConflict.source === 'indexeddb' ||
+            (currentConflict.offlineMutationId !== undefined && currentConflict.offlineMutationId !== null))
+        );
+        const hasOutbox = getPendingOutboxCount(mid) > 0;
+
+        let retryChain;
+        if (hasOutbox) {
+          retryChain = flushOutbox(mid, { force: true, bypassBackoff: true }).then(function (outboxRes) {
+            if (outboxRes && outboxRes.status === 'synced' && hasLinkedIdb) {
+              return _retryOfflineMutationForce(mid, currentConflict);
+            }
+            return outboxRes;
+          });
+        } else if (hasLinkedIdb) {
+          retryChain = _retryOfflineMutationForce(mid, currentConflict);
+        } else {
+          retryChain = flushOutbox(mid, { force: true, bypassBackoff: true });
+        }
+
+        retryChain
           .then(function (res) {
             if (res && res.status === 'synced') {
               if (typeof opts.onResolved === 'function') {
@@ -4529,6 +4843,10 @@ function openConflictResolutionModal(options) {
         clearModalError();
         setBusy(true);
         const currentConflict = getMatterConflict(mid);
+        const linkedIdbId = (currentConflict && currentConflict.offlineMutationId !== undefined)
+          ? currentConflict.offlineMutationId
+          : null;
+        const linkedIdbTid = (currentConflict && currentConflict.offlineTenantId) || getActiveTenantId();
         const snapshotPromise = (currentConflict && currentConflict.serverState && currentConflict.serverState.matter_id === mid)
           ? Promise.resolve(currentConflict.serverState)
           : (typeof authFetch === 'function' ? authFetch : fetch)('/api/state?matter_id=' + encodeURIComponent(mid))
@@ -4545,14 +4863,18 @@ function openConflictResolutionModal(options) {
               throw new Error('Server snapshot unavailable for ' + mid);
             }
             clearMatterOutbox(mid);
-            const merged = applyRemoteHydration(_normalizeServerSnapshotForHydration(remote));
-            if (typeof opts.onResolved === 'function') {
-              opts.onResolved({ action: 'accept_server', matterId: mid, state: merged, remote: remote });
-            }
-            if (typeof showToast === 'function' && typeof document !== 'undefined') {
-              showToast('Reloaded authoritative server state', 'ok');
-            }
-            ctx.close({ action: 'accept_server', matterId: mid, state: merged, remote: remote });
+            return _clearOfflineMutationsForMatter(mid, linkedIdbId, linkedIdbTid).then(function () {
+              setMatterConflict(mid, null);
+              emitSyncStatusChange();
+              const merged = applyRemoteHydration(_normalizeServerSnapshotForHydration(remote));
+              if (typeof opts.onResolved === 'function') {
+                opts.onResolved({ action: 'accept_server', matterId: mid, state: merged, remote: remote });
+              }
+              if (typeof showToast === 'function' && typeof document !== 'undefined') {
+                showToast('Reloaded authoritative server state', 'ok');
+              }
+              ctx.close({ action: 'accept_server', matterId: mid, state: merged, remote: remote });
+            });
           })
           .catch(function (err) {
             console.warn('[flightdeck-core] Accept Server failed:', err);
@@ -4672,77 +4994,6 @@ function applyClassificationVisuals(btn, isIsolated) {
   }
 }
 
-function getHealthPillVisibleText(pill) {
-  if (!pill) return '';
-  const parts = [];
-  function collect(node) {
-    if (!node) return;
-    if (node.nodeType === 3) {
-      const t = (node.nodeValue || '').trim();
-      if (t) parts.push(t);
-      return;
-    }
-    if (node !== pill) {
-      if (node.id === 'fd-health-pill-desc') return;
-      if (node.getAttribute && node.getAttribute('aria-hidden') === 'true') return;
-      if (node.hasAttribute && node.hasAttribute('hidden')) return;
-      if (node.classList && typeof node.classList.contains === 'function' && node.classList.contains('sr-only')) return;
-    }
-    const kids = node.childNodes && node.childNodes.length
-      ? node.childNodes
-      : (node.children && node.children.length ? node.children : null);
-    if (kids) {
-      for (let i = 0; i < kids.length; i += 1) {
-        collect(kids[i]);
-      }
-      return;
-    }
-    const fallbackText = (node.textContent || '').trim();
-    if (fallbackText) parts.push(fallbackText);
-  }
-  collect(pill);
-  return parts.join(' ').replace(/\s+/g, ' ').trim();
-}
-
-function ensureHealthPillDescriptionEl(pill) {
-  if (!pill) return null;
-  const descId = 'fd-health-pill-desc';
-  let desc = (typeof document !== 'undefined' && document.getElementById)
-    ? document.getElementById(descId)
-    : null;
-  if (!desc && pill.querySelector) {
-    desc = pill.querySelector('#' + descId);
-  }
-  if (!desc && typeof document !== 'undefined' && document.createElement) {
-    desc = document.createElement('span');
-    desc.id = descId;
-    desc.className = 'sr-only';
-    if (pill.parentElement && typeof pill.parentElement.appendChild === 'function') {
-      pill.parentElement.appendChild(desc);
-    } else if (typeof pill.appendChild === 'function') {
-      pill.appendChild(desc);
-    }
-  }
-  if (desc && pill.setAttribute) {
-    pill.setAttribute('aria-describedby', descId);
-  }
-  return desc;
-}
-
-function syncHealthPillAccessibleLabel(pill, descriptionText) {
-  if (!pill) return;
-  const hasLabelledBy = Boolean(pill.getAttribute && pill.getAttribute('aria-labelledby'));
-  if (!hasLabelledBy && pill.setAttribute) {
-    const visibleText = getHealthPillVisibleText(pill);
-    const label = visibleText ? (visibleText + ' — System Diagnostics') : 'System Diagnostics';
-    pill.setAttribute('aria-label', label);
-  }
-  const desc = ensureHealthPillDescriptionEl(pill);
-  if (desc && typeof descriptionText === 'string') {
-    desc.textContent = descriptionText;
-  }
-}
-
 function hydrateDynamicMatterDOM(state) {
   if (!state) return;
   const mid = state.matter_id || 'MAT-20261216-001';
@@ -4766,51 +5017,38 @@ function hydrateDynamicMatterDOM(state) {
       const txt = (sp.textContent || '').trim();
       if (/^\d+\s+QUEUED$/.test(txt) && state.webhookQueueCount != null) {
         sp.textContent = state.webhookQueueCount + ' QUEUED';
-        const queuedPill = (sp.closest && sp.closest('#fd-health-pill-btn')) || document.getElementById('fd-health-pill-btn');
-        if (queuedPill) {
-          syncHealthPillAccessibleLabel(queuedPill);
-        }
       }
       if (/^v\d+\.\d+$/i.test(txt) && state.revision) {
         sp.textContent = state.revision;
       }
       if (txt === 'server726 / n8n') {
-        const pill = sp.parentElement && sp.parentElement.parentElement ? sp.parentElement.parentElement : sp.parentElement;
+        const pill = (typeof sp.closest === 'function' ? sp.closest('button#fd-health-pill-btn') : null)
+          || (sp.parentElement && sp.parentElement.parentElement ? sp.parentElement.parentElement : sp.parentElement);
         if (pill && !pill.dataset.fdHealthWired) {
           pill.dataset.fdHealthWired = 'true';
           pill.id = pill.id || 'fd-health-pill-btn';
           pill.classList.add('fd-health-pill');
-          pill.setAttribute('role', 'button');
-          pill.setAttribute('tabindex', '0');
-          pill.setAttribute('aria-haspopup', 'dialog');
-          const labelWrap = sp.parentElement;
-          if (labelWrap && labelWrap !== pill) {
-            labelWrap.id = labelWrap.id || 'fd-health-pill-label';
-            let suffixSpan = pill.querySelector('#fd-health-pill-suffix');
-            if (!suffixSpan) {
-              suffixSpan = document.createElement('span');
-              suffixSpan.id = 'fd-health-pill-suffix';
-              suffixSpan.className = 'sr-only';
-              suffixSpan.textContent = ' — System Diagnostics';
-              pill.appendChild(suffixSpan);
-            }
-            pill.setAttribute('aria-labelledby', labelWrap.id + ' ' + suffixSpan.id);
+          if (!pill.getAttribute('aria-haspopup')) {
+            pill.setAttribute('aria-haspopup', 'dialog');
+          }
+          if (typeof pill.removeAttribute === 'function') {
             pill.removeAttribute('aria-label');
+            pill.removeAttribute('aria-labelledby');
+          }
+          const descEl = ensureHealthPillDesc(pill);
+          if (descEl) {
+            if (!descEl.textContent) {
+              descEl.textContent = 'System Diagnostics and Dependency Health';
+            }
+            pill.setAttribute('aria-describedby', descEl.id);
           }
           pill.title = 'Click to open System Diagnostics (breakers, pending queues, JSONL export)';
-          syncHealthPillAccessibleLabel(pill, 'System Diagnostics and Dependency Health');
           const openDiag = function () {
             if (typeof window.openSystemDiagnosticsDrawer === 'function') {
               window.openSystemDiagnosticsDrawer(pill);
             }
           };
           pill.addEventListener('click', openDiag);
-          pill.addEventListener('keydown', function (ev) {
-            if (ev.key === 'Enter' || ev.key === ' ') {
-              ev.preventDefault();
-              openDiag();
-            }
-          });
         }
         if (!sp.parentElement.querySelector('.fd-live-dot')) {
           const dot = document.createElement('span');
@@ -4898,6 +5136,9 @@ function hydrateDynamicMatterDOM(state) {
   // Update Stage 00 Canonical JSON, Pipeline Rail 03-M1 summary, & Stage 03 Calculator
   refreshRailQuotePills(state);
   refreshStage03PricingUI(state);
+  if (typeof refreshStage02ParityGuardUI === 'function') {
+    refreshStage02ParityGuardUI(state);
+  }
   refreshStage02cVerdictBadge(state);
   renderStage00Payloads(state);
   refreshStepperVisuals(state);
@@ -5378,6 +5619,23 @@ function normalizeHealthStatus(raw) {
   return 'unknown';
 }
 
+function ensureHealthPillDesc(pill) {
+  let descEl = typeof document.getElementById === 'function'
+    ? document.getElementById('fd-health-pill-desc')
+    : null;
+  if (!descEl) {
+    descEl = document.createElement('span');
+    descEl.id = 'fd-health-pill-desc';
+    descEl.className = 'sr-only';
+    if (pill && pill.parentElement && typeof pill.parentElement.insertBefore === 'function') {
+      pill.parentElement.insertBefore(descEl, pill.nextSibling || null);
+    } else if (document.body && typeof document.body.appendChild === 'function') {
+      document.body.appendChild(descEl);
+    }
+  }
+  return descEl;
+}
+
 function applyHealthTelemetryToUI(health) {
   if (!health || typeof health !== 'object') return;
   window.__fdLastHealth = health;
@@ -5418,7 +5676,14 @@ function applyHealthTelemetryToUI(health) {
       ? ('System Diagnostics (' + headerTone.toUpperCase() + ': ' + reasons.join('; ') + ')')
       : ('System Diagnostics (' + headerTone.toUpperCase() + ')');
     pill.title = summaryText;
-    syncHealthPillAccessibleLabel(pill, summaryText);
+    if (typeof pill.removeAttribute === 'function') {
+      pill.removeAttribute('aria-label');
+    }
+    const descEl = ensureHealthPillDesc(pill);
+    if (descEl) {
+      descEl.textContent = summaryText;
+      pill.setAttribute('aria-describedby', descEl.id);
+    }
   }
 
   // Update Stage 02c Colab Runtime Card

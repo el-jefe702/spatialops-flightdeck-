@@ -369,7 +369,7 @@ def test_zola_brand_token_parity_all_five_avenues(
 
     # White-label avenues must also match brand_publisher.render_tenant_brand_css verbatim on --fd-brand-* / --fd-font-*
     if expected_canonical == "it_whitelabel":
-        publisher_css = brand_publisher.render_tenant_brand_css("fieldit-default", validated)
+        publisher_css = brand_publisher.render_tenant_brand_css("whitelabel-default", validated)
         for schema_key, css_var in _CANONICAL_PUBLISHER_CSS_VARS.items():
             assert f"{css_var}:" in publisher_css
             if not schema_key.startswith("font_"):

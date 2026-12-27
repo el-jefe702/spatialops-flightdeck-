@@ -33,6 +33,48 @@
 #let surface_tint = rgb("#F1F5F9")
 #let text_secondary = rgb("#475569")
 
+// Shared none-safe JSON value extractors (handles missing/null JSON fields)
+#let get_str(dict, key, fallback: "") = {
+  if type(dict) != dictionary {
+    return fallback
+  }
+  let val = dict.at(key, default: none)
+  if val == none {
+    fallback
+  } else {
+    str(val).trim()
+  }
+}
+
+#let get_dict(dict, key, fallback: (:)) = {
+  if type(dict) != dictionary {
+    return fallback
+  }
+  let val = dict.at(key, default: none)
+  if type(val) == dictionary {
+    val
+  } else {
+    fallback
+  }
+}
+
+#let get_list(dict, key, fallback: ()) = {
+  if type(dict) != dictionary {
+    return fallback
+  }
+  let val = dict.at(key, default: none)
+  if val == none {
+    fallback
+  } else if type(val) == array {
+    val
+  } else if type(val) == str {
+    let trimmed = val.trim()
+    if trimmed == "" { () } else { (trimmed,) }
+  } else {
+    (str(val),)
+  }
+}
+
 #let brand_page_setup(doc_code: "", classification: "CLIENT-ISOLATED", rev: "v1.1", body) = {
   set page(
     paper: "us-letter",
@@ -200,13 +242,21 @@
 }
 
 #let kpi_grid(cards) = {
-  let n = cards.len()
+  let safe_cards = if type(cards) == array { cards } else { () }
+  let n = safe_cards.len()
+  if n == 0 {
+    return none
+  }
   grid(
     columns: (1fr,) * n,
     gutter: 8pt,
-    ..cards.map(c => {
-      let val_color = c.at("color", default: brand_panel)
-      let note = c.at("note", default: "")
+    ..safe_cards.map(c => {
+      let card = if type(c) == dictionary { c } else { (:) }
+      let raw_color = card.at("color", default: none)
+      let val_color = if type(raw_color) == color { raw_color } else { brand_panel }
+      let label = get_str(card, "label", fallback: "")
+      let value = get_str(card, "value", fallback: "")
+      let note = get_str(card, "note", fallback: "")
       block(
         width: 100%,
         fill: surface_light,
@@ -215,9 +265,9 @@
         stroke: (top: 2.2pt + brand_rule, rest: 0.6pt + border_subtle),
         breakable: false,
       )[
-        #text(font: mono_stack, size: 6.4pt, weight: "bold", fill: text_secondary, tracking: 0.05em)[#c.label]
+        #text(font: mono_stack, size: 6.4pt, weight: "bold", fill: text_secondary, tracking: 0.05em)[#label]
         #v(3pt)
-        #text(font: body_stack, size: 13pt, weight: "bold", fill: val_color)[#c.value]
+        #text(font: body_stack, size: 13pt, weight: "bold", fill: val_color)[#value]
         #if note != "" [
           #v(1.5pt)
           #text(font: caption_stack, style: caption_style, size: 7pt, fill: text_secondary)[#note]
@@ -280,11 +330,17 @@
 }
 
 #let merge_dicts(base, over) = {
-  if type(base) != dictionary or type(over) != dictionary {
+  if type(over) != dictionary {
+    return if over == none { base } else { over }
+  }
+  if type(base) != dictionary {
     return over
   }
   let res = base
   for (k, v) in over.pairs() {
+    if v == none {
+      continue
+    }
     if k in res and type(res.at(k)) == dictionary and type(v) == dictionary {
       res.insert(k, merge_dicts(res.at(k), v))
     } else {

@@ -21,6 +21,7 @@ import db
 import doc_helpers
 import health_diagnostics
 import job_runner
+import quality_gates
 import recursive_self_improve as rsi
 import stage_guards
 from whitelabel import routes as routes_branding
@@ -78,6 +79,26 @@ def _resolve_tenant_or_400(self: Any, qs: dict[str, list[str]], send_body: bool 
         err_code = str(exc).split(":", 1)[0]
         self._send_json(400, {"error": err_code, "message": str(exc)}, send_body=send_body)
         return None
+
+
+def _resolve_job_tenant_filter(
+    self: Any, qs: dict[str, list[str]], send_body: bool = True
+) -> tuple[bool, str | None]:
+    principal = db.get_handler_principal(self)
+    if principal.is_admin():
+        raw_tid = (qs.get("tenant_id", [""])[0] or "").strip()
+        if not raw_tid:
+            return True, None
+        try:
+            return True, db.validate_tenant_id(raw_tid)
+        except ValueError as exc:
+            err_code = str(exc).split(":", 1)[0]
+            self._send_json(400, {"error": err_code, "message": str(exc)}, send_body=send_body)
+            return False, None
+    tenant_id = _resolve_tenant_or_400(self, qs, send_body=send_body)
+    if tenant_id is None:
+        return False, None
+    return True, tenant_id
 
 
 def handle_get(self: Any, send_body: bool = True) -> None:
@@ -156,15 +177,20 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         return
 
     if path == "/api/jobs":
+        ok_tid, job_tenant_id = _resolve_job_tenant_filter(self, qs, send_body=send_body)
+        if not ok_tid:
+            return
         stage_filter = (qs.get("stage", [""])[0] or "").strip() or None
         lim = int(qs.get("limit", ["50"])[0] or "50")
         all_tenants_flag = (
-            str(qs.get("all_tenants", ["0"])[0] or "0").strip().lower() in {"1", "true", "yes"}
+            job_tenant_id is None
+            and str(qs.get("all_tenants", ["0"])[0] or "0").strip().lower() in {"1", "true", "yes"}
             and db.get_handler_principal(self).is_admin()
         )
         jobs = job_runner.list_jobs(
             matter_id=matter_id,
             stage=stage_filter,
+            tenant_id=job_tenant_id,
             limit=lim,
             allow_all_tenants=all_tenants_flag,
         )
@@ -174,11 +200,19 @@ def handle_get(self: Any, send_body: bool = True) -> None:
     if path.startswith("/api/jobs/"):
         parts = path.strip("/").split("/")
         if len(parts) == 3 and parts[0] == "api" and parts[1] == "jobs":
+            ok_tid, job_tenant_id = _resolve_job_tenant_filter(self, qs, send_body=send_body)
+            if not ok_tid:
+                return
             all_tenants_flag = (
-                str(qs.get("all_tenants", ["0"])[0] or "0").strip().lower() in {"1", "true", "yes"}
+                job_tenant_id is None
+                and str(qs.get("all_tenants", ["0"])[0] or "0").strip().lower() in {"1", "true", "yes"}
                 and db.get_handler_principal(self).is_admin()
             )
-            job = job_runner.get_job(parts[2], allow_all_tenants=all_tenants_flag)
+            job = job_runner.get_job(
+                parts[2],
+                tenant_id=job_tenant_id,
+                allow_all_tenants=all_tenants_flag,
+            )
             if job is None:
                 self._send_json(404, {"error": "job_not_found", "job_id": parts[2]}, send_body=send_body)
                 return
@@ -186,6 +220,8 @@ def handle_get(self: Any, send_body: bool = True) -> None:
             return
 
     if path == "/api/diagnostics/export":
+        if not db.require_admin(self, send_body=send_body):
+            return
         lim = int(qs.get("limit", ["200"])[0] or "200")
         bundle = health_diagnostics.build_diagnostics_export(matter_id=matter_id, event_limit=lim)
         raw = json.dumps(bundle, indent=2).encode("utf-8")
@@ -789,17 +825,41 @@ def handle_get(self: Any, send_body: bool = True) -> None:
                 )
             )
 
+        def _fail_bundle_integrity(
+            error_code: str,
+            detail: str,
+            *,
+            extra: dict[str, Any] | None = None,
+        ) -> None:
+            payload: dict[str, Any] = {
+                "error": error_code,
+                "detail": detail,
+                "message": detail,
+                "tenant_id": tenant_id,
+                "matter_id": mid,
+                "revision": rev,
+            }
+            if extra:
+                payload.update(extra)
+            self._send_json(409, payload, send_body=send_body)
+
         flat_candidates = [
             item
             for item in flat_objects
             if (fname := str(item.get("name") or "")) and not is_blocked_db_file(fname)
         ]
 
-        def _fetch_flat_object(fname: str) -> bytes | None:
+        def _fetch_flat_object(fname: str) -> tuple[bytes | None, Exception | None]:
             try:
-                return doc_helpers.get_matter_bytes(mid, fname, tenant_id=tenant_id)
-            except ValueError:
-                return None
+                return doc_helpers.get_matter_bytes(mid, fname, tenant_id=tenant_id), None
+            except Exception as exc:
+                print(
+                    f"[flightdeck-stage05] Failed reading flat deliverable {tenant_id}/{mid}/{fname}: "
+                    f"{type(exc).__name__}: {exc}",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                return None, exc
 
         def _fetch_site_object(site_rev: str, clean_rel: str) -> tuple[bytes | None, ValueError | None]:
             try:
@@ -846,17 +906,19 @@ def handle_get(self: Any, send_body: bool = True) -> None:
                     for _rem_item, rem_fut in pending:
                         rem_fut.cancel()
 
-            def _fetch_flat_item(item: dict[str, Any]) -> bytes | None:
+            def _fetch_flat_item(item: dict[str, Any]) -> tuple[bytes | None, Exception | None]:
                 fname = str(item.get("name") or "")
                 if fname in cached_flat_bytes or fname.lower().endswith(".pdf"):
-                    return None
+                    return None, None
                 return _fetch_flat_object(fname)
 
             included: list[str] = []
             file_entries: list[dict[str, Any]] = []
             pdf_manifest_verifications: list[dict[str, Any]] = []
+            flat_by_name: dict[str, tuple[bytes, str]] = {}
+            flat_by_arc: dict[str, tuple[bytes, str]] = {}
             with zipfile.ZipFile(spool, "w", zipfile.ZIP_DEFLATED) as zf:
-                for item, fetched_data in _iter_bounded(flat_candidates, _fetch_flat_item):
+                for item, (fetched_data, fetch_err) in _iter_bounded(flat_candidates, _fetch_flat_item):
                     fname = str(item.get("name") or "")
                     arc = fname if item.get("scope") == "root" else f"deliverables/{fname}"
                     data: bytes | None
@@ -900,11 +962,25 @@ def handle_get(self: Any, send_body: bool = True) -> None:
                         if fname in cached_flat_bytes:
                             data = cached_flat_bytes.pop(fname)
                         else:
+                            if fetch_err is not None:
+                                _fail_bundle_integrity(
+                                    "bundle_integrity_error",
+                                    f"Failed to read flat deliverable {fname}: {fetch_err}",
+                                    extra={"file": fname},
+                                )
+                                return
                             data = fetched_data
                         if data is None:
-                            continue
+                            _fail_bundle_integrity(
+                                "bundle_integrity_error",
+                                f"Missing or unreadable flat deliverable: {fname}",
+                                extra={"file": fname},
+                            )
+                            return
                         file_sha = hashlib.sha256(data).hexdigest()
                     assert data is not None
+                    flat_by_name[fname] = (data, file_sha)
+                    flat_by_arc[arc] = (data, file_sha)
                     zf.writestr(arc, data)
                     included.append(arc)
                     file_entries.append(
@@ -914,6 +990,31 @@ def handle_get(self: Any, send_body: bool = True) -> None:
                             "bytes": len(data),
                         }
                     )
+
+                try:
+                    verified_sidecar_count = quality_gates.verify_pdf_sidecars(
+                        mid, tenant_id, flat_by_name
+                    )
+                    catalog_manifest_present, verified_catalog_count = quality_gates.verify_catalog_manifest(
+                        mid, tenant_id, flat_by_name, flat_by_arc
+                    )
+                    quality_flares = quality_gates.audit_matter_quality(
+                        mid,
+                        tenant_id=tenant_id,
+                        flat_data_by_name={fname: data for fname, (data, _) in flat_by_name.items()},
+                    )
+                except quality_gates.BundleIntegrityError as exc:
+                    _fail_bundle_integrity(exc.error_code, exc.detail, extra=exc.extra)
+                    return
+
+                if quality_flares:
+                    first_flare = quality_flares[0]
+                    _fail_bundle_integrity(
+                        "quality_gate_failed",
+                        f"Matter quality gate blocked release ({first_flare['kind']}): {first_flare['msg']}",
+                        extra={"flares": quality_flares, "file": first_flare.get("file", "")},
+                    )
+                    return
 
                 for site_rev, site_entries_plan in validated_site_plans:
                     for (clean_rel, exp_sha, exp_bytes), (site_data, val_err) in _iter_bounded(
@@ -965,6 +1066,10 @@ def handle_get(self: Any, send_body: bool = True) -> None:
                             "file_entries": file_entries,
                             "pdf_verifications": pdf_manifest_verifications,
                             "site_revisions": all_site_revs,
+                            "verified_sidecar_count": verified_sidecar_count,
+                            "verified_catalog_count": verified_catalog_count,
+                            "catalog_manifest_present": catalog_manifest_present,
+                            "quality_gate_passed": True,
                             "sha256_verified": True,
                             "generated_at": db.utc_now(),
                         },
