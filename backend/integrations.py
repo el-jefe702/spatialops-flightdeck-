@@ -12,6 +12,7 @@ from __future__ import annotations
 import base64
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
+import hmac
 import json
 import os
 import re
@@ -247,13 +248,22 @@ def _post_n8n_webhook(
         token = (
             os.environ.get("N8N_INTERNAL_SERVICE_TOKEN", "").strip()
             or os.environ.get("N8N_WEBHOOK_TOKEN", "").strip()
-            or os.environ.get("FLIGHTDECK_API_TOKEN", "").strip()
         )
     if not token:
         return {
             "mode": "local_staged",
             "status": "BLOCKED",
-            "n8n_error": "OIDC client credentials, N8N_INTERNAL_SERVICE_TOKEN, N8N_WEBHOOK_TOKEN, or FLIGHTDECK_API_TOKEN is required for outbound n8n webhook requests",
+            "n8n_error": "OIDC client credentials, N8N_INTERNAL_SERVICE_TOKEN, or N8N_WEBHOOK_TOKEN is required for outbound n8n webhook requests",
+        }
+    inbound_api_token = os.environ.get("FLIGHTDECK_API_TOKEN", "").strip()
+    if inbound_api_token and hmac.compare_digest(
+        token.encode("utf-8"),
+        inbound_api_token.encode("utf-8"),
+    ):
+        return {
+            "mode": "local_staged",
+            "status": "BLOCKED",
+            "n8n_error": "Outbound n8n webhook token must not match inbound FLIGHTDECK_API_TOKEN; configure a dedicated OIDC client credential, N8N_INTERNAL_SERVICE_TOKEN, or N8N_WEBHOOK_TOKEN",
         }
 
     headers = {

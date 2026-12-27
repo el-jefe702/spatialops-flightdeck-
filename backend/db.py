@@ -95,6 +95,7 @@ PAYMENT_TERMS_DAYS: dict[str, int] = {
     "Net 45": 45,
 }
 VALID_PAYMENT_TERMS = ("Due on Receipt", "Net 15", "Net 30", "Net 45", "Custom")
+VALID_PAYMENT_STATUSES = frozenset({"UNPAID", "DEPOSIT_PAID", "PAID"})
 VALID_DEPOSIT_TYPES = ("percent", "flat")
 
 
@@ -549,6 +550,10 @@ _POSTGRES_SCHEMA_STATEMENTS: list[str] = [
         intake_summary TEXT NOT NULL DEFAULT '',
         discovery_json TEXT NOT NULL DEFAULT '',
         cad_archetype TEXT NOT NULL DEFAULT '',
+        payment_status TEXT NOT NULL DEFAULT 'UNPAID',
+        payment_link_url TEXT NOT NULL DEFAULT '',
+        deposit_paid_at TEXT NOT NULL DEFAULT '',
+        paid_at TEXT NOT NULL DEFAULT '',
         archived INTEGER NOT NULL DEFAULT 0,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
@@ -1134,6 +1139,10 @@ def _migrate_legacy_tables_to_tenant_schema(conn: sqlite3.Connection) -> None:
                     client_email TEXT NOT NULL DEFAULT '',
                     client_address TEXT NOT NULL DEFAULT '',
                     cad_archetype TEXT NOT NULL DEFAULT '',
+                    payment_status TEXT NOT NULL DEFAULT 'UNPAID',
+                    payment_link_url TEXT NOT NULL DEFAULT '',
+                    deposit_paid_at TEXT NOT NULL DEFAULT '',
+                    paid_at TEXT NOT NULL DEFAULT '',
                     archived INTEGER NOT NULL DEFAULT 0,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL,
@@ -1152,7 +1161,8 @@ def _migrate_legacy_tables_to_tenant_schema(conn: sqlite3.Connection) -> None:
                     "nickname", "intake_summary", "discovery_json", "tax_rate_pct", "tax_exempt",
                     "deposit_type", "deposit_value", "payment_terms", "issue_date", "due_date",
                     "client_name", "client_company", "client_email", "client_address",
-                    "cad_archetype", "archived", "created_at", "updated_at",
+                    "cad_archetype", "payment_status", "payment_link_url", "deposit_paid_at", "paid_at",
+                    "archived", "created_at", "updated_at",
                 )
                 if c in legacy_matter_cols
             ]
@@ -1375,6 +1385,10 @@ def _init_sqlite_db() -> None:
                 client_email TEXT NOT NULL DEFAULT '',
                 client_address TEXT NOT NULL DEFAULT '',
                 cad_archetype TEXT NOT NULL DEFAULT '',
+                payment_status TEXT NOT NULL DEFAULT 'UNPAID',
+                payment_link_url TEXT NOT NULL DEFAULT '',
+                deposit_paid_at TEXT NOT NULL DEFAULT '',
+                paid_at TEXT NOT NULL DEFAULT '',
                 archived INTEGER NOT NULL DEFAULT 0,
                 is_demo INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL,
@@ -1664,6 +1678,10 @@ def _init_sqlite_db() -> None:
             ("client_email", "TEXT NOT NULL DEFAULT ''"),
             ("client_address", "TEXT NOT NULL DEFAULT ''"),
             ("cad_archetype", "TEXT NOT NULL DEFAULT ''"),
+            ("payment_status", "TEXT NOT NULL DEFAULT 'UNPAID'"),
+            ("payment_link_url", "TEXT NOT NULL DEFAULT ''"),
+            ("deposit_paid_at", "TEXT NOT NULL DEFAULT ''"),
+            ("paid_at", "TEXT NOT NULL DEFAULT ''"),
             ("archived", "INTEGER NOT NULL DEFAULT 0"),
             ("is_demo", "INTEGER NOT NULL DEFAULT 0"),
         ):
@@ -2666,6 +2684,10 @@ def empty_state(tenant_id: str | None = None) -> dict[str, Any]:
         "client_company": "",
         "client_email": "",
         "client_address": "",
+        "payment_status": "UNPAID",
+        "payment_link_url": "",
+        "deposit_paid_at": "",
+        "paid_at": "",
         "quote_totals": {},
         "webhookQueueCount": 0,
         "idempotencyLocked": True,
@@ -3194,6 +3216,10 @@ def _read_state(
         "client_company": m["client_company"] or "",
         "client_email": m["client_email"] or "",
         "client_address": m["client_address"] or "",
+        "payment_status": (m["payment_status"] or "UNPAID") if "payment_status" in m.keys() else "UNPAID",
+        "payment_link_url": (m["payment_link_url"] or "") if "payment_link_url" in m.keys() else "",
+        "deposit_paid_at": (m["deposit_paid_at"] or "") if "deposit_paid_at" in m.keys() else "",
+        "paid_at": (m["paid_at"] or "") if "paid_at" in m.keys() else "",
         "quote_totals": quote_totals,
         "webhookQueueCount": m["webhook_queue_count"],
         "idempotencyLocked": bool(m["idempotency_locked"]),
@@ -3470,6 +3496,15 @@ def update_state(
             "client_company": ("client_company", lambda v: str(v or "").strip()[:160]),
             "client_email": ("client_email", lambda v: str(v or "").strip()[:160]),
             "client_address": ("client_address", lambda v: str(v or "").strip()[:320]),
+            "payment_status": (
+                "payment_status",
+                lambda v: str(v or "UNPAID").strip().upper()
+                if str(v or "UNPAID").strip().upper() in VALID_PAYMENT_STATUSES
+                else "UNPAID",
+            ),
+            "payment_link_url": ("payment_link_url", lambda v: str(v or "").strip()[:2048]),
+            "deposit_paid_at": ("deposit_paid_at", lambda v: str(v or "").strip()[:40]),
+            "paid_at": ("paid_at", lambda v: str(v or "").strip()[:40]),
         }
         for key, (col, cast) in mapping.items():
             if key in body:

@@ -5,6 +5,12 @@ from pathlib import Path
 from typing import Any
 import branding
 import db
+try:
+    import runner_utils
+    import template_catalog as _template_catalog
+except ImportError:  # pragma: no cover - package-style import fallback
+    from backend import runner_utils  # type: ignore[no-redef]
+    from backend import template_catalog as _template_catalog  # type: ignore[no-redef]
 
 EDITABLE_EXTS = {".md", ".csv", ".scad", ".svg", ".txt", ".json", ".typ", ".py", ".xml", ".yaml", ".yml"}
 CANONICAL_MATTER_ID_RE = re.compile(r"^MAT-\d{8}-\d{3}$")
@@ -1279,78 +1285,10 @@ def strip_forbidden_markers(text: str) -> str:
     return out
 
 
-_TEMPLATE_PARTIALS = {"brand_theme.typ", "print_pack_helpers.typ"}
+_TEMPLATE_PARTIALS = set(_template_catalog.TEMPLATE_PARTIALS)
 _LETTERHEAD_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".svg"}
 
-TEMPLATE_REGISTRY: dict[str, dict[str, Any]] = {
-    "letterhead": {
-        "name": "letterhead",
-        "filename": "letterhead.typ",
-        "description": "Multi-brand executive business letterhead supporting dark masthead and clean light header styles, structured sections, callouts, tables, and signature blocks.",
-        "example_payload": "templates/examples/letterhead_sample.json",
-        "supports_payload_file": True,
-        "supports_inline_payload": True,
-        "header_styles": ["dark", "light"],
-        "compile_endpoint": "/api/templates/letterhead/compile",
-    },
-    "whitelabel_brand_kit": {
-        "name": "whitelabel_brand_kit",
-        "filename": "whitelabel_brand_kit.typ",
-        "description": "White-label tenant brand kit & styleguide dossier with WCAG palette swatches, bundled font specimens, logo lockup previews, and zero-parent-mark verification.",
-        "example_payload": "templates/examples/whitelabel_brand_kit.json",
-        "supports_payload_file": True,
-        "supports_inline_payload": True,
-        "compile_endpoint": "/api/templates/compile",
-    },
-    "field_runsheet": {
-        "name": "field_runsheet",
-        "filename": "field_runsheet.typ",
-        "description": "FieldIT / white-label field dispatch and off-hours cutover runsheet with site/rack access, VLAN/IP plan, PoE+ switch port map, cutover checklist, and rollback sign-off.",
-        "example_payload": "templates/examples/field_runsheet.json",
-        "supports_payload_file": True,
-        "supports_inline_payload": True,
-        "compile_endpoint": "/api/templates/compile",
-    },
-    "qa_audit_certificate": {
-        "name": "qa_audit_certificate",
-        "filename": "qa_audit_certificate.typ",
-        "description": "Stage 05 QA, isolation, and SHA-256 deterministic build parity audit certificate with optional verified stamp and auditor sign-off.",
-        "example_payload": "templates/examples/qa_audit_certificate.json",
-        "supports_payload_file": True,
-        "supports_inline_payload": True,
-        "compile_endpoint": "/api/templates/compile",
-    },
-    "discovery_brief": {
-        "name": "discovery_brief",
-        "filename": "discovery_brief.typ",
-        "stage": "01",
-        "description": "Stage 01 Discovery & Solution Architecture Brief with executive scope, SPEC-01..SPEC-04 Q&A, site constraints, architecture deliverables, risks, scope boundaries, and sign-off.",
-        "example_payload": "templates/examples/discovery_brief.sample.json",
-        "supports_payload_file": True,
-        "supports_inline_payload": True,
-        "compile_endpoint": "/api/stage01/discovery_brief",
-    },
-    "quote_sow": {
-        "name": "quote_sow",
-        "filename": "quote_sow.typ",
-        "stage": "03-m1",
-        "description": "Stage 03-M1 Commercial Quote / SOW & Acceptance Proposal with scope tiers, itemized BOM + labor table, courtesy credits, totals, payment terms, acceptance sign-off, and verified status stamp.",
-        "example_payload": "templates/examples/quote_sow.sample.json",
-        "supports_payload_file": True,
-        "supports_inline_payload": True,
-        "compile_endpoint": "/api/stage03m1/quote_sow",
-    },
-    "handoff_signoff": {
-        "name": "handoff_signoff",
-        "filename": "handoff_signoff.typ",
-        "stage": "04",
-        "description": "Stage 04 Client Handoff & Acceptance Sign-Off Pack with KPI summary, SHA-256 deliverable manifest, acceptance test verification, warranty/support window, and final acceptance sign-off.",
-        "example_payload": "templates/examples/handoff_signoff.sample.json",
-        "supports_payload_file": True,
-        "supports_inline_payload": True,
-        "compile_endpoint": "/api/stage04/handoff_signoff",
-    },
-}
+TEMPLATE_REGISTRY: dict[str, dict[str, Any]] = _template_catalog.build_template_registry()
 
 
 def list_typst_templates(templates_dir: str | None = None) -> list[dict[str, Any]]:
@@ -1481,37 +1419,9 @@ def fallback_discovery_questions(entity: str, brief: str) -> list[dict[str, str]
     ]
 
 
-LIFECYCLE_TEMPLATES: dict[str, dict[str, str]] = {
-    "discovery_brief": {
-        "template_rel": "templates/discovery_brief.typ",
-        "sample_rel": "templates/examples/discovery_brief.sample.json",
-        "stage": "01",
-        "filename_prefix": "DiscoveryBrief",
-    },
-    "quote_sow": {
-        "template_rel": "templates/quote_sow.typ",
-        "sample_rel": "templates/examples/quote_sow.sample.json",
-        "stage": "03-m1",
-        "filename_prefix": "QuoteSOW",
-    },
-    "handoff_signoff": {
-        "template_rel": "templates/handoff_signoff.typ",
-        "sample_rel": "templates/examples/handoff_signoff.sample.json",
-        "stage": "04",
-        "filename_prefix": "HandoffSignOff",
-    },
-}
+LIFECYCLE_TEMPLATES: dict[str, dict[str, str]] = _template_catalog.build_lifecycle_templates()
 
 STAMP_APPROVED_STATUSES = {"VERIFIED", "APPROVED", "ACCEPTED"}
-
-
-def _sha256_file_hex(path: str) -> str:
-    """Return full lowercase 64-hex SHA-256 digest of a file."""
-    h = hashlib.sha256()
-    with open(path, "rb") as fh:
-        for chunk in iter(lambda: fh.read(65536), b""):
-            h.update(chunk)
-    return h.hexdigest()
 
 
 def sanitize_text(value: Any, white_label: bool = False) -> str:
@@ -1884,7 +1794,7 @@ def build_handoff_signoff_payload(
                     "name": fname,
                     "scope": scope.upper(),
                     "size": f"{int(fi.get('bytes', 0)):,} B",
-                    "sha256": _sha256_file_hex(fpath),
+                    "sha256": runner_utils.sha256_file(fpath),
                 }
             )
 
@@ -2073,7 +1983,7 @@ def compile_lifecycle_template(
     stderr_text = (proc.stderr or "").strip()
     warnings = [line.strip() for line in stderr_text.splitlines() if line.strip()]
     pdf_bytes = os.path.getsize(output_pdf)
-    pdf_sha256 = _sha256_file_hex(output_pdf)
+    pdf_sha256 = runner_utils.sha256_file(output_pdf)
     compiled_at = db.utc_now()
     pdf_name = os.path.basename(output_pdf)
 
@@ -2120,3 +2030,235 @@ def compile_lifecycle_template(
         "meta": meta_payload,
         "sanitized_payload": merged_payload,
     }
+
+
+_SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _normalize_brand_key(raw_brand: str) -> str:
+    cleaned = raw_brand.strip()
+    try:
+        return branding.resolve_entity_key(cleaned)
+    except ValueError:
+        return cleaned.lower()
+
+
+def verify_matter_pdf_sidecars(
+    matter_id: str,
+    *,
+    tenant_id: str | None = None,
+    expected_brand: str | None = None,
+) -> tuple[bool, list[dict[str, Any]], dict[str, Any] | None]:
+    """Verify every matter PDF in storage against its companion ``.meta.json`` sidecar.
+
+    Supports both ``<stem>.meta.json`` (Stage 02c / ``doc_helpers.compile_typst_template``)
+    and ``<pdf_name>.meta.json`` (``branding.compile_template_pdf`` / ``print_pack``).
+
+    Returns ``(ok, verified_records, failure)``. When ``ok`` is True, ``verified_records``
+    contains one dict per verified PDF including its ``data`` bytes so callers avoid a
+    second storage read, and ``failure`` is ``None``. When ``ok`` is False, ``failure``
+    describes the offending PDF and reason.
+    """
+    tid = _resolve_tenant(tenant_id)
+    mid = validate_matter_id(matter_id)
+    objects = list_matter_objects(mid, tenant_id=tid)
+    exp_brand_norm = (
+        _normalize_brand_key(expected_brand)
+        if isinstance(expected_brand, str) and expected_brand.strip()
+        else None
+    )
+
+    def _fail(pdf_file: str, sidecar: str | None, detail: str) -> dict[str, Any]:
+        return {
+            "matter_id": mid,
+            "tenant_id": tid,
+            "pdf_file": pdf_file,
+            "sidecar": sidecar,
+            "detail": detail,
+        }
+
+    verified_records: list[dict[str, Any]] = []
+    for item in objects:
+        fname = str(item.get("name") or "")
+        if not fname or is_blocked_db_file(fname) or not fname.lower().endswith(".pdf"):
+            continue
+
+        try:
+            pdf_data = get_matter_bytes(mid, fname, tenant_id=tid)
+        except ValueError as exc:
+            return False, [], _fail(fname, None, f"Invalid PDF object path {fname}: {exc}")
+        if pdf_data is None:
+            return False, [], _fail(fname, None, f"Missing PDF object in storage: {fname}")
+
+        stem_meta = f"{fname[:-4]}.meta.json"
+        full_meta = f"{fname}.meta.json"
+        sidecar_name: str | None = None
+        raw_meta: bytes | None = None
+        for cand_meta in (stem_meta, full_meta):
+            try:
+                cand_bytes = get_matter_bytes(mid, cand_meta, tenant_id=tid)
+            except ValueError:
+                cand_bytes = None
+            if cand_bytes is not None:
+                sidecar_name = cand_meta
+                raw_meta = cand_bytes
+                break
+
+        if sidecar_name is None or raw_meta is None:
+            return (
+                False,
+                [],
+                _fail(
+                    fname,
+                    None,
+                    f"Missing .meta.json sidecar for {fname} (expected {stem_meta} or {full_meta})",
+                ),
+            )
+
+        try:
+            meta = json.loads(raw_meta.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            return False, [], _fail(fname, sidecar_name, f"Corrupt sidecar {sidecar_name}: {exc}")
+        if not isinstance(meta, dict):
+            return False, [], _fail(fname, sidecar_name, f"Sidecar {sidecar_name} must be a JSON object")
+
+        # 1. Verify pdf_sha256 against PDF bytes
+        exp_sha_raw = meta.get("pdf_sha256")
+        if not isinstance(exp_sha_raw, str) or not exp_sha_raw.strip():
+            return False, [], _fail(fname, sidecar_name, f"Sidecar {sidecar_name} missing required pdf_sha256")
+        exp_sha = exp_sha_raw.strip().lower()
+        if not _SHA256_HEX_RE.match(exp_sha):
+            return False, [], _fail(fname, sidecar_name, f"Sidecar {sidecar_name} has invalid pdf_sha256 format")
+        actual_sha = hashlib.sha256(pdf_data).hexdigest()
+        if actual_sha != exp_sha:
+            return (
+                False,
+                [],
+                _fail(
+                    fname,
+                    sidecar_name,
+                    f"SHA-256 mismatch for {fname}: expected {exp_sha}, got {actual_sha}",
+                ),
+            )
+
+        # 2. Verify pdf_bytes against PDF byte length
+        exp_bytes = meta.get("pdf_bytes")
+        if isinstance(exp_bytes, bool) or not isinstance(exp_bytes, int) or exp_bytes < 0:
+            return False, [], _fail(fname, sidecar_name, f"Sidecar {sidecar_name} missing or invalid pdf_bytes")
+        actual_bytes = len(pdf_data)
+        if actual_bytes != exp_bytes:
+            return (
+                False,
+                [],
+                _fail(
+                    fname,
+                    sidecar_name,
+                    f"Byte length mismatch for {fname}: expected {exp_bytes}, got {actual_bytes}",
+                ),
+            )
+
+        # 3. Verify matter_id when present
+        if "matter_id" in meta and meta["matter_id"] is not None:
+            meta_mid = meta["matter_id"]
+            if not isinstance(meta_mid, str) or meta_mid.strip() != mid:
+                return (
+                    False,
+                    [],
+                    _fail(
+                        fname,
+                        sidecar_name,
+                        f"Sidecar {sidecar_name} matter_id mismatch: expected {mid!r}, got {meta_mid!r}",
+                    ),
+                )
+
+        # 4. Verify tenant_id when present
+        if "tenant_id" in meta and meta["tenant_id"] is not None:
+            meta_tid = meta["tenant_id"]
+            if not isinstance(meta_tid, str) or meta_tid.strip() != tid:
+                return (
+                    False,
+                    [],
+                    _fail(
+                        fname,
+                        sidecar_name,
+                        f"Sidecar {sidecar_name} tenant_id mismatch: expected {tid!r}, got {meta_tid!r}",
+                    ),
+                )
+
+        # 5. Verify pdf_file and/or pdf filename when present
+        for name_key in ("pdf_file", "pdf"):
+            if name_key in meta and meta[name_key] is not None:
+                meta_pdf_name = meta[name_key]
+                if not isinstance(meta_pdf_name, str) or meta_pdf_name.strip() != fname:
+                    return (
+                        False,
+                        [],
+                        _fail(
+                            fname,
+                            sidecar_name,
+                            f"Sidecar {sidecar_name} {name_key} mismatch: expected {fname!r}, got {meta_pdf_name!r}",
+                        ),
+                    )
+
+        # 6. Verify brand when present
+        meta_brand_str: str | None = None
+        if "brand" in meta and meta["brand"] is not None:
+            meta_brand = meta["brand"]
+            if not isinstance(meta_brand, str) or not meta_brand.strip():
+                return False, [], _fail(fname, sidecar_name, f"Sidecar {sidecar_name} has invalid brand")
+            meta_brand_str = meta_brand.strip()
+            if exp_brand_norm is not None and _normalize_brand_key(meta_brand_str) != exp_brand_norm:
+                return (
+                    False,
+                    [],
+                    _fail(
+                        fname,
+                        sidecar_name,
+                        f"Sidecar {sidecar_name} brand mismatch: expected {exp_brand_norm!r}, got {meta_brand_str!r}",
+                    ),
+                )
+
+        # 7. Validate typst_version (required when stage == "02c")
+        stage_val = str(meta.get("stage") or "").strip().lower()
+        typst_ver_raw = meta.get("typst_version")
+        typst_ver_str: str | None = None
+        if stage_val == "02c":
+            if not isinstance(typst_ver_raw, str) or not typst_ver_raw.strip():
+                return (
+                    False,
+                    [],
+                    _fail(
+                        fname,
+                        sidecar_name,
+                        f"Sidecar {sidecar_name} missing required typst_version for stage 02c",
+                    ),
+                )
+            typst_ver_str = typst_ver_raw.strip()
+        elif "typst_version" in meta and typst_ver_raw is not None:
+            if not isinstance(typst_ver_raw, str) or not typst_ver_raw.strip():
+                return (
+                    False,
+                    [],
+                    _fail(fname, sidecar_name, f"Sidecar {sidecar_name} has invalid typst_version"),
+                )
+            typst_ver_str = typst_ver_raw.strip()
+
+        scope = str(item.get("scope") or "workspace")
+        arc_path = fname if scope == "root" else f"deliverables/{fname}"
+        verified_records.append(
+            {
+                "name": fname,
+                "scope": scope,
+                "path": arc_path,
+                "sidecar": sidecar_name,
+                "pdf_sha256": actual_sha,
+                "pdf_bytes": actual_bytes,
+                "brand": meta_brand_str,
+                "typst_version": typst_ver_str,
+                "verified": True,
+                "data": pdf_data,
+            }
+        )
+
+    return True, verified_records, None
+
