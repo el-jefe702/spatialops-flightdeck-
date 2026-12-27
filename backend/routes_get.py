@@ -13,7 +13,6 @@ import re
 import urllib.parse
 from typing import Any
 
-import auth
 import branding
 import db
 import doc_helpers
