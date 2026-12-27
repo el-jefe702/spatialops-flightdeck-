@@ -70,7 +70,7 @@ def _seed_ready_matter(
         "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED"},
     }
     if discovery is not None:
-        patch["discovery"] = json.dumps(discovery)
+        patch["discovery_json"] = json.dumps(discovery)
     db.update_state("internal", patch, allow_quote_approval=True)
 
     if spec_md:
@@ -148,7 +148,7 @@ def test_stage02c_default_omits_static_site_and_skips_zola(
     assert db.get_state("internal", mid)["gates"]["02c"] == "PASS"
 
 
-def test_stage02c_include_static_site_runs_after_state_update_and_returns_site_build(
+def test_stage02c_include_static_site_runs_before_state_update_and_returns_site_build(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     _setup_db(monkeypatch, tmp_path)
@@ -182,7 +182,8 @@ def test_stage02c_include_static_site_runs_after_state_update_and_returns_site_b
     )
     assert h.status_code == 200
     assert h.payload["status"] == "PASS"
-    assert gate_when_zola_started == ["PASS"]
+    assert gate_when_zola_started == ["PENDING"]
+    assert db.get_state("internal", mid)["gates"]["02c"] == "PASS"
     assert len(zola_calls) == 2  # --version + build
 
     site_build = h.payload["site_build"]
@@ -259,7 +260,7 @@ def test_stage02c_white_label_scrubbing_applies_identically_to_typst_and_zola(
     assert "<script" not in captured_stage["templates/index.html"].lower()
 
 
-def test_stage02c_zola_failure_keeps_gate_pass_and_returns_200_with_site_build_error(
+def test_stage02c_zola_failure_sets_gate_hold_and_returns_500_with_site_build_error(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     _setup_db(monkeypatch, tmp_path)
@@ -274,10 +275,9 @@ def test_stage02c_zola_failure_keeps_gate_pass_and_returns_200_with_site_build_e
         "/api/stage02c/compile",
         {"matter_id": mid, "include_static_site": True},
     )
-    assert h.status_code == 200
-    assert h.payload["status"] == "PASS"
-    assert h.payload["pdf_file"] == f"{mid}_Deliverable_v1.1.pdf"
-    assert h.payload["state"]["gates"]["02c"] == "PASS"
+    assert h.status_code == 500
+    assert h.payload["status"] == "ERROR"
+    assert h.payload["state"]["gates"]["02c"] == "HOLD"
 
     site_build = h.payload["site_build"]
     assert site_build["status"] == "ERROR"
@@ -286,12 +286,12 @@ def test_stage02c_zola_failure_keeps_gate_pass_and_returns_200_with_site_build_e
     assert site_build["brand"] == "spatialops"
 
     persisted = db.get_state("internal", mid)
-    assert persisted["gates"]["02c"] == "PASS"
-    assert any("WARNING: static site build failed" in ev["msg"] for ev in persisted["events"])
-    assert "optional Zola static site build failed" in capsys.readouterr().err
+    assert persisted["gates"]["02c"] == "HOLD"
+    assert any("Stage 02c HOLD: static site build failed" in ev["msg"] for ev in persisted["events"])
+    assert "Zola static site build failed" in capsys.readouterr().err
 
 
-def test_stage02c_async_mode_registers_fifth_step_and_handles_non_blocking_failure(
+def test_stage02c_async_mode_runs_zola_before_state_update_and_fails_closed(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     _setup_db(monkeypatch, tmp_path)
@@ -320,7 +320,7 @@ def test_stage02c_async_mode_registers_fifth_step_and_handles_non_blocking_failu
     assert h.status_code == 202
     job_id = h.payload["job_id"]
     step_ids = [s["id"] for s in h.payload["steps"]]
-    assert step_ids == ["prepare_typst", "qa_scan", "typst_compile", "state_update", "zola_site_build"]
+    assert step_ids == ["prepare_typst", "qa_scan", "typst_compile", "zola_site_build", "state_update"]
 
     deadline = time.monotonic() + 5.0
     final_job: dict[str, Any] = {}
@@ -331,11 +331,53 @@ def test_stage02c_async_mode_registers_fifth_step_and_handles_non_blocking_failu
             break
         time.sleep(0.02)
 
-    assert final_job["status"] == "succeeded"
-    assert final_job["result"]["status"] == "PASS"
+    assert final_job["status"] == "failed"
+    assert final_job["result"]["status"] == "ERROR"
     assert final_job["result"]["site_build"]["status"] == "ERROR"
     assert final_job["result"]["site_build"]["exit_code"] == 127
-    assert db.get_state("internal", mid)["gates"]["02c"] == "PASS"
+    assert db.get_state("internal", mid)["gates"]["02c"] == "HOLD"
+
+
+def test_stage02c_async_mode_preserves_job_canceled_error_during_zola(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _setup_db(monkeypatch, tmp_path)
+    _mock_typst_and_zola(monkeypatch)
+
+    def _fake_run_cancellable(self_ctx: Any, cmd: list[str], **kwargs: Any) -> tuple[int, str, str]:
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        return proc.returncode, proc.stdout or "", proc.stderr or ""
+
+    monkeypatch.setattr(job_runner.JobContext, "run_subprocess_cancellable", _fake_run_cancellable)
+
+    mid = "MAT-20261226-109"
+    _seed_ready_matter(mid)
+
+    def _canceled(*args: Any, **kwargs: Any) -> zola_runner.ZolaBuildResult:
+        raise job_runner.JobCanceledError("Canceled during Zola build")
+
+    monkeypatch.setattr(routes_stage02c_04.zola_runner, "compile_zola_site", _canceled)
+
+    h = _FakeHandler()
+    routes_stage02c_04.handle_post_stage02c_04(
+        h,
+        "/api/stage02c/compile",
+        {"matter_id": mid, "async": True, "include_static_site": True},
+    )
+    assert h.status_code == 202
+    job_id = h.payload["job_id"]
+
+    deadline = time.monotonic() + 5.0
+    final_job: dict[str, Any] = {}
+    while time.monotonic() < deadline:
+        cur = job_runner.get_job(job_id)
+        if cur and cur["status"] in job_runner.TERMINAL_STATUSES:
+            final_job = cur
+            break
+        time.sleep(0.02)
+
+    assert final_job["status"] == "canceled"
+    assert db.get_state("internal", mid)["gates"]["02c"] == "PENDING"
 
 
 def test_zola_runner_missing_binary_raises_version_error(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -355,3 +397,117 @@ def test_zola_runner_missing_binary_raises_version_error(monkeypatch: pytest.Mon
     assert Path(log_path).is_file()
     log_data = json.loads(Path(log_path).read_text(encoding="utf-8"))
     assert log_data["exit_code"] == 127
+
+
+def test_stage02c_escapes_raw_html_markers_and_preserves_markdown_and_technical_text(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _setup_db(monkeypatch, tmp_path)
+    captured_stage: dict[str, str] = {}
+    _mock_typst_and_zola(monkeypatch, captured_stage_files=captured_stage)
+
+    marker = '<div data-fd-marker="raw-html-test">MARKER</div>'
+    img_xss = '<img src=x onerror="alert(1)">'
+    iframe_xss = '<iframe src="https://evil.example"></iframe>'
+
+    mid = "MAT-20261226-107"
+    _seed_ready_matter(
+        mid,
+        nickname="Bracket < 5mm & Mount",
+        intake_summary=f"Enclosure scope {marker} for A & B",
+        discovery={
+            "questions": [
+                {
+                    "id": "SPEC-<1>",
+                    "question": f"Does panel allow {img_xss}?",
+                    "answer": f"No, tolerance < 5mm and {iframe_xss}",
+                }
+            ]
+        },
+        spec_md=(
+            "## Assembly Notes\n\n"
+            "- Clearance < 5mm for A & B rails\n"
+            "> Note: Verify A & B gap < 5mm before torque\n"
+            f"> Raw tag test: {marker}\n"
+            f"{img_xss}\n"
+        ),
+        bom_csv=(
+            "Line Item,Category,Qty/Hrs,Unit Rate ($),Line Total ($)\n"
+            f"Panel {marker},Fab,1,120.00,120.00\n"
+        ),
+    )
+
+    h = _FakeHandler()
+    routes_stage02c_04.handle_post_stage02c_04(
+        h,
+        "/api/stage02c/compile",
+        {"matter_id": mid, "include_static_site": True},
+    )
+    assert h.status_code == 200
+    assert h.payload["status"] == "PASS"
+    assert h.payload["site_build"]["status"] == "PASS"
+
+    staged_md = captured_stage["content/_index.md"]
+    assert marker not in staged_md
+    assert img_xss not in staged_md
+    assert iframe_xss not in staged_md
+    assert '&lt;div data-fd-marker="raw-html-test"&gt;MARKER&lt;/div&gt;' in staged_md
+    assert '&lt;img src=x onerror="alert(1)"&gt;' in staged_md
+    assert '&lt;iframe src="https://evil.example"&gt;&lt;/iframe&gt;' in staged_md
+    # Markdown structure and technical expressions preserved
+    assert "## Assembly Notes" in staged_md
+    assert "- Clearance &lt; 5mm for A &amp; B rails" in staged_md
+    assert "> Note: Verify A &amp; B gap &lt; 5mm before torque" in staged_md
+
+    zip_bytes = doc_helpers.get_matter_bytes(mid, f"{mid}_Site_v1.1.zip", tenant_id="internal")
+    assert zip_bytes is not None
+    zip_path = tmp_path / "escaped.zip"
+    zip_path.write_bytes(zip_bytes)
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        index_html = zf.read("index.html").decode("utf-8")
+    assert marker not in index_html
+    assert img_xss not in index_html
+    assert iframe_xss not in index_html
+    assert '&lt;div data-fd-marker="raw-html-test"&gt;MARKER&lt;/div&gt;' in index_html
+
+
+def test_stage02c_rejects_zero_js_canary_and_does_not_archive_violating_zip(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _setup_db(monkeypatch, tmp_path)
+
+    def _fake_run_with_js_canary(cmd: list[str], *a: Any, **kw: Any) -> subprocess.CompletedProcess[str]:
+        exe = Path(cmd[0]).name.lower()
+        if "typst" in exe:
+            if len(cmd) >= 2 and cmd[1] == "--version":
+                return subprocess.CompletedProcess(cmd, 0, stdout="typst 0.15.1 (mock)\n", stderr="")
+            Path(cmd[-1]).write_bytes(b"%PDF-1.4\n%mock\n")
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+        if "zola" in exe:
+            if len(cmd) >= 2 and cmd[1] == "--version":
+                return subprocess.CompletedProcess(cmd, 0, stdout="zola 0.23.6\n", stderr="")
+            out_dir = Path(cmd[cmd.index("--output-dir") + 1])
+            out_dir.mkdir(parents=True, exist_ok=True)
+            (out_dir / "index.html").write_text("<!DOCTYPE html><html><body>OK</body></html>", encoding="utf-8")
+            (out_dir / "zero_js_canary.js").write_text("console.log('canary');\n", encoding="utf-8")
+            return subprocess.CompletedProcess(cmd, 0, stdout="Done.\n", stderr="")
+        raise AssertionError(f"Unexpected subprocess command: {cmd}")
+
+    monkeypatch.setattr(subprocess, "run", _fake_run_with_js_canary)
+
+    mid = "MAT-20261226-108"
+    _seed_ready_matter(mid)
+
+    h = _FakeHandler()
+    routes_stage02c_04.handle_post_stage02c_04(
+        h,
+        "/api/stage02c/compile",
+        {"matter_id": mid, "include_static_site": True},
+    )
+    assert h.status_code == 500
+    assert h.payload["status"] == "ERROR"
+    assert db.get_state("internal", mid)["gates"]["02c"] == "HOLD"
+    assert h.payload["site_build"]["status"] == "ERROR"
+    assert "zero_js_canary.js" in h.payload["site_build"]["stderr"]
+    assert doc_helpers.get_matter_bytes(mid, f"{mid}_Site_v1.1.zip", tenant_id="internal") is None
+

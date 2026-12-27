@@ -238,7 +238,8 @@ def test_rsi_main_returns_nonzero_on_rollback_or_invariant_failure(
     monkeypatch.setattr(sys, "argv", ["recursive_self_improve.py", "--once"])
     assert rsi.main() == 0
 
-    # 2. Rolled back -> 1
+    # 2. Rolled back -> 1 (requires RSI_MODE=mutate to honor --approve-mutations)
+    monkeypatch.setenv("RSI_MODE", "mutate")
     monkeypatch.setattr(
         rsi,
         "run_single_generation",
@@ -376,3 +377,247 @@ def test_save_json_atomic_thread_safe_and_cleans_up_temp_on_error(tmp_path: Path
     assert not bad_target.exists()
     leftovers = [p.name for p in tmp_path.iterdir() if ".tmp." in p.name]
     assert not leftovers, f"Partial temp files left behind: {leftovers}"
+
+
+def test_rsi_status_uses_cached_ledger_and_supports_explicit_refresh(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    rsi.reset_rsi_summary_cache()
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    ledger_path = data_dir / "rsi_ledger.json"
+
+    persisted_eval = {
+        "score": 94.5,
+        "max_score": 100.0,
+        "breakdown": {"offline_sovereignty": 20.0},
+        "findings": [],
+        "inner_quality": {"flares": []},
+        "manifest_digest": "persisted1234",
+        "evaluated_at": "2026-12-26T00:00:00Z",
+    }
+    persisted_ledger = {
+        "engine": "SpatialOps Recursive Self-Improvement Architect v1.1",
+        "generation": 4,
+        "audit_cycle": 9,
+        "baseline_score": 88.0,
+        "current_score": 94.5,
+        "last_evaluation": persisted_eval,
+        "history": [],
+    }
+    raw_before = json.dumps(persisted_ledger)
+    ledger_path.write_text(raw_before, encoding="utf-8")
+
+    monkeypatch.setattr(rsi, "DATA_DIR", str(data_dir))
+    monkeypatch.setattr(rsi, "LEDGER_PATH", str(ledger_path))
+
+    eval_calls = 0
+
+    def fake_evaluate_fitness() -> dict[str, Any]:
+        nonlocal eval_calls
+        eval_calls += 1
+        return {
+            "score": 97.25,
+            "max_score": 100.0,
+            "breakdown": {"offline_sovereignty": 20.0},
+            "findings": [],
+            "inner_quality": {"flares": []},
+            "manifest_digest": "refreshed5678",
+            "evaluated_at": "2026-12-27T00:00:00Z",
+        }
+
+    monkeypatch.setattr(rsi, "evaluate_fitness", fake_evaluate_fitness)
+
+    # 1. Default GET /api/rsi/status serves persisted last_evaluation without calling evaluate_fitness()
+    h1 = _FakeGetHandler("/api/rsi/status")
+    routes_get.handle_get(h1)
+    assert h1.status_code == 200
+    assert eval_calls == 0
+    assert h1.payload["generation"] == 4
+    assert h1.payload["current_score"] == 94.5
+    assert h1.payload["last_evaluation"]["manifest_digest"] == "persisted1234"
+
+    # Mutating returned payload must not corrupt the in-memory status cache
+    h1.payload["last_evaluation"]["manifest_digest"] = "mutated"
+    h2 = _FakeGetHandler("/api/rsi/status")
+    routes_get.handle_get(h2)
+    assert h2.status_code == 200
+    assert eval_calls == 0
+    assert h2.payload["last_evaluation"]["manifest_digest"] == "persisted1234"
+
+    # 2. Explicit ?refresh=1 runs evaluate_fitness(), updates caches, and does NOT write to rsi_ledger.json
+    h_refresh = _FakeGetHandler("/api/rsi/status?refresh=1")
+    routes_get.handle_get(h_refresh)
+    assert h_refresh.status_code == 200
+    assert eval_calls == 1
+    assert h_refresh.payload["current_score"] == 97.25
+    assert h_refresh.payload["last_evaluation"]["manifest_digest"] == "refreshed5678"
+    assert ledger_path.read_text(encoding="utf-8") == raw_before
+
+    # Subsequent default read serves the refreshed in-memory snapshot without re-evaluating
+    h_after = _FakeGetHandler("/api/rsi/status")
+    routes_get.handle_get(h_after)
+    assert h_after.status_code == 200
+    assert eval_calls == 1
+    assert h_after.payload["current_score"] == 97.25
+    assert rsi.get_rsi_summary() == {"generation": 4, "current_score": 97.25}
+
+    # 3. ?refresh=true also forces live evaluation
+    h_refresh_true = _FakeGetHandler("/api/rsi/status?refresh=true")
+    routes_get.handle_get(h_refresh_true)
+    assert h_refresh_true.status_code == 200
+    assert eval_calls == 2
+
+
+def test_rsi_status_cold_start_and_run_single_generation_cache_lifecycle(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    rsi.reset_rsi_summary_cache()
+    data_dir = tmp_path / "cold_data"
+    ledger_path = data_dir / "rsi_ledger.json"
+    monkeypatch.setattr(rsi, "DATA_DIR", str(data_dir))
+    monkeypatch.setattr(rsi, "LEDGER_PATH", str(ledger_path))
+    monkeypatch.setattr(rsi, "STATE_PATH", str(data_dir / "pipeline_state.json"))
+
+    scores = iter([81.0, 92.5, 96.0])
+    eval_calls = 0
+
+    def fake_eval() -> dict[str, Any]:
+        nonlocal eval_calls
+        eval_calls += 1
+        sc = next(scores)
+        return {
+            "score": sc,
+            "max_score": 100.0,
+            "breakdown": {},
+            "findings": [],
+            "inner_quality": {},
+            "manifest_digest": f"digest-{eval_calls}",
+            "evaluated_at": "2026-12-27T00:00:00Z",
+        }
+
+    monkeypatch.setattr(rsi, "evaluate_fitness", fake_eval)
+
+    # Cold start with no rsi_ledger.json evaluates once without creating files on disk
+    first = rsi.get_rsi_status()
+    assert eval_calls == 1
+    assert first["current_score"] == 81.0
+    assert first["baseline_score"] == 81.0
+    assert not ledger_path.exists()
+
+    # Second read hits in-memory cache without re-evaluating
+    second = rsi.get_rsi_status()
+    assert eval_calls == 1
+    assert second["current_score"] == 81.0
+
+    # run_single_generation persists rsi_ledger.json and refreshes _STATUS_CACHE
+    rsi.run_single_generation(allow_mutations=False)
+    after_gen = rsi.get_rsi_status()
+    assert after_gen["current_score"] == 92.5
+    assert after_gen["audit_cycle"] == 1
+    calls_after_gen = eval_calls
+    assert rsi.get_rsi_status()["current_score"] == 92.5
+    assert eval_calls == calls_after_gen
+
+    # CLI --status always calls get_rsi_status(force_refresh=True)
+    cli_calls: list[bool] = []
+    monkeypatch.setattr(
+        rsi,
+        "get_rsi_status",
+        lambda force_refresh=False: (cli_calls.append(force_refresh) or {"ok": True}),
+    )
+    monkeypatch.setattr(sys, "argv", ["recursive_self_improve.py", "--status"])
+    assert rsi.main() == 0
+    assert cli_calls == [True]
+
+
+def test_rsi_status_does_not_hold_state_lock_on_default_or_refresh(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    rsi.reset_rsi_summary_cache()
+    ledger_path = tmp_path / "rsi_ledger.json"
+    ledger_path.write_text(
+        json.dumps({
+            "generation": 2,
+            "current_score": 95.0,
+            "baseline_score": 90.0,
+            "history": [],
+            "last_evaluation": {
+                "score": 95.0,
+                "max_score": 100.0,
+                "breakdown": {},
+                "findings": [],
+                "inner_quality": {},
+                "manifest_digest": "cached95",
+                "evaluated_at": "2026-12-27T00:00:00Z",
+            },
+        }),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(rsi, "DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(rsi, "LEDGER_PATH", str(ledger_path))
+
+    # 1. Default GET /api/rsi/status must respond immediately while STATE_LOCK is held
+    h_default = _FakeGetHandler("/api/rsi/status")
+    done_default = threading.Event()
+    errors: list[BaseException] = []
+
+    def run_default() -> None:
+        try:
+            routes_get.handle_get(h_default)
+        except BaseException as exc:  # pragma: no cover
+            errors.append(exc)
+        finally:
+            done_default.set()
+
+    with routes_get.STATE_LOCK:
+        t_default = threading.Thread(target=run_default, daemon=True)
+        t_default.start()
+        completed_default = done_default.wait(timeout=1.5)
+        t_default.join(timeout=1.5)
+
+    assert completed_default, "GET /api/rsi/status deadlocked waiting on STATE_LOCK"
+    assert not errors
+    assert h_default.status_code == 200
+    assert h_default.payload["current_score"] == 95.0
+
+    # 2. Refresh GET /api/rsi/status?refresh=1 must keep STATE_LOCK free during evaluate_fitness()
+    entered_eval = threading.Event()
+    release_eval = threading.Event()
+
+    def blocking_eval() -> dict[str, Any]:
+        entered_eval.set()
+        release_eval.wait(timeout=3.0)
+        return {
+            "score": 98.5,
+            "max_score": 100.0,
+            "breakdown": {},
+            "findings": [],
+            "inner_quality": {},
+            "manifest_digest": "live985",
+            "evaluated_at": "2026-12-27T00:00:01Z",
+        }
+
+    monkeypatch.setattr(rsi, "evaluate_fitness", blocking_eval)
+
+    h_refresh = _FakeGetHandler("/api/rsi/status?refresh=1")
+    t_refresh = threading.Thread(target=routes_get.handle_get, args=(h_refresh,), daemon=True)
+    t_refresh.start()
+    assert entered_eval.wait(timeout=2.0)
+
+    acquired = routes_get.STATE_LOCK.acquire(timeout=0.5)
+    assert acquired, "GET /api/rsi/status?refresh=1 held global STATE_LOCK during evaluate_fitness()"
+    routes_get.STATE_LOCK.release()
+
+    release_eval.set()
+    t_refresh.join(timeout=3.0)
+    assert h_refresh.status_code == 200
+    assert h_refresh.payload["current_score"] == 98.5
+
+    # 3. Verify backend/routes_get.py only defines a single GET /api/rsi/status handler
+    routes_src = (REPO_ROOT / "backend" / "routes_get.py").read_text(encoding="utf-8")
+    assert routes_src.count('if path == "/api/rsi/status":') == 1
+

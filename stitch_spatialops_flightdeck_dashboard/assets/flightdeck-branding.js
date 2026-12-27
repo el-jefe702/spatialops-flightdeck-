@@ -127,7 +127,9 @@
     if (window.FlightDeckTMA && typeof window.FlightDeckTMA.syncBrandColors === 'function') {
       try {
         window.FlightDeckTMA.syncBrandColors();
-      } catch (_) {}
+      } catch (err) {
+        console.warn('[flightdeck-branding] TMA brand color sync failed:', err);
+      }
     }
   }
 
@@ -378,16 +380,22 @@
       const params = new URLSearchParams(window.location.search);
       const fromUrl = (params.get('tenant') || '').trim().toLowerCase();
       if (fromUrl) return fromUrl;
-    } catch (_) {}
+    } catch (err) {
+      console.warn('[flightdeck-branding] URL tenant param parse failed:', err);
+    }
     try {
       const dsSlug = (document.documentElement && document.documentElement.dataset && document.documentElement.dataset.tenantSlug) || '';
       if (dsSlug.trim()) return dsSlug.trim().toLowerCase();
-    } catch (_) {}
+    } catch (err) {
+      console.warn('[flightdeck-branding] dataset tenantSlug read failed:', err);
+    }
     try {
       const host = (window.location && window.location.hostname ? window.location.hostname : '').toLowerCase();
       const hostMatch = host.match(/^([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.fieldit\.app$/);
       if (hostMatch && hostMatch[1]) return hostMatch[1];
-    } catch (_) {}
+    } catch (err) {
+      console.warn('[flightdeck-branding] hostname tenant match failed:', err);
+    }
     try {
       return (localStorage.getItem(activeTenantStorageKey()) || '').trim().toLowerCase();
     } catch (_) {
@@ -402,7 +410,9 @@
       } else {
         localStorage.removeItem(activeTenantStorageKey());
       }
-    } catch (_) {}
+    } catch (err) {
+      console.warn('[flightdeck-branding] unable to persist active tenant slug:', err);
+    }
   }
 
   function loadLocalDraft(slug) {
@@ -423,14 +433,18 @@
           : ((draft && draft.slug) || getActiveTenantSlug())
       ).trim().toLowerCase();
       localStorage.setItem(draftStorageKey(targetSlug), JSON.stringify(draft));
-    } catch (_) {}
+    } catch (err) {
+      console.warn('[flightdeck-branding] unable to save local brand draft:', err);
+    }
   }
 
   function clearLocalDraft(slug) {
     try {
       const targetSlug = String(slug !== undefined && slug !== null ? slug : getActiveTenantSlug()).trim().toLowerCase();
       localStorage.removeItem(draftStorageKey(targetSlug));
-    } catch (_) {}
+    } catch (err) {
+      console.warn('[flightdeck-branding] unable to clear local brand draft:', err);
+    }
   }
 
   function hydrateBrandingStudioChrome(kit) {

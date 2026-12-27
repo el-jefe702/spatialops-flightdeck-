@@ -78,6 +78,7 @@
       },
       document_schemas: DEFAULT_SELECTED_SCHEMAS.slice(),
       latestKit: null,
+      localAssetUrls: {},
       presets: [],
       fonts: {
         display: ['Space Grotesk', 'Inter', 'Barlow', 'Lora'],
@@ -135,6 +136,12 @@
     if (banner) banner.hidden = true;
   }
 
+  const DEFAULT_ASSET_STATUS = {
+    mark: 'Using generated geometric SVG emblem',
+    logo: 'Using generated SVG wordmark',
+    hero_graphic: 'Using generated schematic SVG backdrop'
+  };
+
   function showStepError(msg) {
     const box = $('wizard-step-error');
     if (box) {
@@ -152,35 +159,45 @@
     }
   }
 
-  function readFormIntoState() {
-    state.identity.brand_name = ($('input-brand-name').value || '').trim();
-    state.slug = ($('input-slug').value || '').trim().toLowerCase();
-    state.identity.workspace_title = ($('input-workspace-title').value || '').trim();
-    state.identity.domain = ($('input-domain').value || '').trim().toLowerCase();
-    state.identity.tagline = ($('input-tagline').value || '').trim();
-    state.identity.footer_label = ($('input-footer-label').value || '').trim();
-    state.identity.support_label = ($('input-support-label').value || '').trim();
-    state.identity.legal_entity = ($('input-legal-entity').value || '').trim();
-    state.identity.street_address = ($('input-street-address').value || '').trim();
-    state.identity.phone = ($('input-phone').value || '').trim();
-    state.identity.industry = ($('input-industry').value || '').trim();
-    state.identity.core_services = ($('input-core-services').value || '').trim();
-    state.identity.brand_tone = ($('input-brand-tone').value || '').trim();
+  function val(id, fallback) {
+    const el = $(id);
+    return el && el.value !== undefined && el.value !== null ? String(el.value) : (fallback || '');
+  }
 
-    state.theme.primary = ($('hex-primary').value || '#38BDF8').trim().toUpperCase();
-    state.theme.secondary = ($('hex-secondary').value || '#818CF8').trim().toUpperCase();
-    state.theme.canvas = ($('hex-canvas').value || '#0B0D14').trim().toUpperCase();
-    state.theme.surface = ($('hex-surface').value || '#111827').trim().toUpperCase();
-    state.theme.font_display = $('select-font-display').value || 'Space Grotesk';
-    state.theme.font_body = $('select-font-body').value || 'Inter';
-    state.theme.font_mono = $('select-font-mono').value || 'JetBrains Mono';
+  function setVal(id, value) {
+    const el = $(id);
+    if (el) el.value = value || '';
+  }
+
+  function readFormIntoState() {
+    state.identity.brand_name = val('input-brand-name').trim();
+    state.slug = val('input-slug').trim().toLowerCase();
+    state.identity.workspace_title = val('input-workspace-title').trim();
+    state.identity.domain = val('input-domain').trim().toLowerCase();
+    state.identity.tagline = val('input-tagline').trim();
+    state.identity.footer_label = val('input-footer-label').trim();
+    state.identity.support_label = val('input-support-label').trim();
+    state.identity.legal_entity = val('input-legal-entity').trim();
+    state.identity.street_address = val('input-street-address').trim();
+    state.identity.phone = val('input-phone').trim();
+    state.identity.industry = val('input-industry').trim();
+    state.identity.core_services = val('input-core-services').trim();
+    state.identity.brand_tone = val('input-brand-tone').trim();
+
+    state.theme.primary = (val('hex-primary') || '#38BDF8').trim().toUpperCase();
+    state.theme.secondary = (val('hex-secondary') || '#818CF8').trim().toUpperCase();
+    state.theme.canvas = (val('hex-canvas') || '#0B0D14').trim().toUpperCase();
+    state.theme.surface = (val('hex-surface') || '#111827').trim().toUpperCase();
+    state.theme.font_display = val('select-font-display') || 'Space Grotesk';
+    state.theme.font_body = val('select-font-body') || 'Inter';
+    state.theme.font_mono = val('select-font-mono') || 'JetBrains Mono';
 
     const zolaToggle = $('toggle-zola-website');
     state.website.enabled = Boolean(zolaToggle && zolaToggle.checked);
-    state.website.site_title = ($('input-site-title').value || '').trim();
-    state.website.base_url = ($('input-site-base-url').value || '').trim();
-    state.website.description = ($('input-site-description').value || '').trim();
-    state.website.contact_email = ($('input-site-contact-email').value || '').trim();
+    state.website.site_title = val('input-site-title').trim();
+    state.website.base_url = val('input-site-base-url').trim();
+    state.website.description = val('input-site-description').trim();
+    state.website.contact_email = val('input-site-contact-email').trim();
 
     const schemaChecks = Array.from(document.querySelectorAll('input[data-schema-id]'));
     if (schemaChecks.length > 0) {
@@ -289,19 +306,19 @@
   }
 
   function writeStateIntoForm() {
-    $('input-brand-name').value = state.identity.brand_name || '';
-    $('input-slug').value = state.slug || '';
-    $('input-workspace-title').value = state.identity.workspace_title || '';
-    $('input-domain').value = state.identity.domain || '';
-    $('input-tagline').value = state.identity.tagline || '';
-    $('input-footer-label').value = state.identity.footer_label || '';
-    $('input-support-label').value = state.identity.support_label || '';
-    $('input-legal-entity').value = state.identity.legal_entity || '';
-    $('input-street-address').value = state.identity.street_address || '';
-    $('input-phone').value = state.identity.phone || '';
-    $('input-industry').value = state.identity.industry || '';
-    $('input-core-services').value = state.identity.core_services || '';
-    $('input-brand-tone').value = state.identity.brand_tone || '';
+    setVal('input-brand-name', state.identity.brand_name);
+    setVal('input-slug', state.slug);
+    setVal('input-workspace-title', state.identity.workspace_title);
+    setVal('input-domain', state.identity.domain);
+    setVal('input-tagline', state.identity.tagline);
+    setVal('input-footer-label', state.identity.footer_label);
+    setVal('input-support-label', state.identity.support_label);
+    setVal('input-legal-entity', state.identity.legal_entity);
+    setVal('input-street-address', state.identity.street_address);
+    setVal('input-phone', state.identity.phone);
+    setVal('input-industry', state.identity.industry);
+    setVal('input-core-services', state.identity.core_services);
+    setVal('input-brand-tone', state.identity.brand_tone);
 
     syncColorInputs('primary', state.theme.primary);
     syncColorInputs('secondary', state.theme.secondary);
@@ -314,10 +331,10 @@
 
     const zolaToggle = $('toggle-zola-website');
     if (zolaToggle) zolaToggle.checked = Boolean(state.website && state.website.enabled);
-    $('input-site-title').value = (state.website && state.website.site_title) || '';
-    $('input-site-base-url').value = (state.website && state.website.base_url) || '';
-    $('input-site-description').value = (state.website && state.website.description) || '';
-    $('input-site-contact-email').value = (state.website && state.website.contact_email) || '';
+    setVal('input-site-title', state.website && state.website.site_title);
+    setVal('input-site-base-url', state.website && state.website.base_url);
+    setVal('input-site-description', state.website && state.website.description);
+    setVal('input-site-contact-email', state.website && state.website.contact_email);
     syncZolaFieldsVisibility();
 
     renderStyleChips();
@@ -658,6 +675,208 @@
     });
   }
 
+  function escapeXml(str) {
+    return String(str || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&apos;');
+  }
+
+  function safeHex(hex, fallback) {
+    const clean = String(hex || '').trim();
+    return /^#[0-9A-Fa-f]{6}$/.test(clean) ? clean.toUpperCase() : fallback;
+  }
+
+  function brandInitials(name) {
+    const words = String(name || 'WL')
+      .replace(/[^A-Za-z0-9\s]+/g, ' ')
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean);
+    if (!words.length) return 'WL';
+    if (words.length === 1) return words[0].slice(0, 2).toUpperCase();
+    return (words[0][0] + words[1][0]).toUpperCase();
+  }
+
+  function buildProceduralEmblemSvg(style, primary, secondary, canvas, brandName, size) {
+    const p = safeHex(primary, '#38BDF8');
+    const s = safeHex(secondary, '#818CF8');
+    const bg = safeHex(canvas, '#0B0D14');
+    const dim = size || 64;
+    let body = '';
+
+    if (style === 'hex-frame') {
+      body =
+        '<polygon points="32,6 54,19 54,45 32,58 10,45 10,19" fill="none" stroke="' + p + '" stroke-width="2.2"/>' +
+        '<polygon points="32,14 47,23 47,41 32,50 17,41 17,23" fill="' + p + '" fill-opacity="0.14" stroke="' + s + '" stroke-width="1.5"/>' +
+        '<circle cx="32" cy="32" r="4.5" fill="' + p + '"/>';
+    } else if (style === 'precision-monogram') {
+      const mono = escapeXml(brandInitials(brandName));
+      body =
+        '<rect x="7" y="7" width="50" height="50" rx="6" fill="' + bg + '" stroke="' + p + '" stroke-width="2"/>' +
+        '<path d="M13 13h7M51 13h-7M13 51h7M51 51h-7" stroke="' + s + '" stroke-width="1.5"/>' +
+        '<text x="32" y="39" text-anchor="middle" fill="' + p + '" font-family="Space Grotesk, sans-serif" font-size="22" font-weight="700" letter-spacing="1">' + mono + '</text>';
+    } else if (style === 'orbital-aperture') {
+      body =
+        '<circle cx="32" cy="32" r="24" fill="none" stroke="' + p + '" stroke-width="1.8" stroke-dasharray="6 4"/>' +
+        '<ellipse cx="32" cy="32" rx="22" ry="10" fill="none" stroke="' + s + '" stroke-width="1.6" transform="rotate(-30 32 32)"/>' +
+        '<ellipse cx="32" cy="32" rx="22" ry="10" fill="none" stroke="' + p + '" stroke-width="1.6" transform="rotate(30 32 32)"/>' +
+        '<circle cx="32" cy="32" r="5" fill="' + p + '"/>';
+    } else if (style === 'isometric-cube') {
+      body =
+        '<polygon points="32,8 54,20 32,32 10,20" fill="' + p + '" fill-opacity="0.22" stroke="' + p + '" stroke-width="1.8"/>' +
+        '<polygon points="10,20 32,32 32,56 10,44" fill="' + s + '" fill-opacity="0.18" stroke="' + s + '" stroke-width="1.8"/>' +
+        '<polygon points="54,20 32,32 32,56 54,44" fill="' + p + '" fill-opacity="0.1" stroke="' + p + '" stroke-width="1.8"/>';
+    } else {
+      // compass-grid (default)
+      body =
+        '<circle cx="32" cy="32" r="24" fill="none" stroke="' + p + '" stroke-width="1.5" stroke-dasharray="3 3"/>' +
+        '<circle cx="32" cy="32" r="16" fill="none" stroke="' + p + '" stroke-width="2"/>' +
+        '<polygon points="32,10 38,32 32,54 26,32" fill="' + p + '" fill-opacity="0.24" stroke="' + p + '" stroke-width="1.6"/>' +
+        '<line x1="10" y1="32" x2="54" y2="32" stroke="' + s + '" stroke-width="1.5"/>' +
+        '<circle cx="32" cy="32" r="3.5" fill="' + p + '"/>';
+    }
+
+    return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="' + dim + '" height="' + dim + '">' + body + '</svg>';
+  }
+
+  function buildProceduralCardMotifSvg(primary, secondary) {
+    const p = safeHex(primary, '#38BDF8');
+    const s = safeHex(secondary, '#818CF8');
+    return (
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 16" width="400" height="16" preserveAspectRatio="none">' +
+      '<line x1="0" y1="8" x2="400" y2="8" stroke="' + p + '" stroke-opacity="0.45" stroke-width="1.2" stroke-dasharray="5 5"/>' +
+      '<rect x="0" y="5" width="44" height="6" rx="1" fill="' + p + '" fill-opacity="0.5"/>' +
+      '<polygon points="56,3 65,8 56,13" fill="' + p + '"/>' +
+      '<rect x="176" y="5" width="32" height="6" rx="1" fill="' + s + '" fill-opacity="0.75"/>' +
+      '<circle cx="384" cy="8" r="3" fill="' + p + '"/>' +
+      '</svg>'
+    );
+  }
+
+  function buildProceduralWordmarkSvg(brandName, primary, secondary, textPrimary) {
+    const p = safeHex(primary, '#38BDF8');
+    const s = safeHex(secondary, '#818CF8');
+    const fg = safeHex(textPrimary, '#F8FAFC');
+    const safeTitle = escapeXml((brandName || 'PARTNER WORKSPACE').toUpperCase().slice(0, 28));
+    return (
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 44" width="320" height="44">' +
+      '<polygon points="22,6 36,22 22,38 8,22" fill="none" stroke="' + p + '" stroke-width="1.8"/>' +
+      '<circle cx="22" cy="22" r="4.5" fill="' + p + '"/>' +
+      '<line x1="3" y1="22" x2="12" y2="22" stroke="' + s + '" stroke-width="1.5"/>' +
+      '<line x1="32" y1="22" x2="41" y2="22" stroke="' + s + '" stroke-width="1.5"/>' +
+      '<text x="52" y="27" fill="' + fg + '" font-family="Space Grotesk, Inter, sans-serif" font-size="15" font-weight="700" letter-spacing="2.2">' + safeTitle + '</text>' +
+      '</svg>'
+    );
+  }
+
+  function buildProceduralBackdropSvg(style, primary, secondary) {
+    const p = safeHex(primary, '#38BDF8');
+    const s = safeHex(secondary, '#818CF8');
+    if (style === 'blueprint-datum') {
+      return (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 140" width="320" height="140">' +
+        '<defs><pattern id="bp" width="32" height="32" patternUnits="userSpaceOnUse">' +
+        '<path d="M 32 0 L 0 0 0 32" fill="none" stroke="' + p + '" stroke-opacity="0.14" stroke-width="0.8"/>' +
+        '<circle cx="0" cy="0" r="1.5" fill="' + s + '" fill-opacity="0.28"/>' +
+        '</pattern></defs>' +
+        '<rect width="320" height="140" fill="url(#bp)"/>' +
+        '<line x1="0" y1="70" x2="320" y2="70" stroke="' + p + '" stroke-opacity="0.18" stroke-dasharray="4 4"/>' +
+        '</svg>'
+      );
+    }
+    if (style === 'circuit-matrix') {
+      return (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 140" width="320" height="140">' +
+        '<path d="M0 28h72l14 14h64M320 34h-82l-16 16h-50M0 108h96l18-18h54M320 102h-76l-14-14h-46" fill="none" stroke="' + p + '" stroke-opacity="0.18" stroke-width="1.2"/>' +
+        '<circle cx="150" cy="42" r="2.5" fill="' + s + '" fill-opacity="0.35"/>' +
+        '<circle cx="168" cy="90" r="2.5" fill="' + p + '" fill-opacity="0.35"/>' +
+        '</svg>'
+      );
+    }
+    return (
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 120" width="240" height="120">' +
+      '<defs><pattern id="cg" width="20" height="20" patternUnits="userSpaceOnUse">' +
+      '<path d="M 20 0 L 0 0 0 20" fill="none" stroke="' + p + '" stroke-opacity="0.12" stroke-width="0.75"/>' +
+      '</pattern></defs>' +
+      '<rect width="240" height="120" fill="url(#cg)"/>' +
+      '</svg>'
+    );
+  }
+
+  function buildLocalWcagChecks(tokens) {
+    const pairs = [
+      { label: 'Body Text / Canvas', fg: tokens.text_primary, bg: tokens.bg_canvas, min: 4.5 },
+      { label: 'Body Text / Surface', fg: tokens.text_primary, bg: tokens.bg_panel, min: 4.5 },
+      { label: 'Primary Accent / Surface', fg: tokens.accent_primary, bg: tokens.bg_panel, min: 3.0 },
+      { label: 'Button Label / Primary', fg: tokens.on_primary, bg: tokens.accent_primary, min: 4.5 }
+    ];
+    let allPass = true;
+    const checks = pairs.map(function (pair) {
+      const ratio = FB.contrastRatio(pair.fg, pair.bg);
+      const pass = ratio >= pair.min;
+      if (!pass) allPass = false;
+      return {
+        label: pair.label,
+        ratio: ratio.toFixed(2),
+        pass_aa: pass,
+        grade: ratio >= 7 ? 'AAA' : (pass ? 'AA' : 'FAIL')
+      };
+    });
+    return { passes_aa: allPass, checks: checks };
+  }
+
+  function buildLocalFallbackKit(payload) {
+    const theme = (payload && payload.theme) || state.theme;
+    const ident = (payload && payload.identity) || state.identity;
+    const visuals = (payload && payload.visuals) || state.visuals;
+    const canvas = safeHex(theme.canvas, '#0B0D14');
+    const surface = safeHex(theme.surface, '#111827');
+    const primary = safeHex(theme.primary, '#38BDF8');
+    const secondary = safeHex(theme.secondary, '#818CF8');
+    const border = FB.mixHex(surface, '#94A3B8', 0.22);
+    const onPrimary = FB.bestAccessibleFg(primary);
+    const tokens = {
+      bg_canvas: canvas,
+      bg_panel: surface,
+      border_hairline: border,
+      accent_primary: primary,
+      accent_secondary: secondary,
+      text_primary: '#F8FAFC',
+      text_secondary: '#CBD5E1',
+      text_muted: '#94A3B8',
+      on_primary: onPrimary,
+      font_display: theme.font_display || 'Space Grotesk',
+      font_body: theme.font_body || 'Inter',
+      font_mono: theme.font_mono || 'JetBrains Mono'
+    };
+    const existingUrls = (state.latestKit && state.latestKit.visuals && state.latestKit.visuals.asset_urls) || {};
+    const mergedUrls = Object.assign({}, existingUrls, state.localAssetUrls);
+    const safeBrand = FB.containsParentBrand(ident.brand_name) ? 'Partner Workspace' : (ident.brand_name || 'Partner Workspace');
+    return {
+      slug: (payload && payload.slug) || state.slug || 'partner-preview',
+      white_label: true,
+      identity: Object.assign({}, ident, { brand_name: safeBrand }),
+      theme: Object.assign({}, theme),
+      tokens: tokens,
+      visuals: {
+        emblem_style: visuals.emblem_style || 'compass-grid',
+        backdrop_style: visuals.backdrop_style || 'coordinate-grid',
+        asset_urls: mergedUrls
+      },
+      generated_svgs: {
+        favicon: buildProceduralEmblemSvg(visuals.emblem_style, primary, secondary, canvas, safeBrand, 24),
+        emblem: buildProceduralEmblemSvg(visuals.emblem_style, primary, secondary, canvas, safeBrand, 64),
+        card_motif: buildProceduralCardMotifSvg(primary, secondary),
+        wordmark: buildProceduralWordmarkSvg(safeBrand, primary, secondary, tokens.text_primary),
+        hero_backdrop: buildProceduralBackdropSvg(visuals.backdrop_style, primary, secondary)
+      },
+      wcag_contrast: buildLocalWcagChecks(tokens)
+    };
+  }
+
   function renderLivePreview(kit) {
     if (!kit) return;
     state.latestKit = kit;
@@ -665,7 +884,7 @@
     const tokens = kit.tokens || {};
     const ident = kit.identity || {};
     const svgs = kit.generated_svgs || {};
-    const assetUrls = (kit.visuals && kit.visuals.asset_urls) || {};
+    const assetUrls = Object.assign({}, (kit.visuals && kit.visuals.asset_urls) || {}, state.localAssetUrls);
 
     if (frame) {
       frame.style.setProperty('--pv-canvas', tokens.bg_canvas || '#0B0D14');
@@ -822,14 +1041,27 @@
       showStatus('Restricted parent-brand name detected. White-label tenants must use independent brand names.', true);
       return;
     }
+    hideStatus();
+    renderLivePreview(buildLocalFallbackKit(payload));
 
     apiFetch('/api/tenants/preview', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload)
+      body: JSON.stringify(payload),
+      skipOfflineQueue: true
     })
       .then(function (res) {
         if (!res || !res.ok) {
+          renderLivePreview(buildLocalFallbackKit(payload));
+          if (res && (res.status === 401 || res.status === 403)) {
+            const authBannerShown =
+              (typeof window.hasActiveAuthBanner === 'function' && window.hasActiveAuthBanner()) ||
+              Boolean(document.getElementById('flightdeck-auth-banner'));
+            if (authBannerShown) {
+              hideStatus();
+              return;
+            }
+          }
           if (res && res.status === 0) {
             showStatus('Backend preview unreachable — working in local draft mode.', false);
             return;
@@ -841,7 +1073,9 @@
           renderLivePreview(res.data.brand_kit);
         }
       })
-      .catch(function () {
+      .catch(function (err) {
+        console.warn('[branding] preview request failed, keeping local SVG preview:', err);
+        renderLivePreview(buildLocalFallbackKit(payload));
         showStatus('Backend preview unreachable — working in local draft mode.', false);
       });
   }
@@ -914,6 +1148,23 @@
     return '';
   }
 
+  function resetAssetSlot(slot) {
+    const input = $('upload-' + slot);
+    if (input) input.value = '';
+    delete state.localAssetUrls[slot];
+    if (state.visuals && state.visuals.custom_assets) {
+      delete state.visuals.custom_assets[slot];
+    }
+    if (state.latestKit && state.latestKit.visuals && state.latestKit.visuals.asset_urls) {
+      delete state.latestKit.visuals.asset_urls[slot];
+    }
+    const stEl = $('asset-status-' + slot);
+    if (stEl) {
+      stEl.textContent = DEFAULT_ASSET_STATUS[slot] || 'Using generated SVG';
+    }
+    renderLivePreview(buildLocalFallbackKit(buildRequestPayload()));
+  }
+
   function uploadAsset(slot, file) {
     if (!file) return;
     const validationErr = validateClientAssetFile(file);
@@ -940,17 +1191,28 @@
           filename: file.name,
           content_type: file.type || '',
           content_base64: dataUrl
-        })
+        }),
+        skipOfflineQueue: true
       })
         .then(function (res) {
           if (!res || !res.ok) {
-            if (res && res.status === 0) {
+            if (res && (res.status === 0 || res.status === 401 || res.status === 403)) {
+              if (dataUrl.startsWith('data:image/')) {
+                state.localAssetUrls[slot] = dataUrl;
+                const localStEl = $('asset-status-' + slot);
+                if (localStEl) {
+                  localStEl.textContent = 'Local preview: ' + file.name + ' (sign in to save)';
+                }
+                renderLivePreview(buildLocalFallbackKit(buildRequestPayload()));
+                return;
+              }
               showStatus('Asset upload failed due to network error.', true);
               return;
             }
             showStatus((res && res.data && res.data.message) || (res && res.errorMessage) || ('Asset upload rejected for ' + slot), true);
             return;
           }
+          delete state.localAssetUrls[slot];
           if (res.data && res.data.asset) {
             state.visuals.custom_assets = state.visuals.custom_assets || {};
             state.visuals.custom_assets[slot] = res.data.asset;
@@ -964,7 +1226,17 @@
           }
           showStatus('Uploaded and sanitized custom "' + slot + '" asset for "' + state.slug + '".', false);
         })
-        .catch(function () {
+        .catch(function (err) {
+          console.warn('[branding] asset upload error:', err);
+          if (dataUrl.startsWith('data:image/')) {
+            state.localAssetUrls[slot] = dataUrl;
+            const localStEl = $('asset-status-' + slot);
+            if (localStEl) {
+              localStEl.textContent = 'Local preview: ' + file.name + ' (offline)';
+            }
+            renderLivePreview(buildLocalFallbackKit(buildRequestPayload()));
+            return;
+          }
           showStatus('Asset upload failed due to network error.', true);
         });
     };
@@ -975,6 +1247,7 @@
     readFormIntoState();
     const inp = $('upload-' + slot);
     if (inp) inp.value = '';
+    delete state.localAssetUrls[slot];
     if (state.visuals && state.visuals.custom_assets) {
       delete state.visuals.custom_assets[slot];
     }
@@ -990,7 +1263,9 @@
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ slot: slot, action: 'remove' })
-      }).catch(function () {});
+      }).catch(function (err) {
+        console.warn('[branding] failed to remove remote asset slot "' + slot + '":', err);
+      });
     }
     showStatus('Reverted "' + slot + '" slot to generated geometric SVG.', false);
   }
@@ -1111,6 +1386,97 @@
     setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
   }
 
+  function compileBrandKitPdf() {
+    const payload = buildRequestPayload();
+    if (FB.containsParentBrand(JSON.stringify(payload.identity)) || FB.containsParentBrand(payload.slug)) {
+      showStatus('Restricted parent-brand name detected. White-label tenants must use independent brand names.', true);
+      return Promise.resolve(null);
+    }
+
+    const pdfBtn = $('btn-export-brand-kit-pdf');
+    const origLabel = pdfBtn ? pdfBtn.textContent : '';
+    if (pdfBtn) {
+      pdfBtn.disabled = true;
+      pdfBtn.textContent = 'Compiling PDF…';
+    }
+    showStatus('Compiling White-Label Brand Kit PDF…', false);
+
+    const mid = getActiveMatterParam();
+    const compileBody = {
+      template: 'whitelabel_brand_kit',
+      entity: 'FieldIT-WhiteLabel',
+      brand_override: 'FieldIT-WhiteLabel',
+      white_label: true,
+      payload: {
+        tenant_name: payload.identity.brand_name || 'White-Label Operations',
+        tenant_tagline: payload.identity.tagline || '',
+        tenant_issuer: payload.identity.footer_label || payload.identity.brand_name || 'White-Label Operations',
+        white_label: true
+      }
+    };
+    if (mid) compileBody.matter_id = mid;
+    if (payload.slug) compileBody.tenant_slug = payload.slug;
+
+    return apiFetch('/api/templates/compile', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(compileBody),
+      skipOfflineQueue: true
+    })
+      .then(function (res) {
+        if (pdfBtn) {
+          pdfBtn.disabled = false;
+          pdfBtn.textContent = origLabel || 'Preview / Download Brand Kit PDF';
+        }
+        if (!res || !res.ok || !res.data || res.data.status === 'ERROR') {
+          const errMsg = (res && res.status === 0)
+            ? 'Unable to compile Brand Kit PDF while offline or backend is unreachable.'
+            : ((res && (res.errorMessage || (res.data && (res.data.detail || res.data.message || res.data.error)))) || 'Failed to compile Brand Kit PDF.');
+          showStatus(errMsg, true);
+          return null;
+        }
+        const d = res.data;
+        const pdfFile = String(d.pdf_file || d.pdf || ((payload.slug || 'brand-kit') + '-brand-kit.pdf'));
+        const rawUrl = d.pdf_url || (
+          d.matter_id && pdfFile
+            ? ('/api/stage02/file?matter_id=' + encodeURIComponent(d.matter_id) + '&name=' + encodeURIComponent(pdfFile))
+            : ''
+        );
+        const resolvedUrl = rawUrl
+          ? (typeof withTenantUrl === 'function' ? withTenantUrl(rawUrl) : rawUrl)
+          : '';
+        if (resolvedUrl) {
+          const win = typeof window.open === 'function'
+            ? window.open(resolvedUrl, '_blank', 'noopener,noreferrer')
+            : null;
+          if (!win) {
+            const downloadUrl = resolvedUrl + (resolvedUrl.indexOf('?') === -1 ? '?' : '&') + 'download=1';
+            const a = document.createElement('a');
+            a.href = downloadUrl;
+            a.download = pdfFile;
+            a.target = '_blank';
+            a.rel = 'noopener noreferrer';
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+          }
+        }
+        const shaShort = d.pdf_sha256 ? (' · SHA-256 ' + String(d.pdf_sha256).slice(0, 12) + '…') : '';
+        const sizeLabel = d.pdf_bytes ? (' (' + d.pdf_bytes + ' B' + shaShort + ')') : '';
+        showStatus('Compiled Brand Kit PDF: ' + pdfFile + sizeLabel + '.', false);
+        return d;
+      })
+      .catch(function (err) {
+        if (pdfBtn) {
+          pdfBtn.disabled = false;
+          pdfBtn.textContent = origLabel || 'Preview / Download Brand Kit PDF';
+        }
+        console.warn('[branding] Brand Kit PDF compile failed:', err);
+        showStatus('Unable to compile Brand Kit PDF due to network error.', true);
+        return null;
+      });
+  }
+
   function loadSavedTenantsList(selectedSlug) {
     const sel = $('saved-tenants-select');
     if (!sel) return;
@@ -1132,7 +1498,9 @@
           sel.appendChild(opt);
         });
       })
-      .catch(function () {});
+      .catch(function (err) {
+        console.warn('[branding] load saved tenants failed:', err);
+      });
   }
 
   function renderGenerativePanel() {
@@ -1364,7 +1732,9 @@
         loadGenerativeStatus(kit.slug);
         showStatus('Loaded saved white-label brand kit "' + kit.slug + '".', false);
       })
-      .catch(function () {});
+      .catch(function (err) {
+        console.warn('[branding] load tenant brand kit failed:', err);
+      });
   }
 
   function applyAndOpenLaunchpad() {
@@ -1406,6 +1776,23 @@
         }
       });
     }
+
+    const stepTargetMap = {
+      identity: 1,
+      visuals: 2,
+      theme: 3,
+      schemas: 4,
+      review: 5
+    };
+    const stepBtns = Array.from(document.querySelectorAll('[data-step-target]'));
+    stepBtns.forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        const targetNum = stepTargetMap[btn.dataset.stepTarget];
+        if (targetNum) {
+          goToStep(targetNum, targetNum <= state.currentStep);
+        }
+      });
+    });
 
     const resetBtn = $('btn-reset-draft');
     if (resetBtn) {
@@ -1484,6 +1871,12 @@
           }
         });
       }
+      const resetBtn = $('btn-reset-' + slot);
+      if (resetBtn) {
+        resetBtn.addEventListener('click', function () {
+          resetAssetSlot(slot);
+        });
+      }
       const removeBtn = $('btn-remove-' + slot);
       if (removeBtn) {
         removeBtn.addEventListener('click', function () {
@@ -1511,6 +1904,13 @@
       const btn = $(id);
       if (btn) btn.addEventListener('click', exportBrandKit);
     });
+
+    const brandKitPdfBtn = $('btn-export-brand-kit-pdf');
+    if (brandKitPdfBtn) {
+      brandKitPdfBtn.addEventListener('click', function () {
+        compileBrandKitPdf();
+      });
+    }
 
     ['btn-apply-launchpad', 'btn-review-apply-launchpad'].forEach(function (id) {
       const btn = $(id);
@@ -1571,6 +1971,7 @@
     renderSchemaCheckboxes();
     renderGenerativePanel();
     syncMatterNavLinks();
+    renderLivePreview(buildLocalFallbackKit(buildRequestPayload()));
 
     apiFetch('/api/branding/presets')
       .then(function (res) { return res && res.ok ? res.data : null; })
@@ -1590,7 +1991,9 @@
           writeStateIntoForm();
         }
       })
-      .catch(function () {})
+      .catch(function (err) {
+        console.warn('[branding] load branding presets failed:', err);
+      })
       .finally(function () {
         const params = new URLSearchParams(window.location.search);
         const slugParam = (params.get('tenant') || FB.getActiveTenantSlug() || '').trim().toLowerCase();
