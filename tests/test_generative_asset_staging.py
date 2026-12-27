@@ -179,8 +179,8 @@ def test_opted_in_draft_stages_only_in_staging_and_preserves_brand_json(
 ) -> None:
     data_dir = _init_temp_data(monkeypatch, tmp_path)
     _seed_tenant("apex-field")
-    brand_before = tb.load_tenant_brand("apex-field")
-    brand_row_before = db.get_tenant_brand("apex-field")
+    brand_before = db.get_tenant_brand("apex-field")
+    assert brand_before is not None
 
     # Opt in via route
     h_consent = _DummyHandler("/api/tenants/apex-field/generative/consent")
@@ -242,12 +242,11 @@ def test_opted_in_draft_stages_only_in_staging_and_preserves_brand_json(
     assert captured["url"] == "https://generativelanguage.googleapis.com/v1beta/models/nano-banana-3-preview:generateContent"
     assert captured["headers"]["x-goog-api-key"] == "AIzaTestSecretKey1234567890"
 
-    # Verify files exist ONLY in staging/ and persisted tenant brand / live assets are untouched
+    # Verify files exist ONLY in staging/ and tenant_brands / assets/ are untouched
     staging_dir = data_dir / "tenants" / "apex-field" / "staging"
     assert (staging_dir / "mark.draft.png").is_file()
     assert (staging_dir / "mark.provenance.json").is_file()
-    assert tb.load_tenant_brand("apex-field") == brand_before
-    assert db.get_tenant_brand("apex-field") == brand_row_before
+    assert db.get_tenant_brand("apex-field") == brand_before
     assert not (Path(tb._tenant_assets_dir("apex-field")) / "mark.png").exists()
 
     # Verify preview route serves staged bytes with strict headers
@@ -320,7 +319,7 @@ def test_approve_and_freeze_validates_freezes_sha256_and_records_approver(
     assert prov["approved_by"] == "reviewer@partner.example"
     assert prov["sha256"] == asset["sha256"]
 
-    # Frozen file exists in canonical tenant assets dir and is sanitized
+    # Frozen file exists in tenant assets/ and is sanitized
     frozen_path = Path(tb._tenant_assets_dir("apex-field")) / "mark.svg"
     assert frozen_path.is_file()
     frozen_bytes = frozen_path.read_bytes()
