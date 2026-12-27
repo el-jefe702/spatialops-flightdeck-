@@ -71,16 +71,7 @@
   footer_note: "",
 )
 
-#let raw_payload_file = sys.inputs.at("payload_file", default: "").trim()
-#let raw_payload_json = sys.inputs.at("payload", default: "").trim()
-
-#let input_data = if raw_payload_file != "" {
-  json(raw_payload_file)
-} else if raw_payload_json != "" {
-  json(bytes(raw_payload_json))
-} else {
-  (:)
-}
+#let input_data = load_payload((:))
 
 // ----------------------------------------------------------------------------
 // 2. Defensive Value Extractors (handles missing/null JSON fields gracefully)

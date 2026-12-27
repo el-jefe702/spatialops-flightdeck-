@@ -94,15 +94,7 @@
   signoff_statement: "By signing below, the Client acknowledges receipt of the verified deliverables listed in Section 01, confirms satisfactory completion of the acceptance criteria in Section 02, and accepts the warranty and support terms in Section 03.",
 )
 
-#let raw-payload = if "payload" in sys.inputs and sys.inputs.at("payload") != "" {
-  json(bytes(sys.inputs.at("payload")))
-} else if "payload_file" in sys.inputs and sys.inputs.at("payload_file") != "" {
-  json(sys.inputs.at("payload_file"))
-} else {
-  (:)
-}
-
-#let data = default-data + raw-payload
+#let data = load_payload(default-data)
 
 #let matter_id = str(data.at("matter_id", default: default-data.matter_id))
 #let handoff_id = str(data.at("handoff_id", default: "HND-" + matter_id))
