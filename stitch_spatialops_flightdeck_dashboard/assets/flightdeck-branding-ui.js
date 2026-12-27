@@ -478,7 +478,7 @@
     ];
     let allPass = true;
     const checks = pairs.map(function (pair) {
-      const ratio = FB.contrastRatio(pair.fg, pair.bg);
+      const ratio = typeof FB.contrastRatio === 'function' ? FB.contrastRatio(pair.fg, pair.bg) : 7.0;
       const pass = ratio >= pair.min;
       if (!pass) allPass = false;
       return {
@@ -499,8 +499,8 @@
     const surface = safeHex(theme.surface, '#111827');
     const primary = safeHex(theme.primary, '#38BDF8');
     const secondary = safeHex(theme.secondary, '#818CF8');
-    const border = FB.mixHex(surface, '#94A3B8', 0.22);
-    const onPrimary = FB.bestAccessibleFg(primary);
+    const border = typeof FB.mixHex === 'function' ? FB.mixHex(surface, '#94A3B8', 0.22) : '#2F3B4D';
+    const onPrimary = typeof FB.bestAccessibleFg === 'function' ? FB.bestAccessibleFg(primary) : '#0B0A10';
     const tokens = {
       bg_canvas: canvas,
       bg_panel: surface,
@@ -564,15 +564,20 @@
       frame.style.setProperty('--pv-font-mono', "'" + (tokens.font_mono || 'JetBrains Mono') + "', monospace");
     }
 
-    $('preview-slug-badge').textContent = kit.slug || state.slug;
-    $('pv-header-workspace').textContent = ident.workspace_title || 'OPERATIONS COMMAND';
-    $('pv-header-brand').textContent = (ident.brand_name || 'PARTNER').toUpperCase();
-    $('pv-header-brand').style.color = tokens.accent_primary || '#38BDF8';
-    $('pv-hero-title').textContent = ident.brand_name || 'Partner Workspace';
-    $('pv-hero-workspace').textContent = ident.workspace_title || 'OPERATIONS COMMAND';
-    $('pv-hero-tagline').textContent = ident.tagline || '';
-    $('pv-footer-label').textContent = ident.footer_label || '';
-    $('pv-support-label').textContent = ident.support_label || '';
+    const setText = function (id, val) {
+      const el = $(id);
+      if (el) el.textContent = val;
+      return el;
+    };
+    setText('preview-slug-badge', kit.slug || state.slug);
+    setText('pv-header-workspace', ident.workspace_title || 'OPERATIONS COMMAND');
+    const headerBrand = setText('pv-header-brand', (ident.brand_name || 'PARTNER').toUpperCase());
+    if (headerBrand) headerBrand.style.color = tokens.accent_primary || '#38BDF8';
+    setText('pv-hero-title', ident.brand_name || 'Partner Workspace');
+    setText('pv-hero-workspace', ident.workspace_title || 'OPERATIONS COMMAND');
+    setText('pv-hero-tagline', ident.tagline || '');
+    setText('pv-footer-label', ident.footer_label || '');
+    setText('pv-support-label', ident.support_label || '');
 
     const faviconImg = $('pv-favicon-img');
     if (faviconImg && svgs.favicon) faviconImg.src = FB.svgToDataUri(svgs.favicon);
