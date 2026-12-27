@@ -32,7 +32,7 @@
       "id": "guard-wf_01b_viability_gate",
       "name": "Guardrail & Boundary Check",
       "parameters": {
-        "jsCode": "return $input.all().map((item, index) => {\n  const inp = item?.json ?? {};\n  const isIsolated = (inp.isolation !== 'INTERNAL') || inp.isolated === true;\n  const isolation = isIsolated ? 'CLIENT-ISOLATED' : 'INTERNAL';\n  const qdrantIndexing = !isIsolated && inp.qdrant_768d_indexing !== false && inp.allow_qdrant_768d !== false;\n  const entity = inp.entity || 'SpatialOps, LLC';\n  const stage = 'WF_01b_Viability_Gate';\n\n  const marginVal = typeof inp.margin_pct === 'number' ? inp.margin_pct : 85;\n  const marginScore = Math.min(40, Math.round((marginVal / 100) * 40));\n\n  const compVal = String(inp.build_complexity || 'medium').toLowerCase();\n  const compScore = compVal === 'low' ? 30 : compVal === 'high' ? 15 : 25;\n\n  const demandVal = String(inp.demand_signal || 'strong').toLowerCase();\n  const demandScore = demandVal === 'strong' ? 30 : demandVal === 'moderate' ? 20 : 10;\n\n  const totalScore = marginScore + compScore + demandScore;\n  const subScores = { margin: marginScore, build_complexity: compScore, demand_signal: demandScore };\n\n  return {\n    json: {\n      ...inp,\n      ok: true,\n      stage,\n      entity,\n      isolation,\n      isolated: isIsolated,\n      qdrant_768d_indexing: qdrantIndexing,\n      allow_qdrant_768d: qdrantIndexing,\n      qdrant_allowed: qdrantIndexing,\n      qdrant_collection: qdrantIndexing ? 'drive_knowledge_768d' : 'BLOCKED',\n      matter_id: inp.matter_id || null,\n      total_score: totalScore,\n      sub_scores: subScores,\n      viability_pass: totalScore >= 70,\n      note: \"01b-million-o-meter: Weighted sub-scores (Margin, Build Complexity, Demand Signal) applied.\"\n    },\n    pairedItem: { item: index }\n  };\n});",
+        "jsCode": "return $input.all().map((item, index) => {\n  const inp = item?.json ?? {};\n  const isIsolated = (inp.isolation !== 'INTERNAL') || inp.isolated === true;\n  const isolation = isIsolated ? 'CLIENT_ISOLATED' : 'INTERNAL';\n  const qdrantIndexing = !isIsolated && inp.qdrant_768d_indexing !== false && inp.allow_qdrant_768d !== false;\n  const entity = inp.entity || 'SpatialOps, LLC';\n  const stage = 'WF_01b_Viability_Gate';\n\n  const marginVal = typeof inp.margin_pct === 'number' ? inp.margin_pct : 85;\n  const marginScore = Math.min(40, Math.round((marginVal / 100) * 40));\n\n  const compVal = String(inp.build_complexity || 'medium').toLowerCase();\n  const compScore = compVal === 'low' ? 30 : compVal === 'high' ? 15 : 25;\n\n  const demandVal = String(inp.demand_signal || 'strong').toLowerCase();\n  const demandScore = demandVal === 'strong' ? 30 : demandVal === 'moderate' ? 20 : 10;\n\n  const totalScore = marginScore + compScore + demandScore;\n  const subScores = { margin: marginScore, build_complexity: compScore, demand_signal: demandScore };\n\n  return {\n    json: {\n      ...inp,\n      ok: true,\n      stage,\n      entity,\n      isolation,\n      isolated: isIsolated,\n      qdrant_768d_indexing: qdrantIndexing,\n      allow_qdrant_768d: qdrantIndexing,\n      qdrant_allowed: qdrantIndexing,\n      qdrant_collection: qdrantIndexing ? 'drive_knowledge_768d' : 'BLOCKED',\n      matter_id: inp.matter_id || null,\n      total_score: totalScore,\n      sub_scores: subScores,\n      viability_pass: totalScore >= 70,\n      note: \"01b-million-o-meter: Weighted sub-scores (Margin, Build Complexity, Demand Signal) applied.\"\n    },\n    pairedItem: { item: index }\n  };\n});",
         "mode": "runOnceForAllItems"
       },
       "typeVersion": 2
@@ -58,55 +58,46 @@
       ]
     },
     {
-      "id": "if-isolation-guard-accepted-wf-01b-viability-gate",
-      "name": "Isolation Guard Accepted?",
+      "id": "if-isolation-guard-passed-wf01b",
+      "name": "Isolation Guard Passed?",
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.2,
       "position": [
-        500,
+        520,
         300
       ],
       "parameters": {
         "conditions": {
           "options": {
-            "version": 2,
-            "leftValue": "",
             "caseSensitive": true,
-            "typeValidation": "strict"
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
           },
-          "combinator": "and",
           "conditions": [
             {
-              "id": "cond-isolation-not-rejected",
-              "leftValue": "={{ $json.rejected !== true }}",
-              "rightValue": true,
-              "operator": {
-                "type": "boolean",
-                "operation": "equals"
-              }
-            },
-            {
-              "id": "cond-isolation-tenant-valid",
-              "leftValue": "={{ $json.tenant_valid !== false }}",
+              "id": "cond-iso-pass-wf01b",
+              "leftValue": "={{ $json.rejected !== true && $json.tenant_valid === true }}",
               "rightValue": true,
               "operator": {
                 "type": "boolean",
                 "operation": "equals"
               }
             }
-          ]
+          ],
+          "combinator": "and"
         },
         "options": {}
       }
     },
     {
-      "id": "halt-isolation-guard-rejected-wf-01b-viability-gate",
-      "name": "Halt on Isolation Guard Rejection",
+      "id": "noop-tenant-rejected-wf01b",
+      "name": "Return Tenant Rejected",
       "type": "n8n-nodes-base.noOp",
       "typeVersion": 1,
       "position": [
-        680,
-        520
+        740,
+        500
       ],
       "parameters": {}
     }
@@ -127,14 +118,14 @@
       "main": [
         [
           {
-            "node": "Isolation Guard Accepted?",
+            "node": "Isolation Guard Passed?",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Isolation Guard Accepted?": {
+    "Isolation Guard Passed?": {
       "main": [
         [
           {
@@ -145,7 +136,7 @@
         ],
         [
           {
-            "node": "Halt on Isolation Guard Rejection",
+            "node": "Return Tenant Rejected",
             "type": "main",
             "index": 0
           }

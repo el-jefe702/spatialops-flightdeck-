@@ -246,59 +246,50 @@
       "id": "exec-isolation-guard-wf02c"
     },
     {
-      "id": "if-isolation-guard-accepted-wf-02c-verified-docs",
-      "name": "Isolation Guard Accepted?",
+      "id": "if-isolation-guard-passed-wf02c",
+      "name": "Isolation Guard Passed?",
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.2,
       "position": [
-        500,
+        520,
         360
       ],
       "parameters": {
         "conditions": {
           "options": {
-            "version": 2,
-            "leftValue": "",
             "caseSensitive": true,
-            "typeValidation": "strict"
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
           },
-          "combinator": "and",
           "conditions": [
             {
-              "id": "cond-isolation-not-rejected",
-              "leftValue": "={{ $json.rejected !== true }}",
-              "rightValue": true,
-              "operator": {
-                "type": "boolean",
-                "operation": "equals"
-              }
-            },
-            {
-              "id": "cond-isolation-tenant-valid",
-              "leftValue": "={{ $json.tenant_valid !== false }}",
+              "id": "cond-iso-pass-wf02c",
+              "leftValue": "={{ $json.rejected !== true && $json.tenant_valid === true }}",
               "rightValue": true,
               "operator": {
                 "type": "boolean",
                 "operation": "equals"
               }
             }
-          ]
+          ],
+          "combinator": "and"
         },
         "options": {}
       }
     },
     {
-      "id": "respond-invalid-tenant-400-wf-02c-verified-docs",
-      "name": "Respond Invalid Tenant (400)",
+      "id": "respond-tenant-rejected-400-wf02c",
+      "name": "Respond Tenant Rejected (400)",
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1.5,
       "position": [
-        680,
-        580
+        740,
+        560
       ],
       "parameters": {
         "respondWith": "json",
-        "responseBody": "={{ JSON.stringify({ ok: false, rejected: true, tenant_valid: false, tenant_id_valid: false, status: 'REJECTED_INVALID_TENANT', http_status: 400, error: $json.error || 'missing_tenant_id', isolation: $json.isolation || 'CLIENT-ISOLATED', allow_qdrant_768d: false, qdrant_768d_indexing: false, qdrant_collection: 'BLOCKED', isolation_guard_applied: true }) }}",
+        "responseBody": "={{ JSON.stringify({ ok: false, rejected: true, tenant_valid: false, status: \"TENANT_REJECTED\", error: $json.error || \"missing_tenant_id\", http_code: 400 }) }}",
         "options": {
           "responseCode": 400
         }
@@ -408,14 +399,14 @@
       "main": [
         [
           {
-            "node": "Isolation Guard Accepted?",
+            "node": "Isolation Guard Passed?",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Isolation Guard Accepted?": {
+    "Isolation Guard Passed?": {
       "main": [
         [
           {
@@ -426,7 +417,7 @@
         ],
         [
           {
-            "node": "Respond Invalid Tenant (400)",
+            "node": "Respond Tenant Rejected (400)",
             "type": "main",
             "index": 0
           }

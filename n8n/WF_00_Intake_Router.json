@@ -205,7 +205,7 @@
             {
               "name": "isolation",
               "id": "iso-4",
-              "value": "CLIENT-ISOLATED",
+              "value": "CLIENT_ISOLATED",
               "type": "string"
             },
             {
@@ -488,7 +488,7 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "parameters": {
-        "jsCode": "return $input.all().map((item, index) => {\n  const raw = item?.json ?? {};\n  const input = (raw.body && typeof raw.body === 'object') ? raw.body : raw;\n  return {\n    json: {\n      ...input,\n      avenue: 'FieldIT',\n      isolation: 'CLIENT-ISOLATED',\n      isolated: true,\n      client_isolated: true,\n      qdrant_768d_indexing: false,\n      allow_qdrant_768d: false\n    },\n    pairedItem: { item: index }\n  };\n});",
+        "jsCode": "return $input.all().map((item, index) => {\n  const raw = item?.json ?? {};\n  const input = (raw.body && typeof raw.body === 'object') ? raw.body : raw;\n  return {\n    json: {\n      ...input,\n      avenue: 'FieldIT',\n      isolation: 'CLIENT_ISOLATED',\n      isolated: true,\n      client_isolated: true,\n      qdrant_768d_indexing: false,\n      allow_qdrant_768d: false\n    },\n    pairedItem: { item: index }\n  };\n});",
         "mode": "runOnceForAllItems"
       },
       "id": "force-fieldit-wo-defaults",
@@ -518,59 +518,50 @@
       ]
     },
     {
-      "id": "if-isolation-guard-accepted-wf-00-intake-router",
-      "name": "Isolation Guard Accepted?",
+      "id": "if-isolation-guard-passed-wf00",
+      "name": "Isolation Guard Passed?",
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.2,
       "position": [
-        352,
+        372,
         224
       ],
       "parameters": {
         "conditions": {
           "options": {
-            "version": 2,
-            "leftValue": "",
             "caseSensitive": true,
-            "typeValidation": "strict"
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
           },
-          "combinator": "and",
           "conditions": [
             {
-              "id": "cond-isolation-not-rejected",
-              "leftValue": "={{ $json.rejected !== true }}",
-              "rightValue": true,
-              "operator": {
-                "type": "boolean",
-                "operation": "equals"
-              }
-            },
-            {
-              "id": "cond-isolation-tenant-valid",
-              "leftValue": "={{ $json.tenant_valid !== false }}",
+              "id": "cond-iso-pass-wf00",
+              "leftValue": "={{ $json.rejected !== true && $json.tenant_valid === true }}",
               "rightValue": true,
               "operator": {
                 "type": "boolean",
                 "operation": "equals"
               }
             }
-          ]
+          ],
+          "combinator": "and"
         },
         "options": {}
       }
     },
     {
-      "id": "respond-invalid-tenant-400-wf-00-intake-router",
-      "name": "Respond Invalid Tenant (400)",
+      "id": "respond-tenant-rejected-400-wf00",
+      "name": "Respond Tenant Rejected (400)",
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1.5,
       "position": [
-        532,
-        444
+        592,
+        424
       ],
       "parameters": {
         "respondWith": "json",
-        "responseBody": "={{ JSON.stringify({ ok: false, rejected: true, tenant_valid: false, tenant_id_valid: false, status: 'REJECTED_INVALID_TENANT', http_status: 400, error: $json.error || 'missing_tenant_id', isolation: $json.isolation || 'CLIENT-ISOLATED', allow_qdrant_768d: false, qdrant_768d_indexing: false, qdrant_collection: 'BLOCKED', isolation_guard_applied: true }) }}",
+        "responseBody": "={{ JSON.stringify({ ok: false, rejected: true, tenant_valid: false, status: \"TENANT_REJECTED\", error: $json.error || \"missing_tenant_id\", http_code: 400 }) }}",
         "options": {
           "responseCode": 400
         }
@@ -633,7 +624,7 @@
       "main": [
         [
           {
-            "node": "Isolation Guard Accepted?",
+            "node": "Isolation Guard Passed?",
             "type": "main",
             "index": 0
           }
@@ -731,7 +722,7 @@
         ]
       ]
     },
-    "Isolation Guard Accepted?": {
+    "Isolation Guard Passed?": {
       "main": [
         [
           {
@@ -742,7 +733,7 @@
         ],
         [
           {
-            "node": "Respond Invalid Tenant (400)",
+            "node": "Respond Tenant Rejected (400)",
             "type": "main",
             "index": 0
           }

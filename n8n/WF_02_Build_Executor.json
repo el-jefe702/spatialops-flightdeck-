@@ -128,55 +128,46 @@
       }
     },
     {
-      "id": "if-isolation-guard-accepted-wf-02-build-executor",
-      "name": "Isolation Guard Accepted?",
+      "id": "if-isolation-guard-passed-wf02",
+      "name": "Isolation Guard Passed?",
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.2,
       "position": [
-        500,
+        520,
         300
       ],
       "parameters": {
         "conditions": {
           "options": {
-            "version": 2,
-            "leftValue": "",
             "caseSensitive": true,
-            "typeValidation": "strict"
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
           },
-          "combinator": "and",
           "conditions": [
             {
-              "id": "cond-isolation-not-rejected",
-              "leftValue": "={{ $json.rejected !== true }}",
-              "rightValue": true,
-              "operator": {
-                "type": "boolean",
-                "operation": "equals"
-              }
-            },
-            {
-              "id": "cond-isolation-tenant-valid",
-              "leftValue": "={{ $json.tenant_valid !== false }}",
+              "id": "cond-iso-pass-wf02",
+              "leftValue": "={{ $json.rejected !== true && $json.tenant_valid === true }}",
               "rightValue": true,
               "operator": {
                 "type": "boolean",
                 "operation": "equals"
               }
             }
-          ]
+          ],
+          "combinator": "and"
         },
         "options": {}
       }
     },
     {
-      "id": "halt-isolation-guard-rejected-wf-02-build-executor",
-      "name": "Halt on Isolation Guard Rejection",
+      "id": "noop-tenant-rejected-wf02",
+      "name": "Return Tenant Rejected",
       "type": "n8n-nodes-base.noOp",
       "typeVersion": 1,
       "position": [
-        680,
-        520
+        740,
+        500
       ],
       "parameters": {}
     }
@@ -186,7 +177,7 @@
       "main": [
         [
           {
-            "node": "Isolation Guard Accepted?",
+            "node": "Isolation Guard Passed?",
             "type": "main",
             "index": 0
           }
@@ -233,7 +224,7 @@
         ]
       ]
     },
-    "Isolation Guard Accepted?": {
+    "Isolation Guard Passed?": {
       "main": [
         [
           {
@@ -244,7 +235,7 @@
         ],
         [
           {
-            "node": "Halt on Isolation Guard Rejection",
+            "node": "Return Tenant Rejected",
             "type": "main",
             "index": 0
           }

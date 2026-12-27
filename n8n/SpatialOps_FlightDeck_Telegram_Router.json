@@ -22,7 +22,7 @@
     },
     {
       "parameters": {
-        "jsCode": "const msg = ($input.first()?.json ?? {}).message || {};\nconst staticData = $getWorkflowStaticData('global');\nconst defaultAllowed = ['7935209535'];\nconst allowedUserIds = new Set(\n  (Array.isArray(staticData.allowedUserIds) && staticData.allowedUserIds.length > 0\n    ? staticData.allowedUserIds\n    : defaultAllowed\n  ).map(id => String(id).trim()).filter(Boolean)\n);\nconst allowedChatIds = new Set(\n  (Array.isArray(staticData.allowedChatIds) && staticData.allowedChatIds.length > 0\n    ? staticData.allowedChatIds\n    : defaultAllowed\n  ).map(id => String(id).trim()).filter(Boolean)\n);\n\nconst userId = msg.from?.id !== undefined && msg.from?.id !== null ? String(msg.from.id).trim() : '';\nconst chatId = msg.chat?.id !== undefined && msg.chat?.id !== null ? String(msg.chat.id).trim() : '';\n\nif (!userId || !chatId || !allowedUserIds.has(userId) || !allowedChatIds.has(chatId)) {\n  return [];\n}\n\nconst rawText = (msg.text || '').trim();\nconst parts = rawText.split(/\\s+/);\nconst rawCmd = (parts[0] || '').toLowerCase();\nconst command = rawCmd.split('@')[0];\nconst args = rawText.slice(parts[0].length).trim();\nconst argParts = args ? args.split(/\\s+/) : [];\nconst matterId = (argParts[0] || '').trim();\nconst CANONICAL_MATTER_ID_RE = /^MAT-\\d{8}-\\d{3}$/;\nconst matterIdValid = CANONICAL_MATTER_ID_RE.test(matterId);\n\nconst forcedCatalogOrWo = command === '/catalog' || command === '/wo';\n\nreturn [{\n  json: {\n    chatId: msg.chat.id,\n    command,\n    args,\n    matterId,\n    matter_id: matterId,\n    matterIdValid,\n    rawText,\n    userId: msg.from.id,\n    username: msg.from?.username || '',\n    ...(command === '/reinject' && !matterIdValid ? {\n      rejectionMessage: '\u274c */reinject rejected:* Invalid `matterId`. Expected canonical format `MAT-YYYYMMDD-NNN`.'\n    } : {}),\n    ...(command === '/wo' ? { avenue: 'FieldIT' } : {}),\n    ...(forcedCatalogOrWo ? {\n      isolation: 'CLIENT_ISOLATED',\n      isolated: true,\n      qdrant_768d_indexing: false,\n      allow_qdrant_768d: false\n    } : {})\n  }\n}];"
+        "jsCode": "const msg = ($input.first()?.json ?? {}).message || {};\nconst staticData = $getWorkflowStaticData('global');\nconst defaultAllowed = ['7935209535'];\nconst allowedUserIds = new Set(\n  (Array.isArray(staticData.allowedUserIds) && staticData.allowedUserIds.length > 0\n    ? staticData.allowedUserIds\n    : defaultAllowed\n  ).map(id => String(id).trim()).filter(Boolean)\n);\nconst allowedChatIds = new Set(\n  (Array.isArray(staticData.allowedChatIds) && staticData.allowedChatIds.length > 0\n    ? staticData.allowedChatIds\n    : defaultAllowed\n  ).map(id => String(id).trim()).filter(Boolean)\n);\n\nconst userId = msg.from?.id !== undefined && msg.from?.id !== null ? String(msg.from.id).trim() : '';\nconst chatId = msg.chat?.id !== undefined && msg.chat?.id !== null ? String(msg.chat.id).trim() : '';\n\nif (!userId || !chatId || !allowedUserIds.has(userId) || !allowedChatIds.has(chatId)) {\n  return [];\n}\n\nconst rawText = (msg.text || '').trim();\nconst parts = rawText.split(/\\s+/);\nconst rawCmd = (parts[0] || '').toLowerCase();\nconst command = rawCmd.split('@')[0];\nconst args = rawText.slice(parts[0].length).trim();\nconst argParts = args ? args.split(/\\s+/) : [];\nconst matterId = (argParts[0] || '').trim();\nconst CANONICAL_MATTER_ID_RE = /^MAT-\\d{8}-\\d{3}$/;\nconst matterIdValid = CANONICAL_MATTER_ID_RE.test(matterId);\n\nconst forcedCatalogOrWo = command === '/catalog' || command === '/wo';\n\nreturn [{\n  json: {\n    chatId: msg.chat.id,\n    tenant_id: 'spatialops',\n    command,\n    args,\n    matterId,\n    matter_id: matterId,\n    matterIdValid,\n    rawText,\n    userId: msg.from.id,\n    username: msg.from?.username || '',\n    ...(command === '/reinject' && !matterIdValid ? {\n      rejectionMessage: '❌ */reinject rejected:* Invalid `matterId`. Expected canonical format `MAT-YYYYMMDD-NNN`.'\n    } : {}),\n    ...(command === '/wo' ? { avenue: 'FieldIT' } : {}),\n    ...(forcedCatalogOrWo ? {\n      isolation: 'CLIENT_ISOLATED',\n      isolated: true,\n      qdrant_768d_indexing: false,\n      allow_qdrant_768d: false\n    } : {})\n  }\n}];"
       },
       "id": "b1e09d03-2303-44fc-acb0-c1cd353bdf3d",
       "typeVersion": 2,
@@ -313,7 +313,7 @@
         "url": "http://n8n:5678/webhook/wf-00-intake",
         "specifyBody": "json",
         "sendBody": true,
-        "jsonBody": "={{ JSON.stringify({ source: 'telegram', chatId: $json.chatId, args: $json.args, rawText: $json.rawText, userId: $json.userId, username: $json.username, isolation: $json.isolation, isolated: $json.isolated, qdrant_768d_indexing: $json.qdrant_768d_indexing, allow_qdrant_768d: $json.allow_qdrant_768d }) }}",
+        "jsonBody": "={{ JSON.stringify({ tenant_id: $json.tenant_id || 'spatialops', source: 'telegram', chatId: $json.chatId, args: $json.args, rawText: $json.rawText, userId: $json.userId, username: $json.username, isolation: $json.isolation, isolated: $json.isolated, qdrant_768d_indexing: $json.qdrant_768d_indexing, allow_qdrant_768d: $json.allow_qdrant_768d }) }}",
         "method": "POST",
         "genericAuthType": "httpHeaderAuth",
         "sendHeaders": true,
@@ -340,7 +340,7 @@
         "additionalFields": {
           "parse_mode": "Markdown"
         },
-        "text": "={{ $json.error ? '\u274c */intake failed:* ' + ($json.error.message || 'Upstream request failed') : '\u2705 */intake dispatched:*\\n```json\\n' + JSON.stringify($json, null, 2).slice(0, 1500) + '\\n```' }}",
+        "text": "={{ $json.error ? '❌ */intake failed:* ' + ($json.error.message || 'Upstream request failed') : '✅ */intake dispatched:*\\n```json\\n' + JSON.stringify($json, null, 2).slice(0, 1500) + '\\n```' }}",
         "resource": "message",
         "operation": "sendMessage"
       },
@@ -360,7 +360,7 @@
           "timeout": 60000
         },
         "url": "http://n8n:5678/webhook/wf-00b-fieldit-wo",
-        "jsonBody": "={{ JSON.stringify({ source: 'telegram', chatId: $json.chatId, args: $json.args, rawText: $json.rawText, userId: $json.userId, username: $json.username, avenue: 'FieldIT', isolation: 'CLIENT-ISOLATED', isolated: true, qdrant_768d_indexing: false, allow_qdrant_768d: false }) }}",
+        "jsonBody": "={{ JSON.stringify({ tenant_id: $json.tenant_id || 'spatialops', source: 'telegram', chatId: $json.chatId, args: $json.args, rawText: $json.rawText, userId: $json.userId, username: $json.username, avenue: 'FieldIT', isolation: 'CLIENT_ISOLATED', isolated: true, qdrant_768d_indexing: false, allow_qdrant_768d: false }) }}",
         "specifyBody": "json",
         "authentication": "genericCredentialType",
         "method": "POST",
@@ -393,7 +393,7 @@
         },
         "resource": "message",
         "chatId": "={{ $('Parse Command').item.json.chatId }}",
-        "text": "={{ $json.error ? '\u274c */wo failed:* ' + ($json.error.message || 'Upstream request failed') : '\u2705 */wo dispatched:*\\n```json\\n' + JSON.stringify($json, null, 2).slice(0, 1500) + '\\n```' }}",
+        "text": "={{ $json.error ? '❌ */wo failed:* ' + ($json.error.message || 'Upstream request failed') : '✅ */wo dispatched:*\\n```json\\n' + JSON.stringify($json, null, 2).slice(0, 1500) + '\\n```' }}",
         "operation": "sendMessage"
       },
       "typeVersion": 1.2,
@@ -436,7 +436,7 @@
     },
     {
       "parameters": {
-        "text": "={{ $json.error ? '\u274c *FlightDeck Status: OFFLINE*\\n' + ($json.error.message || 'Unreachable') : '*FlightDeck Status: ONLINE*\\nOllama models loaded via Caddy/Sablier:\\n' + (($json.models || []).map(m => '\u2022 `' + m.name + '`').join('\\n') || 'None returned') }}",
+        "text": "={{ $json.error ? '❌ *FlightDeck Status: OFFLINE*\\n' + ($json.error.message || 'Unreachable') : '*FlightDeck Status: ONLINE*\\nOllama models loaded via Caddy/Sablier:\\n' + (($json.models || []).map(m => '• `' + m.name + '`').join('\\n') || 'None returned') }}",
         "resource": "message",
         "operation": "sendMessage",
         "additionalFields": {
@@ -466,7 +466,7 @@
         },
         "specifyBody": "json",
         "method": "POST",
-        "jsonBody": "={{ JSON.stringify({ source: 'telegram', chatId: $json.chatId, matter_id: $json.matter_id || $json.matterId, args: $json.args, userId: $json.userId, isolation: $json.isolation, isolated: $json.isolated, qdrant_768d_indexing: $json.qdrant_768d_indexing, allow_qdrant_768d: $json.allow_qdrant_768d }) }}",
+        "jsonBody": "={{ JSON.stringify({ tenant_id: $json.tenant_id || 'spatialops', source: 'telegram', chatId: $json.chatId, matter_id: $json.matter_id || $json.matterId, args: $json.args, userId: $json.userId, isolation: $json.isolation, isolated: $json.isolated, qdrant_768d_indexing: $json.qdrant_768d_indexing, allow_qdrant_768d: $json.allow_qdrant_768d }) }}",
         "sendHeaders": true,
         "headerParameters": {
           "parameters": [
@@ -498,7 +498,7 @@
       "webhookId": "edc7197f-58c8-45bb-b4e9-cca5fc12e307",
       "typeVersion": 1.2,
       "parameters": {
-        "text": "={{ $json.error ? '\u274c */lock failed:* ' + ($json.error.message || 'Upstream request failed') : '\u2705 */lock complete:*\\n```json\\n' + JSON.stringify($json, null, 2).slice(0, 1500) + '\\n```' }}",
+        "text": "={{ $json.error ? '❌ */lock failed:* ' + ($json.error.message || 'Upstream request failed') : '✅ */lock complete:*\\n```json\\n' + JSON.stringify($json, null, 2).slice(0, 1500) + '\\n```' }}",
         "operation": "sendMessage",
         "resource": "message",
         "chatId": "={{ $('Parse Command').item.json.chatId }}",
@@ -523,7 +523,7 @@
         "options": {
           "timeout": 60000
         },
-        "jsonBody": "={{ JSON.stringify({ source: 'telegram', chatId: $json.chatId, matter_id: $json.matter_id || $json.matterId, args: $json.args, userId: $json.userId, isolation: $json.isolation, isolated: $json.isolated, qdrant_768d_indexing: $json.qdrant_768d_indexing, allow_qdrant_768d: $json.allow_qdrant_768d }) }}",
+        "jsonBody": "={{ JSON.stringify({ tenant_id: $json.tenant_id || 'spatialops', source: 'telegram', chatId: $json.chatId, matter_id: $json.matter_id || $json.matterId, args: $json.args, userId: $json.userId, isolation: $json.isolation, isolated: $json.isolated, qdrant_768d_indexing: $json.qdrant_768d_indexing, allow_qdrant_768d: $json.allow_qdrant_768d }) }}",
         "sendBody": true,
         "authentication": "genericCredentialType",
         "url": "http://n8n:5678/webhook/wf-03-quote",
@@ -550,7 +550,7 @@
       "parameters": {
         "resource": "message",
         "operation": "sendMessage",
-        "text": "={{ $json.error ? '\u274c */quote failed:* ' + ($json.error.message || 'Upstream request failed') : '\u2705 */quote complete:*\\n```json\\n' + JSON.stringify($json, null, 2).slice(0, 1500) + '\\n```' }}",
+        "text": "={{ $json.error ? '❌ */quote failed:* ' + ($json.error.message || 'Upstream request failed') : '✅ */quote complete:*\\n```json\\n' + JSON.stringify($json, null, 2).slice(0, 1500) + '\\n```' }}",
         "additionalFields": {
           "parse_mode": "Markdown"
         },
@@ -583,7 +583,7 @@
         },
         "url": "http://n8n:5678/webhook/wf-02c-docs",
         "genericAuthType": "httpHeaderAuth",
-        "jsonBody": "={{ JSON.stringify({ source: 'telegram', chatId: $json.chatId, matterId: $json.matterId, args: $json.args, userId: $json.userId, isolation: $json.isolation, isolated: $json.isolated, qdrant_768d_indexing: $json.qdrant_768d_indexing, allow_qdrant_768d: $json.allow_qdrant_768d }) }}",
+        "jsonBody": "={{ JSON.stringify({ tenant_id: $json.tenant_id || 'spatialops', source: 'telegram', chatId: $json.chatId, matterId: $json.matterId, args: $json.args, userId: $json.userId, isolation: $json.isolation, isolated: $json.isolated, qdrant_768d_indexing: $json.qdrant_768d_indexing, allow_qdrant_768d: $json.allow_qdrant_768d }) }}",
         "method": "POST",
         "sendHeaders": true,
         "headerParameters": {
@@ -614,7 +614,7 @@
           "parse_mode": "Markdown"
         },
         "operation": "sendMessage",
-        "text": "={{ $json.error ? '\u274c */docs failed:* ' + ($json.error.message || 'Upstream request failed') : '\u2705 */docs built:*\\n```json\\n' + JSON.stringify($json, null, 2).slice(0, 1500) + '\\n```' }}",
+        "text": "={{ $json.error ? '❌ */docs failed:* ' + ($json.error.message || 'Upstream request failed') : '✅ */docs built:*\\n```json\\n' + JSON.stringify($json, null, 2).slice(0, 1500) + '\\n```' }}",
         "chatId": "={{ $('Parse Command').item.json.chatId }}",
         "resource": "message"
       }
@@ -665,7 +665,7 @@
         "additionalFields": {
           "parse_mode": "Markdown"
         },
-        "text": "={{ $json.error ? '\u274c */reinject failed:* ' + ($json.error.message || 'Upstream request failed') : '\u2705 */reinject synced:*\\n```json\\n' + JSON.stringify($json, null, 2).slice(0, 1500) + '\\n```' }}",
+        "text": "={{ $json.error ? '❌ */reinject failed:* ' + ($json.error.message || 'Upstream request failed') : '✅ */reinject synced:*\\n```json\\n' + JSON.stringify($json, null, 2).slice(0, 1500) + '\\n```' }}",
         "resource": "message"
       },
       "typeVersion": 1.2,
@@ -688,7 +688,7 @@
       "parameters": {
         "url": "http://n8n:5678/webhook/wf-04-catalog",
         "authentication": "genericCredentialType",
-        "jsonBody": "={{ JSON.stringify({ source: 'telegram', chatId: $json.chatId, args: $json.args, userId: $json.userId, isolation: 'CLIENT-ISOLATED', isolated: true, qdrant_768d_indexing: false, allow_qdrant_768d: false }) }}",
+        "jsonBody": "={{ JSON.stringify({ tenant_id: $json.tenant_id || 'spatialops', source: 'telegram', chatId: $json.chatId, args: $json.args, userId: $json.userId, isolation: 'CLIENT_ISOLATED', isolated: true, qdrant_768d_indexing: false, allow_qdrant_768d: false }) }}",
         "genericAuthType": "httpHeaderAuth",
         "options": {
           "timeout": 120000
@@ -723,7 +723,7 @@
       "webhookId": "9528baa4-33e6-4a5a-926e-385dcd859cd3",
       "parameters": {
         "resource": "message",
-        "text": "={{ $json.error ? '\u274c */catalog failed:* ' + ($json.error.message || 'Upstream request failed') : '\u2705 */catalog complete:*\\n```json\\n' + JSON.stringify($json, null, 2).slice(0, 1500) + '\\n```' }}",
+        "text": "={{ $json.error ? '❌ */catalog failed:* ' + ($json.error.message || 'Upstream request failed') : '✅ */catalog complete:*\\n```json\\n' + JSON.stringify($json, null, 2).slice(0, 1500) + '\\n```' }}",
         "chatId": "={{ $('Parse Command').item.json.chatId }}",
         "additionalFields": {
           "parse_mode": "Markdown"
@@ -745,7 +745,7 @@
         "authentication": "genericCredentialType",
         "genericAuthType": "httpHeaderAuth",
         "url": "http://n8n:5678/webhook/wf-05-audit",
-        "jsonBody": "={{ JSON.stringify({ source: 'telegram', chatId: $json.chatId, args: $json.args, userId: $json.userId, isolation: $json.isolation, isolated: $json.isolated, qdrant_768d_indexing: $json.qdrant_768d_indexing, allow_qdrant_768d: $json.allow_qdrant_768d }) }}",
+        "jsonBody": "={{ JSON.stringify({ tenant_id: $json.tenant_id || 'spatialops', source: 'telegram', chatId: $json.chatId, args: $json.args, userId: $json.userId, isolation: $json.isolation, isolated: $json.isolated, qdrant_768d_indexing: $json.qdrant_768d_indexing, allow_qdrant_768d: $json.allow_qdrant_768d }) }}",
         "specifyBody": "json",
         "sendHeaders": true,
         "headerParameters": {
@@ -772,7 +772,7 @@
       "parameters": {
         "operation": "sendMessage",
         "resource": "message",
-        "text": "={{ $json.error ? '\u274c */audit failed:* ' + ($json.error.message || 'Upstream request failed') : '\u2705 */audit complete:*\\n```json\\n' + JSON.stringify($json, null, 2).slice(0, 1500) + '\\n```' }}",
+        "text": "={{ $json.error ? '❌ */audit failed:* ' + ($json.error.message || 'Upstream request failed') : '✅ */audit complete:*\\n```json\\n' + JSON.stringify($json, null, 2).slice(0, 1500) + '\\n```' }}",
         "chatId": "={{ $('Parse Command').item.json.chatId }}",
         "additionalFields": {
           "parse_mode": "Markdown"
@@ -796,7 +796,7 @@
       "typeVersion": 1.2,
       "id": "20bb41ef-4960-4c07-bb1a-8d5b0706ffa9",
       "parameters": {
-        "text": "*SpatialOps: FlightDeck Commands*\n\u2022 `/flightdeck` \u2014 Launch FlightDeck Mini App\n\u2022 `/intake <notes>` \u2014 00 intake router\n\u2022 `/wo <details>` \u2014 00b FieldIT work order\n\u2022 `/status` \u2014 Wake & check Ollama via Sablier\n\u2022 `/lock <matter>` \u2014 01 lock-gate approval\n\u2022 `/quote <matter>` \u2014 03 quote / invoice\n\u2022 `/docs <matter>` \u2014 02c Typst PDF build\n\u2022 `/reinject <matter>` \u2014 09 FlightDeck re-inject\n\u2022 `/catalog` \u2014 04 Drive & Qdrant catalog\n\u2022 `/audit` \u2014 05 RSI audit\n\u2022 `/help` \u2014 Show this list",
+        "text": "*SpatialOps: FlightDeck Commands*\n• `/flightdeck` — Launch FlightDeck Mini App\n• `/intake <notes>` — 00 intake router\n• `/wo <details>` — 00b FieldIT work order\n• `/status` — Wake & check Ollama via Sablier\n• `/lock <matter>` — 01 lock-gate approval\n• `/quote <matter>` — 03 quote / invoice\n• `/docs <matter>` — 02c Typst PDF build\n• `/reinject <matter>` — 09 FlightDeck re-inject\n• `/catalog` — 04 Drive & Qdrant catalog\n• `/audit` — 05 RSI audit\n• `/help` — Show this list",
         "additionalFields": {
           "parse_mode": "Markdown",
           "reply_markup": {
@@ -1010,59 +1010,50 @@
         },
         "resource": "message",
         "operation": "sendMessage",
-        "text": "={{ $json.rejectionMessage || '\u274c */reinject rejected:* Invalid `matterId`. Expected canonical format `MAT-YYYYMMDD-NNN`.' }}"
+        "text": "={{ $json.rejectionMessage || '❌ */reinject rejected:* Invalid `matterId`. Expected canonical format `MAT-YYYYMMDD-NNN`.' }}"
       }
     },
     {
-      "id": "if-isolation-guard-accepted-spatialops-flightdeck-telegram-router",
-      "name": "Isolation Guard Accepted?",
+      "id": "if-isolation-guard-passed-telegram",
+      "name": "Isolation Guard Passed?",
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.2,
       "position": [
-        496,
+        516,
         96
       ],
       "parameters": {
         "conditions": {
           "options": {
-            "version": 2,
-            "leftValue": "",
             "caseSensitive": true,
-            "typeValidation": "strict"
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
           },
-          "combinator": "and",
           "conditions": [
             {
-              "id": "cond-isolation-not-rejected",
-              "leftValue": "={{ $json.rejected !== true }}",
-              "rightValue": true,
-              "operator": {
-                "type": "boolean",
-                "operation": "equals"
-              }
-            },
-            {
-              "id": "cond-isolation-tenant-valid",
-              "leftValue": "={{ $json.tenant_valid !== false }}",
+              "id": "cond-iso-pass-telegram",
+              "leftValue": "={{ $json.rejected !== true && $json.tenant_valid === true }}",
               "rightValue": true,
               "operator": {
                 "type": "boolean",
                 "operation": "equals"
               }
             }
-          ]
+          ],
+          "combinator": "and"
         },
         "options": {}
       }
     },
     {
-      "id": "halt-isolation-guard-rejected-spatialops-flightdeck-telegram-router",
-      "name": "Halt on Isolation Guard Rejection",
+      "id": "noop-tenant-rejected-telegram",
+      "name": "Halt Tenant Rejected",
       "type": "n8n-nodes-base.noOp",
       "typeVersion": 1,
       "position": [
-        676,
-        316
+        736,
+        296
       ],
       "parameters": {}
     }
@@ -1127,7 +1118,7 @@
       "main": [
         [
           {
-            "node": "Isolation Guard Accepted?",
+            "node": "Isolation Guard Passed?",
             "type": "main",
             "index": 0
           }
@@ -1306,7 +1297,7 @@
         ]
       ]
     },
-    "Isolation Guard Accepted?": {
+    "Isolation Guard Passed?": {
       "main": [
         [
           {
@@ -1317,7 +1308,7 @@
         ],
         [
           {
-            "node": "Halt on Isolation Guard Rejection",
+            "node": "Halt Tenant Rejected",
             "type": "main",
             "index": 0
           }

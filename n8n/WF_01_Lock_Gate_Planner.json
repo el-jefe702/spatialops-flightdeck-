@@ -44,10 +44,9 @@
       ],
       "parameters": {
         "path": "wf-01-lock-gate",
-        "responseMode": "lastNode",
+        "responseMode": "responseNode",
         "httpMethod": "POST",
-        "authentication": "jwtAuth",
-        "responseData": "firstEntryJson"
+        "authentication": "headerAuth"
       }
     },
     {
@@ -71,57 +70,120 @@
       }
     },
     {
-      "id": "if-isolation-guard-accepted-wf-01-lock-gate-planner",
-      "name": "Isolation Guard Accepted?",
+      "id": "if-isolation-guard-passed-wf01",
+      "name": "Isolation Guard Passed?",
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.2,
       "position": [
-        500,
+        520,
         360
       ],
       "parameters": {
         "conditions": {
           "options": {
-            "version": 2,
-            "leftValue": "",
             "caseSensitive": true,
-            "typeValidation": "strict"
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
           },
-          "combinator": "and",
           "conditions": [
             {
-              "id": "cond-isolation-not-rejected",
-              "leftValue": "={{ $json.rejected !== true }}",
-              "rightValue": true,
-              "operator": {
-                "type": "boolean",
-                "operation": "equals"
-              }
-            },
-            {
-              "id": "cond-isolation-tenant-valid",
-              "leftValue": "={{ $json.tenant_valid !== false }}",
+              "id": "cond-iso-pass-wf01",
+              "leftValue": "={{ $json.rejected !== true && $json.tenant_valid === true }}",
               "rightValue": true,
               "operator": {
                 "type": "boolean",
                 "operation": "equals"
               }
             }
-          ]
+          ],
+          "combinator": "and"
         },
         "options": {}
       }
     },
     {
-      "id": "halt-isolation-guard-rejected-wf-01-lock-gate-planner",
-      "name": "Halt on Isolation Guard Rejection",
-      "type": "n8n-nodes-base.noOp",
-      "typeVersion": 1,
+      "id": "respond-tenant-rejected-400-wf01",
+      "name": "Respond Tenant Rejected (400)",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        740,
+        560
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: false, rejected: true, tenant_valid: false, status: \"TENANT_REJECTED\", error: $json.error || \"missing_tenant_id\", http_code: 400 }) }}",
+        "options": {
+          "responseCode": 400
+        }
+      }
+    },
+    {
+      "id": "if-valid-matter-id-wf01",
+      "name": "Valid Matter ID?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
       "position": [
         680,
-        580
+        300
       ],
-      "parameters": {}
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "typeValidation": "strict",
+            "leftValue": "",
+            "caseSensitive": true
+          },
+          "conditions": [
+            {
+              "id": "cond-wf01-mid",
+              "leftValue": "={{ $json.invalid_matter_id !== true }}",
+              "rightValue": true,
+              "operator": {
+                "operation": "equals",
+                "type": "boolean"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "respond-invalid-matter-id-400-wf01",
+      "name": "Respond Invalid Matter ID (400)",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        920,
+        440
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: false, status: \"INVALID_MATTER_ID\", error: \"invalid_matter_id\", http_code: 400, stage: \"WF_01_Lock_Gate_Planner\", matter_id: $json.matter_id, message: \"matter_id must match ^MAT-\\\\d{8}-\\\\d{3}$\" }) }}",
+        "options": {
+          "responseCode": 400
+        }
+      }
+    },
+    {
+      "id": "respond-lock-gate-ok-200-wf01",
+      "name": "Respond Lock Gate OK (200)",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        920,
+        240
+      ],
+      "parameters": {
+        "respondWith": "firstIncomingItem",
+        "options": {
+          "responseCode": 200
+        }
+      }
     }
   ],
   "connections": {
@@ -140,7 +202,7 @@
       "main": [
         [
           {
-            "node": "Isolation Guard Accepted?",
+            "node": "Isolation Guard Passed?",
             "type": "main",
             "index": 0
           }
@@ -158,7 +220,7 @@
         ]
       ]
     },
-    "Isolation Guard Accepted?": {
+    "Isolation Guard Passed?": {
       "main": [
         [
           {
@@ -169,7 +231,36 @@
         ],
         [
           {
-            "node": "Halt on Isolation Guard Rejection",
+            "node": "Respond Tenant Rejected (400)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Guardrail & Boundary Check": {
+      "main": [
+        [
+          {
+            "node": "Valid Matter ID?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Valid Matter ID?": {
+      "main": [
+        [
+          {
+            "node": "Respond Lock Gate OK (200)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Invalid Matter ID (400)",
             "type": "main",
             "index": 0
           }
