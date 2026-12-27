@@ -4265,6 +4265,316 @@ pre {
   }
 }
 
+/* Global Past-Due Dunning Strip & HTTP 402 Recovery Modal */
+.fd-dunning-strip {
+  width: 100%;
+  background: rgba(255, 185, 95, 0.10);
+  border-bottom: 1px solid rgba(255, 185, 95, 0.40);
+  padding: 0.5rem 1.5rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.fd-dunning-strip[hidden] {
+  display: none !important;
+}
+
+.fd-dunning-left {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  min-width: 0;
+  flex: 1 1 280px;
+}
+
+.fd-dunning-icon {
+  color: #FFB95F;
+  flex-shrink: 0;
+}
+
+.fd-dunning-text {
+  margin: 0;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: 12px;
+  line-height: 18px;
+  font-weight: 500;
+  color: #FFB95F;
+}
+
+.fd-dunning-deadline {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 13px;
+  font-weight: 500;
+  color: #FFDDB8;
+}
+
+.fd-dunning-btn {
+  background: #181B25;
+  border: 1px solid rgba(255, 185, 95, 0.60);
+  color: #FFB95F;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
+  padding: 0.375rem 0.75rem;
+  border-radius: 4px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 150ms ease, border-color 150ms ease;
+}
+
+.fd-dunning-btn:hover:not(:disabled) {
+  background: rgba(255, 185, 95, 0.16);
+  border-color: #FFB95F;
+}
+
+.fd-dunning-btn:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.fd-billing-recovery-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  background: rgba(10, 14, 23, 0.84);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1.5rem;
+}
+
+.fd-billing-recovery-backdrop[hidden] {
+  display: none !important;
+}
+
+.fd-billing-recovery-modal {
+  width: 100%;
+  max-width: 540px;
+  background: #181B25;
+  background-color: #181B25;
+  border: 1px solid #3D494C;
+  border-radius: 6px;
+  padding: 1.5rem;
+  color: #DFE2EF;
+}
+
+.fd-billing-recovery-header {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.875rem;
+  padding-bottom: 1rem;
+  border-bottom: 1px solid #3D494C;
+}
+
+.fd-billing-recovery-icon {
+  width: 36px;
+  height: 36px;
+  border-radius: 6px;
+  background: rgba(255, 179, 173, 0.10);
+  border: 1px solid rgba(255, 179, 173, 0.40);
+  color: #FFB3AD;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.fd-billing-recovery-title-wrap {
+  min-width: 0;
+}
+
+.fd-billing-recovery-eyebrow {
+  display: block;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 11px;
+  line-height: 16px;
+  letter-spacing: 0.02em;
+  font-weight: 500;
+  color: #FFB3AD;
+  text-transform: uppercase;
+  margin-bottom: 0.125rem;
+}
+
+.fd-billing-recovery-title {
+  margin: 0;
+  font-family: 'Space Grotesk', system-ui, sans-serif;
+  font-size: 18px;
+  line-height: 26px;
+  letter-spacing: -0.01em;
+  font-weight: 600;
+  color: #DFE2EF;
+}
+
+.fd-billing-recovery-body {
+  padding: 1rem 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.fd-billing-recovery-message {
+  margin: 0;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: 14px;
+  line-height: 20px;
+  color: #BCC9CD;
+}
+
+.fd-billing-recovery-summary {
+  background: #0A0E17;
+  border: 1px solid #3D494C;
+  border-radius: 6px;
+  padding: 0.625rem 1rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.fd-billing-recovery-summary[hidden] {
+  display: none !important;
+}
+
+.fd-billing-recovery-pair {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.fd-billing-recovery-pair[hidden] {
+  display: none !important;
+}
+
+.fd-billing-recovery-k {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 11px;
+  color: #BCC9CD;
+}
+
+.fd-billing-recovery-v {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 13px;
+  font-weight: 500;
+  color: #DFE2EF;
+}
+
+.fd-billing-recovery-v.is-alert {
+  color: #FFB3AD;
+}
+
+.fd-billing-recovery-divider {
+  width: 1px;
+  height: 16px;
+  background: #3D494C;
+}
+
+.fd-billing-recovery-divider[hidden] {
+  display: none !important;
+}
+
+.fd-billing-recovery-feedback {
+  background: rgba(147, 0, 10, 0.25);
+  border: 1px solid rgba(255, 179, 173, 0.50);
+  color: #FFDAD6;
+  border-radius: 4px;
+  padding: 0.5rem 0.75rem;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.fd-billing-recovery-feedback[hidden] {
+  display: none !important;
+}
+
+.fd-billing-recovery-footer {
+  padding-top: 1rem;
+  border-top: 1px solid #3D494C;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.625rem;
+  flex-wrap: wrap;
+}
+
+.fd-billing-recovery-btn-ghost {
+  background: transparent;
+  border: 1px solid transparent;
+  color: #BCC9CD;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: 12px;
+  font-weight: 500;
+  padding: 0.5rem 0.75rem;
+  border-radius: 4px;
+  cursor: pointer;
+  transition: background-color 150ms ease, color 150ms ease;
+}
+
+.fd-billing-recovery-btn-ghost:hover {
+  background: #262A34;
+  color: #DFE2EF;
+}
+
+.fd-billing-recovery-btn-secondary {
+  background: #181B25;
+  border: 1px solid #3D494C;
+  color: #DFE2EF;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: 12px;
+  font-weight: 500;
+  padding: 0.5rem 1rem;
+  border-radius: 4px;
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: border-color 150ms ease, color 150ms ease;
+}
+
+.fd-billing-recovery-btn-secondary:hover {
+  border-color: #4CD7F6;
+  color: #FFFFFF;
+}
+
+.fd-billing-recovery-btn-primary {
+  background: #06B6D4;
+  border: 1px solid #06B6D4;
+  color: #001F26;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 0.5rem 1rem;
+  border-radius: 4px;
+  cursor: pointer;
+  transition: background-color 150ms ease, border-color 150ms ease;
+}
+
+.fd-billing-recovery-btn-primary:hover:not(:disabled) {
+  background: #4CD7F6;
+  border-color: #4CD7F6;
+}
+
+.fd-billing-recovery-btn-primary:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+
+@media (max-width: 640px) {
+  .fd-dunning-strip {
+    padding: 0.5rem 0.75rem;
+  }
+
+  .fd-billing-recovery-modal {
+    padding: 1rem;
+  }
+}
+
 /* 4. Strict Accessibility & Reduced Motion */
 @media (prefers-reduced-motion: reduce) {
   *,

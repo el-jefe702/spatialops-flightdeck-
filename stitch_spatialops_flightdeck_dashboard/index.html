@@ -575,6 +575,14 @@
           </div>
           <div class="flex items-center gap-2">
             <button
+              id="billing-refresh-btn"
+              type="button"
+              hidden
+              class="font-mono text-[11px] px-2.5 py-1 rounded bg-[#0B0A10] border border-[#FFB95F]/60 text-[#FFB95F] hover:bg-[#FFB95F]/15 cursor-pointer transition-colors"
+            >
+              Refresh Status
+            </button>
+            <button
               id="billing-portal-btn"
               type="button"
               hidden
@@ -845,6 +853,7 @@
       const billingPlanNameEl = document.getElementById('billing-plan-name');
       const billingPeriodLabel = document.getElementById('billing-period-label');
       const billingPortalBtn = document.getElementById('billing-portal-btn');
+      const billingRefreshBtn = document.getElementById('billing-refresh-btn');
       const billingFeedbackEl = document.getElementById('billing-feedback-msg');
       const billingQuotaGrid = document.getElementById('billing-quota-grid');
       const billingPlansGrid = document.getElementById('billing-plans-grid');
@@ -857,6 +866,38 @@
 
       let billingPlansCache = [];
       let billingStatusCache = null;
+      let billingPollTimer = null;
+      let billingPollSeq = 0;
+      const BILLING_CHECKOUT_POLL_DELAYS_MS = [1000, 1500, 2000, 2500, 3500, 4500];
+
+      function getBillingTenantId() {
+        return (typeof window.getRequestTenantId === 'function')
+          ? window.getRequestTenantId()
+          : ((typeof window.getActiveTenantId === 'function' && window.getActiveTenantId()) || 'internal');
+      }
+
+      function buildBillingFetchOptions(extra) {
+        const base = extra ? Object.assign({}, extra) : {};
+        const headers = Object.assign({}, base.headers || {}, {
+          'X-Tenant-Id': getBillingTenantId()
+        });
+        const token = typeof window.getAuthToken === 'function' ? window.getAuthToken() : '';
+        if (token && !headers.Authorization && !headers.authorization) {
+          headers.Authorization = 'Bearer ' + token;
+        }
+        base.headers = headers;
+        if (!base.credentials) {
+          base.credentials = 'same-origin';
+        }
+        return base;
+      }
+
+      function clearBillingPollTimer() {
+        if (billingPollTimer) {
+          clearTimeout(billingPollTimer);
+          billingPollTimer = null;
+        }
+      }
 
       function setBillingPanelHidden(hidden) {
         const isHidden = Boolean(hidden);
@@ -938,7 +979,7 @@
         setBillingFeedback('', '');
         const origin = window.location.origin || '';
         const basePath = window.location.pathname || '/';
-        fetch('/api/billing/checkout', {
+        authFetch('/api/billing/checkout', buildBillingFetchOptions({
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -947,7 +988,7 @@
             success_url: origin + basePath + '?checkout=success&plan=' + encodeURIComponent(planId),
             cancel_url: origin + basePath + '?checkout=canceled'
           })
-        })
+        }))
           .then(function (r) {
             return r.json().then(function (data) { return { ok: r.ok, data: data }; });
           })
@@ -989,13 +1030,13 @@
         setBillingFeedback('', '');
         const origin = window.location.origin || '';
         const basePath = window.location.pathname || '/';
-        fetch('/api/billing/portal', {
+        authFetch('/api/billing/portal', buildBillingFetchOptions({
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             return_url: origin + basePath
           })
-        })
+        }))
           .then(function (r) {
             return r.json().then(function (data) { return { ok: r.ok, data: data }; });
           })
@@ -1025,6 +1066,11 @@
 
       if (billingPortalBtn) {
         billingPortalBtn.addEventListener('click', openStripePortal);
+      }
+      if (billingRefreshBtn) {
+        billingRefreshBtn.addEventListener('click', function () {
+          refreshBillingStatus();
+        });
       }
 
       function renderBillingPlans(plans, statusData) {
@@ -1125,20 +1171,77 @@
         renderBillingPlans(billingPlansCache, statusData);
       }
 
+      function fetchBillingStatusAuthed() {
+        return authFetch('/api/billing/status', buildBillingFetchOptions())
+          .then(function (r) { return r.ok ? r.json() : null; })
+          .catch(function (err) {
+            console.warn('[flightdeck] billing status fetch failed:', err);
+            return null;
+          });
+      }
+
+      function scheduleCheckoutStatusPoll(seq, attemptIdx) {
+        if (seq !== billingPollSeq) return;
+        if (attemptIdx >= BILLING_CHECKOUT_POLL_DELAYS_MS.length) {
+          clearBillingPollTimer();
+          setBillingFeedback(
+            'Stripe Checkout completed, but webhook sync is still pending. Click "Refresh Status" to check again.',
+            ''
+          );
+          if (billingRefreshBtn) billingRefreshBtn.hidden = false;
+          return;
+        }
+        const delayMs = BILLING_CHECKOUT_POLL_DELAYS_MS[attemptIdx];
+        billingPollTimer = setTimeout(function () {
+          billingPollTimer = null;
+          if (seq !== billingPollSeq) return;
+          setBillingFeedback(
+            'Stripe Checkout completed — syncing verified workspace entitlements… (check ' +
+              (attemptIdx + 1) + '/' + BILLING_CHECKOUT_POLL_DELAYS_MS.length + ')',
+            'success'
+          );
+          fetchBillingStatusAuthed().then(function (statusRes) {
+            if (seq !== billingPollSeq) return;
+            if (statusRes && statusRes.ok) {
+              renderBillingStatus(statusRes);
+              if (statusRes.entitlement && statusRes.entitlement.allowed) {
+                clearBillingPollTimer();
+                if (billingRefreshBtn) billingRefreshBtn.hidden = true;
+                setBillingFeedback('Subscription active — workspace entitlements verified.', 'success');
+                return;
+              }
+            }
+            scheduleCheckoutStatusPoll(seq, attemptIdx + 1);
+          });
+        }, delayMs);
+      }
+
       function loadBillingOnboarding() {
+        clearBillingPollTimer();
+        const seq = ++billingPollSeq;
         const urlParams = new URLSearchParams(window.location.search || '');
         const checkoutFlag = urlParams.get('checkout');
+        const billingParam = urlParams.get('billing');
+        if (billingRefreshBtn) billingRefreshBtn.hidden = true;
         if (checkoutFlag === 'success') {
           setBillingPanelHidden(false);
           setBillingFeedback('Stripe Checkout completed — syncing verified workspace entitlements…', 'success');
         } else if (checkoutFlag === 'canceled') {
           setBillingPanelHidden(false);
           setBillingFeedback('Stripe Checkout was canceled. Select a FieldIT plan below whenever you are ready.', '');
+        } else if (billingParam === 'open') {
+          setBillingPanelHidden(false);
         }
         Promise.all([
-          fetch('/api/billing/plans').then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }),
-          fetch('/api/billing/status').then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; })
+          authFetch('/api/billing/plans', buildBillingFetchOptions())
+            .then(function (r) { return r.ok ? r.json() : null; })
+            .catch(function (err) {
+              console.warn('[flightdeck] billing plans fetch failed:', err);
+              return null;
+            }),
+          fetchBillingStatusAuthed()
         ]).then(function (results) {
+          if (seq !== billingPollSeq) return;
           const plansRes = results[0];
           const statusRes = results[1];
           if (plansRes && Array.isArray(plansRes.plans)) {
@@ -1146,12 +1249,23 @@
           }
           if (statusRes && statusRes.ok) {
             renderBillingStatus(statusRes);
+            if (checkoutFlag === 'success') {
+              if (statusRes.entitlement && statusRes.entitlement.allowed) {
+                if (billingRefreshBtn) billingRefreshBtn.hidden = true;
+                setBillingFeedback('Subscription active — workspace entitlements verified.', 'success');
+              } else {
+                scheduleCheckoutStatusPoll(seq, 0);
+              }
+            }
           } else {
             if (billingStatusPill) {
               billingStatusPill.textContent = 'OFFLINE CACHE';
               billingStatusPill.className = 'fd-billing-status-pill is-grace';
             }
             if (billingPlanNameEl) billingPlanNameEl.textContent = 'Local Entitlement Cache';
+            if (checkoutFlag === 'success') {
+              scheduleCheckoutStatusPoll(seq, 0);
+            }
           }
         });
       }
