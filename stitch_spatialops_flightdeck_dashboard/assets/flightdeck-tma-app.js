@@ -1168,33 +1168,65 @@
       return Promise.resolve();
     }
     var btn = $('tma-btn-reinject');
-    if (btn) btn.disabled = true;
-    haptic('light');
+    var confirmMessage = 'Reinject matter ' + mid + ' through Stage 09? This re-queues the matter in the pipeline.';
+    var confirmFn = typeof globalScope.openConfirmModal === 'function'
+      ? globalScope.openConfirmModal
+      : (typeof openConfirmModal === 'function' ? openConfirmModal : null);
 
-    return tmaApiFetch('/api/matters/' + encodeURIComponent(mid) + '/reinject', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ matter_id: mid, source: 'telegram-mini-app' })
-    })
-      .then(function (r) {
-        if (r && r.queued) {
-          showTmaToast(r.errorMessage || 'Offline · queued for sync', 'ok');
-          return null;
-        }
-        return r.json().catch(function () { return {}; }).then(function (data) {
-          if (!r.ok) {
-            throw new Error((data && (data.message || data.error)) || ('HTTP ' + r.status));
-          }
-          showTmaToast('Reinject triggered for ' + mid, 'ok');
-          return loadMatterDetail(mid);
-        });
-      })
-      .catch(function (err) {
-        showTmaToast('Reinject: ' + err.message, 'error');
-      })
-      .finally(function () {
-        if (btn) btn.disabled = false;
+    var confirmPromise;
+    if (confirmFn) {
+      confirmPromise = confirmFn({
+        id: 'tma-reinject-confirm-modal',
+        title: 'Reinject Matter (Stage 09)?',
+        message: confirmMessage,
+        confirmLabel: 'Reinject Matter',
+        cancelLabel: 'Cancel',
+        tone: 'secondary',
+        triggerEl: btn
       });
+    } else {
+      var tg = getTg();
+      if (tg && typeof tg.showConfirm === 'function') {
+        confirmPromise = new Promise(function (resolve) {
+          tg.showConfirm(confirmMessage, function (ok) {
+            resolve(Boolean(ok));
+          });
+        });
+      } else {
+        confirmPromise = Promise.resolve(false);
+      }
+    }
+
+    return Promise.resolve(confirmPromise).then(function (confirmed) {
+      if (!confirmed) return;
+      if (btn) btn.disabled = true;
+      haptic('light');
+
+      return tmaApiFetch('/api/matters/' + encodeURIComponent(mid) + '/reinject', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ matter_id: mid, source: 'telegram-mini-app' })
+      })
+        .then(function (r) {
+          if (r && r.queued) {
+            showTmaToast(r.errorMessage || 'Offline · queued for sync', 'ok');
+            return null;
+          }
+          return r.json().catch(function () { return {}; }).then(function (data) {
+            if (!r.ok) {
+              throw new Error((data && (data.message || data.error)) || ('HTTP ' + r.status));
+            }
+            showTmaToast('Reinject triggered for ' + mid, 'ok');
+            return loadMatterDetail(mid);
+          });
+        })
+        .catch(function (err) {
+          showTmaToast('Reinject: ' + err.message, 'error');
+        })
+        .finally(function () {
+          if (btn) btn.disabled = false;
+        });
+    });
   }
 
   function renderIntakeControls() {

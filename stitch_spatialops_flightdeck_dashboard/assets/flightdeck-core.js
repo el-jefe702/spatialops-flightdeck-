@@ -3288,7 +3288,29 @@ function showToast(message, tone, options) {
   }
   host.className = 'fd-toast ' + toneClass;
   if (host.style) host.style.zIndex = '60';
+  const toastToken = (host._toastToken || 0) + 1;
+  host._toastToken = toastToken;
   host.textContent = String(message == null ? '' : message);
+  const actionLabel = typeof opts.actionLabel === 'string' ? opts.actionLabel.trim() : '';
+  if (actionLabel && typeof opts.onAction === 'function') {
+    const actionBtn = document.createElement('button');
+    actionBtn.type = 'button';
+    actionBtn.className = 'fd-toast-action';
+    actionBtn.textContent = actionLabel;
+    let actionFired = false;
+    actionBtn.addEventListener('click', function () {
+      if (actionFired) return;
+      actionFired = true;
+      try {
+        opts.onAction();
+      } finally {
+        if (host._toastToken === toastToken) {
+          hideToast();
+        }
+      }
+    });
+    host.appendChild(actionBtn);
+  }
   const dismissBtn = document.createElement('button');
   dismissBtn.type = 'button';
   dismissBtn.className = 'fd-toast-dismiss';
