@@ -45,12 +45,14 @@
           <option value="">New White-Label Tenant…</option>
         </select>
       </label>
-      <a id="btn-open-tma" href="/tma.html" class="fd-btn px-2.5 py-1 rounded bg-[#0F172A] fd-hairline-border text-[#7DD3FC] hover:border-[#00F2FF] hover:text-[#F8FAFC]">
-        Telegram Mini App
-      </a>
-      <a id="btn-return-launchpad" href="/" class="fd-btn px-2.5 py-1 rounded bg-[#0F172A] fd-hairline-border text-[#CBD5E1] hover:border-[#00F2FF] hover:text-[#F8FAFC]">
-        ← Return to Launchpad
-      </a>
+      <nav aria-label="Brand Studio navigation" class="flex flex-wrap items-center gap-2.5">
+        <a id="btn-open-tma" href="/tma.html" class="fd-btn px-2.5 py-1 rounded bg-[#0F172A] fd-hairline-border text-[#7DD3FC] hover:border-[#00F2FF] hover:text-[#F8FAFC]">
+          Telegram Mini App
+        </a>
+        <a id="btn-return-launchpad" href="/" class="fd-btn px-2.5 py-1 rounded bg-[#0F172A] fd-hairline-border text-[#CBD5E1] hover:border-[#00F2FF] hover:text-[#F8FAFC]">
+          ← Return to Launchpad
+        </a>
+      </nav>
     </div>
   </header>
 
@@ -69,6 +71,9 @@
         </button>
         <button id="btn-export-kit" type="button" class="fd-btn px-3 py-1.5 rounded bg-[#0F172A] fd-hairline-border font-mono text-xs text-[#7DD3FC] hover:border-[#00F2FF] hover:text-[#F8FAFC] cursor-pointer">
           Export Manifest JSON
+        </button>
+        <button id="btn-export-brand-kit-pdf" type="button" class="fd-btn px-3 py-1.5 rounded bg-[#0F172A] fd-hairline-border font-mono text-xs text-[#7DD3FC] hover:border-[#00F2FF] hover:text-[#F8FAFC] cursor-pointer">
+          Preview / Download Brand Kit PDF
         </button>
         <button id="btn-save-kit" type="button" data-tma-primary-action="Save Brand Kit" class="fd-btn-primary px-4 py-1.5 font-display text-xs tracking-wide cursor-pointer">
           Save Brand Kit

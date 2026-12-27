@@ -1840,8 +1840,11 @@ function wireMatterSwitcher() {
               try {
                 if (typeof clearTenantState === 'function') {
                   clearTenantState();
-                } else {
-                  window.localStorage.removeItem(STORAGE_KEY);
+                } else if (typeof getTenantStorageKey === 'function') {
+                  const storageKey = getTenantStorageKey();
+                  if (storageKey && window.localStorage) {
+                    window.localStorage.removeItem(storageKey);
+                  }
                 }
               } catch (err) {
                 console.warn('[flightdeck-actions] Failed to clear localStorage on empty workspace:', err);

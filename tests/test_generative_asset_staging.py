@@ -319,7 +319,7 @@ def test_approve_and_freeze_validates_freezes_sha256_and_records_approver(
     assert prov["approved_by"] == "reviewer@partner.example"
     assert prov["sha256"] == asset["sha256"]
 
-    # Frozen file exists in tenant assets dir and is sanitized
+    # Frozen file exists in tenant assets/ and is sanitized
     frozen_path = Path(tb._tenant_assets_dir("apex-field")) / "mark.svg"
     assert frozen_path.is_file()
     frozen_bytes = frozen_path.read_bytes()

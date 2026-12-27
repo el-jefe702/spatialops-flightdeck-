@@ -27,6 +27,9 @@
   surface_light,
   surface_tint,
   text_secondary,
+  merge_dicts,
+  load_payload,
+  parse_color,
 )
 
 // Bundled Dockerfile font stacks only (zero missing-font warnings)
@@ -36,55 +39,19 @@
 #let pp_caption_font = (brand_font_caption, "Inter", "DejaVu Sans")
 #let pp_caption_style = if brand_font_caption == "Lora" { "italic" } else { "normal" }
 
-// ---- Dual sys.inputs JSON Payload Loader -----------------------------------
-
-#let merge_dicts(base, over) = {
-  if type(base) != dictionary or type(over) != dictionary {
-    return over
-  }
-  let res = base
-  for (k, v) in over.pairs() {
-    if k in res and type(res.at(k)) == dictionary and type(v) == dictionary {
-      res.insert(k, merge_dicts(res.at(k), v))
-    } else {
-      res.insert(k, v)
-    }
-  }
-  res
-}
-
-#let load_payload(default_data) = {
-  let raw_str = sys.inputs.at("payload", default: "")
-  let file_path = sys.inputs.at("payload_file", default: "")
-  let parsed = if raw_str != "" {
-    json(bytes(raw_str))
-  } else if file_path != "" {
-    json(file_path)
-  } else {
-    (:)
-  }
-  if type(parsed) == dictionary {
-    merge_dicts(default_data, parsed)
-  } else {
-    default_data
-  }
-}
-
 // ---- Strict White-Label Brand Resolution -----------------------------------
 
 #let _contains_parent_mark(s) = {
   let low = lower(str(s))
-  low.contains("spatialops") or low.contains("slcreations") or low.contains("defiant fungi") or low.contains("defiant_fungi")
-}
-
-#let _parse_color(val, fallback) = {
-  if type(val) == color {
-    val
-  } else if type(val) == str and val.starts-with("#") and (val.len() == 7 or val.len() == 9) {
-    rgb(val)
-  } else {
-    fallback
-  }
+  (
+    low.contains("spatialops")
+    or low.contains("slcreations")
+    or low.contains("defiant fungi")
+    or low.contains("defiant_fungi")
+    or low.contains("flightdeck")
+    or low.contains("flight deck")
+    or low.contains("fieldit")
+  )
 }
 
 #let resolve_brand(data) = {
@@ -117,14 +84,14 @@
   }
   let safe_logo = if is_wl and _contains_parent_mark(raw_logo) { "" } else { raw_logo }
 
-  let c_primary = _parse_color(b_in.at("primary", default: none), if is_wl { rgb("#0284C7") } else { brand_primary })
-  let c_bg = _parse_color(b_in.at("background", default: none), if is_wl { rgb("#0F172A") } else { brand_bg })
-  let c_accent = _parse_color(b_in.at("accent", default: none), if is_wl { rgb("#475569") } else { brand_accent })
-  let c_panel = _parse_color(b_in.at("panel", default: none), if is_wl { rgb("#1E293B") } else { brand_panel })
-  let c_masthead_text = _parse_color(b_in.at("masthead_text", default: none), brand_masthead_text)
-  let c_rule = _parse_color(b_in.at("rule", default: none), if is_wl { rgb("#0284C7") } else { brand_rule })
-  let c_muted = _parse_color(b_in.at("muted", default: none), brand_muted)
-  let c_text = _parse_color(b_in.at("text", default: none), brand_text)
+  let c_primary = parse_color(b_in.at("primary", default: none), if is_wl { rgb("#0284C7") } else { brand_primary })
+  let c_bg = parse_color(b_in.at("background", default: none), if is_wl { rgb("#0F172A") } else { brand_bg })
+  let c_accent = parse_color(b_in.at("accent", default: none), if is_wl { rgb("#475569") } else { brand_accent })
+  let c_panel = parse_color(b_in.at("panel", default: none), if is_wl { rgb("#1E293B") } else { brand_panel })
+  let c_masthead_text = parse_color(b_in.at("masthead_text", default: none), brand_masthead_text)
+  let c_rule = parse_color(b_in.at("rule", default: none), if is_wl { rgb("#0284C7") } else { brand_rule })
+  let c_muted = parse_color(b_in.at("muted", default: none), brand_muted)
+  let c_text = parse_color(b_in.at("text", default: none), brand_text)
 
   let fh = str(b_in.at("font_heading", default: if is_wl { "Inter" } else { brand_font_heading }))
   let fb = str(b_in.at("font_body", default: if is_wl { "Inter" } else { brand_font_body }))
