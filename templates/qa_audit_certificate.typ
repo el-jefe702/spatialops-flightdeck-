@@ -62,30 +62,9 @@
   ),
 )
 
-#let _raw_payload = sys.inputs.at("payload", default: "").trim()
-#let _raw_payload_file = sys.inputs.at("payload_file", default: "").trim()
-#let data = if _raw_payload != "" {
-  json(bytes(_raw_payload))
-} else if _raw_payload_file != "" {
-  json(_raw_payload_file)
-} else {
-  default-data
-}
+#let data = load_payload(default-data)
 
 #let field(key) = data.at(key, default: default-data.at(key))
-
-#let pill_badge(label, ok: true) = {
-  let fill_col = if ok { rgb("#ECFDF5") } else { rgb("#FEF2F2") }
-  let stroke_col = if ok { rgb("#10B981") } else { rgb("#EF4444") }
-  let text_col = if ok { rgb("#065F46") } else { rgb("#991B1B") }
-  box(
-    fill: fill_col,
-    stroke: 0.6pt + stroke_col,
-    radius: 2.5pt,
-    inset: (x: 5pt, y: 2pt),
-    text(font: mono_stack, size: 6.5pt, weight: "bold", fill: text_col)[#label],
-  )
-}
 
 #let doc_code = field("doc_code")
 #let certificate_id = field("certificate_id")
