@@ -2917,7 +2917,7 @@ def record_hard_failure(tenant_id: str, matter_id: str, reason: str) -> dict[str
                 "UPDATE matters SET selected_stage = '05', frozen_release = 1, updated_at = %s WHERE tenant_id = %s AND matter_id = %s",
                 (now, tid, mid),
             )
-            for stage_code, verdict in (("02", "FAILED_HARD"), ("05", "TRIAGE_OPEN")):
+            for stage_code, verdict in (("02", "FAILED_HARD"), ("04", "REVOKED"), ("05", "TRIAGE_OPEN")):
                 conn.execute(
                     "INSERT INTO stage_gates (tenant_id, matter_id, stage_code, verdict, updated_at) VALUES (%s, %s, %s, %s, %s) "
                     "ON CONFLICT (tenant_id, matter_id, stage_code) DO UPDATE SET verdict = EXCLUDED.verdict, updated_at = EXCLUDED.updated_at",
@@ -2948,7 +2948,7 @@ def record_hard_failure(tenant_id: str, matter_id: str, reason: str) -> dict[str
             "UPDATE matters SET selected_stage = '05', frozen_release = 1, updated_at = ? WHERE tenant_id = ? AND matter_id = ?",
             (now, tid, mid),
         )
-        for stage_code, verdict in (("02", "FAILED_HARD"), ("05", "TRIAGE_OPEN")):
+        for stage_code, verdict in (("02", "FAILED_HARD"), ("04", "REVOKED"), ("05", "TRIAGE_OPEN")):
             conn.execute(
                 "INSERT INTO stage_gates (tenant_id, matter_id, stage_code, verdict, updated_at) VALUES (?, ?, ?, ?, ?) "
                 "ON CONFLICT(tenant_id, matter_id, stage_code) DO UPDATE SET verdict = excluded.verdict, updated_at = excluded.updated_at",

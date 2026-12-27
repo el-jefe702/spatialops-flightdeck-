@@ -96,8 +96,8 @@ def test_guard_workflow_structure_and_constraints() -> None:
 )
 def test_guard_fails_closed_to_client_isolated(payload: dict[str, Any]) -> None:
     [res] = _run_guard_js([payload])
-    assert res["isolation"] == "CLIENT-ISOLATED"
-    assert res["classification"] == "CLIENT-ISOLATED"
+    assert res["isolation"] == "CLIENT_ISOLATED"
+    assert res["classification"] == "CLIENT_ISOLATED"
     assert res["isolated"] is True
     assert res["client_isolated"] is True
     assert res["is_client_isolated"] is True
@@ -160,30 +160,30 @@ def test_guard_rejects_missing_tenant_id_and_forces_fieldit_or_external_isolatio
     assert missing["rejected"] is True
     assert missing["tenant_valid"] is False
     assert missing["error"] == "missing_tenant_id"
-    assert missing["isolation"] == "CLIENT-ISOLATED"
+    assert missing["isolation"] == "CLIENT_ISOLATED"
     assert missing["isolated"] is True
     assert missing["qdrant_collection"] == "BLOCKED"
 
-    # FieldIT avenue forces CLIENT-ISOLATED even with internal tenant_id and INTERNAL isolation
+    # FieldIT avenue forces CLIENT_ISOLATED even with internal tenant_id and INTERNAL isolation
     [fieldit] = _run_guard_js(
         [{"tenant_id": "spatialops", "avenue": "FieldIT", "isolation": "INTERNAL"}]
     )
     assert fieldit["ok"] is True
     assert fieldit["is_external_tenant"] is True
     assert fieldit["internal_connectors_allowed"] is False
-    assert fieldit["isolation"] == "CLIENT-ISOLATED"
+    assert fieldit["isolation"] == "CLIENT_ISOLATED"
     assert fieldit["isolated"] is True
     assert fieldit["qdrant_768d_indexing"] is False
     assert fieldit["qdrant_collection"] == "BLOCKED"
 
-    # External tenant_id forces CLIENT-ISOLATED even when requesting INTERNAL
+    # External tenant_id forces CLIENT_ISOLATED even when requesting INTERNAL
     [ext] = _run_guard_js(
         [{"tenant_id": "tenant-acme-01", "entity": "SpatialOps, LLC", "isolation": "INTERNAL"}]
     )
     assert ext["ok"] is True
     assert ext["is_external_tenant"] is True
     assert ext["internal_connectors_allowed"] is False
-    assert ext["isolation"] == "CLIENT-ISOLATED"
+    assert ext["isolation"] == "CLIENT_ISOLATED"
     assert ext["qdrant_collection"] == "BLOCKED"
 
 
@@ -204,7 +204,7 @@ def test_guard_preserves_unwrapped_webhook_body_fields() -> None:
     assert res["matter_id"] == "MAT-20261225-099"
     assert res["entity"] == "FieldIT"
     assert res["files"] == ["secret-network-diagram.pdf"]
-    assert res["isolation"] == "CLIENT-ISOLATED"
+    assert res["isolation"] == "CLIENT_ISOLATED"
     assert res["qdrant_768d_indexing"] is False
     assert res["allow_qdrant_768d"] is False
 
@@ -222,8 +222,8 @@ def test_guard_preserves_unwrapped_webhook_body_fields() -> None:
 def test_guard_forces_fieldit_to_client_isolated_unconditionally(payload: dict[str, Any]) -> None:
     [res] = _run_guard_js([payload])
     assert res["is_fieldit"] is True
-    assert res["isolation"] == "CLIENT-ISOLATED"
-    assert res["classification"] == "CLIENT-ISOLATED"
+    assert res["isolation"] == "CLIENT_ISOLATED"
+    assert res["classification"] == "CLIENT_ISOLATED"
     assert res["isolated"] is True
     assert res["qdrant_768d_indexing"] is False
     assert res["allow_qdrant_768d"] is False
@@ -243,7 +243,7 @@ def test_guard_rejects_missing_or_invalid_tenant_id_for_fieldit(bad_tenant: Any)
         payload["tenant_id"] = bad_tenant
     [res] = _run_guard_js([payload])
     assert res["is_fieldit"] is True
-    assert res["isolation"] == "CLIENT-ISOLATED"
+    assert res["isolation"] == "CLIENT_ISOLATED"
     assert res["qdrant_collection"] == "BLOCKED"
     assert res["tenant_id"] is None
     assert res["tenant_id_valid"] is False

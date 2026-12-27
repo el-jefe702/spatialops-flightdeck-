@@ -521,16 +521,221 @@ function switchTenant(nextTenantId) {
   });
 }
 
+function _parseJsonStringSafe(raw) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || (trimmed[0] !== '{' && trimmed[0] !== '[')) return null;
+  try {
+    const parsed = JSON.parse(trimmed);
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch (err) {
+    console.warn('[flightdeck] JSON parse skipped for offline mutation payload:', err);
+    return null;
+  }
+}
+
+function _extractOfflineMutationMatterId(item, parsedData) {
+  if (parsedData && typeof parsedData === 'object') {
+    if (parsedData.server_state && typeof parsedData.server_state.matter_id === 'string' && parsedData.server_state.matter_id.trim()) {
+      return parsedData.server_state.matter_id.trim();
+    }
+    if (typeof parsedData.matter_id === 'string' && parsedData.matter_id.trim()) {
+      return parsedData.matter_id.trim();
+    }
+  }
+  const bodyObj = item && typeof item.body === 'string' ? _parseJsonStringSafe(item.body) : null;
+  if (bodyObj && typeof bodyObj.matter_id === 'string' && bodyObj.matter_id.trim()) {
+    return bodyObj.matter_id.trim();
+  }
+  const urlStr = item && typeof item.url === 'string' ? item.url : '';
+  if (urlStr) {
+    const qMatch = urlStr.match(/[?&](?:matter_id|matter)=([^&#]+)/);
+    if (qMatch && qMatch[1]) {
+      try {
+        return decodeURIComponent(qMatch[1]).trim();
+      } catch (err) {
+        console.warn('[flightdeck] decodeURIComponent failed for offline mutation URL:', err);
+        return qMatch[1].trim();
+      }
+    }
+    const pMatch = urlStr.match(/\/api\/matters\/(MAT-[^/?#]+)/);
+    if (pMatch && pMatch[1]) {
+      return pMatch[1].trim();
+    }
+  }
+  return '';
+}
+
+function _readResponsePayloadSafe(r) {
+  if (!r) return Promise.resolve(null);
+  if (typeof r.text === 'function') {
+    return Promise.resolve()
+      .then(function () { return r.text(); })
+      .then(function (txt) {
+        return _parseJsonStringSafe(txt);
+      })
+      .catch(function (err) {
+        console.warn('[flightdeck] reading 409 response text failed:', err);
+        return null;
+      });
+  }
+  if (typeof r.json === 'function') {
+    return Promise.resolve()
+      .then(function () { return r.json(); })
+      .catch(function (err) {
+        console.warn('[flightdeck] reading 409 response json failed:', err);
+        return null;
+      });
+  }
+  return Promise.resolve(null);
+}
+
+function _clearOfflineMutationsForMatter(matterId, linkedMutationId, tenantId) {
+  const tid = tenantId !== undefined ? normalizeTenantId(tenantId) : getActiveTenantId();
+  if (!tid || !getIndexedDBRef()) {
+    return Promise.resolve(0);
+  }
+  return readOfflineMutations(tid)
+    .then(function (items) {
+      const toDelete = [];
+      items.forEach(function (it) {
+        if (!it || it.id === undefined || it.id === null) return;
+        const matchesId = linkedMutationId !== undefined && linkedMutationId !== null && it.id === linkedMutationId;
+        const itemMid = _extractOfflineMutationMatterId(it, null);
+        if (matchesId || (matterId && itemMid && itemMid === matterId)) {
+          toDelete.push(it.id);
+        }
+      });
+      if (!toDelete.length && linkedMutationId !== undefined && linkedMutationId !== null) {
+        toDelete.push(linkedMutationId);
+      }
+      let chain = Promise.resolve();
+      toDelete.forEach(function (id) {
+        chain = chain.then(function () {
+          return deleteOfflineMutation(id, tid);
+        });
+      });
+      return chain.then(function () {
+        return getPendingMutationCount(tid).then(function (remaining) {
+          emitQueueUpdatedEvent(tid, remaining);
+          return toDelete.length;
+        });
+      });
+    })
+    .catch(function (err) {
+      console.warn('[flightdeck] _clearOfflineMutationsForMatter failed:', err);
+      return 0;
+    });
+}
+
+function _retryOfflineMutationForce(matterId, conflict) {
+  const mid = matterId || activeMatterId();
+  const c = conflict || getMatterConflict(mid);
+  const tid = (c && c.offlineTenantId) || getActiveTenantId();
+  const linkedId = c && c.offlineMutationId !== undefined ? c.offlineMutationId : null;
+  const fallbackMut = c && c.offlineMutation ? c.offlineMutation : null;
+
+  const lookupPromise = (linkedId !== null && tid && getIndexedDBRef())
+    ? readOfflineMutations(tid).then(function (items) {
+        const found = items.find(function (it) { return it && it.id === linkedId; });
+        return found || fallbackMut;
+      })
+    : Promise.resolve(fallbackMut);
+
+  return lookupPromise.then(function (mut) {
+    if (!mut || !mut.url) {
+      setMatterConflict(mid, null);
+      emitSyncStatusChange();
+      return { status: 'synced', remaining: 0, lastResponse: null };
+    }
+    const headers = normalizeRequestHeaders(mut.headers || {});
+    const headerKeys = Object.keys(headers);
+    for (let i = 0; i < headerKeys.length; i++) {
+      if (headerKeys[i].toLowerCase() === 'idempotency-key') {
+        delete headers[headerKeys[i]];
+      }
+    }
+    headers['Idempotency-Key'] = generateIdempotencyKey();
+
+    let nextBody = mut.body;
+    const bodyObj = typeof mut.body === 'string' ? _parseJsonStringSafe(mut.body) : null;
+    if (bodyObj && !Array.isArray(bodyObj)) {
+      const cloned = Object.assign({}, bodyObj);
+      delete cloned.base_updated_at;
+      nextBody = JSON.stringify(cloned);
+    }
+
+    const reqOpts = {
+      method: mut.method || 'POST',
+      headers: headers
+    };
+    if (nextBody !== undefined) {
+      reqOpts.body = nextBody;
+    }
+
+    return authFetch(mut.url, reqOpts).then(function (r) {
+      const status = Number(r && r.status) || 0;
+      return _readResponsePayloadSafe(r).then(function (data) {
+        if (r && r.ok) {
+          const delPromise = (mut.id !== undefined && mut.id !== null && tid && getIndexedDBRef())
+            ? deleteOfflineMutation(mut.id, tid)
+            : Promise.resolve();
+          return delPromise.then(function () {
+            setMatterConflict(mid, null);
+            const srvTs = data && (data.updated_at || (data.state && data.state.updated_at));
+            if (srvTs) {
+              setMatterUpdatedAt(mid, srvTs);
+              if (mid === activeMatterId()) {
+                saveLocalOnly({ updated_at: srvTs });
+              }
+            }
+            emitSyncStatusChange();
+            return getPendingMutationCount(tid).then(function (remaining) {
+              emitQueueUpdatedEvent(tid, remaining);
+              return { status: 'synced', remaining: remaining, lastResponse: { ok: true, status: status, data: data } };
+            });
+          });
+        }
+        if (status === 409) {
+          const serverState = (data && data.server_state && typeof data.server_state === 'object') ? data.server_state : null;
+          setMatterConflict(mid, {
+            message: (data && (data.message || data.error)) || 'Sync conflict (HTTP 409) while retrying offline edit.',
+            serverState: serverState,
+            baseUpdatedAt: (data && data.base_updated_at) || (c && c.baseUpdatedAt) || getMatterSyncMeta(mid).updated_at || null,
+            serverUpdatedAt: (data && data.server_updated_at) || (serverState && serverState.updated_at) || null,
+            source: 'indexeddb',
+            offlineMutationId: mut.id !== undefined ? mut.id : linkedId,
+            offlineTenantId: tid,
+            offlineMutation: Object.assign({}, mut, { patch: bodyObj || (fallbackMut && fallbackMut.patch) || null })
+          });
+          emitSyncStatusChange();
+          return {
+            status: 'conflict',
+            lastResponse: { ok: false, status: 409, data: data, errorMessage: (data && (data.message || data.error)) || 'HTTP 409' }
+          };
+        }
+        return {
+          status: 'error',
+          lastResponse: { ok: false, status: status, data: data, errorMessage: (data && (data.message || data.error)) || ('HTTP ' + status) }
+        };
+      });
+    });
+  });
+}
+
 function replayOfflineQueue(tenantId) {
   const tid = tenantId !== undefined ? normalizeTenantId(tenantId) : getActiveTenantId();
   if (!tid || !getIndexedDBRef() || _replayingQueue) {
-    return Promise.resolve({ replayed: 0, droppedAuth: 0, droppedClientError: 0, remaining: 0 });
+    return Promise.resolve({ replayed: 0, droppedAuth: 0, droppedClientError: 0, conflicts: 0, conflictMatterId: '', remaining: 0 });
   }
   _replayingQueue = true;
   let replayed = 0;
   let droppedAuth = 0;
   let droppedClientError = 0;
+  let conflicts = 0;
+  let conflictMatterId = '';
   let authPrompted = false;
+  const haltedMatters = Object.create(null);
 
   return readOfflineMutations(tid)
     .then(function (items) {
@@ -540,6 +745,10 @@ function replayOfflineQueue(tenantId) {
       items.forEach(function (item) {
         chain = chain.then(function () {
           if (stopped) return undefined;
+          const itemMatterKey = _extractOfflineMutationMatterId(item, null);
+          if (itemMatterKey && haltedMatters[itemMatterKey]) {
+            return undefined;
+          }
           const reqOpts = {
             method: item.method || 'POST',
             headers: item.headers || {}
@@ -566,13 +775,49 @@ function replayOfflineQueue(tenantId) {
                   }
                 });
               }
+              if (status === 409) {
+                return _readResponsePayloadSafe(r).then(function (data) {
+                  const itemBodyObj = typeof item.body === 'string' ? _parseJsonStringSafe(item.body) : null;
+                  const resolvedMid = _extractOfflineMutationMatterId(item, data) || activeMatterId();
+                  const serverState = (data && data.server_state && typeof data.server_state === 'object') ? data.server_state : null;
+                  conflicts += 1;
+                  if (!conflictMatterId && resolvedMid) {
+                    conflictMatterId = resolvedMid;
+                  }
+                  if (resolvedMid) {
+                    haltedMatters[resolvedMid] = true;
+                  }
+                  if (itemMatterKey) {
+                    haltedMatters[itemMatterKey] = true;
+                  }
+                  setMatterConflict(resolvedMid, {
+                    message: (data && (data.message || data.error)) || 'Sync conflict (HTTP 409) while replaying offline changes.',
+                    serverState: serverState,
+                    baseUpdatedAt: (data && data.base_updated_at) || (itemBodyObj && itemBodyObj.base_updated_at) || getMatterSyncMeta(resolvedMid).updated_at || null,
+                    serverUpdatedAt: (data && data.server_updated_at) || (serverState && serverState.updated_at) || null,
+                    source: 'indexeddb',
+                    offlineMutationId: item.id,
+                    offlineTenantId: tid,
+                    offlineMutation: {
+                      id: item.id,
+                      url: item.url,
+                      method: item.method || 'POST',
+                      headers: item.headers || {},
+                      body: item.body,
+                      patch: itemBodyObj
+                    }
+                  });
+                  emitSyncStatusChange();
+                  if (typeof showToast === 'function' && typeof document !== 'undefined' && document && document.body) {
+                    showToast('Sync conflict · click Review Conflict to compare changes', 'error');
+                  }
+                });
+              }
               if (status >= 400 && status < 500) {
                 droppedClientError += 1;
                 return deleteOfflineMutation(item.id, tid).then(function () {
                   const actionLabel = (item && item.method ? item.method + ' ' : '') + ((item && item.url) || 'offline action');
-                  const reasonText = status === 409
-                    ? 'Conflict (HTTP 409) while syncing ' + actionLabel + ' — please review and re-apply.'
-                    : 'Offline change rejected (HTTP ' + status + ') for ' + actionLabel + ' — please review and re-apply.';
+                  const reasonText = 'Offline change rejected (HTTP ' + status + ') for ' + actionLabel + ' — please review and re-apply.';
                   if (typeof showToast === 'function' && typeof document !== 'undefined' && document && document.body) {
                     showToast(reasonText, 'error', { persist: true });
                   }
@@ -601,13 +846,15 @@ function replayOfflineQueue(tenantId) {
         replayed: replayed,
         droppedAuth: droppedAuth,
         droppedClientError: droppedClientError,
+        conflicts: conflicts,
+        conflictMatterId: conflictMatterId,
         remaining: remaining
       };
     })
     .catch(function (err) {
       _replayingQueue = false;
       console.warn('[flightdeck] replayOfflineQueue failed:', err);
-      return { replayed: replayed, droppedAuth: droppedAuth, droppedClientError: droppedClientError, remaining: 0 };
+      return { replayed: replayed, droppedAuth: droppedAuth, droppedClientError: droppedClientError, conflicts: conflicts, conflictMatterId: conflictMatterId, remaining: 0 };
     });
 }
 
@@ -3529,6 +3776,9 @@ function saveState(patch, eventMessage, options) {
   if (typeof refreshStepperVisuals === 'function') {
     refreshStepperVisuals(next);
   }
+  if (typeof refreshStage02ParityGuardUI === 'function') {
+    refreshStage02ParityGuardUI(next);
+  }
   if (typeof window !== 'undefined' && typeof window.__fdRefreshLifecycleBar === 'function') {
     window.__fdRefreshLifecycleBar(next);
   }
@@ -4222,20 +4472,29 @@ function computeConflictFieldDiff(matterId, conflictOverride) {
   const mergedGates = {};
   let hasMergedGates = false;
 
-  queue.forEach(function (entry) {
-    if (!entry || !entry.patch || typeof entry.patch !== 'object') return;
-    if (entry.matter_id && entry.matter_id !== mid) return;
-    Object.keys(entry.patch).forEach(function (k) {
+  function _mergePatchObject(patchObj) {
+    if (!patchObj || typeof patchObj !== 'object') return;
+    Object.keys(patchObj).forEach(function (k) {
       if (_CONFLICT_IGNORED_KEYS[k]) return;
-      if (k === 'gates' && entry.patch.gates && typeof entry.patch.gates === 'object') {
-        Object.keys(entry.patch.gates).forEach(function (gk) {
-          mergedGates[gk] = entry.patch.gates[gk];
+      if (k === 'gates' && patchObj.gates && typeof patchObj.gates === 'object') {
+        Object.keys(patchObj.gates).forEach(function (gk) {
+          mergedGates[gk] = patchObj.gates[gk];
           hasMergedGates = true;
         });
       } else {
-        mergedPatch[k] = entry.patch[k];
+        mergedPatch[k] = patchObj[k];
       }
     });
+  }
+
+  if (conflict && conflict.offlineMutation && conflict.offlineMutation.patch && typeof conflict.offlineMutation.patch === 'object') {
+    _mergePatchObject(conflict.offlineMutation.patch);
+  }
+
+  queue.forEach(function (entry) {
+    if (!entry || !entry.patch || typeof entry.patch !== 'object') return;
+    if (entry.matter_id && entry.matter_id !== mid) return;
+    _mergePatchObject(entry.patch);
   });
 
   const topKeys = Object.keys(mergedPatch).sort(function (a, b) {
@@ -4292,12 +4551,13 @@ function computeConflictFieldDiff(matterId, conflictOverride) {
     });
   }
 
+  const hasLinkedOffline = Boolean(conflict && (conflict.offlineMutationId !== undefined && conflict.offlineMutationId !== null));
   return {
     matterId: mid,
     baseUpdatedAt: (conflict && conflict.baseUpdatedAt) || (meta && meta.updated_at) || '',
     serverUpdatedAt: (conflict && (conflict.serverUpdatedAt || (conflict.serverState && conflict.serverState.updated_at))) || '',
     message: (conflict && conflict.message) || 'Matter state was updated by another session since your last sync.',
-    pendingCount: queue.length,
+    pendingCount: queue.length + (hasLinkedOffline && queue.length === 0 ? 1 : 0),
     serverState: serverState,
     diffs: diffs
   };
@@ -4526,7 +4786,29 @@ function openConflictResolutionModal(options) {
         if (busy) return;
         clearModalError();
         setBusy(true);
-        flushOutbox(mid, { force: true, bypassBackoff: true })
+        const currentConflict = getMatterConflict(mid);
+        const hasLinkedIdb = Boolean(
+          currentConflict &&
+          (currentConflict.source === 'indexeddb' ||
+            (currentConflict.offlineMutationId !== undefined && currentConflict.offlineMutationId !== null))
+        );
+        const hasOutbox = getPendingOutboxCount(mid) > 0;
+
+        let retryChain;
+        if (hasOutbox) {
+          retryChain = flushOutbox(mid, { force: true, bypassBackoff: true }).then(function (outboxRes) {
+            if (outboxRes && outboxRes.status === 'synced' && hasLinkedIdb) {
+              return _retryOfflineMutationForce(mid, currentConflict);
+            }
+            return outboxRes;
+          });
+        } else if (hasLinkedIdb) {
+          retryChain = _retryOfflineMutationForce(mid, currentConflict);
+        } else {
+          retryChain = flushOutbox(mid, { force: true, bypassBackoff: true });
+        }
+
+        retryChain
           .then(function (res) {
             if (res && res.status === 'synced') {
               if (typeof opts.onResolved === 'function') {
@@ -4561,6 +4843,10 @@ function openConflictResolutionModal(options) {
         clearModalError();
         setBusy(true);
         const currentConflict = getMatterConflict(mid);
+        const linkedIdbId = (currentConflict && currentConflict.offlineMutationId !== undefined)
+          ? currentConflict.offlineMutationId
+          : null;
+        const linkedIdbTid = (currentConflict && currentConflict.offlineTenantId) || getActiveTenantId();
         const snapshotPromise = (currentConflict && currentConflict.serverState && currentConflict.serverState.matter_id === mid)
           ? Promise.resolve(currentConflict.serverState)
           : (typeof authFetch === 'function' ? authFetch : fetch)('/api/state?matter_id=' + encodeURIComponent(mid))
@@ -4577,14 +4863,18 @@ function openConflictResolutionModal(options) {
               throw new Error('Server snapshot unavailable for ' + mid);
             }
             clearMatterOutbox(mid);
-            const merged = applyRemoteHydration(_normalizeServerSnapshotForHydration(remote));
-            if (typeof opts.onResolved === 'function') {
-              opts.onResolved({ action: 'accept_server', matterId: mid, state: merged, remote: remote });
-            }
-            if (typeof showToast === 'function' && typeof document !== 'undefined') {
-              showToast('Reloaded authoritative server state', 'ok');
-            }
-            ctx.close({ action: 'accept_server', matterId: mid, state: merged, remote: remote });
+            return _clearOfflineMutationsForMatter(mid, linkedIdbId, linkedIdbTid).then(function () {
+              setMatterConflict(mid, null);
+              emitSyncStatusChange();
+              const merged = applyRemoteHydration(_normalizeServerSnapshotForHydration(remote));
+              if (typeof opts.onResolved === 'function') {
+                opts.onResolved({ action: 'accept_server', matterId: mid, state: merged, remote: remote });
+              }
+              if (typeof showToast === 'function' && typeof document !== 'undefined') {
+                showToast('Reloaded authoritative server state', 'ok');
+              }
+              ctx.close({ action: 'accept_server', matterId: mid, state: merged, remote: remote });
+            });
           })
           .catch(function (err) {
             console.warn('[flightdeck-core] Accept Server failed:', err);
@@ -4704,77 +4994,6 @@ function applyClassificationVisuals(btn, isIsolated) {
   }
 }
 
-function getHealthPillVisibleText(pill) {
-  if (!pill) return '';
-  const parts = [];
-  function collect(node) {
-    if (!node) return;
-    if (node.nodeType === 3) {
-      const t = (node.nodeValue || '').trim();
-      if (t) parts.push(t);
-      return;
-    }
-    if (node !== pill) {
-      if (node.id === 'fd-health-pill-desc') return;
-      if (node.getAttribute && node.getAttribute('aria-hidden') === 'true') return;
-      if (node.hasAttribute && node.hasAttribute('hidden')) return;
-      if (node.classList && typeof node.classList.contains === 'function' && node.classList.contains('sr-only')) return;
-    }
-    const kids = node.childNodes && node.childNodes.length
-      ? node.childNodes
-      : (node.children && node.children.length ? node.children : null);
-    if (kids) {
-      for (let i = 0; i < kids.length; i += 1) {
-        collect(kids[i]);
-      }
-      return;
-    }
-    const fallbackText = (node.textContent || '').trim();
-    if (fallbackText) parts.push(fallbackText);
-  }
-  collect(pill);
-  return parts.join(' ').replace(/\s+/g, ' ').trim();
-}
-
-function ensureHealthPillDescriptionEl(pill) {
-  if (!pill) return null;
-  const descId = 'fd-health-pill-desc';
-  let desc = (typeof document !== 'undefined' && document.getElementById)
-    ? document.getElementById(descId)
-    : null;
-  if (!desc && pill.querySelector) {
-    desc = pill.querySelector('#' + descId);
-  }
-  if (!desc && typeof document !== 'undefined' && document.createElement) {
-    desc = document.createElement('span');
-    desc.id = descId;
-    desc.className = 'sr-only';
-    if (pill.parentElement && typeof pill.parentElement.appendChild === 'function') {
-      pill.parentElement.appendChild(desc);
-    } else if (typeof pill.appendChild === 'function') {
-      pill.appendChild(desc);
-    }
-  }
-  if (desc && pill.setAttribute) {
-    pill.setAttribute('aria-describedby', descId);
-  }
-  return desc;
-}
-
-function syncHealthPillAccessibleLabel(pill, descriptionText) {
-  if (!pill) return;
-  const hasLabelledBy = Boolean(pill.getAttribute && pill.getAttribute('aria-labelledby'));
-  if (!hasLabelledBy && pill.setAttribute) {
-    const visibleText = getHealthPillVisibleText(pill);
-    const label = visibleText ? (visibleText + ' — System Diagnostics') : 'System Diagnostics';
-    pill.setAttribute('aria-label', label);
-  }
-  const desc = ensureHealthPillDescriptionEl(pill);
-  if (desc && typeof descriptionText === 'string') {
-    desc.textContent = descriptionText;
-  }
-}
-
 function hydrateDynamicMatterDOM(state) {
   if (!state) return;
   const mid = state.matter_id || 'MAT-20261216-001';
@@ -4798,51 +5017,38 @@ function hydrateDynamicMatterDOM(state) {
       const txt = (sp.textContent || '').trim();
       if (/^\d+\s+QUEUED$/.test(txt) && state.webhookQueueCount != null) {
         sp.textContent = state.webhookQueueCount + ' QUEUED';
-        const queuedPill = (sp.closest && sp.closest('#fd-health-pill-btn')) || document.getElementById('fd-health-pill-btn');
-        if (queuedPill) {
-          syncHealthPillAccessibleLabel(queuedPill);
-        }
       }
       if (/^v\d+\.\d+$/i.test(txt) && state.revision) {
         sp.textContent = state.revision;
       }
       if (txt === 'server726 / n8n') {
-        const pill = sp.parentElement && sp.parentElement.parentElement ? sp.parentElement.parentElement : sp.parentElement;
+        const pill = (typeof sp.closest === 'function' ? sp.closest('button#fd-health-pill-btn') : null)
+          || (sp.parentElement && sp.parentElement.parentElement ? sp.parentElement.parentElement : sp.parentElement);
         if (pill && !pill.dataset.fdHealthWired) {
           pill.dataset.fdHealthWired = 'true';
           pill.id = pill.id || 'fd-health-pill-btn';
           pill.classList.add('fd-health-pill');
-          pill.setAttribute('role', 'button');
-          pill.setAttribute('tabindex', '0');
-          pill.setAttribute('aria-haspopup', 'dialog');
-          const labelWrap = sp.parentElement;
-          if (labelWrap && labelWrap !== pill) {
-            labelWrap.id = labelWrap.id || 'fd-health-pill-label';
-            let suffixSpan = pill.querySelector('#fd-health-pill-suffix');
-            if (!suffixSpan) {
-              suffixSpan = document.createElement('span');
-              suffixSpan.id = 'fd-health-pill-suffix';
-              suffixSpan.className = 'sr-only';
-              suffixSpan.textContent = ' — System Diagnostics';
-              pill.appendChild(suffixSpan);
-            }
-            pill.setAttribute('aria-labelledby', labelWrap.id + ' ' + suffixSpan.id);
+          if (!pill.getAttribute('aria-haspopup')) {
+            pill.setAttribute('aria-haspopup', 'dialog');
+          }
+          if (typeof pill.removeAttribute === 'function') {
             pill.removeAttribute('aria-label');
+            pill.removeAttribute('aria-labelledby');
+          }
+          const descEl = ensureHealthPillDesc(pill);
+          if (descEl) {
+            if (!descEl.textContent) {
+              descEl.textContent = 'System Diagnostics and Dependency Health';
+            }
+            pill.setAttribute('aria-describedby', descEl.id);
           }
           pill.title = 'Click to open System Diagnostics (breakers, pending queues, JSONL export)';
-          syncHealthPillAccessibleLabel(pill, 'System Diagnostics and Dependency Health');
           const openDiag = function () {
             if (typeof window.openSystemDiagnosticsDrawer === 'function') {
               window.openSystemDiagnosticsDrawer(pill);
             }
           };
           pill.addEventListener('click', openDiag);
-          pill.addEventListener('keydown', function (ev) {
-            if (ev.key === 'Enter' || ev.key === ' ') {
-              ev.preventDefault();
-              openDiag();
-            }
-          });
         }
         if (!sp.parentElement.querySelector('.fd-live-dot')) {
           const dot = document.createElement('span');
@@ -4930,6 +5136,9 @@ function hydrateDynamicMatterDOM(state) {
   // Update Stage 00 Canonical JSON, Pipeline Rail 03-M1 summary, & Stage 03 Calculator
   refreshRailQuotePills(state);
   refreshStage03PricingUI(state);
+  if (typeof refreshStage02ParityGuardUI === 'function') {
+    refreshStage02ParityGuardUI(state);
+  }
   refreshStage02cVerdictBadge(state);
   renderStage00Payloads(state);
   refreshStepperVisuals(state);
@@ -5410,6 +5619,23 @@ function normalizeHealthStatus(raw) {
   return 'unknown';
 }
 
+function ensureHealthPillDesc(pill) {
+  let descEl = typeof document.getElementById === 'function'
+    ? document.getElementById('fd-health-pill-desc')
+    : null;
+  if (!descEl) {
+    descEl = document.createElement('span');
+    descEl.id = 'fd-health-pill-desc';
+    descEl.className = 'sr-only';
+    if (pill && pill.parentElement && typeof pill.parentElement.insertBefore === 'function') {
+      pill.parentElement.insertBefore(descEl, pill.nextSibling || null);
+    } else if (document.body && typeof document.body.appendChild === 'function') {
+      document.body.appendChild(descEl);
+    }
+  }
+  return descEl;
+}
+
 function applyHealthTelemetryToUI(health) {
   if (!health || typeof health !== 'object') return;
   window.__fdLastHealth = health;
@@ -5450,7 +5676,14 @@ function applyHealthTelemetryToUI(health) {
       ? ('System Diagnostics (' + headerTone.toUpperCase() + ': ' + reasons.join('; ') + ')')
       : ('System Diagnostics (' + headerTone.toUpperCase() + ')');
     pill.title = summaryText;
-    syncHealthPillAccessibleLabel(pill, summaryText);
+    if (typeof pill.removeAttribute === 'function') {
+      pill.removeAttribute('aria-label');
+    }
+    const descEl = ensureHealthPillDesc(pill);
+    if (descEl) {
+      descEl.textContent = summaryText;
+      pill.setAttribute('aria-describedby', descEl.id);
+    }
   }
 
   // Update Stage 02c Colab Runtime Card

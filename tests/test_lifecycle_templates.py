@@ -23,6 +23,7 @@ for _p in (str(REPO_ROOT), str(BACKEND_DIR), str(SCRIPTS_DIR)):
 import branding  # noqa: E402
 import db  # noqa: E402
 import doc_helpers as lifecycle_templates  # noqa: E402
+import integrations  # noqa: E402
 import routes_get  # noqa: E402
 import routes_stage02c_04  # noqa: E402
 
@@ -242,6 +243,15 @@ def test_mocked_backend_compile_sidecar_determinism_and_endpoints(
     ]
 
     for route, expected_tpl, expected_pdf in routes:
+        if route == "/api/stage04/handoff_signoff":
+            db.update_state(
+                "internal",
+                {
+                    "matter_id": mid,
+                    "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS"},
+                },
+                allow_quote_approval=True,
+            )
         h1 = FakeHandler()
         routes_stage02c_04.handle_post_stage02c_04(h1, route, {"matter_id": mid, "status": "APPROVED"})
         assert h1.status_code == 200, f"{route} failed: {h1.payload}"
@@ -507,14 +517,14 @@ def test_stage04_handoff_signoff_cross_stage_determinism_and_manifest_hygiene(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    import integrations
-
     data_dir = _init_temp_db(monkeypatch, tmp_path)
     monkeypatch.setattr(integrations, "create_gmail_draft", lambda draft, pdf: {"mode": "local_staged"})
 
     def fake_run(cmd: list[str], *args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
         if len(cmd) >= 2 and cmd[1] == "--version":
             return subprocess.CompletedProcess(cmd, 0, stdout="typst 0.15.1\n", stderr="")
+        root_idx = cmd.index("--root")
+        assert cmd[root_idx + 1] != "/"
         ts_idx = cmd.index("--creation-timestamp")
         typ_src = Path(cmd[-2]).read_bytes()
         inputs = [cmd[i + 1] for i in range(len(cmd) - 1) if cmd[i] == "--input"]
@@ -582,12 +592,16 @@ def test_stage04_handoff_signoff_cross_stage_determinism_and_manifest_hygiene(
     routes_stage02c_04.handle_post_stage02c_04(h04_1, "/api/stage04/handoff_signoff", {"matter_id": mid})
     assert h04_1.status_code == 200, h04_1.payload
 
+    meta_02c_path = data_dir / "tenants" / "internal" / f"{mid}_Deliverable_{rev}.meta.json"
+    meta_02c_before = meta_02c_path.read_text(encoding="utf-8")
+
     # Recompile Stage 02c and Stage 03-M2 at a later timestamp so volatile sidecars mutate
     current_ts["value"] = "2026-12-27T12:20:00Z"
     h02c_2 = FakeHandler()
     routes_stage02c_04.handle_post_stage02c_04(h02c_2, "/api/stage02c/compile", {"matter_id": mid})
     assert h02c_2.status_code == 200, h02c_2.payload
     assert h02c_2.payload["pdf_sha256"] == h02c_1.payload["pdf_sha256"]
+    assert meta_02c_path.read_text(encoding="utf-8") != meta_02c_before
 
     current_ts["value"] = "2026-12-27T12:25:00Z"
     h03_2 = FakeHandler()

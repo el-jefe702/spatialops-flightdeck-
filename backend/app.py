@@ -1092,11 +1092,9 @@ def resolve_request_tenant_id(
         raw_tenant = str(principal.tenant_id or "").strip()
     else:
         cf_jwt = _get_header(headers, "Cf-Access-Jwt-Assertion")
-        raw_tenant = _get_header(headers, "X-Tenant-Id") or _get_header(headers, "X-FlightDeck-Tenant-Id")
-        if cf_jwt and not raw_tenant:
-            jwt_tenant = _extract_jwt_tenant_id(cf_jwt)
-            if jwt_tenant:
-                raw_tenant = jwt_tenant
+        raw_tenant = (_extract_jwt_tenant_id(cf_jwt) or "") if cf_jwt else ""
+        if not raw_tenant:
+            raw_tenant = _get_header(headers, "X-Tenant-Id") or _get_header(headers, "X-FlightDeck-Tenant-Id")
     if not raw_tenant:
         return True, db.DEFAULT_TENANT_ID, {}
     try:
@@ -2214,15 +2212,30 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
                     if action in ("cancel", "retry"):
                         if not db.require_write(self):
                             return
-                    if action == "cancel":
-                        job = job_runner.cancel_job(job_id)
-                        if job is None:
-                            self._send_json(404, {"error": "job_not_found", "job_id": job_id})
+                        principal = db.get_handler_principal(self)
+                        job_tenant_id: str | None = None
+                        allow_all = principal.is_admin()
+                        if not allow_all:
+                            try:
+                                job_tenant_id = db.resolve_request_tenant_id(
+                                    self, body=body if isinstance(body, dict) else None
+                                )
+                            except ValueError as exc:
+                                err_code = str(exc).split(":", 1)[0]
+                                self._send_json(400, {"error": err_code, "message": str(exc)})
+                                return
+                        if action == "cancel":
+                            job = job_runner.cancel_job(
+                                job_id, tenant_id=job_tenant_id, allow_all_tenants=allow_all
+                            )
+                            if job is None:
+                                self._send_json(404, {"error": "job_not_found", "job_id": job_id})
+                                return
+                            self._send_json(200, job)
                             return
-                        self._send_json(200, job)
-                        return
-                    if action == "retry":
-                        job, err_code = job_runner.retry_job(job_id)
+                        job, err_code = job_runner.retry_job(
+                            job_id, tenant_id=job_tenant_id, allow_all_tenants=allow_all
+                        )
                         if err_code == "job_not_found":
                             self._send_json(404, {"error": "job_not_found", "job_id": job_id})
                             return

@@ -352,7 +352,7 @@ def test_playwright_full_window_flow_and_mobile_tma(
                 # Navigate to Pipeline view & click Next Stage
                 mob_page.locator(".tma-tab[data-view='pipeline']").click()
                 mob_page.wait_for_timeout(150)
-                assert mob_page.locator("#tma-stage-stepper button").count() == 7
+                assert mob_page.locator("#tma-stage-stepper button").count() == 8
                 mob_page.locator("#tma-btn-next-stage").click()
                 mob_page.wait_for_timeout(100)
 

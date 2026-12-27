@@ -985,7 +985,7 @@
     setText('preview-slug-badge', kit.slug || state.slug);
     setText('pv-header-workspace', ident.workspace_title || 'OPERATIONS COMMAND');
     const headerBrand = setText('pv-header-brand', (ident.brand_name || 'PARTNER').toUpperCase());
-    if (headerBrand) headerBrand.style.color = tokens.accent_primary || '#38BDF8';
+    if (headerBrand && headerBrand.style) headerBrand.style.color = tokens.accent_primary || '#38BDF8';
     setText('pv-hero-title', ident.brand_name || 'Partner Workspace');
     setText('pv-hero-workspace', ident.workspace_title || 'OPERATIONS COMMAND');
     setText('pv-hero-tagline', ident.tagline || '');

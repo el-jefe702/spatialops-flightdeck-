@@ -8,6 +8,8 @@ from pathlib import Path
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 if str(REPO_ROOT / "scripts") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
@@ -181,3 +183,229 @@ def test_rsi_detects_shadowed_location_headers_and_injects_shared_include(
 
     did_change_again, _ = rsi.mutation_harden_nginx_delivery()
     assert did_change_again is False
+
+
+REQUIRED_STRIPPED_PROXY_HEADERS = (
+    "Cf-Access-Authenticated-User-Email",
+    "X-Forwarded-User",
+    "X-Auth-Request-User",
+    "X-Auth-Request-Email",
+    "X-Tenant-Id",
+    "X-FlightDeck-Tenant-Id",
+    "X-FlightDeck-Tenant",
+    "X-User-Role",
+)
+
+
+def _extract_proxy_set_headers(loc_body: str) -> dict[str, str]:
+    """Return {header_name_lower: raw_value} for every proxy_set_header directive in a location block."""
+    directives: dict[str, str] = {}
+    for match in re.finditer(r"proxy_set_header\s+([^\s;]+)\s+([^;]+);", loc_body):
+        directives[match.group(1).strip().lower()] = match.group(2).strip()
+    return directives
+
+
+def _apply_nginx_stripping(client_headers: dict[str, str], loc_body: str) -> dict[str, str]:
+    """Apply nginx proxy_set_header directives (notably empty-string stripping) to client headers."""
+    directives = _extract_proxy_set_headers(loc_body)
+    forwarded: dict[str, str] = {}
+    for k, v in client_headers.items():
+        lk = k.lower()
+        if lk in directives:
+            val = directives[lk]
+            if val in ('""', "''"):
+                continue
+            forwarded[k] = val
+        else:
+            forwarded[k] = v
+    return forwarded
+
+
+def _make_fake_jwt(payload: dict[str, object]) -> str:
+    import base64
+    import json
+
+    def _b64u(data: bytes) -> str:
+        return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+    header_b64 = _b64u(json.dumps({"alg": "RS256", "typ": "JWT"}).encode("utf-8"))
+    payload_b64 = _b64u(json.dumps(payload).encode("utf-8"))
+    return f"{header_b64}.{payload_b64}.sig"
+
+
+def test_every_nginx_proxy_pass_location_strips_all_tenant_and_identity_headers() -> None:
+    nginx = (REPO_ROOT / "nginx.conf").read_text(encoding="utf-8")
+    server_blocks = _extract_server_blocks(nginx)
+    assert len(server_blocks) >= 2, "Expected default and wildcard server {} blocks in nginx.conf"
+
+    proxy_locations_found = 0
+    for idx, server_block in enumerate(server_blocks):
+        is_default_server = idx == 0
+        locations = re.findall(r"location\s+([^{]+?)\s*\{([^}]*)\}", server_block, flags=re.DOTALL)
+        for raw_loc, loc_body in locations:
+            if "proxy_pass" not in loc_body:
+                continue
+            proxy_locations_found += 1
+            loc = " ".join(raw_loc.split())
+            directives = _extract_proxy_set_headers(loc_body)
+            for hdr in REQUIRED_STRIPPED_PROXY_HEADERS:
+                assert directives.get(hdr.lower()) == '""', (
+                    f"server[{idx}] location {loc!r} must clear {hdr} with proxy_set_header {hdr} \"\";"
+                )
+            if is_default_server:
+                assert directives.get("x-tenant-slug") == '""', (
+                    f"default server location {loc!r} must clear X-Tenant-Slug"
+                )
+            else:
+                assert directives.get("x-tenant-slug") == "$tenant_slug", (
+                    f"wildcard server location {loc!r} must preserve proxy_set_header X-Tenant-Slug $tenant_slug;"
+                )
+
+    assert proxy_locations_found >= 3, f"Expected at least 3 proxy_pass locations, found {proxy_locations_found}"
+
+
+def test_resolve_request_tenant_id_prefers_jwt_tenant_claim_over_client_headers() -> None:
+    from backend import app as backend_app
+    from backend import db
+
+    jwt_top = _make_fake_jwt({"sub": "user-1", "tenant_id": "jwt-tenant"})
+    headers = {
+        "Cf-Access-Jwt-Assertion": jwt_top,
+        "X-Tenant-Id": "spoofed-header-tenant",
+        "X-FlightDeck-Tenant-Id": "spoofed-fd-tenant",
+    }
+
+    # Unscoped / None principal
+    ok, tid, err = backend_app.resolve_request_tenant_id(headers, principal=None)
+    assert ok is True
+    assert tid == "jwt-tenant"
+    assert err == {}
+
+    # Admin principal with JWT tenant claim still resolves JWT claim first
+    admin_principal = backend_app.AuthPrincipal(
+        user_id="admin-1",
+        tenant_id="spatialops-internal",
+        role=db.ROLE_INTERNAL_ADMIN,
+        allowed_avenues=db.ALL_AVENUES,
+        auth_method="cf_access_jwt",
+    )
+    ok_admin, tid_admin, err_admin = backend_app.resolve_request_tenant_id(headers, principal=admin_principal)
+    assert ok_admin is True
+    assert tid_admin == "jwt-tenant"
+    assert err_admin == {}
+
+    # Custom claim tenant_id also takes precedence
+    jwt_custom = _make_fake_jwt({"sub": "user-2", "custom": {"tenant_id": "custom-jwt-tenant"}})
+    ok_custom, tid_custom, err_custom = backend_app.resolve_request_tenant_id(
+        {
+            "Cf-Access-Jwt-Assertion": jwt_custom,
+            "X-FlightDeck-Tenant-Id": "spoofed-fd-tenant",
+        },
+        principal=None,
+    )
+    assert ok_custom is True
+    assert tid_custom == "custom-jwt-tenant"
+    assert err_custom == {}
+
+    # Direct/internal caller without JWT tenant claim falls back to headers
+    ok_hdr, tid_hdr, err_hdr = backend_app.resolve_request_tenant_id(
+        {"X-FlightDeck-Tenant-Id": "internal-caller-tenant"},
+        principal=None,
+    )
+    assert ok_hdr is True
+    assert tid_hdr == "internal-caller-tenant"
+    assert err_hdr == {}
+
+
+def test_nginx_stripping_blocks_tenant_spoofing_on_brand_manifest_and_tenant_resolution(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from backend import app as backend_app
+    from backend import branding, db, routes_get
+
+    db_path = tmp_path / "flightdeck.db"
+    monkeypatch.setattr(db, "DB_PATH", str(db_path))
+    monkeypatch.setenv("FLIGHTDECK_DEFAULT_TENANT", "default")
+    db.init_db()
+    victim_brand = dict(branding.load_static_brand_defaults("it_whitelabel"))
+    victim_brand["display_name"] = "Victim Tenant Brand"
+    victim_brand["tagline"] = "Private Portal"
+    db.upsert_tenant_brand("victim-tenant", victim_brand)
+
+    nginx = (REPO_ROOT / "nginx.conf").read_text(encoding="utf-8")
+    server_blocks = _extract_server_blocks(nginx)
+    default_locs = {
+        " ".join(raw_loc.split()): body
+        for raw_loc, body in re.findall(r"location\s+([^{]+?)\s*\{([^}]*)\}", server_blocks[0], flags=re.DOTALL)
+    }
+    wildcard_locs = {
+        " ".join(raw_loc.split()): body
+        for raw_loc, body in re.findall(r"location\s+([^{]+?)\s*\{([^}]*)\}", server_blocks[1], flags=re.DOTALL)
+    }
+
+    import io
+    import json
+
+    admin_principal = backend_app.AuthPrincipal(
+        user_id="admin-1",
+        tenant_id="spatialops-internal",
+        role=db.ROLE_INTERNAL_ADMIN,
+        allowed_avenues=db.ALL_AVENUES,
+        auth_method="loopback",
+    )
+
+    class _DummyHandler:
+        def __init__(self, path: str, headers: dict[str, str]) -> None:
+            self.path = path
+            self.headers = headers
+            self.principal = admin_principal
+            self.status_code = 0
+            self.json_body: dict[str, object] = {}
+            self.wfile = io.BytesIO()
+
+        def _send_json(self, code: int, payload: dict[str, object], **_kwargs: object) -> None:
+            self.status_code = code
+            self.json_body = payload
+
+        def send_response(self, code: int) -> None:
+            self.status_code = code
+
+        def send_header(self, _k: str, _v: str) -> None:
+            pass
+
+        def end_headers(self) -> None:
+            pass
+
+    # 1. X-FlightDeck-Tenant on GET /api/tenant/brand (default & wildcard /api/)
+    for loc_body in (default_locs["/api/"], wildcard_locs["/api/"]):
+        stripped = _apply_nginx_stripping({"X-FlightDeck-Tenant": "victim-tenant"}, loc_body)
+        h_brand = _DummyHandler("/api/tenant/brand", stripped)
+        routes_get.handle_get(h_brand)
+        assert h_brand.status_code == 200
+        assert h_brand.json_body.get("tenant_id") == "default"
+        assert h_brand.json_body.get("tenant_id") != "victim-tenant"
+
+    # 2. X-FlightDeck-Tenant-Id on resolve_request_tenant_id (default & wildcard /api/)
+    for loc_body in (default_locs["/api/"], wildcard_locs["/api/"]):
+        stripped = _apply_nginx_stripping({"X-FlightDeck-Tenant-Id": "victim-tenant"}, loc_body)
+        ok, tid, _err = backend_app.resolve_request_tenant_id(stripped, principal=admin_principal)
+        assert ok is True
+        assert tid == db.DEFAULT_TENANT_ID
+        assert tid != "victim-tenant"
+
+    # 3. X-Tenant-Id / X-Tenant-Slug / X-FlightDeck-Tenant on /site.webmanifest -> /api/tenant/manifest
+    manifest_stripped = _apply_nginx_stripping(
+        {
+            "X-Tenant-Id": "victim-tenant",
+            "X-Tenant-Slug": "victim-tenant",
+            "X-FlightDeck-Tenant": "victim-tenant",
+            "X-FlightDeck-Tenant-Id": "victim-tenant",
+        },
+        default_locs["= /site.webmanifest"],
+    )
+    h_manifest = _DummyHandler("/api/tenant/manifest", manifest_stripped)
+    routes_get.handle_get(h_manifest)
+    assert h_manifest.status_code == 200
+    manifest_data = json.loads(h_manifest.wfile.getvalue().decode("utf-8"))
+    assert "Victim Tenant Brand" not in str(manifest_data.get("name", ""))
+

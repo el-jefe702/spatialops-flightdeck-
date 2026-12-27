@@ -76,13 +76,13 @@
           <span id="classification-label" data-design-text-token="mono-sm">[CLIENT-ISOLATED] · RAG BLOCKED</span>
         </button>
 
-        <div class="inline-flex items-center gap-sm px-md py-xs rounded bg-surface border border-outline-variant">
+        <button id="fd-health-pill-btn" type="button" aria-haspopup="dialog" class="fd-health-pill inline-flex items-center gap-sm px-md py-xs rounded bg-surface border border-outline-variant">
           <span class="material-symbols-outlined text-body-md text-success" aria-hidden="true">dns</span>
-          <div class="flex items-center gap-xs">
+          <span class="inline-flex items-center gap-xs">
             <span class="font-mono text-mono-sm text-on-surface" data-design-text-token="mono-sm">server726 / n8n</span>
             <span class="font-mono text-mono-sm text-tertiary tabular-nums" data-design-text-token="mono-sm">4 QUEUED</span>
-          </div>
-        </div>
+          </span>
+        </button>
       </div>
     </header>
 
@@ -222,24 +222,33 @@
               </div>
             </div>
 
-            <div class="p-lg rounded bg-surface border border-outline-variant flex flex-col gap-sm">
-              <div class="flex items-center justify-between">
-                <span class="font-label text-label-lg text-on-surface">Math &amp; Clause Parity Guard</span>
-                <span class="font-mono text-mono-sm text-success">100.0% MATCH</span>
+            <div id="stage02-parity-guard-card" data-parity-status="MATCH" class="p-lg rounded bg-surface border border-outline-variant flex flex-col gap-sm transition-colors duration-state-change ease-state-change">
+              <div class="flex flex-wrap items-center justify-between gap-sm">
+                <div class="flex items-center gap-xs">
+                  <svg id="stage02-parity-guard-icon" class="w-4 h-4 text-warning shrink-0" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24" aria-hidden="true" hidden>
+                    <path d="M12 9v4m0 4h.01M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z" stroke-linecap="round" stroke-linejoin="round"></path>
+                  </svg>
+                  <span class="font-label text-label-lg text-on-surface">Math &amp; Clause Parity Guard</span>
+                </div>
+                <span id="stage02-parity-guard-badge" role="status" class="font-mono text-mono-sm text-success">100.0% MATCH</span>
               </div>
-              <p class="font-body text-body-sm text-on-surface-variant">
+              <p id="stage02-parity-guard-copy" class="font-body text-body-sm text-on-surface-variant">
                 Every line item in Sheets, Typst 0.15.1 PDF, and Docs matches the locked 03-M1 Partner (-25%) quote ($3,600.00).
               </p>
             </div>
           </div>
 
-          <footer class="pt-lg border-t border-outline-variant flex flex-wrap items-center justify-between gap-md">
-            <button type="button" data-component-id="button-secondary" data-component-type="button" data-component-variant="secondary" class="inline-flex items-center justify-center gap-sm px-lg py-sm rounded bg-surface-container text-on-secondary-container border border-secondary font-label text-label-lg hover:bg-secondary-container transition-colors duration-state-change ease-state-change">
-              <span data-design-text-token="label-lg">Flag Parity Drift / Hold</span>
+          <footer class="pt-lg border-t border-outline-variant flex flex-wrap items-start justify-between gap-md">
+            <button id="stage02-parity-hold-toggle" type="button" aria-pressed="false" data-parity-hold="false" data-component-id="button-secondary" data-component-type="button" data-component-variant="secondary" class="inline-flex items-center justify-center gap-sm px-lg py-sm rounded bg-surface-container text-on-secondary-container border border-secondary font-label text-label-lg hover:bg-secondary-container transition-colors duration-state-change ease-state-change fd-s02-parity-toggle">
+              <span id="stage02-parity-hold-label" data-design-text-token="label-lg">Flag Parity Drift / Hold</span>
             </button>
-            <a href="/stage_02c_pre_compile_qa_colab_status/code.html" data-component-id="button-primary" data-component-type="button" data-component-variant="primary" data-tma-primary-action="Send to 02c Pre-Compile QA" class="flex-1 inline-flex items-center justify-center gap-sm px-lg py-sm rounded bg-primary text-on-primary border border-primary font-label text-label-lg hover:bg-on-primary-container transition-colors duration-state-change ease-state-change">
-              <span data-design-text-token="label-lg">Send to 02c Pre-Compile QA</span>
-            </a>
+            <div class="flex-1 flex flex-col items-stretch gap-xs">
+              <button id="stage02-send-02c-btn" type="button" aria-disabled="false" aria-describedby="stage02-send-02c-hint" data-parity-hold="false" data-component-id="button-primary" data-component-type="button" data-component-variant="primary" data-tma-primary-action="Send to 02c Pre-Compile QA" class="w-full inline-flex items-center justify-center gap-sm px-lg py-sm rounded bg-primary text-on-primary border border-primary font-label text-label-lg hover:bg-on-primary-container transition-colors duration-state-change ease-state-change fd-s02-send-02c-btn">
+                <span id="stage02-send-02c-lock-icon" class="material-symbols-outlined text-body-md" aria-hidden="true" hidden>lock</span>
+                <span data-design-text-token="label-lg">Send to 02c Pre-Compile QA</span>
+              </button>
+              <span id="stage02-send-02c-hint" hidden class="font-mono text-mono-sm text-warning text-right">Blocked while parity hold is active</span>
+            </div>
           </footer>
         </section>
 
