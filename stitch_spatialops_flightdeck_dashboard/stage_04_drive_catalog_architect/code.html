@@ -49,7 +49,7 @@
         <div class="flex items-center gap-sm">
           <div class="inline-flex items-center gap-xs px-md py-xs rounded bg-surface border border-outline-variant">
             <span class="font-label text-label-sm text-on-surface-variant" data-design-text-token="label-sm">MATTER</span>
-            <span class="font-mono text-mono-md text-tertiary tabular-nums" data-design-text-token="mono-md">MAT-20261216-001</span>
+            <span id="active-matter-id" class="font-mono text-mono-md text-tertiary tabular-nums" data-design-text-token="mono-md">NO ACTIVE MATTER</span>
           </div>
           <span class="inline-flex items-center px-sm py-xs rounded bg-tertiary-container text-on-tertiary-container border border-tertiary font-mono text-mono-sm tabular-nums" data-design-text-token="mono-sm">v1.1</span>
         </div>
@@ -81,7 +81,7 @@
           <span class="material-symbols-outlined text-body-md text-success" aria-hidden="true">dns</span>
           <div class="flex items-center gap-xs">
             <span class="font-mono text-mono-sm text-on-surface" data-design-text-token="mono-sm">server726 / n8n</span>
-            <span class="font-mono text-mono-sm text-tertiary tabular-nums" data-design-text-token="mono-sm">4 QUEUED</span>
+            <span class="font-mono text-mono-sm text-tertiary tabular-nums" data-design-text-token="mono-sm">0 QUEUED</span>
           </div>
         </div>
       </div>
@@ -118,7 +118,7 @@
             <span class="material-symbols-outlined text-on-secondary-container text-title-md" aria-hidden="true">folder_managed</span>
           </div>
           <span id="metric-route-tree" class="font-mono text-mono-md text-on-secondary-container px-xs py-0.5 rounded bg-secondary-container border border-secondary self-start">[CLIENT-ISOLATED]</span>
-          <span class="font-mono text-mono-sm text-tertiary tabular-nums">MAT-20261216-001/</span>
+          <span id="metric-route-path" class="font-mono text-mono-sm text-tertiary tabular-nums">—</span>
         </article>
 
         <article class="panel-elevation border border-outline-variant rounded-md p-lg flex flex-col justify-between gap-sm">
@@ -126,8 +126,8 @@
             <span class="font-label text-label-sm text-on-surface-variant">DUPLICATE PURGE</span>
             <span class="material-symbols-outlined text-warning text-title-md" aria-hidden="true">cleaning_services</span>
           </div>
-          <span class="font-headline text-headline-md text-on-surface tabular-nums">3 Files Purged</span>
-          <span class="font-mono text-mono-sm text-tertiary tabular-nums">14.2 MB RECOVERED</span>
+          <span id="metric-purge-count" class="font-headline text-headline-md text-on-surface tabular-nums">0 Files Purged</span>
+          <span id="metric-purge-bytes" class="font-mono text-mono-sm text-tertiary tabular-nums">NOT RUN</span>
         </article>
 
         <article class="panel-elevation border border-secondary rounded-md p-lg flex flex-col justify-between gap-sm" id="card-qdrant-status">
@@ -135,7 +135,7 @@
             <span class="font-label text-label-sm text-on-surface-variant">QDRANT 768-D</span>
             <span class="material-symbols-outlined text-on-secondary-container text-title-md" aria-hidden="true">hub</span>
           </div>
-          <span id="metric-qdrant-state" class="font-headline text-headline-md text-on-surface">Blocked · Isolated</span>
+          <span id="metric-qdrant-state" class="font-headline text-headline-md text-on-surface">Pending</span>
           <span id="metric-qdrant-collection" class="font-mono text-mono-sm text-on-secondary-container px-xs py-0.5 rounded bg-secondary-container border border-secondary self-start">drive_knowledge_768d: 0</span>
         </article>
 
@@ -144,8 +144,8 @@
             <span class="font-label text-label-sm text-on-surface-variant">CANONICAL INDEX</span>
             <span class="material-symbols-outlined text-primary text-title-md" aria-hidden="true">inventory_2</span>
           </div>
-          <span id="metric-canonical-index-count" class="font-headline text-headline-md text-on-surface tabular-nums">5 Artifacts</span>
-          <span class="font-mono text-mono-sm text-success">SHA-256 DEDUPED</span>
+          <span id="metric-canonical-index-count" class="font-headline text-headline-md text-on-surface tabular-nums">0 Artifacts</span>
+          <span id="metric-canonical-index-sub" class="font-mono text-mono-sm text-on-surface-variant">PENDING</span>
         </article>
       </section>
 
@@ -160,25 +160,8 @@
           </header>
 
           <div id="stage04-folder-preview-list" class="flex flex-col gap-sm font-mono text-mono-sm">
-            <div class="p-md rounded bg-surface border border-outline-variant flex flex-wrap items-center justify-between gap-sm">
-              <span class="text-tertiary min-w-0 break-words">00_Intake_Canonical_v1.1.json</span>
-              <span class="text-success shrink-0">KEPT · 4.1 KB</span>
-            </div>
-            <div class="p-md rounded bg-surface border border-outline-variant flex flex-wrap items-center justify-between gap-sm">
-              <span class="text-tertiary min-w-0 break-words">02_Deliverable_Bundle_v1.1.pdf</span>
-              <span class="text-success shrink-0">KEPT · 1.8 MB</span>
-            </div>
-            <div id="dossier-row" class="p-md rounded bg-secondary-container border border-secondary flex flex-wrap items-center justify-between gap-sm">
-              <span class="text-on-secondary-container min-w-0 break-words">02b_Client_Dossier_ISOLATED.md</span>
-              <span class="text-on-secondary-container shrink-0">ISOLATED · LOCKED</span>
-            </div>
-            <div class="p-md rounded bg-surface border border-outline-variant flex flex-wrap items-center justify-between gap-sm">
-              <span class="text-tertiary min-w-0 break-words">03_Invoice_INV-20261216-001.pdf</span>
-              <span class="text-success shrink-0">KEPT · 312 KB</span>
-            </div>
-            <div class="p-md rounded bg-surface border border-outline-variant flex flex-wrap items-center justify-between gap-sm">
-              <span class="text-on-surface-variant min-w-0 break-words">Master_Catalog_v1.1.json</span>
-              <span class="text-primary shrink-0">INDEXED</span>
+            <div class="p-md rounded bg-surface border border-outline-variant text-on-surface-variant">
+              No artifacts indexed yet. Select an active matter or click Refresh File Tree.
             </div>
           </div>
         </section>
@@ -188,21 +171,12 @@
           <div class="flex flex-col gap-lg">
             <header class="flex items-center justify-between pb-md border-b border-outline-variant">
               <h2 class="font-headline text-headline-md text-on-surface" data-design-text-token="headline-md">Duplicate Purge &amp; 768-D Firewall</h2>
-              <span class="font-mono text-mono-sm text-warning" data-design-text-token="mono-sm">3 PURGED</span>
+              <span id="stage04-purge-badge" class="font-mono text-mono-sm text-on-surface-variant" data-design-text-token="mono-sm">0 PURGED</span>
             </header>
 
-            <div class="flex flex-col gap-xs font-mono text-mono-sm">
-              <div class="p-sm rounded bg-surface border border-outline-variant flex items-center justify-between text-on-surface-variant">
-                <span>02_Deliverable_v1.0_draft.pdf</span>
-                <span class="text-warning">PURGED · DUP SHA</span>
-              </div>
-              <div class="p-sm rounded bg-surface border border-outline-variant flex items-center justify-between text-on-surface-variant">
-                <span>03_Quote_copy(1).typ</span>
-                <span class="text-warning">PURGED · STALE</span>
-              </div>
-              <div class="p-sm rounded bg-surface border border-outline-variant flex items-center justify-between text-on-surface-variant">
-                <span>intake_raw_tmp.json</span>
-                <span class="text-warning">PURGED · MERGED</span>
+            <div id="stage04-purge-list" class="flex flex-col gap-xs font-mono text-mono-sm">
+              <div class="p-sm rounded bg-surface border border-outline-variant text-on-surface-variant">
+                No duplicate purge run yet for this matter.
               </div>
             </div>
 
@@ -227,17 +201,6 @@
       </div>
     </main>
   </div>
-
-  <script>
-    document.getElementById('catalog-version-toggle').addEventListener('click', function () {
-      const isDraft = this.dataset.mode === 'DRAFT';
-      const next = isDraft ? 'MASTER' : 'DRAFT';
-      this.dataset.mode = next;
-      document.getElementById('catalog-version-label').textContent =
-        next === 'MASTER' ? 'CATALOG: MASTER v1.1' : 'CATALOG: DRAFT v1.1';
-    });
-  </script>
-
 
   <div id="fd-shell-live-region" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
 

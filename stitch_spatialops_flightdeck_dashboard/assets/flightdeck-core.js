@@ -1095,14 +1095,14 @@ function refreshStage03Mode2GateUI(state) {
 
 function defaultState() {
   return {
-    matter_id: 'MAT-20261216-001',
+    matter_id: '',
     nickname: '',
     intake_summary: '',
     entity: 'SpatialOps',
     isolated: true,
     selectedStage: '03-m1',
     frozenRelease: false,
-    webhookQueueCount: 4,
+    webhookQueueCount: 0,
     gates: {}
   };
 }
@@ -2511,11 +2511,47 @@ function clearMatterOutbox(matterId) {
   emitSyncStatusChange();
 }
 
+const _matterNotFoundMap = {};
+
+function setMatterNotFound(matterId, isNotFound) {
+  const mid = String(matterId || '').trim();
+  if (!mid) return;
+  if (isNotFound) {
+    _matterNotFoundMap[mid] = true;
+  } else {
+    delete _matterNotFoundMap[mid];
+  }
+  emitSyncStatusChange();
+}
+
+function isMatterNotFound(matterId) {
+  const mid = String(matterId || '').trim();
+  return Boolean(mid && _matterNotFoundMap[mid]);
+}
+
 function getSyncStatus(matterId) {
-  const mid = matterId || activeMatterId();
+  const mid = matterId !== undefined ? String(matterId || '').trim() : activeMatterId();
+  const offline = isBrowserOffline();
+  if (!mid) {
+    return {
+      matter_id: '',
+      state: 'no_matter',
+      pendingCount: 0,
+      offline: offline,
+      conflict: null
+    };
+  }
+  if (_matterNotFoundMap[mid]) {
+    return {
+      matter_id: mid,
+      state: 'not_found',
+      pendingCount: 0,
+      offline: offline,
+      conflict: null
+    };
+  }
   const pendingCount = getPendingOutboxCount(mid);
   const conflict = getMatterConflict(mid);
-  const offline = isBrowserOffline();
   let state = 'synced';
   if (conflict) {
     state = 'conflict';
@@ -2978,7 +3014,16 @@ function flushOfflineQueue() {
 
 function syncRemoteState(patch, eventMessage, previousSelectedStage) {
   const current = loadState();
-  const mid = (patch && patch.matter_id) || current.matter_id;
+  const mid = String((patch && patch.matter_id) || current.matter_id || '').trim();
+  if (!mid) {
+    return Promise.resolve({
+      ok: false,
+      status: 0,
+      queued: false,
+      data: null,
+      errorMessage: 'No active matter selected'
+    });
+  }
   const prevStage = previousSelectedStage !== undefined ? previousSelectedStage : current.selectedStage;
   recordMatterLocalEditAt(mid, new Date().toISOString());
   enqueueOutboxMutation(mid, patch, eventMessage, prevStage);
@@ -2993,10 +3038,25 @@ function syncRemoteState(patch, eventMessage, previousSelectedStage) {
   });
 }
 
-function saveState(patch, eventMessage) {
+function saveState(patch, eventMessage, options) {
+  const opts = options && typeof options === 'object' ? options : {};
   const previous = loadState();
   const next = saveLocalOnly(patch);
-  syncRemoteState(patch, eventMessage, previous.selectedStage);
+  const syncPromise = syncRemoteState(patch, eventMessage, previous.selectedStage);
+  if (typeof opts.onSuccess === 'function' || typeof opts.onError === 'function') {
+    syncPromise.then(function (res) {
+      if (res && (res.ok || res.queued)) {
+        if (typeof opts.onSuccess === 'function') opts.onSuccess(res, next);
+      } else if (typeof opts.onError === 'function') {
+        opts.onError(res || { ok: false, status: 0, errorMessage: 'State save failed' }, previous);
+      }
+    }).catch(function (err) {
+      console.warn('[flightdeck] saveState remote sync error:', err);
+      if (typeof opts.onError === 'function') {
+        opts.onError({ ok: false, status: 0, errorMessage: (err && err.message) || 'State save failed' }, previous);
+      }
+    });
+  }
   if (typeof refreshStepperVisuals === 'function') {
     refreshStepperVisuals(next);
   }
@@ -4040,7 +4100,7 @@ function openConflictResolutionModal(options) {
 function activeMatterId() {
   const urlMid = getUrlMatterId();
   if (urlMid) return urlMid;
-  return loadState().matter_id || 'MAT-20261216-001';
+  return loadState().matter_id || '';
 }
 
 function applyEntityVisuals(entity) {
@@ -4111,7 +4171,7 @@ function applyClassificationVisuals(btn, isIsolated) {
   if (banner) banner.hidden = !isIsolated;
   const driveRoute = document.getElementById('drive-route-preview');
   if (driveRoute) {
-    driveRoute.textContent = (isIsolated ? '/[CLIENT-ISOLATED]/' : '/INTERNAL/') + mid + '/';
+    driveRoute.textContent = (isIsolated ? '/[CLIENT-ISOLATED]/' : '/INTERNAL/') + (mid ? (mid + '/') : '—');
     driveRoute.className = isIsolated
       ? 'font-mono text-mono-sm text-secondary'
       : 'font-mono text-mono-sm text-tertiary';
@@ -4128,9 +4188,11 @@ function applyClassificationVisuals(btn, isIsolated) {
   const dossierRow = document.getElementById('dossier-row');
   if (dossierRow) dossierRow.hidden = !isIsolated;
   const qdrantState = document.getElementById('metric-qdrant-state');
-  if (qdrantState) qdrantState.textContent = isIsolated ? 'Blocked · Isolated' : 'Indexed · 42 Chunks';
+  if (qdrantState) {
+    qdrantState.textContent = !mid ? 'Pending' : (isIsolated ? 'Blocked · Isolated' : 'Ready · Internal');
+  }
   const qdrantCol = document.getElementById('metric-qdrant-collection');
-  if (qdrantCol) qdrantCol.textContent = isIsolated ? 'drive_knowledge_768d: 0' : 'drive_knowledge_768d: 42';
+  if (qdrantCol) qdrantCol.textContent = 'drive_knowledge_768d: 0';
   const fwBox = document.getElementById('qdrant-firewall-box');
   if (fwBox) {
     fwBox.className = isIsolated
@@ -4141,20 +4203,345 @@ function applyClassificationVisuals(btn, isIsolated) {
   if (fwText) {
     fwText.innerHTML = isIsolated
       ? '<strong>[CLIENT-ISOLATED]</strong> active: vectors are blocked from <span class="font-mono">drive_knowledge_768d</span> to prevent cross-entity RAG retrieval.'
-      : '<strong>INTERNAL</strong> classification: 42 verified chunks indexed into <span class="font-mono">drive_knowledge_768d</span>.';
+      : '<strong>INTERNAL</strong> classification: verified chunks eligible for <span class="font-mono">drive_knowledge_768d</span> on catalog commit.';
+  }
+}
+
+function hydrateStage01Telemetry(state) {
+  if (!window.location.pathname.includes('stage_01_build_solution_planner_01b')) return;
+  const s = state || loadState();
+  const gates = (s && s.gates) || {};
+  const gate01 = String(gates['01'] || 'PENDING').toUpperCase();
+  const gate01b = String(gates['01b'] || '').toUpperCase();
+
+  let lockedCount = 0;
+  let openCount = 0;
+  if (s && s.discovery_json) {
+    try {
+      const parsed = typeof s.discovery_json === 'string' ? JSON.parse(s.discovery_json) : s.discovery_json;
+      const qs = Array.isArray(parsed && parsed.questions) ? parsed.questions : [];
+      qs.forEach(function (q) {
+        if (q && String(q.answer || '').trim()) lockedCount += 1;
+        else openCount += 1;
+      });
+    } catch (err) {
+      console.warn('[flightdeck] unable to parse discovery_json for Stage 01 telemetry:', err);
+    }
+  }
+
+  const lockedEl = document.getElementById('s01-metric-locked-count');
+  const lockedSubEl = document.getElementById('s01-metric-locked-sub');
+  if (lockedEl) lockedEl.textContent = lockedCount + ' Locked';
+  if (lockedSubEl) {
+    const isLocked = gate01 === 'PREWORK_LOCKED' || gate01 === 'LOCKED' || gate01 === 'SPECS_LOCKED' || gate01 === 'APPROVED';
+    lockedSubEl.textContent = isLocked ? 'PRE-WORK LOCKED' : (lockedCount > 0 ? 'SCOPE BASELINE SET' : 'PENDING');
+    lockedSubEl.className = 'font-mono text-mono-sm ' + (isLocked || lockedCount > 0 ? 'text-success' : 'text-on-surface-variant');
+  }
+
+  const openEl = document.getElementById('s01-metric-open-count');
+  const openSubEl = document.getElementById('s01-metric-open-sub');
+  if (openEl) openEl.textContent = openCount + ' Open';
+  if (openSubEl) {
+    openSubEl.textContent = openCount > 0 ? 'RESOLVE OR WAIVE' : 'PENDING';
+    openSubEl.className = 'font-mono text-mono-sm ' + (openCount > 0 ? 'text-warning' : 'text-on-surface-variant');
+  }
+
+  const filterOpen = document.getElementById('s01-filter-open');
+  if (filterOpen) filterOpen.textContent = 'OPEN (' + openCount + ')';
+  const filterLocked = document.getElementById('s01-filter-locked');
+  if (filterLocked) filterLocked.textContent = 'LOCKED (' + lockedCount + ')';
+
+  const voiceEl = document.getElementById('voice-metric-state');
+  if (voiceEl) {
+    if (gate01 === 'FACTS_EXTRACTED') {
+      voiceEl.textContent = 'Extracted';
+    } else if (s && s.discovery_json && String(s.discovery_json).includes('"notes"')) {
+      voiceEl.textContent = 'Notes Saved';
+    } else {
+      voiceEl.textContent = 'Not Run';
+    }
+  }
+
+  const momScoreEl = document.getElementById('s01-metric-mom-score');
+  const momVerdictEl = document.getElementById('s01-metric-mom-verdict');
+  const momBadgeEl = document.getElementById('s01-mom-badge');
+  const scoreVal = s && s.viability_score != null ? Number(s.viability_score) : null;
+  const hasMom = Boolean(gate01b && gate01b !== 'PENDING') || (scoreVal != null && !isNaN(scoreVal));
+  if (momScoreEl) {
+    momScoreEl.textContent = (scoreVal != null && !isNaN(scoreVal)) ? (scoreVal.toFixed(1) + ' / 100') : '— / 100';
+  }
+  if (momVerdictEl) {
+    const verdictLabel = hasMom ? (gate01b || 'SCORED').replace(/_/g, ' ') : 'NOT RUN';
+    momVerdictEl.textContent = verdictLabel;
+    momVerdictEl.className = 'font-mono text-mono-sm ' + (
+      verdictLabel.includes('PASS') ? 'text-success' : (verdictLabel.includes('HOLD') ? 'text-warning' : 'text-on-surface-variant')
+    );
+  }
+  if (momBadgeEl) {
+    if (hasMom) {
+      const verdictText = (gate01b || 'SCORED').replace(/_/g, ' ');
+      momBadgeEl.textContent = (scoreVal != null && !isNaN(scoreVal))
+        ? (scoreVal.toFixed(1) + ' / 100 · ' + verdictText)
+        : verdictText;
+      momBadgeEl.className = 'font-mono text-mono-sm px-sm py-xs rounded bg-tertiary-container text-on-tertiary-container border border-tertiary tabular-nums';
+    } else {
+      momBadgeEl.textContent = 'NOT RUN · PENDING';
+      momBadgeEl.className = 'font-mono text-mono-sm px-sm py-xs rounded bg-surface-container text-on-surface-variant border border-outline-variant tabular-nums';
+    }
+  }
+
+  const lockSwitch = document.getElementById('planner-lock-switch');
+  if (lockSwitch) {
+    const isLocked = gate01 === 'PREWORK_LOCKED' || gate01 === 'LOCKED' || gate01 === 'SPECS_LOCKED' || gate01 === 'APPROVED';
+    lockSwitch.setAttribute('aria-checked', String(isLocked));
+    const thumb = lockSwitch.querySelector('.switch-thumb');
+    if (isLocked) {
+      lockSwitch.classList.remove('bg-surface-container', 'border-outline-variant');
+      lockSwitch.classList.add('bg-primary-container', 'border-primary');
+      if (thumb) {
+        thumb.classList.remove('bg-outline', 'translate-x-0.5');
+        thumb.classList.add('bg-primary', 'translate-x-5');
+      }
+    } else {
+      lockSwitch.classList.add('bg-surface-container', 'border-outline-variant');
+      lockSwitch.classList.remove('bg-primary-container', 'border-primary');
+      if (thumb) {
+        thumb.classList.add('bg-outline', 'translate-x-0.5');
+        thumb.classList.remove('bg-primary', 'translate-x-5');
+      }
+    }
+  }
+}
+
+function hydrateStage02Telemetry(state) {
+  if (!window.location.pathname.includes('stage_02_build_doc_executor_02b')) return;
+  const s = state || loadState();
+  const mid = s && s.matter_id ? String(s.matter_id).trim() : '';
+  const gates = (s && s.gates) || {};
+  const g03m1 = String(gates['03-m1'] || 'UNAPPROVED').toUpperCase();
+  const g02c = String(gates['02c'] || 'PENDING').toUpperCase();
+  const p = resolveMatterPricing(s);
+  const quoteApproved = Boolean(mid && g03m1 === 'APPROVED');
+
+  const parityPill = document.getElementById('s02-parity-pill');
+  if (parityPill) {
+    parityPill.textContent = quoteApproved ? 'PARITY: LOCKED' : 'PARITY: PENDING';
+    parityPill.className = quoteApproved
+      ? 'font-mono text-mono-sm px-md py-xs rounded bg-primary-container text-on-primary-container border border-primary'
+      : 'font-mono text-mono-sm px-md py-xs rounded bg-surface-container text-on-surface-variant border border-outline-variant';
+  }
+
+  const qaPill = document.getElementById('s02-qa-pill');
+  const qaPillText = document.getElementById('s02-qa-pill-text');
+  if (qaPill && qaPillText) {
+    const isPass = g02c === 'PASS' || g02c === 'APPROVED';
+    const isHold = g02c.includes('HOLD') || g02c.includes('FAIL') || g02c.includes('ERR');
+    qaPillText.textContent = '02c COLAB QA: ' + (isPass ? 'PASS' : (isHold ? 'HOLD' : 'PENDING'));
+    qaPill.className = 'inline-flex items-center gap-xs px-md py-xs rounded bg-surface-container border font-mono text-mono-sm hover:border-primary transition-colors duration-state-change ease-state-change ' + (
+      isPass ? 'text-success border-primary' : (isHold ? 'text-warning border-secondary' : 'text-on-surface-variant border-outline-variant')
+    );
+  }
+
+  const parityMetric = document.getElementById('s02-metric-parity');
+  const paritySub = document.getElementById('s02-metric-parity-sub');
+  if (parityMetric) parityMetric.textContent = quoteApproved ? 'Locked' : 'Pending';
+  if (paritySub) paritySub.textContent = quoteApproved ? ('03-M1 LOCK: ' + fmtUsd(p.due, 2)) : '03-M1 LOCK: PENDING';
+
+  const dossierMetric = document.getElementById('s02-metric-dossier');
+  if (dossierMetric) {
+    dossierMetric.textContent = !mid ? 'Pending' : (s.isolated ? 'Active · Isolated' : 'Internal');
+  }
+
+  const qaStatus = document.getElementById('s02-metric-qa-status');
+  const qaSub = document.getElementById('s02-metric-qa-sub');
+  if (qaStatus && qaSub) {
+    const isPass = g02c === 'PASS' || g02c === 'APPROVED';
+    const isHold = g02c.includes('HOLD') || g02c.includes('FAIL') || g02c.includes('ERR');
+    qaStatus.textContent = isPass ? 'Typst 0.15.1 Verified' : (isHold ? 'QA Hold' : 'Pending');
+    qaSub.textContent = isPass ? 'COLAB QA: PASS' : (isHold ? 'COLAB QA: HOLD' : 'COLAB QA: NOT RUN');
+    qaSub.className = 'font-mono text-mono-sm ' + (
+      isPass ? 'text-success' : (isHold ? 'text-warning' : 'text-on-surface-variant')
+    );
+  }
+
+  const guardBadge = document.getElementById('s02-parity-guard-badge');
+  const guardDesc = document.getElementById('s02-parity-guard-desc');
+  if (guardBadge) {
+    guardBadge.textContent = quoteApproved ? 'LOCKED' : 'PENDING';
+    guardBadge.className = 'font-mono text-mono-sm ' + (quoteApproved ? 'text-success' : 'text-on-surface-variant');
+  }
+  if (guardDesc) {
+    guardDesc.textContent = quoteApproved
+      ? ('Deliverables align with locked 03-M1 ' + p.tierLabel + ' quote (' + fmtUsd(p.due, 2) + ').')
+      : 'Awaiting 03-M1 quote lock and Stage 02c compile verification.';
+  }
+}
+
+function hydrateStage02cTelemetry(state, compileResult) {
+  if (!window.location.pathname.includes('stage_02c_pre_compile_qa_colab_status')) return;
+  const s = state || loadState();
+  const mid = s && s.matter_id ? String(s.matter_id).trim() : '';
+  const gates = (s && s.gates) || {};
+  const g03m1 = String(gates['03-m1'] || 'UNAPPROVED').toUpperCase();
+  const g02c = String(gates['02c'] || 'PENDING').toUpperCase();
+  const p = resolveMatterPricing(s);
+  const quoteApproved = Boolean(mid && g03m1 === 'APPROVED');
+
+  const compileSummaryEl = document.getElementById('s02c-compile-summary');
+  if (compileSummaryEl) {
+    if (compileResult && typeof compileResult === 'object') {
+      const dur = compileResult.duration_sec != null ? (Number(compileResult.duration_sec).toFixed(2) + 's') : null;
+      const errCount = compileResult.status === 'PASS' ? (Number(compileResult.warning_count) || 0) : 1;
+      if (compileResult.status === 'PASS') {
+        compileSummaryEl.textContent = 'COMPILE: ' + (dur || 'OK') + ' · ' + errCount + (errCount === 1 && compileResult.warning_count ? ' WARN' : ' ERR');
+        compileSummaryEl.className = 'font-mono text-mono-sm text-success tabular-nums';
+      } else {
+        compileSummaryEl.textContent = 'COMPILE: ' + (dur ? (dur + ' · ') : '') + 'HOLD';
+        compileSummaryEl.className = 'font-mono text-mono-sm text-warning tabular-nums';
+      }
+    } else if (mid && (g02c === 'PASS' || g02c === 'APPROVED')) {
+      compileSummaryEl.textContent = 'COMPILED · PASS';
+      compileSummaryEl.className = 'font-mono text-mono-sm text-success tabular-nums';
+    } else if (mid && (g02c.includes('HOLD') || g02c.includes('FAIL'))) {
+      compileSummaryEl.textContent = 'LAST RUN: HOLD';
+      compileSummaryEl.className = 'font-mono text-mono-sm text-warning tabular-nums';
+    } else {
+      compileSummaryEl.textContent = 'NOT RUN YET';
+      compileSummaryEl.className = 'font-mono text-mono-sm text-on-surface-variant tabular-nums';
+    }
+  }
+
+  const parityStatusEl = document.getElementById('s02c-parity-status');
+  const paritySubEl = document.getElementById('s02c-parity-sub');
+  if (parityStatusEl) parityStatusEl.textContent = quoteApproved ? 'Locked' : 'Pending';
+  if (paritySubEl) {
+    paritySubEl.textContent = quoteApproved
+      ? ('QUOTE: ' + fmtUsd(p.due, 2) + ' (' + p.tierLabel + ')')
+      : 'NO QUOTE LOCKED';
+    paritySubEl.className = 'font-mono text-mono-sm tabular-nums ' + (quoteApproved ? 'text-tertiary' : 'text-on-surface-variant');
+  }
+
+  const isoStatusEl = document.getElementById('s02c-isolation-status');
+  const isoBadgeEl = document.getElementById('s02c-isolation-badge');
+  if (isoStatusEl) {
+    isoStatusEl.textContent = !mid ? 'Awaiting Matter' : (s.isolated ? '02b Dossier Locked' : 'Internal Workspace');
+  }
+  if (isoBadgeEl) {
+    isoBadgeEl.textContent = (!mid || s.isolated) ? 'SHARED RAG: BLOCKED' : 'SHARED RAG: ENABLED';
+  }
+
+  const checksSummaryEl = document.getElementById('s02c-checks-summary');
+  const checkRows = document.querySelectorAll('[data-qa-check]');
+  if (!checkRows.length) return;
+
+  let checkMode = 'not_run';
+  if (compileResult && typeof compileResult === 'object') {
+    checkMode = compileResult.status === 'PASS' ? 'pass' : 'hold';
+  } else if (mid && (g02c === 'PASS' || g02c === 'APPROVED')) {
+    checkMode = 'pass';
+  } else if (mid && (g02c.includes('HOLD') || g02c.includes('FAIL'))) {
+    checkMode = 'hold';
+  }
+
+  const errText = compileResult && (compileResult.error || compileResult.message || compileResult.stdout)
+    ? String(compileResult.error || compileResult.message || compileResult.stdout).toLowerCase()
+    : '';
+
+  let passedCount = 0;
+  checkRows.forEach(function (row) {
+    const key = row.dataset.qaCheck;
+    const sub = row.querySelector('[data-qa-check-sub]');
+    const badge = row.querySelector('[data-qa-check-badge]');
+    if (!badge) return;
+
+    if (checkMode === 'not_run') {
+      badge.textContent = 'NOT RUN';
+      badge.className = 'font-mono text-mono-sm px-sm py-xs rounded bg-surface-container text-on-surface-variant border border-outline-variant shrink-0';
+      if (sub) sub.textContent = 'Run compile on an active matter to verify';
+      return;
+    }
+
+    if (checkMode === 'pass') {
+      passedCount += 1;
+      badge.textContent = 'PASS';
+      badge.className = 'font-mono text-mono-sm px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary shrink-0';
+      if (sub) {
+        if (key === 'placeholder') sub.textContent = 'Zero outstanding TODOs or placeholder tokens';
+        else if (key === 'images') sub.textContent = 'Embedded assets verified by Typst compiler';
+        else if (key === 'drive_paths') sub.textContent = 'Zero raw /content/drive/MyDrive path leaks';
+        else if (key === 'quote_parity') sub.textContent = quoteApproved ? (p.tierLabel + ' · ' + fmtUsd(p.due, 2) + ' verified') : 'Compiled with current matter pricing';
+        else if (key === 'watermark') sub.textContent = s.isolated ? '[CLIENT-ISOLATED] boundary enforced' : 'INTERNAL classification applied';
+      }
+      return;
+    }
+
+    // HOLD / ERROR mode: mark specific failing check if identifiable, otherwise HOLD
+    const failedThis =
+      (key === 'placeholder' && (errText.includes('todo') || errText.includes('placeholder') || errText.includes('forbidden'))) ||
+      (key === 'images' && (errText.includes('image') || errText.includes('resolution') || errText.includes('svg'))) ||
+      (key === 'drive_paths' && (errText.includes('mydrive') || errText.includes('drive'))) ||
+      (key === 'quote_parity' && (errText.includes('quote') || errText.includes('03-m1') || errText.includes('parity'))) ||
+      (key === 'watermark' && (errText.includes('isolat') || errText.includes('watermark') || errText.includes('brand'))) ||
+      !errText;
+
+    if (failedThis) {
+      badge.textContent = 'HOLD';
+      badge.className = 'font-mono text-mono-sm px-sm py-xs rounded bg-secondary-container text-on-secondary-container border border-secondary shrink-0';
+      if (sub) sub.textContent = 'Blocked during pre-compile QA — inspect compiler output';
+    } else {
+      badge.textContent = 'CHECKED';
+      badge.className = 'font-mono text-mono-sm px-sm py-xs rounded bg-surface-container text-on-surface-variant border border-outline-variant shrink-0';
+      if (sub) sub.textContent = 'Compile halted before full clearance';
+    }
+  });
+
+  if (checksSummaryEl) {
+    if (checkMode === 'pass') {
+      checksSummaryEl.textContent = passedCount + ' / ' + checkRows.length + ' CLEARED';
+      checksSummaryEl.className = 'font-mono text-mono-sm text-success tabular-nums';
+    } else if (checkMode === 'hold') {
+      checksSummaryEl.textContent = 'HOLD · REVIEW LOG';
+      checksSummaryEl.className = 'font-mono text-mono-sm text-warning tabular-nums';
+    } else {
+      checksSummaryEl.textContent = '0 / ' + checkRows.length + ' CHECKED';
+      checksSummaryEl.className = 'font-mono text-mono-sm text-on-surface-variant tabular-nums';
+    }
+  }
+}
+
+function hydrateStage04Telemetry(state) {
+  if (!window.location.pathname.includes('stage_04_drive_catalog_architect')) return;
+  const s = state || loadState();
+  const mid = s && s.matter_id ? String(s.matter_id).trim() : '';
+  const gates = (s && s.gates) || {};
+  const g04 = String(gates['04'] || 'DRAFT_V1_1').toUpperCase();
+  const rev = (s && s.revision) || 'v1.1';
+
+  const routePathEl = document.getElementById('metric-route-path');
+  if (routePathEl) routePathEl.textContent = mid ? (mid + '/') : '—';
+
+  const toggle = document.getElementById('catalog-version-toggle');
+  const toggleLabel = document.getElementById('catalog-version-label');
+  if (toggle && toggleLabel) {
+    const isMaster = g04.includes('MASTER') || g04.includes('COMMITTED');
+    const mode = isMaster ? 'MASTER' : 'DRAFT';
+    toggle.dataset.mode = mode;
+    toggleLabel.textContent = 'CATALOG: ' + mode + ' ' + rev;
   }
 }
 
 function hydrateDynamicMatterDOM(state) {
   if (!state) return;
-  const mid = state.matter_id || 'MAT-20261216-001';
+  const mid = state.matter_id ? String(state.matter_id).trim() : '';
+  const displayMid = mid || 'NO ACTIVE MATTER';
   const nick = state.nickname || '';
 
   const matterEl = document.getElementById('active-matter-id');
-  if (matterEl) matterEl.textContent = mid;
+  if (matterEl) matterEl.textContent = displayMid;
 
   const nickPill = document.getElementById('active-matter-nickname');
   if (nickPill) {
+    nickPill.hidden = !mid;
     nickPill.textContent = nick ? ('“' + nick + '”') : '+ Nickname';
     nickPill.title = nick
       ? ('Callsign: ' + nick + ' (click to edit or re-roll via Ollama)')
@@ -4164,10 +4551,11 @@ function hydrateDynamicMatterDOM(state) {
   // Update live server726 / n8n queue pill + truthful health beacon dot (driven by /api/health)
   const header = document.querySelector('header');
   if (header) {
+    const queueCount = state.webhookQueueCount != null ? Number(state.webhookQueueCount) : 0;
     header.querySelectorAll('span').forEach(function (sp) {
       const txt = (sp.textContent || '').trim();
-      if (/^\d+\s+QUEUED$/.test(txt) && state.webhookQueueCount != null) {
-        sp.textContent = state.webhookQueueCount + ' QUEUED';
+      if (/^\d+\s+QUEUED$/.test(txt)) {
+        sp.textContent = (isNaN(queueCount) ? 0 : queueCount) + ' QUEUED';
       }
       if (/^v\d+\.\d+$/i.test(txt) && state.revision) {
         sp.textContent = state.revision;
@@ -4238,7 +4626,7 @@ function hydrateDynamicMatterDOM(state) {
     }
     if (el.dataset.fdTpl) {
       el.textContent = el.dataset.fdTpl
-        .replace(/MAT-20261216-001/g, mid)
+        .replace(/MAT-20261216-001/g, displayMid)
         .replace(/QUOTE:\s*\$3,600\.00\s*\(-25%\)/g, 'QUOTE: ' + fmtUsd(p.due, 2) + ' (' + p.tierLabel + ')')
         .replace(/Partner \(-25%\)/g, p.tierLabel)
         .replace(/Partner -25%/g, p.tierLabel)
@@ -4248,7 +4636,7 @@ function hydrateDynamicMatterDOM(state) {
   });
   const driveRouteEl = document.getElementById('drive-route-preview');
   if (driveRouteEl) {
-    driveRouteEl.textContent = (state.isolated ? '/[CLIENT-ISOLATED]/' : '/INTERNAL/') + mid + '/';
+    driveRouteEl.textContent = (state.isolated ? '/[CLIENT-ISOLATED]/' : '/INTERNAL/') + (mid ? (mid + '/') : '—');
   }
 
   refreshRailDrawerJson(state);
@@ -4257,7 +4645,7 @@ function hydrateDynamicMatterDOM(state) {
   const railJson00 = document.getElementById('json-preview-00');
   if (railJson00) {
     railJson00.textContent = JSON.stringify({
-      matter_id: mid,
+      matter_id: mid || null,
       nickname: nick || undefined,
       entity: state.entity || 'SpatialOps',
       isolated: Boolean(state.isolated)
@@ -4268,11 +4656,11 @@ function hydrateDynamicMatterDOM(state) {
   const stage05Manifest = document.getElementById('stage05-release-manifest');
   if (stage05Manifest) {
     let parsedManifest = {
-      matter_id: mid,
+      matter_id: mid || null,
       release_tag: state.revision || 'v1.1',
       classification: state.isolated ? 'CLIENT-ISOLATED' : 'INTERNAL',
       qdrant_768d_leakage: 0,
-      triage_counts: { P1: 1, P2: 2, P3: 4 },
+      triage_counts: { P1: 0, P2: 0, P3: 0 },
       gmail_auto_send: false
     };
     try {
@@ -4280,8 +4668,10 @@ function hydrateDynamicMatterDOM(state) {
       if (existing && typeof existing === 'object') {
         parsedManifest = Object.assign(parsedManifest, existing);
       }
-    } catch (_) { /* keep default manifest shape */ }
-    parsedManifest.matter_id = mid;
+    } catch (err) {
+      console.warn('[flightdeck] stage05 manifest parse fallback:', err);
+    }
+    parsedManifest.matter_id = mid || null;
     parsedManifest.release_tag = state.revision || parsedManifest.release_tag || 'v1.1';
     parsedManifest.classification = state.isolated ? 'CLIENT-ISOLATED' : 'INTERNAL';
     stage05Manifest.textContent = JSON.stringify(parsedManifest, null, 2);
@@ -4289,13 +4679,23 @@ function hydrateDynamicMatterDOM(state) {
 
   const stage05BundleBtn = document.getElementById('fd-download-bundle-btn');
   if (stage05BundleBtn) {
-    stage05BundleBtn.href = '/api/stage05/bundle?matter_id=' + encodeURIComponent(mid);
+    if (mid) {
+      stage05BundleBtn.href = '/api/stage05/bundle?matter_id=' + encodeURIComponent(mid);
+      stage05BundleBtn.removeAttribute('aria-disabled');
+    } else {
+      stage05BundleBtn.href = '#';
+      stage05BundleBtn.setAttribute('aria-disabled', 'true');
+    }
   }
 
   // Update Stage 00 Canonical JSON, Pipeline Rail 03-M1 summary, & Stage 03 Calculator
   refreshRailQuotePills(state);
   refreshStage03PricingUI(state);
   refreshStage02cVerdictBadge(state);
+  hydrateStage01Telemetry(state);
+  hydrateStage02Telemetry(state);
+  hydrateStage02cTelemetry(state);
+  hydrateStage04Telemetry(state);
   renderStage00Payloads(state);
   refreshStepperVisuals(state);
   refreshRailGateBadges(state);
@@ -4569,7 +4969,7 @@ function refreshRailDrawerJson(state) {
   const p = resolveMatterPricing(s);
   try {
     const obj = JSON.parse(pre.textContent || '{}');
-    obj.matter_id = s.matter_id || 'MAT-20261216-001';
+    obj.matter_id = s.matter_id || null;
     if (s.nickname) obj.nickname = s.nickname;
     obj.entity = s.entity || 'SpatialOps';
     if ('quote_usd' in obj || obj.stage === '03-M1') {
@@ -4605,7 +5005,7 @@ function refreshStage03PricingUI(state) {
   const s = state || loadState();
   const p = resolveMatterPricing(s);
   const t = p.totals;
-  const mid = s.matter_id || 'MAT-20261216-001';
+  const mid = s.matter_id || 'NO-ACTIVE-MATTER';
   const rev = s.revision || 'v1.1';
   const nick = s.nickname || '';
   const ent = s.entity || 'SpatialOps';
@@ -4814,6 +5214,14 @@ function applyHealthTelemetryToUI(health) {
       : ('System Diagnostics (' + headerTone.toUpperCase() + ')');
     pill.title = summaryText;
     pill.setAttribute('aria-label', summaryText);
+    const pendingTotal = pending && typeof pending.total_pending === 'number' ? pending.total_pending : null;
+    if (pendingTotal != null) {
+      pill.querySelectorAll('span').forEach(function (sp) {
+        if (/^\d+\s+QUEUED$/.test((sp.textContent || '').trim())) {
+          sp.textContent = pendingTotal + ' QUEUED';
+        }
+      });
+    }
   }
 
   // Update Stage 02c Colab Runtime Card

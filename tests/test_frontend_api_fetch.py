@@ -271,7 +271,7 @@ def test_sync_remote_state_reverts_on_409_quote_brake() -> None:
   }));
   loadScript(sandbox, 'flightdeck-core.js');
 
-  sandbox.saveLocalOnly({ selectedStage: '03-m1', gates: { '03-m1': 'UNAPPROVED' } });
+  sandbox.saveLocalOnly({ matter_id: 'MAT-20261225-001', selectedStage: '03-m1', gates: { '03-m1': 'UNAPPROVED' } });
   const syncRet = sandbox.saveState({ selectedStage: '02' }, 'Attempted stage 02');
   // Flush microtasks so apiFetch resolves
   await new Promise(r => setTimeout(r, 20));
@@ -445,6 +445,7 @@ def test_stage02_disallowed_extension_and_files_retry() -> None:
   };
 
   loadScript(sandbox, 'flightdeck-core.js');
+  sandbox.saveLocalOnly({ matter_id: 'MAT-20261225-001' });
   loadScript(sandbox, 'flightdeck-stage02.js');
   sandbox.mountStage02DeliverableWorkbench();
   await new Promise(r => setTimeout(r, 25));
@@ -674,7 +675,7 @@ def test_stage03m1_approve_button_calls_dedicated_endpoint_before_advancing() ->
     btn.textContent = 'Approve Quote & Unlock 02';
     main.appendChild(btn);
     loadScript(sandbox, 'flightdeck-core.js');
-    sandbox.saveLocalOnly({ selectedStage: '03-m1', gates: { '03-m1': 'UNAPPROVED' } });
+    sandbox.saveLocalOnly({ matter_id: 'MAT-20261225-001', selectedStage: '03-m1', gates: { '03-m1': 'UNAPPROVED' } });
     loadScript(sandbox, 'flightdeck-actions.js');
 
     calls.length = 0;

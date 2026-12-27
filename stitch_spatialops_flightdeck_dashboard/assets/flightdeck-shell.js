@@ -359,18 +359,18 @@ function mountHeaderSyncPill(classBtn) {
   pill.id = 'fd-sync-status-pill';
   pill.setAttribute('role', 'status');
   pill.setAttribute('aria-live', 'polite');
-  pill.dataset.syncState = 'synced';
-  pill.className = 'fd-sync-pill inline-flex items-center gap-xs px-sm py-xs rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface shrink-0';
+  pill.dataset.syncState = 'no_matter';
+  pill.className = 'fd-sync-pill inline-flex items-center gap-xs px-sm py-xs rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface-variant shrink-0';
 
   const dot = document.createElement('span');
   dot.id = 'fd-sync-status-dot';
-  dot.className = 'w-2 h-2 rounded-full bg-success shrink-0';
+  dot.className = 'w-2 h-2 rounded-full border border-outline-variant bg-transparent shrink-0';
   dot.setAttribute('aria-hidden', 'true');
 
   const label = document.createElement('span');
   label.id = 'fd-sync-status-label';
   label.className = 'tabular-nums whitespace-nowrap';
-  label.textContent = 'Synced';
+  label.textContent = 'No Matter';
 
   const retryBtn = document.createElement('button');
   retryBtn.type = 'button';
@@ -403,7 +403,15 @@ function mountHeaderSyncPill(classBtn) {
     let showRetry = false;
     let showReview = false;
 
-    if (status.state === 'conflict') {
+    if (status.state === 'no_matter') {
+      borderClass = 'border-outline-variant text-on-surface-variant';
+      dotClass = 'border border-outline-variant bg-transparent';
+      text = 'No Matter';
+    } else if (status.state === 'not_found') {
+      borderClass = 'border-warning text-warning';
+      dotClass = 'bg-warning';
+      text = 'Not Found';
+    } else if (status.state === 'conflict') {
       borderClass = 'border-error text-error';
       dotClass = 'bg-error';
       text = count > 0 ? ('Conflict (' + count + ')') : 'Conflict';
@@ -662,12 +670,123 @@ function wireHeaderShell() {
   }
   startLiveHealthPolling();
 
+  // Inline banner for empty workspace ("No Matter") and HTTP 404 ("Not Found") recovery
+  function renderMatterStatusBanner(mode, missingMid) {
+    if (typeof document === 'undefined' || !document.querySelector) return;
+    const existing = document.getElementById('fd-matter-status-banner');
+    if (!mode || mode === 'clear') {
+      if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
+      return;
+    }
+    const main = document.querySelector('main');
+    if (!main) return;
+    const banner = existing || document.createElement('div');
+    banner.id = 'fd-matter-status-banner';
+    banner.setAttribute('role', mode === 'not_found' ? 'alert' : 'status');
+    banner.dataset.bannerMode = mode;
+
+    const isNotFound = mode === 'not_found';
+    banner.className = isNotFound
+      ? 'flex flex-wrap items-center justify-between gap-md px-lg py-md rounded-md bg-surface-container border border-warning text-on-surface'
+      : 'flex flex-wrap items-center justify-between gap-md px-lg py-md rounded-md bg-surface-container border border-primary text-on-surface';
+
+    const path = (typeof window !== 'undefined' && window.location && window.location.pathname) || '';
+    const emptyCopy = path.includes('stage_02c_pre_compile_qa_colab_status')
+      ? 'No active matter selected. Create a matter or open your portfolio to run pre-compile checks.'
+      : 'No active matter selected. Create a matter or open your portfolio to begin.';
+    const messageText = isNotFound
+      ? ('Matter "' + String(missingMid || '') + '" was not found (HTTP 404). Open your portfolio or create a new matter to continue.')
+      : emptyCopy;
+
+    banner.textContent = '';
+    const msg = document.createElement('p');
+    msg.className = 'font-body text-body-sm ' + (isNotFound ? 'text-warning' : 'text-on-surface');
+    msg.textContent = messageText;
+
+    const actions = document.createElement('div');
+    actions.className = 'flex flex-wrap items-center gap-sm shrink-0';
+
+    const newBtn = document.createElement('button');
+    newBtn.type = 'button';
+    newBtn.id = 'fd-banner-new-matter-btn';
+    newBtn.className = 'px-md py-xs rounded bg-primary text-on-primary border border-primary font-label text-label-sm hover:bg-on-primary-container transition-colors cursor-pointer';
+    newBtn.textContent = '+ New Matter';
+    newBtn.addEventListener('click', function () {
+      const hdrNew = document.getElementById('fd-new-matter-btn');
+      if (hdrNew) {
+        hdrNew.click();
+      } else {
+        window.location.href = '/index.html';
+      }
+    });
+
+    const portfolioBtn = document.createElement('button');
+    portfolioBtn.type = 'button';
+    portfolioBtn.id = 'fd-banner-open-portfolio-btn';
+    portfolioBtn.className = 'px-md py-xs rounded bg-surface text-on-surface border border-outline-variant font-label text-label-sm hover:border-primary hover:text-primary transition-colors cursor-pointer';
+    portfolioBtn.textContent = 'Open Portfolio';
+    portfolioBtn.addEventListener('click', function () {
+      if (typeof window.openMatterPortfolioDrawer === 'function') {
+        window.openMatterPortfolioDrawer({ triggerEl: portfolioBtn });
+      } else {
+        const hdrPort = document.getElementById('fd-matter-list-btn');
+        if (hdrPort) hdrPort.click();
+        else window.location.href = '/index.html';
+      }
+    });
+
+    if (isNotFound) {
+      actions.appendChild(portfolioBtn);
+      actions.appendChild(newBtn);
+    } else {
+      actions.appendChild(newBtn);
+      actions.appendChild(portfolioBtn);
+    }
+    banner.appendChild(msg);
+    banner.appendChild(actions);
+
+    if (!existing) {
+      const firstDiv = main.firstElementChild;
+      if (firstDiv && firstDiv.classList && firstDiv.classList.contains('border-b')) {
+        firstDiv.insertAdjacentElement('afterend', banner);
+      } else {
+        main.insertBefore(banner, main.firstChild);
+      }
+    }
+  }
+  window.__fdRenderMatterStatusBanner = renderMatterStatusBanner;
+
   // Fetch authoritative state for the active matter from SQLite WAL,
   // flushing any queued offline mutations first and guarding against overwriting newer local edits.
   const urlMid = typeof getUrlMatterId === 'function' ? getUrlMatterId() : '';
-  const queryMid = state.matter_id ? ('?matter_id=' + encodeURIComponent(state.matter_id)) : '';
+  const activeMid = String(urlMid || state.matter_id || '').trim();
+  const queryMid = activeMid ? ('?matter_id=' + encodeURIComponent(activeMid)) : '';
+
+  if (!activeMid) {
+    renderMatterStatusBanner('empty', '');
+    if (typeof emitSyncStatusChange === 'function') {
+      emitSyncStatusChange();
+    }
+    return;
+  }
+
   function parseRemoteStateResponse(r) {
-    if (r.ok) return r.json();
+    if (r.ok) {
+      if (typeof setMatterNotFound === 'function') setMatterNotFound(activeMid, false);
+      return r.json();
+    }
+    if (r.status === 404) {
+      const finishNotFound = function (errData) {
+        const missingId = (errData && errData.matter_id) || activeMid;
+        if (typeof setMatterNotFound === 'function') setMatterNotFound(missingId, true);
+        renderMatterStatusBanner('not_found', missingId);
+        return null;
+      };
+      if (typeof r.json === 'function') {
+        return r.json().catch(function () { return null; }).then(finishNotFound);
+      }
+      return finishNotFound(null);
+    }
     if ((r.status === 401 || r.status === 403) && typeof r.json === 'function') {
       return r.json().catch(function () { return null; }).then(function (errData) {
         if (errData && typeof errData.error === 'string' && errData.error.indexOf('TELEGRAM_') === 0) {
@@ -791,11 +910,21 @@ function wireHeaderShell() {
   }
 
   function hydrateFromRemote() {
+    if (!activeMid) return Promise.resolve();
     const fetcher = typeof authFetch === 'function' ? authFetch : fetch;
     return fetcher('/api/state' + queryMid)
       .then(parseRemoteStateResponse)
       .then(function (remote) {
         if (!remote) return;
+        if (remote.empty === true || !remote.matter_id) {
+          if (typeof saveLocalOnly === 'function') {
+            saveLocalOnly({ matter_id: '' });
+          }
+          renderMatterStatusBanner('empty', '');
+          if (typeof emitSyncStatusChange === 'function') emitSyncStatusChange();
+          return;
+        }
+        renderMatterStatusBanner('clear', '');
         if (remote.matter_id !== activeMatterId()) {
           // Unknown ?matter_id= in URL: fall back to localStorage matter or server default
           if (!urlMid) return;
@@ -1139,7 +1268,7 @@ function wireResponsiveHeader() {
 function renderStage00Payloads(state) {
   if (!window.location.pathname.includes('stage_00_intake_router_canonical_json')) return;
   const s = state || loadState();
-  const mid = s.matter_id || 'MAT-20261216-001';
+  const mid = s.matter_id || '';
   const activeSrcBtn = document.querySelector('.intake-source-btn[aria-pressed="true"]');
   const src = (activeSrcBtn && activeSrcBtn.dataset.source) || 'Webhook';
 
@@ -1413,7 +1542,7 @@ function renderTriageStatusFromRemote(remote) {
   const manifestEl = document.getElementById('stage05-release-manifest');
   if (manifestEl) {
     const savedState = loadState();
-    const matterId = remote.matter_id || savedState.matter_id || 'MAT-20261216-001';
+    const matterId = remote.matter_id || savedState.matter_id || null;
     const isIsolated = typeof remote.isolated === 'boolean' ? remote.isolated : Boolean(savedState.isolated);
     manifestEl.textContent = JSON.stringify({
       matter_id: matterId,
@@ -1518,7 +1647,7 @@ function buildInspectorChecklistRows(stageKey, state, fileCount) {
   switch (stageKey) {
     case '00':
       return [
-        { label: 'Canonical Matter ID locked (' + (state.matter_id || 'MAT-20261216-001') + ')', badge: 'LOCKED', tone: 'ok' },
+        { label: 'Canonical Matter ID (' + (state.matter_id || 'No Matter') + ')', badge: state.matter_id ? 'LOCKED' : 'PENDING', tone: state.matter_id ? 'ok' : 'muted' },
         { label: 'Entity & classification (' + (state.entity || 'SpatialOps') + ')', badge: isolated ? 'ISOLATED' : 'INTERNAL', tone: isolated ? 'warn' : 'info' },
         { label: 'Intake Router gate status', badge: g00, tone: gateTone(g00) }
       ];
@@ -1550,7 +1679,7 @@ function buildInspectorChecklistRows(stageKey, state, fileCount) {
       return [
         { label: 'Client isolation firewall', badge: isolated ? 'CLIENT-ISOLATED' : 'INTERNAL', tone: isolated ? 'warn' : 'ok' },
         { label: 'Shared 768-D Qdrant RAG indexing', badge: isolated ? 'BLOCKED' : 'ENABLED', tone: isolated ? 'warn' : 'ok' },
-        { label: 'Matter boundary scope', badge: state.matter_id || 'MAT-20261216-001', tone: 'info' }
+        { label: 'Matter boundary scope', badge: state.matter_id || 'NO MATTER', tone: 'info' }
       ];
     case '02c':
       return [
@@ -1589,7 +1718,7 @@ function buildInspectorStageJson(stageKey, state, fileCount) {
   const p = resolveMatterPricing(s);
   const payload = {
     stage: stageKey.toUpperCase(),
-    matter_id: s.matter_id || 'MAT-20261216-001',
+    matter_id: s.matter_id || null,
     entity: s.entity || 'SpatialOps',
     isolated: Boolean(s.isolated),
     gate_verdict: String(gates[stageKey] || (RAIL_STAGE_META[stageKey] && RAIL_STAGE_META[stageKey].defaultStatus) || 'PENDING')
@@ -1776,7 +1905,7 @@ function wireMainFlightDeck() {
     const meta = RAIL_STAGE_META[key];
     const gates = s.gates || {};
     const rawVerdict = String(gates[key] || meta.defaultStatus).toUpperCase();
-    const mid = s.matter_id || 'MAT-20261216-001';
+    const mid = s.matter_id ? String(s.matter_id).trim() : '';
 
     const codeEl = document.getElementById('drawer-stage-code');
     const titleEl = document.getElementById('drawer-stage-title');
@@ -1838,6 +1967,11 @@ function wireMainFlightDeck() {
     }
 
     const seq = ++inspectorFetchSeq;
+    if (!mid) {
+      renderInspectorArtifacts([], '', 'No active matter selected.');
+      renderInspectorLogs([], key, '', 'No active matter selected.');
+      return;
+    }
     const midQuery = '?matter_id=' + encodeURIComponent(mid);
 
     apiFetch('/api/stage02/files' + midQuery).then(function (res) {
@@ -2724,7 +2858,7 @@ function refreshLifecycleStatusBar(state) {
   }
 
   const midEl = document.getElementById('fd-lifecycle-matter-id');
-  if (midEl) midEl.textContent = s.matter_id || 'MAT-20261216-001';
+  if (midEl) midEl.textContent = s.matter_id || 'NO ACTIVE MATTER';
 
   const boundaryEl = document.getElementById('fd-lifecycle-boundary-pill');
   if (boundaryEl) {
@@ -3243,6 +3377,7 @@ function openMatterCloseoutModal(options) {
   if (focusTarget) focusTarget.focus();
 
   // Hydrate fresh gates & triage from GET /api/state?matter_id=...
+  if (!targetMid) return;
   const seq = ++fetchSeq;
   const fetcher = typeof authFetch === 'function' ? authFetch : fetch;
   fetcher('/api/state?matter_id=' + encodeURIComponent(targetMid))

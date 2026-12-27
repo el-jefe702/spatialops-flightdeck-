@@ -1311,15 +1311,16 @@ function mountStage01DiscoveryWorkbench() {
         badge.className = 'font-mono text-mono-sm px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary shrink-0';
       }
     });
-    const cards = document.querySelectorAll('section[aria-label="Solution Planner Telemetry"] article');
-    if (cards[0]) {
-      const sp = cards[0].querySelector('span.font-headline');
-      if (sp) sp.textContent = '16 Locked';
-    }
-    if (cards[1]) {
-      const sp = cards[1].querySelector('span.font-headline');
-      if (sp) sp.textContent = '0 Open';
-    }
+    const lockedRows = document.querySelectorAll('.fact-row[data-status="LOCKED"]').length;
+    const openRows = document.querySelectorAll('.fact-row[data-status="OPEN"]').length;
+    const lockedEl = document.getElementById('s01-metric-locked-count');
+    const openEl = document.getElementById('s01-metric-open-count');
+    if (lockedEl) lockedEl.textContent = lockedRows + ' Locked';
+    if (openEl) openEl.textContent = openRows + ' Open';
+    const filterOpen = document.getElementById('s01-filter-open');
+    if (filterOpen) filterOpen.textContent = 'OPEN (' + openRows + ')';
+    const filterLocked = document.getElementById('s01-filter-locked');
+    if (filterLocked) filterLocked.textContent = 'LOCKED (' + lockedRows + ')';
   }
 
   function questionsSignature(qs) {
@@ -1341,6 +1342,7 @@ function mountStage01DiscoveryWorkbench() {
   // Flush pending outbox entries before hydrating Stage 01 discovery from /api/state
   const mid = activeMatterId();
   function hydrateStage01Discovery() {
+    if (!mid) return Promise.resolve();
     const fetcher = typeof authFetch === 'function' ? authFetch : fetch;
     return fetcher('/api/state?matter_id=' + encodeURIComponent(mid))
       .then(function (r) { return r.ok ? r.json() : null; })

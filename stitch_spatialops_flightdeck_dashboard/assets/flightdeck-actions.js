@@ -267,13 +267,19 @@ function wireStage02cCompiler() {
   const exitBadge = document.getElementById('qa-exit-code-badge');
 
   window.__fdCompile02c = function (onDone) {
+    const mid = activeMatterId();
+    if (!mid) {
+      showToast('Create or select a matter before compiling deliverables', 'hold');
+      return Promise.resolve(null);
+    }
     const brandSel = brandCtrl.getSelection();
+    const compileStartedAt = Date.now();
     return runAsyncStageJob({
       stageKey: 'stage02c-compile',
       title: 'STAGE 02C · PRE-COMPILE QA & TYPST BUILD',
       url: '/api/stage02c/compile',
       body: {
-        matter_id: activeMatterId(),
+        matter_id: mid,
         brand_override: brandSel.brand_override,
         white_label: brandSel.white_label
       },
@@ -283,9 +289,13 @@ function wireStage02cCompiler() {
       mountAnchor: mountAnchor,
       startToast: 'Compiling multi-section Deliverable PDF with Typst…',
       onSuccess: function (data) {
+        const durationSec = (Date.now() - compileStartedAt) / 1000;
         if (!data || data.status !== 'PASS') {
           const nextHold = saveLocalOnly({ gates: { '02c': 'HOLD' } });
           if (typeof refreshStage02cVerdictBadge === 'function') refreshStage02cVerdictBadge(nextHold);
+          if (typeof hydrateStage02cTelemetry === 'function') {
+            hydrateStage02cTelemetry(nextHold, Object.assign({ status: 'HOLD', duration_sec: durationSec }, data || {}));
+          }
           if (exitBadge) {
             exitBadge.textContent = 'EXIT CODE: 1 (HOLD)';
             exitBadge.className = 'font-mono text-mono-sm px-sm py-xs rounded bg-secondary-container text-on-secondary-container border border-secondary';
@@ -297,6 +307,9 @@ function wireStage02cCompiler() {
         if (stdoutLog) stdoutLog.textContent = data.stdout || 'Compiled successfully.';
         const nextPass = saveLocalOnly({ gates: { '02c': 'PASS' } });
         if (typeof refreshStage02cVerdictBadge === 'function') refreshStage02cVerdictBadge(nextPass);
+        if (typeof hydrateStage02cTelemetry === 'function') {
+          hydrateStage02cTelemetry(nextPass, Object.assign({ duration_sec: durationSec }, data));
+        }
         if (exitBadge) {
           exitBadge.textContent = 'EXIT CODE: 0 (PASS)';
           exitBadge.className = 'font-mono text-mono-sm px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary';
@@ -313,9 +326,13 @@ function wireStage02cCompiler() {
         if (typeof onDone === 'function') onDone(data);
       },
       onFailure: function (errMsg, jobOrRes) {
+        const durationSec = (Date.now() - compileStartedAt) / 1000;
         const detail = jobOrRes && jobOrRes.result ? jobOrRes.result : (jobOrRes && jobOrRes.data ? jobOrRes.data : { error: errMsg });
         const nextHold = saveLocalOnly({ gates: { '02c': 'HOLD' } });
         if (typeof refreshStage02cVerdictBadge === 'function') refreshStage02cVerdictBadge(nextHold);
+        if (typeof hydrateStage02cTelemetry === 'function') {
+          hydrateStage02cTelemetry(nextHold, Object.assign({ status: 'HOLD', error: errMsg, duration_sec: durationSec }, detail || {}));
+        }
         if (exitBadge) {
           exitBadge.textContent = 'EXIT CODE: 1 (HOLD)';
           exitBadge.className = 'font-mono text-mono-sm px-sm py-xs rounded bg-secondary-container text-on-secondary-container border border-secondary';
@@ -564,13 +581,77 @@ function wireStageFooters() {
                   badge.className = 'font-mono text-mono-sm px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary';
                 }
               });
-              showToast('Interview extracted & locked FACT-015, FACT-016', 'ok');
+              const updatedState = (res && res.state) ? saveLocalOnly(res.state) : saveLocalOnly({ gates: { '01': 'FACTS_EXTRACTED' } });
+              if (typeof hydrateStage01Telemetry === 'function') hydrateStage01Telemetry(updatedState);
+              const extractedFacts = Array.isArray(res && res.facts_locked) && res.facts_locked.length
+                ? res.facts_locked.join(', ')
+                : '';
+              showToast(
+                extractedFacts
+                  ? ('Interview extracted & locked ' + extractedFacts)
+                  : 'Voice notes extracted and saved to matter state',
+                'ok'
+              );
             })
             .catch(function (err) {
               if (window.__fdStage01VoiceTracker) window.__fdStage01VoiceTracker.setStatus('offline');
               console.warn("[flightdeck]", err);
             });
         }
+      });
+    }
+    const plannerLockSwitch = document.getElementById('planner-lock-switch');
+    if (plannerLockSwitch && !plannerLockSwitch.dataset.fdPersistedWired) {
+      plannerLockSwitch.dataset.fdPersistedWired = 'true';
+      const applyLockVisual = function (checked) {
+        plannerLockSwitch.setAttribute('aria-checked', String(checked));
+        const thumb = plannerLockSwitch.querySelector('.switch-thumb');
+        if (checked) {
+          plannerLockSwitch.classList.remove('bg-surface-container', 'border-outline-variant');
+          plannerLockSwitch.classList.add('bg-primary-container', 'border-primary');
+          if (thumb) {
+            thumb.classList.remove('bg-outline', 'translate-x-0.5');
+            thumb.classList.add('bg-primary', 'translate-x-5');
+          }
+        } else {
+          plannerLockSwitch.classList.add('bg-surface-container', 'border-outline-variant');
+          plannerLockSwitch.classList.remove('bg-primary-container', 'border-primary');
+          if (thumb) {
+            thumb.classList.add('bg-outline', 'translate-x-0.5');
+            thumb.classList.remove('bg-primary', 'translate-x-5');
+          }
+        }
+      };
+      plannerLockSwitch.addEventListener('click', function () {
+        const mid = activeMatterId();
+        if (!mid) {
+          showToast('Create or select a matter before changing Pre-Work Lock Gate', 'hold');
+          return;
+        }
+        const prevChecked = plannerLockSwitch.getAttribute('aria-checked') === 'true';
+        const nextChecked = !prevChecked;
+        const prevState = loadState();
+        const prevGate01 = (prevState.gates && prevState.gates['01']) || 'PENDING';
+        const nextGate01 = nextChecked ? 'PREWORK_LOCKED' : 'PENDING';
+        applyLockVisual(nextChecked);
+        plannerLockSwitch.disabled = true;
+        saveState(
+          { gates: { '01': nextGate01 } },
+          nextChecked ? 'Stage 01 Pre-Work Lock enabled' : 'Stage 01 Pre-Work Lock released',
+          {
+            onSuccess: function () {
+              plannerLockSwitch.disabled = false;
+              if (typeof hydrateStage01Telemetry === 'function') hydrateStage01Telemetry(loadState());
+            },
+            onError: function (res) {
+              plannerLockSwitch.disabled = false;
+              saveLocalOnly({ gates: { '01': prevGate01 } });
+              applyLockVisual(prevChecked);
+              if (typeof hydrateStage01Telemetry === 'function') hydrateStage01Telemetry(loadState());
+              showToast((res && res.errorMessage) || 'Failed to persist Pre-Work Lock Gate — reverted', 'error');
+            }
+          }
+        );
       });
     }
     bindButtonByText('Lock Pre-Work & Advance to 03-M1', function () {
@@ -852,10 +933,63 @@ function wireStageFooters() {
   }
 
   if (path.includes('stage_04_drive_catalog_architect')) {
+    const catalogToggle = document.getElementById('catalog-version-toggle');
+    if (catalogToggle && !catalogToggle.dataset.fdPersistedWired) {
+      catalogToggle.dataset.fdPersistedWired = 'true';
+      const applyCatalogModeVisual = function (mode) {
+        const rev = (loadState().revision) || 'v1.1';
+        catalogToggle.dataset.mode = mode;
+        const lbl = document.getElementById('catalog-version-label');
+        if (lbl) lbl.textContent = 'CATALOG: ' + mode + ' ' + rev;
+      };
+      catalogToggle.addEventListener('click', function () {
+        const mid = activeMatterId();
+        if (!mid) {
+          showToast('Create or select a matter before changing catalog mode', 'hold');
+          return;
+        }
+        const prevMode = catalogToggle.dataset.mode === 'MASTER' ? 'MASTER' : 'DRAFT';
+        const nextMode = prevMode === 'DRAFT' ? 'MASTER' : 'DRAFT';
+        const prevState = loadState();
+        const prevGate04 = (prevState.gates && prevState.gates['04']) || 'DRAFT_V1_1';
+        const nextGate04 = nextMode === 'MASTER' ? 'MASTER_V1_1' : 'DRAFT_V1_1';
+        applyCatalogModeVisual(nextMode);
+        catalogToggle.disabled = true;
+        saveState(
+          { gates: { '04': nextGate04 } },
+          'Stage 04 catalog version set to ' + nextMode,
+          {
+            onSuccess: function () {
+              catalogToggle.disabled = false;
+            },
+            onError: function (res) {
+              catalogToggle.disabled = false;
+              saveLocalOnly({ gates: { '04': prevGate04 } });
+              applyCatalogModeVisual(prevMode);
+              showToast((res && res.errorMessage) || 'Failed to persist catalog mode — reverted', 'error');
+            }
+          }
+        );
+      });
+    }
+
     function refreshStage04FileTree(showFeedback, triggerBtn) {
       const listEl = document.getElementById('stage04-folder-preview-list');
       const countEl = document.getElementById('metric-canonical-index-count');
+      const countSubEl = document.getElementById('metric-canonical-index-sub');
       const mid = activeMatterId();
+      if (!mid) {
+        if (countEl) countEl.textContent = '0 Artifacts';
+        if (countSubEl) countSubEl.textContent = 'PENDING';
+        if (listEl) {
+          listEl.textContent = '';
+          const empty = document.createElement('div');
+          empty.className = 'p-md rounded bg-surface border border-outline-variant text-on-surface-variant';
+          empty.textContent = 'No active matter selected. Create or open a matter to inspect workspace artifacts.';
+          listEl.appendChild(empty);
+        }
+        return Promise.resolve();
+      }
       if (triggerBtn) triggerBtn.disabled = true;
       return apiFetch('/api/stage02/files?matter_id=' + encodeURIComponent(mid)).then(function (res) {
         if (triggerBtn) triggerBtn.disabled = false;
@@ -869,6 +1003,9 @@ function wireStageFooters() {
         if (countEl) {
           countEl.textContent = files.length + ' Artifact' + (files.length === 1 ? '' : 's');
         }
+        if (countSubEl) {
+          countSubEl.textContent = files.length > 0 ? 'LIVE WORKSPACE' : 'PENDING';
+        }
         if (listEl) {
           listEl.textContent = '';
           if (!files.length) {
@@ -881,13 +1018,13 @@ function wireStageFooters() {
               const row = document.createElement('div');
               const isDossier = String(f.name || '').toLowerCase().includes('dossier');
               row.className = isDossier
-                ? 'p-md rounded bg-secondary-container border border-secondary flex items-center justify-between gap-sm'
-                : 'p-md rounded bg-surface border border-outline-variant flex items-center justify-between gap-sm';
+                ? 'p-md rounded bg-secondary-container border border-secondary flex flex-wrap items-center justify-between gap-sm'
+                : 'p-md rounded bg-surface border border-outline-variant flex flex-wrap items-center justify-between gap-sm';
               const link = document.createElement('a');
               link.href = withTenantUrl('/api/stage02/file?matter_id=' + encodeURIComponent(mid) + '&name=' + encodeURIComponent(f.name || ''));
               link.target = '_blank';
               link.rel = 'noopener';
-              link.className = (isDossier ? 'text-on-secondary-container' : 'text-tertiary') + ' hover:underline truncate';
+              link.className = (isDossier ? 'text-on-secondary-container' : 'text-tertiary') + ' hover:underline min-w-0 break-words';
               link.textContent = String(f.name || '');
               const rightWrap = document.createElement('div');
               rightWrap.className = 'flex items-center gap-sm shrink-0';
@@ -944,9 +1081,22 @@ function wireStageFooters() {
         startToast: 'Committing Stage 04 Catalog & Qdrant routing…',
         onSuccess: function (data) {
           const toggle = document.getElementById('catalog-version-toggle');
-          if (toggle && toggle.dataset.mode === 'DRAFT') {
-            toggle.click();
+          const toggleLabel = document.getElementById('catalog-version-label');
+          if (toggle) {
+            toggle.dataset.mode = 'MASTER';
+            if (toggleLabel) toggleLabel.textContent = 'CATALOG: MASTER ' + ((loadState().revision) || 'v1.1');
           }
+          const purgedCount = data && data.manifest && typeof data.manifest.purged_count === 'number'
+            ? data.manifest.purged_count
+            : 0;
+          const purgeCountEl = document.getElementById('metric-purge-count');
+          const purgeBytesEl = document.getElementById('metric-purge-bytes');
+          const purgeBadgeEl = document.getElementById('stage04-purge-badge');
+          if (purgeCountEl) purgeCountEl.textContent = purgedCount + ' File' + (purgedCount === 1 ? '' : 's') + ' Purged';
+          if (purgeBytesEl) purgeBytesEl.textContent = purgedCount > 0 ? 'DEDUPED' : '0 BYTES · CLEAN';
+          if (purgeBadgeEl) purgeBadgeEl.textContent = purgedCount + ' PURGED';
+          const countSubEl = document.getElementById('metric-canonical-index-sub');
+          if (countSubEl) countSubEl.textContent = 'SHA-256 DEDUPED';
           const fw = data && data.manifest ? data.manifest.qdrant_firewall : 'BLOCKED';
           saveState({ selectedStage: '05', gates: { '04': 'COMMITTED_V1_1' } }, 'Stage 04 Catalog v1.1 committed · Qdrant ' + fw);
           navigateTo(STAGE_ROUTES['05'], 'Catalog v1.1 committed (Qdrant 768-D: ' + fw + ') · advancing to Stage 05');
@@ -990,6 +1140,10 @@ function wireStageFooters() {
         previewBundleBtn.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z" stroke-linecap="round" stroke-linejoin="round"/><circle cx="12" cy="12" r="3"/></svg><span>Preview Bundle</span>';
         previewBundleBtn.addEventListener('click', function () {
           const mid = activeMatterId();
+          if (!mid) {
+            showToast('Create or select a matter before previewing bundle contents', 'hold');
+            return;
+          }
           previewBundleBtn.disabled = true;
           apiFetch('/api/stage02/files?matter_id=' + encodeURIComponent(mid))
             .then(function (res) {

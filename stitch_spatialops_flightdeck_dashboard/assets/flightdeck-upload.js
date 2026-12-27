@@ -423,7 +423,7 @@
   function resolveActiveMatterContext(options) {
     const opts = options && typeof options === 'object' ? options : {};
     const state = typeof global.loadState === 'function' ? global.loadState() : {};
-    const mid = opts.matterId || (typeof global.activeMatterId === 'function' ? global.activeMatterId() : (state.matter_id || 'MAT-20261216-001'));
+    const mid = opts.matterId || (typeof global.activeMatterId === 'function' ? global.activeMatterId() : (state.matter_id || ''));
     const revision = opts.revision || state.revision || 'v1.1';
     const entity = opts.entity || state.entity || 'SpatialOps';
     const isolated = typeof opts.isolated === 'boolean' ? opts.isolated : (state.isolated !== false);
