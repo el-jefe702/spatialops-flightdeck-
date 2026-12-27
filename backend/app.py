@@ -811,19 +811,6 @@ def verify_cf_access_jwt(
     return True, "", dict(payload)
 
 
-def verify_cf_access_jwt_with_principal(
-    token: str, now: float | None = None
-) -> tuple[bool, AuthPrincipal | None, str]:
-    """Cryptographically verify a Cloudflare Access JWT and return (valid, principal, reason)."""
-    valid, reason, claims = verify_cf_access_jwt(token, now=now)
-    if not valid or claims is None:
-        return False, None, reason
-    principal, map_err = _resolve_cf_jwt_principal(claims)
-    if principal is None:
-        return False, None, map_err
-    return True, principal, ""
-
-
 def _resolve_cf_jwt_principal(claims: dict[str, Any]) -> tuple[AuthPrincipal | None, str]:
     """Map verified Cloudflare Access JWT claims to a structured AuthPrincipal."""
     sub = str(claims.get("sub") or "").strip()
@@ -1424,14 +1411,6 @@ def check_request_auth(headers: Any, path: str) -> AuthResult:
         },
         None,
     )
-
-
-def authenticate_request(
-    headers: Any, path: str
-) -> tuple[bool, int, dict[str, str], AuthPrincipal | None]:
-    """Fail-closed authentication & route-level RBAC guard for /api/* routes."""
-    res = check_request_auth(headers, path)
-    return res[0], res[1], res[2], res.principal
 
 
 class FlightDeckAPIHandler(BaseHTTPRequestHandler):

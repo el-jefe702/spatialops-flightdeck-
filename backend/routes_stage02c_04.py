@@ -190,26 +190,6 @@ def _resolve_matter_brand(
     return True, brand, locked_white_label
 
 
-def _load_authorized_state(self: Any, matter_id: str | None) -> dict[str, Any] | None:
-    """Fetch matter state while enforcing write permission, tenant ownership, and allowed_avenues."""
-    if not auth.authorize_write(self):
-        return None
-    tid = auth.scoped_tenant_id(self) or "internal"
-    if matter_id is not None:
-        existing = db.get_matter(matter_id, tenant_id=tid)
-        if existing is not None and not auth.authorize_matter(self, existing, require_write=True):
-            return None
-    try:
-        with STATE_LOCK:
-            state = db.get_state(tid, matter_id)
-    except LookupError:
-        self._send_json(404, {"error": "matter_not_found", "tenant_id": tid, "matter_id": matter_id or ""})
-        return None
-    if not auth.authorize_matter(self, state, require_write=True):
-        return None
-    return state
-
-
 def _parse_bool_flag(raw: Any, default: bool = False) -> bool:
     if raw is None:
         return default
