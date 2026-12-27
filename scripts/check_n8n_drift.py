@@ -2,16 +2,18 @@
 """CI drift, schema, secret-hygiene, and tenant-isolation guard checker for n8n/ workflows.
 
 Verifies:
-1. All 21 live n8n workflow IDs are version-controlled under n8n/ with valid JSON structure.
+1. All 24 live n8n workflow IDs are version-controlled under n8n/ with valid JSON structure.
 2. Zero committed `credentials` blocks or live credential/account IDs exist in n8n/*.json.
-3. Required multi-tenant isolation guards are present in the 6 critical workflows:
+3. No drifted root `n8n-*.json` workflow exports exist in the repository root.
+4. No `n8n-nodes-base.httpRequest` node targeting Ollama (`:11434` or `/api/ollama/`) exceeds a 15000ms timeout.
+5. Required multi-tenant isolation guards are present in the 6 critical workflows:
    - WF_Common_Isolation_Guard (HHsaJGvWPIAg0JIU)
    - WF_03_Rev_Invoicer (OG1VuU1FG25wg9hy)
    - WF_04_Drive_Catalog (f0w1yNOJCJuRaUic)
    - FlightDeck Real-Time Error Alert System (51wm6aCPgbnUSRSC)
    - Tier3 - Redis Concurrency Lock (cPxWZBdZHekJDIgL)
    - Dynamic Intake Compiler (Tier 1 -> Tier 3) (r8bbxVY8HSCuIl66)
-4. All tracked workflows pass scripts/lint_n8n_workflows.py Code v2 static checks.
+6. All tracked workflows pass scripts/lint_n8n_workflows.py Code v2 static checks.
 """
 from __future__ import annotations
 
@@ -27,7 +29,7 @@ if str(SCRIPT_DIR) not in sys.path:
 
 import lint_n8n_workflows  # noqa: E402
 
-# Canonical inventory of all 21 live workflows on n8n.defiantfungi.com
+# Canonical inventory of all 24 tracked workflows in n8n/
 EXPECTED_WORKFLOW_IDS: dict[str, str] = {
     "uCMJICS5EbQRQt48": "Automated Pipeline Checks (Pre-Flight Gate)",
     "r8bbxVY8HSCuIl66": "Dynamic Intake Compiler (Tier 1 -> Tier 3)",
@@ -49,6 +51,9 @@ EXPECTED_WORKFLOW_IDS: dict[str, str] = {
     "OG1VuU1FG25wg9hy": "WF_03_Rev_Invoicer",
     "f0w1yNOJCJuRaUic": "WF_04_Drive_Catalog",
     "ndJSFOaHQ1kRG6JR": "WF_05_RSI_Audit",
+    "WF_Billing_Checkout_Portal": "WF_Billing_Checkout_Portal",
+    "WF_Billing_Dunning": "WF_Billing_Dunning",
+    "WF_Billing_Stripe_Webhook": "WF_Billing_Stripe_Webhook",
     "HHsaJGvWPIAg0JIU": "WF_Common_Isolation_Guard",
 }
 
@@ -57,7 +62,10 @@ FORBIDDEN_CREDENTIAL_TOKENS: tuple[str, ...] = (
     "8FHEu6TEkvLJurNu",
     "MSkcwvDpuMpDwZ3E",
     "JD5zSp6ecQFXD9UP",
+    "aU4jDp80s2oqIVR3",
 )
+
+MAX_OLLAMA_TIMEOUT_MS = 15000
 
 
 def _node_by_name(wf: dict[str, Any], name: str) -> dict[str, Any] | None:
@@ -67,8 +75,12 @@ def _node_by_name(wf: dict[str, Any], name: str) -> dict[str, Any] | None:
     return None
 
 
-def check_n8n_directory(n8n_dir: pathlib.Path) -> list[dict[str, str]]:
-    """Run drift, schema, secret-hygiene, lint, and guard checks against n8n_dir."""
+def check_n8n_directory(
+    n8n_dir: pathlib.Path,
+    *,
+    repo_root: pathlib.Path | None = None,
+) -> list[dict[str, str]]:
+    """Run drift, schema, secret-hygiene, timeout, lint, and guard checks against n8n_dir."""
     findings: list[dict[str, str]] = []
 
     if not n8n_dir.is_dir():
@@ -79,6 +91,25 @@ def check_n8n_directory(n8n_dir: pathlib.Path) -> list[dict[str, str]]:
                 "message": f"n8n workflow directory does not exist: {n8n_dir}",
             }
         ]
+
+    resolved_n8n_dir = n8n_dir.resolve()
+    effective_repo_root = (
+        repo_root
+        if repo_root is not None
+        else (resolved_n8n_dir.parent if resolved_n8n_dir.name == "n8n" else None)
+    )
+    if effective_repo_root is not None and effective_repo_root.is_dir():
+        for root_wf in sorted(p for p in effective_repo_root.glob("n8n-*.json") if p.is_file()):
+            findings.append(
+                {
+                    "rule": "drifted-root-workflow",
+                    "source": root_wf.name,
+                    "message": (
+                        f"Drifted root workflow export '{root_wf.name}' found in repository root; "
+                        "track sanitized workflows under n8n/ only."
+                    ),
+                }
+            )
 
     json_files = sorted(p for p in n8n_dir.glob("*.json") if p.is_file())
     if not json_files:
@@ -148,9 +179,11 @@ def check_n8n_directory(n8n_dir: pathlib.Path) -> list[dict[str, str]]:
                 seen_ids[wf_id] = path
                 by_id[wf_id] = wf
 
-        # Secret & credential hygiene
+        # Secret, credential hygiene, and Ollama HTTP timeout limits
         for node in wf.get("nodes") or []:
-            if isinstance(node, dict) and "credentials" in node:
+            if not isinstance(node, dict):
+                continue
+            if "credentials" in node:
                 findings.append(
                     {
                         "rule": "leaked-credentials-block",
@@ -158,6 +191,28 @@ def check_n8n_directory(n8n_dir: pathlib.Path) -> list[dict[str, str]]:
                         "message": f"Node '{node.get('name')}' contains a live 'credentials' block; strip before committing.",
                     }
                 )
+            if node.get("type") == "n8n-nodes-base.httpRequest":
+                params = node.get("parameters")
+                if isinstance(params, dict):
+                    url = str(params.get("url") or "")
+                    if ":11434" in url or "/api/ollama/" in url:
+                        options = params.get("options")
+                        timeout = options.get("timeout") if isinstance(options, dict) else None
+                        if (
+                            isinstance(timeout, (int, float))
+                            and not isinstance(timeout, bool)
+                            and timeout > MAX_OLLAMA_TIMEOUT_MS
+                        ):
+                            findings.append(
+                                {
+                                    "rule": "ollama-timeout-exceeded",
+                                    "source": path.name,
+                                    "message": (
+                                        f"Node '{node.get('name')}' targets Ollama ({url}) with timeout "
+                                        f"{timeout}ms exceeding {MAX_OLLAMA_TIMEOUT_MS}ms limit."
+                                    ),
+                                }
+                            )
         for token in FORBIDDEN_CREDENTIAL_TOKENS:
             if token in raw_text:
                 findings.append(
@@ -178,7 +233,7 @@ def check_n8n_directory(n8n_dir: pathlib.Path) -> list[dict[str, str]]:
                 }
             )
 
-    # Inventory drift check: all 21 live workflow IDs must be tracked
+    # Inventory drift check: all 24 tracked workflow IDs must be present
     for expected_id, expected_name in sorted(EXPECTED_WORKFLOW_IDS.items()):
         if expected_id not in by_id:
             findings.append(
@@ -285,7 +340,7 @@ def check_n8n_directory(n8n_dir: pathlib.Path) -> list[dict[str, str]]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Verify all 21 n8n workflows are tracked in Git with valid schemas, stripped secrets, and tenant isolation guards."
+        description="Verify all 24 n8n workflows are tracked in Git with valid schemas, stripped secrets, Ollama timeout caps, and tenant isolation guards."
     )
     parser.add_argument(
         "n8n_dir",
