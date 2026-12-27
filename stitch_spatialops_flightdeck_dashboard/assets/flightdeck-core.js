@@ -26,6 +26,9 @@ const _inFlightEntryId = {};
 const _activeSyncing = {};
 const _retryTimers = {};
 const _syncStatusListeners = [];
+const _inFlightReadMap = {};
+const _bootSyncPromises = {};
+const _readCacheInvalidationListeners = [];
 
 function normalizeTenantId(tenantId) {
   if (tenantId == null) return '';
@@ -83,6 +86,7 @@ function setActiveTenantId(tenantId) {
   const nextTid = normalizeTenantId(tenantId);
   if (nextTid !== _activeTenantId) {
     _inMemoryState = null;
+    invalidateMatterReadCache('');
   }
   _activeTenantId = nextTid;
   return _activeTenantId;
@@ -1523,10 +1527,14 @@ function buildMatterStatePatch(source, overrides, fallbackState) {
 }
 
 function resetMatterState(patch) {
+  const prevState = loadState();
+  const prevMid = prevState && prevState.matter_id ? prevState.matter_id : '';
   const src = patch && typeof patch === 'object' ? patch : {};
   const next = Object.assign({}, defaultState(), src, {
     gates: src.gates && typeof src.gates === 'object' ? Object.assign({}, src.gates) : {}
   });
+  if (prevMid) invalidateMatterReadCache(prevMid);
+  if (next.matter_id) invalidateMatterReadCache(next.matter_id);
   [
     'pricing_tier',
     'full_value_usd',
@@ -2647,16 +2655,200 @@ function authFetch(url, options) {
   return fetch(url, withApiAuthHeaders(options));
 }
 
+function _parseDedupReadUrl(url) {
+  if (typeof url !== 'string' || !url) return null;
+  let clean = url.split('#')[0];
+  if (clean.indexOf('://') !== -1) {
+    const slashIdx = clean.indexOf('/', clean.indexOf('://') + 3);
+    clean = slashIdx >= 0 ? clean.slice(slashIdx) : '/';
+  }
+  const qIdx = clean.indexOf('?');
+  let path = qIdx >= 0 ? clean.slice(0, qIdx) : clean;
+  const rawQuery = qIdx >= 0 ? clean.slice(qIdx + 1) : '';
+  if (path.length > 1 && path.endsWith('/')) {
+    path = path.slice(0, -1);
+  }
+  if (path !== '/api/state' && path !== '/api/stage02/files' && path !== '/api/events') {
+    return null;
+  }
+  let query = '';
+  let matterId = '';
+  if (rawQuery) {
+    const parts = rawQuery.split('&').filter(Boolean);
+    parts.sort();
+    query = parts.join('&');
+    for (let i = 0; i < parts.length; i++) {
+      const eqIdx = parts[i].indexOf('=');
+      const k = eqIdx >= 0 ? parts[i].slice(0, eqIdx) : parts[i];
+      if (k === 'matter_id' && eqIdx >= 0) {
+        try {
+          matterId = decodeURIComponent(parts[i].slice(eqIdx + 1));
+        } catch (err) {
+          console.warn('[flightdeck] decode matter_id failed:', err);
+          matterId = parts[i].slice(eqIdx + 1);
+        }
+      }
+    }
+  }
+  return { path: path, query: query, matterId: matterId };
+}
+
+function _extractMatterIdForWrite(url, opts) {
+  if (opts && typeof opts.matterId === 'string' && opts.matterId.trim()) {
+    return opts.matterId.trim();
+  }
+  if (typeof url === 'string' && url.indexOf('matter_id=') !== -1) {
+    const qIdx = url.indexOf('?');
+    if (qIdx >= 0) {
+      const parts = url.slice(qIdx + 1).split('#')[0].split('&');
+      for (let i = 0; i < parts.length; i++) {
+        if (parts[i].indexOf('matter_id=') === 0) {
+          try {
+            return decodeURIComponent(parts[i].slice(10));
+          } catch (err) {
+            console.warn('[flightdeck] decode write matter_id failed:', err);
+            return parts[i].slice(10);
+          }
+        }
+      }
+    }
+  }
+  if (opts && typeof opts.body === 'string' && opts.body.trim().charAt(0) === '{') {
+    try {
+      const parsedBody = JSON.parse(opts.body);
+      if (parsedBody && typeof parsedBody.matter_id === 'string' && parsedBody.matter_id.trim()) {
+        return parsedBody.matter_id.trim();
+      }
+    } catch (err) {
+      console.warn('[flightdeck] parse write body matter_id skipped:', err);
+    }
+  }
+  return typeof activeMatterId === 'function' ? activeMatterId() : '';
+}
+
+function onReadCacheInvalidate(listener) {
+  if (typeof listener !== 'function') return;
+  if (_readCacheInvalidationListeners.indexOf(listener) === -1) {
+    _readCacheInvalidationListeners.push(listener);
+  }
+}
+
+function invalidateMatterReadCache(matterId, options) {
+  const opts = options && typeof options === 'object' ? options : {};
+  const tid = opts.tenantId !== undefined ? normalizeTenantId(opts.tenantId) : getActiveTenantId();
+  const mid = matterId ? String(matterId) : '';
+  const preserveRailInspector = Boolean(opts.preserveRailInspectorCache);
+
+  Object.keys(_inFlightReadMap).forEach(function (key) {
+    const entry = _inFlightReadMap[key];
+    if (!entry) {
+      delete _inFlightReadMap[key];
+      return;
+    }
+    if (!mid) {
+      delete _inFlightReadMap[key];
+      return;
+    }
+    if (entry.tenantId !== tid) return;
+    if (entry.matterId && entry.matterId !== mid) return;
+    if (preserveRailInspector && entry.path !== '/api/state') return;
+    delete _inFlightReadMap[key];
+  });
+
+  if (!mid) {
+    Object.keys(_bootSyncPromises).forEach(function (k) {
+      delete _bootSyncPromises[k];
+    });
+  }
+
+  _readCacheInvalidationListeners.forEach(function (fn) {
+    try {
+      fn(mid, {
+        tenantId: tid,
+        preserveRailInspectorCache: preserveRailInspector
+      });
+    } catch (err) {
+      console.warn('[flightdeck] read cache invalidation listener failed:', err);
+    }
+  });
+}
+
+function registerMatterBootSync(matterId, promise) {
+  const mid = matterId || (typeof activeMatterId === 'function' ? activeMatterId() : '');
+  if (!mid || !promise || typeof promise.then !== 'function') return promise;
+  const key = getActiveTenantId() + '\n' + mid;
+  const tracked = Promise.resolve(promise).then(function (res) {
+    if (_bootSyncPromises[key] === tracked) {
+      delete _bootSyncPromises[key];
+    }
+    return res;
+  }, function (err) {
+    if (_bootSyncPromises[key] === tracked) {
+      delete _bootSyncPromises[key];
+    }
+    throw err;
+  });
+  _bootSyncPromises[key] = tracked;
+  return tracked;
+}
+
+function getMatterBootSync(matterId) {
+  const mid = matterId || (typeof activeMatterId === 'function' ? activeMatterId() : '');
+  if (!mid) return null;
+  const key = getActiveTenantId() + '\n' + mid;
+  return Object.prototype.hasOwnProperty.call(_bootSyncPromises, key) ? _bootSyncPromises[key] : null;
+}
+
+function fetchMatterState(matterId, options) {
+  const mid = matterId !== undefined && matterId !== null
+    ? String(matterId)
+    : (typeof activeMatterId === 'function' ? activeMatterId() : '');
+  const url = mid ? ('/api/state?matter_id=' + encodeURIComponent(mid)) : '/api/state';
+  return apiFetch(url, options).then(function (res) {
+    return (res && res.ok && res.data) ? res.data : null;
+  });
+}
+
+if (typeof window !== 'undefined') {
+  window.invalidateMatterReadCache = invalidateMatterReadCache;
+  window.onReadCacheInvalidate = onReadCacheInvalidate;
+  window.fetchMatterState = fetchMatterState;
+  window.registerMatterBootSync = registerMatterBootSync;
+  window.getMatterBootSync = getMatterBootSync;
+}
+
 function isTelegramAuthError(status, data) {
   return (status === 401 || status === 403) &&
     Boolean(data && typeof data.error === 'string' && data.error.indexOf('TELEGRAM_') === 0);
 }
 
 function apiFetch(url, options) {
+  const rawOpts = options && typeof options === 'object' ? options : {};
+  const forceRefresh = Boolean(rawOpts.forceRefresh);
+  const preserveRailInspectorCache = Boolean(rawOpts.preserveRailInspectorCache);
   const opts = _buildAuthFetchOptions(options);
+  delete opts.forceRefresh;
+  delete opts.preserveRailInspectorCache;
+  delete opts.matterId;
   const method = (opts.method ? String(opts.method) : 'GET').toUpperCase();
   const isWrite = method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS';
   const oidcCfg = _isProtectedApiUrl(url) ? getOidcConfig() : null;
+  const dedupInfo = method === 'GET' ? _parseDedupReadUrl(url) : null;
+  const activeTid = getActiveTenantId();
+  const dedupKey = dedupInfo
+    ? (activeTid + '\n' + dedupInfo.path + (dedupInfo.query ? ('?' + dedupInfo.query) : ''))
+    : '';
+
+  if (dedupKey && !forceRefresh && Object.prototype.hasOwnProperty.call(_inFlightReadMap, dedupKey)) {
+    return _inFlightReadMap[dedupKey].promise;
+  }
+
+  let writeTargetMid = '';
+  if (isWrite) {
+    writeTargetMid = _extractMatterIdForWrite(url, rawOpts);
+    invalidateMatterReadCache(writeTargetMid, preserveRailInspectorCache ? { preserveRailInspectorCache: true } : undefined);
+  }
+
   let fetchOpts = opts;
   let queuedHeaders = null;
   let idemKey = '';
@@ -2698,30 +2890,112 @@ function apiFetch(url, options) {
     });
   }
 
-  if (!oidcCfg) {
-    if (isWrite && isBrowserOffline()) {
-      return tryQueueOffline('browser offline').then(function (queuedRes) {
-        if (queuedRes) return queuedRes;
-        return Promise.resolve()
-          .then(function () { return authFetch(url, fetchOpts); })
-          .then(_parseFetchResponse)
-          .then(_handleNonOidcAuthStatus)
-          .then(function (res) { return _handleBillingEntitlementStatus(res, opts); })
-          .catch(function (err) {
-            console.warn('[flightdeck] apiFetch offline direct fetch failed:', url, err);
-            const msg = err && err.message ? ('Network error: ' + err.message) : 'Offline · backend unreachable';
-            return { ok: false, status: 0, data: null, errorMessage: msg };
-          });
-      });
+  function executeRequest() {
+    if (!oidcCfg) {
+      if (isWrite && isBrowserOffline()) {
+        return tryQueueOffline('browser offline').then(function (queuedRes) {
+          if (queuedRes) return queuedRes;
+          return Promise.resolve()
+            .then(function () { return authFetch(url, fetchOpts); })
+            .then(_parseFetchResponse)
+            .then(_handleNonOidcAuthStatus)
+            .then(function (res) { return _handleBillingEntitlementStatus(res, opts); })
+            .catch(function (err) {
+              console.warn('[flightdeck] apiFetch offline direct fetch failed:', url, err);
+              const msg = err && err.message ? ('Network error: ' + err.message) : 'Offline · backend unreachable';
+              return { ok: false, status: 0, data: null, errorMessage: msg };
+            });
+        });
+      }
+      let rawPromise;
+      try {
+        rawPromise = Promise.resolve(authFetch(url, fetchOpts));
+      } catch (syncErr) {
+        rawPromise = Promise.reject(syncErr);
+      }
+      return rawPromise
+        .then(_parseFetchResponse)
+        .then(_handleNonOidcAuthStatus)
+        .then(function (res) { return _handleBillingEntitlementStatus(res, opts); })
+        .catch(function (err) {
+          console.warn('[flightdeck] apiFetch failed:', url, err);
+          const msg = err && err.message ? ('Network error: ' + err.message) : 'Network error · backend unreachable';
+          if (isWrite) {
+            return tryQueueOffline(err && err.message ? err.message : 'network unreachable').then(function (queuedRes) {
+              if (queuedRes) return queuedRes;
+              return {
+                ok: false,
+                status: 0,
+                data: null,
+                errorMessage: msg
+              };
+            });
+          }
+          return {
+            ok: false,
+            status: 0,
+            data: null,
+            errorMessage: msg
+          };
+        });
     }
-    return Promise.resolve()
-      .then(function () {
-        return authFetch(url, fetchOpts);
+
+    return getValidOidcAccessToken(oidcCfg, false)
+      .then(function (token) {
+        if (!token && !_hasAuthorizationHeader(fetchOpts && fetchOpts.headers)) {
+          startOidcLogin(oidcCfg);
+          return {
+            ok: false,
+            status: 401,
+            data: { error: 'OIDC_LOGIN_REQUIRED' },
+            errorMessage: 'Session expired · redirecting to OIDC login'
+          };
+        }
+        const reqOpts = _withBearerHeader(fetchOpts, token);
+        return Promise.resolve()
+          .then(function () {
+            return fetch(url, reqOpts);
+          })
+          .then(_parseFetchResponse)
+          .then(function (parsed) {
+            if (parsed.status !== 401 || _hasAuthorizationHeader(fetchOpts && fetchOpts.headers)) {
+              return parsed;
+            }
+            return getValidOidcAccessToken(oidcCfg, true).then(function (freshToken) {
+              if (!freshToken) {
+                startOidcLogin(oidcCfg);
+                return parsed;
+              }
+              const retryOpts = _withBearerHeader(fetchOpts, freshToken);
+              return Promise.resolve()
+                .then(function () {
+                  return fetch(url, retryOpts);
+                })
+                .then(_parseFetchResponse);
+            });
+          })
+          .then(function (res) { return _handleBillingEntitlementStatus(res, opts); });
       })
-      .then(_parseFetchResponse)
-      .then(_handleNonOidcAuthStatus)
-      .then(function (res) { return _handleBillingEntitlementStatus(res, opts); })
       .catch(function (err) {
+        if (err && err.oidcUnreachable) {
+          _oidcOfflineReadOnly = true;
+          if (isWrite) {
+            return {
+              ok: false,
+              status: 503,
+              data: { error: 'OIDC_UNREACHABLE_READ_ONLY' },
+              offlineReadOnly: true,
+              errorMessage: 'Identity provider unreachable · read-only cached mode active (mutations blocked)'
+            };
+          }
+          return {
+            ok: false,
+            status: 0,
+            data: null,
+            offlineReadOnly: true,
+            errorMessage: 'Identity provider unreachable · read-only cached mode active'
+          };
+        }
         console.warn('[flightdeck] apiFetch failed:', url, err);
         const msg = err && err.message ? ('Network error: ' + err.message) : 'Network error · backend unreachable';
         if (isWrite) {
@@ -2744,82 +3018,42 @@ function apiFetch(url, options) {
       });
   }
 
-  return getValidOidcAccessToken(oidcCfg, false)
-    .then(function (token) {
-      if (!token && !_hasAuthorizationHeader(fetchOpts && fetchOpts.headers)) {
-        startOidcLogin(oidcCfg);
-        return {
-          ok: false,
-          status: 401,
-          data: { error: 'OIDC_LOGIN_REQUIRED' },
-          errorMessage: 'Session expired · redirecting to OIDC login'
-        };
+  let requestPromise = executeRequest();
+
+  if (isWrite) {
+    requestPromise = requestPromise.then(function (res) {
+      if (res && res.ok) {
+        invalidateMatterReadCache(writeTargetMid, preserveRailInspectorCache ? { preserveRailInspectorCache: true } : undefined);
       }
-      const reqOpts = _withBearerHeader(fetchOpts, token);
-      return Promise.resolve()
-        .then(function () {
-          return fetch(url, reqOpts);
-        })
-        .then(_parseFetchResponse)
-        .then(function (parsed) {
-          if (parsed.status !== 401 || _hasAuthorizationHeader(fetchOpts && fetchOpts.headers)) {
-            return parsed;
-          }
-          return getValidOidcAccessToken(oidcCfg, true).then(function (freshToken) {
-            if (!freshToken) {
-              startOidcLogin(oidcCfg);
-              return parsed;
-            }
-            const retryOpts = _withBearerHeader(fetchOpts, freshToken);
-            return Promise.resolve()
-              .then(function () {
-                return fetch(url, retryOpts);
-              })
-              .then(_parseFetchResponse);
-          });
-        })
-        .then(function (res) { return _handleBillingEntitlementStatus(res, opts); });
-    })
-    .catch(function (err) {
-      if (err && err.oidcUnreachable) {
-        _oidcOfflineReadOnly = true;
-        if (isWrite) {
-          return {
-            ok: false,
-            status: 503,
-            data: { error: 'OIDC_UNREACHABLE_READ_ONLY' },
-            offlineReadOnly: true,
-            errorMessage: 'Identity provider unreachable · read-only cached mode active (mutations blocked)'
-          };
-        }
-        return {
-          ok: false,
-          status: 0,
-          data: null,
-          offlineReadOnly: true,
-          errorMessage: 'Identity provider unreachable · read-only cached mode active'
-        };
-      }
-      console.warn('[flightdeck] apiFetch failed:', url, err);
-      const msg = err && err.message ? ('Network error: ' + err.message) : 'Network error · backend unreachable';
-      if (isWrite) {
-        return tryQueueOffline(err && err.message ? err.message : 'network unreachable').then(function (queuedRes) {
-          if (queuedRes) return queuedRes;
-          return {
-            ok: false,
-            status: 0,
-            data: null,
-            errorMessage: msg
-          };
-        });
-      }
-      return {
-        ok: false,
-        status: 0,
-        data: null,
-        errorMessage: msg
-      };
+      return res;
     });
+  }
+
+  if (dedupKey) {
+    const entry = {
+      promise: null,
+      tenantId: activeTid,
+      matterId: dedupInfo.matterId,
+      path: dedupInfo.path
+    };
+    const cleanup = function () {
+      if (_inFlightReadMap[dedupKey] === entry) {
+        delete _inFlightReadMap[dedupKey];
+      }
+    };
+    const trackedPromise = requestPromise.then(function (res) {
+      cleanup();
+      return res;
+    }, function (err) {
+      cleanup();
+      throw err;
+    });
+    entry.promise = trackedPromise;
+    _inFlightReadMap[dedupKey] = entry;
+    return trackedPromise;
+  }
+
+  return requestPromise;
 }
 
 function parseIsoTimestamp(ts) {
@@ -3066,8 +3300,9 @@ function emitSyncStatusChange() {
   notifySyncStatusChange();
 }
 
-function enqueueOutboxMutation(matterId, patch, eventMessage, previousSelectedStage) {
+function enqueueOutboxMutation(matterId, patch, eventMessage, previousSelectedStage, options) {
   const mid = matterId || activeMatterId();
+  const preserveInspector = Boolean(options && options.preserveRailInspectorCache);
   const cleanPatch = {};
   if (patch && typeof patch === 'object') {
     Object.keys(patch).forEach(function (k) {
@@ -3101,6 +3336,7 @@ function enqueueOutboxMutation(matterId, patch, eventMessage, previousSelectedSt
     }
     tail.patch = mergedPatch;
     tail.queued_at = Date.now();
+    tail.preserveRailInspectorCache = Boolean(tail.preserveRailInspectorCache && preserveInspector);
   } else {
     const entry = {
       id: 'ob_' + Date.now() + '_' + (++_outboxSeq),
@@ -3111,6 +3347,7 @@ function enqueueOutboxMutation(matterId, patch, eventMessage, previousSelectedSt
     };
     if (trimmedEvent) entry.event = trimmedEvent;
     if (previousSelectedStage !== undefined) entry.previousSelectedStage = previousSelectedStage;
+    if (preserveInspector) entry.preserveRailInspectorCache = true;
     list.push(entry);
   }
 
@@ -3250,7 +3487,9 @@ function flushOutbox(matterId, options) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
       keepalive: true,
-      skipOfflineQueue: true
+      skipOfflineQueue: true,
+      matterId: mid,
+      preserveRailInspectorCache: Boolean(head.preserveRailInspectorCache)
     }).then(function (res) {
       lastResponse = res;
       delete _inFlightEntryId[mid];
@@ -3258,6 +3497,7 @@ function flushOutbox(matterId, options) {
       if (res.ok) {
         _removeOutboxEntryById(mid, head.id);
         setMatterConflict(mid, null);
+        invalidateMatterReadCache(mid, head.preserveRailInspectorCache ? { preserveRailInspectorCache: true } : undefined);
         if (res.data && res.data.updated_at) {
           setMatterUpdatedAt(mid, res.data.updated_at);
           if (mid === activeMatterId()) {
@@ -3479,12 +3719,12 @@ function flushOfflineQueue() {
   });
 }
 
-function syncRemoteState(patch, eventMessage, previousSelectedStage) {
+function syncRemoteState(patch, eventMessage, previousSelectedStage, options) {
   const current = loadState();
   const mid = (patch && patch.matter_id) || current.matter_id;
   const prevStage = previousSelectedStage !== undefined ? previousSelectedStage : current.selectedStage;
   recordMatterLocalEditAt(mid, new Date().toISOString());
-  enqueueOutboxMutation(mid, patch, eventMessage, prevStage);
+  enqueueOutboxMutation(mid, patch, eventMessage, prevStage, options);
   return flushOutbox(mid).then(function (result) {
     return result.lastResponse || {
       ok: result.status === 'synced',
@@ -3496,10 +3736,11 @@ function syncRemoteState(patch, eventMessage, previousSelectedStage) {
   });
 }
 
-function saveState(patch, eventMessage) {
+function saveState(patch, eventMessage, options) {
   const previous = loadState();
   const next = saveLocalOnly(patch);
-  syncRemoteState(patch, eventMessage, previous.selectedStage);
+  invalidateMatterReadCache(next.matter_id, options);
+  syncRemoteState(patch, eventMessage, previous.selectedStage, options);
   if (typeof refreshStepperVisuals === 'function') {
     refreshStepperVisuals(next);
   }
