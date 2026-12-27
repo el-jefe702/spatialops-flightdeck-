@@ -2051,170 +2051,196 @@ function _handleBillingEntitlementStatus(res, opts) {
 }
 
 let _authBannerDismissedKey = '';
+const _byId = (id) => (typeof document !== 'undefined' && typeof document.getElementById === 'function' ? document.getElementById(id) : null);
+const _qs = (sel) => (typeof document !== 'undefined' && typeof document.querySelector === 'function' ? document.querySelector(sel) : null);
 
-function _formatConciseAuthNotice(status, data, rawMessage) {
+function _formatAuthNotificationText(status, rawMessage, data) {
   const errCode = data && typeof data.error === 'string' ? data.error.trim().toUpperCase() : '';
-  const msg = String(rawMessage || '').trim();
-  const isRawBackendAuthScheme =
-    errCode === 'CF_ACCESS_REQUIRED' ||
-    /Verified OIDC JWT|Cloudflare Access JWT|FLIGHTDECK_API_TOKEN|X-FlightDeck-Token|Telegram initData|scoped API key|Local auth opt-out/i.test(msg);
+  const cleanRaw = String(rawMessage || '').trim();
+  const isVerbose = errCode === 'CF_ACCESS_REQUIRED' || /Verified OIDC JWT|Cloudflare Access|X-FlightDeck-Token|Authorization:\s*Bearer|FLIGHTDECK_API_TOKEN|Telegram initData|scoped API key|Local auth opt-out/i.test(cleanRaw);
   if (isTelegramAuthError(status, data)) {
-    return msg && !isRawBackendAuthScheme && msg.length <= 120
-      ? msg
-      : 'Telegram session expired. Reopen the Mini App from Telegram.';
+    return cleanRaw && !isVerbose && cleanRaw.length <= 120 ? cleanRaw : 'Telegram session expired or unauthorized. Reopen FlightDeck from Telegram.';
   }
-  const isBrandingStudio = Boolean(
-    typeof document !== 'undefined' &&
-    document.body &&
-    document.body.dataset &&
-    document.body.dataset.brandingStudio
-  );
-
+  const isBranding = Boolean(typeof document !== 'undefined' && document.body && document.body.dataset && document.body.dataset.brandingStudio);
   if (status === 401) {
-    if (!msg || isRawBackendAuthScheme || msg.length > 96) {
-      return isBrandingStudio
-        ? 'Session expired. Sign in again to save brand kits; local SVG preview is active.'
-        : 'Session expired or unauthorized. Sign in again to continue.';
-    }
-    return msg;
+    return cleanRaw && cleanRaw.length <= 110 && !isVerbose ? cleanRaw : 'Session expired — sign in or enter an API token.';
   }
+  if (data && (data.error === 'FORBIDDEN_ADMIN_ONLY' || data.error === 'FORBIDDEN_TENANT_SCOPE') && cleanRaw && cleanRaw.length <= 120) return cleanRaw;
+  if (cleanRaw && cleanRaw.length <= 110 && !isVerbose) return cleanRaw;
+  return isBranding ? 'Sign in required — previewing locally with procedural SVGs.' : 'Sign in required — sign in or enter an API token.';
+}
 
-  if (status === 403) {
-    if (!msg || isRawBackendAuthScheme) {
-      return isBrandingStudio
-        ? 'Sign in required to save brand kits to the server. Local SVG preview is active.'
-        : 'Sign in required for server actions. Local read-only view is active.';
-    }
-    return msg;
+function _mountAuthNotificationSlot() {
+  if (typeof document === 'undefined' || !document.createElement) return null;
+  let slot = _byId('fd-auth-notification-slot');
+  if (slot) return slot;
+  const mk = (tag, cls, attrs, txt) => {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (attrs) Object.keys(attrs).forEach((k) => { if (k === 'id' || k === 'type' || k === 'hidden') n[k] = attrs[k]; else n.setAttribute(k, attrs[k]); });
+    if (txt) n.textContent = txt;
+    return n;
+  };
+  slot = mk('section', 'fd-auth-slot', { id: 'fd-auth-notification-slot', role: 'region', 'aria-label': 'Authentication status', hidden: true });
+  if (slot.dataset) { slot.dataset.tone = 'error'; slot.dataset.authSlot = 'true'; }
+  const bar = mk('div', 'fd-auth-bar fd-auth-banner', { id: 'flightdeck-auth-banner', role: 'status', 'aria-live': 'polite', hidden: true });
+  const copy = mk('div', 'fd-auth-bar-copy fd-auth-banner-content');
+  if (typeof document.createElementNS === 'function') {
+    const ns = (t, a) => { const n = document.createElementNS('http://www.w3.org/2000/svg', t); Object.keys(a).forEach((k) => n.setAttribute(k, a[k])); return n; };
+    const svg = ns('svg', { class: 'fd-auth-icon', viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': '2', 'aria-hidden': 'true' });
+    svg.appendChild(ns('path', { d: 'M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z' }));
+    svg.appendChild(ns('line', { x1: '12', y1: '9', x2: '12', y2: '13' }));
+    svg.appendChild(ns('line', { x1: '12', y1: '17', x2: '12.01', y2: '17' }));
+    copy.appendChild(svg);
   }
+  const msgEl = mk('span', 'fd-auth-message fd-auth-banner-msg', { id: 'flightdeck-auth-banner-msg', role: 'alert', 'aria-live': 'assertive' });
+  copy.appendChild(mk('span', 'fd-auth-status-label fd-auth-banner-tag', null, 'STATUS:'));
+  copy.appendChild(msgEl);
+  const actions = mk('div', 'fd-auth-bar-actions');
+  const toggleBtn = mk('button', 'fd-auth-btn fd-auth-btn--accent', { id: 'fd-auth-toggle-drawer', type: 'button', 'aria-expanded': 'false', 'aria-controls': 'fd-auth-signin-drawer' }, 'Sign In / Token');
+  actions.appendChild(toggleBtn);
+  const dismissBtn = mk('button', 'fd-auth-btn fd-auth-btn--ghost fd-auth-banner-dismiss', { id: 'fd-auth-dismiss-btn', type: 'button', 'aria-label': 'Dismiss authentication notice' }, 'Dismiss');
+  bar.appendChild(copy); bar.appendChild(actions); bar.appendChild(dismissBtn);
 
-  return msg || 'Authentication required.';
+  const drawer = mk('form', 'fd-auth-drawer', { id: 'fd-auth-signin-drawer', hidden: true });
+  const fieldWrap = mk('div', 'fd-auth-drawer-field');
+  const tokenInput = mk('input', 'fd-auth-token-input', { id: 'fd-auth-token-input', type: 'password', autocomplete: 'off', spellcheck: 'false', placeholder: 'Enter token or session key...' });
+  fieldWrap.appendChild(mk('label', 'fd-auth-drawer-label', { for: 'fd-auth-token-input' }, 'API TOKEN OR SESSION KEY'));
+  fieldWrap.appendChild(tokenInput);
+  const drawerActions = mk('div', 'fd-auth-drawer-actions');
+  const oidcBtn = mk('button', 'fd-auth-btn fd-auth-btn--ghost', { id: 'fd-auth-oidc-btn', type: 'button' }, 'Sign in with OIDC');
+  drawerActions.appendChild(mk('button', 'fd-auth-btn fd-auth-btn--solid', { id: 'fd-auth-submit-btn', type: 'submit' }, 'Authenticate & Retry'));
+  drawerActions.appendChild(oidcBtn);
+  drawer.appendChild(fieldWrap); drawer.appendChild(drawerActions);
+  slot.appendChild(bar); slot.appendChild(drawer);
+  slot._barEl = bar; slot._msgEl = msgEl; slot._toggleBtn = toggleBtn; slot._drawerEl = drawer; slot._tokenInput = tokenInput;
+
+  toggleBtn.addEventListener('click', () => toggleAuthDrawer());
+  dismissBtn.addEventListener('click', () => hideAuthNotification(true));
+  drawer.addEventListener('submit', (ev) => {
+    if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
+    const rawToken = String(tokenInput.value || '').trim();
+    if (!rawToken) {
+      msgEl.textContent = 'Enter an API token or session key to authenticate.';
+      if (typeof tokenInput.focus === 'function') tokenInput.focus();
+      return;
+    }
+    setAuthToken(rawToken);
+    tokenInput.value = '';
+    _authBannerDismissedKey = '';
+    hideAuthNotification(false);
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+      try {
+        const retryEvent = typeof CustomEvent === 'function' ? new CustomEvent('flightdeck:auth-retry', { detail: { hasToken: true } }) : (typeof Event === 'function' ? new Event('flightdeck:auth-retry') : null);
+        if (retryEvent) window.dispatchEvent(retryEvent);
+      } catch (err) { console.warn('[flightdeck] auth-retry event dispatch failed:', err); }
+    }
+  });
+  oidcBtn.addEventListener('click', () => {
+    initOidcAuth()
+      .then((res) => { if (res && res.config) startOidcLogin(res.config); else msgEl.textContent = 'OIDC login is not configured — enter an API token instead.'; })
+      .catch((err) => { console.warn('[flightdeck] OIDC sign-in trigger failed:', err); msgEl.textContent = 'Unable to reach OIDC configuration — enter an API token instead.'; });
+  });
+
+  const bannerHost = _qs('[data-auth-banner-slot]');
+  if (bannerHost && typeof bannerHost.appendChild === 'function') {
+    bannerHost.hidden = false; bannerHost.appendChild(slot);
+  } else {
+    const header = _qs('header');
+    if (header && header.parentNode && typeof header.parentNode.insertBefore === 'function') {
+      header.parentNode.insertBefore(slot, header.nextSibling || null);
+    } else {
+      const mainEl = _qs('main');
+      if (mainEl && typeof mainEl.insertBefore === 'function') mainEl.insertBefore(slot, mainEl.firstChild || null);
+      else if (mainEl && typeof mainEl.appendChild === 'function') mainEl.appendChild(slot);
+      else if (document.body) {
+        if (typeof document.body.insertBefore === 'function' && document.body.firstChild) document.body.insertBefore(slot, document.body.firstChild);
+        else if (typeof document.body.appendChild === 'function') document.body.appendChild(slot);
+      }
+    }
+  }
+  return slot;
 }
 
 function hasActiveAuthBanner() {
-  if (typeof document === 'undefined' || typeof document.getElementById !== 'function') {
-    return false;
-  }
-  const el = document.getElementById('flightdeck-auth-banner');
-  return Boolean(el && !el.hidden);
+  const bar = _byId('flightdeck-auth-banner');
+  const slot = _byId('fd-auth-notification-slot');
+  return bar && slot ? Boolean(!bar.hidden && !slot.hidden) : Boolean((bar && !bar.hidden) || (slot && !slot.hidden));
 }
 
-function hideAuthBanner(markDismissed) {
-  if (typeof document === 'undefined' || typeof document.getElementById !== 'function') {
-    return;
+function showAuthNotification(status, message, data) {
+  const displayText = _formatAuthNotificationText(status, message, data);
+  const authKey = String(status || 403) + ':' + displayText;
+  if (_authBannerDismissedKey && _authBannerDismissedKey === authKey) return displayText;
+  const slot = _mountAuthNotificationSlot();
+  if (!slot) return displayText;
+  const bannerHost = _qs('[data-auth-banner-slot]');
+  if (bannerHost) bannerHost.hidden = false;
+  const bar = slot._barEl || _byId('flightdeck-auth-banner');
+  if (slot.dataset) { slot.dataset.status = String(status || ''); slot.dataset.tone = 'error'; slot.dataset.authKey = authKey; }
+  if (bar && bar.dataset) { bar.dataset.status = String(status || ''); bar.dataset.authKey = authKey; }
+  const msgEl = slot._msgEl || _byId('flightdeck-auth-banner-msg');
+  if (msgEl) msgEl.textContent = displayText; else slot.textContent = displayText;
+  if (bar) bar.hidden = false;
+  slot.hidden = false;
+  return displayText;
+}
+
+function hideAuthNotification(markDismissed) {
+  const slot = _byId('fd-auth-notification-slot');
+  const bar = (slot && slot._barEl) || _byId('flightdeck-auth-banner');
+  if (markDismissed) _authBannerDismissedKey = (bar && bar.dataset && bar.dataset.authKey) || (slot && slot.dataset && slot.dataset.authKey) || 'dismissed';
+  if (bar) bar.hidden = true;
+  if (slot) {
+    slot.hidden = true;
+    const drawer = slot._drawerEl || _byId('fd-auth-signin-drawer');
+    const toggleBtn = slot._toggleBtn || _byId('fd-auth-toggle-drawer');
+    if (drawer) drawer.hidden = true;
+    if (toggleBtn) toggleBtn.setAttribute('aria-expanded', 'false');
   }
-  const el = document.getElementById('flightdeck-auth-banner');
-  if (el) {
-    if (markDismissed) {
-      _authBannerDismissedKey = (el.dataset && el.dataset.authKey) || 'dismissed';
-    }
-    el.hidden = true;
-  }
-  if (typeof document.querySelector === 'function') {
-    const slot = document.querySelector('[data-auth-banner-slot]');
-    if (slot) slot.hidden = true;
-  }
+  const bannerHost = _qs('[data-auth-banner-slot]');
+  if (bannerHost) bannerHost.hidden = true;
 }
 
 function showAuthBanner(message, status) {
-  if (typeof document === 'undefined' || !document.body) {
-    return false;
-  }
-  const canMountInline =
-    typeof document.querySelector === 'function' ||
-    typeof document.body.insertBefore === 'function';
-  if (!canMountInline) {
-    return false;
-  }
-
-  const noticeText = String(message || 'Sign in required for server actions.').trim();
-  const authKey = String(status || 403) + ':' + noticeText;
-  if (_authBannerDismissedKey && _authBannerDismissedKey === authKey) {
-    return true;
-  }
-
-  let banner = typeof document.getElementById === 'function'
-    ? document.getElementById('flightdeck-auth-banner')
-    : null;
-  if (!banner) {
-    banner = document.createElement('div');
-    banner.id = 'flightdeck-auth-banner';
-    banner.className = 'fd-auth-banner';
-    banner.setAttribute('role', 'status');
-    banner.setAttribute('aria-live', 'polite');
-
-    const content = document.createElement('div');
-    content.className = 'fd-auth-banner-content';
-
-    const tag = document.createElement('span');
-    tag.className = 'fd-auth-banner-tag';
-    tag.textContent = 'AUTH';
-
-    const divider = document.createElement('span');
-    divider.className = 'fd-auth-banner-divider';
-    divider.setAttribute('aria-hidden', 'true');
-
-    const msgSpan = document.createElement('span');
-    msgSpan.className = 'fd-auth-banner-msg';
-    msgSpan.id = 'flightdeck-auth-banner-msg';
-
-    content.appendChild(tag);
-    content.appendChild(divider);
-    content.appendChild(msgSpan);
-
-    const dismissBtn = document.createElement('button');
-    dismissBtn.type = 'button';
-    dismissBtn.className = 'fd-auth-banner-dismiss';
-    dismissBtn.setAttribute('aria-label', 'Dismiss authentication notice');
-    dismissBtn.textContent = 'Dismiss';
-    dismissBtn.addEventListener('click', function () {
-      hideAuthBanner(true);
-    });
-
-    banner.appendChild(content);
-    banner.appendChild(dismissBtn);
-
-    const slot = typeof document.querySelector === 'function'
-      ? document.querySelector('[data-auth-banner-slot]')
-      : null;
-    if (slot && typeof slot.appendChild === 'function') {
-      slot.hidden = false;
-      slot.appendChild(banner);
-    } else {
-      const mainEl = typeof document.querySelector === 'function'
-        ? document.querySelector('main')
-        : null;
-      if (mainEl && typeof mainEl.insertBefore === 'function') {
-        mainEl.insertBefore(banner, mainEl.firstChild || null);
-      } else if (mainEl && typeof mainEl.appendChild === 'function') {
-        mainEl.appendChild(banner);
-      } else if (typeof document.body.insertBefore === 'function') {
-        document.body.insertBefore(banner, document.body.firstChild || null);
-      } else {
-        document.body.appendChild(banner);
-      }
-    }
-  } else if (typeof document.querySelector === 'function') {
-    const slot = document.querySelector('[data-auth-banner-slot]');
-    if (slot) slot.hidden = false;
-  }
-
-  if (banner.dataset) {
-    banner.dataset.status = String(status || '');
-    banner.dataset.authKey = authKey;
-  }
-  const msgEl = typeof document.getElementById === 'function'
-    ? document.getElementById('flightdeck-auth-banner-msg')
-    : null;
-  if (msgEl) {
-    msgEl.textContent = noticeText;
-  }
-  banner.hidden = false;
+  if (typeof document === 'undefined' || !document.body) return false;
+  showAuthNotification(status || 403, message, null);
   return true;
 }
 
+function hideAuthBanner(markDismissed) { hideAuthNotification(markDismissed); }
+
+function toggleAuthDrawer(forceOpen) {
+  const slot = _mountAuthNotificationSlot();
+  if (!slot) return false;
+  const bar = slot._barEl || _byId('flightdeck-auth-banner');
+  const drawer = slot._drawerEl || _byId('fd-auth-signin-drawer');
+  const toggleBtn = slot._toggleBtn || _byId('fd-auth-toggle-drawer');
+  const tokenInput = slot._tokenInput || _byId('fd-auth-token-input');
+  if (!drawer) return false;
+  const nextOpen = typeof forceOpen === 'boolean' ? forceOpen : Boolean(drawer.hidden);
+  const bannerHost = _qs('[data-auth-banner-slot]');
+  if (bannerHost) bannerHost.hidden = false;
+  slot.hidden = false;
+  if (bar) bar.hidden = false;
+  drawer.hidden = !nextOpen;
+  if (toggleBtn) toggleBtn.setAttribute('aria-expanded', String(nextOpen));
+  if (nextOpen && tokenInput && typeof tokenInput.focus === 'function') tokenInput.focus();
+  return nextOpen;
+}
+
+if (typeof window !== 'undefined') {
+  Object.assign(window, { showAuthNotification, hideAuthNotification, toggleAuthDrawer, hasActiveAuthBanner, showAuthBanner, hideAuthBanner });
+}
+
 function _handleNonOidcAuthStatus(res) {
-  if (!res || res.ok) return res;
+  if (!res) return res;
+  if (res.ok) {
+    if (getAuthToken() && hasActiveAuthBanner()) {
+      hideAuthNotification(false);
+    }
+    return res;
+  }
   const status = Number(res.status) || 0;
   const data = res.data;
   const fallbackMsg = isTelegramAuthError(status, data)
@@ -2223,17 +2249,23 @@ function _handleNonOidcAuthStatus(res) {
   let errorMessage = res.errorMessage || extractApiErrorMessage(data, status, fallbackMsg);
   if (status === 401) {
     clearAuthSession();
-    errorMessage = _formatConciseAuthNotice(status, data, errorMessage);
-    if (!showAuthBanner(errorMessage, status) && typeof showToast === 'function') {
-      showToast(errorMessage, 'error');
+    if (!data || (!data.message && !data.error)) {
+      errorMessage = isTelegramAuthError(status, data)
+        ? fallbackMsg
+        : 'Session expired or API key revoked (HTTP 401). Please re-authenticate.';
     }
+    errorMessage = showAuthNotification(401, errorMessage, data);
   } else if (status === 403) {
-    errorMessage = _formatConciseAuthNotice(status, data, errorMessage);
+    if (!data || (!data.message && !data.error)) {
+      errorMessage = isTelegramAuthError(status, data)
+        ? fallbackMsg
+        : 'Permission denied for your tenant or role (HTTP 403).';
+    }
     const handledByPaywallModal = isBillingPaywallResponse(status, data) &&
       typeof window !== 'undefined' &&
       typeof window.openBillingRecoveryModal === 'function';
-    if (!handledByPaywallModal && !showAuthBanner(errorMessage, status) && typeof showToast === 'function') {
-      showToast(errorMessage, 'error');
+    if (!handledByPaywallModal) {
+      errorMessage = showAuthNotification(403, errorMessage, data);
     }
   }
   return {

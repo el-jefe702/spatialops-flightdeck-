@@ -547,7 +547,7 @@ def test_zero_new_dependencies_and_branding_html_controls_present() -> None:
         "previewDraftSlot",
         "busyAction",
         "preview-draft-badge",
-        "Object.assign({}, baseAssetUrls, state.localAssetUrls)",
+        "assetUrls[previewSlot] = getDraftPreviewUrl(previewSlot, previewRecord)",
         "gen-pending-count",
         "(Draft Pending)",
         "setGenerativeBusy(",
