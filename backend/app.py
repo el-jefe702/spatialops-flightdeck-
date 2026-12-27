@@ -776,7 +776,9 @@ def verify_cf_access_jwt(
 ) -> tuple[bool, str, dict[str, Any] | None]:
     """Cryptographically verify a Cloudflare Access JWT (RS256, exp/nbf, aud, iss).
 
-    Requires CF_ACCESS_AUD and either CF_ACCESS_TEAM_DOMAIN or CF_ACCESS_JWKS_URL.
+    Requires CF_ACCESS_AUD and either CF_ACCESS_TEAM_DOMAIN or both
+    CF_ACCESS_JWKS_URL and CF_ACCESS_ISSUER. Enforces a maximum token lifetime
+    via CF_ACCESS_MAX_TOKEN_LIFETIME (default 86400s / 24h).
     Returns (valid, error_reason, verified_claims_dict_or_none).
     """
     team_domain = _normalize_cf_team_domain(os.environ.get("CF_ACCESS_TEAM_DOMAIN", ""))
@@ -792,15 +794,36 @@ def verify_cf_access_jwt(
             "Cloudflare Access JWT verification is not configured (set CF_ACCESS_TEAM_DOMAIN and CF_ACCESS_AUD).",
             None,
         )
+    expected_iss = (
+        f"https://{team_domain}"
+        if team_domain
+        else os.environ.get("CF_ACCESS_ISSUER", "").strip().rstrip("/")
+    )
+    if not expected_iss:
+        return (
+            False,
+            "Cloudflare Access JWT issuer verification is not configured (set CF_ACCESS_TEAM_DOMAIN or CF_ACCESS_ISSUER).",
+            None,
+        )
     leeway = float(os.environ.get("CF_ACCESS_JWT_LEEWAY", "30"))
-    expected_iss = f"https://{team_domain}" if team_domain else ""
+    raw_max_life = os.environ.get(
+        "CF_ACCESS_MAX_TOKEN_LIFETIME", str(int(auth.DEFAULT_MAX_CF_ACCESS_TOKEN_LIFETIME))
+    ).strip()
+    try:
+        max_lifetime = (
+            float(raw_max_life) if raw_max_life else auth.DEFAULT_MAX_CF_ACCESS_TOKEN_LIFETIME
+        )
+    except ValueError:
+        return False, "Invalid CF_ACCESS_MAX_TOKEN_LIFETIME configuration.", None
+    if max_lifetime <= 0:
+        return False, "CF_ACCESS_MAX_TOKEN_LIFETIME must be positive.", None
     valid, payload, reason = auth.verify_rs256_jwt(
         token,
         jwks_url=jwks_url,
         expected_auds=expected_auds,
         expected_issuer=expected_iss,
         leeway=leeway,
-        max_lifetime_seconds=None,
+        max_lifetime_seconds=max_lifetime,
         fetch_jwks_fn=_fetch_cf_jwks,
         verify_sig_fn=_verify_rs256_jwk,
         now=now,
@@ -1175,7 +1198,7 @@ def verify_oidc_jwt(
 ) -> tuple[bool, AuthPrincipal | None, str]:
     """Cryptographically verify an OIDC RS256 JWT and extract AuthPrincipal.
 
-    Requires OIDC_AUDIENCE and either OIDC_JWKS_URL or OIDC_ISSUER.
+    Requires OIDC_ISSUER and OIDC_AUDIENCE (with optional OIDC_JWKS_URL override).
     Enforces RS256 signature, exp/nbf, issuer, audience, short-lived max lifetime
     (default 900s / 15 min), and tenant/role/avenue claims.
     """
@@ -1186,11 +1209,11 @@ def verify_oidc_jwt(
     expected_auds = [
         a.strip() for a in os.environ.get("OIDC_AUDIENCE", "").split(",") if a.strip()
     ]
-    if not jwks_url or not expected_auds:
+    if not issuer or not jwks_url or not expected_auds:
         return (
             False,
             None,
-            "OIDC JWT verification is not configured (set OIDC_ISSUER/OIDC_JWKS_URL and OIDC_AUDIENCE).",
+            "OIDC JWT verification is not configured (set OIDC_ISSUER and OIDC_AUDIENCE).",
         )
     leeway = float(os.environ.get("OIDC_JWT_LEEWAY", "30"))
     raw_max_life = os.environ.get("OIDC_MAX_TOKEN_LIFETIME", str(int(auth.DEFAULT_MAX_OIDC_TOKEN_LIFETIME))).strip()
