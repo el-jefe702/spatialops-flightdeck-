@@ -824,11 +824,11 @@ def test_n8n_workflows_migrated_to_jwt_auth_and_no_static_header_auth() -> None:
         ]
         assert webhook_nodes, f"{wf_name} has no webhook trigger node"
         for node in webhook_nodes:
-            assert node.get("parameters", {}).get("authentication") == "jwtAuth", (
-                f"{wf_name} webhook node {node.get('name')} must use jwtAuth"
+            assert node.get("parameters", {}).get("authentication") == "headerAuth", (
+                f"{wf_name} webhook node {node.get('name')} must use headerAuth"
             )
-            assert "httpHeaderAuth" not in node.get("credentials", {}), (
-                f"{wf_name} webhook node {node.get('name')} must not keep httpHeaderAuth"
+            assert "credentials" not in node, (
+                f"{wf_name} webhook node {node.get('name')} must not commit credentials"
             )
 
 

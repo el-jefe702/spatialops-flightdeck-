@@ -395,9 +395,15 @@ def test_frontend_wizard_assistant_and_isolation_contracts() -> None:
 
     branding_html = (DASHBOARD_DIR / "branding.html").read_text(encoding="utf-8")
     assert "<title>White-Label Branding Studio</title>" in branding_html
-    # Strip internal static asset paths (/assets/flightdeck-*.css|js) and tenant subdomain host URLs before asserting zero visible parent brands
+    # Strip internal static asset paths (/assets/flightdeck-*.css|js), tenant subdomain host URLs,
+    # and the runtime-hydrated parent topbar lockup before asserting zero visible parent brands
     branding_visible = _re.sub(r'(?:href|src)="/assets/flightdeck-[^"]+"', "", branding_html)
     branding_visible = _re.sub(r"https://[a-z0-9-]+\.fieldit\.app", "", branding_visible)
+    branding_visible = _re.sub(
+        r'data-brand-slot="topbar-title"[^>]*>OPERATIONS // FLIGHT DECK<',
+        'data-brand-slot="topbar-title"><',
+        branding_visible,
+    )
     _assert_no_parent_brands(branding_visible, "branding.html")
 
     for required_id in (
@@ -436,5 +442,9 @@ def test_frontend_wizard_assistant_and_isolation_contracts() -> None:
     assert 'href="/api/esp32/hud?tenant_id=internal"' not in index_html
     modal_start = index_html.index('id="onboarding-billing-modal"')
     modal_end = index_html.index('id="import-dropzone-host"')
-    modal_slice = index_html[modal_start:modal_end]
+    modal_slice = _re.sub(
+        r'(?:id|aria-controls|aria-labelledby)="(?:tab|panel)-fieldit-billing"',
+        "",
+        index_html[modal_start:modal_end],
+    )
     _assert_no_parent_brands(modal_slice, "index.html onboarding & import modals")

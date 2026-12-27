@@ -6,7 +6,103 @@
   const DRAFT_BRAND_KEY = 'flightdeck_brand_draft_v1';
   const DRAFT_BRAND_PREFIX = 'wl_brand_draft_v2:';
   const LAST_DRAFT_SLUG_KEY = 'wl_brand_last_draft_slug_v2';
-  const PARENT_BRAND_RE = /SpatialOps(?:\s*,?\s*LLC)?|SLCreations(?:\s*,?\s*LLC)?|Defiant[\s_-]*Fungi|FlightDeck|FieldIT/i;
+  const PARENT_BRAND_RE = /SpatialOps(?:\s*,?\s*LLC)?|SLCreations(?:\s*,?\s*LLC)?|Defiant[\s_-]*Fungi|Flight\s+Deck|FlightDeck|FieldIT/i;
+  const TENANT_HOST_RE = /^([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.fieldit\.app$/i;
+  const CURTAIN_ID = 'fd-wl-hydration-curtain';
+  const CURTAIN_STYLE_ID = 'fd-wl-hydration-curtain-style';
+
+  function isTenantSubdomainHost() {
+    try {
+      const host = (window.location && window.location.hostname ? window.location.hostname : '').toLowerCase();
+      return TENANT_HOST_RE.test(host);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function ensureFailClosedCurtain(mode, detailMessage) {
+    if (typeof document === 'undefined' || !document.documentElement) return;
+    const state = mode || 'pending';
+    document.documentElement.dataset.wlHydrationState = state;
+
+    if (!document.getElementById(CURTAIN_STYLE_ID)) {
+      const style = document.createElement('style');
+      style.id = CURTAIN_STYLE_ID;
+      style.textContent =
+        'html[data-wl-hydration-state="pending"] body > *:not(#' + CURTAIN_ID + '), ' +
+        'html[data-wl-hydration-state="error"] body > *:not(#' + CURTAIN_ID + ') { display: none !important; }\n' +
+        '#' + CURTAIN_ID + ' { position: fixed; inset: 0; z-index: 2147483647; display: flex; align-items: center; ' +
+        'justify-content: center; padding: 24px; background: var(--fd-bg-canvas, #0B0D14); ' +
+        'color: var(--fd-text-primary, #F8FAFC); font-family: Inter, system-ui, -apple-system, sans-serif; }\n' +
+        '#' + CURTAIN_ID + ' .fd-wl-curtain-card { max-width: 440px; width: 100%; border-radius: 12px; ' +
+        'border: 1px solid var(--fd-border-hairline, #1E293B); background: var(--fd-bg-panel, #0F172A); ' +
+        'padding: 24px; text-align: center; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45); }\n' +
+        '#' + CURTAIN_ID + ' .fd-wl-curtain-title { margin: 0 0 8px; font-size: 18px; font-weight: 700; }\n' +
+        '#' + CURTAIN_ID + ' .fd-wl-curtain-msg { margin: 0 0 16px; font-size: 14px; line-height: 1.5; ' +
+        'color: var(--fd-text-muted, #94A3B8); }\n' +
+        '#' + CURTAIN_ID + ' .fd-wl-curtain-btn { appearance: none; border: 1px solid var(--fd-brand-primary, #38BDF8); ' +
+        'background: transparent; color: var(--fd-text-primary, #F8FAFC); border-radius: 8px; padding: 8px 16px; ' +
+        'font-size: 13px; font-weight: 600; cursor: pointer; }';
+      (document.head || document.documentElement).appendChild(style);
+    }
+
+    if (!document.body) return;
+
+    let curtain = document.getElementById(CURTAIN_ID);
+    if (!curtain) {
+      curtain = document.createElement('div');
+      curtain.id = CURTAIN_ID;
+      document.body.appendChild(curtain);
+    }
+    curtain.textContent = '';
+
+    const card = document.createElement('div');
+    card.className = 'fd-wl-curtain-card';
+    card.setAttribute('role', state === 'error' ? 'alert' : 'status');
+    card.setAttribute('aria-live', state === 'error' ? 'assertive' : 'polite');
+
+    const title = document.createElement('h1');
+    title.className = 'fd-wl-curtain-title';
+    title.textContent = state === 'error' ? 'Workspace Unavailable' : 'Loading Workspace';
+    card.appendChild(title);
+
+    const msg = document.createElement('p');
+    msg.className = 'fd-wl-curtain-msg';
+    msg.textContent = detailMessage || (
+      state === 'error'
+        ? 'Unable to load workspace configuration. Please check your connection and try again.'
+        : 'Loading workspace branding configuration...'
+    );
+    card.appendChild(msg);
+
+    if (state === 'error') {
+      const retryBtn = document.createElement('button');
+      retryBtn.type = 'button';
+      retryBtn.className = 'fd-wl-curtain-btn';
+      retryBtn.textContent = 'Retry';
+      retryBtn.addEventListener('click', function () {
+        if (window.location && typeof window.location.reload === 'function') {
+          window.location.reload();
+        }
+      });
+      card.appendChild(retryBtn);
+    }
+
+    curtain.appendChild(card);
+  }
+
+  function removeFailClosedCurtain() {
+    if (typeof document === 'undefined' || !document.documentElement) return;
+    document.documentElement.dataset.wlHydrationState = 'ready';
+    const curtain = document.getElementById(CURTAIN_ID);
+    if (curtain && curtain.parentNode) {
+      curtain.parentNode.removeChild(curtain);
+    }
+    const style = document.getElementById(CURTAIN_STYLE_ID);
+    if (style && style.parentNode) {
+      style.parentNode.removeChild(style);
+    }
+  }
 
   function containsParentBrand(text) {
     return PARENT_BRAND_RE.test(String(text || ''));
@@ -188,7 +284,8 @@
     // Enforce white-label isolation in unified topbar entity switcher & pipeline rail readouts
     document.querySelectorAll('nav[aria-label="Entity switcher"] button[data-entity]').forEach(function (btn) {
       const val = btn.dataset.entity || '';
-      if (val !== 'FieldIT-WhiteLabel' && containsParentBrand(val)) {
+      const isWhiteLabelBtn = val === 'FieldIT-WhiteLabel' || val === 'FieldIT' || val === 'it_whitelabel';
+      if (!isWhiteLabelBtn && containsParentBrand(val)) {
         btn.remove();
       } else {
         btn.setAttribute('aria-pressed', 'true');
@@ -279,7 +376,10 @@
     if (entityChips) {
       Array.from(entityChips.querySelectorAll('button[data-lp-entity]')).forEach(function (btn) {
         const val = btn.dataset.lpEntity || '';
-        if (val && val !== 'FieldIT-WhiteLabel' && containsParentBrand(val)) {
+        if (val === 'FieldIT-WhiteLabel' || val === 'it_whitelabel') {
+          btn.textContent = brandName;
+          btn.setAttribute('aria-label', 'Filter matters by ' + brandName);
+        } else if (val && containsParentBrand(val)) {
           btn.remove();
         }
       });
@@ -311,7 +411,7 @@
       const inspectorSelect = document.getElementById('fd-inspector-entity-select');
       if (inspectorSelect) {
         Array.from(inspectorSelect.options).forEach(function (opt) {
-          if (opt.value === 'FieldIT-WhiteLabel' || opt.value === 'FieldIT') {
+          if (opt.value === 'FieldIT-WhiteLabel' || opt.value === 'FieldIT' || opt.value === 'it_whitelabel') {
             if (opt.textContent !== desiredWlLabel) {
               opt.textContent = desiredWlLabel;
             }
@@ -324,8 +424,10 @@
       const portfolioChips = document.getElementById('fd-portfolio-entity-chips');
       if (portfolioChips) {
         Array.from(portfolioChips.querySelectorAll('button')).forEach(function (btn) {
-          const dsEnt = btn.dataset.entity || '';
-          if (dsEnt !== 'FieldIT-WhiteLabel' && (containsParentBrand(btn.textContent) || containsParentBrand(dsEnt))) {
+          const ent = btn.dataset.entity || '';
+          if (ent === 'FieldIT-WhiteLabel' || ent === 'it_whitelabel') {
+            if (btn.textContent !== brandName) btn.textContent = brandName;
+          } else if (containsParentBrand(btn.textContent) || containsParentBrand(ent)) {
             btn.remove();
           }
         });
@@ -495,36 +597,63 @@
 
   function hydrateActiveTenantIfPresent() {
     const slug = getActiveTenantSlug();
-    if (!slug) return Promise.resolve(null);
-    const requestKit = typeof window.apiFetch === 'function'
-      ? window.apiFetch('/api/tenants/' + encodeURIComponent(slug) + '/brand')
+    const tenantSubdomain = isTenantSubdomainHost();
+    if (!slug) {
+      if (tenantSubdomain) {
+        ensureFailClosedCurtain('error');
+      } else {
+        removeFailClosedCurtain();
+      }
+      return Promise.resolve(null);
+    }
+    if (tenantSubdomain) {
+      ensureFailClosedCurtain('pending');
+    }
+
+    const requestKit = (typeof window.apiFetch === 'function'
+      ? Promise.resolve()
+          .then(function () {
+            return window.apiFetch('/api/tenants/' + encodeURIComponent(slug) + '/brand');
+          })
           .then(function (res) { return res && res.ok ? res.data : null; })
-      : fetch('/api/tenants/' + encodeURIComponent(slug) + '/brand')
-          .then(function (r) { return r.ok ? r.json() : null; });
+      : Promise.resolve()
+          .then(function () {
+            return fetch('/api/tenants/' + encodeURIComponent(slug) + '/brand');
+          })
+          .then(function (r) { return r && r.ok ? r.json() : null; })
+    ).catch(function () { return null; });
 
     return requestKit
       .then(function (kit) {
         if (kit && kit.white_label) {
           hydrateWhiteLabelLaunchpad(kit);
+          removeFailClosedCurtain();
           return kit;
         }
-        return fetch('/brand.json')
-          .then(function (r) { return r.ok ? r.json() : null; })
+        return Promise.resolve()
+          .then(function () { return fetch('/brand.json'); })
+          .then(function (r) { return r && r.ok ? r.json() : null; })
           .then(function (meta) {
             const normalized = normalizePublicBrandJson(meta, slug);
             if (normalized && normalized.white_label) {
               hydrateWhiteLabelLaunchpad(normalized);
+              removeFailClosedCurtain();
               return normalized;
             }
             return null;
           })
           .catch(function () { return null; });
       })
-      .catch(function () {
+      .then(function (resolved) {
+        if (resolved) return resolved;
         const draft = loadLocalDraft();
         if (draft && draft.slug === slug && draft.white_label) {
           hydrateWhiteLabelLaunchpad(draft);
+          removeFailClosedCurtain();
           return draft;
+        }
+        if (tenantSubdomain) {
+          ensureFailClosedCurtain('error');
         }
         return null;
       });
@@ -564,6 +693,7 @@
     DRAFT_BRAND_PREFIX: DRAFT_BRAND_PREFIX,
     draftKeyForTenant: draftKeyForTenant,
     containsParentBrand: containsParentBrand,
+    isTenantSubdomainHost: isTenantSubdomainHost,
     svgToDataUri: svgToDataUri,
     contrastRatio: contrastRatio,
     bestAccessibleFg: bestAccessibleFg,
@@ -579,8 +709,13 @@
     hydrateActiveTenantIfPresent: hydrateActiveTenantIfPresent
   };
 
+  if (isTenantSubdomainHost()) {
+    ensureFailClosedCurtain('pending');
+  }
+
   function bootHydration() {
     if (document.body && document.body.dataset && document.body.dataset.brandingStudio) {
+      removeFailClosedCurtain();
       hydrateStudioChromeIfPresent();
     } else {
       hydrateActiveTenantIfPresent();
