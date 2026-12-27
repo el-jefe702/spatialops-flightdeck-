@@ -2019,6 +2019,37 @@ function _parseFetchResponse(r) {
   });
 }
 
+let _lastBillingRecoveryModalAt = 0;
+
+function isBillingPaywallResponse(status, data) {
+  const code = Number(status) || 0;
+  if (code === 402) return true;
+  if (code === 403 && data && typeof data === 'object') {
+    const errCode = String(data.error || data.reason || '').toLowerCase();
+    if (errCode === 'seat_limit_exceeded') return true;
+  }
+  return false;
+}
+
+if (typeof window !== 'undefined') {
+  window.isBillingPaywallResponse = isBillingPaywallResponse;
+}
+
+function _handleBillingEntitlementStatus(res, opts) {
+  if (!res || res.ok) return res;
+  if (opts && opts.skipBillingModal) return res;
+  if (!isBillingPaywallResponse(res.status, res.data)) return res;
+  if (typeof window !== 'undefined' && typeof window.openBillingRecoveryModal === 'function') {
+    _lastBillingRecoveryModalAt = Date.now();
+    try {
+      window.openBillingRecoveryModal(res);
+    } catch (err) {
+      console.warn('[flightdeck] failed to open billing recovery modal:', err);
+    }
+  }
+  return res;
+}
+
 let _authBannerDismissedKey = '';
 
 function _formatConciseAuthNotice(status, data, rawMessage) {
@@ -2198,7 +2229,10 @@ function _handleNonOidcAuthStatus(res) {
     }
   } else if (status === 403) {
     errorMessage = _formatConciseAuthNotice(status, data, errorMessage);
-    if (!showAuthBanner(errorMessage, status) && typeof showToast === 'function') {
+    const handledByPaywallModal = isBillingPaywallResponse(status, data) &&
+      typeof window !== 'undefined' &&
+      typeof window.openBillingRecoveryModal === 'function';
+    if (!handledByPaywallModal && !showAuthBanner(errorMessage, status) && typeof showToast === 'function') {
       showToast(errorMessage, 'error');
     }
   }
@@ -2618,6 +2652,7 @@ function apiFetch(url, options) {
             .then(function () { return authFetch(url, fetchOpts); })
             .then(_parseFetchResponse)
             .then(_handleNonOidcAuthStatus)
+            .then(function (res) { return _handleBillingEntitlementStatus(res, opts); })
             .catch(function (err) {
               console.warn('[flightdeck] apiFetch offline direct fetch failed:', url, err);
               const msg = err && err.message ? ('Network error: ' + err.message) : 'Offline · backend unreachable';
@@ -2634,6 +2669,7 @@ function apiFetch(url, options) {
       return rawPromise
         .then(_parseFetchResponse)
         .then(_handleNonOidcAuthStatus)
+        .then(function (res) { return _handleBillingEntitlementStatus(res, opts); })
         .catch(function (err) {
           console.warn('[flightdeck] apiFetch failed:', url, err);
           const msg = err && err.message ? ('Network error: ' + err.message) : 'Network error · backend unreachable';
@@ -2690,7 +2726,8 @@ function apiFetch(url, options) {
                 })
                 .then(_parseFetchResponse);
             });
-          });
+          })
+          .then(function (res) { return _handleBillingEntitlementStatus(res, opts); });
       })
       .catch(function (err) {
         if (err && err.oidcUnreachable) {
@@ -3505,6 +3542,18 @@ function hideToast() {
 }
 
 function showToast(message, tone, options) {
+  const opts = options && typeof options === 'object'
+    ? options
+    : (options === true ? { persist: true } : {});
+  const isError = tone === 'error';
+  if (isError && !opts.force) {
+    const recoveryBackdrop = (typeof document !== 'undefined' && document && typeof document.getElementById === 'function')
+      ? document.getElementById('fd-billing-recovery-backdrop')
+      : null;
+    if ((recoveryBackdrop && !recoveryBackdrop.hidden) || (Date.now() - _lastBillingRecoveryModalAt) < 500) {
+      return;
+    }
+  }
   let host = document.getElementById('flightdeck-toast');
   if (!host) {
     host = document.createElement('div');
@@ -3513,10 +3562,6 @@ function showToast(message, tone, options) {
     host.setAttribute('aria-live', 'polite');
     document.body.appendChild(host);
   }
-  const opts = options && typeof options === 'object'
-    ? options
-    : (options === true ? { persist: true } : {});
-  const isError = tone === 'error';
   const persist = Boolean(opts.persist);
   const duration = typeof opts.duration === 'number' && opts.duration > 0 ? opts.duration : 4500;
   host.setAttribute('role', isError ? 'alert' : 'status');
