@@ -818,6 +818,9 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
                 finalize_fn=_finalize_rsi,
                 initial_data={"runs": [], "converged": False},
             )
+        except job_runner.JobCapacityError as exc:
+            self._send_json(exc.http_status, {"error": exc.code, "message": str(exc)})
+            return True
         except ValueError:
             self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(valid_mid)})
             return True

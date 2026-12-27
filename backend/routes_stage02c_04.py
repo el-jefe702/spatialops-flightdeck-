@@ -911,12 +911,16 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             steps.append(("zola_site_build", "Compile Branded Static Site with Zola", _step_zola_site_build))
 
         if is_async:
-            job = job_runner.start_job(
-                matter_id=mid,
-                stage="02c",
-                steps=steps,
-                finalize_fn=_finalize_02c,
-            )
+            try:
+                job = job_runner.start_job(
+                    matter_id=mid,
+                    stage="02c",
+                    steps=steps,
+                    finalize_fn=_finalize_02c,
+                )
+            except job_runner.JobCapacityError as exc:
+                self._send_json(exc.http_status, {"error": exc.code, "message": str(exc)})
+                return True
             self._send_json(202, job)
             return True
 
@@ -1700,12 +1704,16 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
         ]
 
         if is_async:
-            job = job_runner.start_job(
-                matter_id=mid,
-                stage="04",
-                steps=steps,
-                finalize_fn=_finalize_04,
-            )
+            try:
+                job = job_runner.start_job(
+                    matter_id=mid,
+                    stage="04",
+                    steps=steps,
+                    finalize_fn=_finalize_04,
+                )
+            except job_runner.JobCapacityError as exc:
+                self._send_json(exc.http_status, {"error": exc.code, "message": str(exc)})
+                return True
             self._send_json(202, job)
             return True
 

@@ -2071,19 +2071,22 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
                     job_id = parts[2]
                     action = parts[3]
                     if action == "cancel":
-                        job = job_runner.cancel_job(job_id)
+                        job = job_runner.cancel_job(job_id, tenant_id=db.get_current_tenant_id())
                         if job is None:
                             self._send_json(404, {"error": "job_not_found", "job_id": job_id})
                             return
                         self._send_json(200, job)
                         return
                     if action == "retry":
-                        job, err_code = job_runner.retry_job(job_id)
+                        job, err_code = job_runner.retry_job(job_id, tenant_id=db.get_current_tenant_id())
                         if err_code == "job_not_found":
                             self._send_json(404, {"error": "job_not_found", "job_id": job_id})
                             return
                         if err_code == "invalid_matter_id":
                             self._send_json(400, {"error": "invalid_matter_id", "job_id": job_id})
+                            return
+                        if err_code == "job_runner_shutting_down":
+                            self._send_json(503, {"error": err_code, "job_id": job_id})
                             return
                         if err_code is not None or job is None:
                             self._send_json(409, {"error": err_code or "retry_rejected", "job_id": job_id})
@@ -2522,8 +2525,20 @@ def main() -> None:
         server.serve_forever()
     finally:
         server.server_close()
+        try:
+            shutdown_timeout = float(os.environ.get("FLIGHTDECK_SHUTDOWN_TIMEOUT", "5.0"))
+        except ValueError:
+            shutdown_timeout = 5.0
+        try:
+            job_runner.shutdown_job_runner(timeout=shutdown_timeout)
+        except Exception as exc:
+            print(f"[flightdeck-api] JobRunner shutdown warning: {exc}", flush=True)
+        try:
+            db.close_pg_pools()
+        except Exception as exc:
+            print(f"[flightdeck-api] PostgreSQL pool close warning: {exc}", flush=True)
         _checkpoint_wal_truncate()
-        print("[flightdeck-api] Shutdown complete (WAL checkpointed).", flush=True)
+        print("[flightdeck-api] Shutdown complete (jobs drained, pools closed, WAL checkpointed).", flush=True)
 
 
 if __name__ == "__main__":

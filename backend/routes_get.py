@@ -152,14 +152,19 @@ def handle_get(self: Any, send_body: bool = True) -> None:
     if path == "/api/jobs":
         stage_filter = (qs.get("stage", [""])[0] or "").strip() or None
         lim = int(qs.get("limit", ["50"])[0] or "50")
-        jobs = job_runner.list_jobs(matter_id=matter_id, stage=stage_filter, limit=lim)
+        jobs = job_runner.list_jobs(
+            matter_id=matter_id,
+            stage=stage_filter,
+            limit=lim,
+            tenant_id=db.get_current_tenant_id(),
+        )
         self._send_json(200, {"count": len(jobs), "jobs": jobs}, send_body=send_body)
         return
 
     if path.startswith("/api/jobs/"):
         parts = path.strip("/").split("/")
         if len(parts) == 3 and parts[0] == "api" and parts[1] == "jobs":
-            job = job_runner.get_job(parts[2])
+            job = job_runner.get_job(parts[2], tenant_id=db.get_current_tenant_id())
             if job is None:
                 self._send_json(404, {"error": "job_not_found", "job_id": parts[2]}, send_body=send_body)
                 return
