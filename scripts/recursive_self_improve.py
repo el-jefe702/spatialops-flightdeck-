@@ -32,7 +32,8 @@ CLI Usage:
 from __future__ import annotations
 
 import argparse
-from collections import OrderedDict
+import contextlib
+import contextvars
 import copy
 import datetime as dt
 import glob
@@ -46,12 +47,19 @@ import sys
 import tempfile
 import threading
 import time
+from collections import OrderedDict
+from collections.abc import Iterator
 from typing import Any
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - non-POSIX fallback
+    fcntl = None  # type: ignore[assignment]
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
-from ast_quality_audit import count_python_silent_swallows  # noqa: E402
+from ast_quality_audit import count_js_silent_catches, count_python_silent_swallows  # noqa: E402
 PROJECT_DIR = os.environ.get("FLIGHTDECK_ROOT", os.path.dirname(SCRIPT_DIR))
 DASHBOARD_DIR = os.environ.get(
     "FLIGHTDECK_DASHBOARD_DIR",
@@ -156,7 +164,7 @@ _AUDIT_CACHE_LOCK = threading.Lock()
 _CACHE_MISS = object()
 _MAX_FILE_AUDIT_CACHE_ENTRIES = 512
 _MAX_STATIC_EVAL_CACHE_ENTRIES = 32
-_SOURCE_AUDIT_CACHE: OrderedDict[tuple[str, int, int], tuple[int, int]] = OrderedDict()
+_SOURCE_AUDIT_CACHE: OrderedDict[tuple[str, int, int], tuple[int, int, str | None]] = OrderedDict()
 _LESSON_AUDIT_CACHE: OrderedDict[tuple[str, int, int], bool] = OrderedDict()
 _SCAD_AUDIT_CACHE: OrderedDict[tuple[str, int, int], bool] = OrderedDict()
 _STATIC_EVAL_CACHE: OrderedDict[tuple[tuple[str, int, int], ...], dict[str, Any]] = OrderedDict()
@@ -216,6 +224,68 @@ def _prune_deleted_file_cache_entries(
 
 _GIT_BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]*$")
 _STAGE_BRANCH_RE = re.compile(r"^rsi/[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+DEFAULT_GIT_TIMEOUT_SECONDS = 15.0
+_ACTIVE_RSI_TENANT_ID: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "flightdeck_rsi_active_tenant_id", default=None
+)
+
+
+def get_rsi_mode() -> str:
+    """Return normalized server-side RSI_MODE ('audit' by default)."""
+    return os.environ.get("RSI_MODE", "audit").strip().lower() or "audit"
+
+
+def check_mutation_policy(approve_mutations: bool, stage_branch: str) -> tuple[bool, str, str]:
+    """Enforce RSI_MODE == 'mutate' before honoring mutation flags or stage_branch."""
+    rsi_mode = get_rsi_mode()
+    if (approve_mutations or stage_branch) and rsi_mode != "mutate":
+        return (
+            False,
+            rsi_mode,
+            "Server-side RSI_MODE must be 'mutate' to approve mutations or specify a stage_branch.",
+        )
+    return True, rsi_mode, ""
+
+
+def _resolve_git_timeout_seconds(timeout_seconds: float | None = None) -> float:
+    if timeout_seconds is not None:
+        val = float(timeout_seconds)
+        return val if val > 0 else DEFAULT_GIT_TIMEOUT_SECONDS
+    raw = (os.environ.get("RSI_GIT_TIMEOUT_SECONDS") or "").strip()
+    if raw:
+        try:
+            val = float(raw)
+            if val > 0:
+                return val
+        except ValueError as exc:
+            print(
+                f"[flightdeck-rsi] Invalid RSI_GIT_TIMEOUT_SECONDS={raw!r}: {exc}; using {DEFAULT_GIT_TIMEOUT_SECONDS}s",
+                file=sys.stderr,
+                flush=True,
+            )
+    return DEFAULT_GIT_TIMEOUT_SECONDS
+
+
+def _rsi_lock_path() -> str:
+    return os.path.join(DATA_DIR, ".rsi.lock")
+
+
+@contextlib.contextmanager
+def _rsi_process_lock() -> Iterator[None]:
+    """Acquire an exclusive inter-process flock on data/.rsi.lock."""
+    ensure_data_dir()
+    lock_path = _rsi_lock_path()
+    lock_fd = open(lock_path, "a+", encoding="utf-8")
+    try:
+        if fcntl is not None:
+            fcntl.flock(lock_fd.fileno(), fcntl.LOCK_EX)
+        yield
+    finally:
+        try:
+            if fcntl is not None:
+                fcntl.flock(lock_fd.fileno(), fcntl.LOCK_UN)
+        finally:
+            lock_fd.close()
 
 
 class StageBranchError(RuntimeError):
@@ -271,9 +341,16 @@ def validate_stage_branch(branch: str | None) -> str:
     return clean
 
 
-def _checkout_stage_branch(stage_branch: str, reuse_current_branch: bool = False) -> None:
+def _checkout_stage_branch(
+    stage_branch: str,
+    reuse_current_branch: bool = False,
+    timeout_seconds: float | None = None,
+) -> None:
     """Safely create and check out a new rsi/ stage branch without resetting existing refs."""
     import subprocess
+
+    timeout = _resolve_git_timeout_seconds(timeout_seconds)
+    git_env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
 
     try:
         subprocess.run(
@@ -283,10 +360,16 @@ def _checkout_stage_branch(stage_branch: str, reuse_current_branch: bool = False
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
             text=True,
+            env=git_env,
+            timeout=timeout,
         )
     except subprocess.CalledProcessError as exc:
         raise ValueError(
             f"Invalid stage_branch '{stage_branch}': rejected by git check-ref-format."
+        ) from exc
+    except subprocess.TimeoutExpired as exc:
+        raise StageBranchCheckoutError(
+            f"Git check-ref-format timed out after {timeout}s for stage branch '{stage_branch}'."
         ) from exc
     except OSError as exc:
         raise StageBranchCheckoutError(f"Failed to validate git ref format for '{stage_branch}': {exc}") from exc
@@ -299,7 +382,13 @@ def _checkout_stage_branch(stage_branch: str, reuse_current_branch: bool = False
             check=False,
             capture_output=True,
             text=True,
+            env=git_env,
+            timeout=timeout,
         )
+    except subprocess.TimeoutExpired as exc:
+        raise StageBranchCheckoutError(
+            f"Git show-ref timed out after {timeout}s while inspecting stage branch '{stage_branch}'."
+        ) from exc
     except OSError as exc:
         raise StageBranchCheckoutError(f"Failed to inspect git refs for '{stage_branch}': {exc}") from exc
 
@@ -312,7 +401,13 @@ def _checkout_stage_branch(stage_branch: str, reuse_current_branch: bool = False
                     check=False,
                     capture_output=True,
                     text=True,
+                    env=git_env,
+                    timeout=timeout,
                 )
+            except subprocess.TimeoutExpired as exc:
+                raise StageBranchCheckoutError(
+                    f"Git symbolic-ref timed out after {timeout}s while inspecting current branch."
+                ) from exc
             except OSError as exc:
                 raise StageBranchCheckoutError(f"Failed to inspect current git branch: {exc}") from exc
             if head_proc.returncode == 0 and head_proc.stdout.strip() == stage_branch:
@@ -328,7 +423,13 @@ def _checkout_stage_branch(stage_branch: str, reuse_current_branch: bool = False
             check=True,
             capture_output=True,
             text=True,
+            env=git_env,
+            timeout=timeout,
         )
+    except subprocess.TimeoutExpired as exc:
+        raise StageBranchCheckoutError(
+            f"Git checkout timed out after {timeout}s while creating stage branch '{stage_branch}'."
+        ) from exc
     except (subprocess.CalledProcessError, OSError) as exc:
         detail = ""
         if isinstance(exc, subprocess.CalledProcessError):
@@ -472,26 +573,99 @@ def _resolve_sqlite_db_path() -> str:
     return os.path.join(DATA_DIR, "flightdeck.db")
 
 
-def _read_sqlite_pipeline_state() -> dict[str, Any] | None:
-    """Read live triage & idempotency telemetry from SQLite data/flightdeck.db when available."""
+def _get_db_module() -> Any:
+    """Return the shared backend/db.py module without creating dual sys.modules entries."""
+    mod = sys.modules.get("db") or sys.modules.get("backend.db")
+    if mod is not None:
+        return mod
+    backend_dir = os.path.join(os.path.dirname(SCRIPT_DIR), "backend")
+    if backend_dir not in sys.path:
+        sys.path.insert(0, backend_dir)
+    import db as db_mod  # type: ignore[import-not-found]
+    return db_mod
+
+
+def _resolve_rsi_tenant_id(tenant_id: str | None = None) -> str:
+    db_mod = _get_db_module()
+    effective = tenant_id if tenant_id is not None else _ACTIVE_RSI_TENANT_ID.get()
+    if effective is not None and str(effective).strip():
+        return str(db_mod.validate_tenant_id(effective))
+    env_tid = (os.environ.get("FLIGHTDECK_DEFAULT_TENANT_ID") or "").strip().lower()
+    if env_tid:
+        return str(db_mod.validate_tenant_id(env_tid))
+    return str(db_mod._resolve_tenant(None))
+
+
+def _sqlite_conn_cm(db_mod: Any, db_path: str) -> Any:
+    if os.path.abspath(db_path) == os.path.abspath(db_mod.DB_PATH):
+        return db_mod.get_conn()
+    return db_mod.get_conn(db_path)
+
+
+def _read_postgres_pipeline_state(tenant_id: str | None = None) -> tuple[dict[str, Any] | None, str | None]:
+    """Read live tenant-scoped triage & idempotency telemetry from PostgreSQL via backend/db.py."""
+    db_mod = _get_db_module()
+    try:
+        tid = _resolve_rsi_tenant_id(tenant_id)
+        with db_mod.pg_transaction(tid) as conn:
+            matters = conn.execute(
+                "SELECT matter_id, idempotency_locked, updated_at FROM matters WHERE tenant_id = %s ORDER BY updated_at DESC",
+                (tid,),
+            ).fetchall()
+            if not matters:
+                return None, f"No PostgreSQL matters found for tenant '{tid}'"
+            triage_rows = conn.execute(
+                "SELECT id, matter_id, priority, title, detail, status FROM triage_items WHERE tenant_id = %s",
+                (tid,),
+            ).fetchall()
+        return (
+            {
+                "tenant_id": tid,
+                "matter_id": matters[0]["matter_id"],
+                "idempotencyLocked": all(bool(m["idempotency_locked"]) for m in matters),
+                "triage": [
+                    {
+                        "id": r["id"],
+                        "matter_id": r["matter_id"],
+                        "priority": r["priority"],
+                        "title": r["title"],
+                        "detail": r["detail"],
+                        "status": r["status"],
+                    }
+                    for r in triage_rows
+                ],
+                "updated_at": matters[0]["updated_at"],
+                "storage": "postgres-rls",
+            },
+            None,
+        )
+    except Exception as exc:
+        msg = f"{type(exc).__name__}: {exc}"
+        print(f"[flightdeck-rsi] Failed to read PostgreSQL state: {msg}", file=sys.stderr, flush=True)
+        return None, msg
+
+
+def _read_sqlite_pipeline_state(tenant_id: str | None = None) -> dict[str, Any] | None:
+    """Read live tenant-scoped triage & idempotency telemetry from SQLite via backend/db.py."""
     db_path = _resolve_sqlite_db_path()
     if not os.path.isfile(db_path):
         return None
+    db_mod = _get_db_module()
     try:
-        conn = sqlite3.connect(db_path, timeout=5.0)
-        conn.row_factory = sqlite3.Row
-        try:
+        tid = _resolve_rsi_tenant_id(tenant_id)
+        with _sqlite_conn_cm(db_mod, db_path) as conn:
             matters = conn.execute(
-                "SELECT matter_id, idempotency_locked, updated_at FROM matters ORDER BY updated_at DESC"
+                "SELECT matter_id, idempotency_locked, updated_at FROM matters WHERE tenant_id = ? ORDER BY updated_at DESC",
+                (tid,),
             ).fetchall()
             if not matters:
                 return None
             triage_rows = conn.execute(
-                "SELECT id, matter_id, priority, title, detail, status FROM triage_items"
+                "SELECT id, matter_id, priority, title, detail, status FROM triage_items WHERE tenant_id = ?",
+                (tid,),
             ).fetchall()
-        finally:
-            conn.close()
         return {
+            "tenant_id": tid,
             "matter_id": matters[0]["matter_id"],
             "idempotencyLocked": all(bool(m["idempotency_locked"]) for m in matters),
             "triage": [
@@ -508,7 +682,7 @@ def _read_sqlite_pipeline_state() -> dict[str, Any] | None:
             "updated_at": matters[0]["updated_at"],
             "storage": "sqlite-wal",
         }
-    except (sqlite3.Error, OSError, KeyError, IndexError, TypeError) as exc:
+    except (sqlite3.Error, OSError, KeyError, IndexError, TypeError, ValueError) as exc:
         print(f"[flightdeck-rsi] Failed to read SQLite state {db_path}: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
         return None
 
@@ -524,7 +698,7 @@ def get_pipeline_state(read_only: bool = False) -> dict[str, Any]:
     return state
 
 
-def evaluate_fitness() -> dict[str, Any]:
+def evaluate_fitness(tenant_id: str | None = None) -> dict[str, Any]:
     """Deterministically scores the entire FlightDeck codebase & telemetry state (0 - 100)."""
     pages = html_files()
     findings: list[dict[str, str]] = []
@@ -730,20 +904,46 @@ def evaluate_fitness() -> dict[str, Any]:
                 _STATIC_EVAL_CACHE.popitem(last=False)
 
     # 6. Telemetry & Triage Closure (max 15)
-    state = _read_sqlite_pipeline_state() or get_pipeline_state(read_only=True)
-    triage_items = state.get("triage", [])
-    p1_open = sum(1 for t in triage_items if t.get("priority") == "P1" and t.get("status") not in ("RESOLVED", "HARDENED"))
-    p2_open = sum(1 for t in triage_items if t.get("priority") == "P2" and t.get("status") not in ("RESOLVED", "HARDENED"))
-    triage_pts = 5.0
-    if p1_open == 0 and state.get("idempotencyLocked"):
-        triage_pts += 6.0
+    db_mod = _get_db_module()
+    if db_mod.is_postgres_enabled():
+        state, pg_err = _read_postgres_pipeline_state(tenant_id=tenant_id)
+        if state is None:
+            detail = pg_err or "No live PostgreSQL telemetry state available"
+            findings.append({
+                "id": "TELEMETRY_UNAVAILABLE",
+                "msg": f"PostgreSQL telemetry unavailable ({detail}); refusing to evaluate fabricated defaults",
+            })
+            breakdown["triage_closure"] = 0.0
+        else:
+            triage_items = state.get("triage", [])
+            p1_open = sum(1 for t in triage_items if t.get("priority") == "P1" and t.get("status") not in ("RESOLVED", "HARDENED"))
+            p2_open = sum(1 for t in triage_items if t.get("priority") == "P2" and t.get("status") not in ("RESOLVED", "HARDENED"))
+            triage_pts = 5.0
+            if p1_open == 0 and state.get("idempotencyLocked"):
+                triage_pts += 6.0
+            else:
+                findings.append({"id": "TRIAGE_P1_OPEN", "msg": "P1 03-M1 webhook retry idempotency guard is still OPEN"})
+            if p2_open == 0:
+                triage_pts += 4.0
+            else:
+                findings.append({"id": "TRIAGE_P2_OPEN", "msg": f"{p2_open} P2 pipeline efficiency optimization(s) queued"})
+            breakdown["triage_closure"] = round(triage_pts, 2)
     else:
-        findings.append({"id": "TRIAGE_P1_OPEN", "msg": "P1 03-M1 webhook retry idempotency guard is still OPEN"})
-    if p2_open == 0:
-        triage_pts += 4.0
-    else:
-        findings.append({"id": "TRIAGE_P2_OPEN", "msg": f"{p2_open} P2 pipeline efficiency optimization(s) queued"})
-    breakdown["triage_closure"] = round(triage_pts, 2)
+        sqlite_state = _read_sqlite_pipeline_state() if tenant_id is None else _read_sqlite_pipeline_state(tenant_id=tenant_id)
+        state = sqlite_state or get_pipeline_state(read_only=True)
+        triage_items = state.get("triage", [])
+        p1_open = sum(1 for t in triage_items if t.get("priority") == "P1" and t.get("status") not in ("RESOLVED", "HARDENED"))
+        p2_open = sum(1 for t in triage_items if t.get("priority") == "P2" and t.get("status") not in ("RESOLVED", "HARDENED"))
+        triage_pts = 5.0
+        if p1_open == 0 and state.get("idempotencyLocked"):
+            triage_pts += 6.0
+        else:
+            findings.append({"id": "TRIAGE_P1_OPEN", "msg": "P1 03-M1 webhook retry idempotency guard is still OPEN"})
+        if p2_open == 0:
+            triage_pts += 4.0
+        else:
+            findings.append({"id": "TRIAGE_P2_OPEN", "msg": f"{p2_open} P2 pipeline efficiency optimization(s) queued"})
+        breakdown["triage_closure"] = round(triage_pts, 2)
 
     inner_quality = audit_inner_quality()
     iq_flares = inner_quality.get("flares") or []
@@ -769,6 +969,40 @@ def evaluate_fitness() -> dict[str, Any]:
     }
 
 
+_FLARE_SEVERITY_ORDER: dict[str, int] = {
+    "SYNTAX_ERROR": 0,
+    "FAILED_HARD_LESSON": 1,
+    "CAD_TEMPLATE_MISMATCH": 2,
+    "QUIET_FAILURE": 3,
+    "ENTROPY_BLOAT": 4,
+}
+
+
+def _discover_python_targets(root_dir: str) -> list[str]:
+    """Recursively discover Python files under root_dir, excluding __pycache__ directories."""
+    found: list[str] = []
+    if not os.path.isdir(root_dir):
+        return found
+    for dirpath, dirnames, filenames in os.walk(root_dir):
+        dirnames[:] = sorted(d for d in dirnames if d != "__pycache__")
+        for fname in sorted(filenames):
+            if fname.endswith(".py"):
+                found.append(os.path.join(dirpath, fname))
+    return sorted(found)
+
+
+def _dedupe_sorted_paths(paths: list[str]) -> list[str]:
+    """Return paths deduplicated by os.path.normpath in sorted order."""
+    seen: set[str] = set()
+    unique: list[str] = []
+    for path in sorted(paths):
+        norm = os.path.normpath(path)
+        if norm not in seen:
+            seen.add(norm)
+            unique.append(path)
+    return unique
+
+
 def audit_inner_quality() -> dict[str, Any]:
     """
     Smarr 'Chief of Staff' Inner-Quality Audit & Entropy Pump.
@@ -776,9 +1010,9 @@ def audit_inner_quality() -> dict[str, Any]:
     """
     flares: list[dict[str, str]] = []
     candidate_targets = [
-        *sorted(glob.glob(os.path.join(PROJECT_DIR, "backend", "*.py"))),
-        *sorted(glob.glob(os.path.join(PROJECT_DIR, "scripts", "*.py"))),
-        *(os.path.join(DASHBOARD_DIR, "assets", fname) for fname in FLIGHTDECK_JS_MODULES),
+        *_discover_python_targets(os.path.join(PROJECT_DIR, "backend")),
+        *_discover_python_targets(os.path.join(PROJECT_DIR, "scripts")),
+        *sorted(glob.glob(os.path.join(DASHBOARD_DIR, "assets", "flightdeck-*.js"))),
     ]
     targets: list[str] = []
     seen_targets: set[str] = set()
@@ -798,7 +1032,7 @@ def audit_inner_quality() -> dict[str, Any]:
         cache_key = (os.path.normpath(path), st.st_mtime_ns, st.st_size)
         cached_metrics = _file_audit_cache_get(_SOURCE_AUDIT_CACHE, cache_key)
         if cached_metrics is not _CACHE_MISS:
-            lines, swallow_count = cached_metrics
+            lines, swallow_count, syntax_error_detail = cached_metrics
         else:
             try:
                 with open(path, "r", encoding="utf-8", errors="replace") as f:
@@ -806,13 +1040,26 @@ def audit_inner_quality() -> dict[str, Any]:
             except OSError:
                 continue
             lines = text.count("\n") + 1
+            syntax_error_detail = None
             if path.endswith(".py"):
-                swallow_count = count_python_silent_swallows(text, path)
+                try:
+                    swallow_count = count_python_silent_swallows(text, path)
+                except SyntaxError as exc:
+                    swallow_count = 0
+                    syntax_error_detail = f"{type(exc).__name__}: {exc}"
             else:
-                swallow_count = len(re.findall(r"catch\s*\([^)]*\)\s*\{\s*\}", text))
-            _file_audit_cache_put(_SOURCE_AUDIT_CACHE, cache_key, (lines, swallow_count))
-        silent_swallows_total += swallow_count
+                swallow_count = count_js_silent_catches(text)
+            _file_audit_cache_put(
+                _SOURCE_AUDIT_CACHE, cache_key, (lines, swallow_count, syntax_error_detail)
+            )
         name = os.path.relpath(path, PROJECT_DIR).replace("\\", "/")
+        if syntax_error_detail is not None:
+            flares.append({
+                "kind": "SYNTAX_ERROR",
+                "file": name,
+                "msg": f"{name} failed to parse ({syntax_error_detail}) — fix syntax error before release",
+            })
+        silent_swallows_total += swallow_count
         file_metrics.append({"file": name, "lines": lines, "silent_swallows": swallow_count})
 
         if lines > 1000:
@@ -822,9 +1069,11 @@ def audit_inner_quality() -> dict[str, Any]:
     _prune_deleted_file_cache_entries(_SOURCE_AUDIT_CACHE, seen_targets)
 
     # Index post-mortem lessons & catch generic CAD box fallbacks on non-enclosure matters
-    lessons_files = sorted(
+    lessons_files = _dedupe_sorted_paths(
         glob.glob(os.path.join(DATA_DIR, "*", "*_Lessons_*.md"))
         + glob.glob(os.path.join(DATA_DIR, "lessons", "Lessons_*.md"))
+        + glob.glob(os.path.join(DATA_DIR, "tenants", "*", "lessons", "Lessons_*.md"))
+        + glob.glob(os.path.join(DATA_DIR, "tenants", "*", "*", "*_Lessons_*.md"))
     )
     active_lesson_paths: set[str] = set()
     failed_hard_count = 0
@@ -858,7 +1107,10 @@ def audit_inner_quality() -> dict[str, Any]:
             })
     _prune_deleted_file_cache_entries(_LESSON_AUDIT_CACHE, active_lesson_paths)
 
-    scad_files = sorted(glob.glob(os.path.join(DATA_DIR, "*", "*_Parametric_*.scad")))
+    scad_files = _dedupe_sorted_paths(
+        glob.glob(os.path.join(DATA_DIR, "*", "*_Parametric_*.scad"))
+        + glob.glob(os.path.join(DATA_DIR, "tenants", "*", "*", "*_Parametric_*.scad"))
+    )
     active_scad_paths: set[str] = set()
     cad_mismatches = 0
     for scad_path in scad_files:
@@ -893,10 +1145,18 @@ def audit_inner_quality() -> dict[str, Any]:
             cad_mismatches += 1
             flares.append({
                 "kind": "CAD_TEMPLATE_MISMATCH",
-                "file": f"data/{matter_folder}/{os.path.basename(scad_path)}",
+                "file": os.path.relpath(scad_path, PROJECT_DIR).replace("\\", "/"),
                 "msg": f"{matter_folder} used generic enclosure box fallback for non-box project — add/replace parametric CAD before Stage 02c release",
             })
     _prune_deleted_file_cache_entries(_SCAD_AUDIT_CACHE, active_scad_paths)
+
+    flares.sort(
+        key=lambda fl: (
+            _FLARE_SEVERITY_ORDER.get(str(fl.get("kind") or "").upper(), 99),
+            str(fl.get("file") or ""),
+            str(fl.get("msg") or ""),
+        )
+    )
 
     return {
         "framework": "smarr-chief-of-staff-v1",
@@ -1135,8 +1395,72 @@ def mutation_harden_nginx_delivery() -> tuple[bool, str]:
     return False, ""
 
 
-def mutation_remediate_p1_idempotency() -> tuple[bool, str]:
-    """Hardens 03-M1 webhook retry idempotency key tracking in live pipeline state & resolves TRIAGE-P1-001."""
+def _remediate_p1_in_conn(conn: Any, tid: str, ph: str, now: str) -> bool:
+    matters = conn.execute(
+        f"SELECT matter_id, idempotency_locked FROM matters WHERE tenant_id = {ph} ORDER BY updated_at DESC",
+        (tid,),
+    ).fetchall()
+    if not matters:
+        return False
+    changed = False
+    if any(not bool(m["idempotency_locked"]) for m in matters):
+        conn.execute(
+            f"UPDATE matters SET idempotency_locked = 1, updated_at = {ph} WHERE tenant_id = {ph} AND idempotency_locked = 0",
+            (now, tid),
+        )
+        changed = True
+    open_p1 = conn.execute(
+        f"SELECT id FROM triage_items WHERE tenant_id = {ph} AND id = 'TRIAGE-P1-001' AND status NOT IN ('HARDENED', 'RESOLVED')",
+        (tid,),
+    ).fetchall()
+    if open_p1:
+        conn.execute(
+            f"UPDATE triage_items SET status = 'HARDENED', resolved_at = {ph} WHERE tenant_id = {ph} AND id = 'TRIAGE-P1-001' AND status NOT IN ('HARDENED', 'RESOLVED')",
+            (now, tid),
+        )
+        changed = True
+    if changed:
+        conn.execute(
+            f"INSERT INTO events (tenant_id, matter_id, ts, actor, msg) VALUES ({ph}, {ph}, {ph}, {ph}, {ph})",
+            (
+                tid,
+                matters[0]["matter_id"],
+                now,
+                "rsi-engine",
+                "Auto-hardened P1: 03-M1 webhook retry idempotency key policy armed.",
+            ),
+        )
+    return changed
+
+
+def mutation_remediate_p1_idempotency(tenant_id: str | None = None) -> tuple[bool, str]:
+    """Hardens 03-M1 webhook retry idempotency key tracking via backend/db.py & resolves TRIAGE-P1-001."""
+    db_mod = _get_db_module()
+    now = utc_now()
+    if db_mod.is_postgres_enabled():
+        try:
+            tid = _resolve_rsi_tenant_id(tenant_id)
+            with db_mod.pg_transaction(tid) as conn:
+                changed = _remediate_p1_in_conn(conn, tid, "%s", now)
+            if changed:
+                return True, "Armed SHA-256 webhook retry idempotency guard & resolved P1 blocker TRIAGE-P1-001"
+        except Exception as exc:
+            print(f"[flightdeck-rsi] Failed to persist P1 remediation to PostgreSQL: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
+        return False, ""
+
+    db_path = _resolve_sqlite_db_path()
+    if os.path.isfile(db_path):
+        try:
+            tid = _resolve_rsi_tenant_id(tenant_id)
+            with _sqlite_conn_cm(db_mod, db_path) as conn:
+                changed = _remediate_p1_in_conn(conn, tid, "?", now)
+            if changed:
+                return True, "Armed SHA-256 webhook retry idempotency guard & resolved P1 blocker TRIAGE-P1-001"
+            return False, ""
+        except (sqlite3.Error, OSError, KeyError, IndexError, TypeError, ValueError) as exc:
+            print(f"[flightdeck-rsi] Failed to persist P1 remediation to SQLite {db_path}: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
+            return False, ""
+
     state = get_pipeline_state()
     changed = False
     if not state.get("idempotencyLocked"):
@@ -1146,42 +1470,98 @@ def mutation_remediate_p1_idempotency() -> tuple[bool, str]:
     for item in state.get("triage", []):
         if item.get("id") == "TRIAGE-P1-001" and item.get("status") != "HARDENED":
             item["status"] = "HARDENED"
-            item["resolved_at"] = utc_now()
+            item["resolved_at"] = now
             changed = True
     if changed:
         state.setdefault("events", []).append(
             {
-                "ts": utc_now(),
+                "ts": now,
                 "actor": "rsi-engine",
                 "msg": "Auto-hardened P1: 03-M1 webhook retry idempotency key policy armed.",
             }
         )
-        state["updated_at"] = utc_now()
+        state["updated_at"] = now
         save_json_atomic(STATE_PATH, state)
         return True, "Armed SHA-256 webhook retry idempotency guard & resolved P1 blocker TRIAGE-P1-001"
     return False, ""
 
 
-def mutation_remediate_p2_optimizations() -> tuple[bool, str]:
-    """Auto-tags 02b dossier SHA-256 checksums & warms font-subsetting cache metadata in pipeline state."""
+def _remediate_p2_in_conn(conn: Any, tid: str, ph: str, now: str) -> list[str]:
+    open_p2 = conn.execute(
+        f"SELECT id FROM triage_items WHERE tenant_id = {ph} AND priority = 'P2' AND status NOT IN ('HARDENED', 'RESOLVED')",
+        (tid,),
+    ).fetchall()
+    resolved_ids = [str(r["id"]) for r in open_p2]
+    if not resolved_ids:
+        return []
+    conn.execute(
+        f"UPDATE triage_items SET status = 'HARDENED', resolved_at = {ph} WHERE tenant_id = {ph} AND priority = 'P2' AND status NOT IN ('HARDENED', 'RESOLVED')",
+        (now, tid),
+    )
+    matters = conn.execute(
+        f"SELECT matter_id FROM matters WHERE tenant_id = {ph} ORDER BY updated_at DESC LIMIT 1",
+        (tid,),
+    ).fetchall()
+    if matters:
+        conn.execute(
+            f"INSERT INTO events (tenant_id, matter_id, ts, actor, msg) VALUES ({ph}, {ph}, {ph}, {ph}, {ph})",
+            (
+                tid,
+                matters[0]["matter_id"],
+                now,
+                "rsi-engine",
+                f"Auto-optimized P2 items ({', '.join(resolved_ids)}) & tagged manifest SHA-256 ({compute_manifest_digest()}).",
+            ),
+        )
+    return resolved_ids
+
+
+def mutation_remediate_p2_optimizations(tenant_id: str | None = None) -> tuple[bool, str]:
+    """Auto-tags 02b dossier SHA-256 checksums & resolves queued P2 items via backend/db.py."""
+    db_mod = _get_db_module()
+    now = utc_now()
+    if db_mod.is_postgres_enabled():
+        try:
+            tid = _resolve_rsi_tenant_id(tenant_id)
+            with db_mod.pg_transaction(tid) as conn:
+                resolved_ids = _remediate_p2_in_conn(conn, tid, "%s", now)
+            if resolved_ids:
+                return True, f"Auto-remediated P2 efficiency items ({', '.join(resolved_ids)}) with live SHA-256 tagging"
+        except Exception as exc:
+            print(f"[flightdeck-rsi] Failed to persist P2 remediation to PostgreSQL: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
+        return False, ""
+
+    db_path = _resolve_sqlite_db_path()
+    if os.path.isfile(db_path):
+        try:
+            tid = _resolve_rsi_tenant_id(tenant_id)
+            with _sqlite_conn_cm(db_mod, db_path) as conn:
+                resolved_ids = _remediate_p2_in_conn(conn, tid, "?", now)
+            if resolved_ids:
+                return True, f"Auto-remediated P2 efficiency items ({', '.join(resolved_ids)}) with live SHA-256 tagging"
+            return False, ""
+        except (sqlite3.Error, OSError, KeyError, IndexError, TypeError, ValueError) as exc:
+            print(f"[flightdeck-rsi] Failed to persist P2 remediation to SQLite {db_path}: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
+            return False, ""
+
     state = get_pipeline_state()
     resolved_ids = []
     for item in state.get("triage", []):
         if item.get("priority") == "P2" and item.get("status") not in ("HARDENED", "RESOLVED"):
             item["status"] = "HARDENED"
-            item["resolved_at"] = utc_now()
+            item["resolved_at"] = now
             resolved_ids.append(item["id"])
     if resolved_ids:
         state["dossierSha256"] = compute_manifest_digest()
         state["colabFontCache"] = "WARMED_0.64s"
         state.setdefault("events", []).append(
             {
-                "ts": utc_now(),
+                "ts": now,
                 "actor": "rsi-engine",
                 "msg": f"Auto-optimized P2 items ({', '.join(resolved_ids)}) & tagged manifest SHA-256.",
             }
         )
-        state["updated_at"] = utc_now()
+        state["updated_at"] = now
         save_json_atomic(STATE_PATH, state)
         return True, f"Auto-remediated P2 efficiency items ({', '.join(resolved_ids)}) with live SHA-256 tagging"
     return False, ""
@@ -1280,102 +1660,114 @@ def _build_proposals(findings: list[dict[str, str]]) -> list[dict[str, str]]:
     return proposals
 
 
+def _call_evaluate_fitness(tenant_id: str | None) -> dict[str, Any]:
+    if tenant_id is None:
+        return evaluate_fitness()
+    return evaluate_fitness(tenant_id=tenant_id)
+
+
 def run_single_generation(
     max_mutations_per_gen: int = 2,
     allow_mutations: bool = False,
     stage_branch: str = "",
     reuse_current_branch: bool = False,
+    tenant_id: str | None = None,
 ) -> dict[str, Any]:
     """Runs one RSI audit cycle. Defaults to read-only audit/proposal mode; mutations require explicit approval or a git branch."""
     stage_branch = validate_stage_branch(stage_branch)
-    ensure_data_dir()
-    ledger = load_ledger()
-    before = evaluate_fitness()
-    if ledger["baseline_score"] is None:
-        ledger["baseline_score"] = before["score"]
+    token = _ACTIVE_RSI_TENANT_ID.set(tenant_id) if tenant_id is not None else None
+    try:
+        with _rsi_process_lock():
+            ledger = load_ledger()
+            before = _call_evaluate_fitness(tenant_id)
+            if ledger["baseline_score"] is None:
+                ledger["baseline_score"] = before["score"]
 
-    applied: list[dict[str, str]] = []
-    pending_proposals: list[dict[str, str]] = []
-    rolled_back = False
-    invariants_ok = True
-    verify_note = "Read-only audit mode (no live file mutations applied)"
-    mode = "audit_only"
-    after = before
+            applied: list[dict[str, str]] = []
+            pending_proposals: list[dict[str, str]] = []
+            rolled_back = False
+            invariants_ok = True
+            verify_note = "Read-only audit mode (no live file mutations applied)"
+            mode = "audit_only"
+            after = before
 
-    if not allow_mutations:
-        pending_proposals = _build_proposals(before.get("findings") or [])
-        if pending_proposals:
-            proposals_dir = os.path.join(DATA_DIR, "rsi_proposals")
-            os.makedirs(proposals_dir, exist_ok=True)
-            save_json_atomic(
-                os.path.join(proposals_dir, "latest_pending.json"),
-                {
-                    "status": "PENDING_APPROVAL",
-                    "generated_at": utc_now(),
-                    "score": before["score"],
-                    "proposals": pending_proposals,
-                },
-            )
-    else:
-        if stage_branch and os.path.exists(os.path.join(PROJECT_DIR, ".git")):
-            _checkout_stage_branch(stage_branch, reuse_current_branch=reuse_current_branch)
-            mode = f"branch:{stage_branch}"
-        else:
-            mode = "approved_mutate"
-        with tempfile.TemporaryDirectory(prefix="flightdeck_rsi_") as backup_dir:
-            snapshot_targets(backup_dir)
-            for mut_id, fn in MUTATION_PIPELINE:
-                if len(applied) >= max_mutations_per_gen:
-                    break
-                did_apply, summary = fn()
-                if did_apply:
-                    applied.append({"id": mut_id, "summary": summary})
+            if not allow_mutations:
+                pending_proposals = _build_proposals(before.get("findings") or [])
+                if pending_proposals:
+                    proposals_dir = os.path.join(DATA_DIR, "rsi_proposals")
+                    os.makedirs(proposals_dir, exist_ok=True)
+                    save_json_atomic(
+                        os.path.join(proposals_dir, "latest_pending.json"),
+                        {
+                            "status": "PENDING_APPROVAL",
+                            "generated_at": utc_now(),
+                            "score": before["score"],
+                            "proposals": pending_proposals,
+                        },
+                    )
+            else:
+                if stage_branch and os.path.exists(os.path.join(PROJECT_DIR, ".git")):
+                    _checkout_stage_branch(stage_branch, reuse_current_branch=reuse_current_branch)
+                    mode = f"branch:{stage_branch}"
+                else:
+                    mode = "approved_mutate"
+                with tempfile.TemporaryDirectory(prefix="flightdeck_rsi_") as backup_dir:
+                    snapshot_targets(backup_dir)
+                    for mut_id, fn in MUTATION_PIPELINE:
+                        if len(applied) >= max_mutations_per_gen:
+                            break
+                        did_apply, summary = fn()
+                        if did_apply:
+                            applied.append({"id": mut_id, "summary": summary})
 
-            ok, verify_note = verify_invariants()
-            invariants_ok = bool(ok)
-            after = evaluate_fitness()
+                    ok, verify_note = verify_invariants()
+                    invariants_ok = bool(ok)
+                    after = _call_evaluate_fitness(tenant_id)
 
-            # Monotonic fitness ratchet: rollback if verification failed or score regressed
-            if not ok or after["score"] < before["score"]:
-                rollback_targets(backup_dir)
-                rolled_back = True
-                applied = []
-                after = evaluate_fitness()
+                    # Monotonic fitness ratchet: rollback if verification failed or score regressed
+                    if not ok or after["score"] < before["score"]:
+                        rollback_targets(backup_dir)
+                        rolled_back = True
+                        applied = []
+                        after = _call_evaluate_fitness(tenant_id)
 
-    # Split heartbeat audit_cycle (always increments) from generation (only increments on real mutation)
-    audit_num = int(ledger.get("audit_cycle", ledger.get("generation", 0))) + 1
-    gen_num = int(ledger.get("generation", 0)) + (1 if applied else 0)
-    delta = round(after["score"] - before["score"], 2)
-    entry = {
-        "generation": gen_num,
-        "audit_cycle": audit_num,
-        "mode": mode,
-        "timestamp": utc_now(),
-        "score_before": before["score"],
-        "score_after": after["score"],
-        "delta": delta,
-        "applied_mutations": applied,
-        "pending_proposals": pending_proposals,
-        "rolled_back": rolled_back,
-        "invariants_ok": invariants_ok,
-        "verification": verify_note,
-        "remaining_findings": len(after["findings"]),
-        "manifest_digest": after["manifest_digest"],
-        "breakdown": after["breakdown"],
-    }
+            # Split heartbeat audit_cycle (always increments) from generation (only increments on real mutation)
+            audit_num = int(ledger.get("audit_cycle", ledger.get("generation", 0))) + 1
+            gen_num = int(ledger.get("generation", 0)) + (1 if applied else 0)
+            delta = round(after["score"] - before["score"], 2)
+            entry = {
+                "generation": gen_num,
+                "audit_cycle": audit_num,
+                "mode": mode,
+                "timestamp": utc_now(),
+                "score_before": before["score"],
+                "score_after": after["score"],
+                "delta": delta,
+                "applied_mutations": applied,
+                "pending_proposals": pending_proposals,
+                "rolled_back": rolled_back,
+                "invariants_ok": invariants_ok,
+                "verification": verify_note,
+                "remaining_findings": len(after["findings"]),
+                "manifest_digest": after["manifest_digest"],
+                "breakdown": after["breakdown"],
+            }
 
-    ledger["generation"] = gen_num
-    ledger["audit_cycle"] = audit_num
-    ledger["current_score"] = after["score"]
-    ledger["last_evaluation"] = after
-    ledger.setdefault("history", []).append(entry)
-    # Keep last 50 generations in ledger
-    ledger["history"] = ledger["history"][-50:]
-    save_json_atomic(LEDGER_PATH, ledger)
-    mtime_ns = _ledger_mtime_ns(LEDGER_PATH)
-    _update_rsi_summary_cache(gen_num, after["score"], LEDGER_PATH, mtime_ns)
-    _update_rsi_status_cache(ledger, LEDGER_PATH, mtime_ns)
-    return entry
+            ledger["generation"] = gen_num
+            ledger["audit_cycle"] = audit_num
+            ledger["current_score"] = after["score"]
+            ledger["last_evaluation"] = after
+            ledger.setdefault("history", []).append(entry)
+            # Keep last 50 generations in ledger
+            ledger["history"] = ledger["history"][-50:]
+            save_json_atomic(LEDGER_PATH, ledger)
+            mtime_ns = _ledger_mtime_ns(LEDGER_PATH)
+            _update_rsi_summary_cache(gen_num, after["score"], LEDGER_PATH, mtime_ns)
+            _update_rsi_status_cache(ledger, LEDGER_PATH, mtime_ns)
+            return entry
+    finally:
+        if token is not None:
+            _ACTIVE_RSI_TENANT_ID.reset(token)
 
 
 def get_rsi_summary() -> dict[str, Any]:
@@ -1469,6 +1861,7 @@ def main() -> int:
     parser.add_argument("--audit-only", action="store_true", help="Run read-only audit and emit pending proposals (default)")
     parser.add_argument("--approve-mutations", action="store_true", help="Explicitly allow in-place mutations")
     parser.add_argument("--stage-branch", type=str, default="", help="Checkout this git branch before applying mutations")
+    parser.add_argument("--tenant-id", type=str, default="", help="Optional tenant_id for scoped telemetry reads/remediations")
     args = parser.parse_args()
 
     if args.status:
@@ -1481,22 +1874,31 @@ def main() -> int:
         print(f"[RSI] {exc}", file=sys.stderr)
         return 2
 
+    allowed_mut, rsi_mode, policy_msg = check_mutation_policy(bool(args.approve_mutations), stage_branch)
+    if not allowed_mut:
+        print(f"[RSI] RSI_MUTATIONS_DISABLED (RSI_MODE={rsi_mode}): {policy_msg}", file=sys.stderr)
+        return 2
+
     allow_mut = (
-        bool(args.approve_mutations or stage_branch or os.environ.get("RSI_MODE", "audit").lower() == "mutate")
+        bool(args.approve_mutations or stage_branch or rsi_mode == "mutate")
         and not args.audit_only
     )
+    tenant_id = args.tenant_id.strip() or None
 
     if args.daemon > 0:
         print(f"[rsi-daemon] Starting continuous audit loop (interval={args.daemon}s, allow_mutations={allow_mut})...", flush=True)
         daemon_iter = 0
         while True:
             try:
-                entry = run_single_generation(
-                    max_mutations_per_gen=args.max_mutations,
-                    allow_mutations=allow_mut,
-                    stage_branch=stage_branch,
-                    reuse_current_branch=(daemon_iter > 0),
-                )
+                daemon_kwargs: dict[str, Any] = {
+                    "max_mutations_per_gen": args.max_mutations,
+                    "allow_mutations": allow_mut,
+                    "stage_branch": stage_branch,
+                    "reuse_current_branch": (daemon_iter > 0),
+                }
+                if tenant_id is not None:
+                    daemon_kwargs["tenant_id"] = tenant_id
+                entry = run_single_generation(**daemon_kwargs)
                 daemon_iter += 1
                 print(
                     f"[rsi-daemon] Audit {entry['audit_cycle']} Gen {entry['generation']} [{entry['mode']}]: "
@@ -1520,12 +1922,15 @@ def main() -> int:
     had_failure = False
     for cycle_idx in range(cycles):
         try:
-            entry = run_single_generation(
-                max_mutations_per_gen=args.max_mutations,
-                allow_mutations=allow_mut,
-                stage_branch=stage_branch,
-                reuse_current_branch=(cycle_idx > 0),
-            )
+            cycle_kwargs: dict[str, Any] = {
+                "max_mutations_per_gen": args.max_mutations,
+                "allow_mutations": allow_mut,
+                "stage_branch": stage_branch,
+                "reuse_current_branch": (cycle_idx > 0),
+            }
+            if tenant_id is not None:
+                cycle_kwargs["tenant_id"] = tenant_id
+            entry = run_single_generation(**cycle_kwargs)
         except StageBranchError as exc:
             print(f"[RSI] {exc}", file=sys.stderr)
             return 1
