@@ -67,6 +67,19 @@ def _load_colab_module(monkeypatch):
     return module
 
 
+def _assert_workflow_actions_pinned(workflow_path: Path, min_actions: int) -> list[str]:
+    text = workflow_path.read_text(encoding="utf-8")
+    uses_lines = re.findall(r"^\s*uses:\s*([^\s#]+)", text, re.MULTILINE)
+    assert len(uses_lines) >= min_actions, (
+        f"Expected at least {min_actions} action uses in {workflow_path.name}, found {len(uses_lines)}"
+    )
+    for action_ref in uses_lines:
+        assert re.match(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@[0-9a-f]{40}$", action_ref), (
+            f"Action not pinned to 40-char commit SHA in {workflow_path.name}: {action_ref}"
+        )
+    return uses_lines
+
+
 def test_release_workflow_permissions_pins_and_steps():
     text = WORKFLOW_PATH.read_text(encoding="utf-8")
 
@@ -84,12 +97,7 @@ def test_release_workflow_permissions_pins_and_steps():
     assert "attestations: write" in text
 
     # Every third-party action is pinned to a full 40-char commit SHA
-    uses_lines = re.findall(r"^\s*uses:\s*([^\s#]+)", text, re.MULTILINE)
-    assert len(uses_lines) >= 4
-    for action_ref in uses_lines:
-        assert re.match(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@[0-9a-f]{40}$", action_ref), (
-            f"Action not pinned to 40-char commit SHA: {action_ref}"
-        )
+    uses_lines = _assert_workflow_actions_pinned(WORKFLOW_PATH, min_actions=4)
 
     # Required actions and tarball/checksum/docker-verify steps
     assert any(ref.startswith("actions/attest-build-provenance@") for ref in uses_lines)
@@ -169,6 +177,21 @@ def test_ci_and_release_workflows_triggers_timeouts_and_pip_caching():
     req_text = REQUIREMENTS_DEV_PATH.read_text(encoding="utf-8")
     assert re.search(r"^pytest==[0-9]+(?:\.[0-9]+)+$", req_text, re.MULTILINE)
     assert re.search(r"^ruff==[0-9]+(?:\.[0-9]+)+$", req_text, re.MULTILINE)
+
+
+def test_ci_and_encoding_workflows_pin_actions_to_full_sha():
+    ci_uses = _assert_workflow_actions_pinned(CI_WORKFLOW_PATH, min_actions=10)
+    encoding_uses = _assert_workflow_actions_pinned(ENCODING_WORKFLOW_PATH, min_actions=2)
+
+    assert len(ci_uses) == 10
+    assert len(encoding_uses) == 2
+
+    # Ensure CI workflows keep read-only top-level permissions
+    for workflow_path in (CI_WORKFLOW_PATH, ENCODING_WORKFLOW_PATH):
+        text = workflow_path.read_text(encoding="utf-8")
+        assert re.search(r"^permissions:\n  contents: read\b", text, re.MULTILINE), (
+            f"Missing read-only contents permission in {workflow_path.name}"
+        )
 
 
 def test_docker_compose_pins_cloudflared_with_digest_and_no_latest():
