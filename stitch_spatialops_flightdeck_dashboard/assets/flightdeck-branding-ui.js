@@ -319,11 +319,26 @@
     }
   }
 
+  function activateTab(target) {
+    if (!target) return;
+    const idx = WIZARD_STEPS.findIndex(function (s) { return s.id === target; });
+    if (idx >= 0) {
+      setActiveStep(idx);
+    }
+  }
+
   function wireTabs() {
     const tabs = Array.from(document.querySelectorAll('.fd-brand-tab[data-tab]'));
     tabs.forEach(function (tab, idx) {
       tab.addEventListener('click', function () {
         setActiveStep(idx);
+      });
+    });
+
+    const stepBtns = Array.from(document.querySelectorAll('[data-step-target]'));
+    stepBtns.forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        activateTab(btn.dataset.stepTarget);
       });
     });
     const prevBtn = $('btn-step-prev');
@@ -612,6 +627,7 @@
         if (!res || !res.ok) {
           setPreviewMode(false);
           if (res && (res.status === 401 || res.status === 403)) {
+            hideStatus();
             return;
           }
           if (res && res.status === 0) {
@@ -711,7 +727,7 @@
       setDirty(true);
       const localSt = $('asset-status-' + slot);
       if (localSt) {
-        localSt.textContent = 'Staged locally: ' + file.name + ' (' + (file.size || 0) + ' B)';
+        localSt.textContent = 'Local preview: ' + file.name + ' (' + (file.size || 0) + ' B)';
       }
       renderLivePreview(state.latestKit || buildLocalBrandKit(buildRequestPayload()));
 
@@ -729,6 +745,10 @@
         .then(function (res) {
           if (!res || !res.ok) {
             if (res && (res.status === 401 || res.status === 403)) {
+              const localStEl = $('asset-status-' + slot);
+              if (localStEl) {
+                localStEl.textContent = 'Local preview: ' + file.name + ' (sign in to save)';
+              }
               return;
             }
             if (res && res.status === 0) {
@@ -755,6 +775,10 @@
         })
         .catch(function (err) {
           console.warn('[branding] asset upload failed:', err);
+          const localStEl = $('asset-status-' + slot);
+          if (localStEl) {
+            localStEl.textContent = 'Local preview: ' + file.name + ' (offline)';
+          }
           showStatus('Previewing "' + file.name + '" locally — upload failed due to network error.', false);
         });
     };

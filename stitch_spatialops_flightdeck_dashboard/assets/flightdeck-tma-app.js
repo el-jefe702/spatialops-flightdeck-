@@ -492,14 +492,9 @@
       })
       .catch(function (err) {
         console.warn('[tma] loadMatters failed:', err);
-        var isAuthErr = Boolean(
-          err && (
-            err.status === 401 ||
-            err.status === 403 ||
-            /\b(401|403)\b/.test(String(err.message || ''))
-          )
-        );
-        if (countEl) {
+        var errStatus = err && typeof err.status === 'number' ? err.status : 0;
+        var isAuthErr = errStatus === 401 || errStatus === 403 || /\b(?:HTTP\s+)?(401|403)\b/.test(String((err && err.message) || ''));
+        if (countEl && (!state.matters.length || isAuthErr)) {
           countEl.textContent = isAuthErr ? 'Auth required' : 'Unavailable';
         }
         if (listEl && !state.matters.length) {
