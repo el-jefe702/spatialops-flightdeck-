@@ -213,11 +213,13 @@ def send_probe(
         resp_headers = exc.headers
         try:
             raw = exc.read().decode("utf-8", errors="replace")
-        except Exception:
+        except Exception as read_exc:
+            print(f"[n8n-smoke] Failed reading HTTP {status} error body: {type(read_exc).__name__}: {read_exc}", file=sys.stderr, flush=True)
             raw = str(exc)
         finally:
             exc.close()
     except Exception as exc:
+        print(f"[n8n-smoke] Webhook request failed: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
         return ProbeResult(0, str(exc), None, f"Network error on {path}: {exc}")
 
     diagnostic = _diagnose_response(
