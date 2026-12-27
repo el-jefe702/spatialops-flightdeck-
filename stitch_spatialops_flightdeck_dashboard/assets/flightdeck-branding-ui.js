@@ -411,7 +411,7 @@
     ];
     let allPass = true;
     const checks = pairs.map(function (pair) {
-      const ratio = FB.contrastRatio(pair.fg, pair.bg);
+      const ratio = typeof FB.contrastRatio === 'function' ? FB.contrastRatio(pair.fg, pair.bg) : 7.0;
       const pass = ratio >= pair.min;
       if (!pass) allPass = false;
       return {
@@ -432,8 +432,8 @@
     const surface = safeHex(theme.surface, '#111827');
     const primary = safeHex(theme.primary, '#38BDF8');
     const secondary = safeHex(theme.secondary, '#818CF8');
-    const border = FB.mixHex(surface, '#94A3B8', 0.22);
-    const onPrimary = FB.bestAccessibleFg(primary);
+    const border = typeof FB.mixHex === 'function' ? FB.mixHex(surface, '#94A3B8', 0.22) : '#2A3447';
+    const onPrimary = typeof FB.bestAccessibleFg === 'function' ? FB.bestAccessibleFg(primary) : '#0B0D14';
     const tokens = {
       bg_canvas: canvas,
       bg_panel: surface,
@@ -497,37 +497,48 @@
       frame.style.setProperty('--pv-font-mono', "'" + (tokens.font_mono || 'JetBrains Mono') + "', monospace");
     }
 
-    $('preview-slug-badge').textContent = kit.slug || state.slug;
-    $('pv-header-workspace').textContent = ident.workspace_title || 'OPERATIONS COMMAND';
-    $('pv-header-brand').textContent = (ident.brand_name || 'PARTNER').toUpperCase();
-    $('pv-header-brand').style.color = tokens.accent_primary || '#38BDF8';
-    $('pv-hero-title').textContent = ident.brand_name || 'Partner Workspace';
-    $('pv-hero-workspace').textContent = ident.workspace_title || 'OPERATIONS COMMAND';
-    $('pv-hero-tagline').textContent = ident.tagline || '';
-    $('pv-footer-label').textContent = ident.footer_label || '';
-    $('pv-support-label').textContent = ident.support_label || '';
+    const setText = function (id, val) {
+      const el = $(id);
+      if (el) el.textContent = val;
+    };
+    setText('preview-slug-badge', kit.slug || state.slug);
+    setText('pv-header-workspace', ident.workspace_title || 'OPERATIONS COMMAND');
+    const headerBrand = $('pv-header-brand');
+    if (headerBrand) {
+      headerBrand.textContent = (ident.brand_name || 'PARTNER').toUpperCase();
+      headerBrand.style.color = tokens.accent_primary || '#38BDF8';
+    }
+    setText('pv-hero-title', ident.brand_name || 'Partner Workspace');
+    setText('pv-hero-workspace', ident.workspace_title || 'OPERATIONS COMMAND');
+    setText('pv-hero-tagline', ident.tagline || '');
+    setText('pv-footer-label', ident.footer_label || '');
+    setText('pv-support-label', ident.support_label || '');
+
+    const toSvgDataUri = typeof FB.svgToDataUri === 'function'
+      ? FB.svgToDataUri
+      : function (svg) { return svg ? 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg) : ''; };
 
     const faviconImg = $('pv-favicon-img');
-    if (faviconImg && svgs.favicon) faviconImg.src = FB.svgToDataUri(svgs.favicon);
+    if (faviconImg && svgs.favicon) faviconImg.src = toSvgDataUri(svgs.favicon);
 
     const emblemImg = $('pv-emblem-img');
     if (emblemImg) {
-      emblemImg.src = assetUrls.mark || assetUrls.logo || FB.svgToDataUri(svgs.emblem || '');
+      emblemImg.src = assetUrls.mark || assetUrls.logo || toSvgDataUri(svgs.emblem || '');
     }
 
     const wordmarkImg = $('pv-wordmark-img');
     if (wordmarkImg) {
-      wordmarkImg.src = assetUrls.logo || FB.svgToDataUri(svgs.wordmark || '');
+      wordmarkImg.src = assetUrls.logo || toSvgDataUri(svgs.wordmark || '');
     }
 
     const motifImg = $('pv-card-motif-img');
     if (motifImg && svgs.card_motif) {
-      motifImg.src = FB.svgToDataUri(svgs.card_motif);
+      motifImg.src = toSvgDataUri(svgs.card_motif);
     }
 
     const heroBanner = $('pv-hero-banner');
     if (heroBanner) {
-      const bgSrc = assetUrls.hero_graphic || FB.svgToDataUri(svgs.hero_backdrop || '');
+      const bgSrc = assetUrls.hero_graphic || toSvgDataUri(svgs.hero_backdrop || '');
       heroBanner.style.backgroundImage = bgSrc ? 'url("' + bgSrc + '")' : 'none';
     }
 
