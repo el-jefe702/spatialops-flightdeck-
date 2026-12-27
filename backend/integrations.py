@@ -500,7 +500,7 @@ def white_label(text: str, extra_terms: list | None = None) -> str:
     return re.sub(r"[ \t]{2,}", " ", cleaned).strip()
 
 
-def embed_768(text: str) -> tuple[list, str]:
+def embed_768(text: str, *, _timeout_override: float | None = None) -> tuple[list, str]:
     """Local Ollama nomic-embed-text (768-D) for zero-egress client_<slug>_nomic_768d vaults.
     No hashed fallback: on failure/timeout returns ([], reason) so caller stages for retry.
     """
@@ -511,6 +511,8 @@ def embed_768(text: str) -> tuple[list, str]:
     base = ollama_helpers._ollama_base_url()
     model = os.environ.get("OLLAMA_EMBED_MODEL", "nomic-embed-text")
     timeout = ollama_helpers._clamp_timeout(ollama_helpers.parse_positive_float_env("OLLAMA_EMBED_TIMEOUT", 3.5))
+    if _timeout_override is not None and _timeout_override > 0.0:
+        timeout = min(timeout, float(_timeout_override))
     succeeded = False
     tripped = False
     try:
@@ -556,6 +558,14 @@ def embed_ollama_batch(texts: list[str]) -> list[tuple[list, str]]:
     base = ollama_helpers._ollama_base_url()
     model = os.environ.get("OLLAMA_EMBED_MODEL", "nomic-embed-text")
     timeout = ollama_helpers._clamp_timeout(ollama_helpers.parse_positive_float_env("OLLAMA_EMBED_TIMEOUT", 3.5))
+    batch_budget = min(
+        ollama_helpers.parse_positive_float_env(
+            "OLLAMA_EMBED_BATCH_TIMEOUT",
+            ollama_helpers.OLLAMA_HARD_MAX_TIMEOUT,
+        ),
+        ollama_helpers.OLLAMA_HARD_MAX_TIMEOUT,
+    )
+    deadline = time.monotonic() + batch_budget
     succeeded = False
     tripped = False
     handoff = False
@@ -595,7 +605,14 @@ def embed_ollama_batch(texts: list[str]) -> list[tuple[list, str]]:
             handoff = True
             if is_probe:
                 ollama_helpers.release_ollama_probe_slot(reopen=False)
-            return [embed_768(t) for t in texts]
+            results: list[tuple[list, str]] = []
+            for idx, t in enumerate(texts):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0.0:
+                    results.extend([([], "ollama_timeout")] * (len(texts) - idx))
+                    break
+                results.append(embed_768(t, _timeout_override=min(timeout, remaining)))
+            return results
         ollama_helpers.trip_ollama_circuit_breaker(http_err, source="ollama batch embed")
         tripped = True
         return [([], "ollama_unavailable") for _ in texts]
