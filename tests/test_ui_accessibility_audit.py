@@ -748,3 +748,76 @@ def test_wcag22_shared_shell_dropzone_and_contrast_remediation() -> None:
     assert popover_fn is not None
     assert "firstFocusable.focus()" in popover_fn.group(0)
     assert "actionsBtn.focus()" in popover_fn.group(0)
+
+
+class _Stage00BackdropParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.found_backdrop = False
+        self.backdrop_classes: list[str] = []
+        self.descendant_classes: list[str] = []
+        self.text_nodes: list[str] = []
+        self._depth = 0
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        tag_l = tag.lower()
+        attr_map = {k.lower(): (v or "") for k, v in attrs}
+        classes = attr_map.get("class", "").split()
+
+        if self._depth == 0:
+            if (
+                tag_l == "div"
+                and attr_map.get("aria-hidden", "").lower() == "true"
+                and "hidden" in classes
+                and "lg:flex" in classes
+            ):
+                self.found_backdrop = True
+                self.backdrop_classes = classes
+                self._depth = 1
+            return
+
+        self.descendant_classes.extend(classes)
+        if tag_l not in VOID_TAGS:
+            self._depth += 1
+
+    def handle_data(self, data: str) -> None:
+        if self._depth > 0 and data.strip():
+            self.text_nodes.append(data.strip())
+
+    def handle_endtag(self, tag: str) -> None:
+        if self._depth > 0 and tag.lower() not in VOID_TAGS:
+            self._depth -= 1
+
+
+def _css_selector_pattern(cls: str) -> str:
+    escaped = "".join(
+        f"\\{ch}" if ch in {":", "/", ".", "[", "]", "#", "%"} else ch
+        for ch in cls
+    )
+    return r"\." + re.escape(escaped) + r"(?=[\s{,:])"
+
+
+def test_stage00_backdrop_uses_non_text_wireframe_silhouettes() -> None:
+    stage00_html = (
+        DASHBOARD_DIR / "stage_00_intake_router_canonical_json" / "code.html"
+    ).read_text(encoding="utf-8")
+    tailwind_css = (
+        DASHBOARD_DIR / "assets" / "vendor" / "tailwind.min.css"
+    ).read_text(encoding="utf-8")
+    polish_css = POLISH_CSS.read_text(encoding="utf-8")
+
+    parser = _Stage00BackdropParser()
+    parser.feed(stage00_html)
+
+    assert parser.found_backdrop, "Stage 00 aria-hidden desktop backdrop container not found"
+    all_classes = parser.backdrop_classes + parser.descendant_classes
+    assert "opacity-35" not in all_classes, "Stage 00 backdrop must not apply opacity-35"
+    assert not parser.text_nodes, f"Stage 00 backdrop must contain zero visible text nodes, found: {parser.text_nodes}"
+
+    for cls in sorted(set(all_classes)):
+        pattern = _css_selector_pattern(cls)
+        in_tailwind = re.search(pattern, tailwind_css) is not None
+        in_polish = cls == "panel-elevation" and re.search(pattern, polish_css) is not None
+        assert in_tailwind or in_polish, (
+            f"Stage 00 backdrop class '{cls}' is missing from tailwind.min.css"
+        )
