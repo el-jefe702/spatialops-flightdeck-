@@ -813,7 +813,7 @@ pre {
 }
 
 #fd-line-items-table th:nth-child(1),
-#fd-line-items-table td:nth-child(1) { width: 42px; text-align: center; }
+#fd-line-items-table td:nth-child(1) { width: 64px; text-align: center; }
 #fd-line-items-table th:nth-child(2),
 #fd-line-items-table td:nth-child(2) { width: auto; }
 #fd-line-items-table th:nth-child(3),
@@ -4388,6 +4388,10 @@ input[type="checkbox"]:checked::after {
   border-right: 2px solid #0B0A10;
   border-bottom: 2px solid #0B0A10;
   transform: rotate(45deg) translate(-1px, -1px);
+}
+
+.fd-li-order-group {
+  flex-wrap: nowrap;
 }
 
 .fd-li-order-btn,
