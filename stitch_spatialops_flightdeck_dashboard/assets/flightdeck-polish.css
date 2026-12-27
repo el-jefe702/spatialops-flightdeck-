@@ -2788,6 +2788,110 @@ pre {
   color: #BBF7D0;
 }
 
+.fd-billing-portal-notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 5px;
+  border: 1px solid #334155;
+  background: rgba(6, 14, 32, 0.85);
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 11px;
+  color: #CBD5E1;
+  text-align: left;
+}
+
+.fd-billing-portal-notice[hidden] {
+  display: none !important;
+}
+
+.fd-billing-active-badge {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 9px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 3px;
+  background: rgba(20, 83, 45, 0.45);
+  border: 1px solid rgba(34, 197, 94, 0.65);
+  color: #BBF7D0;
+  letter-spacing: 0.04em;
+}
+
+.fd-billing-portal-hint {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 10px;
+  color: #7DD3FC;
+  font-variant-numeric: tabular-nums;
+}
+
+.fd-billing-seat-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+.fd-billing-seat-label {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 10px;
+  color: #CBD5E1;
+  font-variant-numeric: tabular-nums;
+}
+
+.fd-billing-seat-stepper {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid #334155;
+  border-radius: 4px;
+  background: #0F172A;
+  overflow: hidden;
+}
+
+.fd-billing-seat-step-btn {
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: 0;
+  color: #CBD5E1;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background-color 120ms ease-out, color 120ms ease-out;
+}
+
+.fd-billing-seat-step-btn:hover {
+  background: #1E293B;
+  color: #00F2FF;
+}
+
+.fd-billing-seat-input {
+  width: 42px;
+  height: 24px;
+  padding: 0 4px;
+  border: 0;
+  border-left: 1px solid #334155;
+  border-right: 1px solid #334155;
+  background: #0B0A10;
+  color: #F8FAFC;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  -moz-appearance: textfield;
+}
+
+.fd-billing-seat-input::-webkit-outer-spin-button,
+.fd-billing-seat-input::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
 /* Sample Data Badge & Remove Sample Control */
 .fd-sample-badge[hidden],
 #resume-sample-actions[hidden] {

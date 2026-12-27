@@ -687,6 +687,15 @@
               </div>
             </div>
 
+            <div id="billing-portal-notice" hidden class="fd-billing-portal-notice" role="note">
+              <svg width="14" height="14" class="text-[#00F2FF] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="10" />
+                <line x1="12" y1="16" x2="12" y2="12" />
+                <line x1="12" y1="8" x2="12.01" y2="8" />
+              </svg>
+              <span>Active subscription changes open Stripe Customer Portal with automatic proration so you never get double-billed.</span>
+            </div>
+
             <div id="billing-plans-grid" class="fd-billing-plans-grid" role="group" aria-label="FieldIT Subscription Plans"></div>
           </div>
         </section>
@@ -927,8 +936,10 @@
         return (cur === 'USD' ? '$' : cur + ' ') + amt.toLocaleString('en-US', { maximumFractionDigits: 0 }) + '/mo';
       }
 
-      function startStripeCheckout(planId, triggerBtn) {
+      function startStripeCheckout(planId, triggerBtn, seats) {
         if (!planId) return;
+        const parsedSeats = parseInt(seats, 10);
+        const seatQty = Number.isFinite(parsedSeats) && parsedSeats >= 1 ? parsedSeats : 1;
         const origText = triggerBtn ? triggerBtn.textContent : '';
         if (triggerBtn) {
           triggerBtn.disabled = true;
@@ -942,7 +953,7 @@
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             plan_id: planId,
-            seats: 1,
+            seats: seatQty,
             success_url: origin + basePath + '?checkout=success&plan=' + encodeURIComponent(planId),
             cancel_url: origin + basePath + '?checkout=canceled'
           })
@@ -980,20 +991,26 @@
           });
       }
 
-      function openStripePortal() {
-        if (!billingPortalBtn) return;
-        const origText = billingPortalBtn.textContent;
-        billingPortalBtn.disabled = true;
-        billingPortalBtn.textContent = 'Opening Portal…';
+      function openStripePortal(triggerBtn, options) {
+        const activeBtn = (triggerBtn && triggerBtn.tagName) ? triggerBtn : billingPortalBtn;
+        const origText = activeBtn ? activeBtn.textContent : '';
+        if (activeBtn) {
+          activeBtn.disabled = true;
+          activeBtn.textContent = 'Opening Portal…';
+        }
         setBillingFeedback('', '');
         const origin = window.location.origin || '';
         const basePath = window.location.pathname || '/';
+        const payload = {
+          return_url: origin + basePath
+        };
+        if (options && options.flowType) {
+          payload.flow_type = String(options.flowType);
+        }
         fetch('/api/billing/portal', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            return_url: origin + basePath
-          })
+          body: JSON.stringify(payload)
         })
           .then(function (r) {
             return r.json().then(function (data) { return { ok: r.ok, data: data }; });
@@ -1002,8 +1019,10 @@
             if (!res.ok || !res.data || !res.data.url) {
               const msg = (res.data && (res.data.message || res.data.error)) || 'Unable to open Stripe Customer Portal.';
               setBillingFeedback(msg, 'error');
-              billingPortalBtn.disabled = false;
-              billingPortalBtn.textContent = origText;
+              if (activeBtn) {
+                activeBtn.disabled = false;
+                activeBtn.textContent = origText;
+              }
               return;
             }
             const url = String(res.data.url);
@@ -1011,19 +1030,25 @@
               window.location.href = url;
             } else {
               setBillingFeedback('Received invalid Customer Portal redirect URL.', 'error');
-              billingPortalBtn.disabled = false;
-              billingPortalBtn.textContent = origText;
+              if (activeBtn) {
+                activeBtn.disabled = false;
+                activeBtn.textContent = origText;
+              }
             }
           })
           .catch(function () {
             setBillingFeedback('Network error while contacting /api/billing/portal.', 'error');
-            billingPortalBtn.disabled = false;
-            billingPortalBtn.textContent = origText;
+            if (activeBtn) {
+              activeBtn.disabled = false;
+              activeBtn.textContent = origText;
+            }
           });
       }
 
       if (billingPortalBtn) {
-        billingPortalBtn.addEventListener('click', openStripePortal);
+        billingPortalBtn.addEventListener('click', function () {
+          openStripePortal(billingPortalBtn);
+        });
       }
 
       function renderBillingPlans(plans, statusData) {
@@ -1031,49 +1056,159 @@
         billingPlansGrid.textContent = '';
         const activePlanId = statusData && statusData.plan ? statusData.plan.plan_id : '';
         const isActiveSub = Boolean(statusData && statusData.entitlement && statusData.entitlement.allowed);
+        const portalNoticeEl = document.getElementById('billing-portal-notice');
+        if (portalNoticeEl) {
+          portalNoticeEl.hidden = !isActiveSub;
+        }
         (plans || []).forEach(function (plan) {
           const isCurrent = Boolean(isActiveSub && activePlanId === plan.plan_id);
+          const maxSeats = Math.max(1, parseInt(plan.seat_limit, 10) || 1);
           const card = document.createElement('div');
           card.className = 'fd-billing-plan-card' + (isCurrent ? ' is-current' : '');
           card.dataset.planId = plan.plan_id;
           if (plan.plan_code) card.dataset.planCode = plan.plan_code;
 
+          const topGroup = document.createElement('div');
+          topGroup.className = 'flex flex-col gap-1.5';
+
           const topRow = document.createElement('div');
-          topRow.className = 'flex items-baseline justify-between gap-2';
+          topRow.className = 'flex items-center justify-between gap-2';
+          const nameWrap = document.createElement('div');
+          nameWrap.className = 'flex items-center gap-1.5';
           const nameEl = document.createElement('span');
           nameEl.className = 'font-display text-xs font-bold text-[#F8FAFC]';
           nameEl.textContent = plan.name || plan.display_name;
+          nameWrap.appendChild(nameEl);
+          if (isCurrent) {
+            const activeBadge = document.createElement('span');
+            activeBadge.className = 'fd-billing-active-badge';
+            activeBadge.textContent = 'ACTIVE';
+            nameWrap.appendChild(activeBadge);
+          }
           const priceEl = document.createElement('span');
           priceEl.className = 'font-mono text-xs font-bold text-[#00F2FF] tabular-nums';
           priceEl.textContent = fmtPlanPrice(plan.monthly_price_cents, plan.currency);
-          topRow.appendChild(nameEl);
+          topRow.appendChild(nameWrap);
           topRow.appendChild(priceEl);
 
           const metaEl = document.createElement('div');
           metaEl.className = 'font-mono text-[10px] text-[#94A3B8] tabular-nums';
           metaEl.textContent =
-            plan.seat_limit + ' seats · ' +
+            maxSeats + ' seats · ' +
             plan.monthly_matter_quota + ' matters/mo · ' +
             plan.monthly_compile_quota + ' compiles/mo';
 
+          topGroup.appendChild(topRow);
+          topGroup.appendChild(metaEl);
+
+          if (isActiveSub && !isCurrent) {
+            const portalHint = document.createElement('div');
+            portalHint.className = 'fd-billing-portal-hint';
+            portalHint.textContent = 'Up to ' + maxSeats + ' seats · Prorated in Portal';
+            topGroup.appendChild(portalHint);
+          }
+
+          const actionGroup = document.createElement('div');
+          actionGroup.className = 'flex flex-col gap-2';
+
           const btn = document.createElement('button');
           btn.type = 'button';
-          btn.dataset.checkoutPlan = plan.plan_id;
+
           if (isCurrent) {
+            btn.dataset.checkoutPlan = plan.plan_id;
             btn.className = 'font-mono text-[11px] py-1.5 px-2.5 rounded bg-[#052E16] border border-[#22C55E]/60 text-[#BBF7D0] cursor-default';
             btn.textContent = 'Current Active Plan';
             btn.disabled = true;
-          } else {
+          } else if (isActiveSub) {
+            btn.dataset.portalPlan = plan.plan_id;
             btn.className = 'fd-btn font-mono text-[11px] py-1.5 px-2.5 rounded bg-[#0F172A] border border-[#00F2FF]/60 text-[#C4FAFF] hover:bg-[#00363A] hover:text-[#F8FAFC] cursor-pointer transition-colors';
-            btn.textContent = isActiveSub ? 'Switch via Stripe Checkout' : 'Subscribe via Stripe Checkout';
+            btn.textContent = 'Change Plan in Billing Portal';
             btn.addEventListener('click', function () {
-              startStripeCheckout(plan.plan_id, btn);
+              openStripePortal(btn, { flowType: 'subscription_update' });
+            });
+          } else {
+            btn.dataset.checkoutPlan = plan.plan_id;
+            const seatRow = document.createElement('div');
+            seatRow.className = 'fd-billing-seat-row';
+            const seatInputId = 'billing-seats-' + plan.plan_id;
+            const seatLabel = document.createElement('label');
+            seatLabel.htmlFor = seatInputId;
+            seatLabel.className = 'fd-billing-seat-label';
+            seatLabel.textContent = 'Seats (1–' + maxSeats + ')';
+
+            const stepper = document.createElement('div');
+            stepper.className = 'fd-billing-seat-stepper';
+
+            const decBtn = document.createElement('button');
+            decBtn.type = 'button';
+            decBtn.className = 'fd-billing-seat-step-btn';
+            decBtn.setAttribute('aria-label', 'Decrease seats for ' + (plan.name || plan.plan_id));
+            decBtn.textContent = '−';
+
+            const seatInput = document.createElement('input');
+            seatInput.type = 'number';
+            seatInput.id = seatInputId;
+            seatInput.className = 'fd-billing-seat-input';
+            seatInput.min = '1';
+            seatInput.max = String(maxSeats);
+            seatInput.step = '1';
+            seatInput.value = '1';
+            seatInput.dataset.seatInputPlan = plan.plan_id;
+            seatInput.setAttribute('aria-label', 'Seat quantity for ' + (plan.name || plan.plan_id));
+
+            const incBtn = document.createElement('button');
+            incBtn.type = 'button';
+            incBtn.className = 'fd-billing-seat-step-btn';
+            incBtn.setAttribute('aria-label', 'Increase seats for ' + (plan.name || plan.plan_id));
+            incBtn.textContent = '+';
+
+            function clampSeats(rawVal) {
+              const n = parseInt(rawVal, 10);
+              if (!Number.isFinite(n) || n < 1) return 1;
+              if (n > maxSeats) return maxSeats;
+              return n;
+            }
+
+            function syncCheckoutLabel() {
+              const qty = clampSeats(seatInput.value);
+              btn.textContent = qty > 1
+                ? ('Subscribe via Stripe Checkout · ' + qty + ' Seats')
+                : 'Subscribe via Stripe Checkout';
+            }
+
+            decBtn.addEventListener('click', function () {
+              seatInput.value = String(clampSeats(clampSeats(seatInput.value) - 1));
+              syncCheckoutLabel();
+            });
+            incBtn.addEventListener('click', function () {
+              seatInput.value = String(clampSeats(clampSeats(seatInput.value) + 1));
+              syncCheckoutLabel();
+            });
+            seatInput.addEventListener('input', syncCheckoutLabel);
+            seatInput.addEventListener('change', function () {
+              seatInput.value = String(clampSeats(seatInput.value));
+              syncCheckoutLabel();
+            });
+
+            stepper.appendChild(decBtn);
+            stepper.appendChild(seatInput);
+            stepper.appendChild(incBtn);
+            seatRow.appendChild(seatLabel);
+            seatRow.appendChild(stepper);
+            actionGroup.appendChild(seatRow);
+
+            btn.className = 'fd-btn font-mono text-[11px] py-1.5 px-2.5 rounded bg-[#0F172A] border border-[#00F2FF]/60 text-[#C4FAFF] hover:bg-[#00363A] hover:text-[#F8FAFC] cursor-pointer transition-colors';
+            btn.textContent = 'Subscribe via Stripe Checkout';
+            btn.addEventListener('click', function () {
+              const selectedSeats = clampSeats(seatInput.value);
+              seatInput.value = String(selectedSeats);
+              startStripeCheckout(plan.plan_id, btn, selectedSeats);
             });
           }
 
-          card.appendChild(topRow);
-          card.appendChild(metaEl);
-          card.appendChild(btn);
+          actionGroup.appendChild(btn);
+          card.appendChild(topGroup);
+          card.appendChild(actionGroup);
           billingPlansGrid.appendChild(card);
         });
       }
