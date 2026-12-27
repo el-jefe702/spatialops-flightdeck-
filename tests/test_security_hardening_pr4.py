@@ -434,6 +434,8 @@ def test_colab_allowed_hosts_env_var_and_ssrf_prevents_secret_forwarding(
     monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
     monkeypatch.setenv("OLLAMA_URL", "http://127.0.0.1:11434")
     monkeypatch.setattr(colab_cad_client, "_post_json", _fake_post)
+    colab_cad_client.ollama_helpers.reset_ollama_circuit_breaker()
+    colab_cad_client.reset_cad_circuit_breakers()
 
     out = colab_cad_client.generate_cad("test cube")
     assert out["backend"] == "ollama-fallback"
