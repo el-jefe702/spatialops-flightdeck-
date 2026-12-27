@@ -77,10 +77,10 @@ jobs:
           python-version: "3.12"
 
       - name: Lint n8n workflows (Code v2 static checks)
-        run: python scripts/lint_n8n_workflows.py n8n
+        run: python scripts/lint_n8n_workflows.py n8n --repo-root .
 
-      - name: Verify n8n workflow inventory, schema, secret hygiene, and tenant guards
-        run: python scripts/check_n8n_drift.py n8n
+      - name: Verify n8n workflow inventory, schema, secret hygiene, HTTP resilience, and tenant guards
+        run: python scripts/check_n8n_drift.py n8n --repo-root .
 
   docker-build:
     name: Docker Build
