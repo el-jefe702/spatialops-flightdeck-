@@ -14,18 +14,15 @@ import tempfile
 from typing import Any
 from collections.abc import Sequence
 
-import auth
 import branding
 import cad_router
 import db
 import doc_helpers
 import job_runner
 import ollama_helpers
-from routes_get import MIME_MAP
 from request_helpers import request_tenant_slug, resolve_tenant_or_400, validate_optional_matter_id
 import stage_guards
 from svg_sanitizer import sanitize_svg
-from routes_get import MIME_MAP
 from doc_helpers import (
     safe_slug_filename, list_matter_files,
     strip_forbidden_markers, parse_discovery,

@@ -230,6 +230,7 @@ def verify_rs256_jwt(
     try:
         keys = fetch_jwks_fn(jwks_url, False)
     except Exception as exc:
+        logger.warning("Unable to fetch %s JWKS: %s: %s", label, type(exc).__name__, exc)
         return False, None, f"Unable to fetch {label} JWKS: {exc}"
 
     candidates = [k for k in keys if isinstance(k, dict) and (not kid or k.get("kid") == kid)]
@@ -238,6 +239,7 @@ def verify_rs256_jwt(
             keys = fetch_jwks_fn(jwks_url, True)
             candidates = [k for k in keys if isinstance(k, dict) and k.get("kid") == kid]
         except Exception as exc:
+            logger.warning("Unable to refresh %s JWKS: %s: %s", label, type(exc).__name__, exc)
             return False, None, f"Unable to refresh {label} JWKS: {exc}"
 
     signing_input = f"{parts[0]}.{parts[1]}".encode("ascii")
