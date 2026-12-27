@@ -181,6 +181,7 @@ def test_opted_in_draft_stages_only_in_staging_and_preserves_brand_json(
     _seed_tenant("apex-field")
     brand_before = tb.load_tenant_brand("apex-field")
     brand_row_before = db.get_tenant_brand("apex-field")
+    assert brand_row_before is not None
 
     # Opt in via route
     h_consent = _DummyHandler("/api/tenants/apex-field/generative/consent")

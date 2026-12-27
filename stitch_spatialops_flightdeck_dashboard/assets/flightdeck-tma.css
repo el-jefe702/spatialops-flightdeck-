@@ -274,7 +274,41 @@ a.tma-skip-link:not(:focus):not(:focus-visible) {
   color: var(--tma-text);
 }
 
-.tma-banner[hidden] {
+.tma-conflict-banner {
+  border-color: rgba(255, 84, 73, 0.55);
+  background: rgba(127, 29, 29, 0.24);
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.tma-conflict-banner-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+.tma-conflict-banner-title {
+  font-family: 'Space Grotesk', sans-serif;
+  font-size: 12px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--tma-danger);
+}
+
+.tma-kv-row-error {
+  border-color: rgba(255, 84, 73, 0.55);
+  background: rgba(127, 29, 29, 0.22);
+}
+
+.tma-kv-row-error .tma-kv-val {
+  color: var(--tma-danger);
+}
+
+.tma-banner[hidden],
+.tma-kv-row[hidden],
+.tma-btn[hidden] {
   display: none;
 }
 
@@ -440,6 +474,19 @@ a.tma-skip-link:not(:focus):not(:focus-visible) {
   border-color: rgba(208, 48, 240, 0.55);
   color: var(--tma-text);
   background: rgba(208, 48, 240, 0.12);
+}
+
+.tma-btn-danger {
+  border-color: var(--tma-danger);
+  background: var(--tma-danger);
+  color: #0B0A10;
+  font-weight: 700;
+}
+
+.tma-btn-danger:hover,
+.tma-btn-danger:focus-visible {
+  border-color: #FF8A80;
+  filter: brightness(1.06);
 }
 
 .tma-btn-full {
@@ -788,4 +835,13 @@ a.tma-skip-link:not(:focus):not(:focus-visible) {
 
 .tma-toast.is-ok {
   border-color: var(--tma-success);
+}
+
+/* Keep shared flightdeck-core.js toasts above the TMA bottom tabbar */
+body[data-tma-app="true"] .fd-toast {
+  bottom: calc(var(--tma-nav-h) + env(safe-area-inset-bottom, 0px) + 14px);
+  left: 16px;
+  right: 16px;
+  max-width: none;
+  z-index: 60;
 }

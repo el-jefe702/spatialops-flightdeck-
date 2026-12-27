@@ -46,6 +46,15 @@
         <span>Opened outside Telegram — running in desktop/browser preview mode. Open via <strong>/flightdeck</strong> in your Telegram bot for native auth &amp; haptics.</span>
       </div>
 
+      <!-- Sync Conflict Alert Banner (clears only upon resolution) -->
+      <div id="tma-conflict-banner" class="tma-banner is-error tma-conflict-banner" role="alert" aria-live="assertive" hidden>
+        <div class="tma-conflict-banner-copy">
+          <strong class="tma-conflict-banner-title">Sync Conflict Detected</strong>
+          <span id="tma-conflict-banner-text">Local offline edits conflict with a newer server revision.</span>
+        </div>
+        <button id="tma-btn-review-conflict" type="button" class="tma-btn tma-btn-compact tma-btn-danger">Review Conflict</button>
+      </div>
+
       <!-- VIEW 1: HOME / QUICK LAUNCHPAD -->
       <section id="tma-view-home" class="tma-view" aria-label="Quick Launchpad">
         <div class="tma-card tma-card-accent">
@@ -212,8 +221,13 @@
               <span class="tma-kv-key">Offline Queue</span>
               <span id="tma-diag-queue" class="tma-kv-val">Checking…</span>
             </div>
+            <div id="tma-diag-conflict-row" class="tma-kv-row tma-kv-row-error" hidden>
+              <span class="tma-kv-key">Sync Conflict</span>
+              <span id="tma-diag-conflict" class="tma-kv-val">Action required</span>
+            </div>
           </div>
           <div class="tma-btn-row">
+            <button id="tma-btn-status-review-conflict" type="button" class="tma-btn tma-btn-compact tma-btn-danger" hidden>Review Conflict</button>
             <button id="tma-btn-sync-queue" type="button" class="tma-btn tma-btn-compact">Sync Offline Queue</button>
             <a href="/" class="tma-btn tma-btn-compact">Full Desktop HUD</a>
           </div>
