@@ -1947,6 +1947,289 @@ function _parseFetchResponse(r) {
   });
 }
 
+function _formatAuthNotificationText(status, rawMessage, data) {
+  if (isTelegramAuthError(status, data)) {
+    const tgMsg = String(rawMessage || '').trim();
+    if (tgMsg && tgMsg.length <= 120) return tgMsg;
+    return 'Telegram session expired or unauthorized. Reopen FlightDeck from Telegram.';
+  }
+  const cleanRaw = String(rawMessage || '').trim();
+  const isVerboseSchemeHint = /Cloudflare Access|X-FlightDeck-Token|Authorization:\s*Bearer|FLIGHTDECK_API_TOKEN/i.test(cleanRaw);
+  if (status === 401) {
+    if (cleanRaw && cleanRaw.length <= 110 && !isVerboseSchemeHint) {
+      return cleanRaw;
+    }
+    return 'Session expired or unauthorized — sign in or enter an API token.';
+  }
+  if (data && (data.error === 'FORBIDDEN_ADMIN_ONLY' || data.error === 'FORBIDDEN_TENANT_SCOPE') && cleanRaw && cleanRaw.length <= 120) {
+    return cleanRaw;
+  }
+  if (cleanRaw && cleanRaw.length <= 110 && !isVerboseSchemeHint) {
+    return cleanRaw;
+  }
+  const isBranding = Boolean(
+    typeof document !== 'undefined' &&
+    document.body &&
+    document.body.dataset &&
+    document.body.dataset.brandingStudio
+  );
+  return isBranding
+    ? 'Session not authenticated — previewing locally'
+    : 'Session not authenticated — sign in or enter an API token';
+}
+
+function _mountAuthNotificationSlot() {
+  if (typeof document === 'undefined' || !document.createElement) return null;
+  let slot = typeof document.getElementById === 'function'
+    ? document.getElementById('fd-auth-notification-slot')
+    : null;
+  if (slot) return slot;
+
+  slot = document.createElement('section');
+  slot.id = 'fd-auth-notification-slot';
+  slot.className = 'fd-auth-slot';
+  slot.setAttribute('role', 'region');
+  slot.setAttribute('aria-label', 'Authentication status');
+  slot.hidden = true;
+  if (slot.dataset) {
+    slot.dataset.tone = 'error';
+    slot.dataset.authSlot = 'true';
+  }
+
+  const bar = document.createElement('div');
+  bar.className = 'fd-auth-bar';
+
+  const copy = document.createElement('div');
+  copy.className = 'fd-auth-bar-copy';
+
+  if (typeof document.createElementNS === 'function') {
+    const iconSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    iconSvg.setAttribute('class', 'fd-auth-icon');
+    iconSvg.setAttribute('viewBox', '0 0 24 24');
+    iconSvg.setAttribute('fill', 'none');
+    iconSvg.setAttribute('stroke', 'currentColor');
+    iconSvg.setAttribute('stroke-width', '2');
+    iconSvg.setAttribute('aria-hidden', 'true');
+    const tri = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    tri.setAttribute('d', 'M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z');
+    const line1 = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+    line1.setAttribute('x1', '12');
+    line1.setAttribute('y1', '9');
+    line1.setAttribute('x2', '12');
+    line1.setAttribute('y2', '13');
+    const line2 = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+    line2.setAttribute('x1', '12');
+    line2.setAttribute('y1', '17');
+    line2.setAttribute('x2', '12.01');
+    line2.setAttribute('y2', '17');
+    iconSvg.appendChild(tri);
+    iconSvg.appendChild(line1);
+    iconSvg.appendChild(line2);
+    copy.appendChild(iconSvg);
+  }
+
+  const statusLbl = document.createElement('span');
+  statusLbl.className = 'fd-auth-status-label';
+  statusLbl.textContent = 'STATUS:';
+
+  const msgEl = document.createElement('span');
+  msgEl.id = 'fd-auth-message';
+  msgEl.className = 'fd-auth-message';
+  msgEl.setAttribute('role', 'alert');
+  msgEl.setAttribute('aria-live', 'assertive');
+
+  copy.appendChild(statusLbl);
+  copy.appendChild(msgEl);
+
+  const actions = document.createElement('div');
+  actions.className = 'fd-auth-bar-actions';
+
+  const toggleBtn = document.createElement('button');
+  toggleBtn.id = 'fd-auth-toggle-drawer';
+  toggleBtn.type = 'button';
+  toggleBtn.className = 'fd-auth-btn fd-auth-btn--accent';
+  toggleBtn.setAttribute('aria-expanded', 'false');
+  toggleBtn.setAttribute('aria-controls', 'fd-auth-signin-drawer');
+  toggleBtn.textContent = 'Sign In / Token';
+
+  const dismissBtn = document.createElement('button');
+  dismissBtn.id = 'fd-auth-dismiss-btn';
+  dismissBtn.type = 'button';
+  dismissBtn.className = 'fd-auth-btn fd-auth-btn--ghost';
+  dismissBtn.setAttribute('aria-label', 'Dismiss authentication notice');
+  dismissBtn.textContent = 'Dismiss';
+
+  actions.appendChild(toggleBtn);
+  actions.appendChild(dismissBtn);
+  bar.appendChild(copy);
+  bar.appendChild(actions);
+
+  const drawer = document.createElement('form');
+  drawer.id = 'fd-auth-signin-drawer';
+  drawer.className = 'fd-auth-drawer';
+  drawer.hidden = true;
+
+  const fieldWrap = document.createElement('div');
+  fieldWrap.className = 'fd-auth-drawer-field';
+
+  const tokenLabel = document.createElement('label');
+  tokenLabel.className = 'fd-auth-drawer-label';
+  tokenLabel.setAttribute('for', 'fd-auth-token-input');
+  tokenLabel.textContent = 'API TOKEN OR SESSION KEY';
+
+  const tokenInput = document.createElement('input');
+  tokenInput.id = 'fd-auth-token-input';
+  tokenInput.type = 'password';
+  tokenInput.className = 'fd-auth-token-input';
+  tokenInput.setAttribute('autocomplete', 'off');
+  tokenInput.setAttribute('spellcheck', 'false');
+  tokenInput.setAttribute('placeholder', 'Enter token or session key...');
+
+  fieldWrap.appendChild(tokenLabel);
+  fieldWrap.appendChild(tokenInput);
+
+  const drawerActions = document.createElement('div');
+  drawerActions.className = 'fd-auth-drawer-actions';
+
+  const submitBtn = document.createElement('button');
+  submitBtn.id = 'fd-auth-submit-btn';
+  submitBtn.type = 'submit';
+  submitBtn.className = 'fd-auth-btn fd-auth-btn--solid';
+  submitBtn.textContent = 'Authenticate & Retry';
+
+  const oidcBtn = document.createElement('button');
+  oidcBtn.id = 'fd-auth-oidc-btn';
+  oidcBtn.type = 'button';
+  oidcBtn.className = 'fd-auth-btn fd-auth-btn--ghost';
+  oidcBtn.textContent = 'Sign in with OIDC';
+
+  drawerActions.appendChild(submitBtn);
+  drawerActions.appendChild(oidcBtn);
+  drawer.appendChild(fieldWrap);
+  drawer.appendChild(drawerActions);
+
+  slot.appendChild(bar);
+  slot.appendChild(drawer);
+
+  slot._msgEl = msgEl;
+  slot._toggleBtn = toggleBtn;
+  slot._drawerEl = drawer;
+  slot._tokenInput = tokenInput;
+
+  toggleBtn.addEventListener('click', function () {
+    toggleAuthDrawer();
+  });
+
+  dismissBtn.addEventListener('click', function () {
+    hideAuthNotification();
+  });
+
+  drawer.addEventListener('submit', function (ev) {
+    if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
+    const rawToken = String(tokenInput.value || '').trim();
+    if (!rawToken) {
+      msgEl.textContent = 'Enter an API token or session key to authenticate.';
+      if (typeof tokenInput.focus === 'function') tokenInput.focus();
+      return;
+    }
+    setAuthToken(rawToken);
+    tokenInput.value = '';
+    hideAuthNotification();
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+      try {
+        let retryEvent = null;
+        if (typeof CustomEvent === 'function') {
+          retryEvent = new CustomEvent('flightdeck:auth-retry', { detail: { hasToken: true } });
+        } else if (typeof Event === 'function') {
+          retryEvent = new Event('flightdeck:auth-retry');
+        }
+        if (retryEvent) window.dispatchEvent(retryEvent);
+      } catch (err) {
+        console.warn('[flightdeck] auth-retry event dispatch failed:', err);
+      }
+    }
+  });
+
+  oidcBtn.addEventListener('click', function () {
+    initOidcAuth()
+      .then(function (res) {
+        if (res && res.config) {
+          startOidcLogin(res.config);
+        } else {
+          msgEl.textContent = 'OIDC login is not configured — enter an API token instead.';
+        }
+      })
+      .catch(function (err) {
+        console.warn('[flightdeck] OIDC sign-in trigger failed:', err);
+        msgEl.textContent = 'Unable to reach OIDC configuration — enter an API token instead.';
+      });
+  });
+
+  const header = typeof document.querySelector === 'function' ? document.querySelector('header') : null;
+  if (header && header.parentNode && typeof header.parentNode.insertBefore === 'function') {
+    header.parentNode.insertBefore(slot, header.nextSibling || null);
+  } else if (document.body) {
+    if (typeof document.body.insertBefore === 'function' && document.body.firstChild) {
+      document.body.insertBefore(slot, document.body.firstChild);
+    } else if (typeof document.body.appendChild === 'function') {
+      document.body.appendChild(slot);
+    }
+  }
+  return slot;
+}
+
+function showAuthNotification(status, message, data) {
+  const slot = _mountAuthNotificationSlot();
+  const displayText = _formatAuthNotificationText(status, message, data);
+  if (!slot) return displayText;
+  if (slot.dataset) {
+    slot.dataset.status = String(status || '');
+    slot.dataset.tone = 'error';
+  }
+  const msgEl = slot._msgEl || (typeof document.getElementById === 'function' ? document.getElementById('fd-auth-message') : null);
+  if (msgEl) {
+    msgEl.textContent = displayText;
+  } else {
+    slot.textContent = displayText;
+  }
+  slot.hidden = false;
+  return displayText;
+}
+
+function hideAuthNotification() {
+  if (typeof document === 'undefined' || typeof document.getElementById !== 'function') return;
+  const slot = document.getElementById('fd-auth-notification-slot');
+  if (!slot) return;
+  slot.hidden = true;
+  const drawer = slot._drawerEl || document.getElementById('fd-auth-signin-drawer');
+  const toggleBtn = slot._toggleBtn || document.getElementById('fd-auth-toggle-drawer');
+  if (drawer) drawer.hidden = true;
+  if (toggleBtn) toggleBtn.setAttribute('aria-expanded', 'false');
+}
+
+function toggleAuthDrawer(forceOpen) {
+  const slot = _mountAuthNotificationSlot();
+  if (!slot) return false;
+  const drawer = slot._drawerEl || (typeof document.getElementById === 'function' ? document.getElementById('fd-auth-signin-drawer') : null);
+  const toggleBtn = slot._toggleBtn || (typeof document.getElementById === 'function' ? document.getElementById('fd-auth-toggle-drawer') : null);
+  const tokenInput = slot._tokenInput || (typeof document.getElementById === 'function' ? document.getElementById('fd-auth-token-input') : null);
+  if (!drawer) return false;
+  const nextOpen = typeof forceOpen === 'boolean' ? forceOpen : Boolean(drawer.hidden);
+  slot.hidden = false;
+  drawer.hidden = !nextOpen;
+  if (toggleBtn) toggleBtn.setAttribute('aria-expanded', String(nextOpen));
+  if (nextOpen && tokenInput && typeof tokenInput.focus === 'function') {
+    tokenInput.focus();
+  }
+  return nextOpen;
+}
+
+if (typeof window !== 'undefined') {
+  window.showAuthNotification = showAuthNotification;
+  window.hideAuthNotification = hideAuthNotification;
+  window.toggleAuthDrawer = toggleAuthDrawer;
+}
+
 function _handleNonOidcAuthStatus(res) {
   if (!res || res.ok) return res;
   const status = Number(res.status) || 0;
@@ -1962,18 +2245,14 @@ function _handleNonOidcAuthStatus(res) {
         ? fallbackMsg
         : 'Session expired or API key revoked (HTTP 401). Please re-authenticate.';
     }
-    if (typeof showToast === 'function') {
-      showToast(errorMessage, 'error');
-    }
+    showAuthNotification(401, errorMessage, data);
   } else if (status === 403) {
     if (!data || (!data.message && !data.error)) {
       errorMessage = isTelegramAuthError(status, data)
         ? fallbackMsg
         : 'Permission denied for your tenant or role (HTTP 403).';
     }
-    if (typeof showToast === 'function') {
-      showToast(errorMessage, 'error');
-    }
+    showAuthNotification(403, errorMessage, data);
   }
   return {
     ok: false,

@@ -457,9 +457,14 @@
 
   function loadMatters() {
     var listEl = $('tma-matters-list');
+    var countEl = $('tma-matters-count');
     return tmaApiFetch('/api/matters?limit=20')
       .then(function (r) {
-        if (!r.ok) throw new Error('HTTP ' + r.status);
+        if (!r.ok) {
+          var httpErr = new Error('HTTP ' + r.status);
+          httpErr.status = r.status;
+          throw httpErr;
+        }
         return r.json();
       })
       .then(function (data) {
@@ -487,11 +492,23 @@
       })
       .catch(function (err) {
         console.warn('[tma] loadMatters failed:', err);
+        var isAuthErr = Boolean(
+          err && (
+            err.status === 401 ||
+            err.status === 403 ||
+            /\b(401|403)\b/.test(String(err.message || ''))
+          )
+        );
+        if (countEl) {
+          countEl.textContent = isAuthErr ? 'Auth required' : 'Unavailable';
+        }
         if (listEl && !state.matters.length) {
           listEl.textContent = '';
           var msg = document.createElement('div');
           msg.className = 'tma-mono tma-muted';
-          msg.textContent = 'Unable to load matters (' + err.message + '). Check Diagnostics tab.';
+          msg.textContent = isAuthErr
+            ? 'Authentication required. Use Sign In / Token above to load matters.'
+            : ('Unable to load matters (' + (err && err.message ? err.message : 'network error') + '). Check Diagnostics tab.');
           listEl.appendChild(msg);
         }
         return [];
@@ -1215,6 +1232,16 @@
     }
 
     bindEvents();
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('flightdeck:auth-retry', function () {
+        loadMatters();
+        if (state.view === 'pipeline' && state.activeMatterId) {
+          loadMatterDetail(state.activeMatterId);
+        } else if (state.view === 'status') {
+          runDiagnostics();
+        }
+      });
+    }
     if (typeof globalScope.subscribeSyncStatus === 'function') {
       globalScope.subscribeSyncStatus(function (syncStatus) {
         renderConflictUi(syncStatus);
