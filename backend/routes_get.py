@@ -391,10 +391,41 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         return
 
     if path == "/api/brand":
+        principal = db.get_handler_principal(self)
         headers = getattr(self, "headers", None)
-        raw_slug = ""
-        if headers is not None:
-            raw_slug = str(headers.get("X-Tenant-Slug") or headers.get("x-tenant-slug") or "").strip().lower()
+        raw_slug = db._get_header_ci(headers, "X-Tenant-Slug").lower() if headers is not None else ""
+        if not principal.is_admin():
+            bound_tid = str(principal.tenant_id or "").strip()
+            if not bound_tid:
+                self._send_json(
+                    403,
+                    {"error": "FORBIDDEN_TENANT_SCOPE", "message": "Authenticated principal is missing a tenant scope."},
+                    send_body=send_body,
+                )
+                return
+            supplied: list[str] = []
+            if raw_slug:
+                supplied.append(raw_slug)
+            for key in ("tenant_id", "tenant_slug"):
+                if qs.get(key) and str(qs[key][0] or "").strip():
+                    supplied.append(str(qs[key][0]).strip())
+            if headers is not None:
+                for hname in ("X-FlightDeck-Tenant", "X-Tenant-Id", "X-FlightDeck-Tenant-Id"):
+                    hval = db._get_header_ci(headers, hname)
+                    if hval:
+                        supplied.append(hval)
+            for cand in supplied:
+                if cand.lower() != bound_tid.lower():
+                    self._send_json(
+                        403,
+                        {
+                            "error": "FORBIDDEN_TENANT_SCOPE",
+                            "message": "Requested tenant does not match authenticated tenant.",
+                            "tenant_id": bound_tid,
+                        },
+                        send_body=send_body,
+                    )
+                    return
         if not raw_slug:
             self._send_json(404, {"error": "tenant_not_configured"}, send_body=send_body)
             return
@@ -787,12 +818,42 @@ def _is_whitelabel_env_enabled() -> bool:
 
 
 def _extract_tenant_id(handler: Any, qs: dict[str, list[str]], body: dict[str, Any] | None = None) -> str:
-    """Extract and validate tenant_id from query string, header, or body (defaults to 'default')."""
+    """Resolve tenant_id bound to principal.tenant_id for non-admins (403 on conflict)."""
+    principal = db.get_handler_principal(handler)
+    headers = getattr(handler, "headers", None)
+
+    if not principal.is_admin():
+        bound_raw = str(principal.tenant_id or "").strip()
+        if not bound_raw:
+            raise PermissionError("Authenticated principal is missing a tenant scope.")
+        bound_tid = db.validate_tenant_id(bound_raw)
+        supplied: list[str] = []
+        if qs:
+            for key in ("tenant_id", "tenant_slug"):
+                if qs.get(key) and str(qs[key][0] or "").strip():
+                    supplied.append(str(qs[key][0]).strip())
+        if headers is not None:
+            for hname in ("X-FlightDeck-Tenant", "X-Tenant-Id", "X-FlightDeck-Tenant-Id", "X-Tenant-Slug"):
+                hval = db._get_header_ci(headers, hname)
+                if hval:
+                    supplied.append(hval)
+        if isinstance(body, dict):
+            for bkey in ("tenant_id", "slug", "tenant_slug"):
+                bval = body.get(bkey)
+                if bval is not None and str(bval).strip():
+                    supplied.append(str(bval).strip())
+        for cand in supplied:
+            if cand.lower() != bound_tid.lower():
+                raise PermissionError(
+                    f"Requested tenant {cand!r} does not match authenticated tenant {bound_tid!r}."
+                )
+        return bound_tid
+
     raw = None
     if qs and qs.get("tenant_id"):
         raw = qs["tenant_id"][0]
-    if not raw and hasattr(handler, "headers") and handler.headers is not None:
-        raw = handler.headers.get("X-FlightDeck-Tenant") or handler.headers.get("X-Tenant-Id")
+    if not raw and headers is not None:
+        raw = db._get_header_ci(headers, "X-FlightDeck-Tenant") or db._get_header_ci(headers, "X-Tenant-Id")
     if not raw and isinstance(body, dict):
         raw = body.get("tenant_id")
     if not raw:
@@ -998,6 +1059,9 @@ def handle_get_tenant_brand(self: Any, path: str, qs: dict[str, list[str]], send
 
     try:
         tenant_id = _extract_tenant_id(self, qs)
+    except PermissionError as exc:
+        self._send_json(403, {"error": "FORBIDDEN_TENANT_SCOPE", "message": str(exc)}, send_body=send_body)
+        return True
     except ValueError as exc:
         self._send_json(400, {"error": "invalid_tenant_id", "detail": str(exc)}, send_body=send_body)
         return True
@@ -1071,13 +1135,22 @@ def handle_get_tenant_brand(self: Any, path: str, qs: dict[str, list[str]], send
     return True
 
 
-def handle_put_tenant_brand(self: Any, path: str, qs: dict[str, list[str]], body: dict[str, Any]) -> None:
-    """Handle PUT /api/tenant/brand with strict brand.schema.json validation and parent-mark rejection."""
+def handle_put_tenant_brand(self: Any, path: str, qs: dict[str, list[str]], body: dict[str, Any]) -> bool:
+    """Handle PUT /api/tenant/brand with strict path match, RBAC, schema validation, and parent-mark rejection."""
+    if path != "/api/tenant/brand":
+        return False
+
+    if not db.require_write(self):
+        return True
+
     try:
         tenant_id = _extract_tenant_id(self, qs, body)
+    except PermissionError as exc:
+        self._send_json(403, {"error": "FORBIDDEN_TENANT_SCOPE", "message": str(exc)})
+        return True
     except ValueError as exc:
         self._send_json(400, {"error": "invalid_tenant_id", "detail": str(exc)})
-        return
+        return True
 
     candidate = dict(body)
     candidate.pop("tenant_id", None)
@@ -1092,7 +1165,7 @@ def handle_put_tenant_brand(self: Any, path: str, qs: dict[str, list[str]], body
                 "detail": "Tenant brand entity must be 'it_whitelabel'.",
             },
         )
-        return
+        return True
 
     if "logo_path" not in candidate or candidate["logo_path"] is None:
         with STATE_LOCK:
@@ -1109,13 +1182,13 @@ def handle_put_tenant_brand(self: Any, path: str, qs: dict[str, list[str]], body
                 "detail": "Tenant brand tokens must not contain parent-brand identifiers.",
             },
         )
-        return
+        return True
 
     try:
         validated = branding.validate_brand_config(candidate, source=f"PUT /api/tenant/brand ({tenant_id})")
     except ValueError as exc:
         self._send_json(422, {"error": "invalid_brand_config", "detail": str(exc)})
-        return
+        return True
 
     with STATE_LOCK:
         saved = db.upsert_tenant_brand(tenant_id, validated)
@@ -1123,6 +1196,7 @@ def handle_put_tenant_brand(self: Any, path: str, qs: dict[str, list[str]], body
     payload = _build_brand_payload(tenant_id, saved)
     payload["ok"] = True
     self._send_json(200, payload)
+    return True
 
 
 def handle_upload_tenant_logo(
@@ -1132,8 +1206,14 @@ def handle_upload_tenant_logo(
     json_body: dict[str, Any] | None = None,
 ) -> None:
     """Handle POST/PUT /api/tenant/brand/logo (JSON base64/content, raw image/*, or multipart)."""
+    if not db.require_write(self):
+        return
+
     try:
         tenant_id = _extract_tenant_id(self, qs, json_body)
+    except PermissionError as exc:
+        self._send_json(403, {"error": "FORBIDDEN_TENANT_SCOPE", "message": str(exc)})
+        return
     except ValueError as exc:
         self._send_json(400, {"error": "invalid_tenant_id", "detail": str(exc)})
         return

@@ -1,0 +1,524 @@
+"""Unit and route tests for opt-in generative asset staging and human review gate."""
+from __future__ import annotations
+
+import base64
+import hashlib
+import io
+import json
+import sys
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+for _p in (REPO_ROOT, REPO_ROOT / "backend", REPO_ROOT / "scripts"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+
+import branding  # noqa: E402
+import db  # noqa: E402
+from backend import routes_get  # noqa: E402
+from backend import typst_runner  # noqa: E402
+from backend.whitelabel import asset_generator as ag  # noqa: E402
+from backend.whitelabel import engine as tb  # noqa: E402
+from backend.whitelabel import routes as routes_branding  # noqa: E402
+
+VALID_PNG = b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\x0dIHDR" + b"\x00" * 24
+VALID_SVG = (
+    b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">'
+    b'<circle cx="32" cy="32" r="24" fill="#38BDF8"/>'
+    b"</svg>"
+)
+
+
+class _DummyHandler:
+    def __init__(self, path: str = "", principal: Any | None = None) -> None:
+        self.path = path
+        self.headers: dict[str, str] = {}
+        self.status_code: int = 0
+        self.headers_out: dict[str, str] = {}
+        self.json_body: Any = None
+        self.wfile = io.BytesIO()
+        if principal is not None:
+            self.principal = principal
+
+    def _send_json(self, code: int, payload: Any, send_body: bool = True) -> None:
+        self.status_code = code
+        self.json_body = payload
+
+    def send_response(self, code: int) -> None:
+        self.status_code = code
+
+    def send_header(self, k: str, v: str) -> None:
+        self.headers_out[k] = v
+
+    def end_headers(self) -> None:
+        pass
+
+
+class _FakeHTTPResponse:
+    def __init__(self, payload: dict[str, Any]) -> None:
+        self._raw = json.dumps(payload).encode("utf-8")
+
+    def read(self) -> bytes:
+        return self._raw
+
+    def __enter__(self) -> _FakeHTTPResponse:
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb_arg: Any) -> bool:
+        return False
+
+
+def _init_temp_data(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    assets_dir = tmp_path / "tenant_assets"
+    assets_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("FLIGHTDECK_TENANT_ASSETS_DIR", str(assets_dir))
+    monkeypatch.setattr(db, "DATA_DIR", str(data_dir))
+    monkeypatch.setattr(db, "DB_PATH", str(data_dir / "flightdeck.db"))
+    db.reset_init_state()
+    db.init_db()
+    return data_dir
+
+
+def _seed_tenant(slug: str = "apex-field") -> dict[str, Any]:
+    return tb.save_tenant_brand(
+        slug,
+        {
+            "slug": slug,
+            "identity": {
+                "brand_name": "Apex Field Systems",
+                "workspace_title": "OPERATIONS COMMAND",
+                "tagline": "Deterministic Partner Dispatch",
+            },
+        },
+    )
+
+
+def test_unconsented_tenant_returns_403_and_sends_zero_outbound_requests(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _init_temp_data(monkeypatch, tmp_path)
+    _seed_tenant("apex-field")
+    monkeypatch.setenv("GEMINI_API_KEY", "AIzaTestSecretKey1234567890")
+
+    called = False
+
+    def _forbid_urlopen(*args: Any, **kwargs: Any) -> Any:
+        nonlocal called
+        called = True
+        raise AssertionError("urllib.request.urlopen must not be called without tenant consent")
+
+    monkeypatch.setattr(urllib.request, "urlopen", _forbid_urlopen)
+
+    h = _DummyHandler("/api/tenants/apex-field/generative/draft")
+    handled = routes_branding.handle_post_branding(
+        h,
+        "/api/tenants/apex-field/generative/draft",
+        {
+            "slot": "mark",
+            "prompt": "minimalist geometric avionics badge",
+            "classification": "CLIENT-ISOLATED",
+            "entity": "it_whitelabel",
+        },
+    )
+    assert handled is True
+    assert h.status_code == 403
+    assert h.json_body["error"] == "cloud_egress_consent_required"
+    assert called is False
+
+
+@pytest.mark.parametrize(
+    "bad_prompt",
+    [
+        "Emblem inspired by SpatialOps, LLC logo",
+        "SLCreations geometric crest",
+        "Defiant Fungi dark vector badge",
+        "Logo for client jane.doe@example.com",
+        "Call 555-867-5309 for dispatch emblem",
+        "SSN 123-45-6789 badge",
+        "Reference matter MAT-20261226-001",
+        "Server 192.168.1.42 network crest",
+    ],
+)
+def test_prompt_with_parent_brands_or_pii_fails_validation_before_http_call(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, bad_prompt: str
+) -> None:
+    _init_temp_data(monkeypatch, tmp_path)
+    _seed_tenant("apex-field")
+    ag.set_tenant_egress_consent("apex-field", True, updated_by="ops-admin")
+    monkeypatch.setenv("GEMINI_API_KEY", "AIzaTestSecretKey1234567890")
+
+    called = False
+
+    def _forbid_urlopen(*args: Any, **kwargs: Any) -> Any:
+        nonlocal called
+        called = True
+        raise AssertionError("urllib.request.urlopen must not be called for invalid prompts")
+
+    monkeypatch.setattr(urllib.request, "urlopen", _forbid_urlopen)
+
+    h = _DummyHandler("/api/tenants/apex-field/generative/draft")
+    handled = routes_branding.handle_post_branding(
+        h,
+        "/api/tenants/apex-field/generative/draft",
+        {"slot": "mark", "prompt": bad_prompt},
+    )
+    assert handled is True
+    assert h.status_code == 422
+    assert h.json_body["error"] == "invalid_generation_prompt"
+    assert called is False
+
+
+def test_opted_in_draft_stages_only_in_staging_and_preserves_brand_json(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    data_dir = _init_temp_data(monkeypatch, tmp_path)
+    _seed_tenant("apex-field")
+    brand_before = tb.load_tenant_brand("apex-field")
+
+    # Opt in via route
+    h_consent = _DummyHandler("/api/tenants/apex-field/generative/consent")
+    assert routes_branding.handle_post_branding(
+        h_consent,
+        "/api/tenants/apex-field/generative/consent",
+        {"cloud_egress_consent": True},
+    ) is True
+    assert h_consent.status_code == 200
+    assert h_consent.json_body["consent"]["cloud_egress_consent"] is True
+
+    monkeypatch.setenv("GEMINI_API_KEY", "AIzaTestSecretKey1234567890")
+    monkeypatch.setenv("GEMINI_IMAGE_MODEL", "nano-banana-3-preview")
+
+    captured: dict[str, Any] = {}
+
+    def _mock_urlopen(req: urllib.request.Request, timeout: float = 0.0) -> _FakeHTTPResponse:
+        captured["url"] = req.full_url
+        captured["headers"] = {k.lower(): v for k, v in req.header_items()}
+        captured["body"] = json.loads(req.data.decode("utf-8")) if req.data else {}
+        return _FakeHTTPResponse(
+            {
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {
+                                    "inlineData": {
+                                        "mimeType": "image/png",
+                                        "data": base64.b64encode(VALID_PNG).decode("ascii"),
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                ]
+            }
+        )
+
+    monkeypatch.setattr(urllib.request, "urlopen", _mock_urlopen)
+
+    h_draft = _DummyHandler("/api/tenants/apex-field/generative/draft")
+    assert routes_branding.handle_post_branding(
+        h_draft,
+        "/api/tenants/apex-field/generative/draft",
+        {"slot": "mark", "prompt": "minimalist geometric telemetry compass in cyan"},
+    ) is True
+    assert h_draft.status_code == 200
+    draft = h_draft.json_body["draft"]
+    assert draft["provider"] == "gemini"
+    assert draft["model"] == "nano-banana-3-preview"
+    assert draft["status"] == "staged"
+    assert draft["approved_by"] is None
+    assert draft["sha256"] == hashlib.sha256(VALID_PNG).hexdigest()
+    assert len(draft["prompt_hash"]) == 64
+    assert draft["created_at"]
+
+    # Verify HTTP call pattern matches GEMINI_IMAGE_MODEL + x-goog-api-key
+    assert captured["url"] == "https://generativelanguage.googleapis.com/v1beta/models/nano-banana-3-preview:generateContent"
+    assert captured["headers"]["x-goog-api-key"] == "AIzaTestSecretKey1234567890"
+
+    # Verify files exist ONLY in staging/ and tenant_brands / assets/ are untouched
+    staging_dir = data_dir / "tenants" / "apex-field" / "staging"
+    assert (staging_dir / "mark.draft.png").is_file()
+    assert (staging_dir / "mark.provenance.json").is_file()
+    assert tb.load_tenant_brand("apex-field") == brand_before
+    assert not (Path(branding.get_tenant_assets_dir()) / "apex-field" / "mark.png").exists()
+
+    # Verify preview route serves staged bytes with strict headers
+    h_prev = _DummyHandler("/api/tenants/apex-field/generative/drafts/mark/preview")
+    routes_get.handle_get(h_prev, send_body=True)
+    assert h_prev.status_code == 200
+    assert h_prev.wfile.getvalue() == VALID_PNG
+    assert h_prev.headers_out["X-Content-Type-Options"] == "nosniff"
+    assert "sandbox" in h_prev.headers_out["Content-Security-Policy"]
+
+
+def test_approve_and_freeze_validates_freezes_sha256_and_records_approver(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    data_dir = _init_temp_data(monkeypatch, tmp_path)
+    _seed_tenant("apex-field")
+    ag.set_tenant_egress_consent("apex-field", True, updated_by="ops-admin")
+    monkeypatch.setenv("GEMINI_API_KEY", "AIzaTestSecretKey1234567890")
+
+    # Return an SVG with an unsafe <script> tag to verify sanitizer enforcement
+    dirty_svg = (
+        b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" onload="alert(1)">'
+        b"<script>evil()</script>"
+        b'<circle cx="32" cy="32" r="20" fill="#38BDF8"/>'
+        b"</svg>"
+    )
+
+    def _mock_urlopen(req: urllib.request.Request, timeout: float = 0.0) -> _FakeHTTPResponse:
+        return _FakeHTTPResponse(
+            {
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {
+                                    "inlineData": {
+                                        "mimeType": "image/svg+xml",
+                                        "data": base64.b64encode(dirty_svg).decode("ascii"),
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                ]
+            }
+        )
+
+    monkeypatch.setattr(urllib.request, "urlopen", _mock_urlopen)
+
+    ag.generate_staged_draft("apex-field", "mark", "minimalist cyan circle emblem")
+
+    operator = db.AuthPrincipal(
+        user_id="reviewer@partner.example",
+        tenant_id="apex-field",
+        role="tenant_operator",
+        allowed_avenues=("it_whitelabel",),
+        auth_method="oidc",
+    )
+    h_app = _DummyHandler("/api/tenants/apex-field/generative/approve", principal=operator)
+    assert routes_branding.handle_post_branding(
+        h_app,
+        "/api/tenants/apex-field/generative/approve",
+        {"slot": "mark"},
+    ) is True
+    assert h_app.status_code == 200
+    asset = h_app.json_body["asset"]
+    prov = h_app.json_body["provenance"]
+
+    assert prov["status"] == "approved"
+    assert prov["approved_by"] == "reviewer@partner.example"
+    assert prov["sha256"] == asset["sha256"]
+
+    # Frozen file exists in tenant assets/ and is sanitized
+    frozen_path = Path(branding.get_tenant_assets_dir()) / "apex-field" / "mark.svg"
+    assert frozen_path.is_file()
+    frozen_bytes = frozen_path.read_bytes()
+    assert b"<script" not in frozen_bytes.lower()
+    assert b"onload" not in frozen_bytes.lower()
+    assert hashlib.sha256(frozen_bytes).hexdigest() == asset["sha256"]
+
+    # Temporary draft file was removed after freezing
+    assert not (data_dir / "tenants" / "apex-field" / "staging" / "mark.draft.svg").exists()
+
+    # Live asset slot serves frozen bytes
+    h_live = _DummyHandler("/api/tenants/apex-field/assets/mark")
+    routes_get.handle_get(h_live, send_body=True)
+    assert h_live.status_code == 200
+    assert h_live.wfile.getvalue() == frozen_bytes
+
+
+def test_reject_draft_deletes_staged_files_and_leaves_active_svg_untouched(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    data_dir = _init_temp_data(monkeypatch, tmp_path)
+    _seed_tenant("apex-field")
+    ag.set_tenant_egress_consent("apex-field", True, updated_by="ops-admin")
+    monkeypatch.setenv("GEMINI_API_KEY", "AIzaTestSecretKey1234567890")
+
+    def _mock_urlopen(req: urllib.request.Request, timeout: float = 0.0) -> _FakeHTTPResponse:
+        return _FakeHTTPResponse(
+            {
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {
+                                    "inlineData": {
+                                        "mimeType": "image/png",
+                                        "data": base64.b64encode(VALID_PNG).decode("ascii"),
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                ]
+            }
+        )
+
+    monkeypatch.setattr(urllib.request, "urlopen", _mock_urlopen)
+
+    ag.generate_staged_draft("apex-field", "mark", "minimalist hex grid emblem")
+    staging_dir = data_dir / "tenants" / "apex-field" / "staging"
+    assert (staging_dir / "mark.draft.png").is_file()
+    assert (staging_dir / "mark.provenance.json").is_file()
+
+    h_rej = _DummyHandler("/api/tenants/apex-field/generative/reject")
+    assert routes_branding.handle_post_branding(
+        h_rej,
+        "/api/tenants/apex-field/generative/reject",
+        {"slot": "mark"},
+    ) is True
+    assert h_rej.status_code == 200
+    assert h_rej.json_body["rejected"] is True
+    assert not (staging_dir / "mark.draft.png").exists()
+    assert not (staging_dir / "mark.provenance.json").exists()
+
+    # Procedural SVG emblem remains active and unchanged
+    raw_svg, ctype, _ = tb.resolve_tenant_asset("apex-field", "emblem", generated=True)
+    assert ctype == "image/svg+xml"
+    assert b"<svg" in raw_svg
+
+
+def test_viewer_role_blocked_by_require_write_on_generative_routes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _init_temp_data(monkeypatch, tmp_path)
+    viewer = db.AuthPrincipal(
+        user_id="viewer@partner.example",
+        tenant_id="apex-field",
+        role="tenant_viewer",
+        allowed_avenues=("it_whitelabel",),
+        auth_method="oidc",
+    )
+    for action, body in (
+        ("consent", {"cloud_egress_consent": True}),
+        ("draft", {"slot": "mark", "prompt": "cyan hexagon"}),
+        ("approve", {"slot": "mark"}),
+        ("reject", {"slot": "mark"}),
+    ):
+        h = _DummyHandler(f"/api/tenants/apex-field/generative/{action}", principal=viewer)
+        assert routes_branding.handle_post_branding(
+            h,
+            f"/api/tenants/apex-field/generative/{action}",
+            body,
+        ) is True
+        assert h.status_code == 403
+        assert h.json_body["error"] == "FORBIDDEN_READ_ONLY"
+
+
+def test_provider_errors_redact_api_key(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _init_temp_data(monkeypatch, tmp_path)
+    ag.set_tenant_egress_consent("apex-field", True, updated_by="ops-admin")
+    secret_key = "AIzaSuperSecretKey9876543210ABC"
+    monkeypatch.setenv("GEMINI_API_KEY", secret_key)
+
+    def _boom(*args: Any, **kwargs: Any) -> Any:
+        raise urllib.error.URLError(f"upstream rejected x-goog-api-key={secret_key}")
+
+    monkeypatch.setattr(urllib.request, "urlopen", _boom)
+
+    h = _DummyHandler("/api/tenants/apex-field/generative/draft")
+    assert routes_branding.handle_post_branding(
+        h,
+        "/api/tenants/apex-field/generative/draft",
+        {"slot": "mark", "prompt": "minimalist geometric emblem"},
+    ) is True
+    assert h.status_code == 502
+    assert secret_key not in h.json_body["message"]
+    assert "[REDACTED]" in h.json_body["message"]
+
+
+def test_typst_and_zola_compile_paths_are_offline_and_deterministic_with_frozen_asset(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    data_dir = _init_temp_data(monkeypatch, tmp_path)
+    _seed_tenant("apex-field")
+
+    # Verify compile modules do not import asset_generator or read staging directories
+    typst_src = (REPO_ROOT / "backend" / "typst_runner.py").read_text(encoding="utf-8")
+    zola_src = (REPO_ROOT / "backend" / "zola_runner.py").read_text(encoding="utf-8")
+    assert "asset_generator" not in typst_src
+    assert "asset_generator" not in zola_src
+    assert "staging" not in typst_src
+
+    # Freeze a generative asset into tenant storage
+    meta = tb.save_tenant_asset("apex-field", "mark", "mark.svg", "image/svg+xml", VALID_SVG)
+    frozen_path = Path(branding.get_tenant_assets_dir()) / "apex-field" / meta["filename"]
+    assert frozen_path.is_file()
+
+    # Run two consecutive Typst 0.15.1 compile passes with fixed creation_timestamp
+    typ_file = tmp_path / "doc.typ"
+    typ_file.write_text('= Frozen Asset Doc\n', encoding="utf-8")
+    pdf_a = tmp_path / "build_a.pdf"
+    pdf_b = tmp_path / "build_b.pdf"
+
+    monkeypatch.setattr(typst_runner, "verify_typst_version", lambda *a, **kw: "typst 0.15.1")
+
+    def _deterministic_run_cmd(cmd: list[str]) -> tuple[int, str, str]:
+        # Deterministic mock compiler that hashes the exact command args + frozen asset bytes
+        out_pdf = Path(cmd[-1])
+        hasher = hashlib.sha256()
+        for arg in cmd[:-1]:
+            if arg.startswith("--creation-timestamp=") or arg.startswith("--input"):
+                hasher.update(arg.encode("utf-8"))
+        hasher.update(frozen_path.read_bytes())
+        out_pdf.write_bytes(b"%PDF-1.7\n%deterministic:" + hasher.hexdigest().encode("ascii") + b"\n")
+        return 0, "", ""
+
+    res_a = typst_runner.compile_typst(
+        str(typ_file),
+        str(pdf_a),
+        "it_whitelabel",
+        white_label=True,
+        creation_timestamp=1700000000,
+        assets={"mark.svg": str(frozen_path)},
+        run_cmd=_deterministic_run_cmd,
+    )
+    res_b = typst_runner.compile_typst(
+        str(typ_file),
+        str(pdf_b),
+        "it_whitelabel",
+        white_label=True,
+        creation_timestamp=1700000000,
+        assets={"mark.svg": str(frozen_path)},
+        run_cmd=_deterministic_run_cmd,
+    )
+    assert res_a.pdf_sha256 == res_b.pdf_sha256
+    assert typst_runner.sha256_file(str(pdf_a)) == typst_runner.sha256_file(str(pdf_b))
+
+
+def test_zero_new_dependencies_and_branding_html_controls_present() -> None:
+    reqs = [
+        line.strip()
+        for line in (REPO_ROOT / "requirements.txt").read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
+    assert reqs == ["psycopg[binary,pool]==3.2.13", "boto3==1.37.18"]
+
+    html = (REPO_ROOT / "stitch_spatialops_flightdeck_dashboard" / "branding.html").read_text(encoding="utf-8")
+    for elem_id in (
+        "generative-staging-section",
+        "gen-consent-pill",
+        "toggle-gen-consent",
+        "gen-asset-slot",
+        "gen-prompt-input",
+        "btn-gen-draft",
+        "gen-draft-review",
+        "gen-draft-preview-img",
+        "gen-provenance-badge",
+        "btn-gen-approve",
+        "btn-gen-reject",
+    ):
+        assert f'id="{elem_id}"' in html, f"Missing {elem_id} in branding.html"

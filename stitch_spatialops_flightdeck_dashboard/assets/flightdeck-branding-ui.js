@@ -78,7 +78,12 @@
     backdropStyles: ['coordinate-grid', 'blueprint-datum', 'circuit-matrix'],
     assistantOpen: true,
     assistantBusy: false,
-    assistantTurns: []
+    assistantTurns: [],
+    generative: {
+      consent: false,
+      model: 'gemini-2.5-flash-image',
+      drafts: {}
+    }
   };
 
   let previewTimer = null;
@@ -780,6 +785,210 @@
       .catch(function () {});
   }
 
+  function renderGenerativePanel() {
+    const consentPill = $('gen-consent-pill');
+    const consentToggle = $('toggle-gen-consent');
+    const policyNotice = $('gen-policy-notice');
+    const slotSelect = $('gen-asset-slot');
+    const reviewCard = $('gen-draft-review');
+    const previewImg = $('gen-draft-preview-img');
+    const provBadge = $('gen-provenance-badge');
+    const provHash = $('gen-provenance-hash');
+    const provMeta = $('gen-provenance-meta');
+    const frozenNote = $('gen-frozen-note');
+
+    const optedIn = Boolean(state.generative.consent);
+    if (consentToggle) consentToggle.checked = optedIn;
+    if (consentPill) {
+      consentPill.textContent = optedIn ? 'CLOUD EGRESS OPTED IN' : 'ZERO-EGRESS BLOCKED';
+      consentPill.className = 'fd-wcag-badge ' + (optedIn ? 'is-pass' : 'is-fail');
+    }
+    if (policyNotice) {
+      policyNotice.textContent = optedIn
+        ? 'Cloud egress enabled for this tenant (' + state.generative.model + '). Drafts stage in isolation until explicitly approved and SHA-256 frozen.'
+        : 'Fail-closed zero-egress default for CLIENT-ISOLATED / it_whitelabel tenants. Cloud Gemini generation is blocked until explicit consent is enabled; local SVG emblems and schematic backdrops remain active offline.';
+    }
+
+    const activeSlot = (slotSelect && slotSelect.value) || 'mark';
+    const record = (state.generative.drafts && state.generative.drafts[activeSlot]) || null;
+
+    if (record && record.status === 'staged') {
+      if (reviewCard) reviewCard.hidden = false;
+      if (previewImg) {
+        previewImg.src = (record.preview_url || ('/api/tenants/' + encodeURIComponent(state.slug) + '/generative/drafts/' + encodeURIComponent(activeSlot) + '/preview')) + '?t=' + Date.now();
+      }
+      if (provBadge) {
+        provBadge.textContent = 'STAGED · ' + String(record.provider || 'gemini').toUpperCase() + ' / ' + String(record.model || state.generative.model);
+      }
+      if (provHash) {
+        provHash.textContent = 'SHA-256: ' + String(record.sha256 || '').slice(0, 16) + '…';
+      }
+      if (provMeta) {
+        provMeta.textContent = 'Slot: ' + activeSlot + ' · ' + (record.bytes || 0) + ' B · Prompt hash: ' + String(record.prompt_hash || '').slice(0, 12) + '…';
+      }
+      if (frozenNote) frozenNote.hidden = true;
+    } else {
+      if (reviewCard) reviewCard.hidden = true;
+      if (frozenNote) {
+        if (record && record.status === 'approved') {
+          frozenNote.hidden = false;
+          frozenNote.textContent = 'Frozen asset active for "' + activeSlot + '" · SHA-256 ' + String(record.sha256 || '').slice(0, 16) + '… · Approved by ' + String(record.approved_by || 'operator');
+        } else {
+          frozenNote.hidden = true;
+        }
+      }
+    }
+  }
+
+  function loadGenerativeStatus(slug) {
+    const cleanSlug = (slug || state.slug || '').trim().toLowerCase();
+    if (!cleanSlug) return;
+    apiFetch('/api/tenants/' + encodeURIComponent(cleanSlug) + '/generative/status')
+      .then(function (res) {
+        if (!res || !res.ok || !res.data) return;
+        state.generative.consent = Boolean(res.data.cloud_egress_consent);
+        state.generative.model = res.data.model || state.generative.model;
+        state.generative.drafts = res.data.drafts || {};
+        renderGenerativePanel();
+      })
+      .catch(function (err) {
+        console.warn('[branding] failed loading generative staging status:', err);
+      });
+  }
+
+  function setGenerativeConsent(enabled) {
+    readFormIntoState();
+    if (!state.slug) {
+      showStatus('Enter a valid tenant slug before changing cloud-egress consent.', true);
+      renderGenerativePanel();
+      return;
+    }
+    apiFetch('/api/tenants/' + encodeURIComponent(state.slug) + '/generative/consent', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ cloud_egress_consent: Boolean(enabled) })
+    })
+      .then(function (res) {
+        if (!res || !res.ok) {
+          showStatus((res && res.data && res.data.message) || (res && res.errorMessage) || 'Failed to update cloud-egress consent.', true);
+          renderGenerativePanel();
+          return;
+        }
+        state.generative.consent = Boolean(res.data && res.data.consent && res.data.consent.cloud_egress_consent);
+        renderGenerativePanel();
+        showStatus(
+          state.generative.consent
+            ? 'Cloud generative egress opted in for "' + state.slug + '".'
+            : 'Cloud generative egress disabled (zero-egress enforced) for "' + state.slug + '".',
+          false
+        );
+      })
+      .catch(function (err) {
+        console.warn('[branding] consent update failed:', err);
+        showStatus('Unable to update cloud-egress consent.', true);
+        renderGenerativePanel();
+      });
+  }
+
+  function generateStagedDraft() {
+    readFormIntoState();
+    const slot = ($('gen-asset-slot') && $('gen-asset-slot').value) || 'mark';
+    const prompt = ($('gen-prompt-input') && $('gen-prompt-input').value || '').trim();
+    if (!state.slug) {
+      showStatus('Enter a valid tenant slug before generating a draft.', true);
+      return;
+    }
+    if (!prompt) {
+      showStatus('Enter style keywords before generating a draft.', true);
+      return;
+    }
+    apiFetch('/api/tenants/' + encodeURIComponent(state.slug) + '/generative/draft', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        slot: slot,
+        prompt: prompt,
+        classification: 'CLIENT-ISOLATED',
+        entity: 'it_whitelabel',
+        brand_name: state.identity.brand_name || ''
+      })
+    })
+      .then(function (res) {
+        if (!res || !res.ok) {
+          showStatus((res && res.data && res.data.message) || (res && res.errorMessage) || 'Draft generation blocked or failed.', true);
+          return;
+        }
+        if (res.data && res.data.draft) {
+          state.generative.drafts[slot] = res.data.draft;
+          renderGenerativePanel();
+          showStatus('Staged generative draft for "' + slot + '" (unapproved). Review provenance before freezing.', false);
+        }
+      })
+      .catch(function (err) {
+        console.warn('[branding] generate draft failed:', err);
+        showStatus('Draft generation failed due to network error.', true);
+      });
+  }
+
+  function approveAndFreezeDraft() {
+    readFormIntoState();
+    const slot = ($('gen-asset-slot') && $('gen-asset-slot').value) || 'mark';
+    if (!state.slug) return;
+    apiFetch('/api/tenants/' + encodeURIComponent(state.slug) + '/generative/approve', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ slot: slot })
+    })
+      .then(function (res) {
+        if (!res || !res.ok) {
+          showStatus((res && res.data && res.data.message) || (res && res.errorMessage) || 'Failed to approve and freeze draft.', true);
+          return;
+        }
+        if (res.data && res.data.provenance) {
+          state.generative.drafts[slot] = res.data.provenance;
+        }
+        const stEl = $('asset-status-' + slot);
+        if (stEl && res.data && res.data.asset) {
+          stEl.textContent = 'Frozen generative asset: ' + res.data.asset.filename + ' (' + res.data.asset.bytes + ' B · SHA-256 ' + String(res.data.asset.sha256 || '').slice(0, 12) + '…)';
+        }
+        if (state.latestKit && state.latestKit.visuals && res.data && res.data.asset) {
+          state.latestKit.visuals.asset_urls = state.latestKit.visuals.asset_urls || {};
+          state.latestKit.visuals.asset_urls[slot] = res.data.asset.url + '?t=' + Date.now();
+          renderLivePreview(state.latestKit);
+        }
+        renderGenerativePanel();
+        showStatus('Approved and SHA-256 frozen "' + slot + '" asset for "' + state.slug + '".', false);
+      })
+      .catch(function (err) {
+        console.warn('[branding] approve draft failed:', err);
+        showStatus('Failed to approve draft due to network error.', true);
+      });
+  }
+
+  function rejectStagedDraft() {
+    readFormIntoState();
+    const slot = ($('gen-asset-slot') && $('gen-asset-slot').value) || 'mark';
+    if (!state.slug) return;
+    apiFetch('/api/tenants/' + encodeURIComponent(state.slug) + '/generative/reject', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ slot: slot })
+    })
+      .then(function (res) {
+        if (!res || !res.ok) {
+          showStatus((res && res.data && res.data.message) || (res && res.errorMessage) || 'Failed to reject staged draft.', true);
+          return;
+        }
+        delete state.generative.drafts[slot];
+        renderGenerativePanel();
+        showStatus('Rejected and deleted staged draft for "' + slot + '". Active asset unchanged.', false);
+      })
+      .catch(function (err) {
+        console.warn('[branding] reject draft failed:', err);
+        showStatus('Failed to reject draft due to network error.', true);
+      });
+  }
+
   function loadTenantBySlug(slug) {
     if (!slug) return;
     apiFetch('/api/tenants/' + encodeURIComponent(slug) + '/brand')
@@ -802,6 +1011,7 @@
         writeStateIntoForm();
         renderLivePreview(kit);
         loadAssistantSession();
+        loadGenerativeStatus(kit.slug);
         showStatus('Loaded saved white-label brand kit "' + kit.slug + '".', false);
       })
       .catch(function () {
@@ -1378,12 +1588,40 @@
         }
       });
     }
+
+    const genConsentToggle = $('toggle-gen-consent');
+    if (genConsentToggle) {
+      genConsentToggle.addEventListener('change', function () {
+        setGenerativeConsent(genConsentToggle.checked);
+      });
+    }
+
+    const genSlotSelect = $('gen-asset-slot');
+    if (genSlotSelect) {
+      genSlotSelect.addEventListener('change', renderGenerativePanel);
+    }
+
+    const genDraftBtn = $('btn-gen-draft');
+    if (genDraftBtn) {
+      genDraftBtn.addEventListener('click', generateStagedDraft);
+    }
+
+    const genApproveBtn = $('btn-gen-approve');
+    if (genApproveBtn) {
+      genApproveBtn.addEventListener('click', approveAndFreezeDraft);
+    }
+
+    const genRejectBtn = $('btn-gen-reject');
+    if (genRejectBtn) {
+      genRejectBtn.addEventListener('click', rejectStagedDraft);
+    }
   }
 
   function init() {
     wireTabs();
     wireInputs();
     renderStyleChips();
+    renderGenerativePanel();
     syncMatterNavLinks();
     setActiveStep(0);
     setAssistantOpen(true);
@@ -1418,6 +1656,7 @@
           writeStateIntoForm();
           loadAssistantSession();
           fetchPreview();
+          loadGenerativeStatus(state.slug);
         }
       });
   }
