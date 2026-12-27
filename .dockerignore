@@ -19,7 +19,6 @@ build/
 
 # Windows / local automation scripts and metadata
 *.ps1
-n8n-flightdeck-colab-url-sync.json
 README.md
 
 # Local caches and OS artifacts
