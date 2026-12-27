@@ -1748,11 +1748,6 @@ if (typeof window !== 'undefined') {
   window.FlightDeckAuth = FlightDeckAuth;
 }
 
-function _isMutatingMethod(options) {
-  const m = options && options.method ? String(options.method).toUpperCase() : 'GET';
-  return m !== 'GET' && m !== 'HEAD' && m !== 'OPTIONS';
-}
-
 function _isProtectedApiUrl(url) {
   const u = String(url || '');
   if (!u.startsWith('/api/')) return false;
@@ -2224,20 +2219,12 @@ function readSyncMetaMap() {
   }
 }
 
-function loadSyncMeta() {
-  return readSyncMetaMap();
-}
-
 function writeSyncMetaMap(map) {
   try {
     window.localStorage.setItem(SYNC_META_STORAGE_KEY, JSON.stringify(map || {}));
   } catch (_) {
     console.warn('[flightdeck] failed to persist sync meta:', _);
   }
-}
-
-function saveSyncMeta(meta) {
-  writeSyncMetaMap(meta);
 }
 
 function getMatterSyncMeta(matterId) {
@@ -2840,10 +2827,6 @@ function flushOfflineQueue() {
     notifySyncStatusChange();
     return { flushed: flushed, remaining: remaining, hadError: hadError };
   });
-}
-
-function registerServiceWorker() {
-  return registerFlightdeckServiceWorker();
 }
 
 function syncRemoteState(patch, eventMessage, previousSelectedStage) {
