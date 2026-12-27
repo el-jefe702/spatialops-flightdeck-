@@ -511,6 +511,73 @@ def test_http_rbac_admin_routes_and_tenant_isolation(
         assert disp_ok["tenant_id"] == "tenant-fieldit-a"
         assert disp_ok["entity"] == "FieldIT"
         assert dispatched_calls and dispatched_calls[0][1] == "tenant-fieldit-a"
+
+        # Malformed top-level or nested matter_id is rejected with HTTP 400 before DB access or webhook dispatch
+        workflow_calls: list[tuple[Any, ...]] = []
+        monkeypatch.setattr(
+            flightdeck_app.integrations,
+            "dispatch_tenant_n8n_workflow",
+            lambda *args, **kwargs: (workflow_calls.append(args) or {"mode": "n8n_webhook", "status": 200}),
+        )
+        dispatched_calls.clear()
+        for bad_body in (
+            {"matter_id": "../INVALID-MATTER", "action": "intake"},
+            {"workflow": "wf-00-intake", "payload": {"matter_id": "../INVALID-MATTER"}},
+            {"matter_id": "MAT-20261226-011", "workflow": "wf-00-intake", "payload": {"matter_id": "BAD-ID"}},
+            {"matter_id": "BAD-ID", "workflow": "wf-00-intake", "payload": {"matter_id": "MAT-20261226-011"}},
+            {"matter_id": 12345, "action": "intake"},
+        ):
+            st, bad_resp = _http_req(
+                port,
+                "POST",
+                "/api/n8n/dispatch",
+                body=bad_body,
+                headers={"Authorization": f"Bearer {key_a}"},
+            )
+            assert st == 400, f"Expected 400 for {bad_body!r}, got {st}: {bad_resp}"
+            assert bad_resp["ok"] is False
+            assert bad_resp["error"] == "invalid_matter_id"
+        assert dispatched_calls == []
+        assert workflow_calls == []
+
+        # Nested payload.matter_id enforces tenant matter access when top-level matter_id is omitted
+        st, cross_nested_err = _http_req(
+            port,
+            "POST",
+            "/api/n8n/dispatch",
+            body={"workflow": "wf-00-intake", "payload": {"matter_id": "MAT-20261226-012"}},
+            headers={"Authorization": f"Bearer {key_a}"},
+        )
+        assert st == 403
+        assert cross_nested_err["error"] == "FORBIDDEN_TENANT_SCOPE"
+        assert workflow_calls == []
+
+        # Omitted, empty, or whitespace-only matter_id remains allowed; valid nested matter_id dispatches
+        for ok_body in (
+            {"action": "intake"},
+            {"matter_id": "", "action": "intake"},
+            {"matter_id": "   ", "action": "intake"},
+        ):
+            st, ok_resp = _http_req(
+                port,
+                "POST",
+                "/api/n8n/dispatch",
+                body=ok_body,
+                headers={"Authorization": f"Bearer {key_a}"},
+            )
+            assert st == 200
+            assert ok_resp["ok"] is True
+
+        st, wf_ok = _http_req(
+            port,
+            "POST",
+            "/api/n8n/dispatch",
+            body={"workflow": "wf-00-intake", "payload": {"matter_id": "MAT-20261226-011"}},
+            headers={"Authorization": f"Bearer {key_a}"},
+        )
+        assert st == 200
+        assert wf_ok["ok"] is True
+        assert len(workflow_calls) == 1
     finally:
         server.shutdown()
         server.server_close()

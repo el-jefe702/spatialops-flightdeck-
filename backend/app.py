@@ -2020,9 +2020,16 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
                     entity_val = str(raw_entity).strip()
                 if not db.require_avenue_access(self, entity_val):
                     return
-                raw_mid = str(body.get("matter_id") or "").strip() or None
-                if raw_mid is not None:
-                    ok_access, _ = db.check_matter_access(self, raw_mid, allow_missing=True)
+                nested_payload = body.get("payload")
+                nested_raw_mid = nested_payload.get("matter_id") if isinstance(nested_payload, dict) else None
+                try:
+                    dispatch_mid = _validate_optional_matter_id(body.get("matter_id"))
+                    nested_mid = _validate_optional_matter_id(nested_raw_mid)
+                except ValueError as exc:
+                    self._send_json(400, {"ok": False, "error": "invalid_matter_id", "message": str(exc)})
+                    return
+                for mid in dict.fromkeys(m for m in (dispatch_mid, nested_mid) if m is not None):
+                    ok_access, _ = db.check_matter_access(self, mid, allow_missing=True)
                     if not ok_access:
                         return
                 if not principal.is_admin():
@@ -2550,6 +2557,15 @@ def handle_n8n_dispatch(headers: Any, payload: dict[str, Any]) -> tuple[int, dic
     dispatch_payload: dict[str, Any] = dict(nested_payload) if isinstance(nested_payload, dict) else {
         k: v for k, v in body.items() if k not in {"workflow", "workflow_slug", "credential_id", "webhook_credential"}
     }
+    try:
+        _validate_optional_matter_id(body.get("matter_id"))
+        _validate_optional_matter_id(dispatch_payload.get("matter_id"))
+    except ValueError as exc:
+        return 400, {
+            "ok": False,
+            "error": "invalid_matter_id",
+            "message": str(exc),
+        }
     entity = str(body.get("entity") or dispatch_payload.get("entity") or "").strip()
     avenue = str(body.get("avenue") or dispatch_payload.get("avenue") or "").strip()
 
@@ -2583,6 +2599,18 @@ def handle_n8n_dispatch(headers: Any, payload: dict[str, Any]) -> tuple[int, dic
         "tenant_id": tenant_id,
         "dispatch": result,
     }
+
+
+def _validate_optional_matter_id(raw_value: Any) -> str | None:
+    """Validate an optional matter_id; treat None/empty/whitespace as omitted."""
+    if raw_value is None:
+        return None
+    if isinstance(raw_value, str):
+        stripped = raw_value.strip()
+        if not stripped:
+            return None
+        return db.validate_matter_id(stripped)
+    return db.validate_matter_id(raw_value)
 
 
 def _checkpoint_wal_truncate() -> None:
