@@ -728,3 +728,362 @@ def test_copy_text_fallback_uses_themed_modal() -> None:
     assert out["taReadOnly"] is True
     assert out["taSelected"] is True
     assert out["closedAfterConfirm"] is True
+
+
+def test_toast_action_css_uses_interactive_min() -> None:
+    css = (ASSETS_DIR / "flightdeck-polish.css").read_text(encoding="utf-8")
+    match = re.search(r"\.fd-toast-action\s*\{(.*?)\n\}", css, re.S)
+    assert match is not None
+    assert "min-height: var(--fd-interactive-min);" in match.group(1)
+
+
+@pytest.mark.skipif(NODE_BIN is None, reason="node runtime not available")
+def test_toast_action_button_renders_before_dismiss_and_fires_once() -> None:
+    script = _HARNESS + """
+(async () => {
+  const { sandbox, doc, timers } = createEnv('/');
+  loadScript(sandbox, 'flightdeck-core.js');
+
+  let actionCalls = 0;
+  sandbox.showToast('Removed "CAD Enclosure"', 'hold', {
+    duration: 6500,
+    actionLabel: 'Undo',
+    onAction: () => { actionCalls++; }
+  });
+
+  const toast = doc.getElementById('flightdeck-toast');
+  const childClasses = toast.children.map(c => c.className);
+  const actionBtn = toast.querySelector('.fd-toast-action');
+  const dismissBtn = toast.querySelector('.fd-toast-dismiss');
+  const duration = timers[timers.length - 1].ms;
+
+  // Clicking action fires onAction once and hides toast
+  actionBtn.click();
+  const hiddenAfterFirst = toast.hidden;
+  // Double-clicking must not fire onAction a second time
+  actionBtn.click();
+
+  // Plain toast without actionLabel renders no .fd-toast-action
+  sandbox.showToast('Plain message', 'ok');
+  const plainHasAction = Boolean(toast.querySelector('.fd-toast-action'));
+
+  process.stdout.write(JSON.stringify({
+    childClasses,
+    actionText: actionBtn ? actionBtn.textContent : null,
+    hasDismiss: Boolean(dismissBtn),
+    duration,
+    actionCalls,
+    hiddenAfterFirst,
+    plainHasAction
+  }) + '\\n');
+})();
+"""
+    out = _run_node(script)
+    assert out["childClasses"] == ["fd-toast-action", "fd-toast-dismiss"]
+    assert out["actionText"] == "Undo"
+    assert out["hasDismiss"] is True
+    assert out["duration"] == 6500
+    assert out["actionCalls"] == 1
+    assert out["hiddenAfterFirst"] is True
+    assert out["plainHasAction"] is False
+
+
+@pytest.mark.skipif(NODE_BIN is None, reason="node runtime not available")
+def test_stage03_reset_defaults_requires_confirm_modal() -> None:
+    script = _HARNESS + """
+(async () => {
+  const quotePosts = [];
+  const fetchImpl = async (url, opts) => {
+    if (url === '/api/stage03m1/quote') {
+      const body = JSON.parse(opts.body);
+      quotePosts.push(body);
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          state: {
+            matter_id: body.matter_id,
+            entity: body.entity || 'SpatialOps',
+            quote_line_items: [
+              { title: 'Default Engineering', category: 'Engineering', quantity: 2, unit_label: 'hrs', unit_rate: 125, taxable: true }
+            ]
+          }
+        })
+      };
+    }
+    return { ok: true, status: 200, text: async () => '{}', json: async () => ({}) };
+  };
+
+  const { sandbox, doc, body, createElement } = createEnv('/stage_03_quote_invoice_generator/code.html', fetchImpl);
+  const tbody = createElement('tbody');
+  tbody.id = 'fd-line-items-tbody';
+  const resetBtn = createElement('button');
+  resetBtn.id = 'fd-reset-defaults-btn';
+  body.appendChild(tbody);
+  body.appendChild(resetBtn);
+  doc.registerId(tbody);
+  doc.registerId(resetBtn);
+
+  loadScript(sandbox, 'flightdeck-core.js');
+  loadScript(sandbox, 'flightdeck-stages.js');
+  sandbox.saveLocalOnly({
+    matter_id: 'MAT-20261216-001',
+    entity: 'SpatialOps',
+    quote_line_items: [
+      { title: 'Custom Scope Item', category: 'Services', quantity: 1, unit_label: 'hrs', unit_rate: 200, taxable: true }
+    ]
+  });
+  sandbox.mountStage03QuoteCalculator();
+
+  // 1. Click Reset Defaults -> opens confirm modal, does NOT post yet
+  resetBtn.focus();
+  resetBtn.click();
+  const modal1 = doc.getElementById('fd-reset-defaults-modal');
+  const openedToneError = Boolean(modal1 && modal1.querySelector('.fd-modal-panel').className.includes('border-error'));
+  const postsBeforeConfirm = quotePosts.length;
+
+  // 2. Cancel modal -> zero POSTs, focus restored to resetBtn
+  modal1.querySelector('.fd-modal-cancel').click();
+  await new Promise(r => setImmediate(r));
+  const postsAfterCancel = quotePosts.length;
+  const restoredFocus = doc.activeElement === resetBtn;
+
+  // 3. Click Reset Defaults again and confirm -> posts reset_defaults: true
+  resetBtn.click();
+  const modal2 = doc.getElementById('fd-reset-defaults-modal');
+  modal2.querySelector('.fd-modal-confirm').click();
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+
+  process.stdout.write(JSON.stringify({
+    openedToneError,
+    postsBeforeConfirm,
+    postsAfterCancel,
+    restoredFocus,
+    postsAfterConfirm: quotePosts.length,
+    confirmedResetFlag: quotePosts[0] ? Boolean(quotePosts[0].reset_defaults) : false,
+    confirmedEntity: quotePosts[0] ? quotePosts[0].entity : null
+  }) + '\\n');
+})();
+"""
+    out = _run_node(script)
+    assert out["openedToneError"] is True
+    assert out["postsBeforeConfirm"] == 0
+    assert out["postsAfterCancel"] == 0
+    assert out["restoredFocus"] is True
+    assert out["postsAfterConfirm"] == 1
+    assert out["confirmedResetFlag"] is True
+    assert out["confirmedEntity"] == "SpatialOps"
+
+
+@pytest.mark.skipif(NODE_BIN is None, reason="node runtime not available")
+def test_stage03_line_item_delete_undo_and_matter_switch_guard() -> None:
+    script = _HARNESS + """
+(async () => {
+  const quotePosts = [];
+  const fetchImpl = async (url, opts) => {
+    if (url === '/api/stage03m1/quote') {
+      const body = JSON.parse(opts.body);
+      quotePosts.push(body);
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          state: {
+            matter_id: body.matter_id,
+            entity: 'SpatialOps',
+            quote_line_items: body.line_items
+          }
+        })
+      };
+    }
+    return { ok: true, status: 200, text: async () => '{}', json: async () => ({}) };
+  };
+
+  const { sandbox, doc, body, timers, createElement } = createEnv('/stage_03_quote_invoice_generator/code.html', fetchImpl);
+  const tbody = createElement('tbody');
+  tbody.id = 'fd-line-items-tbody';
+  body.appendChild(tbody);
+  doc.registerId(tbody);
+
+  loadScript(sandbox, 'flightdeck-core.js');
+  loadScript(sandbox, 'flightdeck-stages.js');
+  sandbox.saveLocalOnly({
+    matter_id: 'MAT-20261216-001',
+    entity: 'SpatialOps',
+    quote_line_items: [
+      { title: 'CAD Enclosure', category: 'Engineering', quantity: 2, unit_label: 'hrs', unit_rate: 150, taxable: true },
+      { title: 'PLA Prototype', category: 'Materials', quantity: 1, unit_label: 'ea', unit_rate: 45, taxable: true }
+    ]
+  });
+  sandbox.mountStage03QuoteCalculator();
+
+  // Delete row 0
+  const delBtns = tbody.querySelectorAll('.fd-li-delete-btn');
+  delBtns[0].click();
+  await new Promise(r => setImmediate(r));
+
+  const rowsAfterDelete = tbody.querySelectorAll('.fd-line-item-row').length;
+  const toast = doc.getElementById('flightdeck-toast');
+  const toastTone = toast.dataset.tone;
+  const undoBtn = toast.querySelector('.fd-toast-action');
+  const undoDuration = timers[timers.length - 1].ms;
+
+  // Double-click Undo: should restore once at index 0 and hide toast
+  undoBtn.click();
+  undoBtn.click();
+  await new Promise(r => setImmediate(r));
+
+  const rowsAfterUndo = tbody.querySelectorAll('.fd-line-item-row').length;
+  const restoredTitles = quotePosts[quotePosts.length - 1].line_items.map(i => i.title);
+  const restoredEvent = quotePosts[quotePosts.length - 1].event;
+  const toastHiddenAfterUndo = toast.hidden;
+
+  // Delete row 1, then switch active matter before clicking Undo -> must be ignored
+  const delBtns2 = tbody.querySelectorAll('.fd-li-delete-btn');
+  delBtns2[1].click();
+  await new Promise(r => setImmediate(r));
+  const postsBeforeCrossMatterUndo = quotePosts.length;
+  const undoBtn2 = toast.querySelector('.fd-toast-action');
+  sandbox.saveLocalOnly({ matter_id: 'MAT-20261216-999', entity: 'SpatialOps', quote_line_items: [] });
+  undoBtn2.click();
+  await new Promise(r => setImmediate(r));
+
+  process.stdout.write(JSON.stringify({
+    rowsAfterDelete,
+    toastTone,
+    undoLabel: undoBtn ? undoBtn.textContent : null,
+    undoDuration,
+    rowsAfterUndo,
+    restoredTitles,
+    restoredEvent,
+    toastHiddenAfterUndo,
+    postsAfterCrossMatterUndo: quotePosts.length,
+    postsBeforeCrossMatterUndo
+  }) + '\\n');
+})();
+"""
+    out = _run_node(script)
+    assert out["rowsAfterDelete"] == 1
+    assert out["toastTone"] == "hold"
+    assert out["undoLabel"] == "Undo"
+    assert out["undoDuration"] == 6500
+    assert out["rowsAfterUndo"] == 2
+    assert out["restoredTitles"] == ["CAD Enclosure", "PLA Prototype"]
+    assert out["restoredEvent"] == "Restored quote line item"
+    assert out["toastHiddenAfterUndo"] is True
+    assert out["postsAfterCrossMatterUndo"] == out["postsBeforeCrossMatterUndo"]
+
+
+@pytest.mark.skipif(NODE_BIN is None, reason="node runtime not available")
+def test_tma_reinject_gated_by_confirm_modal_and_tg_fallback() -> None:
+    script = _HARNESS + """
+(async () => {
+  // Part A: With flightdeck-core.js openConfirmModal available
+  const reinjectCalls = [];
+  const fetchImplA = async (url, opts) => {
+    if (url.includes('/reinject')) {
+      reinjectCalls.push({ url, method: opts && opts.method });
+      return { ok: true, status: 200, json: async () => ({ status: 'ok' }) };
+    }
+    return { ok: true, status: 200, json: async () => ({ matters: [], files: [], state: {} }) };
+  };
+
+  const envA = createEnv('/tma.html', fetchImplA);
+  envA.win.location.search = '?matter=MAT-20261216-001&view=pipeline';
+  const reinjectBtnA = envA.createElement('button');
+  reinjectBtnA.id = 'tma-btn-reinject';
+  envA.body.appendChild(reinjectBtnA);
+  envA.doc.registerId(reinjectBtnA);
+
+  loadScript(envA.sandbox, 'flightdeck-core.js');
+  loadScript(envA.sandbox, 'flightdeck-tma-app.js');
+
+  // Tap reinject -> opens #tma-reinject-confirm-modal (secondary), no POST yet
+  reinjectBtnA.click();
+  const modal1 = envA.doc.getElementById('tma-reinject-confirm-modal');
+  const modalOpened = Boolean(modal1);
+  const modalSecondary = Boolean(modal1 && modal1.querySelector('.fd-modal-panel').className.includes('border-secondary'));
+  const callsBeforeConfirm = reinjectCalls.length;
+
+  // Cancel -> no POST
+  modal1.querySelector('.fd-modal-cancel').click();
+  await new Promise(r => setImmediate(r));
+  const callsAfterCancel = reinjectCalls.length;
+
+  // Tap again and confirm -> POSTs to /api/matters/MAT-20261216-001/reinject
+  reinjectBtnA.click();
+  const modal2 = envA.doc.getElementById('tma-reinject-confirm-modal');
+  modal2.querySelector('.fd-modal-confirm').click();
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+
+  // Part B: Without openConfirmModal -> falls back to Telegram.WebApp.showConfirm
+  const fallbackReinjectCalls = [];
+  const tgConfirmPrompts = [];
+  let tgNextAnswer = false;
+  const fetchImplB = async (url, opts) => {
+    if (url.includes('/reinject')) {
+      fallbackReinjectCalls.push(url);
+      return { ok: true, status: 200, json: async () => ({ status: 'ok' }) };
+    }
+    return { ok: true, status: 200, json: async () => ({ matters: [], files: [], state: {} }) };
+  };
+
+  const envB = createEnv('/tma.html', fetchImplB);
+  envB.win.location.search = '?matter=MAT-20261216-002&view=pipeline';
+  envB.win.Telegram = {
+    WebApp: {
+      initData: 'user=1',
+      platform: 'ios',
+      showConfirm(msg, cb) {
+        tgConfirmPrompts.push(msg);
+        cb(tgNextAnswer);
+      }
+    }
+  };
+  const reinjectBtnB = envB.createElement('button');
+  reinjectBtnB.id = 'tma-btn-reinject';
+  envB.body.appendChild(reinjectBtnB);
+  envB.doc.registerId(reinjectBtnB);
+
+  loadScript(envB.sandbox, 'flightdeck-tma-app.js');
+
+  // Cancel via Telegram.WebApp.showConfirm
+  tgNextAnswer = false;
+  reinjectBtnB.click();
+  await new Promise(r => setImmediate(r));
+  const fallbackCallsAfterCancel = fallbackReinjectCalls.length;
+
+  // Confirm via Telegram.WebApp.showConfirm
+  tgNextAnswer = true;
+  reinjectBtnB.click();
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+
+  process.stdout.write(JSON.stringify({
+    modalOpened,
+    modalSecondary,
+    callsBeforeConfirm,
+    callsAfterCancel,
+    callsAfterConfirm: reinjectCalls.length,
+    confirmedUrl: reinjectCalls[0] ? reinjectCalls[0].url : null,
+    tgPromptCount: tgConfirmPrompts.length,
+    fallbackCallsAfterCancel,
+    fallbackCallsAfterConfirm: fallbackReinjectCalls.length,
+    fallbackUrl: fallbackReinjectCalls[0] || null
+  }) + '\\n');
+})();
+"""
+    out = _run_node(script)
+    assert out["modalOpened"] is True
+    assert out["modalSecondary"] is True
+    assert out["callsBeforeConfirm"] == 0
+    assert out["callsAfterCancel"] == 0
+    assert out["callsAfterConfirm"] == 1
+    assert out["confirmedUrl"] == "/api/matters/MAT-20261216-001/reinject"
+    assert out["tgPromptCount"] == 2
+    assert out["fallbackCallsAfterCancel"] == 0
+    assert out["fallbackCallsAfterConfirm"] == 1
+    assert out["fallbackUrl"] == "/api/matters/MAT-20261216-002/reinject"
+
