@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import copy
 import datetime as dt
-import hashlib
 import json
 import os
 import shutil
@@ -17,6 +16,12 @@ from typing import Any
 
 import branding
 import db
+try:
+    import runner_utils
+    import template_catalog as _template_catalog
+except ImportError:  # pragma: no cover - package-style import fallback
+    from backend import runner_utils  # type: ignore[no-redef]
+    from backend import template_catalog as _template_catalog  # type: ignore[no-redef]
 from doc_helpers import (
     matter_dir,
     safe_join,
@@ -29,90 +34,13 @@ from doc_helpers import (
 _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 _PROJECT_ROOT = os.environ.get("FLIGHTDECK_ROOT", os.path.dirname(os.path.dirname(_SCRIPT_DIR)))
 
-VALID_OUTPUT_MODES = ("digital", "print")
-VALID_PAGE_SIZES = ("us-letter", "a4")
-VALID_CARD_MODES = ("business_card", "rack_card", "reference_card")
+VALID_OUTPUT_MODES = _template_catalog.VALID_OUTPUT_MODES
+VALID_PAGE_SIZES = _template_catalog.VALID_PAGE_SIZES
+VALID_CARD_MODES = _template_catalog.VALID_CARD_MODES
 
-PRINT_PACK_TEMPLATES: dict[str, dict[str, Any]] = {
-    "datasheet": {
-        "key": "datasheet",
-        "template_file": "templates/print_pack_datasheet.typ",
-        "title": "2-Page Product / Service Spec & Sell Sheet",
-        "description": (
-            "Hero masthead, KPI highlights, value propositions, technical specification "
-            "& tier comparison table, pricing/SKU callout, and QR/CTA contact footer."
-        ),
-        "supported_modes": list(VALID_OUTPUT_MODES),
-        "supported_page_sizes": list(VALID_PAGE_SIZES),
-        "example_payloads": [
-            "templates/examples/print_pack_datasheet_digital.json",
-            "templates/examples/print_pack_datasheet_print.json",
-            "templates/examples/print_pack_whitelabel_fieldit.json",
-        ],
-    },
-    "workbook": {
-        "key": "workbook",
-        "template_file": "templates/print_pack_workbook.typ",
-        "title": "Printable Client Workbook / SOP Field Manual",
-        "description": (
-            "Cover page, table of contents, structured modules with printable checklists, "
-            "ruled fill-in notes boxes, callouts, and numbered pages with running header/footer."
-        ),
-        "supported_modes": list(VALID_OUTPUT_MODES),
-        "supported_page_sizes": list(VALID_PAGE_SIZES),
-        "example_payloads": [
-            "templates/examples/print_pack_workbook_digital.json",
-            "templates/examples/print_pack_workbook_print.json",
-        ],
-    },
-    "cards": {
-        "key": "cards",
-        "template_file": "templates/print_pack_cards.typ",
-        "title": "Business Card & Rack / Quick-Reference Card Imposition Sheet",
-        "description": (
-            "US Letter / A4 imposition grid with cut/crop marks supporting 10-up business cards "
-            "(3.5x2 in), 2-up rack cards (4x9 in), and 4-up quick-reference cards (3.5x5 in) "
-            "with front and duplex-aligned back sheets."
-        ),
-        "supported_modes": list(VALID_OUTPUT_MODES),
-        "supported_page_sizes": list(VALID_PAGE_SIZES),
-        "supported_card_modes": list(VALID_CARD_MODES),
-        "example_payloads": [
-            "templates/examples/print_pack_cards_business_print.json",
-            "templates/examples/print_pack_cards_rack_digital.json",
-        ],
-    },
-    "brochure": {
-        "key": "brochure",
-        "template_file": "templates/print_pack_brochure.typ",
-        "title": "Tri-Fold / Executive Overview Brochure",
-        "description": (
-            "Landscape 3-panel tri-fold layout with fold guides and bleed/trim marks in print mode, "
-            "and a clean linear portrait reading layout in digital mode."
-        ),
-        "supported_modes": list(VALID_OUTPUT_MODES),
-        "supported_page_sizes": list(VALID_PAGE_SIZES),
-        "example_payloads": [
-            "templates/examples/print_pack_brochure_digital.json",
-            "templates/examples/print_pack_brochure_print.json",
-        ],
-    },
-}
+PRINT_PACK_TEMPLATES: dict[str, dict[str, Any]] = _template_catalog.build_print_pack_templates()
 
-_TEMPLATE_ALIASES: dict[str, str] = {
-    "datasheet": "datasheet",
-    "print_pack_datasheet": "datasheet",
-    "print_pack_datasheet.typ": "datasheet",
-    "workbook": "workbook",
-    "print_pack_workbook": "workbook",
-    "print_pack_workbook.typ": "workbook",
-    "cards": "cards",
-    "print_pack_cards": "cards",
-    "print_pack_cards.typ": "cards",
-    "brochure": "brochure",
-    "print_pack_brochure": "brochure",
-    "print_pack_brochure.typ": "brochure",
-}
+_TEMPLATE_ALIASES: dict[str, str] = _template_catalog.build_print_pack_aliases()
 
 
 def list_print_pack_templates() -> list[dict[str, Any]]:
@@ -176,14 +104,6 @@ def sanitize_print_pack_payload(
 def escape_typst_payload(payload: dict[str, Any] | None, *, white_label: bool = False) -> dict[str, Any]:
     """Sanitize and Typst-escape all string fields using doc_helpers.typst_escape."""
     return sanitize_print_pack_payload(payload, white_label=white_label, escape_typst=True)
-
-
-def _sha256_file(path: str) -> str:
-    h = hashlib.sha256()
-    with open(path, "rb") as fh:
-        for chunk in iter(lambda: fh.read(65536), b""):
-            h.update(chunk)
-    return h.hexdigest()
 
 
 def _extract_warnings(stderr_text: str) -> list[str]:
@@ -303,7 +223,7 @@ def compile_print_pack(
 
     warnings = _extract_warnings(proc.stderr)
     pdf_bytes = os.path.getsize(out_pdf_abs)
-    pdf_sha256 = _sha256_file(out_pdf_abs)
+    pdf_sha256 = runner_utils.sha256_file(out_pdf_abs)
     compiled_at = dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     pdf_name = os.path.basename(out_pdf_abs)
 

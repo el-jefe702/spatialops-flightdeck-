@@ -53,7 +53,16 @@
           "timeout": 10000
         },
         "url": "http://host.docker.internal:8726/api/health",
-        "method": "GET"
+        "method": "GET",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        }
       },
       "type": "n8n-nodes-base.httpRequest",
       "waitBetweenTries": 1000,
@@ -82,7 +91,16 @@
         "options": {
           "timeout": 10000
         },
-        "method": "GET"
+        "method": "GET",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        }
       },
       "name": "Check Qdrant 768-D Collection"
     },
