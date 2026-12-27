@@ -23,10 +23,12 @@ import routes_stage02c_04  # noqa: E402
 
 
 class _FakeHandler:
-    def __init__(self) -> None:
+    def __init__(self, principal: db.AuthPrincipal | None = None) -> None:
         self.headers: dict[str, str] = {"X-Tenant-Id": "internal"}
         self.status_code = 0
         self.payload: dict[str, Any] = {}
+        if principal is not None:
+            self.principal = principal
 
     def _send_json(self, code: int, payload: dict[str, Any]) -> None:
         self.status_code = code
@@ -360,7 +362,7 @@ def test_stage02c_reference_photo_magic_bytes(
         ({"reference_photo_required": False, "cad_required": False}, "reference_photo_required=false"),
     ],
 )
-def test_stage02c_waivers_allow_compile_and_record_audit_event(
+def test_stage02c_waivers_allow_admin_compile_and_record_principal_audit_event(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     body_flags: dict[str, Any],
@@ -383,11 +385,178 @@ def test_stage02c_waivers_allow_compile_and_record_audit_event(
     if "waive_reference_photo" not in body_flags and "reference_photo_required" not in body_flags:
         (mdir / "ref.png").write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
 
+    admin_principal = db.AuthPrincipal(
+        user_id="admin-ops-42",
+        tenant_id="internal",
+        role=db.ROLE_INTERNAL_ADMIN,
+        allowed_avenues=db.ALL_AVENUES,
+        auth_method="cf_access_jwt",
+        email="ops-admin@spatialops.example",
+    )
     req_body: dict[str, Any] = {"matter_id": mid, **body_flags}
-    h = _FakeHandler()
+    h = _FakeHandler(principal=admin_principal)
     routes_stage02c_04.handle_post_stage02c_04(h, "/api/stage02c/compile", req_body)
     assert h.status_code == 200
     assert h.payload["status"] == "PASS"
 
     events = db.get_state("internal", mid)["events"]
-    assert any("Stage 02c QA waiver applied" in ev["msg"] and expected_token in ev["msg"] for ev in events)
+    assert any(
+        "Stage 02c QA waiver applied" in ev["msg"]
+        and "admin-ops-42" in ev["msg"]
+        and expected_token in ev["msg"]
+        for ev in events
+    )
+
+
+@pytest.mark.parametrize(
+    "waiver_body",
+    [
+        {"waive_cad_check": True},
+        {"cad_required": False},
+        {"waive_reference_photo": True},
+        {"reference_photo_required": False},
+    ],
+)
+def test_stage02c_rejects_tenant_operator_waiver_flags_with_403_before_compile(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    waiver_body: dict[str, Any],
+) -> None:
+    _setup_db(monkeypatch, tmp_path)
+
+    def _forbid_subprocess(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("Typst/Zola must not run when non-admin waiver is rejected")
+
+    monkeypatch.setattr(subprocess, "run", _forbid_subprocess)
+
+    mid = "MAT-20261226-008"
+    db.create_matter("internal", mid, entity="SpatialOps", nickname="Operator Waiver Test")
+    db.update_state(
+        "internal",
+        {"matter_id": mid, "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED"}},
+        allow_quote_approval=True,
+    )
+
+    operator = db.AuthPrincipal(
+        user_id="op-user-1",
+        tenant_id="internal",
+        role=db.ROLE_TENANT_OPERATOR,
+        allowed_avenues=("SpatialOps",),
+        auth_method="tenant_api_key",
+    )
+    h = _FakeHandler(principal=operator)
+    routes_stage02c_04.handle_post_stage02c_04(
+        h,
+        "/api/stage02c/compile",
+        {"matter_id": mid, **waiver_body},
+    )
+    assert h.status_code == 403
+    assert h.payload["error"] == "FORBIDDEN_ADMIN_ONLY"
+    assert db.get_state("internal", mid)["gates"]["02c"] == "PENDING"
+
+
+def test_stage02c_holds_when_cad_locked_or_non_box_matter_has_zero_scad_files(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    data_dir = _setup_db(monkeypatch, tmp_path)
+    _mock_typst(monkeypatch)
+
+    # Case 1: CAD-locked matter with only a markdown spec (zero .scad files) -> 422 HOLD
+    mid_locked = "MAT-20261226-009"
+    db.create_matter(
+        "internal",
+        mid_locked,
+        entity="SpatialOps",
+        nickname="Telemetry Console",
+        intake_summary="Sloped desktop console for telemetry",
+    )
+    db.update_state(
+        "internal",
+        {
+            "matter_id": mid_locked,
+            "cad_archetype": "angled_console",
+            "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED"},
+        },
+        allow_quote_approval=True,
+    )
+    doc_helpers.put_matter_text(mid_locked, f"{mid_locked}_Spec_v1.1.md", "# Spec\n\nNo CAD yet.", tenant_id="internal")
+
+    h_locked = _FakeHandler()
+    routes_stage02c_04.handle_post_stage02c_04(h_locked, "/api/stage02c/compile", {"matter_id": mid_locked})
+    assert h_locked.status_code == 422
+    assert h_locked.payload["status"] == "HOLD"
+    assert any("CAD_TEMPLATE_MISMATCH" in issue for issue in h_locked.payload["issues"])
+    assert db.get_state("internal", mid_locked)["gates"]["02c"] == "HOLD"
+    assert not (data_dir / "tenants" / "internal" / f"{mid_locked}_Deliverable_v1.1.typ").exists()
+
+    # Case 2: Non-box matter with zero .scad files -> 422 HOLD
+    mid_non_box = "MAT-20261226-010"
+    db.create_matter(
+        "internal",
+        mid_non_box,
+        entity="SpatialOps",
+        nickname="P-35 Mustang Balsa Glider",
+        intake_summary="Custom laser-cut balsa aircraft wing",
+    )
+    db.update_state(
+        "internal",
+        {"matter_id": mid_non_box, "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED"}},
+        allow_quote_approval=True,
+    )
+    doc_helpers.put_matter_text(mid_non_box, f"{mid_non_box}_Spec_v1.1.md", "# Spec\n\nNo CAD yet.", tenant_id="internal")
+
+    h_non_box = _FakeHandler()
+    routes_stage02c_04.handle_post_stage02c_04(h_non_box, "/api/stage02c/compile", {"matter_id": mid_non_box})
+    assert h_non_box.status_code == 422
+    assert h_non_box.payload["status"] == "HOLD"
+    assert any("CAD_TEMPLATE_MISMATCH" in issue for issue in h_non_box.payload["issues"])
+    assert db.get_state("internal", mid_non_box)["gates"]["02c"] == "HOLD"
+
+
+def test_stage02c_preserves_doc_only_matters_without_scad_files(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _setup_db(monkeypatch, tmp_path)
+    _mock_typst(monkeypatch)
+
+    # Case 1: Explicit cad_archetype="none" even with non-box keywords
+    mid_none = "MAT-20261226-011"
+    db.create_matter(
+        "internal",
+        mid_none,
+        entity="SpatialOps",
+        nickname="Balsa Aircraft Manual",
+        intake_summary="Documentation-only assembly guide",
+    )
+    db.update_state(
+        "internal",
+        {
+            "matter_id": mid_none,
+            "cad_archetype": "none",
+            "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED"},
+        },
+        allow_quote_approval=True,
+    )
+    h_none = _FakeHandler()
+    routes_stage02c_04.handle_post_stage02c_04(h_none, "/api/stage02c/compile", {"matter_id": mid_none})
+    assert h_none.status_code == 200
+    assert h_none.payload["status"] == "PASS"
+
+    # Case 2: Unset cad_archetype without non-box keywords
+    mid_doc = "MAT-20261226-012"
+    db.create_matter(
+        "internal",
+        mid_doc,
+        entity="SpatialOps",
+        nickname="Field Operations SOP",
+        intake_summary="Standard operating procedure document",
+    )
+    db.update_state(
+        "internal",
+        {"matter_id": mid_doc, "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED"}},
+        allow_quote_approval=True,
+    )
+    h_doc = _FakeHandler()
+    routes_stage02c_04.handle_post_stage02c_04(h_doc, "/api/stage02c/compile", {"matter_id": mid_doc})
+    assert h_doc.status_code == 200
+    assert h_doc.payload["status"] == "PASS"
