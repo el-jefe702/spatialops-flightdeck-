@@ -203,7 +203,8 @@ def render_tenant_index_html(
     out = re.sub(
         r"<html\b([^>]*)>",
         (
-            f'<html\\1 data-tenant-slug="{esc_slug}" '
+            f'<html\\1 data-tenant-id="{esc_slug}" '
+            f'data-tenant-slug="{esc_slug}" '
             f'data-tenant-name="{esc_name}" '
             f'data-tenant-logo="{esc_logo}">'
         ),
