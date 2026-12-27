@@ -81,27 +81,27 @@
 
 #let data = load_payload(default-data)
 
-#let matter_id = str(data.at("matter_id", default: default-data.matter_id))
-#let doc_title = str(data.at("title", default: default-data.title))
-#let doc_subtitle = str(data.at("subtitle", default: default-data.subtitle))
-#let doc_rev = str(data.at("rev", default: default-data.rev))
-#let classification = str(data.at("classification", default: default-data.classification))
-#let build_ts = str(data.at("timestamp", default: default-data.timestamp))
-#let scope_brief = str(data.at("scope_brief", default: default-data.scope_brief))
-#let discovery_notes = str(data.at("discovery_notes", default: ""))
-#let arch_overview = str(data.at("architecture_overview", default: default-data.architecture_overview))
-#let client_name = str(data.at("client_name", default: default-data.client_name))
-#let client_contact = str(data.at("client_contact", default: default-data.client_contact))
-#let provider_rep = str(data.at("provider_rep", default: default-data.provider_rep))
-#let signoff_statement = str(data.at("signoff_statement", default: default-data.signoff_statement))
+#let matter_id = get_str(data, "matter_id", fallback: default-data.matter_id)
+#let doc_title = get_str(data, "title", fallback: default-data.title)
+#let doc_subtitle = get_str(data, "subtitle", fallback: default-data.subtitle)
+#let doc_rev = get_str(data, "rev", fallback: default-data.rev)
+#let classification = get_str(data, "classification", fallback: default-data.classification)
+#let build_ts = get_str(data, "timestamp", fallback: default-data.timestamp)
+#let scope_brief = get_str(data, "scope_brief", fallback: default-data.scope_brief)
+#let discovery_notes = get_str(data, "discovery_notes", fallback: "")
+#let arch_overview = get_str(data, "architecture_overview", fallback: default-data.architecture_overview)
+#let client_name = get_str(data, "client_name", fallback: default-data.client_name)
+#let client_contact = get_str(data, "client_contact", fallback: default-data.client_contact)
+#let provider_rep = get_str(data, "provider_rep", fallback: default-data.provider_rep)
+#let signoff_statement = get_str(data, "signoff_statement", fallback: default-data.signoff_statement)
 
-#let kpis = data.at("kpis", default: default-data.kpis)
-#let discovery_qa = data.at("discovery_qa", default: default-data.discovery_qa)
-#let env_constraints = data.at("environment_constraints", default: default-data.environment_constraints)
-#let deliverables = data.at("deliverables", default: default-data.deliverables)
-#let risks = data.at("risks_dependencies", default: default-data.risks_dependencies)
-#let in_scope = data.at("in_scope", default: default-data.in_scope)
-#let out_of_scope = data.at("out_of_scope", default: default-data.out_of_scope)
+#let kpis = get_list(data, "kpis", fallback: default-data.kpis)
+#let discovery_qa = get_list(data, "discovery_qa", fallback: default-data.discovery_qa)
+#let env_constraints = get_list(data, "environment_constraints", fallback: default-data.environment_constraints)
+#let deliverables = get_list(data, "deliverables", fallback: default-data.deliverables)
+#let risks = get_list(data, "risks_dependencies", fallback: default-data.risks_dependencies)
+#let in_scope = get_list(data, "in_scope", fallback: default-data.in_scope)
+#let out_of_scope = get_list(data, "out_of_scope", fallback: default-data.out_of_scope)
 
 #show: brand_page_setup.with(
   doc_code: matter_id + " DISCOVERY BRIEF",
@@ -135,9 +135,9 @@
     aligns: (left, left, left),
     headers: ("SPEC ID", "DISCOVERY QUESTION", "LOCKED SPECIFICATION ANSWER"),
     rows: discovery_qa.map(q => (
-      str(q.at("id", default: "SPEC")),
-      str(q.at("question", default: "")),
-      str(q.at("answer", default: "")),
+      get_str(q, "id", fallback: "SPEC"),
+      get_str(q, "question"),
+      get_str(q, "answer"),
     )),
   )
 } else {
@@ -157,9 +157,9 @@
     aligns: (left, left, left),
     headers: ("DOMAIN", "OBSERVED CONSTRAINT", "DESIGN & COMPLIANCE REQUIREMENT"),
     rows: env_constraints.map(c => (
-      str(c.at("category", default: "General")),
-      str(c.at("constraint", default: "")),
-      str(c.at("requirement", default: "")),
+      get_str(c, "category", fallback: "General"),
+      get_str(c, "constraint"),
+      get_str(c, "requirement"),
     )),
   )
 } else {
@@ -178,10 +178,10 @@
     aligns: (left, left, left, left),
     headers: ("ID", "PROPOSED DELIVERABLE", "FORMAT / ARTIFACT", "ACCEPTANCE GATE"),
     rows: deliverables.map(d => (
-      str(d.at("id", default: "DEL")),
-      str(d.at("name", default: "")),
-      str(d.at("format", default: "")),
-      str(d.at("gate", default: "")),
+      get_str(d, "id", fallback: "DEL"),
+      get_str(d, "name"),
+      get_str(d, "format"),
+      get_str(d, "gate"),
     )),
   )
 }
@@ -194,10 +194,10 @@
     aligns: (left, center, left, left),
     headers: ("ID", "SEVERITY", "RISK / DEPENDENCY", "MITIGATION & OWNER ACTION"),
     rows: risks.map(r => (
-      str(r.at("id", default: "RSK")),
-      str(r.at("severity", default: "MEDIUM")),
-      str(r.at("item", default: "")),
-      str(r.at("mitigation", default: "")),
+      get_str(r, "id", fallback: "RSK"),
+      get_str(r, "severity", fallback: "MEDIUM"),
+      get_str(r, "item"),
+      get_str(r, "mitigation"),
     )),
   )
 } else {
@@ -220,7 +220,7 @@
     #text(font: mono_stack, size: 7pt, weight: "bold", fill: brand_panel, tracking: 0.05em)[INCLUDED IN SCOPE]
     #v(4pt)
     #for item in in_scope [
-      - #text(font: body_stack, size: 8.5pt, fill: brand_text)[#str(item)]
+      - #text(font: body_stack, size: 8.5pt, fill: brand_text)[#(if item == none { "" } else { str(item) })]
     ]
   ],
   block(
@@ -234,7 +234,7 @@
     #text(font: mono_stack, size: 7pt, weight: "bold", fill: brand_accent, tracking: 0.05em)[EXPLICITLY OUT OF SCOPE]
     #v(4pt)
     #for item in out_of_scope [
-      - #text(font: body_stack, size: 8.5pt, fill: brand_text)[#str(item)]
+      - #text(font: body_stack, size: 8.5pt, fill: brand_text)[#(if item == none { "" } else { str(item) })]
     ]
   ],
 )
