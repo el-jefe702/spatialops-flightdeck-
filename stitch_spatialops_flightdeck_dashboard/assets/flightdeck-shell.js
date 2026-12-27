@@ -103,7 +103,11 @@ function mountPipelineStepper() {
   function syncStepperFade() {
     const hasOverflow = left.scrollWidth > left.clientWidth + 2;
     const atEnd = (left.scrollLeft + left.clientWidth) >= (left.scrollWidth - 2);
-    left.classList.toggle('fd-stepper-scroll-fade', hasOverflow && !atEnd);
+    if (hasOverflow && !atEnd) {
+      left.classList.add('fd-stepper-scroll-fade');
+    } else {
+      left.classList.remove('fd-stepper-scroll-fade');
+    }
   }
   left.addEventListener('scroll', syncStepperFade, { passive: true });
   window.addEventListener('resize', syncStepperFade, { passive: true });
@@ -120,6 +124,7 @@ function mountPipelineStepper() {
   mountStageFlowNav();
   refreshStepperVisuals(loadState());
   mountLifecycleStatusBar();
+  refreshBillingDunningStrip(loadState());
 
   window.addEventListener('hashchange', function () {
     refreshStepperVisuals(loadState());
@@ -275,6 +280,7 @@ function refreshStepperVisuals(state) {
       pill.title = stepTitle(key, verdict);
     }
   });
+  refreshBillingDunningStrip(state);
 }
 
 function stepTitle(key, verdict) {
@@ -3330,3 +3336,542 @@ function openMatterCloseoutModal(options) {
     });
 }
 window.openMatterCloseoutModal = openMatterCloseoutModal;
+
+// --- GLOBAL BILLING DUNNING STRIP & HTTP 402 / SEAT-LIMIT RECOVERY DIALOG ---
+const _INTERNAL_BILLING_ENTITIES = {
+  spatialops: true,
+  'spatialops, llc': true,
+  'spatialops llc': true,
+  slcreations: true,
+  'slcreations, llc': true,
+  'slcreations llc': true,
+  'defiant fungi': true,
+  defiant_fungi: true,
+  defiantfungi: true
+};
+
+let _billingDunningCacheKey = '';
+let _billingDunningInFlightKey = '';
+let _billingDunningFetchSeq = 0;
+
+function isInternalBillingEntity(entity) {
+  if (entity == null) return true;
+  const normalized = String(entity).trim().toLowerCase();
+  if (!normalized) return true;
+  if (_INTERNAL_BILLING_ENTITIES[normalized]) return true;
+  const compact = normalized.replace(/[^a-z0-9]+/g, '');
+  return compact === 'spatialops' || compact === 'spatialopsllc' ||
+    compact === 'slcreations' || compact === 'slcreationsllc' ||
+    compact === 'defiantfungi';
+}
+window.isInternalBillingEntity = isInternalBillingEntity;
+
+function _formatGraceDeadlineUtc(rawIso) {
+  if (!rawIso) return 'expiry';
+  const str = String(rawIso).trim();
+  if (!str) return 'expiry';
+  const m = str.match(/^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})(?::\d{2})?(?:\.\d+)?(?:Z|\+00:00)$/i);
+  if (m) return m[1] + ' ' + m[2] + ' UTC';
+  const parsed = Date.parse(str);
+  if (!isNaN(parsed)) {
+    const d = new Date(parsed);
+    const pad = function (n) { return n < 10 ? '0' + n : String(n); };
+    return d.getUTCFullYear() + '-' + pad(d.getUTCMonth() + 1) + '-' + pad(d.getUTCDate()) +
+      ' ' + pad(d.getUTCHours()) + ':' + pad(d.getUTCMinutes()) + ' UTC';
+  }
+  return str;
+}
+
+function _openStripePortalViaApi(triggerBtn, onError) {
+  const origText = triggerBtn ? triggerBtn.textContent : '';
+  if (triggerBtn) {
+    triggerBtn.disabled = true;
+    triggerBtn.textContent = 'Opening Portal…';
+  }
+  const returnUrl = (window.location && window.location.href) || '/';
+  return apiFetch('/api/billing/portal', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ return_url: returnUrl }),
+    skipBillingModal: true,
+    skipOfflineQueue: true
+  }).then(function (res) {
+    const url = res && res.ok && res.data && res.data.url ? String(res.data.url) : '';
+    if (url && /^https?:\/\//i.test(url)) {
+      window.location.href = url;
+      return res;
+    }
+    const msg = (res && res.data && (res.data.message || res.data.error)) ||
+      (res && res.errorMessage) ||
+      'Unable to open Stripe Billing Portal. View Plans on Launchpad to activate or manage billing.';
+    if (triggerBtn) {
+      triggerBtn.disabled = false;
+      triggerBtn.textContent = origText;
+    }
+    if (typeof onError === 'function') {
+      onError(msg);
+    } else if (typeof showToast === 'function') {
+      showToast(msg, 'error', { force: true });
+    }
+    return res;
+  }).catch(function (err) {
+    console.warn('[flightdeck] billing portal request failed:', err);
+    if (triggerBtn) {
+      triggerBtn.disabled = false;
+      triggerBtn.textContent = origText;
+    }
+    const msg = 'Network error while opening Stripe Billing Portal.';
+    if (typeof onError === 'function') {
+      onError(msg);
+    } else if (typeof showToast === 'function') {
+      showToast(msg, 'error', { force: true });
+    }
+    return null;
+  });
+}
+
+function _hideBillingDunningStrip() {
+  const existing = document.getElementById('fd-billing-dunning-strip');
+  if (existing) {
+    existing.hidden = true;
+  }
+}
+
+function _renderBillingDunningStrip(statusData) {
+  const ent = statusData && statusData.entitlement ? statusData.entitlement : null;
+  if (!ent || !ent.in_grace_period) {
+    _hideBillingDunningStrip();
+    return;
+  }
+  const stepper = document.getElementById('fd-pipeline-stepper');
+  if (!stepper) return;
+
+  let strip = document.getElementById('fd-billing-dunning-strip');
+  if (!strip) {
+    strip = document.createElement('div');
+    strip.id = 'fd-billing-dunning-strip';
+    strip.className = 'fd-dunning-strip';
+    strip.setAttribute('role', 'status');
+    strip.setAttribute('aria-live', 'polite');
+
+    const left = document.createElement('div');
+    left.className = 'fd-dunning-left';
+    left.innerHTML =
+      '<svg class="fd-dunning-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+        '<path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>' +
+        '<line x1="12" y1="9" x2="12" y2="13"/>' +
+        '<line x1="12" y1="17" x2="12.01" y2="17"/>' +
+      '</svg>';
+
+    const msgEl = document.createElement('p');
+    msgEl.id = 'fd-dunning-message';
+    msgEl.className = 'fd-dunning-text';
+    left.appendChild(msgEl);
+
+    const portalBtn = document.createElement('button');
+    portalBtn.type = 'button';
+    portalBtn.id = 'fd-dunning-portal-btn';
+    portalBtn.className = 'fd-dunning-btn';
+    portalBtn.textContent = 'Update Payment Method';
+    portalBtn.addEventListener('click', function () {
+      _openStripePortalViaApi(portalBtn, function (errMsg) {
+        if (typeof showToast === 'function') {
+          showToast(errMsg, 'error', { force: true });
+        }
+      });
+    });
+
+    strip.appendChild(left);
+    strip.appendChild(portalBtn);
+    stepper.insertAdjacentElement('afterend', strip);
+  }
+
+  const msgEl = strip.querySelector('#fd-dunning-message');
+  if (msgEl) {
+    const deadlineText = _formatGraceDeadlineUtc(ent.grace_until || (statusData.subscription && statusData.subscription.grace_until));
+    const graceHours = Number(statusData.offline_grace_hours) || 72;
+    msgEl.textContent = '';
+    const prefix = document.createTextNode('Payment past due — ' + graceHours + '-hour grace window active until ');
+    const deadlineSpan = document.createElement('span');
+    deadlineSpan.id = 'fd-dunning-deadline';
+    deadlineSpan.className = 'fd-dunning-deadline tabular-nums';
+    deadlineSpan.textContent = deadlineText;
+    msgEl.appendChild(prefix);
+    msgEl.appendChild(deadlineSpan);
+  }
+  strip.hidden = false;
+}
+
+function refreshBillingDunningStrip(state, options) {
+  if (isMainFlightDeckPath()) return Promise.resolve(null);
+  const stepper = document.getElementById('fd-pipeline-stepper');
+  if (!stepper) return Promise.resolve(null);
+
+  const cur = state && typeof state === 'object' ? state : (typeof loadState === 'function' ? loadState() : {});
+  const entity = cur && cur.entity ? String(cur.entity).trim() : '';
+  if (isInternalBillingEntity(entity)) {
+    _hideBillingDunningStrip();
+    return Promise.resolve(null);
+  }
+
+  const tid = typeof getRequestTenantId === 'function'
+    ? getRequestTenantId()
+    : (typeof getActiveTenantId === 'function' ? getActiveTenantId() : 'default');
+  const cacheKey = tid + '::' + entity.toLowerCase();
+  const force = Boolean(options && options.force);
+
+  if (!force && window.__fdBillingStatusCache && _billingDunningCacheKey === cacheKey) {
+    _renderBillingDunningStrip(window.__fdBillingStatusCache);
+    return Promise.resolve(window.__fdBillingStatusCache);
+  }
+  if (!force && _billingDunningInFlightKey === cacheKey) {
+    return Promise.resolve(null);
+  }
+
+  _billingDunningInFlightKey = cacheKey;
+  const seq = ++_billingDunningFetchSeq;
+  return apiFetch('/api/billing/status?entity=' + encodeURIComponent(entity), {
+    skipBillingModal: true
+  }).then(function (res) {
+    if (_billingDunningInFlightKey === cacheKey) {
+      _billingDunningInFlightKey = '';
+    }
+    if (seq !== _billingDunningFetchSeq) return null;
+    if (res && res.ok && res.data && res.data.ok) {
+      window.__fdBillingStatusCache = res.data;
+      _billingDunningCacheKey = cacheKey;
+      _renderBillingDunningStrip(res.data);
+      return res.data;
+    }
+    _hideBillingDunningStrip();
+    return null;
+  }).catch(function (err) {
+    if (_billingDunningInFlightKey === cacheKey) {
+      _billingDunningInFlightKey = '';
+    }
+    console.warn('[flightdeck] billing status check failed:', err);
+    return null;
+  });
+}
+window.refreshBillingDunningStrip = refreshBillingDunningStrip;
+
+function _resolvePaywallCopy(status, data) {
+  const code = Number(status) || 402;
+  const errKey = String((data && (data.error || data.reason)) || '').toLowerCase();
+  let eyebrow = 'HTTP ' + code + ' // BILLING REQUIRED';
+  let title = 'Billing Action Required';
+  let fallbackMsg = 'Your FieldIT workspace requires an active subscription or updated payment method to continue.';
+
+  if (errKey === 'monthly_compile_quota_exceeded') {
+    eyebrow = 'HTTP 402 // QUOTA EXCEEDED';
+    title = 'Monthly Compile Quota Reached';
+    fallbackMsg = 'Your workspace has reached its monthly compile quota. Upgrade your plan in Stripe Billing Portal to continue.';
+  } else if (errKey === 'monthly_matter_quota_exceeded') {
+    eyebrow = 'HTTP 402 // QUOTA EXCEEDED';
+    title = 'Monthly Matter Quota Reached';
+    fallbackMsg = 'Your workspace has reached its monthly matter quota. Upgrade your plan in Stripe Billing Portal to continue.';
+  } else if (errKey === 'payment_past_due') {
+    eyebrow = 'HTTP 402 // PAYMENT PAST DUE';
+    title = 'Subscription Payment Past Due';
+    fallbackMsg = 'Subscription payment is past due and the grace period has expired. Update your payment method in Stripe Billing Portal.';
+  } else if (errKey === 'subscription_expired') {
+    eyebrow = 'HTTP 402 // SUBSCRIPTION EXPIRED';
+    title = 'Subscription Grace Window Expired';
+    fallbackMsg = 'Your cached subscription period and offline grace window have expired. Update billing to resume mutations.';
+  } else if (errKey === 'subscription_required' || errKey === 'subscription_inactive' || errKey === 'plan_not_found') {
+    eyebrow = 'HTTP 402 // SUBSCRIPTION REQUIRED';
+    title = 'FieldIT Subscription Required';
+    fallbackMsg = 'An active FieldIT subscription is required before creating or mutating matters.';
+  } else if (errKey === 'seat_limit_exceeded' || code === 403) {
+    eyebrow = 'HTTP 403 // SEAT LIMIT EXCEEDED';
+    title = 'Plan Seat Limit Exceeded';
+    fallbackMsg = 'Active workspace seats exceed your current plan seat limit. Upgrade your plan in Stripe Billing Portal.';
+  }
+
+  const message = (data && typeof data.message === 'string' && data.message.trim())
+    ? data.message.trim()
+    : fallbackMsg;
+
+  let planName = (data && (data.plan_name || data.plan_display_name)) || '';
+  if (!planName && window.__fdBillingStatusCache && window.__fdBillingStatusCache.plan) {
+    planName = window.__fdBillingStatusCache.plan.name || window.__fdBillingStatusCache.plan.display_name || '';
+  }
+  if (!planName && message) {
+    const planMatch = message.match(/\bon\s+(FieldIT(?:\s+[A-Za-z0-9_-]+)?)/i);
+    if (planMatch) planName = planMatch[1].trim();
+  }
+
+  let metricLabel = '';
+  let metricValue = '';
+  if (data && data.compiles_used != null && data.monthly_compile_quota != null) {
+    metricLabel = 'Compiles:';
+    metricValue = data.compiles_used + ' / ' + data.monthly_compile_quota;
+  } else if (data && data.matters_used != null && data.monthly_matter_quota != null) {
+    metricLabel = 'Matters:';
+    metricValue = data.matters_used + ' / ' + data.monthly_matter_quota;
+  } else if (data && data.active_seats != null && data.seat_limit != null) {
+    metricLabel = 'Seats:';
+    metricValue = data.active_seats + ' / ' + data.seat_limit;
+  } else if (data && data.status) {
+    metricLabel = 'Status:';
+    metricValue = String(data.status).replace(/_/g, ' ').toUpperCase();
+  }
+
+  return {
+    eyebrow: eyebrow,
+    title: title,
+    message: message,
+    planName: planName || 'FieldIT',
+    metricLabel: metricLabel,
+    metricValue: metricValue
+  };
+}
+
+function _getRecoveryFocusable(panel) {
+  if (!panel || typeof panel.querySelectorAll !== 'function') return [];
+  const list = Array.prototype.slice.call(
+    panel.querySelectorAll('button, a[href], input, select, textarea, [tabindex]')
+  );
+  return list.filter(function (el) {
+    if (!el || el.disabled || el.hidden) return false;
+    const ti = el.getAttribute && el.getAttribute('tabindex');
+    if (ti === '-1') return false;
+    return true;
+  });
+}
+
+function closeBillingRecoveryModal() {
+  const backdrop = document.getElementById('fd-billing-recovery-backdrop');
+  if (!backdrop || backdrop.hidden) return;
+  backdrop.hidden = true;
+  if (backdrop._returnFocus && typeof backdrop._returnFocus.focus === 'function') {
+    try {
+      backdrop._returnFocus.focus();
+    } catch (err) {
+      console.warn('[flightdeck] unable to restore billing modal focus:', err);
+    }
+  }
+}
+window.closeBillingRecoveryModal = closeBillingRecoveryModal;
+
+function openBillingRecoveryModal(resOrPayload, opts) {
+  if (typeof document === 'undefined' || !document || !document.body) return null;
+  const isResWrapper = Boolean(resOrPayload && typeof resOrPayload === 'object' && ('status' in resOrPayload || 'data' in resOrPayload));
+  const status = isResWrapper ? (resOrPayload.status || 402) : 402;
+  const data = isResWrapper ? (resOrPayload.data || {}) : (resOrPayload || {});
+  const copy = _resolvePaywallCopy(status, data);
+
+  let backdrop = document.getElementById('fd-billing-recovery-backdrop');
+  if (!backdrop) {
+    backdrop = document.createElement('div');
+    backdrop.id = 'fd-billing-recovery-backdrop';
+    backdrop.className = 'fd-billing-recovery-backdrop fd-modal-backdrop';
+    backdrop.hidden = true;
+
+    const modal = document.createElement('div');
+    modal.id = 'fd-billing-recovery-modal';
+    modal.className = 'fd-billing-recovery-modal fd-modal-panel';
+    modal.setAttribute('role', 'dialog');
+    modal.setAttribute('aria-modal', 'true');
+    modal.setAttribute('aria-labelledby', 'fd-billing-recovery-title');
+
+    const header = document.createElement('div');
+    header.className = 'fd-billing-recovery-header';
+
+    const iconWrap = document.createElement('div');
+    iconWrap.className = 'fd-billing-recovery-icon';
+    iconWrap.setAttribute('aria-hidden', 'true');
+    iconWrap.innerHTML =
+      '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' +
+        '<circle cx="12" cy="12" r="10"/>' +
+        '<line x1="12" y1="8" x2="12" y2="12"/>' +
+        '<line x1="12" y1="16" x2="12.01" y2="16"/>' +
+      '</svg>';
+
+    const titleWrap = document.createElement('div');
+    titleWrap.className = 'fd-billing-recovery-title-wrap';
+    const eyebrowEl = document.createElement('span');
+    eyebrowEl.id = 'fd-billing-recovery-eyebrow';
+    eyebrowEl.className = 'fd-billing-recovery-eyebrow';
+    const titleEl = document.createElement('h2');
+    titleEl.id = 'fd-billing-recovery-title';
+    titleEl.className = 'fd-billing-recovery-title';
+    titleWrap.appendChild(eyebrowEl);
+    titleWrap.appendChild(titleEl);
+    header.appendChild(iconWrap);
+    header.appendChild(titleWrap);
+
+    const body = document.createElement('div');
+    body.className = 'fd-billing-recovery-body';
+    const msgEl = document.createElement('p');
+    msgEl.id = 'fd-billing-recovery-message';
+    msgEl.className = 'fd-billing-recovery-message';
+    body.appendChild(msgEl);
+
+    const summary = document.createElement('div');
+    summary.id = 'fd-billing-recovery-summary';
+    summary.className = 'fd-billing-recovery-summary';
+
+    const planPair = document.createElement('div');
+    planPair.className = 'fd-billing-recovery-pair';
+    const planLbl = document.createElement('span');
+    planLbl.className = 'fd-billing-recovery-k';
+    planLbl.textContent = 'Plan:';
+    const planVal = document.createElement('span');
+    planVal.id = 'fd-billing-recovery-plan';
+    planVal.className = 'fd-billing-recovery-v';
+    planPair.appendChild(planLbl);
+    planPair.appendChild(planVal);
+
+    const divider = document.createElement('span');
+    divider.id = 'fd-billing-recovery-divider';
+    divider.className = 'fd-billing-recovery-divider';
+    divider.setAttribute('aria-hidden', 'true');
+
+    const metricPair = document.createElement('div');
+    metricPair.id = 'fd-billing-recovery-metric-pair';
+    metricPair.className = 'fd-billing-recovery-pair';
+    const metricLbl = document.createElement('span');
+    metricLbl.id = 'fd-billing-recovery-metric-label';
+    metricLbl.className = 'fd-billing-recovery-k';
+    const metricVal = document.createElement('span');
+    metricVal.id = 'fd-billing-recovery-metric-value';
+    metricVal.className = 'fd-billing-recovery-v is-alert tabular-nums';
+    metricPair.appendChild(metricLbl);
+    metricPair.appendChild(metricVal);
+
+    summary.appendChild(planPair);
+    summary.appendChild(divider);
+    summary.appendChild(metricPair);
+    body.appendChild(summary);
+
+    const feedbackEl = document.createElement('div');
+    feedbackEl.id = 'fd-billing-recovery-feedback';
+    feedbackEl.className = 'fd-billing-recovery-feedback';
+    feedbackEl.setAttribute('role', 'alert');
+    feedbackEl.hidden = true;
+    body.appendChild(feedbackEl);
+
+    const footer = document.createElement('div');
+    footer.className = 'fd-billing-recovery-footer';
+
+    const dismissBtn = document.createElement('button');
+    dismissBtn.type = 'button';
+    dismissBtn.id = 'fd-billing-recovery-dismiss';
+    dismissBtn.className = 'fd-billing-recovery-btn-ghost';
+    dismissBtn.textContent = 'Dismiss';
+    dismissBtn.addEventListener('click', function () {
+      closeBillingRecoveryModal();
+    });
+
+    const plansLink = document.createElement('a');
+    plansLink.id = 'fd-billing-recovery-plans';
+    plansLink.className = 'fd-billing-recovery-btn-secondary';
+    plansLink.href = '/?billing=open';
+    plansLink.textContent = 'View Plans on Launchpad';
+
+    const portalBtn = document.createElement('button');
+    portalBtn.type = 'button';
+    portalBtn.id = 'fd-billing-recovery-portal';
+    portalBtn.className = 'fd-billing-recovery-btn-primary';
+    portalBtn.textContent = 'Open Billing Portal';
+    portalBtn.addEventListener('click', function () {
+      const fb = backdrop.querySelector('#fd-billing-recovery-feedback');
+      if (fb) {
+        fb.hidden = true;
+        fb.textContent = '';
+      }
+      _openStripePortalViaApi(portalBtn, function (errMsg) {
+        if (fb) {
+          fb.hidden = false;
+          fb.textContent = errMsg;
+        }
+      });
+    });
+
+    footer.appendChild(dismissBtn);
+    footer.appendChild(plansLink);
+    footer.appendChild(portalBtn);
+
+    modal.appendChild(header);
+    modal.appendChild(body);
+    modal.appendChild(footer);
+    backdrop.appendChild(modal);
+    document.body.appendChild(backdrop);
+
+    backdrop.addEventListener('click', function (ev) {
+      if (ev.target === backdrop) {
+        closeBillingRecoveryModal();
+      }
+    });
+
+    document.addEventListener('keydown', function (ev) {
+      if (backdrop.hidden) return;
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        closeBillingRecoveryModal();
+        return;
+      }
+      if (ev.key === 'Tab') {
+        const focusables = _getRecoveryFocusable(modal);
+        if (!focusables.length) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const active = document.activeElement;
+        if (ev.shiftKey) {
+          if (active === first || (typeof modal.contains === 'function' && !modal.contains(active))) {
+            ev.preventDefault();
+            last.focus();
+          }
+        } else if (active === last) {
+          ev.preventDefault();
+          first.focus();
+        }
+      }
+    });
+  }
+
+  const eyebrowEl = backdrop.querySelector('#fd-billing-recovery-eyebrow');
+  const titleEl = backdrop.querySelector('#fd-billing-recovery-title');
+  const msgEl = backdrop.querySelector('#fd-billing-recovery-message');
+  const summaryEl = backdrop.querySelector('#fd-billing-recovery-summary');
+  const planEl = backdrop.querySelector('#fd-billing-recovery-plan');
+  const dividerEl = backdrop.querySelector('#fd-billing-recovery-divider');
+  const metricPairEl = backdrop.querySelector('#fd-billing-recovery-metric-pair');
+  const metricLblEl = backdrop.querySelector('#fd-billing-recovery-metric-label');
+  const metricValEl = backdrop.querySelector('#fd-billing-recovery-metric-value');
+  const feedbackEl = backdrop.querySelector('#fd-billing-recovery-feedback');
+  const portalBtn = backdrop.querySelector('#fd-billing-recovery-portal');
+
+  if (eyebrowEl) eyebrowEl.textContent = copy.eyebrow;
+  if (titleEl) titleEl.textContent = copy.title;
+  if (msgEl) msgEl.textContent = copy.message;
+  if (planEl) planEl.textContent = copy.planName;
+  if (summaryEl) {
+    const hasSummary = Boolean(copy.planName || copy.metricValue);
+    summaryEl.hidden = !hasSummary;
+  }
+  if (dividerEl) dividerEl.hidden = !copy.metricValue;
+  if (metricPairEl) metricPairEl.hidden = !copy.metricValue;
+  if (metricLblEl) metricLblEl.textContent = copy.metricLabel;
+  if (metricValEl) metricValEl.textContent = copy.metricValue;
+  if (feedbackEl) {
+    feedbackEl.hidden = true;
+    feedbackEl.textContent = '';
+  }
+  if (portalBtn) {
+    portalBtn.disabled = false;
+    portalBtn.textContent = 'Open Billing Portal';
+  }
+
+  if (backdrop.hidden) {
+    backdrop._returnFocus = (opts && opts.triggerEl) || document.activeElement || null;
+  }
+  backdrop.hidden = false;
+  if (portalBtn && typeof portalBtn.focus === 'function') {
+    portalBtn.focus();
+  }
+  return backdrop;
+}
+window.openBillingRecoveryModal = openBillingRecoveryModal;
+
