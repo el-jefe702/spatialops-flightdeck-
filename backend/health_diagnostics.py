@@ -73,12 +73,12 @@ def reset_health_probe_cache() -> None:
 
 
 def _probe_timeout() -> float:
-    raw = float(os.environ.get("FLIGHTDECK_HEALTH_PROBE_TIMEOUT", "0.8"))
+    raw = ollama_helpers.parse_positive_float_env("FLIGHTDECK_HEALTH_PROBE_TIMEOUT", 0.8)
     return max(0.1, min(raw, 1.4))
 
 
 def _probe_ttl() -> float:
-    raw = float(os.environ.get("FLIGHTDECK_HEALTH_PROBE_TTL", "10.0"))
+    raw = ollama_helpers.parse_positive_float_env("FLIGHTDECK_HEALTH_PROBE_TTL", 10.0)
     return max(1.0, min(raw, 60.0))
 
 
@@ -150,22 +150,48 @@ def _probe_ollama() -> dict[str, Any]:
     base = ollama_helpers._ollama_base_url()
     if not base:
         return {"status": "unconfigured", "latency_ms": None, "error": None, "checked_at": db.utc_now()}
-    if ollama_helpers.is_ollama_circuit_open():
+    allowed, is_probe = ollama_helpers.acquire_ollama_breaker_slot()
+    if not allowed:
         return {
             "status": "degraded",
             "latency_ms": None,
             "error": "Circuit breaker open",
             "checked_at": db.utc_now(),
         }
-    st, lat, err, data = _http_probe(f"{base}/api/tags", timeout=_probe_timeout())
-    models_count = len((data or {}).get("models") or []) if isinstance(data, dict) else None
-    return {
-        "status": st,
-        "latency_ms": lat,
-        "error": err,
-        "models_count": models_count,
-        "checked_at": db.utc_now(),
-    }
+    succeeded = False
+    tripped = False
+    try:
+        st, lat, err, data = _http_probe(f"{base}/api/tags", timeout=_probe_timeout())
+        if st == "ok":
+            ollama_helpers.record_ollama_breaker_success(is_probe)
+            succeeded = True
+        else:
+            ollama_helpers.trip_ollama_circuit_breaker(
+                RuntimeError(err or f"ollama health probe {st}"),
+                source="health probe ollama",
+            )
+            tripped = True
+        models_count = len((data or {}).get("models") or []) if isinstance(data, dict) else None
+        return {
+            "status": st,
+            "latency_ms": lat,
+            "error": err,
+            "models_count": models_count,
+            "checked_at": db.utc_now(),
+        }
+    except Exception as exc:
+        ollama_helpers.trip_ollama_circuit_breaker(exc, source="health probe ollama")
+        tripped = True
+        return {
+            "status": "offline",
+            "latency_ms": None,
+            "error": _redact_string(str(exc))[:180],
+            "models_count": None,
+            "checked_at": db.utc_now(),
+        }
+    finally:
+        if is_probe and not succeeded and not tripped:
+            ollama_helpers.release_ollama_probe_slot(reopen=True, reason="ollama health probe did not complete")
 
 
 def _resolve_n8n_probe_url() -> str:
