@@ -157,6 +157,48 @@ def is_external_tenant(
     return False
 
 
+_ISOLATED_LABEL_TOKENS = frozenset({"CLIENT_ISOLATED", "ISOLATED"})
+_ISOLATION_LABEL_FIELDS = ("classification", "isolation", "firewall_class", "isolation_tier")
+_ISOLATION_FLAG_FIELDS = ("isolated", "client_isolated", "is_client_isolated")
+
+
+def _normalize_isolation_token(value: Any) -> str:
+    """Normalize an isolation label by stripping whitespace/brackets, uppercasing, and collapsing separators."""
+    if value is None or isinstance(value, bool):
+        return ""
+    cleaned = str(value).strip(" \t\r\n[]").upper()
+    if not cleaned:
+        return ""
+    return re.sub(r"[-_\s]+", "_", cleaned).strip("_")
+
+
+def _is_truthy_isolation_flag(value: Any) -> bool:
+    """Evaluate boolean/numeric/string isolation flags without treating 'false'/'0'/'no' as True."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        low = value.strip().lower()
+        if low in {"", "0", "false", "no", "off", "none", "null"}:
+            return False
+        return True
+    return bool(value)
+
+
+def is_client_isolated_payload(payload: dict[str, Any] | None) -> bool:
+    """Fail-closed check for client isolation across normalized label fields and boolean flags."""
+    if not isinstance(payload, dict):
+        return False
+    for flag_key in _ISOLATION_FLAG_FIELDS:
+        if _is_truthy_isolation_flag(payload.get(flag_key)):
+            return True
+    for label_key in _ISOLATION_LABEL_FIELDS:
+        if _normalize_isolation_token(payload.get(label_key)) in _ISOLATED_LABEL_TOKENS:
+            return True
+    return False
+
+
 def _n8n_webhook_allowed_hosts() -> list[str]:
     configured = [
         h.strip()
@@ -341,14 +383,13 @@ def dispatch_tenant_n8n_workflow(
 
 def create_gmail_draft(draft_payload: dict[str, Any], pdf_path: str, isolated: bool = False) -> dict[str, Any]:
     payload = draft_payload if isinstance(draft_payload, dict) else {}
-    classification = str(payload.get("classification") or "").strip().upper()
     external = bool(payload.get("is_external_tenant")) or is_external_tenant(
         payload.get("tenant_id"),
         entity=payload.get("entity"),
         avenue=payload.get("avenue"),
         brand=payload.get("brand"),
     )
-    if isolated or external or bool(payload.get("isolated")) or classification == "CLIENT-ISOLATED":
+    if isolated or external or is_client_isolated_payload(payload):
         return {
             "mode": "blocked_client_isolated",
             "status": "BLOCKED",
@@ -398,7 +439,6 @@ def create_gmail_draft(draft_payload: dict[str, Any], pdf_path: str, isolated: b
 
 def sync_drive_catalog(manifest: dict[str, Any], manifest_path: str, isolated: bool = False) -> dict[str, Any]:
     m = manifest if isinstance(manifest, dict) else {}
-    classification = str(m.get("classification") or "").strip().upper()
     qdrant_firewall = str(m.get("qdrant_firewall") or "").strip().upper()
     external = bool(m.get("is_external_tenant")) or is_external_tenant(
         m.get("tenant_id"),
@@ -409,8 +449,7 @@ def sync_drive_catalog(manifest: dict[str, Any], manifest_path: str, isolated: b
     if (
         isolated
         or external
-        or bool(m.get("isolated"))
-        or classification == "CLIENT-ISOLATED"
+        or is_client_isolated_payload(m)
         or qdrant_firewall in {"BLOCKED", "ISOLATED"}
     ):
         return {
@@ -835,9 +874,7 @@ def _shared_qdrant_block_reason(
         indexing = source.get("qdrant_768d_indexing")
         if indexing is False or (isinstance(indexing, str) and indexing.strip().lower() == "false"):
             return "blocked_client_isolated"
-        if source.get("isolated") is True:
-            return "blocked_client_isolated"
-        if str(source.get("classification") or "").strip().upper() == "CLIENT-ISOLATED":
+        if is_client_isolated_payload(source):
             return "blocked_client_isolated"
         if str(source.get("qdrant_firewall") or "").strip().upper() in {"BLOCKED", "ISOLATED"}:
             return "blocked_client_isolated"
