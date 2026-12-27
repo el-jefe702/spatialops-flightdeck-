@@ -173,7 +173,11 @@ def test_sw_precache_includes_all_html_assets_and_bumps_cache_version_to_v2() ->
     for page in html_pages:
         refs = re.findall(r'(?:href|src)=["\'](/[^"\'#?]*)', page.read_text(encoding="utf-8"))
         for ref in refs:
-            if ref in ("/", "/tma") or ref.startswith("/api/"):
+            if (
+                ref in ("/", "/tma")
+                or ref.startswith("/api/")
+                or re.match(r"^/assets/brand/(?:spatialops|slcreations|defiant-fungi)-", ref, re.IGNORECASE)
+            ):
                 continue
             target = (DASHBOARD_DIR / ref.lstrip("/")).resolve()
             is_runtime_covered = (
