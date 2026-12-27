@@ -216,7 +216,8 @@ def test_wf03_preserves_quote_fields_and_computes_non_zero_invoice() -> None:
     assert computed["platform_fee_10pct"] == 120
     assert computed["booking_mgr_fee_25pct"] == 300
     assert computed["net_payout"] == 780
-    assert computed["create_gmail_draft"] is True
+    assert computed["create_gmail_draft"] is False
+    assert computed["gmail_draft_blocked"] is True
     assert computed["to"] == "client@example.com"
     assert computed["isolation"] == "CLIENT_ISOLATED"
 
@@ -319,7 +320,7 @@ def test_print_batch_encode_payload_b_accepts_valid_payloads_and_enforces_isolat
     )
     assert res_iso["valid"] is True
     assert res_iso["matter_id"] == "MAT-20261225-005"
-    assert res_iso["isolation"] == "CLIENT-ISOLATED"
+    assert res_iso["isolation"] == "CLIENT_ISOLATED"
     assert res_iso["isolated"] is True
     assert res_iso["qdrant_768d_indexing"] is False
     assert res_iso["allow_qdrant_768d"] is False
@@ -327,7 +328,7 @@ def test_print_batch_encode_payload_b_accepts_valid_payloads_and_enforces_isolat
     decoded_iso = json.loads(base64.b64decode(res_iso["payload_b64"]).decode("utf-8"))
     assert decoded_iso["matter_id"] == "MAT-20261225-005"
     assert decoded_iso["template"] == "quote"
-    assert decoded_iso["isolation"] == "CLIENT-ISOLATED"
+    assert decoded_iso["isolation"] == "CLIENT_ISOLATED"
     assert decoded_iso["isolated"] is True
     assert decoded_iso["qdrant_768d_indexing"] is False
     assert decoded_iso["allow_qdrant_768d"] is False

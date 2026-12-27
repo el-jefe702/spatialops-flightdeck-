@@ -338,6 +338,7 @@ class JobRunner:
         if matter_id is not None and str(matter_id).strip() != "":
             valid_mid = validate_matter_id(matter_id)
 
+        resolved_tid = self._resolve_caller_tenant(tenant_id)
         job_id = f"job_{uuid.uuid4().hex[:12]}"
         rec = _JobRecord(
             job_id=job_id,
@@ -346,7 +347,7 @@ class JobRunner:
             step_specs=steps,
             finalize_fn=finalize_fn,
             initial_data=initial_data,
-            tenant_id=self._resolve_caller_tenant(tenant_id),
+            tenant_id=resolved_tid,
         )
         with self._lock:
             if self._shutting_down:
