@@ -24,7 +24,7 @@ import tempfile
 import typst_runner
 import zola_runner
 from doc_helpers import (
-    safe_slug, safe_join, tenant_dir, matter_dir, list_matter_files,
+    safe_slug, safe_join, tenant_dir, matter_dir, list_matter_files, filter_manifest_artifacts,
     typst_escape, typst_str, md_to_typst,
     csv_bom_to_typst_table, strip_forbidden_markers, parse_discovery,
     validate_matter_id, validate_revision,
@@ -278,10 +278,12 @@ def _assemble_stage02c_payload(
     svg_bytes = doc_helpers.get_matter_bytes(mid, svg_name_found) if svg_name_found else None
     svg_rel_typst = f"/assets/{svg_name_found}" if svg_bytes else ""
 
-    cur_files = [
-        fi for fi in list_matter_files(tenant_id, mid)
-        if fi.get("name") not in self_generated_names
-    ]
+    cur_files = filter_manifest_artifacts(
+        list_matter_files(tenant_id, mid),
+        exclude_names=self_generated_names,
+        exclude_invoices=True,
+        exclude_handoff_signoff=True,
+    )
 
     build_ts_iso, build_ts_epoch = branding.resolve_build_timestamp(
         state.get("created_at"), override=ts_override
