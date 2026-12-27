@@ -824,21 +824,26 @@ function tick() {{ return new Promise((r) => setTimeout(r, 15)); }}
   mountStage01DiscoveryWorkbench();
   await tick();
 
-  // 1. Typing in .fd-disc-answer autosaves draft and marks dirty guard
+  // 1. Typing in .fd-disc-answer marks dirty immediately and debounces local draft via discTracker
   discInputs[0].value = '7075-T6 Billet';
   wrapEl.dispatch('input', {{ target: discInputs[0] }});
-  const draftAfterInput = loadDraft('MAT-S01-1', 'stage01_discovery');
   const dirtyAfterInput = hasUnsavedChanges();
+  await new Promise((r) => setTimeout(r, 350));
+  const localDraftAfterInput = readLocalDraft('MAT-S01-1', '01', 'discovery');
+  const draftAfterInput = localDraftAfterInput ? localDraftAfterInput.value : null;
 
   // 2. Offline lock_specs failure keeps draft intact
   lockShouldFail = true;
   els['fd-s01-lock-btn'].dispatch('click');
   await tick();
-  const draftAfterOfflineLock = loadDraft('MAT-S01-1', 'stage01_discovery');
+  const localDraftAfterOfflineLock = readLocalDraft('MAT-S01-1', '01', 'discovery');
+  const draftAfterOfflineLock = localDraftAfterOfflineLock ? localDraftAfterOfflineLock.value : null;
   const dirtyAfterOfflineLock = hasUnsavedChanges();
   lockShouldFail = false;
 
-  // 3. Reload + /api/state hydration shows restore banner
+  // 3. Reload + /api/state hydration shows restore banner for legacy stage01_discovery draft
+  clearLocalDraft('MAT-S01-1', '01', 'discovery');
+  saveDraft('MAT-S01-1', 'stage01_discovery', {{ questions: [{{ id: 'SPEC-01', question: 'Material?', answer: '7075-T6 Billet' }}], voice_prompt: 'VP-1' }});
   _dirtyGuards.length = 0;
   resetDom();
   mountStage01DiscoveryWorkbench();
