@@ -10,10 +10,10 @@ import io
 import json
 import os
 import re
+import sys
 import urllib.parse
 from typing import Any
 
-import auth
 import branding
 import db
 import doc_helpers
@@ -132,6 +132,7 @@ def handle_get(self: Any, send_body: bool = True) -> None:
                     db_detail = "empty sqlite health check result"
         except Exception as exc:
             db_detail = str(exc)
+            print(f"[flightdeck-api] Health check DB probe failed: {type(exc).__name__}: {db_detail}", file=sys.stderr, flush=True)
 
         payload: dict[str, Any] = {
             **telemetry,
@@ -153,14 +154,27 @@ def handle_get(self: Any, send_body: bool = True) -> None:
     if path == "/api/jobs":
         stage_filter = (qs.get("stage", [""])[0] or "").strip() or None
         lim = int(qs.get("limit", ["50"])[0] or "50")
-        jobs = job_runner.list_jobs(matter_id=matter_id, stage=stage_filter, limit=lim)
+        all_tenants_flag = (
+            str(qs.get("all_tenants", ["0"])[0] or "0").strip().lower() in {"1", "true", "yes"}
+            and db.get_handler_principal(self).is_admin()
+        )
+        jobs = job_runner.list_jobs(
+            matter_id=matter_id,
+            stage=stage_filter,
+            limit=lim,
+            allow_all_tenants=all_tenants_flag,
+        )
         self._send_json(200, {"count": len(jobs), "jobs": jobs}, send_body=send_body)
         return
 
     if path.startswith("/api/jobs/"):
         parts = path.strip("/").split("/")
         if len(parts) == 3 and parts[0] == "api" and parts[1] == "jobs":
-            job = job_runner.get_job(parts[2])
+            all_tenants_flag = (
+                str(qs.get("all_tenants", ["0"])[0] or "0").strip().lower() in {"1", "true", "yes"}
+                and db.get_handler_principal(self).is_admin()
+            )
+            job = job_runner.get_job(parts[2], allow_all_tenants=all_tenants_flag)
             if job is None:
                 self._send_json(404, {"error": "job_not_found", "job_id": parts[2]}, send_body=send_body)
                 return
@@ -629,6 +643,16 @@ def handle_get(self: Any, send_body: bool = True) -> None:
                 send_body=send_body,
             )
             return
+        ok_art, art_code, art_payload = stage_guards.check_route_artifact_preconditions(
+            "GET /api/stage05/bundle", state, tenant_id=tenant_id, matter_id=mid
+        )
+        if not ok_art:
+            self._send_json(art_code, art_payload, send_body=send_body)
+            return
+        verified_pdfs: list[dict[str, Any]] = list(art_payload.get("pdf_verifications") or [])
+        verified_pdf_by_name: dict[str, dict[str, Any]] = {
+            str(rec["name"]): rec for rec in verified_pdfs if rec.get("name")
+        }
         slug = safe_slug(mid)
         rev = str(state.get("revision") or "v1.1")
         flat_objects = doc_helpers.list_matter_objects(mid, tenant_id=tenant_id)
@@ -761,7 +785,10 @@ def handle_get(self: Any, send_body: bool = True) -> None:
 
         try:
             verified_flat_records, flat_by_name, flat_by_arc = quality_gates.verify_flat_deliverables(
-                mid, tenant_id, flat_objects
+                mid,
+                tenant_id,
+                flat_objects,
+                verified_pdf_by_name=verified_pdf_by_name,
             )
             verified_sidecar_count = quality_gates.verify_pdf_sidecars(
                 mid, tenant_id, flat_by_name
@@ -791,8 +818,23 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         buf = io.BytesIO()
         included: list[str] = []
         file_entries: list[dict[str, Any]] = []
+        pdf_manifest_verifications: list[dict[str, Any]] = []
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-            for arc, _fname, data, actual_sha in verified_flat_records:
+            for arc, fname, data, actual_sha in verified_flat_records:
+                if fname.lower().endswith(".pdf"):
+                    pdf_rec = verified_pdf_by_name.get(fname)
+                    if pdf_rec is not None:
+                        pdf_manifest_verifications.append(
+                            {
+                                "path": arc,
+                                "sidecar": pdf_rec["sidecar"],
+                                "pdf_sha256": actual_sha,
+                                "pdf_bytes": int(pdf_rec["pdf_bytes"]),
+                                "brand": pdf_rec["brand"],
+                                "typst_version": pdf_rec["typst_version"],
+                                "verified": True,
+                            }
+                        )
                 zf.writestr(arc, data)
                 included.append(arc)
                 file_entries.append(
@@ -825,6 +867,7 @@ def handle_get(self: Any, send_body: bool = True) -> None:
                         "frozen_release": bool(state.get("frozenRelease")),
                         "files": included,
                         "file_entries": file_entries,
+                        "pdf_verifications": pdf_manifest_verifications,
                         "site_revisions": all_site_revs,
                         "verified_sidecar_count": verified_sidecar_count,
                         "verified_catalog_count": verified_catalog_count,

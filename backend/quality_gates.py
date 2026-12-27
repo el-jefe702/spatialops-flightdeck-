@@ -173,12 +173,19 @@ def verify_flat_deliverables(
     matter_id: str,
     tenant_id: str,
     flat_objects: list[dict[str, Any]],
+    *,
+    verified_pdf_by_name: dict[str, dict[str, Any]] | None = None,
 ) -> tuple[
     list[tuple[str, str, bytes, str]],
     dict[str, tuple[bytes, str]],
     dict[str, tuple[bytes, str]],
 ]:
-    """Read and hash every non-blocked flat object, failing closed on read errors or None."""
+    """Read and hash every non-blocked flat object, failing closed on read errors or None.
+
+    When ``verified_pdf_by_name`` is provided (from ``stage_guards.check_route_artifact_preconditions``),
+    verified PDF bytes and digests are reused directly without issuing a second storage read, and
+    any PDF absent from ``verified_pdf_by_name`` fails closed with ``PDF_INTEGRITY_FAILED``.
+    """
     mid = doc_helpers.validate_matter_id(matter_id)
     records: list[tuple[str, str, bytes, str]] = []
     by_name: dict[str, tuple[bytes, str]] = {}
@@ -188,27 +195,47 @@ def verify_flat_deliverables(
         fname = str(item.get("name") or "")
         if not fname or doc_helpers.is_blocked_db_file(fname):
             continue
-        try:
-            data = doc_helpers.get_matter_bytes(mid, fname, tenant_id=tenant_id)
-        except Exception as exc:
-            print(
-                f"[flightdeck-stage05] Failed reading flat deliverable {tenant_id}/{mid}/{fname}: "
-                f"{type(exc).__name__}: {exc}",
-                file=sys.stderr,
-                flush=True,
-            )
-            raise BundleIntegrityError(
-                "bundle_integrity_error",
-                f"Failed to read flat deliverable {fname}: {exc}",
-                extra={"file": fname},
-            ) from exc
-        if data is None:
-            raise BundleIntegrityError(
-                "bundle_integrity_error",
-                f"Missing or unreadable flat deliverable: {fname}",
-                extra={"file": fname},
-            )
-        sha256 = hashlib.sha256(data).hexdigest()
+        if verified_pdf_by_name is not None and fname.lower().endswith(".pdf"):
+            pdf_rec = verified_pdf_by_name.get(fname)
+            if pdf_rec is None:
+                raise BundleIntegrityError(
+                    "PDF_INTEGRITY_FAILED",
+                    f"Unverified PDF detected during bundling: {fname}",
+                    extra={
+                        "pdf_file": fname,
+                        "sidecar": None,
+                        "blocking_gate": {
+                            "stage": "05",
+                            "verdict": "PDF_INTEGRITY_FAILED",
+                            "required": "valid .meta.json sidecar with matching SHA-256 and metadata",
+                            "pdf_file": fname,
+                        },
+                    },
+                )
+            data = pdf_rec["data"]
+            sha256 = str(pdf_rec["pdf_sha256"])
+        else:
+            try:
+                data = doc_helpers.get_matter_bytes(mid, fname, tenant_id=tenant_id)
+            except Exception as exc:
+                print(
+                    f"[flightdeck-stage05] Failed reading flat deliverable {tenant_id}/{mid}/{fname}: "
+                    f"{type(exc).__name__}: {exc}",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                raise BundleIntegrityError(
+                    "bundle_integrity_error",
+                    f"Failed to read flat deliverable {fname}: {exc}",
+                    extra={"file": fname},
+                ) from exc
+            if data is None:
+                raise BundleIntegrityError(
+                    "bundle_integrity_error",
+                    f"Missing or unreadable flat deliverable: {fname}",
+                    extra={"file": fname},
+                )
+            sha256 = hashlib.sha256(data).hexdigest()
         arc = fname if item.get("scope") == "root" else f"deliverables/{fname}"
         records.append((arc, fname, data, sha256))
         by_name[fname] = (data, sha256)

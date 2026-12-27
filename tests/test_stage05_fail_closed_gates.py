@@ -112,16 +112,18 @@ def _write_pdf_and_sidecar(
         content_type="application/pdf",
         scope=scope,
     )
-    meta = {
+    meta: dict[str, Any] = {
         "tenant_id": tenant_id,
         "matter_id": matter_id,
         "revision": revision,
         "stage": stage,
-        "brand": "SpatialOps",
+        "brand": "spatialops",
         "pdf_file": pdf_name,
         "pdf_bytes": len(pdf_bytes),
         "pdf_sha256": hashlib.sha256(pdf_bytes).hexdigest(),
     }
+    if stage == "02c":
+        meta["typst_version"] = "typst 0.15.1"
     doc_helpers.put_matter_text(
         matter_id,
         meta_name,
@@ -363,8 +365,8 @@ def test_stage05_bundle_returns_409_on_tampered_pdf_or_bad_sidecar(
     routes_get.handle_get(h_tamper)
     assert h_tamper.status_code == 409
     assert h_tamper.wfile.getvalue() == b""
-    assert h_tamper.json_body["error"] == "sidecar_integrity_error"
-    assert h_tamper.json_body["file"] == meta_name
+    assert h_tamper.json_body["error"] == "PDF_INTEGRITY_FAILED"
+    assert h_tamper.json_body["sidecar"] == meta_name
 
     # 2. Mismatched tenant_id in sidecar
     _write_pdf_and_sidecar(mid, "internal", pdf_name, meta_name, b"%PDF-1.7 original")
@@ -379,7 +381,7 @@ def test_stage05_bundle_returns_409_on_tampered_pdf_or_bad_sidecar(
     h_tenant = _DummyHandler(f"/api/stage05/bundle?matter_id={mid}")
     routes_get.handle_get(h_tenant)
     assert h_tenant.status_code == 409
-    assert h_tenant.json_body["error"] == "sidecar_integrity_error"
+    assert h_tenant.json_body["error"] == "PDF_INTEGRITY_FAILED"
 
     # 3. Missing target PDF referenced by sidecar
     orphan_meta = f"{mid}_Invoice_v1.1.meta.json"
