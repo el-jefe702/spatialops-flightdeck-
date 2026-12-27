@@ -89,6 +89,10 @@
             {
               "value": "application/json",
               "name": "Content-Type"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
             }
           ]
         },

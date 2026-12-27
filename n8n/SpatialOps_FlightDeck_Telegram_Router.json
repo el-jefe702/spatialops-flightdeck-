@@ -315,7 +315,16 @@
         "sendBody": true,
         "jsonBody": "={{ JSON.stringify({ source: 'telegram', chatId: $json.chatId, args: $json.args, rawText: $json.rawText, userId: $json.userId, username: $json.username, isolation: $json.isolation, isolated: $json.isolated, qdrant_768d_indexing: $json.qdrant_768d_indexing, allow_qdrant_768d: $json.allow_qdrant_768d }) }}",
         "method": "POST",
-        "genericAuthType": "httpHeaderAuth"
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        }
       },
       "retryOnFail": true,
       "name": "HTTP /intake",
@@ -355,7 +364,16 @@
         "specifyBody": "json",
         "authentication": "genericCredentialType",
         "method": "POST",
-        "genericAuthType": "httpHeaderAuth"
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        }
       },
       "typeVersion": 4.2,
       "position": [
@@ -395,7 +413,16 @@
         "options": {
           "timeout": 180000
         },
-        "url": "http://caddy:11434/api/tags"
+        "url": "http://caddy:11434/api/tags",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        }
       },
       "name": "Check Ollama (Sablier)",
       "retryOnFail": true,
@@ -439,7 +466,16 @@
         },
         "specifyBody": "json",
         "method": "POST",
-        "jsonBody": "={{ JSON.stringify({ source: 'telegram', chatId: $json.chatId, matter_id: $json.matter_id || $json.matterId, args: $json.args, userId: $json.userId, isolation: $json.isolation, isolated: $json.isolated, qdrant_768d_indexing: $json.qdrant_768d_indexing, allow_qdrant_768d: $json.allow_qdrant_768d }) }}"
+        "jsonBody": "={{ JSON.stringify({ source: 'telegram', chatId: $json.chatId, matter_id: $json.matter_id || $json.matterId, args: $json.args, userId: $json.userId, isolation: $json.isolation, isolated: $json.isolated, qdrant_768d_indexing: $json.qdrant_768d_indexing, allow_qdrant_768d: $json.allow_qdrant_768d }) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        }
       },
       "position": [
         672,
@@ -491,7 +527,16 @@
         "sendBody": true,
         "authentication": "genericCredentialType",
         "url": "http://n8n:5678/webhook/wf-03-quote",
-        "genericAuthType": "httpHeaderAuth"
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        }
       },
       "typeVersion": 4.2,
       "retryOnFail": true,
@@ -539,7 +584,16 @@
         "url": "http://n8n:5678/webhook/wf-02c-docs",
         "genericAuthType": "httpHeaderAuth",
         "jsonBody": "={{ JSON.stringify({ source: 'telegram', chatId: $json.chatId, matterId: $json.matterId, args: $json.args, userId: $json.userId, isolation: $json.isolation, isolated: $json.isolated, qdrant_768d_indexing: $json.qdrant_768d_indexing, allow_qdrant_768d: $json.allow_qdrant_768d }) }}",
-        "method": "POST"
+        "method": "POST",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        }
       },
       "typeVersion": 4.2,
       "type": "n8n-nodes-base.httpRequest",
@@ -576,6 +630,10 @@
             {
               "name": "X-Tenant-Id",
               "value": "={{ $json.tenantId || $json.tenant_id || 'internal' }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
             }
           ]
         },
@@ -637,7 +695,16 @@
         },
         "specifyBody": "json",
         "sendBody": true,
-        "method": "POST"
+        "method": "POST",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        }
       },
       "type": "n8n-nodes-base.httpRequest",
       "maxTries": 2,
@@ -679,7 +746,16 @@
         "genericAuthType": "httpHeaderAuth",
         "url": "http://n8n:5678/webhook/wf-05-audit",
         "jsonBody": "={{ JSON.stringify({ source: 'telegram', chatId: $json.chatId, args: $json.args, userId: $json.userId, isolation: $json.isolation, isolated: $json.isolated, qdrant_768d_indexing: $json.qdrant_768d_indexing, allow_qdrant_768d: $json.allow_qdrant_768d }) }}",
-        "specifyBody": "json"
+        "specifyBody": "json",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        }
       },
       "position": [
         672,

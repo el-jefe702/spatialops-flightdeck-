@@ -22,14 +22,7 @@
   ];
 
   function formatUploadBytes(bytes) {
-    const n = Number(bytes) || 0;
-    if (n >= 1024 * 1024) {
-      return (n / (1024 * 1024)).toFixed(2) + ' MiB';
-    }
-    if (n >= 1024) {
-      return (n / 1024).toFixed(1) + ' KB';
-    }
-    return n + ' B';
+    return global.fmtBytes(bytes, { mbDecimals: 2, mbUnit: 'MiB' });
   }
 
   function extractFileExtension(filename) {
@@ -487,16 +480,6 @@
       return '<option value="' + opt.value + '"' + selected + '>' + opt.label + '</option>';
     }).join('');
 
-    const esc = typeof global.escapeHtml === 'function'
-      ? global.escapeHtml
-      : function (s) {
-          return String(s == null ? '' : s)
-            .replace(/&/g, '&amp;')
-            .replace(/</g, '&lt;')
-            .replace(/>/g, '&gt;')
-            .replace(/"/g, '&quot;');
-        };
-
     const initialPayload = {
       matter_id: ctx.matter_id,
       revision: ctx.revision,
@@ -511,10 +494,10 @@
         '<div class="fd-reinject-title-group">' +
           '<h2 id="fd-reinject-modal-title" class="fd-reinject-title">' +
             'Re-inject Code / Spec ' +
-            '<span class="fd-reinject-matter-id">for ' + esc(ctx.matter_id) + '</span>' +
+            '<span class="fd-reinject-matter-id">for ' + global.escapeHtml(ctx.matter_id) + '</span>' +
           '</h2>' +
           '<span class="' + classificationClass + '" data-classification="' + classificationText + '">' + classificationText + '</span>' +
-          '<span class="fd-reinject-entity-badge">' + esc(ctx.entity) + '</span>' +
+          '<span class="fd-reinject-entity-badge">' + global.escapeHtml(ctx.entity) + '</span>' +
         '</div>' +
         '<button type="button" id="fd-reinject-close" aria-label="Close modal" class="fd-reinject-close-btn">✕</button>' +
       '</div>' +
@@ -526,7 +509,7 @@
           '</div>' +
           '<div class="fd-reinject-field">' +
             '<label for="fd-reinject-revision" class="font-mono text-mono-sm fd-reinject-label">REVISION</label>' +
-            '<input id="fd-reinject-revision" type="text" value="' + esc(ctx.revision) + '" placeholder="v1.2" class="fd-reinject-input">' +
+            '<input id="fd-reinject-revision" type="text" value="' + global.escapeHtml(ctx.revision) + '" placeholder="v1.2" class="fd-reinject-input">' +
           '</div>' +
         '</div>' +
         '<div id="fd-reinject-drop-host"></div>' +

@@ -61,7 +61,7 @@
       "name": "Draft Strict JSON (FlightDeck + Ollama)",
       "typeVersion": 4.3,
       "maxTries": 2,
-      "retryOnFail": false,
+      "retryOnFail": true,
       "position": [
         448,
         96
@@ -76,7 +76,16 @@
         },
         "url": "http://host.docker.internal:8726/api/docs/draft",
         "method": "POST",
-        "specifyBody": "json"
+        "specifyBody": "json",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        }
       },
       "waitBetweenTries": 2000,
       "onError": "continueErrorOutput"
