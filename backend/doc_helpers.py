@@ -5,6 +5,10 @@ from pathlib import Path
 from typing import Any
 import branding
 import db
+try:
+    import runner_utils
+except ImportError:  # pragma: no cover - package-style import fallback
+    from backend import runner_utils  # type: ignore[no-redef]
 
 EDITABLE_EXTS = {".md", ".csv", ".scad", ".svg", ".txt", ".json", ".typ", ".py", ".xml", ".yaml", ".yml"}
 CANONICAL_MATTER_ID_RE = re.compile(r"^MAT-\d{8}-\d{3}$")
@@ -1535,15 +1539,6 @@ LIFECYCLE_TEMPLATES: dict[str, dict[str, str]] = {
 STAMP_APPROVED_STATUSES = {"VERIFIED", "APPROVED", "ACCEPTED"}
 
 
-def _sha256_file_hex(path: str) -> str:
-    """Return full lowercase 64-hex SHA-256 digest of a file."""
-    h = hashlib.sha256()
-    with open(path, "rb") as fh:
-        for chunk in iter(lambda: fh.read(65536), b""):
-            h.update(chunk)
-    return h.hexdigest()
-
-
 def sanitize_text(value: Any, white_label: bool = False) -> str:
     """Strip forbidden markers and scrub parent brand marks when white_label is active."""
     cleaned = strip_forbidden_markers(str(value or ""))
@@ -1914,7 +1909,7 @@ def build_handoff_signoff_payload(
                     "name": fname,
                     "scope": scope.upper(),
                     "size": f"{int(fi.get('bytes', 0)):,} B",
-                    "sha256": _sha256_file_hex(fpath),
+                    "sha256": runner_utils.sha256_file(fpath),
                 }
             )
 
@@ -2097,7 +2092,7 @@ def compile_lifecycle_template(
     stderr_text = (proc.stderr or "").strip()
     warnings = [line.strip() for line in stderr_text.splitlines() if line.strip()]
     pdf_bytes = os.path.getsize(output_pdf)
-    pdf_sha256 = _sha256_file_hex(output_pdf)
+    pdf_sha256 = runner_utils.sha256_file(output_pdf)
     compiled_at = db.utc_now()
     pdf_name = os.path.basename(output_pdf)
 

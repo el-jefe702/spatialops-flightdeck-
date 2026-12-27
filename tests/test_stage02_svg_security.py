@@ -330,3 +330,47 @@ def test_stage02_generated_svg_round_trips_through_save_and_raw_and_download(
     assert h_dl.headers_out.get("Content-Security-Policy") == "sandbox; default-src 'none'"
     assert h_dl.headers_out.get("X-Content-Type-Options") == "nosniff"
     assert b"PANEL A" in h_dl.wfile.getvalue()
+
+
+@pytest.mark.parametrize(
+    "bad_svg",
+    [
+        '<svg xmlns="http://www.w3.org/1999/xhtml"><rect width="10" height="10"/></svg>',
+        '<?xml version="1.0"?><?xml-stylesheet type="text/xsl" href="evil.xsl"?><svg xmlns="http://www.w3.org/2000/svg"/>',
+    ],
+)
+def test_stage02_sanitize_svg_rejects_non_svg_namespace_and_processing_instructions(bad_svg: str) -> None:
+    with pytest.raises(ValueError):
+        routes_stage02.sanitize_svg(bad_svg)
+
+
+def test_stage02_sanitize_svg_strips_control_char_obfuscated_and_external_url_schemes() -> None:
+    svg_payload = (
+        '\ufeff<?xml version="1.0" encoding="UTF-8"?>'
+        '<svg xmlns="http://www.w3.org/2000/svg" xmlns:custom="https://evil.example/ns" '
+        'viewBox="0 0 100 100" custom:id="drop-me">'
+        '<custom:rect width="5" height="5"/>'
+        '<rect id="r1" width="10" height="10" '
+        'fill="java&#x09;script:alert(1)" '
+        'stroke="ht&#x0a;tp://evil.example/a" '
+        'aria-label="https://evil.example/b" '
+        'class="file:///etc/passwd" '
+        'font-family="ftp://evil.example/font" '
+        'transform="@im&#x0d;port url(x)"/>'
+        '<circle cx="12" cy="12" r="6" fill="#00F2FF" stroke-miterlimit="4" visibility="visible"/>'
+        "</svg>"
+    )
+    cleaned = routes_stage02.sanitize_svg(svg_payload)
+    lowered = cleaned.lower()
+    for forbidden in ("evil.example", "javascript", "file:", "ftp:", "@import", "drop-me"):
+        assert forbidden not in lowered
+
+    root = ET.fromstring(cleaned)
+    rects = [el for el in root.iter() if el.tag.endswith("rect")]
+    assert len(rects) == 1
+    assert rects[0].attrib == {"id": "r1", "width": "10", "height": "10"}
+    circles = [el for el in root.iter() if el.tag.endswith("circle")]
+    assert len(circles) == 1
+    assert circles[0].attrib.get("fill") == "#00F2FF"
+    assert circles[0].attrib.get("stroke-miterlimit") == "4"
+    assert circles[0].attrib.get("visibility") == "visible"
