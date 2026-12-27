@@ -16,6 +16,7 @@ from __future__ import annotations
 import csv
 import datetime as dt
 import hashlib
+import html
 import io
 import json
 import os
@@ -38,8 +39,20 @@ except ImportError:  # pragma: no cover - package-style import fallback
 
 REQUIRED_ZOLA_VERSION = "0.23.6"
 _SCRIPT_TAG_RE = re.compile(r"<\s*script\b|javascript\s*:", flags=re.IGNORECASE)
+_EVENT_HANDLER_ATTR_RE = re.compile(
+    r"<[a-zA-Z][^>]*?\s+on[a-z]{2,}\s*=",
+    flags=re.IGNORECASE | re.DOTALL,
+)
+_DANGEROUS_EMBED_TAG_RE = re.compile(
+    r"<\s*(?:iframe|object|embed)\b",
+    flags=re.IGNORECASE,
+)
+_HEX_COLOR_RE = re.compile(r"^#(?:[0-9A-Fa-f]{3}|[0-9A-Fa-f]{4}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$")
+_MD_BLOCKQUOTE_PREFIX_RE = re.compile(r"^([ \t]*(?:>[ \t]*)+)(.*)$")
+_TRUTHY_VALUES = {"1", "true", "yes", "on"}
 _FALSY_VALUES = {"0", "false", "no", "off"}
 _JS_EXTENSIONS = frozenset({".js", ".mjs", ".cjs"})
+_HTML_EXTENSIONS = frozenset({".html", ".htm", ".svg"})
 _TEXT_EXTENSIONS = frozenset(
     {".html", ".htm", ".css", ".xml", ".txt", ".json", ".svg", ".webmanifest"}
 )
@@ -440,7 +453,28 @@ def _parse_bom_rows(bom_lines: str) -> list[list[str]]:
 
 
 def _md_table_cell(value: Any) -> str:
-    return str(value or "").replace("|", "\\|").replace("\r\n", " ").replace("\n", " ").strip()
+    escaped = html.escape(str(value or ""), quote=False)
+    return escaped.replace("|", "\\|").replace("\r\n", " ").replace("\n", " ").strip()
+
+
+def _escape_markdown_html(text: str) -> str:
+    """Escape raw HTML angle brackets/ampersands while preserving Markdown blockquotes."""
+    escaped_lines: list[str] = []
+    for line in str(text or "").splitlines():
+        match = _MD_BLOCKQUOTE_PREFIX_RE.match(line)
+        if match:
+            prefix, rest = match.group(1), match.group(2)
+            escaped_lines.append(f"{prefix}{html.escape(rest, quote=False)}")
+        else:
+            escaped_lines.append(html.escape(line, quote=False))
+    return "\n".join(escaped_lines)
+
+
+def _safe_css_hex_color(value: Any, fallback: str) -> str:
+    cleaned = str(value or "").strip()
+    if _HEX_COLOR_RE.fullmatch(cleaned):
+        return cleaned
+    return fallback
 
 
 def _render_index_markdown(payload: dict[str, Any]) -> str:
@@ -484,7 +518,12 @@ def _render_index_markdown(payload: dict[str, Any]) -> str:
     sections: list[str] = []
     sections.append("## 01. Project Scope & Locked Discovery Specifications\n")
     if intake_summary:
-        sections.append(f"> **Scope Brief:** {intake_summary}\n")
+        safe_summary = (
+            html.escape(intake_summary, quote=False)
+            .replace("\r\n", "\n")
+            .replace("\n", "\n> ")
+        )
+        sections.append(f"> **Scope Brief:** {safe_summary}\n")
     if questions:
         sections.append("| Spec ID | Specification Question | Locked Engineering Answer |")
         sections.append("| --- | --- | --- |")
@@ -495,11 +534,11 @@ def _render_index_markdown(payload: dict[str, Any]) -> str:
             sections.append(f"| {qid} | {qtext} | {qans} |")
         sections.append("")
     elif not intake_summary:
-        sections.append(f"{display_nick}\n")
+        sections.append(f"{html.escape(display_nick, quote=False)}\n")
 
     if spec_text:
         sections.append("## 02. Build Specification & Assembly SOP\n")
-        sections.append(f"{spec_text}\n")
+        sections.append(f"{_escape_markdown_html(spec_text)}\n")
 
     sections.append("## 03. Commercial Value & Bill of Materials\n")
     bom_rows = _parse_bom_rows(bom_lines)
@@ -522,7 +561,7 @@ def _render_index_markdown(payload: dict[str, Any]) -> str:
 
     if has_svg:
         safe_svg = os.path.basename(svg_name)
-        sections.append(f"### Schematic Preview — {safe_svg}\n")
+        sections.append(f"### Schematic Preview — {html.escape(safe_svg, quote=False)}\n")
         sections.append(f"![Schematic Preview](/{safe_svg})\n")
 
     sections.append("## 04. Produced Project Files & CAD Artifacts\n")
@@ -542,17 +581,26 @@ def _render_index_markdown(payload: dict[str, Any]) -> str:
 
 
 def _render_style_css(brand: dict[str, str]) -> str:
-    primary = brand.get("primary") or "#00F2FF"
-    bg = brand.get("background") or "#0B0A10"
-    accent = brand.get("accent") or "#D030F0"
-    panel = brand.get("panel") or "#0F172A"
-    masthead_text = brand.get("masthead_text") or "#F8FAFC"
-    rule = brand.get("rule") or primary
-    muted = brand.get("muted") or "#94A3B8"
-    text_color = brand.get("text") or "#0F172A"
-    font_heading = brand.get("font_heading") or "Inter, sans-serif"
-    font_body = brand.get("font_body") or "Inter, sans-serif"
-    font_mono = brand.get("font_mono") or "monospace"
+    primary = _safe_css_hex_color(brand.get("primary"), "#00F2FF")
+    bg = _safe_css_hex_color(brand.get("background"), "#0B0A10")
+    accent = _safe_css_hex_color(brand.get("accent"), "#D030F0")
+    panel = _safe_css_hex_color(brand.get("panel"), "#0F172A")
+    masthead_text = _safe_css_hex_color(brand.get("masthead_text"), "#F8FAFC")
+    rule = _safe_css_hex_color(brand.get("rule"), primary)
+    muted = _safe_css_hex_color(brand.get("muted"), "#94A3B8")
+    text_color = _safe_css_hex_color(brand.get("text"), "#0F172A")
+    font_heading = brand_publisher._css_font_token(
+        brand_publisher._css_string_escape(str(brand.get("font_heading") or "")),
+        "system-ui, sans-serif",
+    )
+    font_body = brand_publisher._css_font_token(
+        brand_publisher._css_string_escape(str(brand.get("font_body") or "")),
+        "system-ui, sans-serif",
+    )
+    font_mono = brand_publisher._css_font_token(
+        brand_publisher._css_string_escape(str(brand.get("font_mono") or "")),
+        "ui-monospace, monospace",
+    )
     return (
         ":root {\n"
         f"  --brand-primary: {primary};\n"
@@ -563,9 +611,9 @@ def _render_style_css(brand: dict[str, str]) -> str:
         f"  --brand-rule: {rule};\n"
         f"  --brand-muted: {muted};\n"
         f"  --brand-text: {text_color};\n"
-        f'  --font-heading: "{font_heading}", system-ui, sans-serif;\n'
-        f'  --font-body: "{font_body}", system-ui, sans-serif;\n'
-        f'  --font-mono: "{font_mono}", ui-monospace, monospace;\n'
+        f"  --font-heading: {font_heading};\n"
+        f"  --font-body: {font_body};\n"
+        f"  --font-mono: {font_mono};\n"
         "}\n"
         "* { box-sizing: border-box; }\n"
         "body { margin: 0; font-family: var(--font-body); color: var(--brand-text); background: #f8fafc; line-height: 1.6; }\n"
@@ -884,6 +932,15 @@ def validate_compiled_site(output_dir: str, *, white_label: bool = False) -> lis
                     continue
                 if _SCRIPT_TAG_RE.search(content):
                     violations.append(f"Forbidden <script> or javascript: reference in {rel_path}")
+                if ext in _HTML_EXTENSIONS:
+                    if _EVENT_HANDLER_ATTR_RE.search(content):
+                        violations.append(
+                            f"Forbidden inline event handler attribute detected in {rel_path}"
+                        )
+                    if _DANGEROUS_EMBED_TAG_RE.search(content):
+                        violations.append(
+                            f"Forbidden embedded tag (<iframe>/<object>/<embed>) detected in {rel_path}"
+                        )
                 if white_label and branding.contains_parent_brand(content):
                     violations.append(
                         f"Forbidden parent-brand mark detected in white-label output: {rel_path}"
@@ -1053,6 +1110,41 @@ def compile_zola_site(
             stdout=stdout_text,
             zola_version=zola_version,
             build_log_path=build_log_path,
+            binary=resolved_bin,
+        )
+
+    effective_white_label = bool(white_label) or canonical_entity == "it_whitelabel"
+    violations = validate_compiled_site(output_dir, white_label=effective_white_label)
+    if violations:
+        err_msg = "; ".join(violations)
+        if build_log_path:
+            write_build_log(
+                build_log_path,
+                {
+                    "timestamp": ts_now,
+                    "entity": canonical_entity,
+                    "white_label": effective_white_label,
+                    "status": "ERROR",
+                    "error_code": "zola_security_violation",
+                    "zola_version": zola_version,
+                    "exit_code": 1,
+                    "file_count": 0,
+                    "total_bytes": 0,
+                    "index_sha256": "",
+                    "stderr": stderr_text or err_msg,
+                    "stdout": stdout_text,
+                    "error": err_msg,
+                    "violations": violations,
+                },
+            )
+        raise ZolaBuildError(
+            f"Zola output failed security/isolation verification: {err_msg}",
+            exit_code=1,
+            stderr=stderr_text or err_msg,
+            stdout=stdout_text,
+            zola_version=zola_version,
+            build_log_path=build_log_path,
+            error_code="zola_security_violation",
             binary=resolved_bin,
         )
 
