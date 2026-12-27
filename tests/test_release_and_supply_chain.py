@@ -107,10 +107,10 @@ def test_release_workflow_permissions_pins_and_steps():
 
 
 def test_ci_and_encoding_workflows_pin_actions_to_full_sha():
-    ci_uses = _assert_workflow_actions_pinned(CI_WORKFLOW_PATH, min_actions=9)
+    ci_uses = _assert_workflow_actions_pinned(CI_WORKFLOW_PATH, min_actions=10)
     encoding_uses = _assert_workflow_actions_pinned(ENCODING_WORKFLOW_PATH, min_actions=2)
 
-    assert len(ci_uses) == 9
+    assert len(ci_uses) == 10
     assert len(encoding_uses) == 2
 
     # Ensure CI workflows keep read-only top-level permissions

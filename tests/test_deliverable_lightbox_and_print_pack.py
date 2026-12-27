@@ -545,7 +545,7 @@ class FakeEl {{
     this.disabled = false;
     this.checked = false;
     this.textContent = '';
-    this.style = {{}};
+    this.style = {{ setProperty() {{}} }};
     this.dataset = {{}};
     this.listeners = {{}};
     this.children = [];
@@ -578,6 +578,14 @@ const elements = {{
   'btn-apply-launchpad': new FakeEl('btn-apply-launchpad'),
   'saved-tenants-select': new FakeEl('saved-tenants-select'),
   'brand-status-banner': new FakeEl('brand-status-banner'),
+  'preview-slug-badge': new FakeEl('preview-slug-badge'),
+  'pv-header-workspace': new FakeEl('pv-header-workspace'),
+  'pv-header-brand': new FakeEl('pv-header-brand'),
+  'pv-hero-title': new FakeEl('pv-hero-title'),
+  'pv-hero-workspace': new FakeEl('pv-hero-workspace'),
+  'pv-hero-tagline': new FakeEl('pv-hero-tagline'),
+  'pv-footer-label': new FakeEl('pv-footer-label'),
+  'pv-support-label': new FakeEl('pv-support-label'),
 }};
 elements['btn-export-brand-kit-pdf'].textContent = 'Preview / Download Brand Kit PDF';
 elements['brand-status-banner'].hidden = true;
@@ -604,6 +612,10 @@ const sandbox = {{
   encodeURIComponent,
   FlightDeckBranding: {{
     containsParentBrand: (s) => /spatialops|slcreations|defiant fungi/i.test(String(s || '')),
+    mixHex: (hexA) => hexA || '#111827',
+    bestAccessibleFg: () => '#0B0D14',
+    contrastRatio: () => 12.0,
+    svgToDataUri: (svg) => 'data:image/svg+xml;utf8,' + encodeURIComponent(String(svg || '')),
     getActiveTenantSlug: () => '',
     loadLocalDraft: () => null,
     saveLocalDraft: () => {{}},
