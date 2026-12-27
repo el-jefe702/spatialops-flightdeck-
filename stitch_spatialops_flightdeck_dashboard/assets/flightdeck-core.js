@@ -4181,7 +4181,22 @@ function hydrateDynamicMatterDOM(state) {
           pill.setAttribute('role', 'button');
           pill.setAttribute('tabindex', '0');
           pill.setAttribute('aria-haspopup', 'dialog');
-          pill.setAttribute('aria-label', 'System Diagnostics and Dependency Health');
+          const labelWrap = sp.parentElement;
+          if (labelWrap) {
+            labelWrap.id = labelWrap.id || 'fd-health-pill-label';
+            let descSpan = pill.querySelector('#fd-health-pill-desc');
+            if (!descSpan) {
+              descSpan = document.createElement('span');
+              descSpan.id = 'fd-health-pill-desc';
+              descSpan.className = 'sr-only';
+              descSpan.textContent = ' - System Diagnostics and Dependency Health';
+              pill.appendChild(descSpan);
+            }
+            pill.setAttribute('aria-labelledby', labelWrap.id + ' ' + descSpan.id);
+            pill.removeAttribute('aria-label');
+          } else {
+            pill.setAttribute('aria-label', 'server726 / n8n - System Diagnostics and Dependency Health');
+          }
           pill.title = 'Click to open System Diagnostics (breakers, pending queues, JSONL export)';
           const openDiag = function () {
             if (typeof window.openSystemDiagnosticsDrawer === 'function') {
