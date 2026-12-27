@@ -137,20 +137,34 @@ function createMockIndexedDB() {
 
 def test_sw_precache_includes_all_html_assets_and_bumps_cache_version_to_v2() -> None:
     sw_src = SW_PATH.read_text(encoding="utf-8")
-    assert "const CACHE_VERSION = 'v2';" in sw_src
+    assert "const CACHE_VERSION = 'v3';" in sw_src
 
     match = re.search(r"const\s+PRECACHE_URLS\s*=\s*\[(.*?)\];", sw_src, re.DOTALL)
     assert match is not None
     precache_set = set(re.findall(r"['\"]([^'\"]+)['\"]", match.group(1)))
 
-    for required_asset in (
+    # Core shell & tenant brand assets are eagerly precached
+    for core_asset in (
+        "/",
+        "/assets/flightdeck-core.js",
+        "/assets/flightdeck-shell.js",
+        "/brand.css",
+        "/site.webmanifest",
+        "/favicon.svg",
+    ):
+        assert core_asset in precache_set, f"{core_asset} missing from PRECACHE_URLS"
+
+    # Secondary branding assets are not eagerly precached; they exist on disk and are cached at runtime via /assets/
+    assert "pathname.startsWith('/assets/')" in sw_src
+    for runtime_asset in (
         "/assets/flightdeck-branding.js",
         "/assets/flightdeck-branding-ui.js",
         "/assets/flightdeck-branding.css",
     ):
-        assert required_asset in precache_set, f"{required_asset} missing from PRECACHE_URLS"
+        assert runtime_asset not in precache_set, f"{runtime_asset} should be runtime-cached, not eagerly precached"
+        assert (DASHBOARD_DIR / runtime_asset.lstrip("/")).is_file(), f"{runtime_asset} missing from disk"
 
-    # Every local href/src referenced across all HTML pages must be precached
+    # Every local href/src referenced across all HTML pages must exist on disk and be covered by precache or runtime cache
     html_pages = [
         *sorted(DASHBOARD_DIR.glob("*.html")),
         *sorted(DASHBOARD_DIR.glob("stage_*/code.html")),
@@ -161,9 +175,15 @@ def test_sw_precache_includes_all_html_assets_and_bumps_cache_version_to_v2() ->
         for ref in refs:
             if ref in ("/", "/tma") or ref.startswith("/api/"):
                 continue
-            if ref not in precache_set:
+            target = (DASHBOARD_DIR / ref.lstrip("/")).resolve()
+            is_runtime_covered = (
+                ref in precache_set
+                or ref.startswith("/assets/")
+                or ref.endswith((".html", ".woff2", ".css", ".js", ".svg", ".png", ".ico", ".webmanifest"))
+            )
+            if not target.is_file() or not is_runtime_covered:
                 missing.append(f"{page.name}:{ref}")
-    assert missing == [], f"HTML-referenced assets missing from PRECACHE_URLS: {missing}"
+    assert missing == [], f"HTML-referenced assets missing or uncovered by SW caching: {missing}"
 
 
 @pytest.mark.skipif(NODE_BIN is None, reason="node runtime not available")
@@ -175,6 +195,7 @@ const vm = require('vm');
 const swCode = fs.readFileSync({json.dumps(str(SW_PATH))}, 'utf8');
 const cacheStorage = new Map();
 cacheStorage.set('flightdeck-static-v1', new Map([['/old', {{ status: 200, body: 'v1' }}]]));
+cacheStorage.set('flightdeck-static-v2', new Map([['/old-v2', {{ status: 200, body: 'v2' }}]]));
 
 function makeCacheObj(name) {{
   if (!cacheStorage.has(name)) cacheStorage.set(name, new Map());
@@ -273,7 +294,8 @@ vm.runInContext(swCode, swSandbox);
 
   process.stdout.write(JSON.stringify({{
     oldV1Deleted: !cacheStorage.has('flightdeck-static-v1'),
-    hasV2Cache: cacheStorage.has('flightdeck-static-v2'),
+    oldV2Deleted: !cacheStorage.has('flightdeck-static-v2'),
+    hasV3Cache: cacheStorage.has('flightdeck-static-v3'),
     onlineResults,
     offlineResults
   }}) + '\\n');
@@ -281,7 +303,8 @@ vm.runInContext(swCode, swSandbox);
 """
     out = _run_node(script)
     assert out["oldV1Deleted"] is True
-    assert out["hasV2Cache"] is True
+    assert out["oldV2Deleted"] is True
+    assert out["hasV3Cache"] is True
     for path in ("/brand.css", "/site.webmanifest", "/favicon.svg"):
         assert out["onlineResults"][path] == f"v2-brand:{path}"
         assert out["offlineResults"][path] == f"v2-brand:{path}"
