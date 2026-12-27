@@ -1,81 +1,39 @@
 /* SpatialOps, LLC FlightDeck — Static & App-Shell Service Worker
- * Precaches all app-shell HTML routes, shared JS modules, local CSS, icons,
- * and .woff2 fonts in a versioned Cache Storage bucket while strictly excluding
- * /api/, /healthz, and /sw.js so tenant API data never leaks across sessions.
+ * Precaches the core app-shell root HTML, shared core JS/CSS, manifest/icons,
+ * and preloaded icon font in a versioned Cache Storage bucket, while caching
+ * secondary routes, modules, icons, and fonts on demand at runtime and strictly
+ * excluding /api/, /healthz, and /sw.js so tenant API data never leaks across sessions.
  */
 'use strict';
 
-const CACHE_VERSION = 'v2';
+const CACHE_VERSION = 'v3';
 const CACHE_PREFIX = 'flightdeck-static-';
 const CACHE_NAME = CACHE_PREFIX + CACHE_VERSION;
 const STATIC_CACHE = CACHE_NAME;
 const LEGACY_CACHE_PREFIXES = ['flightdeck-static-', 'flightdeck-app-shell-', 'flightdeck-shell-'];
 
 const PRECACHE_URLS = [
-  /* App-shell HTML routes */
+  /* Core app-shell root HTML */
   '/',
-  '/index.html',
-  '/pipeline.html',
-  '/tma.html',
-  '/branding.html',
-  '/stage_00_intake_router_canonical_json/code.html',
-  '/stage_01_build_solution_planner_01b/code.html',
-  '/stage_02_build_doc_executor_02b/code.html',
-  '/stage_02c_pre_compile_qa_colab_status/code.html',
-  '/stage_03_rev_invoicer_mode_1_mode_2/code.html',
-  '/stage_04_drive_catalog_architect/code.html',
-  '/stage_05_self_improvement_architect/code.html',
 
-  /* Shared FlightDeck JS modules & Telegram Mini App SDK */
+  /* Core FlightDeck JS modules */
   '/assets/flightdeck-core.js',
-  '/assets/flightdeck-lightbox.js',
   '/assets/flightdeck-shell.js',
-  '/assets/flightdeck-stages.js',
-  '/assets/flightdeck-upload.js',
-  '/assets/flightdeck-stage02.js',
-  '/assets/flightdeck-actions.js',
-  '/assets/flightdeck-branding.js',
-  '/assets/flightdeck-branding-ui.js',
-  '/assets/flightdeck-tma.js',
-  '/assets/flightdeck-tma-app.js',
-  '/assets/vendor/telegram-web-app.js',
 
-  /* Local stylesheets */
+  /* Core stylesheets */
   '/brand.css',
   '/assets/vendor/tailwind.min.css',
   '/assets/fonts/fonts.css',
   '/assets/flightdeck-polish.css',
-  '/assets/flightdeck-branding.css',
-  '/assets/flightdeck-tma.css',
 
-  /* PWA manifest, root icons, and shell brand marks */
+  /* PWA manifest and core icons */
   '/site.webmanifest',
   '/favicon.ico',
   '/favicon.svg',
-  '/apple-touch-icon.png',
   '/icon-192.png',
-  '/icon-512.png',
-  '/assets/brand/spatialops-compass-icon.png',
-  '/assets/brand/spatialops-flightdeck-wordmark.png',
 
-  /* All 17 local WOFF2 font files */
-  '/assets/fonts/font_27e1b5c320.woff2',
-  '/assets/fonts/font_380b68c18e.woff2',
-  '/assets/fonts/font_480c062501.woff2',
-  '/assets/fonts/font_50e14607bd.woff2',
-  '/assets/fonts/font_71cf68074b.woff2',
-  '/assets/fonts/font_8143a9d7a4.woff2',
-  '/assets/fonts/font_9812cb67c8.woff2',
-  '/assets/fonts/font_a2127b8ca1.woff2',
-  '/assets/fonts/font_a48c28024c.woff2',
-  '/assets/fonts/font_ab7c1a7e97.woff2',
-  '/assets/fonts/font_b1b0412a2f.woff2',
-  '/assets/fonts/font_ba16536d41.woff2',
-  '/assets/fonts/font_e3f2b0fb10.woff2',
-  '/assets/fonts/font_f03262eb4b.woff2',
-  '/assets/fonts/font_fd19e771c0.woff2',
-  '/assets/fonts/font_fe142708d5.woff2',
-  '/assets/fonts/font_feeb948855.woff2'
+  /* Preloaded Material Symbols icon font */
+  '/assets/fonts/font_fd19e771c0.woff2'
 ];
 
 const TENANT_BRAND_PATHS = new Set([
@@ -224,16 +182,20 @@ function matchNavigationFallback(request, url) {
         return cache.match('/');
       }
       if (url.pathname === '/tma' || url.pathname === '/tma/') {
-        return cache.match('/tma.html');
+        return cache.match('/tma.html').then(function (tmaHit) {
+          return tmaHit || cache.match('/');
+        });
       }
       if (url.pathname.endsWith('/')) {
-        return cache.match(url.pathname + 'code.html');
+        return cache.match(url.pathname + 'code.html').then(function (stageHit) {
+          return stageHit || cache.match('/');
+        });
       }
       return cache.match(url.pathname, { ignoreSearch: true }).then(function (byPath) {
         if (byPath) {
           return byPath;
         }
-        return cache.match('/index.html');
+        return cache.match('/');
       });
     });
   });
