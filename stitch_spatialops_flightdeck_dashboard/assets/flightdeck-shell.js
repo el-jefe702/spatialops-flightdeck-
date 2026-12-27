@@ -111,7 +111,11 @@ function mountPipelineStepper() {
   if (typeof window.requestAnimationFrame === 'function') {
     window.requestAnimationFrame(syncStepperFade);
   }
-  window.setTimeout(syncStepperFade, 180);
+  if (typeof window.setTimeout === 'function') {
+    window.setTimeout(syncStepperFade, 180);
+  } else if (typeof setTimeout === 'function') {
+    setTimeout(syncStepperFade, 180);
+  }
 
   mountStageFlowNav();
   refreshStepperVisuals(loadState());

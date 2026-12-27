@@ -179,6 +179,10 @@ def test_compact_responsive_headers_overflow_menus_and_unified_brand_lockup() ->
     assert ".fd-lifecycle-bar.fd-lifecycle-inline {" in polish_css
     assert "#fd-header-actions-popover #active-matter-nickname {" in polish_css
 
+    scrubbed_routes = {
+        DASHBOARD_DIR / "index.html",
+        DASHBOARD_DIR / "branding.html",
+    }
     all_11_routes = [
         DASHBOARD_DIR / "index.html",
         DASHBOARD_DIR / "branding.html",
@@ -189,6 +193,9 @@ def test_compact_responsive_headers_overflow_menus_and_unified_brand_lockup() ->
     assert len(all_11_routes) == 11
     for route_path in all_11_routes:
         text = route_path.read_text(encoding="utf-8")
-        assert "SPATIALOPS // FLIGHT DECK" in text, f"{route_path.name} missing unified brand lockup"
+        expected_lockup = (
+            "OPERATIONS // FLIGHT DECK" if route_path in scrubbed_routes else "SPATIALOPS // FLIGHT DECK"
+        )
+        assert expected_lockup in text, f"{route_path.name} missing unified brand lockup ({expected_lockup})"
 
 
