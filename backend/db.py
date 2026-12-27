@@ -4440,7 +4440,7 @@ def get_subscription(tenant_id: str = "default") -> dict[str, Any] | None:
         return _row_to_subscription(row) if row else None
 
     if is_postgres_enabled():
-        with pg_transaction() as conn:
+        with pg_transaction(tid) as conn:
             return _run(conn, "%s")
     with get_conn() as conn:
         return _run(conn, "?")
@@ -4455,22 +4455,29 @@ def find_subscription_by_stripe(
     if not sub_id and not cust_id:
         return None
     _ensure_initialized()
-    with get_conn() as conn:
+
+    def _run(conn: Any, ph: str) -> dict[str, Any] | None:
         if sub_id:
             row = conn.execute(
-                "SELECT * FROM subscriptions WHERE stripe_subscription_id = ? LIMIT 1",
+                f"SELECT * FROM subscriptions WHERE stripe_subscription_id = {ph} LIMIT 1",
                 (sub_id,),
             ).fetchone()
             if row:
                 return _row_to_subscription(row)
         if cust_id:
             row = conn.execute(
-                "SELECT * FROM subscriptions WHERE stripe_customer_id = ? LIMIT 1",
+                f"SELECT * FROM subscriptions WHERE stripe_customer_id = {ph} LIMIT 1",
                 (cust_id,),
             ).fetchone()
             if row:
                 return _row_to_subscription(row)
         return None
+
+    if is_postgres_enabled():
+        with pg_transaction() as conn:
+            return _run(conn, "%s")
+    with get_conn() as conn:
+        return _run(conn, "?")
 
 
 def apply_billing_sync_event(
@@ -4748,10 +4755,172 @@ def apply_billing_sync_event(
         }
 
     if is_postgres_enabled():
-        with pg_transaction() as conn:
+        with pg_transaction(tid) as conn:
             return _run(conn, "%s")
     with get_conn() as conn:
         return _run(conn, "?")
+
+
+def _upsert_subscription_in_conn(
+    conn: Any,
+    ph: str,
+    tid: str,
+    plan_id: str | None = None,
+    *,
+    stripe_customer_id: str | None = None,
+    stripe_subscription_id: str | None = None,
+    status: str | None = None,
+    seat_count: int | None = None,
+    active_seats: int | None = None,
+    current_period_start: str | None = None,
+    current_period_end: str | None = None,
+    grace_until: str | None = None,
+    clear_grace_until: bool = False,
+    cancel_at_period_end: bool | None = None,
+    provisioned: bool | None = None,
+    last_payment_error: str | None = None,
+    last_synced_at: str | None = None,
+    entity: str | None = None,
+    now: str | None = None,
+) -> dict[str, Any]:
+    ts = now or utc_now()
+    existing = conn.execute(
+        f"SELECT * FROM subscriptions WHERE tenant_id = {ph}", (tid,)
+    ).fetchone()
+    raw_plan = str(plan_id or "").strip() or (
+        existing["plan_id"] if existing and existing["plan_id"] else "fieldit_starter"
+    )
+    plan_row = conn.execute(
+        f"SELECT plan_code, plan_id FROM plans WHERE LOWER(plan_id) = {ph} OR LOWER(plan_code) = {ph} LIMIT 1",
+        (raw_plan.lower(), raw_plan.lower()),
+    ).fetchone()
+    if plan_row:
+        resolved_plan_code = plan_row["plan_code"]
+        resolved_plan_id = plan_row["plan_id"]
+    else:
+        resolved_plan_code = "starter"
+        resolved_plan_id = "fieldit_starter"
+
+    entity_val = (
+        str(entity).strip()
+        if entity is not None and str(entity).strip()
+        else (existing["entity"] if existing and existing["entity"] else "FieldIT")
+    )
+    cust_val = (
+        str(stripe_customer_id).strip()
+        if stripe_customer_id is not None
+        else (existing["stripe_customer_id"] if existing else "")
+    )
+    sub_val = (
+        str(stripe_subscription_id).strip()
+        if stripe_subscription_id is not None
+        else (existing["stripe_subscription_id"] if existing else "")
+    )
+    status_val = (
+        str(status).strip().lower()
+        if status is not None
+        else (existing["status"] if existing else "inactive")
+    )
+    seats_val = (
+        max(1, int(seat_count))
+        if seat_count is not None
+        else (int(existing["seat_count"]) if existing else 1)
+    )
+    active_seats_val = (
+        max(1, int(active_seats))
+        if active_seats is not None
+        else (int(existing["active_seats"]) if existing else 1)
+    )
+    period_start_val = (
+        current_period_start
+        if current_period_start is not None
+        else (existing["current_period_start"] if existing else None)
+    )
+    period_end_val = (
+        current_period_end
+        if current_period_end is not None
+        else (existing["current_period_end"] if existing else None)
+    )
+    if clear_grace_until:
+        grace_val = None
+    elif grace_until is not None:
+        grace_val = grace_until
+    else:
+        grace_val = existing["grace_until"] if existing else None
+    cancel_val = (
+        (1 if cancel_at_period_end else 0)
+        if cancel_at_period_end is not None
+        else (int(existing["cancel_at_period_end"]) if existing else 0)
+    )
+    prov_val = (
+        (1 if provisioned else 0)
+        if provisioned is not None
+        else (int(existing["provisioned"]) if existing else 0)
+    )
+    pay_err_val = (
+        str(last_payment_error)
+        if last_payment_error is not None
+        else (existing["last_payment_error"] if existing else "")
+    )
+    synced_val = (
+        last_synced_at
+        if last_synced_at is not None
+        else (existing["last_synced_at"] if existing and existing["last_synced_at"] else ts)
+    )
+    created_val = existing["created_at"] if existing and existing["created_at"] else ts
+
+    p18 = ", ".join([ph] * 18)
+    conn.execute(
+        f"""
+        INSERT INTO subscriptions (
+            tenant_id, entity, plan_code, plan_id, stripe_customer_id, stripe_subscription_id,
+            status, seat_count, active_seats, current_period_start,
+            current_period_end, grace_until, cancel_at_period_end,
+            provisioned, last_payment_error, last_synced_at, created_at, updated_at
+        ) VALUES ({p18})
+        ON CONFLICT(tenant_id) DO UPDATE SET
+            entity = excluded.entity,
+            plan_code = excluded.plan_code,
+            plan_id = excluded.plan_id,
+            stripe_customer_id = excluded.stripe_customer_id,
+            stripe_subscription_id = excluded.stripe_subscription_id,
+            status = excluded.status,
+            seat_count = excluded.seat_count,
+            active_seats = excluded.active_seats,
+            current_period_start = excluded.current_period_start,
+            current_period_end = excluded.current_period_end,
+            grace_until = excluded.grace_until,
+            cancel_at_period_end = excluded.cancel_at_period_end,
+            provisioned = excluded.provisioned,
+            last_payment_error = excluded.last_payment_error,
+            last_synced_at = excluded.last_synced_at,
+            updated_at = excluded.updated_at
+        """,
+        (
+            tid,
+            entity_val,
+            resolved_plan_code,
+            resolved_plan_id,
+            cust_val,
+            sub_val,
+            status_val,
+            seats_val,
+            active_seats_val,
+            period_start_val,
+            period_end_val,
+            grace_val,
+            cancel_val,
+            prov_val,
+            pay_err_val,
+            synced_val,
+            created_val,
+            ts,
+        ),
+    )
+    row = conn.execute(
+        f"SELECT * FROM subscriptions WHERE tenant_id = {ph}", (tid,)
+    ).fetchone()
+    return _row_to_subscription(row)
 
 
 def upsert_subscription(
@@ -4778,143 +4947,100 @@ def upsert_subscription(
         raise ValueError("tenant_id is required")
     _ensure_initialized()
     now = utc_now()
+
+    def _run(conn: Any, ph: str) -> dict[str, Any]:
+        return _upsert_subscription_in_conn(
+            conn,
+            ph,
+            tid,
+            plan_id,
+            stripe_customer_id=stripe_customer_id,
+            stripe_subscription_id=stripe_subscription_id,
+            status=status,
+            seat_count=seat_count,
+            active_seats=active_seats,
+            current_period_start=current_period_start,
+            current_period_end=current_period_end,
+            grace_until=grace_until,
+            clear_grace_until=clear_grace_until,
+            cancel_at_period_end=cancel_at_period_end,
+            provisioned=provisioned,
+            last_payment_error=last_payment_error,
+            last_synced_at=last_synced_at,
+            entity=entity,
+            now=now,
+        )
+
+    if is_postgres_enabled():
+        with pg_transaction(tid) as conn:
+            return _run(conn, "%s")
     with get_conn() as conn:
+        return _run(conn, "?")
+
+
+def apply_stripe_webhook_event(
+    *,
+    event_id: str,
+    event_type: str,
+    tenant_id: str,
+    payload_sha256: str,
+    subscription_updates: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Atomically deduplicate event_id, upsert subscription (when provided), and record event_id."""
+    eid = str(event_id or "").strip()
+    if not eid:
+        raise ValueError("event_id is required")
+    tid = str(tenant_id or "default").strip() or "default"
+    _ensure_initialized()
+    now = utc_now()
+
+    def _run(conn: Any, ph: str) -> dict[str, Any]:
         existing = conn.execute(
-            "SELECT * FROM subscriptions WHERE tenant_id = ?", (tid,)
+            f"SELECT received_at FROM stripe_webhook_events WHERE event_id = {ph}",
+            (eid,),
         ).fetchone()
-        raw_plan = str(plan_id or "").strip() or (
-            existing["plan_id"] if existing and existing["plan_id"] else "fieldit_starter"
-        )
-        plan_row = conn.execute(
-            "SELECT plan_code, plan_id FROM plans WHERE LOWER(plan_id) = ? OR LOWER(plan_code) = ? LIMIT 1",
-            (raw_plan.lower(), raw_plan.lower()),
-        ).fetchone()
-        if plan_row:
-            resolved_plan_code = plan_row["plan_code"]
-            resolved_plan_id = plan_row["plan_id"]
-        else:
-            resolved_plan_code = "starter"
-            resolved_plan_id = "fieldit_starter"
+        if existing:
+            return {
+                "accepted": False,
+                "applied": False,
+                "deduplicated": True,
+                "event_id": eid,
+                "first_seen_at": existing["received_at"],
+                "subscription": None,
+            }
 
-        entity_val = (
-            str(entity).strip()
-            if entity is not None and str(entity).strip()
-            else (existing["entity"] if existing and existing["entity"] else "FieldIT")
-        )
-        cust_val = (
-            str(stripe_customer_id).strip()
-            if stripe_customer_id is not None
-            else (existing["stripe_customer_id"] if existing else "")
-        )
-        sub_val = (
-            str(stripe_subscription_id).strip()
-            if stripe_subscription_id is not None
-            else (existing["stripe_subscription_id"] if existing else "")
-        )
-        status_val = (
-            str(status).strip().lower()
-            if status is not None
-            else (existing["status"] if existing else "inactive")
-        )
-        seats_val = (
-            max(1, int(seat_count))
-            if seat_count is not None
-            else (int(existing["seat_count"]) if existing else 1)
-        )
-        active_seats_val = (
-            max(1, int(active_seats))
-            if active_seats is not None
-            else (int(existing["active_seats"]) if existing else 1)
-        )
-        period_start_val = (
-            current_period_start
-            if current_period_start is not None
-            else (existing["current_period_start"] if existing else None)
-        )
-        period_end_val = (
-            current_period_end
-            if current_period_end is not None
-            else (existing["current_period_end"] if existing else None)
-        )
-        if clear_grace_until:
-            grace_val = None
-        elif grace_until is not None:
-            grace_val = grace_until
-        else:
-            grace_val = existing["grace_until"] if existing else None
-        cancel_val = (
-            (1 if cancel_at_period_end else 0)
-            if cancel_at_period_end is not None
-            else (int(existing["cancel_at_period_end"]) if existing else 0)
-        )
-        prov_val = (
-            (1 if provisioned else 0)
-            if provisioned is not None
-            else (int(existing["provisioned"]) if existing else 0)
-        )
-        pay_err_val = (
-            str(last_payment_error)
-            if last_payment_error is not None
-            else (existing["last_payment_error"] if existing else "")
-        )
-        synced_val = (
-            last_synced_at
-            if last_synced_at is not None
-            else (existing["last_synced_at"] if existing and existing["last_synced_at"] else now)
-        )
-        created_val = existing["created_at"] if existing and existing["created_at"] else now
-
-        conn.execute(
-            """
-            INSERT INTO subscriptions (
-                tenant_id, entity, plan_code, plan_id, stripe_customer_id, stripe_subscription_id,
-                status, seat_count, active_seats, current_period_start,
-                current_period_end, grace_until, cancel_at_period_end,
-                provisioned, last_payment_error, last_synced_at, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(tenant_id) DO UPDATE SET
-                entity = excluded.entity,
-                plan_code = excluded.plan_code,
-                plan_id = excluded.plan_id,
-                stripe_customer_id = excluded.stripe_customer_id,
-                stripe_subscription_id = excluded.stripe_subscription_id,
-                status = excluded.status,
-                seat_count = excluded.seat_count,
-                active_seats = excluded.active_seats,
-                current_period_start = excluded.current_period_start,
-                current_period_end = excluded.current_period_end,
-                grace_until = excluded.grace_until,
-                cancel_at_period_end = excluded.cancel_at_period_end,
-                provisioned = excluded.provisioned,
-                last_payment_error = excluded.last_payment_error,
-                last_synced_at = excluded.last_synced_at,
-                updated_at = excluded.updated_at
-            """,
-            (
+        subscription: dict[str, Any] | None = None
+        if subscription_updates is not None:
+            subscription = _upsert_subscription_in_conn(
+                conn,
+                ph,
                 tid,
-                entity_val,
-                resolved_plan_code,
-                resolved_plan_id,
-                cust_val,
-                sub_val,
-                status_val,
-                seats_val,
-                active_seats_val,
-                period_start_val,
-                period_end_val,
-                grace_val,
-                cancel_val,
-                prov_val,
-                pay_err_val,
-                synced_val,
-                created_val,
-                now,
-            ),
+                now=now,
+                **subscription_updates,
+            )
+
+        p5 = ", ".join([ph] * 5)
+        conn.execute(
+            f"""
+            INSERT INTO stripe_webhook_events (event_id, event_type, tenant_id, payload_sha256, received_at)
+            VALUES ({p5})
+            """,
+            (eid, str(event_type or ""), tid, str(payload_sha256 or ""), now),
         )
-        row = conn.execute(
-            "SELECT * FROM subscriptions WHERE tenant_id = ?", (tid,)
-        ).fetchone()
-        return _row_to_subscription(row)
+        return {
+            "accepted": True,
+            "applied": True,
+            "deduplicated": False,
+            "event_id": eid,
+            "received_at": now,
+            "subscription": subscription,
+        }
+
+    if is_postgres_enabled():
+        with pg_transaction(tid) as conn:
+            return _run(conn, "%s")
+    with get_conn() as conn:
+        return _run(conn, "?")
 
 
 def record_usage_event(
@@ -4939,7 +5065,7 @@ def record_usage_event(
     now = utc_now()
     _ensure_initialized()
     if is_postgres_enabled():
-        with pg_transaction() as conn:
+        with pg_transaction(tid) as conn:
             row = conn.execute(
                 """
                 INSERT INTO usage_events (
@@ -4982,11 +5108,13 @@ def get_usage_summary(tenant_id: str = "default", month_prefix: str | None = Non
 
     def _run(conn: Any, ph: str) -> dict[str, int]:
         matters_row = conn.execute(
-            """
+            f"""
             SELECT COUNT(*) AS c FROM matters
-            WHERE archived = 0
+            WHERE tenant_id = {ph}
+              AND archived = 0
               AND (LOWER(entity) LIKE 'fieldit%' OR LOWER(entity) = 'it_whitelabel' OR LOWER(entity) = 'it field services')
-            """
+            """,
+            (tid,),
         ).fetchone()
         compiles_row = conn.execute(
             f"""
@@ -5011,7 +5139,7 @@ def get_usage_summary(tenant_id: str = "default", month_prefix: str | None = Non
         }
 
     if is_postgres_enabled():
-        with pg_transaction() as conn:
+        with pg_transaction(tid) as conn:
             return _run(conn, "%s")
     with get_conn() as conn:
         return _run(conn, "?")
@@ -5036,7 +5164,7 @@ def get_monthly_usage(
         ).fetchall()
 
     if is_postgres_enabled():
-        with pg_transaction() as conn:
+        with pg_transaction(tid) as conn:
             rows = _run(conn, "%s")
     else:
         with get_conn() as conn:
@@ -5061,6 +5189,7 @@ def record_stripe_webhook_event(
     eid = str(event_id or "").strip()
     if not eid:
         raise ValueError("event_id is required")
+    tid = str(tenant_id or "").strip()
     _ensure_initialized()
     now = utc_now()
 
@@ -5090,7 +5219,7 @@ def record_stripe_webhook_event(
         }
 
     if is_postgres_enabled():
-        with pg_transaction() as conn:
+        with pg_transaction(tid or None) as conn:
             return _run(conn, "%s")
     with get_conn() as conn:
         return _run(conn, "?")
