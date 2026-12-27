@@ -381,6 +381,55 @@
   background: var(--fd-bg-canvas);
 }
 
+.fd-gen-consent-row {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  padding: 0.5rem 0.7rem;
+  border-radius: var(--fd-radius-control);
+  border: 1px solid var(--fd-border-hairline);
+  background: var(--fd-bg-canvas);
+  cursor: pointer;
+}
+
+.fd-gen-checkbox {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--fd-accent-cyan, #38BDF8);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.fd-gen-review-card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.85rem;
+  padding: 0.75rem;
+  border-radius: var(--fd-radius-control);
+  border: 1px solid var(--fd-border-hover);
+  background: var(--fd-bg-canvas);
+}
+
+.fd-gen-preview-box {
+  width: 72px;
+  height: 72px;
+  border-radius: var(--fd-radius-control);
+  border: 1px solid var(--fd-border-hairline);
+  background: var(--fd-bg-panel);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.fd-gen-preview-img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .fd-brand-tab,
   .fd-preset-card,

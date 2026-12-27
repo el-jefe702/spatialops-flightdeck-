@@ -185,6 +185,7 @@ CREATE TABLE IF NOT EXISTS billing_sync_events (
 -- 8c. Tenant white-label brand profiles
 CREATE TABLE IF NOT EXISTS tenant_brands (
     subdomain_slug TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL DEFAULT '',
     entity TEXT NOT NULL DEFAULT 'it_whitelabel',
     display_name TEXT NOT NULL,
     tagline TEXT NOT NULL DEFAULT '',
@@ -203,6 +204,7 @@ CREATE TABLE IF NOT EXISTS tenant_brands (
     font_body TEXT NOT NULL,
     font_mono TEXT NOT NULL,
     font_caption TEXT NOT NULL,
+    studio_kit_json TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -299,6 +301,13 @@ ALTER TABLE events ENABLE ROW LEVEL SECURITY;
 ALTER TABLE events FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS tenant_isolation ON events;
 CREATE POLICY tenant_isolation ON events
+    USING (tenant_id = current_setting('app.current_tenant_id', true))
+    WITH CHECK (tenant_id = current_setting('app.current_tenant_id', true));
+
+ALTER TABLE tenant_brands ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tenant_brands FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON tenant_brands;
+CREATE POLICY tenant_isolation ON tenant_brands
     USING (tenant_id = current_setting('app.current_tenant_id', true))
     WITH CHECK (tenant_id = current_setting('app.current_tenant_id', true));
 
