@@ -1855,10 +1855,15 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
                     return
                 raw_id = body.get("id")
                 key_prefix = body.get("key_prefix")
+                revoke_tid = str(body.get("tenant_id") or "").strip() or None
                 try:
                     key_id = int(raw_id) if raw_id is not None and str(raw_id).strip() != "" else None
                     with STATE_LOCK:
-                        revoked = db.revoke_tenant_api_key(key_id=key_id, key_prefix=key_prefix)
+                        revoked = db.revoke_tenant_api_key(
+                            key_id=key_id,
+                            key_prefix=key_prefix,
+                            tenant_id=revoke_tid,
+                        )
                 except ValueError as exc:
                     self._send_json(400, {"error": "invalid_revoke_request", "message": str(exc)})
                     return

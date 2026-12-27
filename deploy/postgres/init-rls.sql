@@ -1,15 +1,15 @@
 -- SpatialOps FlightDeck — PostgreSQL Multi-Tenant Schema & Row-Level Security (RLS)
--- Executed on database bootstrap (owner/admin role) before application connects as flightdeck_app.
+-- Executed on database bootstrap (owner/admin role) via deploy/postgres/01-init-rls.sh
+-- before application connects as flightdeck_app.
 
--- 1. Create non-superuser application role with NOBYPASSRLS so RLS policies can never be bypassed.
+-- 1. Verify non-superuser application role exists (provisioned by 01-init-rls.sh with
+--    FLIGHTDECK_APP_DB_PASSWORD) and enforce NOBYPASSRLS so RLS policies can never be bypassed.
 DO $$
 BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'flightdeck_app') THEN
-        CREATE ROLE flightdeck_app LOGIN PASSWORD 'flightdeck_app_dev'
-            NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;
-    ELSE
-        ALTER ROLE flightdeck_app NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;
+        RAISE EXCEPTION 'Role flightdeck_app must be provisioned via deploy/postgres/01-init-rls.sh with FLIGHTDECK_APP_DB_PASSWORD before running init-rls.sql';
     END IF;
+    ALTER ROLE flightdeck_app NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;
 END
 $$;
 
@@ -138,27 +138,43 @@ CREATE TABLE IF NOT EXISTS events (
 -- 8b. Billing plans, subscriptions, usage metering, and sync deduplication
 CREATE TABLE IF NOT EXISTS plans (
     plan_code TEXT PRIMARY KEY,
-    display_name TEXT NOT NULL,
+    plan_id TEXT NOT NULL DEFAULT '',
+    display_name TEXT NOT NULL DEFAULT '',
+    name TEXT NOT NULL DEFAULT '',
+    description TEXT NOT NULL DEFAULT '',
     monthly_price_usd DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+    monthly_price_cents INTEGER NOT NULL DEFAULT 0,
+    currency TEXT NOT NULL DEFAULT 'usd',
     stripe_price_id TEXT NOT NULL DEFAULT '',
+    seat_limit INTEGER NOT NULL DEFAULT 1,
     max_matters INTEGER NOT NULL DEFAULT 10,
+    monthly_matter_quota INTEGER NOT NULL DEFAULT 10,
     max_compiles_per_month INTEGER NOT NULL DEFAULT 30,
+    monthly_compile_quota INTEGER NOT NULL DEFAULT 30,
     features_json TEXT NOT NULL DEFAULT '[]',
     active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL DEFAULT '',
     updated_at TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS subscriptions (
     tenant_id TEXT PRIMARY KEY,
     entity TEXT NOT NULL DEFAULT 'FieldIT',
-    plan_code TEXT NOT NULL REFERENCES plans(plan_code),
+    plan_code TEXT NOT NULL DEFAULT 'starter' REFERENCES plans(plan_code),
+    plan_id TEXT NOT NULL DEFAULT 'fieldit_starter',
     status TEXT NOT NULL DEFAULT 'inactive',
     stripe_customer_id TEXT NOT NULL DEFAULT '',
     stripe_subscription_id TEXT NOT NULL DEFAULT '',
-    current_period_end TEXT NOT NULL DEFAULT '',
-    grace_until TEXT NOT NULL DEFAULT '',
+    seat_count INTEGER NOT NULL DEFAULT 1,
+    active_seats INTEGER NOT NULL DEFAULT 1,
+    current_period_start TEXT,
+    current_period_end TEXT DEFAULT '',
+    grace_until TEXT DEFAULT '',
     cancel_at_period_end INTEGER NOT NULL DEFAULT 0,
-    last_synced_at TEXT NOT NULL,
+    provisioned INTEGER NOT NULL DEFAULT 0,
+    last_payment_error TEXT NOT NULL DEFAULT '',
+    last_synced_at TEXT DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT '',
     updated_at TEXT NOT NULL
 );
 
@@ -169,6 +185,7 @@ CREATE TABLE IF NOT EXISTS usage_events (
     event_type TEXT NOT NULL,
     quantity INTEGER NOT NULL DEFAULT 1,
     stage_code TEXT NOT NULL DEFAULT '',
+    billing_period TEXT NOT NULL DEFAULT '',
     metadata_json TEXT NOT NULL DEFAULT '{}',
     created_at TEXT NOT NULL
 );
@@ -179,6 +196,14 @@ CREATE TABLE IF NOT EXISTS billing_sync_events (
     event_type TEXT NOT NULL,
     payload_sha256 TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'applied',
+    received_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS stripe_webhook_events (
+    event_id TEXT PRIMARY KEY,
+    event_type TEXT NOT NULL,
+    tenant_id TEXT NOT NULL DEFAULT '',
+    payload_sha256 TEXT NOT NULL,
     received_at TEXT NOT NULL
 );
 
@@ -233,8 +258,14 @@ CREATE INDEX IF NOT EXISTS idx_quote_line_items_matter_sort ON quote_line_items 
 CREATE INDEX IF NOT EXISTS idx_tenant_api_keys_hash ON tenant_api_keys (key_hash);
 CREATE INDEX IF NOT EXISTS idx_tenant_api_keys_tenant ON tenant_api_keys (tenant_id);
 CREATE INDEX IF NOT EXISTS idx_subscriptions_status ON subscriptions (status);
+CREATE INDEX IF NOT EXISTS idx_subscriptions_stripe_customer ON subscriptions (stripe_customer_id);
+CREATE INDEX IF NOT EXISTS idx_subscriptions_stripe_sub ON subscriptions (stripe_subscription_id);
 CREATE INDEX IF NOT EXISTS idx_usage_events_tenant_created ON usage_events (tenant_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_usage_events_tenant_period ON usage_events (tenant_id, billing_period, event_type);
+CREATE INDEX IF NOT EXISTS idx_usage_events_matter_id ON usage_events (matter_id);
 CREATE INDEX IF NOT EXISTS idx_billing_sync_events_tenant ON billing_sync_events (tenant_id, received_at DESC);
+CREATE INDEX IF NOT EXISTS idx_stripe_webhook_events_tenant ON stripe_webhook_events (tenant_id, received_at DESC);
+CREATE INDEX IF NOT EXISTS idx_plans_plan_id ON plans (plan_id);
 CREATE INDEX IF NOT EXISTS idx_tenant_brands_updated_at ON tenant_brands (updated_at DESC);
 
 -- 10. Enforce Row-Level Security (RLS) with FORCE ROW LEVEL SECURITY on all tenant tables.
@@ -301,6 +332,112 @@ CREATE POLICY tenant_isolation ON tenant_brands
     USING (tenant_id = current_setting('app.current_tenant_id', true))
     WITH CHECK (tenant_id = current_setting('app.current_tenant_id', true));
 
+ALTER TABLE subscriptions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE subscriptions FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON subscriptions;
+CREATE POLICY tenant_isolation ON subscriptions
+    USING (tenant_id = current_setting('app.current_tenant_id', true))
+    WITH CHECK (tenant_id = current_setting('app.current_tenant_id', true));
+
+ALTER TABLE usage_events ENABLE ROW LEVEL SECURITY;
+ALTER TABLE usage_events FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON usage_events;
+CREATE POLICY tenant_isolation ON usage_events
+    USING (tenant_id = current_setting('app.current_tenant_id', true))
+    WITH CHECK (tenant_id = current_setting('app.current_tenant_id', true));
+
+ALTER TABLE billing_sync_events ENABLE ROW LEVEL SECURITY;
+ALTER TABLE billing_sync_events FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON billing_sync_events;
+CREATE POLICY tenant_isolation ON billing_sync_events
+    USING (tenant_id = current_setting('app.current_tenant_id', true))
+    WITH CHECK (tenant_id = current_setting('app.current_tenant_id', true));
+
+ALTER TABLE stripe_webhook_events ENABLE ROW LEVEL SECURITY;
+ALTER TABLE stripe_webhook_events FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON stripe_webhook_events;
+CREATE POLICY tenant_isolation ON stripe_webhook_events
+    USING (tenant_id = current_setting('app.current_tenant_id', true))
+    WITH CHECK (tenant_id = current_setting('app.current_tenant_id', true));
+
+ALTER TABLE tenant_api_keys ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tenant_api_keys FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON tenant_api_keys;
+CREATE POLICY tenant_isolation ON tenant_api_keys
+    USING (tenant_id = current_setting('app.current_tenant_id', true))
+    WITH CHECK (tenant_id = current_setting('app.current_tenant_id', true));
+
+-- 10b. Narrow SECURITY DEFINER lookup functions for pre-tenant-resolution authentication
+--      and Stripe webhook correlation (owned by migration role; RLS blocks direct cross-tenant reads).
+CREATE OR REPLACE FUNCTION public.lookup_tenant_api_key_by_prefix(p_key_prefix TEXT)
+RETURNS TABLE (
+    id BIGINT,
+    key_hash TEXT,
+    key_prefix TEXT,
+    tenant_id TEXT,
+    role TEXT,
+    allowed_avenues TEXT,
+    label TEXT,
+    expires_at TEXT,
+    revoked INTEGER,
+    revoked_at TEXT,
+    created_at TEXT
+)
+LANGUAGE sql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+    SELECT
+        k.id,
+        k.key_hash,
+        k.key_prefix,
+        k.tenant_id,
+        k.role,
+        k.allowed_avenues,
+        k.label,
+        k.expires_at,
+        k.revoked,
+        k.revoked_at,
+        k.created_at
+    FROM public.tenant_api_keys AS k
+    WHERE k.key_prefix = p_key_prefix
+    LIMIT 16;
+$$;
+
+REVOKE ALL ON FUNCTION public.lookup_tenant_api_key_by_prefix(TEXT) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.lookup_tenant_api_key_by_prefix(TEXT) TO flightdeck_app;
+
+CREATE OR REPLACE FUNCTION public.find_subscription_by_stripe(
+    p_stripe_subscription_id TEXT DEFAULT '',
+    p_stripe_customer_id TEXT DEFAULT ''
+)
+RETURNS SETOF public.subscriptions
+LANGUAGE sql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+    SELECT s.*
+    FROM public.subscriptions AS s
+    WHERE (
+        COALESCE(p_stripe_subscription_id, '') <> ''
+        AND s.stripe_subscription_id = p_stripe_subscription_id
+    )
+    OR (
+        COALESCE(p_stripe_customer_id, '') <> ''
+        AND s.stripe_customer_id = p_stripe_customer_id
+    )
+    ORDER BY
+        CASE
+            WHEN COALESCE(p_stripe_subscription_id, '') <> ''
+             AND s.stripe_subscription_id = p_stripe_subscription_id THEN 0
+            ELSE 1
+        END
+    LIMIT 1;
+$$;
+
+REVOKE ALL ON FUNCTION public.find_subscription_by_stripe(TEXT, TEXT) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.find_subscription_by_stripe(TEXT, TEXT) TO flightdeck_app;
+
 -- 11. Least-privilege grants for flightdeck_app (DML only, no DDL, no BYPASSRLS)
 GRANT USAGE ON SCHEMA public TO flightdeck_app;
 GRANT SELECT, INSERT, UPDATE, DELETE ON
@@ -316,6 +453,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON
     subscriptions,
     usage_events,
     billing_sync_events,
+    stripe_webhook_events,
     tenant_brands,
     tenant_api_keys
 TO flightdeck_app;

@@ -98,12 +98,18 @@ def test_schema_constraints_and_rls_metadata() -> None:
 
         expected_tables = [
             "matters",
+            "quote_line_items",
             "stage_gates",
             "triage_items",
             "webhook_idempotency",
             "events",
             "matter_sequences",
+            "subscriptions",
+            "usage_events",
+            "billing_sync_events",
+            "stripe_webhook_events",
             "tenant_brands",
+            "tenant_api_keys",
         ]
         for tbl in expected_tables:
             cur.execute(
@@ -260,6 +266,82 @@ def test_postgres_rls_rejects_cross_tenant_select_update_delete_without_where() 
         )
         cur.execute("SELECT payload_sha256 FROM webhook_idempotency WHERE idempotency_key = %s", (shared_key,))
         assert cur.fetchone()["payload_sha256"] == "sha-b"
+
+
+def test_postgres_rls_billing_and_api_keys_isolation_and_security_definer_lookups() -> None:
+    """Verify RLS on billing & API key tables and SECURITY DEFINER lookups under flightdeck_app."""
+    import psycopg
+
+    db.init_db()
+    t_a = "rls-billing-a"
+    t_b = "rls-billing-b"
+    db.ensure_tenant(t_a, "Billing Tenant A")
+    db.ensure_tenant(t_b, "Billing Tenant B")
+
+    # 1. API keys: scoped create/list/revoke + cross-tenant RLS block + SECURITY DEFINER lookup
+    key_a = db.create_tenant_api_key(t_a, role="tenant_operator", label="pg-rls-a")
+    key_b = db.create_tenant_api_key(t_b, role="tenant_operator", label="pg-rls-b")
+
+    listed_a = db.list_tenant_api_keys(tenant_id=t_a)
+    assert any(k["id"] == key_a["id"] for k in listed_a)
+    assert all(k["tenant_id"] == t_a for k in listed_a)
+
+    with db.pg_transaction(t_a) as conn, conn.cursor() as cur:
+        cur.execute("SELECT tenant_id FROM tenant_api_keys")
+        raw_tenants = {r["tenant_id"] for r in cur.fetchall()}
+        assert raw_tenants == {t_a}
+
+    with pytest.raises(psycopg.errors.InsufficientPrivilege):
+        with db.pg_transaction(t_a) as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO tenant_api_keys (key_hash, key_prefix, tenant_id, role, allowed_avenues, label, revoked, created_at)
+                VALUES ('deadbeef-cross-tenant', 'fd_live_xxxx', %s, 'tenant_operator', '[]', 'bad', 0, %s)
+                """,
+                (t_b, db.utc_now()),
+            )
+
+    looked_up_a = db.lookup_tenant_api_key(key_a["api_key"])
+    looked_up_b = db.lookup_tenant_api_key(key_b["api_key"])
+    assert looked_up_a is not None and looked_up_a["tenant_id"] == t_a
+    assert looked_up_b is not None and looked_up_b["tenant_id"] == t_b
+
+    assert db.revoke_tenant_api_key(key_id=key_a["id"], tenant_id=t_a) is True
+    assert db.lookup_tenant_api_key(key_a["api_key"]) is None
+    assert db.lookup_tenant_api_key(key_b["api_key"]) is not None
+
+    # 2. Billing tables: subscriptions, usage_events, billing_sync_events, stripe_webhook_events
+    db.upsert_subscription(
+        t_a,
+        "fieldit_pro",
+        status="active",
+        stripe_customer_id="cus_rls_a",
+        stripe_subscription_id="sub_rls_a",
+    )
+    db.upsert_subscription(
+        t_b,
+        "fieldit_starter",
+        status="active",
+        stripe_customer_id="cus_rls_b",
+        stripe_subscription_id="sub_rls_b",
+    )
+    db.record_usage_event(t_a, "typst_compile", quantity=3)
+    db.record_usage_event(t_b, "typst_compile", quantity=5)
+    db.record_stripe_webhook_event(f"evt_rls_a_{db.utc_now()}", "invoice.paid", t_a, "sha-a")
+    db.record_stripe_webhook_event(f"evt_rls_b_{db.utc_now()}", "invoice.paid", t_b, "sha-b")
+
+    with db.pg_transaction(t_a) as conn, conn.cursor() as cur:
+        cur.execute("SELECT tenant_id FROM subscriptions")
+        assert {r["tenant_id"] for r in cur.fetchall()} == {t_a}
+        cur.execute("SELECT tenant_id FROM usage_events")
+        assert {r["tenant_id"] for r in cur.fetchall()} == {t_a}
+        cur.execute("SELECT tenant_id FROM stripe_webhook_events")
+        assert {r["tenant_id"] for r in cur.fetchall()} == {t_a}
+
+    found_b = db.find_subscription_by_stripe(stripe_subscription_id="sub_rls_b")
+    assert found_b is not None and found_b["tenant_id"] == t_b
+    found_by_cust = db.find_subscription_by_stripe(stripe_customer_id="cus_rls_a")
+    assert found_by_cust is not None and found_by_cust["tenant_id"] == t_a
 
 
 def test_atomic_per_tenant_matter_sequences_concurrent() -> None:
