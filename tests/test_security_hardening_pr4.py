@@ -1,6 +1,7 @@
 """Focused unit tests for PR #4 security hardening & isolation fixes."""
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import io
 import json
@@ -299,9 +300,39 @@ def test_exact_matter_lookup_blocks_cross_matter_substring_disclosure(
     cross_file = f"{mid_a}_ref_{mid_b}_Deliverable_v1.1.pdf"
     own_file_b = f"{mid_b}_Deliverable_v1.1.pdf"
     inv_file_b = f"INV-{mid_b}_v1.1.pdf"
+    own_b_bytes = b"%PDF-1.4 matter B own"
+    inv_b_bytes = b"%PDF-1.4 matter B invoice"
     (tenant_root / cross_file).write_bytes(b"%PDF-1.4 matter A secret")
-    (tenant_root / own_file_b).write_bytes(b"%PDF-1.4 matter B own")
-    (tenant_root / inv_file_b).write_bytes(b"%PDF-1.4 matter B invoice")
+    (tenant_root / own_file_b).write_bytes(own_b_bytes)
+    (tenant_root / f"{own_file_b[:-4]}.meta.json").write_text(
+        json.dumps(
+            {
+                "tenant_id": "internal",
+                "matter_id": mid_b,
+                "stage": "02c",
+                "brand": "slcreations",
+                "pdf_file": own_file_b,
+                "pdf_bytes": len(own_b_bytes),
+                "pdf_sha256": hashlib.sha256(own_b_bytes).hexdigest(),
+                "typst_version": "typst 0.15.1",
+            }
+        ),
+        encoding="utf-8",
+    )
+    (tenant_root / inv_file_b).write_bytes(inv_b_bytes)
+    (tenant_root / f"{inv_file_b}.meta.json").write_text(
+        json.dumps(
+            {
+                "tenant_id": "internal",
+                "matter_id": mid_b,
+                "brand": "slcreations",
+                "pdf": inv_file_b,
+                "pdf_bytes": len(inv_b_bytes),
+                "pdf_sha256": hashlib.sha256(inv_b_bytes).hexdigest(),
+            }
+        ),
+        encoding="utf-8",
+    )
 
     # Matter B must NOT list or download Matter A's file
     files_b = [f["name"] for f in doc_helpers.list_matter_files("internal", mid_b)]
@@ -403,6 +434,8 @@ def test_colab_allowed_hosts_env_var_and_ssrf_prevents_secret_forwarding(
     monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
     monkeypatch.setenv("OLLAMA_URL", "http://127.0.0.1:11434")
     monkeypatch.setattr(colab_cad_client, "_post_json", _fake_post)
+    colab_cad_client.ollama_helpers.reset_ollama_circuit_breaker()
+    colab_cad_client.reset_cad_circuit_breakers()
 
     out = colab_cad_client.generate_cad("test cube")
     assert out["backend"] == "ollama-fallback"
