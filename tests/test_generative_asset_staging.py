@@ -242,13 +242,12 @@ def test_opted_in_draft_stages_only_in_staging_and_preserves_brand_json(
     assert captured["url"] == "https://generativelanguage.googleapis.com/v1beta/models/nano-banana-3-preview:generateContent"
     assert captured["headers"]["x-goog-api-key"] == "AIzaTestSecretKey1234567890"
 
-    # Verify files exist ONLY in staging/ and tenant_brands / live assets are untouched
+    # Verify files exist ONLY in staging/ and tenant_brands / assets/ are untouched
     staging_dir = data_dir / "tenants" / "apex-field" / "staging"
     assert (staging_dir / "mark.draft.png").is_file()
     assert (staging_dir / "mark.provenance.json").is_file()
     assert db.get_tenant_brand("apex-field") == brand_before
     assert not (Path(tb._tenant_assets_dir("apex-field")) / "mark.png").exists()
-    assert not (data_dir / "tenants" / "apex-field" / "assets" / "mark.png").exists()
 
     # Verify preview route serves staged bytes with strict headers
     h_prev = _DummyHandler("/api/tenants/apex-field/generative/drafts/mark/preview")
@@ -444,7 +443,7 @@ def test_provider_errors_redact_api_key(
 def test_typst_and_zola_compile_paths_are_offline_and_deterministic_with_frozen_asset(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    data_dir = _init_temp_data(monkeypatch, tmp_path)
+    _init_temp_data(monkeypatch, tmp_path)
     _seed_tenant("apex-field")
 
     # Verify compile modules do not import asset_generator or read staging directories

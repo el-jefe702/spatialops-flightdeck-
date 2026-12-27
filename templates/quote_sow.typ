@@ -61,15 +61,7 @@
   acceptance_statement: "Signature below authorizes commencement of Stage 02 execution under the selected commercial tier, itemized BOM/labor schedule, and terms stated in this Statement of Work.",
 )
 
-#let raw-payload = if "payload" in sys.inputs and sys.inputs.at("payload") != "" {
-  json(bytes(sys.inputs.at("payload")))
-} else if "payload_file" in sys.inputs and sys.inputs.at("payload_file") != "" {
-  json(sys.inputs.at("payload_file"))
-} else {
-  (:)
-}
-
-#let data = default-data + raw-payload
+#let data = load_payload(default-data)
 
 #let matter_id = str(data.at("matter_id", default: default-data.matter_id))
 #let quote_number = str(data.at("quote_number", default: "QTE-" + matter_id))
