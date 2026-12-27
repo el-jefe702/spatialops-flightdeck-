@@ -12,8 +12,7 @@
   <link rel="stylesheet" href="/assets/flightdeck-polish.css" />
   <link rel="stylesheet" href="/brand.css" />
   <link rel="stylesheet" href="/assets/flightdeck-branding.css" />
-  <script src="/assets/vendor/telegram-web-app.js"></script>
-  <script src="/assets/flightdeck-tma.js" defer></script>
+  <script src="/assets/flightdeck-tma.js?v=3" defer></script>
   <style>
     body {
       background-color: var(--fd-bg-canvas, #0B0A10);
@@ -31,29 +30,42 @@
   <a href="#main-content" class="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[100] focus:px-4 focus:py-2 focus:rounded focus:bg-[#00F2FF] focus:text-[#0B0A10] focus:border-2 focus:border-[#0B0A10] focus:font-mono focus:text-xs focus:font-bold focus:tracking-wide">Skip to main content</a>
 
   <!-- Top Bar -->
-  <header class="w-full max-w-[1280px] mx-auto flex flex-wrap items-center justify-between gap-3 pb-3 fd-hairline-b font-mono text-[11px] text-[#CBD5E1]">
-    <div class="flex items-center gap-2.5">
-      <span class="fd-live-dot bg-[#22C55E]" aria-hidden="true"></span>
-      <span class="font-display font-semibold tracking-wider text-[#F8FAFC]">WHITE-LABEL BRAND STUDIO</span>
-      <span class="text-[#334155]">/</span>
-      <span class="text-[#00F2FF] tracking-wider">TENANT ONBOARDING</span>
+  <header class="fd-branding-topbar w-full max-w-[1280px] mx-auto flex flex-wrap items-center justify-between gap-2 sm:gap-3 pb-2.5 sm:pb-3 fd-hairline-b font-mono text-[11px] text-[#CBD5E1]">
+    <div class="flex items-center gap-2 min-w-0">
+      <span class="fd-live-dot bg-[#22C55E] shrink-0" aria-hidden="true"></span>
+      <span data-brand-slot="topbar-title" class="font-display font-semibold tracking-tight text-[#F8FAFC] uppercase truncate">OPERATIONS // FLIGHT DECK</span>
+      <span class="hidden sm:inline text-[#334155]" aria-hidden="true">/</span>
+      <span data-brand-slot="topbar-subtitle" class="hidden sm:inline text-[#00F2FF] tracking-wider uppercase truncate">BRAND STUDIO</span>
     </div>
-    <div class="flex flex-wrap items-center gap-2.5">
-      <label class="flex items-center gap-1.5">
-        <span class="text-[#94A3B8]">Saved Tenants:</span>
-        <select id="saved-tenants-select" aria-label="Load saved tenant brand kit" class="fd-input px-2.5 py-1 font-mono text-[11px] text-[#F8FAFC]">
+    <nav aria-label="Brand Studio navigation" id="branding-topbar-controls" class="fd-branding-topbar-controls flex items-center gap-2 min-w-0">
+      <label class="fd-branding-tenant-label flex items-center gap-1.5 min-w-0">
+        <span class="hidden sm:inline text-[#94A3B8] shrink-0">Saved Tenants:</span>
+        <select id="saved-tenants-select" aria-label="Load saved tenant brand kit" class="fd-input py-1 font-mono text-[11px] text-[#F8FAFC]">
           <option value="">New White-Label Tenant…</option>
         </select>
       </label>
-      <nav aria-label="Brand Studio navigation" class="flex flex-wrap items-center gap-2.5">
-        <a id="btn-open-tma" href="/tma.html" class="fd-btn px-2.5 py-1 rounded bg-[#0F172A] fd-hairline-border text-[#7DD3FC] hover:border-[#00F2FF] hover:text-[#F8FAFC]">
-          Telegram Mini App
-        </a>
-        <a id="btn-return-launchpad" href="/" class="fd-btn px-2.5 py-1 rounded bg-[#0F172A] fd-hairline-border text-[#CBD5E1] hover:border-[#00F2FF] hover:text-[#F8FAFC]">
-          ← Return to Launchpad
-        </a>
-      </nav>
-    </div>
+      <a id="btn-open-tma" href="/tma.html" class="fd-btn px-2.5 py-1 rounded bg-[#0F172A] fd-hairline-border text-[#7DD3FC] hover:border-[#00F2FF] hover:text-[#F8FAFC] shrink-0">
+        Telegram Mini App
+      </a>
+      <a id="btn-return-launchpad" href="/" class="fd-btn px-2.5 py-1 rounded bg-[#0F172A] fd-hairline-border text-[#CBD5E1] hover:border-[#00F2FF] hover:text-[#F8FAFC] shrink-0">
+        ← Return to Launchpad
+      </a>
+      <div id="branding-more-wrap" class="fd-overflow-wrap md:hidden shrink-0">
+        <button
+          id="branding-more-menu-btn"
+          type="button"
+          class="fd-overflow-trigger fd-btn px-2.5 py-1 rounded bg-[#0F172A] fd-hairline-border text-[#F8FAFC]"
+          aria-haspopup="menu"
+          aria-expanded="false"
+          aria-controls="branding-more-menu"
+          aria-label="More branding studio links"
+        >
+          <span>More</span>
+          <span aria-hidden="true">▾</span>
+        </button>
+        <div id="branding-more-menu" class="fd-overflow-menu" role="menu" hidden></div>
+      </div>
+    </nav>
   </header>
 
   <main id="main-content" tabindex="-1" class="w-full max-w-[1280px] mx-auto my-6 flex flex-col gap-6">
@@ -62,6 +74,7 @@
       <div class="flex flex-col gap-1">
         <div class="fd-title-status-row">
           <h1 class="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[#F8FAFC]">Branding Onboarding</h1>
+          <span id="brand-unsaved-badge" role="status" aria-live="polite" hidden class="fd-unsaved-badge">UNSAVED CHANGES</span>
           <span id="subdomain-publish-pill" class="fd-publish-pill is-unpublished" data-publish-status="unpublished" aria-live="polite">
             <span class="fd-publish-dot" aria-hidden="true"></span>
             <span id="subdomain-publish-pill-text">Unpublished</span>
@@ -106,15 +119,20 @@
     <div class="fd-brand-shell">
       <!-- LEFT COLUMN: CONFIGURATOR -->
       <section aria-label="Brand Kit Configuration" class="fd-panel fd-accent-top-cyan fd-corner-ticks fd-corner-ticks-cyan p-5 flex flex-col gap-5">
-        <div class="fd-brand-tabs" role="tablist" aria-label="Onboarding Steps">
-          <button type="button" role="tab" id="tab-identity" aria-selected="true" aria-controls="panel-identity" data-tab="identity" class="fd-brand-tab is-active">
-            1. Identity
+        <div class="fd-brand-tabs fd-step-progress" role="tablist" aria-label="Onboarding Steps">
+          <button type="button" role="tab" id="tab-identity" aria-selected="true" aria-controls="panel-identity" data-tab="identity" data-step-index="0" class="fd-brand-tab is-active">
+            <span class="fd-step-badge" aria-hidden="true">1</span>
+            <span class="fd-step-title">1. Identity</span>
           </button>
-          <button type="button" role="tab" id="tab-visuals" aria-selected="false" aria-controls="panel-visuals" data-tab="visuals" class="fd-brand-tab">
-            2. Visual Assets &amp; Logo Kit
+          <span class="fd-step-connector" data-connector="0" aria-hidden="true"></span>
+          <button type="button" role="tab" id="tab-visuals" aria-selected="false" aria-controls="panel-visuals" data-tab="visuals" data-step-index="1" class="fd-brand-tab">
+            <span class="fd-step-badge" aria-hidden="true">2</span>
+            <span class="fd-step-title">2. Visual Assets &amp; Logo Kit</span>
           </button>
-          <button type="button" role="tab" id="tab-theme" aria-selected="false" aria-controls="panel-theme" data-tab="theme" class="fd-brand-tab">
-            3. Theme &amp; WCAG Tokens
+          <span class="fd-step-connector" data-connector="1" aria-hidden="true"></span>
+          <button type="button" role="tab" id="tab-theme" aria-selected="false" aria-controls="panel-theme" data-tab="theme" data-step-index="2" class="fd-brand-tab">
+            <span class="fd-step-badge" aria-hidden="true">3</span>
+            <span class="fd-step-title">3. Theme &amp; WCAG Tokens</span>
           </button>
         </div>
 
@@ -192,9 +210,9 @@
                 <span class="font-mono text-xs text-[#F8FAFC]">Brand Mark / Emblem Override</span>
                 <span id="asset-status-mark" class="font-mono text-[10px] text-[#94A3B8]">Using generated geometric SVG emblem</span>
               </div>
-              <div class="flex items-center gap-2">
+              <div class="flex flex-wrap items-center gap-2">
                 <input id="upload-mark" type="file" accept=".svg,.png,.webp,image/svg+xml,image/png,image/webp" class="font-mono text-[11px] text-[#CBD5E1]" aria-label="Upload custom brand mark" />
-                <button id="btn-reset-mark" type="button" data-reset-slot="mark" class="fd-btn fd-asset-reset-btn" aria-label="Reset custom brand mark to generated SVG">Reset</button>
+                <button id="btn-reset-mark" type="button" data-reset-slot="mark" class="fd-btn fd-asset-reset-btn" aria-label="Remove or reset custom brand mark to generated SVG">Remove / Reset</button>
               </div>
             </div>
 
@@ -203,9 +221,9 @@
                 <span class="font-mono text-xs text-[#F8FAFC]">Primary Logo / Wordmark</span>
                 <span id="asset-status-logo" class="font-mono text-[10px] text-[#94A3B8]">Using generated SVG wordmark</span>
               </div>
-              <div class="flex items-center gap-2">
+              <div class="flex flex-wrap items-center gap-2">
                 <input id="upload-logo" type="file" accept=".svg,.png,.webp,image/svg+xml,image/png,image/webp" class="font-mono text-[11px] text-[#CBD5E1]" aria-label="Upload custom primary logo" />
-                <button id="btn-reset-logo" type="button" data-reset-slot="logo" class="fd-btn fd-asset-reset-btn" aria-label="Reset custom primary logo to generated SVG">Reset</button>
+                <button id="btn-reset-logo" type="button" data-reset-slot="logo" class="fd-btn fd-asset-reset-btn" aria-label="Remove or reset custom primary logo to generated SVG">Remove / Reset</button>
               </div>
             </div>
 
@@ -214,9 +232,9 @@
                 <span class="font-mono text-xs text-[#F8FAFC]">Hero Schematic Graphic</span>
                 <span id="asset-status-hero_graphic" class="font-mono text-[10px] text-[#94A3B8]">Using generated schematic SVG backdrop</span>
               </div>
-              <div class="flex items-center gap-2">
+              <div class="flex flex-wrap items-center gap-2">
                 <input id="upload-hero_graphic" type="file" accept=".svg,.png,.webp,image/svg+xml,image/png,image/webp" class="font-mono text-[11px] text-[#CBD5E1]" aria-label="Upload custom hero graphic" />
-                <button id="btn-reset-hero_graphic" type="button" data-reset-slot="hero_graphic" class="fd-btn fd-asset-reset-btn" aria-label="Reset custom hero graphic to generated SVG">Reset</button>
+                <button id="btn-reset-hero_graphic" type="button" data-reset-slot="hero_graphic" class="fd-btn fd-asset-reset-btn" aria-label="Remove or reset custom hero schematic graphic to generated SVG">Remove / Reset</button>
               </div>
             </div>
           </div>
@@ -372,16 +390,33 @@
             </button>
           </div>
         </div>
+
+        <!-- Guided 3-Step Footer Bar -->
+        <div class="fd-step-footer" aria-label="Step navigation">
+          <button id="btn-step-prev" type="button" class="fd-step-nav-btn fd-step-nav-btn--prev" disabled>
+            <svg class="fd-step-arrow" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><path d="M10 3L5 8l5 5" /></svg>
+            <span id="btn-step-prev-label">Previous</span>
+          </button>
+          <span id="brand-step-indicator" class="fd-step-indicator">Step 1 of 3</span>
+          <button id="btn-step-next" type="button" class="fd-step-nav-btn fd-step-nav-btn--next">
+            <span id="btn-step-next-label">Next: Visual Assets &amp; Logo Kit</span>
+            <svg class="fd-step-arrow" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><path d="M6 3l5 5-5 5" /></svg>
+          </button>
+        </div>
       </section>
 
       <!-- RIGHT COLUMN: STICKY INTERACTIVE LIVE PREVIEW -->
       <section aria-label="Live White-Label Workspace Preview" class="fd-panel fd-accent-top-magenta fd-corner-ticks fd-corner-ticks-magenta p-5 flex flex-col gap-4 fd-brand-sticky">
-        <div class="flex items-center justify-between gap-2 pb-2 fd-hairline-b">
+        <div class="flex flex-wrap items-center justify-between gap-2 pb-2 fd-hairline-b">
           <div class="flex items-center gap-2">
             <span class="fd-live-dot bg-[#22C55E]" aria-hidden="true"></span>
             <h2 class="font-display text-base font-bold text-[#F8FAFC]">Live Branded Workspace Preview</h2>
+            <span id="preview-slug-badge" class="font-mono text-[11px] px-2 py-0.5 rounded bg-[#0B0A10] fd-hairline-border text-[#7DD3FC]">apex-field</span>
           </div>
-          <span id="preview-slug-badge" class="font-mono text-[11px] px-2 py-0.5 rounded bg-[#0B0A10] fd-hairline-border text-[#7DD3FC]">apex-field</span>
+          <span id="preview-mode-badge" class="fd-preview-mode-pill" role="status" aria-live="polite">
+            <span class="fd-preview-mode-dot" aria-hidden="true"></span>
+            <span id="preview-mode-label">Local SVG Mode</span>
+          </span>
         </div>
 
         <!-- Simulated Branded FlightDeck Frame -->
@@ -455,8 +490,71 @@
     <span>SVG Sanitizer Active · WCAG 2.1 AA Verified</span>
   </footer>
 
-  <script src="/assets/flightdeck-core.js?v=2"></script>
-  <script src="/assets/flightdeck-branding.js?v=1"></script>
-  <script src="/assets/flightdeck-branding-ui.js?v=1"></script>
+  <script src="/assets/flightdeck-core.js?v=3"></script>
+  <script src="/assets/flightdeck-branding.js?v=3"></script>
+  <script src="/assets/flightdeck-branding-ui.js?v=3"></script>
+  <script>
+    (function () {
+      const moreBtn = document.getElementById('branding-more-menu-btn');
+      const moreMenu = document.getElementById('branding-more-menu');
+      const controls = document.getElementById('branding-topbar-controls');
+      const moreWrap = document.getElementById('branding-more-wrap');
+      const tmaLink = document.getElementById('btn-open-tma');
+      const launchpadLink = document.getElementById('btn-return-launchpad');
+      if (!moreBtn || !moreMenu || !controls || !moreWrap) return;
+
+      function setOpen(open) {
+        moreMenu.hidden = !open;
+        moreBtn.setAttribute('aria-expanded', String(open));
+      }
+
+      function syncBrandingOverflow(isMobile) {
+        if (isMobile) {
+          if (tmaLink) {
+            tmaLink.setAttribute('role', 'menuitem');
+            moreMenu.appendChild(tmaLink);
+          }
+          if (launchpadLink) {
+            launchpadLink.setAttribute('role', 'menuitem');
+            moreMenu.appendChild(launchpadLink);
+          }
+        } else {
+          if (tmaLink) {
+            tmaLink.removeAttribute('role');
+            controls.insertBefore(tmaLink, moreWrap);
+          }
+          if (launchpadLink) {
+            launchpadLink.removeAttribute('role');
+            controls.insertBefore(launchpadLink, moreWrap);
+          }
+        }
+        setOpen(false);
+      }
+
+      const mq = window.matchMedia('(max-width: 767px)');
+      syncBrandingOverflow(mq.matches);
+      if (typeof mq.addEventListener === 'function') {
+        mq.addEventListener('change', function (ev) { syncBrandingOverflow(ev.matches); });
+      } else if (typeof mq.addListener === 'function') {
+        mq.addListener(function (ev) { syncBrandingOverflow(ev.matches); });
+      }
+
+      moreBtn.addEventListener('click', function (e) {
+        e.stopPropagation();
+        setOpen(moreMenu.hidden);
+      });
+      document.addEventListener('click', function (e) {
+        if (!moreMenu.hidden && !moreMenu.contains(e.target) && !moreBtn.contains(e.target)) {
+          setOpen(false);
+        }
+      });
+      document.addEventListener('keydown', function (e) {
+        if (e.key === 'Escape' && !moreMenu.hidden) {
+          setOpen(false);
+          moreBtn.focus();
+        }
+      });
+    })();
+  </script>
 </body>
 </html>

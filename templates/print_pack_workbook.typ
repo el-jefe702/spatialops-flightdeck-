@@ -65,10 +65,10 @@
 #let b = resolve_brand(data)
 #let cfg = resolve_output_config(data, landscape: false)
 
-#let doc_code = str(data.at("doc_code", default: "WB-SOP-01"))
-#let rev = str(data.at("rev", default: "v1.0"))
-#let classification = str(data.at("classification", default: "CLIENT WORKBOOK"))
-#let modules = data.at("modules", default: ())
+#let doc_code = get_str(data, "doc_code", fallback: "WB-SOP-01")
+#let rev = get_str(data, "rev", fallback: "v1.0")
+#let classification = get_str(data, "classification", fallback: "CLIENT WORKBOOK")
+#let modules = get_list(data, "modules")
 
 #set page(
   width: cfg.page_w,
@@ -87,7 +87,7 @@
         #grid(
           columns: (1fr, auto),
           align: (left + horizon, right + horizon),
-          text(font: b.heading_font, size: 8pt, weight: "bold", fill: b.panel)[#data.at("title", default: "")],
+          text(font: b.heading_font, size: 8pt, weight: "bold", fill: b.panel)[#get_str(data, "title")],
           text(font: b.mono_font, size: 6.8pt, fill: text_secondary)[#doc_code · #rev],
         )
       ]
@@ -142,7 +142,7 @@
   #grid(
     columns: (1fr, auto),
     align: (left + horizon, right + horizon),
-    text(font: b.mono_font, size: 7.5pt, weight: "bold", fill: c_label, tracking: 0.10em)[#data.at("edition", default: "FIELD EDITION")],
+    text(font: b.mono_font, size: 7.5pt, weight: "bold", fill: c_label, tracking: 0.10em)[#get_str(data, "edition", fallback: "FIELD EDITION")],
     text(font: b.mono_font, size: 7pt, fill: c_sub)[#doc_code · #rev · #upper(cfg.mode)],
   )
   #v(18pt)
@@ -157,9 +157,9 @@
     )
     #v(12pt)
   ]
-  #text(font: b.heading_font, size: 25pt, weight: "bold", fill: c_title)[#data.at("title", default: "")]
+  #text(font: b.heading_font, size: 25pt, weight: "bold", fill: c_title)[#get_str(data, "title")]
   #v(6pt)
-  #text(font: b.body_font, size: 11.5pt, fill: c_sub)[#data.at("subtitle", default: "")]
+  #text(font: b.body_font, size: 11.5pt, fill: c_sub)[#get_str(data, "subtitle")]
   #v(16pt)
   #line(length: 100%, stroke: 0.6pt + if cfg.is_print { border_subtle } else { b.panel })
   #v(10pt)
@@ -171,7 +171,7 @@
 ]
 
 #v(14pt)
-#pp_callout(b, "WORKBOOK SCOPE & PURPOSE", str(data.at("cover_summary", default: "")))
+#pp_callout(b, "WORKBOOK SCOPE & PURPOSE", get_str(data, "cover_summary"))
 #v(14pt)
 
 // Printable Fill-in Cover Metadata Block
@@ -191,7 +191,7 @@
       #text(font: b.mono_font, size: 6.4pt, weight: "bold", fill: text_secondary)[#lbl]
       #v(4pt)
       #if idx == 0 [
-        #text(font: b.body_font, size: 9pt, weight: "semibold", fill: b.text)[#data.at("prepared_for", default: "")]
+        #text(font: b.body_font, size: 9pt, weight: "semibold", fill: b.text)[#get_str(data, "prepared_for")]
         #v(2pt)
       ] else [
         #v(13pt)
@@ -210,13 +210,13 @@
 #pagebreak()
 
 #pp_section_bar(b, "00", "Table of Contents & Field Instructions")
-#pp_callout(b, "HOW TO USE THIS WORKBOOK", str(data.at("how_to_use", default: "")))
+#pp_callout(b, "HOW TO USE THIS WORKBOOK", get_str(data, "how_to_use"))
 #v(8pt)
 
 #let toc_rows = modules.enumerate().map(((idx, m)) => (
-  "MODULE " + str(m.at("number", default: str(idx + 1))),
-  str(m.at("title", default: "")),
-  str(m.at("duration", default: "30 MIN")),
+  "MODULE " + get_str(m, "number", fallback: str(idx + 1)),
+  get_str(m, "title"),
+  get_str(m, "duration", fallback: "30 MIN"),
   "Page " + str(idx + 3),
 ))
 
@@ -237,10 +237,10 @@
 
 #for (idx, mod) in modules.enumerate() [
   #pagebreak()
-  #let m_num = str(mod.at("number", default: str(idx + 1)))
-  #let m_title = str(mod.at("title", default: ""))
-  #let m_dur = str(mod.at("duration", default: ""))
-  #let m_obj = str(mod.at("objective", default: ""))
+  #let m_num = get_str(mod, "number", fallback: str(idx + 1))
+  #let m_title = get_str(mod, "title")
+  #let m_dur = get_str(mod, "duration")
+  #let m_obj = get_str(mod, "objective")
 
   #block(
     width: 100%,
@@ -275,7 +275,7 @@
   #v(8pt)
   #pp_section_bar(b, m_num + ".1", "Operational Checklist")
 
-  #let steps = mod.at("steps", default: ())
+  #let steps = get_list(mod, "steps")
   #block(
     width: 100%,
     fill: white,
@@ -287,15 +287,15 @@
       dir: ttb,
       spacing: 8pt,
       ..steps.enumerate().map(((s_idx, s)) => {
-        let label = if type(s) == dictionary { str(s.at("text", default: "")) } else { str(s) }
-        let note = if type(s) == dictionary { str(s.at("note", default: "")) } else { "Step " + str(s_idx + 1) }
+        let label = if type(s) == dictionary { get_str(s, "text") } else if s == none { "" } else { str(s) }
+        let note = if type(s) == dictionary { get_str(s, "note") } else { "Step " + str(s_idx + 1) }
         checklist_item(b, label, note: note)
       }),
     )
   ]
 
-  #let c_title = str(mod.at("callout_title", default: ""))
-  #let c_body = str(mod.at("callout_body", default: ""))
+  #let c_title = get_str(mod, "callout_title")
+  #let c_body = get_str(mod, "callout_body")
   #if c_body != "" [
     #v(8pt)
     #pp_callout(b, c_title, c_body)
@@ -303,15 +303,17 @@
 
   #v(8pt)
   #pp_section_bar(b, m_num + ".2", "Fill-In Field Notes")
+  #let _raw_nl = if type(mod) == dictionary { mod.at("notes_lines", default: none) } else { none }
+  #let _notes_lines = if type(_raw_nl) == int { calc.max(0, _raw_nl) } else { 5 }
   #ruled_notes_box(
     b,
-    title: str(mod.at("notes_title", default: "FIELD NOTES & OBSERVATIONS")),
-    lines: int(mod.at("notes_lines", default: 5)),
+    title: get_str(mod, "notes_title", fallback: "FIELD NOTES & OBSERVATIONS"),
+    lines: _notes_lines,
     line_spacing: 19pt,
   )
 
   #if idx == modules.len() - 1 [
-    #let so = data.at("signoff", default: (:))
+    #let so = get_dict(data, "signoff")
     #v(10pt)
     #block(
       width: 100%,
@@ -321,11 +323,11 @@
       inset: 10pt,
       breakable: false,
     )[
-      #text(font: b.heading_font, size: 10pt, weight: "bold", fill: b.panel)[#so.at("heading", default: "Completion Sign-Off")]
+      #text(font: b.heading_font, size: 10pt, weight: "bold", fill: b.panel)[#get_str(so, "heading", fallback: "Completion Sign-Off")]
       #v(3pt)
-      #text(font: b.body_font, size: 8.2pt, fill: text_secondary)[#so.at("statement", default: "")]
+      #text(font: b.body_font, size: 8.2pt, fill: text_secondary)[#get_str(so, "statement")]
       #v(8pt)
-      #let fields = so.at("fields", default: ("Operator Signature", "Date"))
+      #let fields = get_list(so, "fields", fallback: ("Operator Signature", "Date"))
       #grid(
         columns: (1fr, 1fr),
         gutter: 12pt,
@@ -333,7 +335,7 @@
           #v(12pt)
           #line(length: 100%, stroke: 0.6pt + b.panel)
           #v(2pt)
-          #text(font: b.mono_font, size: 6.4pt, fill: text_secondary)[#f]
+          #text(font: b.mono_font, size: 6.4pt, fill: text_secondary)[#(if f == none { "" } else { str(f) })]
         ]),
       )
     ]

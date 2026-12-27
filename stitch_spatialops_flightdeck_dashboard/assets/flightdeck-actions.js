@@ -513,7 +513,9 @@ function wireStageFooters() {
   }
 
   if (path.includes('stage_00_intake_router_canonical_json')) {
-    mountStage00LiveIntake();
+    if (typeof mountStage00LiveIntake === 'function') {
+      mountStage00LiveIntake();
+    }
     bindButtonByText('Lock Constants & Route to 01', function () {
       const scopeTa = document.getElementById('fd-stage00-scope');
       const patch = { selectedStage: '01', gates: { '00': 'LOCKED' } };
@@ -533,7 +535,9 @@ function wireStageFooters() {
   }
 
   if (path.includes('stage_01_build_solution_planner_01b')) {
-    mountStage01DiscoveryWorkbench();
+    if (typeof mountStage01DiscoveryWorkbench === 'function') {
+      mountStage01DiscoveryWorkbench();
+    }
     const voiceBtn = document.getElementById('voice-interview-btn');
     const transcriptBox = document.getElementById('voice-transcript-box');
     let recognition = null;
@@ -770,7 +774,9 @@ function wireStageFooters() {
   }
 
   if (path.includes('stage_02_build_doc_executor_02b')) {
-    mountStage02DeliverableWorkbench();
+    if (typeof mountStage02DeliverableWorkbench === 'function') {
+      mountStage02DeliverableWorkbench();
+    }
     bindButtonByText('Flag Parity Drift / Hold', function () {
       saveState({ gates: { '02': 'PARITY_HOLD' } }, 'Stage 02 flagged parity drift');
       showToast('Parity drift flagged · build held prior to 02c QA', 'hold');
@@ -804,7 +810,9 @@ function wireStageFooters() {
   }
 
   if (path.includes('stage_03_rev_invoicer_mode_1_mode_2')) {
-    mountStage03QuoteCalculator();
+    if (typeof mountStage03QuoteCalculator === 'function') {
+      mountStage03QuoteCalculator();
+    }
     if (typeof mountStage03ModeSwitcher === 'function') {
       mountStage03ModeSwitcher();
     }
@@ -1224,7 +1232,9 @@ function wireStageFooters() {
   }
 
   if (path.includes('stage_05_self_improvement_architect')) {
-    mountStage05RSIPanel();
+    if (typeof mountStage05RSIPanel === 'function') {
+      mountStage05RSIPanel();
+    }
 
     const freezeSwitch = document.getElementById('freeze-toggle');
     const saved = loadState();
@@ -1670,6 +1680,11 @@ function wireMatterSwitcher() {
 
   function switchMatter(matter, forceStage00) {
     function commitSwitch() {
+      const prevMid = activeMatterId();
+      if (typeof invalidateMatterReadCache === 'function') {
+        if (prevMid) invalidateMatterReadCache(prevMid);
+        if (matter && matter.matter_id) invalidateMatterReadCache(matter.matter_id);
+      }
       if (window.fdDirtyRegistry) {
         window.fdDirtyRegistry.cancelAllTimers();
       }
