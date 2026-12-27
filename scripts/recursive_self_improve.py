@@ -32,6 +32,7 @@ CLI Usage:
 from __future__ import annotations
 
 import argparse
+import copy
 import datetime as dt
 import glob
 import hashlib
@@ -97,15 +98,23 @@ _SUMMARY_CACHE: dict[str, Any] = {
     "generation": 0,
     "current_score": None,
 }
+_STATUS_CACHE: dict[str, Any] = {
+    "ledger_path": "",
+    "mtime_ns": None,
+    "status": None,
+}
 
 
 def reset_rsi_summary_cache() -> None:
-    """Clear the in-memory RSI summary cache (used by tests)."""
+    """Clear the in-memory RSI summary and status caches (used by tests)."""
     with _SUMMARY_CACHE_LOCK:
         _SUMMARY_CACHE["ledger_path"] = ""
         _SUMMARY_CACHE["mtime_ns"] = None
         _SUMMARY_CACHE["generation"] = 0
         _SUMMARY_CACHE["current_score"] = None
+        _STATUS_CACHE["ledger_path"] = ""
+        _STATUS_CACHE["mtime_ns"] = None
+        _STATUS_CACHE["status"] = None
 
 
 def _update_rsi_summary_cache(
@@ -120,6 +129,19 @@ def _update_rsi_summary_cache(
         _SUMMARY_CACHE["mtime_ns"] = mtime_ns
         _SUMMARY_CACHE["generation"] = int(generation)
         _SUMMARY_CACHE["current_score"] = float(current_score)
+
+
+def _update_rsi_status_cache(
+    status: dict[str, Any],
+    ledger_path: str | None = None,
+    mtime_ns: int | None = None,
+) -> None:
+    path = ledger_path if ledger_path is not None else LEDGER_PATH
+    snapshot = copy.deepcopy(status)
+    with _SUMMARY_CACHE_LOCK:
+        _STATUS_CACHE["ledger_path"] = path
+        _STATUS_CACHE["mtime_ns"] = mtime_ns
+        _STATUS_CACHE["status"] = snapshot
 
 
 def _ledger_mtime_ns(path: str) -> int | None:
@@ -1053,9 +1075,8 @@ def rollback_targets(backup_dir: str) -> None:
         shutil.copy2(b_st, STATE_PATH)
 
 
-def load_ledger() -> dict[str, Any]:
-    ensure_data_dir()
-    default = {
+def _default_ledger() -> dict[str, Any]:
+    return {
         "engine": "SpatialOps Recursive Self-Improvement Architect v1.1",
         "generation": 0,
         "audit_cycle": 0,
@@ -1063,7 +1084,11 @@ def load_ledger() -> dict[str, Any]:
         "current_score": None,
         "history": [],
     }
-    return load_json(LEDGER_PATH, default)
+
+
+def load_ledger() -> dict[str, Any]:
+    ensure_data_dir()
+    return load_json(LEDGER_PATH, _default_ledger())
 
 
 def _build_proposals(findings: list[dict[str, str]]) -> list[dict[str, str]]:
@@ -1179,7 +1204,9 @@ def run_single_generation(
     # Keep last 50 generations in ledger
     ledger["history"] = ledger["history"][-50:]
     save_json_atomic(LEDGER_PATH, ledger)
-    _update_rsi_summary_cache(gen_num, after["score"], LEDGER_PATH, _ledger_mtime_ns(LEDGER_PATH))
+    mtime_ns = _ledger_mtime_ns(LEDGER_PATH)
+    _update_rsi_summary_cache(gen_num, after["score"], LEDGER_PATH, mtime_ns)
+    _update_rsi_status_cache(ledger, LEDGER_PATH, mtime_ns)
     return entry
 
 
@@ -1212,20 +1239,56 @@ def get_rsi_summary() -> dict[str, Any]:
     return {"generation": gen, "current_score": score}
 
 
-def get_rsi_status() -> dict[str, Any]:
-    ledger = load_ledger()
+def get_rsi_status(force_refresh: bool = False) -> dict[str, Any]:
+    """Return RSI ledger status from an mtime-backed in-memory cache unless force_refresh is True."""
+    path = LEDGER_PATH
+    mtime_ns = _ledger_mtime_ns(path)
+    if not force_refresh:
+        with _SUMMARY_CACHE_LOCK:
+            if (
+                _STATUS_CACHE["ledger_path"] == path
+                and _STATUS_CACHE["mtime_ns"] == mtime_ns
+                and _STATUS_CACHE["status"] is not None
+            ):
+                return copy.deepcopy(_STATUS_CACHE["status"])
+
+    ledger_data = load_json(path, None) if mtime_ns is not None else None
+    if (
+        not force_refresh
+        and isinstance(ledger_data, dict)
+        and isinstance(ledger_data.get("last_evaluation"), dict)
+    ):
+        ledger = dict(ledger_data)
+        last_eval = ledger["last_evaluation"]
+        if ledger.get("current_score") is None and last_eval.get("score") is not None:
+            ledger["current_score"] = last_eval["score"]
+        if ledger.get("baseline_score") is None and ledger.get("current_score") is not None:
+            ledger["baseline_score"] = ledger["current_score"]
+        _update_rsi_status_cache(ledger, path, mtime_ns)
+        if ledger.get("current_score") is not None:
+            _update_rsi_summary_cache(
+                int(ledger.get("generation", 0)),
+                float(ledger["current_score"]),
+                path,
+                mtime_ns,
+            )
+        return copy.deepcopy(ledger)
+
+    ledger = dict(ledger_data) if isinstance(ledger_data, dict) else _default_ledger()
     live_eval = evaluate_fitness()
     ledger["current_score"] = live_eval["score"]
-    if ledger["baseline_score"] is None:
+    if ledger.get("baseline_score") is None:
         ledger["baseline_score"] = live_eval["score"]
     ledger["last_evaluation"] = live_eval
+    cur_mtime_ns = _ledger_mtime_ns(path)
+    _update_rsi_status_cache(ledger, path, cur_mtime_ns)
     _update_rsi_summary_cache(
         int(ledger.get("generation", 0)),
         float(live_eval["score"]),
-        LEDGER_PATH,
-        _ledger_mtime_ns(LEDGER_PATH),
+        path,
+        cur_mtime_ns,
     )
-    return ledger
+    return copy.deepcopy(ledger)
 
 
 def main() -> int:
@@ -1241,7 +1304,7 @@ def main() -> int:
     args = parser.parse_args()
 
     if args.status:
-        print(json.dumps(get_rsi_status(), indent=2))
+        print(json.dumps(get_rsi_status(force_refresh=True), indent=2))
         return 0
 
     try:

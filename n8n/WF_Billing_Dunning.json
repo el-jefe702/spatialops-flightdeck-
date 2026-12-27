@@ -127,6 +127,10 @@
             {
               "name": "Content-Type",
               "value": "application/json"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
             }
           ]
         },
@@ -138,7 +142,10 @@
           "timeout": 10000
         }
       },
-      "onError": "continueRegularOutput"
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 1000
     },
     {
       "id": "if-sync-dunning-status",
@@ -200,6 +207,10 @@
             {
               "name": "Idempotency-Key",
               "value": "={{ $('Evaluate Dunning Stage & Build Reminder').first()?.json?.dunning_event_id }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
             }
           ]
         },
@@ -211,7 +222,10 @@
           "timeout": 10000
         }
       },
-      "onError": "continueRegularOutput"
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000
     }
   ],
   "connections": {

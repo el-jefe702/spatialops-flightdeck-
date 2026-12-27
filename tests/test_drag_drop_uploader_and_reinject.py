@@ -11,6 +11,7 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DASHBOARD_DIR = REPO_ROOT / "stitch_spatialops_flightdeck_dashboard"
 ASSETS_DIR = DASHBOARD_DIR / "assets"
+CORE_JS = ASSETS_DIR / "flightdeck-core.js"
 UPLOAD_JS = ASSETS_DIR / "flightdeck-upload.js"
 STAGE02_JS = ASSETS_DIR / "flightdeck-stage02.js"
 STAGE00_HTML = DASHBOARD_DIR / "stage_00_intake_router_canonical_json" / "code.html"
@@ -53,7 +54,9 @@ const vm = require('vm');
 const ctx = {{ window: {{}}, console }};
 ctx.window = ctx;
 ctx.globalThis = ctx;
-vm.runInNewContext(fs.readFileSync({json.dumps(str(UPLOAD_JS))}, 'utf8'), ctx);
+vm.createContext(ctx);
+vm.runInContext(fs.readFileSync({json.dumps(str(CORE_JS))}, 'utf8'), ctx);
+vm.runInContext(fs.readFileSync({json.dumps(str(UPLOAD_JS))}, 'utf8'), ctx);
 console.log(JSON.stringify({{
   maxBytes: ctx.MAX_STAGE02_UPLOAD_BYTES,
   exts: ctx.ALLOWED_STAGE02_SAVE_EXTS,
@@ -123,7 +126,9 @@ const ctx = {{
 }};
 ctx.window = ctx;
 ctx.globalThis = ctx;
-vm.runInNewContext(fs.readFileSync({json.dumps(str(UPLOAD_JS))}, 'utf8'), ctx);
+vm.createContext(ctx);
+vm.runInContext(fs.readFileSync({json.dumps(str(CORE_JS))}, 'utf8'), ctx);
+vm.runInContext(fs.readFileSync({json.dumps(str(UPLOAD_JS))}, 'utf8'), ctx);
 
 const dz = ctx.createFlightDeckDropzone({{
   id: 'test-dz',
@@ -254,19 +259,21 @@ const ctx = {{
     addEventListener() {{}},
     removeEventListener() {{}}
   }},
-  loadState: () => ({{ matter_id: 'MAT-20261226-042', revision: 'v1.1', entity: 'SLCreations', isolated: true, intake_summary: 'Laser cut sign' }}),
-  activeMatterId: () => 'MAT-20261226-042',
-  saveLocalOnly: (patch) => savedLocal.push(patch),
-  showToast: (msg, tone) => toasts.push({{ msg, tone }}),
-  apiFetch: (url, opts) => {{
-    apiCalls.push({{ url, method: opts.method, body: JSON.parse(opts.body) }});
-    return Promise.resolve(nextResponse);
-  }},
   window: null
 }};
 ctx.window = ctx;
 ctx.globalThis = ctx;
-vm.runInNewContext(fs.readFileSync({json.dumps(str(UPLOAD_JS))}, 'utf8'), ctx);
+vm.createContext(ctx);
+vm.runInContext(fs.readFileSync({json.dumps(str(CORE_JS))}, 'utf8'), ctx);
+ctx.loadState = () => ({{ matter_id: 'MAT-20261226-042', revision: 'v1.1', entity: 'SLCreations', isolated: true, intake_summary: 'Laser cut sign' }});
+ctx.activeMatterId = () => 'MAT-20261226-042';
+ctx.saveLocalOnly = (patch) => savedLocal.push(patch);
+ctx.showToast = (msg, tone) => toasts.push({{ msg, tone }});
+ctx.apiFetch = (url, opts) => {{
+  apiCalls.push({{ url, method: opts.method, body: JSON.parse(opts.body) }});
+  return Promise.resolve(nextResponse);
+}};
+vm.runInContext(fs.readFileSync({json.dumps(str(UPLOAD_JS))}, 'utf8'), ctx);
 
 (async () => {{
   // 1. Trigger 409 QUOTE_BRAKE_ENGAGED
