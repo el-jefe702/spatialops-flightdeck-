@@ -695,6 +695,12 @@ def render_tenant_html(
     out = out.replace("mcp://spatialops-router/ingest", "mcp://portal-router/ingest")
 
     # Scrub visible parent/sibling/product brand strings across all 11 pages
+    out = re.sub(
+        r"SpatialOps\s*//\s*Flight\s*Deck",
+        lambda _: esc_upper_name,
+        out,
+        flags=re.IGNORECASE,
+    )
     out = out.replace("SpatialOps FlightDeck", esc_name)
     out = out.replace("SpatialOps Flight Deck", esc_name)
     out = out.replace("FlightDeck Mobile Command", "Operations Mobile Command")
