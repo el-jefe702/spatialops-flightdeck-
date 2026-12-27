@@ -38,6 +38,14 @@
       consent: false,
       model: 'gemini-2.5-flash-image',
       drafts: {}
+    },
+    publish: {
+      slug: 'apex-field',
+      status: 'unpublished',
+      subdomain_url: 'https://apex-field.fieldit.app',
+      sha256: null,
+      published_at: null,
+      publishing: false
     }
   };
 
@@ -77,6 +85,65 @@
   function hideStatus() {
     const banner = $('brand-status-banner');
     if (banner) banner.hidden = true;
+  }
+
+  function buildSubdomainUrl(slug) {
+    const clean = String(slug || '').trim().toLowerCase();
+    return clean ? ('https://' + clean + '.fieldit.app') : '';
+  }
+
+  function renderPublishStatus(publishInfo, slugOverride) {
+    const slug = String(slugOverride || (publishInfo && (publishInfo.subdomain_slug || publishInfo.slug)) || state.slug || '').trim().toLowerCase();
+    const rawStatus = String((publishInfo && (publishInfo.publish_status || publishInfo.status)) || state.publish.status || 'unpublished').toLowerCase();
+    const status = (rawStatus === 'published' || rawStatus === 'stale') ? rawStatus : 'unpublished';
+    const subdomainUrl = (publishInfo && publishInfo.subdomain_url) || buildSubdomainUrl(slug);
+
+    state.publish.slug = slug;
+    state.publish.status = status;
+    state.publish.subdomain_url = subdomainUrl;
+    if (publishInfo && Object.prototype.hasOwnProperty.call(publishInfo, 'sha256')) {
+      state.publish.sha256 = publishInfo.sha256 || null;
+    }
+    if (publishInfo && Object.prototype.hasOwnProperty.call(publishInfo, 'published_at')) {
+      state.publish.published_at = publishInfo.published_at || null;
+    }
+
+    const pill = $('subdomain-publish-pill');
+    const pillText = $('subdomain-publish-pill-text');
+    if (pill) {
+      pill.dataset.publishStatus = status;
+      pill.className = 'fd-publish-pill ' + (status === 'published' ? 'is-published' : (status === 'stale' ? 'is-stale' : 'is-unpublished'));
+      if (state.publish.published_at) {
+        pill.title = 'Last published: ' + state.publish.published_at + (state.publish.sha256 ? (' · SHA-256 ' + String(state.publish.sha256).slice(0, 12)) : '');
+      } else {
+        pill.title = 'Subdomain bundle has not been published yet.';
+      }
+    }
+    if (pillText) {
+      pillText.textContent = status === 'published'
+        ? 'Published'
+        : (status === 'stale' ? 'Unpublished changes' : 'Unpublished');
+    }
+
+    const link = $('subdomain-live-link');
+    if (link) {
+      if (subdomainUrl) {
+        link.hidden = false;
+        link.href = subdomainUrl;
+        const isLive = status === 'published' || status === 'stale';
+        link.textContent = isLive ? (subdomainUrl + ' ↗') : subdomainUrl;
+        link.className = 'fd-subdomain-link ' + (isLive ? 'is-live' : 'is-inactive');
+        link.setAttribute('aria-label', isLive ? ('Open live subdomain ' + subdomainUrl) : ('Target subdomain ' + subdomainUrl + ' (not yet published)'));
+      } else {
+        link.hidden = true;
+      }
+    }
+
+    const btn = $('btn-publish-subdomain');
+    if (btn) {
+      btn.disabled = Boolean(state.publish.publishing);
+      btn.textContent = state.publish.publishing ? 'Publishing…' : 'Publish Subdomain';
+    }
   }
 
   const DEFAULT_ASSET_STATUS = {
@@ -432,8 +499,8 @@
     const surface = safeHex(theme.surface, '#111827');
     const primary = safeHex(theme.primary, '#38BDF8');
     const secondary = safeHex(theme.secondary, '#818CF8');
-    const border = typeof FB.mixHex === 'function' ? FB.mixHex(surface, '#94A3B8', 0.22) : '#2A3447';
-    const onPrimary = typeof FB.bestAccessibleFg === 'function' ? FB.bestAccessibleFg(primary) : '#0B0D14';
+    const border = typeof FB.mixHex === 'function' ? FB.mixHex(surface, '#94A3B8', 0.22) : '#2F3B4D';
+    const onPrimary = typeof FB.bestAccessibleFg === 'function' ? FB.bestAccessibleFg(primary) : '#0B0A10';
     const tokens = {
       bg_canvas: canvas,
       bg_panel: surface,
@@ -500,14 +567,12 @@
     const setText = function (id, val) {
       const el = $(id);
       if (el) el.textContent = val;
+      return el;
     };
     setText('preview-slug-badge', kit.slug || state.slug);
     setText('pv-header-workspace', ident.workspace_title || 'OPERATIONS COMMAND');
-    const headerBrand = $('pv-header-brand');
-    if (headerBrand) {
-      headerBrand.textContent = (ident.brand_name || 'PARTNER').toUpperCase();
-      headerBrand.style.color = tokens.accent_primary || '#38BDF8';
-    }
+    const headerBrand = setText('pv-header-brand', (ident.brand_name || 'PARTNER').toUpperCase());
+    if (headerBrand) headerBrand.style.color = tokens.accent_primary || '#38BDF8';
     setText('pv-hero-title', ident.brand_name || 'Partner Workspace');
     setText('pv-hero-workspace', ident.workspace_title || 'OPERATIONS COMMAND');
     setText('pv-hero-tagline', ident.tagline || '');
@@ -634,6 +699,7 @@
           return null;
         }
         renderLivePreview(kit);
+        renderPublishStatus((res.data && res.data.publish) || kit, kit.slug);
         FB.saveLocalDraft(kit);
         showStatus('Saved white-label brand kit for "' + kit.slug + '".', false);
         loadSavedTenantsList(kit.slug);
@@ -642,6 +708,49 @@
       .catch(function () {
         showStatus('Unable to reach backend API; saved locally as draft instead.', true);
         if (state.latestKit) FB.saveLocalDraft(state.latestKit);
+        return null;
+      });
+  }
+
+  function publishSubdomain() {
+    readFormIntoState();
+    const slug = state.slug;
+    if (!slug) {
+      showStatus('Tenant slug is required before publishing.', true);
+      return Promise.resolve(null);
+    }
+    if (state.publish.publishing) {
+      return Promise.resolve(null);
+    }
+    state.publish.publishing = true;
+    renderPublishStatus(state.publish, slug);
+    showStatus('Publishing static subdomain bundle for "' + slug + '"…', false);
+
+    return apiFetch('/api/tenants/' + encodeURIComponent(slug) + '/brand/publish', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({})
+    })
+      .then(function (res) {
+        state.publish.publishing = false;
+        if (!res || !res.ok || !res.data) {
+          renderPublishStatus(state.publish, slug);
+          if (res && res.status === 0) {
+            showStatus('Unable to reach backend API to publish "' + slug + '".', true);
+            return null;
+          }
+          showStatus((res && res.data && res.data.message) || (res && res.errorMessage) || 'Failed to publish tenant subdomain.', true);
+          return null;
+        }
+        renderPublishStatus(res.data, res.data.subdomain_slug || slug);
+        const shortHash = res.data.sha256 ? (' (SHA-256 ' + String(res.data.sha256).slice(0, 12) + ')') : '';
+        showStatus('Published subdomain ' + (res.data.subdomain_url || buildSubdomainUrl(slug)) + shortHash + '.', false);
+        return res.data;
+      })
+      .catch(function () {
+        state.publish.publishing = false;
+        renderPublishStatus(state.publish, slug);
+        showStatus('Unable to reach backend API to publish "' + slug + '".', true);
         return null;
       });
   }
@@ -1098,6 +1207,7 @@
         };
         writeStateIntoForm();
         renderLivePreview(kit);
+        renderPublishStatus(kit.publish || kit, kit.slug);
         loadGenerativeStatus(kit.slug);
         showStatus('Loaded saved white-label brand kit "' + kit.slug + '".', false);
       })
@@ -1161,9 +1271,26 @@
       showStatus('Saved brand kit draft to browser local storage.', false);
     });
 
+    const slugEl = $('input-slug');
+    if (slugEl) {
+      slugEl.addEventListener('input', function () {
+        const nextSlug = (slugEl.value || '').trim().toLowerCase();
+        if (nextSlug !== state.publish.slug) {
+          renderPublishStatus({ status: 'unpublished', subdomain_url: buildSubdomainUrl(nextSlug), sha256: null, published_at: null }, nextSlug);
+        }
+      });
+    }
+
     $('btn-save-kit').addEventListener('click', function () {
       saveBrandKit();
     });
+
+    const publishBtn = $('btn-publish-subdomain');
+    if (publishBtn) {
+      publishBtn.addEventListener('click', function () {
+        publishSubdomain();
+      });
+    }
 
     $('btn-export-kit').addEventListener('click', function () {
       exportBrandKit();
@@ -1226,6 +1353,7 @@
     wireInputs();
     renderStyleChips();
     renderGenerativePanel();
+    renderPublishStatus(state.publish, state.slug);
     syncMatterNavLinks();
     renderLivePreview(buildLocalFallbackKit(buildRequestPayload()));
 
