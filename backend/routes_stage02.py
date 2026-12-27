@@ -979,8 +979,7 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
             new_quote_val = cur_quote_val
 
         # Carry forward latest Spec (.md) with revision feedback entry if one exists
-        prev_spec_name = doc_helpers.resolve_matter_artifact_name(mid, slug, "Spec", ".md", rev=cur_rev)
-        prev_spec_raw = doc_helpers.get_matter_text(mid, prev_spec_name) if prev_spec_name else None
+        prev_spec_name, prev_spec_raw = doc_helpers.resolve_and_get_matter_text(mid, slug, "Spec", ".md", rev=cur_rev)
         if prev_spec_raw is not None:
             spec_name = f"{slug}_Spec_{new_rev}.md"
             prev_spec_text = prev_spec_raw.rstrip()
@@ -1005,8 +1004,7 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
             generated.append(spec_name)
 
         # Carry forward latest BOM (.csv), upserting overage row and syncing totals if one exists
-        prev_bom_name = doc_helpers.resolve_matter_artifact_name(mid, slug, "BOM_Pricing", ".csv", rev=cur_rev)
-        prev_bom_raw = doc_helpers.get_matter_text(mid, prev_bom_name) if prev_bom_name else None
+        prev_bom_name, prev_bom_raw = doc_helpers.resolve_and_get_matter_text(mid, slug, "BOM_Pricing", ".csv", rev=cur_rev)
         if prev_bom_raw is not None:
             bom_name = f"{slug}_BOM_Pricing_{new_rev}.csv"
             synced_bom = _sync_bom_csv_text_for_revision(

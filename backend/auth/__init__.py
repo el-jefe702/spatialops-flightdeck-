@@ -33,6 +33,8 @@ INTERNAL_ADMIN_PATHS = frozenset(
         "/api/ollama/tags",
         "/api/ollama/embeddings",
         "/api/ollama/chat",
+        "/api/diagnostics/export",
+        "/api/diagnostics/replay-pending",
     }
 )
 DEFAULT_INTERNAL_TENANT_ID = "spatialops-internal"
@@ -51,6 +53,8 @@ def is_internal_admin_path(path: str) -> bool:
     if clean in INTERNAL_ADMIN_PATHS:
         return True
     if clean == "/api/ollama" or clean.startswith("/api/ollama/"):
+        return True
+    if clean == "/api/diagnostics" or clean.startswith("/api/diagnostics/"):
         return True
     return False
 

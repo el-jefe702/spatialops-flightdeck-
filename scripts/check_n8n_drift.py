@@ -392,13 +392,191 @@ def check_n8n_directory(
     if guard_wf:
         node = _node_by_name(guard_wf, "Normalize & Enforce Fail-Closed Isolation")
         js = str((node or {}).get("parameters", {}).get("jsCode") or "")
-        for needle in ("tenant_id", "missing_tenant_id", "fieldit", "CLIENT-ISOLATED", "INTERNAL_TENANT_IDS"):
+        for needle in ("tenant_id", "missing_tenant_id", "fieldit", "CLIENT_ISOLATED", "INTERNAL_TENANT_IDS"):
             if needle.lower() not in js.lower():
                 findings.append(
                     {
                         "rule": "guard-missing-tenant-enforcement",
                         "source": seen_ids["HHsaJGvWPIAg0JIU"].name,
                         "message": f"WF_Common_Isolation_Guard missing required tenant guard logic: '{needle}'.",
+                    }
+                )
+
+    # Verify every HHsaJGvWPIAg0JIU caller gates on rejected / tenant_valid
+    for wf_id, wf in sorted(by_id.items()):
+        if wf_id == "HHsaJGvWPIAg0JIU":
+            continue
+        source_name = seen_ids[wf_id].name
+        guard_nodes = [
+            n for n in (wf.get("nodes") or [])
+            if isinstance(n, dict)
+            and n.get("type") == "n8n-nodes-base.executeWorkflow"
+            and "HHsaJGvWPIAg0JIU" in json.dumps(n.get("parameters") or {})
+        ]
+        if not guard_nodes:
+            continue
+        has_webhook = any(
+            isinstance(n, dict) and n.get("type") == "n8n-nodes-base.webhook"
+            for n in (wf.get("nodes") or [])
+        )
+        connections = wf.get("connections") or {}
+        for gnode in guard_nodes:
+            gname = str(gnode.get("name") or "")
+            outgoing = connections.get(gname, {}).get("main", [])
+            next_names = [
+                edge.get("node")
+                for branch in outgoing
+                for edge in branch
+                if isinstance(edge, dict) and edge.get("node")
+            ]
+            gate_node = next(
+                (
+                    _node_by_name(wf, nname)
+                    for nname in next_names
+                    if (_node_by_name(wf, nname) or {}).get("type") == "n8n-nodes-base.if"
+                ),
+                None,
+            )
+            gate_str = json.dumps((gate_node or {}).get("parameters") or {})
+            if gate_node is None or ("rejected" not in gate_str and "tenant_valid" not in gate_str):
+                findings.append(
+                    {
+                        "rule": "isolation-gate-missing",
+                        "source": source_name,
+                        "message": (
+                            f"Caller of WF_Common_Isolation_Guard ('{gname}') must connect directly "
+                            "to an IF gate checking 'rejected' or 'tenant_valid'."
+                        ),
+                    }
+                )
+                continue
+
+            gate_branches = connections.get(str(gate_node.get("name") or ""), {}).get("main", [])
+            false_targets = [
+                edge.get("node")
+                for edge in (gate_branches[1] if len(gate_branches) > 1 else [])
+                if isinstance(edge, dict) and edge.get("node")
+            ]
+            if not false_targets:
+                findings.append(
+                    {
+                        "rule": "isolation-gate-missing-false-branch",
+                        "source": source_name,
+                        "message": f"Isolation gate '{gate_node.get('name')}' must define a false branch.",
+                    }
+                )
+            elif has_webhook:
+                reject_nodes = [
+                    _node_by_name(wf, tname)
+                    for tname in false_targets
+                    if (_node_by_name(wf, tname) or {}).get("type") == "n8n-nodes-base.respondToWebhook"
+                ]
+                has_400 = any(
+                    (rn.get("parameters") or {}).get("options", {}).get("responseCode") == 400
+                    for rn in reject_nodes
+                    if rn is not None
+                )
+                if not has_400:
+                    findings.append(
+                        {
+                            "rule": "isolation-gate-missing-400-response",
+                            "source": source_name,
+                            "message": (
+                                f"Webhook-exposed isolation gate '{gate_node.get('name')}' false branch "
+                                "must route to a respondToWebhook node returning HTTP 400."
+                            ),
+                        }
+                    )
+
+    # Verify all authenticated stage webhooks use headerAuth (never jwtAuth)
+    for wf_id, wf in sorted(by_id.items()):
+        source_name = seen_ids[wf_id].name
+        for node in wf.get("nodes") or []:
+            if not isinstance(node, dict) or node.get("type") != "n8n-nodes-base.webhook":
+                continue
+            auth = (node.get("parameters") or {}).get("authentication")
+            if auth and auth != "headerAuth":
+                findings.append(
+                    {
+                        "rule": "webhook-auth-mode-drift",
+                        "source": source_name,
+                        "message": (
+                            f"Webhook node '{node.get('name')}' uses authentication='{auth}'; "
+                            "expected 'headerAuth'."
+                        ),
+                    }
+                )
+
+    # Verify WF_01 and WF_05 use responseMode=responseNode with Valid Matter ID? -> HTTP 400
+    for stage_id, stage_label in (
+        ("k4gKKV54CGcuktuG", "WF_01_Lock_Gate_Planner"),
+        ("ndJSFOaHQ1kRG6JR", "WF_05_RSI_Audit"),
+    ):
+        stage_wf = by_id.get(stage_id)
+        if not stage_wf:
+            continue
+        source_name = seen_ids[stage_id].name
+        wh = _node_by_name(stage_wf, "Webhook Trigger")
+        if (wh or {}).get("parameters", {}).get("responseMode") != "responseNode":
+            findings.append(
+                {
+                    "rule": "stage-webhook-response-mode",
+                    "source": source_name,
+                    "message": f"{stage_label} 'Webhook Trigger' must use responseMode='responseNode'.",
+                }
+            )
+        mid_gate = _node_by_name(stage_wf, "Valid Matter ID?")
+        mid_branches = (stage_wf.get("connections") or {}).get("Valid Matter ID?", {}).get("main", [])
+        mid_false_targets = [
+            edge.get("node")
+            for edge in (mid_branches[1] if len(mid_branches) > 1 else [])
+            if isinstance(edge, dict) and edge.get("node")
+        ]
+        has_mid_400 = any(
+            (_node_by_name(stage_wf, tname) or {}).get("type") == "n8n-nodes-base.respondToWebhook"
+            and ((_node_by_name(stage_wf, tname) or {}).get("parameters") or {}).get("options", {}).get("responseCode") == 400
+            for tname in mid_false_targets
+        )
+        if mid_gate is None or not has_mid_400:
+            findings.append(
+                {
+                    "rule": "stage-missing-invalid-matter-400",
+                    "source": source_name,
+                    "message": (
+                        f"{stage_label} must route 'Valid Matter ID?' false branch to a "
+                        "respondToWebhook node returning HTTP 400."
+                    ),
+                }
+            )
+
+    # Verify canonical CLIENT_ISOLATED output enum (no hyphenated CLIENT-ISOLATED emissions)
+    hyphen_output_re = re.compile(
+        r"""(?:isolation|classification)\s*[:=]\s*['"]CLIENT-ISOLATED['"]|\?\s*['"]CLIENT-ISOLATED['"]"""
+    )
+    for wf_id, wf in sorted(by_id.items()):
+        source_name = seen_ids[wf_id].name
+        for node in wf.get("nodes") or []:
+            if not isinstance(node, dict):
+                continue
+            params = node.get("parameters") or {}
+            js_code = str(params.get("jsCode") or "")
+            json_body = str(params.get("jsonBody") or "")
+            assignments = json.dumps(params.get("assignments") or {})
+            form_fields = json.dumps(params.get("formFields") or {})
+            if (
+                hyphen_output_re.search(js_code)
+                or hyphen_output_re.search(json_body)
+                or "CLIENT-ISOLATED" in assignments
+                or "CLIENT-ISOLATED" in form_fields
+            ):
+                findings.append(
+                    {
+                        "rule": "isolation-enum-drift",
+                        "source": source_name,
+                        "message": (
+                            f"Node '{node.get('name')}' emits hyphenated 'CLIENT-ISOLATED'; "
+                            "use canonical 'CLIENT_ISOLATED'."
+                        ),
                     }
                 )
 
