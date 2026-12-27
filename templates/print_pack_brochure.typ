@@ -13,7 +13,6 @@
   white_label: false,
   doc_code: "BR-2026-01",
   rev: "v1.0",
-  classification: "EXECUTIVE OVERVIEW",
   cover: (
     eyebrow: "COMMERCIAL CAPABILITIES",
     title: "Precision Systems & Turnkey Delivery",
