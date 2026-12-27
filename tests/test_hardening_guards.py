@@ -598,10 +598,6 @@ def test_material_symbols_woff2_subsetted_and_font_display_swap() -> None:
 
     icons = sms.collect_used_icons(dash)
     assert len(icons) >= 40
-    try:
-        import fontTools  # noqa: F401
-    except ImportError:
-        return
     ok, missing = sms.verify_ligatures_in_font(font_path, icons)
     assert ok, f"Subsetted Material Symbols WOFF2 missing ligatures: {missing}"
 
