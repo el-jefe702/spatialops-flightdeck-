@@ -1091,6 +1091,64 @@ function refreshStage03Mode2GateUI(state) {
     advanceBtn.disabled = true;
     advanceBtn.setAttribute('aria-disabled', 'true');
   }
+  refreshStage03PaymentUI(s);
+}
+
+function refreshStage03PaymentUI(state) {
+  const s = state || loadState();
+  const rawStatus = String(s.payment_status || 'UNPAID').trim().toUpperCase();
+  const status = (rawStatus === 'DEPOSIT_PAID' || rawStatus === 'PAID') ? rawStatus : 'UNPAID';
+  const statusLabel = status === 'DEPOSIT_PAID' ? 'DEPOSIT PAID' : status;
+  const badgeEl = document.getElementById('fd-m2-payment-status-badge');
+  if (badgeEl) {
+    badgeEl.textContent = statusLabel;
+    if (status === 'PAID') {
+      badgeEl.className = 'font-mono text-mono-sm px-xs py-0.5 rounded border bg-surface text-success border-success/50';
+    } else if (status === 'DEPOSIT_PAID') {
+      badgeEl.className = 'font-mono text-mono-sm px-xs py-0.5 rounded border bg-primary-container text-on-primary-container border-primary';
+    } else {
+      badgeEl.className = 'font-mono text-mono-sm px-xs py-0.5 rounded border bg-surface text-warning border-warning/50';
+    }
+  }
+  const tsEl = document.getElementById('fd-m2-payment-timestamp');
+  if (tsEl) {
+    const tsRaw = status === 'PAID' ? (s.paid_at || '') : (status === 'DEPOSIT_PAID' ? (s.deposit_paid_at || '') : '');
+    const tsClean = String(tsRaw || '').trim();
+    if (tsClean) {
+      tsEl.textContent = (status === 'PAID' ? 'Paid ' : 'Deposit ') + tsClean.replace('T', ' ').replace('Z', ' UTC');
+      tsEl.hidden = false;
+    } else {
+      tsEl.textContent = '';
+      tsEl.hidden = true;
+    }
+  }
+  const linkRow = document.getElementById('fd-m2-payment-link-row');
+  const linkInput = document.getElementById('fd-m2-payment-link-url');
+  const linkUrl = String(s.payment_link_url || '').trim();
+  if (linkInput) {
+    linkInput.value = linkUrl;
+  }
+  if (linkRow) {
+    linkRow.hidden = !linkUrl;
+  }
+  const depBtn = document.getElementById('fd-s03m2-mark-deposit-btn');
+  const paidBtn = document.getElementById('fd-s03m2-mark-paid-btn');
+  const unpaidBtn = document.getElementById('fd-s03m2-mark-unpaid-btn');
+  if (depBtn) {
+    depBtn.setAttribute('aria-pressed', String(status === 'DEPOSIT_PAID'));
+    depBtn.className = status === 'DEPOSIT_PAID'
+      ? 'px-sm py-xs rounded bg-primary-container border border-primary text-on-primary-container font-label text-label-sm cursor-pointer transition-colors duration-state-change ease-state-change'
+      : 'px-sm py-xs rounded bg-surface border border-outline-variant text-on-surface font-label text-label-sm hover:border-primary cursor-pointer transition-colors duration-state-change ease-state-change';
+  }
+  if (paidBtn) {
+    paidBtn.setAttribute('aria-pressed', String(status === 'PAID'));
+    paidBtn.className = status === 'PAID'
+      ? 'px-sm py-xs rounded bg-surface-container border border-success text-success font-label text-label-sm cursor-pointer transition-colors duration-state-change ease-state-change'
+      : 'px-sm py-xs rounded bg-surface border border-outline-variant text-on-surface font-label text-label-sm hover:border-success cursor-pointer transition-colors duration-state-change ease-state-change';
+  }
+  if (unpaidBtn) {
+    unpaidBtn.hidden = status === 'UNPAID';
+  }
 }
 
 function defaultState() {
@@ -1103,6 +1161,10 @@ function defaultState() {
     selectedStage: '03-m1',
     frozenRelease: false,
     webhookQueueCount: 4,
+    payment_status: 'UNPAID',
+    payment_link_url: '',
+    deposit_paid_at: '',
+    paid_at: '',
     gates: {}
   };
 }
@@ -4707,7 +4769,9 @@ function refreshStage03PricingUI(state) {
   setTxt('fd-m2-bill-to', billToDisplay);
   setTxt('fd-s03-step3-summary', (billToDisplay !== '—' ? (billToDisplay + ' · ') : '') + t.payment_terms);
   setTxt('fd-s03-step4-summary', fmtUsd(t.net_total, 2) + ' · Bal ' + fmtUsd(t.balance_due, 2));
-  setTxt('fd-s03m2-step2-summary', fmtUsd(t.net_total, 2) + ' · ' + t.payment_terms);
+  const rawPayStatus = String(s.payment_status || 'UNPAID').trim().toUpperCase();
+  const payStatusLabel = rawPayStatus === 'DEPOSIT_PAID' ? 'DEPOSIT PAID' : (rawPayStatus === 'PAID' ? 'PAID' : 'UNPAID');
+  setTxt('fd-s03m2-step2-summary', fmtUsd(t.net_total, 2) + ' · ' + t.payment_terms + ' · ' + payStatusLabel);
   setTxt('fd-m2-terms-due', t.payment_terms + ' · Due ' + t.due_date);
   setTxt('fd-m2-net-total', fmtUsd(t.net_total, 2));
   setTxt('fd-m2-deposit-due', fmtUsd(t.deposit_due, 2));
