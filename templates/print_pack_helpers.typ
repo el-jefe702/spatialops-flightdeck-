@@ -74,7 +74,15 @@
 
 #let _contains_parent_mark(s) = {
   let low = lower(str(s))
-  low.contains("spatialops") or low.contains("slcreations") or low.contains("defiant fungi") or low.contains("defiant_fungi")
+  (
+    low.contains("spatialops")
+    or low.contains("slcreations")
+    or low.contains("defiant fungi")
+    or low.contains("defiant_fungi")
+    or low.contains("flightdeck")
+    or low.contains("flight deck")
+    or low.contains("fieldit")
+  )
 }
 
 #let _parse_color(val, fallback) = {

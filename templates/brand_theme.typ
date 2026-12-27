@@ -161,14 +161,18 @@
     #v(7pt)
     #line(length: 100%, stroke: 0.5pt + brand_panel)
     #v(5pt)
-    #stack(
-      dir: ltr,
-      spacing: 6pt,
+    #let pills = (
       meta_pill("MATTER", matter_id),
       meta_pill("REV", rev),
       meta_pill("SCOPE", classification),
       meta_pill("ISSUER", brand_name),
-    )
+    ).filter(p => p != none)
+    #if pills.len() > 0 {
+      block(width: 100%, spacing: 0pt)[
+        #set par(leading: 5pt, spacing: 0pt)
+        #pills.join([#h(6pt, weak: true)#sym.zws])
+      ]
+    }
   ]
   v(7pt)
 }
