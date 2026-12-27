@@ -233,7 +233,7 @@ def test_wf04_bypasses_internal_drive_and_strips_spatialops_path_for_fieldit() -
     assert cataloged["is_external_tenant"] is True
     assert cataloged["drive_search_allowed"] is False
     assert cataloged["internal_connectors_allowed"] is False
-    assert cataloged["isolation"] == "CLIENT-ISOLATED"
+    assert cataloged["isolation"] == "CLIENT_ISOLATED"
     assert cataloged["qdrant_collection"] == "BLOCKED"
     assert "SpatialOps_" not in cataloged["drive_base_path"]
     assert cataloged["drive_base_path"] == "tenants/tenant-fieldit-42/matters/MAT-20261226-020"
@@ -280,7 +280,7 @@ def test_wf04_blocks_internal_tenant_client_isolated_drive_search() -> None:
         [guarded] = _run_code_node(guard_js, [iso_payload])
         [cataloged] = _run_code_node(org_js, [guarded])
         assert cataloged["is_external_tenant"] is False
-        assert cataloged["isolation"] == "CLIENT-ISOLATED"
+        assert cataloged["isolation"] == "CLIENT_ISOLATED"
         assert cataloged["drive_search_allowed"] is False
         assert "SpatialOps_Client_Isolated" in cataloged["drive_base_path"]
         assert _eval_if_node(if_node, cataloged) is False
@@ -651,6 +651,39 @@ def test_api_n8n_dispatch_enforces_tenant_isolation_and_blocks_static_credential
     assert dispatched_body["isolation"] == "CLIENT-ISOLATED"
     assert dispatched_body["create_gmail_draft"] is False
     assert dispatched_body["qdrant_768d_indexing"] is False
+
+    # 4. Malformed top-level or nested payload.matter_id is rejected with 400 invalid_matter_id
+    sent.clear()
+    for bad_payload in (
+        {"workflow": "wf-03-quote", "matter_id": "../INVALID-MATTER"},
+        {"workflow": "wf-03-quote", "payload": {"matter_id": "../INVALID-MATTER"}},
+        {"workflow": "wf-03-quote", "matter_id": "MAT-20261226-300", "payload": {"matter_id": "NOT-CANONICAL"}},
+        {"workflow": "wf-03-quote", "matter_id": "NOT-CANONICAL", "payload": {"matter_id": "MAT-20261226-300"}},
+        {"workflow": "wf-03-quote", "payload": {"matter_id": 999}},
+    ):
+        code, resp = flightdeck_app.handle_n8n_dispatch(
+            {"X-Tenant-Id": "tenant-fieldit-55"},
+            bad_payload,
+        )
+        assert code == 400, f"Expected 400 for {bad_payload!r}, got {code}: {resp}"
+        assert resp["ok"] is False
+        assert resp["error"] == "invalid_matter_id"
+        assert "message" in resp
+    assert sent == []
+
+    # 5. Omitting matter_id, passing whitespace-only matter_id, or passing valid nested matter_id succeeds
+    for ok_payload in (
+        {"workflow": "wf-03-quote"},
+        {"workflow": "wf-03-quote", "matter_id": "   "},
+        {"workflow": "wf-03-quote", "payload": {"matter_id": "MAT-20261226-301"}},
+    ):
+        code, resp = flightdeck_app.handle_n8n_dispatch(
+            {"X-Tenant-Id": "tenant-fieldit-55"},
+            ok_payload,
+        )
+        assert code == 200
+        assert resp["ok"] is True
+    assert len(sent) == 3
 
 
 def test_integrations_block_gmail_and_drive_for_external_tenant_payloads(tmp_path: Path) -> None:

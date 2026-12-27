@@ -12,8 +12,7 @@
   <link href="/assets/fonts/fonts.css?v=2" rel="stylesheet">
   <link href="/assets/flightdeck-polish.css" rel="stylesheet">
   <link href="/brand.css" rel="stylesheet">
-  <script src="/assets/vendor/telegram-web-app.js"></script>
-  <script src="/assets/flightdeck-tma.js" defer></script>
+  <script src="/assets/flightdeck-tma.js?v=3" defer></script>
   <style>
     .material-symbols-outlined, .material-symbols-rounded, .material-symbols-sharp, .material-icons {
       display: inline-block;
@@ -90,40 +89,49 @@
     <!-- BACKGROUND PIPELINE RAIL + SLIDE-OVER INTAKE DRAWER -->
     <div class="flex-1 flex relative">
 
-      <!-- Muted Pipeline Rail Backdrop (no blur, WCAG AA foreground tokens) -->
+      <!-- Non-text Pipeline Rail Wireframe Backdrop (no blur, no dimmed text) -->
       <div aria-hidden="true" class="hidden lg:flex flex-1 p-2xl pointer-events-none select-none flex-col gap-2xl">
         <div class="flex items-center justify-between pb-md border-b border-outline-variant">
-          <span class="font-headline text-headline-lg text-on-surface">Active Pipeline Rail</span>
-          <span class="font-mono text-mono-sm text-on-surface-variant">STAGE 00 DRAWER OPEN</span>
+          <div class="h-3.5 w-40 rounded bg-outline-variant"></div>
+          <div class="h-2 w-28 rounded bg-surface-container-low border border-outline-variant"></div>
         </div>
 
         <div class="grid grid-cols-1 md:grid-cols-3 gap-lg">
-          <article class="panel-elevation border-2 border-primary rounded-md p-lg flex flex-col gap-md">
-            <header class="flex items-center justify-between">
-              <span class="font-headline text-headline-md text-primary">00</span>
-              <span class="font-mono text-mono-sm text-primary">INSPECTING</span>
-            </header>
-            <h2 class="font-headline text-headline-md text-on-surface">Intake Router</h2>
-            <p class="font-body text-body-sm text-on-surface-variant">Sources: Form · Voice · Webhook · MCP · Chat</p>
-          </article>
+          <div class="panel-elevation border border-primary/60 rounded-md p-lg flex flex-col gap-md">
+            <div class="flex items-center justify-between gap-sm">
+              <div class="h-5 w-8 rounded bg-primary-container border border-primary/60"></div>
+              <div class="h-2 w-28 rounded bg-outline-variant"></div>
+            </div>
+            <div class="h-3.5 w-32 rounded bg-outline-variant"></div>
+            <div class="flex flex-col gap-xs">
+              <div class="h-2 w-full rounded bg-surface-container-low border border-outline-variant"></div>
+              <div class="h-2 w-28 rounded bg-surface-container-low border border-outline-variant"></div>
+            </div>
+          </div>
 
-          <article class="panel-elevation border border-outline-variant rounded-md p-lg flex flex-col gap-md">
-            <header class="flex items-center justify-between">
-              <span class="font-headline text-headline-md text-tertiary">01</span>
-              <span class="font-mono text-mono-sm text-on-surface-variant">14 LOCKED</span>
-            </header>
-            <h2 class="font-headline text-headline-md text-on-surface">Build &amp; Solution Planner</h2>
-            <p class="font-body text-body-sm text-on-surface-variant">Pre-Work Lock Gate</p>
-          </article>
+          <div class="panel-elevation border border-outline-variant rounded-md p-lg flex flex-col gap-md">
+            <div class="flex items-center justify-between gap-sm">
+              <div class="h-5 w-8 rounded bg-tertiary-container border border-outline-variant"></div>
+              <div class="h-2 w-28 rounded bg-outline-variant"></div>
+            </div>
+            <div class="h-3.5 w-40 rounded bg-outline-variant"></div>
+            <div class="flex flex-col gap-xs">
+              <div class="h-2 w-full rounded bg-surface-container-low border border-outline-variant"></div>
+              <div class="h-2 w-28 rounded bg-surface-container-low border border-outline-variant"></div>
+            </div>
+          </div>
 
-          <article class="panel-elevation border border-secondary rounded-md p-lg flex flex-col gap-md">
-            <header class="flex items-center justify-between">
-              <span class="font-headline text-headline-md text-on-secondary-container">03 · M1</span>
-              <span class="font-mono text-mono-sm text-on-secondary-container">QUOTE GATE</span>
-            </header>
-            <h2 class="font-headline text-headline-md text-on-surface">Rev-Invoicer (Pre-Work)</h2>
-            <p class="font-body text-body-sm text-on-surface-variant">Partner -25%: $3,600</p>
-          </article>
+          <div class="panel-elevation border border-secondary/60 rounded-md p-lg flex flex-col gap-md">
+            <div class="flex items-center justify-between gap-sm">
+              <div class="h-5 w-10 rounded bg-secondary-container border border-secondary/60"></div>
+              <div class="h-2 w-28 rounded bg-outline-variant"></div>
+            </div>
+            <div class="h-3.5 w-32 rounded bg-outline-variant"></div>
+            <div class="flex flex-col gap-xs">
+              <div class="h-2 w-full rounded bg-surface-container-low border border-outline-variant"></div>
+              <div class="h-2 w-28 rounded bg-surface-container-low border border-outline-variant"></div>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -406,12 +414,11 @@
 
   <div id="fd-shell-live-region" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
 
-  <script src="/assets/flightdeck-core.js?v=2"></script>
-  <script src="/assets/flightdeck-branding.js?v=1"></script>
-  <script src="/assets/flightdeck-lightbox.js?v=2"></script>
-  <script src="/assets/flightdeck-shell.js?v=2"></script>
-  <script src="/assets/flightdeck-stages.js?v=2"></script>
-  <script src="/assets/flightdeck-upload.js?v=2"></script>
-  <script src="/assets/flightdeck-stage02.js?v=2"></script>
-  <script src="/assets/flightdeck-actions.js?v=2"></script>
+  <script src="/assets/flightdeck-core.js?v=3"></script>
+  <script src="/assets/flightdeck-branding.js?v=3"></script>
+  <script src="/assets/flightdeck-lightbox.js?v=3"></script>
+  <script src="/assets/flightdeck-shell.js?v=3"></script>
+  <script src="/assets/flightdeck-stages.js?v=3"></script>
+  <script src="/assets/flightdeck-upload.js?v=3"></script>
+  <script src="/assets/flightdeck-actions.js?v=3"></script>
 </body></html>

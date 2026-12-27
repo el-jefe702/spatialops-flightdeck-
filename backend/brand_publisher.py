@@ -7,6 +7,7 @@ brand.css, site.webmanifest, favicon.svg, index.html, brand.json, and logo asset
 """
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import hashlib
 import html
 import json
@@ -33,6 +34,70 @@ DEFAULT_DASHBOARD_DIR = os.environ.get(
     "FLIGHTDECK_DASHBOARD_DIR",
     os.path.join(_PROJECT_ROOT, "stitch_spatialops_flightdeck_dashboard"),
 )
+DEFAULT_SUBDOMAIN_BASE = os.environ.get(
+    "FLIGHTDECK_SUBDOMAIN_BASE", "fieldit.app"
+).strip().lstrip(".") or "fieldit.app"
+
+_CORE_BUNDLE_FILES = (
+    "brand.css",
+    "brand.json",
+    "favicon.svg",
+    "index.html",
+    "site.webmanifest",
+)
+
+
+def get_tenants_output_dir() -> str:
+    """Resolve the active static tenants directory, honoring runtime env overrides."""
+    return os.environ.get("FLIGHTDECK_TENANTS_DIR") or DEFAULT_TENANTS_OUTPUT_DIR
+
+
+def build_subdomain_url(slug: str) -> str:
+    """Return the canonical HTTPS wildcard subdomain URL for a validated tenant slug."""
+    base = (os.environ.get("FLIGHTDECK_SUBDOMAIN_BASE") or DEFAULT_SUBDOMAIN_BASE).strip().lstrip(".") or "fieldit.app"
+    return f"https://{slug}.{base}"
+
+
+def _format_utc_mtime(path: str) -> str:
+    """Format a file's mtime as an ISO-8601 UTC timestamp."""
+    ts = os.path.getmtime(path)
+    return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _build_public_meta(slug: str, validated: dict[str, str], logo_url: str) -> dict[str, Any]:
+    """Build the canonical brand.json public metadata dict for a tenant."""
+    return {
+        "subdomain_slug": slug,
+        "entity": "it_whitelabel",
+        "white_label": True,
+        "display_name": validated["display_name"],
+        "tagline": validated["tagline"],
+        "issuer_line": validated["issuer_line"],
+        "logo_url": logo_url or "/favicon.svg",
+        "primary": validated["primary"],
+        "background": validated["background"],
+        "accent": validated["accent"],
+        "panel": validated["panel"],
+        "masthead_text": validated["masthead_text"],
+        "rule": validated["rule"],
+        "muted": validated["muted"],
+        "text": validated["text"],
+        "font_heading": validated["font_heading"],
+        "font_body": validated["font_body"],
+        "font_mono": validated["font_mono"],
+        "font_caption": validated["font_caption"],
+    }
+
+
+def _file_sha256(path: str) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as fh:
+        while True:
+            chunk = fh.read(65536)
+            if not chunk:
+                break
+            digest.update(chunk)
+    return digest.hexdigest()
 
 _ALLOWED_LOGO_EXTS = frozenset({".png", ".svg", ".jpg", ".jpeg", ".webp", ".ico"})
 _MIME_BY_EXT = {
@@ -399,7 +464,7 @@ def publish_tenant_brand(
             f"Configured tenant logo {validated['logo_path']!r} not found inside tenant upload store"
         )
 
-    tenants_root = os.path.abspath(output_dir or DEFAULT_TENANTS_OUTPUT_DIR)
+    tenants_root = os.path.abspath(output_dir or get_tenants_output_dir())
     releases_root = os.path.join(tenants_root, ".releases")
     os.makedirs(releases_root, exist_ok=True)
 
@@ -428,27 +493,7 @@ def publish_tenant_brand(
         index_html = render_tenant_index_html(
             slug, validated, template_html, logo_url=logo_url
         )
-        public_meta = {
-            "subdomain_slug": slug,
-            "entity": "it_whitelabel",
-            "white_label": True,
-            "display_name": validated["display_name"],
-            "tagline": validated["tagline"],
-            "issuer_line": validated["issuer_line"],
-            "logo_url": logo_url or "/favicon.svg",
-            "primary": validated["primary"],
-            "background": validated["background"],
-            "accent": validated["accent"],
-            "panel": validated["panel"],
-            "masthead_text": validated["masthead_text"],
-            "rule": validated["rule"],
-            "muted": validated["muted"],
-            "text": validated["text"],
-            "font_heading": validated["font_heading"],
-            "font_body": validated["font_body"],
-            "font_mono": validated["font_mono"],
-            "font_caption": validated["font_caption"],
-        }
+        public_meta = _build_public_meta(slug, validated, logo_url)
         meta_json = json.dumps(public_meta, indent=2) + "\n"
         _assert_clean_output(meta_json, f"{slug}/brand.json")
 
@@ -479,14 +524,19 @@ def publish_tenant_brand(
         target_link = os.path.join(tenants_root, slug)
         _atomic_swap_symlink(target_link, release_dir)
         _prune_old_releases(releases_root, slug, release_name)
+        published_at = _format_utc_mtime(os.path.join(target_link, "brand.css"))
 
         return {
+            "status": "published",
+            "published": True,
             "subdomain_slug": slug,
+            "subdomain_url": build_subdomain_url(slug),
             "bundle_path": target_link,
             "release_path": release_dir,
             "logo_url": logo_url or "/favicon.svg",
             "files": sorted(files_to_write.keys()) + ([logo_url.lstrip("/")] if logo_url else []),
             "sha256": bundle_hash.hexdigest(),
+            "published_at": published_at,
         }
     except Exception:
         if stage_dir and os.path.isdir(stage_dir):
@@ -494,6 +544,99 @@ def publish_tenant_brand(
         if release_dir and os.path.isdir(release_dir):
             shutil.rmtree(release_dir, ignore_errors=True)
         raise
+
+
+def get_tenant_publish_status(
+    subdomain_slug: str,
+    *,
+    output_dir: str | None = None,
+) -> dict[str, Any]:
+    """Inspect the published Nginx bundle for a tenant and compare against SQLite state."""
+    slug = db.validate_tenant_slug(subdomain_slug)
+    subdomain_url = build_subdomain_url(slug)
+    tenants_root = os.path.abspath(output_dir or get_tenants_output_dir())
+    target_path = os.path.join(tenants_root, slug)
+    brand_css_path = os.path.join(target_path, "brand.css")
+
+    if not os.path.isfile(brand_css_path):
+        return {
+            "status": "unpublished",
+            "published": False,
+            "subdomain_slug": slug,
+            "subdomain_url": subdomain_url,
+            "published_at": None,
+            "sha256": None,
+            "files": [],
+        }
+
+    published_at = _format_utc_mtime(brand_css_path)
+    bundle_hash = hashlib.sha256()
+    published_files: list[str] = []
+    for rel_name in _CORE_BUNDLE_FILES:
+        fpath = os.path.join(target_path, rel_name)
+        if os.path.isfile(fpath):
+            published_files.append(rel_name)
+            with open(fpath, "rb") as fh:
+                raw = fh.read()
+            bundle_hash.update(rel_name.encode("utf-8"))
+            bundle_hash.update(raw)
+
+    brand_dir = os.path.join(target_path, "brand")
+    if os.path.isdir(brand_dir):
+        for entry in sorted(os.listdir(brand_dir)):
+            if os.path.isfile(os.path.join(brand_dir, entry)):
+                published_files.append(f"brand/{entry}")
+
+    status = "stale"
+    row = db.get_tenant_brand(slug)
+    if row is not None:
+        try:
+            validated = branding.validate_tenant_brand_config(
+                slug, row, source=f"tenant_brands:{slug}"
+            )
+            resolved_logo = branding._resolve_logo_path(
+                validated["logo_path"], tenant_slug=slug
+            )
+            logo_ok = True
+            logo_url = ""
+            if validated["logo_path"]:
+                if not resolved_logo:
+                    logo_ok = False
+                else:
+                    ext = os.path.splitext(resolved_logo)[1].lower()
+                    if ext not in _ALLOWED_LOGO_EXTS:
+                        logo_ok = False
+                    else:
+                        logo_url = f"/brand/logo{ext}"
+                        published_logo_path = os.path.join(target_path, "brand", f"logo{ext}")
+                        if not os.path.isfile(published_logo_path) or _file_sha256(
+                            published_logo_path
+                        ) != _file_sha256(resolved_logo):
+                            logo_ok = False
+
+            if logo_ok:
+                expected_css = render_tenant_brand_css(slug, validated, logo_url=logo_url)
+                with open(brand_css_path, "r", encoding="utf-8") as fh:
+                    disk_css = fh.read()
+                brand_json_path = os.path.join(target_path, "brand.json")
+                if disk_css == expected_css and os.path.isfile(brand_json_path):
+                    with open(brand_json_path, "r", encoding="utf-8") as fh:
+                        disk_meta = json.load(fh)
+                    expected_meta = _build_public_meta(slug, validated, logo_url)
+                    if disk_meta == expected_meta:
+                        status = "published"
+        except (ValueError, OSError, json.JSONDecodeError):
+            status = "stale"
+
+    return {
+        "status": status,
+        "published": status == "published",
+        "subdomain_slug": slug,
+        "subdomain_url": subdomain_url,
+        "published_at": published_at,
+        "sha256": bundle_hash.hexdigest(),
+        "files": published_files,
+    }
 
 
 def publish_all_tenant_brands(

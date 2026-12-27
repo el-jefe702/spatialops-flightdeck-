@@ -63,40 +63,40 @@
 
 #let data = load_payload(default-data)
 
-#let matter_id = str(data.at("matter_id", default: default-data.matter_id))
-#let quote_number = str(data.at("quote_number", default: "QTE-" + matter_id))
-#let doc_title = str(data.at("title", default: default-data.title))
-#let doc_subtitle = str(data.at("subtitle", default: default-data.subtitle))
-#let doc_rev = str(data.at("rev", default: default-data.rev))
-#let classification = str(data.at("classification", default: default-data.classification))
-#let build_ts = str(data.at("timestamp", default: default-data.timestamp))
-#let quote_status = upper(str(data.at("status", default: default-data.status)))
+#let matter_id = get_str(data, "matter_id", fallback: default-data.matter_id)
+#let quote_number = get_str(data, "quote_number", fallback: "QTE-" + matter_id)
+#let doc_title = get_str(data, "title", fallback: default-data.title)
+#let doc_subtitle = get_str(data, "subtitle", fallback: default-data.subtitle)
+#let doc_rev = get_str(data, "rev", fallback: default-data.rev)
+#let classification = get_str(data, "classification", fallback: default-data.classification)
+#let build_ts = get_str(data, "timestamp", fallback: default-data.timestamp)
+#let quote_status = upper(get_str(data, "status", fallback: default-data.status))
 #let stamp_from_input = sys.inputs.at("stamp_image", default: "")
 #let stamp_image = if stamp_from_input != "" {
   stamp_from_input
 } else {
-  str(data.at("stamp_image", default: ""))
+  get_str(data, "stamp_image")
 }
 
-#let client_name = str(data.at("client_name", default: default-data.client_name))
-#let client_contact = str(data.at("client_contact", default: default-data.client_contact))
-#let provider_rep = str(data.at("provider_rep", default: default-data.provider_rep))
-#let pricing_tier = str(data.at("pricing_tier", default: default-data.pricing_tier))
-#let valid_until = str(data.at("valid_until", default: default-data.valid_until))
-#let payment_terms = str(data.at("payment_terms", default: default-data.payment_terms))
-#let scope_summary = str(data.at("scope_summary", default: default-data.scope_summary))
-#let subtotal = str(data.at("subtotal", default: default-data.subtotal))
-#let credit_total = str(data.at("credit_total", default: default-data.credit_total))
-#let tax_label = str(data.at("tax_label", default: default-data.tax_label))
-#let tax_amount = str(data.at("tax_amount", default: default-data.tax_amount))
-#let net_total = str(data.at("net_total", default: default-data.net_total))
-#let acceptance_statement = str(data.at("acceptance_statement", default: default-data.acceptance_statement))
+#let client_name = get_str(data, "client_name", fallback: default-data.client_name)
+#let client_contact = get_str(data, "client_contact", fallback: default-data.client_contact)
+#let provider_rep = get_str(data, "provider_rep", fallback: default-data.provider_rep)
+#let pricing_tier = get_str(data, "pricing_tier", fallback: default-data.pricing_tier)
+#let valid_until = get_str(data, "valid_until", fallback: default-data.valid_until)
+#let payment_terms = get_str(data, "payment_terms", fallback: default-data.payment_terms)
+#let scope_summary = get_str(data, "scope_summary", fallback: default-data.scope_summary)
+#let subtotal = get_str(data, "subtotal", fallback: default-data.subtotal)
+#let credit_total = get_str(data, "credit_total", fallback: default-data.credit_total)
+#let tax_label = get_str(data, "tax_label", fallback: default-data.tax_label)
+#let tax_amount = get_str(data, "tax_amount", fallback: default-data.tax_amount)
+#let net_total = get_str(data, "net_total", fallback: default-data.net_total)
+#let acceptance_statement = get_str(data, "acceptance_statement", fallback: default-data.acceptance_statement)
 
-#let scope_tiers = data.at("scope_tiers", default: default-data.scope_tiers)
-#let line_items = data.at("line_items", default: default-data.line_items)
-#let credits = data.at("credits", default: default-data.credits)
-#let deliverables = data.at("deliverables", default: default-data.deliverables)
-#let terms = data.at("terms", default: default-data.terms)
+#let scope_tiers = get_list(data, "scope_tiers", fallback: default-data.scope_tiers)
+#let line_items = get_list(data, "line_items", fallback: default-data.line_items)
+#let credits = get_list(data, "credits", fallback: default-data.credits)
+#let deliverables = get_list(data, "deliverables", fallback: default-data.deliverables)
+#let terms = get_list(data, "terms", fallback: default-data.terms)
 
 #let is_stamped = quote_status in ("VERIFIED", "APPROVED", "ACCEPTED")
 
@@ -142,11 +142,11 @@
     aligns: (left, left, left, right, center),
     headers: ("TIER CODE", "OPTION", "COMMERCIAL COVERAGE", "QUOTED TOTAL", "SELECTION"),
     rows: scope_tiers.map(t => (
-      str(t.at("tier", default: "")),
-      str(t.at("label", default: "")),
-      str(t.at("scope", default: "")),
-      str(t.at("amount", default: "")),
-      if t.at("selected", default: false) { "SELECTED" } else { "Option" },
+      get_str(t, "tier"),
+      get_str(t, "label"),
+      get_str(t, "scope"),
+      get_str(t, "amount"),
+      if type(t) == dictionary and t.at("selected", default: false) == true { "SELECTED" } else { "Option" },
     )),
   )
 }
@@ -155,19 +155,19 @@
 
 #let table_rows = (
   ..line_items.map(li => (
-    str(li.at("item", default: "")),
-    str(li.at("category", default: "")),
-    str(li.at("qty", default: "")),
-    str(li.at("unit_rate", default: "")),
-    str(li.at("line_total", default: "")),
+    get_str(li, "item"),
+    get_str(li, "category"),
+    get_str(li, "qty"),
+    get_str(li, "unit_rate"),
+    get_str(li, "line_total"),
   )),
   ("Subtotal (BOM + Labor)", "Subtotal", "-", "-", subtotal),
   ..credits.map(cr => (
-    str(cr.at("label", default: "Courtesy / Tier Credit")),
+    get_str(cr, "label", fallback: "Courtesy / Tier Credit"),
     "Credit",
     "-",
     "-",
-    str(cr.at("amount", default: "$0.00")),
+    get_str(cr, "amount", fallback: "$0.00"),
   )),
   (tax_label, "Tax", "-", "-", tax_amount),
   ("Net Locked Commercial Total", "TOTAL", "-", "-", net_total),
@@ -195,7 +195,7 @@
     #text(font: mono_stack, size: 7pt, weight: "bold", fill: brand_panel, tracking: 0.05em)[CONTRACTED DELIVERABLES]
     #v(3pt)
     #for d in deliverables [
-      - #text(font: body_stack, size: 8.5pt, fill: brand_text)[#str(d)]
+      - #text(font: body_stack, size: 8.5pt, fill: brand_text)[#(if d == none { "" } else { str(d) })]
     ]
   ]
   v(5pt)
@@ -207,8 +207,8 @@
     aligns: (left, left),
     headers: ("COMMERCIAL CLAUSE", "TERMS & CONDITIONS"),
     rows: terms.map(tm => (
-      str(tm.at("clause", default: "")),
-      str(tm.at("detail", default: "")),
+      get_str(tm, "clause"),
+      get_str(tm, "detail"),
     )),
   )
 } else if payment_terms != "" {
