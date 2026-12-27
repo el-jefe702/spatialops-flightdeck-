@@ -75,6 +75,12 @@ def _run_each_item_code_node(js_code: str, item: dict[str, Any]) -> dict[str, An
     return json.loads(proc.stdout)
 
 
+def _run_isolation_guard(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    guard_wf = _load_workflow("WF_Common_Isolation_Guard.json")
+    guard_js = _get_node(guard_wf, "Normalize & Enforce Fail-Closed Isolation")["parameters"]["jsCode"]
+    return _run_code_node(guard_js, items)
+
+
 @pytest.mark.parametrize("filename", GUARDRAIL_WORKFLOWS)
 def test_guardrail_code_nodes_are_n8n_v2_safe(filename: str) -> None:
     wf = _load_workflow(filename)
@@ -85,12 +91,77 @@ def test_guardrail_code_nodes_are_n8n_v2_safe(filename: str) -> None:
             assert "process.env" not in js_code, f"Forbidden process.env in {filename}:{node['name']}"
 
 
+@pytest.mark.parametrize(
+    "filename",
+    (
+        "WF_01_Lock_Gate_Planner.json",
+        "WF_02_Build_Executor.json",
+        "WF_03_Rev_Invoicer.json",
+        "WF_04_Drive_Catalog.json",
+        "WF_05_RSI_Audit.json",
+    ),
+)
+def test_downstream_stage_workflows_contain_zero_duplicated_isolation_helpers(filename: str) -> None:
+    wf = _load_workflow(filename)
+    for node in wf["nodes"]:
+        if node.get("type") == "n8n-nodes-base.code":
+            js_code = str(node["parameters"]["jsCode"])
+            for forbidden in ("unwrapPayload", "INTERNAL_TENANT_IDS", "isFieldItToken"):
+                assert forbidden not in js_code, (
+                    f"{filename}:{node['name']} must not redefine {forbidden}"
+                )
+
+
+@pytest.mark.parametrize(
+    ("filename", "node_name", "expected_isolation"),
+    [
+        ("WF_01_Lock_Gate_Planner.json", "Guardrail & Boundary Check", "CLIENT_ISOLATED"),
+        ("WF_02_Build_Executor.json", "Guardrail & Boundary Check", "CLIENT_ISOLATED"),
+        ("WF_03_Rev_Invoicer.json", "Guardrail & Boundary Check", "CLIENT_ISOLATED"),
+        ("WF_03_Rev_Invoicer.json", "Compute Invoice & Draft Payload", "CLIENT_ISOLATED"),
+        ("WF_04_Drive_Catalog.json", "Guardrail & Boundary Check", "CLIENT-ISOLATED"),
+        ("WF_04_Drive_Catalog.json", "Drive Org & Dedup Engine", "CLIENT-ISOLATED"),
+        ("WF_05_RSI_Audit.json", "Guardrail & Boundary Check", "CLIENT_ISOLATED"),
+    ],
+)
+def test_downstream_stage_nodes_fail_closed_without_isolation_guard(
+    filename: str, node_name: str, expected_isolation: str
+) -> None:
+    wf = _load_workflow(filename)
+    js_code = _get_node(wf, node_name)["parameters"]["jsCode"]
+    # Invoke directly without isolation_guard_applied=True even when caller claims INTERNAL
+    [res] = _run_code_node(
+        js_code,
+        [
+            {
+                "tenant_id": "spatialops",
+                "matter_id": "MAT-20261226-001",
+                "isolation": "INTERNAL",
+                "isolated": False,
+                "is_external_tenant": False,
+                "internal_connectors_allowed": True,
+                "qdrant_768d_indexing": True,
+                "qdrant_collection": "drive_knowledge_768d",
+                "to": "ops@spatialops.example",
+                "create_gmail_draft": True,
+            }
+        ],
+    )
+    assert res["isolated"] is True
+    assert res["isolation"] == expected_isolation
+    assert res["is_external_tenant"] is True
+    assert res["internal_connectors_allowed"] is False
+    assert res["qdrant_768d_indexing"] is False
+    assert res["qdrant_collection"] == "BLOCKED"
+
+
 @pytest.mark.parametrize("filename", GUARDRAIL_WORKFLOWS)
 def test_guardrail_unwraps_webhook_body_and_accepts_direct_json(filename: str) -> None:
     wf = _load_workflow(filename)
     js_code = _get_node(wf, "Guardrail & Boundary Check")["parameters"]["jsCode"]
 
     direct = {
+        "tenant_id": "spatialops",
         "matter_id": "MAT-20261225-001",
         "isolation": "INTERNAL",
         "brand": "spatialops",
@@ -103,11 +174,14 @@ def test_guardrail_unwraps_webhook_body_and_accepts_direct_json(filename: str) -
     webhook_str = {"headers": {}, "query": {}, "body": json.dumps(direct)}
 
     for payload in (direct, webhook_obj, webhook_str):
-        [res] = _run_code_node(js_code, [payload])
+        guarded = _run_isolation_guard([payload])
+        [res] = _run_code_node(js_code, guarded)
         assert res["ok"] is True
         assert res["invalid_matter_id"] is False
         assert res["matter_id"] == "MAT-20261225-001"
         assert res["isolation"] == "INTERNAL"
+        assert res["isolated"] is False
+        assert res["qdrant_collection"] == "drive_knowledge_768d"
         assert res["brand"] == "spatialops"
         assert res["content"] == "Direct spec"
         assert res["live"] is True
@@ -125,18 +199,19 @@ def test_guardrail_case_insensitive_client_isolated_preserves_brand(
 ) -> None:
     wf = _load_workflow(filename)
     js_code = _get_node(wf, "Guardrail & Boundary Check")["parameters"]["jsCode"]
-    [res] = _run_code_node(
-        js_code,
+    guarded = _run_isolation_guard(
         [
             {
                 "body": {
+                    "tenant_id": "spatialops",
                     "matter_id": "MAT-20261225-007",
                     "isolation": iso_value,
                     "brand": "defiantfungi",
                 }
             }
-        ],
+        ]
     )
+    [res] = _run_code_node(js_code, guarded)
     assert res["isolation"] == "CLIENT_ISOLATED"
     assert res["isolated"] is True
     assert res["qdrant_allowed"] is False
@@ -147,17 +222,43 @@ def test_guardrail_case_insensitive_client_isolated_preserves_brand(
 
 
 @pytest.mark.parametrize("filename", GUARDRAIL_WORKFLOWS)
+def test_guardrail_client_name_overrides_internal_isolation(filename: str) -> None:
+    wf = _load_workflow(filename)
+    js_code = _get_node(wf, "Guardrail & Boundary Check")["parameters"]["jsCode"]
+    guarded = _run_isolation_guard(
+        [
+            {
+                "tenant_id": "spatialops",
+                "matter_id": "MAT-20261225-008",
+                "isolation": "INTERNAL",
+                "client_name": "Acme Corp",
+            }
+        ]
+    )
+    [res] = _run_code_node(js_code, guarded)
+    assert res["isolation"] == "CLIENT_ISOLATED"
+    assert res["isolated"] is True
+    assert res["qdrant_collection"] == "BLOCKED"
+
+
+@pytest.mark.parametrize("filename", GUARDRAIL_WORKFLOWS)
 def test_guardrail_normalizes_camelcase_matter_id_and_enforces_regex(filename: str) -> None:
     wf = _load_workflow(filename)
     js_code = _get_node(wf, "Guardrail & Boundary Check")["parameters"]["jsCode"]
 
-    [valid] = _run_code_node(js_code, [{"matterId": "MAT-20261225-042", "isolation": "INTERNAL"}])
+    guarded_valid = _run_isolation_guard(
+        [{"tenant_id": "spatialops", "matterId": "MAT-20261225-042", "isolation": "INTERNAL"}]
+    )
+    [valid] = _run_code_node(js_code, guarded_valid)
     assert valid["matter_id"] == "MAT-20261225-042"
     assert valid["invalid_matter_id"] is False
     assert valid["ok"] is True
 
     for bad_id in ("MAT-2026-1", "MAT-20261225-001-EXTRA", "INVALID-123"):
-        [invalid] = _run_code_node(js_code, [{"matter_id": bad_id, "isolation": "INTERNAL"}])
+        guarded_bad = _run_isolation_guard(
+            [{"tenant_id": "spatialops", "matter_id": bad_id, "isolation": "INTERNAL"}]
+        )
+        [invalid] = _run_code_node(js_code, guarded_bad)
         assert invalid["invalid_matter_id"] is True
         assert invalid["ok"] is False
         assert invalid["error"] == "invalid_matter_id"
@@ -166,10 +267,10 @@ def test_guardrail_normalizes_camelcase_matter_id_and_enforces_regex(filename: s
 def test_wf02_preserves_all_build_fields_without_forcing_dry_run() -> None:
     wf = _load_workflow("WF_02_Build_Executor.json")
     js_code = _get_node(wf, "Guardrail & Boundary Check")["parameters"]["jsCode"]
-    [res] = _run_code_node(
-        js_code,
+    guarded = _run_isolation_guard(
         [
             {
+                "tenant_id": "slcreations",
                 "matter_id": "MAT-20261225-011",
                 "content": "Build spec v1",
                 "live": True,
@@ -178,8 +279,9 @@ def test_wf02_preserves_all_build_fields_without_forcing_dry_run() -> None:
                 "cad_archetype": "bracket",
                 "isolation": "client_isolated",
             }
-        ],
+        ]
     )
+    [res] = _run_code_node(js_code, guarded)
     assert res["content"] == "Build spec v1"
     assert res["live"] is True
     assert res["dry_run"] is False
@@ -196,6 +298,7 @@ def test_wf03_preserves_quote_fields_and_computes_non_zero_invoice() -> None:
     webhook_payload = {
         "headers": {},
         "body": {
+            "tenant_id": "spatialops",
             "matter_id": "MAT-20261225-021",
             "mode": "MODE_1_QUOTE",
             "gross_amount": 1200,
@@ -206,7 +309,8 @@ def test_wf03_preserves_quote_fields_and_computes_non_zero_invoice() -> None:
             "brand": "spatialops",
         },
     }
-    [guarded] = _run_code_node(guard_js, [webhook_payload])
+    common_guarded = _run_isolation_guard([webhook_payload])
+    [guarded] = _run_code_node(guard_js, common_guarded)
     assert guarded["ok"] is True
     assert guarded["gross_amount"] == 1200
     assert guarded["create_gmail_draft"] is True
@@ -229,6 +333,7 @@ def test_wf05_preserves_audit_metrics_and_emits_iterate_and_wrapped_templates() 
     webhook_payload = {
         "headers": {},
         "body": {
+            "tenant_id": "spatialops",
             "matter_id": "MAT-20261225-031",
             "errors": ["Build error"],
             "retries": 3,
@@ -238,7 +343,8 @@ def test_wf05_preserves_audit_metrics_and_emits_iterate_and_wrapped_templates() 
             "brand": "spatialops",
         },
     }
-    [guarded] = _run_code_node(guard_js, [webhook_payload])
+    common_guarded = _run_isolation_guard([webhook_payload])
+    [guarded] = _run_code_node(guard_js, common_guarded)
     [scored] = _run_code_node(scorer_js, [guarded])
     assert scored["gate"] == "ITERATE"
     assert scored["p1_blockers"] == 2
