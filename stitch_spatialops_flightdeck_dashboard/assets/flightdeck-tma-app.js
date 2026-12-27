@@ -1158,14 +1158,16 @@
     state.inTelegram = isTelegramHost(tg);
 
     if (tg) {
-      try { if (typeof tg.ready === 'function') tg.ready(); } catch (_) { /* noop */ }
-      try { if (typeof tg.expand === 'function') tg.expand(); } catch (_) { /* noop */ }
+      try { if (typeof tg.ready === 'function') tg.ready(); } catch (err) { console.warn('[tma] tg.ready() failed:', err); }
+      try { if (typeof tg.expand === 'function') tg.expand(); } catch (err) { console.warn('[tma] tg.expand() failed:', err); }
       applyTelegramTheme(tg);
       try {
         if (typeof tg.onEvent === 'function') {
           tg.onEvent('themeChanged', function () { applyTelegramTheme(tg); });
         }
-      } catch (_) { /* noop */ }
+      } catch (err) {
+        console.warn('[tma] tg.onEvent(themeChanged) failed:', err);
+      }
 
       if (tg.BackButton && typeof tg.BackButton.onClick === 'function') {
         tg.BackButton.onClick(function () {

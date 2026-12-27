@@ -931,7 +931,9 @@ function detectStage03Mode() {
       if (mode === '2' || mode === 'm2' || mode === 'mode-2') return '2';
       if (mode === '1' || mode === 'm1' || mode === 'mode-1') return '1';
     }
-  } catch (_) { /* fall back to hash */ }
+  } catch (err) {
+    console.warn('[flightdeck] stage03 mode query parse failed, falling back to hash:', err);
+  }
   const h = ((window.location && window.location.hash) || '').trim().toLowerCase();
   return h === '#mode-2' ? '2' : '1';
 }
@@ -1518,8 +1520,8 @@ function _authStorage() {
     if (typeof window !== 'undefined' && window.sessionStorage) {
       return window.sessionStorage;
     }
-  } catch (_) {
-    // Fallback to in-memory storage when sessionStorage is unavailable.
+  } catch (err) {
+    console.warn('[flightdeck] sessionStorage unavailable, falling back to in-memory auth storage:', err);
   }
   return {
     getItem: function (k) {
@@ -1644,8 +1646,8 @@ function setOidcSession(tokenPayload) {
 function clearOidcSession() {
   try {
     _authStorage().removeItem(OIDC_SESSION_KEY);
-  } catch (_) {
-    // Ignore storage removal errors.
+  } catch (err) {
+    console.warn('[flightdeck] unable to clear OIDC session from storage:', err);
   }
 }
 
@@ -4280,7 +4282,9 @@ function hydrateDynamicMatterDOM(state) {
       if (existing && typeof existing === 'object') {
         parsedManifest = Object.assign(parsedManifest, existing);
       }
-    } catch (_) { /* keep default manifest shape */ }
+    } catch (err) {
+      console.warn('[flightdeck] stage05 manifest JSON parse failed, keeping default shape:', err);
+    }
     parsedManifest.matter_id = mid;
     parsedManifest.release_tag = state.revision || parsedManifest.release_tag || 'v1.1';
     parsedManifest.classification = state.isolated ? 'CLIENT-ISOLATED' : 'INTERNAL';

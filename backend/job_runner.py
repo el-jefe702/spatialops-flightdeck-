@@ -355,6 +355,7 @@ class JobRunner:
                 return
             except Exception as exc:
                 err_msg = _sanitize_err(exc)
+                print(f"[job-runner] Job {rec.job_id} step failed: {err_msg}", file=sys.stderr, flush=True)
                 with self._lock:
                     st = rec.steps[idx]
                     st["status"] = "failed"
@@ -383,6 +384,7 @@ class JobRunner:
                 final_result = rec.finalize_fn(ctx)
             except Exception as exc:
                 err_msg = _sanitize_err(exc)
+                print(f"[job-runner] Job {rec.job_id} finalization failed: {err_msg}", file=sys.stderr, flush=True)
                 with self._lock:
                     rec.status = "failed"
                     rec.error = f"Finalization failed: {err_msg}"
