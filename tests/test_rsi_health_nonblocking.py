@@ -238,7 +238,8 @@ def test_rsi_main_returns_nonzero_on_rollback_or_invariant_failure(
     monkeypatch.setattr(sys, "argv", ["recursive_self_improve.py", "--once"])
     assert rsi.main() == 0
 
-    # 2. Rolled back -> 1
+    # 2. Rolled back -> 1 (requires RSI_MODE=mutate to honor --approve-mutations)
+    monkeypatch.setenv("RSI_MODE", "mutate")
     monkeypatch.setattr(
         rsi,
         "run_single_generation",

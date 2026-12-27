@@ -1,6 +1,7 @@
 """Regression tests for the app-shell Service Worker precache and Nginx ETag revalidation."""
 from __future__ import annotations
 
+import gzip
 import mimetypes
 import re
 import shutil
@@ -37,28 +38,44 @@ ALL_8_HTML_ROUTES: tuple[str, ...] = (
     "/stage_05_self_improvement_architect/code.html",
 )
 
-EXPECTED_FLIGHTDECK_JS: tuple[str, ...] = (
+EXPECTED_CORE_SHELL_PRECACHE: tuple[str, ...] = (
+    "/",
     "/assets/flightdeck-core.js",
     "/assets/flightdeck-shell.js",
-    "/assets/flightdeck-stages.js",
-    "/assets/flightdeck-stage02.js",
-    "/assets/flightdeck-actions.js",
-)
-
-EXPECTED_STYLESHEETS: tuple[str, ...] = (
+    "/brand.css",
     "/assets/vendor/tailwind.min.css",
     "/assets/fonts/fonts.css",
     "/assets/flightdeck-polish.css",
-)
-
-EXPECTED_PWA_AND_ICONS: tuple[str, ...] = (
     "/site.webmanifest",
     "/favicon.ico",
     "/favicon.svg",
-    "/apple-touch-icon.png",
     "/icon-192.png",
-    "/icon-512.png",
+    "/assets/fonts/font_fd19e771c0.woff2",
 )
+
+FORBIDDEN_PRECACHE_URLS: tuple[str, ...] = (
+    "/index.html",
+    "/tma.html",
+    "/assets/flightdeck-tma.js",
+    "/assets/flightdeck-tma-app.js",
+    "/assets/vendor/telegram-web-app.js",
+    "/assets/flightdeck-tma.css",
+    "/assets/brand/spatialops-compass-icon.png",
+    "/assets/brand/spatialops-flightdeck-wordmark.png",
+    "/assets/flightdeck-lightbox.js",
+    "/assets/flightdeck-stages.js",
+    "/assets/flightdeck-stage02.js",
+    "/assets/flightdeck-actions.js",
+    "/assets/flightdeck-branding.js",
+    "/assets/flightdeck-branding-ui.js",
+    "/assets/flightdeck-branding.css",
+    "/pipeline.html",
+    "/branding.html",
+)
+
+MAX_PRECACHE_URLS = 12
+MAX_PRECACHE_RAW_BYTES = 720_000
+MAX_PRECACHE_GZ1_BYTES = 220_000
 
 
 def _extract_precache_urls(sw_source: str) -> list[str]:
@@ -82,7 +99,11 @@ def test_sw_js_syntax_and_precache_coverage() -> None:
         res = subprocess.run([node_bin, "--check", str(SW_PATH)], capture_output=True, text=True, check=False)
         assert res.returncode == 0, f"sw.js syntax check failed: {res.stderr or res.stdout}"
 
-    assert re.search(r"const\s+CACHE_VERSION\s*=\s*['\"][^'\"]+['\"]", sw_src) is not None
+    version_match = re.search(r"const\s+CACHE_VERSION\s*=\s*['\"]([^'\"]+)['\"]", sw_src)
+    assert version_match is not None
+    assert version_match.group(1) not in ("v1", "v2"), (
+        "CACHE_VERSION must be bumped past v2 to purge legacy precache"
+    )
     assert "CACHE_NAME" in sw_src
     assert "caches.delete" in sw_src
     assert "self.addEventListener('install'" in sw_src
@@ -92,40 +113,51 @@ def test_sw_js_syntax_and_precache_coverage() -> None:
     precache_urls = _extract_precache_urls(sw_src)
     precache_set = set(precache_urls)
 
-    # All 8 HTML routes + /index.html alias
-    for route in ALL_8_HTML_ROUTES:
-        assert route in precache_set, f"Missing HTML route in PRECACHE_URLS: {route}"
-    assert "/index.html" in precache_set
-    assert "/pipeline.html" in precache_set
+    # Strict 12-URL core shell precache with no duplicates
+    assert len(precache_urls) == len(precache_set), "PRECACHE_URLS must not contain duplicate entries"
+    assert len(precache_urls) == MAX_PRECACHE_URLS, (
+        f"PRECACHE_URLS must contain exactly {MAX_PRECACHE_URLS} core shell URLs, found {len(precache_urls)}"
+    )
+    assert precache_set == set(EXPECTED_CORE_SHELL_PRECACHE), (
+        f"PRECACHE_URLS mismatch: extra={precache_set - set(EXPECTED_CORE_SHELL_PRECACHE)}, "
+        f"missing={set(EXPECTED_CORE_SHELL_PRECACHE) - precache_set}"
+    )
 
-    # All 5 shared JS modules
-    for script in EXPECTED_FLIGHTDECK_JS:
-        assert script in precache_set, f"Missing JS module in PRECACHE_URLS: {script}"
+    # Excluded duplicate /index.html, unreferenced wordmark, TMA bundle, and secondary routes/modules
+    for forbidden in FORBIDDEN_PRECACHE_URLS:
+        assert forbidden not in precache_set, f"Excluded asset must not be in PRECACHE_URLS: {forbidden}"
 
-    # All local stylesheets
-    for css in EXPECTED_STYLESHEETS:
-        assert css in precache_set, f"Missing stylesheet in PRECACHE_URLS: {css}"
-
-    # Manifest and PWA / root icons
-    for icon in EXPECTED_PWA_AND_ICONS:
-        assert icon in precache_set, f"Missing PWA/icon asset in PRECACHE_URLS: {icon}"
-
-    # All 17 local WOFF2 font files on disk
+    # All 17 local WOFF2 font files remain on disk, but only the preloaded icon font is precached
     disk_woff2 = sorted(
         f"/assets/fonts/{p.name}"
         for p in (DASHBOARD_DIR / "assets" / "fonts").glob("*.woff2")
     )
-    assert len(disk_woff2) == 17, f"Expected 17 .woff2 font files, found {len(disk_woff2)}"
-    for font_url in disk_woff2:
-        assert font_url in precache_set, f"Missing font file in PRECACHE_URLS: {font_url}"
+    assert len(disk_woff2) == 17, f"Expected 17 .woff2 font files on disk, found {len(disk_woff2)}"
+    precached_woff2 = [u for u in precache_urls if u.endswith(".woff2")]
+    assert precached_woff2 == ["/assets/fonts/font_fd19e771c0.woff2"]
 
     # Every precached URL must resolve to a real file under stitch_spatialops_flightdeck_dashboard/
+    raw_total = 0
+    gz1_total = 0
     for url in precache_urls:
         rel = "index.html" if url == "/" else url.lstrip("/")
         target = (DASHBOARD_DIR / rel).resolve()
         assert str(target).startswith(str(DASHBOARD_DIR.resolve()))
         assert target.is_file(), f"Precache entry {url!r} does not exist at {target}"
+        data = target.read_bytes()
+        raw_total += len(data)
+        gz1_total += len(gzip.compress(data, compresslevel=1))
 
+    # Strict install-payload byte budget regression check
+    assert raw_total <= MAX_PRECACHE_RAW_BYTES, (
+        f"PRECACHE_URLS raw payload {raw_total} bytes exceeds budget {MAX_PRECACHE_RAW_BYTES}"
+    )
+    assert gz1_total <= MAX_PRECACHE_GZ1_BYTES, (
+        f"PRECACHE_URLS gzip-1 payload {gz1_total} bytes exceeds budget {MAX_PRECACHE_GZ1_BYTES}"
+    )
+
+    # Default offline navigation fallback resolves to precached root shell '/'
+    assert "return cache.match('/');" in sw_src
     # Verify /api/ and /healthz bypass
     assert "url.pathname.startsWith('/api/')" in sw_src
     assert "url.pathname === '/healthz'" in sw_src
@@ -355,8 +387,16 @@ def test_playwright_offline_cockpit_reload_and_all_8_stage_navigations(
             assert sw_info["scope"] == f"{base_url}/"
             assert sw_info["activeState"] == "activated"
             assert sw_info["scriptURL"] == f"{base_url}/sw.js"
-            assert any(k.startswith("flightdeck-static-") for k in sw_info["cacheKeys"])
-            assert sw_info["cachedCount"] >= 35
+            assert "flightdeck-static-v3" in sw_info["cacheKeys"]
+            assert 12 <= sw_info["cachedCount"] < 35
+
+            # Visit a secondary stage route online to verify on-demand runtime caching
+            stage00_resp = page.goto(
+                f"{base_url}/stage_00_intake_router_canonical_json/code.html",
+                wait_until="networkidle",
+            )
+            assert stage00_resp is not None and stage00_resp.status == 200
+            page.goto(f"{base_url}/", wait_until="networkidle")
 
             # Verify /api/health returns Cache-Control: no-store online and is NOT in SW cache
             api_info = page.evaluate(
@@ -374,9 +414,12 @@ def test_playwright_offline_cockpit_reload_and_all_8_stage_navigations(
             # 2. Switch browser context to offline mode
             context.set_offline(True)
 
-            # 3. Reload cockpit while offline -> must succeed with zero network errors
+            # 3. Reload cockpit (/) and /index.html while offline -> must succeed with zero network errors
             reload_resp = page.reload(wait_until="domcontentloaded")
             assert reload_resp is not None and reload_resp.status == 200
+            assert "flightdeck" in page.title().lower()
+            idx_resp = page.goto(f"{base_url}/index.html", wait_until="domcontentloaded")
+            assert idx_resp is not None and idx_resp.status == 200
             assert "flightdeck" in page.title().lower()
 
             # 4. Verify /api/health fails offline (not served stale from SW cache)

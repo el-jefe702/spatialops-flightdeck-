@@ -3,6 +3,9 @@
   'use strict';
 
   var MATTER_ID_RE = /^MAT-\d{8}-\d{3}$/;
+  var TMA_PHOTO_EXTS = ['.png', '.jpg', '.jpeg', '.webp'];
+  var TMA_MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
+  var TMA_SAFE_TARGET_BYTES = Math.floor(9.5 * 1024 * 1024);
   var TMA_STAGES = [
     { key: '00', short: '00 Intake', label: 'Stage 00 · Intake Router', actionLabel: 'Lock Intake Constants' },
     { key: '01', short: '01 Lock Gate', label: 'Stage 01 · Pre-Work Lock Gate', actionLabel: 'Lock Pre-Work Specs' },
@@ -36,6 +39,9 @@
     intakeWorkOrderMode: false,
     files: [],
     showAllFiles: false,
+    photoUploading: false,
+    photoPreviewCache: {},
+    photoBlobUrls: {},
     health: null,
     whoami: null,
     inTelegram: false
@@ -681,6 +687,9 @@
       notesInput.placeholder = 'Optional note / scope update for ' + activeMeta.short + '...';
     }
 
+    // Site Photos card + Stage 02c reference photo warning
+    renderSitePhotosSection();
+
     // Deliverables list
     var filesWrap = $('tma-deliverables-list');
     if (filesWrap) {
@@ -806,6 +815,400 @@
           triggerBtn.disabled = false;
           triggerBtn.textContent = origLabel || (fname.toLowerCase().endsWith('.pdf') ? 'PDF' : 'Open');
         }
+      });
+  }
+
+  function isReferencePhotoFile(fileEntry) {
+    if (!fileEntry) return false;
+    var fname = typeof fileEntry === 'string' ? fileEntry : String(fileEntry.name || fileEntry.filename || '');
+    if (!fname) return false;
+    var dot = fname.lastIndexOf('.');
+    if (dot < 0) return false;
+    var ext = fname.slice(dot).toLowerCase();
+    if (TMA_PHOTO_EXTS.indexOf(ext) === -1) return false;
+    if (typeof fileEntry === 'object' && fileEntry.bytes !== undefined && fileEntry.bytes !== null) {
+      if (Number(fileEntry.bytes) <= 0) return false;
+    }
+    return true;
+  }
+
+  function getReferencePhotos(files) {
+    var list = Array.isArray(files) ? files : state.files;
+    if (!Array.isArray(list)) return [];
+    return list.filter(isReferencePhotoFile);
+  }
+
+  function formatPhotoBytes(bytes) {
+    var n = Number(bytes || 0);
+    if (!isFinite(n) || n <= 0) return '0 KB';
+    if (n >= 1024 * 1024) return (n / (1024 * 1024)).toFixed(1) + ' MB';
+    return Math.max(1, Math.round(n / 1024)) + ' KB';
+  }
+
+  function estimateBase64Bytes(dataUrl) {
+    var raw = String(dataUrl || '');
+    var comma = raw.indexOf(',');
+    var b64 = comma >= 0 ? raw.slice(comma + 1) : raw;
+    if (!b64) return 0;
+    var padding = 0;
+    if (b64.endsWith('==')) padding = 2;
+    else if (b64.endsWith('=')) padding = 1;
+    return Math.max(0, Math.floor((b64.length * 3) / 4) - padding);
+  }
+
+  function buildCompressedPhotoName(origName, mimeType) {
+    var ext = mimeType === 'image/webp' ? '.webp' : '.jpg';
+    var base = String(origName || '').trim();
+    var slashIdx = Math.max(base.lastIndexOf('/'), base.lastIndexOf('\\'));
+    if (slashIdx >= 0) base = base.slice(slashIdx + 1);
+    var dotIdx = base.lastIndexOf('.');
+    if (dotIdx > 0) base = base.slice(0, dotIdx);
+    base = base.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64);
+    if (!base) {
+      base = 'site-photo-' + Date.now();
+    }
+    return base + ext;
+  }
+
+  function compressImageFile(file, opts) {
+    var o = opts || {};
+    var maxBytes = typeof o.maxBytes === 'number' ? o.maxBytes : TMA_SAFE_TARGET_BYTES;
+    var maxDim = typeof o.maxDimension === 'number' ? o.maxDimension : 2048;
+    var preferredMime = o.mimeType === 'image/webp' ? 'image/webp' : 'image/jpeg';
+
+    return new Promise(function (resolve, reject) {
+      if (!file) {
+        reject(new Error('No photo selected.'));
+        return;
+      }
+      var fname = String(file.name || '').toLowerCase();
+      var hasImageMime = typeof file.type === 'string' && file.type.indexOf('image/') === 0;
+      var hasAllowedExt = TMA_PHOTO_EXTS.some(function (ext) { return fname.endsWith(ext); });
+      if (!hasImageMime && !hasAllowedExt) {
+        reject(new Error('Only image files (.png, .jpg, .jpeg, .webp) are supported.'));
+        return;
+      }
+
+      var objectUrl = '';
+      try {
+        objectUrl = URL.createObjectURL(file);
+      } catch (err) {
+        reject(new Error('Unable to read selected photo: ' + err.message));
+        return;
+      }
+
+      var img = new Image();
+      img.onload = function () {
+        try {
+          var srcW = img.naturalWidth || img.width || 0;
+          var srcH = img.naturalHeight || img.height || 0;
+          if (!srcW || !srcH) {
+            throw new Error('Selected image has invalid dimensions.');
+          }
+          var scale = Math.min(1, maxDim / Math.max(srcW, srcH));
+          var w = Math.max(1, Math.round(srcW * scale));
+          var h = Math.max(1, Math.round(srcH * scale));
+
+          var canvas = document.createElement('canvas');
+          var ctx = canvas.getContext('2d');
+          if (!ctx) {
+            throw new Error('Canvas 2D context unavailable for photo compression.');
+          }
+
+          var mime = preferredMime;
+          var dataUrl = '';
+          var byteLen = 0;
+          var qualities = [0.85, 0.72, 0.58, 0.45];
+
+          for (var pass = 0; pass < 4; pass++) {
+            canvas.width = w;
+            canvas.height = h;
+            if (mime === 'image/jpeg') {
+              ctx.fillStyle = '#FFFFFF';
+              ctx.fillRect(0, 0, w, h);
+            } else {
+              ctx.clearRect(0, 0, w, h);
+            }
+            ctx.drawImage(img, 0, 0, w, h);
+
+            for (var qIdx = 0; qIdx < qualities.length; qIdx++) {
+              dataUrl = canvas.toDataURL(mime, qualities[qIdx]);
+              if (mime === 'image/webp' && dataUrl.indexOf('data:image/webp') !== 0) {
+                mime = 'image/jpeg';
+                ctx.fillStyle = '#FFFFFF';
+                ctx.fillRect(0, 0, w, h);
+                ctx.drawImage(img, 0, 0, w, h);
+                dataUrl = canvas.toDataURL(mime, qualities[qIdx]);
+              }
+              byteLen = estimateBase64Bytes(dataUrl);
+              if (byteLen > 0 && byteLen <= maxBytes && byteLen < TMA_MAX_UPLOAD_BYTES) {
+                break;
+              }
+            }
+            if (byteLen > 0 && byteLen <= maxBytes && byteLen < TMA_MAX_UPLOAD_BYTES) {
+              break;
+            }
+            w = Math.max(320, Math.round(w * 0.72));
+            h = Math.max(320, Math.round(h * 0.72));
+          }
+
+          if (!dataUrl || byteLen <= 0 || byteLen >= TMA_MAX_UPLOAD_BYTES) {
+            throw new Error('Compressed photo still exceeds 10 MiB limit.');
+          }
+
+          resolve({
+            name: buildCompressedPhotoName(file.name, mime),
+            mimeType: mime,
+            dataUrl: dataUrl,
+            bytes: byteLen,
+            width: w,
+            height: h
+          });
+        } catch (err) {
+          reject(err);
+        } finally {
+          if (objectUrl) {
+            try { URL.revokeObjectURL(objectUrl); } catch (revErr) { console.warn('[tma] revokeObjectURL failed:', revErr); }
+          }
+        }
+      };
+
+      img.onerror = function () {
+        if (objectUrl) {
+          try { URL.revokeObjectURL(objectUrl); } catch (revErr) { console.warn('[tma] revokeObjectURL failed:', revErr); }
+        }
+        reject(new Error('Could not decode image. Select a valid PNG, JPEG, or WebP photo.'));
+      };
+
+      img.src = objectUrl;
+    });
+  }
+
+  function createSvgElement(paths, viewBox, size, cls) {
+    var ns = 'http://www.w3.org/2000/svg';
+    var svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('viewBox', viewBox || '0 0 24 24');
+    svg.setAttribute('width', String(size || 18));
+    svg.setAttribute('height', String(size || 18));
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '2');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    svg.setAttribute('aria-hidden', 'true');
+    if (cls) svg.setAttribute('class', cls);
+    paths.forEach(function (spec) {
+      var el = document.createElementNS(ns, spec.tag);
+      Object.keys(spec.attrs).forEach(function (k) {
+        el.setAttribute(k, spec.attrs[k]);
+      });
+      svg.appendChild(el);
+    });
+    return svg;
+  }
+
+  function hydratePhotoThumbnail(thumbHost, matterId, filename) {
+    var cacheKey = matterId + ':' + filename;
+    var cached = state.photoPreviewCache[cacheKey] || state.photoBlobUrls[cacheKey];
+    if (cached) {
+      var imgCached = document.createElement('img');
+      imgCached.className = 'tma-photo-thumb';
+      imgCached.alt = filename;
+      imgCached.src = cached;
+      thumbHost.textContent = '';
+      thumbHost.appendChild(imgCached);
+      return;
+    }
+
+    var rawFileUrl = '/api/stage02/file?matter_id=' + encodeURIComponent(matterId) + '&name=' + encodeURIComponent(filename);
+    var fileUrl = typeof globalScope.withTenantUrl === 'function' ? globalScope.withTenantUrl(rawFileUrl) : rawFileUrl;
+    tmaApiFetch(fileUrl, { method: 'GET', rawResponse: true })
+      .then(function (r) {
+        if (!r.ok) return null;
+        return r.blob();
+      })
+      .then(function (blob) {
+        if (!blob || !thumbHost.isConnected) return;
+        var blobUrl = URL.createObjectURL(blob);
+        state.photoBlobUrls[cacheKey] = blobUrl;
+        var img = document.createElement('img');
+        img.className = 'tma-photo-thumb';
+        img.alt = filename;
+        img.src = blobUrl;
+        thumbHost.textContent = '';
+        thumbHost.appendChild(img);
+      })
+      .catch(function (err) {
+        console.warn('[tma] photo thumbnail fetch failed:', err);
+      });
+  }
+
+  function renderSitePhotosSection() {
+    var photos = getReferencePhotos(state.files);
+    var count = photos.length;
+    var badge = $('tma-photo-count-badge');
+    var badgeText = $('tma-photo-count-text');
+    var listEl = $('tma-site-photos-list');
+    var warnEl = $('tma-stage02c-photo-warning');
+    var captureBtn = $('tma-btn-capture-photo');
+    var captureLbl = $('tma-btn-capture-photo-label');
+
+    if (badge) {
+      badge.className = 'tma-badge ' + (count > 0 ? 'tma-badge-ok' : 'tma-badge-warn');
+    }
+    if (badgeText) {
+      badgeText.textContent = count === 1 ? '1 reference photo' : (count + ' reference photos');
+    }
+    if (warnEl) {
+      warnEl.hidden = !(state.selectedStage === '02c' && count === 0);
+    }
+    if (captureBtn) {
+      captureBtn.disabled = Boolean(state.photoUploading || !state.activeMatterId);
+    }
+    if (captureLbl) {
+      captureLbl.textContent = state.photoUploading ? 'Compressing & Uploading…' : 'Capture or Upload Photo';
+    }
+
+    if (!listEl) return;
+    listEl.textContent = '';
+
+    if (!count) {
+      var empty = document.createElement('div');
+      empty.className = 'tma-mono tma-muted';
+      empty.textContent = 'No site photos attached yet. Capture or upload a reference photo before Stage 02c compile.';
+      listEl.appendChild(empty);
+      return;
+    }
+
+    photos.forEach(function (f) {
+      var fname = typeof f === 'string' ? f : String(f.name || f.filename || '');
+      var fbytes = typeof f === 'object' ? Number(f.bytes || 0) : 0;
+
+      var row = document.createElement('div');
+      row.className = 'tma-photo-row';
+
+      var main = document.createElement('div');
+      main.className = 'tma-photo-row-main';
+
+      var thumbHost = document.createElement('div');
+      thumbHost.className = 'tma-photo-thumb-fallback';
+      thumbHost.appendChild(
+        createSvgElement(
+          [
+            { tag: 'rect', attrs: { x: '3', y: '3', width: '18', height: '18', rx: '2', ry: '2' } },
+            { tag: 'circle', attrs: { cx: '8.5', cy: '8.5', r: '1.5' } },
+            { tag: 'polyline', attrs: { points: '21 15 16 10 5 21' } }
+          ],
+          '0 0 24 24',
+          18,
+          'tma-svg-icon'
+        )
+      );
+
+      var meta = document.createElement('div');
+      meta.className = 'tma-photo-meta';
+
+      var nameEl = document.createElement('span');
+      nameEl.className = 'tma-photo-name';
+      nameEl.textContent = fname;
+
+      var subEl = document.createElement('div');
+      subEl.className = 'tma-photo-sub';
+
+      var sizeEl = document.createElement('span');
+      sizeEl.textContent = formatPhotoBytes(fbytes);
+
+      var sepEl = document.createElement('span');
+      sepEl.textContent = '·';
+
+      var readyEl = document.createElement('span');
+      readyEl.className = 'tma-photo-ready';
+      readyEl.textContent = 'Ready for QA';
+
+      subEl.appendChild(sizeEl);
+      subEl.appendChild(sepEl);
+      subEl.appendChild(readyEl);
+
+      meta.appendChild(nameEl);
+      meta.appendChild(subEl);
+
+      main.appendChild(thumbHost);
+      main.appendChild(meta);
+
+      var verifiedEl = document.createElement('span');
+      verifiedEl.className = 'tma-photo-verified';
+      verifiedEl.title = 'Valid reference photo attached';
+      verifiedEl.appendChild(
+        createSvgElement(
+          [
+            { tag: 'path', attrs: { d: 'M22 11.08V12a10 10 0 1 1-5.93-9.14' } },
+            { tag: 'polyline', attrs: { points: '22 4 12 14.01 9 11.01' } }
+          ],
+          '0 0 24 24',
+          18,
+          'tma-svg-icon'
+        )
+      );
+
+      row.appendChild(main);
+      row.appendChild(verifiedEl);
+      listEl.appendChild(row);
+
+      if (state.activeMatterId && fname) {
+        hydratePhotoThumbnail(thumbHost, state.activeMatterId, fname);
+      }
+    });
+  }
+
+  function uploadSitePhoto(file) {
+    var mid = normalizeMatterId(state.activeMatterId);
+    if (!mid) {
+      showTmaToast('Select or create a matter first', 'error');
+      return Promise.resolve(null);
+    }
+    if (!file) return Promise.resolve(null);
+
+    state.photoUploading = true;
+    renderSitePhotosSection();
+    haptic('light');
+
+    return compressImageFile(file)
+      .then(function (compressed) {
+        return tmaApiFetch('/api/stage02/save', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            matter_id: mid,
+            name: compressed.name,
+            base64_data: compressed.dataUrl
+          })
+        }).then(function (r) {
+          return r.json().catch(function () { return {}; }).then(function (data) {
+            if (!r.ok) {
+              var msg = (data && (data.message || data.error)) || ('HTTP ' + r.status);
+              throw new Error(msg);
+            }
+            var savedName = (data && data.saved) || compressed.name;
+            state.photoPreviewCache[mid + ':' + savedName] = compressed.dataUrl;
+            if (Array.isArray(data && data.files)) {
+              state.files = data.files;
+              renderPipelineView();
+            }
+            showTmaToast('Uploaded ' + savedName + ' (' + formatPhotoBytes((data && data.bytes) || compressed.bytes) + ')', 'ok');
+            return loadMatterDetail(mid).then(function () {
+              return data;
+            });
+          });
+        });
+      })
+      .catch(function (err) {
+        console.warn('[tma] uploadSitePhoto failed:', err);
+        showTmaToast('Photo upload failed: ' + (err && err.message ? err.message : 'Network error'), 'error');
+        return null;
+      })
+      .finally(function () {
+        state.photoUploading = false;
+        renderSitePhotosSection();
       });
   }
 
@@ -955,33 +1358,65 @@
       return Promise.resolve();
     }
     var btn = $('tma-btn-reinject');
-    if (btn) btn.disabled = true;
-    haptic('light');
+    var confirmMessage = 'Reinject matter ' + mid + ' through Stage 09? This re-queues the matter in the pipeline.';
+    var confirmFn = typeof globalScope.openConfirmModal === 'function'
+      ? globalScope.openConfirmModal
+      : (typeof openConfirmModal === 'function' ? openConfirmModal : null);
 
-    return tmaApiFetch('/api/matters/' + encodeURIComponent(mid) + '/reinject', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ matter_id: mid, source: 'telegram-mini-app' })
-    })
-      .then(function (r) {
-        if (r && r.queued) {
-          showTmaToast(r.errorMessage || 'Offline · queued for sync', 'ok');
-          return null;
-        }
-        return r.json().catch(function () { return {}; }).then(function (data) {
-          if (!r.ok) {
-            throw new Error((data && (data.message || data.error)) || ('HTTP ' + r.status));
-          }
-          showTmaToast('Reinject triggered for ' + mid, 'ok');
-          return loadMatterDetail(mid);
-        });
-      })
-      .catch(function (err) {
-        showTmaToast('Reinject: ' + err.message, 'error');
-      })
-      .finally(function () {
-        if (btn) btn.disabled = false;
+    var confirmPromise;
+    if (confirmFn) {
+      confirmPromise = confirmFn({
+        id: 'tma-reinject-confirm-modal',
+        title: 'Reinject Matter (Stage 09)?',
+        message: confirmMessage,
+        confirmLabel: 'Reinject Matter',
+        cancelLabel: 'Cancel',
+        tone: 'secondary',
+        triggerEl: btn
       });
+    } else {
+      var tg = getTg();
+      if (tg && typeof tg.showConfirm === 'function') {
+        confirmPromise = new Promise(function (resolve) {
+          tg.showConfirm(confirmMessage, function (ok) {
+            resolve(Boolean(ok));
+          });
+        });
+      } else {
+        confirmPromise = Promise.resolve(false);
+      }
+    }
+
+    return Promise.resolve(confirmPromise).then(function (confirmed) {
+      if (!confirmed) return;
+      if (btn) btn.disabled = true;
+      haptic('light');
+
+      return tmaApiFetch('/api/matters/' + encodeURIComponent(mid) + '/reinject', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ matter_id: mid, source: 'telegram-mini-app' })
+      })
+        .then(function (r) {
+          if (r && r.queued) {
+            showTmaToast(r.errorMessage || 'Offline · queued for sync', 'ok');
+            return null;
+          }
+          return r.json().catch(function () { return {}; }).then(function (data) {
+            if (!r.ok) {
+              throw new Error((data && (data.message || data.error)) || ('HTTP ' + r.status));
+            }
+            showTmaToast('Reinject triggered for ' + mid, 'ok');
+            return loadMatterDetail(mid);
+          });
+        })
+        .catch(function (err) {
+          showTmaToast('Reinject: ' + err.message, 'error');
+        })
+        .finally(function () {
+          if (btn) btn.disabled = false;
+        });
+    });
   }
 
   function renderIntakeControls() {
@@ -1281,6 +1716,26 @@
       });
     }
 
+    var capturePhotoBtn = $('tma-btn-capture-photo');
+    var photoInput = $('tma-photo-input');
+    if (capturePhotoBtn && photoInput) {
+      capturePhotoBtn.addEventListener('click', function () {
+        if (!normalizeMatterId(state.activeMatterId)) {
+          showTmaToast('Select or create a matter first', 'error');
+          return;
+        }
+        haptic('light');
+        photoInput.click();
+      });
+      photoInput.addEventListener('change', function () {
+        var selected = photoInput.files && photoInput.files[0];
+        photoInput.value = '';
+        if (selected) {
+          uploadSitePhoto(selected);
+        }
+      });
+    }
+
     var isoToggle = $('tma-btn-toggle-isolation');
     if (isoToggle) {
       isoToggle.addEventListener('click', function () {
@@ -1396,14 +1851,16 @@
     state.inTelegram = isTelegramHost(tg);
 
     if (tg) {
-      try { if (typeof tg.ready === 'function') tg.ready(); } catch (_) { /* noop */ }
-      try { if (typeof tg.expand === 'function') tg.expand(); } catch (_) { /* noop */ }
+      try { if (typeof tg.ready === 'function') tg.ready(); } catch (err) { console.warn('[tma] tg.ready() failed:', err); }
+      try { if (typeof tg.expand === 'function') tg.expand(); } catch (err) { console.warn('[tma] tg.expand() failed:', err); }
       applyTelegramTheme(tg);
       try {
         if (typeof tg.onEvent === 'function') {
           tg.onEvent('themeChanged', function () { applyTelegramTheme(tg); });
         }
-      } catch (_) { /* noop */ }
+      } catch (err) {
+        console.warn('[tma] tg.onEvent(themeChanged) failed:', err);
+      }
 
       if (tg.BackButton && typeof tg.BackButton.onClick === 'function') {
         tg.BackButton.onClick(function () {
@@ -1469,6 +1926,10 @@
     switchView: switchView,
     loadMatters: loadMatters,
     runDiagnostics: runDiagnostics,
+    getReferencePhotos: getReferencePhotos,
+    buildCompressedPhotoName: buildCompressedPhotoName,
+    compressImageFile: compressImageFile,
+    uploadSitePhoto: uploadSitePhoto,
     renderConflictUi: renderConflictUi,
     openConflictModal: openTmaConflictModal,
     init: initTmaApp

@@ -134,9 +134,38 @@
           </div>
         </div>
 
+        <div id="tma-site-photos-card" class="tma-card">
+          <div class="tma-card-header">
+            <h2 class="tma-section-title">Site Photos</h2>
+            <span id="tma-photo-count-badge" class="tma-badge tma-badge-warn" aria-live="polite">
+              <span class="tma-badge-dot" aria-hidden="true"></span>
+              <span id="tma-photo-count-text">0 reference photos</span>
+            </span>
+          </div>
+          <div id="tma-site-photos-list" class="tma-photo-list" aria-live="polite">
+            <div class="tma-mono tma-muted">No site photos attached yet. Capture or upload a reference photo before Stage 02c compile.</div>
+          </div>
+          <input id="tma-photo-input" type="file" accept="image/*" capture="environment" hidden />
+          <button id="tma-btn-capture-photo" type="button" class="tma-btn tma-btn-full tma-photo-capture-btn">
+            <svg class="tma-svg-icon tma-svg-accent" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"></path>
+              <circle cx="12" cy="13" r="4"></circle>
+            </svg>
+            <span id="tma-btn-capture-photo-label">Capture or Upload Photo</span>
+          </button>
+        </div>
+
         <div class="tma-card">
           <div class="tma-card-header">
             <h2 id="tma-stage-action-title" class="tma-section-title">Stage Action</h2>
+          </div>
+          <div id="tma-stage02c-photo-warning" class="tma-banner is-warn tma-photo-warning" role="alert" hidden>
+            <svg class="tma-svg-icon tma-svg-warn" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
+              <line x1="12" y1="9" x2="12" y2="13"></line>
+              <line x1="12" y1="17" x2="12.01" y2="17"></line>
+            </svg>
+            <span>No reference photo attached. Capture or upload at least one site photo above before compiling Stage 02c PDF.</span>
           </div>
           <div class="tma-field">
             <label for="tma-stage-action-notes" class="tma-label">Action Notes / Scope Update</label>
