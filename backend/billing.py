@@ -237,9 +237,10 @@ def stripe_api_post(
     params: Dict[str, Any],
     *,
     timeout: float = 15.0,
+    api_key_override: Optional[str] = None,
 ) -> Tuple[bool, int, Dict[str, Any]]:
     """Send a form-encoded POST request to the Stripe REST API using urllib.request."""
-    api_key = _stripe_secret_key()
+    api_key = str(api_key_override).strip() if api_key_override is not None else _stripe_secret_key()
     if not api_key:
         return (
             False,
@@ -746,12 +747,19 @@ def handle_webhook(
 # ---------------------------------------------------------------------------
 
 
+_UNSET: Any = object()
+
+
 def check_entitlement(
     entity: Optional[str],
     tenant_id: str = "default",
     action: str = "stage_mutation",
     *,
     now: Optional[float] = None,
+    subscription: Any = _UNSET,
+    plan: Any = _UNSET,
+    usage: Any = _UNSET,
+    plans: Any = _UNSET,
 ) -> Dict[str, Any]:
     """Evaluate cached SQLite subscription, seat limits, and monthly quotas.
 
@@ -772,7 +780,7 @@ def check_entitlement(
     grace_hours = get_offline_grace_hours()
     grace_seconds = grace_hours * 3600.0
 
-    sub = db.get_subscription(tid)
+    sub = db.get_subscription(tid) if subscription is _UNSET else subscription
     if not sub:
         return {
             "allowed": False,
@@ -785,8 +793,22 @@ def check_entitlement(
             "in_grace_period": False,
         }
 
-    plan = db.get_plan(sub["plan_id"]) or db.get_plan("fieldit_starter")
-    if not plan:
+    if plan is _UNSET:
+        resolved_plan = db.get_plan(sub["plan_id"]) or db.get_plan("fieldit_starter")
+    else:
+        resolved_plan = plan
+        if resolved_plan is None:
+            if plans is not _UNSET and isinstance(plans, list):
+                for candidate in plans:
+                    if (
+                        str(candidate.get("plan_id") or "").strip().lower() == "fieldit_starter"
+                        or str(candidate.get("plan_code") or "").strip().lower() == "starter"
+                    ):
+                        resolved_plan = candidate
+                        break
+            if resolved_plan is None:
+                resolved_plan = db.get_plan("fieldit_starter")
+    if not resolved_plan:
         return {
             "allowed": False,
             "bypassed": False,
@@ -854,7 +876,7 @@ def check_entitlement(
             "in_grace_period": False,
         }
 
-    seat_limit = int(plan["seat_limit"])
+    seat_limit = int(resolved_plan["seat_limit"])
     purchased_seats = int(sub["seat_count"])
     active_seats = int(sub["active_seats"])
     effective_seat_cap = min(seat_limit, max(1, purchased_seats))
@@ -873,8 +895,8 @@ def check_entitlement(
         }
 
     period = db.current_billing_period(now_ts)
-    usage = db.get_monthly_usage(tid, billing_period=period)
-    if action == "matter_create" and usage["matters_used"] >= int(plan["monthly_matter_quota"]):
+    resolved_usage = db.get_monthly_usage(tid, billing_period=period) if usage is _UNSET else usage
+    if action == "matter_create" and resolved_usage["matters_used"] >= int(resolved_plan["monthly_matter_quota"]):
         return {
             "allowed": False,
             "bypassed": False,
@@ -882,16 +904,16 @@ def check_entitlement(
             "error": "monthly_matter_quota_exceeded",
             "reason": "monthly_matter_quota_exceeded",
             "message": (
-                f"Monthly matter quota reached ({usage['matters_used']}/{plan['monthly_matter_quota']}) "
-                f"on {plan['name']}. Upgrade plan in Billing Portal."
+                f"Monthly matter quota reached ({resolved_usage['matters_used']}/{resolved_plan['monthly_matter_quota']}) "
+                f"on {resolved_plan['name']}. Upgrade plan in Billing Portal."
             ),
             "tenant_id": tid,
-            "matters_used": usage["matters_used"],
-            "monthly_matter_quota": int(plan["monthly_matter_quota"]),
+            "matters_used": resolved_usage["matters_used"],
+            "monthly_matter_quota": int(resolved_plan["monthly_matter_quota"]),
             "in_grace_period": in_grace,
         }
 
-    if action in ("typst_compile", "invoice_compile") and usage["compiles_used"] >= int(plan["monthly_compile_quota"]):
+    if action in ("typst_compile", "invoice_compile") and resolved_usage["compiles_used"] >= int(resolved_plan["monthly_compile_quota"]):
         return {
             "allowed": False,
             "bypassed": False,
@@ -899,12 +921,12 @@ def check_entitlement(
             "error": "monthly_compile_quota_exceeded",
             "reason": "monthly_compile_quota_exceeded",
             "message": (
-                f"Monthly compile quota reached ({usage['compiles_used']}/{plan['monthly_compile_quota']}) "
-                f"on {plan['name']}. Upgrade plan in Billing Portal."
+                f"Monthly compile quota reached ({resolved_usage['compiles_used']}/{resolved_plan['monthly_compile_quota']}) "
+                f"on {resolved_plan['name']}. Upgrade plan in Billing Portal."
             ),
             "tenant_id": tid,
-            "compiles_used": usage["compiles_used"],
-            "monthly_compile_quota": int(plan["monthly_compile_quota"]),
+            "compiles_used": resolved_usage["compiles_used"],
+            "monthly_compile_quota": int(resolved_plan["monthly_compile_quota"]),
             "in_grace_period": in_grace,
         }
 
@@ -914,7 +936,7 @@ def check_entitlement(
         "http_status": 200,
         "reason": "grace_period_active" if in_grace else "active_subscription",
         "tenant_id": tid,
-        "plan_id": plan["plan_id"],
+        "plan_id": resolved_plan["plan_id"],
         "status": status,
         "in_grace_period": in_grace,
         "grace_until": effective_grace_until,
@@ -950,15 +972,28 @@ def get_billing_status(
     tenant_id: str = "default",
     *,
     now: Optional[float] = None,
+    subscription: Any = _UNSET,
+    plan: Any = _UNSET,
+    usage: Any = _UNSET,
+    plans: Any = _UNSET,
 ) -> Dict[str, Any]:
     """Return local cached subscription, plan, quota, and entitlement summary for UI/API."""
     tid = normalize_tenant_id(tenant_id)
     now_ts = time.time() if now is None else float(now)
     period = db.current_billing_period(now_ts)
-    sub = db.get_subscription(tid)
-    plan = db.get_plan(sub["plan_id"]) if sub else None
-    usage = db.get_monthly_usage(tid, billing_period=period)
-    entitlement = check_entitlement("FieldIT", tenant_id=tid, action="stage_mutation", now=now_ts)
+    sub = db.get_subscription(tid) if subscription is _UNSET else subscription
+    resolved_plan = (db.get_plan(sub["plan_id"]) if sub else None) if plan is _UNSET else plan
+    resolved_usage = db.get_monthly_usage(tid, billing_period=period) if usage is _UNSET else usage
+    entitlement = check_entitlement(
+        "FieldIT",
+        tenant_id=tid,
+        action="stage_mutation",
+        now=now_ts,
+        subscription=sub,
+        plan=resolved_plan,
+        usage=resolved_usage,
+        plans=plans,
+    )
 
     return {
         "ok": True,
@@ -969,16 +1004,89 @@ def get_billing_status(
         "stripe_configured": bool(_stripe_secret_key()),
         "offline_grace_hours": get_offline_grace_hours(),
         "subscription": sub,
-        "plan": plan,
+        "plan": resolved_plan,
         "entitlement": entitlement,
         "usage": {
-            "matters_used": usage["matters_used"],
-            "matters_limit": int(plan["monthly_matter_quota"]) if plan else 0,
-            "compiles_used": usage["compiles_used"],
-            "compiles_limit": int(plan["monthly_compile_quota"]) if plan else 0,
+            "matters_used": resolved_usage["matters_used"],
+            "matters_limit": int(resolved_plan["monthly_matter_quota"]) if resolved_plan else 0,
+            "compiles_used": resolved_usage["compiles_used"],
+            "compiles_limit": int(resolved_plan["monthly_compile_quota"]) if resolved_plan else 0,
             "active_seats": int(sub["active_seats"]) if sub else 0,
-            "seat_limit": min(int(plan["seat_limit"]), max(1, int(sub["seat_count"]))) if (sub and plan) else 0,
-            "total_events": usage["total_events"],
+            "seat_limit": min(int(resolved_plan["seat_limit"]), max(1, int(sub["seat_count"]))) if (sub and resolved_plan) else 0,
+            "total_events": resolved_usage["total_events"],
         },
         "internal_avenues_exempt": ["SpatialOps, LLC", "SLCreations, LLC", "Defiant Fungi"],
     }
+
+
+def _resolve_invoice_stripe_key(tenant_id: str, entity: str, white_label: bool) -> Tuple[str, str]:
+    """Resolve Stripe secret key for matter invoice links without leaking parent credentials."""
+    if white_label or not is_internal_avenue(entity):
+        env_suffix = re.sub(r"[^A-Za-z0-9]+", "_", tenant_id).strip("_").upper()
+        tenant_key = os.environ.get(f"STRIPE_SECRET_KEY_TENANT_{env_suffix}", "").strip() if env_suffix else ""
+        return (tenant_key, "tenant_key") if tenant_key else ("", "external_tenant_stripe_blocked")
+    internal_key = _stripe_secret_key()
+    return (internal_key, "internal_key") if internal_key else ("", "stripe_not_configured")
+
+
+def create_matter_payment_link(
+    tenant_id: str,
+    matter_id: str,
+    amount_usd: float,
+    description: str,
+    *,
+    entity: str = "SpatialOps",
+    white_label: bool = False,
+    isolated: bool = False,
+    customer_email: Optional[str] = None,
+    payment_kind: str = "full",
+    success_url: Optional[str] = None,
+    cancel_url: Optional[str] = None,
+) -> Tuple[int, Dict[str, Any]]:
+    """Create a one-time Stripe Checkout URL for a Stage 03 Mode 2 invoice via stripe_api_post."""
+    if isolated:
+        return 200, {"ok": False, "status": "SKIPPED_ISOLATED", "reason": "client_isolated", "payment_link_url": ""}
+    try:
+        tid = normalize_tenant_id(tenant_id)
+    except ValueError as exc:
+        return 400, {"ok": False, "status": "ERROR", "reason": str(exc), "payment_link_url": ""}
+    api_key, key_source = _resolve_invoice_stripe_key(tid, entity, white_label)
+    if not api_key:
+        status = "BLOCKED_WHITE_LABEL" if key_source == "external_tenant_stripe_blocked" else "UNCONFIGURED"
+        return 200, {"ok": False, "status": status, "reason": key_source, "payment_link_url": ""}
+    amount_cents = int(round(float(amount_usd or 0.0) * 100))
+    if amount_cents <= 0:
+        return 200, {"ok": False, "status": "SKIPPED_ZERO_AMOUNT", "reason": "zero_amount", "payment_link_url": ""}
+    clean_desc = (branding.scrub_parent_brands(description) if white_label else str(description)).strip()[:120] or f"Invoice {matter_id}"
+    default_ok = os.environ.get("STRIPE_INVOICE_SUCCESS_URL", "https://pay.local/success").strip()
+    default_cancel = os.environ.get("STRIPE_INVOICE_CANCEL_URL", "https://pay.local/cancel").strip()
+    try:
+        ok_url = _validate_redirect_url(success_url or default_ok, "success_url")
+        ko_url = _validate_redirect_url(cancel_url or default_cancel, "cancel_url")
+    except ValueError as exc:
+        return 400, {"ok": False, "status": "ERROR", "reason": str(exc), "payment_link_url": ""}
+    params: Dict[str, Any] = {
+        "mode": "payment",
+        "line_items[0][price_data][currency]": "usd",
+        "line_items[0][price_data][unit_amount]": amount_cents,
+        "line_items[0][price_data][product_data][name]": clean_desc,
+        "line_items[0][quantity]": 1,
+        "success_url": ok_url,
+        "cancel_url": ko_url,
+        "client_reference_id": str(matter_id),
+        "metadata[tenant_id]": tid,
+        "metadata[matter_id]": str(matter_id),
+        "metadata[payment_kind]": str(payment_kind or "full"),
+        "payment_intent_data[metadata][tenant_id]": tid,
+        "payment_intent_data[metadata][matter_id]": str(matter_id),
+    }
+    if customer_email and str(customer_email).strip():
+        params["customer_email"] = str(customer_email).strip()
+    ok, code, resp = stripe_api_post("/v1/checkout/sessions", params, api_key_override=api_key)
+    if not ok:
+        return code, {"ok": False, "status": "ERROR", "reason": str(resp.get("error") or "stripe_error"), "message": str(resp.get("message") or ""), "payment_link_url": ""}
+    url = str(resp.get("url") or "").strip()
+    if not url:
+        return 502, {"ok": False, "status": "ERROR", "reason": "invalid_stripe_response", "payment_link_url": ""}
+    return 200, {"ok": True, "status": "CREATED", "session_id": str(resp.get("id") or ""), "payment_link_url": url, "amount_cents": amount_cents, "payment_kind": str(payment_kind or "full"), "key_source": key_source}
+

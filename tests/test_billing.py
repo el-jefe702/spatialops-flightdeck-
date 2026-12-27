@@ -11,7 +11,7 @@ import threading
 import urllib.error
 import urllib.parse
 import urllib.request
-from http.server import ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -970,6 +970,7 @@ def _setup_fake_postgres_mode(
     monkeypatch.setattr(db, "_ensure_initialized", lambda: None)
     monkeypatch.setattr(db, "pg_transaction", _fake_pg_transaction)
     monkeypatch.setattr(db, "get_conn", _forbid_sqlite_get_conn)
+    monkeypatch.setattr(db, "get_write_conn", _forbid_sqlite_get_conn)
     return pg_db_path, recorded_tenants, executed_sql
 
 
@@ -1264,3 +1265,194 @@ def test_get_usage_summary_isolates_active_fieldit_matters_by_tenant(
     assert any("FROM matters" in sql and "tenant_id = %s" in sql for sql in executed_sql)
 
 
+# ---------------------------------------------------------------------------
+# 9. n8n Billing Proxy Tenant Ownership Enforcement (CWE-639 Regression)
+# ---------------------------------------------------------------------------
+
+
+def test_n8n_billing_proxy_enforces_tenant_ownership_and_customer_isolation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _init_temp_db(monkeypatch, tmp_path)
+    monkeypatch.setenv("STRIPE_SECRET_KEY", "")
+    monkeypatch.setenv("FLIGHTDECK_BILLING_HMAC_SECRET", "billing-hmac-test-secret")
+    monkeypatch.setenv("FLIGHTDECK_API_TOKEN", "admin-token-secret")
+
+    captured_n8n_requests: List[Tuple[Dict[str, str], Dict[str, Any]]] = []
+
+    class _N8nCaptureHandler(BaseHTTPRequestHandler):
+        def log_message(self, fmt: str, *args: Any) -> None:
+            return
+
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length") or "0")
+            raw = self.rfile.read(length) if length > 0 else b"{}"
+            hdrs = {k.lower(): v for k, v in self.headers.items()}
+            payload = json.loads(raw.decode("utf-8"))
+            captured_n8n_requests.append((hdrs, payload))
+            resp = json.dumps(
+                {
+                    "url": f"https://billing.n8n.test/{payload.get('action')}/{payload.get('tenant_id')}",
+                    "session_id": f"n8n_{payload.get('action')}_{len(captured_n8n_requests)}",
+                }
+            ).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(resp)))
+            self.end_headers()
+            self.wfile.write(resp)
+
+    class _QuietAPIHandler(flightdeck_app.FlightDeckAPIHandler):
+        def log_message(self, fmt: str, *args: Any) -> None:
+            return
+
+    n8n_server = ThreadingHTTPServer(("127.0.0.1", 0), _N8nCaptureHandler)
+    n8n_port = n8n_server.server_address[1]
+    n8n_thread = threading.Thread(target=n8n_server.serve_forever, daemon=True)
+    n8n_thread.start()
+
+    monkeypatch.setenv("N8N_BILLING_CHECKOUT_PORTAL_URL", f"http://127.0.0.1:{n8n_port}/webhook/billing")
+
+    api_server = ThreadingHTTPServer(("127.0.0.1", 0), _QuietAPIHandler)
+    api_port = api_server.server_address[1]
+    api_base = f"http://127.0.0.1:{api_port}"
+    api_thread = threading.Thread(target=api_server.serve_forever, daemon=True)
+    api_thread.start()
+
+    # Seed tenant-a operator API key and tenant-b active subscription with victim customer ID
+    tenant_a_key = db.create_tenant_api_key("tenant-a", role="tenant_operator", label="tenant-a-op")["api_key"]
+    db.upsert_subscription(
+        "tenant-b",
+        "fieldit_pro",
+        stripe_customer_id="cus_victim_tenant_b_marker",
+        stripe_subscription_id="sub_victim_tenant_b",
+        status="active",
+        provisioned=True,
+    )
+
+    def _post_json(
+        path: str,
+        payload: Dict[str, Any],
+        *,
+        token: str,
+        extra_headers: Optional[Dict[str, str]] = None,
+    ) -> Tuple[int, Dict[str, Any]]:
+        raw = json.dumps(payload).encode("utf-8")
+        headers = {
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {token}",
+        }
+        if extra_headers:
+            headers.update(extra_headers)
+        req = urllib.request.Request(f"{api_base}{path}", data=raw, headers=headers, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=10.0) as resp:
+                return resp.status, json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            return exc.code, json.loads(exc.read().decode("utf-8"))
+
+    try:
+        # 1) Cross-tenant body tenant_id must fail closed with 403 and dispatch zero n8n calls
+        portal_status, portal_body = _post_json(
+            "/api/billing/portal",
+            {"tenant_id": "tenant-b"},
+            token=tenant_a_key,
+        )
+        checkout_status, checkout_body = _post_json(
+            "/api/billing/checkout",
+            {"tenant_id": "tenant-b", "plan_code": "starter"},
+            token=tenant_a_key,
+        )
+        assert portal_status == 403
+        assert portal_body["error"] == "FORBIDDEN_TENANT_SCOPE"
+        assert checkout_status == 403
+        assert checkout_body["error"] == "FORBIDDEN_TENANT_SCOPE"
+        assert len(captured_n8n_requests) == 0
+
+        # 2) Cross-tenant X-Tenant-Id header must also fail closed with 403 (even if body matches tenant-a)
+        hdr_portal_status, hdr_portal_body = _post_json(
+            "/api/billing/portal",
+            {},
+            token=tenant_a_key,
+            extra_headers={"X-Tenant-Id": "tenant-b"},
+        )
+        hdr_checkout_status, hdr_checkout_body = _post_json(
+            "/api/billing/checkout",
+            {"tenant_id": "tenant-a", "plan_code": "starter"},
+            token=tenant_a_key,
+            extra_headers={"X-Tenant-Id": "tenant-b"},
+        )
+        assert hdr_portal_status == 403
+        assert hdr_portal_body["error"] == "FORBIDDEN_TENANT_SCOPE"
+        assert hdr_checkout_status == 403
+        assert hdr_checkout_body["error"] == "FORBIDDEN_TENANT_SCOPE"
+        assert len(captured_n8n_requests) == 0
+
+        # 3) Non-admin cannot inject another tenant's stripe_customer_id; omitted tenant_id defaults to principal.tenant_id
+        inject_portal_status, inject_portal_body = _post_json(
+            "/api/billing/portal",
+            {"stripe_customer_id": "cus_victim_tenant_b_marker"},
+            token=tenant_a_key,
+        )
+        assert inject_portal_status == 400
+        assert inject_portal_body["error"] == "missing_stripe_customer_id"
+        assert len(captured_n8n_requests) == 0
+
+        own_checkout_status, own_checkout_body = _post_json(
+            "/api/billing/checkout",
+            {"plan_code": "starter", "stripe_customer_id": "cus_victim_tenant_b_marker"},
+            token=tenant_a_key,
+        )
+        assert own_checkout_status == 200
+        assert own_checkout_body["ok"] is True
+        assert own_checkout_body["tenant_id"] == "tenant-a"
+        assert len(captured_n8n_requests) == 1
+        n8n_hdrs, n8n_payload = captured_n8n_requests[-1]
+        assert n8n_payload["tenant_id"] == "tenant-a"
+        assert n8n_payload["stripe_customer_id"] == ""
+        assert n8n_hdrs.get("x-billing-signature")
+
+        # 4) Once tenant-a has its own subscription, portal and checkout use tenant-a's customer ID and ignore injected ID
+        db.upsert_subscription(
+            "tenant-a",
+            "fieldit_starter",
+            stripe_customer_id="cus_tenant_a_own",
+            stripe_subscription_id="sub_tenant_a_own",
+            status="active",
+            provisioned=True,
+        )
+        own_portal_status, own_portal_body = _post_json(
+            "/api/billing/portal",
+            {"tenant_id": "tenant-a", "stripe_customer_id": "cus_victim_tenant_b_marker"},
+            token=tenant_a_key,
+        )
+        assert own_portal_status == 200
+        assert own_portal_body["ok"] is True
+        assert own_portal_body["tenant_id"] == "tenant-a"
+        assert captured_n8n_requests[-1][1]["tenant_id"] == "tenant-a"
+        assert captured_n8n_requests[-1][1]["stripe_customer_id"] == "cus_tenant_a_own"
+
+        # 5) internal_admin retains cross-tenant n8n billing access and explicit stripe_customer_id override
+        admin_portal_status, admin_portal_body = _post_json(
+            "/api/billing/portal",
+            {"tenant_id": "tenant-b"},
+            token="admin-token-secret",
+        )
+        assert admin_portal_status == 200
+        assert admin_portal_body["tenant_id"] == "tenant-b"
+        assert captured_n8n_requests[-1][1]["tenant_id"] == "tenant-b"
+        assert captured_n8n_requests[-1][1]["stripe_customer_id"] == "cus_victim_tenant_b_marker"
+
+        admin_override_status, admin_override_body = _post_json(
+            "/api/billing/portal",
+            {"tenant_id": "tenant-b", "stripe_customer_id": "cus_admin_override"},
+            token="admin-token-secret",
+        )
+        assert admin_override_status == 200
+        assert admin_override_body["tenant_id"] == "tenant-b"
+        assert captured_n8n_requests[-1][1]["stripe_customer_id"] == "cus_admin_override"
+    finally:
+        api_server.shutdown()
+        api_server.server_close()
+        n8n_server.shutdown()
+        n8n_server.server_close()

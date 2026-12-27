@@ -95,6 +95,7 @@ PAYMENT_TERMS_DAYS: dict[str, int] = {
     "Net 45": 45,
 }
 VALID_PAYMENT_TERMS = ("Due on Receipt", "Net 15", "Net 30", "Net 45", "Custom")
+VALID_PAYMENT_STATUSES = frozenset({"UNPAID", "DEPOSIT_PAID", "PAID"})
 VALID_DEPOSIT_TYPES = ("percent", "flat")
 
 
@@ -549,6 +550,10 @@ _POSTGRES_SCHEMA_STATEMENTS: list[str] = [
         intake_summary TEXT NOT NULL DEFAULT '',
         discovery_json TEXT NOT NULL DEFAULT '',
         cad_archetype TEXT NOT NULL DEFAULT '',
+        payment_status TEXT NOT NULL DEFAULT 'UNPAID',
+        payment_link_url TEXT NOT NULL DEFAULT '',
+        deposit_paid_at TEXT NOT NULL DEFAULT '',
+        paid_at TEXT NOT NULL DEFAULT '',
         archived INTEGER NOT NULL DEFAULT 0,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
@@ -722,10 +727,12 @@ _POSTGRES_SCHEMA_STATEMENTS: list[str] = [
     )
     """,
     "CREATE INDEX IF NOT EXISTS idx_events_matter_id ON events (tenant_id, matter_id, id DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_events_tenant_id_desc ON events (tenant_id, id DESC)",
     "CREATE INDEX IF NOT EXISTS idx_triage_items_matter_id ON triage_items (tenant_id, matter_id)",
     "CREATE INDEX IF NOT EXISTS idx_matters_updated_at ON matters (tenant_id, updated_at DESC)",
     "CREATE INDEX IF NOT EXISTS idx_webhook_idempotency_matter_id ON webhook_idempotency (tenant_id, matter_id)",
     "CREATE INDEX IF NOT EXISTS idx_tenant_api_keys_hash ON tenant_api_keys (key_hash)",
+    "CREATE INDEX IF NOT EXISTS idx_tenant_api_keys_prefix ON tenant_api_keys (key_prefix)",
     "CREATE INDEX IF NOT EXISTS idx_tenant_api_keys_tenant ON tenant_api_keys (tenant_id)",
     "CREATE INDEX IF NOT EXISTS idx_subscriptions_status ON subscriptions (status)",
     "CREATE INDEX IF NOT EXISTS idx_subscriptions_stripe_customer ON subscriptions (stripe_customer_id)",
@@ -942,10 +949,12 @@ def _ensure_initialized() -> None:
 
 
 @contextmanager
-def get_conn() -> Iterator[sqlite3.Connection]:
+def get_conn(db_path: str | None = None) -> Iterator[sqlite3.Connection]:
     """Yield a local SQLite connection (offline unit-test shim when DATABASE_URL is unset)."""
-    os.makedirs(DATA_DIR, exist_ok=True)
-    conn = sqlite3.connect(DB_PATH, timeout=10.0)
+    target_path = db_path or DB_PATH
+    target_dir = os.path.dirname(os.path.abspath(target_path)) if db_path else DATA_DIR
+    os.makedirs(target_dir, exist_ok=True)
+    conn = sqlite3.connect(target_path, timeout=10.0)
     conn.row_factory = sqlite3.Row
     try:
         conn.execute("PRAGMA foreign_keys=ON;")
@@ -960,6 +969,14 @@ def get_conn() -> Iterator[sqlite3.Connection]:
         raise
     finally:
         conn.close()
+
+
+@contextmanager
+def get_write_conn() -> Iterator[sqlite3.Connection]:
+    """Yield a local SQLite connection with an immediate write lock acquired before any query."""
+    with get_conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        yield conn
 
 
 def _apply_postgres_schema(dsn: str) -> None:
@@ -1122,6 +1139,10 @@ def _migrate_legacy_tables_to_tenant_schema(conn: sqlite3.Connection) -> None:
                     client_email TEXT NOT NULL DEFAULT '',
                     client_address TEXT NOT NULL DEFAULT '',
                     cad_archetype TEXT NOT NULL DEFAULT '',
+                    payment_status TEXT NOT NULL DEFAULT 'UNPAID',
+                    payment_link_url TEXT NOT NULL DEFAULT '',
+                    deposit_paid_at TEXT NOT NULL DEFAULT '',
+                    paid_at TEXT NOT NULL DEFAULT '',
                     archived INTEGER NOT NULL DEFAULT 0,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL,
@@ -1140,7 +1161,8 @@ def _migrate_legacy_tables_to_tenant_schema(conn: sqlite3.Connection) -> None:
                     "nickname", "intake_summary", "discovery_json", "tax_rate_pct", "tax_exempt",
                     "deposit_type", "deposit_value", "payment_terms", "issue_date", "due_date",
                     "client_name", "client_company", "client_email", "client_address",
-                    "cad_archetype", "archived", "created_at", "updated_at",
+                    "cad_archetype", "payment_status", "payment_link_url", "deposit_paid_at", "paid_at",
+                    "archived", "created_at", "updated_at",
                 )
                 if c in legacy_matter_cols
             ]
@@ -1363,6 +1385,10 @@ def _init_sqlite_db() -> None:
                 client_email TEXT NOT NULL DEFAULT '',
                 client_address TEXT NOT NULL DEFAULT '',
                 cad_archetype TEXT NOT NULL DEFAULT '',
+                payment_status TEXT NOT NULL DEFAULT 'UNPAID',
+                payment_link_url TEXT NOT NULL DEFAULT '',
+                deposit_paid_at TEXT NOT NULL DEFAULT '',
+                paid_at TEXT NOT NULL DEFAULT '',
                 archived INTEGER NOT NULL DEFAULT 0,
                 is_demo INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL,
@@ -1547,6 +1573,7 @@ def _init_sqlite_db() -> None:
 
             CREATE INDEX IF NOT EXISTS idx_events_matter_id ON events(matter_id, id DESC);
             CREATE INDEX IF NOT EXISTS idx_events_tenant_matter_id ON events(tenant_id, matter_id, id DESC);
+            CREATE INDEX IF NOT EXISTS idx_events_tenant_id_desc ON events(tenant_id, id DESC);
             CREATE INDEX IF NOT EXISTS idx_triage_items_matter_id ON triage_items(matter_id);
             CREATE INDEX IF NOT EXISTS idx_triage_items_tenant_matter_id ON triage_items(tenant_id, matter_id);
             CREATE INDEX IF NOT EXISTS idx_matters_updated_at ON matters(updated_at DESC);
@@ -1557,6 +1584,7 @@ def _init_sqlite_db() -> None:
             CREATE INDEX IF NOT EXISTS idx_quote_line_items_matter_sort ON quote_line_items(matter_id, sort_order, id);
             CREATE INDEX IF NOT EXISTS idx_quote_line_items_tenant_matter_sort ON quote_line_items(tenant_id, matter_id, sort_order, id);
             CREATE INDEX IF NOT EXISTS idx_tenant_api_keys_hash ON tenant_api_keys(key_hash);
+            CREATE INDEX IF NOT EXISTS idx_tenant_api_keys_prefix ON tenant_api_keys(key_prefix);
             CREATE INDEX IF NOT EXISTS idx_tenant_api_keys_tenant ON tenant_api_keys(tenant_id);
             CREATE INDEX IF NOT EXISTS idx_subscriptions_status ON subscriptions(status);
             CREATE INDEX IF NOT EXISTS idx_subscriptions_stripe_customer ON subscriptions(stripe_customer_id);
@@ -1642,6 +1670,10 @@ def _init_sqlite_db() -> None:
             ("client_email", "TEXT NOT NULL DEFAULT ''"),
             ("client_address", "TEXT NOT NULL DEFAULT ''"),
             ("cad_archetype", "TEXT NOT NULL DEFAULT ''"),
+            ("payment_status", "TEXT NOT NULL DEFAULT 'UNPAID'"),
+            ("payment_link_url", "TEXT NOT NULL DEFAULT ''"),
+            ("deposit_paid_at", "TEXT NOT NULL DEFAULT ''"),
+            ("paid_at", "TEXT NOT NULL DEFAULT ''"),
             ("archived", "INTEGER NOT NULL DEFAULT 0"),
             ("is_demo", "INTEGER NOT NULL DEFAULT 0"),
         ):
@@ -1772,7 +1804,6 @@ def generate_next_matter_id(
     tid = _resolve_tenant(tenant_id)
     date_ymd = (date_str or utc_now()[:10]).replace("-", "")
     is_pg = not isinstance(conn, sqlite3.Connection)
-    ph = "%s" if is_pg else "?"
     if is_pg:
         seq_row = conn.execute(
             "SELECT last_seq FROM matter_sequences WHERE tenant_id = %s AND date_ymd = %s FOR UPDATE",
@@ -1792,8 +1823,8 @@ def generate_next_matter_id(
         ).fetchall()
     else:
         existing_rows = conn.execute(
-            "SELECT matter_id FROM matters WHERE matter_id LIKE ?",
-            (f"MAT-{date_ymd}-%",),
+            "SELECT matter_id FROM matters WHERE tenant_id = ? AND matter_id LIKE ?",
+            (tid, f"MAT-{date_ymd}-%"),
         ).fetchall()
     for row in existing_rows:
         existing_id = row["matter_id"]
@@ -1821,7 +1852,7 @@ def ensure_tenant(
             _ensure_tenant_pg(conn, tid, name=name, plan=plan, now=now)
             row = conn.execute("SELECT * FROM tenants WHERE tenant_id = %s", (tid,)).fetchone()
             return dict(row)
-    with get_conn() as conn:
+    with get_write_conn() as conn:
         conn.execute(
             "INSERT OR IGNORE INTO tenants (tenant_id, name, plan, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
             (tid, name or tid, plan, now, now),
@@ -1859,7 +1890,7 @@ def next_matter_id(
                 raise OverflowError("matter_sequence_exhausted")
         return f"MAT-{ymd}-{seq:03d}"
 
-    with get_conn() as conn:
+    with get_write_conn() as conn:
         conn.execute(
             "INSERT OR IGNORE INTO tenants (tenant_id, name, plan, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
             (tid, tid, "internal" if tid == DEFAULT_TENANT_ID else "saas", now, now),
@@ -2458,7 +2489,7 @@ def seed_demo_matter(tenant_id: str | None = None) -> dict[str, Any]:
     if is_pg:
         with pg_transaction(tid) as conn:
             return _run(conn)
-    with get_conn() as conn:
+    with get_write_conn() as conn:
         return _run(conn)
 
 
@@ -2493,7 +2524,7 @@ def clear_demo_matters(tenant_id: str | None = None) -> dict[str, Any]:
     if is_pg:
         with pg_transaction(tid) as conn:
             return _run(conn)
-    with get_conn() as conn:
+    with get_write_conn() as conn:
         return _run(conn)
 
 
@@ -2644,6 +2675,10 @@ def empty_state(tenant_id: str | None = None) -> dict[str, Any]:
         "client_company": "",
         "client_email": "",
         "client_address": "",
+        "payment_status": "UNPAID",
+        "payment_link_url": "",
+        "deposit_paid_at": "",
+        "paid_at": "",
         "quote_totals": {},
         "webhookQueueCount": 0,
         "idempotencyLocked": True,
@@ -2759,7 +2794,7 @@ def replace_quote_line_items(
     if is_postgres_enabled():
         with pg_transaction(tid) as conn:
             return _replace_line_items_conn(conn, matter_id, items, now, tenant_id=tid)
-    with get_conn() as conn:
+    with get_write_conn() as conn:
         return _replace_line_items_conn(conn, matter_id, items, now, tenant_id=tid)
 
 
@@ -2803,7 +2838,7 @@ def add_quote_line_item(
                 ),
             ).fetchone()
             return _row_to_line_item(row)
-    with get_conn() as conn:
+    with get_write_conn() as conn:
         max_row = conn.execute(
             "SELECT COALESCE(MAX(sort_order), -1) AS m FROM quote_line_items WHERE tenant_id = ? AND matter_id = ?",
             (tid, matter_id),
@@ -2846,7 +2881,7 @@ def update_quote_line_item(
     _ensure_initialized()
     tid = validate_tenant_id(tenant_id)
     now = utc_now()
-    ctx = pg_transaction(tid) if is_postgres_enabled() else get_conn()
+    ctx = pg_transaction(tid) if is_postgres_enabled() else get_write_conn()
     with ctx as conn:
         is_pg = not isinstance(conn, sqlite3.Connection)
         ph = "%s" if is_pg else "?"
@@ -2898,7 +2933,7 @@ def update_quote_line_item(
 def delete_quote_line_item(tenant_id: str, matter_id: str, item_id: int) -> bool:
     _ensure_initialized()
     tid = validate_tenant_id(tenant_id)
-    ctx = pg_transaction(tid) if is_postgres_enabled() else get_conn()
+    ctx = pg_transaction(tid) if is_postgres_enabled() else get_write_conn()
     with ctx as conn:
         is_pg = not isinstance(conn, sqlite3.Connection)
         ph = "%s" if is_pg else "?"
@@ -2917,7 +2952,7 @@ def reorder_quote_line_items(
     _ensure_initialized()
     tid = validate_tenant_id(tenant_id)
     now = utc_now()
-    ctx = pg_transaction(tid) if is_postgres_enabled() else get_conn()
+    ctx = pg_transaction(tid) if is_postgres_enabled() else get_write_conn()
     with ctx as conn:
         is_pg = not isinstance(conn, sqlite3.Connection)
         ph = "%s" if is_pg else "?"
@@ -2939,7 +2974,7 @@ def save_quote_bundle(
     _ensure_initialized()
     tid = validate_tenant_id(tenant_id)
     now = utc_now()
-    ctx = pg_transaction(tid) if is_postgres_enabled() else get_conn()
+    ctx = pg_transaction(tid) if is_postgres_enabled() else get_write_conn()
     event_to_log: tuple[str, str] | None = None
     with ctx as conn:
         is_pg = not isinstance(conn, sqlite3.Connection)
@@ -3142,7 +3177,6 @@ def _read_state(
     return {
         "empty": False,
         "has_matters": True,
-        "tenant_id": tid,
         "matter_id": mid,
         "nickname": m["nickname"] or "",
         "intake_summary": m["intake_summary"] or "",
@@ -3172,6 +3206,10 @@ def _read_state(
         "client_company": m["client_company"] or "",
         "client_email": m["client_email"] or "",
         "client_address": m["client_address"] or "",
+        "payment_status": (m["payment_status"] or "UNPAID") if "payment_status" in m.keys() else "UNPAID",
+        "payment_link_url": (m["payment_link_url"] or "") if "payment_link_url" in m.keys() else "",
+        "deposit_paid_at": (m["deposit_paid_at"] or "") if "deposit_paid_at" in m.keys() else "",
+        "paid_at": (m["paid_at"] or "") if "paid_at" in m.keys() else "",
         "quote_totals": quote_totals,
         "webhookQueueCount": m["webhook_queue_count"],
         "idempotencyLocked": bool(m["idempotency_locked"]),
@@ -3448,6 +3486,15 @@ def update_state(
             "client_company": ("client_company", lambda v: str(v or "").strip()[:160]),
             "client_email": ("client_email", lambda v: str(v or "").strip()[:160]),
             "client_address": ("client_address", lambda v: str(v or "").strip()[:320]),
+            "payment_status": (
+                "payment_status",
+                lambda v: str(v or "UNPAID").strip().upper()
+                if str(v or "UNPAID").strip().upper() in VALID_PAYMENT_STATUSES
+                else "UNPAID",
+            ),
+            "payment_link_url": ("payment_link_url", lambda v: str(v or "").strip()[:2048]),
+            "deposit_paid_at": ("deposit_paid_at", lambda v: str(v or "").strip()[:40]),
+            "paid_at": ("paid_at", lambda v: str(v or "").strip()[:40]),
         }
         for key, (col, cast) in mapping.items():
             if key in body:
@@ -3797,7 +3844,7 @@ def create_tenant_api_key(
             ).fetchone()
             key_id = int(row["id"])
     else:
-        with get_conn() as conn:
+        with get_write_conn() as conn:
             cur = conn.execute(
                 """
                 INSERT INTO tenant_api_keys (
@@ -3934,7 +3981,7 @@ def revoke_tenant_api_key(
     if is_postgres_enabled():
         with pg_transaction(DEFAULT_TENANT_ID) as conn:
             return _run(conn)
-    with get_conn() as conn:
+    with get_write_conn() as conn:
         return _run(conn)
 
 
@@ -4500,16 +4547,26 @@ def apply_billing_sync_event(
     now = utc_now()
 
     def _run(conn: Any, ph: str) -> dict[str, Any]:
-        existing = conn.execute(
-            f"SELECT event_id, received_at, status FROM billing_sync_events WHERE event_id = {ph}",
-            (eid,),
-        ).fetchone()
-        if existing:
+        p4 = ", ".join([ph] * 4)
+        ev_cur = conn.execute(
+            f"""
+            INSERT INTO billing_sync_events (
+                event_id, tenant_id, event_type, payload_sha256, status, received_at
+            ) VALUES ({p4}, 'applied', {ph})
+            ON CONFLICT(event_id) DO NOTHING
+            """,
+            (eid, tid, etype, payload_sha256, now),
+        )
+        if ev_cur.rowcount == 0:
+            existing = conn.execute(
+                f"SELECT event_id, received_at, status FROM billing_sync_events WHERE event_id = {ph}",
+                (eid,),
+            ).fetchone()
             return {
                 "applied": False,
                 "deduplicated": True,
                 "event_id": eid,
-                "first_seen_at": existing["received_at"],
+                "first_seen_at": existing["received_at"] if existing else now,
             }
 
         raw_plan = (
@@ -4733,16 +4790,6 @@ def apply_billing_sync_event(
             ),
         )
 
-        p5 = ", ".join([ph] * 4)
-        conn.execute(
-            f"""
-            INSERT INTO billing_sync_events (
-                event_id, tenant_id, event_type, payload_sha256, status, received_at
-            ) VALUES ({p5}, 'applied', {ph})
-            """,
-            (eid, tid, etype, payload_sha256, now),
-        )
-
         sub_row = conn.execute(f"SELECT * FROM subscriptions WHERE tenant_id = {ph}", (tid,)).fetchone()
         plan_row = conn.execute(f"SELECT * FROM plans WHERE plan_code = {ph}", (plan_code,)).fetchone()
         return {
@@ -4757,7 +4804,7 @@ def apply_billing_sync_event(
     if is_postgres_enabled():
         with pg_transaction(tid) as conn:
             return _run(conn, "%s")
-    with get_conn() as conn:
+    with get_write_conn() as conn:
         return _run(conn, "?")
 
 
@@ -4947,7 +4994,6 @@ def upsert_subscription(
         raise ValueError("tenant_id is required")
     _ensure_initialized()
     now = utc_now()
-
     def _run(conn: Any, ph: str) -> dict[str, Any]:
         return _upsert_subscription_in_conn(
             conn,
@@ -4974,7 +5020,7 @@ def upsert_subscription(
     if is_postgres_enabled():
         with pg_transaction(tid) as conn:
             return _run(conn, "%s")
-    with get_conn() as conn:
+    with get_write_conn() as conn:
         return _run(conn, "?")
 
 
@@ -4995,17 +5041,26 @@ def apply_stripe_webhook_event(
     now = utc_now()
 
     def _run(conn: Any, ph: str) -> dict[str, Any]:
-        existing = conn.execute(
-            f"SELECT received_at FROM stripe_webhook_events WHERE event_id = {ph}",
-            (eid,),
-        ).fetchone()
-        if existing:
+        p5 = ", ".join([ph] * 5)
+        ev_cur = conn.execute(
+            f"""
+            INSERT INTO stripe_webhook_events (event_id, event_type, tenant_id, payload_sha256, received_at)
+            VALUES ({p5})
+            ON CONFLICT(event_id) DO NOTHING
+            """,
+            (eid, str(event_type or ""), tid, str(payload_sha256 or ""), now),
+        )
+        if ev_cur.rowcount == 0:
+            existing = conn.execute(
+                f"SELECT received_at FROM stripe_webhook_events WHERE event_id = {ph}",
+                (eid,),
+            ).fetchone()
             return {
                 "accepted": False,
                 "applied": False,
                 "deduplicated": True,
                 "event_id": eid,
-                "first_seen_at": existing["received_at"],
+                "first_seen_at": existing["received_at"] if existing else now,
                 "subscription": None,
             }
 
@@ -5019,14 +5074,6 @@ def apply_stripe_webhook_event(
                 **subscription_updates,
             )
 
-        p5 = ", ".join([ph] * 5)
-        conn.execute(
-            f"""
-            INSERT INTO stripe_webhook_events (event_id, event_type, tenant_id, payload_sha256, received_at)
-            VALUES ({p5})
-            """,
-            (eid, str(event_type or ""), tid, str(payload_sha256 or ""), now),
-        )
         return {
             "accepted": True,
             "applied": True,
@@ -5039,7 +5086,7 @@ def apply_stripe_webhook_event(
     if is_postgres_enabled():
         with pg_transaction(tid) as conn:
             return _run(conn, "%s")
-    with get_conn() as conn:
+    with get_write_conn() as conn:
         return _run(conn, "?")
 
 
@@ -5077,7 +5124,7 @@ def record_usage_event(
             ).fetchone()
             ev_id = int(row["id"]) if row else 0
     else:
-        with get_conn() as conn:
+        with get_write_conn() as conn:
             cur = conn.execute(
                 """
                 INSERT INTO usage_events (
@@ -5102,8 +5149,7 @@ def record_usage_event(
 def get_usage_summary(tenant_id: str = "default", month_prefix: str | None = None) -> dict[str, int]:
     """Return counts for active FieldIT matters and monthly compiles."""
     tid = str(tenant_id or "default").strip() or "default"
-    ym = month_prefix or utc_now()[:7]
-    like_month = f"{ym}%"
+    period = str(month_prefix or "").strip() or current_billing_period()
     _ensure_initialized()
 
     def _run(conn: Any, ph: str) -> dict[str, int]:
@@ -5116,26 +5162,22 @@ def get_usage_summary(tenant_id: str = "default", month_prefix: str | None = Non
             """,
             (tid,),
         ).fetchone()
-        compiles_row = conn.execute(
+        usage_rows = conn.execute(
             f"""
-            SELECT COALESCE(SUM(quantity), 0) AS c FROM usage_events
-            WHERE tenant_id = {ph}
-              AND event_type IN ('typst_compile', 'invoice_compile')
-              AND created_at LIKE {ph}
+            SELECT event_type, COALESCE(SUM(quantity), 0) AS total
+            FROM usage_events
+            WHERE tenant_id = {ph} AND billing_period = {ph}
+            GROUP BY event_type
             """,
-            (tid, like_month),
-        ).fetchone()
-        total_events_row = conn.execute(
-            f"""
-            SELECT COALESCE(SUM(quantity), 0) AS c FROM usage_events
-            WHERE tenant_id = {ph} AND created_at LIKE {ph}
-            """,
-            (tid, like_month),
-        ).fetchone()
+            (tid, period),
+        ).fetchall()
+        counts: dict[str, int] = {str(r["event_type"]): int(r["total"] or 0) for r in usage_rows}
+        compiles_this_month = counts.get("typst_compile", 0) + counts.get("invoice_compile", 0)
+        events_this_month = sum(counts.values())
         return {
             "active_fieldit_matters": int(matters_row["c"] or 0),
-            "compiles_this_month": int(compiles_row["c"] or 0),
-            "events_this_month": int(total_events_row["c"] or 0),
+            "compiles_this_month": compiles_this_month,
+            "events_this_month": events_this_month,
         }
 
     if is_postgres_enabled():
@@ -5143,6 +5185,7 @@ def get_usage_summary(tenant_id: str = "default", month_prefix: str | None = Non
             return _run(conn, "%s")
     with get_conn() as conn:
         return _run(conn, "?")
+
 
 def get_monthly_usage(
     tenant_id: str,
@@ -5180,6 +5223,105 @@ def get_monthly_usage(
     }
 
 
+def get_billing_status_snapshot(
+    tenant_id: str = "default",
+    billing_period: str | None = None,
+) -> dict[str, Any]:
+    """Read plans, tenant subscription, grouped monthly usage, and active FieldIT matter count in one transaction."""
+    tid = str(tenant_id or "default").strip() or "default"
+    period = str(billing_period or "").strip() or current_billing_period()
+    _ensure_initialized()
+
+    def _run(conn: Any, ph: str) -> dict[str, Any]:
+        plan_rows = conn.execute(
+            "SELECT * FROM plans WHERE active = 1 ORDER BY monthly_price_cents ASC, plan_code ASC"
+        ).fetchall()
+        plans = [_row_to_plan(r) for r in plan_rows]
+
+        sub_row = conn.execute(
+            f"SELECT * FROM subscriptions WHERE tenant_id = {ph}",
+            (tid,),
+        ).fetchone()
+        subscription = _row_to_subscription(sub_row) if sub_row else None
+
+        usage_rows = conn.execute(
+            f"""
+            SELECT event_type, COALESCE(SUM(quantity), 0) AS total
+            FROM usage_events
+            WHERE tenant_id = {ph} AND billing_period = {ph}
+            GROUP BY event_type
+            """,
+            (tid, period),
+        ).fetchall()
+        counts: dict[str, int] = {str(r["event_type"]): int(r["total"] or 0) for r in usage_rows}
+        matters_used = counts.get("matter_create", 0)
+        compiles_used = counts.get("typst_compile", 0) + counts.get("invoice_compile", 0)
+        total_events = sum(counts.values())
+
+        matters_row = conn.execute(
+            """
+            SELECT COUNT(*) AS c FROM matters
+            WHERE archived = 0
+              AND (LOWER(entity) LIKE 'fieldit%' OR LOWER(entity) = 'it_whitelabel' OR LOWER(entity) = 'it field services')
+            """
+        ).fetchone()
+        active_fieldit_matters = int(matters_row["c"] or 0)
+
+        plan: dict[str, Any] | None = None
+        if subscription is not None:
+            ref_id = str(subscription.get("plan_id") or "").strip().lower()
+            ref_code = str(subscription.get("plan_code") or "").strip().lower()
+            refs = {ref for ref in (ref_id, ref_code) if ref}
+            for candidate in plans:
+                if (
+                    str(candidate.get("plan_id") or "").strip().lower() in refs
+                    or str(candidate.get("plan_code") or "").strip().lower() in refs
+                ):
+                    plan = candidate
+                    break
+            if plan is None and refs:
+                ref_a = ref_id or ref_code
+                ref_b = ref_code or ref_id
+                fallback_row = conn.execute(
+                    f"""
+                    SELECT * FROM plans
+                    WHERE LOWER(plan_code) = {ph}
+                       OR LOWER(plan_id) = {ph}
+                       OR LOWER(plan_code) = {ph}
+                       OR LOWER(plan_id) = {ph}
+                    LIMIT 1
+                    """,
+                    (ref_a, ref_a, ref_b, ref_b),
+                ).fetchone()
+                if fallback_row is not None:
+                    plan = _row_to_plan(fallback_row)
+
+        return {
+            "tenant_id": tid,
+            "billing_period": period,
+            "plans": plans,
+            "subscription": subscription,
+            "plan": plan,
+            "monthly_usage": {
+                "matters_used": matters_used,
+                "compiles_used": compiles_used,
+                "total_events": total_events,
+                "by_type": counts,
+            },
+            "usage_summary": {
+                "active_fieldit_matters": active_fieldit_matters,
+                "compiles_this_month": compiles_used,
+                "events_this_month": total_events,
+            },
+        }
+
+    if is_postgres_enabled():
+        with pg_transaction() as conn:
+            return _run(conn, "%s")
+    with get_conn() as conn:
+        return _run(conn, "?")
+
+
 def record_stripe_webhook_event(
     event_id: str,
     event_type: str,
@@ -5194,24 +5336,25 @@ def record_stripe_webhook_event(
     now = utc_now()
 
     def _run(conn: Any, ph: str) -> dict[str, Any]:
-        existing = conn.execute(
-            f"SELECT received_at FROM stripe_webhook_events WHERE event_id = {ph}",
-            (eid,),
-        ).fetchone()
-        if existing:
-            return {
-                "accepted": False,
-                "event_id": eid,
-                "first_seen_at": existing["received_at"],
-            }
         p5 = ", ".join([ph] * 5)
-        conn.execute(
+        cur = conn.execute(
             f"""
             INSERT INTO stripe_webhook_events (event_id, event_type, tenant_id, payload_sha256, received_at)
             VALUES ({p5})
+            ON CONFLICT(event_id) DO NOTHING
             """,
             (eid, str(event_type or ""), str(tenant_id or ""), str(payload_sha256 or ""), now),
         )
+        if cur.rowcount == 0:
+            existing = conn.execute(
+                f"SELECT received_at FROM stripe_webhook_events WHERE event_id = {ph}",
+                (eid,),
+            ).fetchone()
+            return {
+                "accepted": False,
+                "event_id": eid,
+                "first_seen_at": existing["received_at"] if existing else now,
+            }
         return {
             "accepted": True,
             "event_id": eid,
@@ -5221,7 +5364,7 @@ def record_stripe_webhook_event(
     if is_postgres_enabled():
         with pg_transaction(tid or None) as conn:
             return _run(conn, "%s")
-    with get_conn() as conn:
+    with get_write_conn() as conn:
         return _run(conn, "?")
 
 
