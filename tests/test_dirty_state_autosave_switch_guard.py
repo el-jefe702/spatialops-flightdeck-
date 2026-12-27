@@ -152,7 +152,13 @@ function createEnv(pathname, fetchImpl) {{
         const e = Object.assign({{ currentTarget: this, target: this, preventDefault() {{ this.defaultPrevented = true; }}, stopPropagation() {{}} }}, eventObj || {{}});
         if (evt === 'click' && typeof this.onclick === 'function') this.onclick.call(this, e);
         (this.listeners[evt] || []).forEach(fn => fn.call(this, e));
-        if (this.parentElement && (evt === 'input' || evt === 'click')) {{
+        if (evt === 'input' || evt === 'focusout') {{
+          let cur = this.parentElement;
+          while (cur) {{
+            (cur.listeners[evt] || []).forEach(fn => fn.call(cur, e));
+            cur = cur.parentElement;
+          }}
+        }} else if (this.parentElement && evt === 'click') {{
           (this.parentElement.listeners[evt] || []).forEach(fn => fn.call(this.parentElement, e));
         }}
       }},
@@ -861,3 +867,410 @@ def test_switch_matter_prompts_when_dirty_and_isolates_drafts_by_matter_id() -> 
     assert out["switchedToMatterB"] is True
     assert out["matterADraftAfterDiscard"] is None
     assert out["matterBDraft"] is None
+
+
+@pytest.mark.skipif(NODE_BIN is None, reason="node runtime not available")
+def test_stage01_discovery_typing_debounces_through_disctracker_and_preserves_voice_notes() -> None:
+    script = _HARNESS + """
+(async () => {
+  const existingVoiceNote = 'Client requested anodized 6061-T6 with ±0.05mm bore tolerance';
+  const postedStates = [];
+  let postCountDuringTyping = 0;
+  let inTypingPhase = false;
+  let inInputHandler = false;
+  let syncLocalStorageWritesDuringInput = 0;
+  let stepperRefreshesDuringTyping = 0;
+  let lifecycleRefreshesDuringTyping = 0;
+
+  const fetchImpl = async (url, opts) => {
+    if (url.startsWith('/api/state?')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          matter_id: 'MAT-20261225-050',
+          updated_at: new Date(Date.now() - 60000).toISOString(),
+          discovery_json: JSON.stringify({
+            questions: [{ id: 'SPEC-01', question: 'Material?', answer: '' }],
+            voice_prompt: 'Ask about tolerances',
+            notes: existingVoiceNote
+          }),
+          gates: { '01': 'OPEN' }
+        })
+      };
+    }
+    if (url === '/api/state' && opts && opts.method === 'POST') {
+      if (inTypingPhase) postCountDuringTyping++;
+      postedStates.push(JSON.parse(opts.body));
+      // Simulate 50ms network RTT
+      await new Promise(r => setTimeout(r, 50));
+      return { ok: true, status: 200, text: async () => JSON.stringify({ matter_id: 'MAT-20261225-050' }) };
+    }
+    return { ok: true, status: 200, text: async () => '{}' };
+  };
+
+  const { sandbox, win, doc, main } = createEnv('/stage_01_build_solution_planner_01b/code.html', fetchImpl);
+
+  const origSetItem = win.localStorage.setItem;
+  win.localStorage.setItem = (k, v) => {
+    if (inInputHandler) syncLocalStorageWritesDuringInput++;
+    return origSetItem(k, v);
+  };
+
+  sandbox.refreshStepperVisuals = () => {
+    if (inTypingPhase) stepperRefreshesDuringTyping++;
+  };
+  win.__fdRefreshLifecycleBar = () => {
+    if (inTypingPhase) lifecycleRefreshesDuringTyping++;
+  };
+
+  const ledger = doc.createElement('section');
+  ledger.setAttribute('aria-label', 'Locked and Open Fact Ledger');
+  const hdr = doc.createElement('header');
+  ledger.appendChild(hdr);
+  main.appendChild(ledger);
+
+  const realCreate = doc.createElement;
+  doc.createElement = function(tag) {
+    const el = realCreate(tag);
+    if (tag === 'div') {
+      Object.defineProperty(el, 'innerHTML', {
+        set(html) {
+          if (html.includes('fd-discovery-list')) {
+            const ids = [
+              ['div', 'fd-discovery-list'],
+              ['textarea', 'fd-voice-prompt-box'],
+              ['span', 'fd-s01-disc-status'],
+              ['button', 'fd-s01-gen-btn'],
+              ['button', 'fd-s01-copy-voice-btn'],
+              ['button', 'fd-s01-lock-btn']
+            ];
+            ids.forEach(([t, id]) => {
+              const c = id === 'fd-discovery-list' ? doc.createElement(t) : realCreate(t);
+              c.id = id;
+              el.appendChild(c);
+              doc.registerId(c);
+            });
+          } else if (html.includes('fd-disc-answer')) {
+            const inp = realCreate('input');
+            inp.className = 'fd-disc-answer';
+            inp.dataset.qid = 'SPEC-01';
+            inp.dataset.question = 'Material?';
+            const m = html.match(/value="([^"]*)"/);
+            inp.value = m ? m[1] : '';
+            el.appendChild(inp);
+          }
+        }
+      });
+    }
+    return el;
+  };
+
+  loadScript(sandbox, 'flightdeck-core.js');
+  loadScript(sandbox, 'flightdeck-stages.js');
+
+  sandbox.saveLocalOnly({
+    matter_id: 'MAT-20261225-050',
+    discovery_json: JSON.stringify({
+      questions: [{ id: 'SPEC-01', question: 'Material?', answer: '' }],
+      voice_prompt: 'Ask about tolerances',
+      notes: existingVoiceNote
+    })
+  });
+
+  sandbox.mountStage01DiscoveryWorkbench();
+  await new Promise(r => setTimeout(r, 30));
+
+  const discInput = doc.querySelector('.fd-disc-answer');
+  const typedText = '6061-T6 Aluminum Bar';
+
+  inTypingPhase = true;
+  for (let i = 1; i <= 20; i++) {
+    discInput.value = typedText.slice(0, i);
+    inInputHandler = true;
+    discInput.dispatch('input');
+    inInputHandler = false;
+    if (i < 20) {
+      await new Promise(r => setTimeout(r, 60));
+    }
+  }
+  const postsRightAfterTyping = postedStates.length;
+  inTypingPhase = false;
+
+  // Wait 1750ms for 1500ms remote debounce + 50ms RTT to settle
+  await new Promise(r => setTimeout(r, 1750));
+
+  const parsedPayloads = postedStates.map(p => {
+    const dj = typeof p.discovery_json === 'string' ? JSON.parse(p.discovery_json) : p.discovery_json;
+    return dj;
+  });
+
+  process.stdout.write(JSON.stringify({
+    postCountDuringTyping,
+    postsRightAfterTyping,
+    totalPostsAfterSettle: postedStates.length,
+    syncLocalStorageWritesDuringInput,
+    stepperRefreshesDuringTyping,
+    lifecycleRefreshesDuringTyping,
+    notesInPayloads: parsedPayloads.map(d => d.notes),
+    finalAnswer: parsedPayloads[0] && parsedPayloads[0].questions[0] ? parsedPayloads[0].questions[0].answer : null,
+    existingVoiceNote
+  }) + '\\n');
+})();
+"""
+    out = _run_node(script)
+    assert out["postCountDuringTyping"] == 0
+    assert out["postsRightAfterTyping"] == 0
+    assert out["totalPostsAfterSettle"] == 1
+    assert out["syncLocalStorageWritesDuringInput"] == 0
+    assert out["stepperRefreshesDuringTyping"] == 0
+    assert out["lifecycleRefreshesDuringTyping"] == 0
+    assert out["finalAnswer"] == "6061-T6 Aluminum Bar"
+    assert out["notesInPayloads"] == [out["existingVoiceNote"]]
+    assert "" not in out["notesInPayloads"]
+
+
+@pytest.mark.skipif(NODE_BIN is None, reason="node runtime not available")
+def test_stage01_discovery_focusout_flushes_immediately_and_cancels_timer() -> None:
+    script = _HARNESS + """
+(async () => {
+  const existingVoiceNote = 'Preserve voice notes on focusout flush';
+  const postedStates = [];
+  const fetchImpl = async (url, opts) => {
+    if (url.startsWith('/api/state?')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          matter_id: 'MAT-20261225-051',
+          updated_at: new Date(Date.now() - 60000).toISOString(),
+          discovery_json: JSON.stringify({
+            questions: [{ id: 'SPEC-01', question: 'Material?', answer: '' }],
+            voice_prompt: 'Ask about finish',
+            notes: existingVoiceNote
+          }),
+          gates: { '01': 'OPEN' }
+        })
+      };
+    }
+    if (url === '/api/state' && opts && opts.method === 'POST') {
+      postedStates.push(JSON.parse(opts.body));
+      return { ok: true, status: 200, text: async () => JSON.stringify({ matter_id: 'MAT-20261225-051' }) };
+    }
+    return { ok: true, status: 200, text: async () => '{}' };
+  };
+
+  const { sandbox, win, doc, main } = createEnv('/stage_01_build_solution_planner_01b/code.html', fetchImpl);
+
+  const ledger = doc.createElement('section');
+  ledger.setAttribute('aria-label', 'Locked and Open Fact Ledger');
+  ledger.appendChild(doc.createElement('header'));
+  main.appendChild(ledger);
+
+  const realCreate = doc.createElement;
+  doc.createElement = function(tag) {
+    const el = realCreate(tag);
+    if (tag === 'div') {
+      Object.defineProperty(el, 'innerHTML', {
+        set(html) {
+          if (html.includes('fd-discovery-list')) {
+            const ids = [
+              ['div', 'fd-discovery-list'],
+              ['textarea', 'fd-voice-prompt-box'],
+              ['span', 'fd-s01-disc-status'],
+              ['button', 'fd-s01-gen-btn'],
+              ['button', 'fd-s01-copy-voice-btn'],
+              ['button', 'fd-s01-lock-btn']
+            ];
+            ids.forEach(([t, id]) => {
+              const c = id === 'fd-discovery-list' ? doc.createElement(t) : realCreate(t);
+              c.id = id;
+              el.appendChild(c);
+              doc.registerId(c);
+            });
+          } else if (html.includes('fd-disc-answer')) {
+            const inp = realCreate('input');
+            inp.className = 'fd-disc-answer';
+            inp.dataset.qid = 'SPEC-01';
+            inp.dataset.question = 'Material?';
+            const m = html.match(/value="([^"]*)"/);
+            inp.value = m ? m[1] : '';
+            el.appendChild(inp);
+          }
+        }
+      });
+    }
+    return el;
+  };
+
+  loadScript(sandbox, 'flightdeck-core.js');
+  loadScript(sandbox, 'flightdeck-stages.js');
+
+  sandbox.saveLocalOnly({
+    matter_id: 'MAT-20261225-051',
+    discovery_json: JSON.stringify({
+      questions: [{ id: 'SPEC-01', question: 'Material?', answer: '' }],
+      voice_prompt: 'Ask about finish',
+      notes: existingVoiceNote
+    })
+  });
+
+  sandbox.mountStage01DiscoveryWorkbench();
+  await new Promise(r => setTimeout(r, 30));
+
+  const discInput = doc.querySelector('.fd-disc-answer');
+  discInput.value = 'Bead-blasted 304 SS';
+  discInput.dispatch('input');
+  const postsBeforeFocusout = postedStates.length;
+
+  // Dispatch focusout immediately without waiting 1500ms
+  discInput.dispatch('focusout');
+  await new Promise(r => setTimeout(r, 40));
+  const postsImmediatelyAfterFocusout = postedStates.length;
+
+  // Wait past the 1500ms remote debounce window to ensure no duplicate trailing write fires
+  await new Promise(r => setTimeout(r, 1750));
+  const postsAfterDebounceWindow = postedStates.length;
+
+  const firstPayload = postedStates[0]
+    ? (typeof postedStates[0].discovery_json === 'string' ? JSON.parse(postedStates[0].discovery_json) : postedStates[0].discovery_json)
+    : null;
+
+  process.stdout.write(JSON.stringify({
+    postsBeforeFocusout,
+    postsImmediatelyAfterFocusout,
+    postsAfterDebounceWindow,
+    flushedAnswer: firstPayload && firstPayload.questions[0] ? firstPayload.questions[0].answer : null,
+    flushedNotes: firstPayload ? firstPayload.notes : null,
+    existingVoiceNote
+  }) + '\\n');
+})();
+"""
+    out = _run_node(script)
+    assert out["postsBeforeFocusout"] == 0
+    assert out["postsImmediatelyAfterFocusout"] == 1
+    assert out["postsAfterDebounceWindow"] == 1
+    assert out["flushedAnswer"] == "Bead-blasted 304 SS"
+    assert out["flushedNotes"] == out["existingVoiceNote"]
+
+
+@pytest.mark.skipif(NODE_BIN is None, reason="node runtime not available")
+def test_stage01_discovery_focusout_fallback_without_disctracker() -> None:
+    script = _HARNESS + """
+(async () => {
+  const existingVoiceNote = 'Voice note preserved in fallback focusout save';
+  const postedStates = [];
+  const fetchImpl = async (url, opts) => {
+    if (url.startsWith('/api/state?')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          matter_id: 'MAT-20261225-052',
+          updated_at: new Date(Date.now() - 60000).toISOString(),
+          discovery_json: JSON.stringify({
+            questions: [{ id: 'SPEC-01', question: 'Material?', answer: '' }],
+            voice_prompt: 'Ask about tolerance',
+            notes: existingVoiceNote
+          }),
+          gates: { '01': 'OPEN' }
+        })
+      };
+    }
+    if (url === '/api/state' && opts && opts.method === 'POST') {
+      postedStates.push(JSON.parse(opts.body));
+      return { ok: true, status: 200, text: async () => JSON.stringify({ matter_id: 'MAT-20261225-052' }) };
+    }
+    return { ok: true, status: 200, text: async () => '{}' };
+  };
+
+  const { sandbox, win, doc, main } = createEnv('/stage_01_build_solution_planner_01b/code.html', fetchImpl);
+
+  const ledger = doc.createElement('section');
+  ledger.setAttribute('aria-label', 'Locked and Open Fact Ledger');
+  ledger.appendChild(doc.createElement('header'));
+  main.appendChild(ledger);
+
+  const realCreate = doc.createElement;
+  doc.createElement = function(tag) {
+    const el = realCreate(tag);
+    if (tag === 'div') {
+      Object.defineProperty(el, 'innerHTML', {
+        set(html) {
+          if (html.includes('fd-discovery-list')) {
+            const ids = [
+              ['div', 'fd-discovery-list'],
+              ['textarea', 'fd-voice-prompt-box'],
+              ['span', 'fd-s01-disc-status'],
+              ['button', 'fd-s01-gen-btn'],
+              ['button', 'fd-s01-copy-voice-btn'],
+              ['button', 'fd-s01-lock-btn']
+            ];
+            ids.forEach(([t, id]) => {
+              const c = id === 'fd-discovery-list' ? doc.createElement(t) : realCreate(t);
+              c.id = id;
+              el.appendChild(c);
+              doc.registerId(c);
+            });
+          } else if (html.includes('fd-disc-answer')) {
+            const inp = realCreate('input');
+            inp.className = 'fd-disc-answer';
+            inp.dataset.qid = 'SPEC-01';
+            inp.dataset.question = 'Material?';
+            const m = html.match(/value="([^"]*)"/);
+            inp.value = m ? m[1] : '';
+            el.appendChild(inp);
+          }
+        }
+      });
+    }
+    return el;
+  };
+
+  loadScript(sandbox, 'flightdeck-core.js');
+  // Simulate fdDirtyRegistry unavailable
+  win.fdDirtyRegistry = null;
+  loadScript(sandbox, 'flightdeck-stages.js');
+
+  sandbox.saveLocalOnly({
+    matter_id: 'MAT-20261225-052',
+    discovery_json: JSON.stringify({
+      questions: [{ id: 'SPEC-01', question: 'Material?', answer: '' }],
+      voice_prompt: 'Ask about tolerance',
+      notes: existingVoiceNote
+    })
+  });
+
+  sandbox.mountStage01DiscoveryWorkbench();
+  await new Promise(r => setTimeout(r, 30));
+
+  const discInput = doc.querySelector('.fd-disc-answer');
+  discInput.value = 'Ti-6Al-4V';
+  discInput.dispatch('input');
+  await new Promise(r => setTimeout(r, 20));
+  const postsAfterInput = postedStates.length;
+
+  discInput.dispatch('focusout');
+  await new Promise(r => setTimeout(r, 40));
+  const postsAfterFocusout = postedStates.length;
+
+  const payload = postedStates[0]
+    ? (typeof postedStates[0].discovery_json === 'string' ? JSON.parse(postedStates[0].discovery_json) : postedStates[0].discovery_json)
+    : null;
+
+  process.stdout.write(JSON.stringify({
+    discTrackerIsNull: win.__fdStage01DiscTracker === null,
+    postsAfterInput,
+    postsAfterFocusout,
+    savedAnswer: payload && payload.questions[0] ? payload.questions[0].answer : null,
+    savedNotes: payload ? payload.notes : null,
+    existingVoiceNote
+  }) + '\\n');
+})();
+"""
+    out = _run_node(script)
+    assert out["discTrackerIsNull"] is True
+    assert out["postsAfterInput"] == 0
+    assert out["postsAfterFocusout"] == 1
+    assert out["savedAnswer"] == "Ti-6Al-4V"
+    assert out["savedNotes"] == out["existingVoiceNote"]

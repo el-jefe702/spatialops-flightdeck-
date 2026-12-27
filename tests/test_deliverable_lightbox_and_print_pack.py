@@ -47,7 +47,8 @@ def test_lightbox_script_included_on_all_flightdeck_pages_and_sw() -> None:
         )
 
     sw_src = SW_JS.read_text(encoding="utf-8")
-    assert "'/assets/flightdeck-lightbox.js'" in sw_src
+    assert "'/assets/flightdeck-lightbox.js'" not in sw_src
+    assert "pathname.startsWith('/assets/')" in sw_src
 
 
 def test_shell_stage02_stage04_stage05_wiring_and_css_contracts() -> None:
@@ -612,14 +613,14 @@ const sandbox = {{
   encodeURIComponent,
   FlightDeckBranding: {{
     containsParentBrand: (s) => /spatialops|slcreations|defiant fungi/i.test(String(s || '')),
+    mixHex: (hexA) => String(hexA || '#1E293B'),
+    bestAccessibleFg: () => '#0B0A10',
+    contrastRatio: () => 7.0,
+    svgToDataUri: (svg) => (svg ? 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(String(svg)) : ''),
     getActiveTenantSlug: () => '',
     loadLocalDraft: () => null,
     saveLocalDraft: () => {{}},
-    setActiveTenantSlug: () => {{}},
-    mixHex: (hexA) => String(hexA || '#1E293B'),
-    bestAccessibleFg: () => '#0B0A10',
-    contrastRatio: () => 12.0,
-    svgToDataUri: (svg) => 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(String(svg || ''))
+    setActiveTenantSlug: () => {{}}
   }},
   withTenantUrl: (u) => u,
   open: (url, target, features) => {{
