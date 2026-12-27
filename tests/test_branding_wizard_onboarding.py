@@ -304,7 +304,7 @@ def test_frontend_wizard_and_isolation_contracts() -> None:
     # flightdeck-branding.js uses tenant-scoped keys, expanded regex, and hydrates branding.html
     assert "flightdeck_brand_draft_v1:" in branding_js
     assert "flightdeck_active_tenant_v1:" in branding_js
-    assert "FlightDeck|FieldIT" in branding_js
+    assert r"Flight\s*Deck|FieldIT" in branding_js
     assert "hydrateBrandingStudioChrome" in branding_js
     assert "if (!document.body.dataset.brandingStudio)" not in branding_js
 

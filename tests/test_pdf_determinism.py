@@ -21,6 +21,7 @@ for _p in (str(REPO_ROOT), str(BACKEND_DIR), str(SCRIPTS_DIR)):
 
 import branding  # noqa: E402
 import db  # noqa: E402
+import doc_helpers  # noqa: E402
 import integrations  # noqa: E402
 import routes_stage02c_04  # noqa: E402
 
@@ -407,8 +408,6 @@ def test_cross_stage_determinism_stage02c_stage03m2_and_stage04(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    import doc_helpers
-
     monkeypatch.setattr(db, "DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "data" / "flightdeck.db"))
     db.reset_init_state()

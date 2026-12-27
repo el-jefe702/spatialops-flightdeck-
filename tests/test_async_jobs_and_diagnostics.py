@@ -806,6 +806,7 @@ global.fetch = async (url, opts) => {{
   applyHealthTelemetryToUI({{
     status: 'ok',
     dependencies_status: 'degraded',
+    degraded_reasons: ['n8n unreachable'],
     dependencies: {{
       n8n: {{ status: 'offline', detail: 'Refused' }},
       colab: {{ status: 'degraded', gpu: 'T4 GPU', latency_ms: 420 }}
@@ -814,6 +815,11 @@ global.fetch = async (url, opts) => {{
   const beaconClass = beaconDot.className;
   const colabStatusText = colabStatus.textContent;
   const colabHbText = colabHeartbeat.textContent;
+  const pillAriaLabel = healthPill.getAttribute('aria-label');
+  const pillAriaDescribedBy = healthPill.getAttribute('aria-describedby');
+  const pillTitle = healthPill.title || '';
+  const pillDescEl = document.getElementById('fd-health-pill-desc');
+  const pillDescText = pillDescEl ? pillDescEl.textContent : '';
 
   // 2. Run async job and verify polling to succeeded + duplicate-click lock
   const btn = makeEl('button', 'gen-btn');
@@ -851,6 +857,10 @@ global.fetch = async (url, opts) => {{
     beaconClass,
     colabStatusText,
     colabHbText,
+    pillAriaLabel,
+    pillAriaDescribedBy,
+    pillTitle,
+    pillDescText,
     onSuccessResult,
     postCount: fetchLog.filter(x => x === 'POST /api/stage02/generate').length,
     pollCount: jobPollCount,
@@ -862,6 +872,10 @@ global.fetch = async (url, opts) => {{
     assert "fd-dot-offline" in out["beaconClass"] or "fd-dot-degraded" in out["beaconClass"]
     assert "Degraded" in out["colabStatusText"]
     assert "DEGRADED" in out["colabHbText"] or "420ms" in out["colabHbText"]
+    assert out["pillAriaLabel"] is None
+    assert out["pillAriaDescribedBy"] == "fd-health-pill-desc"
+    assert "System Diagnostics (OFFLINE: n8n unreachable)" in out["pillTitle"]
+    assert out["pillDescText"] == out["pillTitle"]
     assert out["onSuccessResult"] == {"status": "generated"}
     assert out["postCount"] == 1
     assert out["pollCount"] >= 2

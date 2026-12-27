@@ -61,6 +61,10 @@ if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 from ast_quality_audit import count_js_silent_catches, count_python_silent_swallows  # noqa: E402
 PROJECT_DIR = os.environ.get("FLIGHTDECK_ROOT", os.path.dirname(SCRIPT_DIR))
+BACKEND_DIR = os.path.join(PROJECT_DIR, "backend")
+if BACKEND_DIR not in sys.path:
+    sys.path.insert(0, BACKEND_DIR)
+from quality_gates import detect_cad_template_mismatch, detect_failed_hard_lesson
 DASHBOARD_DIR = os.environ.get(
     "FLIGHTDECK_DASHBOARD_DIR",
     os.path.join(PROJECT_DIR, "stitch_spatialops_flightdeck_dashboard"),
@@ -1096,7 +1100,7 @@ def audit_inner_quality() -> dict[str, Any]:
             except OSError as exc:
                 print(f"[flightdeck-rsi] Failed to read lesson {lf}: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
                 continue
-            is_failed_hard = "FAILED_HARD" in ltxt
+            is_failed_hard = detect_failed_hard_lesson(ltxt)
             _file_audit_cache_put(_LESSON_AUDIT_CACHE, lesson_key, is_failed_hard)
         if is_failed_hard:
             failed_hard_count += 1
@@ -1132,13 +1136,7 @@ def audit_inner_quality() -> dict[str, Any]:
             except OSError as exc:
                 print(f"[flightdeck-rsi] Failed to read SCAD {scad_path}: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
                 continue
-            is_mismatch = (
-                "Parametric Enclosure / Mounting Plate" in scad_txt
-                and any(
-                    k in scad_txt.lower()
-                    for k in ("mustang", "balsa", "aircraft", "glider", "flyer", "tree", "jewelry", "p35", "p-35")
-                )
-            )
+            is_mismatch = detect_cad_template_mismatch(scad_txt)
             _file_audit_cache_put(_SCAD_AUDIT_CACHE, scad_key, is_mismatch)
         if is_mismatch:
             matter_folder = os.path.basename(os.path.dirname(scad_path))
