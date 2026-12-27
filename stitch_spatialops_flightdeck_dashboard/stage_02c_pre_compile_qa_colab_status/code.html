@@ -231,6 +231,10 @@
                   <input id="fd-s02c-whitelabel-toggle" type="checkbox">
                   <span>White-Label Override</span>
                 </label>
+                <label class="fd-static-site-toggle" for="fd-s02c-static-site-toggle">
+                  <input id="fd-s02c-static-site-toggle" type="checkbox">
+                  <span>Build Static Site (Zola)</span>
+                </label>
               </div>
               <div id="fd-s02c-compile-actions" class="flex flex-wrap items-center gap-xs"></div>
             </div>
@@ -266,6 +270,28 @@
                   </div>
                   <iframe id="fd-s02c-pdf-iframe" title="Compiled Deliverable PDF Preview" hidden class="fd-pdf-preview-frame"></iframe>
                 </div>
+              </div>
+            </div>
+            <!-- Compact Inline Static Site Output (Zola) Card -->
+            <div id="fd-s02c-site-card" class="fd-site-output-card" role="status" aria-live="polite" aria-label="Static Site Output (Zola)" hidden>
+              <div class="fd-site-output-meta">
+                <span class="fd-site-output-title">Static Site Output (Zola)</span>
+                <span id="fd-s02c-site-status" class="fd-site-status-badge is-pass">PASS</span>
+                <span id="fd-s02c-site-filename" class="fd-site-filename"></span>
+                <span id="fd-s02c-site-details" class="fd-site-details"></span>
+              </div>
+              <div class="fd-site-output-actions">
+                <a id="fd-s02c-site-log-link" href="#" target="_blank" rel="noopener" hidden class="fd-site-log-link">
+                  <span>View Build Log</span>
+                </a>
+                <a id="fd-s02c-site-download-link" href="#" download hidden class="fd-site-download-link">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
+                    <path d="M12 11v6"></path>
+                    <path d="m9 14 3 3 3-3"></path>
+                  </svg>
+                  <span>Download Site ZIP</span>
+                </a>
               </div>
             </div>
           </div>
