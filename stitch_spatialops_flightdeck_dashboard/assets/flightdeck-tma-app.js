@@ -499,8 +499,8 @@
       .catch(function (err) {
         console.warn('[tma] loadMatters failed:', err);
         var errStatus = err && typeof err.status === 'number' ? err.status : 0;
-        var isAuthErr = errStatus === 401 || errStatus === 403 || /\bHTTP\s+(401|403)\b/.test(String((err && err.message) || ''));
-        if (countEl && !state.matters.length) {
+        var isAuthErr = errStatus === 401 || errStatus === 403 || /\b(?:HTTP\s+)?(401|403)\b/.test(String((err && err.message) || ''));
+        if (countEl && (!state.matters.length || isAuthErr)) {
           countEl.textContent = isAuthErr ? 'Auth required' : 'Unavailable';
         }
         if (listEl && !state.matters.length) {
@@ -508,8 +508,8 @@
           var msg = document.createElement('div');
           msg.className = 'tma-mono tma-muted';
           msg.textContent = isAuthErr
-            ? 'Authentication required to load matters (' + (err && err.message ? err.message : 'HTTP 403') + '). Check Diagnostics tab.'
-            : 'Unable to load matters (' + ((err && err.message) || 'offline') + '). Check Diagnostics tab.';
+            ? 'Authentication required. Use Sign In / Token above to load matters.'
+            : ('Unable to load matters (' + (err && err.message ? err.message : 'network error') + '). Check Diagnostics tab.');
           listEl.appendChild(msg);
         }
         return [];
@@ -1683,6 +1683,16 @@
     }
 
     bindEvents();
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('flightdeck:auth-retry', function () {
+        loadMatters();
+        if (state.view === 'pipeline' && state.activeMatterId) {
+          loadMatterDetail(state.activeMatterId);
+        } else if (state.view === 'status') {
+          runDiagnostics();
+        }
+      });
+    }
     if (typeof globalScope.subscribeSyncStatus === 'function') {
       globalScope.subscribeSyncStatus(function (syncStatus) {
         renderConflictUi(syncStatus);

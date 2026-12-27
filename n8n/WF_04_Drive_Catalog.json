@@ -387,6 +387,56 @@
         },
         "options": {}
       }
+    },
+    {
+      "id": "if-isolation-guard-passed-wf04",
+      "name": "Isolation Guard Passed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        520,
+        360
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-iso-pass-wf04",
+              "leftValue": "={{ $json.rejected !== true && $json.tenant_valid === true }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "respond-tenant-rejected-400-wf04",
+      "name": "Respond Tenant Rejected (400)",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        740,
+        560
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: false, rejected: true, tenant_valid: false, status: \"TENANT_REJECTED\", error: $json.error || \"missing_tenant_id\", http_code: 400 }) }}",
+        "options": {
+          "responseCode": 400
+        }
+      }
     }
   ],
   "connections": {
@@ -490,9 +540,9 @@
       "main": [
         [
           {
+            "node": "Isolation Guard Passed?",
             "type": "main",
-            "index": 0,
-            "node": "Guardrail & Boundary Check"
+            "index": 0
           }
         ]
       ]
@@ -543,6 +593,24 @@
           }
         ],
         []
+      ]
+    },
+    "Isolation Guard Passed?": {
+      "main": [
+        [
+          {
+            "type": "main",
+            "index": 0,
+            "node": "Guardrail & Boundary Check"
+          }
+        ],
+        [
+          {
+            "node": "Respond Tenant Rejected (400)",
+            "type": "main",
+            "index": 0
+          }
+        ]
       ]
     }
   }

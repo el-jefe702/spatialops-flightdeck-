@@ -317,6 +317,7 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
     if path == "/api/matters/import":
         if not db.require_write(self):
             return True
+        principal = db.get_handler_principal(self)
         tenant_id = _resolve_tenant_or_400(self, body)
         if tenant_id is None:
             return True
@@ -343,6 +344,12 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
         if not ok_body_iso and body_iso_err is not None:
             self._send_json(400, body_iso_err)
             return True
+
+        if principal.is_admin() or "*" in principal.allowed_avenues:
+            default_entity: str | None = "SpatialOps"
+        else:
+            allowed_ents = principal.allowed_entity_names(sorted(db.ALLOWED_ENTITIES))
+            default_entity = allowed_ents[0] if allowed_ents else None
 
         column_map = body.get("column_map") if isinstance(body.get("column_map"), dict) else None
         errors: list[dict[str, Any]] = []
@@ -383,16 +390,40 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
                     continue
                 seen_ids.add(mid)
 
-            # Validate entity
+            # Validate entity and avenue authorization
             raw_entity = str(row.get("entity") or "").strip()
-            entity = raw_entity or "SpatialOps"
-            if entity not in db.ALLOWED_ENTITIES:
+            if raw_entity:
+                entity = raw_entity
+                if entity not in db.ALLOWED_ENTITIES:
+                    errors.append(
+                        {
+                            "row": idx,
+                            "matter_id": mid,
+                            "error": "invalid_entity",
+                            "message": f"Unsupported entity '{entity}'. Allowed: {', '.join(sorted(db.ALLOWED_ENTITIES))}.",
+                        }
+                    )
+                    continue
+            else:
+                if default_entity is None:
+                    errors.append(
+                        {
+                            "row": idx,
+                            "matter_id": mid,
+                            "error": "FORBIDDEN_AVENUE",
+                            "message": f"Tenant '{principal.tenant_id}' is not permitted to access any business avenue.",
+                        }
+                    )
+                    continue
+                entity = default_entity
+
+            if not principal.can_access_avenue(entity):
                 errors.append(
                     {
                         "row": idx,
                         "matter_id": mid,
-                        "error": "invalid_entity",
-                        "message": f"Unsupported entity '{entity}'. Allowed: {', '.join(sorted(db.ALLOWED_ENTITIES))}.",
+                        "error": "FORBIDDEN_AVENUE",
+                        "message": f"Tenant '{principal.tenant_id}' is not permitted to access avenue '{entity}'.",
                     }
                 )
                 continue
@@ -533,18 +564,39 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
                     )
 
         errors.sort(key=lambda e: e.get("row", 0))
-        status_code = 201 if created else 400
-        self._send_json(
-            status_code,
-            {
-                "status": "imported" if created else "validation_failed",
+        all_forbidden = bool(errors) and all(e.get("error") == "FORBIDDEN_AVENUE" for e in errors)
+        if created:
+            status_code = 201
+            resp_payload: dict[str, Any] = {
+                "status": "imported",
                 "total_rows": len(raw_rows),
                 "imported_count": len(created),
                 "error_count": len(errors),
                 "created": created,
                 "errors": errors,
-            },
-        )
+            }
+        elif all_forbidden:
+            status_code = 403
+            resp_payload = {
+                "status": "forbidden",
+                "error": "FORBIDDEN_AVENUE",
+                "total_rows": len(raw_rows),
+                "imported_count": 0,
+                "error_count": len(errors),
+                "created": created,
+                "errors": errors,
+            }
+        else:
+            status_code = 400
+            resp_payload = {
+                "status": "validation_failed",
+                "total_rows": len(raw_rows),
+                "imported_count": 0,
+                "error_count": len(errors),
+                "created": created,
+                "errors": errors,
+            }
+        self._send_json(status_code, resp_payload)
         return True
 
     if path == "/api/matters":
