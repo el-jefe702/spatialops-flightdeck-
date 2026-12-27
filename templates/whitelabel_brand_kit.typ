@@ -131,15 +131,14 @@
 
 #let _raw_payload = sys.inputs.at("payload", default: "").trim()
 #let _raw_payload_file = sys.inputs.at("payload_file", default: "").trim()
-#let data = if _raw_payload != "" {
+#let _parsed_data = if _raw_payload != "" {
   json(bytes(_raw_payload))
 } else if _raw_payload_file != "" {
   json(_raw_payload_file)
 } else {
   default-data
 }
-
-#let field(key) = data.at(key, default: default-data.at(key))
+#let data = if type(_parsed_data) == dictionary { _parsed_data } else { default-data }
 
 #let safe_rgb(hex_val, fallback) = {
   if type(hex_val) == str and hex_val.starts-with("#") and (hex_val.len() == 7 or hex_val.len() == 4 or hex_val.len() == 9) {
@@ -162,24 +161,27 @@
   )
 }
 
-#let doc_code = field("doc_code")
-#let matter_id = field("matter_id")
-#let rev = field("rev")
-#let classification = field("classification")
-#let timestamp = field("timestamp")
-#let tenant_name = field("tenant_name")
-#let tenant_tagline = field("tenant_tagline")
-#let tenant_issuer = field("tenant_issuer")
-#let schema_ref = field("schema_ref")
-#let white_label = field("white_label")
-#let zero_parent_verified = field("zero_parent_mark_verified")
-#let parent_marks_found = field("parent_marks_found")
-#let isolation_scope = field("isolation_scope")
-#let wcag_standard = field("wcag_standard")
-#let palette = field("palette")
-#let typography = field("typography")
-#let logo_lockups = field("logo_lockups")
-#let notes = field("notes")
+#let doc_code = get_str(data, "doc_code", fallback: default-data.doc_code)
+#let matter_id = get_str(data, "matter_id", fallback: default-data.matter_id)
+#let rev = get_str(data, "rev", fallback: default-data.rev)
+#let classification = get_str(data, "classification", fallback: default-data.classification)
+#let timestamp = get_str(data, "timestamp", fallback: default-data.timestamp)
+#let tenant_name = get_str(data, "tenant_name", fallback: default-data.tenant_name)
+#let tenant_tagline = get_str(data, "tenant_tagline", fallback: default-data.tenant_tagline)
+#let tenant_issuer = get_str(data, "tenant_issuer", fallback: default-data.tenant_issuer)
+#let schema_ref = get_str(data, "schema_ref", fallback: default-data.schema_ref)
+#let _raw_wl = data.at("white_label", default: none)
+#let white_label = if _raw_wl == none { default-data.white_label } else { _raw_wl == true }
+#let _raw_zpv = data.at("zero_parent_mark_verified", default: none)
+#let zero_parent_verified = if _raw_zpv == none { default-data.zero_parent_mark_verified } else { _raw_zpv == true }
+#let _raw_pmf = data.at("parent_marks_found", default: none)
+#let parent_marks_found = if type(_raw_pmf) == int { _raw_pmf } else { default-data.parent_marks_found }
+#let isolation_scope = get_str(data, "isolation_scope", fallback: default-data.isolation_scope)
+#let wcag_standard = get_str(data, "wcag_standard", fallback: default-data.wcag_standard)
+#let palette = get_list(data, "palette", fallback: default-data.palette)
+#let typography = get_list(data, "typography", fallback: default-data.typography)
+#let logo_lockups = get_list(data, "logo_lockups", fallback: default-data.logo_lockups)
+#let notes = get_str(data, "notes", fallback: default-data.notes)
 
 #let token_rows = (
   ("brand_entity", brand_entity, "Canonical brand config key"),
@@ -233,11 +235,12 @@
   columns: (1fr, 1fr, 1fr),
   gutter: 8pt,
   ..palette.map(sw => {
-    let sw_hex = sw.at("hex", default: "#0F172A")
+    let sw_hex = get_str(sw, "hex", fallback: "#0F172A")
     let sw_col = safe_rgb(sw_hex, brand_panel)
-    let sw_level = sw.at("wcag_level", default: "AA")
-    let sw_ratio = sw.at("contrast_ratio", default: "4.5:1")
+    let sw_level = get_str(sw, "wcag_level", fallback: "AA")
+    let sw_ratio = get_str(sw, "contrast_ratio", fallback: "4.5:1")
     let sw_ok = sw_level == "AA" or sw_level == "AAA" or sw_level == "AA Large"
+    let sw_tok = get_str(sw, "token")
     block(
       width: 100%,
       fill: surface_light,
@@ -257,13 +260,13 @@
       #grid(
         columns: (1fr, auto),
         align: (left + horizon, right + horizon),
-        text(font: body_stack, size: 8.2pt, weight: "bold", fill: brand_panel)[#sw.at("name", default: sw.at("token", default: "Token"))],
+        text(font: body_stack, size: 8.2pt, weight: "bold", fill: brand_panel)[#get_str(sw, "name", fallback: if sw_tok != "" { sw_tok } else { "Token" })],
         status_badge(sw_level + " · " + sw_ratio, ok: sw_ok),
       )
       #v(2pt)
-      #text(font: mono_stack, size: 7pt, weight: "bold", fill: text_secondary)[#sw_hex · #sw.at("token", default: "")]
+      #text(font: mono_stack, size: 7pt, weight: "bold", fill: text_secondary)[#sw_hex · #sw_tok]
       #v(1.5pt)
-      #text(font: body_stack, size: 7.2pt, fill: text_secondary)[#sw.at("role", default: "")]
+      #text(font: body_stack, size: 7.2pt, fill: text_secondary)[#get_str(sw, "role")]
     ]
   }),
 )
@@ -274,22 +277,23 @@
   aligns: (left, left, left, right, center),
   headers: ("TOKEN", "HEX", "SEMANTIC ROLE", "CONTRAST", "WCAG"),
   rows: palette.map(sw => (
-    sw.at("token", default: ""),
-    sw.at("hex", default: ""),
-    sw.at("role", default: ""),
-    sw.at("contrast_ratio", default: ""),
-    sw.at("wcag_level", default: "AA"),
+    get_str(sw, "token"),
+    get_str(sw, "hex"),
+    get_str(sw, "role"),
+    get_str(sw, "contrast_ratio"),
+    get_str(sw, "wcag_level", fallback: "AA"),
   )),
 )
 
 #section_bar("02", "Typography Specimen (Bundled Fonts & Hierarchy)")
 
 #for spec in typography [
-  #let fam = spec.at("family", default: brand_font_body)
+  #let fam = get_str(spec, "family", fallback: brand_font_body)
   #let stack_for_spec = (fam, "Space Grotesk", "Inter", "JetBrains Mono", "Barlow", "Lora", "DejaVu Sans")
   #let style_for_spec = if fam == "Lora" { "italic" } else { "normal" }
-  #let is_heading = spec.at("token", default: "") == "brand_font_heading"
-  #let is_mono = spec.at("token", default: "") == "brand_font_mono"
+  #let spec_tok = get_str(spec, "token")
+  #let is_heading = spec_tok == "brand_font_heading"
+  #let is_mono = spec_tok == "brand_font_mono"
   #block(
     width: 100%,
     fill: surface_light,
@@ -302,10 +306,10 @@
       columns: (1fr, auto),
       align: (left + horizon, right + horizon),
       [
-        #text(font: mono_stack, size: 6.8pt, weight: "bold", fill: brand_accent)[#spec.at("role", default: "")]
-        #text(font: mono_stack, size: 6.8pt, fill: text_secondary)[ · #fam · #spec.at("weight", default: "")]
+        #text(font: mono_stack, size: 6.8pt, weight: "bold", fill: brand_accent)[#get_str(spec, "role")]
+        #text(font: mono_stack, size: 6.8pt, fill: text_secondary)[ · #fam · #get_str(spec, "weight")]
       ],
-      text(font: mono_stack, size: 6.8pt, fill: text_secondary)[#spec.at("size_pt", default: "")],
+      text(font: mono_stack, size: 6.8pt, fill: text_secondary)[#get_str(spec, "size_pt")],
     )
     #v(3pt)
     #text(
@@ -314,7 +318,7 @@
       size: if is_heading { 13.5pt } else if is_mono { 8.5pt } else { 9.5pt },
       weight: if is_heading { "bold" } else { "regular" },
       fill: brand_panel,
-    )[#spec.at("sample", default: "The quick brown fox jumps over the lazy dog 0123456789.")]
+    )[#get_str(spec, "sample", fallback: "The quick brown fox jumps over the lazy dog 0123456789.")]
   ]
   #v(3.5pt)
 ]
@@ -325,8 +329,8 @@
   columns: (1fr, 1fr),
   gutter: 10pt,
   ..logo_lockups.map(lk => {
-    let is_dark = lk.at("surface", default: "dark") == "dark"
-    let asset = lk.at("asset_path", default: "")
+    let is_dark = get_str(lk, "surface", fallback: "dark") == "dark"
+    let asset = get_str(lk, "asset_path")
     let bg_col = if is_dark { brand_bg } else { white }
     let fg_col = if is_dark { brand_masthead_text } else { brand_panel }
     let sub_col = if is_dark { brand_muted } else { text_secondary }
@@ -338,7 +342,7 @@
       inset: 8pt,
       breakable: false,
     )[
-      #text(font: mono_stack, size: 6.6pt, weight: "bold", fill: text_secondary)[#lk.at("label", default: "LOCKUP")]
+      #text(font: mono_stack, size: 6.6pt, weight: "bold", fill: text_secondary)[#get_str(lk, "label", fallback: "LOCKUP")]
       #v(4pt)
       #block(
         width: 100%,
@@ -364,9 +368,9 @@
         ]
       ]
       #v(4pt)
-      #text(font: mono_stack, size: 6.4pt, fill: text_secondary)[FORMAT: #lk.at("format", default: "PNG / SVG") · ASSET: #if asset != "" { asset } else { "TYPOGRAPHIC FALLBACK (WHITE-LABEL SAFE)" }]
+      #text(font: mono_stack, size: 6.4pt, fill: text_secondary)[FORMAT: #get_str(lk, "format", fallback: "PNG / SVG") · ASSET: #if asset != "" { asset } else { "TYPOGRAPHIC FALLBACK (WHITE-LABEL SAFE)" }]
       #v(1.5pt)
-      #text(font: body_stack, size: 7.4pt, fill: text_secondary)[#lk.at("usage", default: "")]
+      #text(font: body_stack, size: 7.4pt, fill: text_secondary)[#get_str(lk, "usage")]
     ]
   }),
 )

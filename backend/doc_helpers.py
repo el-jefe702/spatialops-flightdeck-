@@ -2057,6 +2057,7 @@ def compile_lifecycle_template(
         if resolved_stamp:
             if branding.is_within_typst_root(resolved_stamp):
                 stamp_typst_path = branding.typst_asset_path(resolved_stamp)
+                compile_assets[stamp_typst_path] = resolved_stamp
             else:
                 stamp_typst_path = f"/assets/{os.path.basename(resolved_stamp)}"
                 compile_assets[stamp_typst_path] = resolved_stamp
@@ -2064,7 +2065,9 @@ def compile_lifecycle_template(
 
     if input_mode == "payload_file" and payload_file and not payload and not effective_white_label:
         if branding.is_within_typst_root(payload_file):
-            extra_inputs["payload_file"] = branding.typst_asset_path(payload_file)
+            payload_typst_path = branding.typst_asset_path(payload_file)
+            compile_assets[payload_typst_path] = payload_file
+            extra_inputs["payload_file"] = payload_typst_path
         else:
             staged_rel = "/inputs/payload.json"
             compile_assets[staged_rel] = payload_file

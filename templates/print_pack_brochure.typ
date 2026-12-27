@@ -81,15 +81,15 @@
 
 #let data = load_payload(default_data)
 #let b = resolve_brand(data)
-#let is_print_mode = lower(str(data.at("output_mode", default: "digital"))) == "print"
+#let is_print_mode = lower(get_str(data, "output_mode", fallback: "digital")) == "print"
 #let cfg = resolve_output_config(data, landscape: is_print_mode)
 
-#let cover = data.at("cover", default: (:))
-#let flap = data.at("flap", default: (:))
-#let back = data.at("back", default: (:))
-#let panels = data.at("inside_panels", default: ())
-#let doc_code = str(data.at("doc_code", default: "BR-2026-01"))
-#let rev = str(data.at("rev", default: "v1.0"))
+#let cover = get_dict(data, "cover")
+#let flap = get_dict(data, "flap")
+#let back = get_dict(data, "back")
+#let panels = get_list(data, "inside_panels")
+#let doc_code = get_str(data, "doc_code", fallback: "BR-2026-01")
+#let rev = get_str(data, "rev", fallback: "v1.0")
 
 // ============================================================================
 // PRINT MODE: Landscape 2-Page Tri-Fold with Bleed, Crop Marks & Fold Guides
@@ -119,26 +119,26 @@
     gutter: 0pt,
     // Panel 1: BACK PANEL
     box(width: 100%, height: 100%, inset: (x: pad_x, y: pad_y), fill: white)[
-      #text(font: b.mono_font, size: 6.5pt, weight: "bold", fill: b.accent, tracking: 0.08em)[#back.at("eyebrow", default: "CONTACT")]
+      #text(font: b.mono_font, size: 6.5pt, weight: "bold", fill: b.accent, tracking: 0.08em)[#get_str(back, "eyebrow", fallback: "CONTACT")]
       #v(4pt)
-      #text(font: b.heading_font, size: 13pt, weight: "bold", fill: b.panel)[#back.at("heading", default: "")]
+      #text(font: b.heading_font, size: 13pt, weight: "bold", fill: b.panel)[#get_str(back, "heading")]
       #v(6pt)
       #line(length: 40pt, stroke: 2pt + b.rule)
       #v(10pt)
       #text(font: b.body_font, size: 8.5pt, weight: "semibold", fill: b.panel)[#b.name]
       #v(2pt)
-      #text(font: b.body_font, size: 8pt, fill: text_secondary)[#back.at("address", default: "")]
+      #text(font: b.body_font, size: 8pt, fill: text_secondary)[#get_str(back, "address")]
       #v(8pt)
-      #text(font: b.mono_font, size: 7.4pt, weight: "bold", fill: b.panel)[#back.at("email", default: "")]
+      #text(font: b.mono_font, size: 7.4pt, weight: "bold", fill: b.panel)[#get_str(back, "email")]
       #linebreak()
-      #text(font: b.mono_font, size: 7.4pt, fill: text_secondary)[#back.at("phone", default: "")]
+      #text(font: b.mono_font, size: 7.4pt, fill: text_secondary)[#get_str(back, "phone")]
       #linebreak()
-      #text(font: b.mono_font, size: 7.2pt, fill: b.accent)[#back.at("website", default: "")]
+      #text(font: b.mono_font, size: 7.2pt, fill: b.accent)[#get_str(back, "website")]
       #v(6pt)
-      #text(font: b.mono_font, size: 6.5pt, fill: text_secondary)[#back.at("hours", default: "")]
+      #text(font: b.mono_font, size: 6.5pt, fill: text_secondary)[#get_str(back, "hours")]
       #v(1fr)
       #align(center)[
-        #qr_badge(str(back.at("qr_url", default: back.at("website", default: b.name))), size: 64pt, dark: b.panel, light: white)
+        #qr_badge(get_str(back, "qr_url", fallback: get_str(back, "website", fallback: b.name)), size: 64pt, dark: b.panel, light: white)
         #v(5pt)
         #text(font: b.mono_font, size: 6.2pt, fill: text_secondary)[SCAN FOR DIGITAL EDITION]
       ]
@@ -149,18 +149,18 @@
     ],
     // Panel 2: INSIDE FLAP
     box(width: 100%, height: 100%, inset: (x: pad_x, y: pad_y), fill: surface_light)[
-      #text(font: b.mono_font, size: 6.5pt, weight: "bold", fill: b.accent, tracking: 0.08em)[#flap.at("eyebrow", default: "HIGHLIGHTS")]
+      #text(font: b.mono_font, size: 6.5pt, weight: "bold", fill: b.accent, tracking: 0.08em)[#get_str(flap, "eyebrow", fallback: "HIGHLIGHTS")]
       #v(4pt)
-      #text(font: b.heading_font, size: 13pt, weight: "bold", fill: b.panel)[#flap.at("heading", default: "")]
+      #text(font: b.heading_font, size: 13pt, weight: "bold", fill: b.panel)[#get_str(flap, "heading")]
       #v(8pt)
-      #pp_callout(b, "CORE GUARANTEE", str(flap.at("quote", default: "")))
+      #pp_callout(b, "CORE GUARANTEE", get_str(flap, "quote"))
       #v(10pt)
-      #for item in flap.at("highlights", default: ()) [
+      #for item in get_list(flap, "highlights") [
         #grid(
           columns: (12pt, 1fr),
           gutter: 4pt,
           text(font: b.mono_font, size: 8pt, weight: "bold", fill: b.accent)[+],
-          text(font: b.body_font, size: 8.3pt, fill: b.text)[#item],
+          text(font: b.body_font, size: 8.3pt, fill: b.text)[#(if item == none { "" } else { str(item) })],
         )
         #v(6pt)
       ]
@@ -188,13 +188,13 @@
       #grid(
         columns: (1fr, auto),
         align: (left + horizon, right + horizon),
-        text(font: b.mono_font, size: 6.5pt, weight: "bold", fill: b.accent, tracking: 0.08em)[#cover.at("eyebrow", default: "")],
+        text(font: b.mono_font, size: 6.5pt, weight: "bold", fill: b.accent, tracking: 0.08em)[#get_str(cover, "eyebrow")],
         box(
           fill: surface_tint,
           stroke: 0.5pt + border_subtle,
           radius: 2pt,
           inset: (x: 5pt, y: 2pt),
-          text(font: b.mono_font, size: 6pt, weight: "bold", fill: b.panel)[#cover.at("badge", default: "")],
+          text(font: b.mono_font, size: 6pt, weight: "bold", fill: b.panel)[#get_str(cover, "badge")],
         ),
       )
       #v(24pt)
@@ -209,11 +209,11 @@
         )
         #v(14pt)
       ]
-      #text(font: b.heading_font, size: 20pt, weight: "bold", fill: b.panel)[#cover.at("title", default: "")]
+      #text(font: b.heading_font, size: 20pt, weight: "bold", fill: b.panel)[#get_str(cover, "title")]
       #v(8pt)
       #line(length: 56pt, stroke: 2.5pt + b.rule)
       #v(10pt)
-      #text(font: b.body_font, size: 9.5pt, fill: text_secondary)[#cover.at("subtitle", default: "")]
+      #text(font: b.body_font, size: 9.5pt, fill: text_secondary)[#get_str(cover, "subtitle")]
       #v(1fr)
       #block(
         width: 100%,
@@ -242,15 +242,15 @@
       inset: (x: pad_x, y: pad_y),
       fill: if idx == 1 { surface_light } else { white },
     )[
-      #text(font: b.mono_font, size: 7pt, weight: "bold", fill: b.accent, tracking: 0.08em)[#p.at("num", default: "") · #p.at("eyebrow", default: "")]
+      #text(font: b.mono_font, size: 7pt, weight: "bold", fill: b.accent, tracking: 0.08em)[#get_str(p, "num") · #get_str(p, "eyebrow")]
       #v(4pt)
-      #text(font: b.heading_font, size: 13.5pt, weight: "bold", fill: b.panel)[#p.at("title", default: "")]
+      #text(font: b.heading_font, size: 13.5pt, weight: "bold", fill: b.panel)[#get_str(p, "title")]
       #v(6pt)
       #line(length: 100%, stroke: 0.8pt + b.rule)
       #v(8pt)
-      #text(font: b.body_font, size: 8.6pt, fill: b.text)[#p.at("body", default: "")]
+      #text(font: b.body_font, size: 8.6pt, fill: b.text)[#get_str(p, "body")]
       #v(10pt)
-      #for item in p.at("bullets", default: ()) [
+      #for item in get_list(p, "bullets") [
         #block(
           width: 100%,
           fill: if idx == 1 { white } else { surface_light },
@@ -258,12 +258,12 @@
           radius: (right: 2.5pt),
           inset: (x: 7pt, y: 5.5pt),
         )[
-          #text(font: b.body_font, size: 8pt, fill: b.text)[#item]
+          #text(font: b.body_font, size: 8pt, fill: b.text)[#(if item == none { "" } else { str(item) })]
         ]
         #v(5pt)
       ]
       #v(1fr)
-      #text(font: b.mono_font, size: 6pt, fill: text_secondary)[#b.name · INSIDE PANEL #p.at("num", default: "")]
+      #text(font: b.mono_font, size: 6pt, fill: text_secondary)[#b.name · INSIDE PANEL #get_str(p, "num")]
     ]),
   )
 ] else [
@@ -305,45 +305,45 @@
   #pp_masthead(
     b,
     cfg,
-    str(cover.at("eyebrow", default: "EXECUTIVE BROCHURE")),
-    str(cover.at("title", default: "")),
-    subtitle: str(cover.at("subtitle", default: "")),
+    get_str(cover, "eyebrow", fallback: "EXECUTIVE BROCHURE"),
+    get_str(cover, "title"),
+    subtitle: get_str(cover, "subtitle"),
     pills: (
-      (k: "EDITION", v: str(cover.at("badge", default: "2026"))),
+      (k: "EDITION", v: get_str(cover, "badge", fallback: "2026")),
       (k: "DOC", v: doc_code),
       (k: "REV", v: rev),
     ),
   )
 
   #v(6pt)
-  #pp_callout(b, str(flap.at("eyebrow", default: "HIGHLIGHTS")), str(flap.at("quote", default: "")))
+  #pp_callout(b, get_str(flap, "eyebrow", fallback: "HIGHLIGHTS"), get_str(flap, "quote"))
   #v(6pt)
 
   #grid(
     columns: (1fr, 1fr),
     gutter: 8pt,
-    ..flap.at("highlights", default: ()).map(item => block(
+    ..get_list(flap, "highlights").map(item => block(
       width: 100%,
       fill: surface_light,
       stroke: (left: 2.5pt + b.rule, rest: 0.5pt + border_subtle),
       radius: (right: 3pt),
       inset: (x: 8pt, y: 6pt),
     )[
-      #text(font: b.body_font, size: 8.4pt, weight: "medium", fill: b.panel)[#item]
+      #text(font: b.body_font, size: 8.4pt, weight: "medium", fill: b.panel)[#(if item == none { "" } else { str(item) })]
     ]),
   )
 
   #for p in panels [
     #v(6pt)
-    #pp_section_bar(b, str(p.at("num", default: "")), str(p.at("title", default: "")))
-    #text(font: b.body_font, size: 8.8pt, fill: b.text)[#p.at("body", default: "")]
+    #pp_section_bar(b, get_str(p, "num"), get_str(p, "title"))
+    #text(font: b.body_font, size: 8.8pt, fill: b.text)[#get_str(p, "body")]
     #v(4pt)
-    #for item in p.at("bullets", default: ()) [
+    #for item in get_list(p, "bullets") [
       #grid(
         columns: (12pt, 1fr),
         gutter: 4pt,
         text(font: b.mono_font, size: 8pt, weight: "bold", fill: b.accent)[+],
-        text(font: b.body_font, size: 8.5pt, fill: b.text)[#item],
+        text(font: b.body_font, size: 8.5pt, fill: b.text)[#(if item == none { "" } else { str(item) })],
       )
       #v(2.5pt)
     ]
@@ -363,16 +363,16 @@
       gutter: 12pt,
       align: (left + horizon, right + horizon),
       [
-        #text(font: b.mono_font, size: 6.5pt, weight: "bold", fill: b.rule, tracking: 0.08em)[#back.at("eyebrow", default: "CONTACT")]
+        #text(font: b.mono_font, size: 6.5pt, weight: "bold", fill: b.rule, tracking: 0.08em)[#get_str(back, "eyebrow", fallback: "CONTACT")]
         #v(2pt)
-        #text(font: b.heading_font, size: 11.5pt, weight: "bold", fill: b.masthead_text)[#back.at("heading", default: "")]
+        #text(font: b.heading_font, size: 11.5pt, weight: "bold", fill: b.masthead_text)[#get_str(back, "heading")]
         #v(3pt)
-        #text(font: b.mono_font, size: 7.4pt, weight: "bold", fill: b.rule)[#back.at("email", default: "")]
-        #text(font: b.mono_font, size: 7.2pt, fill: b.muted)[ · #back.at("phone", default: "")]
+        #text(font: b.mono_font, size: 7.4pt, weight: "bold", fill: b.rule)[#get_str(back, "email")]
+        #text(font: b.mono_font, size: 7.2pt, fill: b.muted)[ · #get_str(back, "phone")]
         #linebreak()
-        #text(font: b.mono_font, size: 6.8pt, fill: b.muted)[#back.at("website", default: "") · #back.at("address", default: "")]
+        #text(font: b.mono_font, size: 6.8pt, fill: b.muted)[#get_str(back, "website") · #get_str(back, "address")]
       ],
-      qr_badge(str(back.at("qr_url", default: back.at("website", default: b.name))), size: 46pt, dark: b.panel, light: white),
+      qr_badge(get_str(back, "qr_url", fallback: get_str(back, "website", fallback: b.name)), size: 46pt, dark: b.panel, light: white),
     )
   ]
 ]

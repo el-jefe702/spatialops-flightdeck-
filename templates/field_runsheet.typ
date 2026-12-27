@@ -59,50 +59,50 @@
 
 #let _raw_payload = sys.inputs.at("payload", default: "").trim()
 #let _raw_payload_file = sys.inputs.at("payload_file", default: "").trim()
-#let data = if _raw_payload != "" {
+#let _parsed_data = if _raw_payload != "" {
   json(bytes(_raw_payload))
 } else if _raw_payload_file != "" {
   json(_raw_payload_file)
 } else {
   default-data
 }
-
-#let field(key) = data.at(key, default: default-data.at(key))
+#let data = if type(_parsed_data) == dictionary { _parsed_data } else { default-data }
 
 #let checkbox_cell(done) = {
+  let is_done = done == true
   box(
     width: 9pt,
     height: 9pt,
     stroke: 0.9pt + brand_panel,
-    fill: if done { brand_panel } else { white },
+    fill: if is_done { brand_panel } else { white },
     radius: 1.5pt,
   )[
-    #if done [
+    #if is_done [
       #align(center + horizon, text(font: mono_stack, size: 6.5pt, weight: "bold", fill: brand_masthead_text)[X])
     ]
   ]
 }
 
-#let doc_code = field("doc_code")
-#let matter_id = field("matter_id")
-#let rev = field("rev")
-#let classification = field("classification")
-#let timestamp = field("timestamp")
-#let dispatch_title = field("dispatch_title")
-#let site_name = field("site_name")
-#let site_code = field("site_code")
-#let site_address = field("site_address")
-#let closet_location = field("closet_location")
-#let rack_position = field("rack_position")
-#let access_instructions = field("access_instructions")
-#let maintenance_window = field("maintenance_window")
-#let power_ups_notes = field("power_ups_notes")
-#let contacts = field("contacts")
-#let vlans = field("vlans")
-#let poe_ports = field("poe_ports")
-#let cutover_steps = field("cutover_steps")
-#let rollback_trigger = field("rollback_trigger")
-#let rollback_steps = field("rollback_steps")
+#let doc_code = get_str(data, "doc_code", fallback: default-data.doc_code)
+#let matter_id = get_str(data, "matter_id", fallback: default-data.matter_id)
+#let rev = get_str(data, "rev", fallback: default-data.rev)
+#let classification = get_str(data, "classification", fallback: default-data.classification)
+#let timestamp = get_str(data, "timestamp", fallback: default-data.timestamp)
+#let dispatch_title = get_str(data, "dispatch_title", fallback: default-data.dispatch_title)
+#let site_name = get_str(data, "site_name", fallback: default-data.site_name)
+#let site_code = get_str(data, "site_code", fallback: default-data.site_code)
+#let site_address = get_str(data, "site_address", fallback: default-data.site_address)
+#let closet_location = get_str(data, "closet_location", fallback: default-data.closet_location)
+#let rack_position = get_str(data, "rack_position", fallback: default-data.rack_position)
+#let access_instructions = get_str(data, "access_instructions", fallback: default-data.access_instructions)
+#let maintenance_window = get_str(data, "maintenance_window", fallback: default-data.maintenance_window)
+#let power_ups_notes = get_str(data, "power_ups_notes", fallback: default-data.power_ups_notes)
+#let contacts = get_list(data, "contacts", fallback: default-data.contacts)
+#let vlans = get_list(data, "vlans", fallback: default-data.vlans)
+#let poe_ports = get_list(data, "poe_ports", fallback: default-data.poe_ports)
+#let cutover_steps = get_list(data, "cutover_steps", fallback: default-data.cutover_steps)
+#let rollback_trigger = get_str(data, "rollback_trigger", fallback: default-data.rollback_trigger)
+#let rollback_steps = get_list(data, "rollback_steps", fallback: default-data.rollback_steps)
 
 #show: brand_page_setup.with(
   doc_code: doc_code,
@@ -151,11 +151,11 @@
   aligns: (left, left, left, left, center),
   headers: ("ROLE", "CONTACT NAME", "PHONE", "BRIDGE / EMAIL", "TIER"),
   rows: contacts.map(c => (
-    c.at("role", default: ""),
-    c.at("name", default: ""),
-    c.at("phone", default: ""),
-    c.at("channel", default: ""),
-    c.at("tier", default: ""),
+    get_str(c, "role"),
+    get_str(c, "name"),
+    get_str(c, "phone"),
+    get_str(c, "channel"),
+    get_str(c, "tier"),
   )),
 )
 
@@ -166,12 +166,12 @@
   aligns: (center, left, left, left, left, left),
   headers: ("VLAN", "NAME", "SUBNET / CIDR", "GATEWAY", "ALLOC", "PURPOSE"),
   rows: vlans.map(v => (
-    str(v.at("vlan_id", default: "")),
-    v.at("name", default: ""),
-    v.at("subnet", default: ""),
-    v.at("gateway", default: ""),
-    v.at("allocation", default: ""),
-    v.at("purpose", default: ""),
+    get_str(v, "vlan_id"),
+    get_str(v, "name"),
+    get_str(v, "subnet"),
+    get_str(v, "gateway"),
+    get_str(v, "allocation"),
+    get_str(v, "purpose"),
   )),
 )
 
@@ -182,12 +182,12 @@
   aligns: (left, left, left, left, right, left),
   headers: ("PORT", "PATCH DROP", "CONNECTED DEVICE", "VLAN(S)", "POE+ (W)", "LINK"),
   rows: poe_ports.map(p => (
-    p.at("port", default: ""),
-    p.at("drop", default: ""),
-    p.at("device", default: ""),
-    p.at("vlans", default: ""),
-    p.at("poe_w", default: ""),
-    p.at("speed", default: ""),
+    get_str(p, "port"),
+    get_str(p, "drop"),
+    get_str(p, "device"),
+    get_str(p, "vlans"),
+    get_str(p, "poe_w"),
+    get_str(p, "speed"),
   )),
 )
 
@@ -217,12 +217,12 @@
     text(font: mono_stack, size: 6.8pt, weight: "bold", fill: brand_masthead_text)[VERIFICATION],
   ),
   ..cutover_steps.map(s => (
-    checkbox_cell(s.at("done", default: false)),
-    text(font: mono_stack, size: 7.6pt, weight: "bold", fill: brand_panel)[#s.at("step", default: "")],
-    text(font: mono_stack, size: 7.6pt, fill: text_secondary)[#s.at("target_time", default: "")],
-    text(font: body_stack, size: 8.1pt, fill: brand_text)[#s.at("action", default: "")],
-    text(font: body_stack, size: 7.8pt, fill: text_secondary)[#s.at("owner", default: "")],
-    text(font: body_stack, size: 7.8pt, fill: brand_text)[#s.at("verify", default: "")],
+    checkbox_cell(if type(s) == dictionary { s.at("done", default: false) } else { false }),
+    text(font: mono_stack, size: 7.6pt, weight: "bold", fill: brand_panel)[#get_str(s, "step")],
+    text(font: mono_stack, size: 7.6pt, fill: text_secondary)[#get_str(s, "target_time")],
+    text(font: body_stack, size: 8.1pt, fill: brand_text)[#get_str(s, "action")],
+    text(font: body_stack, size: 7.8pt, fill: text_secondary)[#get_str(s, "owner")],
+    text(font: body_stack, size: 7.8pt, fill: brand_text)[#get_str(s, "verify")],
   )).flatten(),
 )
 
@@ -253,9 +253,9 @@
     text(font: mono_stack, size: 6.8pt, weight: "bold", fill: brand_masthead_text)[COMPLETED AT],
   ),
   ..rollback_steps.map(r => (
-    checkbox_cell(r.at("done", default: false)),
-    text(font: mono_stack, size: 7.6pt, weight: "bold", fill: brand_panel)[#r.at("step", default: "")],
-    text(font: body_stack, size: 8.1pt, fill: brand_text)[#r.at("action", default: "")],
+    checkbox_cell(if type(r) == dictionary { r.at("done", default: false) } else { false }),
+    text(font: mono_stack, size: 7.6pt, weight: "bold", fill: brand_panel)[#get_str(r, "step")],
+    text(font: body_stack, size: 8.1pt, fill: brand_text)[#get_str(r, "action")],
     text(font: mono_stack, size: 7.4pt, fill: text_secondary, "____ : ____"),
   )).flatten(),
 )
