@@ -1105,6 +1105,36 @@ pre {
   cursor: wait !important;
 }
 
+.fd-toast-action {
+  appearance: none;
+  background: transparent;
+  border: 1px solid currentColor;
+  border-radius: 4px;
+  color: inherit;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  line-height: 1;
+  min-height: var(--fd-interactive-min);
+  padding: 0 10px;
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+  opacity: 0.92;
+  transition: opacity 120ms ease-out, background-color 120ms ease-out;
+}
+
+.fd-toast-action:hover,
+.fd-toast-action:focus-visible {
+  opacity: 1;
+  background-color: rgba(255, 255, 255, 0.08);
+}
+
 .fd-toast-dismiss {
   appearance: none;
   background: transparent;
