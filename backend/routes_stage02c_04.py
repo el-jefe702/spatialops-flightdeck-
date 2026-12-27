@@ -56,12 +56,6 @@ def _has_valid_image_magic(path: str, ext: str) -> bool:
     return _has_valid_image_magic_bytes(head, ext)
 
 
-def _sha256_file(path: str) -> str:
-    """Return the full lowercase hex SHA-256 digest of the file at path."""
-    return typst_runner.sha256_file(path)
-
-
-
 def _validate_optional_matter_id(self: Any, body: dict[str, Any]) -> tuple[bool, str | None]:
     raw = body.get("matter_id")
     if raw is None or (isinstance(raw, str) and raw.strip() == ""):

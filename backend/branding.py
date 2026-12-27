@@ -9,7 +9,6 @@ from __future__ import annotations
 import contextlib
 import copy
 import datetime as dt
-import hashlib
 import json
 import logging
 import os
@@ -24,9 +23,11 @@ from collections.abc import Iterator
 try:
     import db as _db
     import doc_helpers as _doc_helpers
+    import runner_utils as _runner_utils
 except ImportError:
     from backend import db as _db  # type: ignore[no-redef]
     from backend import doc_helpers as _doc_helpers  # type: ignore[no-redef]
+    from backend import runner_utils as _runner_utils  # type: ignore[no-redef]
 
 _LOGGER = logging.getLogger(__name__)
 _EPOCH_ZERO_ISO = "1970-01-01T00:00:00Z"
@@ -827,14 +828,6 @@ def list_dynamic_templates() -> list[dict[str, str]]:
     return [dict(meta) for meta in DYNAMIC_TEMPLATES.values()]
 
 
-def _sha256_file(path: str) -> str:
-    h = hashlib.sha256()
-    with open(path, "rb") as fh:
-        for chunk in iter(lambda: fh.read(65536), b""):
-            h.update(chunk)
-    return h.hexdigest()
-
-
 def _sanitize_template_value(value: Any, white_label: bool = False, key: str = "") -> Any:
     if isinstance(value, dict):
         return {
@@ -1159,7 +1152,7 @@ def compile_dynamic_template(
 
     warnings = _collect_typst_warnings(proc.stderr)
     pdf_bytes = os.path.getsize(out_pdf_abs)
-    pdf_sha256 = _sha256_file(out_pdf_abs)
+    pdf_sha256 = _runner_utils.sha256_file(out_pdf_abs)
     compiled_at = _db.utc_now()
     pdf_name = os.path.basename(out_pdf_abs)
 
