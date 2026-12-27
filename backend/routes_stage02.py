@@ -698,7 +698,7 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
             if cad_used:
                 state_update["cad_archetype"] = cad_used
             with STATE_LOCK:
-                updated_state = db.update_state(tenant_id, state_update)
+                updated_state = db.update_state(tenant_id, state_update, allow_protected_gates=True)
             ctx.data["state"] = updated_state
             return f"Gate 02 -> FILES_PRODUCED ({len(gen)} file(s))"
 
@@ -1074,7 +1074,7 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
             rev_state_update["cad_archetype"] = cad_archetype_used
         try:
             with STATE_LOCK:
-                state = db.update_state(tenant_id, rev_state_update)
+                state = db.update_state(tenant_id, rev_state_update, allow_protected_gates=True)
         except LookupError:
             self._send_json(404, {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": mid})
             return True
@@ -1215,6 +1215,7 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
                         "gates": {"02": "FILES_PRODUCED"},
                         "event": f"Stage 02 saved {safe_name} ({size} bytes)",
                     },
+                    allow_protected_gates=True,
                 )
         except LookupError:
             self._send_json(404, {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": mid})

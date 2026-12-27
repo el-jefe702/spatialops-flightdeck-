@@ -648,12 +648,18 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
                 raw_target_stage = sanitized_body.get("selectedStage")
                 target_stage = str(raw_target_stage).strip() if raw_target_stage is not None else None
                 incoming_gates = sanitized_body.get("gates") if isinstance(sanitized_body.get("gates"), dict) else {}
+                incoming_pricing_tier = (
+                    str(sanitized_body.get("pricing_tier")).strip()
+                    if "pricing_tier" in sanitized_body and sanitized_body.get("pricing_tier") is not None
+                    else None
+                )
                 ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
                     "POST /api/state",
                     current,
                     matter_id=str(current.get("matter_id") or valid_mid or ""),
                     target_stage=target_stage,
                     incoming_gates=incoming_gates,
+                    incoming_pricing_tier=incoming_pricing_tier,
                 )
                 if not ok_guard:
                     self._send_json(guard_code, guard_err)
@@ -963,8 +969,9 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
                 except (TypeError, ValueError):
                     self._send_json(400, {"error": "invalid_pricing_value"})
                     return True
+                gate_verdict = "PILOT_ZERO" if tier.upper() == "PILOT_ZERO" else "APPROVED"
                 audit_event = str(body.get("event") or "").strip() or (
-                    f"03-M1 Commercial Quote Gate APPROVED ({tier}, quote=${quote_val:,.2f}, "
+                    f"03-M1 Commercial Quote Gate {gate_verdict} ({tier}, quote=${quote_val:,.2f}, "
                     f"full=${full_val:,.2f}, floor=${floor_val:,.2f})"
                 )
                 update_payload: dict[str, Any] = {
@@ -973,7 +980,7 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
                     "full_value_usd": full_val,
                     "overhead_floor_usd": floor_val,
                     "quote_usd": quote_val,
-                    "gates": {"03-m1": "APPROVED"},
+                    "gates": {"03-m1": gate_verdict},
                     "event": audit_event,
                 }
                 if body.get("quote_breakdown") is not None:

@@ -214,8 +214,8 @@ def test_stage04_commit_allowed_matter_forwards_client_name_and_denylist(
 
     orig_update_state = db.update_state
 
-    def fake_update_state(tenant_id: str, patch: dict[str, Any]) -> dict[str, Any]:
-        st = orig_update_state(tenant_id, patch)
+    def fake_update_state(tenant_id: str, patch: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
+        st = orig_update_state(tenant_id, patch, **kwargs)
         st["client_name"] = "Acme Aerospace"
         st["client_denylist"] = ["FalconX"]
         return st

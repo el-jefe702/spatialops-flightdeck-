@@ -477,3 +477,263 @@ def test_stage04_commit_records_dynamic_revision_verdict_and_unlocks_stage05_bun
     assert h_05.status_code == 200
     with zipfile.ZipFile(io.BytesIO(h_05.wfile.getvalue()), "r") as zf:
         assert "release_bundle_manifest.json" in zf.namelist()
+
+
+# ---------------------------------------------------------------------------
+# 7. Gate-Only PILOT_ZERO Quote Brake & Server-Owned Downstream Stage Gates
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("via_route", ["quote", "state"])
+def test_pilot_zero_pricing_tier_without_approval_blocks_all_post_quote_routes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, via_route: str
+) -> None:
+    _init_temp_db(monkeypatch, tmp_path)
+    mid = "MAT-20261227-001" if via_route == "quote" else "MAT-20261227-002"
+    db.create_matter("internal", mid, entity="SpatialOps", nickname="Pilot Draft", intake_summary="Pilot bracket")
+
+    if via_route == "quote":
+        h_q = _DummyHandler("/api/stage03m1/quote")
+        routes_stage01.handle_post_stage01(
+            h_q,
+            "/api/stage03m1/quote",
+            {"matter_id": mid, "pricing_tier": "PILOT_ZERO", "quote_usd": 0.0},
+        )
+        assert h_q.status_code == 200
+        assert h_q.json_body["state"]["pricing_tier"] == "PILOT_ZERO"
+        assert h_q.json_body["state"]["gates"]["03-m1"] == "UNAPPROVED"
+    else:
+        h_s = _DummyHandler("/api/state")
+        routes_stage01.handle_post_stage01(
+            h_s,
+            "/api/state",
+            {"matter_id": mid, "pricing_tier": "PILOT_ZERO", "quote_usd": 0.0},
+        )
+        assert h_s.status_code == 200
+        assert h_s.json_body["pricing_tier"] == "PILOT_ZERO"
+        assert h_s.json_body["gates"]["03-m1"] == "UNAPPROVED"
+
+    cur_state = db.get_state("internal", mid)
+    assert cur_state["pricing_tier"] == "PILOT_ZERO"
+    assert cur_state["gates"]["03-m1"] == "UNAPPROVED"
+    assert db.is_quote_gate_cleared(cur_state) is False
+
+    # Every post-quote route must fail with HTTP 409 QUOTE_BRAKE_ENGAGED
+    h_st = _DummyHandler("/api/state")
+    routes_stage01.handle_post_stage01(h_st, "/api/state", {"matter_id": mid, "selectedStage": "02"})
+    assert h_st.status_code == 409
+    _assert_structured_error(h_st.json_body, "QUOTE_BRAKE_ENGAGED", mid)
+
+    code_re, body_re = flightdeck_app.handle_reinject(mid, {"tenant_id": "internal", "matter_id": mid, "next_stage": "02"})
+    assert code_re == 409
+    _assert_structured_error(body_re, "QUOTE_BRAKE_ENGAGED", mid)
+
+    for route, payload in (
+        ("/api/stage02/generate", {"matter_id": mid, "kind": "spec"}),
+        ("/api/stage02/revise", {"matter_id": mid, "feedback": "Adjust wall"}),
+        ("/api/stage02/save", {"matter_id": mid, "name": "notes.md", "content": "draft"}),
+    ):
+        h = _DummyHandler(route)
+        routes_stage02.handle_post_stage02(h, route, payload)
+        assert h.status_code == 409, f"Expected 409 QUOTE_BRAKE_ENGAGED on {route}"
+        _assert_structured_error(h.json_body, "QUOTE_BRAKE_ENGAGED", mid)
+
+    for route in ("/api/stage02c/compile", "/api/stage03m2/invoice", "/api/stage04/commit"):
+        h = _DummyHandler(route)
+        routes_stage02c_04.handle_post_stage02c_04(h, route, {"matter_id": mid})
+        assert h.status_code == 409, f"Expected 409 QUOTE_BRAKE_ENGAGED on {route}"
+        _assert_structured_error(h.json_body, "QUOTE_BRAKE_ENGAGED", mid)
+
+    h_05 = _DummyHandler(f"/api/stage05/bundle?matter_id={mid}")
+    routes_get.handle_get(h_05)
+    assert h_05.status_code == 409
+    _assert_structured_error(h_05.json_body, "QUOTE_BRAKE_ENGAGED", mid)
+
+    # Explicit POST /api/stage03m1/approve sets gates["03-m1"] == PILOT_ZERO and unlocks Stage 02
+    h_app = _DummyHandler("/api/stage03m1/approve")
+    routes_stage01.handle_post_stage01(h_app, "/api/stage03m1/approve", {"matter_id": mid})
+    assert h_app.status_code == 200
+    assert h_app.json_body["state"]["gates"]["03-m1"] == "PILOT_ZERO"
+    assert db.is_quote_gate_cleared(db.get_state("internal", mid)) is True
+
+    h_s02 = _DummyHandler("/api/state")
+    routes_stage01.handle_post_stage01(h_s02, "/api/state", {"matter_id": mid, "selectedStage": "02"})
+    assert h_s02.status_code == 200
+    assert h_s02.json_body["selectedStage"] == "02"
+
+    h_gen = _DummyHandler("/api/stage02/generate")
+    routes_stage02.handle_post_stage02(h_gen, "/api/stage02/generate", {"matter_id": mid, "kind": "spec"})
+    assert h_gen.status_code == 200
+
+
+@pytest.mark.parametrize(
+    ("forged_gates", "expected_error"),
+    [
+        ({"03-m1": "APPROVED"}, "QUOTE_BRAKE_ENGAGED"),
+        ({"03-m1": "PILOT_ZERO"}, "QUOTE_BRAKE_ENGAGED"),
+        ({"03-M1": "APPROVED"}, "QUOTE_BRAKE_ENGAGED"),
+        ({"02": "FILES_PRODUCED"}, "STAGE_PRECONDITION_FAILED"),
+        ({"02": "REVISED_V1_2"}, "STAGE_PRECONDITION_FAILED"),
+        ({"02c": "PASS"}, "STAGE_PRECONDITION_FAILED"),
+        ({"02C": "APPROVED"}, "STAGE_PRECONDITION_FAILED"),
+        ({"03-m2": "DRAFT_STAGED"}, "STAGE_PRECONDITION_FAILED"),
+        ({"04": "COMMITTED_V1_1"}, "STAGE_PRECONDITION_FAILED"),
+    ],
+)
+def test_post_state_rejects_client_forged_protected_gate_verdicts(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    forged_gates: dict[str, str],
+    expected_error: str,
+) -> None:
+    _init_temp_db(monkeypatch, tmp_path)
+    mid = "MAT-20261227-010"
+    db.create_matter("internal", mid, entity="SpatialOps", nickname="Forge Test", intake_summary="Bracket")
+    before_gates = dict(db.get_state("internal", mid)["gates"])
+
+    h = _DummyHandler("/api/state")
+    routes_stage01.handle_post_stage01(h, "/api/state", {"matter_id": mid, "gates": forged_gates})
+    assert h.status_code == 409
+    _assert_structured_error(h.json_body, expected_error, mid)
+    assert db.get_state("internal", mid)["gates"] == before_gates
+
+
+def test_post_state_allows_pre_quote_gates_and_explicit_holds(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _init_temp_db(monkeypatch, tmp_path)
+    mid = "MAT-20261227-011"
+    db.create_matter("internal", mid, entity="SpatialOps", nickname="Hold Test", intake_summary="Bracket")
+
+    for patch in (
+        {"matter_id": mid, "gates": {"00": "LOCKED"}},
+        {"matter_id": mid, "gates": {"01": "PREWORK_LOCKED"}, "selectedStage": "03-m1"},
+        {"matter_id": mid, "gates": {"03-m1": "HELD"}},
+        {"matter_id": mid, "gates": {"02": "PARITY_HOLD"}},
+        {"matter_id": mid, "gates": {"02c": "HOLD"}},
+    ):
+        h = _DummyHandler("/api/state")
+        routes_stage01.handle_post_stage01(h, "/api/state", patch)
+        assert h.status_code == 200
+
+    final_gates = db.get_state("internal", mid)["gates"]
+    assert final_gates["00"] == "LOCKED"
+    assert final_gates["01"] == "PREWORK_LOCKED"
+    assert final_gates["03-m1"] == "HELD"
+    assert final_gates["02"] == "PARITY_HOLD"
+    assert final_gates["02c"] == "HOLD"
+
+
+def test_db_update_state_defense_in_depth_blocks_unflagged_downstream_gates(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _init_temp_db(monkeypatch, tmp_path)
+    mid = "MAT-20261227-012"
+    db.create_matter("internal", mid, entity="SpatialOps", nickname="Depth Test", intake_summary="Bracket")
+
+    # Direct db.update_state without allow_protected_gates / allow_quote_approval must ignore protected writes
+    st = db.update_state(
+        "internal",
+        {
+            "matter_id": mid,
+            "gates": {
+                "00": "LOCKED",
+                "03-m1": "APPROVED",
+                "02": "FILES_PRODUCED",
+                "02c": "PASS",
+                "03-m2": "DRAFT_STAGED",
+                "04": "COMMITTED_V1_1",
+            },
+        },
+    )
+    assert st["gates"]["00"] == "LOCKED"
+    assert st["gates"]["03-m1"] == "UNAPPROVED"
+    assert st["gates"]["02"] == "PENDING"
+    assert st["gates"]["02c"] == "PENDING"
+    assert st["gates"]["03-m2"] == "PENDING"
+    assert st["gates"]["04"] == "PENDING"
+
+    # Explicit holds are still permitted without server flag
+    st_hold = db.update_state("internal", {"matter_id": mid, "gates": {"02": "PARITY_HOLD", "02c": "HOLD"}})
+    assert st_hold["gates"]["02"] == "PARITY_HOLD"
+    assert st_hold["gates"]["02c"] == "HOLD"
+
+    # allow_protected_gates permits downstream gates but still does NOT approve 03-m1
+    st_srv = db.update_state(
+        "internal",
+        {
+            "matter_id": mid,
+            "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS"},
+        },
+        allow_protected_gates=True,
+    )
+    assert st_srv["gates"]["03-m1"] == "UNAPPROVED"
+    assert st_srv["gates"]["02"] == "FILES_PRODUCED"
+    assert st_srv["gates"]["02c"] == "PASS"
+
+
+@pytest.mark.parametrize(
+    ("target_stage", "expected_blocking_gate"),
+    [
+        ("02c", "02"),
+        ("03-m2", "02c"),
+        ("04", "02c"),
+        ("05", "04"),
+    ],
+)
+def test_post_state_rejects_selected_stage_jump_without_predecessors(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    target_stage: str,
+    expected_blocking_gate: str,
+) -> None:
+    _init_temp_db(monkeypatch, tmp_path)
+    mid = "MAT-20261227-020"
+    db.create_matter("internal", mid, entity="SpatialOps", nickname="Jump Test", intake_summary="Bracket")
+    db.update_state("internal", {"matter_id": mid, "gates": {"03-m1": "APPROVED"}}, allow_quote_approval=True)
+
+    h = _DummyHandler("/api/state")
+    routes_stage01.handle_post_stage01(h, "/api/state", {"matter_id": mid, "selectedStage": target_stage})
+    assert h.status_code == 409
+    _assert_structured_error(h.json_body, "STAGE_PRECONDITION_FAILED", mid)
+    assert h.json_body["blocking_gate"]["stage"] == expected_blocking_gate
+    assert db.get_state("internal", mid)["selectedStage"] == "00"
+
+
+def test_post_state_rejects_pricing_tier_mutation_after_03m1_approval(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _init_temp_db(monkeypatch, tmp_path)
+    mid = "MAT-20261227-030"
+    db.create_matter("internal", mid, entity="SpatialOps", nickname="Pricing Lock Test", intake_summary="Bracket")
+
+    h_app = _DummyHandler("/api/stage03m1/approve")
+    routes_stage01.handle_post_stage01(
+        h_app,
+        "/api/stage03m1/approve",
+        {"matter_id": mid, "pricing_tier": "PARTNER_25", "quote_usd": 3600.0},
+    )
+    assert h_app.status_code == 200
+    assert h_app.json_body["state"]["gates"]["03-m1"] == "APPROVED"
+
+    # Mutating pricing_tier after approval via POST /api/state is rejected with 409
+    h_mut = _DummyHandler("/api/state")
+    routes_stage01.handle_post_stage01(
+        h_mut,
+        "/api/state",
+        {"matter_id": mid, "pricing_tier": "PILOT_ZERO"},
+    )
+    assert h_mut.status_code == 409
+    _assert_structured_error(h_mut.json_body, "QUOTE_BRAKE_ENGAGED", mid)
+    assert db.get_state("internal", mid)["pricing_tier"] == "PARTNER_25"
+
+    # Echoing the same pricing_tier remains allowed
+    h_same = _DummyHandler("/api/state")
+    routes_stage01.handle_post_stage01(
+        h_same,
+        "/api/state",
+        {"matter_id": mid, "pricing_tier": "PARTNER_25", "nickname": "Updated"},
+    )
+    assert h_same.status_code == 200
+    assert h_same.json_body["nickname"] == "Updated"
+
