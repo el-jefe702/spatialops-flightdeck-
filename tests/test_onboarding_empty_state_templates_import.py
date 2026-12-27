@@ -343,17 +343,20 @@ def test_import_csv_and_json_validation_id_generation_and_guardrails(
 def test_frontend_entity_parity_templates_and_import_modal_present() -> None:
     index_html = (DASHBOARD_DIR / "index.html").read_text(encoding="utf-8")
     actions_js = (DASHBOARD_DIR / "assets" / "flightdeck-actions.js").read_text(encoding="utf-8")
-    templates_js = (DASHBOARD_DIR / "assets" / "flightdeck-templates.js").read_text(encoding="utf-8")
+    core_js = (DASHBOARD_DIR / "assets" / "flightdeck-core.js").read_text(encoding="utf-8")
 
     expected_entities = ["SpatialOps", "SLCreations", "Defiant Fungi", "FieldIT", "FieldIT-WhiteLabel"]
 
     # Launchpad #new-matter-entity contains all 5 entities
     lp_select = re.search(r'<select[^>]+id="new-matter-entity"[^>]*>(.*?)</select>', index_html, re.DOTALL)
     assert lp_select is not None
+    starter_templates_match = re.search(r"const ENTITY_STARTER_TEMPLATES = \{(.*?)\n\};", core_js, re.DOTALL)
+    assert starter_templates_match is not None, "flightdeck-core.js missing ENTITY_STARTER_TEMPLATES"
+    starter_templates_block = starter_templates_match.group(1)
     for ent in expected_entities:
         assert f'value="{ent}"' in lp_select.group(1), f"Launchpad #new-matter-entity missing {ent}"
         assert f'value="{ent}"' in actions_js, f"Modal #fd-new-matter-entity missing {ent}"
-        assert f"'{ent}':" in templates_js, f"flightdeck-templates.js missing starter templates for {ent}"
+        assert f"'{ent}': [" in starter_templates_block, f"flightdeck-core.js missing starter templates for {ent}"
 
     # Launchpad has empty-state demo buttons, first-run checklist, starter templates, and import modal
     for elem_id in (

@@ -27,6 +27,13 @@
       endpoint: '/api/templates/compile',
       title: 'Stage 05 QA & Determinism Certificate',
       description: 'Canonical QA verification, isolation compliance, and SHA-256 determinism record.'
+    },
+    {
+      key: 'letterhead',
+      category: 'dynamic',
+      endpoint: '/api/templates/letterhead/compile',
+      title: 'Business Letterhead PDF',
+      description: 'Branded official correspondence letterhead with isolated tenant header, metadata, and signature block.'
     }
   ];
 
@@ -72,24 +79,6 @@
     urlSeq: 0
   };
 
-  function _escapeHtml(s) {
-    if (typeof escapeHtml === 'function') return escapeHtml(s);
-    return String(s == null ? '' : s)
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
-      .replace(/'/g, '&#39;');
-  }
-
-  function _fmtBytes(bytes) {
-    if (typeof fmtBytes === 'function') return fmtBytes(bytes);
-    const n = Number(bytes) || 0;
-    if (n < 1024) return n + ' B';
-    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
-    return (n / (1024 * 1024)).toFixed(1) + ' MB';
-  }
-
   function _withTenantUrl(url) {
     if (typeof withTenantUrl === 'function') return withTenantUrl(url);
     return String(url || '');
@@ -127,11 +116,17 @@
   function _isTenantWhiteLabelMode() {
     try {
       if (typeof document !== 'undefined' && document.documentElement && document.documentElement.dataset) {
-        if (document.documentElement.dataset.whiteLabelTenant) return true;
+        const ds = document.documentElement.dataset;
+        if (ds.whiteLabelTenant) return true;
+        if (String(ds.tenantSlug || '').trim()) return true;
       }
-      if (typeof window !== 'undefined' && window.__FLIGHTDECK_TENANT_BRAND__) {
-        const tb = window.__FLIGHTDECK_TENANT_BRAND__;
-        if (tb.white_label_mode || tb.configured) return true;
+      if (typeof window !== 'undefined') {
+        const host = (window.location && window.location.hostname ? String(window.location.hostname) : '').trim().toLowerCase();
+        if (host.endsWith('.fieldit.app')) return true;
+        if (window.__FLIGHTDECK_TENANT_BRAND__) {
+          const tb = window.__FLIGHTDECK_TENANT_BRAND__;
+          if (tb.white_label_mode || tb.configured) return true;
+        }
       }
     } catch (err) {
       console.warn('[flightdeck-lightbox] tenant mode check failed:', err);
@@ -295,7 +290,7 @@
     }
 
     if (els.sizeEl) {
-      els.sizeEl.textContent = byteCount != null ? _fmtBytes(byteCount) : '';
+      els.sizeEl.textContent = byteCount != null ? fmtBytes(byteCount) : '';
       els.sizeEl.hidden = byteCount == null;
     }
 
@@ -335,7 +330,7 @@
           '<span class="fd-lightbox-bundle-label">STAGE 05 RELEASE BUNDLE · ' +
           lbState.files.length + ' DELIVERABLE' + (lbState.files.length === 1 ? '' : 'S') +
           '</span>' +
-          '<a class="fd-lightbox-action-btn fd-lightbox-action-primary" href="' + _escapeHtml(zipUrl) + '">Download Release .zip</a>';
+          '<a class="fd-lightbox-action-btn fd-lightbox-action-primary" href="' + escapeHtml(zipUrl) + '">Download Release .zip</a>';
       } else {
         els.bundleBanner.hidden = true;
         els.bundleBanner.textContent = '';
@@ -353,7 +348,7 @@
       btn.className = 'fd-lightbox-file-pill' + (idx === lbState.activeIndex ? ' is-active' : '');
       btn.dataset.fileIndex = String(idx);
       btn.textContent = String(fileObj.name || '');
-      btn.title = String(fileObj.name || '') + ' (' + _fmtBytes(fileObj.bytes) + ')';
+      btn.title = String(fileObj.name || '') + ' (' + fmtBytes(fileObj.bytes) + ')';
       btn.setAttribute('aria-current', idx === lbState.activeIndex ? 'true' : 'false');
       btn.addEventListener('click', function () {
         lbState.activeIndex = idx;
@@ -425,8 +420,8 @@
     if (els.viewerToolbar) {
       els.viewerToolbar.hidden = false;
       els.viewerToolbar.innerHTML =
-        '<span>' + _escapeHtml(String(fileObj.scope || 'deliverable').toUpperCase()) + ' · ' + _escapeHtml(ext ? ext.slice(1).toUpperCase() : 'FILE') + '</span>' +
-        '<span>' + _escapeHtml(_fmtBytes(fileObj.bytes)) + ' · Inline Preview</span>';
+        '<span>' + escapeHtml(String(fileObj.scope || 'deliverable').toUpperCase()) + ' · ' + escapeHtml(ext ? ext.slice(1).toUpperCase() : 'FILE') + '</span>' +
+        '<span>' + escapeHtml(fmtBytes(fileObj.bytes)) + ' · Inline Preview</span>';
     }
 
     els.viewerStage.textContent = '';
@@ -499,9 +494,9 @@
     const fallback = document.createElement('div');
     fallback.className = 'fd-lightbox-empty';
     fallback.innerHTML =
-      '<div class="fd-lightbox-fallback-title">Binary deliverable (' + _escapeHtml(ext || 'asset') + ')</div>' +
-      '<p class="fd-lightbox-fallback-copy">' + _escapeHtml(name) + ' (' + _escapeHtml(_fmtBytes(fileObj.bytes)) + ') cannot be rendered inline in the browser.</p>' +
-      '<a class="fd-lightbox-action-btn fd-lightbox-action-primary" href="' + _escapeHtml(downloadUrl) + '">Download File</a>';
+      '<div class="fd-lightbox-fallback-title">Binary deliverable (' + escapeHtml(ext || 'asset') + ')</div>' +
+      '<p class="fd-lightbox-fallback-copy">' + escapeHtml(name) + ' (' + escapeHtml(fmtBytes(fileObj.bytes)) + ') cannot be rendered inline in the browser.</p>' +
+      '<a class="fd-lightbox-action-btn fd-lightbox-action-primary" href="' + escapeHtml(downloadUrl) + '">Download File</a>';
     els.viewerStage.appendChild(fallback);
   }
 
@@ -668,7 +663,8 @@
         if (res && res.ok && res.data && Array.isArray(res.data.templates)) {
           lbState.printPackCatalog = res.data.templates;
           if (els.ppStatusEl) {
-            els.ppStatusEl.textContent = res.data.templates.length + ' print pack templates + 6 lifecycle/dynamic templates ready.';
+            const extraCount = LIFECYCLE_TEMPLATES.length + DYNAMIC_TEMPLATES.length;
+            els.ppStatusEl.textContent = res.data.templates.length + ' print pack templates + ' + extraCount + ' lifecycle/dynamic templates ready.';
           }
         } else {
           lbState.printPackCatalog = [];
@@ -718,8 +714,8 @@
     bar.className = 'fd-lightbox-viewer-toolbar';
     const shaShort = info.sha256 ? String(info.sha256).slice(0, 12) : '';
     bar.innerHTML =
-      '<span>' + _escapeHtml(info.pdfFile || 'Compiled.pdf') + ' · ' + _escapeHtml(_fmtBytes(info.pdfBytes)) + '</span>' +
-      '<span>' + _escapeHtml(info.brandLabel || '') + (shaShort ? ' · SHA ' + _escapeHtml(shaShort) : '') + '</span>';
+      '<span>' + escapeHtml(info.pdfFile || 'Compiled.pdf') + ' · ' + escapeHtml(fmtBytes(info.pdfBytes)) + '</span>' +
+      '<span>' + escapeHtml(info.brandLabel || '') + (shaShort ? ' · SHA ' + escapeHtml(shaShort) : '') + '</span>';
 
     const iframe = document.createElement('iframe');
     iframe.className = 'fd-lightbox-pdf-frame fd-lightbox-pp-frame';
@@ -762,7 +758,9 @@
         payloadBody.payload.card_mode = els.ppCardMode.value;
       }
     } else if (tpl.category === 'dynamic') {
-      payloadBody.template = tpl.key;
+      if (tpl.endpoint === '/api/templates/compile') {
+        payloadBody.template = tpl.key;
+      }
       payloadBody.revision = state.revision || 'v1.1';
     } else {
       payloadBody.rev = state.revision || 'v1.1';
@@ -780,7 +778,8 @@
     const reqOpts = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payloadBody)
+      body: JSON.stringify(payloadBody),
+      skipOfflineQueue: true
     };
     const call = typeof apiFetch === 'function'
       ? apiFetch(tpl.endpoint, reqOpts)
@@ -814,7 +813,7 @@
         const badgeInfo = _brandBadgeInfo(effBrand, effWl);
 
         if (els.ppStatusEl) {
-          els.ppStatusEl.textContent = 'Compiled ' + pdfFile + ' (' + _fmtBytes(d.pdf_bytes) + ') · ' + badgeInfo.label;
+          els.ppStatusEl.textContent = 'Compiled ' + pdfFile + ' (' + fmtBytes(d.pdf_bytes) + ') · ' + badgeInfo.label;
         }
         _renderCompiledPreview({
           pdfFile: pdfFile,
