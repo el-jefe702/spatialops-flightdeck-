@@ -19,6 +19,7 @@ try:
     import branding
     import colab_cad_client
     import db
+    import doc_helpers
     import integrations
     import job_runner
     import ollama_helpers
@@ -28,6 +29,7 @@ except ImportError:
     from backend import branding  # type: ignore[no-redef]
     from backend import colab_cad_client  # type: ignore[no-redef]
     from backend import db  # type: ignore[no-redef]
+    from backend import doc_helpers  # type: ignore[no-redef]
     from backend import integrations  # type: ignore[no-redef]
     from backend import job_runner  # type: ignore[no-redef]
     from backend import ollama_helpers  # type: ignore[no-redef]
@@ -243,6 +245,42 @@ def _trigger_async_probe_refresh() -> None:
     threading.Thread(target=_worker, name="fd-health-probe", daemon=True).start()
 
 
+_STAGE_MARKER_FILES = (
+    "vault_nomic_pending.json",
+    "shared_gemini_pending.json",
+    "two_tier_bundle.json",
+)
+
+
+def _has_stage_files(directory: str) -> bool:
+    return any(os.path.isfile(os.path.join(directory, fname)) for fname in _STAGE_MARKER_FILES)
+
+
+def _iter_staged_matter_dirs(
+    stage_root: str,
+    target_slug: str | None = None,
+) -> list[tuple[str | None, str, str]]:
+    """Return (staged_tenant_id, slug, dir_path) for both qdrant_stage/<tenant>/<slug>/ and legacy qdrant_stage/<slug>/."""
+    if not os.path.isdir(stage_root):
+        return []
+    found: list[tuple[str | None, str, str]] = []
+    for entry in sorted(os.listdir(stage_root)):
+        entry_path = os.path.join(stage_root, entry)
+        if not os.path.isdir(entry_path):
+            continue
+        if _has_stage_files(entry_path) and (not target_slug or entry == target_slug):
+            found.append((None, entry, entry_path))
+        for child in sorted(os.listdir(entry_path)):
+            child_path = os.path.join(entry_path, child)
+            if not os.path.isdir(child_path):
+                continue
+            if target_slug and child != target_slug:
+                continue
+            if _has_stage_files(child_path):
+                found.append((entry, child, child_path))
+    return found
+
+
 def scan_pending_vector_queues(matter_id: str | None = None) -> dict[str, Any]:
     """Scan disk-staged vault_nomic_pending.json and shared_gemini_pending.json queues."""
     stage_root = os.path.join(db.DATA_DIR, "qdrant_stage")
@@ -255,43 +293,38 @@ def scan_pending_vector_queues(matter_id: str | None = None) -> dict[str, Any]:
     shared_total = 0
     matters: list[dict[str, Any]] = []
 
-    if os.path.isdir(stage_root):
-        for entry in sorted(os.listdir(stage_root)):
-            if target_slug and entry != target_slug:
-                continue
-            sub = os.path.join(stage_root, entry)
-            if not os.path.isdir(sub):
-                continue
-            v_path = os.path.join(sub, "vault_nomic_pending.json")
-            s_path = os.path.join(sub, "shared_gemini_pending.json")
-            v_count = 0
-            s_count = 0
-            if os.path.isfile(v_path):
-                try:
-                    data = json.loads(open(v_path, "r", encoding="utf-8").read())
-                    if isinstance(data, list):
-                        v_count = len(data)
-                except Exception as exc:
-                    print(f"[health-diagnostics] vault_nomic_pending read failed ({v_path}): {exc}", file=sys.stderr, flush=True)
-                    v_count = 0
-            if os.path.isfile(s_path):
-                try:
-                    data = json.loads(open(s_path, "r", encoding="utf-8").read())
-                    if isinstance(data, list):
-                        s_count = len(data)
-                except Exception as exc:
-                    print(f"[health-diagnostics] shared_gemini_pending read failed ({s_path}): {exc}", file=sys.stderr, flush=True)
-                    s_count = 0
-            if v_count > 0 or s_count > 0:
-                vault_total += v_count
-                shared_total += s_count
-                matters.append(
-                    {
-                        "slug": entry,
-                        "vault_nomic_pending": v_count,
-                        "shared_gemini_pending": s_count,
-                    }
-                )
+    for staged_tenant_id, entry, sub in _iter_staged_matter_dirs(stage_root, target_slug=target_slug):
+        v_path = os.path.join(sub, "vault_nomic_pending.json")
+        s_path = os.path.join(sub, "shared_gemini_pending.json")
+        v_count = 0
+        s_count = 0
+        if os.path.isfile(v_path):
+            try:
+                data = json.loads(open(v_path, "r", encoding="utf-8").read())
+                if isinstance(data, list):
+                    v_count = len(data)
+            except Exception as exc:
+                print(f"[health-diagnostics] vault_nomic_pending read failed ({v_path}): {exc}", file=sys.stderr, flush=True)
+                v_count = 0
+        if os.path.isfile(s_path):
+            try:
+                data = json.loads(open(s_path, "r", encoding="utf-8").read())
+                if isinstance(data, list):
+                    s_count = len(data)
+            except Exception as exc:
+                print(f"[health-diagnostics] shared_gemini_pending read failed ({s_path}): {exc}", file=sys.stderr, flush=True)
+                s_count = 0
+        if v_count > 0 or s_count > 0:
+            vault_total += v_count
+            shared_total += s_count
+            item_summary: dict[str, Any] = {
+                "slug": entry,
+                "vault_nomic_pending": v_count,
+                "shared_gemini_pending": s_count,
+            }
+            if staged_tenant_id is not None:
+                item_summary["tenant_id"] = staged_tenant_id
+            matters.append(item_summary)
 
     return {
         "vault_nomic_pending": vault_total,
@@ -417,20 +450,75 @@ def get_health_telemetry(*, refresh_sync: bool = False) -> dict[str, Any]:
     }
 
 
-def _is_slug_client_isolated(slug: str) -> bool:
-    """Fail-closed check: return True if the matter matching slug is [CLIENT-ISOLATED] or unknown."""
+def _is_record_shared_blocked(record: dict[str, Any], *, default_isolated: bool = False) -> bool:
+    """Return True if a matter, manifest, or queue item must be blocked from shared Gemini egress."""
+    if not isinstance(record, dict):
+        return True
+    if "isolated" in record:
+        if bool(record.get("isolated")):
+            return True
+    elif default_isolated:
+        return True
+    indexing = record.get("qdrant_768d_indexing")
+    if indexing is False or (isinstance(indexing, str) and indexing.strip().lower() == "false"):
+        return True
+    if str(record.get("classification") or "").strip().upper() == "CLIENT-ISOLATED":
+        return True
+    if str(record.get("qdrant_firewall") or "").strip().upper() in {"BLOCKED", "ISOLATED"}:
+        return True
+    if "entity" in record:
+        raw_entity = str(record.get("entity") or "").strip()
+        try:
+            if branding.resolve_entity_key(raw_entity) == "it_whitelabel":
+                return True
+        except ValueError:
+            return True
+    return False
+
+
+def _is_slug_client_isolated(slug: str, tenant_id: str | None = None) -> bool:
+    """Fail-closed check: return True if the matter matching slug is [CLIENT-ISOLATED], opted out, or unknown."""
+    if tenant_id is not None and str(tenant_id).strip() != "":
+        try:
+            lookup_tid = db.validate_tenant_id(tenant_id)
+        except ValueError as exc:
+            print(f"[health-diagnostics] invalid staged tenant_id ({tenant_id!r}); failing closed: {exc}", file=sys.stderr, flush=True)
+            return True
+    else:
+        lookup_tid = db.INTERNAL_TENANT_ID
+
     try:
         with db.STATE_LOCK:
-            matters = db.list_matters(db.INTERNAL_TENANT_ID, archived="all")
+            matters = db.list_matters(lookup_tid, archived="all")
     except Exception as exc:
-        print(f"[health-diagnostics] matter isolation lookup failed ({slug}); failing closed: {exc}", file=sys.stderr, flush=True)
+        print(f"[health-diagnostics] matter isolation lookup failed ({lookup_tid}/{slug}); failing closed: {exc}", file=sys.stderr, flush=True)
         return True
     norm_slug = re.sub(r"[^a-z0-9]+", "_", str(slug or "").lower()).strip("_")
     for m in matters:
         mid = str(m.get("matter_id") or "")
         m_slug = re.sub(r"[^a-z0-9]+", "_", mid.lower()).strip("_")
         if m_slug == norm_slug:
-            return bool(m.get("isolated", True))
+            if _is_record_shared_blocked(m, default_isolated=True):
+                return True
+            if mid:
+                try:
+                    raw_manifest = doc_helpers.get_matter_bytes(
+                        mid,
+                        f"{mid}_catalog_manifest.json",
+                        tenant_id=lookup_tid,
+                    )
+                except Exception as exc:
+                    print(f"[health-diagnostics] manifest lookup failed ({lookup_tid}/{mid}); failing closed: {exc}", file=sys.stderr, flush=True)
+                    return True
+                if raw_manifest is not None:
+                    try:
+                        manifest = json.loads(raw_manifest.decode("utf-8"))
+                    except Exception as exc:
+                        print(f"[health-diagnostics] manifest parse failed ({lookup_tid}/{mid}); failing closed: {exc}", file=sys.stderr, flush=True)
+                        return True
+                    if _is_record_shared_blocked(manifest, default_isolated=False):
+                        return True
+            return False
     # Fail closed if no matching matter record exists in SQLite
     return True
 
@@ -438,8 +526,9 @@ def _is_slug_client_isolated(slug: str) -> bool:
 def replay_pending_queues(*, matter_id: str | None = None) -> dict[str, Any]:
     """Replay staged vault_nomic_pending.json and shared_gemini_pending.json queues.
 
-    Strictly enforces [CLIENT-ISOLATED] firewall: isolated matters are NEVER replayed
-    into shared Gemini/Qdrant collections.
+    Strictly enforces [CLIENT-ISOLATED] firewall: isolated matters, qdrant_768d_indexing=false
+    matters, it_whitelabel records, and unknown entities are NEVER sent to Gemini embeddings
+    or shared Qdrant collections.
     """
     target_slug: str | None = None
     if matter_id is not None and str(matter_id).strip() != "":
@@ -471,14 +560,8 @@ def replay_pending_queues(*, matter_id: str | None = None) -> dict[str, Any]:
     import hashlib
     import uuid as uuid_mod
 
-    for entry in sorted(os.listdir(stage_root)):
-        if target_slug and entry != target_slug:
-            continue
-        sub = os.path.join(stage_root, entry)
-        if not os.path.isdir(sub):
-            continue
-
-        isolated = _is_slug_client_isolated(entry)
+    for staged_tenant_id, entry, sub in _iter_staged_matter_dirs(stage_root, target_slug=target_slug):
+        isolated = _is_slug_client_isolated(entry, tenant_id=staged_tenant_id)
         v_path = os.path.join(sub, "vault_nomic_pending.json")
         s_path = os.path.join(sub, "shared_gemini_pending.json")
         m_replayed_v = 0
@@ -496,47 +579,81 @@ def replay_pending_queues(*, matter_id: str | None = None) -> dict[str, Any]:
                 print(f"[health-diagnostics] vault_nomic_pending replay parse failed ({v_path}): {exc}", file=sys.stderr, flush=True)
                 v_items = []
             if isinstance(v_items, list) and v_items:
-                texts = [str(it.get("text") or "") for it in v_items]
-                emb_results = integrations.embed_ollama_batch(texts)
-                vault_col = f"client_{entry}_nomic_768d"
-                pts: list[dict[str, Any]] = []
+                eligible_v: list[tuple[dict[str, Any], str, str, str | None]] = []
                 still_pending: list[dict[str, Any]] = []
-                for item, (vec, src) in zip(v_items, emb_results):
-                    if src == "ollama" and len(vec) == 768:
-                        doc_id = str(item.get("doc_id") or "doc")
-                        c_idx = int(item.get("chunk_index") or 0)
-                        ch = str(item.get("text") or "")
-                        pid = str(uuid_mod.UUID(hashlib.md5(f"{vault_col}:{doc_id}:{c_idx}:{ch}".encode()).hexdigest()))
-                        pts.append(
-                            {
-                                "id": pid,
-                                "vector": vec,
-                                "payload": {
-                                    "tier": "client_isolated",
-                                    "matter_slug": entry,
-                                    "entity": str(item.get("entity") or "spatialops"),
-                                    "doc_id": doc_id,
-                                    "embedding_model": "nomic-embed-text",
-                                    "dimensions": 768,
-                                    "text": ch,
-                                },
-                            }
-                        )
-                    else:
+                for item in v_items:
+                    if not isinstance(item, dict):
+                        still_pending.append({"raw": item, "reason": "blocked_invalid_item"})
+                        continue
+                    raw_ent = str(item.get("entity")).strip() if ("entity" in item and item.get("entity") is not None) else "spatialops"
+                    try:
+                        ent_key = branding.resolve_entity_key(raw_ent)
+                    except ValueError as exc:
                         updated_item = dict(item)
-                        updated_item["reason"] = src
+                        updated_item["reason"] = f"blocked_unknown_entity: {exc}"
                         still_pending.append(updated_item)
-
-                if pts:
-                    if qdrant_url and qdrant_key:
+                        continue
+                    item_tid = str(item.get("tenant_id") or staged_tenant_id or "").strip() or None
+                    if ent_key == "it_whitelabel":
                         try:
-                            integrations._qdrant_put(qdrant_url, qdrant_key, vault_col, pts)
-                            m_replayed_v += len(pts)
-                        except Exception as exc:
-                            m_error = _redact_string(str(exc))[:180]
-                            still_pending = list(v_items)
+                            vault_col = integrations.tenant_collection_name(item_tid or "")
+                        except ValueError as exc:
+                            updated_item = dict(item)
+                            updated_item["reason"] = f"blocked_invalid_tenant_id: {exc}"
+                            still_pending.append(updated_item)
+                            continue
                     else:
-                        m_replayed_v += len(pts)
+                        vault_col = f"client_{entry}_nomic_768d"
+                    eligible_v.append((item, ent_key, vault_col, item_tid))
+
+                if eligible_v:
+                    texts = [str(it.get("text") or "") for it, _, _, _ in eligible_v]
+                    emb_results = integrations.embed_ollama_batch(texts)
+                    pts_by_col: dict[str, list[dict[str, Any]]] = {}
+                    succeeded_v_items: list[dict[str, Any]] = []
+                    for (item, ent_key, vault_col, item_tid), (vec, src) in zip(eligible_v, emb_results):
+                        if src == "ollama" and len(vec) == 768:
+                            doc_id = str(item.get("doc_id") or "doc")
+                            c_idx = int(item.get("chunk_index") or 0)
+                            ch = str(item.get("text") or "")
+                            pid = str(uuid_mod.UUID(hashlib.md5(f"{vault_col}:{doc_id}:{c_idx}:{ch}".encode()).hexdigest()))
+                            payload: dict[str, Any] = {
+                                "tier": "client_isolated",
+                                "matter_slug": entry,
+                                "entity": ent_key,
+                                "doc_id": doc_id,
+                                "embedding_model": "nomic-embed-text",
+                                "dimensions": 768,
+                                "text": ch,
+                            }
+                            if item_tid is not None:
+                                payload["tenant_id"] = item_tid
+                            if item.get("matter_id"):
+                                payload["matter_id"] = str(item.get("matter_id"))
+                            pts_by_col.setdefault(vault_col, []).append(
+                                {
+                                    "id": pid,
+                                    "vector": vec,
+                                    "payload": payload,
+                                }
+                            )
+                            succeeded_v_items.append(item)
+                        else:
+                            updated_item = dict(item)
+                            updated_item["reason"] = src
+                            still_pending.append(updated_item)
+
+                    if succeeded_v_items:
+                        if qdrant_url and qdrant_key:
+                            try:
+                                for col_name, pts in pts_by_col.items():
+                                    integrations._qdrant_put(qdrant_url, qdrant_key, col_name, pts)
+                                m_replayed_v += len(succeeded_v_items)
+                            except Exception as exc:
+                                m_error = _redact_string(str(exc))[:180]
+                                still_pending.extend(succeeded_v_items)
+                        else:
+                            m_replayed_v += len(succeeded_v_items)
 
                 m_rem_v = len(still_pending)
                 if still_pending:
@@ -545,8 +662,8 @@ def replay_pending_queues(*, matter_id: str | None = None) -> dict[str, Any]:
                 else:
                     try:
                         os.remove(v_path)
-                    except OSError:
-                        pass
+                    except OSError as exc:
+                        print(f"[health-diagnostics] vault_nomic_pending remove failed ({v_path}): {exc}", file=sys.stderr, flush=True)
 
         # Replay Tier 2 / Shared Gemini queue (STRICTLY BLOCKED for [CLIENT-ISOLATED] matters)
         if os.path.isfile(s_path):
@@ -559,60 +676,87 @@ def replay_pending_queues(*, matter_id: str | None = None) -> dict[str, Any]:
                 if isolated:
                     m_blocked = True
                     m_rem_s = len(s_items)
-                    blocked_isolated_matters.append(entry)
+                    if entry not in blocked_isolated_matters:
+                        blocked_isolated_matters.append(entry)
                 else:
-                    texts = [str(it.get("text") or "") for it in s_items]
-                    emb_results = integrations.embed_gemini_batch(texts)
-                    kb_by_col: dict[str, list[dict[str, Any]]] = {}
-                    shared_pts: list[dict[str, Any]] = []
+                    eligible_s: list[tuple[dict[str, Any], str]] = []
                     still_pending_s: list[dict[str, Any]] = []
-                    succeeded_count = 0
-                    for item, (vec, src) in zip(s_items, emb_results):
-                        if src == integrations.SHARED_REQUIRED_EMBED_MODEL and len(vec) == 768:
-                            raw_ent = str(item.get("entity") or "spatialops").strip()
-                            try:
-                                ent_key = branding.resolve_entity_key(raw_ent)
-                            except ValueError as exc:
-                                updated_item = dict(item)
-                                updated_item["reason"] = f"blocked_unknown_entity: {exc}"
-                                still_pending_s.append(updated_item)
-                                continue
-                            kb_col = f"flightdeck_{ent_key}_768d"
-                            doc_id = str(item.get("doc_id") or "doc")
-                            c_idx = int(item.get("chunk_index") or 0)
-                            clean = str(item.get("text") or "")
-                            kb_id = str(uuid_mod.UUID(hashlib.md5(f"{kb_col}:{doc_id}:{c_idx}:{clean}".encode()).hexdigest()))
-                            kb_payload = {
-                                "tier": "internal_sanitized",
-                                "entity": ent_key,
-                                "doc_id": doc_id,
-                                "embedding_model": integrations.SHARED_REQUIRED_EMBED_MODEL,
-                                "dimensions": 768,
-                                "text": clean,
-                            }
-                            kb_by_col.setdefault(kb_col, []).append({"id": kb_id, "vector": vec, "payload": kb_payload})
-                            if item.get("mirror_shared") and ent_key != "it_whitelabel":
-                                shared_id = str(uuid_mod.UUID(hashlib.md5(f"{shared_col}:{doc_id}:{c_idx}:{clean}".encode()).hexdigest()))
-                                shared_pts.append({"id": shared_id, "vector": vec, "payload": {**kb_payload, "source_scope": "two_tier_kb"}})
-                            succeeded_count += 1
-                        else:
+                    for item in s_items:
+                        if not isinstance(item, dict):
+                            m_blocked = True
+                            still_pending_s.append({"raw": item, "reason": "blocked_invalid_item"})
+                            continue
+                        if _is_record_shared_blocked(item, default_isolated=False):
+                            m_blocked = True
                             updated_item = dict(item)
-                            updated_item["reason"] = src
+                            if not updated_item.get("reason"):
+                                updated_item["reason"] = "blocked_client_isolated"
                             still_pending_s.append(updated_item)
+                            continue
+                        raw_ent = str(item.get("entity")).strip() if ("entity" in item and item.get("entity") is not None) else "spatialops"
+                        try:
+                            ent_key = branding.resolve_entity_key(raw_ent)
+                        except ValueError as exc:
+                            m_blocked = True
+                            updated_item = dict(item)
+                            updated_item["reason"] = f"blocked_unknown_entity: {exc}"
+                            still_pending_s.append(updated_item)
+                            continue
+                        if ent_key == "it_whitelabel":
+                            m_blocked = True
+                            updated_item = dict(item)
+                            updated_item["reason"] = "blocked_client_isolated: it_whitelabel forbidden on shared Gemini tier"
+                            still_pending_s.append(updated_item)
+                            continue
+                        eligible_s.append((item, ent_key))
 
-                    if succeeded_count > 0:
-                        if qdrant_url and qdrant_key:
-                            try:
-                                for kb_col, pts in kb_by_col.items():
-                                    integrations._qdrant_put(qdrant_url, qdrant_key, kb_col, pts)
-                                if shared_pts:
-                                    integrations._qdrant_put(qdrant_url, qdrant_key, shared_col, shared_pts)
-                                m_replayed_s += succeeded_count
-                            except Exception as exc:
-                                m_error = _redact_string(str(exc))[:180]
-                                still_pending_s = list(s_items)
-                        else:
-                            m_replayed_s += succeeded_count
+                    if m_blocked and entry not in blocked_isolated_matters:
+                        blocked_isolated_matters.append(entry)
+
+                    if eligible_s:
+                        texts = [str(it.get("text") or "") for it, _ in eligible_s]
+                        emb_results = integrations.embed_gemini_batch(texts)
+                        kb_by_col: dict[str, list[dict[str, Any]]] = {}
+                        shared_pts: list[dict[str, Any]] = []
+                        succeeded_s_items: list[dict[str, Any]] = []
+                        for (item, ent_key), (vec, src) in zip(eligible_s, emb_results):
+                            if src == integrations.SHARED_REQUIRED_EMBED_MODEL and len(vec) == 768:
+                                kb_col = f"flightdeck_{ent_key}_768d"
+                                doc_id = str(item.get("doc_id") or "doc")
+                                c_idx = int(item.get("chunk_index") or 0)
+                                clean = str(item.get("text") or "")
+                                kb_id = str(uuid_mod.UUID(hashlib.md5(f"{kb_col}:{doc_id}:{c_idx}:{clean}".encode()).hexdigest()))
+                                kb_payload = {
+                                    "tier": "internal_sanitized",
+                                    "entity": ent_key,
+                                    "doc_id": doc_id,
+                                    "embedding_model": integrations.SHARED_REQUIRED_EMBED_MODEL,
+                                    "dimensions": 768,
+                                    "text": clean,
+                                }
+                                kb_by_col.setdefault(kb_col, []).append({"id": kb_id, "vector": vec, "payload": kb_payload})
+                                if item.get("mirror_shared") and ent_key != "it_whitelabel":
+                                    shared_id = str(uuid_mod.UUID(hashlib.md5(f"{shared_col}:{doc_id}:{c_idx}:{clean}".encode()).hexdigest()))
+                                    shared_pts.append({"id": shared_id, "vector": vec, "payload": {**kb_payload, "source_scope": "two_tier_kb"}})
+                                succeeded_s_items.append(item)
+                            else:
+                                updated_item = dict(item)
+                                updated_item["reason"] = src
+                                still_pending_s.append(updated_item)
+
+                        if succeeded_s_items:
+                            if qdrant_url and qdrant_key:
+                                try:
+                                    for kb_col, pts in kb_by_col.items():
+                                        integrations._qdrant_put(qdrant_url, qdrant_key, kb_col, pts)
+                                    if shared_pts:
+                                        integrations._qdrant_put(qdrant_url, qdrant_key, shared_col, shared_pts)
+                                    m_replayed_s += len(succeeded_s_items)
+                                except Exception as exc:
+                                    m_error = _redact_string(str(exc))[:180]
+                                    still_pending_s.extend(succeeded_s_items)
+                            else:
+                                m_replayed_s += len(succeeded_s_items)
 
                     m_rem_s = len(still_pending_s)
                     if still_pending_s:
@@ -621,26 +765,27 @@ def replay_pending_queues(*, matter_id: str | None = None) -> dict[str, Any]:
                     else:
                         try:
                             os.remove(s_path)
-                        except OSError:
-                            pass
+                        except OSError as exc:
+                            print(f"[health-diagnostics] shared_gemini_pending remove failed ({s_path}): {exc}", file=sys.stderr, flush=True)
 
         replayed_vault += m_replayed_v
         replayed_shared += m_replayed_s
         remaining_vault += m_rem_v
         remaining_shared += m_rem_s
         if any((m_replayed_v, m_replayed_s, m_rem_v, m_rem_s, m_blocked, m_error)):
-            matter_summaries.append(
-                {
-                    "slug": entry,
-                    "isolated": isolated,
-                    "blocked_isolated": m_blocked,
-                    "replayed_vault": m_replayed_v,
-                    "replayed_shared": m_replayed_s,
-                    "remaining_vault": m_rem_v,
-                    "remaining_shared": m_rem_s,
-                    "error": m_error,
-                }
-            )
+            summary_entry: dict[str, Any] = {
+                "slug": entry,
+                "isolated": isolated,
+                "blocked_isolated": m_blocked,
+                "replayed_vault": m_replayed_v,
+                "replayed_shared": m_replayed_s,
+                "remaining_vault": m_rem_v,
+                "remaining_shared": m_rem_s,
+                "error": m_error,
+            }
+            if staged_tenant_id is not None:
+                summary_entry["tenant_id"] = staged_tenant_id
+            matter_summaries.append(summary_entry)
 
     return {
         "replayed_vault": replayed_vault,

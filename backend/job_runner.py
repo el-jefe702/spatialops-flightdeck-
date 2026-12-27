@@ -238,11 +238,13 @@ class JobRunner:
         steps: list[tuple[str, str, Callable[[JobContext], Any]]],
         finalize_fn: Callable[[JobContext], dict[str, Any]] | None = None,
         initial_data: dict[str, Any] | None = None,
+        tenant_id: str | None = None,
     ) -> dict[str, Any]:
         valid_mid: str | None = None
         if matter_id is not None and str(matter_id).strip() != "":
             valid_mid = validate_matter_id(matter_id)
 
+        resolved_tid = db.validate_tenant_id(tenant_id) if tenant_id is not None else db.get_current_tenant_id()
         job_id = f"job_{uuid.uuid4().hex[:12]}"
         rec = _JobRecord(
             job_id=job_id,
@@ -251,7 +253,7 @@ class JobRunner:
             step_specs=steps,
             finalize_fn=finalize_fn,
             initial_data=initial_data,
-            tenant_id=db.get_current_tenant_id(),
+            tenant_id=resolved_tid,
         )
         with self._lock:
             self._evict_if_needed()
@@ -417,16 +419,21 @@ class JobRunner:
         if rec.ended_mono is None:
             rec.ended_mono = now_m
 
-    def get_job(self, job_id: str) -> dict[str, Any] | None:
+    def get_job(self, job_id: str, *, tenant_id: str | None = None) -> dict[str, Any] | None:
         with self._lock:
             rec = self._jobs.get(str(job_id or "").strip())
-            return rec.to_public_dict() if rec is not None else None
+            if rec is None:
+                return None
+            if tenant_id is not None and rec.tenant_id != tenant_id:
+                return None
+            return rec.to_public_dict()
 
     def list_jobs(
         self,
         *,
         matter_id: str | None = None,
         stage: str | None = None,
+        tenant_id: str | None = None,
         limit: int = 50,
     ) -> list[dict[str, Any]]:
         with self._lock:
@@ -434,6 +441,8 @@ class JobRunner:
             items.reverse()  # newest first
             out: list[dict[str, Any]] = []
             for rec in items:
+                if tenant_id is not None and rec.tenant_id != tenant_id:
+                    continue
                 if matter_id and rec.matter_id != matter_id:
                     continue
                 if stage and rec.stage != stage:
@@ -447,11 +456,13 @@ class JobRunner:
         with self._lock:
             return sum(1 for rec in self._jobs.values() if rec.status in ("pending", "running"))
 
-    def cancel_job(self, job_id: str) -> dict[str, Any] | None:
+    def cancel_job(self, job_id: str, *, tenant_id: str | None = None) -> dict[str, Any] | None:
         proc_to_stop: subprocess.Popen[Any] | None = None
         with self._lock:
             rec = self._jobs.get(str(job_id or "").strip())
             if rec is None:
+                return None
+            if tenant_id is not None and rec.tenant_id != tenant_id:
                 return None
             if rec.status in TERMINAL_STATUSES:
                 return rec.to_public_dict()
@@ -463,10 +474,12 @@ class JobRunner:
             _terminate_proc(proc_to_stop)
         return snapshot
 
-    def retry_job(self, job_id: str) -> tuple[dict[str, Any] | None, str | None]:
+    def retry_job(self, job_id: str, *, tenant_id: str | None = None) -> tuple[dict[str, Any] | None, str | None]:
         with self._lock:
             rec = self._jobs.get(str(job_id or "").strip())
             if rec is None:
+                return None, "job_not_found"
+            if tenant_id is not None and rec.tenant_id != tenant_id:
                 return None, "job_not_found"
             if rec.matter_id is not None:
                 try:
@@ -535,29 +548,30 @@ def start_job(**kwargs: Any) -> dict[str, Any]:
     return RUNNER.start_job(**kwargs)
 
 
-def get_job(job_id: str) -> dict[str, Any] | None:
-    return RUNNER.get_job(job_id)
+def get_job(job_id: str, *, tenant_id: str | None = None) -> dict[str, Any] | None:
+    return RUNNER.get_job(job_id, tenant_id=tenant_id)
 
 
 def list_jobs(
     *,
     matter_id: str | None = None,
     stage: str | None = None,
+    tenant_id: str | None = None,
     limit: int = 50,
 ) -> list[dict[str, Any]]:
-    return RUNNER.list_jobs(matter_id=matter_id, stage=stage, limit=limit)
+    return RUNNER.list_jobs(matter_id=matter_id, stage=stage, tenant_id=tenant_id, limit=limit)
 
 
 def active_job_count() -> int:
     return RUNNER.active_job_count()
 
 
-def cancel_job(job_id: str) -> dict[str, Any] | None:
-    return RUNNER.cancel_job(job_id)
+def cancel_job(job_id: str, *, tenant_id: str | None = None) -> dict[str, Any] | None:
+    return RUNNER.cancel_job(job_id, tenant_id=tenant_id)
 
 
-def retry_job(job_id: str) -> tuple[dict[str, Any] | None, str | None]:
-    return RUNNER.retry_job(job_id)
+def retry_job(job_id: str, *, tenant_id: str | None = None) -> tuple[dict[str, Any] | None, str | None]:
+    return RUNNER.retry_job(job_id, tenant_id=tenant_id)
 
 
 def reset_job_runner() -> None:

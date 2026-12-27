@@ -2012,6 +2012,8 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/diagnostics/replay-pending":
+                if not db.require_admin(self):
+                    return
                 from doc_helpers import validate_matter_id
                 raw_mid = body.get("matter_id") if isinstance(body, dict) else None
                 valid_mid: str | None = None
@@ -2030,15 +2032,28 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
                 if len(parts) == 4 and parts[0] == "api" and parts[1] == "jobs":
                     job_id = parts[2]
                     action = parts[3]
-                    if action == "cancel":
-                        job = job_runner.cancel_job(job_id)
-                        if job is None:
-                            self._send_json(404, {"error": "job_not_found", "job_id": job_id})
+                    if action in ("cancel", "retry"):
+                        if not db.require_write(self):
                             return
-                        self._send_json(200, job)
-                        return
-                    if action == "retry":
-                        job, err_code = job_runner.retry_job(job_id)
+                        principal = db.get_handler_principal(self)
+                        job_tenant_id: str | None = None
+                        if not principal.is_admin():
+                            try:
+                                job_tenant_id = db.resolve_request_tenant_id(
+                                    self, body=body if isinstance(body, dict) else None
+                                )
+                            except ValueError as exc:
+                                err_code = str(exc).split(":", 1)[0]
+                                self._send_json(400, {"error": err_code, "message": str(exc)})
+                                return
+                        if action == "cancel":
+                            job = job_runner.cancel_job(job_id, tenant_id=job_tenant_id)
+                            if job is None:
+                                self._send_json(404, {"error": "job_not_found", "job_id": job_id})
+                                return
+                            self._send_json(200, job)
+                            return
+                        job, err_code = job_runner.retry_job(job_id, tenant_id=job_tenant_id)
                         if err_code == "job_not_found":
                             self._send_json(404, {"error": "job_not_found", "job_id": job_id})
                             return

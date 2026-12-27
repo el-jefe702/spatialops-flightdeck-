@@ -78,6 +78,26 @@ def _resolve_tenant_or_400(self: Any, qs: dict[str, list[str]], send_body: bool 
         return None
 
 
+def _resolve_job_tenant_filter(
+    self: Any, qs: dict[str, list[str]], send_body: bool = True
+) -> tuple[bool, str | None]:
+    principal = db.get_handler_principal(self)
+    if principal.is_admin():
+        raw_tid = (qs.get("tenant_id", [""])[0] or "").strip()
+        if not raw_tid:
+            return True, None
+        try:
+            return True, db.validate_tenant_id(raw_tid)
+        except ValueError as exc:
+            err_code = str(exc).split(":", 1)[0]
+            self._send_json(400, {"error": err_code, "message": str(exc)}, send_body=send_body)
+            return False, None
+    tenant_id = _resolve_tenant_or_400(self, qs, send_body=send_body)
+    if tenant_id is None:
+        return False, None
+    return True, tenant_id
+
+
 def handle_get(self: Any, send_body: bool = True) -> None:
     parsed = urllib.parse.urlsplit(self.path)
     path = parsed.path
@@ -138,16 +158,27 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         return
 
     if path == "/api/jobs":
+        ok_tid, job_tenant_id = _resolve_job_tenant_filter(self, qs, send_body=send_body)
+        if not ok_tid:
+            return
         stage_filter = (qs.get("stage", [""])[0] or "").strip() or None
         lim = int(qs.get("limit", ["50"])[0] or "50")
-        jobs = job_runner.list_jobs(matter_id=matter_id, stage=stage_filter, limit=lim)
+        jobs = job_runner.list_jobs(
+            matter_id=matter_id,
+            stage=stage_filter,
+            tenant_id=job_tenant_id,
+            limit=lim,
+        )
         self._send_json(200, {"count": len(jobs), "jobs": jobs}, send_body=send_body)
         return
 
     if path.startswith("/api/jobs/"):
         parts = path.strip("/").split("/")
         if len(parts) == 3 and parts[0] == "api" and parts[1] == "jobs":
-            job = job_runner.get_job(parts[2])
+            ok_tid, job_tenant_id = _resolve_job_tenant_filter(self, qs, send_body=send_body)
+            if not ok_tid:
+                return
+            job = job_runner.get_job(parts[2], tenant_id=job_tenant_id)
             if job is None:
                 self._send_json(404, {"error": "job_not_found", "job_id": parts[2]}, send_body=send_body)
                 return
@@ -155,6 +186,8 @@ def handle_get(self: Any, send_body: bool = True) -> None:
             return
 
     if path == "/api/diagnostics/export":
+        if not db.require_admin(self, send_body=send_body):
+            return
         lim = int(qs.get("limit", ["200"])[0] or "200")
         bundle = health_diagnostics.build_diagnostics_export(matter_id=matter_id, event_limit=lim)
         raw = json.dumps(bundle, indent=2).encode("utf-8")
