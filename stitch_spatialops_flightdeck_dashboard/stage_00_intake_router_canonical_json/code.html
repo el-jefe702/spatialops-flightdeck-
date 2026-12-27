@@ -90,8 +90,8 @@
     <!-- BACKGROUND PIPELINE RAIL + SLIDE-OVER INTAKE DRAWER -->
     <div class="flex-1 flex relative">
 
-      <!-- Dimmed Pipeline Rail Backdrop (no blur) -->
-      <div aria-hidden="true" class="hidden lg:flex flex-1 p-2xl opacity-35 pointer-events-none select-none flex-col gap-2xl">
+      <!-- Muted Pipeline Rail Backdrop (no blur, WCAG AA foreground tokens) -->
+      <div aria-hidden="true" class="hidden lg:flex flex-1 p-2xl pointer-events-none select-none flex-col gap-2xl">
         <div class="flex items-center justify-between pb-md border-b border-outline-variant">
           <span class="font-headline text-headline-lg text-on-surface">Active Pipeline Rail</span>
           <span class="font-mono text-mono-sm text-on-surface-variant">STAGE 00 DRAWER OPEN</span>
@@ -351,7 +351,7 @@
         allowedExtensions: ['.json'],
         maxBytes: typeof MAX_STAGE02_UPLOAD_BYTES !== 'undefined' ? MAX_STAGE02_UPLOAD_BYTES : 10 * 1024 * 1024,
         titleHtml: 'Drop an intake <span class="fd-dropzone-accent">.json</span> payload here or <span class="fd-dropzone-browse-link">browse</span>',
-        ariaLabel: 'Drop a Stage 00 intake JSON file here or press Enter to browse',
+        ariaLabel: 'Drop an intake .json payload here or browse',
         onFilesAccepted: function (files, helpers) {
           const f = files[0];
           const reader = new FileReader();

@@ -98,10 +98,19 @@
         },
         "specifyBody": "json",
         "url": "http://host.docker.internal:8726/api/ollama/embeddings",
-        "method": "POST"
+        "method": "POST",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        }
       },
       "id": "http-embed-ollama-768d",
-      "retryOnFail": false,
+      "retryOnFail": true,
       "waitBetweenTries": 1000,
       "maxTries": 3,
       "typeVersion": 4.2,
@@ -119,7 +128,7 @@
       "type": "n8n-nodes-base.httpRequest",
       "maxTries": 3,
       "waitBetweenTries": 1000,
-      "retryOnFail": false,
+      "retryOnFail": true,
       "onError": "continueErrorOutput",
       "parameters": {
         "contentType": "json",
@@ -138,6 +147,10 @@
             {
               "value": "application/json",
               "name": "Content-Type"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
             }
           ]
         },

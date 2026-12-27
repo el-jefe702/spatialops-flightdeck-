@@ -228,6 +228,52 @@ def test_svg_sanitizer_rejects_xxe_doctype() -> None:
         tb.sanitize_brand_svg(xxe_svg)
 
 
+@pytest.mark.parametrize(
+    "bad_svg",
+    [
+        b'<svg xmlns="http://www.w3.org/1999/xhtml"><rect width="10" height="10"/></svg>',
+        b'<?xml-stylesheet type="text/xsl" href="evil.xsl"?><svg xmlns="http://www.w3.org/2000/svg"/>',
+        b'<?xml version="1.0"?><?xml-stylesheet type="text/xsl" href="evil.xsl"?><svg xmlns="http://www.w3.org/2000/svg"/>',
+    ],
+)
+def test_svg_sanitizer_rejects_non_svg_namespace_and_processing_instructions(bad_svg: bytes) -> None:
+    with pytest.raises(ValueError):
+        tb.sanitize_brand_svg(bad_svg)
+
+
+def test_svg_sanitizer_strips_control_char_obfuscated_and_external_url_schemes() -> None:
+    obfuscated_svg = (
+        '\ufeff<?xml version="1.0" encoding="UTF-8"?>'
+        '<svg xmlns="http://www.w3.org/2000/svg" xmlns:custom="https://evil.example/ns" '
+        'viewBox="0 0 64 64" custom:id="drop-me">'
+        '<custom:rect width="5" height="5"/>'
+        '<rect id="safe-rect" width="20" height="20" '
+        'fill="java&#x09;script:alert(1)" '
+        'stroke="ht&#x0a;tp://evil.example/a" '
+        'aria-label="https://evil.example/b" '
+        'class="file:///etc/passwd" '
+        'font-family="ftp://evil.example/font" '
+        'transform="@im&#x0d;port url(x)"/>'
+        '<circle cx="32" cy="32" r="16" fill="#38BDF8" stroke-miterlimit="4" visibility="visible"/>'
+        "</svg>"
+    ).encode("utf-8")
+
+    cleaned = tb.sanitize_brand_svg(obfuscated_svg).decode("utf-8")
+    lowered = cleaned.lower()
+    for forbidden in ("evil.example", "javascript", "file:", "ftp:", "@import", "drop-me"):
+        assert forbidden not in lowered
+
+    root = ET.fromstring(cleaned)
+    rects = [el for el in root.iter() if el.tag.endswith("rect")]
+    assert len(rects) == 1
+    assert rects[0].attrib == {"id": "safe-rect", "width": "20", "height": "20"}
+    circles = [el for el in root.iter() if el.tag.endswith("circle")]
+    assert len(circles) == 1
+    assert circles[0].attrib.get("fill") == "#38BDF8"
+    assert circles[0].attrib.get("stroke-miterlimit") == "4"
+    assert circles[0].attrib.get("visibility") == "visible"
+
+
 def test_asset_upload_validates_mime_magic_bytes_and_size() -> None:
     # Spoofed PNG (not PNG header)
     with pytest.raises(ValueError, match="PNG magic header"):

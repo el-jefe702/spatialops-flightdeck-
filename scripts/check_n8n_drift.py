@@ -1,17 +1,21 @@
 #!/usr/bin/env python3
-"""CI drift, schema, secret-hygiene, and tenant-isolation guard checker for n8n/ workflows.
+"""CI drift, schema, secret-hygiene, HTTP resilience, and tenant-isolation guard checker for n8n/ workflows.
 
 Verifies:
-1. All 21 live n8n workflow IDs are version-controlled under n8n/ with valid JSON structure.
-2. Zero committed `credentials` blocks or live credential/account IDs exist in n8n/*.json.
-3. Required multi-tenant isolation guards are present in the 6 critical workflows:
+1. All 24 tracked n8n workflow IDs are version-controlled under n8n/ with valid JSON structure.
+2. Zero committed `credentials` blocks or live credential/account IDs exist in n8n/*.json or root exports.
+3. Zero n8n workflow JSON exports exist at the repository root outside n8n/.
+4. Every HTTP node sets explicit `Accept` headers (`sendHeaders: true`), `retryOnFail: true`
+   with bounded `maxTries` (2-3) and `waitBetweenTries` (1000-2000 ms), and no legacy `continueOnFail`.
+5. Every non-alert workflow sets `settings.errorWorkflow` to `51wm6aCPgbnUSRSC`.
+6. Required multi-tenant isolation guards are present in the 6 critical workflows:
    - WF_Common_Isolation_Guard (HHsaJGvWPIAg0JIU)
    - WF_03_Rev_Invoicer (OG1VuU1FG25wg9hy)
    - WF_04_Drive_Catalog (f0w1yNOJCJuRaUic)
    - FlightDeck Real-Time Error Alert System (51wm6aCPgbnUSRSC)
    - Tier3 - Redis Concurrency Lock (cPxWZBdZHekJDIgL)
    - Dynamic Intake Compiler (Tier 1 -> Tier 3) (r8bbxVY8HSCuIl66)
-4. All tracked workflows pass scripts/lint_n8n_workflows.py Code v2 static checks.
+7. All tracked workflows pass scripts/lint_n8n_workflows.py Code v2 static checks.
 """
 from __future__ import annotations
 
@@ -28,7 +32,7 @@ if str(SCRIPT_DIR) not in sys.path:
 
 import lint_n8n_workflows  # noqa: E402
 
-# Canonical inventory of all 21 live workflows on n8n.defiantfungi.com
+# Canonical inventory of all 24 tracked workflows under n8n/
 EXPECTED_WORKFLOW_IDS: dict[str, str] = {
     "uCMJICS5EbQRQt48": "Automated Pipeline Checks (Pre-Flight Gate)",
     "r8bbxVY8HSCuIl66": "Dynamic Intake Compiler (Tier 1 -> Tier 3)",
@@ -50,14 +54,38 @@ EXPECTED_WORKFLOW_IDS: dict[str, str] = {
     "OG1VuU1FG25wg9hy": "WF_03_Rev_Invoicer",
     "f0w1yNOJCJuRaUic": "WF_04_Drive_Catalog",
     "ndJSFOaHQ1kRG6JR": "WF_05_RSI_Audit",
+    "WF_Billing_Checkout_Portal": "WF_Billing_Checkout_Portal",
+    "WF_Billing_Dunning": "WF_Billing_Dunning",
+    "WF_Billing_Stripe_Webhook": "WF_Billing_Stripe_Webhook",
     "HHsaJGvWPIAg0JIU": "WF_Common_Isolation_Guard",
 }
+
+ERROR_WORKFLOW_ID = "51wm6aCPgbnUSRSC"
+
+# The error alert workflow itself cannot recurse, and external-tenant billing workflows
+# are intentionally isolated from internal Telegram error routing (51wm6aCPgbnUSRSC).
+ERROR_WORKFLOW_EXEMPT_IDS: frozenset[str] = frozenset(
+    {
+        ERROR_WORKFLOW_ID,
+        "WF_Billing_Checkout_Portal",
+        "WF_Billing_Dunning",
+        "WF_Billing_Stripe_Webhook",
+    }
+)
+
+HTTP_NODE_TYPES: frozenset[str] = frozenset(
+    {
+        "n8n-nodes-base.httpRequest",
+        "n8n-nodes-base.httpRequestTool",
+    }
+)
 
 FORBIDDEN_CREDENTIAL_TOKENS: tuple[str, ...] = (
     "gXO4TxzGWO2SBo5R",
     "8FHEu6TEkvLJurNu",
     "MSkcwvDpuMpDwZ3E",
     "JD5zSp6ecQFXD9UP",
+    "aU4jDp80s2oqIVR3",
 )
 
 DOWNSTREAM_STAGE_WORKFLOW_IDS: tuple[str, ...] = (
@@ -80,6 +108,15 @@ STANDALONE_ISOLATION_NODES: tuple[tuple[str, str], ...] = (
     ("51wm6aCPgbnUSRSC", "Classify Tenant Error Context"),
 )
 
+FORBIDDEN_HOST_AND_ROUTE_TOKENS: tuple[str, ...] = (
+    "flightdeck:8000",
+    "0.0.0.0:8000",
+    "/v1/publish",
+    "/api/docs/draft",
+)
+
+MCP_SERVER_ASSIGNMENT_LINE_RE = re.compile(r"\bmcp_server\b\s*[:=].*")
+
 
 def _node_by_name(wf: dict[str, Any], name: str) -> dict[str, Any] | None:
     for node in wf.get("nodes") or []:
@@ -101,8 +138,110 @@ def _extract_js_string_set(js_code: str, const_name: str) -> set[str] | None:
     return {m.group(2) for m in re.finditer(r"(['\"])([^'\"\\]+)\1", match.group(1))}
 
 
-def check_n8n_directory(n8n_dir: pathlib.Path) -> list[dict[str, str]]:
-    """Run drift, schema, secret-hygiene, lint, and guard checks against n8n_dir."""
+def _is_valid_int_in_range(value: Any, low: int, high: int) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and low <= value <= high
+
+
+def _check_http_node_resilience(node: dict[str, Any], source: str) -> list[dict[str, str]]:
+    """Validate Accept header, retryOnFail, retry bounds, and legacy continueOnFail on an HTTP node."""
+    if node.get("type") not in HTTP_NODE_TYPES:
+        return []
+
+    findings: list[dict[str, str]] = []
+    node_name = str(node.get("name") or node.get("id") or "<unnamed-http-node>")
+    params = node.get("parameters")
+    if not isinstance(params, dict):
+        params = {}
+
+    url = str(params.get("url") or "")
+    is_audio_endpoint = "/audio/speech" in url.lower()
+
+    send_headers = params.get("sendHeaders") is True
+    header_params = params.get("headerParameters")
+    headers_list = header_params.get("parameters") if isinstance(header_params, dict) else []
+    if not isinstance(headers_list, list):
+        headers_list = []
+
+    accept_values = [
+        str(entry.get("value") or "").strip().lower()
+        for entry in headers_list
+        if isinstance(entry, dict) and str(entry.get("name") or "").strip().lower() == "accept"
+    ]
+    has_valid_accept = send_headers and any(
+        ("application/json" in val) or (is_audio_endpoint and "audio/" in val)
+        for val in accept_values
+    )
+    if not has_valid_accept:
+        expected_desc = (
+            "Accept header with audio/* and/or application/json"
+            if is_audio_endpoint
+            else "Accept: application/json header"
+        )
+        findings.append(
+            {
+                "rule": "http-missing-accept-header",
+                "source": source,
+                "message": (
+                    f"HTTP node '{node_name}' must set sendHeaders: true with an explicit {expected_desc}."
+                ),
+            }
+        )
+
+    if node.get("retryOnFail") is not True:
+        findings.append(
+            {
+                "rule": "http-retry-disabled",
+                "source": source,
+                "message": f"HTTP node '{node_name}' must set retryOnFail: true.",
+            }
+        )
+
+    max_tries = node.get("maxTries")
+    wait_between_tries = node.get("waitBetweenTries")
+    if not (
+        _is_valid_int_in_range(max_tries, 2, 3)
+        and _is_valid_int_in_range(wait_between_tries, 1000, 2000)
+    ):
+        findings.append(
+            {
+                "rule": "http-invalid-retry-config",
+                "source": source,
+                "message": (
+                    f"HTTP node '{node_name}' must set maxTries in [2, 3] and "
+                    f"waitBetweenTries in [1000, 2000] (got maxTries={max_tries!r}, "
+                    f"waitBetweenTries={wait_between_tries!r})."
+                ),
+            }
+        )
+
+    if "continueOnFail" in node:
+        findings.append(
+            {
+                "rule": "http-legacy-continue-on-fail",
+                "source": source,
+                "message": (
+                    f"HTTP node '{node_name}' uses legacy 'continueOnFail'; "
+                    "replace with n8n v2 'onError' (e.g. 'continueRegularOutput' or 'continueErrorOutput')."
+                ),
+            }
+        )
+
+    return findings
+
+
+def _is_root_workflow_export(parsed: Any, filename: str) -> bool:
+    if lint_n8n_workflows._extract_workflows(parsed):
+        return True
+    lower = filename.lower()
+    return lower.startswith(("n8n-", "n8n_", "wf_"))
+
+
+def check_n8n_directory(
+    n8n_dir: pathlib.Path,
+    *,
+    repo_root: pathlib.Path | None = None,
+) -> list[dict[str, str]]:
+    """Run drift, schema, secret-hygiene, HTTP resilience, lint, and guard checks against n8n_dir."""
     findings: list[dict[str, str]] = []
 
     if not n8n_dir.is_dir():
@@ -182,9 +321,11 @@ def check_n8n_directory(n8n_dir: pathlib.Path) -> list[dict[str, str]]:
                 seen_ids[wf_id] = path
                 by_id[wf_id] = wf
 
-        # Secret & credential hygiene
+        # Secret & credential hygiene + HTTP resilience + dead host/route guardrails
         for node in wf.get("nodes") or []:
-            if isinstance(node, dict) and "credentials" in node:
+            if not isinstance(node, dict):
+                continue
+            if "credentials" in node:
                 findings.append(
                     {
                         "rule": "leaked-credentials-block",
@@ -192,6 +333,47 @@ def check_n8n_directory(n8n_dir: pathlib.Path) -> list[dict[str, str]]:
                         "message": f"Node '{node.get('name')}' contains a live 'credentials' block; strip before committing.",
                     }
                 )
+            findings.extend(_check_http_node_resilience(node, path.name))
+
+            node_type = str(node.get("type") or "")
+            node_name = str(node.get("name") or node.get("id") or "<unnamed-node>")
+            params = node.get("parameters")
+            if not isinstance(params, dict):
+                params = {}
+
+            if node_type in ("n8n-nodes-base.httpRequest", "n8n-nodes-base.httpRequestTool"):
+                url = str(params.get("url") or "")
+                for forbidden in FORBIDDEN_HOST_AND_ROUTE_TOKENS:
+                    if forbidden in url:
+                        findings.append(
+                            {
+                                "rule": "forbidden-http-host-or-route",
+                                "source": path.name,
+                                "message": (
+                                    f"HTTP Request node '{node_name}' targets forbidden host/route "
+                                    f"'{forbidden}' in url: {url!r}."
+                                ),
+                            }
+                        )
+
+            if node_type == "n8n-nodes-base.code":
+                js_code = params.get("jsCode")
+                if isinstance(js_code, str) and js_code.strip():
+                    cleaned_js = lint_n8n_workflows.strip_js_comments(js_code)
+                    for match in MCP_SERVER_ASSIGNMENT_LINE_RE.finditer(cleaned_js):
+                        assignment_line = match.group(0)
+                        for forbidden in FORBIDDEN_HOST_AND_ROUTE_TOKENS:
+                            if forbidden in assignment_line:
+                                findings.append(
+                                    {
+                                        "rule": "forbidden-code-mcp-server",
+                                        "source": path.name,
+                                        "message": (
+                                            f"Code node '{node_name}' assigns forbidden host/route "
+                                            f"'{forbidden}' to mcp_server: {assignment_line.strip()!r}."
+                                        ),
+                                    }
+                                )
         for token in FORBIDDEN_CREDENTIAL_TOKENS:
             if token in raw_text:
                 findings.append(
@@ -199,6 +381,21 @@ def check_n8n_directory(n8n_dir: pathlib.Path) -> list[dict[str, str]]:
                         "rule": "leaked-credential-id",
                         "source": path.name,
                         "message": f"Workflow export contains live credential/account ID '{token}'.",
+                    }
+                )
+
+        # Error workflow check (every non-exempt workflow must route errors to 51wm6aCPgbnUSRSC)
+        if wf_id and wf_id not in ERROR_WORKFLOW_EXEMPT_IDS:
+            settings = wf.get("settings") if isinstance(wf.get("settings"), dict) else {}
+            if settings.get("errorWorkflow") != ERROR_WORKFLOW_ID:
+                findings.append(
+                    {
+                        "rule": "missing-error-workflow",
+                        "source": path.name,
+                        "message": (
+                            f"Workflow settings.errorWorkflow must be set to '{ERROR_WORKFLOW_ID}' "
+                            f"(got {settings.get('errorWorkflow')!r})."
+                        ),
                     }
                 )
 
@@ -212,7 +409,7 @@ def check_n8n_directory(n8n_dir: pathlib.Path) -> list[dict[str, str]]:
                 }
             )
 
-    # Inventory drift check: all 21 live workflow IDs must be tracked
+    # Inventory drift check: all 24 tracked workflow IDs must be present
     for expected_id, expected_name in sorted(EXPECTED_WORKFLOW_IDS.items()):
         if expected_id not in by_id:
             findings.append(
@@ -430,12 +627,62 @@ def check_n8n_directory(n8n_dir: pathlib.Path) -> list[dict[str, str]]:
                 }
             )
 
+    # Root-level workflow export drift check
+    effective_root = repo_root
+    if effective_root is None and n8n_dir.resolve().name == "n8n":
+        effective_root = n8n_dir.resolve().parent
+    if effective_root is not None and effective_root.is_dir():
+        for root_path in sorted(p for p in effective_root.glob("*.json") if p.is_file()):
+            root_raw = root_path.read_text(encoding="utf-8")
+            parsed_root: Any = None
+            try:
+                parsed_root = json.loads(root_raw)
+            except json.JSONDecodeError:
+                parsed_root = None
+            if not _is_root_workflow_export(parsed_root, root_path.name):
+                continue
+            findings.append(
+                {
+                    "rule": "root-level-workflow-export",
+                    "source": root_path.name,
+                    "message": (
+                        f"Root-level n8n workflow export '{root_path.name}' is forbidden; "
+                        "track canonical workflow exports exclusively under n8n/."
+                    ),
+                }
+            )
+            for token in FORBIDDEN_CREDENTIAL_TOKENS:
+                if token in root_raw:
+                    findings.append(
+                        {
+                            "rule": "leaked-credential-id",
+                            "source": root_path.name,
+                            "message": f"Root workflow export contains live credential/account ID '{token}'.",
+                        }
+                    )
+            for root_wf in lint_n8n_workflows._extract_workflows(parsed_root):
+                for node in root_wf.get("nodes") or []:
+                    if isinstance(node, dict) and "credentials" in node:
+                        findings.append(
+                            {
+                                "rule": "leaked-credentials-block",
+                                "source": root_path.name,
+                                "message": (
+                                    f"Node '{node.get('name')}' in root export contains a live "
+                                    "'credentials' block; strip before committing."
+                                ),
+                            }
+                        )
+
     return findings
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Verify all 21 n8n workflows are tracked in Git with valid schemas, stripped secrets, and tenant isolation guards."
+        description=(
+            "Verify all 24 n8n workflows are tracked in Git with valid schemas, stripped secrets, "
+            "HTTP resilience settings, errorWorkflow routing, tenant isolation guards, and no root-level exports."
+        )
     )
     parser.add_argument(
         "n8n_dir",
@@ -445,6 +692,12 @@ def main(argv: list[str] | None = None) -> int:
         help="Path to the tracked n8n/ workflow directory.",
     )
     parser.add_argument(
+        "--repo-root",
+        type=pathlib.Path,
+        default=None,
+        help="Optional repository root directory to scan for forbidden root-level workflow JSON exports.",
+    )
+    parser.add_argument(
         "--json",
         action="store_true",
         dest="as_json",
@@ -452,7 +705,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    findings = check_n8n_directory(args.n8n_dir)
+    findings = check_n8n_directory(args.n8n_dir, repo_root=args.repo_root)
     if args.as_json:
         print(json.dumps({"expected_workflows": len(EXPECTED_WORKFLOW_IDS), "findings": findings}, indent=2))
         return 1 if findings else 0
