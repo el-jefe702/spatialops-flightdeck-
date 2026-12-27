@@ -910,6 +910,22 @@ def stage_zola_project(
     }
 
 
+_TENANT_SUBDOMAIN_HOST_RE = re.compile(
+    r"(https?://[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?)\.fieldit\.app(?=/|[\"'<\s]|$)",
+    re.IGNORECASE,
+)
+
+
+def scrub_tenant_hosting_urls(text: str) -> str:
+    """Neutralize only the managed `*.fieldit.app` hosting suffix in tenant URLs.
+
+    Preserves the tenant subdomain slug so forbidden parent-brand slugs
+    (e.g. `https://spatialops.fieldit.app/site`) and bare/prose `FieldIT`
+    mentions are still caught by `branding.contains_parent_brand()`.
+    """
+    return _TENANT_SUBDOMAIN_HOST_RE.sub(r"\1.tenant.invalid", str(text or ""))
+
+
 def validate_compiled_site(output_dir: str, *, white_label: bool = False) -> list[str]:
     """Validate compiled site output: enforce zero-JS and (in white-label mode) zero parent-brand marks."""
     violations: list[str] = []
@@ -943,7 +959,7 @@ def validate_compiled_site(output_dir: str, *, white_label: bool = False) -> lis
                         violations.append(
                             f"Forbidden embedded tag (<iframe>/<object>/<embed>) detected in {rel_path}"
                         )
-                if white_label and branding.contains_parent_brand(content):
+                if white_label and branding.contains_parent_brand(scrub_tenant_hosting_urls(content)):
                     violations.append(
                         f"Forbidden parent-brand mark detected in white-label output: {rel_path}"
                     )

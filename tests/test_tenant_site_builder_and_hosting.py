@@ -15,7 +15,6 @@ for _p in (REPO_ROOT, REPO_ROOT / "backend", REPO_ROOT / "scripts"):
         sys.path.insert(0, str(_p))
 
 import brand_publisher  # noqa: E402
-import branding  # noqa: E402
 import db  # noqa: E402
 import doc_helpers  # noqa: E402
 import verify_zola_site_parity  # noqa: E402
@@ -351,3 +350,35 @@ def test_ci_workflow_and_branding_ui_controls_present() -> None:
     ):
         assert elem_id in html_text, f"Missing {elem_id} in branding.html"
     assert not brand_publisher._HARD_PARENT_BRAND_RE.search(html_text)
+
+
+def test_validate_compiled_site_allows_tenant_subdomain_urls_but_blocks_parent_brands(tmp_path: Path) -> None:
+    clean_dir = tmp_path / "clean"
+    clean_dir.mkdir()
+    (clean_dir / "index.html").write_text(
+        '<!DOCTYPE html><html><head>'
+        '<link rel="stylesheet" href="https://parity-field.fieldit.app/site/brand.css" />'
+        '</head><body>'
+        '<a href="https://parity-field.fieldit.app/site">Parity Field Networks</a>'
+        '<a href="https://parity-field.fieldit.app/site/services/">Services</a>'
+        '</body></html>',
+        encoding="utf-8",
+    )
+    (clean_dir / "sitemap.xml").write_text(
+        '<urlset><url><loc>https://parity-field.fieldit.app/site/services/</loc></url></urlset>',
+        encoding="utf-8",
+    )
+    assert zola_runner.validate_compiled_site(str(clean_dir), white_label=True) == []
+
+    for label, bad_html in (
+        ("prose_fieldit", "<p>Powered by FieldIT</p>"),
+        ("apex_domain", '<a href="https://fieldit.app/">Home</a>'),
+        ("forbidden_slug", '<a href="https://spatialops.fieldit.app/site/">Home</a>'),
+        ("flightdeck_prose", "<p>Built on FlightDeck</p>"),
+    ):
+        bad_dir = tmp_path / label
+        bad_dir.mkdir()
+        (bad_dir / "index.html").write_text(f"<!DOCTYPE html><html><body>{bad_html}</body></html>", encoding="utf-8")
+        violations = zola_runner.validate_compiled_site(str(bad_dir), white_label=True)
+        assert violations, f"Expected parent-brand violation for {label}"
+

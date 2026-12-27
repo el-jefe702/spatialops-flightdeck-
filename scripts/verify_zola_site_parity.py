@@ -158,7 +158,7 @@ def run_parity_check(
                 if not target.is_file():
                     raise RuntimeError(f"Missing expected multi-page output: {rel}")
                 html_text = target.read_text(encoding="utf-8")
-                if branding.contains_parent_brand(html_text):
+                if branding.contains_parent_brand(zola_runner.scrub_tenant_hosting_urls(html_text)):
                     raise RuntimeError(f"Parent-brand mark leaked into {rel}")
                 if "<script" in html_text.lower():
                     raise RuntimeError(f"Forbidden <script> tag found in {rel}")
