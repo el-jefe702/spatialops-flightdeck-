@@ -2217,14 +2217,6 @@ function _diagToneClass(status) {
   return 'fd-tone-unconfigured';
 }
 
-function _diagEscapeHtml(str) {
-  return String(str == null ? '' : str)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
-
 function _triggerDownloadUrl(url, fallbackFilename) {
   const a = document.createElement('a');
   a.href = url;
@@ -2273,73 +2265,9 @@ function announceStatus(message, politeness) {
 window.announceStatus = announceStatus;
 
 function createShellAccessibleDialog(modal, options) {
-  if (typeof createAccessibleDialog === 'function') {
-    return createAccessibleDialog(modal, options);
-  }
-  const opts = options || {};
-  modal.setAttribute('role', 'dialog');
-  modal.setAttribute('aria-modal', 'true');
-  if (opts.labelledBy) modal.setAttribute('aria-labelledby', opts.labelledBy);
-  if (!modal.hasAttribute('tabindex')) modal.setAttribute('tabindex', '-1');
-  const focusSelector = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
-  let openerEl = null;
-  function getFocusables() {
-    return Array.from(modal.querySelectorAll(focusSelector)).filter(function (el) {
-      return !el.hidden && el.offsetParent !== null;
-    });
-  }
-  function close(closeOpts) {
-    if (modal.hidden) return;
-    modal.hidden = true;
-    const restore = !closeOpts || closeOpts.restoreFocus !== false;
-    if (typeof opts.onClose === 'function') opts.onClose();
-    const target = openerEl;
-    openerEl = null;
-    if (restore && target && typeof target.focus === 'function' && document.contains(target)) {
-      target.focus();
-    }
-  }
-  function open(triggerEl) {
-    openerEl = triggerEl || document.activeElement;
-    modal.hidden = false;
-    const initTarget = typeof opts.initialFocus === 'string'
-      ? modal.querySelector(opts.initialFocus)
-      : (typeof opts.initialFocus === 'function' ? opts.initialFocus() : getFocusables()[0]);
-    (initTarget || modal).focus();
-  }
-  document.addEventListener('keydown', function (e) {
-    if (modal.hidden) return;
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      close({ restoreFocus: true });
-      return;
-    }
-    if (e.key === 'Tab') {
-      const focusables = getFocusables();
-      if (!focusables.length) {
-        e.preventDefault();
-        modal.focus();
-        return;
-      }
-      const first = focusables[0];
-      const last = focusables[focusables.length - 1];
-      if (e.shiftKey) {
-        if (document.activeElement === first || !modal.contains(document.activeElement)) {
-          e.preventDefault();
-          last.focus();
-        }
-      } else if (document.activeElement === last || !modal.contains(document.activeElement)) {
-        e.preventDefault();
-        first.focus();
-      }
-    }
-  });
-  return { open: open, close: close };
+  return createAccessibleDialog(modal, options);
 }
 window.createShellAccessibleDialog = createShellAccessibleDialog;
-if (typeof window.createAccessibleDialog !== 'function') {
-  window.createAccessibleDialog = createShellAccessibleDialog;
-}
 
 function openSystemDiagnosticsDrawer(triggerEl) {
   let backdrop = document.getElementById('fd-diagnostics-backdrop');
@@ -2483,12 +2411,12 @@ function renderDiagnosticsBody(backdrop, health) {
     return (
       '<div class="flex items-center justify-between gap-2 text-xs font-mono py-1 border-b border-slate-800/80 last:border-b-0">' +
         '<div>' +
-          '<span class="text-slate-200 font-semibold">' + _diagEscapeHtml(item.label) + '</span>' +
-          (detail ? '<div class="text-[10px] text-slate-400">' + _diagEscapeHtml(detail) + '</div>' : '') +
+          '<span class="text-slate-200 font-semibold">' + escapeHtml(item.label) + '</span>' +
+          (detail ? '<div class="text-[10px] text-slate-400">' + escapeHtml(detail) + '</div>' : '') +
         '</div>' +
         '<div class="text-right shrink-0">' +
-          '<span class="' + _diagToneClass(st) + ' font-bold uppercase">' + _diagEscapeHtml(st) + '</span>' +
-          '<div class="text-[10px] text-slate-400">' + _diagEscapeHtml(cdText) + '</div>' +
+          '<span class="' + _diagToneClass(st) + ' font-bold uppercase">' + escapeHtml(st) + '</span>' +
+          '<div class="text-[10px] text-slate-400">' + escapeHtml(cdText) + '</div>' +
         '</div>' +
       '</div>'
     );
@@ -2510,10 +2438,10 @@ function renderDiagnosticsBody(backdrop, health) {
   ].map(function (d) {
     return (
       '<div class="flex items-center justify-between gap-2 text-xs font-mono py-1 border-b border-slate-800/80 last:border-b-0">' +
-        '<span class="text-slate-200 font-semibold">' + _diagEscapeHtml(d.label) + '</span>' +
+        '<span class="text-slate-200 font-semibold">' + escapeHtml(d.label) + '</span>' +
         '<div class="text-right">' +
-          '<span class="' + _diagToneClass(d.status) + ' font-bold uppercase">' + _diagEscapeHtml(d.status) + '</span>' +
-          '<div class="text-[10px] text-slate-400">' + _diagEscapeHtml(d.meta) + '</div>' +
+          '<span class="' + _diagToneClass(d.status) + ' font-bold uppercase">' + escapeHtml(d.status) + '</span>' +
+          '<div class="text-[10px] text-slate-400">' + escapeHtml(d.meta) + '</div>' +
         '</div>' +
       '</div>'
     );

@@ -36,7 +36,6 @@ const PRECACHE_URLS = [
   '/assets/flightdeck-actions.js',
   '/assets/flightdeck-branding.js',
   '/assets/flightdeck-branding-ui.js',
-  '/assets/flightdeck-templates.js',
   '/assets/flightdeck-tma.js',
   '/assets/flightdeck-tma-app.js',
   '/assets/vendor/telegram-web-app.js',

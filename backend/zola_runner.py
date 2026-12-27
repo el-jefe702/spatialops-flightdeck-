@@ -30,15 +30,14 @@ from typing import Any
 try:
     import brand_publisher
     import branding
+    import runner_utils
 except ImportError:  # pragma: no cover - package-style import fallback
     from backend import brand_publisher  # type: ignore[no-redef]
     from backend import branding  # type: ignore[no-redef]
+    from backend import runner_utils  # type: ignore[no-redef]
 
 REQUIRED_ZOLA_VERSION = "0.23.6"
-_VERSION_RE = re.compile(r"\b(\d+\.\d+\.\d+)\b")
-_WARNING_LINE_RE = re.compile(r"^\s*warning:\s*(.+)$", flags=re.IGNORECASE)
 _SCRIPT_TAG_RE = re.compile(r"<\s*script\b|javascript\s*:", flags=re.IGNORECASE)
-_TRUTHY_VALUES = {"1", "true", "yes", "on"}
 _FALSY_VALUES = {"0", "false", "no", "off"}
 _JS_EXTENSIONS = frozenset({".js", ".mjs", ".cjs"})
 _TEXT_EXTENSIONS = frozenset(
@@ -220,10 +219,6 @@ class ZolaBuildResult:
     strict_warnings: bool = False
 
 
-def _utc_now() -> str:
-    return dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
 def is_zola_enabled(enabled: bool | None = None) -> bool:
     """Resolve whether Zola builds are enabled from explicit flag or ZOLA_ENABLED env var."""
     if enabled is not None:
@@ -256,43 +251,13 @@ def resolve_source_date_epoch(source_date_epoch: int | None = None) -> int:
 
 def is_strict_warnings_enabled(strict_warnings: bool | None = None) -> bool:
     """Resolve strict warning-as-error mode from explicit flag or ZOLA_STRICT_WARNINGS."""
-    if strict_warnings is not None:
-        return bool(strict_warnings)
-    raw = os.environ.get("ZOLA_STRICT_WARNINGS", "").strip().lower()
-    return raw in _TRUTHY_VALUES
+    return runner_utils.is_strict_warnings_enabled("ZOLA_STRICT_WARNINGS", strict_warnings)
 
 
-def parse_zola_warnings(stderr: str) -> list[str]:
-    """Extract structured compiler warning lines from Zola stderr output."""
-    warnings: list[str] = []
-    for raw_line in str(stderr or "").splitlines():
-        match = _WARNING_LINE_RE.match(raw_line)
-        if match:
-            warnings.append(raw_line.strip())
-    return warnings
-
-
-def sha256_file(path: str) -> str:
-    """Compute the lowercase hex SHA-256 digest of a file."""
-    hasher = hashlib.sha256()
-    with open(path, "rb") as fh:
-        for chunk in iter(lambda: fh.read(65536), b""):
-            hasher.update(chunk)
-    return hasher.hexdigest()
-
-
+parse_zola_warnings = runner_utils.parse_compiler_warnings
+sha256_file = runner_utils.sha256_file
 _sha256_file = sha256_file
-
-
-def write_build_log(log_path: str, payload: dict[str, Any]) -> str:
-    """Persist a readable JSON build log to disk."""
-    parent = os.path.dirname(os.path.abspath(log_path))
-    if parent:
-        os.makedirs(parent, exist_ok=True)
-    with open(log_path, "w", encoding="utf-8") as fh:
-        json.dump(payload, fh, indent=2)
-        fh.write("\n")
-    return log_path
+write_build_log = runner_utils.write_build_log
 
 
 def verify_zola_version(
@@ -342,7 +307,7 @@ def verify_zola_version(
         )
 
     if expected_version:
-        match = _VERSION_RE.search(version_out)
+        match = runner_utils.VERSION_RE.search(version_out)
         detected = match.group(1) if match else ""
         if detected != expected_version:
             raise ZolaVersionError(
@@ -1007,7 +972,7 @@ def compile_zola_site(
     Verify Zola CLI availability, stage a branded static site from the shared Stage 02c payload,
     execute `zola build`, collect output metrics, and optionally persist a JSON build log.
     """
-    ts_now = _utc_now()
+    ts_now = runner_utils.utc_now()
     canonical_entity = str(brand.get("entity") or "unknown")
     resolved_bin = resolve_zola_binary(binary)
 
@@ -1162,7 +1127,7 @@ def build_zola_site(
     `output_dir` with SOURCE_DATE_EPOCH determinism, enforce zero-JS and white-label
     parent-brand guards, write a deterministic SHA-256 manifest, and persist a JSON build log.
     """
-    ts_now = _utc_now()
+    ts_now = runner_utils.utc_now()
     canonical_entity = branding.resolve_entity_key(entity, white_label=white_label)
     effective_white_label = (
         bool(white_label)

@@ -147,7 +147,6 @@ def test_sw_precache_includes_all_html_assets_and_bumps_cache_version_to_v2() ->
         "/assets/flightdeck-branding.js",
         "/assets/flightdeck-branding-ui.js",
         "/assets/flightdeck-branding.css",
-        "/assets/flightdeck-templates.js",
     ):
         assert required_asset in precache_set, f"{required_asset} missing from PRECACHE_URLS"
 

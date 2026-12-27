@@ -1186,6 +1186,11 @@ def handle_put_tenant_brand(self: Any, path: str, qs: dict[str, list[str]], body
 
     try:
         validated = branding.validate_brand_config(candidate, source=f"PUT /api/tenant/brand ({tenant_id})")
+        validated["logo_path"] = branding.validate_tenant_logo_path(
+            tenant_id,
+            validated.get("logo_path", ""),
+            source=f"PUT /api/tenant/brand ({tenant_id})",
+        )
     except ValueError as exc:
         self._send_json(422, {"error": "invalid_brand_config", "detail": str(exc)})
         return True
