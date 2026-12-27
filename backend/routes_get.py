@@ -80,6 +80,26 @@ def _resolve_tenant_or_400(self: Any, qs: dict[str, list[str]], send_body: bool 
         return None
 
 
+def _resolve_job_tenant_filter(
+    self: Any, qs: dict[str, list[str]], send_body: bool = True
+) -> tuple[bool, str | None]:
+    principal = db.get_handler_principal(self)
+    if principal.is_admin():
+        raw_tid = (qs.get("tenant_id", [""])[0] or "").strip()
+        if not raw_tid:
+            return True, None
+        try:
+            return True, db.validate_tenant_id(raw_tid)
+        except ValueError as exc:
+            err_code = str(exc).split(":", 1)[0]
+            self._send_json(400, {"error": err_code, "message": str(exc)}, send_body=send_body)
+            return False, None
+    tenant_id = _resolve_tenant_or_400(self, qs, send_body=send_body)
+    if tenant_id is None:
+        return False, None
+    return True, tenant_id
+
+
 def handle_get(self: Any, send_body: bool = True) -> None:
     parsed = urllib.parse.urlsplit(self.path)
     path = parsed.path
@@ -153,15 +173,20 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         return
 
     if path == "/api/jobs":
+        ok_tid, job_tenant_id = _resolve_job_tenant_filter(self, qs, send_body=send_body)
+        if not ok_tid:
+            return
         stage_filter = (qs.get("stage", [""])[0] or "").strip() or None
         lim = int(qs.get("limit", ["50"])[0] or "50")
         all_tenants_flag = (
-            str(qs.get("all_tenants", ["0"])[0] or "0").strip().lower() in {"1", "true", "yes"}
+            job_tenant_id is None
+            and str(qs.get("all_tenants", ["0"])[0] or "0").strip().lower() in {"1", "true", "yes"}
             and db.get_handler_principal(self).is_admin()
         )
         jobs = job_runner.list_jobs(
             matter_id=matter_id,
             stage=stage_filter,
+            tenant_id=job_tenant_id,
             limit=lim,
             allow_all_tenants=all_tenants_flag,
         )
@@ -171,11 +196,19 @@ def handle_get(self: Any, send_body: bool = True) -> None:
     if path.startswith("/api/jobs/"):
         parts = path.strip("/").split("/")
         if len(parts) == 3 and parts[0] == "api" and parts[1] == "jobs":
+            ok_tid, job_tenant_id = _resolve_job_tenant_filter(self, qs, send_body=send_body)
+            if not ok_tid:
+                return
             all_tenants_flag = (
-                str(qs.get("all_tenants", ["0"])[0] or "0").strip().lower() in {"1", "true", "yes"}
+                job_tenant_id is None
+                and str(qs.get("all_tenants", ["0"])[0] or "0").strip().lower() in {"1", "true", "yes"}
                 and db.get_handler_principal(self).is_admin()
             )
-            job = job_runner.get_job(parts[2], allow_all_tenants=all_tenants_flag)
+            job = job_runner.get_job(
+                parts[2],
+                tenant_id=job_tenant_id,
+                allow_all_tenants=all_tenants_flag,
+            )
             if job is None:
                 self._send_json(404, {"error": "job_not_found", "job_id": parts[2]}, send_body=send_body)
                 return
