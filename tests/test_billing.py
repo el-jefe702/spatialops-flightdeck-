@@ -644,8 +644,11 @@ def test_fieldit_onboarding_checkout_status_and_portal_e2e(
             page.route("https://checkout.stripe.test/**", _intercept_stripe)
             page.route("https://billing.stripe.test/**", _intercept_stripe)
 
-            # 1) Unsubscribed Launchpad shows 3 plans and SUBSCRIPTION REQUIRED
+            # 1) Unsubscribed Launchpad: open Setup & Billing modal -> FieldIT Billing tab shows 3 plans and SUBSCRIPTION REQUIRED
             page.goto(f"{base_url}/", wait_until="networkidle")
+            page.locator("#btn-open-onboarding-modal").click()
+            page.wait_for_selector("#onboarding-billing-modal:not([hidden])")
+            page.locator("#tab-fieldit-billing").click()
             page.wait_for_selector("#billing-plans-grid .fd-billing-plan-card")
             assert page.locator("#billing-plans-grid .fd-billing-plan-card").count() == 3
             assert "SUBSCRIPTION REQUIRED" in (page.locator("#billing-status-pill").text_content() or "")
