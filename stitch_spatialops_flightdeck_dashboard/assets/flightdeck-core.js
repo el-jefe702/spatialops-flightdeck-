@@ -2662,10 +2662,11 @@ function flushOutbox(matterId, options) {
         setMatterConflict(mid, {
           message: (res.data && res.data.message) || res.errorMessage,
           serverState: serverState,
-          serverUpdatedAt: (res.data && res.data.server_updated_at) || null
+          baseUpdatedAt: (res.data && res.data.base_updated_at) || payload.base_updated_at || getMatterSyncMeta(mid).updated_at || null,
+          serverUpdatedAt: (res.data && res.data.server_updated_at) || (serverState && serverState.updated_at) || null
         });
         if (typeof document !== 'undefined') {
-          showToast('Sync conflict · use Retry or Reload in the header sync pill', 'error');
+          showToast('Sync conflict · click Review Conflict to compare changes', 'error');
         }
         finalStatus = 'conflict';
         return Promise.resolve();
@@ -3386,6 +3387,518 @@ function openPromptModal(options) {
         return false;
       }
       return val;
+    }
+  });
+}
+
+const _CONFLICT_FIELD_LABELS = {
+  nickname: 'Callsign / Nickname',
+  intake_summary: 'Intake Summary',
+  entity: 'Entity / Brand',
+  isolated: 'Client Isolation',
+  selectedStage: 'Selected Stage',
+  frozenRelease: 'Frozen Release',
+  archived: 'Archived',
+  pricing_tier: 'Pricing Tier',
+  full_value_usd: 'Full Value (USD)',
+  overhead_floor_usd: 'Overhead Floor (USD)',
+  quote_usd: 'Quote (USD)',
+  quote_breakdown: 'Quote Breakdown',
+  discovery_json: 'Discovery JSON',
+  webhookQueueCount: 'Webhook Queue Count'
+};
+
+const _CONFLICT_FIELD_ORDER = [
+  'nickname',
+  'entity',
+  'isolated',
+  'selectedStage',
+  'intake_summary',
+  'pricing_tier',
+  'full_value_usd',
+  'overhead_floor_usd',
+  'quote_usd',
+  'quote_breakdown',
+  'discovery_json',
+  'frozenRelease',
+  'archived',
+  'webhookQueueCount'
+];
+
+const _CONFLICT_IGNORED_KEYS = {
+  matter_id: true,
+  base_updated_at: true,
+  updated_at: true,
+  force: true,
+  event: true
+};
+
+const _CONFLICT_TRUNCATE_LIMIT = 90;
+
+function _humanizeConflictFieldLabel(key) {
+  if (Object.prototype.hasOwnProperty.call(_CONFLICT_FIELD_LABELS, key)) {
+    return _CONFLICT_FIELD_LABELS[key];
+  }
+  if (String(key).indexOf('gates.') === 0) {
+    return 'Gate ' + String(key).slice(6).toUpperCase();
+  }
+  return String(key || '')
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/[_-]+/g, ' ')
+    .replace(/\b\w/g, function (ch) { return ch.toUpperCase(); });
+}
+
+function _formatConflictTimestamp(iso) {
+  if (!iso) return 'Unknown';
+  const raw = String(iso).trim();
+  if (!raw) return 'Unknown';
+  const parsed = new Date(raw);
+  if (isNaN(parsed.getTime())) return raw;
+  try {
+    return parsed.toISOString().replace('T', ' ').replace(/\.\d+Z$/, ' UTC').replace(/Z$/, ' UTC');
+  } catch (err) {
+    console.warn('[flightdeck-core] Failed to format conflict timestamp:', err);
+    return raw;
+  }
+}
+
+function _formatConflictValue(fieldKey, value) {
+  if (value === null || value === undefined || value === '') {
+    return { full: '—', display: '—', truncated: false };
+  }
+  let full;
+  if (fieldKey === 'isolated' && typeof value === 'boolean') {
+    full = value ? 'CLIENT-ISOLATED' : 'INTERNAL';
+  } else if (typeof value === 'boolean') {
+    full = value ? 'Yes' : 'No';
+  } else if (typeof value === 'number' && /_usd$/.test(fieldKey)) {
+    full = '$' + value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  } else if (typeof value === 'object') {
+    try {
+      full = JSON.stringify(value, null, 2);
+    } catch (err) {
+      console.warn('[flightdeck-core] Failed to stringify conflict value:', err);
+      full = String(value);
+    }
+  } else {
+    full = String(value);
+  }
+  const singleLine = full.replace(/\s+/g, ' ').trim();
+  if (singleLine.length > _CONFLICT_TRUNCATE_LIMIT) {
+    return {
+      full: full,
+      display: singleLine.slice(0, _CONFLICT_TRUNCATE_LIMIT - 3) + '...',
+      truncated: true
+    };
+  }
+  return {
+    full: full,
+    display: full,
+    truncated: false
+  };
+}
+
+function _conflictValuesDiffer(localVal, serverVal) {
+  if (typeof localVal === 'number' && typeof serverVal === 'number') {
+    return Math.abs(localVal - serverVal) >= 1e-6;
+  }
+  if (typeof localVal === 'boolean' && typeof serverVal === 'boolean') {
+    return localVal !== serverVal;
+  }
+  if ((localVal && typeof localVal === 'object') || (serverVal && typeof serverVal === 'object')) {
+    try {
+      return JSON.stringify(localVal == null ? null : localVal) !== JSON.stringify(serverVal == null ? null : serverVal);
+    } catch (err) {
+      console.warn('[flightdeck-core] Failed to compare object conflict values:', err);
+      return String(localVal) !== String(serverVal);
+    }
+  }
+  return String(localVal == null ? '' : localVal) !== String(serverVal == null ? '' : serverVal);
+}
+
+function computeConflictFieldDiff(matterId, conflictOverride) {
+  const mid = matterId || activeMatterId();
+  const meta = getMatterSyncMeta(mid);
+  const conflict = conflictOverride !== undefined ? conflictOverride : (meta && meta.conflict ? meta.conflict : null);
+  const queue = getOutboxForMatter(mid);
+  const serverState = (conflict && conflict.serverState && typeof conflict.serverState === 'object')
+    ? conflict.serverState
+    : {};
+
+  const mergedPatch = {};
+  const mergedGates = {};
+  let hasMergedGates = false;
+
+  queue.forEach(function (entry) {
+    if (!entry || !entry.patch || typeof entry.patch !== 'object') return;
+    if (entry.matter_id && entry.matter_id !== mid) return;
+    Object.keys(entry.patch).forEach(function (k) {
+      if (_CONFLICT_IGNORED_KEYS[k]) return;
+      if (k === 'gates' && entry.patch.gates && typeof entry.patch.gates === 'object') {
+        Object.keys(entry.patch.gates).forEach(function (gk) {
+          mergedGates[gk] = entry.patch.gates[gk];
+          hasMergedGates = true;
+        });
+      } else {
+        mergedPatch[k] = entry.patch[k];
+      }
+    });
+  });
+
+  const topKeys = Object.keys(mergedPatch).sort(function (a, b) {
+    const ia = _CONFLICT_FIELD_ORDER.indexOf(a);
+    const ib = _CONFLICT_FIELD_ORDER.indexOf(b);
+    if (ia >= 0 && ib >= 0) return ia - ib;
+    if (ia >= 0) return -1;
+    if (ib >= 0) return 1;
+    return a.localeCompare(b);
+  });
+
+  const diffs = [];
+  topKeys.forEach(function (k) {
+    const localVal = mergedPatch[k];
+    const serverVal = serverState[k];
+    if (!_conflictValuesDiffer(localVal, serverVal)) return;
+    const localFmt = _formatConflictValue(k, localVal);
+    const serverFmt = _formatConflictValue(k, serverVal);
+    diffs.push({
+      key: k,
+      label: _humanizeConflictFieldLabel(k),
+      localRaw: localVal,
+      serverRaw: serverVal,
+      localDisplay: localFmt.display,
+      serverDisplay: serverFmt.display,
+      localFull: localFmt.full,
+      serverFull: serverFmt.full,
+      localTruncated: localFmt.truncated,
+      serverTruncated: serverFmt.truncated
+    });
+  });
+
+  if (hasMergedGates) {
+    const srvGates = (serverState.gates && typeof serverState.gates === 'object') ? serverState.gates : {};
+    Object.keys(mergedGates).sort().forEach(function (gk) {
+      const localGate = mergedGates[gk];
+      const serverGate = srvGates[gk];
+      if (!_conflictValuesDiffer(localGate, serverGate)) return;
+      const gateKey = 'gates.' + gk;
+      const localFmt = _formatConflictValue(gateKey, localGate);
+      const serverFmt = _formatConflictValue(gateKey, serverGate);
+      diffs.push({
+        key: gateKey,
+        label: _humanizeConflictFieldLabel(gateKey),
+        localRaw: localGate,
+        serverRaw: serverGate,
+        localDisplay: localFmt.display,
+        serverDisplay: serverFmt.display,
+        localFull: localFmt.full,
+        serverFull: serverFmt.full,
+        localTruncated: localFmt.truncated,
+        serverTruncated: serverFmt.truncated
+      });
+    });
+  }
+
+  return {
+    matterId: mid,
+    baseUpdatedAt: (conflict && conflict.baseUpdatedAt) || (meta && meta.updated_at) || '',
+    serverUpdatedAt: (conflict && (conflict.serverUpdatedAt || (conflict.serverState && conflict.serverState.updated_at))) || '',
+    message: (conflict && conflict.message) || 'Matter state was updated by another session since your last sync.',
+    pendingCount: queue.length,
+    serverState: serverState,
+    diffs: diffs
+  };
+}
+
+function _normalizeServerSnapshotForHydration(remote) {
+  return {
+    matter_id: remote.matter_id,
+    nickname: remote.nickname || '',
+    intake_summary: remote.intake_summary || '',
+    entity: remote.entity || 'SpatialOps',
+    isolated: typeof remote.isolated === 'boolean' ? remote.isolated : true,
+    selectedStage: remote.selectedStage || '00',
+    frozenRelease: Boolean(remote.frozenRelease),
+    archived: Boolean(remote.archived),
+    pricing_tier: remote.pricing_tier || undefined,
+    full_value_usd: remote.full_value_usd != null ? remote.full_value_usd : undefined,
+    overhead_floor_usd: remote.overhead_floor_usd != null ? remote.overhead_floor_usd : undefined,
+    quote_usd: remote.quote_usd != null ? remote.quote_usd : undefined,
+    quote_breakdown: remote.quote_breakdown || '',
+    discovery_json: remote.discovery_json || '',
+    webhookQueueCount: remote.webhookQueueCount != null ? remote.webhookQueueCount : undefined,
+    updated_at: remote.updated_at || undefined,
+    gates: remote.gates || {}
+  };
+}
+
+function _buildConflictValueCell(displayText, fullText, isTruncated, toneClass) {
+  const td = document.createElement('td');
+  td.className = 'fd-conflict-cell ' + toneClass;
+
+  const preview = document.createElement('span');
+  preview.className = 'fd-conflict-val-text';
+  preview.textContent = displayText;
+  td.appendChild(preview);
+
+  if (isTruncated) {
+    const details = document.createElement('details');
+    details.className = 'fd-conflict-expand';
+    const summary = document.createElement('summary');
+    summary.textContent = 'Show full';
+    const pre = document.createElement('pre');
+    pre.className = 'fd-conflict-full-pre';
+    pre.textContent = fullText;
+    details.appendChild(summary);
+    details.appendChild(pre);
+    td.appendChild(details);
+  }
+  return td;
+}
+
+function openConflictResolutionModal(options) {
+  const opts = options && typeof options === 'object' ? options : {};
+  const mid = opts.matterId || activeMatterId();
+
+  const bodyWrap = document.createElement('div');
+  bodyWrap.className = 'fd-conflict-body';
+
+  const errorBanner = document.createElement('div');
+  errorBanner.id = 'fd-conflict-modal-error';
+  errorBanner.className = 'fd-conflict-error';
+  errorBanner.setAttribute('role', 'alert');
+  errorBanner.hidden = true;
+  bodyWrap.appendChild(errorBanner);
+
+  const metaWrap = document.createElement('div');
+  metaWrap.id = 'fd-conflict-meta';
+  metaWrap.className = 'fd-conflict-meta';
+  bodyWrap.appendChild(metaWrap);
+
+  const diffContainer = document.createElement('div');
+  diffContainer.id = 'fd-conflict-diff-container';
+  diffContainer.className = 'fd-conflict-table-wrap';
+  bodyWrap.appendChild(diffContainer);
+
+  function renderDiffContent() {
+    const report = computeConflictFieldDiff(mid);
+    metaWrap.textContent = '';
+
+    const matterBadge = document.createElement('div');
+    matterBadge.className = 'fd-conflict-meta-item';
+    const matterKey = document.createElement('span');
+    matterKey.className = 'fd-conflict-meta-key';
+    matterKey.textContent = 'Matter';
+    const matterVal = document.createElement('span');
+    matterVal.id = 'fd-conflict-matter-id';
+    matterVal.className = 'fd-conflict-meta-val';
+    matterVal.textContent = report.matterId;
+    matterBadge.appendChild(matterKey);
+    matterBadge.appendChild(matterVal);
+    metaWrap.appendChild(matterBadge);
+
+    const localTsItem = document.createElement('div');
+    localTsItem.className = 'fd-conflict-meta-item';
+    const localTsKey = document.createElement('span');
+    localTsKey.className = 'fd-conflict-meta-key';
+    localTsKey.textContent = 'Local Base Sync';
+    const localTsVal = document.createElement('span');
+    localTsVal.id = 'fd-conflict-base-ts';
+    localTsVal.className = 'fd-conflict-meta-val';
+    localTsVal.title = report.baseUpdatedAt || '';
+    localTsVal.textContent = _formatConflictTimestamp(report.baseUpdatedAt);
+    localTsItem.appendChild(localTsKey);
+    localTsItem.appendChild(localTsVal);
+    metaWrap.appendChild(localTsItem);
+
+    const srvTsItem = document.createElement('div');
+    srvTsItem.className = 'fd-conflict-meta-item';
+    const srvTsKey = document.createElement('span');
+    srvTsKey.className = 'fd-conflict-meta-key';
+    srvTsKey.textContent = 'Server Updated';
+    const srvTsVal = document.createElement('span');
+    srvTsVal.id = 'fd-conflict-server-ts';
+    srvTsVal.className = 'fd-conflict-meta-val';
+    srvTsVal.title = report.serverUpdatedAt || '';
+    srvTsVal.textContent = _formatConflictTimestamp(report.serverUpdatedAt);
+    srvTsItem.appendChild(srvTsKey);
+    srvTsItem.appendChild(srvTsVal);
+    metaWrap.appendChild(srvTsItem);
+
+    diffContainer.textContent = '';
+    if (!report.diffs.length) {
+      const emptyNote = document.createElement('p');
+      emptyNote.className = 'fd-conflict-empty';
+      emptyNote.textContent = report.pendingCount > 0
+        ? ('No field-level value differences detected across ' + report.pendingCount + ' queued edit(s). Choose Keep Mine to force-sync or Accept Server to reload.')
+        : 'No pending local field differences detected. Choose Accept Server to reload the authoritative snapshot.';
+      diffContainer.appendChild(emptyNote);
+      return report;
+    }
+
+    const table = document.createElement('table');
+    table.id = 'fd-conflict-diff-table';
+    table.className = 'fd-conflict-diff-table';
+
+    const thead = document.createElement('thead');
+    const headRow = document.createElement('tr');
+    ['Field', 'Your Local Edit', 'Server Value'].forEach(function (col) {
+      const th = document.createElement('th');
+      th.setAttribute('scope', 'col');
+      th.textContent = col;
+      headRow.appendChild(th);
+    });
+    thead.appendChild(headRow);
+    table.appendChild(thead);
+
+    const tbody = document.createElement('tbody');
+    report.diffs.forEach(function (row) {
+      const tr = document.createElement('tr');
+      tr.className = 'fd-conflict-diff-row';
+      tr.dataset.fieldKey = row.key;
+
+      const labelCell = document.createElement('td');
+      labelCell.className = 'fd-conflict-cell fd-conflict-field-label';
+      labelCell.textContent = row.label;
+      tr.appendChild(labelCell);
+
+      const localCell = _buildConflictValueCell(row.localDisplay, row.localFull, row.localTruncated, 'fd-conflict-val-local');
+      localCell.dataset.colLabel = 'Your Local Edit';
+      tr.appendChild(localCell);
+
+      const serverCell = _buildConflictValueCell(row.serverDisplay, row.serverFull, row.serverTruncated, 'fd-conflict-val-server');
+      serverCell.dataset.colLabel = 'Server Value';
+      tr.appendChild(serverCell);
+
+      tbody.appendChild(tr);
+    });
+    table.appendChild(tbody);
+    diffContainer.appendChild(table);
+    return report;
+  }
+
+  renderDiffContent();
+
+  return openFlightdeckModal({
+    id: opts.id || 'fd-conflict-modal',
+    title: opts.title || 'Sync Conflict — Review Changes',
+    message: 'Another session updated this matter while your edits were queued. Compare diverged fields before overwriting or discarding.',
+    bodyNode: bodyWrap,
+    hideConfirm: true,
+    cancelLabel: 'Cancel',
+    cancelValue: { action: 'cancel', matterId: mid },
+    tone: 'error',
+    triggerEl: opts.triggerEl || null,
+    onOpen: function (ctx) {
+      ctx.panel.classList.add('fd-conflict-panel');
+      const footer = ctx.cancelBtn && ctx.cancelBtn.parentElement ? ctx.cancelBtn.parentElement : null;
+      if (!footer) return;
+      footer.classList.add('fd-conflict-footer');
+
+      const acceptServerBtn = document.createElement('button');
+      acceptServerBtn.type = 'button';
+      acceptServerBtn.id = 'fd-conflict-accept-server-btn';
+      acceptServerBtn.className = 'px-md py-sm rounded bg-surface-container text-on-surface border border-outline-variant font-label text-label-lg hover:border-primary hover:text-primary cursor-pointer fd-conflict-btn-server';
+      acceptServerBtn.textContent = 'Accept Server';
+
+      const keepMineBtn = document.createElement('button');
+      keepMineBtn.type = 'button';
+      keepMineBtn.id = 'fd-conflict-keep-mine-btn';
+      keepMineBtn.className = 'px-lg py-sm rounded bg-error text-on-error border border-error font-label text-label-lg hover:opacity-90 cursor-pointer fd-conflict-btn-mine';
+      keepMineBtn.textContent = 'Keep Mine';
+
+      footer.appendChild(acceptServerBtn);
+      footer.appendChild(keepMineBtn);
+
+      let busy = false;
+      function setBusy(nextBusy) {
+        busy = Boolean(nextBusy);
+        acceptServerBtn.disabled = busy;
+        keepMineBtn.disabled = busy;
+        if (ctx.cancelBtn) ctx.cancelBtn.disabled = busy;
+        if (ctx.closeBtn) ctx.closeBtn.disabled = busy;
+      }
+
+      function showModalError(msg) {
+        errorBanner.textContent = String(msg || 'Unable to complete conflict resolution.');
+        errorBanner.hidden = false;
+      }
+
+      function clearModalError() {
+        errorBanner.textContent = '';
+        errorBanner.hidden = true;
+      }
+
+      keepMineBtn.addEventListener('click', function () {
+        if (busy) return;
+        clearModalError();
+        setBusy(true);
+        flushOutbox(mid, { force: true, bypassBackoff: true })
+          .then(function (res) {
+            if (res && res.status === 'synced') {
+              if (typeof opts.onResolved === 'function') {
+                opts.onResolved({ action: 'keep_mine', matterId: mid, result: res });
+              }
+              if (typeof showToast === 'function' && typeof document !== 'undefined') {
+                showToast('Local edits force-synced to server', 'ok');
+              }
+              ctx.close({ action: 'keep_mine', matterId: mid, result: res });
+              return;
+            }
+            setBusy(false);
+            if (res && res.status === 'conflict') {
+              renderDiffContent();
+              showModalError('Server state changed again while reviewing. The diff has been refreshed — review the updated server values before retrying.');
+              return;
+            }
+            const errMsg = (res && res.lastResponse && res.lastResponse.errorMessage)
+              ? ('Sync failed: ' + res.lastResponse.errorMessage)
+              : 'Network or server error while syncing local edits. Your queued changes are preserved.';
+            showModalError(errMsg);
+          })
+          .catch(function (err) {
+            console.warn('[flightdeck-core] Keep Mine failed:', err);
+            setBusy(false);
+            showModalError('Sync failed: ' + (err && err.message ? err.message : 'network error'));
+          });
+      });
+
+      acceptServerBtn.addEventListener('click', function () {
+        if (busy) return;
+        clearModalError();
+        setBusy(true);
+        const currentConflict = getMatterConflict(mid);
+        const snapshotPromise = (currentConflict && currentConflict.serverState && currentConflict.serverState.matter_id === mid)
+          ? Promise.resolve(currentConflict.serverState)
+          : (typeof authFetch === 'function' ? authFetch : fetch)('/api/state?matter_id=' + encodeURIComponent(mid))
+              .then(function (r) {
+                if (!r || !r.ok) {
+                  throw new Error('HTTP ' + (r ? r.status : 'network'));
+                }
+                return r.json();
+              });
+
+        snapshotPromise
+          .then(function (remote) {
+            if (!remote || remote.matter_id !== mid) {
+              throw new Error('Server snapshot unavailable for ' + mid);
+            }
+            clearMatterOutbox(mid);
+            const merged = applyRemoteHydration(_normalizeServerSnapshotForHydration(remote));
+            if (typeof opts.onResolved === 'function') {
+              opts.onResolved({ action: 'accept_server', matterId: mid, state: merged, remote: remote });
+            }
+            if (typeof showToast === 'function' && typeof document !== 'undefined') {
+              showToast('Reloaded authoritative server state', 'ok');
+            }
+            ctx.close({ action: 'accept_server', matterId: mid, state: merged, remote: remote });
+          })
+          .catch(function (err) {
+            console.warn('[flightdeck-core] Accept Server failed:', err);
+            setBusy(false);
+            showModalError('Unable to load server snapshot (' + (err && err.message ? err.message : 'network error') + '). Local edits were not discarded.');
+          });
+      });
     }
   });
 }
@@ -5287,6 +5800,17 @@ if (typeof window !== 'undefined' && window) {
   window.generateIdempotencyKey = generateIdempotencyKey;
   window.getPendingMutationCount = getPendingMutationCount;
   window.replayOfflineQueue = replayOfflineQueue;
+  window.activeMatterId = activeMatterId;
+  window.getPendingOutboxCount = getPendingOutboxCount;
+  window.getSyncStatus = getSyncStatus;
+  window.subscribeSyncStatus = subscribeSyncStatus;
+  window.getMatterConflict = getMatterConflict;
+  window.flushOutbox = flushOutbox;
+  window.clearMatterOutbox = clearMatterOutbox;
+  window.applyRemoteHydration = applyRemoteHydration;
+  window.openFlightdeckModal = openFlightdeckModal;
+  window.computeConflictFieldDiff = computeConflictFieldDiff;
+  window.openConflictResolutionModal = openConflictResolutionModal;
   window.registerFlightdeckServiceWorker = registerFlightdeckServiceWorker;
   registerFlightdeckServiceWorker();
 }
