@@ -727,10 +727,12 @@ _POSTGRES_SCHEMA_STATEMENTS: list[str] = [
     )
     """,
     "CREATE INDEX IF NOT EXISTS idx_events_matter_id ON events (tenant_id, matter_id, id DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_events_tenant_id_desc ON events (tenant_id, id DESC)",
     "CREATE INDEX IF NOT EXISTS idx_triage_items_matter_id ON triage_items (tenant_id, matter_id)",
     "CREATE INDEX IF NOT EXISTS idx_matters_updated_at ON matters (tenant_id, updated_at DESC)",
     "CREATE INDEX IF NOT EXISTS idx_webhook_idempotency_matter_id ON webhook_idempotency (tenant_id, matter_id)",
     "CREATE INDEX IF NOT EXISTS idx_tenant_api_keys_hash ON tenant_api_keys (key_hash)",
+    "CREATE INDEX IF NOT EXISTS idx_tenant_api_keys_prefix ON tenant_api_keys (key_prefix)",
     "CREATE INDEX IF NOT EXISTS idx_tenant_api_keys_tenant ON tenant_api_keys (tenant_id)",
     "CREATE INDEX IF NOT EXISTS idx_subscriptions_status ON subscriptions (status)",
     "CREATE INDEX IF NOT EXISTS idx_subscriptions_stripe_customer ON subscriptions (stripe_customer_id)",
@@ -1561,6 +1563,7 @@ def _init_sqlite_db() -> None:
 
             CREATE INDEX IF NOT EXISTS idx_events_matter_id ON events(matter_id, id DESC);
             CREATE INDEX IF NOT EXISTS idx_events_tenant_matter_id ON events(tenant_id, matter_id, id DESC);
+            CREATE INDEX IF NOT EXISTS idx_events_tenant_id_desc ON events(tenant_id, id DESC);
             CREATE INDEX IF NOT EXISTS idx_triage_items_matter_id ON triage_items(matter_id);
             CREATE INDEX IF NOT EXISTS idx_triage_items_tenant_matter_id ON triage_items(tenant_id, matter_id);
             CREATE INDEX IF NOT EXISTS idx_matters_updated_at ON matters(updated_at DESC);
@@ -1571,6 +1574,7 @@ def _init_sqlite_db() -> None:
             CREATE INDEX IF NOT EXISTS idx_quote_line_items_matter_sort ON quote_line_items(matter_id, sort_order, id);
             CREATE INDEX IF NOT EXISTS idx_quote_line_items_tenant_matter_sort ON quote_line_items(tenant_id, matter_id, sort_order, id);
             CREATE INDEX IF NOT EXISTS idx_tenant_api_keys_hash ON tenant_api_keys(key_hash);
+            CREATE INDEX IF NOT EXISTS idx_tenant_api_keys_prefix ON tenant_api_keys(key_prefix);
             CREATE INDEX IF NOT EXISTS idx_tenant_api_keys_tenant ON tenant_api_keys(tenant_id);
             CREATE INDEX IF NOT EXISTS idx_subscriptions_status ON subscriptions(status);
             CREATE INDEX IF NOT EXISTS idx_subscriptions_stripe_customer ON subscriptions(stripe_customer_id);
