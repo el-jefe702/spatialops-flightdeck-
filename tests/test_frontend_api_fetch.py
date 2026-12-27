@@ -1229,7 +1229,7 @@ def test_index_html_uses_tenant_scoped_storage_and_offline_queue_badge() -> None
         REPO_ROOT / "stitch_spatialops_flightdeck_dashboard" / "assets" / "flightdeck-core.js"
     ).read_text(encoding="utf-8")
     assert "spatialops_flightdeck_state_v1" not in index_html
-    assert '/assets/flightdeck-core.js?v=2' in index_html
+    assert '/assets/flightdeck-core.js?v=3' in index_html
     assert "readRawState()" in index_html
     assert "saveLocalOnly(" in index_html
     assert "flightdeck_state_v2:" in core_js

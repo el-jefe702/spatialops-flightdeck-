@@ -547,8 +547,8 @@ def test_launchpad_hint_and_url_routing_in_index_html() -> None:
     assert "Ctrl/Cmd+Enter</kbd>" in index_html
     assert "Cmd/Ctrl+K</kbd>" in index_html
     assert "[ENTER] Launch" not in index_html
-    assert '<script src="/assets/flightdeck-core.js?v=2"></script>' in index_html
-    assert '<script src="/assets/flightdeck-actions.js?v=2"></script>' in index_html
+    assert '<script src="/assets/flightdeck-core.js?v=3"></script>' in index_html
+    assert '<script src="/assets/flightdeck-actions.js?v=3"></script>' in index_html
     assert "STAGE_ROUTES['0' + k]" in index_html
     assert "STAGE_ROUTES[k]" not in index_html
     assert "function buildMatterUrl(" in core_js
