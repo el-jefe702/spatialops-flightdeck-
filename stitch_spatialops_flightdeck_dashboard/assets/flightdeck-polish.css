@@ -433,6 +433,11 @@ a:hover .fd-arrow-icon {
   cursor: pointer;
   transition: border-color 140ms ease-out, background-color 140ms ease-out;
 }
+button.fd-health-pill {
+  appearance: none;
+  text-align: left;
+  line-height: inherit;
+}
 .fd-health-pill:hover {
   border-color: #00F2FF;
 }

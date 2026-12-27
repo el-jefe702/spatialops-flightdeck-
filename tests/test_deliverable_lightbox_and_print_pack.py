@@ -546,7 +546,7 @@ class FakeEl {{
     this.disabled = false;
     this.checked = false;
     this.textContent = '';
-    this.style = {{}};
+    this.style = {{ setProperty() {{}} }};
     this.dataset = {{}};
     this.listeners = {{}};
     this.children = [];
