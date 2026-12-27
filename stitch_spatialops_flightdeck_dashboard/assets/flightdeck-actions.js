@@ -2638,6 +2638,7 @@ function wireKeyboardShortcuts() {
       }
       return;
     }
+    if (typeof isMainFlightDeckPath === 'function' && isMainFlightDeckPath()) return;
     if (isEditableTarget(e.target)) return;
     if (!e.altKey || e.ctrlKey || e.metaKey) return;
     if (k === 'h') { e.preventDefault(); navigateTo(STAGE_ROUTES.landing); }
@@ -2652,11 +2653,14 @@ function wireKeyboardShortcuts() {
 }
 
 function init() {
-  mountPipelineStepper();
-  wireMatterSwitcher();
-  wireHeaderShell();
-  wireMainFlightDeck();
-  wireStageFooters();
+  const onLaunchpad = typeof isMainFlightDeckPath === 'function' && isMainFlightDeckPath();
+  if (!onLaunchpad) {
+    mountPipelineStepper();
+    wireMatterSwitcher();
+    wireHeaderShell();
+    wireMainFlightDeck();
+    wireStageFooters();
+  }
   wireCommandPalette();
   initAccessibleTablists();
   wireKeyboardShortcuts();
