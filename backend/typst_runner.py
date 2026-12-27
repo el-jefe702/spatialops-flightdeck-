@@ -122,6 +122,13 @@ def sha256_file(path: str) -> str:
     return hasher.hexdigest()
 
 
+def sidecar_meta_path(pdf_path: str) -> str:
+    """Map a compiled PDF path (<stem>.pdf) to its canonical <stem>.meta.json sidecar path."""
+    if pdf_path.lower().endswith(".pdf"):
+        return pdf_path[:-4] + ".meta.json"
+    return pdf_path + ".meta.json"
+
+
 def verify_typst_version(
     expected_version: str = REQUIRED_TYPST_VERSION,
     *,
@@ -218,6 +225,9 @@ def compile_typst(
     assets: dict[str, str] | None = None,
     tenant_slug: str | None = None,
     tenant_id: str | None = None,
+    extra_inputs: dict[str, str] | None = None,
+    font_paths: list[str] | None = None,
+    extra_templates: list[str] | None = None,
     run_cmd: Any | None = None,
 ) -> TypstCompileResult:
     """
@@ -263,6 +273,9 @@ def compile_typst(
         assets=assets,
         tenant_slug=tenant_slug,
         tenant_id=tenant_id,
+        extra_inputs=extra_inputs,
+        font_paths=font_paths,
+        extra_templates=extra_templates,
     ) as cmd:
         if binary and binary != "typst":
             cmd = [binary, *cmd[1:]]

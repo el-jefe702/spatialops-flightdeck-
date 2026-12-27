@@ -74,7 +74,7 @@
 
 #let _contains_parent_mark(s) = {
   let low = lower(str(s))
-  low.contains("spatialops") or low.contains("slcreations") or low.contains("defiant fungi") or low.contains("defiant_fungi")
+  low.contains("spatialops") or low.contains("slcreations") or low.contains("defiant fungi") or low.contains("defiant_fungi") or low.contains("defiant-fungi")
 }
 
 #let _parse_color(val, fallback) = {
@@ -102,7 +102,7 @@
   let raw_name = str(b_in.at("display_name", default: b_in.at("name", default: brand_name)))
   let raw_tagline = str(b_in.at("tagline", default: brand_tagline))
   let raw_issuer = str(b_in.at("issuer_line", default: b_in.at("issuer", default: brand_issuer)))
-  let raw_logo = str(b_in.at("logo_path", default: if is_wl { "" } else { brand_logo }))
+  let raw_logo = str(b_in.at("logo_path", default: brand_logo))
 
   let safe_name = if is_wl and _contains_parent_mark(raw_name) { "IT Field Services" } else { raw_name }
   let safe_tagline = if is_wl and _contains_parent_mark(raw_tagline) {
@@ -117,19 +117,19 @@
   }
   let safe_logo = if is_wl and _contains_parent_mark(raw_logo) { "" } else { raw_logo }
 
-  let c_primary = _parse_color(b_in.at("primary", default: none), if is_wl { rgb("#0284C7") } else { brand_primary })
-  let c_bg = _parse_color(b_in.at("background", default: none), if is_wl { rgb("#0F172A") } else { brand_bg })
-  let c_accent = _parse_color(b_in.at("accent", default: none), if is_wl { rgb("#475569") } else { brand_accent })
-  let c_panel = _parse_color(b_in.at("panel", default: none), if is_wl { rgb("#1E293B") } else { brand_panel })
+  let c_primary = _parse_color(b_in.at("primary", default: none), brand_primary)
+  let c_bg = _parse_color(b_in.at("background", default: none), brand_bg)
+  let c_accent = _parse_color(b_in.at("accent", default: none), brand_accent)
+  let c_panel = _parse_color(b_in.at("panel", default: none), brand_panel)
   let c_masthead_text = _parse_color(b_in.at("masthead_text", default: none), brand_masthead_text)
-  let c_rule = _parse_color(b_in.at("rule", default: none), if is_wl { rgb("#0284C7") } else { brand_rule })
+  let c_rule = _parse_color(b_in.at("rule", default: none), brand_rule)
   let c_muted = _parse_color(b_in.at("muted", default: none), brand_muted)
   let c_text = _parse_color(b_in.at("text", default: none), brand_text)
 
-  let fh = str(b_in.at("font_heading", default: if is_wl { "Inter" } else { brand_font_heading }))
-  let fb = str(b_in.at("font_body", default: if is_wl { "Inter" } else { brand_font_body }))
+  let fh = str(b_in.at("font_heading", default: brand_font_heading))
+  let fb = str(b_in.at("font_body", default: brand_font_body))
   let fm = str(b_in.at("font_mono", default: brand_font_mono))
-  let fc = str(b_in.at("font_caption", default: if is_wl { "Inter" } else { brand_font_caption }))
+  let fc = str(b_in.at("font_caption", default: brand_font_caption))
 
   (
     white_label: is_wl,

@@ -158,6 +158,8 @@ def test_letterhead_api_compile_matter_scoped_mocked_typst_determinism_and_sidec
     recorded_cmds: list[list[str]] = []
 
     def fake_run(cmd: list[str], *a: Any, **kw: Any) -> subprocess.CompletedProcess[str]:
+        if len(cmd) >= 2 and cmd[1] == "--version":
+            return subprocess.CompletedProcess(cmd, 0, stdout="typst 0.15.1\n", stderr="")
         recorded_cmds.append(list(cmd))
         ts_idx = cmd.index("--creation-timestamp")
         root_dir = Path(cmd[cmd.index("--root") + 1])
@@ -283,6 +285,8 @@ def test_letterhead_api_enforces_white_label_fail_closed_and_asset_containment(
     captured_cmd: list[str] = []
 
     def fake_run(cmd: list[str], *a: Any, **kw: Any) -> subprocess.CompletedProcess[str]:
+        if len(cmd) >= 2 and cmd[1] == "--version":
+            return subprocess.CompletedProcess(cmd, 0, stdout="typst 0.15.1\n", stderr="")
         captured_cmd.extend(cmd)
         Path(cmd[-1]).write_bytes(b"%PDF-1.4\nwhitelabel-ok\n")
         return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")

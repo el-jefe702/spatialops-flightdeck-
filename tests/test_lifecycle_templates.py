@@ -69,6 +69,8 @@ def _install_mock_typst(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
     recorded: list[list[str]] = []
 
     def fake_run(cmd: list[str], *args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if len(cmd) >= 2 and cmd[1] == "--version":
+            return subprocess.CompletedProcess(cmd, 0, stdout="typst 0.15.1\n", stderr="")
         recorded.append(list(cmd))
         # Ensure scoped --root is never filesystem root '/'
         root_idx = cmd.index("--root")
