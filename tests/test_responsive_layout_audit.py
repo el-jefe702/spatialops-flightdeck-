@@ -147,3 +147,15 @@ def test_unified_target_size_tokens_and_stage03_mobile_card_deck() -> None:
     core_js = (ASSETS_DIR / "flightdeck-core.js").read_text(encoding="utf-8")
     assert "setTxt('fd-s03-sticky-total'" in core_js
 
+
+def test_stage03_order_column_fits_unobstructed_reorder_buttons() -> None:
+    stage03_html = (DASHBOARD_DIR / "stage_03_rev_invoicer_mode_1_mode_2" / "code.html").read_text(encoding="utf-8")
+    assert 'class="py-sm px-xs font-label text-label-sm text-on-surface-variant uppercase text-center w-16 min-w-[64px]">Order</th>' in stage03_html
+    assert 'uppercase text-center w-12">Order</th>' not in stage03_html
+
+    polish_css = (ASSETS_DIR / "flightdeck-polish.css").read_text(encoding="utf-8")
+    assert "#fd-line-items-table th:nth-child(1),\n#fd-line-items-table td:nth-child(1) { width: 64px; text-align: center; }" in polish_css
+    assert ".fd-li-order-group {\n  flex-wrap: nowrap;\n}" in polish_css
+
+    stages_js = (ASSETS_DIR / "flightdeck-stages.js").read_text(encoding="utf-8")
+    assert "orderWrap.className = 'fd-li-order-group inline-flex flex-nowrap items-center gap-1';" in stages_js
