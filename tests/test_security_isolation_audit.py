@@ -121,6 +121,7 @@ def test_auth_verifies_valid_cf_access_jwt_and_rejects_invalid(monkeypatch: pyte
     monkeypatch.delenv("FLIGHTDECK_API_TOKEN", raising=False)
     monkeypatch.setenv("CF_ACCESS_TEAM_DOMAIN", "spatialops.cloudflareaccess.com")
     monkeypatch.setenv("CF_ACCESS_AUD", "test-aud-tag-123")
+    monkeypatch.setenv("CF_ACCESS_ADMIN_EMAILS", "operator@spatialops.llc")
     monkeypatch.setattr(flightdeck_app, "_fetch_cf_jwks", lambda url, force_refresh=False: [_make_test_jwk("kid-1")])
 
     now = int(time.time())

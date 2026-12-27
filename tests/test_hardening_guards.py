@@ -235,6 +235,7 @@ def test_cf_access_jwt_crypto_verification_and_spoofed_header_rejection(
     monkeypatch.setenv("REQUIRE_CF_ACCESS_JWT", "true")
     monkeypatch.setenv("CF_ACCESS_TEAM_DOMAIN", "spatialops.cloudflareaccess.com")
     monkeypatch.setenv("CF_ACCESS_AUD", "guard-aud-726")
+    monkeypatch.setenv("CF_ACCESS_ADMIN_EMAILS", "operator@spatialops.llc")
     monkeypatch.delenv("FLIGHTDECK_API_TOKEN", raising=False)
 
     jwks_calls = {"n": 0, "keys": [make_jwk("kid-v1")]}
@@ -283,6 +284,7 @@ def test_cf_access_jwt_crypto_verification_and_spoofed_header_rejection(
         {
             "aud": ["guard-aud-726"],
             "iss": "https://spatialops.cloudflareaccess.com",
+            "sub": "operator@spatialops.llc",
             "exp": now + 300,
         },
     )
@@ -364,6 +366,7 @@ def test_http_matters_auth_end_to_end(
     monkeypatch.setenv("REQUIRE_CF_ACCESS_JWT", "true")
     monkeypatch.setenv("CF_ACCESS_TEAM_DOMAIN", "spatialops.cloudflareaccess.com")
     monkeypatch.setenv("CF_ACCESS_AUD", "http-aud-726")
+    monkeypatch.setenv("CF_ACCESS_ADMIN_EMAILS", "operator@spatialops.llc")
     monkeypatch.setattr(
         flightdeck_app,
         "_fetch_cf_jwks",
@@ -421,6 +424,7 @@ def test_http_matters_auth_end_to_end(
             {
                 "aud": ["http-aud-726"],
                 "iss": "https://spatialops.cloudflareaccess.com",
+                "sub": "operator@spatialops.llc",
                 "exp": now + 300,
             },
         )
