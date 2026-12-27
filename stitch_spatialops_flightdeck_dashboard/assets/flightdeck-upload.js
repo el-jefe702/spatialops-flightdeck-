@@ -22,14 +22,7 @@
   ];
 
   function formatUploadBytes(bytes) {
-    const n = Number(bytes) || 0;
-    if (n >= 1024 * 1024) {
-      return (n / (1024 * 1024)).toFixed(2) + ' MiB';
-    }
-    if (n >= 1024) {
-      return (n / 1024).toFixed(1) + ' KB';
-    }
-    return n + ' B';
+    return global.fmtBytes(bytes, { mbDecimals: 2, mbUnit: 'MiB' });
   }
 
   function extractFileExtension(filename) {
@@ -219,6 +212,8 @@
     zone.type = 'button';
     zone.id = dzId;
     zone.className = 'fd-dropzone' + (compact ? ' fd-dropzone--compact' : '');
+    const defaultTitle = opts.title || ('Drop CAD, SVG, PDF, or JSON files here (max ' + formatUploadBytes(maxBytes).replace('.00 ', ' ') + ')');
+    const defaultAriaLabel = opts.ariaLabel || (compact ? 'Drop a .json payload file here or browse' : (defaultTitle + ' Browse files'));
     zone.dataset.purpose = 'file-dropzone';
 
     const fileInput = opts.fileInput || document.createElement('input');
@@ -228,27 +223,30 @@
       fileInput.className = 'sr-only';
       fileInput.multiple = multiple;
       fileInput.accept = allowedExts.join(',');
+      fileInput.setAttribute('aria-label', opts.fileInputLabel || defaultAriaLabel);
       fileInput.setAttribute('aria-hidden', 'true');
       fileInput.tabIndex = -1;
     }
 
+    let hintEl = null;
     if (compact) {
       zone.innerHTML =
         '<span class="fd-dropzone-title">' +
           (opts.titleHtml || ('Drop a <span class="fd-dropzone-accent">.json</span> payload file here or <span class="fd-dropzone-browse-link">browse</span>')) +
         '</span>';
     } else {
-      const defaultTitle = opts.title || ('Drop CAD, SVG, PDF, or JSON files here (max ' + formatUploadBytes(maxBytes).replace('.00 ', ' ') + ')');
       const defaultHint = opts.hint || ('Allowed: ' + allowedExts.slice(0, 6).join(', ') + (allowedExts.length > 6 ? (' (+' + (allowedExts.length - 6) + ' more)') : ''));
       zone.innerHTML =
         '<span class="fd-dropzone-icon-badge">' + createUploadCloudSvg() + '</span>' +
         '<span class="fd-dropzone-title"></span>' +
-        '<span class="fd-dropzone-action"><span class="fd-dropzone-browse-link">Browse files</span></span>' +
-        '<span class="fd-dropzone-hint"></span>';
+        '<span class="fd-dropzone-action"><span class="fd-dropzone-browse-link">Browse files</span></span>';
       const titleEl = zone.querySelector('.fd-dropzone-title');
-      const hintEl = zone.querySelector('.fd-dropzone-hint');
       if (titleEl) titleEl.textContent = defaultTitle;
-      if (hintEl) hintEl.textContent = defaultHint;
+      hintEl = document.createElement('p');
+      hintEl.id = dzId + '-hint';
+      hintEl.className = 'fd-dropzone-hint';
+      hintEl.textContent = defaultHint;
+      zone.setAttribute('aria-describedby', hintEl.id);
     }
 
     const statusList = document.createElement('div');
@@ -259,6 +257,9 @@
     statusList.hidden = true;
 
     wrapper.appendChild(zone);
+    if (hintEl) {
+      wrapper.appendChild(hintEl);
+    }
     if (!opts.fileInput) {
       wrapper.appendChild(fileInput);
     }
@@ -376,7 +377,10 @@
       }
     }
 
-    zone.addEventListener('click', function () {
+    zone.addEventListener('click', function (e) {
+      if (e && e.target && typeof e.target.closest === 'function' && e.target.closest('a[href]')) {
+        return;
+      }
       triggerPicker();
     });
 
@@ -473,16 +477,6 @@
       return '<option value="' + opt.value + '"' + selected + '>' + opt.label + '</option>';
     }).join('');
 
-    const esc = typeof global.escapeHtml === 'function'
-      ? global.escapeHtml
-      : function (s) {
-          return String(s == null ? '' : s)
-            .replace(/&/g, '&amp;')
-            .replace(/</g, '&lt;')
-            .replace(/>/g, '&gt;')
-            .replace(/"/g, '&quot;');
-        };
-
     const initialPayload = {
       matter_id: ctx.matter_id,
       revision: ctx.revision,
@@ -497,10 +491,10 @@
         '<div class="fd-reinject-title-group">' +
           '<h2 id="fd-reinject-modal-title" class="fd-reinject-title">' +
             'Re-inject Code / Spec ' +
-            '<span class="fd-reinject-matter-id">for ' + esc(ctx.matter_id) + '</span>' +
+            '<span class="fd-reinject-matter-id">for ' + global.escapeHtml(ctx.matter_id) + '</span>' +
           '</h2>' +
           '<span class="' + classificationClass + '" data-classification="' + classificationText + '">' + classificationText + '</span>' +
-          '<span class="fd-reinject-entity-badge">' + esc(ctx.entity) + '</span>' +
+          '<span class="fd-reinject-entity-badge">' + global.escapeHtml(ctx.entity) + '</span>' +
         '</div>' +
         '<button type="button" id="fd-reinject-close" aria-label="Close modal" class="fd-reinject-close-btn">✕</button>' +
       '</div>' +
@@ -512,7 +506,7 @@
           '</div>' +
           '<div class="fd-reinject-field">' +
             '<label for="fd-reinject-revision" class="font-mono text-mono-sm fd-reinject-label">REVISION</label>' +
-            '<input id="fd-reinject-revision" type="text" value="' + esc(ctx.revision) + '" placeholder="v1.2" class="fd-reinject-input">' +
+            '<input id="fd-reinject-revision" type="text" value="' + global.escapeHtml(ctx.revision) + '" placeholder="v1.2" class="fd-reinject-input">' +
           '</div>' +
         '</div>' +
         '<div id="fd-reinject-drop-host"></div>' +
@@ -563,7 +557,7 @@
         multiple: false,
         allowedExtensions: ['.json'],
         maxBytes: MAX_STAGE02_UPLOAD_BYTES,
-        ariaLabel: 'Drop a JSON payload file here or browse',
+        ariaLabel: 'Drop a .json payload file here or browse',
         onFilesAccepted: function (files, helpers) {
           clearModalError();
           const f = files[0];
