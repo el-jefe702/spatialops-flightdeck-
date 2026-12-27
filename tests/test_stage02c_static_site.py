@@ -355,3 +355,494 @@ def test_zola_runner_missing_binary_raises_version_error(monkeypatch: pytest.Mon
     assert Path(log_path).is_file()
     log_data = json.loads(Path(log_path).read_text(encoding="utf-8"))
     assert log_data["exit_code"] == 127
+
+
+def test_stage02c_static_site_persists_site_tree_and_passes_stage05_bundle(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import io
+    import routes_get
+
+    _setup_db(monkeypatch, tmp_path)
+    _mock_typst_and_zola(monkeypatch)
+
+    mid = "MAT-20261226-107"
+    _seed_ready_matter(mid)
+
+    h = _FakeHandler()
+    routes_stage02c_04.handle_post_stage02c_04(
+        h,
+        "/api/stage02c/compile",
+        {"matter_id": mid, "include_static_site": True},
+    )
+    assert h.status_code == 200
+    site_build = h.payload["site_build"]
+    assert site_build["status"] == "PASS"
+    assert site_build["site_tree_persisted"] is True
+    assert site_build["manifest_file"] == f"{mid}_StaticSite_v1.1.site_manifest.json"
+
+    # Verify site/<rev>/ objects and manifest exist in matter storage with isolation metadata
+    site_objects = doc_helpers.list_matter_site_objects(mid, revision="v1.1", tenant_id="internal")
+    relpaths = {obj["relpath"] for obj in site_objects}
+    assert {"index.html", "style.css", f"{mid}_LaserLayout_v1.1.svg"}.issubset(relpaths)
+
+    manifest_raw = doc_helpers.get_matter_bytes(
+        mid, f"{mid}_StaticSite_v1.1.site_manifest.json", tenant_id="internal"
+    )
+    assert manifest_raw is not None
+    manifest = json.loads(manifest_raw.decode("utf-8"))
+    assert manifest["tenant_id"] == "internal"
+    assert manifest["matter_id"] == mid
+    assert manifest["revision"] == "v1.1"
+    assert manifest["classification"] == "CLIENT-ISOLATED"
+    assert manifest["file_count"] == 3
+
+    # Advance gates so Stage 05 bundle export succeeds and verifies deliverables/site/v1.1/
+    db.update_state(
+        "internal",
+        {"matter_id": mid, "gates": {"03-m2": "INVOICED", "04": "COMMITTED_ISOLATED"}},
+    )
+
+    class _BundleHandler:
+        def __init__(self, path: str) -> None:
+            self.path = path
+            self.headers = {"X-Tenant-Id": "internal"}
+            self.status_code = 0
+            self.headers_out: dict[str, str] = {}
+            self.json_body: Any = None
+            self.wfile = io.BytesIO()
+
+        def _send_json(self, code: int, payload: Any, send_body: bool = True) -> None:
+            self.status_code = code
+            self.json_body = payload
+
+        def send_response(self, code: int) -> None:
+            self.status_code = code
+
+        def send_header(self, k: str, v: str) -> None:
+            self.headers_out[k] = v
+
+        def end_headers(self) -> None:
+            pass
+
+    bh = _BundleHandler(f"/api/stage05/bundle?matter_id={mid}")
+    routes_get.handle_get(bh, send_body=True)
+    assert bh.status_code == 200, f"Unexpected bundle error: {bh.json_body}"
+    with zipfile.ZipFile(io.BytesIO(bh.wfile.getvalue()), "r") as zf:
+        names = set(zf.namelist())
+        assert "deliverables/site/v1.1/index.html" in names
+        assert "deliverables/site/v1.1/style.css" in names
+        assert f"deliverables/site/v1.1/{mid}_LaserLayout_v1.1.svg" in names
+
+
+def test_stage02c_store_matter_site_tree_failure_is_non_blocking(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _setup_db(monkeypatch, tmp_path)
+    _mock_typst_and_zola(monkeypatch)
+
+    def _boom_store(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        raise RuntimeError("simulated disk full during site tree persist")
+
+    monkeypatch.setattr(doc_helpers, "store_matter_site_tree", _boom_store)
+
+    mid = "MAT-20261226-108"
+    _seed_ready_matter(mid)
+
+    h = _FakeHandler()
+    routes_stage02c_04.handle_post_stage02c_04(
+        h,
+        "/api/stage02c/compile",
+        {"matter_id": mid, "include_static_site": True},
+    )
+    assert h.status_code == 200
+    assert h.payload["status"] == "PASS"
+    assert h.payload["state"]["gates"]["02c"] == "PASS"
+    assert h.payload["site_build"]["status"] == "ERROR"
+    assert "simulated disk full" in h.payload["site_build"]["error"]
+    assert h.payload["site_build"]["build_log"] == f"{mid}_Site_v1.1_build_log.json"
+
+
+def test_stage02c_zola_failure_still_persists_build_log(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _setup_db(monkeypatch, tmp_path)
+    _mock_typst_and_zola(monkeypatch, zola_should_fail=True)
+
+    mid = "MAT-20261226-109"
+    _seed_ready_matter(mid)
+
+    h = _FakeHandler()
+    routes_stage02c_04.handle_post_stage02c_04(
+        h,
+        "/api/stage02c/compile",
+        {"matter_id": mid, "include_static_site": True},
+    )
+    assert h.status_code == 200
+    assert h.payload["status"] == "PASS"
+    assert h.payload["site_build"]["status"] == "ERROR"
+    assert h.payload["site_build"]["build_log"] == f"{mid}_Site_v1.1_build_log.json"
+    saved_log = doc_helpers.get_matter_text(mid, f"{mid}_Site_v1.1_build_log.json", tenant_id="internal")
+    assert saved_log is not None
+    assert "simulated zola template failure" in saved_log
+
+
+def test_stage02c_html_includes_static_site_controls_and_output_card() -> None:
+    s02c_html = (
+        REPO_ROOT
+        / "stitch_spatialops_flightdeck_dashboard"
+        / "stage_02c_pre_compile_qa_colab_status"
+        / "code.html"
+    ).read_text(encoding="utf-8")
+    for token in (
+        'id="fd-s02c-static-site-toggle"',
+        "Build Static Site (Zola)",
+        'id="fd-s02c-site-card"',
+        'role="status"',
+        'aria-live="polite"',
+        "Static Site Output (Zola)",
+        'id="fd-s02c-site-status"',
+        'id="fd-s02c-site-filename"',
+        'id="fd-s02c-site-details"',
+        'id="fd-s02c-site-log-link"',
+        "View Build Log",
+        'id="fd-s02c-site-download-link"',
+        "Download Site ZIP",
+    ):
+        assert token in s02c_html, f"Missing {token!r} in Stage 02c HTML"
+
+
+def test_frontend_stage02c_static_site_toggle_output_error_and_reload_hydration() -> None:
+    import shutil
+
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("node runtime not available")
+
+    assets_dir = REPO_ROOT / "stitch_spatialops_flightdeck_dashboard" / "assets"
+    script = f"""
+const fs = require('fs');
+const vm = require('vm');
+const ASSETS = {json.dumps(str(assets_dir))};
+
+function makeClassList(el) {{
+  return {{
+    add(...cls) {{
+      const set = new Set((el.className || '').split(/\\s+/).filter(Boolean));
+      cls.forEach(c => set.add(c));
+      el.className = Array.from(set).join(' ');
+    }},
+    remove(...cls) {{
+      const set = new Set((el.className || '').split(/\\s+/).filter(Boolean));
+      cls.forEach(c => set.delete(c));
+      el.className = Array.from(set).join(' ');
+    }},
+    contains(c) {{
+      return (el.className || '').split(/\\s+/).includes(c);
+    }}
+  }};
+}}
+
+function createElement(tag) {{
+  const el = {{
+    tagName: String(tag).toUpperCase(),
+    id: '',
+    className: '',
+    textContent: '',
+    value: '',
+    checked: false,
+    href: '',
+    src: '',
+    type: '',
+    disabled: false,
+    hidden: false,
+    dataset: {{}},
+    attributes: {{}},
+    children: [],
+    parentElement: null,
+    listeners: {{}},
+    setAttribute(k, v) {{ this.attributes[k] = String(v); }},
+    getAttribute(k) {{ return this.attributes[k] !== undefined ? this.attributes[k] : null; }},
+    appendChild(child) {{
+      child.parentElement = this;
+      this.children.push(child);
+      return child;
+    }},
+    insertAdjacentElement(pos, child) {{
+      child.parentElement = this.parentElement;
+      if (this.parentElement) this.parentElement.children.push(child);
+      return child;
+    }},
+    addEventListener(evt, fn) {{
+      if (!this.listeners[evt]) this.listeners[evt] = [];
+      this.listeners[evt].push(fn);
+    }},
+    dispatch(evt, eventObj) {{
+      const fns = this.listeners[evt] || [];
+      fns.forEach(fn => fn.call(this, Object.assign({{ currentTarget: this, target: this, preventDefault() {{}}, stopPropagation() {{}} }}, eventObj || {{}})));
+    }},
+    click() {{ this.dispatch('click'); }},
+    querySelector(sel) {{ return queryAll(this, sel)[0] || null; }},
+    querySelectorAll(sel) {{ return queryAll(this, sel); }},
+    closest() {{ return null; }}
+  }};
+  el.classList = makeClassList(el);
+  return el;
+}}
+
+function matchesSel(el, sel) {{
+  if (!el) return false;
+  if (sel.startsWith('#')) return el.id === sel.slice(1);
+  if (sel.startsWith('.')) return el.classList.contains(sel.slice(1));
+  if (sel === 'button, a') return el.tagName === 'BUTTON' || el.tagName === 'A';
+  if (sel.includes('[aria-label=')) {{
+    const m = sel.match(/^([a-z]+)\\[aria-label="([^"]+)"\\]$/i);
+    if (m) return el.tagName === m[1].toUpperCase() && el.attributes['aria-label'] === m[2];
+  }}
+  return el.tagName === sel.toUpperCase();
+}}
+
+function queryAll(root, sel) {{
+  const out = [];
+  function walk(node) {{
+    if (!node || !node.children) return;
+    for (const c of node.children) {{
+      if (matchesSel(c, sel)) out.push(c);
+      walk(c);
+    }}
+  }}
+  walk(root);
+  return out;
+}}
+
+function buildStage02cEnv(fetchImpl) {{
+  const storage = {{}};
+  const body = createElement('body');
+  const main = createElement('main');
+  body.appendChild(main);
+
+  const sec = createElement('section');
+  sec.setAttribute('aria-label', 'Colab Compiler Output');
+  sec.appendChild(createElement('header'));
+  const actionsWrap = createElement('div'); actionsWrap.id = 'fd-s02c-compile-actions'; sec.appendChild(actionsWrap);
+  const sel = createElement('select'); sel.id = 'fd-s02c-brand-select'; sec.appendChild(sel);
+  const wl = createElement('input'); wl.id = 'fd-s02c-whitelabel-toggle'; sec.appendChild(wl);
+  const siteToggle = createElement('input'); siteToggle.id = 'fd-s02c-static-site-toggle'; sec.appendChild(siteToggle);
+  const badge = createElement('span'); badge.id = 'fd-s02c-pdf-brand-badge'; sec.appendChild(badge);
+  const fname = createElement('span'); fname.id = 'fd-s02c-pdf-filename'; sec.appendChild(fname);
+  const openPdf = createElement('a'); openPdf.id = 'fd-s02c-open-pdf'; openPdf.hidden = true; sec.appendChild(openPdf);
+  const dlPdf = createElement('a'); dlPdf.id = 'fd-s02c-download-pdf'; dlPdf.hidden = true; sec.appendChild(dlPdf);
+  const emptyPdf = createElement('div'); emptyPdf.id = 'fd-s02c-pdf-empty'; sec.appendChild(emptyPdf);
+  const iframePdf = createElement('iframe'); iframePdf.id = 'fd-s02c-pdf-iframe'; iframePdf.hidden = true; sec.appendChild(iframePdf);
+  const exitBadge = createElement('span'); exitBadge.id = 'qa-exit-code-badge'; sec.appendChild(exitBadge);
+
+  const siteCard = createElement('div'); siteCard.id = 'fd-s02c-site-card'; siteCard.hidden = true; sec.appendChild(siteCard);
+  const siteStatus = createElement('span'); siteStatus.id = 'fd-s02c-site-status'; siteCard.appendChild(siteStatus);
+  const siteFilename = createElement('span'); siteFilename.id = 'fd-s02c-site-filename'; siteCard.appendChild(siteFilename);
+  const siteDetails = createElement('span'); siteDetails.id = 'fd-s02c-site-details'; siteCard.appendChild(siteDetails);
+  const siteLogLink = createElement('a'); siteLogLink.id = 'fd-s02c-site-log-link'; siteLogLink.hidden = true; siteCard.appendChild(siteLogLink);
+  const siteDlLink = createElement('a'); siteDlLink.id = 'fd-s02c-site-download-link'; siteDlLink.hidden = true; siteCard.appendChild(siteDlLink);
+  main.appendChild(sec);
+
+  const doc = {{
+    readyState: 'complete',
+    body,
+    createElement,
+    getElementById(id) {{ return queryAll(body, '#' + id)[0] || null; }},
+    querySelector(selStr) {{ return queryAll(body, selStr)[0] || null; }},
+    querySelectorAll(selStr) {{ return queryAll(body, selStr); }},
+    addEventListener() {{}}
+  }};
+  const win = {{
+    location: {{ pathname: '/stage_02c_pre_compile_qa_colab_status/code.html', hash: '', href: 'http://localhost/stage_02c_pre_compile_qa_colab_status/code.html' }},
+    localStorage: {{
+      getItem(k) {{ return Object.prototype.hasOwnProperty.call(storage, k) ? storage[k] : null; }},
+      setItem(k, v) {{ storage[k] = String(v); }},
+      removeItem(k) {{ delete storage[k]; }}
+    }},
+    addEventListener() {{}}
+  }};
+  const sandbox = {{
+    window: win,
+    document: doc,
+    console: {{ warn() {{}}, log() {{}}, error() {{}} }},
+    fetch: fetchImpl,
+    setTimeout(fn) {{ fn(); }},
+    clearTimeout() {{}},
+    Promise, JSON, Object, Array, Number, String, Boolean, Math, Date, RegExp, Error, encodeURIComponent,
+    refreshStepperVisuals() {{}}, renderTriageStatusFromRemote() {{}}, mountPipelineStepper() {{}},
+    wireHeaderShell() {{}}, wireMainFlightDeck() {{}}, mountStage00LiveIntake() {{}},
+    mountStage01DiscoveryWorkbench() {{}}, mountStage03QuoteCalculator() {{}}
+  }};
+  vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(ASSETS + '/flightdeck-core.js', 'utf8'), sandbox, {{ filename: 'flightdeck-core.js' }});
+  sandbox.saveLocalOnly({{ matter_id: 'MAT-20261216-001', revision: 'v1.1', entity: 'SpatialOps' }});
+  vm.runInContext(fs.readFileSync(ASSETS + '/flightdeck-actions.js', 'utf8'), sandbox, {{ filename: 'flightdeck-actions.js' }});
+  return {{
+    sandbox, doc, siteToggle, siteCard, siteStatus, siteFilename, siteDetails, siteLogLink, siteDlLink, iframePdf, exitBadge
+  }};
+}}
+
+(async () => {{
+  const posts = [];
+  let mode = 'pass';
+  const env = buildStage02cEnv(async (url, opts) => {{
+    if (url.startsWith('/api/stage02/files')) {{
+      return {{ ok: true, status: 200, json: async () => ({{ matter_id: 'MAT-20261216-001', files: [] }}) }};
+    }}
+    if (url === '/api/stage02c/compile') {{
+      const payload = JSON.parse(opts.body);
+      posts.push(payload);
+      const base = {{
+        status: 'PASS',
+        brand: 'spatialops',
+        pdf_file: 'MAT-20261216-001_Deliverable_v1.1.pdf',
+        pdf_bytes: 2048,
+        pdf_url: '/api/stage02/file?matter_id=MAT-20261216-001&name=MAT-20261216-001_Deliverable_v1.1.pdf',
+        stdout: 'OK'
+      }};
+      if (payload.include_static_site && mode === 'pass') {{
+        base.site_build = {{
+          status: 'PASS',
+          site_file: 'MAT-20261216-001_Site_v1.1.zip',
+          site_bytes: 438272,
+          site_sha256: '9f3c2a1b00112233445566778899aabbccddeeff00112233445566778899aabb',
+          site_url: '/api/stage02/file?tenant_id=internal&matter_id=MAT-20261216-001&name=MAT-20261216-001_Site_v1.1.zip',
+          file_count: 14,
+          build_log: 'MAT-20261216-001_Site_v1.1_build_log.json',
+          site_tree_persisted: true
+        }};
+      }} else if (payload.include_static_site && mode === 'error') {{
+        base.site_build = {{
+          status: 'ERROR',
+          exit_code: 1,
+          error: 'Zola template error on line 12',
+          build_log: 'MAT-20261216-001_Site_v1.1_build_log.json'
+        }};
+      }}
+      return {{ ok: true, status: 200, json: async () => base }};
+    }}
+    return {{ ok: true, status: 200, json: async () => ({{}}) }};
+  }});
+
+  const compileBtn = env.doc.getElementById('fd-s02c-compile-btn');
+  // 1. Unchecked -> include_static_site: false
+  compileBtn.click();
+  await new Promise(r => setTimeout(r, 15));
+
+  // 2. Checked -> include_static_site: true (PASS)
+  env.siteToggle.checked = true;
+  compileBtn.click();
+  await new Promise(r => setTimeout(r, 15));
+  const passSnapshot = {{
+    hidden: env.siteCard.hidden,
+    status: env.siteStatus.textContent,
+    filename: env.siteFilename.textContent,
+    details: env.siteDetails.textContent,
+    dlHidden: env.siteDlLink.hidden,
+    dlHref: env.siteDlLink.href,
+    logHidden: env.siteLogLink.hidden,
+    logHref: env.siteLogLink.href
+  }};
+
+  // 3. Checked -> non-blocking Zola ERROR keeps PDF preview & Gate 02c PASS
+  mode = 'error';
+  compileBtn.click();
+  await new Promise(r => setTimeout(r, 15));
+  const errSnapshot = {{
+    hidden: env.siteCard.hidden,
+    isErrorClass: env.siteCard.classList.contains('is-error'),
+    status: env.siteStatus.textContent,
+    details: env.siteDetails.textContent,
+    dlHidden: env.siteDlLink.hidden,
+    logHidden: env.siteLogLink.hidden,
+    pdfVisible: !env.iframePdf.hidden,
+    exitBadge: env.exitBadge.textContent
+  }};
+
+  // 4. Reload hydration detects saved Site ZIP, build log, and manifest
+  const envReload = buildStage02cEnv(async (url) => {{
+    if (url.startsWith('/api/stage02/files')) {{
+      return {{
+        ok: true,
+        status: 200,
+        json: async () => ({{
+          matter_id: 'MAT-20261216-001',
+          files: [
+            {{ name: 'MAT-20261216-001_Deliverable_v1.1.pdf', bytes: 2048 }},
+            {{ name: 'MAT-20261216-001_Site_v1.1.zip', bytes: 438272 }},
+            {{ name: 'MAT-20261216-001_Site_v1.1_build_log.json', bytes: 512 }},
+            {{ name: 'MAT-20261216-001_StaticSite_v1.1.site_manifest.json', bytes: 640 }}
+          ]
+        }})
+      }};
+    }}
+    if (url.includes('MAT-20261216-001_Site_v1.1_build_log.json')) {{
+      return {{
+        ok: true,
+        status: 200,
+        json: async () => ({{
+          file_count: 14,
+          index_sha256: '9f3c2a1b00112233445566778899aabbccddeeff00112233445566778899aabb'
+        }})
+      }};
+    }}
+    return {{ ok: true, status: 200, json: async () => ({{}}) }};
+  }});
+  await new Promise(r => setTimeout(r, 25));
+  const reloadSnapshot = {{
+    hidden: envReload.siteCard.hidden,
+    status: envReload.siteStatus.textContent,
+    filename: envReload.siteFilename.textContent,
+    details: envReload.siteDetails.textContent,
+    dlHidden: envReload.siteDlLink.hidden,
+    dlHref: envReload.siteDlLink.href,
+    logHidden: envReload.siteLogLink.hidden,
+    logHref: envReload.siteLogLink.href
+  }};
+
+  console.log(JSON.stringify({{ posts, passSnapshot, errSnapshot, reloadSnapshot }}));
+}})().catch(err => {{ console.error(err); process.exit(1); }});
+"""
+    proc = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, f"Node VM test failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+    res = json.loads(proc.stdout.strip())
+
+    assert res["posts"][0]["include_static_site"] is False
+    assert res["posts"][1]["include_static_site"] is True
+
+    p = res["passSnapshot"]
+    assert p["hidden"] is False
+    assert p["status"] == "PASS"
+    assert p["filename"] == "MAT-20261216-001_Site_v1.1.zip"
+    assert "14 files" in p["details"]
+    assert "428 KB" in p["details"]
+    assert "SHA-256 9f3c2a1b" in p["details"]
+    assert "Stage 05 Tree Synced" in p["details"]
+    assert p["dlHidden"] is False
+    assert "MAT-20261216-001_Site_v1.1.zip" in p["dlHref"]
+    assert "download=1" in p["dlHref"]
+    assert p["logHidden"] is False
+    assert "MAT-20261216-001_Site_v1.1_build_log.json" in p["logHref"]
+
+    e = res["errSnapshot"]
+    assert e["hidden"] is False
+    assert e["isErrorClass"] is True
+    assert e["status"] == "ERROR"
+    assert "Zola template error on line 12" in e["details"]
+    assert e["dlHidden"] is True
+    assert e["logHidden"] is False
+    assert e["pdfVisible"] is True
+    assert "PASS" in e["exitBadge"]
+
+    r = res["reloadSnapshot"]
+    assert r["hidden"] is False
+    assert r["status"] == "PASS"
+    assert r["filename"] == "MAT-20261216-001_Site_v1.1.zip"
+    assert "14 files" in r["details"]
+    assert "428 KB" in r["details"]
+    assert "SHA-256 9f3c2a1b" in r["details"]
+    assert "Stage 05 Tree Synced" in r["details"]
+    assert r["dlHidden"] is False
+    assert r["logHidden"] is False
+
