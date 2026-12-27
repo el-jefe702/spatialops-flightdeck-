@@ -447,7 +447,7 @@ function makeSandbox(opts) {{
   const remainingKeysAfterClearA = Array.from(envIso.ls._map.keys()).sort();
   const pendingAfterClearA = await envIso.sandbox.getPendingMutationCount('tenant-a');
 
-  // 3. Replay 409 & 422 -> drops entries, shows persistent error toasts, dispatches flightdeck:queue-dropped
+  // 3. Replay 409 & 422 -> preserves 409 in IndexedDB (conflicts=1, remaining=1), drops 422 with persistent toast + flightdeck:queue-dropped
   let onlineReplay = false;
   const envReplay = makeSandbox({{
     dataset: {{ tenantId: 'tenant-r', tenantSlug: 'tenant-r' }},
@@ -528,13 +528,15 @@ function makeSandbox(opts) {{
     assert "spatialops_flightdeck_sync_meta_v1:tenant-b" in out["remainingKeysAfterClearA"]
     assert out["pendingAfterClearA"] == 0
 
-    assert out["replaySummary"]["droppedClientError"] == 2
-    assert out["replaySummary"]["remaining"] == 0
+    assert out["replaySummary"]["conflicts"] == 1
+    assert out["replaySummary"]["droppedClientError"] == 1
+    assert out["replaySummary"]["remaining"] == 1
     assert len(out["replayToasts"]) == 2
-    assert all(t["tone"] == "error" and t["persist"] is True for t in out["replayToasts"])
-    assert "409" in out["replayToasts"][0]["msg"] and "/api/conflict-test" in out["replayToasts"][0]["msg"]
+    assert out["replayToasts"][0]["tone"] == "error"
+    assert "conflict" in out["replayToasts"][0]["msg"].lower()
+    assert out["replayToasts"][1]["tone"] == "error" and out["replayToasts"][1]["persist"] is True
     assert "422" in out["replayToasts"][1]["msg"] and "/api/invalid-test" in out["replayToasts"][1]["msg"]
-    assert [e["status"] for e in out["dropEvents"]] == [409, 422]
+    assert [e["status"] for e in out["dropEvents"]] == [422]
 
     assert out["tmaApiFetchCalled"] is True
     assert out["tmaQueuedOk"] is True
