@@ -38,6 +38,7 @@ INTERNAL_ADMIN_PATHS = frozenset(
 )
 DEFAULT_INTERNAL_TENANT_ID = "spatialops-internal"
 DEFAULT_MAX_OIDC_TOKEN_LIFETIME = 900.0  # 15 minutes
+DEFAULT_MAX_CF_ACCESS_TOKEN_LIFETIME = 86400.0  # 24 hours
 
 
 def _b64url_decode(segment: str) -> bytes:
@@ -110,10 +111,9 @@ AuthPrincipal = db.AuthPrincipal
 
 def is_oidc_configured() -> bool:
     """Return True when OIDC verification env vars are configured."""
-    issuer = os.environ.get("OIDC_ISSUER", "").strip()
-    jwks_url = os.environ.get("OIDC_JWKS_URL", "").strip()
+    issuer = os.environ.get("OIDC_ISSUER", "").strip().rstrip("/")
     audience = os.environ.get("OIDC_AUDIENCE", "").strip()
-    return bool((issuer or jwks_url) and audience)
+    return bool(issuer and audience)
 
 
 def get_public_oidc_config() -> Dict[str, Any]:
@@ -161,7 +161,8 @@ def verify_rs256_jwt(
     if len(parts) != 3 or not all(parts):
         return False, None, f"Malformed {label}."
 
-    if not jwks_url or not expected_auds:
+    norm_expected_iss = str(expected_issuer or "").strip().rstrip("/")
+    if not jwks_url or not expected_auds or not norm_expected_iss:
         return False, None, f"{label} verification is not configured."
 
     try:
@@ -219,11 +220,12 @@ def verify_rs256_jwt(
     if not any(a in expected_auds for a in aud_list):
         return False, None, f"{label} audience mismatch."
 
-    if expected_issuer:
-        norm_expected_iss = expected_issuer.strip().rstrip("/")
-        iss_claim = str(payload.get("iss") or "").strip().rstrip("/")
-        if iss_claim != norm_expected_iss:
-            return False, None, f"{label} issuer mismatch."
+    raw_iss = payload.get("iss")
+    if not isinstance(raw_iss, str) or not raw_iss.strip():
+        return False, None, f"{label} missing iss claim."
+    iss_claim = raw_iss.strip().rstrip("/")
+    if iss_claim != norm_expected_iss:
+        return False, None, f"{label} issuer mismatch."
 
     kid = header.get("kid")
     try:
