@@ -331,7 +331,8 @@ def test_cli_stage_branch_validation_and_whitespace_handling(
     assert "audit_only" in capsys.readouterr().out
     assert _git(repo_dir, "rev-parse", "--abbrev-ref", "HEAD") == "work-branch"
 
-    # Valid new rsi/ branch via CLI creates and switches to branch
+    # Valid new rsi/ branch via CLI creates and switches to branch when RSI_MODE=mutate
+    monkeypatch.setenv("RSI_MODE", "mutate")
     monkeypatch.setattr(sys, "argv", ["recursive_self_improve.py", "--once", "--stage-branch", "rsi/cli-run"])
     rc = rsi.main()
     assert rc == 0

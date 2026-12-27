@@ -942,10 +942,12 @@ def _ensure_initialized() -> None:
 
 
 @contextmanager
-def get_conn() -> Iterator[sqlite3.Connection]:
+def get_conn(db_path: str | None = None) -> Iterator[sqlite3.Connection]:
     """Yield a local SQLite connection (offline unit-test shim when DATABASE_URL is unset)."""
-    os.makedirs(DATA_DIR, exist_ok=True)
-    conn = sqlite3.connect(DB_PATH, timeout=10.0)
+    target_path = db_path or DB_PATH
+    target_dir = os.path.dirname(os.path.abspath(target_path)) if db_path else DATA_DIR
+    os.makedirs(target_dir, exist_ok=True)
+    conn = sqlite3.connect(target_path, timeout=10.0)
     conn.row_factory = sqlite3.Row
     try:
         conn.execute("PRAGMA foreign_keys=ON;")
