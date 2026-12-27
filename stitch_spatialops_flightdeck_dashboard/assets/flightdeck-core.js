@@ -3776,6 +3776,9 @@ function saveState(patch, eventMessage, options) {
   if (typeof refreshStepperVisuals === 'function') {
     refreshStepperVisuals(next);
   }
+  if (typeof refreshStage02ParityGuardUI === 'function') {
+    refreshStage02ParityGuardUI(next);
+  }
   if (typeof window !== 'undefined' && typeof window.__fdRefreshLifecycleBar === 'function') {
     window.__fdRefreshLifecycleBar(next);
   }
@@ -5133,6 +5136,9 @@ function hydrateDynamicMatterDOM(state) {
   // Update Stage 00 Canonical JSON, Pipeline Rail 03-M1 summary, & Stage 03 Calculator
   refreshRailQuotePills(state);
   refreshStage03PricingUI(state);
+  if (typeof refreshStage02ParityGuardUI === 'function') {
+    refreshStage02ParityGuardUI(state);
+  }
   refreshStage02cVerdictBadge(state);
   renderStage00Payloads(state);
   refreshStepperVisuals(state);
