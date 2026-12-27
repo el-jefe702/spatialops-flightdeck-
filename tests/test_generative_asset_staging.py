@@ -18,7 +18,6 @@ for _p in (REPO_ROOT, REPO_ROOT / "backend", REPO_ROOT / "scripts"):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
-import branding  # noqa: E402
 import db  # noqa: E402
 from backend import routes_get  # noqa: E402
 from backend import typst_runner  # noqa: E402
