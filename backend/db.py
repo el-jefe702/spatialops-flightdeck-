@@ -27,9 +27,11 @@ import os
 import re
 import secrets
 import sqlite3
+import stat
 import sys
 import threading
 import urllib.parse
+from collections import deque
 from contextlib import contextmanager
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
@@ -45,6 +47,15 @@ _PG_POOL_LOCK: threading.RLock = getattr(_OTHER_DB_MOD, "_PG_POOL_LOCK", None) o
 _PG_POOLS: dict[str, Any] = getattr(_OTHER_DB_MOD, "_PG_POOLS", None)
 if _PG_POOLS is None:
     _PG_POOLS = {}
+_SQLITE_POOL_LOCK: threading.RLock = getattr(_OTHER_DB_MOD, "_SQLITE_POOL_LOCK", None) or threading.RLock()
+_SQLITE_POOLS: dict[tuple[str, int, int], Any] = getattr(_OTHER_DB_MOD, "_SQLITE_POOLS", None)
+if _SQLITE_POOLS is None:
+    _SQLITE_POOLS = {}
+_MATTERS_COLUMNS_CACHE: dict[tuple[str, int, int], frozenset[str]] = getattr(
+    _OTHER_DB_MOD, "_MATTERS_COLUMNS_CACHE", None
+)
+if _MATTERS_COLUMNS_CACHE is None:
+    _MATTERS_COLUMNS_CACHE = {}
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 PROJECT_DIR = os.environ.get("FLIGHTDECK_ROOT", os.path.dirname(SCRIPT_DIR))
@@ -883,9 +894,27 @@ def storage_backend_name() -> str:
 
 
 def reset_init_state() -> None:
-    """Clear cached initialized DB keys (used by tests recreating a DB at the same path/DSN)."""
+    """Clear cached initialized DB keys, close SQLite pools, and clear schema caches."""
     with _INIT_LOCK:
         _INITIALIZED_PATHS.clear()
+    close_sqlite_pools()
+
+
+def close_sqlite_pools() -> None:
+    """Close all idle pooled SQLite connections and clear cached schema metadata."""
+    conns_to_close: list[sqlite3.Connection] = []
+    with _SQLITE_POOL_LOCK:
+        for bucket in list(_SQLITE_POOLS.values()):
+            bucket.closed = True
+            while bucket.idle:
+                conns_to_close.append(bucket.idle.pop())
+        _SQLITE_POOLS.clear()
+        _MATTERS_COLUMNS_CACHE.clear()
+    for conn in conns_to_close:
+        try:
+            conn.close()
+        except Exception as exc:
+            print(f"[flightdeck-db] sqlite pool close warning: {exc}", file=sys.stderr, flush=True)
 
 
 def close_pg_pools() -> None:
@@ -948,27 +977,309 @@ def _ensure_initialized() -> None:
         _INITIALIZED_PATHS.add(key)
 
 
-@contextmanager
-def get_conn(db_path: str | None = None) -> Iterator[sqlite3.Connection]:
-    """Yield a local SQLite connection (offline unit-test shim when DATABASE_URL is unset)."""
-    target_path = db_path or DB_PATH
-    target_dir = os.path.dirname(os.path.abspath(target_path)) if db_path else DATA_DIR
-    os.makedirs(target_dir, exist_ok=True)
-    conn = sqlite3.connect(target_path, timeout=10.0)
+@dataclass
+class _SQLitePoolBucket:
+    idle: deque[sqlite3.Connection] = field(default_factory=deque)
+    checked_out: int = 0
+    closed: bool = False
+
+
+class _PooledSQLiteConnection:
+    """Single-owner checkout proxy over a pooled sqlite3.Connection."""
+
+    __slots__ = ("_conn",)
+    _is_sqlite_lease = True
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self._conn: sqlite3.Connection | None = conn
+
+    def _require_open(self) -> sqlite3.Connection:
+        conn = self._conn
+        if conn is None:
+            raise sqlite3.ProgrammingError("Cannot operate on a closed database.")
+        return conn
+
+    def _invalidate(self) -> None:
+        self._conn = None
+
+    def execute(self, *args: Any, **kwargs: Any) -> sqlite3.Cursor:
+        return self._require_open().execute(*args, **kwargs)
+
+    def executemany(self, *args: Any, **kwargs: Any) -> sqlite3.Cursor:
+        return self._require_open().executemany(*args, **kwargs)
+
+    def executescript(self, *args: Any, **kwargs: Any) -> sqlite3.Cursor:
+        return self._require_open().executescript(*args, **kwargs)
+
+    def cursor(self, *args: Any, **kwargs: Any) -> sqlite3.Cursor:
+        return self._require_open().cursor(*args, **kwargs)
+
+    def commit(self) -> None:
+        self._require_open().commit()
+
+    def rollback(self) -> None:
+        self._require_open().rollback()
+
+    def set_trace_callback(self, callback: Any) -> None:
+        self._require_open().set_trace_callback(callback)
+
+    @property
+    def in_transaction(self) -> bool:
+        return self._require_open().in_transaction
+
+    @property
+    def row_factory(self) -> Any:
+        return self._require_open().row_factory
+
+    @row_factory.setter
+    def row_factory(self, value: Any) -> None:
+        self._require_open().row_factory = value
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._require_open(), name)
+
+
+def _is_sqlite_conn(conn: Any) -> bool:
+    return isinstance(conn, (sqlite3.Connection, _PooledSQLiteConnection)) or bool(
+        getattr(conn, "_is_sqlite_lease", False)
+    )
+
+
+def _sqlite_pool_max_size() -> int:
+    raw = os.environ.get("FLIGHTDECK_SQLITE_POOL_SIZE", "8").strip()
+    try:
+        return max(1, int(raw))
+    except ValueError:
+        return 8
+
+
+def _sqlite_file_key(abs_path: str) -> tuple[str, int, int] | None:
+    try:
+        st = os.stat(abs_path)
+    except OSError:
+        return None
+    if not stat.S_ISREG(st.st_mode):
+        return None
+    return (abs_path, st.st_dev, st.st_ino)
+
+
+def _evict_stale_sqlite_entries_locked(abs_path: str, active_key: tuple[str, int, int] | None) -> list[sqlite3.Connection]:
+    conns_to_close: list[sqlite3.Connection] = []
+    stale_pool_keys = [k for k in _SQLITE_POOLS if k[0] == abs_path and k != active_key]
+    for stale_key in stale_pool_keys:
+        bucket = _SQLITE_POOLS.pop(stale_key, None)
+        if bucket is not None:
+            bucket.closed = True
+            while bucket.idle:
+                conns_to_close.append(bucket.idle.pop())
+    stale_schema_keys = [k for k in _MATTERS_COLUMNS_CACHE if k[0] == abs_path and k != active_key]
+    for stale_key in stale_schema_keys:
+        _MATTERS_COLUMNS_CACHE.pop(stale_key, None)
+    return conns_to_close
+
+
+def _close_sqlite_conns(conns: list[sqlite3.Connection]) -> None:
+    for conn in conns:
+        try:
+            conn.close()
+        except sqlite3.Error:
+            pass
+
+
+def _open_sqlite_connection(db_path: str) -> sqlite3.Connection:
+    conn = sqlite3.connect(db_path, timeout=10.0, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     try:
         conn.execute("PRAGMA foreign_keys=ON;")
         conn.execute("PRAGMA synchronous=NORMAL;")
-        yield conn
-        conn.commit()
     except BaseException:
         try:
-            conn.rollback()
+            conn.close()
         except sqlite3.Error:
             pass
         raise
+    return conn
+
+
+def _checkout_sqlite_conn(
+    abs_path: str,
+    *,
+    file_key: tuple[str, int, int] | None = None,
+) -> tuple[sqlite3.Connection, _SQLitePoolBucket | None, tuple[str, int, int] | None, bool]:
+    key = file_key if file_key is not None else _sqlite_file_key(abs_path)
+    max_size = _sqlite_pool_max_size()
+    stale_to_close: list[sqlite3.Connection] = []
+    bucket: _SQLitePoolBucket | None = None
+    pooled = False
+
+    if key is not None:
+        with _SQLITE_POOL_LOCK:
+            stale_to_close = _evict_stale_sqlite_entries_locked(abs_path, key)
+            bucket = _SQLITE_POOLS.get(key)
+            if bucket is None:
+                bucket = _SQLitePoolBucket()
+                _SQLITE_POOLS[key] = bucket
+            if bucket.idle:
+                conn = bucket.idle.pop()
+                bucket.checked_out += 1
+                if stale_to_close:
+                    _close_sqlite_conns(stale_to_close)
+                return conn, bucket, key, True
+            if bucket.checked_out < max_size:
+                bucket.checked_out += 1
+                pooled = True
+        if stale_to_close:
+            _close_sqlite_conns(stale_to_close)
+        try:
+            conn = _open_sqlite_connection(abs_path)
+        except BaseException:
+            if pooled and bucket is not None:
+                with _SQLITE_POOL_LOCK:
+                    bucket.checked_out = max(0, bucket.checked_out - 1)
+            raise
+        return conn, bucket if pooled else None, key if pooled else None, pooled
+
+    # DB file does not exist yet: open to create it, then register under its new file identity.
+    conn = _open_sqlite_connection(abs_path)
+    new_key = _sqlite_file_key(abs_path)
+    if new_key is None:
+        return conn, None, None, False
+    with _SQLITE_POOL_LOCK:
+        stale_to_close = _evict_stale_sqlite_entries_locked(abs_path, new_key)
+        bucket = _SQLITE_POOLS.get(new_key)
+        if bucket is None:
+            bucket = _SQLitePoolBucket()
+            _SQLITE_POOLS[new_key] = bucket
+        if bucket.checked_out < max_size:
+            bucket.checked_out += 1
+            pooled = True
+    if stale_to_close:
+        _close_sqlite_conns(stale_to_close)
+    return conn, bucket if pooled else None, new_key if pooled else None, pooled
+
+
+def _return_sqlite_conn(
+    raw_conn: sqlite3.Connection,
+    bucket: _SQLitePoolBucket | None,
+    key: tuple[str, int, int] | None,
+    pooled: bool,
+    *,
+    discard: bool,
+) -> None:
+    try:
+        raw_conn.set_trace_callback(None)
+        if raw_conn.row_factory is not sqlite3.Row:
+            raw_conn.row_factory = sqlite3.Row
+        if raw_conn.in_transaction:
+            discard = True
+    except sqlite3.Error:
+        discard = True
+
+    if not pooled or bucket is None or key is None:
+        try:
+            raw_conn.close()
+        except sqlite3.Error:
+            pass
+        return
+
+    should_close = discard
+    with _SQLITE_POOL_LOCK:
+        bucket.checked_out = max(0, bucket.checked_out - 1)
+        if not should_close:
+            if (
+                not bucket.closed
+                and _SQLITE_POOLS.get(key) is bucket
+                and len(bucket.idle) < _sqlite_pool_max_size()
+            ):
+                bucket.idle.append(raw_conn)
+            else:
+                should_close = True
+    if should_close:
+        try:
+            raw_conn.close()
+        except sqlite3.Error:
+            pass
+
+
+def _get_matters_columns(
+    conn: Any,
+    file_key: tuple[str, int, int] | None = None,
+) -> frozenset[str]:
+    key = file_key if file_key is not None else _sqlite_file_key(os.path.abspath(DB_PATH))
+    if key is not None:
+        with _SQLITE_POOL_LOCK:
+            cached = _MATTERS_COLUMNS_CACHE.get(key)
+            if cached is not None:
+                return cached
+    cols = frozenset(r["name"] for r in conn.execute("PRAGMA table_info(matters)").fetchall())
+    if key is not None and cols:
+        with _SQLITE_POOL_LOCK:
+            _MATTERS_COLUMNS_CACHE[key] = cols
+    return cols
+
+
+def _clear_matters_columns_cache(abs_path: str | None = None) -> None:
+    with _SQLITE_POOL_LOCK:
+        if abs_path is None:
+            _MATTERS_COLUMNS_CACHE.clear()
+        else:
+            for k in [k for k in _MATTERS_COLUMNS_CACHE if k[0] == abs_path]:
+                _MATTERS_COLUMNS_CACHE.pop(k, None)
+
+
+@contextmanager
+def _checkout_sqlite_context(
+    abs_path: str,
+    *,
+    readonly: bool,
+    file_key: tuple[str, int, int] | None = None,
+) -> Iterator[sqlite3.Connection]:
+    raw_conn, bucket, key, pooled = _checkout_sqlite_conn(abs_path, file_key=file_key)
+    lease = _PooledSQLiteConnection(raw_conn)
+    discard = False
+    try:
+        yield lease  # type: ignore[misc]
+        if readonly:
+            if raw_conn.in_transaction:
+                try:
+                    raw_conn.rollback()
+                except sqlite3.Error:
+                    discard = True
+        else:
+            raw_conn.commit()
+    except BaseException:
+        try:
+            raw_conn.rollback()
+        except sqlite3.Error:
+            discard = True
+        raise
     finally:
-        conn.close()
+        lease._invalidate()
+        _return_sqlite_conn(raw_conn, bucket, key, pooled, discard=discard)
+
+
+@contextmanager
+def get_conn(db_path: str | None = None, *, readonly: bool = False) -> Iterator[sqlite3.Connection]:
+    """Yield a pooled local SQLite connection (offline unit-test shim when DATABASE_URL is unset)."""
+    target_path = db_path or DB_PATH
+    abs_path = os.path.abspath(target_path)
+    if not readonly:
+        target_dir = os.path.dirname(abs_path) if db_path else DATA_DIR
+        os.makedirs(target_dir, exist_ok=True)
+    with _checkout_sqlite_context(abs_path, readonly=readonly) as conn:
+        yield conn
+
+
+@contextmanager
+def _get_existing_readonly_conn() -> Iterator[tuple[sqlite3.Connection | None, tuple[str, int, int] | None]]:
+    """Yield (conn, file_key) for an existing SQLite DB without creating files or directories."""
+    abs_path = os.path.abspath(DB_PATH)
+    key = _sqlite_file_key(abs_path)
+    if key is None:
+        yield None, None
+        return
+    with _checkout_sqlite_context(abs_path, readonly=True, file_key=key) as conn:
+        yield conn, key
 
 
 @contextmanager
@@ -1322,6 +1633,10 @@ def _migrate_legacy_tables_to_tenant_schema(conn: sqlite3.Connection) -> None:
             )
             conn.execute("DROP TABLE events")
             conn.execute("ALTER TABLE events_new RENAME TO events")
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
     finally:
         conn.execute("PRAGMA foreign_keys=ON;")
 
@@ -1766,6 +2081,12 @@ def _init_sqlite_db() -> None:
                     now,
                 ),
             )
+        file_key = _sqlite_file_key(os.path.abspath(DB_PATH))
+        if file_key is not None:
+            cols = frozenset(r["name"] for r in conn.execute("PRAGMA table_info(matters)").fetchall())
+            if cols:
+                with _SQLITE_POOL_LOCK:
+                    _MATTERS_COLUMNS_CACHE[file_key] = cols
 
 def init_db() -> None:
     key = _init_key()
@@ -1773,6 +2094,7 @@ def init_db() -> None:
         if is_postgres_enabled():
             _init_postgres_db()
         else:
+            _clear_matters_columns_cache(os.path.abspath(DB_PATH))
             _init_sqlite_db()
         _INITIALIZED_PATHS.add(key)
 
@@ -1803,7 +2125,7 @@ def generate_next_matter_id(
     """Allocate the next monotonic, non-colliding MAT-YYYYMMDD-NNN matter ID safely even after deletions."""
     tid = _resolve_tenant(tenant_id)
     date_ymd = (date_str or utc_now()[:10]).replace("-", "")
-    is_pg = not isinstance(conn, sqlite3.Connection)
+    is_pg = not _is_sqlite_conn(conn)
     if is_pg:
         seq_row = conn.execute(
             "SELECT last_seq FROM matter_sequences WHERE tenant_id = %s AND date_ymd = %s FOR UPDATE",
@@ -2025,7 +2347,7 @@ def seed_matter(
     ignore_conflict: bool = False,
 ) -> None:
     tid = validate_tenant_id(tenant_id)
-    if not isinstance(conn, sqlite3.Connection):
+    if not _is_sqlite_conn(conn):
         _seed_matter_pg(
             conn,
             tid,
@@ -2320,7 +2642,7 @@ def query_matters(
     if is_postgres_enabled():
         with pg_transaction(tid) as conn:
             return _run(conn)
-    with get_conn() as conn:
+    with get_conn(readonly=True) as conn:
         return _run(conn)
 
 
@@ -2715,7 +3037,7 @@ def _read_line_items(
     tenant_id: str | None = None,
 ) -> list[dict[str, Any]]:
     tid = _resolve_tenant(tenant_id)
-    is_pg = not isinstance(conn, sqlite3.Connection)
+    is_pg = not _is_sqlite_conn(conn)
     ph = "%s" if is_pg else "?"
     rows = conn.execute(
         f"""
@@ -2738,7 +3060,7 @@ def _replace_line_items_conn(
     tenant_id: str | None = None,
 ) -> list[dict[str, Any]]:
     tid = _resolve_tenant(tenant_id)
-    is_pg = not isinstance(conn, sqlite3.Connection)
+    is_pg = not _is_sqlite_conn(conn)
     ph = "%s" if is_pg else "?"
     conn.execute(
         f"DELETE FROM quote_line_items WHERE tenant_id = {ph} AND matter_id = {ph}",
@@ -2779,7 +3101,7 @@ def list_quote_line_items(tenant_id: str, matter_id: str) -> list[dict[str, Any]
     if is_postgres_enabled():
         with pg_transaction(tid) as conn:
             return _read_line_items(conn, matter_id, tenant_id=tid)
-    with get_conn() as conn:
+    with get_conn(readonly=True) as conn:
         return _read_line_items(conn, matter_id, tenant_id=tid)
 
 
@@ -2883,7 +3205,7 @@ def update_quote_line_item(
     now = utc_now()
     ctx = pg_transaction(tid) if is_postgres_enabled() else get_write_conn()
     with ctx as conn:
-        is_pg = not isinstance(conn, sqlite3.Connection)
+        is_pg = not _is_sqlite_conn(conn)
         ph = "%s" if is_pg else "?"
         cur_row = conn.execute(
             f"SELECT * FROM quote_line_items WHERE id = {ph} AND tenant_id = {ph} AND matter_id = {ph}",
@@ -2935,7 +3257,7 @@ def delete_quote_line_item(tenant_id: str, matter_id: str, item_id: int) -> bool
     tid = validate_tenant_id(tenant_id)
     ctx = pg_transaction(tid) if is_postgres_enabled() else get_write_conn()
     with ctx as conn:
-        is_pg = not isinstance(conn, sqlite3.Connection)
+        is_pg = not _is_sqlite_conn(conn)
         ph = "%s" if is_pg else "?"
         cur = conn.execute(
             f"DELETE FROM quote_line_items WHERE id = {ph} AND tenant_id = {ph} AND matter_id = {ph}",
@@ -2954,7 +3276,7 @@ def reorder_quote_line_items(
     now = utc_now()
     ctx = pg_transaction(tid) if is_postgres_enabled() else get_write_conn()
     with ctx as conn:
-        is_pg = not isinstance(conn, sqlite3.Connection)
+        is_pg = not _is_sqlite_conn(conn)
         ph = "%s" if is_pg else "?"
         for idx, raw_id in enumerate(ordered_ids):
             conn.execute(
@@ -2977,7 +3299,7 @@ def save_quote_bundle(
     ctx = pg_transaction(tid) if is_postgres_enabled() else get_write_conn()
     event_to_log: tuple[str, str] | None = None
     with ctx as conn:
-        is_pg = not isinstance(conn, sqlite3.Connection)
+        is_pg = not _is_sqlite_conn(conn)
         ph = "%s" if is_pg else "?"
         if matter_id:
             m = conn.execute(
@@ -3104,7 +3426,7 @@ def _read_state(
     matter_id: str | None = None,
 ) -> dict[str, Any]:
     tid = validate_tenant_id(tenant_id)
-    is_pg = not isinstance(conn, sqlite3.Connection)
+    is_pg = not _is_sqlite_conn(conn)
     ph = "%s" if is_pg else "?"
     mid_arg = str(matter_id).strip() if matter_id is not None else ""
     if mid_arg:
@@ -3306,14 +3628,10 @@ def get_matter(
                 "updated_at": row["updated_at"],
             }
 
-    if not os.path.isfile(DB_PATH):
-        return None
-    conn = sqlite3.connect(DB_PATH, timeout=10.0)
-    try:
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA foreign_keys=ON;")
-        conn.execute("PRAGMA synchronous=NORMAL;")
-        cols = {r["name"] for r in conn.execute("PRAGMA table_info(matters)").fetchall()}
+    with _get_existing_readonly_conn() as (conn, file_key):
+        if conn is None:
+            return None
+        cols = _get_matters_columns(conn, file_key)
         cad_col = "cad_archetype" if "cad_archetype" in cols else "'' AS cad_archetype"
         tid_col = "tenant_id" if "tenant_id" in cols else f"'{DEFAULT_TENANT_ID}' AS tenant_id"
         if "tenant_id" in cols and not unscoped:
@@ -3353,8 +3671,6 @@ def get_matter(
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
         }
-    finally:
-        conn.close()
 
 
 def get_state(tenant_id: str, matter_id: str | None = None) -> dict[str, Any]:
@@ -3363,7 +3679,7 @@ def get_state(tenant_id: str, matter_id: str | None = None) -> dict[str, Any]:
     if is_postgres_enabled():
         with pg_transaction(tid) as conn:
             return _read_state(conn, tid, matter_id)
-    with get_conn() as conn:
+    with get_conn(readonly=True) as conn:
         return _read_state(conn, tid, matter_id)
 
 
@@ -3641,7 +3957,7 @@ def list_events(
     if is_postgres_enabled():
         with pg_transaction(tid) as conn:
             return _run(conn)
-    with get_conn() as conn:
+    with get_conn(readonly=True) as conn:
         return _run(conn)
 
 
@@ -3754,7 +4070,7 @@ def get_latest_scoped_matter_id(
                 params,
             ).fetchone()
             return row["matter_id"] if row else None
-    with get_conn() as conn:
+    with get_conn(readonly=True) as conn:
         row = conn.execute(
             f"SELECT matter_id FROM matters{where_sql} ORDER BY updated_at DESC LIMIT 1",
             params,
@@ -3902,21 +4218,18 @@ def lookup_tenant_api_key(plaintext_key: str) -> dict[str, Any] | None:
             print(f"[flightdeck-db] lookup_tenant_api_key pg warning: {exc}", file=sys.stderr, flush=True)
             return None
     else:
-        if not os.path.isfile(DB_PATH):
-            return None
-        conn = sqlite3.connect(DB_PATH, timeout=10.0)
-        try:
-            conn.row_factory = sqlite3.Row
-            rows = conn.execute(
-                "SELECT id, key_hash, key_prefix, tenant_id, role, allowed_avenues, "
-                "label, expires_at, revoked, revoked_at, created_at "
-                "FROM tenant_api_keys WHERE key_prefix = ?",
-                (prefix,),
-            ).fetchall()
-        except sqlite3.OperationalError:
-            return None
-        finally:
-            conn.close()
+        with _get_existing_readonly_conn() as (conn, _file_key):
+            if conn is None:
+                return None
+            try:
+                rows = conn.execute(
+                    "SELECT id, key_hash, key_prefix, tenant_id, role, allowed_avenues, "
+                    "label, expires_at, revoked, revoked_at, created_at "
+                    "FROM tenant_api_keys WHERE key_prefix = ?",
+                    (prefix,),
+                ).fetchall()
+            except sqlite3.OperationalError:
+                return None
 
     matched = None
     for row in rows:
@@ -4008,7 +4321,7 @@ def list_tenant_api_keys(tenant_id: str | None = None) -> list[dict[str, Any]]:
         with pg_transaction(DEFAULT_TENANT_ID) as conn:
             rows = _run(conn)
     else:
-        with get_conn() as conn:
+        with get_conn(readonly=True) as conn:
             rows = _run(conn)
     out: list[dict[str, Any]] = []
     for r in rows:
@@ -4431,7 +4744,7 @@ def list_plans(active_only: bool = True) -> list[dict[str, Any]]:
     if is_postgres_enabled():
         with pg_transaction() as conn:
             return _run(conn)
-    with get_conn() as conn:
+    with get_conn(readonly=True) as conn:
         return _run(conn)
 
 
@@ -4452,7 +4765,7 @@ def get_plan(plan_ref: str) -> dict[str, Any] | None:
     if is_postgres_enabled():
         with pg_transaction() as conn:
             return _run(conn, "%s")
-    with get_conn() as conn:
+    with get_conn(readonly=True) as conn:
         return _run(conn, "?")
 
 
@@ -4471,7 +4784,7 @@ def get_plan_by_stripe_price(stripe_price_id: str) -> dict[str, Any] | None:
     if is_postgres_enabled():
         with pg_transaction() as conn:
             return _run(conn, "%s")
-    with get_conn() as conn:
+    with get_conn(readonly=True) as conn:
         return _run(conn, "?")
 
 
@@ -4489,7 +4802,7 @@ def get_subscription(tenant_id: str = "default") -> dict[str, Any] | None:
     if is_postgres_enabled():
         with pg_transaction() as conn:
             return _run(conn, "%s")
-    with get_conn() as conn:
+    with get_conn(readonly=True) as conn:
         return _run(conn, "?")
 
 
@@ -4502,7 +4815,7 @@ def find_subscription_by_stripe(
     if not sub_id and not cust_id:
         return None
     _ensure_initialized()
-    with get_conn() as conn:
+    with get_conn(readonly=True) as conn:
         if sub_id:
             row = conn.execute(
                 "SELECT * FROM subscriptions WHERE stripe_subscription_id = ? LIMIT 1",
@@ -5055,7 +5368,7 @@ def get_usage_summary(tenant_id: str = "default", month_prefix: str | None = Non
     if is_postgres_enabled():
         with pg_transaction() as conn:
             return _run(conn, "%s")
-    with get_conn() as conn:
+    with get_conn(readonly=True) as conn:
         return _run(conn, "?")
 
 
@@ -5082,7 +5395,7 @@ def get_monthly_usage(
         with pg_transaction() as conn:
             rows = _run(conn, "%s")
     else:
-        with get_conn() as conn:
+        with get_conn(readonly=True) as conn:
             rows = _run(conn, "?")
     counts: dict[str, int] = {str(r["event_type"]): int(r["total"] or 0) for r in rows}
     matters_used = counts.get("matter_create", 0)
@@ -5190,7 +5503,7 @@ def get_billing_status_snapshot(
     if is_postgres_enabled():
         with pg_transaction() as conn:
             return _run(conn, "%s")
-    with get_conn() as conn:
+    with get_conn(readonly=True) as conn:
         return _run(conn, "?")
 
 
@@ -5453,11 +5766,9 @@ def get_tenant_brand(subdomain_slug: str | None = None) -> dict[str, Any] | None
                 (slug,),
             ).fetchone()
             return _row_to_tenant_brand(row) if row else None
-    if not os.path.isfile(DB_PATH):
-        return None
-    conn = sqlite3.connect(DB_PATH, timeout=10.0)
-    try:
-        conn.row_factory = sqlite3.Row
+    with _get_existing_readonly_conn() as (conn, _file_key):
+        if conn is None:
+            return None
         has_tbl = conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'tenant_brands'"
         ).fetchone()
@@ -5468,8 +5779,6 @@ def get_tenant_brand(subdomain_slug: str | None = None) -> dict[str, Any] | None
             (slug,),
         ).fetchone()
         return _row_to_tenant_brand(row) if row else None
-    finally:
-        conn.close()
 
 
 def list_tenant_brands(tenant_id: str | None = None) -> list[dict[str, Any]]:
@@ -5489,7 +5798,7 @@ def list_tenant_brands(tenant_id: str | None = None) -> list[dict[str, Any]]:
                 "SELECT * FROM tenant_brands ORDER BY subdomain_slug ASC"
             ).fetchall()
             return [_row_to_tenant_brand(r) for r in rows]
-    with get_conn() as conn:
+    with get_conn(readonly=True) as conn:
         if scoped_tid is not None:
             rows = conn.execute(
                 "SELECT * FROM tenant_brands WHERE tenant_id = ? OR subdomain_slug = ? ORDER BY subdomain_slug ASC",
