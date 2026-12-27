@@ -309,6 +309,40 @@ def _typst_root_dir(typ_path: str = "", root_override: str | None = None) -> str
     return candidate
 
 
+def _resolve_confined_tenant_logo(logo: str, store_root: str, tenant_key: str) -> str:
+    """Resolve a logo strictly inside <store_root>/<tenant_key>, rejecting foreign prefixes, traversal, and symlinks."""
+    if not logo or "\x00" in logo:
+        return ""
+    tenant_dir = os.path.abspath(os.path.join(store_root, tenant_key))
+    if not _is_within_dir(tenant_dir, store_root):
+        return ""
+
+    candidates: list[str] = []
+    if os.path.isabs(logo):
+        candidates.append(logo)
+    else:
+        norm = logo.replace("\\", "/")
+        if norm.startswith("/"):
+            return ""
+        parts = [p for p in norm.split("/") if p]
+        if not parts or any(p in (".", "..") for p in parts):
+            return ""
+        if len(parts) == 1:
+            candidates.append(os.path.join(tenant_dir, parts[0]))
+        elif parts[0] == tenant_key:
+            candidates.append(os.path.join(store_root, *parts))
+        else:
+            # Foreign directory prefix (e.g. "tenant-b/logo.svg") — never fall back to basename.
+            return ""
+
+    for cand in candidates:
+        if os.path.islink(cand):
+            continue
+        if os.path.isfile(cand) and _is_within_dir(cand, tenant_dir):
+            return os.path.realpath(cand)
+    return ""
+
+
 def resolve_tenant_logo_path(configured_logo: str, tenant_id: str | None = None) -> str:
     """Resolve a tenant-uploaded logo strictly inside the tenant's isolated asset directory."""
     logo = str(configured_logo or "").strip()
@@ -317,20 +351,7 @@ def resolve_tenant_logo_path(configured_logo: str, tenant_id: str | None = None)
     db_mod = _get_db_module()
     tid = db_mod.resolve_brand_tenant_id(tenant_id)
     assets_root = get_tenant_assets_dir()
-    tenant_dir = os.path.abspath(os.path.join(assets_root, tid))
-    if not _is_within_dir(tenant_dir, assets_root):
-        return ""
-    candidates: list[str] = []
-    if os.path.isabs(logo):
-        candidates.append(logo)
-    else:
-        norm = logo.replace("\\", "/").lstrip("/")
-        candidates.append(os.path.join(assets_root, norm))
-        candidates.append(os.path.join(tenant_dir, os.path.basename(norm)))
-    for cand in candidates:
-        if os.path.isfile(cand) and _is_within_dir(cand, tenant_dir):
-            return os.path.realpath(cand)
-    return ""
+    return _resolve_confined_tenant_logo(logo, assets_root, tid)
 
 
 def _resolve_logo_path(
@@ -346,19 +367,9 @@ def _resolve_logo_path(
         db_mod = _get_db_module()
         slug = db_mod.validate_tenant_slug(tenant_slug)
         tenant_store = _tenant_logos_dir()
-        tenant_subdir = os.path.join(tenant_store, slug)
-        candidates: list[str] = []
-        if os.path.isabs(logo):
-            candidates.append(logo)
-        else:
-            candidates.append(os.path.join(tenant_subdir, logo))
-            candidates.append(os.path.join(tenant_store, logo))
-        basename = os.path.basename(logo)
-        if basename and basename not in (".", ".."):
-            candidates.append(os.path.join(tenant_subdir, basename))
-        for cand in candidates:
-            if os.path.isfile(cand) and _is_within_dir(cand, tenant_store):
-                return os.path.realpath(cand)
+        resolved = _resolve_confined_tenant_logo(logo, tenant_store, slug)
+        if resolved:
+            return resolved
         tenant_resolved = resolve_tenant_logo_path(logo, tenant_id=slug)
         if tenant_resolved:
             return tenant_resolved

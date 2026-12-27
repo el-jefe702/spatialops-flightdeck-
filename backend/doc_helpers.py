@@ -53,7 +53,9 @@ def reset_storage_cache() -> None:
 
 
 def _resolve_tenant(tenant_id: str | None) -> str:
-    return db.validate_tenant_id(tenant_id if tenant_id is not None else db.get_current_tenant_id())
+    if tenant_id is None or not str(tenant_id).strip():
+        raise ValueError("tenant_id is required for tenant-scoped storage operations")
+    return db.validate_tenant_id(tenant_id)
 
 
 def _validate_object_filename(filename: str) -> str:
@@ -1085,10 +1087,11 @@ def resolve_matter_artifact_name(
     tenant_id: str | None = None,
 ) -> str | None:
     """Resolve {slug}_{prefix}_{rev}{ext} in tenant-scoped object storage, falling back to highest revision."""
+    tid = _resolve_tenant(tenant_id)
     norm_ext = ext if ext.startswith(".") else f".{ext}"
     if rev:
         exact_name = f"{slug}_{prefix}_{rev}{norm_ext}"
-        if get_matter_bytes(matter_id, exact_name, tenant_id=tenant_id) is not None:
+        if get_matter_bytes(matter_id, exact_name, tenant_id=tid) is not None:
             return exact_name
 
     pat = re.compile(
@@ -1097,7 +1100,7 @@ def resolve_matter_artifact_name(
     )
     best_key: tuple[int, int, int, str] | None = None
     best_name: str | None = None
-    for item in list_matter_objects(matter_id, tenant_id=tenant_id):
+    for item in list_matter_objects(matter_id, tenant_id=tid):
         fname = str(item.get("name") or "")
         m = pat.match(fname)
         if not m:
