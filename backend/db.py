@@ -4976,8 +4976,7 @@ def record_usage_event(
 def get_usage_summary(tenant_id: str = "default", month_prefix: str | None = None) -> dict[str, int]:
     """Return counts for active FieldIT matters and monthly compiles."""
     tid = str(tenant_id or "default").strip() or "default"
-    ym = month_prefix or utc_now()[:7]
-    like_month = f"{ym}%"
+    period = str(month_prefix or "").strip() or current_billing_period()
     _ensure_initialized()
 
     def _run(conn: Any, ph: str) -> dict[str, int]:
@@ -4988,26 +4987,22 @@ def get_usage_summary(tenant_id: str = "default", month_prefix: str | None = Non
               AND (LOWER(entity) LIKE 'fieldit%' OR LOWER(entity) = 'it_whitelabel' OR LOWER(entity) = 'it field services')
             """
         ).fetchone()
-        compiles_row = conn.execute(
+        usage_rows = conn.execute(
             f"""
-            SELECT COALESCE(SUM(quantity), 0) AS c FROM usage_events
-            WHERE tenant_id = {ph}
-              AND event_type IN ('typst_compile', 'invoice_compile')
-              AND created_at LIKE {ph}
+            SELECT event_type, COALESCE(SUM(quantity), 0) AS total
+            FROM usage_events
+            WHERE tenant_id = {ph} AND billing_period = {ph}
+            GROUP BY event_type
             """,
-            (tid, like_month),
-        ).fetchone()
-        total_events_row = conn.execute(
-            f"""
-            SELECT COALESCE(SUM(quantity), 0) AS c FROM usage_events
-            WHERE tenant_id = {ph} AND created_at LIKE {ph}
-            """,
-            (tid, like_month),
-        ).fetchone()
+            (tid, period),
+        ).fetchall()
+        counts: dict[str, int] = {str(r["event_type"]): int(r["total"] or 0) for r in usage_rows}
+        compiles_this_month = counts.get("typst_compile", 0) + counts.get("invoice_compile", 0)
+        events_this_month = sum(counts.values())
         return {
             "active_fieldit_matters": int(matters_row["c"] or 0),
-            "compiles_this_month": int(compiles_row["c"] or 0),
-            "events_this_month": int(total_events_row["c"] or 0),
+            "compiles_this_month": compiles_this_month,
+            "events_this_month": events_this_month,
         }
 
     if is_postgres_enabled():
@@ -5015,6 +5010,7 @@ def get_usage_summary(tenant_id: str = "default", month_prefix: str | None = Non
             return _run(conn, "%s")
     with get_conn() as conn:
         return _run(conn, "?")
+
 
 def get_monthly_usage(
     tenant_id: str,
@@ -5050,6 +5046,105 @@ def get_monthly_usage(
         "total_events": sum(counts.values()),
         "by_type": counts,  # type: ignore[dict-item]
     }
+
+
+def get_billing_status_snapshot(
+    tenant_id: str = "default",
+    billing_period: str | None = None,
+) -> dict[str, Any]:
+    """Read plans, tenant subscription, grouped monthly usage, and active FieldIT matter count in one transaction."""
+    tid = str(tenant_id or "default").strip() or "default"
+    period = str(billing_period or "").strip() or current_billing_period()
+    _ensure_initialized()
+
+    def _run(conn: Any, ph: str) -> dict[str, Any]:
+        plan_rows = conn.execute(
+            "SELECT * FROM plans WHERE active = 1 ORDER BY monthly_price_cents ASC, plan_code ASC"
+        ).fetchall()
+        plans = [_row_to_plan(r) for r in plan_rows]
+
+        sub_row = conn.execute(
+            f"SELECT * FROM subscriptions WHERE tenant_id = {ph}",
+            (tid,),
+        ).fetchone()
+        subscription = _row_to_subscription(sub_row) if sub_row else None
+
+        usage_rows = conn.execute(
+            f"""
+            SELECT event_type, COALESCE(SUM(quantity), 0) AS total
+            FROM usage_events
+            WHERE tenant_id = {ph} AND billing_period = {ph}
+            GROUP BY event_type
+            """,
+            (tid, period),
+        ).fetchall()
+        counts: dict[str, int] = {str(r["event_type"]): int(r["total"] or 0) for r in usage_rows}
+        matters_used = counts.get("matter_create", 0)
+        compiles_used = counts.get("typst_compile", 0) + counts.get("invoice_compile", 0)
+        total_events = sum(counts.values())
+
+        matters_row = conn.execute(
+            """
+            SELECT COUNT(*) AS c FROM matters
+            WHERE archived = 0
+              AND (LOWER(entity) LIKE 'fieldit%' OR LOWER(entity) = 'it_whitelabel' OR LOWER(entity) = 'it field services')
+            """
+        ).fetchone()
+        active_fieldit_matters = int(matters_row["c"] or 0)
+
+        plan: dict[str, Any] | None = None
+        if subscription is not None:
+            ref_id = str(subscription.get("plan_id") or "").strip().lower()
+            ref_code = str(subscription.get("plan_code") or "").strip().lower()
+            refs = {ref for ref in (ref_id, ref_code) if ref}
+            for candidate in plans:
+                if (
+                    str(candidate.get("plan_id") or "").strip().lower() in refs
+                    or str(candidate.get("plan_code") or "").strip().lower() in refs
+                ):
+                    plan = candidate
+                    break
+            if plan is None and refs:
+                ref_a = ref_id or ref_code
+                ref_b = ref_code or ref_id
+                fallback_row = conn.execute(
+                    f"""
+                    SELECT * FROM plans
+                    WHERE LOWER(plan_code) = {ph}
+                       OR LOWER(plan_id) = {ph}
+                       OR LOWER(plan_code) = {ph}
+                       OR LOWER(plan_id) = {ph}
+                    LIMIT 1
+                    """,
+                    (ref_a, ref_a, ref_b, ref_b),
+                ).fetchone()
+                if fallback_row is not None:
+                    plan = _row_to_plan(fallback_row)
+
+        return {
+            "tenant_id": tid,
+            "billing_period": period,
+            "plans": plans,
+            "subscription": subscription,
+            "plan": plan,
+            "monthly_usage": {
+                "matters_used": matters_used,
+                "compiles_used": compiles_used,
+                "total_events": total_events,
+                "by_type": counts,
+            },
+            "usage_summary": {
+                "active_fieldit_matters": active_fieldit_matters,
+                "compiles_this_month": compiles_used,
+                "events_this_month": total_events,
+            },
+        }
+
+    if is_postgres_enabled():
+        with pg_transaction() as conn:
+            return _run(conn, "%s")
+    with get_conn() as conn:
+        return _run(conn, "?")
 
 
 def record_stripe_webhook_event(
