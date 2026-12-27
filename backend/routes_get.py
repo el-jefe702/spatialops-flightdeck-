@@ -19,6 +19,7 @@ import db
 import doc_helpers
 import health_diagnostics
 import job_runner
+import quality_gates
 import recursive_self_improve as rsi
 import stage_guards
 from whitelabel import routes as routes_branding
@@ -740,27 +741,64 @@ def handle_get(self: Any, send_body: bool = True) -> None:
                     return
                 verified_site_entries.append((f"deliverables/site/{site_rev}/{clean_rel}", site_data, actual_sha))
 
+        def _fail_bundle_integrity(
+            error_code: str,
+            detail: str,
+            *,
+            extra: dict[str, Any] | None = None,
+        ) -> None:
+            payload: dict[str, Any] = {
+                "error": error_code,
+                "detail": detail,
+                "message": detail,
+                "tenant_id": tenant_id,
+                "matter_id": mid,
+                "revision": rev,
+            }
+            if extra:
+                payload.update(extra)
+            self._send_json(409, payload, send_body=send_body)
+
+        try:
+            verified_flat_records, flat_by_name, flat_by_arc = quality_gates.verify_flat_deliverables(
+                mid, tenant_id, flat_objects
+            )
+            verified_sidecar_count = quality_gates.verify_pdf_sidecars(
+                mid, tenant_id, flat_by_name
+            )
+            catalog_manifest_present, verified_catalog_count = quality_gates.verify_catalog_manifest(
+                mid, tenant_id, flat_by_name, flat_by_arc
+            )
+            quality_flares = quality_gates.audit_matter_quality(
+                mid,
+                tenant_id=tenant_id,
+                flat_data_by_name={fname: data for fname, (data, _) in flat_by_name.items()},
+            )
+        except quality_gates.BundleIntegrityError as exc:
+            _fail_bundle_integrity(exc.error_code, exc.detail, extra=exc.extra)
+            return
+
+        if quality_flares:
+            first_flare = quality_flares[0]
+            _fail_bundle_integrity(
+                "quality_gate_failed",
+                f"Matter quality gate blocked release ({first_flare['kind']}): {first_flare['msg']}",
+                extra={"flares": quality_flares, "file": first_flare.get("file", "")},
+            )
+            return
+
+        all_verified = True
         buf = io.BytesIO()
         included: list[str] = []
         file_entries: list[dict[str, Any]] = []
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-            for item in flat_objects:
-                fname = str(item.get("name") or "")
-                if not fname or is_blocked_db_file(fname):
-                    continue
-                try:
-                    data = doc_helpers.get_matter_bytes(mid, fname, tenant_id=tenant_id)
-                except ValueError:
-                    continue
-                if data is None:
-                    continue
-                arc = fname if item.get("scope") == "root" else f"deliverables/{fname}"
+            for arc, _fname, data, actual_sha in verified_flat_records:
                 zf.writestr(arc, data)
                 included.append(arc)
                 file_entries.append(
                     {
                         "path": arc,
-                        "sha256": hashlib.sha256(data).hexdigest(),
+                        "sha256": actual_sha,
                         "bytes": len(data),
                     }
                 )
@@ -788,7 +826,11 @@ def handle_get(self: Any, send_body: bool = True) -> None:
                         "files": included,
                         "file_entries": file_entries,
                         "site_revisions": all_site_revs,
-                        "sha256_verified": True,
+                        "verified_sidecar_count": verified_sidecar_count,
+                        "verified_catalog_count": verified_catalog_count,
+                        "catalog_manifest_present": catalog_manifest_present,
+                        "quality_gate_passed": True,
+                        "sha256_verified": all_verified,
                         "generated_at": db.utc_now(),
                     },
                     indent=2,

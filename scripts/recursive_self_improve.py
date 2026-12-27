@@ -52,6 +52,10 @@ if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 from ast_quality_audit import count_python_silent_swallows  # noqa: E402
 PROJECT_DIR = os.environ.get("FLIGHTDECK_ROOT", os.path.dirname(SCRIPT_DIR))
+BACKEND_DIR = os.path.join(PROJECT_DIR, "backend")
+if BACKEND_DIR not in sys.path:
+    sys.path.insert(0, BACKEND_DIR)
+from quality_gates import detect_cad_template_mismatch, detect_failed_hard_lesson
 DASHBOARD_DIR = os.environ.get(
     "FLIGHTDECK_DASHBOARD_DIR",
     os.path.join(PROJECT_DIR, "stitch_spatialops_flightdeck_dashboard"),
@@ -703,7 +707,7 @@ def audit_inner_quality() -> dict[str, Any]:
         except OSError as exc:
             print(f"[flightdeck-rsi] Failed to read lesson {lf}: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
             continue
-        if "FAILED_HARD" in ltxt:
+        if detect_failed_hard_lesson(ltxt):
             failed_hard_count += 1
             flares.append({
                 "kind": "FAILED_HARD_LESSON",
@@ -718,17 +722,14 @@ def audit_inner_quality() -> dict[str, Any]:
         except OSError as exc:
             print(f"[flightdeck-rsi] Failed to read SCAD {scad_path}: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
             continue
-        if "Parametric Enclosure / Mounting Plate" in scad_txt:
+        if detect_cad_template_mismatch(scad_txt):
             matter_folder = os.path.basename(os.path.dirname(scad_path))
-            # Flag if the same matter's spec/name mentions aircraft/flyer/mustang/balsa/tree/jewelry
-            lower_ctx = scad_txt.lower()
-            if any(k in lower_ctx for k in ("mustang", "balsa", "aircraft", "glider", "flyer", "tree", "jewelry", "p35", "p-35")):
-                cad_mismatches += 1
-                flares.append({
-                    "kind": "CAD_TEMPLATE_MISMATCH",
-                    "file": f"data/{matter_folder}/{os.path.basename(scad_path)}",
-                    "msg": f"{matter_folder} used generic enclosure box fallback for non-box project — add/replace parametric CAD before Stage 02c release",
-                })
+            cad_mismatches += 1
+            flares.append({
+                "kind": "CAD_TEMPLATE_MISMATCH",
+                "file": f"data/{matter_folder}/{os.path.basename(scad_path)}",
+                "msg": f"{matter_folder} used generic enclosure box fallback for non-box project — add/replace parametric CAD before Stage 02c release",
+            })
 
     return {
         "framework": "smarr-chief-of-staff-v1",
