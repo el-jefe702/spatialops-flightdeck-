@@ -242,6 +242,15 @@ def test_mocked_backend_compile_sidecar_determinism_and_endpoints(
     ]
 
     for route, expected_tpl, expected_pdf in routes:
+        if route == "/api/stage04/handoff_signoff":
+            db.update_state(
+                "internal",
+                {
+                    "matter_id": mid,
+                    "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS"},
+                },
+                allow_quote_approval=True,
+            )
         h1 = FakeHandler()
         routes_stage02c_04.handle_post_stage02c_04(h1, route, {"matter_id": mid, "status": "APPROVED"})
         assert h1.status_code == 200, f"{route} failed: {h1.payload}"
