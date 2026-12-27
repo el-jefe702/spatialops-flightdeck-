@@ -1,7 +1,6 @@
 """Tests for Stage 03 Mode 2 matter payment status tracking and Stripe payment links."""
 from __future__ import annotations
 
-import io
 import json
 import sqlite3
 import sys
