@@ -1,4 +1,4 @@
-"""OIDC RS256 JWT verification, AuthPrincipal extraction, and tenant/avenue RBAC helpers.
+"""OIDC RS256 JWT verification, AuthPrincipal extraction, and internal-admin path checks.
 
 Pure Python standard library implementation (no third-party crypto packages).
 """
@@ -25,7 +25,6 @@ ALLOWED_ROLES = frozenset(
         "m2m_worker",
     }
 )
-WRITE_ROLES = frozenset({"internal_admin", "tenant_admin", "tenant_operator", "m2m_worker"})
 INTERNAL_ADMIN_PATHS = frozenset(
     {
         "/api/rsi/run",
@@ -297,142 +296,3 @@ def extract_oidc_principal(payload: Dict[str, Any]) -> Tuple[Optional[AuthPrinci
         ),
         "",
     )
-
-
-def extract_cf_access_principal(payload: Dict[str, Any]) -> AuthPrincipal:
-    """Extract AuthPrincipal from verified Cloudflare Access JWT claims."""
-    user_id = str(payload.get("sub") or payload.get("email") or "cf-access-user").strip()
-    raw_role = str(payload.get("role") or "").strip()
-    role = raw_role if raw_role in ALLOWED_ROLES else "internal_admin"
-    tenant_id = str(payload.get("tenant_id") or DEFAULT_INTERNAL_TENANT_ID).strip()
-    parsed_avenues, was_present = _parse_avenues_claim(payload.get("allowed_avenues"))
-    if was_present and parsed_avenues is not None:
-        avenues = parsed_avenues
-    else:
-        avenues = ("*",) if role == "internal_admin" else ("it_whitelabel",)
-    return AuthPrincipal(
-        user_id=user_id,
-        tenant_id=tenant_id,
-        role=role,
-        allowed_avenues=avenues,
-        auth_method="cf_access",
-        email=str(payload.get("email") or "").strip().lower(),
-        claims=dict(payload),
-    )
-
-
-def get_handler_principal(handler: Any) -> Optional[AuthPrincipal]:
-    """Safely read AuthPrincipal attached to an HTTP handler instance."""
-    principal = getattr(handler, "principal", None)
-    if principal is None:
-        principal = getattr(handler, "auth_principal", None)
-    return principal if isinstance(principal, AuthPrincipal) else None
-
-
-def require_internal_admin(handler: Any, *, send_body: bool = True) -> bool:
-    """Enforce internal_admin role on internal operational routes (defense-in-depth).
-
-    Returns True if permitted, or sends HTTP 403 and returns False.
-    """
-    principal = get_handler_principal(handler)
-    if principal is None or principal.is_internal_admin():
-        return True
-    handler._send_json(
-        403,
-        {
-            "error": "FORBIDDEN",
-            "message": "This endpoint requires role=internal_admin.",
-            "role": principal.role,
-        },
-        send_body=send_body,
-    )
-    return False
-
-
-def authorize_write(handler: Any) -> bool:
-    """Reject read-only principals (e.g. tenant_viewer) on mutating routes."""
-    principal = get_handler_principal(handler)
-    if principal is None or principal.can_write():
-        return True
-    handler._send_json(
-        403,
-        {
-            "error": "FORBIDDEN",
-            "message": f"Role '{principal.role}' does not have write permission.",
-        },
-    )
-    return False
-
-
-def authorize_avenue(handler: Any, entity: Optional[str], *, send_body: bool = True) -> bool:
-    """Verify the principal is permitted to operate on the given entity/avenue."""
-    principal = get_handler_principal(handler)
-    if principal is None or principal.is_internal_admin():
-        return True
-    if not principal.can_access_avenue(entity):
-        handler._send_json(
-            403,
-            {
-                "error": "AVENUE_FORBIDDEN",
-                "message": f"Principal is not authorized for avenue '{entity}'.",
-                "allowed_avenues": list(principal.allowed_avenues),
-            },
-            send_body=send_body,
-        )
-        return False
-    return True
-
-
-def authorize_matter(
-    handler: Any,
-    matter: Optional[Dict[str, Any]],
-    *,
-    require_write: bool = False,
-    send_body: bool = True,
-) -> bool:
-    """Verify the principal owns the matter's tenant_id and is allowed its avenue."""
-    principal = get_handler_principal(handler)
-    if principal is None:
-        return True
-    if require_write and not principal.can_write():
-        handler._send_json(
-            403,
-            {
-                "error": "FORBIDDEN",
-                "message": f"Role '{principal.role}' does not have write permission.",
-            },
-            send_body=send_body,
-        )
-        return False
-    if principal.is_internal_admin() or matter is None:
-        return True
-    matter_tenant = matter.get("tenant_id")
-    if not principal.can_access_tenant(matter_tenant):
-        handler._send_json(
-            403,
-            {
-                "error": "TENANT_FORBIDDEN",
-                "message": "Access to another tenant's matter is forbidden.",
-            },
-            send_body=send_body,
-        )
-        return False
-    if not principal.can_access_avenue(matter.get("entity")):
-        handler._send_json(
-            403,
-            {
-                "error": "AVENUE_FORBIDDEN",
-                "message": f"Principal is not authorized for matter avenue '{matter.get('entity')}'.",
-            },
-            send_body=send_body,
-        )
-        return False
-    return True
-
-
-def scoped_tenant_id(handler: Any) -> Optional[str]:
-    """Return tenant_id for non-admin principals, or None for unscoped internal_admin."""
-    principal = get_handler_principal(handler)
-    if principal is None or principal.is_internal_admin():
-        return None
-    return principal.tenant_id
