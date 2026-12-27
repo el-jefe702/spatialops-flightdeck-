@@ -4384,6 +4384,77 @@ function applyClassificationVisuals(btn, isIsolated) {
   }
 }
 
+function getHealthPillVisibleText(pill) {
+  if (!pill) return '';
+  const parts = [];
+  function collect(node) {
+    if (!node) return;
+    if (node.nodeType === 3) {
+      const t = (node.nodeValue || '').trim();
+      if (t) parts.push(t);
+      return;
+    }
+    if (node !== pill) {
+      if (node.id === 'fd-health-pill-desc') return;
+      if (node.getAttribute && node.getAttribute('aria-hidden') === 'true') return;
+      if (node.hasAttribute && node.hasAttribute('hidden')) return;
+      if (node.classList && typeof node.classList.contains === 'function' && node.classList.contains('sr-only')) return;
+    }
+    const kids = node.childNodes && node.childNodes.length
+      ? node.childNodes
+      : (node.children && node.children.length ? node.children : null);
+    if (kids) {
+      for (let i = 0; i < kids.length; i += 1) {
+        collect(kids[i]);
+      }
+      return;
+    }
+    const fallbackText = (node.textContent || '').trim();
+    if (fallbackText) parts.push(fallbackText);
+  }
+  collect(pill);
+  return parts.join(' ').replace(/\s+/g, ' ').trim();
+}
+
+function ensureHealthPillDescriptionEl(pill) {
+  if (!pill) return null;
+  const descId = 'fd-health-pill-desc';
+  let desc = (typeof document !== 'undefined' && document.getElementById)
+    ? document.getElementById(descId)
+    : null;
+  if (!desc && pill.querySelector) {
+    desc = pill.querySelector('#' + descId);
+  }
+  if (!desc && typeof document !== 'undefined' && document.createElement) {
+    desc = document.createElement('span');
+    desc.id = descId;
+    desc.className = 'sr-only';
+    if (pill.parentElement && typeof pill.parentElement.appendChild === 'function') {
+      pill.parentElement.appendChild(desc);
+    } else if (typeof pill.appendChild === 'function') {
+      pill.appendChild(desc);
+    }
+  }
+  if (desc && pill.setAttribute) {
+    pill.setAttribute('aria-describedby', descId);
+  }
+  return desc;
+}
+
+function syncHealthPillAccessibleLabel(pill, descriptionText) {
+  if (!pill) return;
+  const hasLabelledBy = Boolean(pill.getAttribute && pill.getAttribute('aria-labelledby'));
+  if (!hasLabelledBy && pill.setAttribute) {
+    const visibleText = getHealthPillVisibleText(pill);
+    const label = visibleText ? (visibleText + ' — System Diagnostics') : 'System Diagnostics';
+    pill.setAttribute('aria-label', label);
+  }
+  const desc = ensureHealthPillDescriptionEl(pill);
+  if (desc && typeof descriptionText === 'string') {
+    desc.textContent = descriptionText;
+  }
+}
+
 function hydrateDynamicMatterDOM(state) {
   if (!state) return;
   const mid = state.matter_id || 'MAT-20261216-001';
@@ -4407,6 +4478,10 @@ function hydrateDynamicMatterDOM(state) {
       const txt = (sp.textContent || '').trim();
       if (/^\d+\s+QUEUED$/.test(txt) && state.webhookQueueCount != null) {
         sp.textContent = state.webhookQueueCount + ' QUEUED';
+        const queuedPill = (sp.closest && sp.closest('#fd-health-pill-btn')) || document.getElementById('fd-health-pill-btn');
+        if (queuedPill) {
+          syncHealthPillAccessibleLabel(queuedPill);
+        }
       }
       if (/^v\d+\.\d+$/i.test(txt) && state.revision) {
         sp.textContent = state.revision;
@@ -4421,22 +4496,21 @@ function hydrateDynamicMatterDOM(state) {
           pill.setAttribute('tabindex', '0');
           pill.setAttribute('aria-haspopup', 'dialog');
           const labelWrap = sp.parentElement;
-          if (labelWrap) {
+          if (labelWrap && labelWrap !== pill) {
             labelWrap.id = labelWrap.id || 'fd-health-pill-label';
-            let descSpan = pill.querySelector('#fd-health-pill-desc');
-            if (!descSpan) {
-              descSpan = document.createElement('span');
-              descSpan.id = 'fd-health-pill-desc';
-              descSpan.className = 'sr-only';
-              descSpan.textContent = ' - System Diagnostics and Dependency Health';
-              pill.appendChild(descSpan);
+            let suffixSpan = pill.querySelector('#fd-health-pill-suffix');
+            if (!suffixSpan) {
+              suffixSpan = document.createElement('span');
+              suffixSpan.id = 'fd-health-pill-suffix';
+              suffixSpan.className = 'sr-only';
+              suffixSpan.textContent = ' — System Diagnostics';
+              pill.appendChild(suffixSpan);
             }
-            pill.setAttribute('aria-labelledby', labelWrap.id + ' ' + descSpan.id);
+            pill.setAttribute('aria-labelledby', labelWrap.id + ' ' + suffixSpan.id);
             pill.removeAttribute('aria-label');
-          } else {
-            pill.setAttribute('aria-label', 'server726 / n8n - System Diagnostics and Dependency Health');
           }
           pill.title = 'Click to open System Diagnostics (breakers, pending queues, JSONL export)';
+          syncHealthPillAccessibleLabel(pill, 'System Diagnostics and Dependency Health');
           const openDiag = function () {
             if (typeof window.openSystemDiagnosticsDrawer === 'function') {
               window.openSystemDiagnosticsDrawer(pill);
@@ -5054,7 +5128,7 @@ function applyHealthTelemetryToUI(health) {
       ? ('System Diagnostics (' + headerTone.toUpperCase() + ': ' + reasons.join('; ') + ')')
       : ('System Diagnostics (' + headerTone.toUpperCase() + ')');
     pill.title = summaryText;
-    pill.setAttribute('aria-label', summaryText);
+    syncHealthPillAccessibleLabel(pill, summaryText);
   }
 
   // Update Stage 02c Colab Runtime Card
