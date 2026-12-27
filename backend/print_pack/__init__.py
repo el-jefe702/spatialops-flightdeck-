@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import copy
 import datetime as dt
-import hashlib
 import json
 import os
 import shutil
@@ -17,6 +16,10 @@ from typing import Any
 
 import branding
 import db
+try:
+    import runner_utils
+except ImportError:  # pragma: no cover - package-style import fallback
+    from backend import runner_utils  # type: ignore[no-redef]
 from doc_helpers import (
     matter_dir,
     safe_join,
@@ -178,14 +181,6 @@ def escape_typst_payload(payload: dict[str, Any] | None, *, white_label: bool = 
     return sanitize_print_pack_payload(payload, white_label=white_label, escape_typst=True)
 
 
-def _sha256_file(path: str) -> str:
-    h = hashlib.sha256()
-    with open(path, "rb") as fh:
-        for chunk in iter(lambda: fh.read(65536), b""):
-            h.update(chunk)
-    return h.hexdigest()
-
-
 def _extract_warnings(stderr_text: str) -> list[str]:
     warnings: list[str] = []
     for line in str(stderr_text or "").splitlines():
@@ -303,7 +298,7 @@ def compile_print_pack(
 
     warnings = _extract_warnings(proc.stderr)
     pdf_bytes = os.path.getsize(out_pdf_abs)
-    pdf_sha256 = _sha256_file(out_pdf_abs)
+    pdf_sha256 = runner_utils.sha256_file(out_pdf_abs)
     compiled_at = dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     pdf_name = os.path.basename(out_pdf_abs)
 

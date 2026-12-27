@@ -319,7 +319,7 @@ def test_approve_and_freeze_validates_freezes_sha256_and_records_approver(
     assert prov["approved_by"] == "reviewer@partner.example"
     assert prov["sha256"] == asset["sha256"]
 
-    # Frozen file exists in tenant assets dir and is sanitized
+    # Frozen file exists in tenant assets/ and is sanitized
     frozen_path = Path(tb._tenant_assets_dir("apex-field")) / "mark.svg"
     assert frozen_path.is_file()
     frozen_bytes = frozen_path.read_bytes()
@@ -443,7 +443,7 @@ def test_provider_errors_redact_api_key(
 def test_typst_and_zola_compile_paths_are_offline_and_deterministic_with_frozen_asset(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    data_dir = _init_temp_data(monkeypatch, tmp_path)
+    _init_temp_data(monkeypatch, tmp_path)
     _seed_tenant("apex-field")
 
     # Verify compile modules do not import asset_generator or read staging directories
