@@ -464,7 +464,7 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
         now = db.utc_now()
         with STATE_LOCK:
             db._ensure_initialized()
-            with db.get_conn() as conn:
+            with db.get_write_conn() as conn:
                 for item in validated_rows:
                     mid = item["matter_id"]
                     if mid:
