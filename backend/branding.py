@@ -24,9 +24,11 @@ from collections.abc import Iterator
 try:
     import db as _db
     import doc_helpers as _doc_helpers
+    import template_catalog as _template_catalog
 except ImportError:
     from backend import db as _db  # type: ignore[no-redef]
     from backend import doc_helpers as _doc_helpers  # type: ignore[no-redef]
+    from backend import template_catalog as _template_catalog  # type: ignore[no-redef]
 
 _LOGGER = logging.getLogger(__name__)
 _EPOCH_ZERO_ISO = "1970-01-01T00:00:00Z"
@@ -794,29 +796,7 @@ def prepare_typst_compile(
         )
 
 
-DYNAMIC_TEMPLATES: dict[str, dict[str, str]] = {
-    "whitelabel_brand_kit": {
-        "name": "whitelabel_brand_kit",
-        "title": "White-Label Tenant Brand Kit & Styleguide Dossier",
-        "filename": "whitelabel_brand_kit.typ",
-        "example": "templates/examples/whitelabel_brand_kit.json",
-        "output_stem": "BrandKit",
-    },
-    "field_runsheet": {
-        "name": "field_runsheet",
-        "title": "FieldIT / White-Label Field Dispatch & Cutover Runsheet",
-        "filename": "field_runsheet.typ",
-        "example": "templates/examples/field_runsheet.json",
-        "output_stem": "FieldRunsheet",
-    },
-    "qa_audit_certificate": {
-        "name": "qa_audit_certificate",
-        "title": "Stage 05 QA, Isolation & Determinism Audit Certificate",
-        "filename": "qa_audit_certificate.typ",
-        "example": "templates/examples/qa_audit_certificate.json",
-        "output_stem": "QAAuditCertificate",
-    },
-}
+DYNAMIC_TEMPLATES: dict[str, dict[str, str]] = _template_catalog.build_dynamic_templates()
 
 _PARENT_ASSET_TOKENS = ("spatialops", "slcreations", "defiant-fungi", "defiant_fungi")
 _ASSET_KEYS = {"asset_path", "verified_stamp_path"}
@@ -1051,6 +1031,8 @@ def compile_dynamic_template(
 
     extra_assets = dict(assets or {})
     if loaded_payload is not None:
+        if effective_white_label:
+            loaded_payload["white_label"] = True
         if not str(loaded_payload.get("timestamp", "") or "").strip():
             loaded_payload["timestamp"] = build_ts_iso
         if matter_id and not str(loaded_payload.get("matter_id", "") or "").strip():
@@ -1111,15 +1093,15 @@ def compile_dynamic_template(
         with tempfile.TemporaryDirectory(prefix="flightdeck_tpl_") as stage_dir:
             stage_templates = os.path.join(stage_dir, "templates")
             os.makedirs(stage_templates, exist_ok=True)
-            shutil.copy2(
-                os.path.join(project_root, "templates", "brand_theme.typ"),
-                os.path.join(stage_templates, "brand_theme.typ"),
-            )
+            for partial_name in _template_catalog.get_template_partials(template_name):
+                partial_src = os.path.join(project_root, "templates", partial_name)
+                if os.path.isfile(partial_src):
+                    shutil.copy2(partial_src, os.path.join(stage_templates, partial_name))
             staged_typ = os.path.join(stage_templates, spec["filename"])
             shutil.copy2(template_abs, staged_typ)
 
             staged_logo = ""
-            if brand["logo_path"] and os.path.isfile(brand["logo_path"]):
+            if not effective_white_label and brand["logo_path"] and os.path.isfile(brand["logo_path"]):
                 logo_dst = os.path.join(
                     stage_templates,
                     "assets",
