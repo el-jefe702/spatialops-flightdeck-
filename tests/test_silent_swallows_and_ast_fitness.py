@@ -293,17 +293,30 @@ def test_audit_inner_quality_full_coverage_and_zero_swallows() -> None:
     scanned = {entry["file"] for entry in iq["files"]}
 
     expected_backend = {
-        f"backend/{p.name}" for p in (REPO_ROOT / "backend").glob("*.py")
+        p.relative_to(REPO_ROOT).as_posix()
+        for p in (REPO_ROOT / "backend").rglob("*.py")
+        if "__pycache__" not in p.parts
     }
     expected_scripts = {
-        f"scripts/{p.name}" for p in (REPO_ROOT / "scripts").glob("*.py")
+        p.relative_to(REPO_ROOT).as_posix()
+        for p in (REPO_ROOT / "scripts").rglob("*.py")
+        if "__pycache__" not in p.parts
     }
     expected_js = {
-        f"stitch_spatialops_flightdeck_dashboard/assets/{m}" for m in rsi.FLIGHTDECK_JS_MODULES
+        p.relative_to(REPO_ROOT).as_posix()
+        for p in (REPO_ROOT / "stitch_spatialops_flightdeck_dashboard" / "assets").glob("flightdeck-*.js")
     }
     assert len(expected_backend) >= 16
+    assert len(expected_js) >= 11
     assert "backend/billing.py" in scanned
     assert "backend/stage_guards.py" in scanned
+    assert "backend/auth/__init__.py" in scanned
+    assert "backend/print_pack/__init__.py" in scanned
+    assert "backend/whitelabel/__init__.py" in scanned
+    assert "backend/whitelabel/asset_generator.py" in scanned
+    assert "backend/whitelabel/engine.py" in scanned
+    assert "backend/whitelabel/routes.py" in scanned
+    assert not any("__pycache__" in f for f in scanned)
     assert expected_backend.issubset(scanned)
     assert expected_scripts.issubset(scanned)
     assert expected_js.issubset(scanned)
@@ -422,3 +435,205 @@ def test_rsi_cli_status_stdout_stays_valid_json_when_warnings_logged(tmp_path: P
     assert "last_evaluation" in parsed
     assert parsed["last_evaluation"]["inner_quality"]["silent_swallows_total"] == 0
     assert "Failed to load JSON" in proc.stderr
+
+
+def test_ast_quality_audit_flags_suppress_bound_exc_tuples_and_raises_syntax_error(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    # contextlib.suppress for broad exceptions (sync and async)
+    assert ast_quality_audit.count_python_silent_swallows(
+        "import contextlib\nwith contextlib.suppress(Exception):\n    x = 1\n"
+    ) == 1
+    assert ast_quality_audit.count_python_silent_swallows(
+        "from contextlib import suppress\nasync def f():\n    async with suppress(BaseException):\n        pass\n"
+    ) == 1
+    assert ast_quality_audit.count_python_silent_swallows(
+        "import contextlib\nwith contextlib.suppress(ValueError, Exception):\n    pass\n"
+    ) == 1
+    # Narrow suppress remains allowed
+    assert ast_quality_audit.count_python_silent_swallows(
+        "import contextlib\nwith contextlib.suppress(OSError):\n    pass\n"
+    ) == 0
+
+    # Bound-exception return without logging and unlogged diagnostic tuples are flagged
+    assert ast_quality_audit.count_python_silent_swallows(
+        "def f():\n    try:\n        return 1\n    except Exception as e:\n        return {'err': str(e)}\n"
+    ) == 1
+    assert ast_quality_audit.count_python_silent_swallows(
+        "def f():\n    try:\n        return True, 'ok'\n    except Exception:\n        return False, 'failed'\n"
+    ) == 1
+
+    # SyntaxError raises instead of returning 0, and audit_inner_quality emits SYNTAX_ERROR flare
+    with pytest.raises(SyntaxError):
+        ast_quality_audit.count_python_silent_swallows("def broken(:\n    pass\n", "broken.py")
+
+    (tmp_path / "backend" / "subpkg").mkdir(parents=True)
+    (tmp_path / "backend" / "subpkg" / "__pycache__").mkdir(parents=True)
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "data").mkdir()
+    (tmp_path / "backend" / "subpkg" / "broken.py").write_text("def broken(:\n    pass\n", encoding="utf-8")
+    (tmp_path / "backend" / "subpkg" / "__pycache__" / "ignored.py").write_text("def bad(:\n", encoding="utf-8")
+
+    monkeypatch.setattr(rsi, "PROJECT_DIR", str(tmp_path))
+    monkeypatch.setattr(rsi, "DASHBOARD_DIR", str(tmp_path / "dash"))
+    monkeypatch.setattr(rsi, "DATA_DIR", str(tmp_path / "data"))
+
+    iq = rsi.audit_inner_quality()
+    scanned = {entry["file"] for entry in iq["files"]}
+    assert "backend/subpkg/broken.py" in scanned
+    assert not any("__pycache__" in f for f in scanned)
+    assert any(fl["kind"] == "SYNTAX_ERROR" and fl["file"] == "backend/subpkg/broken.py" for fl in iq["flares"])
+
+
+def test_js_silent_catch_detector_flags_empty_comment_only_and_promise_catches(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    bad_js = (
+        "try { a(); } catch (_) {}\n"
+        "try { b(); } catch { /* noop */ }\n"
+        "try { c(); } catch (err) {\n  // ignore error\n}\n"
+        "fetch('/x').catch(function () {});\n"
+        "fetch('/y').catch((err) => { /* silent */ });\n"
+        "fetch('/z').catch(async err => {\n  // noop\n});\n"
+    )
+    assert ast_quality_audit.count_js_silent_catches(bad_js) == 6
+
+    good_js = (
+        "try { a(); } catch (err) { console.warn('[test]', err); }\n"
+        "fetch('/x').catch(function () { return null; });\n"
+        "fetch('/y').catch(function (err) { console.error(err); });\n"
+    )
+    assert ast_quality_audit.count_js_silent_catches(good_js) == 0
+
+    (tmp_path / "backend").mkdir()
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "data").mkdir()
+    assets_dir = tmp_path / "dash" / "assets"
+    assets_dir.mkdir(parents=True)
+    (assets_dir / "flightdeck-custom.js").write_text(bad_js, encoding="utf-8")
+
+    monkeypatch.setattr(rsi, "PROJECT_DIR", str(tmp_path))
+    monkeypatch.setattr(rsi, "DASHBOARD_DIR", str(tmp_path / "dash"))
+    monkeypatch.setattr(rsi, "DATA_DIR", str(tmp_path / "data"))
+
+    iq = rsi.audit_inner_quality()
+    assert iq["silent_swallows_total"] == 6
+    by_file = {entry["file"]: entry["silent_swallows"] for entry in iq["files"]}
+    assert by_file["dash/assets/flightdeck-custom.js"] == 6
+    assert any(fl["kind"] == "QUIET_FAILURE" and fl["file"] == "dash/assets/flightdeck-custom.js" for fl in iq["flares"])
+
+
+def test_audit_inner_quality_indexes_tenant_partitioned_lessons_and_scad(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "backend").mkdir()
+    (tmp_path / "scripts").mkdir()
+    data_dir = tmp_path / "data"
+
+    # Tenant lessons under data/tenants/<tid>/lessons/ and data/tenants/<tid>/<matter_id>/
+    t1_lessons = data_dir / "tenants" / "acme" / "lessons"
+    t1_lessons.mkdir(parents=True)
+    (t1_lessons / "Lessons_MAT-20261216-001.md").write_text("# Post-Mortem\nStatus: FAILED_HARD\n", encoding="utf-8")
+
+    t1_matter = data_dir / "tenants" / "acme" / "MAT-20261216-002"
+    t1_matter.mkdir(parents=True)
+    (t1_matter / "MAT-20261216-002_Lessons_v1.0.md").write_text("# Lesson\nFAILED_HARD regression\n", encoding="utf-8")
+    (t1_matter / "MAT-20261216-002_Parametric_v1.0.scad").write_text(
+        "// Parametric Enclosure / Mounting Plate\n// Project: balsa mustang glider\ncube([10,10,10]);\n",
+        encoding="utf-8",
+    )
+
+    t2_lessons = data_dir / "tenants" / "beta" / "lessons"
+    t2_lessons.mkdir(parents=True)
+    (t2_lessons / "Lessons_MAT-20261216-003.md").write_text("# Post-Mortem\nStatus: PASSED\n", encoding="utf-8")
+
+    monkeypatch.setattr(rsi, "PROJECT_DIR", str(tmp_path))
+    monkeypatch.setattr(rsi, "DASHBOARD_DIR", str(tmp_path / "dash"))
+    monkeypatch.setattr(rsi, "DATA_DIR", str(data_dir))
+
+    iq = rsi.audit_inner_quality()
+    assert iq["lessons_indexed"] == 3
+    assert iq["failed_hard_count"] == 2
+    assert iq["cad_template_mismatches"] == 1
+    flare_kinds = [fl["kind"] for fl in iq["flares"]]
+    assert flare_kinds.count("FAILED_HARD_LESSON") == 2
+    assert flare_kinds.count("CAD_TEMPLATE_MISMATCH") == 1
+    cad_flare = next(fl for fl in iq["flares"] if fl["kind"] == "CAD_TEMPLATE_MISMATCH")
+    assert cad_flare["file"] == "data/tenants/acme/MAT-20261216-002/MAT-20261216-002_Parametric_v1.0.scad"
+
+
+def test_critical_flares_sort_before_entropy_bloat_in_audit_and_fitness(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    backend_dir = tmp_path / "backend"
+    scripts_dir = tmp_path / "scripts"
+    data_dir = tmp_path / "data"
+    backend_dir.mkdir()
+    scripts_dir.mkdir()
+    data_dir.mkdir()
+
+    # Create 10 >1000-line modules whose alphabetical names start with 'a_' so they would
+    # crowd out critical flares without severity sorting.
+    bloat_src = "x = 1\n" * 1005
+    for idx in range(10):
+        (backend_dir / f"a_bloat_{idx:02d}.py").write_text(bloat_src, encoding="utf-8")
+
+    # Critical flares with alphabetically late filenames ('z_')
+    (backend_dir / "z_syntax.py").write_text("def broken(:\n    pass\n", encoding="utf-8")
+    (backend_dir / "z_swallow.py").write_text(
+        "def f():\n    try:\n        return 1\n    except Exception:\n        return None\n",
+        encoding="utf-8",
+    )
+    t_matter = data_dir / "tenants" / "zeta" / "MAT-20261216-099"
+    t_matter.mkdir(parents=True)
+    (t_matter / "MAT-20261216-099_Lessons_v1.0.md").write_text("FAILED_HARD\n", encoding="utf-8")
+    (t_matter / "MAT-20261216-099_Parametric_v1.0.scad").write_text(
+        "// Parametric Enclosure / Mounting Plate\n// aircraft glider\n",
+        encoding="utf-8",
+    )
+
+    dash_dir = tmp_path / "dash"
+    dash_dir.mkdir()
+    (dash_dir / "index.html").write_text("<!doctype html><html><body></body></html>", encoding="utf-8")
+
+    db_path = data_dir / "flightdeck.db"
+    monkeypatch.setattr(db, "DATA_DIR", str(data_dir))
+    monkeypatch.setattr(db, "DB_PATH", str(db_path))
+    monkeypatch.setattr(rsi, "PROJECT_DIR", str(tmp_path))
+    monkeypatch.setattr(rsi, "DASHBOARD_DIR", str(dash_dir))
+    monkeypatch.setattr(rsi, "DATA_DIR", str(data_dir))
+    monkeypatch.setattr(rsi, "DB_PATH", str(db_path))
+    monkeypatch.setattr(rsi, "LEDGER_PATH", str(data_dir / "rsi_ledger.json"))
+    monkeypatch.setattr(rsi, "STATE_PATH", str(data_dir / "pipeline_state.json"))
+    db.init_db()
+    db.seed_demo_matter()
+
+    iq = rsi.audit_inner_quality()
+    assert iq["flares_total"] == 14
+    assert len(iq["flares"]) == 8
+    top_kinds = [fl["kind"] for fl in iq["flares"]]
+    assert top_kinds[:4] == [
+        "SYNTAX_ERROR",
+        "FAILED_HARD_LESSON",
+        "CAD_TEMPLATE_MISMATCH",
+        "QUIET_FAILURE",
+    ]
+    assert top_kinds[4:] == ["ENTROPY_BLOAT"] * 4
+    assert len(iq["review_focus"]) == 4
+    assert "z_syntax.py" in iq["review_focus"][0]
+    assert "FAILED_HARD" in iq["review_focus"][1]
+    assert "generic enclosure box fallback" in iq["review_focus"][2]
+    assert "z_swallow.py" in iq["review_focus"][3]
+
+    ev = rsi.evaluate_fitness()
+    iq_finding_ids = [f["id"] for f in ev["findings"] if f["id"].startswith("INNER_QUALITY_")]
+    assert iq_finding_ids[:4] == [
+        "INNER_QUALITY_SYNTAX_ERROR",
+        "INNER_QUALITY_FAILED_HARD_LESSON",
+        "INNER_QUALITY_CAD_TEMPLATE_MISMATCH",
+        "INNER_QUALITY_QUIET_FAILURE",
+    ]

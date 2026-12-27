@@ -7,6 +7,9 @@ import json
 import os
 import re
 import socket
+import sys
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -46,6 +49,54 @@ _SECRET_ENV_VARS = (
     "FLIGHTDECK_API_TOKEN",
     "QDRANT_API_KEY",
 )
+
+_CAD_UPSTREAM_MAX_TIMEOUT = 15.0
+_COLAB_CAD_DEFAULT_TIMEOUT = 15.0
+_GEMINI_CAD_DEFAULT_TIMEOUT = 15.0
+_CAD_UPSTREAM_DEFAULT_COOLDOWN = 15.0
+
+_OTHER_CAD_MOD = (
+    sys.modules.get("backend.colab_cad_client")
+    if __name__ == "colab_cad_client"
+    else sys.modules.get("colab_cad_client")
+)
+_CAD_BREAKER_LOCK: threading.Lock = getattr(_OTHER_CAD_MOD, "_CAD_BREAKER_LOCK", None) or threading.Lock()
+_CAD_COOLDOWN_UNTIL: dict[str, float] = getattr(_OTHER_CAD_MOD, "_CAD_COOLDOWN_UNTIL", None) or {
+    "colab": 0.0,
+    "gemini": 0.0,
+}
+_CAD_COOLDOWN_UNTIL.setdefault("colab", 0.0)
+_CAD_COOLDOWN_UNTIL.setdefault("gemini", 0.0)
+
+
+def reset_cad_circuit_breakers() -> None:
+    """Reset Colab and Gemini CAD cooldown timestamps (used by unit tests)."""
+    with _CAD_BREAKER_LOCK:
+        _CAD_COOLDOWN_UNTIL["colab"] = 0.0
+        _CAD_COOLDOWN_UNTIL["gemini"] = 0.0
+
+
+def _clamp_cad_timeout(env_name: str, default: float, max_timeout: float = _CAD_UPSTREAM_MAX_TIMEOUT) -> float:
+    parsed = ollama_helpers.parse_positive_float_env(env_name, default)
+    return max(0.5, min(parsed, max_timeout))
+
+
+def _is_cad_backend_cooling_down(backend: str) -> bool:
+    now = time.monotonic()
+    with _CAD_BREAKER_LOCK:
+        return now < float(_CAD_COOLDOWN_UNTIL.get(backend, 0.0))
+
+
+def _trip_cad_backend_cooldown(backend: str, env_name: str) -> float:
+    cooldown = ollama_helpers.parse_positive_float_env(env_name, _CAD_UPSTREAM_DEFAULT_COOLDOWN)
+    with _CAD_BREAKER_LOCK:
+        _CAD_COOLDOWN_UNTIL[backend] = time.monotonic() + cooldown
+    return cooldown
+
+
+def _clear_cad_backend_cooldown(backend: str) -> None:
+    with _CAD_BREAKER_LOCK:
+        _CAD_COOLDOWN_UNTIL[backend] = 0.0
 
 
 def sanitize_error_text(text: Any, secrets: Iterable[str] | None = None) -> str:
@@ -390,9 +441,11 @@ def generate_cad(
 
     if not effective_isolated:
         # 1. Optional Colab Multi-Model GPU Worker (only when verified INTERNAL & URL validated)
-        if colab_url:
+        if colab_url and not _is_cad_backend_cooling_down("colab"):
+            validated_colab_url: str | None = None
             try:
                 validated_colab_url = validate_colab_url(colab_url)
+                colab_timeout = _clamp_cad_timeout("COLAB_CAD_TIMEOUT", _COLAB_CAD_DEFAULT_TIMEOUT)
                 headers = {"Authorization": f"Bearer {colab_key}"} if colab_key else {}
                 resp = _post_json(
                     f"{validated_colab_url}/v1/chat/completions",
@@ -405,8 +458,9 @@ def generate_cad(
                         "min_p": 0.05,
                     },
                     headers=headers,
-                    timeout=float(os.getenv("COLAB_CAD_TIMEOUT", "180.0")),
+                    timeout=colab_timeout,
                 )
+                _clear_cad_backend_cooldown("colab")
                 return {
                     "backend": "colab",
                     "model": str(resp.get("model") or model_alias),
@@ -417,11 +471,19 @@ def generate_cad(
                 }
             except Exception as exc:
                 safe_msg = sanitize_error_text(exc, secrets=[colab_key])
-                print(f"[FlightDeck-CAD] Colab unreachable ({safe_msg}); trying Gemini/Ollama.", flush=True)
+                if validated_colab_url is not None:
+                    cooldown = _trip_cad_backend_cooldown("colab", "COLAB_CAD_CIRCUIT_COOLDOWN")
+                    print(
+                        f"[FlightDeck-CAD] Colab unreachable ({safe_msg}); cooldown {cooldown:.0f}s, trying Gemini/Ollama.",
+                        flush=True,
+                    )
+                else:
+                    print(f"[FlightDeck-CAD] Colab unreachable ({safe_msg}); trying Gemini/Ollama.", flush=True)
 
         # 2. Primary cloud path: Gemini API (only when verified INTERNAL)
-        if gemini_key:
+        if gemini_key and not _is_cad_backend_cooling_down("gemini"):
             try:
+                gemini_timeout = _clamp_cad_timeout("GEMINI_CAD_TIMEOUT", _GEMINI_CAD_DEFAULT_TIMEOUT)
                 url = f"https://generativelanguage.googleapis.com/v1beta/models/{gemini_model}:generateContent"
                 resp = _post_json(
                     url,
@@ -434,9 +496,10 @@ def generate_cad(
                         },
                     },
                     headers={"x-goog-api-key": gemini_key},
-                    timeout=float(os.getenv("GEMINI_CAD_TIMEOUT", "30.0")),
+                    timeout=gemini_timeout,
                 )
                 text = resp["candidates"][0]["content"]["parts"][0]["text"]
+                _clear_cad_backend_cooldown("gemini")
                 return {
                     "backend": "gemini",
                     "model": gemini_model,
@@ -446,8 +509,12 @@ def generate_cad(
                     "matter_id": resolved_matter_id,
                 }
             except Exception as exc:
+                cooldown = _trip_cad_backend_cooldown("gemini", "GEMINI_CAD_CIRCUIT_COOLDOWN")
                 safe_msg = sanitize_error_text(exc, secrets=[gemini_key])
-                print(f"[FlightDeck-CAD] Gemini unavailable ({safe_msg}); falling back to local Ollama.", flush=True)
+                print(
+                    f"[FlightDeck-CAD] Gemini unavailable ({safe_msg}); cooldown {cooldown:.0f}s, falling back to local Ollama.",
+                    flush=True,
+                )
 
     # 3. Local Ollama (mandatory for CLIENT-ISOLATED/unknown matters; fallback for INTERNAL)
     # Routed through shared ollama_helpers.ollama_chat (model resolution + timeout clamp + 15s circuit breaker)

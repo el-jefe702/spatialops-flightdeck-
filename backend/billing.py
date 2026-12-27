@@ -729,12 +729,19 @@ def handle_webhook(
 # ---------------------------------------------------------------------------
 
 
+_UNSET: Any = object()
+
+
 def check_entitlement(
     entity: Optional[str],
     tenant_id: str = "default",
     action: str = "stage_mutation",
     *,
     now: Optional[float] = None,
+    subscription: Any = _UNSET,
+    plan: Any = _UNSET,
+    usage: Any = _UNSET,
+    plans: Any = _UNSET,
 ) -> Dict[str, Any]:
     """Evaluate cached SQLite subscription, seat limits, and monthly quotas.
 
@@ -755,7 +762,7 @@ def check_entitlement(
     grace_hours = get_offline_grace_hours()
     grace_seconds = grace_hours * 3600.0
 
-    sub = db.get_subscription(tid)
+    sub = db.get_subscription(tid) if subscription is _UNSET else subscription
     if not sub:
         return {
             "allowed": False,
@@ -768,8 +775,22 @@ def check_entitlement(
             "in_grace_period": False,
         }
 
-    plan = db.get_plan(sub["plan_id"]) or db.get_plan("fieldit_starter")
-    if not plan:
+    if plan is _UNSET:
+        resolved_plan = db.get_plan(sub["plan_id"]) or db.get_plan("fieldit_starter")
+    else:
+        resolved_plan = plan
+        if resolved_plan is None:
+            if plans is not _UNSET and isinstance(plans, list):
+                for candidate in plans:
+                    if (
+                        str(candidate.get("plan_id") or "").strip().lower() == "fieldit_starter"
+                        or str(candidate.get("plan_code") or "").strip().lower() == "starter"
+                    ):
+                        resolved_plan = candidate
+                        break
+            if resolved_plan is None:
+                resolved_plan = db.get_plan("fieldit_starter")
+    if not resolved_plan:
         return {
             "allowed": False,
             "bypassed": False,
@@ -837,7 +858,7 @@ def check_entitlement(
             "in_grace_period": False,
         }
 
-    seat_limit = int(plan["seat_limit"])
+    seat_limit = int(resolved_plan["seat_limit"])
     purchased_seats = int(sub["seat_count"])
     active_seats = int(sub["active_seats"])
     effective_seat_cap = min(seat_limit, max(1, purchased_seats))
@@ -856,8 +877,8 @@ def check_entitlement(
         }
 
     period = db.current_billing_period(now_ts)
-    usage = db.get_monthly_usage(tid, billing_period=period)
-    if action == "matter_create" and usage["matters_used"] >= int(plan["monthly_matter_quota"]):
+    resolved_usage = db.get_monthly_usage(tid, billing_period=period) if usage is _UNSET else usage
+    if action == "matter_create" and resolved_usage["matters_used"] >= int(resolved_plan["monthly_matter_quota"]):
         return {
             "allowed": False,
             "bypassed": False,
@@ -865,16 +886,16 @@ def check_entitlement(
             "error": "monthly_matter_quota_exceeded",
             "reason": "monthly_matter_quota_exceeded",
             "message": (
-                f"Monthly matter quota reached ({usage['matters_used']}/{plan['monthly_matter_quota']}) "
-                f"on {plan['name']}. Upgrade plan in Billing Portal."
+                f"Monthly matter quota reached ({resolved_usage['matters_used']}/{resolved_plan['monthly_matter_quota']}) "
+                f"on {resolved_plan['name']}. Upgrade plan in Billing Portal."
             ),
             "tenant_id": tid,
-            "matters_used": usage["matters_used"],
-            "monthly_matter_quota": int(plan["monthly_matter_quota"]),
+            "matters_used": resolved_usage["matters_used"],
+            "monthly_matter_quota": int(resolved_plan["monthly_matter_quota"]),
             "in_grace_period": in_grace,
         }
 
-    if action in ("typst_compile", "invoice_compile") and usage["compiles_used"] >= int(plan["monthly_compile_quota"]):
+    if action in ("typst_compile", "invoice_compile") and resolved_usage["compiles_used"] >= int(resolved_plan["monthly_compile_quota"]):
         return {
             "allowed": False,
             "bypassed": False,
@@ -882,12 +903,12 @@ def check_entitlement(
             "error": "monthly_compile_quota_exceeded",
             "reason": "monthly_compile_quota_exceeded",
             "message": (
-                f"Monthly compile quota reached ({usage['compiles_used']}/{plan['monthly_compile_quota']}) "
-                f"on {plan['name']}. Upgrade plan in Billing Portal."
+                f"Monthly compile quota reached ({resolved_usage['compiles_used']}/{resolved_plan['monthly_compile_quota']}) "
+                f"on {resolved_plan['name']}. Upgrade plan in Billing Portal."
             ),
             "tenant_id": tid,
-            "compiles_used": usage["compiles_used"],
-            "monthly_compile_quota": int(plan["monthly_compile_quota"]),
+            "compiles_used": resolved_usage["compiles_used"],
+            "monthly_compile_quota": int(resolved_plan["monthly_compile_quota"]),
             "in_grace_period": in_grace,
         }
 
@@ -897,7 +918,7 @@ def check_entitlement(
         "http_status": 200,
         "reason": "grace_period_active" if in_grace else "active_subscription",
         "tenant_id": tid,
-        "plan_id": plan["plan_id"],
+        "plan_id": resolved_plan["plan_id"],
         "status": status,
         "in_grace_period": in_grace,
         "grace_until": effective_grace_until,
@@ -933,15 +954,28 @@ def get_billing_status(
     tenant_id: str = "default",
     *,
     now: Optional[float] = None,
+    subscription: Any = _UNSET,
+    plan: Any = _UNSET,
+    usage: Any = _UNSET,
+    plans: Any = _UNSET,
 ) -> Dict[str, Any]:
     """Return local cached subscription, plan, quota, and entitlement summary for UI/API."""
     tid = normalize_tenant_id(tenant_id)
     now_ts = time.time() if now is None else float(now)
     period = db.current_billing_period(now_ts)
-    sub = db.get_subscription(tid)
-    plan = db.get_plan(sub["plan_id"]) if sub else None
-    usage = db.get_monthly_usage(tid, billing_period=period)
-    entitlement = check_entitlement("FieldIT", tenant_id=tid, action="stage_mutation", now=now_ts)
+    sub = db.get_subscription(tid) if subscription is _UNSET else subscription
+    resolved_plan = (db.get_plan(sub["plan_id"]) if sub else None) if plan is _UNSET else plan
+    resolved_usage = db.get_monthly_usage(tid, billing_period=period) if usage is _UNSET else usage
+    entitlement = check_entitlement(
+        "FieldIT",
+        tenant_id=tid,
+        action="stage_mutation",
+        now=now_ts,
+        subscription=sub,
+        plan=resolved_plan,
+        usage=resolved_usage,
+        plans=plans,
+    )
 
     return {
         "ok": True,
@@ -952,16 +986,16 @@ def get_billing_status(
         "stripe_configured": bool(_stripe_secret_key()),
         "offline_grace_hours": get_offline_grace_hours(),
         "subscription": sub,
-        "plan": plan,
+        "plan": resolved_plan,
         "entitlement": entitlement,
         "usage": {
-            "matters_used": usage["matters_used"],
-            "matters_limit": int(plan["monthly_matter_quota"]) if plan else 0,
-            "compiles_used": usage["compiles_used"],
-            "compiles_limit": int(plan["monthly_compile_quota"]) if plan else 0,
+            "matters_used": resolved_usage["matters_used"],
+            "matters_limit": int(resolved_plan["monthly_matter_quota"]) if resolved_plan else 0,
+            "compiles_used": resolved_usage["compiles_used"],
+            "compiles_limit": int(resolved_plan["monthly_compile_quota"]) if resolved_plan else 0,
             "active_seats": int(sub["active_seats"]) if sub else 0,
-            "seat_limit": min(int(plan["seat_limit"]), max(1, int(sub["seat_count"]))) if (sub and plan) else 0,
-            "total_events": usage["total_events"],
+            "seat_limit": min(int(resolved_plan["seat_limit"]), max(1, int(sub["seat_count"]))) if (sub and resolved_plan) else 0,
+            "total_events": resolved_usage["total_events"],
         },
         "internal_avenues_exempt": ["SpatialOps, LLC", "SLCreations, LLC", "Defiant Fungi"],
     }
