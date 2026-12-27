@@ -155,6 +155,8 @@ def handle_get(self: Any, send_body: bool = True) -> None:
             return
 
     if path == "/api/diagnostics/export":
+        if not db.require_admin(self, send_body=send_body):
+            return
         lim = int(qs.get("limit", ["200"])[0] or "200")
         bundle = health_diagnostics.build_diagnostics_export(matter_id=matter_id, event_limit=lim)
         raw = json.dumps(bundle, indent=2).encode("utf-8")
