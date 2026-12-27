@@ -110,6 +110,7 @@ def fetch(path: str, follow_redirects: bool = True):
     except urllib.error.HTTPError as e:
         return e.code, b"", dict(e.headers)
     except Exception as e:
+        print(f"[smoke-test] Fetch failed for {path}: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
         return 0, str(e).encode(), {}
 
 
