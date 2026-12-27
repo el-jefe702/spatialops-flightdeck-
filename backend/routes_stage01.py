@@ -5,14 +5,12 @@ import csv
 import hashlib
 import io
 import json
-import os
 import re
 import subprocess
 import sys
 import threading
 from typing import Any
 
-import auth
 import branding
 import db
 import doc_helpers
@@ -465,7 +463,7 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
         now = db.utc_now()
         with STATE_LOCK:
             db._ensure_initialized()
-            with db.get_conn() as conn:
+            with db.get_write_conn() as conn:
                 for item in validated_rows:
                     mid = item["matter_id"]
                     if mid:
@@ -717,13 +715,13 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
         except ValueError as exc:
             self._send_json(400, {"error": "invalid_stage_branch", "message": str(exc)})
             return True
-        rsi_mode = os.environ.get("RSI_MODE", "audit").strip().lower() or "audit"
-        if (approve_mut or stage_branch) and rsi_mode != "mutate":
+        allowed_mut, rsi_mode, policy_msg = rsi.check_mutation_policy(approve_mut, stage_branch)
+        if not allowed_mut:
             self._send_json(
                 403,
                 {
                     "error": "RSI_MUTATIONS_DISABLED",
-                    "message": "Server-side RSI_MODE must be 'mutate' to approve mutations or specify a stage_branch.",
+                    "message": policy_msg,
                     "rsi_mode": rsi_mode,
                 },
             )
@@ -743,12 +741,15 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
                     # Do NOT hold STATE_LOCK across multi-cycle RSI runs so /api/health,
                     # job polling, and cancel requests remain non-blocking.
                     try:
-                        entry = rsi.run_single_generation(
-                            max_mutations_per_gen=max_mut,
-                            allow_mutations=approve_mut,
-                            stage_branch=stage_branch,
-                            reuse_current_branch=(cycle_idx > 0),
-                        )
+                        run_kwargs: dict[str, Any] = {
+                            "max_mutations_per_gen": max_mut,
+                            "allow_mutations": approve_mut,
+                            "stage_branch": stage_branch,
+                            "reuse_current_branch": (cycle_idx > 0),
+                        }
+                        if tenant_id is not None:
+                            run_kwargs["tenant_id"] = tenant_id
+                        entry = rsi.run_single_generation(**run_kwargs)
                     except ValueError as exc:
                         self._send_json(400, {"error": "invalid_stage_branch", "message": str(exc)})
                         return True
@@ -789,12 +790,15 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
                 if ctx.data.get("converged"):
                     return "Skipped (already converged)"
                 with RSI_LOCK:
-                    entry = rsi.run_single_generation(
-                        max_mutations_per_gen=max_mut,
-                        allow_mutations=approve_mut,
-                        stage_branch=stage_branch,
-                        reuse_current_branch=(cycle_idx > 0),
-                    )
+                    run_kwargs: dict[str, Any] = {
+                        "max_mutations_per_gen": max_mut,
+                        "allow_mutations": approve_mut,
+                        "stage_branch": stage_branch,
+                        "reuse_current_branch": (cycle_idx > 0),
+                    }
+                    if tenant_id is not None:
+                        run_kwargs["tenant_id"] = tenant_id
+                    entry = rsi.run_single_generation(**run_kwargs)
                 ctx.data.setdefault("runs", []).append(entry)
                 if not entry.get("applied_mutations") and cycles > 1:
                     ctx.data["converged"] = True

@@ -480,7 +480,85 @@ def test_stage04_commit_records_dynamic_revision_verdict_and_unlocks_stage05_bun
 
 
 # ---------------------------------------------------------------------------
-# 7. Gate-Only PILOT_ZERO Quote Brake & Server-Owned Downstream Stage Gates
+# 7. Declarative PDF Sidecar Artifact Precondition Guard (Stage 05)
+# ---------------------------------------------------------------------------
+
+
+def test_stage05_bundle_declares_require_pdf_sidecars_and_check_route_preconditions_stays_pure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for route_key, spec in stage_guards.STAGE_ROUTE_PRECONDITIONS.items():
+        if route_key == "GET /api/stage05/bundle":
+            assert spec.require_pdf_sidecars is True
+        else:
+            assert spec.require_pdf_sidecars is False
+
+    import doc_helpers
+
+    def _forbid_io(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("check_route_preconditions must not perform storage I/O")
+
+    monkeypatch.setattr(doc_helpers, "list_matter_objects", _forbid_io)
+    monkeypatch.setattr(doc_helpers, "verify_matter_pdf_sidecars", _forbid_io)
+
+    state = {
+        "matter_id": "MAT-20261226-070",
+        "entity": "SpatialOps",
+        "gates": {"03-m1": "APPROVED", "04": "COMMITTED_V1_1"},
+    }
+    ok, code, err = stage_guards.check_route_preconditions(
+        "GET /api/stage05/bundle", state, matter_id="MAT-20261226-070"
+    )
+    assert (ok, code, err) == (True, 200, {})
+
+    # Non-PDF-guarded route in check_route_artifact_preconditions also performs zero I/O
+    ok_art, art_code, art_payload = stage_guards.check_route_artifact_preconditions(
+        "POST /api/stage04/commit",
+        state,
+        tenant_id="internal",
+        matter_id="MAT-20261226-070",
+    )
+    assert (ok_art, art_code, art_payload) == (True, 200, {})
+
+
+def test_check_route_artifact_preconditions_fails_closed_with_409_on_pdf_integrity_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _init_temp_db(monkeypatch, tmp_path)
+    import doc_helpers
+
+    mid = "MAT-20261226-071"
+    pdf_name = f"{mid}_Deliverable_v1.1.pdf"
+    doc_helpers.put_matter_bytes(
+        mid,
+        pdf_name,
+        b"%PDF-1.7 unattested payload",
+        tenant_id="internal",
+        scope="workspace",
+    )
+
+    state = {
+        "matter_id": mid,
+        "entity": "SpatialOps",
+        "gates": {"03-m1": "APPROVED", "04": "COMMITTED_V1_1"},
+    }
+    ok, code, payload = stage_guards.check_route_artifact_preconditions(
+        "GET /api/stage05/bundle",
+        state,
+        tenant_id="internal",
+        matter_id=mid,
+    )
+    assert ok is False
+    assert code == 409
+    _assert_structured_error(payload, "PDF_INTEGRITY_FAILED", mid)
+    assert payload["tenant_id"] == "internal"
+    assert payload["pdf_file"] == pdf_name
+    assert "Missing .meta.json sidecar" in payload["detail"]
+    assert payload["blocking_gate"]["stage"] == "05"
+
+
+# ---------------------------------------------------------------------------
+# 8. Gate-Only PILOT_ZERO Quote Brake & Server-Owned Downstream Stage Gates
 # ---------------------------------------------------------------------------
 
 
