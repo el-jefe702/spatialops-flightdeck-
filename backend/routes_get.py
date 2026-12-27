@@ -152,14 +152,27 @@ def handle_get(self: Any, send_body: bool = True) -> None:
     if path == "/api/jobs":
         stage_filter = (qs.get("stage", [""])[0] or "").strip() or None
         lim = int(qs.get("limit", ["50"])[0] or "50")
-        jobs = job_runner.list_jobs(matter_id=matter_id, stage=stage_filter, limit=lim)
+        all_tenants_flag = (
+            str(qs.get("all_tenants", ["0"])[0] or "0").strip().lower() in {"1", "true", "yes"}
+            and db.get_handler_principal(self).is_admin()
+        )
+        jobs = job_runner.list_jobs(
+            matter_id=matter_id,
+            stage=stage_filter,
+            limit=lim,
+            allow_all_tenants=all_tenants_flag,
+        )
         self._send_json(200, {"count": len(jobs), "jobs": jobs}, send_body=send_body)
         return
 
     if path.startswith("/api/jobs/"):
         parts = path.strip("/").split("/")
         if len(parts) == 3 and parts[0] == "api" and parts[1] == "jobs":
-            job = job_runner.get_job(parts[2])
+            all_tenants_flag = (
+                str(qs.get("all_tenants", ["0"])[0] or "0").strip().lower() in {"1", "true", "yes"}
+                and db.get_handler_principal(self).is_admin()
+            )
+            job = job_runner.get_job(parts[2], allow_all_tenants=all_tenants_flag)
             if job is None:
                 self._send_json(404, {"error": "job_not_found", "job_id": parts[2]}, send_body=send_body)
                 return
