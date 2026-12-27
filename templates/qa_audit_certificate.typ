@@ -64,30 +64,29 @@
 
 #let data = load_payload(default-data)
 
-#let field(key) = data.at(key, default: default-data.at(key))
-
-#let doc_code = field("doc_code")
-#let certificate_id = field("certificate_id")
-#let matter_id = field("matter_id")
-#let rev = field("rev")
-#let classification = field("classification")
-#let timestamp = field("timestamp")
-#let audit_status = upper(str(field("status")))
-#let verified_stamp_path = str(field("verified_stamp_path"))
-#let stages = field("stages")
-#let scrub = field("parent_brand_scrub")
-#let iso = field("isolation_check")
-#let det_runs = field("determinism_runs")
-#let auditor = field("auditor")
+#let doc_code = get_str(data, "doc_code", fallback: default-data.doc_code)
+#let certificate_id = get_str(data, "certificate_id", fallback: default-data.certificate_id)
+#let matter_id = get_str(data, "matter_id", fallback: default-data.matter_id)
+#let rev = get_str(data, "rev", fallback: default-data.rev)
+#let classification = get_str(data, "classification", fallback: default-data.classification)
+#let timestamp = get_str(data, "timestamp", fallback: default-data.timestamp)
+#let audit_status = upper(get_str(data, "status", fallback: default-data.status))
+#let verified_stamp_path = get_str(data, "verified_stamp_path", fallback: default-data.verified_stamp_path)
+#let stages = get_list(data, "stages", fallback: default-data.stages)
+#let scrub = get_dict(data, "parent_brand_scrub", fallback: default-data.parent_brand_scrub)
+#let iso = get_dict(data, "isolation_check", fallback: default-data.isolation_check)
+#let det_runs = get_list(data, "determinism_runs", fallback: default-data.determinism_runs)
+#let auditor = get_dict(data, "auditor", fallback: default-data.auditor)
 
 #let is_verified = audit_status == "VERIFIED" or audit_status == "PASSED"
 #let passed_stages = stages.filter(s => {
-  let st = upper(str(s.at("status", default: "")))
+  let st = upper(get_str(s, "status"))
   st == "PASSED" or st == "PASS" or st == "VERIFIED" or st == "LOCKED"
 }).len()
-#let parity_matches = det_runs.filter(r => r.at("match", default: false) == true).len()
+#let parity_matches = det_runs.filter(r => type(r) == dictionary and r.at("match", default: false) == true).len()
 #let all_parity_match = det_runs.len() > 0 and parity_matches == det_runs.len()
-#let leaks_detected = scrub.at("leaks_detected", default: 0)
+#let _raw_leaks = scrub.at("leaks_detected", default: none)
+#let leaks_detected = if type(_raw_leaks) == int { _raw_leaks } else { 0 }
 
 #show: brand_page_setup.with(
   doc_code: doc_code,
@@ -115,9 +114,9 @@
   (label: "STAGE GATES", value: str(passed_stages) + " / " + str(stages.len()), note: "Stages 00–05 verified"),
   (
     label: "ISOLATION SCOPE",
-    value: iso.at("status", default: "PASS"),
-    note: iso.at("boundary_tag", default: "[CLIENT-ISOLATED]"),
-    color: if upper(str(iso.at("status", default: "PASS"))) == "PASS" { rgb("#065F46") } else { rgb("#991B1B") },
+    value: get_str(iso, "status", fallback: "PASS"),
+    note: get_str(iso, "boundary_tag", fallback: "[CLIENT-ISOLATED]"),
+    color: if upper(get_str(iso, "status", fallback: "PASS")) == "PASS" { rgb("#065F46") } else { rgb("#991B1B") },
   ),
   (
     label: "SHA-256 PARITY",
@@ -134,11 +133,11 @@
   aligns: (left, left, center, left, left),
   headers: ("STAGE", "GATE NAME", "STATUS", "VERIFICATION EVIDENCE", "VERIFIER"),
   rows: stages.map(s => (
-    s.at("stage", default: ""),
-    s.at("gate", default: ""),
-    upper(str(s.at("status", default: ""))),
-    s.at("evidence", default: ""),
-    s.at("verifier", default: ""),
+    get_str(s, "stage"),
+    get_str(s, "gate"),
+    upper(get_str(s, "status")),
+    get_str(s, "evidence"),
+    get_str(s, "verifier"),
   )),
 )
 
@@ -162,13 +161,13 @@
       pill_badge(if leaks_detected == 0 { "0 LEAKS" } else { str(leaks_detected) + " LEAKS" }, ok: leaks_detected == 0),
     )
     #v(4pt)
-    #text(font: body_stack, size: 8.2pt, fill: brand_text)[#scrub.at("summary", default: "")]
+    #text(font: body_stack, size: 8.2pt, fill: brand_text)[#get_str(scrub, "summary")]
     #v(3pt)
     #text(font: mono_stack, size: 6.7pt, fill: text_secondary)[
-      WHITE-LABEL MODE: #if scrub.at("white_label_mode", default: false) { "ENABLED" } else { "STANDARD" } · SCRUBBED: #if scrub.at("scrub_executed", default: true) { "YES" } else { "NO" }
+      WHITE-LABEL MODE: #if scrub.at("white_label_mode", default: false) == true { "ENABLED" } else { "STANDARD" } · SCRUBBED: #if scrub.at("scrub_executed", default: true) != false { "YES" } else { "NO" }
     ]
     #v(1.5pt)
-    #text(font: body_stack, size: 7.4pt, fill: text_secondary)[Surfaces audited: #scrub.at("checked_surfaces", default: "")]
+    #text(font: body_stack, size: 7.4pt, fill: text_secondary)[Surfaces audited: #get_str(scrub, "checked_surfaces")]
   ],
   block(
     width: 100%,
@@ -178,24 +177,24 @@
     inset: 8pt,
     breakable: false,
   )[
-    #let iso_pass = upper(str(iso.at("status", default: "PASS"))) == "PASS"
+    #let iso_pass = upper(get_str(iso, "status", fallback: "PASS")) == "PASS"
     #grid(
       columns: (1fr, auto),
       align: (left + horizon, right + horizon),
       text(font: mono_stack, size: 7pt, weight: "bold", fill: brand_panel)[ISOLATION BOUNDARY CHECK],
-      pill_badge(iso.at("boundary_tag", default: "[CLIENT-ISOLATED]"), ok: iso_pass),
+      pill_badge(get_str(iso, "boundary_tag", fallback: "[CLIENT-ISOLATED]"), ok: iso_pass),
     )
     #v(4pt)
     #text(font: body_stack, size: 8.2pt, fill: brand_text)[
-      Firewall: *#iso.at("qdrant_firewall", default: "BLOCKED")* · Leakage: *#iso.at("cross_tenant_leakage", default: "NONE DETECTED")*
+      Firewall: *#get_str(iso, "qdrant_firewall", fallback: "BLOCKED")* · Leakage: *#get_str(iso, "cross_tenant_leakage", fallback: "NONE DETECTED")*
     ]
     #v(3pt)
     #text(font: mono_stack, size: 6.7pt, fill: text_secondary)[
-      ROUTE PREFIX: #iso.at("drive_route_prefix", default: "/[CLIENT-ISOLATED]/")
+      ROUTE PREFIX: #get_str(iso, "drive_route_prefix", fallback: "/[CLIENT-ISOLATED]/")
     ]
     #v(1.5pt)
     #text(font: body_stack, size: 7.4pt, fill: text_secondary)[
-      Isolated flag enforced: *#if iso.at("isolated_flag", default: true) { "TRUE" } else { "FALSE" }*
+      Isolated flag enforced: *#if iso.at("isolated_flag", default: true) != false { "TRUE" } else { "FALSE" }*
     ]
   ],
 )
@@ -203,7 +202,7 @@
 #section_bar("03", "SHA-256 Deterministic Build Parity")
 
 #let trunc_hash(h) = {
-  let s = str(h)
+  let s = if h == none { "" } else { str(h) }
   if s.len() > 18 { s.slice(0, 10) + "…" + s.slice(s.len() - 6) } else { s }
 }
 
@@ -212,11 +211,11 @@
   aligns: (left, center, left, left, center),
   headers: ("COMPILED ARTIFACT", "EPOCH TS", "RUN 1 SHA-256", "RUN 2 SHA-256", "PARITY"),
   rows: det_runs.map(r => (
-    r.at("artifact", default: ""),
-    str(r.at("creation_ts", default: "0")),
-    trunc_hash(r.at("run1_sha256", default: "")),
-    trunc_hash(r.at("run2_sha256", default: "")),
-    if r.at("match", default: false) { "MATCH" } else { "MISMATCH" },
+    get_str(r, "artifact"),
+    get_str(r, "creation_ts", fallback: "0"),
+    trunc_hash(get_str(r, "run1_sha256")),
+    trunc_hash(get_str(r, "run2_sha256")),
+    if type(r) == dictionary and r.at("match", default: false) == true { "MATCH" } else { "MISMATCH" },
   )),
 )
 
@@ -237,16 +236,16 @@
     [
       #text(font: mono_stack, size: 6.8pt, weight: "bold", fill: brand_accent)[CERTIFYING AUDITOR]
       #v(2pt)
-      #text(font: heading_stack, size: 10.5pt, weight: "bold", fill: brand_panel)[#auditor.at("name", default: "")]
+      #text(font: heading_stack, size: 10.5pt, weight: "bold", fill: brand_panel)[#get_str(auditor, "name")]
       #v(1.5pt)
-      #text(font: body_stack, size: 8.2pt, fill: text_secondary)[#auditor.at("role", default: "")]
+      #text(font: body_stack, size: 8.2pt, fill: text_secondary)[#get_str(auditor, "role")]
       #v(4pt)
-      #text(font: body_stack, size: 8.2pt, fill: brand_text)[#auditor.at("notes", default: "")]
+      #text(font: body_stack, size: 8.2pt, fill: brand_text)[#get_str(auditor, "notes")]
       #v(8pt)
       #line(length: 85%, stroke: 0.6pt + brand_panel)
       #v(2pt)
       #text(font: mono_stack, size: 6.6pt, fill: text_secondary)[
-        Auditor Signature · Audited UTC: #auditor.at("audited_at", default: timestamp) · Cert: #certificate_id
+        Auditor Signature · Audited UTC: #get_str(auditor, "audited_at", fallback: timestamp) · Cert: #certificate_id
       ]
     ],
     if is_verified and verified_stamp_path != "" {

@@ -25,7 +25,7 @@
     },
     {
       "parameters": {
-        "jsCode": "return $input.all().map((item, index) => {\n  const inp = item?.json ?? {};\n  const entity = inp.entity || 'SpatialOps, LLC';\n  const stage = 'WF_02b_Client_Dossier';\n  const isolation = 'CLIENT-ISOLATED';\n\n  return {\n    json: {\n      ...inp,\n      ok: true,\n      stage,\n      entity,\n      isolation,\n      isolated: true,\n      qdrant_768d_indexing: false,\n      allow_qdrant_768d: false,\n      qdrant_allowed: false,\n      qdrant_collection: 'BLOCKED',\n      matter_id: inp.matter_id || null,\n      note: \"02b-client-dossier-architect: Typst 0.15.1 PDF pipeline. BLOCK shared 768-D Qdrant ingestion (CLIENT-ISOLATED).\"\n    },\n    pairedItem: { item: index }\n  };\n});",
+        "jsCode": "return $input.all().map((item, index) => {\n  const inp = item?.json ?? {};\n  const entity = inp.entity || 'SpatialOps, LLC';\n  const stage = 'WF_02b_Client_Dossier';\n  const isolation = 'CLIENT_ISOLATED';\n\n  return {\n    json: {\n      ...inp,\n      ok: true,\n      stage,\n      entity,\n      isolation,\n      isolated: true,\n      qdrant_768d_indexing: false,\n      allow_qdrant_768d: false,\n      qdrant_allowed: false,\n      qdrant_collection: 'BLOCKED',\n      matter_id: inp.matter_id || null,\n      note: \"02b-client-dossier-architect: Typst 0.15.1 PDF pipeline. BLOCK shared 768-D Qdrant ingestion (CLIENT_ISOLATED).\"\n    },\n    pairedItem: { item: index }\n  };\n});",
         "mode": "runOnceForAllItems"
       },
       "name": "Guardrail & Boundary Check",
@@ -56,6 +56,50 @@
         300
       ],
       "id": "exec-isolation-guard-wf02b"
+    },
+    {
+      "id": "if-isolation-guard-passed-wf02b",
+      "name": "Isolation Guard Passed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        520,
+        300
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-iso-pass-wf02b",
+              "leftValue": "={{ $json.rejected !== true && $json.tenant_valid === true }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "noop-tenant-rejected-wf02b",
+      "name": "Return Tenant Rejected",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        740,
+        500
+      ],
+      "parameters": {}
     }
   ],
   "connections": {
@@ -74,9 +118,27 @@
       "main": [
         [
           {
+            "node": "Isolation Guard Passed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Isolation Guard Passed?": {
+      "main": [
+        [
+          {
             "type": "main",
             "index": 0,
             "node": "Guardrail & Boundary Check"
+          }
+        ],
+        [
+          {
+            "node": "Return Tenant Rejected",
+            "type": "main",
+            "index": 0
           }
         ]
       ]

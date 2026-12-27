@@ -126,6 +126,50 @@
         "source": "database",
         "options": {}
       }
+    },
+    {
+      "id": "if-isolation-guard-passed-wf02",
+      "name": "Isolation Guard Passed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        520,
+        300
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-iso-pass-wf02",
+              "leftValue": "={{ $json.rejected !== true && $json.tenant_valid === true }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "noop-tenant-rejected-wf02",
+      "name": "Return Tenant Rejected",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        740,
+        500
+      ],
+      "parameters": {}
     }
   ],
   "connections": {
@@ -133,7 +177,7 @@
       "main": [
         [
           {
-            "node": "Guardrail & Boundary Check",
+            "node": "Isolation Guard Passed?",
             "type": "main",
             "index": 0
           }
@@ -176,6 +220,24 @@
             "type": "main",
             "index": 0,
             "node": "Execute WF_02c_Verified_Docs"
+          }
+        ]
+      ]
+    },
+    "Isolation Guard Passed?": {
+      "main": [
+        [
+          {
+            "node": "Guardrail & Boundary Check",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Return Tenant Rejected",
+            "type": "main",
+            "index": 0
           }
         ]
       ]

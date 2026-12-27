@@ -54,7 +54,7 @@
               "fieldOptions": {
                 "values": [
                   {
-                    "option": "CLIENT-ISOLATED"
+                    "option": "CLIENT_ISOLATED"
                   },
                   {
                     "option": "INTERNAL"

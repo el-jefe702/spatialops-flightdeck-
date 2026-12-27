@@ -5,17 +5,19 @@ Verifies:
 1. All 24 tracked n8n workflow IDs are version-controlled under n8n/ with valid JSON structure.
 2. Zero committed `credentials` blocks or live credential/account IDs exist in n8n/*.json or root exports.
 3. Zero n8n workflow JSON exports exist at the repository root outside n8n/.
-4. Every HTTP node sets explicit `Accept` headers (`sendHeaders: true`), `retryOnFail: true`
-   with bounded `maxTries` (2-3) and `waitBetweenTries` (1000-2000 ms), and no legacy `continueOnFail`.
-5. Every non-alert workflow sets `settings.errorWorkflow` to `51wm6aCPgbnUSRSC`.
-6. Required multi-tenant isolation guards are present in the 6 critical workflows:
+4. No `n8n-nodes-base.httpRequest` node targeting Ollama (`:11434` or `/api/ollama/`) exceeds a 15000ms timeout.
+5. Every HTTP node sets explicit `Accept` headers (`sendHeaders: true`), `retryOnFail: true`
+   (except fast-fail Ollama `/api/tags` health probes with `onError: "continueRegularOutput"`),
+   bounded `maxTries` (2-3) and `waitBetweenTries` (1000-2000 ms), and no legacy `continueOnFail`.
+6. Every non-alert workflow sets `settings.errorWorkflow` to `51wm6aCPgbnUSRSC`.
+7. Required multi-tenant isolation guards are present in the 6 critical workflows:
    - WF_Common_Isolation_Guard (HHsaJGvWPIAg0JIU)
    - WF_03_Rev_Invoicer (OG1VuU1FG25wg9hy)
    - WF_04_Drive_Catalog (f0w1yNOJCJuRaUic)
    - FlightDeck Real-Time Error Alert System (51wm6aCPgbnUSRSC)
    - Tier3 - Redis Concurrency Lock (cPxWZBdZHekJDIgL)
    - Dynamic Intake Compiler (Tier 1 -> Tier 3) (r8bbxVY8HSCuIl66)
-7. All tracked workflows pass scripts/lint_n8n_workflows.py Code v2 static checks.
+8. All tracked workflows pass scripts/lint_n8n_workflows.py Code v2 static checks.
 """
 from __future__ import annotations
 
@@ -108,6 +110,8 @@ STANDALONE_ISOLATION_NODES: tuple[tuple[str, str], ...] = (
     ("51wm6aCPgbnUSRSC", "Classify Tenant Error Context"),
 )
 
+MAX_OLLAMA_TIMEOUT_MS = 15000
+
 FORBIDDEN_HOST_AND_ROUTE_TOKENS: tuple[str, ...] = (
     "flightdeck:8000",
     "0.0.0.0:8000",
@@ -155,6 +159,11 @@ def _check_http_node_resilience(node: dict[str, Any], source: str) -> list[dict[
 
     url = str(params.get("url") or "")
     is_audio_endpoint = "/audio/speech" in url.lower()
+    is_fast_fail_health_probe = (
+        ":11434" in url.lower()
+        and "/api/tags" in url.lower()
+        and node.get("onError") == "continueRegularOutput"
+    )
 
     send_headers = params.get("sendHeaders") is True
     header_params = params.get("headerParameters")
@@ -187,7 +196,7 @@ def _check_http_node_resilience(node: dict[str, Any], source: str) -> list[dict[
             }
         )
 
-    if node.get("retryOnFail") is not True:
+    if not is_fast_fail_health_probe and node.get("retryOnFail") is not True:
         findings.append(
             {
                 "rule": "http-retry-disabled",
@@ -241,7 +250,7 @@ def check_n8n_directory(
     *,
     repo_root: pathlib.Path | None = None,
 ) -> list[dict[str, str]]:
-    """Run drift, schema, secret-hygiene, HTTP resilience, lint, and guard checks against n8n_dir."""
+    """Run drift, schema, secret-hygiene, HTTP resilience, timeout, lint, and guard checks against n8n_dir."""
     findings: list[dict[str, str]] = []
 
     if not n8n_dir.is_dir():
@@ -321,7 +330,7 @@ def check_n8n_directory(
                 seen_ids[wf_id] = path
                 by_id[wf_id] = wf
 
-        # Secret & credential hygiene + HTTP resilience + dead host/route guardrails
+        # Secret & credential hygiene + HTTP resilience + Ollama timeout caps + dead host/route guardrails
         for node in wf.get("nodes") or []:
             if not isinstance(node, dict):
                 continue
@@ -341,8 +350,26 @@ def check_n8n_directory(
             if not isinstance(params, dict):
                 params = {}
 
-            if node_type in ("n8n-nodes-base.httpRequest", "n8n-nodes-base.httpRequestTool"):
+            if node_type in HTTP_NODE_TYPES:
                 url = str(params.get("url") or "")
+                if ":11434" in url or "/api/ollama/" in url:
+                    options = params.get("options")
+                    timeout = options.get("timeout") if isinstance(options, dict) else None
+                    if (
+                        isinstance(timeout, (int, float))
+                        and not isinstance(timeout, bool)
+                        and timeout > MAX_OLLAMA_TIMEOUT_MS
+                    ):
+                        findings.append(
+                            {
+                                "rule": "ollama-timeout-exceeded",
+                                "source": path.name,
+                                "message": (
+                                    f"Node '{node_name}' targets Ollama ({url}) with timeout "
+                                    f"{timeout}ms exceeding {MAX_OLLAMA_TIMEOUT_MS}ms limit."
+                                ),
+                            }
+                        )
                 for forbidden in FORBIDDEN_HOST_AND_ROUTE_TOKENS:
                     if forbidden in url:
                         findings.append(
@@ -432,7 +459,7 @@ def check_n8n_directory(
             "missing_tenant_id",
             "fieldit",
             "whitelabel",
-            "CLIENT-ISOLATED",
+            "CLIENT_ISOLATED",
             "INTERNAL_TENANT_IDS",
             "FIELDIT_NORMALIZED_TOKENS",
         ):
@@ -519,6 +546,184 @@ def check_n8n_directory(
                         "message": (
                             f"Node '{node_name}' FIELDIT_NORMALIZED_TOKENS does not match "
                             "WF_Common_Isolation_Guard.json."
+                        ),
+                    }
+                )
+
+    # Verify every HHsaJGvWPIAg0JIU caller gates on rejected / tenant_valid
+    for wf_id, wf in sorted(by_id.items()):
+        if wf_id == "HHsaJGvWPIAg0JIU":
+            continue
+        source_name = seen_ids[wf_id].name
+        guard_nodes = [
+            n for n in (wf.get("nodes") or [])
+            if isinstance(n, dict)
+            and n.get("type") == "n8n-nodes-base.executeWorkflow"
+            and "HHsaJGvWPIAg0JIU" in json.dumps(n.get("parameters") or {})
+        ]
+        if not guard_nodes:
+            continue
+        has_webhook = any(
+            isinstance(n, dict) and n.get("type") == "n8n-nodes-base.webhook"
+            for n in (wf.get("nodes") or [])
+        )
+        connections = wf.get("connections") or {}
+        for gnode in guard_nodes:
+            gname = str(gnode.get("name") or "")
+            outgoing = connections.get(gname, {}).get("main", [])
+            next_names = [
+                edge.get("node")
+                for branch in outgoing
+                for edge in branch
+                if isinstance(edge, dict) and edge.get("node")
+            ]
+            gate_node = next(
+                (
+                    _node_by_name(wf, nname)
+                    for nname in next_names
+                    if (_node_by_name(wf, nname) or {}).get("type") == "n8n-nodes-base.if"
+                ),
+                None,
+            )
+            gate_str = json.dumps((gate_node or {}).get("parameters") or {})
+            if gate_node is None or ("rejected" not in gate_str and "tenant_valid" not in gate_str):
+                findings.append(
+                    {
+                        "rule": "isolation-gate-missing",
+                        "source": source_name,
+                        "message": (
+                            f"Caller of WF_Common_Isolation_Guard ('{gname}') must connect directly "
+                            "to an IF gate checking 'rejected' or 'tenant_valid'."
+                        ),
+                    }
+                )
+                continue
+
+            gate_branches = connections.get(str(gate_node.get("name") or ""), {}).get("main", [])
+            false_targets = [
+                edge.get("node")
+                for edge in (gate_branches[1] if len(gate_branches) > 1 else [])
+                if isinstance(edge, dict) and edge.get("node")
+            ]
+            if not false_targets:
+                findings.append(
+                    {
+                        "rule": "isolation-gate-missing-false-branch",
+                        "source": source_name,
+                        "message": f"Isolation gate '{gate_node.get('name')}' must define a false branch.",
+                    }
+                )
+            elif has_webhook:
+                reject_nodes = [
+                    _node_by_name(wf, tname)
+                    for tname in false_targets
+                    if (_node_by_name(wf, tname) or {}).get("type") == "n8n-nodes-base.respondToWebhook"
+                ]
+                has_400 = any(
+                    (rn.get("parameters") or {}).get("options", {}).get("responseCode") == 400
+                    for rn in reject_nodes
+                    if rn is not None
+                )
+                if not has_400:
+                    findings.append(
+                        {
+                            "rule": "isolation-gate-missing-400-response",
+                            "source": source_name,
+                            "message": (
+                                f"Webhook-exposed isolation gate '{gate_node.get('name')}' false branch "
+                                "must route to a respondToWebhook node returning HTTP 400."
+                            ),
+                        }
+                    )
+
+    # Verify all authenticated stage webhooks use headerAuth (never jwtAuth)
+    for wf_id, wf in sorted(by_id.items()):
+        source_name = seen_ids[wf_id].name
+        for node in wf.get("nodes") or []:
+            if not isinstance(node, dict) or node.get("type") != "n8n-nodes-base.webhook":
+                continue
+            auth = (node.get("parameters") or {}).get("authentication")
+            if auth and auth != "headerAuth":
+                findings.append(
+                    {
+                        "rule": "webhook-auth-mode-drift",
+                        "source": source_name,
+                        "message": (
+                            f"Webhook node '{node.get('name')}' uses authentication='{auth}'; "
+                            "expected 'headerAuth'."
+                        ),
+                    }
+                )
+
+    # Verify WF_01 and WF_05 use responseMode=responseNode with Valid Matter ID? -> HTTP 400
+    for stage_id, stage_label in (
+        ("k4gKKV54CGcuktuG", "WF_01_Lock_Gate_Planner"),
+        ("ndJSFOaHQ1kRG6JR", "WF_05_RSI_Audit"),
+    ):
+        stage_wf = by_id.get(stage_id)
+        if not stage_wf:
+            continue
+        source_name = seen_ids[stage_id].name
+        wh = _node_by_name(stage_wf, "Webhook Trigger")
+        if (wh or {}).get("parameters", {}).get("responseMode") != "responseNode":
+            findings.append(
+                {
+                    "rule": "stage-webhook-response-mode",
+                    "source": source_name,
+                    "message": f"{stage_label} 'Webhook Trigger' must use responseMode='responseNode'.",
+                }
+            )
+        mid_gate = _node_by_name(stage_wf, "Valid Matter ID?")
+        mid_branches = (stage_wf.get("connections") or {}).get("Valid Matter ID?", {}).get("main", [])
+        mid_false_targets = [
+            edge.get("node")
+            for edge in (mid_branches[1] if len(mid_branches) > 1 else [])
+            if isinstance(edge, dict) and edge.get("node")
+        ]
+        has_mid_400 = any(
+            (_node_by_name(stage_wf, tname) or {}).get("type") == "n8n-nodes-base.respondToWebhook"
+            and ((_node_by_name(stage_wf, tname) or {}).get("parameters") or {}).get("options", {}).get("responseCode") == 400
+            for tname in mid_false_targets
+        )
+        if mid_gate is None or not has_mid_400:
+            findings.append(
+                {
+                    "rule": "stage-missing-invalid-matter-400",
+                    "source": source_name,
+                    "message": (
+                        f"{stage_label} must route 'Valid Matter ID?' false branch to a "
+                        "respondToWebhook node returning HTTP 400."
+                    ),
+                }
+            )
+
+    # Verify canonical CLIENT_ISOLATED output enum (no hyphenated CLIENT-ISOLATED emissions)
+    hyphen_output_re = re.compile(
+        r"""(?:isolation|classification)\s*[:=]\s*['"]CLIENT-ISOLATED['"]|\?\s*['"]CLIENT-ISOLATED['"]"""
+    )
+    for wf_id, wf in sorted(by_id.items()):
+        source_name = seen_ids[wf_id].name
+        for node in wf.get("nodes") or []:
+            if not isinstance(node, dict):
+                continue
+            params = node.get("parameters") or {}
+            js_code = str(params.get("jsCode") or "")
+            json_body = str(params.get("jsonBody") or "")
+            assignments = json.dumps(params.get("assignments") or {})
+            form_fields = json.dumps(params.get("formFields") or {})
+            if (
+                hyphen_output_re.search(js_code)
+                or hyphen_output_re.search(json_body)
+                or "CLIENT-ISOLATED" in assignments
+                or "CLIENT-ISOLATED" in form_fields
+            ):
+                findings.append(
+                    {
+                        "rule": "isolation-enum-drift",
+                        "source": source_name,
+                        "message": (
+                            f"Node '{node.get('name')}' emits hyphenated 'CLIENT-ISOLATED'; "
+                            "use canonical 'CLIENT_ISOLATED'."
                         ),
                     }
                 )
@@ -681,7 +886,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=(
             "Verify all 24 n8n workflows are tracked in Git with valid schemas, stripped secrets, "
-            "HTTP resilience settings, errorWorkflow routing, tenant isolation guards, and no root-level exports."
+            "Ollama timeout caps, HTTP resilience settings, errorWorkflow routing, "
+            "tenant isolation guards, and no root-level exports."
         )
     )
     parser.add_argument(
