@@ -612,6 +612,10 @@ const sandbox = {{
   encodeURIComponent,
   FlightDeckBranding: {{
     containsParentBrand: (s) => /spatialops|slcreations|defiant fungi/i.test(String(s || '')),
+    mixHex: (hexA) => String(hexA || '#1E293B'),
+    bestAccessibleFg: () => '#0B0A10',
+    contrastRatio: () => 7.0,
+    svgToDataUri: (svg) => (svg ? 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(String(svg)) : ''),
     getActiveTenantSlug: () => '',
     loadLocalDraft: () => null,
     saveLocalDraft: () => {{}},

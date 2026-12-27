@@ -566,13 +566,18 @@ def get_billing_status(
 def request_n8n_billing_session(
     action: str,
     payload: dict[str, Any],
+    *,
+    tenant_id: str,
+    allow_customer_override: bool = False,
 ) -> tuple[int, dict[str, Any]]:
     """Forward user-initiated Checkout or Customer Portal requests to n8n WF_Billing_Checkout_Portal."""
     act = str(action or "").strip().lower()
     if act not in ("checkout", "portal"):
         return 400, {"ok": False, "error": "invalid_billing_action", "message": "action must be 'checkout' or 'portal'."}
 
-    tenant_id = str(payload.get("tenant_id") or DEFAULT_BILLING_TENANT_ID).strip() or DEFAULT_BILLING_TENANT_ID
+    resolved_tenant_id = str(tenant_id or "").strip()
+    if not resolved_tenant_id:
+        return 400, {"ok": False, "error": "invalid_tenant_id", "message": "tenant_id is required."}
     raw_plan = str(payload.get("plan_code") or payload.get("plan_id") or "starter").strip().lower()
     seat_qty = 1
     if act == "checkout":
@@ -599,7 +604,7 @@ def request_n8n_billing_session(
         plan = None
         plan_code = raw_plan
 
-    sub = db.get_subscription(tenant_id)
+    sub = db.get_subscription(resolved_tenant_id)
     if act == "checkout" and sub:
         sub_id = str(sub.get("stripe_subscription_id") or "").strip()
         sub_status = str(sub.get("status") or "").strip().lower()
@@ -610,16 +615,16 @@ def request_n8n_billing_session(
                     "ok": False,
                     "error": "active_subscription_exists",
                     "message": "An active subscription already exists for this tenant. Use /api/billing/portal to change plans or seat count.",
-                    "tenant_id": tenant_id,
+                    "tenant_id": resolved_tenant_id,
                     "stripe_subscription_id": sub_id,
                     "portal_endpoint": "/api/billing/portal",
                 },
             )
-    customer_id = str(
-        payload.get("stripe_customer_id")
-        or (sub.get("stripe_customer_id") if sub else "")
-        or ""
-    ).strip()
+    override_customer_id = str(payload.get("stripe_customer_id") or "").strip() if allow_customer_override else ""
+    customer_id = (
+        override_customer_id
+        or str((sub.get("stripe_customer_id") if sub else "") or "").strip()
+    )
     if act == "portal" and not customer_id:
         return (
             400,
@@ -644,7 +649,7 @@ def request_n8n_billing_session(
 
     req_body = {
         "action": act,
-        "tenant_id": tenant_id,
+        "tenant_id": resolved_tenant_id,
         "entity": str(payload.get("entity") or "FieldIT").strip(),
         "plan_code": plan_code,
         "seats": seat_qty,
@@ -680,7 +685,7 @@ def request_n8n_billing_session(
                 "ok": True,
                 "action": act,
                 "workflow": "WF_Billing_Checkout_Portal",
-                "tenant_id": tenant_id,
+                "tenant_id": resolved_tenant_id,
                 "plan_code": plan_code if act == "checkout" else (sub["plan_code"] if sub else ""),
                 "url": resp_data.get("url") or resp_data.get("checkout_url") or resp_data.get("portal_url") or "",
                 "session_id": resp_data.get("session_id") or resp_data.get("id") or "",
@@ -1600,10 +1605,16 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
             return None
         return self._parse_json_object(raw)
 
-    def _resolve_request_tenant_id(self, body: dict[str, Any] | None = None, qs: dict[str, list[str]] | None = None) -> str:
+    def _resolve_request_tenant_id(
+        self,
+        body: dict[str, Any] | None = None,
+        qs: dict[str, list[str]] | None = None,
+        *,
+        default: str = "default",
+    ) -> str:
         principal = db.get_handler_principal(self)
         if not principal.is_admin() and principal.tenant_id:
-            return billing.normalize_tenant_id(principal.tenant_id, default="default")
+            return billing.normalize_tenant_id(principal.tenant_id, default=default)
         raw: Any = None
         if isinstance(body, dict) and body.get("tenant_id") is not None and str(body.get("tenant_id")).strip():
             raw = body.get("tenant_id")
@@ -1613,7 +1624,43 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
             hdr_tid = _get_header(self.headers, "X-Tenant-Id")
             if hdr_tid:
                 raw = hdr_tid
-        return billing.normalize_tenant_id(raw, default="default")
+        return billing.normalize_tenant_id(raw, default=default)
+
+    def _resolve_billing_tenant_id(
+        self,
+        body: dict[str, Any] | None,
+        *,
+        default_tenant_id: str = "default",
+    ) -> tuple[str | None, Any]:
+        """Resolve and authorize the effective billing tenant_id for checkout/portal endpoints."""
+        principal = db.get_handler_principal(self)
+        try:
+            if principal.is_admin():
+                return self._resolve_request_tenant_id(body=body, default=default_tenant_id), principal
+            if not principal.tenant_id:
+                self._send_json(
+                    403,
+                    {
+                        "error": "FORBIDDEN_TENANT_SCOPE",
+                        "message": "Authenticated principal is missing a tenant scope.",
+                    },
+                )
+                return None, principal
+            body_tid = str(body.get("tenant_id") or "").strip() if isinstance(body, dict) else ""
+            hdr_tid = str(_get_header(self.headers, "X-Tenant-Id") or "").strip()
+            if (body_tid and body_tid != principal.tenant_id) or (hdr_tid and hdr_tid != principal.tenant_id):
+                self._send_json(
+                    403,
+                    {
+                        "error": "FORBIDDEN_TENANT_SCOPE",
+                        "message": "Requested tenant_id does not match authenticated tenant.",
+                    },
+                )
+                return None, principal
+            return billing.normalize_tenant_id(principal.tenant_id, default=DEFAULT_BILLING_TENANT_ID), principal
+        except ValueError as exc:
+            self._send_json(400, {"ok": False, "error": str(exc)})
+            return None, principal
 
     def _resolve_billable_context(
         self, path: str, body: dict[str, Any], tenant_id: str | None = None
@@ -2021,22 +2068,20 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
                     os.environ.get("N8N_BILLING_CHECKOUT_PORTAL_URL", "").strip()
                     and not os.environ.get("STRIPE_SECRET_KEY", "").strip()
                 )
+                tenant_id, principal = self._resolve_billing_tenant_id(
+                    body,
+                    default_tenant_id=DEFAULT_BILLING_TENANT_ID if use_n8n_billing else "default",
+                )
+                if tenant_id is None:
+                    return
                 if use_n8n_billing:
-                    status_code, result = request_n8n_billing_session("checkout", body)
+                    status_code, result = request_n8n_billing_session(
+                        "checkout",
+                        body,
+                        tenant_id=tenant_id,
+                        allow_customer_override=principal.is_admin(),
+                    )
                 else:
-                    principal = db.get_handler_principal(self)
-                    try:
-                        if principal.is_admin():
-                            tenant_id = self._resolve_request_tenant_id(body=body)
-                        else:
-                            req_tid = str(body.get("tenant_id") or _get_header(self.headers, "X-Tenant-Id") or "").strip()
-                            if req_tid and req_tid != principal.tenant_id:
-                                self._send_json(403, {"error": "FORBIDDEN_TENANT_SCOPE", "message": "Requested tenant_id does not match authenticated tenant."})
-                                return
-                            tenant_id = billing.normalize_tenant_id(principal.tenant_id, default=DEFAULT_BILLING_TENANT_ID)
-                    except ValueError as exc:
-                        self._send_json(400, {"ok": False, "error": str(exc)})
-                        return
                     plan_id = str(body.get("plan_id") or body.get("plan_code") or "").strip()
                     success_url = str(body.get("success_url") or "").strip()
                     cancel_url = str(body.get("cancel_url") or "").strip()
@@ -2060,22 +2105,20 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
                     os.environ.get("N8N_BILLING_CHECKOUT_PORTAL_URL", "").strip()
                     and not os.environ.get("STRIPE_SECRET_KEY", "").strip()
                 )
+                tenant_id, principal = self._resolve_billing_tenant_id(
+                    body,
+                    default_tenant_id=DEFAULT_BILLING_TENANT_ID if use_n8n_billing else "default",
+                )
+                if tenant_id is None:
+                    return
                 if use_n8n_billing:
-                    status_code, result = request_n8n_billing_session("portal", body)
+                    status_code, result = request_n8n_billing_session(
+                        "portal",
+                        body,
+                        tenant_id=tenant_id,
+                        allow_customer_override=principal.is_admin(),
+                    )
                 else:
-                    principal = db.get_handler_principal(self)
-                    try:
-                        if principal.is_admin():
-                            tenant_id = self._resolve_request_tenant_id(body=body)
-                        else:
-                            req_tid = str(body.get("tenant_id") or _get_header(self.headers, "X-Tenant-Id") or "").strip()
-                            if req_tid and req_tid != principal.tenant_id:
-                                self._send_json(403, {"error": "FORBIDDEN_TENANT_SCOPE", "message": "Requested tenant_id does not match authenticated tenant."})
-                                return
-                            tenant_id = billing.normalize_tenant_id(principal.tenant_id, default=DEFAULT_BILLING_TENANT_ID)
-                    except ValueError as exc:
-                        self._send_json(400, {"ok": False, "error": str(exc)})
-                        return
                     return_url = str(body.get("return_url") or "").strip()
                     flow_type = str(body.get("flow_type") or "").strip() or None
                     status_code, result = billing.create_portal_session(
