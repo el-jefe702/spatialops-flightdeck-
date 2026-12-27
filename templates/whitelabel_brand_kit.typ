@@ -129,37 +129,7 @@
   notes: "All color, typography, and issuer tokens are resolved dynamically from backend/branding.py and validated against backend/brands/brand.schema.json.",
 )
 
-#let _raw_payload = sys.inputs.at("payload", default: "").trim()
-#let _raw_payload_file = sys.inputs.at("payload_file", default: "").trim()
-#let _parsed_data = if _raw_payload != "" {
-  json(bytes(_raw_payload))
-} else if _raw_payload_file != "" {
-  json(_raw_payload_file)
-} else {
-  default-data
-}
-#let data = if type(_parsed_data) == dictionary { _parsed_data } else { default-data }
-
-#let safe_rgb(hex_val, fallback) = {
-  if type(hex_val) == str and hex_val.starts-with("#") and (hex_val.len() == 7 or hex_val.len() == 4 or hex_val.len() == 9) {
-    rgb(hex_val)
-  } else {
-    fallback
-  }
-}
-
-#let status_badge(label, ok: true) = {
-  let fill_col = if ok { rgb("#ECFDF5") } else { rgb("#FEF2F2") }
-  let stroke_col = if ok { rgb("#10B981") } else { rgb("#EF4444") }
-  let text_col = if ok { rgb("#065F46") } else { rgb("#991B1B") }
-  box(
-    fill: fill_col,
-    stroke: 0.6pt + stroke_col,
-    radius: 2.5pt,
-    inset: (x: 5pt, y: 2pt),
-    text(font: mono_stack, size: 6.5pt, weight: "bold", fill: text_col)[#label],
-  )
-}
+#let data = load_payload(default-data)
 
 #let doc_code = get_str(data, "doc_code", fallback: default-data.doc_code)
 #let matter_id = get_str(data, "matter_id", fallback: default-data.matter_id)
@@ -236,7 +206,7 @@
   gutter: 8pt,
   ..palette.map(sw => {
     let sw_hex = get_str(sw, "hex", fallback: "#0F172A")
-    let sw_col = safe_rgb(sw_hex, brand_panel)
+    let sw_col = parse_color(sw_hex, brand_panel)
     let sw_level = get_str(sw, "wcag_level", fallback: "AA")
     let sw_ratio = get_str(sw, "contrast_ratio", fallback: "4.5:1")
     let sw_ok = sw_level == "AA" or sw_level == "AAA" or sw_level == "AA Large"
@@ -261,7 +231,7 @@
         columns: (1fr, auto),
         align: (left + horizon, right + horizon),
         text(font: body_stack, size: 8.2pt, weight: "bold", fill: brand_panel)[#get_str(sw, "name", fallback: if sw_tok != "" { sw_tok } else { "Token" })],
-        status_badge(sw_level + " · " + sw_ratio, ok: sw_ok),
+        pill_badge(sw_level + " · " + sw_ratio, ok: sw_ok),
       )
       #v(2pt)
       #text(font: mono_stack, size: 7pt, weight: "bold", fill: text_secondary)[#sw_hex · #sw_tok]
@@ -407,7 +377,7 @@
         Tenant issuer: *#tenant_issuer* · Schema: `#schema_ref` · Scope: `#isolation_scope` · Parent marks detected: *#str(parent_marks_found)*.
       ]
     ],
-    status_badge(if iso_ok { "PASS · 0 LEAKS" } else { "HOLD · LEAK DETECTED" }, ok: iso_ok),
+    pill_badge(if iso_ok { "PASS · 0 LEAKS" } else { "HOLD · LEAK DETECTED" }, ok: iso_ok),
   )
 ]
 

@@ -203,14 +203,18 @@
     #v(7pt)
     #line(length: 100%, stroke: 0.5pt + brand_panel)
     #v(5pt)
-    #stack(
-      dir: ltr,
-      spacing: 6pt,
+    #let pills = (
       meta_pill("MATTER", matter_id),
       meta_pill("REV", rev),
       meta_pill("SCOPE", classification),
       meta_pill("ISSUER", brand_name),
-    )
+    ).filter(p => p != none)
+    #if pills.len() > 0 {
+      block(width: 100%, spacing: 0pt)[
+        #set par(leading: 5pt, spacing: 0pt)
+        #pills.join([#h(6pt, weak: true)#sym.zws])
+      ]
+    }
   ]
   v(7pt)
 }
@@ -323,4 +327,65 @@
     #text(font: body_stack, size: 9pt, fill: brand_text)[#body_content]
   ]
   v(3pt)
+}
+
+#let merge_dicts(base, over) = {
+  if type(over) != dictionary {
+    return if over == none { base } else { over }
+  }
+  if type(base) != dictionary {
+    return over
+  }
+  let res = base
+  for (k, v) in over.pairs() {
+    if v == none {
+      continue
+    }
+    if k in res and type(res.at(k)) == dictionary and type(v) == dictionary {
+      res.insert(k, merge_dicts(res.at(k), v))
+    } else {
+      res.insert(k, v)
+    }
+  }
+  res
+}
+
+#let load_payload(default_data) = {
+  let raw_str = sys.inputs.at("payload", default: "").trim()
+  let file_path = sys.inputs.at("payload_file", default: "").trim()
+  let parsed = if raw_str != "" {
+    json(bytes(raw_str))
+  } else if file_path != "" {
+    json(file_path)
+  } else {
+    (:)
+  }
+  if type(parsed) == dictionary {
+    merge_dicts(default_data, parsed)
+  } else {
+    default_data
+  }
+}
+
+#let parse_color(val, fallback) = {
+  if type(val) == color {
+    val
+  } else if type(val) == str and val.starts-with("#") and (val.len() == 4 or val.len() == 7 or val.len() == 9) {
+    rgb(val)
+  } else {
+    fallback
+  }
+}
+
+#let pill_badge(label, ok: true) = {
+  let fill_col = if ok { rgb("#ECFDF5") } else { rgb("#FEF2F2") }
+  let stroke_col = if ok { rgb("#10B981") } else { rgb("#EF4444") }
+  let text_col = if ok { rgb("#065F46") } else { rgb("#991B1B") }
+  box(
+    fill: fill_col,
+    stroke: 0.6pt + stroke_col,
+    radius: 2.5pt,
+    inset: (x: 5pt, y: 2pt),
+    text(font: mono_stack, size: 6.5pt, weight: "bold", fill: text_col)[#label],
+  )
 }

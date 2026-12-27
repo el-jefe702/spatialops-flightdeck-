@@ -57,16 +57,7 @@
   ),
 )
 
-#let _raw_payload = sys.inputs.at("payload", default: "").trim()
-#let _raw_payload_file = sys.inputs.at("payload_file", default: "").trim()
-#let _parsed_data = if _raw_payload != "" {
-  json(bytes(_raw_payload))
-} else if _raw_payload_file != "" {
-  json(_raw_payload_file)
-} else {
-  default-data
-}
-#let data = if type(_parsed_data) == dictionary { _parsed_data } else { default-data }
+#let data = load_payload(default-data)
 
 #let checkbox_cell(done) = {
   let is_done = done == true
