@@ -91,6 +91,10 @@
               "name": "Content-Type"
             },
             {
+              "name": "Accept",
+              "value": "application/json"
+            },
+            {
               "value": "={{ $json.tenant_id || $json.tenantId || 'internal' }}",
               "name": "X-Tenant-Id"
             }

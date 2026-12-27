@@ -90,7 +90,16 @@
         },
         "url": "http://host.docker.internal:8726/api/stage02/generate",
         "method": "POST",
-        "specifyBody": "json"
+        "specifyBody": "json",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        }
       },
       "waitBetweenTries": 2000,
       "onError": "continueErrorOutput"
