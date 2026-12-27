@@ -305,7 +305,7 @@ def test_tma_html_wires_branding_slots_and_hides_internal_env_vars_and_domains()
     html = TMA_HTML.read_text(encoding="utf-8")
 
     # flightdeck-branding.js loaded after flightdeck-core.js and before flightdeck-tma-app.js
-    assert '<script src="/assets/flightdeck-branding.js" defer></script>' in html
+    assert '<script src="/assets/flightdeck-branding.js?v=3" defer></script>' in html
     assert html.index("/assets/flightdeck-core.js") < html.index("/assets/flightdeck-branding.js")
     assert html.index("/assets/flightdeck-branding.js") < html.index("/assets/flightdeck-tma-app.js")
 
