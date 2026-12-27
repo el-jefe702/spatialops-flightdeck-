@@ -283,3 +283,91 @@ def test_typst_cli_compiles_escaped_and_fenced_markdown(tmp_path: Path) -> None:
     )
     assert proc.returncode == 0, f"typst compile failed: {proc.stderr}"
     assert pdf_file.is_file() and pdf_file.stat().st_size > 0
+
+
+def test_filter_manifest_artifacts_case_insensitive_and_preserves_list_matter_files(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    assert doc_helpers.VOLATILE_SIDECAR_SUFFIXES == (
+        ".meta.json",
+        "_build_log.json",
+        "_gmail_draft.json",
+    )
+
+    assert doc_helpers.is_volatile_sidecar("MAT-20261227-901_Deliverable_v1.1.META.JSON") is True
+    assert doc_helpers.is_volatile_sidecar("MAT-20261227-901_Deliverable_v1.1_Build_Log.JSON") is True
+    assert doc_helpers.is_volatile_sidecar("INV-MAT-20261227-901_v1.1_GMAIL_DRAFT.json") is True
+    assert doc_helpers.is_volatile_sidecar("MAT-20261227-901_Deliverable_v1.1.pdf") is False
+    assert doc_helpers.is_volatile_sidecar("MAT-20261227-901_catalog_manifest.json") is False
+    assert doc_helpers.is_volatile_sidecar("") is False
+
+    mid = "MAT-20261227-901"
+    rev = "v1.1"
+    sample_entries = [
+        {"name": f"{mid}_Spec_{rev}.md", "scope": "workspace", "bytes": 120},
+        {"name": f"{mid}_BOM_Pricing_{rev}.csv", "scope": "workspace", "bytes": 240},
+        {"name": f"{mid}_LaserLayout_{rev}.svg", "scope": "workspace", "bytes": 360},
+        {"name": f"{mid}_Deliverable_{rev}.pdf", "scope": "workspace", "bytes": 480},
+        {"name": f"{mid}_Deliverable_{rev}.typ", "scope": "root", "bytes": 500},
+        {"name": f"{mid}_Deliverable_{rev}.meta.json", "scope": "workspace", "bytes": 90},
+        {"name": f"{mid}_Deliverable_{rev}.META.JSON", "scope": "root", "bytes": 91},
+        {"name": f"{mid}_Deliverable_{rev}_build_log.json", "scope": "workspace", "bytes": 80},
+        {"name": f"{mid}_Deliverable_{rev}_Build_Log.JSON", "scope": "workspace", "bytes": 81},
+        {"name": f"INV-{mid}_{rev}.pdf", "scope": "root", "bytes": 600},
+        {"name": f"inv-{mid}_{rev}.typ", "scope": "root", "bytes": 610},
+        {"name": f"INV-{mid}_{rev}_GMAIL_DRAFT.JSON", "scope": "root", "bytes": 70},
+        {"name": f"{mid}_HandoffSignOff_{rev}.pdf", "scope": "root", "bytes": 700},
+        {"name": f"{mid}_handoffsignoff_{rev}.PDF", "scope": "root", "bytes": 701},
+        {"name": f"{mid}_HandoffSignOff_{rev}.meta.json", "scope": "root", "bytes": 71},
+        {"name": "", "scope": "workspace", "bytes": 0},
+    ]
+
+    # Stage 02c mode: excludes self-generated, volatile sidecars, INV-*, and HandoffSignOff
+    stage02c_filtered = doc_helpers.filter_manifest_artifacts(
+        sample_entries,
+        exclude_names={f"{mid}_Deliverable_{rev}.pdf", f"{mid}_Deliverable_{rev}.typ"},
+        exclude_invoices=True,
+        exclude_handoff_signoff=True,
+    )
+    assert [fi["name"] for fi in stage02c_filtered] == [
+        f"{mid}_Spec_{rev}.md",
+        f"{mid}_BOM_Pricing_{rev}.csv",
+        f"{mid}_LaserLayout_{rev}.svg",
+    ]
+
+    # Stage 04 mode: excludes HandoffSignOff and volatile sidecars while keeping deliverables and invoices
+    stage04_filtered = doc_helpers.filter_manifest_artifacts(
+        sample_entries,
+        exclude_names={f"{mid}_HandoffSignOff_{rev}.pdf", f"{mid}_HandoffSignOff_{rev}.meta.json"},
+        exclude_handoff_signoff=True,
+    )
+    assert [fi["name"] for fi in stage04_filtered] == [
+        f"{mid}_Spec_{rev}.md",
+        f"{mid}_BOM_Pricing_{rev}.csv",
+        f"{mid}_LaserLayout_{rev}.svg",
+        f"{mid}_Deliverable_{rev}.pdf",
+        f"{mid}_Deliverable_{rev}.typ",
+        f"INV-{mid}_{rev}.pdf",
+        f"inv-{mid}_{rev}.typ",
+    ]
+
+    # list_matter_files itself remains unfiltered for operator file browsers
+    data_dir = tmp_path / "data"
+    tenant_root = data_dir / "tenants" / "internal"
+    ws_dir = tenant_root / mid
+    ws_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(db, "DATA_DIR", str(data_dir))
+    (ws_dir / f"{mid}_Spec_{rev}.md").write_text("# Spec\n", encoding="utf-8")
+    (ws_dir / f"{mid}_Deliverable_{rev}_build_log.json").write_text("{}", encoding="utf-8")
+    (tenant_root / f"{mid}_Deliverable_{rev}.meta.json").write_text("{}", encoding="utf-8")
+    (tenant_root / f"INV-{mid}_{rev}_gmail_draft.json").write_text("{}", encoding="utf-8")
+
+    raw_names = {fi["name"] for fi in doc_helpers.list_matter_files("internal", mid)}
+    assert {
+        f"{mid}_Spec_{rev}.md",
+        f"{mid}_Deliverable_{rev}_build_log.json",
+        f"{mid}_Deliverable_{rev}.meta.json",
+        f"INV-{mid}_{rev}_gmail_draft.json",
+    }.issubset(raw_names)
+

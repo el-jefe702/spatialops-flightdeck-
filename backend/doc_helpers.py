@@ -1267,6 +1267,56 @@ def list_matter_files(tenant_id: str, matter_id: str) -> list[dict[str, Any]]:
     return list_matter_objects(matter_id, tenant_id=tenant_id)
 
 
+VOLATILE_SIDECAR_SUFFIXES: tuple[str, ...] = (
+    ".meta.json",
+    "_build_log.json",
+    "_gmail_draft.json",
+)
+
+
+def is_volatile_sidecar(filename: str) -> bool:
+    """Return True if filename is a volatile build/audit sidecar (case-insensitive)."""
+    fname_l = str(filename or "").strip().lower()
+    return bool(fname_l) and fname_l.endswith(VOLATILE_SIDECAR_SUFFIXES)
+
+
+def filter_manifest_artifacts(
+    files: list[dict[str, Any]],
+    *,
+    exclude_names: set[str] | frozenset[str] | tuple[str, ...] | list[str] | None = None,
+    exclude_invoices: bool = False,
+    exclude_handoff_signoff: bool = False,
+) -> list[dict[str, Any]]:
+    """Filter matter file entries for deterministic client PDF manifests.
+
+    Always excludes volatile sidecars (`.meta.json`, `_build_log.json`,
+    `_gmail_draft.json`) and any explicitly listed `exclude_names` using
+    case-insensitive matching. Optionally excludes `INV-*` invoice files and
+    Stage 04 `HandoffSignOff` outputs while preserving deterministic ordering.
+    """
+    excluded_l = {str(n).strip().lower() for n in (exclude_names or ()) if str(n).strip()}
+    filtered: list[dict[str, Any]] = []
+    for fi in files:
+        if not isinstance(fi, dict):
+            continue
+        fname = str(fi.get("name") or "").strip()
+        if not fname:
+            continue
+        fname_l = fname.lower()
+        if fname_l in excluded_l:
+            continue
+        if fname_l.endswith(VOLATILE_SIDECAR_SUFFIXES):
+            continue
+        if exclude_invoices and fname_l.startswith("inv-"):
+            continue
+        if exclude_handoff_signoff and (
+            "_handoffsignoff" in fname_l or fname_l.startswith("handoffsignoff")
+        ):
+            continue
+        filtered.append(fi)
+    return filtered
+
+
 _TYPST_SLASH_RE = re.compile(r"(https?://)|(/{2,})")
 _TYPST_LEADING_EQ_RE = re.compile(r"(?m)^([ \t]*)(=+)")
 _MD_FENCE_OPEN_RE = re.compile(r"^(`{3,})([^`]*)$")
@@ -1945,14 +1995,18 @@ def build_handoff_signoff_payload(
         try:
             tdir = tenant_dir(tid)
             mdir = matter_dir(tid, mid)
-            matter_files = list_matter_files(tid, mid)
+            matter_files = filter_manifest_artifacts(
+                list_matter_files(tid, mid),
+                exclude_names=self_generated,
+                exclude_handoff_signoff=True,
+            )
         except ValueError:
             tdir = ""
             mdir = ""
             matter_files = []
         for fi in matter_files:
             fname = str(fi.get("name") or "")
-            if not fname or fname in self_generated:
+            if not fname:
                 continue
             scope = str(fi.get("scope") or "workspace").lower()
             try:
@@ -2109,6 +2163,7 @@ def compile_lifecycle_template(
         if resolved_stamp:
             if branding.is_within_typst_root(resolved_stamp):
                 stamp_typst_path = branding.typst_asset_path(resolved_stamp)
+                compile_assets[stamp_typst_path] = resolved_stamp
             else:
                 stamp_typst_path = f"/assets/{os.path.basename(resolved_stamp)}"
                 compile_assets[stamp_typst_path] = resolved_stamp
@@ -2116,7 +2171,9 @@ def compile_lifecycle_template(
 
     if input_mode == "payload_file" and payload_file and not payload and not effective_white_label:
         if branding.is_within_typst_root(payload_file):
-            extra_inputs["payload_file"] = branding.typst_asset_path(payload_file)
+            payload_typst_path = branding.typst_asset_path(payload_file)
+            compile_assets[payload_typst_path] = payload_file
+            extra_inputs["payload_file"] = payload_typst_path
         else:
             staged_rel = "/inputs/payload.json"
             compile_assets[staged_rel] = payload_file
