@@ -79,24 +79,6 @@
     urlSeq: 0
   };
 
-  function _escapeHtml(s) {
-    if (typeof escapeHtml === 'function') return escapeHtml(s);
-    return String(s == null ? '' : s)
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
-      .replace(/'/g, '&#39;');
-  }
-
-  function _fmtBytes(bytes) {
-    if (typeof fmtBytes === 'function') return fmtBytes(bytes);
-    const n = Number(bytes) || 0;
-    if (n < 1024) return n + ' B';
-    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
-    return (n / (1024 * 1024)).toFixed(1) + ' MB';
-  }
-
   function _withTenantUrl(url) {
     if (typeof withTenantUrl === 'function') return withTenantUrl(url);
     return String(url || '');
@@ -308,7 +290,7 @@
     }
 
     if (els.sizeEl) {
-      els.sizeEl.textContent = byteCount != null ? _fmtBytes(byteCount) : '';
+      els.sizeEl.textContent = byteCount != null ? fmtBytes(byteCount) : '';
       els.sizeEl.hidden = byteCount == null;
     }
 
@@ -348,7 +330,7 @@
           '<span class="fd-lightbox-bundle-label">STAGE 05 RELEASE BUNDLE · ' +
           lbState.files.length + ' DELIVERABLE' + (lbState.files.length === 1 ? '' : 'S') +
           '</span>' +
-          '<a class="fd-lightbox-action-btn fd-lightbox-action-primary" href="' + _escapeHtml(zipUrl) + '">Download Release .zip</a>';
+          '<a class="fd-lightbox-action-btn fd-lightbox-action-primary" href="' + escapeHtml(zipUrl) + '">Download Release .zip</a>';
       } else {
         els.bundleBanner.hidden = true;
         els.bundleBanner.textContent = '';
@@ -366,7 +348,7 @@
       btn.className = 'fd-lightbox-file-pill' + (idx === lbState.activeIndex ? ' is-active' : '');
       btn.dataset.fileIndex = String(idx);
       btn.textContent = String(fileObj.name || '');
-      btn.title = String(fileObj.name || '') + ' (' + _fmtBytes(fileObj.bytes) + ')';
+      btn.title = String(fileObj.name || '') + ' (' + fmtBytes(fileObj.bytes) + ')';
       btn.setAttribute('aria-current', idx === lbState.activeIndex ? 'true' : 'false');
       btn.addEventListener('click', function () {
         lbState.activeIndex = idx;
@@ -438,8 +420,8 @@
     if (els.viewerToolbar) {
       els.viewerToolbar.hidden = false;
       els.viewerToolbar.innerHTML =
-        '<span>' + _escapeHtml(String(fileObj.scope || 'deliverable').toUpperCase()) + ' · ' + _escapeHtml(ext ? ext.slice(1).toUpperCase() : 'FILE') + '</span>' +
-        '<span>' + _escapeHtml(_fmtBytes(fileObj.bytes)) + ' · Inline Preview</span>';
+        '<span>' + escapeHtml(String(fileObj.scope || 'deliverable').toUpperCase()) + ' · ' + escapeHtml(ext ? ext.slice(1).toUpperCase() : 'FILE') + '</span>' +
+        '<span>' + escapeHtml(fmtBytes(fileObj.bytes)) + ' · Inline Preview</span>';
     }
 
     els.viewerStage.textContent = '';
@@ -512,9 +494,9 @@
     const fallback = document.createElement('div');
     fallback.className = 'fd-lightbox-empty';
     fallback.innerHTML =
-      '<div class="fd-lightbox-fallback-title">Binary deliverable (' + _escapeHtml(ext || 'asset') + ')</div>' +
-      '<p class="fd-lightbox-fallback-copy">' + _escapeHtml(name) + ' (' + _escapeHtml(_fmtBytes(fileObj.bytes)) + ') cannot be rendered inline in the browser.</p>' +
-      '<a class="fd-lightbox-action-btn fd-lightbox-action-primary" href="' + _escapeHtml(downloadUrl) + '">Download File</a>';
+      '<div class="fd-lightbox-fallback-title">Binary deliverable (' + escapeHtml(ext || 'asset') + ')</div>' +
+      '<p class="fd-lightbox-fallback-copy">' + escapeHtml(name) + ' (' + escapeHtml(fmtBytes(fileObj.bytes)) + ') cannot be rendered inline in the browser.</p>' +
+      '<a class="fd-lightbox-action-btn fd-lightbox-action-primary" href="' + escapeHtml(downloadUrl) + '">Download File</a>';
     els.viewerStage.appendChild(fallback);
   }
 
@@ -732,8 +714,8 @@
     bar.className = 'fd-lightbox-viewer-toolbar';
     const shaShort = info.sha256 ? String(info.sha256).slice(0, 12) : '';
     bar.innerHTML =
-      '<span>' + _escapeHtml(info.pdfFile || 'Compiled.pdf') + ' · ' + _escapeHtml(_fmtBytes(info.pdfBytes)) + '</span>' +
-      '<span>' + _escapeHtml(info.brandLabel || '') + (shaShort ? ' · SHA ' + _escapeHtml(shaShort) : '') + '</span>';
+      '<span>' + escapeHtml(info.pdfFile || 'Compiled.pdf') + ' · ' + escapeHtml(fmtBytes(info.pdfBytes)) + '</span>' +
+      '<span>' + escapeHtml(info.brandLabel || '') + (shaShort ? ' · SHA ' + escapeHtml(shaShort) : '') + '</span>';
 
     const iframe = document.createElement('iframe');
     iframe.className = 'fd-lightbox-pdf-frame fd-lightbox-pp-frame';
@@ -831,7 +813,7 @@
         const badgeInfo = _brandBadgeInfo(effBrand, effWl);
 
         if (els.ppStatusEl) {
-          els.ppStatusEl.textContent = 'Compiled ' + pdfFile + ' (' + _fmtBytes(d.pdf_bytes) + ') · ' + badgeInfo.label;
+          els.ppStatusEl.textContent = 'Compiled ' + pdfFile + ' (' + fmtBytes(d.pdf_bytes) + ') · ' + badgeInfo.label;
         }
         _renderCompiledPreview({
           pdfFile: pdfFile,
