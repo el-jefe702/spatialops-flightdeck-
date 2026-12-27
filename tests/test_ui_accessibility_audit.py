@@ -565,6 +565,65 @@ def test_branding_html_uses_fieldsets_and_one_to_one_color_labels() -> None:
     assert not parser.violations, f"branding.html has <label> elements wrapping multiple controls: {parser.violations}"
 
 
+def test_wcag22_shared_shell_dropzone_and_contrast_remediation() -> None:
+    core_js = (DASHBOARD_DIR / "assets" / "flightdeck-core.js").read_text(encoding="utf-8")
+    upload_js = (DASHBOARD_DIR / "assets" / "flightdeck-upload.js").read_text(encoding="utf-8")
+    stage02_js = (DASHBOARD_DIR / "assets" / "flightdeck-stage02.js").read_text(encoding="utf-8")
+    shell_js = (DASHBOARD_DIR / "assets" / "flightdeck-shell.js").read_text(encoding="utf-8")
+    tma_css = (DASHBOARD_DIR / "assets" / "flightdeck-tma.css").read_text(encoding="utf-8")
+    polish_css = POLISH_CSS.read_text(encoding="utf-8")
+    stage00_html = (DASHBOARD_DIR / "stage_00_intake_router_canonical_json" / "code.html").read_text(encoding="utf-8")
+    pipeline_html = PIPELINE_HTML.read_text(encoding="utf-8")
+    branding_html = (DASHBOARD_DIR / "branding.html").read_text(encoding="utf-8")
+
+    # Req 1: #fd-health-pill-btn aligns accessible name with visible server726 / n8n label
+    assert "fd-health-pill-label" in core_js
+    assert "pill.setAttribute('aria-labelledby'" in core_js
+    assert "pill.setAttribute('aria-label', 'System Diagnostics and Dependency Health')" not in core_js
+
+    # Req 2 & 3: flat dropzone (no nested <button>), named .sr-only file inputs, aligned caller ariaLabels
+    assert '<button type="button" class="fd-dropzone-browse-btn">' not in upload_js
+    assert '<span class="fd-dropzone-browse-btn">Browse files</span>' in upload_js
+    assert "fileInput.setAttribute('aria-label'" in upload_js
+    assert "ariaLabel: 'Drop an intake .json payload here or browse'" in stage00_html
+    assert "ariaLabel: 'Drop CAD, SVG, PDF, or JSON files here (max 10 MiB) Browse files'" in stage02_js
+
+    # Req 4: TMA light-mode --tma-accent meets 4.5:1 contrast (#0369A1)
+    assert "--tma-accent: var(--tg-theme-button-color, #0369A1);" in tma_css
+    assert "#0284C7" not in tma_css
+
+    # Req 5: Stage 00 desktop rail backdrop does not use low-contrast opacity-35 fading
+    assert "opacity-35" not in stage00_html
+
+    # Req 6: #fd-rail-progress-bar carries aria-label directly
+    pb_match = re.search(r'<div\b[^>]*id="fd-rail-progress-bar"[^>]*>', pipeline_html)
+    assert pb_match is not None
+    assert 'role="progressbar"' in pb_match.group(0)
+    assert 'aria-label="Pipeline completion progress"' in pb_match.group(0)
+
+    # Req 7: >=24x24px target size rules for dropzone browse button, footer links, and Stage 03 order column
+    assert ".fd-dropzone-browse-btn {" in polish_css
+    assert "footer a," in polish_css
+    assert "#fd-line-items-table td:nth-child(1) { width: 64px;" in polish_css
+
+    # Req 8: branding.html wraps header links in a <nav> landmark
+    assert '<nav aria-label="Brand Studio navigation"' in branding_html
+
+    # Req 9: tma.html exposes first-focusable skip link and <main id="main-content" tabindex="-1">
+    tma_parsed = _parse_html(DASHBOARD_DIR / "tma.html")
+    assert tma_parsed.first_focusable is not None
+    first_tag, first_attrs = tma_parsed.first_focusable
+    assert first_tag == "a" and first_attrs.get("href") == "#main-content"
+    assert any(m.get("id") == "main-content" and m.get("tabindex") == "-1" for m in tma_parsed.main_tags)
+    assert ".tma-skip-link" in tma_css
+
+    # Req 10: setPopoverOpen moves focus into #fd-header-actions-popover on open and restores on Escape
+    popover_fn = re.search(r"function setPopoverOpen\(open,\s*restoreFocus\)\s*\{.*?\n  \}", shell_js, re.DOTALL)
+    assert popover_fn is not None
+    assert "firstFocusable.focus()" in popover_fn.group(0)
+    assert "actionsBtn.focus()" in popover_fn.group(0)
+
+
 class _Stage00BackdropParser(HTMLParser):
     def __init__(self) -> None:
         super().__init__()
