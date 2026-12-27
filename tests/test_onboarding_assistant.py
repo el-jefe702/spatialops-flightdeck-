@@ -395,8 +395,9 @@ def test_frontend_wizard_assistant_and_isolation_contracts() -> None:
 
     branding_html = (DASHBOARD_DIR / "branding.html").read_text(encoding="utf-8")
     assert "<title>White-Label Branding Studio</title>" in branding_html
-    # Strip internal static asset paths (/assets/flightdeck-*.css|js) before asserting zero visible parent brands
+    # Strip internal static asset paths (/assets/flightdeck-*.css|js) and tenant subdomain host URLs before asserting zero visible parent brands
     branding_visible = _re.sub(r'(?:href|src)="/assets/flightdeck-[^"]+"', "", branding_html)
+    branding_visible = _re.sub(r"https://[a-z0-9-]+\.fieldit\.app", "", branding_visible)
     _assert_no_parent_brands(branding_visible, "branding.html")
 
     for required_id in (

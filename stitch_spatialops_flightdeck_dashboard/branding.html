@@ -63,7 +63,16 @@
     <!-- Title & Action Header -->
     <div class="flex flex-wrap items-end justify-between gap-4">
       <div class="flex flex-col gap-1">
-        <h1 class="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[#F8FAFC]">Branding Onboarding</h1>
+        <div class="fd-title-status-row">
+          <h1 class="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[#F8FAFC]">Branding Onboarding</h1>
+          <span id="subdomain-publish-pill" class="fd-publish-pill is-unpublished" data-publish-status="unpublished" aria-live="polite">
+            <span class="fd-publish-dot" aria-hidden="true"></span>
+            <span id="subdomain-publish-pill-text">Unpublished</span>
+          </span>
+          <a id="subdomain-live-link" href="https://apex-field.fieldit.app" target="_blank" rel="noopener noreferrer" class="fd-subdomain-link is-inactive" title="Open live tenant subdomain">
+            https://apex-field.fieldit.app
+          </a>
+        </div>
         <p class="font-mono text-xs text-[#94A3B8]">
           5-step white-label wizard with conversational AI extraction, human-reviewed diffs, geometric SVG artwork, and WCAG AA tokens.
         </p>
@@ -83,6 +92,9 @@
         </button>
         <button id="btn-save-kit" type="button" data-tma-primary-action="Save Brand Kit" class="fd-btn-primary px-4 py-1.5 font-display text-xs tracking-wide cursor-pointer">
           Save Brand Kit
+        </button>
+        <button id="btn-publish-subdomain" type="button" class="fd-btn fd-btn-publish px-4 py-1.5 rounded font-display text-xs font-semibold tracking-wide cursor-pointer">
+          Publish Subdomain
         </button>
         <button id="btn-apply-launchpad" type="button" class="fd-btn-secondary px-4 py-1.5 font-display text-xs tracking-wide cursor-pointer">
           Apply &amp; Open Launchpad →
