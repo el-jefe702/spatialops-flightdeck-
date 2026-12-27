@@ -556,6 +556,7 @@ def test_stage02c_static_site_persists_site_tree_and_passes_stage05_bundle(
     db.update_state(
         "internal",
         {"matter_id": mid, "gates": {"03-m2": "INVOICED", "04": "COMMITTED_ISOLATED"}},
+        allow_protected_gates=True,
     )
 
     class _BundleHandler:
