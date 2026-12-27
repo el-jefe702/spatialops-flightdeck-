@@ -253,9 +253,15 @@ def _assemble_stage02c_payload(
     svg_bytes = doc_helpers.get_matter_bytes(mid, svg_name_found) if svg_name_found else None
     svg_rel_typst = f"/assets/{svg_name_found}" if svg_bytes else ""
 
+    volatile_suffixes = (".meta.json", "_build_log.json", "_gmail_draft.json")
+    handoff_prefix = f"{mid}_HandoffSignOff_"
     cur_files = [
         fi for fi in list_matter_files(tenant_id, mid)
-        if fi.get("name") not in self_generated_names
+        if (fname := str(fi.get("name") or ""))
+        and fname not in self_generated_names
+        and not fname.endswith(volatile_suffixes)
+        and not fname.startswith("INV-")
+        and not fname.startswith(handoff_prefix)
     ]
 
     build_ts_iso, build_ts_epoch = branding.resolve_build_timestamp(

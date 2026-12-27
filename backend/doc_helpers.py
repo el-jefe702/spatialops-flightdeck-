@@ -1799,6 +1799,7 @@ def build_handoff_signoff_payload(
             f"{mid}_HandoffSignOff_{rev}.pdf",
             f"{mid}_HandoffSignOff_{rev}.meta.json",
         }
+        volatile_suffixes = (".meta.json", "_build_log.json", "_gmail_draft.json")
         tid = str(state.get("tenant_id") or db.INTERNAL_TENANT_ID)
         try:
             tdir = tenant_dir(tid)
@@ -1810,7 +1811,7 @@ def build_handoff_signoff_payload(
             matter_files = []
         for fi in matter_files:
             fname = str(fi.get("name") or "")
-            if not fname or fname in self_generated:
+            if not fname or fname in self_generated or fname.endswith(volatile_suffixes):
                 continue
             scope = str(fi.get("scope") or "workspace").lower()
             try:

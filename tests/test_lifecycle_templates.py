@@ -23,6 +23,7 @@ for _p in (str(REPO_ROOT), str(BACKEND_DIR), str(SCRIPTS_DIR)):
 import branding  # noqa: E402
 import db  # noqa: E402
 import doc_helpers as lifecycle_templates  # noqa: E402
+import integrations  # noqa: E402
 import routes_get  # noqa: E402
 import routes_stage02c_04  # noqa: E402
 
@@ -501,3 +502,127 @@ def test_quote_sow_status_stamps_with_png_asset_and_vector_fallback(
     # DRAFT vs APPROVED must differ (stamp rendered on APPROVED)
     assert hashes_by_status["DRAFT"] != hashes_by_status["APPROVED"]
     assert hashes_by_status["VERIFIED"] != hashes_by_status["DRAFT"]
+
+
+def test_stage04_handoff_signoff_deterministic_across_stage02c_and_stage03m2_recompiles(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    data_dir = _init_temp_db(monkeypatch, tmp_path)
+
+    def fake_run(cmd: list[str], *args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if len(cmd) >= 2 and cmd[1] == "--version":
+            return subprocess.CompletedProcess(cmd, 0, stdout="typst 0.15.1\n", stderr="")
+        root_idx = cmd.index("--root")
+        assert cmd[root_idx + 1] != "/"
+        ts_idx = cmd.index("--creation-timestamp")
+        typ_src = Path(cmd[-2]).read_bytes()
+        inputs = [cmd[i + 1] for i in range(len(cmd) - 1) if cmd[i] == "--input"]
+        digest = hashlib.sha256(
+            typ_src + cmd[ts_idx + 1].encode("utf-8") + "|".join(inputs).encode("utf-8")
+        ).digest()
+        Path(cmd[-1]).write_bytes(b"%PDF-1.4\n" + digest)
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr(integrations, "create_gmail_draft", lambda draft, pdf: {"mode": "local_staged"})
+
+    current_ts = {"value": "2026-12-27T12:00:00Z"}
+    monkeypatch.setattr(db, "utc_now", lambda: current_ts["value"])
+
+    mid = "MAT-20261227-902"
+    rev = "v1.1"
+    db.create_matter(
+        "internal",
+        mid,
+        entity="SpatialOps",
+        isolated=True,
+        nickname="Stage 04 Cross-Stage Determinism",
+        intake_summary="Verify Stage 04 excludes volatile sidecars while hashing real deliverables.",
+    )
+    db.update_state(
+        "internal",
+        {
+            "matter_id": mid,
+            "revision": rev,
+            "pricing_tier": "PARTNER_25",
+            "full_value_usd": 400.0,
+            "quote_usd": 300.0,
+            "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS"},
+        },
+        allow_quote_approval=True,
+    )
+
+    mdir = data_dir / "tenants" / "internal" / mid
+    mdir.mkdir(parents=True, exist_ok=True)
+    (mdir / f"{mid}_Spec_{rev}.md").write_text("# Spec\n\nLocked spec.\n", encoding="utf-8")
+    (mdir / f"{mid}_BOM_Pricing_{rev}.csv").write_text(
+        "Line Item,Category,Qty/Hrs,Unit Rate ($),Line Total ($)\n"
+        "Fabrication,Services,1,400.00,400.00\n"
+        "Partner Credit,Credit,-,-,-100.00\n"
+        "Net Total,TOTAL,-,-,300.00\n",
+        encoding="utf-8",
+    )
+    (mdir / f"{mid}_LaserLayout_{rev}.svg").write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"></svg>\n',
+        encoding="utf-8",
+    )
+
+    # Produce Stage 02c deliverable and Stage 03-M2 invoice (plus volatile sidecars)
+    h_02c_1 = FakeHandler()
+    routes_stage02c_04.handle_post_stage02c_04(h_02c_1, "/api/stage02c/compile", {"matter_id": mid})
+    assert h_02c_1.status_code == 200, h_02c_1.payload
+
+    current_ts["value"] = "2026-12-27T12:05:00Z"
+    h_03m2_1 = FakeHandler()
+    routes_stage02c_04.handle_post_stage02c_04(h_03m2_1, "/api/stage03m2/invoice", {"matter_id": mid})
+    assert h_03m2_1.status_code == 200, h_03m2_1.payload
+
+    # Inspect build_handoff_signoff_payload directly
+    state = db.get_state("internal", mid)
+    payload_1 = lifecycle_templates.build_handoff_signoff_payload(state)
+    artifact_names = {str(a.get("name") or "") for a in payload_1["artifacts"]}
+    assert f"{mid}_Deliverable_{rev}.pdf" in artifact_names
+    assert f"INV-{mid}_{rev}.pdf" in artifact_names
+    assert f"{mid}_Spec_{rev}.md" in artifact_names
+    assert f"{mid}_BOM_Pricing_{rev}.csv" in artifact_names
+    assert f"{mid}_LaserLayout_{rev}.svg" in artifact_names
+    assert not any(
+        n.endswith((".meta.json", "_build_log.json", "_gmail_draft.json")) for n in artifact_names
+    ), f"Volatile sidecars leaked into Stage 04 artifacts: {sorted(artifact_names)}"
+
+    # Caller-provided overrides["artifacts"] must remain preserved
+    custom_artifacts = [{"name": "custom_override.pdf", "scope": "ROOT", "size": "123 B", "sha256": "0" * 64}]
+    payload_override = lifecycle_templates.build_handoff_signoff_payload(
+        state, body={"artifacts": custom_artifacts}
+    )
+    assert payload_override["artifacts"] == custom_artifacts
+
+    # Compile Stage 04 before earlier-stage recompiles
+    current_ts["value"] = "2026-12-27T12:10:00Z"
+    h_04_1 = FakeHandler()
+    routes_stage02c_04.handle_post_stage02c_04(h_04_1, "/api/stage04/handoff_signoff", {"matter_id": mid})
+    assert h_04_1.status_code == 200, h_04_1.payload
+
+    meta_02c_path = data_dir / "tenants" / "internal" / f"{mid}_Deliverable_{rev}.meta.json"
+    meta_02c_before = meta_02c_path.read_text(encoding="utf-8")
+
+    # Advance wall-clock timestamp and recompile Stage 02c and Stage 03-M2 so sidecars change on disk
+    current_ts["value"] = "2026-12-27T12:20:00Z"
+    h_02c_2 = FakeHandler()
+    routes_stage02c_04.handle_post_stage02c_04(h_02c_2, "/api/stage02c/compile", {"matter_id": mid})
+    assert h_02c_2.status_code == 200, h_02c_2.payload
+    assert meta_02c_path.read_text(encoding="utf-8") != meta_02c_before
+
+    current_ts["value"] = "2026-12-27T12:25:00Z"
+    h_03m2_2 = FakeHandler()
+    routes_stage02c_04.handle_post_stage02c_04(h_03m2_2, "/api/stage03m2/invoice", {"matter_id": mid})
+    assert h_03m2_2.status_code == 200, h_03m2_2.payload
+
+    # Recompile Stage 04 and verify byte-identical SHA-256 digest
+    current_ts["value"] = "2026-12-27T12:30:00Z"
+    h_04_2 = FakeHandler()
+    routes_stage02c_04.handle_post_stage02c_04(h_04_2, "/api/stage04/handoff_signoff", {"matter_id": mid})
+    assert h_04_2.status_code == 200, h_04_2.payload
+    assert h_04_2.payload["pdf_sha256"] == h_04_1.payload["pdf_sha256"]
+
