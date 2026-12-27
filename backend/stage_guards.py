@@ -8,6 +8,9 @@ from collections.abc import Callable
 PRE_QUOTE_STAGES = frozenset({"00", "01", "01b", "03-m1"})
 APPROVED_QUOTE_VERDICTS = frozenset({"APPROVED", "PILOT_ZERO"})
 UNTRUSTED_BYPASS_KEYS = frozenset({"pilot_zero", "bypass_quote_brake", "skip_quote_brake", "force"})
+STAGE02C_WAIVER_KEYS = frozenset(
+    {"waive_cad_check", "cad_required", "waive_reference_photo", "reference_photo_required"}
+)
 STAGE02_OUTPUT_VERDICTS = frozenset({"FILES_PRODUCED", "PASS", "COMPLETE"})
 
 
@@ -16,6 +19,22 @@ def strip_untrusted_bypass_keys(body: Any) -> dict[str, Any]:
     if not isinstance(body, dict):
         return {}
     return {k: v for k, v in body.items() if k not in UNTRUSTED_BYPASS_KEYS}
+
+
+def extract_stage02c_waiver_flags(body: Any) -> list[str]:
+    """Return active Stage 02c QA waiver flag tokens requested in a compile payload."""
+    if not isinstance(body, dict):
+        return []
+    flags: list[str] = []
+    if bool(body.get("waive_cad_check", False)):
+        flags.append("waive_cad_check=true")
+    if body.get("cad_required") is False:
+        flags.append("cad_required=false")
+    if bool(body.get("waive_reference_photo", False)):
+        flags.append("waive_reference_photo=true")
+    if body.get("reference_photo_required") is False:
+        flags.append("reference_photo_required=false")
+    return flags
 
 
 def format_committed_verdict(revision: str) -> str:

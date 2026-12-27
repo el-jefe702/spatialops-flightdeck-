@@ -291,6 +291,20 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
         if not db.require_write(self):
             return True
         body = stage_guards.strip_untrusted_bypass_keys(body)
+        waiver_flags = stage_guards.extract_stage02c_waiver_flags(body)
+        principal = db.get_handler_principal(self)
+        if waiver_flags and not principal.is_admin():
+            self._send_json(
+                403,
+                {
+                    "error": "FORBIDDEN_ADMIN_ONLY",
+                    "message": "Stage 02c QA waivers require internal_admin role.",
+                    "role": principal.role,
+                    "tenant_id": principal.tenant_id,
+                    "waiver_flags": waiver_flags,
+                },
+            )
+            return True
         tenant_id = _resolve_tenant_or_400(self, body)
         if tenant_id is None:
             return True
@@ -526,17 +540,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                 if marker in typ_source:
                     qa_issues.append(f"Detected forbidden marker: {marker}")
 
-            waiver_flags: list[str] = []
-            if bool(body.get("waive_cad_check", False)):
-                waiver_flags.append("waive_cad_check=true")
-            if body.get("cad_required") is False:
-                waiver_flags.append("cad_required=false")
-            if bool(body.get("waive_reference_photo", False)):
-                waiver_flags.append("waive_reference_photo=true")
-            if body.get("reference_photo_required") is False:
-                waiver_flags.append("reference_photo_required=false")
-
-            # Hard CAD template mismatch gate (bypassed when waive_cad_check=true or cad_required=false)
+            # Hard CAD template mismatch gate (bypassed only by internal_admin waiver flags)
             waive_cad = bool(body.get("waive_cad_check", False)) or (body.get("cad_required") is False)
             non_box_ctx = f"{brief} {nick}".lower()
             is_non_box = any(k in non_box_ctx for k in ("mustang", "balsa", "aircraft", "glider", "flyer", "tree", "jewelry", "p35", "p-35"))
@@ -591,6 +595,18 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                             f"CAD_TEMPLATE_MISMATCH: no valid matching .scad archetype ({'; '.join(detail_parts)}; "
                             "pass waive_cad_check=true to override)"
                         )
+                elif locked_arch or is_non_box:
+                    active_entity = str(brand.get("entity") or "").strip().lower()
+                    detail_parts = ["no .scad files found"]
+                    if is_non_box:
+                        detail_parts.append("non-box project")
+                    if locked_arch:
+                        detail_parts.append(f"expected archetype '{locked_arch}'")
+                    detail_parts.append(f"entity='{active_entity}'")
+                    qa_issues.append(
+                        f"CAD_TEMPLATE_MISMATCH: missing required .scad file ({'; '.join(detail_parts)}; "
+                        "pass waive_cad_check=true to override)"
+                    )
 
             # Reference-photo gate: enforce when explicitly required or on revision round 2+ (unless waived)
             waive_ref = bool(body.get("waive_reference_photo", False)) or (body.get("reference_photo_required") is False)
@@ -618,12 +634,20 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                     )
 
             if waiver_flags:
+                principal_id = principal.user_id or principal.email or principal.role
+                if principal.email and principal.email != principal_id:
+                    principal_label = f"{principal_id} ({principal.email})"
+                else:
+                    principal_label = principal_id
                 with STATE_LOCK:
                     db.update_state(
                         tenant_id,
                         {
                             "matter_id": mid,
-                            "event": f"Stage 02c QA waiver applied: {', '.join(waiver_flags)}",
+                            "event": (
+                                f"Stage 02c QA waiver applied by {principal_label} "
+                                f"({principal.role}): {', '.join(waiver_flags)}"
+                            ),
                         },
                     )
 
@@ -851,26 +875,27 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                 raise
             except Exception as exc:
                 print(
-                    f"[stage02c] optional Zola static site build failed for {mid}: {exc}",
+                    f"[stage02c] Zola static site build failed for {mid}: {exc}",
                     file=sys.stderr,
                     flush=True,
                 )
                 err_exit = int(getattr(exc, "exit_code", 1))
                 err_stderr = str(getattr(exc, "stderr", "") or str(exc))
                 err_zola_ver = str(getattr(exc, "zola_version", "") or "")
+                err_code = str(getattr(exc, "error_code", "") or "zola_build_failed")
                 with STATE_LOCK:
-                    updated_state = db.update_state(
+                    hold_state = db.update_state(
                         tenant_id,
                         {
                             "matter_id": mid,
+                            "gates": {"02c": "HOLD"},
                             "event": (
-                                f"Stage 02c WARNING: static site build failed "
+                                f"Stage 02c HOLD: static site build failed "
                                 f"(brand={brand['entity']} · exit_code={err_exit}): {exc}"
                             )[:240],
                         },
                     )
-                ctx.data["state"] = updated_state
-                ctx.data["site_build"] = {
+                site_err = {
                     "status": "ERROR",
                     "exit_code": err_exit,
                     "error": str(exc),
@@ -878,7 +903,19 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                     "zola_version": err_zola_ver,
                     "brand": brand["entity"],
                 }
-                return f"Static site build failed (non-blocking): {exc}"
+                ctx.data["state"] = hold_state
+                ctx.data["site_build"] = site_err
+                ctx.data["error_result"] = {
+                    "status": "ERROR",
+                    "error_code": err_code,
+                    "exit_code": err_exit,
+                    "error": str(exc),
+                    "stderr": err_stderr,
+                    "brand": brand["entity"],
+                    "site_build": site_err,
+                    "state": hold_state,
+                }
+                raise
 
         def _finalize_02c(ctx: job_runner.JobContext) -> dict[str, Any]:
             resp: dict[str, Any] = {
@@ -905,10 +942,10 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             ("prepare_typst", "Assemble Typst Deliverable Source", _step_prepare_typst),
             ("qa_scan", "Run Pre-Compile QA & Firewall Checks", _step_qa_scan),
             ("typst_compile", "Compile PDF with Typst", _step_typst_compile),
-            ("state_update", "Record Gate 02c PASS", _step_state_update),
         ]
         if include_static_site:
             steps.append(("zola_site_build", "Compile Branded Static Site with Zola", _step_zola_site_build))
+        steps.append(("state_update", "Record Gate 02c PASS", _step_state_update))
 
         if is_async:
             job = job_runner.start_job(
@@ -939,16 +976,19 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             raise
         try:
             _step_typst_compile(sync_ctx)
-            _step_state_update(sync_ctx)
             if include_static_site:
                 _step_zola_site_build(sync_ctx)
+            _step_state_update(sync_ctx)
             self._send_json(200, _finalize_02c(sync_ctx))
         except LookupError:
             self._send_json(404, {"error": "matter_not_found", "matter_id": mid})
         except typst_runner.TypstError as e:
             self._send_json(500, e.to_error_payload())
         except Exception as e:
-            self._send_json(500, {"status": "ERROR", "exit_code": 1, "error": str(e), "stderr": str(e)})
+            if isinstance(sync_ctx.data.get("error_result"), dict):
+                self._send_json(500, sync_ctx.data["error_result"])
+            else:
+                self._send_json(500, {"status": "ERROR", "exit_code": 1, "error": str(e), "stderr": str(e)})
         return True
 
     if path == "/api/stage03m2/invoice":
