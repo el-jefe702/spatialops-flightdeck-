@@ -156,6 +156,15 @@
         "sendBody": true,
         "options": {
           "timeout": 180000
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
         }
       },
       "position": [
@@ -166,9 +175,9 @@
       "waitBetweenTries": 2000,
       "id": "http-tier3",
       "retryOnFail": true,
-      "continueOnFail": true,
       "maxTries": 2,
-      "name": "Call Tier 3 Worker"
+      "name": "Call Tier 3 Worker",
+      "onError": "continueRegularOutput"
     },
     {
       "typeVersion": 1,

@@ -11,7 +11,7 @@ import threading
 import urllib.error
 import urllib.parse
 import urllib.request
-from http.server import ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -697,3 +697,415 @@ def test_fieldit_onboarding_checkout_status_and_portal_e2e(
     finally:
         server.shutdown()
         server.server_close()
+
+
+# ---------------------------------------------------------------------------
+# 7. Active-Sub Guard, Portal Deep-Link, Multi-Seat & Invoice Recovery
+# ---------------------------------------------------------------------------
+
+
+def test_checkout_blocked_with_409_for_active_and_trialing_subscribers(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _init_temp_db(monkeypatch, tmp_path)
+    monkeypatch.setenv("STRIPE_SECRET_KEY", "sk_test_guard")
+    monkeypatch.setenv("STRIPE_API_BASE", "https://api.stripe.test")
+
+    stripe_calls: List[str] = []
+
+    def _mock_urlopen(req: urllib.request.Request, timeout: float = 15.0) -> _MockHTTPResponse:
+        stripe_calls.append(req.full_url)
+        return _MockHTTPResponse({"id": "cs_resub_1", "url": "https://checkout.stripe.com/c/pay/cs_resub_1"})
+
+    monkeypatch.setattr(urllib.request, "urlopen", _mock_urlopen)
+
+    for status in ("active", "trialing"):
+        tid = f"tenant_{status}"
+        db.upsert_subscription(
+            tid,
+            "fieldit_starter",
+            stripe_customer_id=f"cus_{status}",
+            stripe_subscription_id=f"sub_{status}",
+            status=status,
+            provisioned=True,
+        )
+        code, res = billing.create_checkout_session(
+            tenant_id=tid,
+            plan_id="fieldit_pro",
+            success_url="https://flightdeck.local/?checkout=success",
+            cancel_url="https://flightdeck.local/?checkout=canceled",
+            seats=3,
+        )
+        assert code == 409
+        assert res["ok"] is False
+        assert res["error"] == "active_subscription_exists"
+        assert res["portal_endpoint"] == "/api/billing/portal"
+        assert stripe_calls == []
+
+    # Also verify via HTTP route POST /api/billing/checkout
+    raw = json.dumps(
+        {
+            "tenant_id": "tenant_active",
+            "plan_id": "fieldit_pro",
+            "seats": 3,
+            "success_url": "https://flightdeck.local/?checkout=success",
+            "cancel_url": "https://flightdeck.local/?checkout=canceled",
+        }
+    ).encode("utf-8")
+    h = _CapturingHandler("/api/billing/checkout", {"Content-Length": str(len(raw)), "Content-Type": "application/json"}, raw)
+    h.do_POST()
+    assert h.sent[-1][0] == 409
+    assert h.sent[-1][1]["error"] == "active_subscription_exists"
+    assert stripe_calls == []
+
+    # Canceled subscriber IS allowed to start a fresh Checkout session
+    db.upsert_subscription(
+        "tenant_canceled",
+        "fieldit_starter",
+        stripe_customer_id="cus_canceled",
+        stripe_subscription_id="sub_old_canceled",
+        status="canceled",
+    )
+    code_ok, res_ok = billing.create_checkout_session(
+        tenant_id="tenant_canceled",
+        plan_id="fieldit_pro",
+        success_url="https://flightdeck.local/?checkout=success",
+        cancel_url="https://flightdeck.local/?checkout=canceled",
+        seats=5,
+    )
+    assert code_ok == 200
+    assert res_ok["seats"] == 5
+    assert len(stripe_calls) == 1
+
+
+def test_portal_session_supports_subscription_update_deep_link(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _init_temp_db(monkeypatch, tmp_path)
+    monkeypatch.setenv("STRIPE_SECRET_KEY", "sk_test_portal_dl")
+    monkeypatch.setenv("STRIPE_API_BASE", "https://api.stripe.test")
+
+    captured_forms: List[Dict[str, List[str]]] = []
+
+    def _mock_urlopen(req: urllib.request.Request, timeout: float = 15.0) -> _MockHTTPResponse:
+        captured_forms.append(urllib.parse.parse_qs((req.data or b"").decode("utf-8")))
+        return _MockHTTPResponse({"id": "bps_dl_1", "url": "https://billing.stripe.com/p/session/bps_dl_1"})
+
+    monkeypatch.setattr(urllib.request, "urlopen", _mock_urlopen)
+
+    db.upsert_subscription(
+        "tenant_dl",
+        "fieldit_starter",
+        stripe_customer_id="cus_dl_1",
+        stripe_subscription_id="sub_dl_1",
+        status="active",
+        provisioned=True,
+    )
+    code, res = billing.create_portal_session(
+        tenant_id="tenant_dl",
+        return_url="https://flightdeck.local/",
+        flow_type="subscription_update",
+    )
+    assert code == 200
+    assert res["ok"] is True
+    assert captured_forms[-1]["customer"] == ["cus_dl_1"]
+    assert captured_forms[-1]["flow_data[type]"] == ["subscription_update"]
+    assert captured_forms[-1]["flow_data[subscription_update][subscription]"] == ["sub_dl_1"]
+
+    # Also verify via POST /api/billing/portal route
+    raw = json.dumps(
+        {
+            "tenant_id": "tenant_dl",
+            "return_url": "https://flightdeck.local/",
+            "flow_type": "subscription_update",
+        }
+    ).encode("utf-8")
+    h = _CapturingHandler("/api/billing/portal", {"Content-Length": str(len(raw)), "Content-Type": "application/json"}, raw)
+    h.do_POST()
+    assert h.sent[-1][0] == 200
+    assert captured_forms[-1]["flow_data[type]"] == ["subscription_update"]
+    assert captured_forms[-1]["flow_data[subscription_update][subscription]"] == ["sub_dl_1"]
+
+
+def test_webhook_invoice_paid_and_payment_succeeded_restore_past_due_tenant(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _init_temp_db(monkeypatch, tmp_path)
+    secret = "whsec_invoice_recovery_test"
+    monkeypatch.setenv("STRIPE_WEBHOOK_SECRET", secret)
+    now = 1_766_600_000.0
+    next_period_end = int(now + 30 * 86400)
+
+    for idx, event_type in enumerate(("invoice.paid", "invoice.payment_succeeded"), start=1):
+        tid = f"tenant_recover_{idx}"
+        db.upsert_subscription(
+            tid,
+            "fieldit_pro",
+            stripe_customer_id=f"cus_rec_{idx}",
+            stripe_subscription_id=f"sub_rec_{idx}",
+            status="past_due",
+            seat_count=5,
+            grace_until="2026-12-25T00:00:00Z",
+            last_payment_error="Your card was declined.",
+            provisioned=True,
+        )
+        evt = {
+            "id": f"evt_rec_{idx}",
+            "type": event_type,
+            "data": {
+                "object": {
+                    "id": f"in_rec_{idx}",
+                    "customer": f"cus_rec_{idx}",
+                    "subscription": f"sub_rec_{idx}",
+                    "lines": {"data": [{"period": {"end": next_period_end}}]},
+                }
+            },
+        }
+        raw = json.dumps(evt, separators=(",", ":")).encode("utf-8")
+        sig = billing.build_stripe_signature_header(raw, secret, timestamp=int(now))
+        code, res = billing.handle_webhook(raw, sig, now=now)
+        assert code == 200
+        assert res["ok"] is True
+        assert res["handled"] is True
+        sub = res["subscription"]
+        assert sub["status"] == "active"
+        assert not sub["grace_until"]
+        assert sub["last_payment_error"] == ""
+        assert sub["provisioned"] is True
+        assert sub["current_period_end"] == billing._iso_from_unix(next_period_end)
+        ent = billing.check_entitlement("FieldIT", tenant_id=tid, action="matter_create", now=now)
+        assert ent["allowed"] is True
+        assert ent["in_grace_period"] is False
+
+
+def test_multi_seat_checkout_allows_purchased_seats_without_403(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _init_temp_db(monkeypatch, tmp_path)
+    secret = "whsec_multiseat_test"
+    monkeypatch.setenv("STRIPE_WEBHOOK_SECRET", secret)
+    now = 1_766_700_000.0
+
+    evt = {
+        "id": "evt_multiseat_5",
+        "type": "checkout.session.completed",
+        "data": {
+            "object": {
+                "id": "cs_multiseat_5",
+                "customer": "cus_ms_5",
+                "subscription": "sub_ms_5",
+                "client_reference_id": "tenant_crew5",
+                "metadata": {"tenant_id": "tenant_crew5", "plan_id": "fieldit_pro", "seat_count": "5"},
+            }
+        },
+    }
+    raw = json.dumps(evt, separators=(",", ":")).encode("utf-8")
+    sig = billing.build_stripe_signature_header(raw, secret, timestamp=int(now))
+    code, res = billing.handle_webhook(raw, sig, now=now)
+    assert code == 200
+    assert res["subscription"]["seat_count"] == 5
+
+    for active_count in (2, 3, 4, 5):
+        db.upsert_subscription("tenant_crew5", active_seats=active_count)
+        ent = billing.check_entitlement("FieldIT", tenant_id="tenant_crew5", action="matter_create", now=now)
+        assert ent["allowed"] is True, f"Expected {active_count} active seats to be allowed"
+
+    db.upsert_subscription("tenant_crew5", active_seats=6)
+    ent_over = billing.check_entitlement("FieldIT", tenant_id="tenant_crew5", action="matter_create", now=now)
+    assert ent_over["allowed"] is False
+    assert ent_over["http_status"] == 403
+    assert ent_over["error"] == "seat_limit_exceeded"
+    assert ent_over["seat_limit"] == 5
+
+
+# ---------------------------------------------------------------------------
+# 8. n8n Billing Proxy Tenant Ownership Enforcement (CWE-639 Regression)
+# ---------------------------------------------------------------------------
+
+
+def test_n8n_billing_proxy_enforces_tenant_ownership_and_customer_isolation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _init_temp_db(monkeypatch, tmp_path)
+    monkeypatch.setenv("STRIPE_SECRET_KEY", "")
+    monkeypatch.setenv("FLIGHTDECK_BILLING_HMAC_SECRET", "billing-hmac-test-secret")
+    monkeypatch.setenv("FLIGHTDECK_API_TOKEN", "admin-token-secret")
+
+    captured_n8n_requests: List[Tuple[Dict[str, str], Dict[str, Any]]] = []
+
+    class _N8nCaptureHandler(BaseHTTPRequestHandler):
+        def log_message(self, fmt: str, *args: Any) -> None:
+            return
+
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length") or "0")
+            raw = self.rfile.read(length) if length > 0 else b"{}"
+            hdrs = {k.lower(): v for k, v in self.headers.items()}
+            payload = json.loads(raw.decode("utf-8"))
+            captured_n8n_requests.append((hdrs, payload))
+            resp = json.dumps(
+                {
+                    "url": f"https://billing.n8n.test/{payload.get('action')}/{payload.get('tenant_id')}",
+                    "session_id": f"n8n_{payload.get('action')}_{len(captured_n8n_requests)}",
+                }
+            ).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(resp)))
+            self.end_headers()
+            self.wfile.write(resp)
+
+    class _QuietAPIHandler(flightdeck_app.FlightDeckAPIHandler):
+        def log_message(self, fmt: str, *args: Any) -> None:
+            return
+
+    n8n_server = ThreadingHTTPServer(("127.0.0.1", 0), _N8nCaptureHandler)
+    n8n_port = n8n_server.server_address[1]
+    n8n_thread = threading.Thread(target=n8n_server.serve_forever, daemon=True)
+    n8n_thread.start()
+
+    monkeypatch.setenv("N8N_BILLING_CHECKOUT_PORTAL_URL", f"http://127.0.0.1:{n8n_port}/webhook/billing")
+
+    api_server = ThreadingHTTPServer(("127.0.0.1", 0), _QuietAPIHandler)
+    api_port = api_server.server_address[1]
+    api_base = f"http://127.0.0.1:{api_port}"
+    api_thread = threading.Thread(target=api_server.serve_forever, daemon=True)
+    api_thread.start()
+
+    # Seed tenant-a operator API key and tenant-b active subscription with victim customer ID
+    tenant_a_key = db.create_tenant_api_key("tenant-a", role="tenant_operator", label="tenant-a-op")["api_key"]
+    db.upsert_subscription(
+        "tenant-b",
+        "fieldit_pro",
+        stripe_customer_id="cus_victim_tenant_b_marker",
+        stripe_subscription_id="sub_victim_tenant_b",
+        status="active",
+        provisioned=True,
+    )
+
+    def _post_json(
+        path: str,
+        payload: Dict[str, Any],
+        *,
+        token: str,
+        extra_headers: Optional[Dict[str, str]] = None,
+    ) -> Tuple[int, Dict[str, Any]]:
+        raw = json.dumps(payload).encode("utf-8")
+        headers = {
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {token}",
+        }
+        if extra_headers:
+            headers.update(extra_headers)
+        req = urllib.request.Request(f"{api_base}{path}", data=raw, headers=headers, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=10.0) as resp:
+                return resp.status, json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            return exc.code, json.loads(exc.read().decode("utf-8"))
+
+    try:
+        # 1) Cross-tenant body tenant_id must fail closed with 403 and dispatch zero n8n calls
+        portal_status, portal_body = _post_json(
+            "/api/billing/portal",
+            {"tenant_id": "tenant-b"},
+            token=tenant_a_key,
+        )
+        checkout_status, checkout_body = _post_json(
+            "/api/billing/checkout",
+            {"tenant_id": "tenant-b", "plan_code": "starter"},
+            token=tenant_a_key,
+        )
+        assert portal_status == 403
+        assert portal_body["error"] == "FORBIDDEN_TENANT_SCOPE"
+        assert checkout_status == 403
+        assert checkout_body["error"] == "FORBIDDEN_TENANT_SCOPE"
+        assert len(captured_n8n_requests) == 0
+
+        # 2) Cross-tenant X-Tenant-Id header must also fail closed with 403 (even if body matches tenant-a)
+        hdr_portal_status, hdr_portal_body = _post_json(
+            "/api/billing/portal",
+            {},
+            token=tenant_a_key,
+            extra_headers={"X-Tenant-Id": "tenant-b"},
+        )
+        hdr_checkout_status, hdr_checkout_body = _post_json(
+            "/api/billing/checkout",
+            {"tenant_id": "tenant-a", "plan_code": "starter"},
+            token=tenant_a_key,
+            extra_headers={"X-Tenant-Id": "tenant-b"},
+        )
+        assert hdr_portal_status == 403
+        assert hdr_portal_body["error"] == "FORBIDDEN_TENANT_SCOPE"
+        assert hdr_checkout_status == 403
+        assert hdr_checkout_body["error"] == "FORBIDDEN_TENANT_SCOPE"
+        assert len(captured_n8n_requests) == 0
+
+        # 3) Non-admin cannot inject another tenant's stripe_customer_id; omitted tenant_id defaults to principal.tenant_id
+        inject_portal_status, inject_portal_body = _post_json(
+            "/api/billing/portal",
+            {"stripe_customer_id": "cus_victim_tenant_b_marker"},
+            token=tenant_a_key,
+        )
+        assert inject_portal_status == 400
+        assert inject_portal_body["error"] == "missing_stripe_customer_id"
+        assert len(captured_n8n_requests) == 0
+
+        own_checkout_status, own_checkout_body = _post_json(
+            "/api/billing/checkout",
+            {"plan_code": "starter", "stripe_customer_id": "cus_victim_tenant_b_marker"},
+            token=tenant_a_key,
+        )
+        assert own_checkout_status == 200
+        assert own_checkout_body["ok"] is True
+        assert own_checkout_body["tenant_id"] == "tenant-a"
+        assert len(captured_n8n_requests) == 1
+        n8n_hdrs, n8n_payload = captured_n8n_requests[-1]
+        assert n8n_payload["tenant_id"] == "tenant-a"
+        assert n8n_payload["stripe_customer_id"] == ""
+        assert n8n_hdrs.get("x-billing-signature")
+
+        # 4) Once tenant-a has its own subscription, portal and checkout use tenant-a's customer ID and ignore injected ID
+        db.upsert_subscription(
+            "tenant-a",
+            "fieldit_starter",
+            stripe_customer_id="cus_tenant_a_own",
+            stripe_subscription_id="sub_tenant_a_own",
+            status="active",
+            provisioned=True,
+        )
+        own_portal_status, own_portal_body = _post_json(
+            "/api/billing/portal",
+            {"tenant_id": "tenant-a", "stripe_customer_id": "cus_victim_tenant_b_marker"},
+            token=tenant_a_key,
+        )
+        assert own_portal_status == 200
+        assert own_portal_body["ok"] is True
+        assert own_portal_body["tenant_id"] == "tenant-a"
+        assert captured_n8n_requests[-1][1]["tenant_id"] == "tenant-a"
+        assert captured_n8n_requests[-1][1]["stripe_customer_id"] == "cus_tenant_a_own"
+
+        # 5) internal_admin retains cross-tenant n8n billing access and explicit stripe_customer_id override
+        admin_portal_status, admin_portal_body = _post_json(
+            "/api/billing/portal",
+            {"tenant_id": "tenant-b"},
+            token="admin-token-secret",
+        )
+        assert admin_portal_status == 200
+        assert admin_portal_body["tenant_id"] == "tenant-b"
+        assert captured_n8n_requests[-1][1]["tenant_id"] == "tenant-b"
+        assert captured_n8n_requests[-1][1]["stripe_customer_id"] == "cus_victim_tenant_b_marker"
+
+        admin_override_status, admin_override_body = _post_json(
+            "/api/billing/portal",
+            {"tenant_id": "tenant-b", "stripe_customer_id": "cus_admin_override"},
+            token="admin-token-secret",
+        )
+        assert admin_override_status == 200
+        assert admin_override_body["tenant_id"] == "tenant-b"
+        assert captured_n8n_requests[-1][1]["stripe_customer_id"] == "cus_admin_override"
+    finally:
+        api_server.shutdown()
+        api_server.server_close()
+        n8n_server.shutdown()
+        n8n_server.server_close()

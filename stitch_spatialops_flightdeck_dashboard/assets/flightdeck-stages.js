@@ -170,21 +170,23 @@ function mountStage05RSIPanel() {
     retryBtn.className = 'self-start inline-flex items-center gap-1 px-sm py-xs rounded bg-error text-on-error border border-error font-mono text-mono-sm font-semibold hover:opacity-90 cursor-pointer transition-colors';
     retryBtn.textContent = 'Retry';
     retryBtn.addEventListener('click', function () {
-      loadRSIStatus();
+      loadRSIStatus({ refresh: true });
     });
     box.appendChild(msg);
     box.appendChild(retryBtn);
     logEl.appendChild(box);
   }
 
-  function loadRSIStatus() {
+  function loadRSIStatus(opts) {
+    const forceRefresh = Boolean(opts && opts.refresh);
+    const url = forceRefresh ? '/api/rsi/status?refresh=1' : '/api/rsi/status';
     const logEl = document.getElementById('rsi-ledger-log');
     if (logEl) {
       logEl.classList.remove('border-error');
       logEl.classList.add('border-outline-variant');
       logEl.textContent = 'Loading /api/rsi/status...';
     }
-    return apiFetch('/api/rsi/status').then(function (res) {
+    return apiFetch(url).then(function (res) {
       if (!res.ok) {
         renderRSIStatusError(res.errorMessage);
         return;
@@ -466,11 +468,11 @@ function mountStage03QuoteCalculator() {
       tdOrder.className = 'fd-li-cell-order py-xs px-xs text-center';
       tdOrder.dataset.label = 'Order';
       const orderWrap = document.createElement('div');
-      orderWrap.className = 'fd-li-order-group inline-flex items-center gap-0.5';
+      orderWrap.className = 'fd-li-order-group inline-flex flex-nowrap items-center gap-1';
 
       const upBtn = document.createElement('button');
       upBtn.type = 'button';
-      upBtn.className = 'fd-li-order-btn text-on-surface-variant hover:text-primary disabled:opacity-30 cursor-pointer p-0.5';
+      upBtn.className = 'fd-li-order-btn inline-flex items-center justify-center text-on-surface-variant hover:text-primary disabled:opacity-30 cursor-pointer';
       upBtn.setAttribute('aria-label', 'Move row up');
       upBtn.disabled = idx === 0;
       upBtn.textContent = '↑';
@@ -478,7 +480,7 @@ function mountStage03QuoteCalculator() {
 
       const downBtn = document.createElement('button');
       downBtn.type = 'button';
-      downBtn.className = 'fd-li-order-btn text-on-surface-variant hover:text-primary disabled:opacity-30 cursor-pointer p-0.5';
+      downBtn.className = 'fd-li-order-btn inline-flex items-center justify-center text-on-surface-variant hover:text-primary disabled:opacity-30 cursor-pointer';
       downBtn.setAttribute('aria-label', 'Move row down');
       downBtn.disabled = idx === workingItems.length - 1;
       downBtn.textContent = '↓';
@@ -640,9 +642,27 @@ function mountStage03QuoteCalculator() {
       delIcon.textContent = 'delete';
       delBtn.appendChild(delIcon);
       delBtn.addEventListener('click', function () {
-        workingItems.splice(idx, 1);
+        const removedIdx = idx;
+        const removedItem = Object.assign({}, workingItems[removedIdx]);
+        const deletedMatterId = activeMatterId();
+        const itemLabel = String(removedItem.title || 'line item').trim() || 'line item';
+        workingItems.splice(removedIdx, 1);
         renderTable();
         commitQuoteToServer(true, 'Removed quote line item');
+        let undone = false;
+        showToast('Removed "' + itemLabel + '"', 'hold', {
+          duration: 6500,
+          actionLabel: 'Undo',
+          onAction: function () {
+            if (undone) return;
+            undone = true;
+            if (activeMatterId() !== deletedMatterId) return;
+            const restoreIdx = Math.min(removedIdx, workingItems.length);
+            workingItems.splice(restoreIdx, 0, removedItem);
+            renderTable();
+            commitQuoteToServer(true, 'Restored quote line item');
+          }
+        });
       });
       tdDel.appendChild(delBtn);
       tr.appendChild(tdDel);
@@ -695,29 +715,40 @@ function mountStage03QuoteCalculator() {
     resetBtn.addEventListener('click', function () {
       const s = loadState();
       const ent = s.entity || 'SpatialOps';
-      resetBtn.disabled = true;
-      authFetch('/api/stage03m1/quote', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ matter_id: activeMatterId(), entity: ent, reset_defaults: true })
-      })
-        .then(function (r) { return r.ok ? r.json() : null; })
-        .then(function (res) {
-          resetBtn.disabled = false;
-          if (!res || !res.state) return;
-          const merged = saveLocalOnly(res.state);
-          workingItems = resolveInitialItems(merged);
-          lastHydratedSignature = JSON.stringify(merged.quote_line_items || []);
-          renderTable();
-          refreshStage03PricingUI(merged);
-          showToast('Reset line items to ' + ent + ' defaults', 'ok');
+      openConfirmModal({
+        id: 'fd-reset-defaults-modal',
+        title: 'Reset Line Items to Defaults?',
+        message: 'Replace all current Stage 03 quote line items with ' + ent + ' default items? Unsaved custom edits will be overwritten.',
+        confirmLabel: 'Reset Defaults',
+        cancelLabel: 'Cancel',
+        tone: 'error',
+        triggerEl: resetBtn
+      }).then(function (confirmed) {
+        if (!confirmed) return;
+        resetBtn.disabled = true;
+        authFetch('/api/stage03m1/quote', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ matter_id: activeMatterId(), entity: ent, reset_defaults: true })
         })
-        .catch(function () {
-          resetBtn.disabled = false;
-          workingItems = buildEntityDefaultLineItems(ent);
-          renderTable();
-          commitQuoteToServer(true);
-        });
+          .then(function (r) { return r.ok ? r.json() : null; })
+          .then(function (res) {
+            resetBtn.disabled = false;
+            if (!res || !res.state) return;
+            const merged = saveLocalOnly(res.state);
+            workingItems = resolveInitialItems(merged);
+            lastHydratedSignature = JSON.stringify(merged.quote_line_items || []);
+            renderTable();
+            refreshStage03PricingUI(merged);
+            showToast('Reset line items to ' + ent + ' defaults', 'ok');
+          })
+          .catch(function () {
+            resetBtn.disabled = false;
+            workingItems = buildEntityDefaultLineItems(ent);
+            renderTable();
+            commitQuoteToServer(true);
+          });
+      });
     });
   }
 
@@ -1148,14 +1179,6 @@ function mountStage01DiscoveryWorkbench() {
     if (draftBanner) draftBanner.hidden = true;
   }
 
-  function saveStage01Draft() {
-    if (typeof saveDraft !== 'function') return;
-    const qs = collectDiscoveryQuestions();
-    const vBox = document.getElementById('fd-voice-prompt-box');
-    const vp = (vBox && !vBox.value.startsWith('Click "Generate')) ? vBox.value : '';
-    saveDraft(activeMatterId(), 'stage01_discovery', { questions: qs, voice_prompt: vp });
-  }
-
   function stage01DraftDiffers(draftQuestions, currentQuestions) {
     const dqs = Array.isArray(draftQuestions) ? draftQuestions : [];
     const cqs = Array.isArray(currentQuestions) ? currentQuestions : [];
@@ -1231,16 +1254,19 @@ function mountStage01DiscoveryWorkbench() {
         discTracker.markDirty(buildDiscoverySnapshot());
       }
       hideDiscoveryDraftBanner();
-      saveStage01Draft();
-      const vBox = document.getElementById('fd-voice-prompt-box');
-      const vp = (vBox && !vBox.value.startsWith('Click "Generate')) ? vBox.value : '';
+    }
+  });
+
+  wrap.addEventListener('focusout', function (e) {
+    if (!e.target || !e.target.classList || !e.target.classList.contains('fd-disc-answer')) return;
+    if (discTracker && discTracker.isDirty()) {
+      discTracker.flushSave();
+    } else if (!discTracker && discoveryDirty) {
       saveState({
-        discovery_json: JSON.stringify({
-          questions: collectDiscoveryQuestions(),
-          voice_prompt: vp,
-          notes: ''
-        })
+        discovery_json: JSON.stringify(buildDiscoverySnapshot())
       });
+    } else if (typeof hasPendingOutbox === 'function' && hasPendingOutbox(activeMatterId()) && typeof flushOutbox === 'function') {
+      flushOutbox(activeMatterId());
     }
   });
 
