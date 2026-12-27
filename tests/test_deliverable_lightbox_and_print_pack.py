@@ -47,7 +47,8 @@ def test_lightbox_script_included_on_all_flightdeck_pages_and_sw() -> None:
         )
 
     sw_src = SW_JS.read_text(encoding="utf-8")
-    assert "'/assets/flightdeck-lightbox.js'" in sw_src
+    assert "'/assets/flightdeck-lightbox.js'" not in sw_src
+    assert "pathname.startsWith('/assets/')" in sw_src
 
 
 def test_shell_stage02_stage04_stage05_wiring_and_css_contracts() -> None:
@@ -578,6 +579,14 @@ const elements = {{
   'btn-apply-launchpad': new FakeEl('btn-apply-launchpad'),
   'saved-tenants-select': new FakeEl('saved-tenants-select'),
   'brand-status-banner': new FakeEl('brand-status-banner'),
+  'preview-slug-badge': new FakeEl('preview-slug-badge'),
+  'pv-header-workspace': new FakeEl('pv-header-workspace'),
+  'pv-header-brand': new FakeEl('pv-header-brand'),
+  'pv-hero-title': new FakeEl('pv-hero-title'),
+  'pv-hero-workspace': new FakeEl('pv-hero-workspace'),
+  'pv-hero-tagline': new FakeEl('pv-hero-tagline'),
+  'pv-footer-label': new FakeEl('pv-footer-label'),
+  'pv-support-label': new FakeEl('pv-support-label'),
 }};
 elements['btn-export-brand-kit-pdf'].textContent = 'Preview / Download Brand Kit PDF';
 elements['brand-status-banner'].hidden = true;
@@ -604,10 +613,17 @@ const sandbox = {{
   encodeURIComponent,
   FlightDeckBranding: {{
     containsParentBrand: (s) => /spatialops|slcreations|defiant fungi/i.test(String(s || '')),
+    mixHex: (hexA) => String(hexA || '#1E293B'),
+    bestAccessibleFg: () => '#0B0A10',
+    contrastRatio: () => 7.0,
+    svgToDataUri: (svg) => (svg ? 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(String(svg)) : ''),
     getActiveTenantSlug: () => '',
     loadLocalDraft: () => null,
     saveLocalDraft: () => {{}},
-    setActiveTenantSlug: () => {{}}
+    setActiveTenantSlug: () => {{}},
+    mixHex: (_a, _b, _t) => '#334155',
+    bestAccessibleFg: () => '#0B0D14',
+    contrastRatio: () => 8.5
   }},
   withTenantUrl: (u) => u,
   open: (url, target, features) => {{

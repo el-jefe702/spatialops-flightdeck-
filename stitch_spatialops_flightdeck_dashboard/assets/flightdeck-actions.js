@@ -685,7 +685,80 @@ function wireStageFooters() {
       if (state && state.gates && state.gates['03-m2'] === 'DRAFT_STAGED') {
         enableStage04Advance('DRAFT STAGED · READY FOR STAGE 04');
       }
+      if (typeof refreshStage03PaymentUI === 'function') {
+        refreshStage03PaymentUI(state);
+      }
     };
+
+    const paymentLinkToggle = document.getElementById('fd-s03m2-include-payment-link');
+    const paymentLinkNoteEl = document.getElementById('fd-m2-payment-link-note');
+    const copyPaymentLinkBtn = document.getElementById('fd-m2-copy-payment-link-btn');
+    if (copyPaymentLinkBtn) {
+      copyPaymentLinkBtn.addEventListener('click', function () {
+        const urlInput = document.getElementById('fd-m2-payment-link-url');
+        const url = urlInput ? String(urlInput.value || '').trim() : '';
+        if (!url) {
+          showToast('No payment link generated yet', 'warn');
+          return;
+        }
+        if (navigator && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+          navigator.clipboard.writeText(url).then(function () {
+            showToast('Stripe payment link copied to clipboard', 'ok');
+          }).catch(function (err) {
+            console.warn('[flightdeck] clipboard copy fallback', err);
+            if (urlInput && typeof urlInput.select === 'function') {
+              urlInput.select();
+            }
+            showToast('Select and copy the payment link field', 'info');
+          });
+        } else {
+          if (urlInput && typeof urlInput.select === 'function') {
+            urlInput.select();
+          }
+          showToast('Payment link selected for copying', 'info');
+        }
+      });
+    }
+
+    function wirePaymentStatusButton(btnId, targetStatus, pendingLabel, successLabel) {
+      const btn = document.getElementById(btnId);
+      if (!btn) return;
+      btn.addEventListener('click', function () {
+        withPendingButton(btn, { pendingLabel: pendingLabel }, function () {
+          return apiFetch('/api/stage03m2/payment-status', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              matter_id: activeMatterId(),
+              payment_status: targetStatus
+            })
+          }).then(function (res) {
+            if (!res.ok) {
+              showToast(res.errorMessage || 'Failed to update payment status', 'error');
+              return;
+            }
+            const data = res.data || {};
+            const patch = (data.state && typeof data.state === 'object')
+              ? data.state
+              : {
+                  payment_status: data.payment_status || targetStatus,
+                  deposit_paid_at: data.deposit_paid_at || '',
+                  paid_at: data.paid_at || ''
+                };
+            const merged = saveLocalOnly(patch);
+            if (typeof refreshStage03PricingUI === 'function') {
+              refreshStage03PricingUI(merged);
+            } else if (typeof refreshStage03PaymentUI === 'function') {
+              refreshStage03PaymentUI(merged);
+            }
+            showToast(successLabel, 'ok');
+          });
+        });
+      });
+    }
+    wirePaymentStatusButton('fd-s03m2-mark-deposit-btn', 'DEPOSIT_PAID', 'Saving…', 'Matter marked DEPOSIT PAID');
+    wirePaymentStatusButton('fd-s03m2-mark-paid-btn', 'PAID', 'Saving…', 'Matter marked PAID');
+    wirePaymentStatusButton('fd-s03m2-mark-unpaid-btn', 'UNPAID', 'Resetting…', 'Matter payment status reset to UNPAID');
 
     hydrateExistingPdfPreview('invoice', s03PreviewIds, function (pdfName) {
       if (invoiceArtifactEl && pdfName) invoiceArtifactEl.textContent = pdfName;
@@ -771,9 +844,12 @@ function wireStageFooters() {
       }
       const p = resolveMatterPricing(loadState());
       const brandSel = s03BrandCtrl.getSelection();
+      const includePaymentLink = Boolean(paymentLinkToggle && paymentLinkToggle.checked);
       withPendingButton(triggerBtn, {
         pendingLabel: 'Staging Invoice…',
-        toastMessage: 'Compiling invoice PDF & staging PLAIN_TEXT Gmail draft…'
+        toastMessage: includePaymentLink
+          ? 'Compiling invoice PDF, generating Stripe link & staging PLAIN_TEXT draft…'
+          : 'Compiling invoice PDF & staging PLAIN_TEXT Gmail draft…'
       }, function () {
         return apiFetch('/api/stage03m2/invoice', {
           method: 'POST',
@@ -785,7 +861,8 @@ function wireStageFooters() {
             overhead_floor_usd: p.floor,
             quote_usd: p.due,
             brand_override: brandSel.brand_override,
-            white_label: brandSel.white_label
+            white_label: brandSel.white_label,
+            include_payment_link: includePaymentLink
           })
         }).then(function (res) {
           if (!res.ok) {
@@ -797,10 +874,31 @@ function wireStageFooters() {
             pricing_tier: p.tier,
             full_value_usd: p.full,
             quote_usd: p.due,
+            payment_status: data.payment_status || (data.state && data.state.payment_status) || 'UNPAID',
+            payment_link_url: data.payment_link_url || (data.state && data.state.payment_link_url) || '',
+            deposit_paid_at: (data.state && data.state.deposit_paid_at) || '',
+            paid_at: (data.state && data.state.paid_at) || '',
             gates: { '03-m2': 'DRAFT_STAGED' }
           });
           if (typeof refreshStepperVisuals === 'function') {
             refreshStepperVisuals(nextLocal);
+          }
+          if (typeof refreshStage03PaymentUI === 'function') {
+            refreshStage03PaymentUI(nextLocal);
+          }
+          if (paymentLinkNoteEl && includePaymentLink && data.payment_link) {
+            const pl = data.payment_link;
+            if (pl.ok && pl.payment_link_url) {
+              paymentLinkNoteEl.textContent = 'Stripe payment link generated and embedded in PLAIN_TEXT draft.';
+            } else if (pl.status === 'SKIPPED_ISOLATED') {
+              paymentLinkNoteEl.textContent = 'Stripe link skipped ([CLIENT-ISOLATED] active) · local PDF and draft staged.';
+            } else if (pl.status === 'BLOCKED_WHITE_LABEL') {
+              paymentLinkNoteEl.textContent = 'Stripe link skipped (tenant-scoped Stripe key required for white-label) · PDF and draft staged.';
+            } else if (pl.status === 'UNCONFIGURED') {
+              paymentLinkNoteEl.textContent = 'Stripe link skipped (STRIPE_SECRET_KEY not configured) · PDF and draft staged.';
+            } else {
+              paymentLinkNoteEl.textContent = 'Stripe link unavailable (' + String(pl.reason || pl.status || 'skipped') + ') · PDF and draft staged.';
+            }
           }
           const draftEl = document.getElementById('gmail-draft-preview');
           if (draftEl && data.draft) {
@@ -2535,6 +2633,7 @@ function wireKeyboardShortcuts() {
       }
       return;
     }
+    if (typeof isMainFlightDeckPath === 'function' && isMainFlightDeckPath()) return;
     if (isEditableTarget(e.target)) return;
     if (!e.altKey || e.ctrlKey || e.metaKey) return;
     if (k === 'h') { e.preventDefault(); navigateTo(STAGE_ROUTES.landing); }
@@ -2549,11 +2648,14 @@ function wireKeyboardShortcuts() {
 }
 
 function init() {
-  mountPipelineStepper();
-  wireMatterSwitcher();
-  wireHeaderShell();
-  wireMainFlightDeck();
-  wireStageFooters();
+  const onLaunchpad = typeof isMainFlightDeckPath === 'function' && isMainFlightDeckPath();
+  if (!onLaunchpad) {
+    mountPipelineStepper();
+    wireMatterSwitcher();
+    wireHeaderShell();
+    wireMainFlightDeck();
+    wireStageFooters();
+  }
   wireCommandPalette();
   initAccessibleTablists();
   wireKeyboardShortcuts();

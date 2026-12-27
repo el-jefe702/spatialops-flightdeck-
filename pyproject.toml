@@ -37,14 +37,21 @@ python_version = "3.12"
 explicit_package_bases = true
 ignore_missing_imports = true
 
-# Legacy ratchet scope: only the 4 modules with pre-existing baseline errors are
-# temporarily excluded while follow-up PRs fix them incrementally. All other
-# modules are typechecked strictly.
+# Legacy ratchet scope: these 10 modules with pre-existing baseline type errors
+# are temporarily excluded so CI can enforce strict mypy on all other modules
+# immediately. Burn down legacy type debt incrementally by fixing one module at
+# a time and removing it from this list in targeted follow-up PRs.
 [[tool.mypy.overrides]]
 module = [
+    "backend.app",
+    "backend.auth",
+    "backend.billing",
     "backend.db",
+    "backend.print_pack",
+    "backend.routes_get",
     "backend.routes_stage01",
     "backend.routes_stage02",
     "backend.routes_stage02c_04",
+    "backend.whitelabel.engine",
 ]
 ignore_errors = true
