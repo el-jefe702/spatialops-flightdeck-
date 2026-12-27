@@ -1179,14 +1179,6 @@ function mountStage01DiscoveryWorkbench() {
     if (draftBanner) draftBanner.hidden = true;
   }
 
-  function saveStage01Draft() {
-    if (typeof saveDraft !== 'function') return;
-    const qs = collectDiscoveryQuestions();
-    const vBox = document.getElementById('fd-voice-prompt-box');
-    const vp = (vBox && !vBox.value.startsWith('Click "Generate')) ? vBox.value : '';
-    saveDraft(activeMatterId(), 'stage01_discovery', { questions: qs, voice_prompt: vp });
-  }
-
   function stage01DraftDiffers(draftQuestions, currentQuestions) {
     const dqs = Array.isArray(draftQuestions) ? draftQuestions : [];
     const cqs = Array.isArray(currentQuestions) ? currentQuestions : [];
@@ -1262,16 +1254,19 @@ function mountStage01DiscoveryWorkbench() {
         discTracker.markDirty(buildDiscoverySnapshot());
       }
       hideDiscoveryDraftBanner();
-      saveStage01Draft();
-      const vBox = document.getElementById('fd-voice-prompt-box');
-      const vp = (vBox && !vBox.value.startsWith('Click "Generate')) ? vBox.value : '';
+    }
+  });
+
+  wrap.addEventListener('focusout', function (e) {
+    if (!e.target || !e.target.classList || !e.target.classList.contains('fd-disc-answer')) return;
+    if (discTracker && discTracker.isDirty()) {
+      discTracker.flushSave();
+    } else if (!discTracker && discoveryDirty) {
       saveState({
-        discovery_json: JSON.stringify({
-          questions: collectDiscoveryQuestions(),
-          voice_prompt: vp,
-          notes: ''
-        })
+        discovery_json: JSON.stringify(buildDiscoverySnapshot())
       });
+    } else if (typeof hasPendingOutbox === 'function' && hasPendingOutbox(activeMatterId()) && typeof flushOutbox === 'function') {
+      flushOutbox(activeMatterId());
     }
   });
 
