@@ -974,11 +974,9 @@ def resolve_request_tenant_id(
         raw_tenant = str(principal.tenant_id or "").strip()
     else:
         cf_jwt = _get_header(headers, "Cf-Access-Jwt-Assertion")
-        raw_tenant = _get_header(headers, "X-Tenant-Id") or _get_header(headers, "X-FlightDeck-Tenant-Id")
-        if cf_jwt and not raw_tenant:
-            jwt_tenant = _extract_jwt_tenant_id(cf_jwt)
-            if jwt_tenant:
-                raw_tenant = jwt_tenant
+        raw_tenant = (_extract_jwt_tenant_id(cf_jwt) or "") if cf_jwt else ""
+        if not raw_tenant:
+            raw_tenant = _get_header(headers, "X-Tenant-Id") or _get_header(headers, "X-FlightDeck-Tenant-Id")
     if not raw_tenant:
         return True, db.DEFAULT_TENANT_ID, {}
     try:
