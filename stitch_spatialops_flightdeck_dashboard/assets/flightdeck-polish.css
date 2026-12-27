@@ -4965,6 +4965,10 @@ input[type="checkbox"]:checked::after {
   transform: rotate(45deg) translate(-1px, -1px);
 }
 
+.fd-li-order-group {
+  flex-wrap: nowrap;
+}
+
 .fd-li-order-btn,
 .fd-li-delete-btn {
   display: inline-flex;
