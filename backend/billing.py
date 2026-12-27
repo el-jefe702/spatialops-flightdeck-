@@ -353,6 +353,20 @@ def create_checkout_session(
         return 500, {"ok": False, "error": "plan_missing_stripe_price", "plan_id": plan["plan_id"]}
 
     existing_sub = db.get_subscription(tid)
+    existing_sub_id = str(existing_sub.get("stripe_subscription_id") or "").strip() if existing_sub else ""
+    existing_status = str(existing_sub.get("status") or "").strip().lower() if existing_sub else ""
+    if existing_sub_id and existing_status in ACTIVE_SUBSCRIPTION_STATUSES:
+        return (
+            409,
+            {
+                "ok": False,
+                "error": "active_subscription_exists",
+                "message": "An active subscription already exists for this tenant. Use /api/billing/portal to change plans or seat count.",
+                "tenant_id": tid,
+                "stripe_subscription_id": existing_sub_id,
+                "portal_endpoint": "/api/billing/portal",
+            },
+        )
     params: Dict[str, Any] = {
         "mode": "subscription",
         "line_items[0][price]": price_id,
@@ -403,6 +417,8 @@ def create_checkout_session(
 def create_portal_session(
     tenant_id: str,
     return_url: str,
+    *,
+    flow_type: Optional[str] = None,
 ) -> Tuple[int, Dict[str, Any]]:
     """Create a Stripe Customer Portal Session for an existing FieldIT subscriber."""
     try:
@@ -424,13 +440,16 @@ def create_portal_session(
             },
         )
 
-    ok, code, resp = stripe_api_post(
-        "/v1/billing_portal/sessions",
-        {
-            "customer": customer_id,
-            "return_url": ok_return,
-        },
-    )
+    params: Dict[str, Any] = {
+        "customer": customer_id,
+        "return_url": ok_return,
+    }
+    sub_id = str(sub.get("stripe_subscription_id") or "").strip() if sub else ""
+    if str(flow_type or "").strip().lower() == "subscription_update" and sub_id:
+        params["flow_data[type]"] = "subscription_update"
+        params["flow_data[subscription_update][subscription]"] = sub_id
+
+    ok, code, resp = stripe_api_post("/v1/billing_portal/sessions", params)
     if not ok:
         return code, resp
 
@@ -643,6 +662,30 @@ def handle_webhook(
             current_period_end=period_end,
             clear_grace_until=True,
             cancel_at_period_end=False,
+            last_synced_at=now_iso,
+        )
+
+    elif event_type in ("invoice.paid", "invoice.payment_succeeded"):
+        sub_id = str(obj.get("subscription") or "").strip()
+        cust_id = str(obj.get("customer") or "").strip()
+        period_end_raw: Any = None
+        lines = obj.get("lines")
+        if isinstance(lines, dict) and isinstance(lines.get("data"), list) and lines["data"]:
+            first_line = lines["data"][0]
+            if isinstance(first_line, dict) and isinstance(first_line.get("period"), dict):
+                period_end_raw = first_line["period"].get("end")
+        if not period_end_raw:
+            period_end_raw = obj.get("current_period_end") or obj.get("period_end")
+        period_end = _iso_from_unix(period_end_raw)
+        subscription = db.upsert_subscription(
+            tenant_id,
+            stripe_customer_id=cust_id or None,
+            stripe_subscription_id=sub_id or None,
+            status="active",
+            current_period_end=period_end,
+            clear_grace_until=True,
+            provisioned=True,
+            last_payment_error="",
             last_synced_at=now_iso,
         )
 
