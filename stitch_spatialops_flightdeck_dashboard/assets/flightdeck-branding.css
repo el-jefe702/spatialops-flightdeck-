@@ -545,11 +545,120 @@
   object-fit: contain;
 }
 
+/* Subdomain Publish Status Pill, Live URL Link, and Publish Button */
+.fd-title-status-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.625rem;
+}
+
+.fd-publish-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.18rem 0.6rem;
+  border-radius: 9999px;
+  font-family: var(--fd-font-mono, 'JetBrains Mono', monospace);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.fd-publish-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.fd-publish-pill.is-unpublished {
+  background: rgba(148, 163, 184, 0.14);
+  color: #CBD5E1;
+  border: 1px solid rgba(148, 163, 184, 0.4);
+}
+
+.fd-publish-pill.is-unpublished .fd-publish-dot {
+  background: #94A3B8;
+}
+
+.fd-publish-pill.is-published {
+  background: rgba(34, 197, 94, 0.14);
+  color: #4ADE80;
+  border: 1px solid rgba(74, 222, 128, 0.48);
+}
+
+.fd-publish-pill.is-published .fd-publish-dot {
+  background: #22C55E;
+}
+
+.fd-publish-pill.is-stale {
+  background: rgba(245, 158, 11, 0.14);
+  color: #FCD34D;
+  border: 1px solid rgba(251, 191, 36, 0.52);
+}
+
+.fd-publish-pill.is-stale .fd-publish-dot {
+  background: #F59E0B;
+}
+
+.fd-subdomain-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.16rem 0.55rem;
+  border-radius: 4px;
+  border: 1px solid var(--fd-border-hairline, #1E293B);
+  background: var(--fd-bg-canvas, #0B0A10);
+  font-family: var(--fd-font-mono, 'JetBrains Mono', monospace);
+  font-size: 11px;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: border-color 150ms ease-out, color 150ms ease-out;
+}
+
+.fd-subdomain-link.is-live {
+  color: #7DD3FC;
+  border-color: rgba(56, 189, 248, 0.45);
+}
+
+.fd-subdomain-link.is-live:hover {
+  color: #F8FAFC;
+  border-color: #00F2FF;
+}
+
+.fd-subdomain-link.is-inactive {
+  color: #94A3B8;
+}
+
+.fd-btn-publish {
+  background: rgba(16, 185, 129, 0.12);
+  color: #4ADE80;
+  border: 1px solid rgba(74, 222, 128, 0.5);
+  transition: border-color 150ms ease-out, background-color 150ms ease-out, color 150ms ease-out;
+}
+
+.fd-btn-publish:hover:not(:disabled) {
+  background: rgba(16, 185, 129, 0.22);
+  border-color: #4ADE80;
+  color: #F8FAFC;
+}
+
+.fd-btn-publish:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .fd-brand-tab,
   .fd-preset-card,
   .fd-style-chip,
-  .fd-wizard-progress-fill {
+  .fd-wizard-progress-fill,
+  .fd-subdomain-link,
+  .fd-btn-publish {
     transition: none !important;
   }
 }
