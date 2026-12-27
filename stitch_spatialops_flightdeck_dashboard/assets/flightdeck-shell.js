@@ -1,6 +1,34 @@
 /* Auto-split from flightdeck-nav.js — SpatialOps, LLC Flightdeck */
 'use strict';
 
+const RAIL_INSPECTOR_CACHE_TTL_MS = 30000;
+const _railInspectorCache = {};
+
+function _railInspectorCacheKey(matterId, tenantIdOverride) {
+  const tid = tenantIdOverride !== undefined
+    ? String(tenantIdOverride || '').trim()
+    : (typeof getActiveTenantId === 'function' ? getActiveTenantId() : '');
+  return tid + '\n' + String(matterId || '');
+}
+
+function invalidateRailInspectorCache(matterId, options) {
+  const opts = options && typeof options === 'object' ? options : {};
+  if (opts.preserveRailInspectorCache) return;
+  const mid = matterId ? String(matterId) : '';
+  if (!mid) {
+    Object.keys(_railInspectorCache).forEach(function (k) {
+      delete _railInspectorCache[k];
+    });
+    return;
+  }
+  const key = _railInspectorCacheKey(mid, opts.tenantId);
+  delete _railInspectorCache[key];
+}
+
+if (typeof onReadCacheInvalidate === 'function') {
+  onReadCacheInvalidate(invalidateRailInspectorCache);
+}
+
 function isMainFlightDeckPath() {
   const p = (window.location && window.location.pathname) || '';
   return p === '/' || p === '/index.html';
@@ -22,10 +50,11 @@ function mountPipelineStepper() {
   const nav = document.createElement('nav');
   nav.id = 'fd-pipeline-stepper';
   nav.setAttribute('aria-label', 'Global Pipeline Stepper');
-  nav.className = 'bg-surface-container-low border-b border-outline-variant px-3 md:px-2xl py-1 md:py-xs flex flex-nowrap md:flex-wrap items-center justify-between gap-sm z-20';
+  nav.className = 'bg-surface-container-low border-b border-outline-variant px-3 md:px-2xl py-1 flex flex-nowrap items-center justify-between gap-sm z-20';
 
   const left = document.createElement('div');
-  left.className = 'flex items-center gap-xs overflow-x-auto no-scrollbar py-0.5 min-w-0 w-full xl:w-auto';
+  left.id = 'fd-pipeline-stepper-track';
+  left.className = 'flex items-center gap-xs overflow-x-auto no-scrollbar py-0.5 min-w-0 flex-1';
 
   const activeMid = activeMatterId();
 
@@ -77,9 +106,10 @@ function mountPipelineStepper() {
   });
 
   const right = document.createElement('div');
-  right.className = 'hidden xl:flex items-center gap-sm font-mono text-mono-sm text-on-surface-variant';
+  right.id = 'fd-stepper-right';
+  right.className = 'hidden md:flex items-center gap-sm font-mono text-mono-sm text-on-surface-variant shrink-0';
   right.innerHTML =
-    '<button type="button" id="fd-cmdk-trigger" class="inline-flex items-center gap-1.5 px-sm py-1 rounded bg-surface border border-outline-variant text-on-surface-variant hover:border-primary hover:text-primary transition-colors cursor-pointer" title="Open Command Palette (Cmd+K / Ctrl+K)">' +
+    '<button type="button" id="fd-cmdk-trigger" class="inline-flex items-center gap-1.5 px-sm py-1 rounded bg-surface border border-outline-variant text-on-surface-variant hover:border-primary hover:text-primary transition-colors cursor-pointer shrink-0" title="Open Command Palette (Cmd+K / Ctrl+K)">' +
       '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">search</span>' +
       '<span>Command</span>' +
       '<kbd class="px-1 rounded bg-surface-container border border-outline-variant text-[10px] text-primary">⌘K</kbd>' +
@@ -97,6 +127,27 @@ function mountPipelineStepper() {
   nav.appendChild(left);
   nav.appendChild(right);
   header.insertAdjacentElement('afterend', nav);
+
+  function syncStepperFade() {
+    const hasOverflow = left.scrollWidth > left.clientWidth + 2;
+    const atEnd = (left.scrollLeft + left.clientWidth) >= (left.scrollWidth - 2);
+    if (hasOverflow && !atEnd) {
+      left.classList.add('fd-stepper-scroll-fade');
+    } else {
+      left.classList.remove('fd-stepper-scroll-fade');
+    }
+  }
+  left.addEventListener('scroll', syncStepperFade, { passive: true });
+  window.addEventListener('resize', syncStepperFade, { passive: true });
+  syncStepperFade();
+  if (typeof window.requestAnimationFrame === 'function') {
+    window.requestAnimationFrame(syncStepperFade);
+  }
+  if (typeof window.setTimeout === 'function') {
+    window.setTimeout(syncStepperFade, 180);
+  } else if (typeof setTimeout === 'function') {
+    setTimeout(syncStepperFade, 180);
+  }
 
   if (typeof mountStageFlowNav === 'function') mountStageFlowNav();
   refreshStepperVisuals(loadState());
@@ -820,11 +871,25 @@ function wireHeaderShell() {
     refreshLifecycleStatusBar(merged);
   }
 
+  function readRemoteState(targetMid, options) {
+    const midVal = targetMid !== undefined ? targetMid : (state.matter_id || '');
+    if (!midVal) return Promise.resolve(null);
+    if (typeof fetchMatterState === 'function') {
+      return fetchMatterState(midVal, options).then(function (remote) {
+        if (!remote && typeof isMatterNotFound === 'function' && isMatterNotFound(midVal)) {
+          renderMatterStatusBanner('not_found', midVal);
+        }
+        return remote;
+      });
+    }
+    const q = '?matter_id=' + encodeURIComponent(midVal);
+    const fetcher = typeof authFetch === 'function' ? authFetch : fetch;
+    return fetcher('/api/state' + q).then(parseRemoteStateResponse);
+  }
+
   function hydrateFromRemote() {
     if (!activeMid) return Promise.resolve();
-    const fetcher = typeof authFetch === 'function' ? authFetch : fetch;
-    return fetcher('/api/state' + queryMid)
-      .then(parseRemoteStateResponse)
+    return readRemoteState(state.matter_id || '')
       .then(function (remote) {
         if (!remote) return;
         if (remote.empty === true || !remote.matter_id) {
@@ -855,8 +920,7 @@ function wireHeaderShell() {
             window.history.replaceState(null, '', cleanUrl);
           }
           if (fallbackMid !== remote.matter_id) {
-            return authFetch('/api/state?matter_id=' + encodeURIComponent(fallbackMid))
-              .then(parseRemoteStateResponse)
+            return readRemoteState(fallbackMid)
               .then(function (fallbackRemote) {
                 if (!fallbackRemote) return;
                 applyRemoteStateIfSafe(fallbackRemote, true);
@@ -897,10 +961,9 @@ function wireHeaderShell() {
   if (hasPending && typeof flushOutbox === 'function') {
     const meta = typeof getMatterSyncMeta === 'function' ? getMatterSyncMeta(state.matter_id) : null;
     const syncedTs = meta && typeof parseIsoTimestamp === 'function' ? parseIsoTimestamp(meta.lastSyncedAt) : NaN;
+    let bootSyncPromise;
     if (!isNaN(syncedTs)) {
-      const fetcher = typeof authFetch === 'function' ? authFetch : fetch;
-      fetcher('/api/state' + queryMid)
-        .then(parseRemoteStateResponse)
+      bootSyncPromise = readRemoteState(state.matter_id || '')
         .then(function (remote) {
           const remoteTs = remote && typeof parseIsoTimestamp === 'function'
             ? parseIsoTimestamp(remote.updated_at)
@@ -909,14 +972,30 @@ function wireHeaderShell() {
             if (typeof showToast === 'function' && typeof document !== 'undefined' && document.body) {
               showToast('Sync conflict: server updated while offline — local queued changes preserved', 'hold');
             }
-            return;
+            return { conflicted: true, remote: remote };
           }
-          return flushOutbox(state.matter_id).then(hydrateFromRemote, hydrateFromRemote);
+          return flushOutbox(state.matter_id).then(function (flushRes) {
+            return { conflicted: false, flushResult: flushRes };
+          });
         })
-        .catch(function (err) { console.warn('[flightdeck]', err); });
+        .catch(function (err) {
+          console.warn('[flightdeck]', err);
+          return { conflicted: false, error: err };
+        });
     } else {
-      flushOutbox(state.matter_id).then(hydrateFromRemote, hydrateFromRemote);
+      bootSyncPromise = flushOutbox(state.matter_id).then(function (flushRes) {
+        return { conflicted: false, flushResult: flushRes };
+      });
     }
+    if (typeof registerMatterBootSync === 'function') {
+      bootSyncPromise = registerMatterBootSync(state.matter_id, bootSyncPromise);
+    }
+    bootSyncPromise.then(function (syncRes) {
+      if (syncRes && syncRes.conflicted) return;
+      return hydrateFromRemote();
+    }, function () {
+      return hydrateFromRemote();
+    });
   } else {
     hydrateFromRemote();
   }
@@ -1104,6 +1183,7 @@ function wireResponsiveHeader() {
   entitySection.appendChild(entityHeading);
 
   const statusSection = document.createElement('div');
+  statusSection.id = 'fd-header-status-section';
   statusSection.className = 'flex flex-col gap-xs pt-sm border-t border-outline-variant';
   const statusHeading = document.createElement('span');
   statusHeading.className = 'font-mono text-mono-sm text-on-surface-variant uppercase tracking-wider';
@@ -1135,16 +1215,40 @@ function wireResponsiveHeader() {
   const mobileMq = window.matchMedia('(max-width: 767px)');
 
   function syncHeaderSlotPlacement(isMobile) {
+    const nickBtn = document.getElementById('active-matter-nickname');
+    const sepDot = matterRow ? matterRow.querySelector('.fd-mobile-matter-sep') : null;
+    const lifecycleBar = document.getElementById('fd-lifecycle-status-bar');
+    const stepperRight = document.getElementById('fd-stepper-right');
+    const cmdkTrigger = document.getElementById('fd-cmdk-trigger');
+
     if (isMobile) {
+      if (sepDot) sepDot.hidden = true;
+      if (nickBtn) matterSection.appendChild(nickBtn);
       if (matterControls) matterSection.appendChild(matterControls);
       if (entityNav) entitySection.appendChild(entityNav);
       if (rightGroup) statusSection.appendChild(rightGroup);
+      if (lifecycleBar) statusSection.appendChild(lifecycleBar);
       setPopoverOpen(false, false);
     } else {
       setPopoverOpen(false, false);
+      if (sepDot) sepDot.hidden = false;
+      if (nickBtn && matterRow) {
+        if (matterControls && matterControls.parentElement === matterRow) {
+          matterRow.insertBefore(nickBtn, matterControls);
+        } else {
+          matterRow.appendChild(nickBtn);
+        }
+      }
       if (matterControls && matterRow) matterRow.appendChild(matterControls);
       if (entityNav) header.insertBefore(entityNav, actionsBtn);
       if (rightGroup) header.insertBefore(rightGroup, actionsBtn);
+      if (lifecycleBar && stepperRight) {
+        if (cmdkTrigger && cmdkTrigger.parentElement === stepperRight) {
+          stepperRight.insertBefore(lifecycleBar, cmdkTrigger);
+        } else {
+          stepperRight.appendChild(lifecycleBar);
+        }
+      }
     }
   }
 
@@ -1809,7 +1913,7 @@ function wireMainFlightDeck() {
 
   mountInspectorEntityMetadata();
 
-  function hydrateRailInspector(stageKey, stateOverride) {
+  function hydrateRailInspector(stageKey, stateOverride, options) {
     const key = (stageKey && RAIL_STAGE_META[stageKey]) ? stageKey : (activeStage || '03-m1');
     activeStage = key;
     const s = stateOverride || loadState();
@@ -1884,30 +1988,54 @@ function wireMainFlightDeck() {
       return;
     }
     const midQuery = '?matter_id=' + encodeURIComponent(mid);
+    const forceRefresh = Boolean(options && options.forceRefresh);
+    const cacheKey = _railInspectorCacheKey(mid);
+    const now = Date.now();
+    const cached = !forceRefresh && _railInspectorCache[cacheKey] ? _railInspectorCache[cacheKey] : null;
+    const fetchOpts = forceRefresh ? { forceRefresh: true } : undefined;
 
-    apiFetch('/api/stage02/files' + midQuery).then(function (res) {
-      if (seq !== inspectorFetchSeq) return;
-      if (!res.ok || !res.data) {
-        renderInspectorArtifacts([], mid, 'Unable to load artifacts from /api/stage02/files');
-        return;
-      }
-      const files = Array.isArray(res.data.files) ? res.data.files : [];
-      renderInspectorArtifacts(files, mid, '');
-      renderInspectorChecklist(key, loadState(), files.length);
+    if (cached && cached.files && (now - cached.files.fetchedAt) < RAIL_INSPECTOR_CACHE_TTL_MS) {
+      const cachedFiles = cached.files.data;
+      renderInspectorArtifacts(cachedFiles, mid, '');
+      renderInspectorChecklist(key, loadState(), cachedFiles.length);
       if (jsonPre) {
-        jsonPre.textContent = JSON.stringify(buildInspectorStageJson(key, loadState(), files.length), null, 2);
+        jsonPre.textContent = JSON.stringify(buildInspectorStageJson(key, loadState(), cachedFiles.length), null, 2);
       }
-    });
+    } else {
+      apiFetch('/api/stage02/files' + midQuery, fetchOpts).then(function (res) {
+        if (!res.ok || !res.data) {
+          if (seq !== inspectorFetchSeq) return;
+          renderInspectorArtifacts([], mid, 'Unable to load artifacts from /api/stage02/files');
+          return;
+        }
+        const files = Array.isArray(res.data.files) ? res.data.files : [];
+        if (!_railInspectorCache[cacheKey]) _railInspectorCache[cacheKey] = {};
+        _railInspectorCache[cacheKey].files = { data: files, fetchedAt: Date.now() };
+        if (seq !== inspectorFetchSeq) return;
+        renderInspectorArtifacts(files, mid, '');
+        renderInspectorChecklist(key, loadState(), files.length);
+        if (jsonPre) {
+          jsonPre.textContent = JSON.stringify(buildInspectorStageJson(key, loadState(), files.length), null, 2);
+        }
+      });
+    }
 
-    apiFetch('/api/events' + midQuery + '&limit=50').then(function (res) {
-      if (seq !== inspectorFetchSeq) return;
-      if (!res.ok || !res.data) {
-        renderInspectorLogs([], key, mid, 'Unable to load gate logs from /api/events');
-        return;
-      }
-      const events = Array.isArray(res.data.events) ? res.data.events : [];
-      renderInspectorLogs(events, key, mid, '');
-    });
+    if (cached && cached.events && (now - cached.events.fetchedAt) < RAIL_INSPECTOR_CACHE_TTL_MS) {
+      renderInspectorLogs(cached.events.data, key, mid, '');
+    } else {
+      apiFetch('/api/events' + midQuery + '&limit=50', fetchOpts).then(function (res) {
+        if (!res.ok || !res.data) {
+          if (seq !== inspectorFetchSeq) return;
+          renderInspectorLogs([], key, mid, 'Unable to load gate logs from /api/events');
+          return;
+        }
+        const events = Array.isArray(res.data.events) ? res.data.events : [];
+        if (!_railInspectorCache[cacheKey]) _railInspectorCache[cacheKey] = {};
+        _railInspectorCache[cacheKey].events = { data: events, fetchedAt: Date.now() };
+        if (seq !== inspectorFetchSeq) return;
+        renderInspectorLogs(events, key, mid, '');
+      });
+    }
   }
 
   window.__fdHydrateRailInspector = hydrateRailInspector;
@@ -1915,7 +2043,7 @@ function wireMainFlightDeck() {
   function syncActiveStage(stageKey) {
     if (!stageKey || !STAGE_ROUTES[stageKey]) return;
     activeStage = stageKey;
-    const next = saveState({ selectedStage: stageKey });
+    const next = saveState({ selectedStage: stageKey }, undefined, { preserveRailInspectorCache: true });
     refreshRailGateBadges(next);
     if (typeof window.selectStage !== 'function') {
       hydrateRailInspector(stageKey, next);
@@ -1997,7 +2125,7 @@ function wireMainFlightDeck() {
       }
       if (nextStage === 'rail') {
         refreshRailGateBadges(next);
-        hydrateRailInspector(activeStage, next);
+        hydrateRailInspector(activeStage, next, { forceRefresh: true });
         showToast('Gate ' + activeStage.toUpperCase() + ' approved · pipeline rail updated', 'ok');
         return;
       }
@@ -2012,7 +2140,7 @@ function wireMainFlightDeck() {
       gates[activeStage] = 'HELD';
       const next = saveState({ gates: gates }, 'Held stage ' + activeStage);
       refreshRailGateBadges(next);
-      hydrateRailInspector(activeStage, next);
+      hydrateRailInspector(activeStage, next, { forceRefresh: true });
       showToast('Stage ' + activeStage.toUpperCase() + ' placed on HOLD / Risk Flagged', 'hold');
     });
   }
@@ -2747,7 +2875,24 @@ function mountLifecycleStatusBar() {
 
   bar.appendChild(left);
   bar.appendChild(right);
-  anchor.insertAdjacentElement('afterend', bar);
+
+  const stepperRight = document.getElementById('fd-stepper-right');
+  const cmdkTrigger = document.getElementById('fd-cmdk-trigger');
+  const statusSection = document.getElementById('fd-header-status-section');
+  const isMobileViewport = typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 767px)').matches;
+
+  if (stepperRight) {
+    bar.classList.add('fd-lifecycle-inline');
+    if (isMobileViewport && statusSection) {
+      statusSection.appendChild(bar);
+    } else if (cmdkTrigger && cmdkTrigger.parentElement === stepperRight) {
+      stepperRight.insertBefore(bar, cmdkTrigger);
+    } else {
+      stepperRight.appendChild(bar);
+    }
+  } else {
+    anchor.insertAdjacentElement('afterend', bar);
+  }
 
   refreshLifecycleStatusBar(loadState());
 }
@@ -2893,7 +3038,7 @@ function openMatterCloseoutModal(options) {
         window.__fdSyncInspectorMeta(merged);
       }
       if (typeof window.__fdHydrateRailInspector === 'function') {
-        window.__fdHydrateRailInspector(merged.selectedStage || '03-m1', merged);
+        window.__fdHydrateRailInspector(merged.selectedStage || '03-m1', merged, { forceRefresh: true });
       }
     }
     if (typeof window.__fdRefreshLaunchpadMatters === 'function') {

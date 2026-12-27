@@ -1367,9 +1367,11 @@ function mountStage01DiscoveryWorkbench() {
   const mid = activeMatterId();
   function hydrateStage01Discovery() {
     if (!mid) return Promise.resolve();
-    const fetcher = typeof authFetch === 'function' ? authFetch : fetch;
-    return fetcher('/api/state?matter_id=' + encodeURIComponent(mid))
-      .then(function (r) { return r.ok ? r.json() : null; })
+    const statePromise = typeof fetchMatterState === 'function'
+      ? fetchMatterState(mid)
+      : (typeof authFetch === 'function' ? authFetch : fetch)('/api/state?matter_id=' + encodeURIComponent(mid))
+        .then(function (r) { return r.ok ? r.json() : null; });
+    return statePromise
       .then(function (remote) {
         if (!remote || (remote.matter_id && remote.matter_id !== activeMatterId())) return;
         const curMid = activeMatterId();
@@ -1425,7 +1427,13 @@ function mountStage01DiscoveryWorkbench() {
       .catch(function (err) { console.warn("[flightdeck]", err); });
   }
 
-  if (typeof hasPendingOutbox === 'function' && hasPendingOutbox(mid) && typeof flushOutbox === 'function') {
+  const activeBootSync = typeof getMatterBootSync === 'function' ? getMatterBootSync(mid) : null;
+  if (activeBootSync) {
+    activeBootSync.then(function (syncRes) {
+      if (syncRes && syncRes.conflicted) return;
+      return hydrateStage01Discovery();
+    }, hydrateStage01Discovery);
+  } else if (typeof hasPendingOutbox === 'function' && hasPendingOutbox(mid) && typeof flushOutbox === 'function') {
     flushOutbox(mid).then(hydrateStage01Discovery, hydrateStage01Discovery);
   } else {
     hydrateStage01Discovery();
@@ -1701,16 +1709,19 @@ function hydrateStage02Telemetry(state) {
     );
   }
 
-  const guardBadge = document.getElementById('s02-parity-guard-badge');
-  const guardDesc = document.getElementById('s02-parity-guard-desc');
-  if (guardBadge) {
-    guardBadge.textContent = quoteApproved ? 'LOCKED' : 'PENDING';
-    guardBadge.className = 'font-mono text-mono-sm ' + (quoteApproved ? 'text-success' : 'text-on-surface-variant');
-  }
-  if (guardDesc) {
-    guardDesc.textContent = quoteApproved
-      ? ('Deliverables align with locked 03-M1 ' + p.tierLabel + ' quote (' + fmtUsd(p.due, 2) + ').')
-      : 'Awaiting 03-M1 quote lock and Stage 02c compile verification.';
+  const parityHeld = String(gates['02'] || '').trim().toUpperCase() === 'PARITY_HOLD';
+  const guardBadge = document.getElementById('stage02-parity-guard-badge') || document.getElementById('s02-parity-guard-badge');
+  const guardDesc = document.getElementById('stage02-parity-guard-copy') || document.getElementById('s02-parity-guard-desc');
+  if (!parityHeld) {
+    if (guardBadge) {
+      guardBadge.textContent = quoteApproved ? 'LOCKED' : 'PENDING';
+      guardBadge.className = 'font-mono text-mono-sm ' + (quoteApproved ? 'text-success' : 'text-on-surface-variant');
+    }
+    if (guardDesc) {
+      guardDesc.textContent = quoteApproved
+        ? ('Deliverables align with locked 03-M1 ' + p.tierLabel + ' quote (' + fmtUsd(p.due, 2) + ').')
+        : 'Awaiting 03-M1 quote lock and Stage 02c compile verification.';
+    }
   }
 }
 

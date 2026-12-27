@@ -3,6 +3,98 @@
 
 let __fdPdfPreviewSeq = 0;
 
+function isStage02ParityHeld(state) {
+  const s = state || loadState();
+  const gates = (s && s.gates) || {};
+  return String(gates['02'] || '').trim().toUpperCase() === 'PARITY_HOLD';
+}
+
+function refreshStage02ParityGuardUI(state) {
+  const card = document.getElementById('stage02-parity-guard-card');
+  const toggleBtn = document.getElementById('stage02-parity-hold-toggle');
+  const sendBtn = document.getElementById('stage02-send-02c-btn');
+  if (!card && !toggleBtn && !sendBtn) return;
+
+  const held = isStage02ParityHeld(state);
+  const icon = document.getElementById('stage02-parity-guard-icon');
+  const badge = document.getElementById('stage02-parity-guard-badge');
+  const copy = document.getElementById('stage02-parity-guard-copy');
+  const toggleLabel = document.getElementById('stage02-parity-hold-label');
+  const lockIcon = document.getElementById('stage02-send-02c-lock-icon');
+  const hint = document.getElementById('stage02-send-02c-hint');
+
+  if (card) {
+    card.dataset.parityStatus = held ? 'PARITY_HOLD' : 'MATCH';
+    if (card.classList) {
+      card.classList.toggle('fd-s02-parity-card--held', held);
+      card.classList.toggle('border-warning', held);
+      card.classList.toggle('border-outline-variant', !held);
+    }
+  }
+  if (icon) {
+    icon.hidden = !held;
+  }
+  if (badge) {
+    badge.textContent = held ? 'PARITY HOLD' : '100.0% MATCH';
+    if (badge.classList) {
+      badge.classList.toggle('fd-s02-parity-badge--held', held);
+      badge.classList.toggle('text-warning', held);
+      badge.classList.toggle('text-success', !held);
+    }
+  }
+  if (copy) {
+    if (!copy.dataset.defaultCopy) {
+      copy.dataset.defaultCopy = (copy.textContent || '').trim()
+        || 'Every line item in Sheets, Typst 0.15.1 PDF, and Docs matches the locked 03-M1 Partner (-25%) quote ($3,600.00).';
+    }
+    copy.textContent = held
+      ? 'Parity hold active. Clear the hold after resolving deliverable discrepancies to unlock 02c QA and 03-M2 invoicing.'
+      : copy.dataset.defaultCopy;
+  }
+  if (toggleBtn) {
+    toggleBtn.dataset.parityHold = String(held);
+    toggleBtn.setAttribute('aria-pressed', String(held));
+    if (toggleBtn.classList) {
+      toggleBtn.classList.toggle('fd-s02-parity-toggle--held', held);
+      toggleBtn.classList.toggle('border-warning', held);
+      toggleBtn.classList.toggle('text-warning', held);
+      toggleBtn.classList.toggle('border-secondary', !held);
+      toggleBtn.classList.toggle('text-on-secondary-container', !held);
+      toggleBtn.classList.toggle('bg-surface-container', !held);
+      toggleBtn.classList.toggle('hover:bg-secondary-container', !held);
+    }
+    if (toggleLabel) {
+      toggleLabel.textContent = held ? 'Clear Parity Hold' : 'Flag Parity Drift / Hold';
+    } else {
+      toggleBtn.textContent = held ? 'Clear Parity Hold' : 'Flag Parity Drift / Hold';
+    }
+  }
+  if (sendBtn) {
+    sendBtn.disabled = held;
+    sendBtn.dataset.parityHold = String(held);
+    sendBtn.setAttribute('aria-disabled', String(held));
+    if (sendBtn.classList) {
+      sendBtn.classList.toggle('fd-s02-send-02c-btn--held', held);
+      sendBtn.classList.toggle('bg-primary', !held);
+      sendBtn.classList.toggle('text-on-primary', !held);
+      sendBtn.classList.toggle('border-primary', !held);
+      sendBtn.classList.toggle('hover:bg-on-primary-container', !held);
+      sendBtn.classList.toggle('bg-surface-container', held);
+      sendBtn.classList.toggle('text-on-surface-variant', held);
+      sendBtn.classList.toggle('border-outline-variant', held);
+    }
+    sendBtn.title = held
+      ? 'Clear the Stage 02 parity hold before sending to 02c Pre-Compile QA'
+      : 'Send deliverables to Stage 02c Pre-Compile QA';
+  }
+  if (lockIcon) {
+    lockIcon.hidden = !held;
+  }
+  if (hint) {
+    hint.hidden = !held;
+  }
+}
+
 function normalizeBrandOption(entity) {
   const raw = String(entity || 'SpatialOps').trim().toLowerCase();
   if (raw === 'slcreations' || raw === 'slcreations, llc') return 'SLCreations';
@@ -858,17 +950,52 @@ function wireStageFooters() {
     if (typeof mountStage02DeliverableWorkbench === 'function') {
       mountStage02DeliverableWorkbench();
     }
-    bindButtonByText('Flag Parity Drift / Hold', function () {
-      saveState({ gates: { '02': 'PARITY_HOLD' } }, 'Stage 02 flagged parity drift');
-      showToast('Parity drift flagged · build held prior to 02c QA', 'hold');
-    });
+    refreshStage02ParityGuardUI(loadState());
+    const handleParityHoldToggle = function () {
+      const held = isStage02ParityHeld(loadState());
+      if (held) {
+        saveState({ gates: { '02': 'FILES_PRODUCED' } }, 'Stage 02 cleared parity hold');
+        showToast('Parity hold cleared · Stage 02 ready for 02c Pre-Compile QA', 'ok');
+      } else {
+        saveState({ gates: { '02': 'PARITY_HOLD' } }, 'Stage 02 flagged parity drift');
+        showToast('Parity drift flagged · build held prior to 02c QA', 'hold');
+      }
+      refreshStage02ParityGuardUI(loadState());
+    };
+    const parityToggleBtn = document.getElementById('stage02-parity-hold-toggle');
+    if (parityToggleBtn && !parityToggleBtn.dataset.fdWired) {
+      parityToggleBtn.dataset.fdWired = 'true';
+      parityToggleBtn.addEventListener('click', handleParityHoldToggle);
+    } else if (!parityToggleBtn) {
+      bindButtonByText('Flag Parity Drift / Hold', handleParityHoldToggle);
+    }
+
+    const handleSendTo02c = function (e) {
+      const held = isStage02ParityHeld(loadState());
+      if (e && typeof e.preventDefault === 'function') {
+        e.preventDefault();
+      }
+      if (held) {
+        showToast('Parity hold active · clear parity hold before sending to 02c QA', 'hold');
+        return;
+      }
+      saveState({ selectedStage: '02c' }, 'Stage 02 sent deliverables to 02c Pre-Compile QA');
+      navigateTo(STAGE_ROUTES['02c'], 'Advancing to Stage 02c Pre-Compile QA');
+    };
+    const send02cBtn = document.getElementById('stage02-send-02c-btn');
+    if (send02cBtn && !send02cBtn.dataset.fdWired) {
+      send02cBtn.dataset.fdWired = 'true';
+      send02cBtn.addEventListener('click', handleSendTo02c);
+    } else if (!send02cBtn) {
+      bindButtonByText('Send to 02c Pre-Compile QA', handleSendTo02c);
+    }
   }
 
   if (path.includes('stage_02c_pre_compile_qa_colab_status')) {
     wireStage02cCompiler();
     bindButtonByText('Hold Build / Return to 02', function () {
-      saveState({ selectedStage: '02' }, 'Stage 02c returned build to Stage 02');
-      navigateTo(STAGE_ROUTES['02'], 'Returning to Stage 02 Build & Doc Executor');
+      saveState({ selectedStage: '02', gates: { '02c': 'HOLD' } }, 'Stage 02c held build and returned to Stage 02');
+      navigateTo(STAGE_ROUTES['02'], 'Stage 02c QA held · returning to Stage 02 Build & Doc Executor');
     });
     bindButtonByText('Approve 02c QA & Release to 03-M2', function (e) {
       const triggerBtn = e && e.currentTarget ? e.currentTarget : null;
@@ -1834,6 +1961,11 @@ function wireMatterSwitcher() {
 
   function switchMatter(matter, forceStage00) {
     function commitSwitch() {
+      const prevMid = activeMatterId();
+      if (typeof invalidateMatterReadCache === 'function') {
+        if (prevMid) invalidateMatterReadCache(prevMid);
+        if (matter && matter.matter_id) invalidateMatterReadCache(matter.matter_id);
+      }
       if (window.fdDirtyRegistry) {
         window.fdDirtyRegistry.cancelAllTimers();
       }
