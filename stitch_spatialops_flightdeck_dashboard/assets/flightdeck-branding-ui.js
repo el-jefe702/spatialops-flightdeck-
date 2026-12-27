@@ -588,27 +588,31 @@
     setText('pv-footer-label', ident.footer_label || '');
     setText('pv-support-label', ident.support_label || '');
 
+    const toSvgDataUri = typeof FB.svgToDataUri === 'function'
+      ? FB.svgToDataUri
+      : function (svg) { return svg ? 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg) : ''; };
+
     const faviconImg = $('pv-favicon-img');
-    if (faviconImg && svgs.favicon) faviconImg.src = FB.svgToDataUri(svgs.favicon);
+    if (faviconImg && svgs.favicon) faviconImg.src = toSvgDataUri(svgs.favicon);
 
     const emblemImg = $('pv-emblem-img');
     if (emblemImg) {
-      emblemImg.src = assetUrls.mark || assetUrls.logo || FB.svgToDataUri(svgs.emblem || '');
+      emblemImg.src = assetUrls.mark || assetUrls.logo || toSvgDataUri(svgs.emblem || '');
     }
 
     const wordmarkImg = $('pv-wordmark-img');
     if (wordmarkImg) {
-      wordmarkImg.src = assetUrls.logo || FB.svgToDataUri(svgs.wordmark || '');
+      wordmarkImg.src = assetUrls.logo || toSvgDataUri(svgs.wordmark || '');
     }
 
     const motifImg = $('pv-card-motif-img');
     if (motifImg && svgs.card_motif) {
-      motifImg.src = FB.svgToDataUri(svgs.card_motif);
+      motifImg.src = toSvgDataUri(svgs.card_motif);
     }
 
     const heroBanner = $('pv-hero-banner');
     if (heroBanner) {
-      const bgSrc = assetUrls.hero_graphic || FB.svgToDataUri(svgs.hero_backdrop || '');
+      const bgSrc = assetUrls.hero_graphic || toSvgDataUri(svgs.hero_backdrop || '');
       heroBanner.style.backgroundImage = bgSrc ? 'url("' + bgSrc + '")' : 'none';
     }
 
