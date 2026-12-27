@@ -534,15 +534,25 @@
       frame.style.setProperty('--pv-font-mono', "'" + (tokens.font_mono || 'JetBrains Mono') + "', monospace");
     }
 
-    $('preview-slug-badge').textContent = kit.slug || state.slug;
-    $('pv-header-workspace').textContent = ident.workspace_title || 'OPERATIONS COMMAND';
-    $('pv-header-brand').textContent = (ident.brand_name || 'PARTNER').toUpperCase();
-    $('pv-header-brand').style.color = tokens.accent_primary || '#38BDF8';
-    $('pv-hero-title').textContent = ident.brand_name || 'Partner Workspace';
-    $('pv-hero-workspace').textContent = ident.workspace_title || 'OPERATIONS COMMAND';
-    $('pv-hero-tagline').textContent = ident.tagline || '';
-    $('pv-footer-label').textContent = ident.footer_label || '';
-    $('pv-support-label').textContent = ident.support_label || '';
+    const slugBadge = $('preview-slug-badge');
+    if (slugBadge) slugBadge.textContent = kit.slug || state.slug;
+    const headerWorkspace = $('pv-header-workspace');
+    if (headerWorkspace) headerWorkspace.textContent = ident.workspace_title || 'OPERATIONS COMMAND';
+    const headerBrand = $('pv-header-brand');
+    if (headerBrand) {
+      headerBrand.textContent = (ident.brand_name || 'PARTNER').toUpperCase();
+      headerBrand.style.color = tokens.accent_primary || '#38BDF8';
+    }
+    const heroTitle = $('pv-hero-title');
+    if (heroTitle) heroTitle.textContent = ident.brand_name || 'Partner Workspace';
+    const heroWorkspace = $('pv-hero-workspace');
+    if (heroWorkspace) heroWorkspace.textContent = ident.workspace_title || 'OPERATIONS COMMAND';
+    const heroTagline = $('pv-hero-tagline');
+    if (heroTagline) heroTagline.textContent = ident.tagline || '';
+    const footerLabel = $('pv-footer-label');
+    if (footerLabel) footerLabel.textContent = ident.footer_label || '';
+    const supportLabel = $('pv-support-label');
+    if (supportLabel) supportLabel.textContent = ident.support_label || '';
 
     const faviconImg = $('pv-favicon-img');
     if (faviconImg) faviconImg.src = FB.svgToDataUri(svgs.favicon || fallbackSvgs.favicon);
@@ -1247,17 +1257,19 @@
       if (val) loadTenantBySlug(val);
     });
 
-    window.addEventListener('beforeunload', function (e) {
-      if (!state.isDirty) return;
-      e.preventDefault();
-      e.returnValue = '';
-    });
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('beforeunload', function (e) {
+        if (!state.isDirty) return;
+        e.preventDefault();
+        e.returnValue = '';
+      });
 
-    window.addEventListener('flightdeck:auth-retry', function () {
-      fetchPreview();
-      loadSavedTenantsList(state.slug);
-      loadGenerativeStatus(state.slug);
-    });
+      window.addEventListener('flightdeck:auth-retry', function () {
+        fetchPreview();
+        loadSavedTenantsList(state.slug);
+        loadGenerativeStatus(state.slug);
+      });
+    }
 
     const genConsentToggle = $('toggle-gen-consent');
     if (genConsentToggle) {
