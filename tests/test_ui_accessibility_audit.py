@@ -564,3 +564,133 @@ def test_branding_html_uses_fieldsets_and_one_to_one_color_labels() -> None:
     parser.feed(branding_html)
     assert not parser.violations, f"branding.html has <label> elements wrapping multiple controls: {parser.violations}"
 
+
+def test_pipeline_progressbar_name_and_footer_link_target_size() -> None:
+    content = PIPELINE_HTML.read_text(encoding="utf-8")
+    polish_css = POLISH_CSS.read_text(encoding="utf-8")
+    tailwind_css = (DASHBOARD_DIR / "assets" / "vendor" / "tailwind.min.css").read_text(encoding="utf-8")
+
+    class _PipelineProgressAndFooterParser(HTMLParser):
+        def __init__(self) -> None:
+            super().__init__()
+            self._stack: list[tuple[str, dict[str, str]]] = []
+            self.progressbar_attrs: dict[str, str] | None = None
+            self.progressbar_parent_attrs: dict[str, str] | None = None
+            self.footer_links: list[dict[str, str]] = []
+            self._in_page_footer = False
+
+        def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+            tag_l = tag.lower()
+            attr_map = {k.lower(): (v or "") for k, v in attrs}
+            if attr_map.get("id") == "fd-rail-progress-bar":
+                self.progressbar_attrs = attr_map
+                if self._stack:
+                    self.progressbar_parent_attrs = self._stack[-1][1]
+            if tag_l == "footer" and "fd-hairline-t" in attr_map.get("class", "").split():
+                self._in_page_footer = True
+            elif self._in_page_footer and tag_l == "a":
+                self.footer_links.append(attr_map)
+            if tag_l not in VOID_TAGS:
+                self._stack.append((tag_l, attr_map))
+
+        def handle_endtag(self, tag: str) -> None:
+            tag_l = tag.lower()
+            if tag_l == "footer" and self._in_page_footer:
+                self._in_page_footer = False
+            for i in range(len(self._stack) - 1, -1, -1):
+                if self._stack[i][0] == tag_l:
+                    self._stack.pop(i)
+                    break
+
+    parser = _PipelineProgressAndFooterParser()
+    parser.feed(content)
+
+    # SC 4.1.2: #fd-rail-progress-bar itself must expose an accessible name (not its wrapper div)
+    assert parser.progressbar_attrs is not None, "#fd-rail-progress-bar not found in pipeline.html"
+    assert parser.progressbar_attrs.get("role") == "progressbar"
+    has_label = bool(parser.progressbar_attrs.get("aria-label", "").strip())
+    has_labelledby = bool(parser.progressbar_attrs.get("aria-labelledby", "").strip())
+    assert has_label or has_labelledby, (
+        "#fd-rail-progress-bar must define aria-label or aria-labelledby for WCAG 2.2 SC 4.1.2"
+    )
+    assert parser.progressbar_parent_attrs is not None
+    assert not parser.progressbar_parent_attrs.get("aria-label", "").strip(), (
+        "Parent wrapper of #fd-rail-progress-bar should not carry the progressbar aria-label"
+    )
+
+    # SC 2.5.8: Both footer links in pipeline.html must enforce >=24px desktop target height
+    assert ".py-1{" in tailwind_css, "Expected .py-1 utility in precompiled tailwind.min.css"
+    assert len(parser.footer_links) == 2, f"Expected 2 page footer links in pipeline.html, found {len(parser.footer_links)}"
+    hrefs = {link.get("href") for link in parser.footer_links}
+    assert hrefs == {"/", "/branding.html"}, f"Unexpected footer link hrefs: {hrefs}"
+    for link in parser.footer_links:
+        classes = set(link.get("class", "").split())
+        assert "py-1" in classes, f"Footer link {link.get('href')!r} must include py-1"
+
+    interactive_min_rule = re.search(
+        r"footer\s+a[^{]*\{[^}]*min-height:\s*var\(--fd-interactive-min\);",
+        polish_css,
+        re.DOTALL,
+    )
+    assert interactive_min_rule is not None, (
+        "flightdeck-polish.css must include footer a in the --fd-interactive-min target-size rule"
+    )
+
+
+def test_wcag22_shared_shell_dropzone_and_contrast_remediation() -> None:
+    core_js = (DASHBOARD_DIR / "assets" / "flightdeck-core.js").read_text(encoding="utf-8")
+    upload_js = (DASHBOARD_DIR / "assets" / "flightdeck-upload.js").read_text(encoding="utf-8")
+    stage02_js = (DASHBOARD_DIR / "assets" / "flightdeck-stage02.js").read_text(encoding="utf-8")
+    shell_js = (DASHBOARD_DIR / "assets" / "flightdeck-shell.js").read_text(encoding="utf-8")
+    tma_css = (DASHBOARD_DIR / "assets" / "flightdeck-tma.css").read_text(encoding="utf-8")
+    polish_css = POLISH_CSS.read_text(encoding="utf-8")
+    stage00_html = (DASHBOARD_DIR / "stage_00_intake_router_canonical_json" / "code.html").read_text(encoding="utf-8")
+    pipeline_html = PIPELINE_HTML.read_text(encoding="utf-8")
+    branding_html = (DASHBOARD_DIR / "branding.html").read_text(encoding="utf-8")
+
+    # Req 1: #fd-health-pill-btn aligns accessible name with visible server726 / n8n label
+    assert "fd-health-pill-label" in core_js
+    assert "pill.setAttribute('aria-labelledby'" in core_js
+    assert "pill.setAttribute('aria-label', 'System Diagnostics and Dependency Health')" not in core_js
+
+    # Req 2 & 3: flat dropzone (no nested <button>), named .sr-only file inputs, aligned caller ariaLabels
+    assert '<button type="button" class="fd-dropzone-browse-btn">' not in upload_js
+    assert '<span class="fd-dropzone-browse-btn">Browse files</span>' in upload_js
+    assert "fileInput.setAttribute('aria-label'" in upload_js
+    assert "ariaLabel: 'Drop an intake .json payload here or browse'" in stage00_html
+    assert "ariaLabel: 'Drop CAD, SVG, PDF, or JSON files here (max 10 MiB) Browse files'" in stage02_js
+
+    # Req 4: TMA light-mode --tma-accent meets 4.5:1 contrast (#0369A1)
+    assert "--tma-accent: var(--tg-theme-button-color, #0369A1);" in tma_css
+    assert "#0284C7" not in tma_css
+
+    # Req 5: Stage 00 desktop rail backdrop does not use low-contrast opacity-35 fading
+    assert "opacity-35" not in stage00_html
+
+    # Req 6: #fd-rail-progress-bar carries aria-label directly
+    pb_match = re.search(r'<div\b[^>]*id="fd-rail-progress-bar"[^>]*>', pipeline_html)
+    assert pb_match is not None
+    assert 'role="progressbar"' in pb_match.group(0)
+    assert 'aria-label="Pipeline completion progress"' in pb_match.group(0)
+
+    # Req 7: >=24x24px target size rules for dropzone browse button, footer links, and Stage 03 order column
+    assert ".fd-dropzone-browse-btn {" in polish_css
+    assert "footer a," in polish_css
+    assert "#fd-line-items-table td:nth-child(1) { width: 64px;" in polish_css
+
+    # Req 8: branding.html wraps header links in a <nav> landmark
+    assert '<nav aria-label="Brand Studio navigation"' in branding_html
+
+    # Req 9: tma.html exposes first-focusable skip link and <main id="main-content" tabindex="-1">
+    tma_parsed = _parse_html(DASHBOARD_DIR / "tma.html")
+    assert tma_parsed.first_focusable is not None
+    first_tag, first_attrs = tma_parsed.first_focusable
+    assert first_tag == "a" and first_attrs.get("href") == "#main-content"
+    assert any(m.get("id") == "main-content" and m.get("tabindex") == "-1" for m in tma_parsed.main_tags)
+    assert ".tma-skip-link" in tma_css
+
+    # Req 10: setPopoverOpen moves focus into #fd-header-actions-popover on open and restores on Escape
+    popover_fn = re.search(r"function setPopoverOpen\(open,\s*restoreFocus\)\s*\{.*?\n  \}", shell_js, re.DOTALL)
+    assert popover_fn is not None
+    assert "firstFocusable.focus()" in popover_fn.group(0)
+    assert "actionsBtn.focus()" in popover_fn.group(0)
