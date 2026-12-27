@@ -251,11 +251,13 @@ class JobRunner:
         steps: list[tuple[str, str, Callable[[JobContext], Any]]],
         finalize_fn: Callable[[JobContext], dict[str, Any]] | None = None,
         initial_data: dict[str, Any] | None = None,
+        tenant_id: str | None = None,
     ) -> dict[str, Any]:
         valid_mid: str | None = None
         if matter_id is not None and str(matter_id).strip() != "":
             valid_mid = validate_matter_id(matter_id)
 
+        resolved_tid = db.validate_tenant_id(tenant_id) if tenant_id is not None else db.get_current_tenant_id()
         job_id = f"job_{uuid.uuid4().hex[:12]}"
         rec = _JobRecord(
             job_id=job_id,
@@ -264,7 +266,7 @@ class JobRunner:
             step_specs=steps,
             finalize_fn=finalize_fn,
             initial_data=initial_data,
-            tenant_id=db.get_current_tenant_id(),
+            tenant_id=resolved_tid,
         )
         with self._lock:
             self._evict_if_needed()

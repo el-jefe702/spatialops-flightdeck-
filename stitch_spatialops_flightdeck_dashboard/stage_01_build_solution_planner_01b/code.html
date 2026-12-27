@@ -12,8 +12,7 @@
   <link href="/assets/fonts/fonts.css?v=2" rel="stylesheet">
   <link href="/assets/flightdeck-polish.css" rel="stylesheet">
   <link href="/brand.css" rel="stylesheet">
-  <script src="/assets/vendor/telegram-web-app.js"></script>
-  <script src="/assets/flightdeck-tma.js" defer></script>
+  <script src="/assets/flightdeck-tma.js?v=3" defer></script>
   <style>
     .material-symbols-outlined, .material-symbols-rounded, .material-symbols-sharp, .material-icons {
       display: inline-block;
@@ -77,13 +76,13 @@
           <span id="classification-label" data-design-text-token="mono-sm">[CLIENT-ISOLATED] · RAG BLOCKED</span>
         </button>
 
-        <div class="inline-flex items-center gap-sm px-md py-xs rounded bg-surface border border-outline-variant">
+        <button id="fd-health-pill-btn" type="button" aria-haspopup="dialog" class="fd-health-pill inline-flex items-center gap-sm px-md py-xs rounded bg-surface border border-outline-variant">
           <span class="material-symbols-outlined text-body-md text-success" aria-hidden="true">dns</span>
-          <div class="flex items-center gap-xs">
+          <span class="inline-flex items-center gap-xs">
             <span class="font-mono text-mono-sm text-on-surface" data-design-text-token="mono-sm">server726 / n8n</span>
             <span class="font-mono text-mono-sm text-tertiary tabular-nums" data-design-text-token="mono-sm">4 QUEUED</span>
-          </div>
-        </div>
+          </span>
+        </button>
       </div>
     </header>
 
@@ -336,12 +335,11 @@
 
   <div id="fd-shell-live-region" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
 
-  <script src="/assets/flightdeck-core.js?v=2"></script>
-  <script src="/assets/flightdeck-branding.js?v=1"></script>
-  <script src="/assets/flightdeck-lightbox.js?v=2"></script>
-  <script src="/assets/flightdeck-shell.js?v=2"></script>
-  <script src="/assets/flightdeck-stages.js?v=2"></script>
-  <script src="/assets/flightdeck-upload.js?v=2"></script>
-  <script src="/assets/flightdeck-stage02.js?v=2"></script>
-  <script src="/assets/flightdeck-actions.js?v=2"></script>
+  <script src="/assets/flightdeck-core.js?v=3"></script>
+  <script src="/assets/flightdeck-branding.js?v=3"></script>
+  <script src="/assets/flightdeck-lightbox.js?v=3"></script>
+  <script src="/assets/flightdeck-shell.js?v=3"></script>
+  <script src="/assets/flightdeck-stages.js?v=3"></script>
+  <script src="/assets/flightdeck-upload.js?v=3"></script>
+  <script src="/assets/flightdeck-actions.js?v=3"></script>
 </body></html>

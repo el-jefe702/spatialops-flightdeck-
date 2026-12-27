@@ -193,7 +193,12 @@ def test_all_html_pages_internal_links_and_tma_compatibility() -> None:
         rel = page.relative_to(REPO_ROOT)
         src = page.read_text(encoding="utf-8")
         assert "viewport-fit=cover" in src, f"{rel} missing viewport-fit=cover"
-        assert "telegram-web-app.js" in src, f"{rel} missing Telegram WebApp SDK"
+        if page.name == "tma.html":
+            assert "telegram-web-app.js" in src, f"{rel} missing Telegram WebApp SDK"
+        else:
+            assert "telegram-web-app.js" not in src, (
+                f"{rel} must not load synchronous telegram-web-app.js"
+            )
         assert "/assets/flightdeck-tma.js" in src, f"{rel} missing flightdeck-tma.js bridge"
 
         # Every local href/src attribute must resolve to an existing file or valid route
@@ -347,7 +352,7 @@ def test_playwright_full_window_flow_and_mobile_tma(
                 # Navigate to Pipeline view & click Next Stage
                 mob_page.locator(".tma-tab[data-view='pipeline']").click()
                 mob_page.wait_for_timeout(150)
-                assert mob_page.locator("#tma-stage-stepper button").count() == 7
+                assert mob_page.locator("#tma-stage-stepper button").count() == 8
                 mob_page.locator("#tma-btn-next-stage").click()
                 mob_page.wait_for_timeout(100)
 
