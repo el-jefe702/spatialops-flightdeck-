@@ -324,11 +324,19 @@ def handle_internal_billing_sync(
     )
 
 
+_UNSET: Any = object()
+
+
 def evaluate_billing_entitlement(
     entity: Any,
     tenant_id: str = DEFAULT_BILLING_TENANT_ID,
     action: str = "mutation",
     now: float | None = None,
+    *,
+    subscription: Any = _UNSET,
+    plan: Any = _UNSET,
+    usage: Any = _UNSET,
+    plans: Any = _UNSET,
 ) -> dict[str, Any]:
     """Evaluate local SQLite subscription status, grace windows, and usage quotas."""
     ent_str = str(entity or "SpatialOps").strip() or "SpatialOps"
@@ -345,10 +353,15 @@ def evaluate_billing_entitlement(
     now_dt = _now_utc(now)
     stale_hours = stale_sync_grace_hours()
 
-    with STATE_LOCK:
-        sub = db.get_subscription(tid)
-        plan = db.get_plan(sub["plan_code"]) if sub else None
-        usage = db.get_usage_summary(tid)
+    if subscription is _UNSET or plan is _UNSET or usage is _UNSET:
+        with STATE_LOCK:
+            sub = db.get_subscription(tid) if subscription is _UNSET else subscription
+            resolved_plan = (db.get_plan(sub["plan_code"]) if sub else None) if plan is _UNSET else plan
+            resolved_usage = db.get_usage_summary(tid) if usage is _UNSET else usage
+    else:
+        sub = subscription
+        resolved_plan = plan
+        resolved_usage = usage
 
     if not sub:
         if is_strict_billing_enforcement_enabled():
@@ -359,7 +372,7 @@ def evaluate_billing_entitlement(
                 "message": "An active FieldIT subscription is required before running billable pipeline stages.",
                 "entity": ent_str,
                 "tenant_id": tid,
-                "usage": usage,
+                "usage": resolved_usage,
             }
         return {
             "allowed": True,
@@ -367,7 +380,7 @@ def evaluate_billing_entitlement(
             "reason": "unconfigured_local_mode",
             "entity": ent_str,
             "tenant_id": tid,
-            "usage": usage,
+            "usage": resolved_usage,
         }
 
     status = str(sub.get("status") or "inactive").lower()
@@ -392,8 +405,8 @@ def evaluate_billing_entitlement(
                 "entity": ent_str,
                 "tenant_id": tid,
                 "subscription": sub,
-                "plan": plan,
-                "usage": usage,
+                "plan": resolved_plan,
+                "usage": resolved_usage,
                 "stale_sync": True,
             }
     elif status == "past_due":
@@ -407,8 +420,8 @@ def evaluate_billing_entitlement(
                 "entity": ent_str,
                 "tenant_id": tid,
                 "subscription": sub,
-                "plan": plan,
-                "usage": usage,
+                "plan": resolved_plan,
+                "usage": resolved_usage,
             }
     else:
         return {
@@ -419,42 +432,42 @@ def evaluate_billing_entitlement(
             "entity": ent_str,
             "tenant_id": tid,
             "subscription": sub,
-            "plan": plan,
-            "usage": usage,
+            "plan": resolved_plan,
+            "usage": resolved_usage,
         }
 
-    if plan:
-        max_matters = int(plan.get("max_matters") or 0)
-        max_compiles = int(plan.get("max_compiles_per_month") or 0)
-        if action == "matter_create" and max_matters > 0 and usage["active_fieldit_matters"] >= max_matters:
+    if resolved_plan:
+        max_matters = int(resolved_plan.get("max_matters") or 0)
+        max_compiles = int(resolved_plan.get("max_compiles_per_month") or 0)
+        if action == "matter_create" and max_matters > 0 and resolved_usage["active_fieldit_matters"] >= max_matters:
             return {
                 "allowed": False,
                 "exempt": False,
                 "reason": "quota_max_matters_exceeded",
                 "message": (
-                    f"Plan '{plan['display_name']}' limit reached ({usage['active_fieldit_matters']}/{max_matters} active FieldIT matters). "
+                    f"Plan '{resolved_plan['display_name']}' limit reached ({resolved_usage['active_fieldit_matters']}/{max_matters} active FieldIT matters). "
                     "Upgrade your plan or archive completed matters."
                 ),
                 "entity": ent_str,
                 "tenant_id": tid,
                 "subscription": sub,
-                "plan": plan,
-                "usage": usage,
+                "plan": resolved_plan,
+                "usage": resolved_usage,
             }
-        if action == "compile" and max_compiles > 0 and usage["compiles_this_month"] >= max_compiles:
+        if action == "compile" and max_compiles > 0 and resolved_usage["compiles_this_month"] >= max_compiles:
             return {
                 "allowed": False,
                 "exempt": False,
                 "reason": "quota_max_compiles_exceeded",
                 "message": (
-                    f"Plan '{plan['display_name']}' monthly compile quota reached "
-                    f"({usage['compiles_this_month']}/{max_compiles} compiles this month)."
+                    f"Plan '{resolved_plan['display_name']}' monthly compile quota reached "
+                    f"({resolved_usage['compiles_this_month']}/{max_compiles} compiles this month)."
                 ),
                 "entity": ent_str,
                 "tenant_id": tid,
                 "subscription": sub,
-                "plan": plan,
-                "usage": usage,
+                "plan": resolved_plan,
+                "usage": resolved_usage,
             }
 
     reason = "past_due_within_grace" if status == "past_due" else status
@@ -465,8 +478,8 @@ def evaluate_billing_entitlement(
         "entity": ent_str,
         "tenant_id": tid,
         "subscription": sub,
-        "plan": plan,
-        "usage": usage,
+        "plan": resolved_plan,
+        "usage": resolved_usage,
         "stale_sync": False,
     }
 
@@ -475,17 +488,37 @@ def get_billing_status(
     tenant_id: str = DEFAULT_BILLING_TENANT_ID,
     entity: str = "FieldIT",
     now: float | None = None,
+    *,
+    subscription: Any = _UNSET,
+    plan: Any = _UNSET,
+    usage: Any = _UNSET,
+    plans: Any = _UNSET,
 ) -> dict[str, Any]:
     """Build local SQLite billing status payload for GET /api/billing/status."""
     tid = str(tenant_id or DEFAULT_BILLING_TENANT_ID).strip() or DEFAULT_BILLING_TENANT_ID
     ent = str(entity or "FieldIT").strip() or "FieldIT"
-    with STATE_LOCK:
-        plans = db.list_plans(active_only=True)
-        sub = db.get_subscription(tid)
-        plan = db.get_plan(sub["plan_code"]) if sub else None
-        usage = db.get_usage_summary(tid)
+    if plans is _UNSET or subscription is _UNSET or plan is _UNSET or usage is _UNSET:
+        with STATE_LOCK:
+            resolved_plans = db.list_plans(active_only=True) if plans is _UNSET else plans
+            sub = db.get_subscription(tid) if subscription is _UNSET else subscription
+            resolved_plan = (db.get_plan(sub["plan_code"]) if sub else None) if plan is _UNSET else plan
+            resolved_usage = db.get_usage_summary(tid) if usage is _UNSET else usage
+    else:
+        resolved_plans = plans
+        sub = subscription
+        resolved_plan = plan
+        resolved_usage = usage
 
-    decision = evaluate_billing_entitlement(ent, tenant_id=tid, action="mutation", now=now)
+    decision = evaluate_billing_entitlement(
+        ent,
+        tenant_id=tid,
+        action="mutation",
+        now=now,
+        subscription=sub,
+        plan=resolved_plan,
+        usage=resolved_usage,
+        plans=resolved_plans,
+    )
     stale_hours = stale_sync_grace_hours()
     now_dt = _now_utc(now)
     last_synced_at = sub["last_synced_at"] if sub else ""
@@ -505,14 +538,14 @@ def get_billing_status(
         "reason": decision.get("reason", "unsubscribed"),
         "status": sub["status"] if sub else "unsubscribed",
         "subscription": sub,
-        "plan": plan,
-        "plans": plans,
+        "plan": resolved_plan,
+        "plans": resolved_plans,
         "usage": {
-            "active_fieldit_matters": usage["active_fieldit_matters"],
-            "compiles_this_month": usage["compiles_this_month"],
-            "events_this_month": usage["events_this_month"],
-            "max_matters": int(plan["max_matters"]) if plan else 0,
-            "max_compiles_per_month": int(plan["max_compiles_per_month"]) if plan else 0,
+            "active_fieldit_matters": resolved_usage["active_fieldit_matters"],
+            "compiles_this_month": resolved_usage["compiles_this_month"],
+            "events_this_month": resolved_usage["events_this_month"],
+            "max_matters": int(resolved_plan["max_matters"]) if resolved_plan else 0,
+            "max_compiles_per_month": int(resolved_plan["max_compiles_per_month"]) if resolved_plan else 0,
         },
         "sync": {
             "source": "sqlite-wal",
@@ -1724,9 +1757,27 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
                     self._send_json(400, {"ok": False, "error": str(exc)}, send_body=send_body)
                     return
                 entity = (qs.get("entity", ["FieldIT"])[0] or "FieldIT").strip()
+                now_ts = time.time()
+                billing_period = db.current_billing_period(now_ts)
                 with STATE_LOCK:
-                    stdlib_status = billing.get_billing_status(tenant_id=tenant_id)
-                sync_status = get_billing_status(tenant_id=tenant_id, entity=entity)
+                    snapshot = db.get_billing_status_snapshot(tenant_id, billing_period=billing_period)
+                stdlib_status = billing.get_billing_status(
+                    tenant_id=tenant_id,
+                    now=now_ts,
+                    subscription=snapshot["subscription"],
+                    plan=snapshot["plan"],
+                    usage=snapshot["monthly_usage"],
+                    plans=snapshot["plans"],
+                )
+                sync_status = get_billing_status(
+                    tenant_id=tenant_id,
+                    entity=entity,
+                    now=now_ts,
+                    subscription=snapshot["subscription"],
+                    plan=snapshot["plan"],
+                    usage=snapshot["usage_summary"],
+                    plans=snapshot["plans"],
+                )
                 merged_usage = dict(stdlib_status.get("usage") or {})
                 merged_usage.update(sync_status.get("usage") or {})
                 merged_status = dict(sync_status)
