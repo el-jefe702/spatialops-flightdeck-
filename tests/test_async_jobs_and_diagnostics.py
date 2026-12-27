@@ -4,6 +4,7 @@ diagnostics export, and frontend job runner / diagnostics drawer behavior.
 """
 from __future__ import annotations
 
+import gc
 import http.client
 import json
 import shutil
@@ -11,6 +12,7 @@ import subprocess
 import sys
 import threading
 import time
+import warnings
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -419,6 +421,116 @@ def test_health_exposes_breakers_queues_and_fast_cached_response(
     assert pq["vault_nomic_pending"] == 1
     assert pq["shared_gemini_pending"] == 1
     assert pq["total_pending"] == 2
+    expected_top_keys = {
+        "status",
+        "service",
+        "storage",
+        "object_storage",
+        "db_status",
+        "db_ok",
+        "rsi_generation",
+        "fitness_score",
+        "dependencies_status",
+        "degraded_reasons",
+        "dependencies",
+        "active_jobs",
+    }
+    assert expected_top_keys.issubset(set(h.payload.keys()))
+
+
+def test_pending_queue_scan_closes_handles_caches_and_invalidates(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    data_dir = _init_temp_db(monkeypatch, tmp_path)
+    hd.reset_health_probe_cache()
+    db.create_matter("internal", "MAT-20261225-091", entity="SpatialOps", isolated=False)
+
+    stage_sub = data_dir / "qdrant_stage" / "mat_20261225_091"
+    stage_sub.mkdir(parents=True, exist_ok=True)
+    v_file = stage_sub / "vault_nomic_pending.json"
+    s_file = stage_sub / "shared_gemini_pending.json"
+    v_file.write_text(json.dumps([{"doc_id": "d1", "chunk_index": 0, "text": "v1"}]), encoding="utf-8")
+    s_file.write_text(json.dumps([{"doc_id": "d2", "chunk_index": 0, "text": "s1"}]), encoding="utf-8")
+
+    # 1. Zero ResourceWarning warnings on scan_pending_vector_queues()
+    load_calls = 0
+    orig_json_load = json.load
+
+    def spy_json_load(*args: Any, **kwargs: Any) -> Any:
+        nonlocal load_calls
+        load_calls += 1
+        return orig_json_load(*args, **kwargs)
+
+    monkeypatch.setattr(json, "load", spy_json_load)
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", ResourceWarning)
+        first = hd.scan_pending_vector_queues()
+        second = hd.scan_pending_vector_queues()
+        gc.collect()
+
+    resource_warnings = [w for w in caught if issubclass(w.category, ResourceWarning)]
+    assert resource_warnings == [], f"Unexpected ResourceWarnings: {resource_warnings}"
+    assert first == second
+    assert first["total_pending"] == 2
+    # Cache hit on second poll must not re-parse JSON files
+    assert load_calls == 2
+
+    # 2. Returned dict must be a deep copy so caller mutations do not pollute cache
+    second["total_pending"] = 999
+    second["matters"].append({"slug": "fake", "vault_nomic_pending": 9, "shared_gemini_pending": 0})
+    third = hd.scan_pending_vector_queues()
+    assert third["total_pending"] == 2
+    assert len(third["matters"]) == 1
+    assert load_calls == 2
+
+    # 3. In-place modification of an existing queue file invalidates the cache immediately
+    v_file.write_text(
+        json.dumps(
+            [
+                {"doc_id": "d1", "chunk_index": 0, "text": "v1"},
+                {"doc_id": "d1", "chunk_index": 1, "text": "v2-updated"},
+            ]
+        ),
+        encoding="utf-8",
+    )
+    after_edit = hd.scan_pending_vector_queues()
+    assert after_edit["vault_nomic_pending"] == 2
+    assert after_edit["total_pending"] == 3
+    assert load_calls == 4
+
+    # 4. get_health_telemetry(refresh_sync=True) bypasses queue cache
+    monkeypatch.setattr(hd, "_run_all_probes", lambda: {})
+    hd.get_health_telemetry(refresh_sync=True)
+    assert load_calls == 6
+
+    # 5. replay_pending_queues() emits zero ResourceWarnings and invalidates cache
+    monkeypatch.setattr(
+        integrations,
+        "embed_ollama_batch",
+        lambda texts: [([0.1] * 768, "ollama") for _ in texts],
+    )
+    monkeypatch.setattr(
+        integrations,
+        "embed_gemini_batch",
+        lambda texts: [([0.1] * 768, integrations.SHARED_REQUIRED_EMBED_MODEL) for _ in texts],
+    )
+    monkeypatch.delenv("QDRANT_URL", raising=False)
+    monkeypatch.delenv("QDRANT_API_KEY", raising=False)
+
+    with warnings.catch_warnings(record=True) as replay_caught:
+        warnings.simplefilter("always", ResourceWarning)
+        replay_res = hd.replay_pending_queues()
+        gc.collect()
+
+    replay_rw = [w for w in replay_caught if issubclass(w.category, ResourceWarning)]
+    assert replay_rw == [], f"Unexpected replay ResourceWarnings: {replay_rw}"
+    assert replay_res["replayed_vault"] == 2
+    assert replay_res["replayed_shared"] == 1
+
+    after_replay = hd.scan_pending_vector_queues()
+    assert after_replay["total_pending"] == 0
+    assert after_replay["matters"] == []
 
 
 def test_replay_pending_enforces_client_isolated_firewall(
