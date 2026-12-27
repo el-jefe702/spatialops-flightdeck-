@@ -1405,6 +1405,11 @@ function wireMatterSwitcher() {
 
   function switchMatter(matter, forceStage00) {
     function commitSwitch() {
+      const prevMid = activeMatterId();
+      if (typeof invalidateMatterReadCache === 'function') {
+        if (prevMid) invalidateMatterReadCache(prevMid);
+        if (matter && matter.matter_id) invalidateMatterReadCache(matter.matter_id);
+      }
       if (window.fdDirtyRegistry) {
         window.fdDirtyRegistry.cancelAllTimers();
       }

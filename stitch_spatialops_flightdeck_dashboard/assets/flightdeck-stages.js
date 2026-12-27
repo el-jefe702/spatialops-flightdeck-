@@ -1339,9 +1339,11 @@ function mountStage01DiscoveryWorkbench() {
   // Flush pending outbox entries before hydrating Stage 01 discovery from /api/state
   const mid = activeMatterId();
   function hydrateStage01Discovery() {
-    const fetcher = typeof authFetch === 'function' ? authFetch : fetch;
-    return fetcher('/api/state?matter_id=' + encodeURIComponent(mid))
-      .then(function (r) { return r.ok ? r.json() : null; })
+    const statePromise = typeof fetchMatterState === 'function'
+      ? fetchMatterState(mid)
+      : (typeof authFetch === 'function' ? authFetch : fetch)('/api/state?matter_id=' + encodeURIComponent(mid))
+        .then(function (r) { return r.ok ? r.json() : null; });
+    return statePromise
       .then(function (remote) {
         if (!remote || (remote.matter_id && remote.matter_id !== activeMatterId())) return;
         const curMid = activeMatterId();
@@ -1397,7 +1399,13 @@ function mountStage01DiscoveryWorkbench() {
       .catch(function (err) { console.warn("[flightdeck]", err); });
   }
 
-  if (typeof hasPendingOutbox === 'function' && hasPendingOutbox(mid) && typeof flushOutbox === 'function') {
+  const activeBootSync = typeof getMatterBootSync === 'function' ? getMatterBootSync(mid) : null;
+  if (activeBootSync) {
+    activeBootSync.then(function (syncRes) {
+      if (syncRes && syncRes.conflicted) return;
+      return hydrateStage01Discovery();
+    }, hydrateStage01Discovery);
+  } else if (typeof hasPendingOutbox === 'function' && hasPendingOutbox(mid) && typeof flushOutbox === 'function') {
     flushOutbox(mid).then(hydrateStage01Discovery, hydrateStage01Discovery);
   } else {
     hydrateStage01Discovery();
