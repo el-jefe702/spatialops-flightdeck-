@@ -697,3 +697,223 @@ def test_fieldit_onboarding_checkout_status_and_portal_e2e(
     finally:
         server.shutdown()
         server.server_close()
+
+
+# ---------------------------------------------------------------------------
+# 7. Active-Sub Guard, Portal Deep-Link, Multi-Seat & Invoice Recovery
+# ---------------------------------------------------------------------------
+
+
+def test_checkout_blocked_with_409_for_active_and_trialing_subscribers(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _init_temp_db(monkeypatch, tmp_path)
+    monkeypatch.setenv("STRIPE_SECRET_KEY", "sk_test_guard")
+    monkeypatch.setenv("STRIPE_API_BASE", "https://api.stripe.test")
+
+    stripe_calls: List[str] = []
+
+    def _mock_urlopen(req: urllib.request.Request, timeout: float = 15.0) -> _MockHTTPResponse:
+        stripe_calls.append(req.full_url)
+        return _MockHTTPResponse({"id": "cs_resub_1", "url": "https://checkout.stripe.com/c/pay/cs_resub_1"})
+
+    monkeypatch.setattr(urllib.request, "urlopen", _mock_urlopen)
+
+    for status in ("active", "trialing"):
+        tid = f"tenant_{status}"
+        db.upsert_subscription(
+            tid,
+            "fieldit_starter",
+            stripe_customer_id=f"cus_{status}",
+            stripe_subscription_id=f"sub_{status}",
+            status=status,
+            provisioned=True,
+        )
+        code, res = billing.create_checkout_session(
+            tenant_id=tid,
+            plan_id="fieldit_pro",
+            success_url="https://flightdeck.local/?checkout=success",
+            cancel_url="https://flightdeck.local/?checkout=canceled",
+            seats=3,
+        )
+        assert code == 409
+        assert res["ok"] is False
+        assert res["error"] == "active_subscription_exists"
+        assert res["portal_endpoint"] == "/api/billing/portal"
+        assert stripe_calls == []
+
+    # Also verify via HTTP route POST /api/billing/checkout
+    raw = json.dumps(
+        {
+            "tenant_id": "tenant_active",
+            "plan_id": "fieldit_pro",
+            "seats": 3,
+            "success_url": "https://flightdeck.local/?checkout=success",
+            "cancel_url": "https://flightdeck.local/?checkout=canceled",
+        }
+    ).encode("utf-8")
+    h = _CapturingHandler("/api/billing/checkout", {"Content-Length": str(len(raw)), "Content-Type": "application/json"}, raw)
+    h.do_POST()
+    assert h.sent[-1][0] == 409
+    assert h.sent[-1][1]["error"] == "active_subscription_exists"
+    assert stripe_calls == []
+
+    # Canceled subscriber IS allowed to start a fresh Checkout session
+    db.upsert_subscription(
+        "tenant_canceled",
+        "fieldit_starter",
+        stripe_customer_id="cus_canceled",
+        stripe_subscription_id="sub_old_canceled",
+        status="canceled",
+    )
+    code_ok, res_ok = billing.create_checkout_session(
+        tenant_id="tenant_canceled",
+        plan_id="fieldit_pro",
+        success_url="https://flightdeck.local/?checkout=success",
+        cancel_url="https://flightdeck.local/?checkout=canceled",
+        seats=5,
+    )
+    assert code_ok == 200
+    assert res_ok["seats"] == 5
+    assert len(stripe_calls) == 1
+
+
+def test_portal_session_supports_subscription_update_deep_link(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _init_temp_db(monkeypatch, tmp_path)
+    monkeypatch.setenv("STRIPE_SECRET_KEY", "sk_test_portal_dl")
+    monkeypatch.setenv("STRIPE_API_BASE", "https://api.stripe.test")
+
+    captured_forms: List[Dict[str, List[str]]] = []
+
+    def _mock_urlopen(req: urllib.request.Request, timeout: float = 15.0) -> _MockHTTPResponse:
+        captured_forms.append(urllib.parse.parse_qs((req.data or b"").decode("utf-8")))
+        return _MockHTTPResponse({"id": "bps_dl_1", "url": "https://billing.stripe.com/p/session/bps_dl_1"})
+
+    monkeypatch.setattr(urllib.request, "urlopen", _mock_urlopen)
+
+    db.upsert_subscription(
+        "tenant_dl",
+        "fieldit_starter",
+        stripe_customer_id="cus_dl_1",
+        stripe_subscription_id="sub_dl_1",
+        status="active",
+        provisioned=True,
+    )
+    code, res = billing.create_portal_session(
+        tenant_id="tenant_dl",
+        return_url="https://flightdeck.local/",
+        flow_type="subscription_update",
+    )
+    assert code == 200
+    assert res["ok"] is True
+    assert captured_forms[-1]["customer"] == ["cus_dl_1"]
+    assert captured_forms[-1]["flow_data[type]"] == ["subscription_update"]
+    assert captured_forms[-1]["flow_data[subscription_update][subscription]"] == ["sub_dl_1"]
+
+    # Also verify via POST /api/billing/portal route
+    raw = json.dumps(
+        {
+            "tenant_id": "tenant_dl",
+            "return_url": "https://flightdeck.local/",
+            "flow_type": "subscription_update",
+        }
+    ).encode("utf-8")
+    h = _CapturingHandler("/api/billing/portal", {"Content-Length": str(len(raw)), "Content-Type": "application/json"}, raw)
+    h.do_POST()
+    assert h.sent[-1][0] == 200
+    assert captured_forms[-1]["flow_data[type]"] == ["subscription_update"]
+    assert captured_forms[-1]["flow_data[subscription_update][subscription]"] == ["sub_dl_1"]
+
+
+def test_webhook_invoice_paid_and_payment_succeeded_restore_past_due_tenant(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _init_temp_db(monkeypatch, tmp_path)
+    secret = "whsec_invoice_recovery_test"
+    monkeypatch.setenv("STRIPE_WEBHOOK_SECRET", secret)
+    now = 1_766_600_000.0
+    next_period_end = int(now + 30 * 86400)
+
+    for idx, event_type in enumerate(("invoice.paid", "invoice.payment_succeeded"), start=1):
+        tid = f"tenant_recover_{idx}"
+        db.upsert_subscription(
+            tid,
+            "fieldit_pro",
+            stripe_customer_id=f"cus_rec_{idx}",
+            stripe_subscription_id=f"sub_rec_{idx}",
+            status="past_due",
+            seat_count=5,
+            grace_until="2026-12-25T00:00:00Z",
+            last_payment_error="Your card was declined.",
+            provisioned=True,
+        )
+        evt = {
+            "id": f"evt_rec_{idx}",
+            "type": event_type,
+            "data": {
+                "object": {
+                    "id": f"in_rec_{idx}",
+                    "customer": f"cus_rec_{idx}",
+                    "subscription": f"sub_rec_{idx}",
+                    "lines": {"data": [{"period": {"end": next_period_end}}]},
+                }
+            },
+        }
+        raw = json.dumps(evt, separators=(",", ":")).encode("utf-8")
+        sig = billing.build_stripe_signature_header(raw, secret, timestamp=int(now))
+        code, res = billing.handle_webhook(raw, sig, now=now)
+        assert code == 200
+        assert res["ok"] is True
+        assert res["handled"] is True
+        sub = res["subscription"]
+        assert sub["status"] == "active"
+        assert not sub["grace_until"]
+        assert sub["last_payment_error"] == ""
+        assert sub["provisioned"] is True
+        assert sub["current_period_end"] == billing._iso_from_unix(next_period_end)
+        ent = billing.check_entitlement("FieldIT", tenant_id=tid, action="matter_create", now=now)
+        assert ent["allowed"] is True
+        assert ent["in_grace_period"] is False
+
+
+def test_multi_seat_checkout_allows_purchased_seats_without_403(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _init_temp_db(monkeypatch, tmp_path)
+    secret = "whsec_multiseat_test"
+    monkeypatch.setenv("STRIPE_WEBHOOK_SECRET", secret)
+    now = 1_766_700_000.0
+
+    evt = {
+        "id": "evt_multiseat_5",
+        "type": "checkout.session.completed",
+        "data": {
+            "object": {
+                "id": "cs_multiseat_5",
+                "customer": "cus_ms_5",
+                "subscription": "sub_ms_5",
+                "client_reference_id": "tenant_crew5",
+                "metadata": {"tenant_id": "tenant_crew5", "plan_id": "fieldit_pro", "seat_count": "5"},
+            }
+        },
+    }
+    raw = json.dumps(evt, separators=(",", ":")).encode("utf-8")
+    sig = billing.build_stripe_signature_header(raw, secret, timestamp=int(now))
+    code, res = billing.handle_webhook(raw, sig, now=now)
+    assert code == 200
+    assert res["subscription"]["seat_count"] == 5
+
+    for active_count in (2, 3, 4, 5):
+        db.upsert_subscription("tenant_crew5", active_seats=active_count)
+        ent = billing.check_entitlement("FieldIT", tenant_id="tenant_crew5", action="matter_create", now=now)
+        assert ent["allowed"] is True, f"Expected {active_count} active seats to be allowed"
+
+    db.upsert_subscription("tenant_crew5", active_seats=6)
+    ent_over = billing.check_entitlement("FieldIT", tenant_id="tenant_crew5", action="matter_create", now=now)
+    assert ent_over["allowed"] is False
+    assert ent_over["http_status"] == 403
+    assert ent_over["error"] == "seat_limit_exceeded"
+    assert ent_over["seat_limit"] == 5
+

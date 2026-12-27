@@ -50,9 +50,11 @@ def test_letterhead_template_and_sample_payload_exist_and_valid() -> None:
     assert sample.is_file()
 
     tpl_src = tpl.read_text(encoding="utf-8")
+    theme_src = (REPO_ROOT / "templates" / "brand_theme.typ").read_text(encoding="utf-8")
     assert '#import "brand_theme.typ": *' in tpl_src
-    assert 'sys.inputs.at("payload_file"' in tpl_src
-    assert 'sys.inputs.at("payload"' in tpl_src
+    assert "load_payload((:))" in tpl_src
+    assert 'sys.inputs.at("payload"' in theme_src
+    assert 'sys.inputs.at("payload_file"' in theme_src
     assert "brand_page_setup" in tpl_src
     assert "doc_masthead" in tpl_src
     assert "section_bar" in tpl_src

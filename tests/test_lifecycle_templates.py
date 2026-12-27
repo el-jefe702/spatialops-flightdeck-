@@ -91,6 +91,9 @@ def _install_mock_typst(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
 
 def test_sample_payloads_exist_parse_and_reuse_brand_theme() -> None:
     assert not (REPO_ROOT / "templates" / "letterhead.typ").exists() or True
+    theme_text = (REPO_ROOT / "templates" / "brand_theme.typ").read_text(encoding="utf-8")
+    assert 'sys.inputs.at("payload"' in theme_text
+    assert 'sys.inputs.at("payload_file"' in theme_text
     for name in TEMPLATES:
         tpl = REPO_ROOT / "templates" / f"{name}.typ"
         sample = REPO_ROOT / "templates" / "examples" / f"{name}.sample.json"
@@ -104,8 +107,7 @@ def test_sample_payloads_exist_parse_and_reuse_brand_theme() -> None:
         assert "section_bar" in tpl_text
         assert "brand_table" in tpl_text
         assert "callout_box" in tpl_text
-        assert 'sys.inputs.at("payload")' in tpl_text
-        assert 'sys.inputs.at("payload_file")' in tpl_text
+        assert "load_payload(default-data)" in tpl_text
         assert "default-data" in tpl_text
 
         parsed = json.loads(sample.read_text(encoding="utf-8"))
@@ -277,16 +279,18 @@ def test_mocked_backend_compile_sidecar_determinism_and_endpoints(
     assert h_bad_pf.status_code == 400
     assert h_bad_pf.payload["error"] == "invalid_payload_file"
 
-    # Generic /api/templates/compile does not claim lifecycle templates (they use stage-specific routes)
+    # Generic /api/templates/compile rejects unknown template names with all 11 canonical names listed
     h_unhandled = FakeHandler()
     handled = routes_stage02c_04.handle_post_stage02c_04(
         h_unhandled,
         "/api/templates/compile",
-        {"matter_id": mid, "template": "discovery_brief"},
+        {"matter_id": mid, "template": "nonexistent_template"},
     )
     assert handled is True
     assert h_unhandled.status_code == 400
     assert h_unhandled.payload["error"] == "unknown_template"
+    assert "discovery_brief" in h_unhandled.payload["allowed"]
+    assert len(h_unhandled.payload["allowed"]) == 11
 
     # GET /api/templates exposes the 3 lifecycle templates alongside letterhead
     h_list = FakeHandler("/api/templates")

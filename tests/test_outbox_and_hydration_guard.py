@@ -197,6 +197,12 @@ function createElement(tag) {{
       this.children.push(child);
       return child;
     }},
+    removeChild(child) {{
+      const idx = this.children.indexOf(child);
+      if (idx >= 0) this.children.splice(idx, 1);
+      if (child) child.parentElement = null;
+      return child;
+    }},
     insertBefore(child, ref) {{
       child.parentElement = this;
       const idx = this.children.indexOf(ref);
@@ -295,6 +301,7 @@ function createEnv(pathname, fetchImpl, initialOnline) {{
       return ret;
     }}
   }};
+  const docListeners = {{}};
   const doc = {{
     readyState: 'complete',
     activeElement: null,
@@ -303,7 +310,19 @@ function createEnv(pathname, fetchImpl, initialOnline) {{
     getElementById(id) {{ return queryAll(body, '#' + id)[0] || null; }},
     querySelector(sel) {{ return queryAll(body, sel)[0] || null; }},
     querySelectorAll(sel) {{ return queryAll(body, sel); }},
-    addEventListener() {{}}
+    addEventListener(evt, fn) {{
+      if (!docListeners[evt]) docListeners[evt] = [];
+      docListeners[evt].push(fn);
+    }},
+    removeEventListener(evt, fn) {{
+      if (!docListeners[evt]) return;
+      const idx = docListeners[evt].indexOf(fn);
+      if (idx >= 0) docListeners[evt].splice(idx, 1);
+    }},
+    dispatchEvent(evt, eventObj) {{
+      const fns = (docListeners[evt] || []).slice();
+      fns.forEach(fn => fn(Object.assign({{ preventDefault() {{}}, stopPropagation() {{}} }}, eventObj || {{}})));
+    }}
   }};
   const sandbox = {{
     window: win,
@@ -586,6 +605,7 @@ def test_state_conflict_pauses_replay_and_supports_reload_and_force_retry() -> N
           text: async () => JSON.stringify({
             error: 'STATE_CONFLICT',
             message: 'Newer server revision exists',
+            base_updated_at: '2026-12-26T09:00:00Z',
             server_updated_at: '2026-12-26T09:30:00Z',
             server_state: {
               matter_id: 'MAT-20261226-001',
@@ -595,7 +615,7 @@ def test_state_conflict_pauses_replay_and_supports_reload_and_force_retry() -> N
               isolated: true,
               selectedStage: '00',
               updated_at: '2026-12-26T09:30:00Z',
-              gates: {}
+              gates: { '00': 'OPEN' }
             }
           })
         };
@@ -612,54 +632,359 @@ def test_state_conflict_pauses_replay_and_supports_reload_and_force_retry() -> N
   sandbox.setMatterUpdatedAt('MAT-20261226-001', '2026-12-26T09:00:00Z');
   sandbox.mountHeaderSyncPill(null);
 
-  sandbox.saveState({ intake_summary: 'Conflicting Local Draft' });
+  sandbox.saveState({ intake_summary: 'Conflicting Local Draft', gates: { '00': 'LOCKED' } });
   await new Promise(r => setTimeout(r, 25));
 
   const pillState = doc.getElementById('fd-sync-status-pill').dataset.syncState;
   const pillLabel = doc.getElementById('fd-sync-status-label').textContent;
-  const reloadHidden = doc.getElementById('fd-sync-reload-btn').hidden;
+  const reloadBtn = doc.getElementById('fd-sync-reload-btn');
   const retryHidden = doc.getElementById('fd-sync-retry-btn').hidden;
+  const reviewBtn = doc.getElementById('fd-sync-review-btn');
+  const reviewHidden = reviewBtn ? reviewBtn.hidden : true;
 
   // Automatic flush while conflicted must pause without sending another POST
   const postCountBeforeAuto = posts.length;
   await sandbox.flushOutbox('MAT-20261226-001');
   const postCountAfterAuto = posts.length;
 
-  // Clicking Retry force-replays WITHOUT base_updated_at and resolves conflict
-  doc.getElementById('fd-sync-retry-btn').click();
+  // Clicking Review Conflict opens field-diff modal; Escape closes without resolving
+  reviewBtn.click();
+  const modalOnOpen = doc.getElementById('fd-conflict-modal');
+  const baseTsText = doc.getElementById('fd-conflict-base-ts').textContent;
+  const serverTsText = doc.getElementById('fd-conflict-server-ts').textContent;
+  const diffRows = doc.querySelectorAll('.fd-conflict-diff-row').map(r => r.dataset.fieldKey);
+  doc.dispatchEvent('keydown', { key: 'Escape' });
+  const modalAfterEscape = doc.getElementById('fd-conflict-modal');
+  const stillConflictedAfterEscape = doc.getElementById('fd-sync-status-pill').dataset.syncState;
+  const pendingAfterEscape = sandbox.getPendingOutboxCount('MAT-20261226-001');
+
+  // Reopen and click Keep Mine -> force-replays WITHOUT base_updated_at and resolves conflict
+  reviewBtn.click();
+  doc.getElementById('fd-conflict-keep-mine-btn').click();
   await new Promise(r => setTimeout(r, 25));
   const afterForceState = doc.getElementById('fd-sync-status-pill').dataset.syncState;
   const forcePayload = posts[posts.length - 1];
 
-  // Trigger conflict again and test Reload button
+  // Trigger conflict again, open modal, and click Accept Server
   sandbox.setMatterUpdatedAt('MAT-20261226-001', '2026-12-26T09:00:00Z');
   sandbox.saveState({ intake_summary: 'Second Conflict Draft' });
   await new Promise(r => setTimeout(r, 25));
-  doc.getElementById('fd-sync-reload-btn').click();
-  await new Promise(r => setTimeout(r, 20));
+  reviewBtn.click();
+  doc.getElementById('fd-conflict-accept-server-btn').click();
+  await new Promise(r => setTimeout(r, 25));
   const afterReloadLocal = sandbox.loadState();
   const afterReloadPending = sandbox.getPendingOutboxCount('MAT-20261226-001');
+  const afterReloadPillState = doc.getElementById('fd-sync-status-pill').dataset.syncState;
 
   process.stdout.write(JSON.stringify({
     pillState,
     pillLabel,
-    reloadHidden,
+    hasUnconfirmedReloadBtn: Boolean(reloadBtn),
     retryHidden,
+    reviewHidden,
     pausedAutoReplay: postCountBeforeAuto === postCountAfterAuto,
+    modalOpened: Boolean(modalOnOpen),
+    baseTsText,
+    serverTsText,
+    diffRows,
+    modalClosedOnEscape: modalAfterEscape === null,
+    stillConflictedAfterEscape,
+    pendingAfterEscape,
     afterForceState,
     forceHadBaseUpdatedAt: 'base_updated_at' in forcePayload,
     afterReloadScope: afterReloadLocal.intake_summary,
-    afterReloadPending
+    afterReloadPending,
+    afterReloadPillState
   }) + '\\n');
 })();
 """
     out = _run_node(script)
     assert out["pillState"] == "conflict"
     assert "Conflict" in out["pillLabel"]
-    assert out["reloadHidden"] is False
-    assert out["retryHidden"] is False
+    assert out["hasUnconfirmedReloadBtn"] is False
+    assert out["retryHidden"] is True
+    assert out["reviewHidden"] is False
     assert out["pausedAutoReplay"] is True
+    assert out["modalOpened"] is True
+    assert "2026-12-26 09:00:00 UTC" == out["baseTsText"]
+    assert "2026-12-26 09:30:00 UTC" == out["serverTsText"]
+    assert out["diffRows"] == ["intake_summary", "gates.00"]
+    assert out["modalClosedOnEscape"] is True
+    assert out["stillConflictedAfterEscape"] == "conflict"
+    assert out["pendingAfterEscape"] == 1
     assert out["afterForceState"] == "synced"
     assert out["forceHadBaseUpdatedAt"] is False
     assert out["afterReloadScope"] == "Authoritative Server Scope"
     assert out["afterReloadPending"] == 0
+    assert out["afterReloadPillState"] == "synced"
+
+
+@pytest.mark.skipif(NODE_BIN is None, reason="node runtime not available")
+def test_conflict_field_diff_deterministic_gates_truncation_and_isolation() -> None:
+    script = _JS_HARNESS + """
+(async () => {
+  const { sandbox } = createEnv('/stage_00_intake_router_canonical_json/code.html', async () => ({ ok: true, status: 200, text: async () => '{}' }), false);
+  loadScript(sandbox, 'flightdeck-core.js');
+
+  const longLocalSummary = 'L'.repeat(140);
+  const longServerSummary = 'S'.repeat(120);
+
+  // Queue edits on Matter A
+  sandbox.saveLocalOnly({ matter_id: 'MAT-20261226-010', selectedStage: '00' });
+  sandbox.setMatterUpdatedAt('MAT-20261226-010', '2026-12-26T08:00:00Z');
+  sandbox.saveState({ nickname: 'Local Rig', intake_summary: longLocalSummary, quote_usd: 4200 });
+  sandbox.saveState({ gates: { '00': 'LOCKED', '02': 'CLEARED' } });
+
+  // Queue edits on Matter B (must never leak into Matter A diff)
+  sandbox.resetMatterState({ matter_id: 'MAT-20261226-011', selectedStage: '00' });
+  sandbox.saveState({ nickname: 'Other Matter Leak' });
+
+  const conflictA = {
+    message: 'Server updated',
+    baseUpdatedAt: '2026-12-26T08:00:00Z',
+    serverUpdatedAt: '2026-12-26T08:15:00Z',
+    serverState: {
+      matter_id: 'MAT-20261226-010',
+      nickname: 'Server Rig',
+      intake_summary: longServerSummary,
+      quote_usd: 3900,
+      gates: { '00': 'OPEN', '02': 'CLEARED' }
+    }
+  };
+
+  const diffA = sandbox.computeConflictFieldDiff('MAT-20261226-010', conflictA);
+  const diffB = sandbox.computeConflictFieldDiff('MAT-20261226-011', { serverState: { matter_id: 'MAT-20261226-011', nickname: 'Remote B' } });
+
+  process.stdout.write(JSON.stringify({
+    matterIdA: diffA.matterId,
+    baseUpdatedAt: diffA.baseUpdatedAt,
+    serverUpdatedAt: diffA.serverUpdatedAt,
+    keysA: diffA.diffs.map(d => d.key),
+    labelsA: diffA.diffs.map(d => d.label),
+    summaryDiff: diffA.diffs.find(d => d.key === 'intake_summary'),
+    quoteDiff: diffA.diffs.find(d => d.key === 'quote_usd'),
+    keysB: diffB.diffs.map(d => d.key)
+  }) + '\\n');
+})();
+"""
+    out = _run_node(script)
+    assert out["matterIdA"] == "MAT-20261226-010"
+    assert out["baseUpdatedAt"] == "2026-12-26T08:00:00Z"
+    assert out["serverUpdatedAt"] == "2026-12-26T08:15:00Z"
+    # gates.02 matches server ('CLEARED') so it must NOT appear; gates.00 differs so it appears
+    assert out["keysA"] == ["nickname", "intake_summary", "quote_usd", "gates.00"]
+    assert out["labelsA"] == ["Callsign / Nickname", "Intake Summary", "Quote (USD)", "Gate 00"]
+    assert out["summaryDiff"]["localTruncated"] is True
+    assert out["summaryDiff"]["serverTruncated"] is True
+    assert out["summaryDiff"]["localDisplay"].endswith("...")
+    assert len(out["summaryDiff"]["localFull"]) == 140
+    assert out["quoteDiff"]["localDisplay"] == "$4,200.00"
+    assert out["quoteDiff"]["serverDisplay"] == "$3,900.00"
+    assert out["keysB"] == ["nickname"]
+
+
+@pytest.mark.skipif(NODE_BIN is None, reason="node runtime not available")
+def test_conflict_modal_refreshed_conflict_and_network_error_keeps_modal_open() -> None:
+    script = _JS_HARNESS + """
+(async () => {
+  let postCall = 0;
+  let getShouldFail = true;
+  const { sandbox, doc } = createEnv('/stage_00_intake_router_canonical_json/code.html', async (url, opts) => {
+    if (url === '/api/state' && opts && opts.method === 'POST') {
+      postCall++;
+      if (postCall === 1) {
+        return {
+          ok: false,
+          status: 409,
+          text: async () => JSON.stringify({
+            error: 'STATE_CONFLICT',
+            base_updated_at: '2026-12-26T09:00:00Z',
+            server_updated_at: '2026-12-26T09:10:00Z',
+            server_state: { matter_id: 'MAT-20261226-020', intake_summary: 'Server Rev 1', updated_at: '2026-12-26T09:10:00Z', gates: {} }
+          })
+        };
+      }
+      // Refreshed conflict on Keep Mine retry
+      return {
+        ok: false,
+        status: 409,
+        text: async () => JSON.stringify({
+          error: 'STATE_CONFLICT',
+          base_updated_at: '2026-12-26T09:00:00Z',
+          server_updated_at: '2026-12-26T09:25:00Z',
+          server_state: { matter_id: 'MAT-20261226-020', intake_summary: 'Server Rev 2 Newer', updated_at: '2026-12-26T09:25:00Z', gates: {} }
+        })
+      };
+    }
+    if (url.startsWith('/api/state?')) {
+      if (getShouldFail) {
+        return { ok: false, status: 503, json: async () => ({ error: 'unavailable' }) };
+      }
+      return { ok: true, status: 200, json: async () => ({ matter_id: 'MAT-20261226-020', intake_summary: 'Fetched Rev 3', updated_at: '2026-12-26T09:30:00Z', gates: {} }) };
+    }
+    return { ok: true, status: 200, text: async () => '{}' };
+  }, true);
+
+  loadScript(sandbox, 'flightdeck-core.js');
+  sandbox.saveLocalOnly({ matter_id: 'MAT-20261226-020', intake_summary: 'Init' });
+  sandbox.setMatterUpdatedAt('MAT-20261226-020', '2026-12-26T09:00:00Z');
+  sandbox.saveState({ intake_summary: 'Local Edit' });
+  await new Promise(r => setTimeout(r, 25));
+
+  sandbox.openConflictResolutionModal({ matterId: 'MAT-20261226-020' });
+  const beforeServerTs = doc.getElementById('fd-conflict-server-ts').textContent;
+
+  // Click Keep Mine -> server returns refreshed 409 with newer server_state
+  doc.getElementById('fd-conflict-keep-mine-btn').click();
+  await new Promise(r => setTimeout(r, 25));
+
+  const modalStillOpen = Boolean(doc.getElementById('fd-conflict-modal'));
+  const errorVisible = doc.getElementById('fd-conflict-modal-error').hidden === false;
+  const refreshedServerTs = doc.getElementById('fd-conflict-server-ts').textContent;
+  const serverCell = doc.querySelector('.fd-conflict-val-server');
+  const refreshedServerVal = serverCell && serverCell.querySelector('.fd-conflict-val-text') ? serverCell.querySelector('.fd-conflict-val-text').textContent : '';
+
+  // Clear cached serverState to force GET /api/state on Accept Server -> 503 must preserve outbox
+  sandbox.setMatterConflict('MAT-20261226-020', { message: 'Conflict', serverState: null, serverUpdatedAt: '2026-12-26T09:25:00Z' });
+  doc.getElementById('fd-conflict-accept-server-btn').click();
+  await new Promise(r => setTimeout(r, 25));
+  const outboxPreservedOnGetFail = sandbox.getPendingOutboxCount('MAT-20261226-020');
+  const getFailErrText = doc.getElementById('fd-conflict-modal-error').textContent;
+
+  process.stdout.write(JSON.stringify({
+    beforeServerTs,
+    modalStillOpen,
+    errorVisible,
+    refreshedServerTs,
+    refreshedServerVal,
+    outboxPreservedOnGetFail,
+    getFailErrText
+  }) + '\\n');
+})();
+"""
+    out = _run_node(script)
+    assert out["beforeServerTs"] == "2026-12-26 09:10:00 UTC"
+    assert out["modalStillOpen"] is True
+    assert out["errorVisible"] is True
+    assert out["refreshedServerTs"] == "2026-12-26 09:25:00 UTC"
+    assert out["refreshedServerVal"] == "Server Rev 2 Newer"
+    assert out["outboxPreservedOnGetFail"] == 1
+    assert "not discarded" in out["getFailErrText"]
+
+
+@pytest.mark.skipif(NODE_BIN is None, reason="node runtime not available")
+def test_tma_conflict_banner_status_row_and_sync_queue_opens_modal() -> None:
+    script = _JS_HARNESS + """
+(async () => {
+  const { sandbox, doc, win } = createEnv('/tma.html', async (url, opts) => {
+    if (url === '/api/state' && opts && opts.method === 'POST') {
+      const body = JSON.parse(opts.body);
+      if (body.base_updated_at === '2026-12-26T10:00:00Z') {
+        return {
+          ok: false,
+          status: 409,
+          text: async () => JSON.stringify({
+            error: 'STATE_CONFLICT',
+            base_updated_at: '2026-12-26T10:00:00Z',
+            server_updated_at: '2026-12-26T10:12:00Z',
+            server_state: {
+              matter_id: 'MAT-20261226-030',
+              nickname: 'Server Field Rig',
+              intake_summary: 'Office updated scope',
+              entity: 'SpatialOps',
+              isolated: true,
+              selectedStage: '01',
+              updated_at: '2026-12-26T10:12:00Z',
+              gates: { '00': 'LOCKED' }
+            }
+          })
+        };
+      }
+      return { ok: true, status: 200, text: async () => JSON.stringify({ matter_id: body.matter_id, updated_at: '2026-12-26T10:20:00Z' }) };
+    }
+    if (url.startsWith('/api/matters')) {
+      return { ok: true, status: 200, json: async () => ({ items: [{ matter_id: 'MAT-20261226-030', nickname: 'Field Rig', entity: 'SpatialOps', isolated: true, selectedStage: '00' }] }) };
+    }
+    if (url.startsWith('/api/health')) {
+      return { ok: true, status: 200, json: async () => ({ status: 'healthy' }) };
+    }
+    if (url.startsWith('/api/auth/whoami')) {
+      return { ok: true, status: 200, json: async () => ({ auth_method: 'local', user_id: 'tech1' }) };
+    }
+    return { ok: true, status: 200, json: async () => ({}) };
+  }, true);
+
+  // Build minimal TMA DOM nodes needed by flightdeck-tma-app.js
+  const ids = [
+    ['div', 'tma-conflict-banner'],
+    ['span', 'tma-conflict-banner-text'],
+    ['button', 'tma-btn-review-conflict'],
+    ['div', 'tma-diag-conflict-row'],
+    ['span', 'tma-diag-conflict'],
+    ['button', 'tma-btn-status-review-conflict'],
+    ['span', 'tma-diag-queue'],
+    ['button', 'tma-btn-sync-queue'],
+    ['div', 'tma-toast']
+  ];
+  ids.forEach(([tag, id]) => {
+    const el = createElement(tag);
+    el.id = id;
+    if (id === 'tma-conflict-banner' || id === 'tma-diag-conflict-row' || id === 'tma-btn-status-review-conflict' || id === 'tma-toast') {
+      el.hidden = true;
+    }
+    doc.body.appendChild(el);
+  });
+  win.location.search = '?matter=MAT-20261226-030';
+  sandbox.URLSearchParams = URLSearchParams;
+
+  loadScript(sandbox, 'flightdeck-core.js');
+  loadScript(sandbox, 'flightdeck-tma-app.js');
+
+  // Trigger STATE_CONFLICT on MAT-20261226-030
+  sandbox.saveLocalOnly({ matter_id: 'MAT-20261226-030', intake_summary: 'Initial' });
+  sandbox.setMatterUpdatedAt('MAT-20261226-030', '2026-12-26T10:00:00Z');
+  sandbox.saveState({ intake_summary: 'Technician offline note' });
+  await new Promise(r => setTimeout(r, 30));
+
+  const bannerVisible = doc.getElementById('tma-conflict-banner').hidden === false;
+  const bannerText = doc.getElementById('tma-conflict-banner-text').textContent;
+  const conflictRowVisible = doc.getElementById('tma-diag-conflict-row').hidden === false;
+  const queueTextOnConflict = doc.getElementById('tma-diag-queue').textContent;
+
+  // Clicking Sync Offline Queue while conflicted must open modal and NOT toast 'Offline queue synced'
+  doc.getElementById('tma-btn-sync-queue').click();
+  await new Promise(r => setTimeout(r, 20));
+  const modalOpenedFromSyncBtn = Boolean(doc.getElementById('fd-conflict-modal'));
+  const toastAfterSyncClick = doc.getElementById('tma-toast').textContent;
+
+  // Resolve via Accept Server -> banner clears and status updates
+  doc.getElementById('fd-conflict-accept-server-btn').click();
+  await new Promise(r => setTimeout(r, 30));
+  const bannerHiddenAfterResolve = doc.getElementById('tma-conflict-banner').hidden === true;
+  const conflictRowHiddenAfterResolve = doc.getElementById('tma-diag-conflict-row').hidden === true;
+  const activeStageAfterResolve = win.FlightDeckTmaApp.state.selectedStage;
+
+  process.stdout.write(JSON.stringify({
+    bannerVisible,
+    bannerText,
+    conflictRowVisible,
+    queueTextOnConflict,
+    modalOpenedFromSyncBtn,
+    toastAfterSyncClick,
+    bannerHiddenAfterResolve,
+    conflictRowHiddenAfterResolve,
+    activeStageAfterResolve
+  }) + '\\n');
+})();
+"""
+    out = _run_node(script)
+    assert out["bannerVisible"] is True
+    assert "MAT-20261226-030" in out["bannerText"]
+    assert out["conflictRowVisible"] is True
+    assert "Conflict" in out["queueTextOnConflict"]
+    assert out["modalOpenedFromSyncBtn"] is True
+    assert "Offline queue synced" not in out["toastAfterSyncClick"]
+    assert out["bannerHiddenAfterResolve"] is True
+    assert out["conflictRowHiddenAfterResolve"] is True
+    assert out["activeStageAfterResolve"] == "01"
+

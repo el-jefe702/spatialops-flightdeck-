@@ -62,6 +62,9 @@ def _font_paths_from_env() -> list[str]:
 
 def test_scope_boundaries_and_template_structure() -> None:
     templates_dir = REPO_ROOT / "templates"
+    theme_src = (templates_dir / "brand_theme.typ").read_text(encoding="utf-8")
+    assert 'sys.inputs.at("payload"' in theme_src
+    assert 'sys.inputs.at("payload_file"' in theme_src
     for name in TEMPLATE_NAMES:
         typ_file = templates_dir / f"{name}.typ"
         example_file = templates_dir / "examples" / f"{name}.json"
@@ -72,8 +75,7 @@ def test_scope_boundaries_and_template_structure() -> None:
         assert '#import "brand_theme.typ": *' in src
         for helper in ("brand_page_setup", "doc_masthead", "section_bar", "kpi_grid", "brand_table"):
             assert helper in src, f"{name}.typ must reuse brand_theme.typ helper {helper}"
-        assert 'sys.inputs.at("payload"' in src
-        assert 'sys.inputs.at("payload_file"' in src
+        assert "load_payload(default-data)" in src
         assert "default-data" in src
 
         # Ensure example JSON parses cleanly as a dict
@@ -130,7 +132,7 @@ def test_compile_dynamic_template_fails_closed_on_unknown_entity_or_conflicting_
 ) -> None:
     pdf_out = tmp_path / "out.pdf"
     with pytest.raises(ValueError, match="Unknown template"):
-        branding.compile_dynamic_template("letterhead", str(pdf_out), "SpatialOps")
+        branding.compile_dynamic_template("nonexistent_template", str(pdf_out), "SpatialOps")
 
     with pytest.raises(ValueError, match="Unrecognized"):
         branding.compile_dynamic_template("field_runsheet", str(pdf_out), "UnknownCorp")
@@ -224,10 +226,11 @@ def test_api_templates_list_and_compile_routes(
     # POST /api/templates/compile rejects unknown template
     bad_tpl = _FakeHandler()
     routes_stage02c_04.handle_post_stage02c_04(
-        bad_tpl, "/api/templates/compile", {"template": "letterhead", "matter_id": "MAT-20261226-301"}
+        bad_tpl, "/api/templates/compile", {"template": "nonexistent_template", "matter_id": "MAT-20261226-301"}
     )
     assert bad_tpl.status_code == 400
     assert bad_tpl.payload["error"] == "unknown_template"
+    assert len(bad_tpl.payload["allowed"]) == 11
 
     # POST /api/templates/compile fails closed on conflicting brand_override for white-label matter
     bad_brand = _FakeHandler()

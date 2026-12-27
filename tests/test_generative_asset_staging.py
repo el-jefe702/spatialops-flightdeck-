@@ -248,7 +248,6 @@ def test_opted_in_draft_stages_only_in_staging_and_preserves_brand_json(
     assert (staging_dir / "mark.provenance.json").is_file()
     assert db.get_tenant_brand("apex-field") == brand_before
     assert not (Path(tb._tenant_assets_dir("apex-field")) / "mark.png").exists()
-    assert not (data_dir / "tenants" / "apex-field" / "assets" / "mark.png").exists()
 
     # Verify preview route serves staged bytes with strict headers
     h_prev = _DummyHandler("/api/tenants/apex-field/generative/drafts/mark/preview")
