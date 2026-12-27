@@ -1,11 +1,12 @@
 {
-  "id": "WF_Billing_Checkout_Portal",
+  "id": "bChK9pQ2mN7vX4rL",
   "name": "WF_Billing_Checkout_Portal",
   "active": true,
   "settings": {
     "callerPolicy": "workflowsFromSameOwner",
     "executionTimeout": 60,
-    "executionOrder": "v1"
+    "executionOrder": "v1",
+    "errorWorkflow": "51wm6aCPgbnUSRSC"
   },
   "nodes": [
     {
@@ -29,6 +30,7 @@
         420
       ],
       "parameters": {
+        "authentication": "headerAuth",
         "httpMethod": "POST",
         "path": "billing-checkout-portal",
         "responseMode": "responseNode",
@@ -96,7 +98,7 @@
       ],
       "parameters": {
         "mode": "runOnceForAllItems",
-        "jsCode": "const crypto = require('crypto');\nconst items = $input.all();\n\nfunction getHeader(headers, name) {\n  if (!headers || typeof headers !== 'object') return '';\n  const target = name.toLowerCase();\n  for (const [k, v] of Object.entries(headers)) {\n    if (String(k).toLowerCase() === target && v !== undefined && v !== null) {\n      return String(v).trim();\n    }\n  }\n  return '';\n}\n\nfunction unwrapBody(raw) {\n  if (!raw || typeof raw !== 'object') return {};\n  if (raw.body !== undefined && raw.body !== null) {\n    if (typeof raw.body === 'object' && !Array.isArray(raw.body)) return raw.body;\n    if (typeof raw.body === 'string') {\n      try {\n        const parsed = JSON.parse(raw.body);\n        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;\n      } catch (_) {\n        return {};\n      }\n    }\n  }\n  return raw;\n}\n\nfunction verifySignature(headers, rawBodyStr, secret, nowSec) {\n  if (!secret) return true;\n  const sigHdr = getHeader(headers, 'X-Billing-Signature');\n  if (!sigHdr) return false;\n  let ts = '';\n  let v1 = '';\n  for (const part of sigHdr.split(',')) {\n    const [k, v] = part.trim().split('=');\n    if (k === 't') ts = (v || '').trim();\n    if (k === 'v1') v1 = (v || '').trim().toLowerCase();\n  }\n  const tsNum = Number(ts);\n  if (!Number.isFinite(tsNum) || !v1 || Math.abs(nowSec - tsNum) > 300) return false;\n  const expected = crypto.createHmac('sha256', secret).update(`${tsNum}.${rawBodyStr}`).digest('hex');\n  const a = Buffer.from(v1, 'hex');\n  const b = Buffer.from(expected, 'hex');\n  return a.length === b.length && a.length > 0 && crypto.timingSafeEqual(a, b);\n}\n\nreturn items.map((item, index) => {\n  const raw = (item && item.json && typeof item.json === 'object') ? item.json : {};\n  const secret = String(raw._billing_hmac_secret || '').trim();\n  const baseUrl = String(raw._app_base_url || 'http://127.0.0.1:8080').replace(/\\/+$/, '');\n  const priceMap = {\n    starter: String(raw._price_starter || 'price_fieldit_starter'),\n    pro: String(raw._price_pro || 'price_fieldit_pro'),\n    enterprise: String(raw._price_enterprise || 'price_fieldit_enterprise')\n  };\n\n  const isWebhook = Boolean(raw.headers && typeof raw.headers === 'object');\n  const inp = unwrapBody(raw);\n  const rawBodyStr = typeof raw.rawBody === 'string'\n    ? raw.rawBody\n    : (typeof raw.body === 'string' ? raw.body : JSON.stringify(inp));\n  const nowSec = typeof raw._now_epoch === 'number' ? raw._now_epoch : Math.floor(Date.now() / 1000);\n\n  if (isWebhook && secret && !verifySignature(raw.headers, rawBodyStr, secret, nowSec)) {\n    return {\n      json: {\n        ok: false,\n        http_code: 401,\n        error: 'invalid_billing_signature',\n        message: 'Dedicated X-Billing-Signature HMAC verification failed.'\n      },\n      pairedItem: { item: index }\n    };\n  }\n\n  const action = String(inp.action || inp.billing_action || 'checkout').trim().toLowerCase();\n  const tenantId = String(inp.tenant_id || 'fieldit-default').trim() || 'fieldit-default';\n  const entity = String(inp.entity || 'FieldIT').trim() || 'FieldIT';\n  const planCode = String(inp.plan_code || 'starter').trim().toLowerCase();\n  const customerId = String(inp.stripe_customer_id || inp.customer_id || '').trim();\n  const customerEmail = String(inp.customer_email || inp.to || '').trim();\n\n  if (action !== 'checkout' && action !== 'portal') {\n    return {\n      json: {\n        ok: false,\n        http_code: 400,\n        error: 'invalid_billing_action',\n        message: 'action must be checkout or portal'\n      },\n      pairedItem: { item: index }\n    };\n  }\n\n  if (action === 'portal') {\n    if (!customerId) {\n      return {\n        json: {\n          ok: false,\n          http_code: 400,\n          error: 'missing_stripe_customer_id',\n          message: 'stripe_customer_id is required to create a Stripe Customer Portal session.'\n        },\n        pairedItem: { item: index }\n      };\n    }\n    const returnUrl = String(inp.return_url || `${baseUrl}/?billing=portal_return`).trim();\n    return {\n      json: {\n        ok: true,\n        action: 'portal',\n        tenant_id: tenantId,\n        entity,\n        stripe_customer_id: customerId,\n        return_url: returnUrl,\n        stripe_endpoint: 'https://api.stripe.com/v1/billing_portal/sessions',\n        stripe_form: {\n          customer: customerId,\n          return_url: returnUrl\n        }\n      },\n      pairedItem: { item: index }\n    };\n  }\n\n  const priceId = String(inp.stripe_price_id || priceMap[planCode] || '').trim();\n  if (!priceId) {\n    return {\n      json: {\n        ok: false,\n        http_code: 400,\n        error: 'unknown_plan_code',\n        plan_code: planCode,\n        message: `Unsupported FieldIT plan_code: ${planCode}`\n      },\n      pairedItem: { item: index }\n    };\n  }\n\n  const successUrl = String(inp.success_url || `${baseUrl}/?billing=success&session_id={CHECKOUT_SESSION_ID}`).trim();\n  const cancelUrl = String(inp.cancel_url || `${baseUrl}/?billing=canceled`).trim();\n  const stripeForm = {\n    mode: 'subscription',\n    success_url: successUrl,\n    cancel_url: cancelUrl,\n    'line_items[0][price]': priceId,\n    'line_items[0][quantity]': '1',\n    client_reference_id: tenantId,\n    'metadata[tenant_id]': tenantId,\n    'metadata[entity]': entity,\n    'metadata[plan_code]': planCode,\n    'subscription_data[metadata][tenant_id]': tenantId,\n    'subscription_data[metadata][entity]': entity,\n    'subscription_data[metadata][plan_code]': planCode\n  };\n  if (customerId) {\n    stripeForm.customer = customerId;\n  } else if (customerEmail) {\n    stripeForm.customer_email = customerEmail;\n  }\n\n  return {\n    json: {\n      ok: true,\n      action: 'checkout',\n      tenant_id: tenantId,\n      entity,\n      plan_code: planCode,\n      stripe_price_id: priceId,\n      success_url: successUrl,\n      cancel_url: cancelUrl,\n      stripe_endpoint: 'https://api.stripe.com/v1/checkout/sessions',\n      stripe_form: stripeForm\n    },\n    pairedItem: { item: index }\n  };\n});"
+        "jsCode": "const crypto = require('crypto');\nconst items = $input.all();\n\nfunction getHeader(headers, name) {\n  if (!headers || typeof headers !== 'object') return '';\n  const target = name.toLowerCase();\n  for (const [k, v] of Object.entries(headers)) {\n    if (String(k).toLowerCase() === target && v !== undefined && v !== null) {\n      return String(v).trim();\n    }\n  }\n  return '';\n}\n\nfunction unwrapBody(raw) {\n  if (!raw || typeof raw !== 'object') return {};\n  if (raw.body !== undefined && raw.body !== null) {\n    if (typeof raw.body === 'object' && !Array.isArray(raw.body)) return raw.body;\n    if (typeof raw.body === 'string') {\n      try {\n        const parsed = JSON.parse(raw.body);\n        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;\n      } catch (_) {\n        return {};\n      }\n    }\n  }\n  return raw;\n}\n\nfunction verifySignature(headers, rawBodyStr, secret, nowSec) {\n  if (!secret) return false;\n  const sigHdr = getHeader(headers, 'X-Billing-Signature');\n  if (!sigHdr) return false;\n  let ts = '';\n  let v1 = '';\n  for (const part of sigHdr.split(',')) {\n    const [k, v] = part.trim().split('=');\n    if (k === 't') ts = (v || '').trim();\n    if (k === 'v1') v1 = (v || '').trim().toLowerCase();\n  }\n  const tsNum = Number(ts);\n  if (!Number.isFinite(tsNum) || !v1 || Math.abs(nowSec - tsNum) > 300) return false;\n  const expected = crypto.createHmac('sha256', secret).update(`${tsNum}.${rawBodyStr}`).digest('hex');\n  const a = Buffer.from(v1, 'hex');\n  const b = Buffer.from(expected, 'hex');\n  return a.length === b.length && a.length > 0 && crypto.timingSafeEqual(a, b);\n}\n\nreturn items.map((item, index) => {\n  const raw = (item && item.json && typeof item.json === 'object') ? item.json : {};\n  const secret = String(raw._billing_hmac_secret || '').trim();\n  const baseUrl = String(raw._app_base_url || 'http://127.0.0.1:8080').replace(/\\/+$/, '');\n  const priceMap = {\n    starter: String(raw._price_starter || 'price_fieldit_starter'),\n    pro: String(raw._price_pro || 'price_fieldit_pro'),\n    enterprise: String(raw._price_enterprise || 'price_fieldit_enterprise')\n  };\n\n  const isWebhook = Boolean(raw.headers && typeof raw.headers === 'object');\n  const inp = unwrapBody(raw);\n  const rawBodyStr = typeof raw.rawBody === 'string'\n    ? raw.rawBody\n    : (typeof raw.body === 'string' ? raw.body : JSON.stringify(inp));\n  const nowSec = typeof raw._now_epoch === 'number' ? raw._now_epoch : Math.floor(Date.now() / 1000);\n\n  if (isWebhook && !verifySignature(raw.headers, rawBodyStr, secret, nowSec)) {\n    return {\n      json: {\n        ok: false,\n        http_code: 401,\n        error: secret ? 'invalid_billing_signature' : 'billing_hmac_not_configured',\n        message: secret\n          ? 'Dedicated X-Billing-Signature HMAC verification failed.'\n          : 'FLIGHTDECK_BILLING_HMAC_SECRET is not configured; failing closed.'\n      },\n      pairedItem: { item: index }\n    };\n  }\n\n  const action = String(inp.action || inp.billing_action || 'checkout').trim().toLowerCase();\n  const tenantId = String(inp.tenant_id || 'fieldit-default').trim() || 'fieldit-default';\n  const entity = String(inp.entity || 'FieldIT').trim() || 'FieldIT';\n  const planCode = String(inp.plan_code || 'starter').trim().toLowerCase();\n  const customerId = String(inp.stripe_customer_id || inp.customer_id || '').trim();\n  const customerEmail = String(inp.customer_email || inp.to || '').trim();\n\n  if (action !== 'checkout' && action !== 'portal') {\n    return {\n      json: {\n        ok: false,\n        http_code: 400,\n        error: 'invalid_billing_action',\n        message: 'action must be checkout or portal'\n      },\n      pairedItem: { item: index }\n    };\n  }\n\n  if (action === 'portal') {\n    if (!customerId) {\n      return {\n        json: {\n          ok: false,\n          http_code: 400,\n          error: 'missing_stripe_customer_id',\n          message: 'stripe_customer_id is required to create a Stripe Customer Portal session.'\n        },\n        pairedItem: { item: index }\n      };\n    }\n    const returnUrl = String(inp.return_url || `${baseUrl}/?billing=portal_return`).trim();\n    return {\n      json: {\n        ok: true,\n        action: 'portal',\n        tenant_id: tenantId,\n        entity,\n        stripe_customer_id: customerId,\n        return_url: returnUrl,\n        stripe_endpoint: 'https://api.stripe.com/v1/billing_portal/sessions',\n        stripe_form: {\n          customer: customerId,\n          return_url: returnUrl\n        }\n      },\n      pairedItem: { item: index }\n    };\n  }\n\n  const priceId = String(inp.stripe_price_id || priceMap[planCode] || '').trim();\n  if (!priceId) {\n    return {\n      json: {\n        ok: false,\n        http_code: 400,\n        error: 'unknown_plan_code',\n        plan_code: planCode,\n        message: `Unsupported FieldIT plan_code: ${planCode}`\n      },\n      pairedItem: { item: index }\n    };\n  }\n\n  const successUrl = String(inp.success_url || `${baseUrl}/?billing=success&session_id={CHECKOUT_SESSION_ID}`).trim();\n  const cancelUrl = String(inp.cancel_url || `${baseUrl}/?billing=canceled`).trim();\n  const stripeForm = {\n    mode: 'subscription',\n    success_url: successUrl,\n    cancel_url: cancelUrl,\n    'line_items[0][price]': priceId,\n    'line_items[0][quantity]': '1',\n    client_reference_id: tenantId,\n    'metadata[tenant_id]': tenantId,\n    'metadata[entity]': entity,\n    'metadata[plan_code]': planCode,\n    'subscription_data[metadata][tenant_id]': tenantId,\n    'subscription_data[metadata][entity]': entity,\n    'subscription_data[metadata][plan_code]': planCode\n  };\n  if (customerId) {\n    stripeForm.customer = customerId;\n  } else if (customerEmail) {\n    stripeForm.customer_email = customerEmail;\n  }\n\n  return {\n    json: {\n      ok: true,\n      action: 'checkout',\n      tenant_id: tenantId,\n      entity,\n      plan_code: planCode,\n      stripe_price_id: priceId,\n      success_url: successUrl,\n      cancel_url: cancelUrl,\n      stripe_endpoint: 'https://api.stripe.com/v1/checkout/sessions',\n      stripe_form: stripeForm\n    },\n    pairedItem: { item: index }\n  };\n});"
       }
     },
     {
@@ -179,61 +181,26 @@
         "url": "https://api.stripe.com/v1/checkout/sessions",
         "authentication": "predefinedCredentialType",
         "nodeCredentialType": "stripeApi",
-        "sendBody": true,
-        "contentType": "form-urlencoded",
-        "specifyBody": "keypair",
-        "bodyParameters": {
+        "sendHeaders": true,
+        "headerParameters": {
           "parameters": [
             {
-              "name": "mode",
-              "value": "subscription"
-            },
-            {
-              "name": "success_url",
-              "value": "={{ $json.success_url }}"
-            },
-            {
-              "name": "cancel_url",
-              "value": "={{ $json.cancel_url }}"
-            },
-            {
-              "name": "line_items[0][price]",
-              "value": "={{ $json.stripe_price_id }}"
-            },
-            {
-              "name": "line_items[0][quantity]",
-              "value": "1"
-            },
-            {
-              "name": "client_reference_id",
-              "value": "={{ $json.tenant_id }}"
-            },
-            {
-              "name": "metadata[tenant_id]",
-              "value": "={{ $json.tenant_id }}"
-            },
-            {
-              "name": "metadata[entity]",
-              "value": "={{ $json.entity }}"
-            },
-            {
-              "name": "metadata[plan_code]",
-              "value": "={{ $json.plan_code }}"
-            },
-            {
-              "name": "subscription_data[metadata][tenant_id]",
-              "value": "={{ $json.tenant_id }}"
-            },
-            {
-              "name": "subscription_data[metadata][plan_code]",
-              "value": "={{ $json.plan_code }}"
+              "name": "Accept",
+              "value": "application/json"
             }
           ]
         },
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "specifyBody": "string",
+        "body": "={{ Object.entries($json.stripe_form || {}).filter(([, v]) => v !== '' && v !== undefined && v !== null).map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(String(v))}`).join('&') }}",
         "options": {
           "timeout": 15000
         }
       },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
       "onError": "continueErrorOutput"
     },
     {
@@ -250,6 +217,15 @@
         "url": "https://api.stripe.com/v1/billing_portal/sessions",
         "authentication": "predefinedCredentialType",
         "nodeCredentialType": "stripeApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
         "sendBody": true,
         "contentType": "form-urlencoded",
         "specifyBody": "keypair",
@@ -269,6 +245,9 @@
           "timeout": 15000
         }
       },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
       "onError": "continueErrorOutput"
     },
     {

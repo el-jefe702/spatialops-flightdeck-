@@ -2,15 +2,18 @@
 """CI drift, schema, secret-hygiene, and tenant-isolation guard checker for n8n/ workflows.
 
 Verifies:
-1. All 21 live n8n workflow IDs are version-controlled under n8n/ with valid JSON structure.
+1. All 24 live n8n workflow IDs are version-controlled under n8n/ with valid JSON structure.
 2. Zero committed `credentials` blocks or live credential/account IDs exist in n8n/*.json.
-3. Required multi-tenant isolation guards are present in the 6 critical workflows:
+3. Required multi-tenant isolation and billing security guards are present in critical workflows:
    - WF_Common_Isolation_Guard (HHsaJGvWPIAg0JIU)
    - WF_03_Rev_Invoicer (OG1VuU1FG25wg9hy)
    - WF_04_Drive_Catalog (f0w1yNOJCJuRaUic)
    - FlightDeck Real-Time Error Alert System (51wm6aCPgbnUSRSC)
    - Tier3 - Redis Concurrency Lock (cPxWZBdZHekJDIgL)
    - Dynamic Intake Compiler (Tier 1 -> Tier 3) (r8bbxVY8HSCuIl66)
+   - WF_Billing_Checkout_Portal (bChK9pQ2mN7vX4rL)
+   - WF_Billing_Dunning (bDuN6tW8kP3zY5qM)
+   - WF_Billing_Stripe_Webhook (bStR4wJ9hC2fV8nK)
 4. All tracked workflows pass scripts/lint_n8n_workflows.py Code v2 static checks.
 """
 from __future__ import annotations
@@ -27,7 +30,7 @@ if str(SCRIPT_DIR) not in sys.path:
 
 import lint_n8n_workflows  # noqa: E402
 
-# Canonical inventory of all 21 live workflows on n8n.defiantfungi.com
+# Canonical inventory of all 24 tracked workflows on n8n.defiantfungi.com
 EXPECTED_WORKFLOW_IDS: dict[str, str] = {
     "uCMJICS5EbQRQt48": "Automated Pipeline Checks (Pre-Flight Gate)",
     "r8bbxVY8HSCuIl66": "Dynamic Intake Compiler (Tier 1 -> Tier 3)",
@@ -49,8 +52,16 @@ EXPECTED_WORKFLOW_IDS: dict[str, str] = {
     "OG1VuU1FG25wg9hy": "WF_03_Rev_Invoicer",
     "f0w1yNOJCJuRaUic": "WF_04_Drive_Catalog",
     "ndJSFOaHQ1kRG6JR": "WF_05_RSI_Audit",
+    "bChK9pQ2mN7vX4rL": "WF_Billing_Checkout_Portal",
+    "bDuN6tW8kP3zY5qM": "WF_Billing_Dunning",
+    "bStR4wJ9hC2fV8nK": "WF_Billing_Stripe_Webhook",
     "HHsaJGvWPIAg0JIU": "WF_Common_Isolation_Guard",
 }
+
+EXPECTED_ERROR_WORKFLOW_ID = "51wm6aCPgbnUSRSC"
+BILLING_CHECKOUT_PORTAL_ID = "bChK9pQ2mN7vX4rL"
+BILLING_DUNNING_ID = "bDuN6tW8kP3zY5qM"
+BILLING_STRIPE_WEBHOOK_ID = "bStR4wJ9hC2fV8nK"
 
 FORBIDDEN_CREDENTIAL_TOKENS: tuple[str, ...] = (
     "gXO4TxzGWO2SBo5R",
@@ -65,6 +76,48 @@ def _node_by_name(wf: dict[str, Any], name: str) -> dict[str, Any] | None:
         if isinstance(node, dict) and node.get("name") == name:
             return node
     return None
+
+
+def _check_billing_http_node(
+    wf: dict[str, Any],
+    node_name: str,
+    source: str,
+    findings: list[dict[str, str]],
+) -> None:
+    node = _node_by_name(wf, node_name)
+    if node is None:
+        findings.append(
+            {
+                "rule": "billing-missing-http-node",
+                "source": source,
+                "message": f"Expected billing HTTP Request node '{node_name}' is missing.",
+            }
+        )
+        return
+    if node.get("retryOnFail") is not True or int(node.get("maxTries") or 0) < 3:
+        findings.append(
+            {
+                "rule": "billing-http-missing-retry",
+                "source": source,
+                "message": f"HTTP Request node '{node_name}' must set retryOnFail=true and maxTries>=3.",
+            }
+        )
+    params = node.get("parameters") or {}
+    headers = (params.get("headerParameters") or {}).get("parameters") or []
+    has_accept_json = any(
+        isinstance(h, dict)
+        and str(h.get("name") or "").strip().lower() == "accept"
+        and "application/json" in str(h.get("value") or "").lower()
+        for h in headers
+    )
+    if not params.get("sendHeaders") or not has_accept_json:
+        findings.append(
+            {
+                "rule": "billing-http-missing-accept-header",
+                "source": source,
+                "message": f"HTTP Request node '{node_name}' must send Accept: application/json header.",
+            }
+        )
 
 
 def check_n8n_directory(n8n_dir: pathlib.Path) -> list[dict[str, str]]:
@@ -178,7 +231,7 @@ def check_n8n_directory(n8n_dir: pathlib.Path) -> list[dict[str, str]]:
                 }
             )
 
-    # Inventory drift check: all 21 live workflow IDs must be tracked
+    # Inventory drift check: all 24 live workflow IDs must be tracked
     for expected_id, expected_name in sorted(EXPECTED_WORKFLOW_IDS.items()):
         if expected_id not in by_id:
             findings.append(
@@ -214,6 +267,24 @@ def check_n8n_directory(n8n_dir: pathlib.Path) -> list[dict[str, str]]:
                     "rule": "wf03-missing-gmail-tenant-gate",
                     "source": seen_ids["OG1VuU1FG25wg9hy"].name,
                     "message": "WF_03_Rev_Invoicer 'Create Gmail Draft?' must gate against is_external_tenant.",
+                }
+            )
+        inv_billing = _node_by_name(wf03, "Invoke WF_Billing_Checkout_Portal")
+        wf_ref = (inv_billing or {}).get("parameters", {}).get("workflowId") or {}
+        if (
+            not isinstance(wf_ref, dict)
+            or wf_ref.get("mode") != "id"
+            or wf_ref.get("value") != BILLING_CHECKOUT_PORTAL_ID
+            or (inv_billing or {}).get("onError") != "continueErrorOutput"
+        ):
+            findings.append(
+                {
+                    "rule": "wf03-invalid-billing-subworkflow-wiring",
+                    "source": seen_ids["OG1VuU1FG25wg9hy"].name,
+                    "message": (
+                        "WF_03_Rev_Invoicer 'Invoke WF_Billing_Checkout_Portal' must invoke "
+                        f"workflowId.mode='id' ({BILLING_CHECKOUT_PORTAL_ID}) with onError='continueErrorOutput'."
+                    ),
                 }
             )
 
@@ -280,12 +351,115 @@ def check_n8n_directory(n8n_dir: pathlib.Path) -> list[dict[str, str]]:
                 }
             )
 
+    # Billing workflow security, errorWorkflow, retry, and sub-workflow wiring checks
+    billing_cp = by_id.get(BILLING_CHECKOUT_PORTAL_ID)
+    if billing_cp:
+        cp_src = seen_ids[BILLING_CHECKOUT_PORTAL_ID].name
+        if (billing_cp.get("settings") or {}).get("errorWorkflow") != EXPECTED_ERROR_WORKFLOW_ID:
+            findings.append(
+                {
+                    "rule": "billing-missing-error-workflow",
+                    "source": cp_src,
+                    "message": f"WF_Billing_Checkout_Portal must set settings.errorWorkflow='{EXPECTED_ERROR_WORKFLOW_ID}'.",
+                }
+            )
+        wh_trigger = _node_by_name(billing_cp, "Webhook Trigger")
+        if (wh_trigger or {}).get("parameters", {}).get("authentication") != "headerAuth":
+            findings.append(
+                {
+                    "rule": "billing-checkout-missing-header-auth",
+                    "source": cp_src,
+                    "message": "WF_Billing_Checkout_Portal 'Webhook Trigger' must require authentication='headerAuth'.",
+                }
+            )
+        val_node = _node_by_name(billing_cp, "Validate & Build Stripe Session Request")
+        val_js = str((val_node or {}).get("parameters", {}).get("jsCode") or "")
+        if (
+            "if (!secret) return true" in val_js
+            or "if (!secret) return false" not in val_js
+            or "isWebhook && secret && !verifySignature" in val_js
+        ):
+            findings.append(
+                {
+                    "rule": "billing-checkout-fail-open-signature",
+                    "source": cp_src,
+                    "message": "WF_Billing_Checkout_Portal must fail closed when FLIGHTDECK_BILLING_HMAC_SECRET is empty.",
+                }
+            )
+        _check_billing_http_node(billing_cp, "Stripe Create Checkout Session", cp_src, findings)
+        _check_billing_http_node(billing_cp, "Stripe Create Billing Portal Session", cp_src, findings)
+
+    billing_wh = by_id.get(BILLING_STRIPE_WEBHOOK_ID)
+    if billing_wh:
+        wh_src = seen_ids[BILLING_STRIPE_WEBHOOK_ID].name
+        if (billing_wh.get("settings") or {}).get("errorWorkflow") != EXPECTED_ERROR_WORKFLOW_ID:
+            findings.append(
+                {
+                    "rule": "billing-missing-error-workflow",
+                    "source": wh_src,
+                    "message": f"WF_Billing_Stripe_Webhook must set settings.errorWorkflow='{EXPECTED_ERROR_WORKFLOW_ID}'.",
+                }
+            )
+        _check_billing_http_node(billing_wh, "Sync Entitlement to FlightDeck", wh_src, findings)
+        inv_dunning = _node_by_name(billing_wh, "Invoke WF_Billing_Dunning")
+        dun_ref = (inv_dunning or {}).get("parameters", {}).get("workflowId") or {}
+        if (
+            not isinstance(dun_ref, dict)
+            or dun_ref.get("mode") != "id"
+            or dun_ref.get("value") != BILLING_DUNNING_ID
+            or not (inv_dunning or {}).get("onError")
+        ):
+            findings.append(
+                {
+                    "rule": "billing-webhook-invalid-dunning-wiring",
+                    "source": wh_src,
+                    "message": (
+                        "WF_Billing_Stripe_Webhook 'Invoke WF_Billing_Dunning' must invoke "
+                        f"workflowId.mode='id' ({BILLING_DUNNING_ID}) with explicit onError handling."
+                    ),
+                }
+            )
+        ctx_node = _node_by_name(billing_wh, "Preserve Dunning Context")
+        ctx_json = json.dumps(ctx_node or {})
+        for field_name in (
+            "customer_email",
+            "hosted_invoice_url",
+            "attempt_count",
+            "event_id",
+            "tenant_id",
+            "entity",
+            "plan_code",
+            "grace_until",
+        ):
+            if f'"{field_name}"' not in ctx_json:
+                findings.append(
+                    {
+                        "rule": "billing-webhook-missing-dunning-field",
+                        "source": wh_src,
+                        "message": f"WF_Billing_Stripe_Webhook must preserve '{field_name}' for WF_Billing_Dunning.",
+                    }
+                )
+
+    billing_dun = by_id.get(BILLING_DUNNING_ID)
+    if billing_dun:
+        dun_src = seen_ids[BILLING_DUNNING_ID].name
+        if (billing_dun.get("settings") or {}).get("errorWorkflow") != EXPECTED_ERROR_WORKFLOW_ID:
+            findings.append(
+                {
+                    "rule": "billing-missing-error-workflow",
+                    "source": dun_src,
+                    "message": f"WF_Billing_Dunning must set settings.errorWorkflow='{EXPECTED_ERROR_WORKFLOW_ID}'.",
+                }
+            )
+        _check_billing_http_node(billing_dun, "Dispatch Transactional Billing Notice", dun_src, findings)
+        _check_billing_http_node(billing_dun, "Sync Dunning Status to FlightDeck", dun_src, findings)
+
     return findings
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Verify all 21 n8n workflows are tracked in Git with valid schemas, stripped secrets, and tenant isolation guards."
+        description="Verify all 24 n8n workflows are tracked in Git with valid schemas, stripped secrets, and tenant/billing guards."
     )
     parser.add_argument(
         "n8n_dir",

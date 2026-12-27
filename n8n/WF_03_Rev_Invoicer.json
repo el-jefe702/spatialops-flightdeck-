@@ -274,11 +274,31 @@
       ],
       "parameters": {
         "workflowId": {
-          "mode": "name",
-          "value": "WF_Billing_Checkout_Portal"
+          "__rl": true,
+          "mode": "id",
+          "value": "bChK9pQ2mN7vX4rL",
+          "cachedResultName": "WF_Billing_Checkout_Portal"
         },
         "source": "database",
         "options": {}
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "respond-billing-workflow-error-502",
+      "name": "Respond Billing Error (502)",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        1440,
+        520
+      ],
+      "parameters": {
+        "responseBody": "={{ JSON.stringify({ ok: false, status: \"ERROR\", http_code: 502, stage: \"WF_03_Rev_Invoicer\", error: \"BILLING_WORKFLOW_ERROR\", message: String($json.error?.message ?? $json.message ?? \"Failed to invoke WF_Billing_Checkout_Portal\") }) }}",
+        "respondWith": "json",
+        "options": {
+          "responseCode": 502
+        }
       }
     }
   ],
@@ -369,6 +389,13 @@
           {
             "type": "main",
             "node": "Respond Quote OK (200)",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "type": "main",
+            "node": "Respond Billing Error (502)",
             "index": 0
           }
         ]

@@ -1,11 +1,12 @@
 {
-  "id": "WF_Billing_Dunning",
+  "id": "bDuN6tW8kP3zY5qM",
   "name": "WF_Billing_Dunning",
   "active": true,
   "settings": {
     "callerPolicy": "workflowsFromSameOwner",
     "executionTimeout": 60,
-    "executionOrder": "v1"
+    "executionOrder": "v1",
+    "errorWorkflow": "51wm6aCPgbnUSRSC"
   },
   "nodes": [
     {
@@ -127,6 +128,10 @@
             {
               "name": "Content-Type",
               "value": "application/json"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
             }
           ]
         },
@@ -138,6 +143,9 @@
           "timeout": 10000
         }
       },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
       "onError": "continueRegularOutput"
     },
     {
@@ -194,6 +202,10 @@
               "value": "application/json"
             },
             {
+              "name": "Accept",
+              "value": "application/json"
+            },
+            {
               "name": "X-Billing-Signature",
               "value": "={{ $('Evaluate Dunning Stage & Build Reminder').first()?.json?.billing_signature }}"
             },
@@ -211,6 +223,9 @@
           "timeout": 10000
         }
       },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
       "onError": "continueRegularOutput"
     }
   ],
