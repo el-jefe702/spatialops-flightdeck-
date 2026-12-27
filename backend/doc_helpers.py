@@ -1,6 +1,7 @@
 """File-path, S3/MinIO tenant-scoped object storage, Typst escaping, Markdown/CSV rendering & discovery helpers."""
 from __future__ import annotations
 import csv, datetime as dt, hashlib, io, json, mimetypes, os, re, shutil, stat, subprocess, threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 import branding
@@ -33,6 +34,8 @@ _BLOCKED_DB_SUFFIXES = tuple(sorted(BLOCKED_DB_EXTS))
 _S3_CLIENT_LOCK = threading.Lock()
 _S3_CLIENT_CACHE: dict[tuple[str, str, str, str], Any] = {}
 _VERIFIED_BUCKETS: set[tuple[str, str]] = set()
+_S3_MAX_POOL_CONNECTIONS = 16
+_S3_DEFAULT_MAX_WORKERS = 8
 
 
 def s3_bucket() -> str:
@@ -117,7 +120,11 @@ def _get_s3_client() -> Any:
         if client is None:
             kwargs: dict[str, Any] = {
                 "region_name": region,
-                "config": Config(s3={"addressing_style": "path"}, retries={"max_attempts": 3}),
+                "config": Config(
+                    s3={"addressing_style": "path"},
+                    retries={"max_attempts": 3},
+                    max_pool_connections=_S3_MAX_POOL_CONNECTIONS,
+                ),
             }
             if endpoint:
                 kwargs["endpoint_url"] = endpoint
@@ -228,6 +235,94 @@ def get_key_bytes(key: str) -> bytes | None:
         return None
     with open(target_path, "rb") as fh:
         return fh.read()
+
+
+def head_key_metadata(key: str) -> dict[str, Any] | None:
+    """Return object metadata (ContentLength and Metadata) via S3 head_object or local os.stat, or None if absent."""
+    clean_key = str(key or "").lstrip("/")
+    if not clean_key or ".." in clean_key.split("/") or "\x00" in clean_key:
+        raise ValueError(f"invalid_storage_key: {key!r}")
+    if is_s3_enabled():
+        bucket = ensure_s3_bucket()
+        client = _get_s3_client()
+        from botocore.exceptions import ClientError
+
+        try:
+            resp = client.head_object(Bucket=bucket, Key=clean_key)
+        except ClientError as exc:
+            code = str(exc.response.get("Error", {}).get("Code", ""))
+            status_code = str(exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode", ""))
+            if code in ("NoSuchKey", "404", "NotFound") or status_code == "404":
+                return None
+            raise
+        raw_meta = resp.get("Metadata") or {}
+        meta = {str(k).lower(): str(v) for k, v in raw_meta.items()} if isinstance(raw_meta, dict) else {}
+        content_length = int(resp.get("ContentLength", 0))
+        sha256 = str(meta.get("sha256") or "").strip().lower() or None
+        return {
+            "storage": "s3",
+            "key": clean_key,
+            "bytes": content_length,
+            "ContentLength": content_length,
+            "sha256": sha256,
+            "Metadata": meta,
+        }
+    try:
+        target_path = safe_join(db.DATA_DIR, *clean_key.split("/"))
+    except ValueError:
+        return None
+    if not os.path.isfile(target_path):
+        return None
+    st = os.stat(target_path)
+    size_bytes = int(st.st_size)
+    return {
+        "storage": "local",
+        "key": clean_key,
+        "bytes": size_bytes,
+        "ContentLength": size_bytes,
+        "sha256": None,
+        "Metadata": {},
+    }
+
+
+def matter_object_exists(
+    matter_id: str,
+    filename: str,
+    *,
+    tenant_id: str | None = None,
+) -> bool:
+    """Return True if a tenant-scoped matter object exists without downloading its body."""
+    tid = _resolve_tenant(tenant_id)
+    mid = validate_matter_id(matter_id)
+    base = _validate_object_filename(filename)
+    if is_blocked_db_file(base):
+        return False
+    if is_s3_enabled():
+        return head_key_metadata(matter_object_key(mid, base, tenant_id=tid)) is not None
+
+    tdir = tenant_dir(tid, create=False)
+    for cand_dir in (
+        safe_join(tdir, safe_slug(mid)),
+        safe_join(tdir, "matters", safe_slug(mid)),
+    ):
+        try:
+            tcand = safe_join(cand_dir, base)
+            ensure_within_data_dir(tcand, base_dir=tdir)
+            if os.path.isfile(tcand):
+                os.stat(tcand)
+                return True
+        except (ValueError, OSError):
+            pass
+    if matches_matter_root_file(base, mid):
+        try:
+            cand_root = safe_join(tdir, base)
+            ensure_within_data_dir(cand_root, base_dir=tdir)
+            if os.path.isfile(cand_root):
+                os.stat(cand_root)
+                return True
+        except (ValueError, OSError):
+            pass
+    return False
 
 
 def put_matter_bytes(
@@ -770,6 +865,7 @@ def store_matter_site_tree(
     tenant_id: str | None = None,
     isolated: bool = True,
     classification: str | None = None,
+    max_workers: int = _S3_DEFAULT_MAX_WORKERS,
 ) -> dict[str, Any]:
     """Validate and persist a Zola public/ directory under site/<rev>/, then write <mid>_StaticSite_<rev>.site_manifest.json."""
     tid = _resolve_tenant(tenant_id)
@@ -801,18 +897,24 @@ def store_matter_site_tree(
     # Remove stale files from any previous build of this revision before writing the new tree.
     delete_matter_site_prefix(mid, rev, tenant_id=tid)
 
-    entries: list[dict[str, Any]] = []
-    for clean_rel, fpath in staged_files:
+    def _upload_one(pair: tuple[str, str]) -> dict[str, Any]:
+        clean_rel, fpath = pair
         with open(fpath, "rb") as fh:
             data = fh.read()
         put_res = put_matter_site_file(mid, rev, clean_rel, data, tenant_id=tid)
-        entries.append(
-            {
-                "path": clean_rel,
-                "sha256": str(put_res["sha256"]),
-                "bytes": int(put_res["bytes"]),
-            }
-        )
+        return {
+            "path": clean_rel,
+            "sha256": str(put_res["sha256"]),
+            "bytes": int(put_res["bytes"]),
+        }
+
+    worker_count = max(1, int(max_workers))
+    if is_s3_enabled() and len(staged_files) > 1 and worker_count > 1:
+        ensure_s3_bucket()
+        with ThreadPoolExecutor(max_workers=min(worker_count, len(staged_files))) as pool:
+            entries = list(pool.map(_upload_one, staged_files))
+    else:
+        entries = [_upload_one(pair) for pair in staged_files]
 
     cls_label = classification or ("CLIENT-ISOLATED" if isolated else "INTERNAL")
     manifest: dict[str, Any] = {
@@ -1094,7 +1196,7 @@ def resolve_matter_artifact_name(
     norm_ext = ext if ext.startswith(".") else f".{ext}"
     if rev:
         exact_name = f"{slug}_{prefix}_{rev}{norm_ext}"
-        if get_matter_bytes(matter_id, exact_name, tenant_id=tenant_id) is not None:
+        if matter_object_exists(matter_id, exact_name, tenant_id=tenant_id):
             return exact_name
 
     pat = re.compile(
@@ -1121,8 +1223,98 @@ def resolve_matter_artifact_name(
     return best_name
 
 
+def resolve_and_get_matter_bytes(
+    matter_id: str,
+    slug: str,
+    prefix: str,
+    ext: str,
+    rev: str | None = None,
+    tenant_id: str | None = None,
+) -> tuple[str | None, bytes | None]:
+    """Resolve {slug}_{prefix}_{rev}{ext} and return (filename, bytes) in a single GET on exact-revision hits."""
+    norm_ext = ext if ext.startswith(".") else f".{ext}"
+    if rev:
+        exact_name = f"{slug}_{prefix}_{rev}{norm_ext}"
+        exact_data = get_matter_bytes(matter_id, exact_name, tenant_id=tenant_id)
+        if exact_data is not None:
+            return exact_name, exact_data
+    fallback_name = resolve_matter_artifact_name(
+        matter_id, slug, prefix, ext, rev=None, tenant_id=tenant_id
+    )
+    if not fallback_name:
+        return None, None
+    return fallback_name, get_matter_bytes(matter_id, fallback_name, tenant_id=tenant_id)
+
+
+def resolve_and_get_matter_text(
+    matter_id: str,
+    slug: str,
+    prefix: str,
+    ext: str,
+    rev: str | None = None,
+    tenant_id: str | None = None,
+) -> tuple[str | None, str | None]:
+    """Resolve {slug}_{prefix}_{rev}{ext} and return (filename, utf8_text) in a single GET on exact-revision hits."""
+    fname, raw = resolve_and_get_matter_bytes(
+        matter_id, slug, prefix, ext, rev=rev, tenant_id=tenant_id
+    )
+    if raw is None:
+        return fname, None
+    return fname, raw.decode("utf-8", errors="replace")
+
+
 def list_matter_files(tenant_id: str, matter_id: str) -> list[dict[str, Any]]:
     return list_matter_objects(matter_id, tenant_id=tenant_id)
+
+
+VOLATILE_SIDECAR_SUFFIXES: tuple[str, ...] = (
+    ".meta.json",
+    "_build_log.json",
+    "_gmail_draft.json",
+)
+
+
+def is_volatile_sidecar(filename: str) -> bool:
+    """Return True if filename is a volatile build/audit sidecar (case-insensitive)."""
+    fname_l = str(filename or "").strip().lower()
+    return bool(fname_l) and fname_l.endswith(VOLATILE_SIDECAR_SUFFIXES)
+
+
+def filter_manifest_artifacts(
+    files: list[dict[str, Any]],
+    *,
+    exclude_names: set[str] | frozenset[str] | tuple[str, ...] | list[str] | None = None,
+    exclude_invoices: bool = False,
+    exclude_handoff_signoff: bool = False,
+) -> list[dict[str, Any]]:
+    """Filter matter file entries for deterministic client PDF manifests.
+
+    Always excludes volatile sidecars (`.meta.json`, `_build_log.json`,
+    `_gmail_draft.json`) and any explicitly listed `exclude_names` using
+    case-insensitive matching. Optionally excludes `INV-*` invoice files and
+    Stage 04 `HandoffSignOff` outputs while preserving deterministic ordering.
+    """
+    excluded_l = {str(n).strip().lower() for n in (exclude_names or ()) if str(n).strip()}
+    filtered: list[dict[str, Any]] = []
+    for fi in files:
+        if not isinstance(fi, dict):
+            continue
+        fname = str(fi.get("name") or "").strip()
+        if not fname:
+            continue
+        fname_l = fname.lower()
+        if fname_l in excluded_l:
+            continue
+        if fname_l.endswith(VOLATILE_SIDECAR_SUFFIXES):
+            continue
+        if exclude_invoices and fname_l.startswith("inv-"):
+            continue
+        if exclude_handoff_signoff and (
+            "_handoffsignoff" in fname_l or fname_l.startswith("handoffsignoff")
+        ):
+            continue
+        filtered.append(fi)
+    return filtered
 
 
 _TYPST_SLASH_RE = re.compile(r"(https?://)|(/{2,})")
@@ -1799,19 +1991,22 @@ def build_handoff_signoff_payload(
             f"{mid}_HandoffSignOff_{rev}.pdf",
             f"{mid}_HandoffSignOff_{rev}.meta.json",
         }
-        volatile_suffixes = (".meta.json", "_build_log.json", "_gmail_draft.json")
         tid = str(state.get("tenant_id") or db.INTERNAL_TENANT_ID)
         try:
             tdir = tenant_dir(tid)
             mdir = matter_dir(tid, mid)
-            matter_files = list_matter_files(tid, mid)
+            matter_files = filter_manifest_artifacts(
+                list_matter_files(tid, mid),
+                exclude_names=self_generated,
+                exclude_handoff_signoff=True,
+            )
         except ValueError:
             tdir = ""
             mdir = ""
             matter_files = []
         for fi in matter_files:
             fname = str(fi.get("name") or "")
-            if not fname or fname in self_generated or fname.endswith(volatile_suffixes):
+            if not fname:
                 continue
             scope = str(fi.get("scope") or "workspace").lower()
             try:
@@ -1968,6 +2163,7 @@ def compile_lifecycle_template(
         if resolved_stamp:
             if branding.is_within_typst_root(resolved_stamp):
                 stamp_typst_path = branding.typst_asset_path(resolved_stamp)
+                compile_assets[stamp_typst_path] = resolved_stamp
             else:
                 stamp_typst_path = f"/assets/{os.path.basename(resolved_stamp)}"
                 compile_assets[stamp_typst_path] = resolved_stamp
@@ -1975,7 +2171,9 @@ def compile_lifecycle_template(
 
     if input_mode == "payload_file" and payload_file and not payload and not effective_white_label:
         if branding.is_within_typst_root(payload_file):
-            extra_inputs["payload_file"] = branding.typst_asset_path(payload_file)
+            payload_typst_path = branding.typst_asset_path(payload_file)
+            compile_assets[payload_typst_path] = payload_file
+            extra_inputs["payload_file"] = payload_typst_path
         else:
             staged_rel = "/inputs/payload.json"
             compile_assets[staged_rel] = payload_file

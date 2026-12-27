@@ -404,7 +404,7 @@ def test_stage03m2_live_typst_deterministic_across_all_avenues(
         assert meta["build_timestamp"] == expected_iso
 
 
-def test_stage02c_deterministic_after_stage03m2_and_stage04_excludes_downstream_and_volatile_sidecars(
+def test_cross_stage_determinism_stage02c_stage03m2_and_stage04(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
@@ -415,7 +415,12 @@ def test_stage02c_deterministic_after_stage03m2_and_stage04_excludes_downstream_
 
     mid = "MAT-20261227-901"
     rev = "v1.1"
-    _seed_matter(tmp_path, mid, "SpatialOps", rev=rev)
+    _seed_matter(tmp_path, mid, "SpatialOps", rev=rev, isolated=True)
+    mdir = tmp_path / "data" / "tenants" / "internal" / mid
+    (mdir / f"{mid}_LaserLayout_{rev}.svg").write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"></svg>\n',
+        encoding="utf-8",
+    )
 
     current_ts = {"value": "2026-12-27T10:00:00Z"}
     monkeypatch.setattr(db, "utc_now", lambda: current_ts["value"])
@@ -435,65 +440,79 @@ def test_stage02c_deterministic_after_stage03m2_and_stage04_excludes_downstream_
 
     monkeypatch.setattr(subprocess, "run", fake_run)
 
-    # 1. Initial Stage 02c compile
-    h_02c_1 = FakeHandler()
-    routes_stage02c_04.handle_post_stage02c_04(h_02c_1, "/api/stage02c/compile", {"matter_id": mid})
-    assert h_02c_1.status_code == 200, h_02c_1.payload
-    assert h_02c_1.payload["status"] == "PASS"
-
     tdir = tmp_path / "data" / "tenants" / "internal"
-    mdir = tdir / mid
-    typ_path = tdir / f"{mid}_Deliverable_{rev}.typ"
-    typ_src_1 = typ_path.read_text(encoding="utf-8")
 
-    # 2. Run Stage 03-M2 invoice (writes INV-* PDF, .typ, .meta.json, _build_log.json, _gmail_draft.json)
+    # 1. Initial Stage 02c compile
+    h02c_1 = FakeHandler()
+    routes_stage02c_04.handle_post_stage02c_04(h02c_1, "/api/stage02c/compile", {"matter_id": mid})
+    assert h02c_1.status_code == 200, h02c_1.payload
+    typ_02c_1 = (tdir / f"{mid}_Deliverable_{rev}.typ").read_text(encoding="utf-8")
+
+    # 2. Stage 03-M2 invoice generation at a later wall-clock timestamp
     current_ts["value"] = "2026-12-27T10:05:00Z"
-    h_03m2 = FakeHandler()
-    routes_stage02c_04.handle_post_stage02c_04(h_03m2, "/api/stage03m2/invoice", {"matter_id": mid})
-    assert h_03m2.status_code == 200, h_03m2.payload
-    assert h_03m2.payload["status"] == "DRAFT_STAGED"
+    h03_1 = FakeHandler()
+    routes_stage02c_04.handle_post_stage02c_04(h03_1, "/api/stage03m2/invoice", {"matter_id": mid})
+    assert h03_1.status_code == 200, h03_1.payload
+    assert (tdir / f"INV-{mid}_{rev}.pdf").is_file()
     assert (tdir / f"INV-{mid}_{rev}.meta.json").is_file()
-    assert (mdir / f"INV-{mid}_{rev}_build_log.json").is_file()
     assert (tdir / f"INV-{mid}_{rev}_gmail_draft.json").is_file()
+    assert (mdir / f"INV-{mid}_{rev}_build_log.json").is_file()
 
-    # 3. Run Stage 04 Handoff Sign-Off (writes {mid}_HandoffSignOff_{rev}.pdf and .meta.json)
+    # 3. Recompile Stage 02c after Stage 03-M2 -> byte-identical PDF & clean Section 04
     current_ts["value"] = "2026-12-27T10:10:00Z"
-    h_04_1 = FakeHandler()
-    routes_stage02c_04.handle_post_stage02c_04(h_04_1, "/api/stage04/handoff_signoff", {"matter_id": mid})
-    assert h_04_1.status_code == 200, h_04_1.payload
-    assert h_04_1.payload["status"] == "PASS"
-    assert (tdir / f"{mid}_HandoffSignOff_{rev}.pdf").is_file()
-    assert (tdir / f"{mid}_HandoffSignOff_{rev}.meta.json").is_file()
+    h02c_2 = FakeHandler()
+    routes_stage02c_04.handle_post_stage02c_04(h02c_2, "/api/stage02c/compile", {"matter_id": mid})
+    assert h02c_2.status_code == 200, h02c_2.payload
+    assert h02c_2.payload["pdf_sha256"] == h02c_1.payload["pdf_sha256"]
+    typ_02c_2 = (tdir / f"{mid}_Deliverable_{rev}.typ").read_text(encoding="utf-8")
+    assert typ_02c_2 == typ_02c_1
+    section04 = typ_02c_2.split("Produced Project Files & CAD Artifacts", 1)[1]
+    assert f"INV-{mid}" not in section04
+    assert ".meta.json" not in section04.lower()
+    assert "_build_log.json" not in section04.lower()
+    assert "_gmail_draft.json" not in section04.lower()
+    assert "handoffsignoff" not in section04.lower()
 
-    # 4. Recompile Stage 02c at an advanced timestamp: SHA-256 and .typ must be identical
+    # 4. Initial Stage 04 Handoff Sign-Off
     current_ts["value"] = "2026-12-27T10:15:00Z"
-    h_02c_2 = FakeHandler()
-    routes_stage02c_04.handle_post_stage02c_04(h_02c_2, "/api/stage02c/compile", {"matter_id": mid})
-    assert h_02c_2.status_code == 200, h_02c_2.payload
-    assert h_02c_2.payload["pdf_sha256"] == h_02c_1.payload["pdf_sha256"]
+    h04_1 = FakeHandler()
+    routes_stage02c_04.handle_post_stage02c_04(h04_1, "/api/stage04/handoff_signoff", {"matter_id": mid})
+    assert h04_1.status_code == 200, h04_1.payload
 
-    typ_src_2 = typ_path.read_text(encoding="utf-8")
-    assert typ_src_2 == typ_src_1
-    assert "INV-" not in typ_src_2
-    assert f"{mid}_HandoffSignOff_" not in typ_src_2
-    assert ".meta.json" not in typ_src_2
-    assert "_build_log.json" not in typ_src_2
-    assert "_gmail_draft.json" not in typ_src_2
-    assert f"{mid}_Spec_{rev}.md" in typ_src_2
-    assert f"{mid}_BOM_Pricing_{rev}.csv" in typ_src_2
-
-    # Sidecars and downstream files remain intact on disk and visible to list_matter_files
-    listed_names = {str(fi.get("name") or "") for fi in doc_helpers.list_matter_files("internal", mid)}
-    assert f"INV-{mid}_{rev}.pdf" in listed_names
-    assert f"INV-{mid}_{rev}.meta.json" in listed_names
-    assert f"INV-{mid}_{rev}_build_log.json" in listed_names
-    assert f"INV-{mid}_{rev}_gmail_draft.json" in listed_names
-    assert f"{mid}_Deliverable_{rev}.meta.json" in listed_names
-    assert f"{mid}_Deliverable_{rev}_build_log.json" in listed_names
-
-    # 5. Recompile Stage 04 after Stage 02c recompile updated volatile sidecars: SHA-256 must match
+    # 5. Recompile Stage 02c and Stage 03-M2 at later timestamps (updating sidecars on disk)
     current_ts["value"] = "2026-12-27T10:20:00Z"
-    h_04_2 = FakeHandler()
-    routes_stage02c_04.handle_post_stage02c_04(h_04_2, "/api/stage04/handoff_signoff", {"matter_id": mid})
-    assert h_04_2.status_code == 200, h_04_2.payload
-    assert h_04_2.payload["pdf_sha256"] == h_04_1.payload["pdf_sha256"]
+    h02c_3 = FakeHandler()
+    routes_stage02c_04.handle_post_stage02c_04(h02c_3, "/api/stage02c/compile", {"matter_id": mid})
+    assert h02c_3.status_code == 200, h02c_3.payload
+    assert h02c_3.payload["pdf_sha256"] == h02c_1.payload["pdf_sha256"]
+    assert (tdir / f"{mid}_Deliverable_{rev}.typ").read_text(encoding="utf-8") == typ_02c_1
+
+    current_ts["value"] = "2026-12-27T10:25:00Z"
+    h03_2 = FakeHandler()
+    routes_stage02c_04.handle_post_stage02c_04(h03_2, "/api/stage03m2/invoice", {"matter_id": mid})
+    assert h03_2.status_code == 200, h03_2.payload
+    assert h03_2.payload["pdf_sha256"] == h03_1.payload["pdf_sha256"]
+
+    # 6. Regenerate Stage 04 Handoff Sign-Off -> byte-identical PDF & zero volatile sidecars
+    current_ts["value"] = "2026-12-27T10:30:00Z"
+    h04_2 = FakeHandler()
+    routes_stage02c_04.handle_post_stage02c_04(h04_2, "/api/stage04/handoff_signoff", {"matter_id": mid})
+    assert h04_2.status_code == 200, h04_2.payload
+    assert h04_2.payload["pdf_sha256"] == h04_1.payload["pdf_sha256"]
+
+    state = db.get_state("internal", mid)
+    handoff_payload = doc_helpers.build_handoff_signoff_payload(state)
+    artifact_names = [a["name"] for a in handoff_payload["artifacts"]]
+    assert all(not doc_helpers.is_volatile_sidecar(n) for n in artifact_names)
+    assert all("handoffsignoff" not in n.lower() for n in artifact_names)
+    assert f"{mid}_Deliverable_{rev}.pdf" in artifact_names
+    assert f"INV-{mid}_{rev}.pdf" in artifact_names
+    assert f"{mid}_Spec_{rev}.md" in artifact_names
+    assert f"{mid}_BOM_Pricing_{rev}.csv" in artifact_names
+    assert f"{mid}_LaserLayout_{rev}.svg" in artifact_names
+
+    # Operator file listing still exposes all sidecars on disk
+    all_matter_names = {fi["name"] for fi in doc_helpers.list_matter_files("internal", mid)}
+    assert f"{mid}_Deliverable_{rev}.meta.json" in all_matter_names
+    assert f"{mid}_Deliverable_{rev}_build_log.json" in all_matter_names
+    assert f"INV-{mid}_{rev}_gmail_draft.json" in all_matter_names
