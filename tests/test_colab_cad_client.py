@@ -22,6 +22,7 @@ def _seed_test_db(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     db.create_matter("internal", "MAT-20261225-001", entity="SpatialOps", isolated=False, nickname="Internal R&D")
     db.create_matter("internal", "MAT-20261225-002", entity="SpatialOps", isolated=True, nickname="Confidential Client")
     ollama_helpers.reset_ollama_circuit_breaker()
+    client.reset_cad_circuit_breakers()
     return db_path
 
 
@@ -63,11 +64,14 @@ def test_generate_cad_falls_back_to_ollama_when_colab_down(
         return {"message": {"content": "cylinder(r=5, h=10);"}}
 
     monkeypatch.setattr(client, "_post_json", fake_post)
-    out = client.generate_cad("test cylinder", matter_id="MAT-20261225-001")
-    assert out["backend"] == "ollama-fallback"
-    assert out["isolated"] is False
-    assert out["isolation_mode"] == "INTERNAL"
-    assert "cylinder" in out["content"]
+    try:
+        out = client.generate_cad("test cylinder", matter_id="MAT-20261225-001")
+        assert out["backend"] == "ollama-fallback"
+        assert out["isolated"] is False
+        assert out["isolation_mode"] == "INTERNAL"
+        assert "cylinder" in out["content"]
+    finally:
+        client.reset_cad_circuit_breakers()
 
 
 def test_generate_cad_uses_gemini_when_colab_unset(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
