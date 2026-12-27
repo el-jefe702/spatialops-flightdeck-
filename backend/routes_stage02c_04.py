@@ -354,9 +354,10 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
         build_log_name = f"{slug}_Deliverable_{rev}_build_log.json"
         site_zip_name = f"{slug}_Site_{rev}.zip"
         site_build_log_name = f"{slug}_Site_{rev}_build_log.json"
+        site_manifest_name = doc_helpers.site_manifest_filename(mid, rev)
         out_names = [typ_name, pdf_name, meta_name, build_log_name]
         if include_static_site:
-            out_names.extend([site_zip_name, site_build_log_name])
+            out_names.extend([site_zip_name, site_build_log_name, site_manifest_name])
         try:
             for _out_name in out_names:
                 doc_helpers.matter_object_key(mid, _out_name, tenant_id=tenant_id)
@@ -372,6 +373,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                 if include_static_site:
                     safe_join(local_mdir, site_zip_name)
                     safe_join(local_mdir, site_build_log_name)
+                    safe_join(local_mdir, site_manifest_name)
         except ValueError:
             self._send_json(400, {"error": "invalid_path"})
             return True
@@ -390,6 +392,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                 build_log_name,
                 site_zip_name,
                 site_build_log_name,
+                site_manifest_name,
             }
             payload = _assemble_stage02c_payload(
                 tenant_id=tenant_id,
@@ -801,6 +804,9 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
         def _step_zola_site_build(ctx: job_runner.JobContext) -> str:
             ctx.check_canceled()
             payload = dict(ctx.data.get("stage02c_payload") or {})
+            site_isolated = bool(state.get("isolated", True))
+            site_classification = "CLIENT-ISOLATED" if site_isolated else "INTERNAL"
+            persisted_log_name = ""
             try:
                 site_title = str(payload.get("display_nick") or payload.get("nickname") or mid).strip()
                 site_description = f"Matter {mid} ({rev}) Deliverable Portal"
@@ -859,35 +865,54 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                     tmp_out_dir = os.path.join(tmp_dir, "public")
                     tmp_zip_path = os.path.join(tmp_dir, site_zip_name)
                     tmp_log_path = os.path.join(tmp_dir, site_build_log_name)
-                    result = zola_runner.build_zola_site(
-                        tmp_out_dir,
-                        brand["entity"],
-                        white_label=white_label,
-                        site_title=site_title,
-                        site_description=site_description,
-                        index_body=index_body,
-                        extra_pages=extra_pages or None,
-                        build_log_path=tmp_log_path,
-                        expected_version=zola_runner.REQUIRED_ZOLA_VERSION,
-                        source_date_epoch=ctx.data.get("build_ts_epoch"),
-                        tenant_id=body.get("tenant_id") if isinstance(body, dict) else tenant_id,
-                        tenant_slug=brand.get("tenant_slug"),
-                        run_cmd=_run_cancellable_with_env if is_async else None,
-                    )
-                    stored_site = doc_helpers.store_matter_site_tree(
-                        mid,
-                        rev,
-                        tmp_out_dir,
-                        tenant_id=tenant_id,
-                        isolated=bool(payload.get("isolated", True)),
-                    )
-                    zip_bytes, zip_sha256 = zola_runner.archive_site_dir(tmp_out_dir, tmp_zip_path)
-                    with open(tmp_zip_path, "rb") as zf:
-                        zip_raw = zf.read()
-                    site_log_raw = ""
-                    if os.path.isfile(tmp_log_path):
-                        with open(tmp_log_path, "r", encoding="utf-8") as lf:
-                            site_log_raw = lf.read()
+                    try:
+                        result = zola_runner.build_zola_site(
+                            tmp_out_dir,
+                            brand["entity"],
+                            white_label=white_label,
+                            site_title=site_title,
+                            site_description=site_description,
+                            index_body=index_body,
+                            extra_pages=extra_pages or None,
+                            build_log_path=tmp_log_path,
+                            expected_version=zola_runner.REQUIRED_ZOLA_VERSION,
+                            source_date_epoch=ctx.data.get("build_ts_epoch"),
+                            tenant_id=body.get("tenant_id") if isinstance(body, dict) else tenant_id,
+                            tenant_slug=brand.get("tenant_slug"),
+                            run_cmd=_run_cancellable_with_env if is_async else None,
+                        )
+                        zip_bytes, zip_sha256 = zola_runner.archive_site_dir(tmp_out_dir, tmp_zip_path)
+                        with open(tmp_zip_path, "rb") as zf:
+                            zip_raw = zf.read()
+                        site_tree_res = doc_helpers.store_matter_site_tree(
+                            mid,
+                            rev,
+                            tmp_out_dir,
+                            tenant_id=tenant_id,
+                            isolated=site_isolated,
+                            classification=site_classification,
+                        )
+                    finally:
+                        if os.path.isfile(tmp_log_path):
+                            try:
+                                with open(tmp_log_path, "r", encoding="utf-8") as lf:
+                                    site_log_raw = lf.read()
+                                if site_log_raw:
+                                    doc_helpers.put_matter_text(
+                                        mid,
+                                        site_build_log_name,
+                                        site_log_raw,
+                                        tenant_id=tenant_id,
+                                        content_type="application/json; charset=utf-8",
+                                        scope="workspace",
+                                    )
+                                    persisted_log_name = site_build_log_name
+                            except Exception as log_exc:
+                                print(
+                                    f"[stage02c] failed to persist Zola build log for {mid}: {log_exc}",
+                                    file=sys.stderr,
+                                    flush=True,
+                                )
                 doc_helpers.put_matter_bytes(
                     mid,
                     site_zip_name,
@@ -896,20 +921,12 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                     content_type="application/zip",
                     scope="workspace",
                 )
-                if site_log_raw:
-                    doc_helpers.put_matter_text(
-                        mid,
-                        site_build_log_name,
-                        site_log_raw,
-                        tenant_id=tenant_id,
-                        content_type="application/json; charset=utf-8",
-                        scope="workspace",
-                    )
                 built_at = db.utc_now()
                 site_url = (
                     f"/api/stage02/file?tenant_id={urllib.parse.quote(tenant_id)}"
                     f"&matter_id={urllib.parse.quote(mid)}&name={urllib.parse.quote(site_zip_name)}"
                 )
+                manifest_file = str(site_tree_res.get("manifest_name") or site_manifest_name)
                 with STATE_LOCK:
                     updated_state = db.update_state(
                         tenant_id,
@@ -932,13 +949,15 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                     "site_bytes": zip_bytes,
                     "site_sha256": zip_sha256,
                     "manifest_sha256": result.manifest_sha256,
-                    "site_manifest": stored_site["manifest_name"],
+                    "site_manifest": manifest_file,
                     "site_url": site_url,
                     "file_count": result.file_count,
                     "total_bytes": result.total_bytes,
                     "index_sha256": result.index_sha256,
                     "built_at": built_at,
-                    "build_log": site_build_log_name,
+                    "build_log": persisted_log_name or site_build_log_name,
+                    "manifest_file": manifest_file,
+                    "site_tree_persisted": True,
                 }
                 return f"Compiled static site {site_zip_name} ({result.file_count} files)"
             except job_runner.JobCanceledError:
@@ -965,7 +984,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                             )[:240],
                         },
                     )
-                site_err = {
+                site_err: dict[str, Any] = {
                     "status": "ERROR",
                     "exit_code": err_exit,
                     "error": str(exc),
@@ -973,6 +992,8 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                     "zola_version": err_zola_ver,
                     "brand": brand["entity"],
                 }
+                if persisted_log_name:
+                    site_err["build_log"] = persisted_log_name
                 ctx.data["state"] = hold_state
                 ctx.data["site_build"] = site_err
                 ctx.data["error_result"] = {

@@ -620,10 +620,7 @@ const sandbox = {{
     getActiveTenantSlug: () => '',
     loadLocalDraft: () => null,
     saveLocalDraft: () => {{}},
-    setActiveTenantSlug: () => {{}},
-    mixHex: (_a, _b, _t) => '#334155',
-    bestAccessibleFg: () => '#0B0D14',
-    contrastRatio: () => 8.5
+    setActiveTenantSlug: () => {{}}
   }},
   withTenantUrl: (u) => u,
   open: (url, target, features) => {{
