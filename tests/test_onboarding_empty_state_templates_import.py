@@ -358,12 +358,15 @@ def test_frontend_entity_parity_templates_and_import_modal_present() -> None:
         assert f'value="{ent}"' in actions_js, f"Modal #fd-new-matter-entity missing {ent}"
         assert f"'{ent}': [" in starter_templates_block, f"flightdeck-core.js missing starter templates for {ent}"
 
-    # Launchpad has empty-state demo buttons, first-run checklist, starter templates, and import modal
+    # Launchpad has empty-state demo buttons, unified tabbed setup checklist, starter templates, and import modal
     for elem_id in (
-        'id="first-run-checklist"',
+        'id="onboarding-steps-list"',
+        'id="tab-getting-started"',
+        'id="tab-fieldit-billing"',
         'id="new-matter-templates"',
         'id="btn-load-demo"',
         'id="btn-clear-demo"',
+        'id="demo-action-status"',
         'id="import-matters-modal"',
         'id="import-file-input"',
         'id="import-column-map"',

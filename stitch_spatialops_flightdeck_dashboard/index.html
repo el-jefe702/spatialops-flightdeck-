@@ -227,9 +227,9 @@
       display: none;
     }
 
-    /* Consolidated Onboarding & Billing Modal */
+    /* Consolidated Setup & Billing Modal */
     .fd-onboarding-dialog {
-      width: min(860px, calc(100vw - 1.5rem));
+      width: min(740px, calc(100vw - 1.5rem));
       max-height: calc(100dvh - 2rem);
       overflow-y: auto;
       background-color: var(--fd-bg-panel, #0F172A);
@@ -239,7 +239,7 @@
       padding: 1.25rem;
       display: flex;
       flex-direction: column;
-      gap: 1rem;
+      gap: 0.875rem;
       box-shadow: none;
     }
 
@@ -281,9 +281,9 @@
           aria-haspopup="dialog"
           aria-controls="onboarding-billing-modal"
           aria-expanded="false"
-          title="First-Run Onboarding Checklist and FieldIT Billing Quotas"
+          title="Setup Checklist and FieldIT Billing Quotas"
         >
-          <span>Onboarding &amp; Billing</span>
+          <span>Setup &amp; Billing</span>
         </button>
         <a href="/branding.html" class="fd-topbar-btn" title="White-Label Branding Onboarding &amp; Visual Asset Studio">
           <span>Brand Studio</span>
@@ -466,6 +466,16 @@
                     Remove Sample
                   </button>
                 </div>
+                <div id="demo-action-status" hidden role="status" aria-live="polite" class="fd-billing-feedback is-error flex items-center justify-between gap-2 mt-1">
+                  <span id="demo-action-status-text"></span>
+                  <button
+                    id="btn-retry-demo-action"
+                    type="button"
+                    class="font-mono text-[11px] px-2.5 py-0.5 rounded bg-[#0B0A10] border border-[#FF5449]/70 text-[#FECACA] hover:bg-[#7F1D1D]/40 cursor-pointer shrink-0"
+                  >
+                    Retry
+                  </button>
+                </div>
               </div>
 
               <!-- Recent Matters + Collapsible Filter Bar -->
@@ -527,10 +537,6 @@
                         <option value="05">05</option>
                       </select>
                       <button type="button" id="launchpad-iso" data-iso-mode="all" aria-label="Filter matters by isolation mode: All" class="fd-portfolio-chip">Isolation: All</button>
-                      <label class="fd-portfolio-switch-label" style="font-size:11px;">
-                        <input id="launchpad-archived" type="checkbox" style="width:24px;height:24px;min-width:24px;min-height:24px;cursor:pointer;" />
-                        <span>Archived</span>
-                      </label>
                       <select id="launchpad-sort" aria-label="Sort matters" class="fd-portfolio-select" style="margin-left:auto;">
                         <option value="updated_desc">Recently Updated</option>
                         <option value="updated_asc">Oldest Updated</option>
@@ -560,106 +566,111 @@
       </section>
     </main>
 
-    <!-- CONSOLIDATED DISMISSIBLE ONBOARDING & FIELDIT BILLING MODAL -->
+    <!-- TABBED DISMISSIBLE SETUP & FIELDIT BILLING MODAL -->
     <div id="onboarding-billing-modal" class="fd-import-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="onboarding-modal-title">
       <div class="fd-onboarding-dialog">
         <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#334155]">
-          <div class="flex flex-wrap items-center gap-2">
-            <svg width="16" height="16" class="text-[#00F2FF] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <rect x="2" y="5" width="20" height="14" rx="2" />
-              <line x1="2" y1="10" x2="22" y2="10" />
-            </svg>
-            <h2 id="onboarding-modal-title" class="font-display text-base font-bold tracking-tight text-[#F8FAFC]">Workspace Onboarding &amp; FieldIT Billing</h2>
-            <span id="onboarding-progress-pill" class="font-mono text-[10px] px-2 py-0.5 rounded bg-[#00363A] text-[#C4FAFF] border border-[#00F2FF]/60 tabular-nums">0 / 4 complete</span>
-            <span id="billing-status-pill" class="fd-billing-status-pill is-required">CHECKING BILLING…</span>
+          <div class="flex flex-wrap items-center gap-2.5">
+            <h2 id="onboarding-modal-title" class="font-display text-base font-bold tracking-tight text-[#F8FAFC]">Setup &amp; Billing</h2>
+            <span id="onboarding-progress-pill" class="font-mono text-[10px] px-2.5 py-0.5 rounded-full bg-[#0B0A10] text-[#CBD5E1] border border-[#334155] tabular-nums">0 / 4 complete</span>
           </div>
-          <div class="flex items-center gap-2">
-            <button
-              id="billing-portal-btn"
-              type="button"
-              hidden
-              class="font-mono text-[11px] px-2.5 py-1 rounded bg-[#0B0A10] border border-[#00F2FF]/60 text-[#C4FAFF] hover:bg-[#00363A] hover:text-[#F8FAFC] cursor-pointer transition-colors"
-            >
-              Manage Billing Portal
+          <button
+            id="onboarding-dismiss-btn"
+            type="button"
+            aria-label="Close setup and billing dialog"
+            class="font-mono text-[11px] px-2.5 py-1 rounded bg-[#0B0A10] border border-[#334155] text-[#CBD5E1] hover:border-[#00F2FF] hover:text-[#00F2FF] cursor-pointer transition-colors"
+          >
+            Dismiss
+          </button>
+        </div>
+
+        <!-- Two-Tab Switcher -->
+        <div id="onboarding-modal-tablist" class="fd-modal-tabs" role="tablist" aria-label="Setup and Billing Tabs">
+          <button
+            id="tab-getting-started"
+            type="button"
+            role="tab"
+            aria-selected="true"
+            aria-controls="panel-getting-started"
+            tabindex="0"
+            class="fd-modal-tab is-active"
+          >
+            Getting Started
+          </button>
+          <button
+            id="tab-fieldit-billing"
+            type="button"
+            role="tab"
+            aria-selected="false"
+            aria-controls="panel-fieldit-billing"
+            tabindex="-1"
+            class="fd-modal-tab"
+          >
+            FieldIT Billing
+          </button>
+        </div>
+
+        <!-- Tab Panel 1: Unified 4-Step Interactive Setup Checklist -->
+        <div id="panel-getting-started" role="tabpanel" aria-labelledby="tab-getting-started">
+          <div id="onboarding-steps-list" class="fd-onboarding-steps">
+            <button type="button" class="fd-onboarding-step" data-onboarding-step="entitySelected">
+              <span class="fd-onboarding-check" aria-hidden="true">1</span>
+              <span class="fd-onboarding-step-body">
+                <span class="fd-onboarding-step-title">Choose an operating entity</span>
+                <span class="fd-onboarding-step-sub">Select an operating entity (including FieldIT White-Label)</span>
+              </span>
+              <svg class="fd-onboarding-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6" /></svg>
             </button>
-            <button
-              id="onboarding-dismiss-btn"
-              type="button"
-              aria-label="Close onboarding and billing dialog"
-              class="font-mono text-[11px] px-2.5 py-1 rounded bg-[#0B0A10] border border-[#334155] text-[#CBD5E1] hover:border-[#00F2FF] hover:text-[#00F2FF] cursor-pointer transition-colors"
-            >
-              Dismiss
+            <button type="button" class="fd-onboarding-step" data-onboarding-step="templateUsed">
+              <span class="fd-onboarding-check" aria-hidden="true">2</span>
+              <span class="fd-onboarding-step-body">
+                <span class="fd-onboarding-step-title">Pick a starter brief template</span>
+                <span class="fd-onboarding-step-sub">Pre-fill scope brief and isolation defaults in one click</span>
+              </span>
+              <svg class="fd-onboarding-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6" /></svg>
+            </button>
+            <button type="button" class="fd-onboarding-step" data-onboarding-step="firstRealMatterCreated">
+              <span class="fd-onboarding-check" aria-hidden="true">3</span>
+              <span class="fd-onboarding-step-body">
+                <span class="fd-onboarding-step-title">Initialize your first real matter</span>
+                <span class="fd-onboarding-step-sub">Start a new brief or import CSV / JSON matters</span>
+              </span>
+              <svg class="fd-onboarding-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6" /></svg>
+            </button>
+            <button type="button" class="fd-onboarding-step" data-onboarding-step="demoRemoved">
+              <span class="fd-onboarding-check" aria-hidden="true">4</span>
+              <span class="fd-onboarding-step-body">
+                <span id="checklist-demo-title" class="fd-onboarding-step-title">Explore or clear sample data</span>
+                <span id="checklist-demo-sub" class="fd-onboarding-step-sub">Load a flagged demo matter and remove it anytime</span>
+              </span>
+              <svg class="fd-onboarding-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6" /></svg>
             </button>
           </div>
         </div>
 
-        <!-- Compact First-Run Onboarding Checklist -->
-        <section id="first-run-checklist" aria-label="First-Run Onboarding Checklist" class="fd-onboarding-card panel-elevation w-full">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <div class="flex flex-wrap items-center gap-2">
-              <span class="material-symbols-outlined text-[#00F2FF] text-base" aria-hidden="true">rocket_launch</span>
-              <h3 class="font-display text-sm font-bold tracking-tight text-[#F8FAFC]">Getting Started · First-Run Checklist</h3>
-              <span id="checklist-status-pill" class="font-mono text-[10px] px-2 py-0.5 rounded bg-[#00363A] text-[#C4FAFF] border border-[#00F2FF]/60">0 REAL MATTERS · READY TO ONBOARD</span>
-            </div>
-          </div>
-          <div class="fd-checklist-grid pt-1">
-            <button type="button" id="checklist-step-template" class="fd-checklist-step">
-              <span class="material-symbols-outlined text-[#00F2FF] text-base" aria-hidden="true">auto_awesome</span>
-              <span class="flex flex-col gap-0.5">
-                <span class="font-display text-xs font-bold text-[#F8FAFC]">Pick an Entity Template</span>
-                <span class="font-mono text-[11px] text-[#94A3B8]">Pre-fill scope brief &amp; RAG isolation for any of the 5 entities.</span>
-              </span>
-            </button>
-            <button type="button" id="checklist-step-import" class="fd-checklist-step">
-              <span class="material-symbols-outlined text-[#7DD3FC] text-base" aria-hidden="true">upload_file</span>
-              <span class="flex flex-col gap-0.5">
-                <span class="font-display text-xs font-bold text-[#F8FAFC]">Import CSV / JSON Matters</span>
-                <span class="font-mono text-[11px] text-[#94A3B8]">Migrate active projects from HoneyBook or spreadsheets in one batch.</span>
-              </span>
-            </button>
-            <button type="button" id="checklist-step-demo" class="fd-checklist-step">
-              <span id="checklist-demo-icon" class="material-symbols-outlined text-[#F59E0B] text-base" aria-hidden="true">biotech</span>
-              <span class="flex flex-col gap-0.5">
-                <span id="checklist-demo-title" class="font-display text-xs font-bold text-[#F8FAFC]">Explore a Sample Matter</span>
-                <span id="checklist-demo-sub" class="font-mono text-[11px] text-[#94A3B8]">Load a flagged Demo matter (removable anytime with Clear Demo).</span>
-              </span>
-            </button>
-          </div>
-        </section>
-
-        <!-- Server-Backed Workspace Onboarding & FieldIT Billing Provisioning -->
-        <section id="launchpad-onboarding-card" aria-label="Workspace Onboarding and FieldIT Billing" class="fd-onboarding-card panel-elevation w-full">
-          <div id="onboarding-steps-list" class="fd-onboarding-steps">
-            <div class="fd-onboarding-step" data-onboarding-step="entitySelected">
-              <span class="fd-onboarding-check" aria-hidden="true">1</span>
-              <span>Choose an operating entity (including FieldIT White-Label)</span>
-            </div>
-            <div class="fd-onboarding-step" data-onboarding-step="templateUsed">
-              <span class="fd-onboarding-check" aria-hidden="true">2</span>
-              <span>Pick a starter brief template chip to pre-fill scope</span>
-            </div>
-            <div class="fd-onboarding-step" data-onboarding-step="firstRealMatterCreated">
-              <span class="fd-onboarding-check" aria-hidden="true">3</span>
-              <span>Initialize your first real matter into Stage 00</span>
-            </div>
-            <div class="fd-onboarding-step" data-onboarding-step="demoRemoved">
-              <span class="fd-onboarding-check" aria-hidden="true">4</span>
-              <span>Optional: remove sample matter once a real matter exists</span>
-            </div>
-          </div>
-
-          <!-- Server-Backed FieldIT Subscription, Quotas & Stripe Checkout -->
+        <!-- Tab Panel 2: Server-Backed FieldIT Subscription, Quotas & Stripe Checkout -->
+        <div id="panel-fieldit-billing" role="tabpanel" aria-labelledby="tab-fieldit-billing" hidden>
           <div id="billing-onboarding-panel" class="fd-billing-section" aria-label="FieldIT Plan and Quota Status">
             <div class="flex flex-wrap items-center justify-between gap-2 text-left">
               <div class="flex flex-wrap items-center gap-2 font-mono text-[11px]">
                 <span class="text-[#94A3B8] uppercase tracking-wider">FieldIT Plan:</span>
                 <span id="billing-plan-name" class="text-[#F8FAFC] font-semibold">Loading…</span>
                 <span id="billing-period-label" class="text-[#7DD3FC] tabular-nums"></span>
+                <span id="billing-status-pill" class="fd-billing-status-pill is-required">CHECKING BILLING…</span>
               </div>
-              <span data-internal-only="true" class="font-mono text-[10px] text-[#94A3B8]">
-                Internal avenues (SpatialOps, SLCreations, Defiant Fungi) bypass Stripe gates
-              </span>
+              <button
+                id="billing-portal-btn"
+                type="button"
+                hidden
+                class="font-mono text-[11px] px-2.5 py-1 rounded bg-[#0B0A10] border border-[#00F2FF]/60 text-[#C4FAFF] hover:bg-[#00363A] hover:text-[#F8FAFC] cursor-pointer transition-colors"
+              >
+                Manage Billing Portal
+              </button>
             </div>
+
+            <span data-internal-only="true" class="font-mono text-[10px] text-[#94A3B8] text-left">
+              Internal avenues (SpatialOps, SLCreations, Defiant Fungi) bypass Stripe gates
+            </span>
 
             <div id="billing-feedback-msg" hidden role="status" aria-live="polite" class="fd-billing-feedback"></div>
 
@@ -698,7 +709,7 @@
 
             <div id="billing-plans-grid" class="fd-billing-plans-grid" role="group" aria-label="FieldIT Subscription Plans"></div>
           </div>
-        </section>
+        </div>
       </div>
     </div>
 
@@ -781,10 +792,6 @@
           <span>6-Stage Pipeline Rail</span>
           <span class="material-symbols-outlined text-sm fd-arrow-icon" aria-hidden="true">arrow_forward</span>
         </a>
-        <span aria-hidden="true" class="text-[#334155]">·</span>
-        <button type="button" id="onboarding-restore-btn" class="text-[#7DD3FC] hover:text-[#00F2FF] underline underline-offset-4 cursor-pointer">
-          Onboarding &amp; Billing
-        </button>
         <span data-brand-slot="footer-brand" hidden class="text-[#94A3B8]"></span>
       </div>
       <div class="flex flex-wrap items-center gap-3 text-[11px] text-[#94A3B8]">
@@ -844,11 +851,17 @@
         return buildMatterUrl(baseRoute, m && m.matter_id);
       }
 
-      // Consolidated Onboarding & FieldIT Billing Modal Controls
+      // Tabbed Setup & FieldIT Billing Modal Controls
+      const ONBOARDING_STATE_KEY = 'spatialops_flightdeck_onboarding_v1';
       const onboardingModal = document.getElementById('onboarding-billing-modal');
       const openOnboardingBtn = document.getElementById('btn-open-onboarding-modal');
       const onboardingDismissBtn = document.getElementById('onboarding-dismiss-btn');
-      const onboardingRestoreBtn = document.getElementById('onboarding-restore-btn');
+      const onboardingProgressPill = document.getElementById('onboarding-progress-pill');
+      const tabGettingStarted = document.getElementById('tab-getting-started');
+      const tabFielditBilling = document.getElementById('tab-fieldit-billing');
+      const panelGettingStarted = document.getElementById('panel-getting-started');
+      const panelFielditBilling = document.getElementById('panel-fieldit-billing');
+      const modalTabs = [tabGettingStarted, tabFielditBilling].filter(Boolean);
       const billingStatusPill = document.getElementById('billing-status-pill');
       const billingPlanNameEl = document.getElementById('billing-plan-name');
       const billingPeriodLabel = document.getElementById('billing-period-label');
@@ -866,29 +879,122 @@
       let billingPlansCache = [];
       let billingStatusCache = null;
 
-      function setBillingPanelHidden(hidden) {
-        const isHidden = Boolean(hidden);
-        if (onboardingModal) onboardingModal.hidden = isHidden;
-        if (openOnboardingBtn) openOnboardingBtn.setAttribute('aria-expanded', String(!isHidden));
-        if (!isHidden && onboardingDismissBtn) {
-          onboardingDismissBtn.focus();
+      function readOnboardingProgress() {
+        try {
+          const raw = window.localStorage.getItem(ONBOARDING_STATE_KEY);
+          const parsed = raw ? JSON.parse(raw) : {};
+          return parsed && typeof parsed === 'object' ? parsed : {};
+        } catch (err) {
+          return {};
         }
       }
 
+      function markOnboardingStep(stepKey, done) {
+        const state = readOnboardingProgress();
+        state[stepKey] = Boolean(done);
+        try {
+          window.localStorage.setItem(ONBOARDING_STATE_KEY, JSON.stringify(state));
+        } catch (err) {
+          console.warn('[flightdeck] Unable to persist onboarding progress:', err);
+        }
+        renderOnboardingChecklistProgress(state);
+      }
+
+      function renderOnboardingChecklistProgress(progressState) {
+        const state = progressState || readOnboardingProgress();
+        const stepOrder = ['entitySelected', 'templateUsed', 'firstRealMatterCreated', 'demoRemoved'];
+        let doneCount = 0;
+        stepOrder.forEach(function (key, idx) {
+          const isDone = Boolean(state[key]);
+          if (isDone) doneCount++;
+          const stepEl = document.querySelector('#onboarding-steps-list [data-onboarding-step="' + key + '"]');
+          if (!stepEl) return;
+          stepEl.classList.toggle('is-done', isDone);
+          const checkEl = stepEl.querySelector('.fd-onboarding-check');
+          if (checkEl) checkEl.textContent = isDone ? '✓' : String(idx + 1);
+        });
+        if (onboardingProgressPill) {
+          onboardingProgressPill.textContent = doneCount + ' / ' + stepOrder.length + ' complete';
+        }
+      }
+
+      function setActiveModalTab(tabName, options) {
+        const isBilling = tabName === 'billing';
+        const shouldFocus = Boolean(options && options.focus);
+        if (tabGettingStarted) {
+          tabGettingStarted.setAttribute('aria-selected', String(!isBilling));
+          tabGettingStarted.setAttribute('tabindex', isBilling ? '-1' : '0');
+          tabGettingStarted.classList.toggle('is-active', !isBilling);
+        }
+        if (tabFielditBilling) {
+          tabFielditBilling.setAttribute('aria-selected', String(isBilling));
+          tabFielditBilling.setAttribute('tabindex', isBilling ? '0' : '-1');
+          tabFielditBilling.classList.toggle('is-active', isBilling);
+        }
+        if (panelGettingStarted) panelGettingStarted.hidden = isBilling;
+        if (panelFielditBilling) panelFielditBilling.hidden = !isBilling;
+        if (shouldFocus) {
+          const targetTab = isBilling ? tabFielditBilling : tabGettingStarted;
+          if (targetTab) targetTab.focus();
+        }
+      }
+
+      function setBillingPanelHidden(hidden, tabName) {
+        const isHidden = Boolean(hidden);
+        if (!isHidden && tabName) {
+          setActiveModalTab(tabName);
+        }
+        if (onboardingModal) onboardingModal.hidden = isHidden;
+        if (openOnboardingBtn) openOnboardingBtn.setAttribute('aria-expanded', String(!isHidden));
+        if (!isHidden) {
+          renderOnboardingChecklistProgress();
+          const activeTab = (tabFielditBilling && tabFielditBilling.getAttribute('aria-selected') === 'true')
+            ? tabFielditBilling
+            : tabGettingStarted;
+          if (activeTab) {
+            activeTab.focus();
+          } else if (onboardingDismissBtn) {
+            onboardingDismissBtn.focus();
+          }
+        }
+      }
+
+      if (tabGettingStarted) {
+        tabGettingStarted.addEventListener('click', function () {
+          setActiveModalTab('getting-started');
+        });
+      }
+      if (tabFielditBilling) {
+        tabFielditBilling.addEventListener('click', function () {
+          setActiveModalTab('billing');
+        });
+      }
+      modalTabs.forEach(function (tabEl, idx) {
+        tabEl.addEventListener('keydown', function (e) {
+          if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+            e.preventDefault();
+            const nextIdx = (idx + (e.key === 'ArrowRight' ? 1 : -1) + modalTabs.length) % modalTabs.length;
+            const nextName = modalTabs[nextIdx] === tabFielditBilling ? 'billing' : 'getting-started';
+            setActiveModalTab(nextName, { focus: true });
+          } else if (e.key === 'Home') {
+            e.preventDefault();
+            setActiveModalTab('getting-started', { focus: true });
+          } else if (e.key === 'End') {
+            e.preventDefault();
+            setActiveModalTab('billing', { focus: true });
+          }
+        });
+      });
+
       if (openOnboardingBtn) {
         openOnboardingBtn.addEventListener('click', function () {
-          setBillingPanelHidden(false);
+          setBillingPanelHidden(false, 'getting-started');
         });
       }
       if (onboardingDismissBtn) {
         onboardingDismissBtn.addEventListener('click', function () {
           setBillingPanelHidden(true);
           if (openOnboardingBtn) openOnboardingBtn.focus();
-        });
-      }
-      if (onboardingRestoreBtn) {
-        onboardingRestoreBtn.addEventListener('click', function () {
-          setBillingPanelHidden(false);
         });
       }
       if (onboardingModal) {
@@ -905,6 +1011,7 @@
           if (openOnboardingBtn) openOnboardingBtn.focus();
         }
       });
+      renderOnboardingChecklistProgress();
 
       function setBillingFeedback(message, tone) {
         if (!billingFeedbackEl) return;
@@ -1263,10 +1370,10 @@
         const urlParams = new URLSearchParams(window.location.search || '');
         const checkoutFlag = urlParams.get('checkout');
         if (checkoutFlag === 'success') {
-          setBillingPanelHidden(false);
+          setBillingPanelHidden(false, 'billing');
           setBillingFeedback('Stripe Checkout completed — syncing verified workspace entitlements…', 'success');
         } else if (checkoutFlag === 'canceled') {
-          setBillingPanelHidden(false);
+          setBillingPanelHidden(false, 'billing');
           setBillingFeedback('Stripe Checkout was canceled. Select a FieldIT plan below whenever you are ready.', '');
         }
         Promise.all([
@@ -1335,6 +1442,7 @@
                 briefInput.focus();
               }
               setIsolationState(entityVal === 'FieldIT-WhiteLabel' ? true : Boolean(tpl.isolated));
+              markOnboardingStep('templateUsed', true);
             }
           });
         }
@@ -1345,6 +1453,7 @@
 
       if (newEntitySelect) {
         newEntitySelect.addEventListener('change', function () {
+          markOnboardingStep('entitySelected', true);
           syncLaunchpadTemplates();
           refreshBillingStatus(newEntitySelect.value);
         });
@@ -1368,17 +1477,17 @@
       const resumeSampleNote = document.getElementById('resume-sample-note');
       const resumeRemoveSampleBtn = document.getElementById('btn-remove-sample');
       const openBtnLabel = document.getElementById('btn-open-matter-label');
-      const checklistStatusPill = document.getElementById('checklist-status-pill');
-      const checklistDemoStep = document.getElementById('checklist-step-demo');
-      const checklistDemoIcon = document.getElementById('checklist-demo-icon');
       const checklistDemoTitle = document.getElementById('checklist-demo-title');
       const checklistDemoSub = document.getElementById('checklist-demo-sub');
+      const demoActionStatusEl = document.getElementById('demo-action-status');
+      const demoActionStatusTextEl = document.getElementById('demo-action-status-text');
+      const retryDemoActionBtn = document.getElementById('btn-retry-demo-action');
+      let demoRetryHandler = null;
       const listEl = document.getElementById('recent-matters-list');
       const countBadgeEl = document.getElementById('launchpad-count-badge');
       const searchEl = document.getElementById('launchpad-search');
       const stageEl = document.getElementById('launchpad-stage');
       const isoFilterEl = document.getElementById('launchpad-iso');
-      const archivedEl = document.getElementById('launchpad-archived');
       const sortEl = document.getElementById('launchpad-sort');
       const paginationEl = document.getElementById('launchpad-pagination');
       const showingTextEl = document.getElementById('launchpad-showing-text');
@@ -1466,6 +1575,7 @@
               selectedMatter = null;
               clearTenantState();
             }
+            markOnboardingStep('demoRemoved', true);
             loadLaunchpadMatters();
           })
           .catch(function () {
@@ -1535,19 +1645,16 @@
 
         clearDemoBtn.hidden = !hasAnyDemo;
 
-        if (!isFiltered && checklistStatusPill && checklistDemoStep) {
+        if (!isFiltered) {
+          if (hasRealMatter) {
+            markOnboardingStep('firstRealMatterCreated', true);
+          }
           if (hasAnyDemo) {
-            checklistStatusPill.textContent = hasRealMatter ? 'DEMO + REAL MATTERS ACTIVE' : 'DEMO ACTIVE · 0 REAL MATTERS';
-            checklistDemoStep.classList.add('is-done');
-            if (checklistDemoIcon) checklistDemoIcon.textContent = 'verified';
-            if (checklistDemoTitle) checklistDemoTitle.textContent = '3. Sample Matter Loaded';
-            if (checklistDemoSub) checklistDemoSub.textContent = 'Click Clear Demo anytime to return to a clean workspace.';
+            if (checklistDemoTitle) checklistDemoTitle.textContent = 'Explore or clear sample data';
+            if (checklistDemoSub) checklistDemoSub.textContent = 'Sample matter loaded — click to clear sample data anytime';
           } else {
-            checklistStatusPill.textContent = totalCount === 0 ? '0 REAL MATTERS · READY TO ONBOARD' : (totalCount + ' REAL MATTERS ACTIVE');
-            checklistDemoStep.classList.remove('is-done');
-            if (checklistDemoIcon) checklistDemoIcon.textContent = 'biotech';
-            if (checklistDemoTitle) checklistDemoTitle.textContent = '3. Explore a Sample Matter';
-            if (checklistDemoSub) checklistDemoSub.textContent = 'Load a flagged Demo matter (removable anytime with Clear Demo).';
+            if (checklistDemoTitle) checklistDemoTitle.textContent = 'Explore or clear sample data';
+            if (checklistDemoSub) checklistDemoSub.textContent = 'Load a flagged demo matter and remove it anytime';
           }
         }
       }
@@ -1809,7 +1916,6 @@
         const nextMode = (mode === '1' || mode === 'all') ? mode : '0';
         lpState.archivedMode = nextMode;
         lpState.archived = nextMode !== '0';
-        if (archivedEl) archivedEl.checked = nextMode !== '0';
         document.querySelectorAll('#launchpad-lifecycle-filters button[data-lp-archived]').forEach(function (btn) {
           const active = btn.dataset.lpArchived === nextMode;
           btn.classList.toggle('is-active', active);
@@ -1822,11 +1928,6 @@
           syncLifecycleFilterUI(btn.dataset.lpArchived || '0');
           loadLaunchpadMatters();
         });
-      });
-
-      archivedEl.addEventListener('change', function () {
-        syncLifecycleFilterUI(archivedEl.checked ? 'all' : '0');
-        loadLaunchpadMatters();
       });
 
       window.__fdRefreshLaunchpadMatters = loadLaunchpadMatters;
@@ -1843,56 +1944,125 @@
 
       loadLaunchpadMatters();
 
-      // Demo Seed & Clear Handlers
+      // Demo Seed & Clear Handlers with Inline Error Feedback & Retry
+      function setDemoActionError(message, retryFn) {
+        if (!demoActionStatusEl || !demoActionStatusTextEl) return;
+        if (!message) {
+          demoActionStatusEl.hidden = true;
+          demoActionStatusTextEl.textContent = '';
+          demoRetryHandler = null;
+          return;
+        }
+        demoActionStatusTextEl.textContent = message;
+        demoRetryHandler = typeof retryFn === 'function' ? retryFn : null;
+        if (retryDemoActionBtn) retryDemoActionBtn.hidden = !demoRetryHandler;
+        demoActionStatusEl.hidden = false;
+      }
+
+      if (retryDemoActionBtn) {
+        retryDemoActionBtn.addEventListener('click', function () {
+          if (typeof demoRetryHandler === 'function') {
+            const fn = demoRetryHandler;
+            setDemoActionError('', null);
+            fn();
+          }
+        });
+      }
+
+      function parseResponseSafely(r) {
+        return r.text().then(function (raw) {
+          let data = null;
+          if (raw) {
+            try {
+              data = JSON.parse(raw);
+            } catch (err) {
+              data = { message: raw.trim() };
+            }
+          }
+          return { ok: r.ok, status: r.status, data: data };
+        });
+      }
+
       function handleSeedDemo() {
+        setDemoActionError('', null);
         loadDemoBtn.disabled = true;
         fetch('/api/matters/demo/seed', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
-          .then(function (r) { return r.ok ? r.json() : null; })
-          .then(function () {
+          .then(parseResponseSafely)
+          .then(function (res) {
             loadDemoBtn.disabled = false;
+            if (!res.ok) {
+              const errMsg = (res.data && (res.data.message || res.data.error))
+                || ('Unable to load sample matter (HTTP ' + res.status + ').');
+              setDemoActionError(errMsg, handleSeedDemo);
+              return;
+            }
             loadLaunchpadMatters();
           })
           .catch(function () {
             loadDemoBtn.disabled = false;
+            setDemoActionError('Network error while loading sample matter. Please retry.', handleSeedDemo);
           });
       }
 
       function handleClearDemo() {
+        setDemoActionError('', null);
         clearDemoBtn.disabled = true;
         fetch('/api/matters/demo/clear', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
-          .then(function (r) { return r.ok ? r.json() : null; })
+          .then(parseResponseSafely)
           .then(function (res) {
             clearDemoBtn.disabled = false;
-            if (res && Array.isArray(res.cleared_matter_ids)) {
+            if (!res.ok) {
+              const errMsg = (res.data && (res.data.message || res.data.error))
+                || ('Unable to clear sample matter (HTTP ' + res.status + ').');
+              setDemoActionError(errMsg, handleClearDemo);
+              return;
+            }
+            if (res.data && Array.isArray(res.data.cleared_matter_ids)) {
               const local = readRawState();
-              if (local && local.matter_id && res.cleared_matter_ids.indexOf(local.matter_id) !== -1) {
+              if (local && local.matter_id && res.data.cleared_matter_ids.indexOf(local.matter_id) !== -1) {
                 clearTenantState();
               }
             }
+            markOnboardingStep('demoRemoved', true);
             selectedMatter = null;
             loadLaunchpadMatters();
           })
           .catch(function () {
             clearDemoBtn.disabled = false;
+            setDemoActionError('Network error while clearing sample matter. Please retry.', handleClearDemo);
           });
       }
 
       loadDemoBtn.addEventListener('click', handleSeedDemo);
       clearDemoBtn.addEventListener('click', handleClearDemo);
 
-      // First-Run Checklist Actions
-      document.getElementById('checklist-step-template').addEventListener('click', function () {
-        setBillingPanelHidden(true);
-        if (newEntitySelect) newEntitySelect.focus();
-        const firstChip = templateChipsEl && templateChipsEl.querySelector('.fd-template-chip');
-        if (firstChip) firstChip.click();
-      });
-      document.getElementById('checklist-step-demo').addEventListener('click', function () {
-        if (!clearDemoBtn.hidden) {
-          handleClearDemo();
-        } else {
-          handleSeedDemo();
-        }
+      // Unified 4-Step Interactive Setup Checklist Actions
+      document.querySelectorAll('#onboarding-steps-list [data-onboarding-step]').forEach(function (stepBtn) {
+        stepBtn.addEventListener('click', function () {
+          const stepKey = stepBtn.dataset.onboardingStep;
+          if (stepKey === 'entitySelected') {
+            setBillingPanelHidden(true);
+            if (newEntitySelect) newEntitySelect.focus();
+          } else if (stepKey === 'templateUsed') {
+            setBillingPanelHidden(true);
+            const firstChip = templateChipsEl && templateChipsEl.querySelector('.fd-template-chip');
+            if (firstChip) {
+              firstChip.click();
+            } else if (briefInput) {
+              briefInput.focus();
+            }
+          } else if (stepKey === 'firstRealMatterCreated') {
+            setBillingPanelHidden(true);
+            if (briefInput) briefInput.focus();
+          } else if (stepKey === 'demoRemoved') {
+            setBillingPanelHidden(true);
+            if (!clearDemoBtn.hidden) {
+              handleClearDemo();
+            } else {
+              handleSeedDemo();
+            }
+          }
+        });
       });
 
       // Import Matters Modal (CSV / JSON with Column Mapping & Validation Preview)
@@ -2144,7 +2314,6 @@
 
       document.getElementById('btn-open-import').addEventListener('click', openImportModal);
       document.getElementById('btn-empty-import').addEventListener('click', openImportModal);
-      document.getElementById('checklist-step-import').addEventListener('click', openImportModal);
       document.getElementById('import-modal-close').addEventListener('click', closeImportModal);
       document.getElementById('import-modal-cancel').addEventListener('click', closeImportModal);
       importModal.addEventListener('click', function (e) {
@@ -2332,7 +2501,7 @@
             if (!res.ok && (res.status === 402 || res.status === 403)) {
               newBtn.disabled = false;
               newBtnLabel.textContent = 'Initialize Matter & Enter Stage 00';
-              setBillingPanelHidden(false);
+              setBillingPanelHidden(false, 'billing');
               const errMsg = (res.data && (res.data.message || res.data.error)) || 'Active FieldIT subscription required to create matters.';
               setBillingFeedback(errMsg, 'error');
               loadBillingOnboarding();
