@@ -468,7 +468,7 @@ function mountStage03QuoteCalculator() {
       tdOrder.className = 'fd-li-cell-order py-xs px-xs text-center';
       tdOrder.dataset.label = 'Order';
       const orderWrap = document.createElement('div');
-      orderWrap.className = 'fd-li-order-group inline-flex items-center gap-0.5';
+      orderWrap.className = 'fd-li-order-group inline-flex flex-nowrap items-center gap-1';
 
       const upBtn = document.createElement('button');
       upBtn.type = 'button';

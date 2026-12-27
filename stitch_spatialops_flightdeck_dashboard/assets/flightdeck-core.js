@@ -1091,6 +1091,64 @@ function refreshStage03Mode2GateUI(state) {
     advanceBtn.disabled = true;
     advanceBtn.setAttribute('aria-disabled', 'true');
   }
+  refreshStage03PaymentUI(s);
+}
+
+function refreshStage03PaymentUI(state) {
+  const s = state || loadState();
+  const rawStatus = String(s.payment_status || 'UNPAID').trim().toUpperCase();
+  const status = (rawStatus === 'DEPOSIT_PAID' || rawStatus === 'PAID') ? rawStatus : 'UNPAID';
+  const statusLabel = status === 'DEPOSIT_PAID' ? 'DEPOSIT PAID' : status;
+  const badgeEl = document.getElementById('fd-m2-payment-status-badge');
+  if (badgeEl) {
+    badgeEl.textContent = statusLabel;
+    if (status === 'PAID') {
+      badgeEl.className = 'font-mono text-mono-sm px-xs py-0.5 rounded border bg-surface text-success border-success/50';
+    } else if (status === 'DEPOSIT_PAID') {
+      badgeEl.className = 'font-mono text-mono-sm px-xs py-0.5 rounded border bg-primary-container text-on-primary-container border-primary';
+    } else {
+      badgeEl.className = 'font-mono text-mono-sm px-xs py-0.5 rounded border bg-surface text-warning border-warning/50';
+    }
+  }
+  const tsEl = document.getElementById('fd-m2-payment-timestamp');
+  if (tsEl) {
+    const tsRaw = status === 'PAID' ? (s.paid_at || '') : (status === 'DEPOSIT_PAID' ? (s.deposit_paid_at || '') : '');
+    const tsClean = String(tsRaw || '').trim();
+    if (tsClean) {
+      tsEl.textContent = (status === 'PAID' ? 'Paid ' : 'Deposit ') + tsClean.replace('T', ' ').replace('Z', ' UTC');
+      tsEl.hidden = false;
+    } else {
+      tsEl.textContent = '';
+      tsEl.hidden = true;
+    }
+  }
+  const linkRow = document.getElementById('fd-m2-payment-link-row');
+  const linkInput = document.getElementById('fd-m2-payment-link-url');
+  const linkUrl = String(s.payment_link_url || '').trim();
+  if (linkInput) {
+    linkInput.value = linkUrl;
+  }
+  if (linkRow) {
+    linkRow.hidden = !linkUrl;
+  }
+  const depBtn = document.getElementById('fd-s03m2-mark-deposit-btn');
+  const paidBtn = document.getElementById('fd-s03m2-mark-paid-btn');
+  const unpaidBtn = document.getElementById('fd-s03m2-mark-unpaid-btn');
+  if (depBtn) {
+    depBtn.setAttribute('aria-pressed', String(status === 'DEPOSIT_PAID'));
+    depBtn.className = status === 'DEPOSIT_PAID'
+      ? 'px-sm py-xs rounded bg-primary-container border border-primary text-on-primary-container font-label text-label-sm cursor-pointer transition-colors duration-state-change ease-state-change'
+      : 'px-sm py-xs rounded bg-surface border border-outline-variant text-on-surface font-label text-label-sm hover:border-primary cursor-pointer transition-colors duration-state-change ease-state-change';
+  }
+  if (paidBtn) {
+    paidBtn.setAttribute('aria-pressed', String(status === 'PAID'));
+    paidBtn.className = status === 'PAID'
+      ? 'px-sm py-xs rounded bg-surface-container border border-success text-success font-label text-label-sm cursor-pointer transition-colors duration-state-change ease-state-change'
+      : 'px-sm py-xs rounded bg-surface border border-outline-variant text-on-surface font-label text-label-sm hover:border-success cursor-pointer transition-colors duration-state-change ease-state-change';
+  }
+  if (unpaidBtn) {
+    unpaidBtn.hidden = status === 'UNPAID';
+  }
 }
 
 function defaultState() {
@@ -1103,6 +1161,10 @@ function defaultState() {
     selectedStage: '03-m1',
     frozenRelease: false,
     webhookQueueCount: 4,
+    payment_status: 'UNPAID',
+    payment_link_url: '',
+    deposit_paid_at: '',
+    paid_at: '',
     gates: {}
   };
 }
@@ -1947,6 +2009,169 @@ function _parseFetchResponse(r) {
   });
 }
 
+let _authBannerDismissedKey = '';
+
+function _formatConciseAuthNotice(status, data, rawMessage) {
+  const errCode = data && typeof data.error === 'string' ? data.error.trim().toUpperCase() : '';
+  const msg = String(rawMessage || '').trim();
+  const isRawBackendAuthScheme =
+    errCode === 'CF_ACCESS_REQUIRED' ||
+    /Verified OIDC JWT|Cloudflare Access JWT|FLIGHTDECK_API_TOKEN|X-FlightDeck-Token|Telegram initData|scoped API key|Local auth opt-out/i.test(msg);
+  if (isTelegramAuthError(status, data)) {
+    return msg && !isRawBackendAuthScheme && msg.length <= 120
+      ? msg
+      : 'Telegram session expired. Reopen the Mini App from Telegram.';
+  }
+  const isBrandingStudio = Boolean(
+    typeof document !== 'undefined' &&
+    document.body &&
+    document.body.dataset &&
+    document.body.dataset.brandingStudio
+  );
+
+  if (status === 401) {
+    if (!msg || isRawBackendAuthScheme || msg.length > 96) {
+      return isBrandingStudio
+        ? 'Session expired. Sign in again to save brand kits; local SVG preview is active.'
+        : 'Session expired or unauthorized. Sign in again to continue.';
+    }
+    return msg;
+  }
+
+  if (status === 403) {
+    if (!msg || isRawBackendAuthScheme) {
+      return isBrandingStudio
+        ? 'Sign in required to save brand kits to the server. Local SVG preview is active.'
+        : 'Sign in required for server actions. Local read-only view is active.';
+    }
+    return msg;
+  }
+
+  return msg || 'Authentication required.';
+}
+
+function hasActiveAuthBanner() {
+  if (typeof document === 'undefined' || typeof document.getElementById !== 'function') {
+    return false;
+  }
+  const el = document.getElementById('flightdeck-auth-banner');
+  return Boolean(el && !el.hidden);
+}
+
+function hideAuthBanner(markDismissed) {
+  if (typeof document === 'undefined' || typeof document.getElementById !== 'function') {
+    return;
+  }
+  const el = document.getElementById('flightdeck-auth-banner');
+  if (el) {
+    if (markDismissed) {
+      _authBannerDismissedKey = (el.dataset && el.dataset.authKey) || 'dismissed';
+    }
+    el.hidden = true;
+  }
+  if (typeof document.querySelector === 'function') {
+    const slot = document.querySelector('[data-auth-banner-slot]');
+    if (slot) slot.hidden = true;
+  }
+}
+
+function showAuthBanner(message, status) {
+  if (typeof document === 'undefined' || !document.body) {
+    return false;
+  }
+  const canMountInline =
+    typeof document.querySelector === 'function' ||
+    typeof document.body.insertBefore === 'function';
+  if (!canMountInline) {
+    return false;
+  }
+
+  const noticeText = String(message || 'Sign in required for server actions.').trim();
+  const authKey = String(status || 403) + ':' + noticeText;
+  if (_authBannerDismissedKey && _authBannerDismissedKey === authKey) {
+    return true;
+  }
+
+  let banner = typeof document.getElementById === 'function'
+    ? document.getElementById('flightdeck-auth-banner')
+    : null;
+  if (!banner) {
+    banner = document.createElement('div');
+    banner.id = 'flightdeck-auth-banner';
+    banner.className = 'fd-auth-banner';
+    banner.setAttribute('role', 'status');
+    banner.setAttribute('aria-live', 'polite');
+
+    const content = document.createElement('div');
+    content.className = 'fd-auth-banner-content';
+
+    const tag = document.createElement('span');
+    tag.className = 'fd-auth-banner-tag';
+    tag.textContent = 'AUTH';
+
+    const divider = document.createElement('span');
+    divider.className = 'fd-auth-banner-divider';
+    divider.setAttribute('aria-hidden', 'true');
+
+    const msgSpan = document.createElement('span');
+    msgSpan.className = 'fd-auth-banner-msg';
+    msgSpan.id = 'flightdeck-auth-banner-msg';
+
+    content.appendChild(tag);
+    content.appendChild(divider);
+    content.appendChild(msgSpan);
+
+    const dismissBtn = document.createElement('button');
+    dismissBtn.type = 'button';
+    dismissBtn.className = 'fd-auth-banner-dismiss';
+    dismissBtn.setAttribute('aria-label', 'Dismiss authentication notice');
+    dismissBtn.textContent = 'Dismiss';
+    dismissBtn.addEventListener('click', function () {
+      hideAuthBanner(true);
+    });
+
+    banner.appendChild(content);
+    banner.appendChild(dismissBtn);
+
+    const slot = typeof document.querySelector === 'function'
+      ? document.querySelector('[data-auth-banner-slot]')
+      : null;
+    if (slot && typeof slot.appendChild === 'function') {
+      slot.hidden = false;
+      slot.appendChild(banner);
+    } else {
+      const mainEl = typeof document.querySelector === 'function'
+        ? document.querySelector('main')
+        : null;
+      if (mainEl && typeof mainEl.insertBefore === 'function') {
+        mainEl.insertBefore(banner, mainEl.firstChild || null);
+      } else if (mainEl && typeof mainEl.appendChild === 'function') {
+        mainEl.appendChild(banner);
+      } else if (typeof document.body.insertBefore === 'function') {
+        document.body.insertBefore(banner, document.body.firstChild || null);
+      } else {
+        document.body.appendChild(banner);
+      }
+    }
+  } else if (typeof document.querySelector === 'function') {
+    const slot = document.querySelector('[data-auth-banner-slot]');
+    if (slot) slot.hidden = false;
+  }
+
+  if (banner.dataset) {
+    banner.dataset.status = String(status || '');
+    banner.dataset.authKey = authKey;
+  }
+  const msgEl = typeof document.getElementById === 'function'
+    ? document.getElementById('flightdeck-auth-banner-msg')
+    : null;
+  if (msgEl) {
+    msgEl.textContent = noticeText;
+  }
+  banner.hidden = false;
+  return true;
+}
+
 function _handleNonOidcAuthStatus(res) {
   if (!res || res.ok) return res;
   const status = Number(res.status) || 0;
@@ -1957,21 +2182,13 @@ function _handleNonOidcAuthStatus(res) {
   let errorMessage = res.errorMessage || extractApiErrorMessage(data, status, fallbackMsg);
   if (status === 401) {
     clearAuthSession();
-    if (!data || (!data.message && !data.error)) {
-      errorMessage = isTelegramAuthError(status, data)
-        ? fallbackMsg
-        : 'Session expired or API key revoked (HTTP 401). Please re-authenticate.';
-    }
-    if (typeof showToast === 'function') {
+    errorMessage = _formatConciseAuthNotice(status, data, errorMessage);
+    if (!showAuthBanner(errorMessage, status) && typeof showToast === 'function') {
       showToast(errorMessage, 'error');
     }
   } else if (status === 403) {
-    if (!data || (!data.message && !data.error)) {
-      errorMessage = isTelegramAuthError(status, data)
-        ? fallbackMsg
-        : 'Permission denied for your tenant or role (HTTP 403).';
-    }
-    if (typeof showToast === 'function') {
+    errorMessage = _formatConciseAuthNotice(status, data, errorMessage);
+    if (!showAuthBanner(errorMessage, status) && typeof showToast === 'function') {
       showToast(errorMessage, 'error');
     }
   }
@@ -4707,7 +4924,9 @@ function refreshStage03PricingUI(state) {
   setTxt('fd-m2-bill-to', billToDisplay);
   setTxt('fd-s03-step3-summary', (billToDisplay !== '—' ? (billToDisplay + ' · ') : '') + t.payment_terms);
   setTxt('fd-s03-step4-summary', fmtUsd(t.net_total, 2) + ' · Bal ' + fmtUsd(t.balance_due, 2));
-  setTxt('fd-s03m2-step2-summary', fmtUsd(t.net_total, 2) + ' · ' + t.payment_terms);
+  const rawPayStatus = String(s.payment_status || 'UNPAID').trim().toUpperCase();
+  const payStatusLabel = rawPayStatus === 'DEPOSIT_PAID' ? 'DEPOSIT PAID' : (rawPayStatus === 'PAID' ? 'PAID' : 'UNPAID');
+  setTxt('fd-s03m2-step2-summary', fmtUsd(t.net_total, 2) + ' · ' + t.payment_terms + ' · ' + payStatusLabel);
   setTxt('fd-m2-terms-due', t.payment_terms + ' · Due ' + t.due_date);
   setTxt('fd-m2-net-total', fmtUsd(t.net_total, 2));
   setTxt('fd-m2-deposit-due', fmtUsd(t.deposit_due, 2));
