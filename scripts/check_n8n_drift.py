@@ -1,25 +1,30 @@
 #!/usr/bin/env python3
-"""CI drift, schema, secret-hygiene, and tenant-isolation guard checker for n8n/ workflows.
+"""CI drift, schema, secret-hygiene, HTTP resilience, and tenant-isolation guard checker for n8n/ workflows.
 
 Verifies:
-1. All 24 live n8n workflow IDs are version-controlled under n8n/ with valid JSON structure.
-2. Zero committed `credentials` blocks or live credential/account IDs exist in n8n/*.json.
-3. No drifted root `n8n-*.json` workflow exports exist in the repository root.
+1. All 24 tracked n8n workflow IDs are version-controlled under n8n/ with valid JSON structure.
+2. Zero committed `credentials` blocks or live credential/account IDs exist in n8n/*.json or root exports.
+3. Zero n8n workflow JSON exports exist at the repository root outside n8n/.
 4. No `n8n-nodes-base.httpRequest` node targeting Ollama (`:11434` or `/api/ollama/`) exceeds a 15000ms timeout.
-5. Required multi-tenant isolation guards are present in the 6 critical workflows:
+5. Every HTTP node sets explicit `Accept` headers (`sendHeaders: true`), `retryOnFail: true`
+   (except fast-fail Ollama `/api/tags` health probes with `onError: "continueRegularOutput"`),
+   bounded `maxTries` (2-3) and `waitBetweenTries` (1000-2000 ms), and no legacy `continueOnFail`.
+6. Every non-alert workflow sets `settings.errorWorkflow` to `51wm6aCPgbnUSRSC`.
+7. Required multi-tenant isolation guards are present in the 6 critical workflows:
    - WF_Common_Isolation_Guard (HHsaJGvWPIAg0JIU)
    - WF_03_Rev_Invoicer (OG1VuU1FG25wg9hy)
    - WF_04_Drive_Catalog (f0w1yNOJCJuRaUic)
    - FlightDeck Real-Time Error Alert System (51wm6aCPgbnUSRSC)
    - Tier3 - Redis Concurrency Lock (cPxWZBdZHekJDIgL)
    - Dynamic Intake Compiler (Tier 1 -> Tier 3) (r8bbxVY8HSCuIl66)
-6. All tracked workflows pass scripts/lint_n8n_workflows.py Code v2 static checks.
+8. All tracked workflows pass scripts/lint_n8n_workflows.py Code v2 static checks.
 """
 from __future__ import annotations
 
 import argparse
 import json
 import pathlib
+import re
 import sys
 from typing import Any
 
@@ -29,7 +34,7 @@ if str(SCRIPT_DIR) not in sys.path:
 
 import lint_n8n_workflows  # noqa: E402
 
-# Canonical inventory of all 24 tracked workflows in n8n/
+# Canonical inventory of all 24 tracked workflows under n8n/
 EXPECTED_WORKFLOW_IDS: dict[str, str] = {
     "uCMJICS5EbQRQt48": "Automated Pipeline Checks (Pre-Flight Gate)",
     "r8bbxVY8HSCuIl66": "Dynamic Intake Compiler (Tier 1 -> Tier 3)",
@@ -57,6 +62,26 @@ EXPECTED_WORKFLOW_IDS: dict[str, str] = {
     "HHsaJGvWPIAg0JIU": "WF_Common_Isolation_Guard",
 }
 
+ERROR_WORKFLOW_ID = "51wm6aCPgbnUSRSC"
+
+# The error alert workflow itself cannot recurse, and external-tenant billing workflows
+# are intentionally isolated from internal Telegram error routing (51wm6aCPgbnUSRSC).
+ERROR_WORKFLOW_EXEMPT_IDS: frozenset[str] = frozenset(
+    {
+        ERROR_WORKFLOW_ID,
+        "WF_Billing_Checkout_Portal",
+        "WF_Billing_Dunning",
+        "WF_Billing_Stripe_Webhook",
+    }
+)
+
+HTTP_NODE_TYPES: frozenset[str] = frozenset(
+    {
+        "n8n-nodes-base.httpRequest",
+        "n8n-nodes-base.httpRequestTool",
+    }
+)
+
 FORBIDDEN_CREDENTIAL_TOKENS: tuple[str, ...] = (
     "gXO4TxzGWO2SBo5R",
     "8FHEu6TEkvLJurNu",
@@ -67,6 +92,15 @@ FORBIDDEN_CREDENTIAL_TOKENS: tuple[str, ...] = (
 
 MAX_OLLAMA_TIMEOUT_MS = 15000
 
+FORBIDDEN_HOST_AND_ROUTE_TOKENS: tuple[str, ...] = (
+    "flightdeck:8000",
+    "0.0.0.0:8000",
+    "/v1/publish",
+    "/api/docs/draft",
+)
+
+MCP_SERVER_ASSIGNMENT_LINE_RE = re.compile(r"\bmcp_server\b\s*[:=].*")
+
 
 def _node_by_name(wf: dict[str, Any], name: str) -> dict[str, Any] | None:
     for node in wf.get("nodes") or []:
@@ -75,12 +109,115 @@ def _node_by_name(wf: dict[str, Any], name: str) -> dict[str, Any] | None:
     return None
 
 
+def _is_valid_int_in_range(value: Any, low: int, high: int) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and low <= value <= high
+
+
+def _check_http_node_resilience(node: dict[str, Any], source: str) -> list[dict[str, str]]:
+    """Validate Accept header, retryOnFail, retry bounds, and legacy continueOnFail on an HTTP node."""
+    if node.get("type") not in HTTP_NODE_TYPES:
+        return []
+
+    findings: list[dict[str, str]] = []
+    node_name = str(node.get("name") or node.get("id") or "<unnamed-http-node>")
+    params = node.get("parameters")
+    if not isinstance(params, dict):
+        params = {}
+
+    url = str(params.get("url") or "")
+    is_audio_endpoint = "/audio/speech" in url.lower()
+    is_fast_fail_health_probe = (
+        ":11434" in url.lower()
+        and "/api/tags" in url.lower()
+        and node.get("onError") == "continueRegularOutput"
+    )
+
+    send_headers = params.get("sendHeaders") is True
+    header_params = params.get("headerParameters")
+    headers_list = header_params.get("parameters") if isinstance(header_params, dict) else []
+    if not isinstance(headers_list, list):
+        headers_list = []
+
+    accept_values = [
+        str(entry.get("value") or "").strip().lower()
+        for entry in headers_list
+        if isinstance(entry, dict) and str(entry.get("name") or "").strip().lower() == "accept"
+    ]
+    has_valid_accept = send_headers and any(
+        ("application/json" in val) or (is_audio_endpoint and "audio/" in val)
+        for val in accept_values
+    )
+    if not has_valid_accept:
+        expected_desc = (
+            "Accept header with audio/* and/or application/json"
+            if is_audio_endpoint
+            else "Accept: application/json header"
+        )
+        findings.append(
+            {
+                "rule": "http-missing-accept-header",
+                "source": source,
+                "message": (
+                    f"HTTP node '{node_name}' must set sendHeaders: true with an explicit {expected_desc}."
+                ),
+            }
+        )
+
+    if not is_fast_fail_health_probe and node.get("retryOnFail") is not True:
+        findings.append(
+            {
+                "rule": "http-retry-disabled",
+                "source": source,
+                "message": f"HTTP node '{node_name}' must set retryOnFail: true.",
+            }
+        )
+
+    max_tries = node.get("maxTries")
+    wait_between_tries = node.get("waitBetweenTries")
+    if not (
+        _is_valid_int_in_range(max_tries, 2, 3)
+        and _is_valid_int_in_range(wait_between_tries, 1000, 2000)
+    ):
+        findings.append(
+            {
+                "rule": "http-invalid-retry-config",
+                "source": source,
+                "message": (
+                    f"HTTP node '{node_name}' must set maxTries in [2, 3] and "
+                    f"waitBetweenTries in [1000, 2000] (got maxTries={max_tries!r}, "
+                    f"waitBetweenTries={wait_between_tries!r})."
+                ),
+            }
+        )
+
+    if "continueOnFail" in node:
+        findings.append(
+            {
+                "rule": "http-legacy-continue-on-fail",
+                "source": source,
+                "message": (
+                    f"HTTP node '{node_name}' uses legacy 'continueOnFail'; "
+                    "replace with n8n v2 'onError' (e.g. 'continueRegularOutput' or 'continueErrorOutput')."
+                ),
+            }
+        )
+
+    return findings
+
+
+def _is_root_workflow_export(parsed: Any, filename: str) -> bool:
+    if lint_n8n_workflows._extract_workflows(parsed):
+        return True
+    lower = filename.lower()
+    return lower.startswith(("n8n-", "n8n_", "wf_"))
+
+
 def check_n8n_directory(
     n8n_dir: pathlib.Path,
     *,
     repo_root: pathlib.Path | None = None,
 ) -> list[dict[str, str]]:
-    """Run drift, schema, secret-hygiene, timeout, lint, and guard checks against n8n_dir."""
+    """Run drift, schema, secret-hygiene, HTTP resilience, timeout, lint, and guard checks against n8n_dir."""
     findings: list[dict[str, str]] = []
 
     if not n8n_dir.is_dir():
@@ -91,25 +228,6 @@ def check_n8n_directory(
                 "message": f"n8n workflow directory does not exist: {n8n_dir}",
             }
         ]
-
-    resolved_n8n_dir = n8n_dir.resolve()
-    effective_repo_root = (
-        repo_root
-        if repo_root is not None
-        else (resolved_n8n_dir.parent if resolved_n8n_dir.name == "n8n" else None)
-    )
-    if effective_repo_root is not None and effective_repo_root.is_dir():
-        for root_wf in sorted(p for p in effective_repo_root.glob("n8n-*.json") if p.is_file()):
-            findings.append(
-                {
-                    "rule": "drifted-root-workflow",
-                    "source": root_wf.name,
-                    "message": (
-                        f"Drifted root workflow export '{root_wf.name}' found in repository root; "
-                        "track sanitized workflows under n8n/ only."
-                    ),
-                }
-            )
 
     json_files = sorted(p for p in n8n_dir.glob("*.json") if p.is_file())
     if not json_files:
@@ -179,7 +297,7 @@ def check_n8n_directory(
                 seen_ids[wf_id] = path
                 by_id[wf_id] = wf
 
-        # Secret, credential hygiene, and Ollama HTTP timeout limits
+        # Secret & credential hygiene + HTTP resilience + Ollama timeout caps + dead host/route guardrails
         for node in wf.get("nodes") or []:
             if not isinstance(node, dict):
                 continue
@@ -191,28 +309,65 @@ def check_n8n_directory(
                         "message": f"Node '{node.get('name')}' contains a live 'credentials' block; strip before committing.",
                     }
                 )
-            if node.get("type") == "n8n-nodes-base.httpRequest":
-                params = node.get("parameters")
-                if isinstance(params, dict):
-                    url = str(params.get("url") or "")
-                    if ":11434" in url or "/api/ollama/" in url:
-                        options = params.get("options")
-                        timeout = options.get("timeout") if isinstance(options, dict) else None
-                        if (
-                            isinstance(timeout, (int, float))
-                            and not isinstance(timeout, bool)
-                            and timeout > MAX_OLLAMA_TIMEOUT_MS
-                        ):
-                            findings.append(
-                                {
-                                    "rule": "ollama-timeout-exceeded",
-                                    "source": path.name,
-                                    "message": (
-                                        f"Node '{node.get('name')}' targets Ollama ({url}) with timeout "
-                                        f"{timeout}ms exceeding {MAX_OLLAMA_TIMEOUT_MS}ms limit."
-                                    ),
-                                }
-                            )
+            findings.extend(_check_http_node_resilience(node, path.name))
+
+            node_type = str(node.get("type") or "")
+            node_name = str(node.get("name") or node.get("id") or "<unnamed-node>")
+            params = node.get("parameters")
+            if not isinstance(params, dict):
+                params = {}
+
+            if node_type in HTTP_NODE_TYPES:
+                url = str(params.get("url") or "")
+                if ":11434" in url or "/api/ollama/" in url:
+                    options = params.get("options")
+                    timeout = options.get("timeout") if isinstance(options, dict) else None
+                    if (
+                        isinstance(timeout, (int, float))
+                        and not isinstance(timeout, bool)
+                        and timeout > MAX_OLLAMA_TIMEOUT_MS
+                    ):
+                        findings.append(
+                            {
+                                "rule": "ollama-timeout-exceeded",
+                                "source": path.name,
+                                "message": (
+                                    f"Node '{node_name}' targets Ollama ({url}) with timeout "
+                                    f"{timeout}ms exceeding {MAX_OLLAMA_TIMEOUT_MS}ms limit."
+                                ),
+                            }
+                        )
+                for forbidden in FORBIDDEN_HOST_AND_ROUTE_TOKENS:
+                    if forbidden in url:
+                        findings.append(
+                            {
+                                "rule": "forbidden-http-host-or-route",
+                                "source": path.name,
+                                "message": (
+                                    f"HTTP Request node '{node_name}' targets forbidden host/route "
+                                    f"'{forbidden}' in url: {url!r}."
+                                ),
+                            }
+                        )
+
+            if node_type == "n8n-nodes-base.code":
+                js_code = params.get("jsCode")
+                if isinstance(js_code, str) and js_code.strip():
+                    cleaned_js = lint_n8n_workflows.strip_js_comments(js_code)
+                    for match in MCP_SERVER_ASSIGNMENT_LINE_RE.finditer(cleaned_js):
+                        assignment_line = match.group(0)
+                        for forbidden in FORBIDDEN_HOST_AND_ROUTE_TOKENS:
+                            if forbidden in assignment_line:
+                                findings.append(
+                                    {
+                                        "rule": "forbidden-code-mcp-server",
+                                        "source": path.name,
+                                        "message": (
+                                            f"Code node '{node_name}' assigns forbidden host/route "
+                                            f"'{forbidden}' to mcp_server: {assignment_line.strip()!r}."
+                                        ),
+                                    }
+                                )
         for token in FORBIDDEN_CREDENTIAL_TOKENS:
             if token in raw_text:
                 findings.append(
@@ -220,6 +375,21 @@ def check_n8n_directory(
                         "rule": "leaked-credential-id",
                         "source": path.name,
                         "message": f"Workflow export contains live credential/account ID '{token}'.",
+                    }
+                )
+
+        # Error workflow check (every non-exempt workflow must route errors to 51wm6aCPgbnUSRSC)
+        if wf_id and wf_id not in ERROR_WORKFLOW_EXEMPT_IDS:
+            settings = wf.get("settings") if isinstance(wf.get("settings"), dict) else {}
+            if settings.get("errorWorkflow") != ERROR_WORKFLOW_ID:
+                findings.append(
+                    {
+                        "rule": "missing-error-workflow",
+                        "source": path.name,
+                        "message": (
+                            f"Workflow settings.errorWorkflow must be set to '{ERROR_WORKFLOW_ID}' "
+                            f"(got {settings.get('errorWorkflow')!r})."
+                        ),
                     }
                 )
 
@@ -335,12 +505,63 @@ def check_n8n_directory(
                 }
             )
 
+    # Root-level workflow export drift check
+    effective_root = repo_root
+    if effective_root is None and n8n_dir.resolve().name == "n8n":
+        effective_root = n8n_dir.resolve().parent
+    if effective_root is not None and effective_root.is_dir():
+        for root_path in sorted(p for p in effective_root.glob("*.json") if p.is_file()):
+            root_raw = root_path.read_text(encoding="utf-8")
+            parsed_root: Any = None
+            try:
+                parsed_root = json.loads(root_raw)
+            except json.JSONDecodeError:
+                parsed_root = None
+            if not _is_root_workflow_export(parsed_root, root_path.name):
+                continue
+            findings.append(
+                {
+                    "rule": "root-level-workflow-export",
+                    "source": root_path.name,
+                    "message": (
+                        f"Root-level n8n workflow export '{root_path.name}' is forbidden; "
+                        "track canonical workflow exports exclusively under n8n/."
+                    ),
+                }
+            )
+            for token in FORBIDDEN_CREDENTIAL_TOKENS:
+                if token in root_raw:
+                    findings.append(
+                        {
+                            "rule": "leaked-credential-id",
+                            "source": root_path.name,
+                            "message": f"Root workflow export contains live credential/account ID '{token}'.",
+                        }
+                    )
+            for root_wf in lint_n8n_workflows._extract_workflows(parsed_root):
+                for node in root_wf.get("nodes") or []:
+                    if isinstance(node, dict) and "credentials" in node:
+                        findings.append(
+                            {
+                                "rule": "leaked-credentials-block",
+                                "source": root_path.name,
+                                "message": (
+                                    f"Node '{node.get('name')}' in root export contains a live "
+                                    "'credentials' block; strip before committing."
+                                ),
+                            }
+                        )
+
     return findings
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Verify all 24 n8n workflows are tracked in Git with valid schemas, stripped secrets, Ollama timeout caps, and tenant isolation guards."
+        description=(
+            "Verify all 24 n8n workflows are tracked in Git with valid schemas, stripped secrets, "
+            "Ollama timeout caps, HTTP resilience settings, errorWorkflow routing, "
+            "tenant isolation guards, and no root-level exports."
+        )
     )
     parser.add_argument(
         "n8n_dir",
@@ -350,6 +571,12 @@ def main(argv: list[str] | None = None) -> int:
         help="Path to the tracked n8n/ workflow directory.",
     )
     parser.add_argument(
+        "--repo-root",
+        type=pathlib.Path,
+        default=None,
+        help="Optional repository root directory to scan for forbidden root-level workflow JSON exports.",
+    )
+    parser.add_argument(
         "--json",
         action="store_true",
         dest="as_json",
@@ -357,7 +584,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    findings = check_n8n_directory(args.n8n_dir)
+    findings = check_n8n_directory(args.n8n_dir, repo_root=args.repo_root)
     if args.as_json:
         print(json.dumps({"expected_workflows": len(EXPECTED_WORKFLOW_IDS), "findings": findings}, indent=2))
         return 1 if findings else 0

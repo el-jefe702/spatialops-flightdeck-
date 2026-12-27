@@ -389,14 +389,15 @@ def test_integrations_block_gmail_and_drive_for_external_tenant_payloads(tmp_pat
 
 
 # ---------------------------------------------------------------------------
-# Acceptance Criterion 7: All 24 tracked workflows in Git + CI drift check catches regressions
+# Acceptance Criterion 7: All 24 tracked workflows pass drift, timeout & HTTP resilience checks
 # ---------------------------------------------------------------------------
 def test_n8n_drift_check_passes_for_repo_and_fails_on_drift(tmp_path: Path) -> None:
-    # Repo n8n/ directory must track all 24 workflows with 0 findings (and no drifted root n8n-*.json)
+    # Repo n8n/ directory must track all 24 workflows with 0 findings and no root export drift
     assert len(list(N8N_DIR.glob("*.json"))) == 24
     assert len(check_n8n_drift.EXPECTED_WORKFLOW_IDS) == 24
     assert check_n8n_drift.check_n8n_directory(N8N_DIR, repo_root=REPO_ROOT) == []
     assert check_n8n_drift.check_n8n_directory(N8N_DIR) == []
+    assert not (REPO_ROOT / "n8n-flightdeck-colab-url-sync.json").exists()
 
     # Telegram Router Ollama probe must cap timeout at 15000ms with retryOnFail disabled
     router_wf = _load_wf("SpatialOps_FlightDeck_Telegram_Router.json")
@@ -407,20 +408,20 @@ def test_n8n_drift_check_passes_for_repo_and_fails_on_drift(tmp_path: Path) -> N
     assert ollama_probe["onError"] == "continueRegularOutput"
 
     # Copy all 24 workflows into an isolated tmp_path/n8n layout
-    tmp_n8n = tmp_path / "n8n"
-    tmp_n8n.mkdir()
+    n8n_copy = tmp_path / "n8n"
+    n8n_copy.mkdir()
     for src in N8N_DIR.glob("*.json"):
-        (tmp_n8n / src.name).write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
-    assert check_n8n_drift.check_n8n_directory(tmp_n8n, repo_root=tmp_path) == []
+        (n8n_copy / src.name).write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
+    assert check_n8n_drift.check_n8n_directory(n8n_copy, repo_root=tmp_path) == []
 
     # Introduce drift:
     # 1. Missing billing workflow + missing core workflow
-    (tmp_n8n / "WF_Billing_Stripe_Webhook.json").unlink()
-    (tmp_n8n / "WF_04_Drive_Catalog.json").unlink()
+    (n8n_copy / "WF_Billing_Stripe_Webhook.json").unlink()
+    (n8n_copy / "WF_04_Drive_Catalog.json").unlink()
     # 2. Drifted root n8n-*.json workflow export
     (tmp_path / "n8n-flightdeck-colab-url-sync.json").write_text("{}", encoding="utf-8")
     # 3. Leaked live credential ID aU4jDp80s2oqIVR3
-    wf03_tmp = tmp_n8n / "WF_03_Rev_Invoicer.json"
+    wf03_tmp = n8n_copy / "WF_03_Rev_Invoicer.json"
     wf03_tmp.write_text(
         wf03_tmp.read_text(encoding="utf-8").replace(
             "WF_03_Rev_Invoicer",
@@ -429,17 +430,17 @@ def test_n8n_drift_check_passes_for_repo_and_fails_on_drift(tmp_path: Path) -> N
         encoding="utf-8",
     )
     # 4. Ollama HTTP timeout exceeding 15000ms
-    router_tmp = tmp_n8n / "SpatialOps_FlightDeck_Telegram_Router.json"
+    router_tmp = n8n_copy / "SpatialOps_FlightDeck_Telegram_Router.json"
     router_data = json.loads(router_tmp.read_text(encoding="utf-8"))
     for node in router_data["nodes"]:
         if node.get("name") == "Check Ollama (Sablier)":
             node["parameters"]["options"]["timeout"] = 180000
     router_tmp.write_text(json.dumps(router_data, indent=2), encoding="utf-8")
 
-    findings = check_n8n_drift.check_n8n_directory(tmp_n8n, repo_root=tmp_path)
+    findings = check_n8n_drift.check_n8n_directory(n8n_copy, repo_root=tmp_path)
     rules = {f["rule"] for f in findings}
     assert "missing-live-workflow" in rules
-    assert "drifted-root-workflow" in rules
+    assert "root-level-workflow-export" in rules
     assert "leaked-credential-id" in rules
     assert "ollama-timeout-exceeded" in rules
 
@@ -448,3 +449,81 @@ def test_n8n_drift_check_passes_for_repo_and_fails_on_drift(tmp_path: Path) -> N
     assert any("f0w1yNOJCJuRaUic" in msg for msg in missing_messages)
     cred_messages = [f["message"] for f in findings if f["rule"] == "leaked-credential-id"]
     assert any("aU4jDp80s2oqIVR3" in msg for msg in cred_messages)
+
+
+def test_tier3_redis_lock_uses_onerror_instead_of_legacy_continue_on_fail() -> None:
+    wf = _load_wf("Tier3_Redis_Concurrency_Lock.json")
+    worker_node = _get_node(wf, "Call Tier 3 Worker")
+    assert "continueOnFail" not in worker_node
+    assert worker_node.get("onError") == "continueRegularOutput"
+    assert worker_node.get("retryOnFail") is True
+    assert worker_node["parameters"].get("sendHeaders") is True
+    headers = worker_node["parameters"]["headerParameters"]["parameters"]
+    assert any(h.get("name") == "Accept" and "application/json" in str(h.get("value")) for h in headers)
+
+
+def test_drift_check_catches_http_resilience_and_root_workflow_regressions(tmp_path: Path) -> None:
+    n8n_copy = tmp_path / "n8n"
+    n8n_copy.mkdir()
+    for src in N8N_DIR.glob("*.json"):
+        (n8n_copy / src.name).write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
+
+    # Baseline copy is clean
+    assert check_n8n_drift.check_n8n_directory(n8n_copy, repo_root=tmp_path) == []
+
+    # 1. Missing Accept header + contradictory retryOnFail: false with maxTries: 3 + missing errorWorkflow
+    wf04_path = n8n_copy / "WF_04_Drive_Catalog.json"
+    wf04 = json.loads(wf04_path.read_text(encoding="utf-8"))
+    wf04["settings"].pop("errorWorkflow", None)
+    embed_node = _get_node(wf04, "Embed (Ollama 768-D)")
+    embed_node["parameters"]["sendHeaders"] = False
+    embed_node["parameters"]["headerParameters"] = {"parameters": []}
+    embed_node["retryOnFail"] = False
+    embed_node["maxTries"] = 3
+    wf04_path.write_text(json.dumps(wf04, indent=2), encoding="utf-8")
+
+    # 2. Invalid retry bounds on a billing workflow
+    billing_path = n8n_copy / "WF_Billing_Checkout_Portal.json"
+    billing_wf = json.loads(billing_path.read_text(encoding="utf-8"))
+    stripe_node = _get_node(billing_wf, "Stripe Create Checkout Session")
+    stripe_node["maxTries"] = 1
+    stripe_node["waitBetweenTries"] = 500
+    billing_path.write_text(json.dumps(billing_wf, indent=2), encoding="utf-8")
+
+    # 3. Legacy continueOnFail: true on HTTP node
+    tier3_path = n8n_copy / "Tier3_Redis_Concurrency_Lock.json"
+    tier3_wf = json.loads(tier3_path.read_text(encoding="utf-8"))
+    worker_node = _get_node(tier3_wf, "Call Tier 3 Worker")
+    worker_node["continueOnFail"] = True
+    tier3_path.write_text(json.dumps(tier3_wf, indent=2), encoding="utf-8")
+
+    # 4. Forbidden root-level workflow JSON export containing live credential ID aU4jDp80s2oqIVR3
+    leaked_root = tmp_path / "n8n-flightdeck-colab-url-sync.json"
+    leaked_root.write_text(
+        json.dumps(
+            {
+                "name": "Stale Root Export",
+                "nodes": [
+                    {
+                        "name": "Receive Colab URL",
+                        "type": "n8n-nodes-base.webhook",
+                        "credentials": {"httpHeaderAuth": {"id": "aU4jDp80s2oqIVR3"}},
+                    }
+                ],
+                "connections": {},
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+
+    findings = check_n8n_drift.check_n8n_directory(n8n_copy, repo_root=tmp_path)
+    rules = {f["rule"] for f in findings}
+    assert "http-missing-accept-header" in rules
+    assert "http-retry-disabled" in rules
+    assert "http-invalid-retry-config" in rules
+    assert "http-legacy-continue-on-fail" in rules
+    assert "missing-error-workflow" in rules
+    assert "root-level-workflow-export" in rules
+    assert "leaked-credential-id" in rules
+    assert "leaked-credentials-block" in rules
