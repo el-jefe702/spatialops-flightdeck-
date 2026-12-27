@@ -642,9 +642,27 @@ function mountStage03QuoteCalculator() {
       delIcon.textContent = 'delete';
       delBtn.appendChild(delIcon);
       delBtn.addEventListener('click', function () {
-        workingItems.splice(idx, 1);
+        const removedIdx = idx;
+        const removedItem = Object.assign({}, workingItems[removedIdx]);
+        const deletedMatterId = activeMatterId();
+        const itemLabel = String(removedItem.title || 'line item').trim() || 'line item';
+        workingItems.splice(removedIdx, 1);
         renderTable();
         commitQuoteToServer(true, 'Removed quote line item');
+        let undone = false;
+        showToast('Removed "' + itemLabel + '"', 'hold', {
+          duration: 6500,
+          actionLabel: 'Undo',
+          onAction: function () {
+            if (undone) return;
+            undone = true;
+            if (activeMatterId() !== deletedMatterId) return;
+            const restoreIdx = Math.min(removedIdx, workingItems.length);
+            workingItems.splice(restoreIdx, 0, removedItem);
+            renderTable();
+            commitQuoteToServer(true, 'Restored quote line item');
+          }
+        });
       });
       tdDel.appendChild(delBtn);
       tr.appendChild(tdDel);
@@ -697,29 +715,40 @@ function mountStage03QuoteCalculator() {
     resetBtn.addEventListener('click', function () {
       const s = loadState();
       const ent = s.entity || 'SpatialOps';
-      resetBtn.disabled = true;
-      authFetch('/api/stage03m1/quote', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ matter_id: activeMatterId(), entity: ent, reset_defaults: true })
-      })
-        .then(function (r) { return r.ok ? r.json() : null; })
-        .then(function (res) {
-          resetBtn.disabled = false;
-          if (!res || !res.state) return;
-          const merged = saveLocalOnly(res.state);
-          workingItems = resolveInitialItems(merged);
-          lastHydratedSignature = JSON.stringify(merged.quote_line_items || []);
-          renderTable();
-          refreshStage03PricingUI(merged);
-          showToast('Reset line items to ' + ent + ' defaults', 'ok');
+      openConfirmModal({
+        id: 'fd-reset-defaults-modal',
+        title: 'Reset Line Items to Defaults?',
+        message: 'Replace all current Stage 03 quote line items with ' + ent + ' default items? Unsaved custom edits will be overwritten.',
+        confirmLabel: 'Reset Defaults',
+        cancelLabel: 'Cancel',
+        tone: 'error',
+        triggerEl: resetBtn
+      }).then(function (confirmed) {
+        if (!confirmed) return;
+        resetBtn.disabled = true;
+        authFetch('/api/stage03m1/quote', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ matter_id: activeMatterId(), entity: ent, reset_defaults: true })
         })
-        .catch(function () {
-          resetBtn.disabled = false;
-          workingItems = buildEntityDefaultLineItems(ent);
-          renderTable();
-          commitQuoteToServer(true);
-        });
+          .then(function (r) { return r.ok ? r.json() : null; })
+          .then(function (res) {
+            resetBtn.disabled = false;
+            if (!res || !res.state) return;
+            const merged = saveLocalOnly(res.state);
+            workingItems = resolveInitialItems(merged);
+            lastHydratedSignature = JSON.stringify(merged.quote_line_items || []);
+            renderTable();
+            refreshStage03PricingUI(merged);
+            showToast('Reset line items to ' + ent + ' defaults', 'ok');
+          })
+          .catch(function () {
+            resetBtn.disabled = false;
+            workingItems = buildEntityDefaultLineItems(ent);
+            renderTable();
+            commitQuoteToServer(true);
+          });
+      });
     });
   }
 
@@ -1150,14 +1179,6 @@ function mountStage01DiscoveryWorkbench() {
     if (draftBanner) draftBanner.hidden = true;
   }
 
-  function saveStage01Draft() {
-    if (typeof saveDraft !== 'function') return;
-    const qs = collectDiscoveryQuestions();
-    const vBox = document.getElementById('fd-voice-prompt-box');
-    const vp = (vBox && !vBox.value.startsWith('Click "Generate')) ? vBox.value : '';
-    saveDraft(activeMatterId(), 'stage01_discovery', { questions: qs, voice_prompt: vp });
-  }
-
   function stage01DraftDiffers(draftQuestions, currentQuestions) {
     const dqs = Array.isArray(draftQuestions) ? draftQuestions : [];
     const cqs = Array.isArray(currentQuestions) ? currentQuestions : [];
@@ -1233,16 +1254,19 @@ function mountStage01DiscoveryWorkbench() {
         discTracker.markDirty(buildDiscoverySnapshot());
       }
       hideDiscoveryDraftBanner();
-      saveStage01Draft();
-      const vBox = document.getElementById('fd-voice-prompt-box');
-      const vp = (vBox && !vBox.value.startsWith('Click "Generate')) ? vBox.value : '';
+    }
+  });
+
+  wrap.addEventListener('focusout', function (e) {
+    if (!e.target || !e.target.classList || !e.target.classList.contains('fd-disc-answer')) return;
+    if (discTracker && discTracker.isDirty()) {
+      discTracker.flushSave();
+    } else if (!discTracker && discoveryDirty) {
       saveState({
-        discovery_json: JSON.stringify({
-          questions: collectDiscoveryQuestions(),
-          voice_prompt: vp,
-          notes: ''
-        })
+        discovery_json: JSON.stringify(buildDiscoverySnapshot())
       });
+    } else if (typeof hasPendingOutbox === 'function' && hasPendingOutbox(activeMatterId()) && typeof flushOutbox === 'function') {
+      flushOutbox(activeMatterId());
     }
   });
 
