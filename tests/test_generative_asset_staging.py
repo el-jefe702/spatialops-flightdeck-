@@ -247,6 +247,7 @@ def test_opted_in_draft_stages_only_in_staging_and_preserves_brand_json(
     assert (staging_dir / "mark.draft.png").is_file()
     assert (staging_dir / "mark.provenance.json").is_file()
     assert db.get_tenant_brand("apex-field") == brand_before
+    assert not (_data_dir / "tenants" / "apex-field" / "brand.json").exists()
     assert not (assets_dir / "apex-field" / "mark.png").exists()
 
     # Verify preview route serves staged bytes with strict headers
@@ -511,6 +512,7 @@ def test_zero_new_dependencies_and_branding_html_controls_present() -> None:
     for elem_id in (
         "generative-staging-section",
         "gen-consent-pill",
+        "gen-pending-count",
         "toggle-gen-consent",
         "gen-asset-slot",
         "gen-prompt-input",
@@ -518,10 +520,42 @@ def test_zero_new_dependencies_and_branding_html_controls_present() -> None:
         "gen-draft-review",
         "gen-draft-preview-img",
         "gen-provenance-badge",
+        "btn-gen-preview-live",
         "btn-gen-approve",
         "btn-gen-reject",
+        "preview-draft-badge",
     ):
         assert f'id="{elem_id}"' in html, f"Missing {elem_id} in branding.html"
+    assert 'aria-pressed="false"' in html
+
+    css = (
+        REPO_ROOT / "stitch_spatialops_flightdeck_dashboard" / "assets" / "flightdeck-branding.css"
+    ).read_text(encoding="utf-8")
+    for selector in (
+        "#preview-draft-badge",
+        "#gen-pending-count",
+        "#btn-gen-draft:disabled",
+        "#btn-gen-approve:disabled",
+        "#btn-gen-reject:disabled",
+        "cursor: not-allowed",
+    ):
+        assert selector in css, f"Missing {selector} in flightdeck-branding.css"
+
+    js = (
+        REPO_ROOT / "stitch_spatialops_flightdeck_dashboard" / "assets" / "flightdeck-branding-ui.js"
+    ).read_text(encoding="utf-8")
+    for token in (
+        "previewDraftSlot",
+        "busyAction",
+        "preview-draft-badge",
+        "assetUrls[previewSlot] = getDraftPreviewUrl(previewSlot, previewRecord)",
+        "gen-pending-count",
+        "(Draft Pending)",
+        "setGenerativeBusy(",
+        "aria-busy",
+        ".finally(",
+    ):
+        assert token in js, f"Missing {token} in flightdeck-branding-ui.js"
 
 
 def test_cross_tenant_rejected_with_403_across_all_six_generative_routes(
@@ -661,3 +695,238 @@ def test_gemini_image_api_blocks_3xx_redirects(
     assert "redirect (302) blocked" in h.json_body["message"].lower()
     assert secret_key not in h.json_body["message"]
 
+
+def test_cross_tenant_generative_routes_return_403_and_preserve_target_state(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _data_dir, assets_dir = _init_temp_data(monkeypatch, tmp_path)
+    _seed_tenant("tenant-a")
+    _seed_tenant("tenant-b")
+    ag.set_tenant_egress_consent("tenant-b", True, updated_by="ops-admin")
+    monkeypatch.setenv("GEMINI_API_KEY", "AIzaTestSecretKey1234567890")
+
+    def _mock_urlopen(req: urllib.request.Request, timeout: float = 0.0) -> _FakeHTTPResponse:
+        return _FakeHTTPResponse(
+            {
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {
+                                    "inlineData": {
+                                        "mimeType": "image/png",
+                                        "data": base64.b64encode(VALID_PNG).decode("ascii"),
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                ]
+            }
+        )
+
+    monkeypatch.setattr(urllib.request, "urlopen", _mock_urlopen)
+    ag.generate_staged_draft("tenant-b", "mark", "minimalist cyan geometric emblem")
+
+    outbound_called = False
+
+    def _forbid_urlopen(*args: Any, **kwargs: Any) -> Any:
+        nonlocal outbound_called
+        outbound_called = True
+        raise AssertionError("Cross-tenant draft request must not call urllib.request.urlopen")
+
+    monkeypatch.setattr(urllib.request, "urlopen", _forbid_urlopen)
+
+    operator_a = db.AuthPrincipal(
+        user_id="op-a@tenant-a.example",
+        tenant_id="tenant-a",
+        role="tenant_operator",
+        allowed_avenues=("it_whitelabel",),
+        auth_method="api_key",
+    )
+    viewer_a = db.AuthPrincipal(
+        user_id="viewer-a@tenant-a.example",
+        tenant_id="tenant-a",
+        role="tenant_viewer",
+        allowed_avenues=("it_whitelabel",),
+        auth_method="api_key",
+    )
+
+    # Cross-tenant GET (including HEAD / send_body=False) must return 403 FORBIDDEN_TENANT_SCOPE
+    for principal in (operator_a, viewer_a):
+        for path in (
+            "/api/tenants/tenant-b/generative",
+            "/api/tenants/tenant-b/generative/status",
+            "/api/tenants/tenant-b/generative/drafts/mark/preview",
+        ):
+            for send_body in (True, False):
+                h = _DummyHandler(path, principal=principal)
+                handled = routes_branding.handle_get_branding(h, path, {}, send_body=send_body)
+                assert handled is True
+                assert h.status_code == 403
+                assert h.json_body["error"] == "FORBIDDEN_TENANT_SCOPE"
+                assert h.wfile.getvalue() == b""
+
+    # Cross-tenant POST by tenant_operator must return 403 FORBIDDEN_TENANT_SCOPE without side effects
+    for action, payload in (
+        ("consent", {"cloud_egress_consent": False}),
+        ("draft", {"slot": "mark", "prompt": "cyan geometric hexagon"}),
+        ("approve", {"slot": "mark"}),
+        ("reject", {"slot": "mark"}),
+    ):
+        path = f"/api/tenants/tenant-b/generative/{action}"
+        h = _DummyHandler(path, principal=operator_a)
+        handled = routes_branding.handle_post_branding(h, path, payload, qs={})
+        assert handled is True
+        assert h.status_code == 403
+        assert h.json_body["error"] == "FORBIDDEN_TENANT_SCOPE"
+
+    # Cross-tenant POST by tenant_viewer must also fail closed with 403
+    for action, payload in (
+        ("consent", {"cloud_egress_consent": False}),
+        ("draft", {"slot": "mark", "prompt": "cyan geometric hexagon"}),
+        ("approve", {"slot": "mark"}),
+        ("reject", {"slot": "mark"}),
+    ):
+        path = f"/api/tenants/tenant-b/generative/{action}"
+        h = _DummyHandler(path, principal=viewer_a)
+        handled = routes_branding.handle_post_branding(h, path, payload, qs={})
+        assert handled is True
+        assert h.status_code == 403
+
+    # Conflicting tenant_id in query string, header, or body on same-tenant slug must return 403
+    h_qs = _DummyHandler("/api/tenants/tenant-a/generative/status?tenant_id=tenant-b", principal=operator_a)
+    assert routes_branding.handle_get_branding(
+        h_qs,
+        "/api/tenants/tenant-a/generative/status",
+        {"tenant_id": ["tenant-b"]},
+        send_body=True,
+    ) is True
+    assert h_qs.status_code == 403
+    assert h_qs.json_body["error"] == "FORBIDDEN_TENANT_SCOPE"
+
+    h_hdr = _DummyHandler("/api/tenants/tenant-a/generative/status", principal=operator_a)
+    h_hdr.headers["X-Tenant-Id"] = "tenant-b"
+    assert routes_branding.handle_get_branding(
+        h_hdr,
+        "/api/tenants/tenant-a/generative/status",
+        {},
+        send_body=True,
+    ) is True
+    assert h_hdr.status_code == 403
+    assert h_hdr.json_body["error"] == "FORBIDDEN_TENANT_SCOPE"
+
+    h_body = _DummyHandler("/api/tenants/tenant-a/generative/consent", principal=operator_a)
+    assert routes_branding.handle_post_branding(
+        h_body,
+        "/api/tenants/tenant-a/generative/consent",
+        {"cloud_egress_consent": True, "tenant_id": "tenant-b"},
+        qs={},
+    ) is True
+    assert h_body.status_code == 403
+    assert h_body.json_body["error"] == "FORBIDDEN_TENANT_SCOPE"
+
+    # Confirm tenant-b state was untouched and no outbound call occurred
+    assert outbound_called is False
+    status_b = ag.get_staging_status("tenant-b")
+    assert status_b["cloud_egress_consent"] is True
+    assert (assets_dir / "tenant-b" / "staging" / "mark.draft.png").is_file()
+    assert tb.load_tenant_brand("tenant-b")["visuals"]["custom_assets"] == {}
+
+
+def test_same_tenant_and_internal_admin_retain_generative_route_access(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _init_temp_data(monkeypatch, tmp_path)
+    _seed_tenant("tenant-b")
+    ag.set_tenant_egress_consent("tenant-b", True, updated_by="ops-admin")
+    monkeypatch.setenv("GEMINI_API_KEY", "AIzaTestSecretKey1234567890")
+
+    def _mock_urlopen(req: urllib.request.Request, timeout: float = 0.0) -> _FakeHTTPResponse:
+        return _FakeHTTPResponse(
+            {
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {
+                                    "inlineData": {
+                                        "mimeType": "image/png",
+                                        "data": base64.b64encode(VALID_PNG).decode("ascii"),
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                ]
+            }
+        )
+
+    monkeypatch.setattr(urllib.request, "urlopen", _mock_urlopen)
+    ag.generate_staged_draft("tenant-b", "mark", "minimalist cyan geometric emblem")
+
+    admin_b = db.AuthPrincipal(
+        user_id="admin-b@tenant-b.example",
+        tenant_id="tenant-b",
+        role=db.ROLE_TENANT_ADMIN,
+        allowed_avenues=("it_whitelabel",),
+        auth_method="api_key",
+    )
+    operator_b = db.AuthPrincipal(
+        user_id="op-b@tenant-b.example",
+        tenant_id="tenant-b",
+        role="tenant_operator",
+        allowed_avenues=("it_whitelabel",),
+        auth_method="api_key",
+    )
+    viewer_b = db.AuthPrincipal(
+        user_id="viewer-b@tenant-b.example",
+        tenant_id="tenant-b",
+        role="tenant_viewer",
+        allowed_avenues=("it_whitelabel",),
+        auth_method="api_key",
+    )
+    internal_admin = db.AuthPrincipal(
+        user_id="admin@spatialops.example",
+        tenant_id="tenant-a",
+        role="internal_admin",
+        allowed_avenues=("it_whitelabel",),
+        auth_method="oidc",
+    )
+
+    # Same-tenant viewer, same-tenant operator, and cross-tenant internal_admin can read status & preview
+    for principal in (viewer_b, operator_b, internal_admin):
+        h_status = _DummyHandler("/api/tenants/tenant-b/generative/status", principal=principal)
+        assert routes_branding.handle_get_branding(
+            h_status, "/api/tenants/tenant-b/generative/status", {}, send_body=True
+        ) is True
+        assert h_status.status_code == 200
+        assert h_status.json_body["cloud_egress_consent"] is True
+
+        h_prev = _DummyHandler("/api/tenants/tenant-b/generative/drafts/mark/preview", principal=principal)
+        assert routes_branding.handle_get_branding(
+            h_prev, "/api/tenants/tenant-b/generative/drafts/mark/preview", {}, send_body=True
+        ) is True
+        assert h_prev.status_code == 200
+        assert h_prev.wfile.getvalue() == VALID_PNG
+
+    # Same-tenant admin can update consent; same-tenant operator can approve draft
+    h_consent = _DummyHandler("/api/tenants/tenant-b/generative/consent", principal=admin_b)
+    assert routes_branding.handle_post_branding(
+        h_consent, "/api/tenants/tenant-b/generative/consent", {"cloud_egress_consent": True}, qs={}
+    ) is True
+    assert h_consent.status_code == 200
+
+    h_approve = _DummyHandler("/api/tenants/tenant-b/generative/approve", principal=operator_b)
+    assert routes_branding.handle_post_branding(
+        h_approve, "/api/tenants/tenant-b/generative/approve", {"slot": "mark"}, qs={}
+    ) is True
+    assert h_approve.status_code == 200
+
+    # internal_admin can mutate across tenants
+    h_admin_consent = _DummyHandler("/api/tenants/tenant-b/generative/consent", principal=internal_admin)
+    assert routes_branding.handle_post_branding(
+        h_admin_consent, "/api/tenants/tenant-b/generative/consent", {"cloud_egress_consent": False}, qs={}
+    ) is True
+    assert h_admin_consent.status_code == 200
+    assert h_admin_consent.json_body["consent"]["cloud_egress_consent"] is False

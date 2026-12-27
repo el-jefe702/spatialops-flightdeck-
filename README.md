@@ -50,7 +50,7 @@ Zero heavy web-framework dependencies — built on Python 3.12 stdlib HTTP, SQLi
 - **Migration & Deployment Tooling:** `scripts/migrate_sqlite_to_pg_s3.py` migrates existing SQLite + local artifacts to PostgreSQL + S3, and `deploy/server726-migrate.sh` bootstraps/updates permanent host deployments on port `8726`.
 
 ### 4. Authentication & RBAC (`backend/auth/`, `deploy/oidc/`)
-- **Cloudflare Access & Tunnel Zero Trust:** `nginx.conf` strips spoofed `Cf-*` headers outside trusted Docker bridge ranges; `backend/app.py` verifies Cloudflare Access RS256 JWTs (`CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD`) and rejects unauthenticated `/api/*` requests (except `/api/health`) when `REQUIRE_CF_ACCESS_JWT=true`.
+- **Cloudflare Access & Tunnel Zero Trust:** `nginx.conf` strips spoofed `Cf-*` headers outside trusted Docker bridge ranges; `backend/app.py` verifies Cloudflare Access RS256 JWTs (`CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD`) and rejects unauthenticated `/api/*` requests (except `/api/health`) when `REQUIRE_CF_ACCESS_JWT=true`. Verified Cloudflare Access identities **fail closed** (`403 TENANT_ACCESS_DENIED`) unless mapped via `CF_ACCESS_IDENTITY_MAP`, `CF_ACCESS_ADMIN_EMAILS`, or verified custom JWT claims. Existing single-operator stacks upgrading before setting an allowlist may temporarily opt in to legacy admin fallback with the deprecated `CF_ACCESS_ALLOW_UNMAPPED_ADMIN=true` flag (default `false`; ignored whenever `CF_ACCESS_IDENTITY_MAP` or `CF_ACCESS_ADMIN_EMAILS` is set).
 - **External OIDC Proxy & Tenant JWT RBAC:** `backend/auth/__init__.py` verifies OIDC RS256 JWTs in pure Python stdlib (`OIDC_ISSUER`, `OIDC_AUDIENCE`, `OIDC_JWKS_URL`) with a default 15-minute max token lifetime (`OIDC_MAX_TOKEN_LIFETIME=900`), enforcing roles (`internal_admin`, `tenant_admin`, `tenant_operator`, `tenant_viewer`, `m2m_worker`), `allowed_avenues` claims, and `internal_admin`-only paths (`/api/rsi/*`, `/api/esp32/hud`, `/api/ollama/*`). A reference Keycloak realm export is provided in `deploy/oidc/keycloak-realm-flightdeck.json`.
 - **Scoped Tenant API Keys & Telegram Mini App Auth:** Tenants can issue and revoke scoped bearer API keys (`/api/auth/keys`, `/api/auth/keys/revoke`), inspect identity via `/api/auth/me` and `/api/auth/whoami`, and authenticate Telegram Mini App sessions via `X-Telegram-Init-Data` (`TELEGRAM_BOT_TOKEN`, `TELEGRAM_ALLOWED_USER_IDS`).
 
@@ -123,6 +123,9 @@ All variables below are verified in `docker-compose.yml`, `scripts/entrypoint.sh
 | :--- | :--- | :--- |
 | `REQUIRE_CF_ACCESS_JWT` | `true` | Enforce Cloudflare Access JWT / bearer auth on `/api/*` (except `/api/health`) |
 | `CF_ACCESS_TEAM_DOMAIN` / `CF_ACCESS_AUD` | `""` | Cloudflare Access team domain and JWT audience |
+| `CF_ACCESS_IDENTITY_MAP` | `""` | JSON object mapping Cloudflare Access email, `sub`, or `@domain` to `{tenant_id, role, allowed_avenues}` |
+| `CF_ACCESS_ADMIN_EMAILS` | `""` | Comma-separated Cloudflare Access emails or `sub` values granted `internal_admin` |
+| `CF_ACCESS_ALLOW_UNMAPPED_ADMIN` | `false` | **Deprecated (temporary migration escape hatch):** set `true` only on legacy single-operator stacks without `CF_ACCESS_IDENTITY_MAP` or `CF_ACCESS_ADMIN_EMAILS` to allow unmapped CF Access JWTs as `internal_admin` (emits startup warning and `/api/auth/config` diagnostic; ignored once any allowlist/map is set; scheduled for removal in a follow-up release) |
 | `FLIGHTDECK_API_TOKEN` | `""` | Static bearer / `X-FlightDeck-Token` API token for automation |
 | `CLOUDFLARE_TUNNEL_TOKEN` | **required** for `flightdeck-tunnel` | `cloudflared` tunnel token |
 | `OIDC_ISSUER` / `OIDC_AUDIENCE` / `OIDC_JWKS_URL` | `""` | External OIDC RS256 JWT verification settings |

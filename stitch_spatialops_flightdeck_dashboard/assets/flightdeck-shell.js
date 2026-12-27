@@ -1,6 +1,34 @@
 /* Auto-split from flightdeck-nav.js — SpatialOps, LLC Flightdeck */
 'use strict';
 
+const RAIL_INSPECTOR_CACHE_TTL_MS = 30000;
+const _railInspectorCache = {};
+
+function _railInspectorCacheKey(matterId, tenantIdOverride) {
+  const tid = tenantIdOverride !== undefined
+    ? String(tenantIdOverride || '').trim()
+    : (typeof getActiveTenantId === 'function' ? getActiveTenantId() : '');
+  return tid + '\n' + String(matterId || '');
+}
+
+function invalidateRailInspectorCache(matterId, options) {
+  const opts = options && typeof options === 'object' ? options : {};
+  if (opts.preserveRailInspectorCache) return;
+  const mid = matterId ? String(matterId) : '';
+  if (!mid) {
+    Object.keys(_railInspectorCache).forEach(function (k) {
+      delete _railInspectorCache[k];
+    });
+    return;
+  }
+  const key = _railInspectorCacheKey(mid, opts.tenantId);
+  delete _railInspectorCache[key];
+}
+
+if (typeof onReadCacheInvalidate === 'function') {
+  onReadCacheInvalidate(invalidateRailInspectorCache);
+}
+
 function isMainFlightDeckPath() {
   const p = (window.location && window.location.pathname) || '';
   return p === '/' || p === '/index.html';
@@ -22,10 +50,11 @@ function mountPipelineStepper() {
   const nav = document.createElement('nav');
   nav.id = 'fd-pipeline-stepper';
   nav.setAttribute('aria-label', 'Global Pipeline Stepper');
-  nav.className = 'bg-surface-container-low border-b border-outline-variant px-3 md:px-2xl py-1 md:py-xs flex flex-nowrap md:flex-wrap items-center justify-between gap-sm z-20';
+  nav.className = 'bg-surface-container-low border-b border-outline-variant px-3 md:px-2xl py-1 flex flex-nowrap items-center justify-between gap-sm z-20';
 
   const left = document.createElement('div');
-  left.className = 'flex items-center gap-xs overflow-x-auto no-scrollbar py-0.5 min-w-0 w-full xl:w-auto';
+  left.id = 'fd-pipeline-stepper-track';
+  left.className = 'flex items-center gap-xs overflow-x-auto no-scrollbar py-0.5 min-w-0 flex-1';
 
   const activeMid = activeMatterId();
 
@@ -77,9 +106,10 @@ function mountPipelineStepper() {
   });
 
   const right = document.createElement('div');
-  right.className = 'hidden xl:flex items-center gap-sm font-mono text-mono-sm text-on-surface-variant';
+  right.id = 'fd-stepper-right';
+  right.className = 'hidden md:flex items-center gap-sm font-mono text-mono-sm text-on-surface-variant shrink-0';
   right.innerHTML =
-    '<button type="button" id="fd-cmdk-trigger" class="inline-flex items-center gap-1.5 px-sm py-1 rounded bg-surface border border-outline-variant text-on-surface-variant hover:border-primary hover:text-primary transition-colors cursor-pointer" title="Open Command Palette (Cmd+K / Ctrl+K)">' +
+    '<button type="button" id="fd-cmdk-trigger" class="inline-flex items-center gap-1.5 px-sm py-1 rounded bg-surface border border-outline-variant text-on-surface-variant hover:border-primary hover:text-primary transition-colors cursor-pointer shrink-0" title="Open Command Palette (Cmd+K / Ctrl+K)">' +
       '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">search</span>' +
       '<span>Command</span>' +
       '<kbd class="px-1 rounded bg-surface-container border border-outline-variant text-[10px] text-primary">⌘K</kbd>' +
@@ -98,9 +128,31 @@ function mountPipelineStepper() {
   nav.appendChild(right);
   header.insertAdjacentElement('afterend', nav);
 
+  function syncStepperFade() {
+    const hasOverflow = left.scrollWidth > left.clientWidth + 2;
+    const atEnd = (left.scrollLeft + left.clientWidth) >= (left.scrollWidth - 2);
+    if (hasOverflow && !atEnd) {
+      left.classList.add('fd-stepper-scroll-fade');
+    } else {
+      left.classList.remove('fd-stepper-scroll-fade');
+    }
+  }
+  left.addEventListener('scroll', syncStepperFade, { passive: true });
+  window.addEventListener('resize', syncStepperFade, { passive: true });
+  syncStepperFade();
+  if (typeof window.requestAnimationFrame === 'function') {
+    window.requestAnimationFrame(syncStepperFade);
+  }
+  if (typeof window.setTimeout === 'function') {
+    window.setTimeout(syncStepperFade, 180);
+  } else if (typeof setTimeout === 'function') {
+    setTimeout(syncStepperFade, 180);
+  }
+
   mountStageFlowNav();
   refreshStepperVisuals(loadState());
   mountLifecycleStatusBar();
+  refreshBillingDunningStrip(loadState());
 
   window.addEventListener('hashchange', function () {
     refreshStepperVisuals(loadState());
@@ -256,6 +308,7 @@ function refreshStepperVisuals(state) {
       pill.title = stepTitle(key, verdict);
     }
   });
+  refreshBillingDunningStrip(state);
 }
 
 function stepTitle(key, verdict) {
@@ -798,10 +851,18 @@ function wireHeaderShell() {
     refreshLifecycleStatusBar(merged);
   }
 
-  function hydrateFromRemote() {
+  function readRemoteState(targetMid, options) {
+    const midVal = targetMid !== undefined ? targetMid : (state.matter_id || '');
+    if (typeof fetchMatterState === 'function') {
+      return fetchMatterState(midVal, options);
+    }
+    const q = midVal ? ('?matter_id=' + encodeURIComponent(midVal)) : '';
     const fetcher = typeof authFetch === 'function' ? authFetch : fetch;
-    return fetcher('/api/state' + queryMid)
-      .then(parseRemoteStateResponse)
+    return fetcher('/api/state' + q).then(parseRemoteStateResponse);
+  }
+
+  function hydrateFromRemote() {
+    return readRemoteState(state.matter_id || '')
       .then(function (remote) {
         if (!remote) return;
         if (remote.matter_id !== activeMatterId()) {
@@ -823,8 +884,7 @@ function wireHeaderShell() {
             window.history.replaceState(null, '', cleanUrl);
           }
           if (fallbackMid !== remote.matter_id) {
-            return authFetch('/api/state?matter_id=' + encodeURIComponent(fallbackMid))
-              .then(parseRemoteStateResponse)
+            return readRemoteState(fallbackMid)
               .then(function (fallbackRemote) {
                 if (!fallbackRemote) return;
                 applyRemoteStateIfSafe(fallbackRemote, true);
@@ -865,10 +925,9 @@ function wireHeaderShell() {
   if (hasPending && typeof flushOutbox === 'function') {
     const meta = typeof getMatterSyncMeta === 'function' ? getMatterSyncMeta(state.matter_id) : null;
     const syncedTs = meta && typeof parseIsoTimestamp === 'function' ? parseIsoTimestamp(meta.lastSyncedAt) : NaN;
+    let bootSyncPromise;
     if (!isNaN(syncedTs)) {
-      const fetcher = typeof authFetch === 'function' ? authFetch : fetch;
-      fetcher('/api/state' + queryMid)
-        .then(parseRemoteStateResponse)
+      bootSyncPromise = readRemoteState(state.matter_id || '')
         .then(function (remote) {
           const remoteTs = remote && typeof parseIsoTimestamp === 'function'
             ? parseIsoTimestamp(remote.updated_at)
@@ -877,14 +936,30 @@ function wireHeaderShell() {
             if (typeof showToast === 'function' && typeof document !== 'undefined' && document.body) {
               showToast('Sync conflict: server updated while offline — local queued changes preserved', 'hold');
             }
-            return;
+            return { conflicted: true, remote: remote };
           }
-          return flushOutbox(state.matter_id).then(hydrateFromRemote, hydrateFromRemote);
+          return flushOutbox(state.matter_id).then(function (flushRes) {
+            return { conflicted: false, flushResult: flushRes };
+          });
         })
-        .catch(function (err) { console.warn('[flightdeck]', err); });
+        .catch(function (err) {
+          console.warn('[flightdeck]', err);
+          return { conflicted: false, error: err };
+        });
     } else {
-      flushOutbox(state.matter_id).then(hydrateFromRemote, hydrateFromRemote);
+      bootSyncPromise = flushOutbox(state.matter_id).then(function (flushRes) {
+        return { conflicted: false, flushResult: flushRes };
+      });
     }
+    if (typeof registerMatterBootSync === 'function') {
+      bootSyncPromise = registerMatterBootSync(state.matter_id, bootSyncPromise);
+    }
+    bootSyncPromise.then(function (syncRes) {
+      if (syncRes && syncRes.conflicted) return;
+      return hydrateFromRemote();
+    }, function () {
+      return hydrateFromRemote();
+    });
   } else {
     hydrateFromRemote();
   }
@@ -1072,6 +1147,7 @@ function wireResponsiveHeader() {
   entitySection.appendChild(entityHeading);
 
   const statusSection = document.createElement('div');
+  statusSection.id = 'fd-header-status-section';
   statusSection.className = 'flex flex-col gap-xs pt-sm border-t border-outline-variant';
   const statusHeading = document.createElement('span');
   statusHeading.className = 'font-mono text-mono-sm text-on-surface-variant uppercase tracking-wider';
@@ -1103,16 +1179,40 @@ function wireResponsiveHeader() {
   const mobileMq = window.matchMedia('(max-width: 767px)');
 
   function syncHeaderSlotPlacement(isMobile) {
+    const nickBtn = document.getElementById('active-matter-nickname');
+    const sepDot = matterRow ? matterRow.querySelector('.fd-mobile-matter-sep') : null;
+    const lifecycleBar = document.getElementById('fd-lifecycle-status-bar');
+    const stepperRight = document.getElementById('fd-stepper-right');
+    const cmdkTrigger = document.getElementById('fd-cmdk-trigger');
+
     if (isMobile) {
+      if (sepDot) sepDot.hidden = true;
+      if (nickBtn) matterSection.appendChild(nickBtn);
       if (matterControls) matterSection.appendChild(matterControls);
       if (entityNav) entitySection.appendChild(entityNav);
       if (rightGroup) statusSection.appendChild(rightGroup);
+      if (lifecycleBar) statusSection.appendChild(lifecycleBar);
       setPopoverOpen(false, false);
     } else {
       setPopoverOpen(false, false);
+      if (sepDot) sepDot.hidden = false;
+      if (nickBtn && matterRow) {
+        if (matterControls && matterControls.parentElement === matterRow) {
+          matterRow.insertBefore(nickBtn, matterControls);
+        } else {
+          matterRow.appendChild(nickBtn);
+        }
+      }
       if (matterControls && matterRow) matterRow.appendChild(matterControls);
       if (entityNav) header.insertBefore(entityNav, actionsBtn);
       if (rightGroup) header.insertBefore(rightGroup, actionsBtn);
+      if (lifecycleBar && stepperRight) {
+        if (cmdkTrigger && cmdkTrigger.parentElement === stepperRight) {
+          stepperRight.insertBefore(lifecycleBar, cmdkTrigger);
+        } else {
+          stepperRight.appendChild(lifecycleBar);
+        }
+      }
     }
   }
 
@@ -1777,7 +1877,7 @@ function wireMainFlightDeck() {
 
   mountInspectorEntityMetadata();
 
-  function hydrateRailInspector(stageKey, stateOverride) {
+  function hydrateRailInspector(stageKey, stateOverride, options) {
     const key = (stageKey && RAIL_STAGE_META[stageKey]) ? stageKey : (activeStage || '03-m1');
     activeStage = key;
     const s = stateOverride || loadState();
@@ -1847,30 +1947,54 @@ function wireMainFlightDeck() {
 
     const seq = ++inspectorFetchSeq;
     const midQuery = '?matter_id=' + encodeURIComponent(mid);
+    const forceRefresh = Boolean(options && options.forceRefresh);
+    const cacheKey = _railInspectorCacheKey(mid);
+    const now = Date.now();
+    const cached = !forceRefresh && _railInspectorCache[cacheKey] ? _railInspectorCache[cacheKey] : null;
+    const fetchOpts = forceRefresh ? { forceRefresh: true } : undefined;
 
-    apiFetch('/api/stage02/files' + midQuery).then(function (res) {
-      if (seq !== inspectorFetchSeq) return;
-      if (!res.ok || !res.data) {
-        renderInspectorArtifacts([], mid, 'Unable to load artifacts from /api/stage02/files');
-        return;
-      }
-      const files = Array.isArray(res.data.files) ? res.data.files : [];
-      renderInspectorArtifacts(files, mid, '');
-      renderInspectorChecklist(key, loadState(), files.length);
+    if (cached && cached.files && (now - cached.files.fetchedAt) < RAIL_INSPECTOR_CACHE_TTL_MS) {
+      const cachedFiles = cached.files.data;
+      renderInspectorArtifacts(cachedFiles, mid, '');
+      renderInspectorChecklist(key, loadState(), cachedFiles.length);
       if (jsonPre) {
-        jsonPre.textContent = JSON.stringify(buildInspectorStageJson(key, loadState(), files.length), null, 2);
+        jsonPre.textContent = JSON.stringify(buildInspectorStageJson(key, loadState(), cachedFiles.length), null, 2);
       }
-    });
+    } else {
+      apiFetch('/api/stage02/files' + midQuery, fetchOpts).then(function (res) {
+        if (!res.ok || !res.data) {
+          if (seq !== inspectorFetchSeq) return;
+          renderInspectorArtifacts([], mid, 'Unable to load artifacts from /api/stage02/files');
+          return;
+        }
+        const files = Array.isArray(res.data.files) ? res.data.files : [];
+        if (!_railInspectorCache[cacheKey]) _railInspectorCache[cacheKey] = {};
+        _railInspectorCache[cacheKey].files = { data: files, fetchedAt: Date.now() };
+        if (seq !== inspectorFetchSeq) return;
+        renderInspectorArtifacts(files, mid, '');
+        renderInspectorChecklist(key, loadState(), files.length);
+        if (jsonPre) {
+          jsonPre.textContent = JSON.stringify(buildInspectorStageJson(key, loadState(), files.length), null, 2);
+        }
+      });
+    }
 
-    apiFetch('/api/events' + midQuery + '&limit=50').then(function (res) {
-      if (seq !== inspectorFetchSeq) return;
-      if (!res.ok || !res.data) {
-        renderInspectorLogs([], key, mid, 'Unable to load gate logs from /api/events');
-        return;
-      }
-      const events = Array.isArray(res.data.events) ? res.data.events : [];
-      renderInspectorLogs(events, key, mid, '');
-    });
+    if (cached && cached.events && (now - cached.events.fetchedAt) < RAIL_INSPECTOR_CACHE_TTL_MS) {
+      renderInspectorLogs(cached.events.data, key, mid, '');
+    } else {
+      apiFetch('/api/events' + midQuery + '&limit=50', fetchOpts).then(function (res) {
+        if (!res.ok || !res.data) {
+          if (seq !== inspectorFetchSeq) return;
+          renderInspectorLogs([], key, mid, 'Unable to load gate logs from /api/events');
+          return;
+        }
+        const events = Array.isArray(res.data.events) ? res.data.events : [];
+        if (!_railInspectorCache[cacheKey]) _railInspectorCache[cacheKey] = {};
+        _railInspectorCache[cacheKey].events = { data: events, fetchedAt: Date.now() };
+        if (seq !== inspectorFetchSeq) return;
+        renderInspectorLogs(events, key, mid, '');
+      });
+    }
   }
 
   window.__fdHydrateRailInspector = hydrateRailInspector;
@@ -1878,7 +2002,7 @@ function wireMainFlightDeck() {
   function syncActiveStage(stageKey) {
     if (!stageKey || !STAGE_ROUTES[stageKey]) return;
     activeStage = stageKey;
-    const next = saveState({ selectedStage: stageKey });
+    const next = saveState({ selectedStage: stageKey }, undefined, { preserveRailInspectorCache: true });
     refreshRailGateBadges(next);
     if (typeof window.selectStage !== 'function') {
       hydrateRailInspector(stageKey, next);
@@ -1960,7 +2084,7 @@ function wireMainFlightDeck() {
       }
       if (nextStage === 'rail') {
         refreshRailGateBadges(next);
-        hydrateRailInspector(activeStage, next);
+        hydrateRailInspector(activeStage, next, { forceRefresh: true });
         showToast('Gate ' + activeStage.toUpperCase() + ' approved · pipeline rail updated', 'ok');
         return;
       }
@@ -1975,7 +2099,7 @@ function wireMainFlightDeck() {
       gates[activeStage] = 'HELD';
       const next = saveState({ gates: gates }, 'Held stage ' + activeStage);
       refreshRailGateBadges(next);
-      hydrateRailInspector(activeStage, next);
+      hydrateRailInspector(activeStage, next, { forceRefresh: true });
       showToast('Stage ' + activeStage.toUpperCase() + ' placed on HOLD / Risk Flagged', 'hold');
     });
   }
@@ -2710,7 +2834,24 @@ function mountLifecycleStatusBar() {
 
   bar.appendChild(left);
   bar.appendChild(right);
-  anchor.insertAdjacentElement('afterend', bar);
+
+  const stepperRight = document.getElementById('fd-stepper-right');
+  const cmdkTrigger = document.getElementById('fd-cmdk-trigger');
+  const statusSection = document.getElementById('fd-header-status-section');
+  const isMobileViewport = typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 767px)').matches;
+
+  if (stepperRight) {
+    bar.classList.add('fd-lifecycle-inline');
+    if (isMobileViewport && statusSection) {
+      statusSection.appendChild(bar);
+    } else if (cmdkTrigger && cmdkTrigger.parentElement === stepperRight) {
+      stepperRight.insertBefore(bar, cmdkTrigger);
+    } else {
+      stepperRight.appendChild(bar);
+    }
+  } else {
+    anchor.insertAdjacentElement('afterend', bar);
+  }
 
   refreshLifecycleStatusBar(loadState());
 }
@@ -2891,7 +3032,7 @@ function openMatterCloseoutModal(options) {
         window.__fdSyncInspectorMeta(merged);
       }
       if (typeof window.__fdHydrateRailInspector === 'function') {
-        window.__fdHydrateRailInspector(merged.selectedStage || '03-m1', merged);
+        window.__fdHydrateRailInspector(merged.selectedStage || '03-m1', merged, { forceRefresh: true });
       }
     }
     if (typeof window.__fdRefreshLaunchpadMatters === 'function') {
@@ -3269,3 +3410,542 @@ function openMatterCloseoutModal(options) {
     });
 }
 window.openMatterCloseoutModal = openMatterCloseoutModal;
+
+// --- GLOBAL BILLING DUNNING STRIP & HTTP 402 / SEAT-LIMIT RECOVERY DIALOG ---
+const _INTERNAL_BILLING_ENTITIES = {
+  spatialops: true,
+  'spatialops, llc': true,
+  'spatialops llc': true,
+  slcreations: true,
+  'slcreations, llc': true,
+  'slcreations llc': true,
+  'defiant fungi': true,
+  defiant_fungi: true,
+  defiantfungi: true
+};
+
+let _billingDunningCacheKey = '';
+let _billingDunningInFlightKey = '';
+let _billingDunningFetchSeq = 0;
+
+function isInternalBillingEntity(entity) {
+  if (entity == null) return true;
+  const normalized = String(entity).trim().toLowerCase();
+  if (!normalized) return true;
+  if (_INTERNAL_BILLING_ENTITIES[normalized]) return true;
+  const compact = normalized.replace(/[^a-z0-9]+/g, '');
+  return compact === 'spatialops' || compact === 'spatialopsllc' ||
+    compact === 'slcreations' || compact === 'slcreationsllc' ||
+    compact === 'defiantfungi';
+}
+window.isInternalBillingEntity = isInternalBillingEntity;
+
+function _formatGraceDeadlineUtc(rawIso) {
+  if (!rawIso) return 'expiry';
+  const str = String(rawIso).trim();
+  if (!str) return 'expiry';
+  const m = str.match(/^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})(?::\d{2})?(?:\.\d+)?(?:Z|\+00:00)$/i);
+  if (m) return m[1] + ' ' + m[2] + ' UTC';
+  const parsed = Date.parse(str);
+  if (!isNaN(parsed)) {
+    const d = new Date(parsed);
+    const pad = function (n) { return n < 10 ? '0' + n : String(n); };
+    return d.getUTCFullYear() + '-' + pad(d.getUTCMonth() + 1) + '-' + pad(d.getUTCDate()) +
+      ' ' + pad(d.getUTCHours()) + ':' + pad(d.getUTCMinutes()) + ' UTC';
+  }
+  return str;
+}
+
+function _openStripePortalViaApi(triggerBtn, onError) {
+  const origText = triggerBtn ? triggerBtn.textContent : '';
+  if (triggerBtn) {
+    triggerBtn.disabled = true;
+    triggerBtn.textContent = 'Opening Portal…';
+  }
+  const returnUrl = (window.location && window.location.href) || '/';
+  return apiFetch('/api/billing/portal', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ return_url: returnUrl }),
+    skipBillingModal: true,
+    skipOfflineQueue: true
+  }).then(function (res) {
+    const url = res && res.ok && res.data && res.data.url ? String(res.data.url) : '';
+    if (url && /^https?:\/\//i.test(url)) {
+      window.location.href = url;
+      return res;
+    }
+    const msg = (res && res.data && (res.data.message || res.data.error)) ||
+      (res && res.errorMessage) ||
+      'Unable to open Stripe Billing Portal. View Plans on Launchpad to activate or manage billing.';
+    if (triggerBtn) {
+      triggerBtn.disabled = false;
+      triggerBtn.textContent = origText;
+    }
+    if (typeof onError === 'function') {
+      onError(msg);
+    } else if (typeof showToast === 'function') {
+      showToast(msg, 'error', { force: true });
+    }
+    return res;
+  }).catch(function (err) {
+    console.warn('[flightdeck] billing portal request failed:', err);
+    if (triggerBtn) {
+      triggerBtn.disabled = false;
+      triggerBtn.textContent = origText;
+    }
+    const msg = 'Network error while opening Stripe Billing Portal.';
+    if (typeof onError === 'function') {
+      onError(msg);
+    } else if (typeof showToast === 'function') {
+      showToast(msg, 'error', { force: true });
+    }
+    return null;
+  });
+}
+
+function _hideBillingDunningStrip() {
+  const existing = document.getElementById('fd-billing-dunning-strip');
+  if (existing) {
+    existing.hidden = true;
+  }
+}
+
+function _renderBillingDunningStrip(statusData) {
+  const ent = statusData && statusData.entitlement ? statusData.entitlement : null;
+  if (!ent || !ent.in_grace_period) {
+    _hideBillingDunningStrip();
+    return;
+  }
+  const stepper = document.getElementById('fd-pipeline-stepper');
+  if (!stepper) return;
+
+  let strip = document.getElementById('fd-billing-dunning-strip');
+  if (!strip) {
+    strip = document.createElement('div');
+    strip.id = 'fd-billing-dunning-strip';
+    strip.className = 'fd-dunning-strip';
+    strip.setAttribute('role', 'status');
+    strip.setAttribute('aria-live', 'polite');
+
+    const left = document.createElement('div');
+    left.className = 'fd-dunning-left';
+    left.innerHTML =
+      '<svg class="fd-dunning-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+        '<path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>' +
+        '<line x1="12" y1="9" x2="12" y2="13"/>' +
+        '<line x1="12" y1="17" x2="12.01" y2="17"/>' +
+      '</svg>';
+
+    const msgEl = document.createElement('p');
+    msgEl.id = 'fd-dunning-message';
+    msgEl.className = 'fd-dunning-text';
+    left.appendChild(msgEl);
+
+    const portalBtn = document.createElement('button');
+    portalBtn.type = 'button';
+    portalBtn.id = 'fd-dunning-portal-btn';
+    portalBtn.className = 'fd-dunning-btn';
+    portalBtn.textContent = 'Update Payment Method';
+    portalBtn.addEventListener('click', function () {
+      _openStripePortalViaApi(portalBtn, function (errMsg) {
+        if (typeof showToast === 'function') {
+          showToast(errMsg, 'error', { force: true });
+        }
+      });
+    });
+
+    strip.appendChild(left);
+    strip.appendChild(portalBtn);
+    stepper.insertAdjacentElement('afterend', strip);
+  }
+
+  const msgEl = strip.querySelector('#fd-dunning-message');
+  if (msgEl) {
+    const deadlineText = _formatGraceDeadlineUtc(ent.grace_until || (statusData.subscription && statusData.subscription.grace_until));
+    const graceHours = Number(statusData.offline_grace_hours) || 72;
+    msgEl.textContent = '';
+    const prefix = document.createTextNode('Payment past due — ' + graceHours + '-hour grace window active until ');
+    const deadlineSpan = document.createElement('span');
+    deadlineSpan.id = 'fd-dunning-deadline';
+    deadlineSpan.className = 'fd-dunning-deadline tabular-nums';
+    deadlineSpan.textContent = deadlineText;
+    msgEl.appendChild(prefix);
+    msgEl.appendChild(deadlineSpan);
+  }
+  strip.hidden = false;
+}
+
+function refreshBillingDunningStrip(state, options) {
+  if (isMainFlightDeckPath()) return Promise.resolve(null);
+  const stepper = document.getElementById('fd-pipeline-stepper');
+  if (!stepper) return Promise.resolve(null);
+
+  const cur = state && typeof state === 'object' ? state : (typeof loadState === 'function' ? loadState() : {});
+  const entity = cur && cur.entity ? String(cur.entity).trim() : '';
+  if (isInternalBillingEntity(entity)) {
+    _hideBillingDunningStrip();
+    return Promise.resolve(null);
+  }
+
+  const tid = typeof getRequestTenantId === 'function'
+    ? getRequestTenantId()
+    : (typeof getActiveTenantId === 'function' ? getActiveTenantId() : 'default');
+  const cacheKey = tid + '::' + entity.toLowerCase();
+  const force = Boolean(options && options.force);
+
+  if (!force && window.__fdBillingStatusCache && _billingDunningCacheKey === cacheKey) {
+    _renderBillingDunningStrip(window.__fdBillingStatusCache);
+    return Promise.resolve(window.__fdBillingStatusCache);
+  }
+  if (!force && _billingDunningInFlightKey === cacheKey) {
+    return Promise.resolve(null);
+  }
+
+  _billingDunningInFlightKey = cacheKey;
+  const seq = ++_billingDunningFetchSeq;
+  return apiFetch('/api/billing/status?entity=' + encodeURIComponent(entity), {
+    skipBillingModal: true
+  }).then(function (res) {
+    if (_billingDunningInFlightKey === cacheKey) {
+      _billingDunningInFlightKey = '';
+    }
+    if (seq !== _billingDunningFetchSeq) return null;
+    if (res && res.ok && res.data && res.data.ok) {
+      window.__fdBillingStatusCache = res.data;
+      _billingDunningCacheKey = cacheKey;
+      _renderBillingDunningStrip(res.data);
+      return res.data;
+    }
+    _hideBillingDunningStrip();
+    return null;
+  }).catch(function (err) {
+    if (_billingDunningInFlightKey === cacheKey) {
+      _billingDunningInFlightKey = '';
+    }
+    console.warn('[flightdeck] billing status check failed:', err);
+    return null;
+  });
+}
+window.refreshBillingDunningStrip = refreshBillingDunningStrip;
+
+function _resolvePaywallCopy(status, data) {
+  const code = Number(status) || 402;
+  const errKey = String((data && (data.error || data.reason)) || '').toLowerCase();
+  let eyebrow = 'HTTP ' + code + ' // BILLING REQUIRED';
+  let title = 'Billing Action Required';
+  let fallbackMsg = 'Your FieldIT workspace requires an active subscription or updated payment method to continue.';
+
+  if (errKey === 'monthly_compile_quota_exceeded') {
+    eyebrow = 'HTTP 402 // QUOTA EXCEEDED';
+    title = 'Monthly Compile Quota Reached';
+    fallbackMsg = 'Your workspace has reached its monthly compile quota. Upgrade your plan in Stripe Billing Portal to continue.';
+  } else if (errKey === 'monthly_matter_quota_exceeded') {
+    eyebrow = 'HTTP 402 // QUOTA EXCEEDED';
+    title = 'Monthly Matter Quota Reached';
+    fallbackMsg = 'Your workspace has reached its monthly matter quota. Upgrade your plan in Stripe Billing Portal to continue.';
+  } else if (errKey === 'payment_past_due') {
+    eyebrow = 'HTTP 402 // PAYMENT PAST DUE';
+    title = 'Subscription Payment Past Due';
+    fallbackMsg = 'Subscription payment is past due and the grace period has expired. Update your payment method in Stripe Billing Portal.';
+  } else if (errKey === 'subscription_expired') {
+    eyebrow = 'HTTP 402 // SUBSCRIPTION EXPIRED';
+    title = 'Subscription Grace Window Expired';
+    fallbackMsg = 'Your cached subscription period and offline grace window have expired. Update billing to resume mutations.';
+  } else if (errKey === 'subscription_required' || errKey === 'subscription_inactive' || errKey === 'plan_not_found') {
+    eyebrow = 'HTTP 402 // SUBSCRIPTION REQUIRED';
+    title = 'FieldIT Subscription Required';
+    fallbackMsg = 'An active FieldIT subscription is required before creating or mutating matters.';
+  } else if (errKey === 'seat_limit_exceeded' || code === 403) {
+    eyebrow = 'HTTP 403 // SEAT LIMIT EXCEEDED';
+    title = 'Plan Seat Limit Exceeded';
+    fallbackMsg = 'Active workspace seats exceed your current plan seat limit. Upgrade your plan in Stripe Billing Portal.';
+  }
+
+  const message = (data && typeof data.message === 'string' && data.message.trim())
+    ? data.message.trim()
+    : fallbackMsg;
+
+  let planName = (data && (data.plan_name || data.plan_display_name)) || '';
+  if (!planName && window.__fdBillingStatusCache && window.__fdBillingStatusCache.plan) {
+    planName = window.__fdBillingStatusCache.plan.name || window.__fdBillingStatusCache.plan.display_name || '';
+  }
+  if (!planName && message) {
+    const planMatch = message.match(/\bon\s+(FieldIT(?:\s+[A-Za-z0-9_-]+)?)/i);
+    if (planMatch) planName = planMatch[1].trim();
+  }
+
+  let metricLabel = '';
+  let metricValue = '';
+  if (data && data.compiles_used != null && data.monthly_compile_quota != null) {
+    metricLabel = 'Compiles:';
+    metricValue = data.compiles_used + ' / ' + data.monthly_compile_quota;
+  } else if (data && data.matters_used != null && data.monthly_matter_quota != null) {
+    metricLabel = 'Matters:';
+    metricValue = data.matters_used + ' / ' + data.monthly_matter_quota;
+  } else if (data && data.active_seats != null && data.seat_limit != null) {
+    metricLabel = 'Seats:';
+    metricValue = data.active_seats + ' / ' + data.seat_limit;
+  } else if (data && data.status) {
+    metricLabel = 'Status:';
+    metricValue = String(data.status).replace(/_/g, ' ').toUpperCase();
+  }
+
+  return {
+    eyebrow: eyebrow,
+    title: title,
+    message: message,
+    planName: planName || 'FieldIT',
+    metricLabel: metricLabel,
+    metricValue: metricValue
+  };
+}
+
+function _getRecoveryFocusable(panel) {
+  if (!panel || typeof panel.querySelectorAll !== 'function') return [];
+  const list = Array.prototype.slice.call(
+    panel.querySelectorAll('button, a[href], input, select, textarea, [tabindex]')
+  );
+  return list.filter(function (el) {
+    if (!el || el.disabled || el.hidden) return false;
+    const ti = el.getAttribute && el.getAttribute('tabindex');
+    if (ti === '-1') return false;
+    return true;
+  });
+}
+
+function closeBillingRecoveryModal() {
+  const backdrop = document.getElementById('fd-billing-recovery-backdrop');
+  if (!backdrop || backdrop.hidden) return;
+  backdrop.hidden = true;
+  if (backdrop._returnFocus && typeof backdrop._returnFocus.focus === 'function') {
+    try {
+      backdrop._returnFocus.focus();
+    } catch (err) {
+      console.warn('[flightdeck] unable to restore billing modal focus:', err);
+    }
+  }
+}
+window.closeBillingRecoveryModal = closeBillingRecoveryModal;
+
+function openBillingRecoveryModal(resOrPayload, opts) {
+  if (typeof document === 'undefined' || !document || !document.body) return null;
+  const isResWrapper = Boolean(resOrPayload && typeof resOrPayload === 'object' && ('status' in resOrPayload || 'data' in resOrPayload));
+  const status = isResWrapper ? (resOrPayload.status || 402) : 402;
+  const data = isResWrapper ? (resOrPayload.data || {}) : (resOrPayload || {});
+  const copy = _resolvePaywallCopy(status, data);
+
+  let backdrop = document.getElementById('fd-billing-recovery-backdrop');
+  if (!backdrop) {
+    backdrop = document.createElement('div');
+    backdrop.id = 'fd-billing-recovery-backdrop';
+    backdrop.className = 'fd-billing-recovery-backdrop fd-modal-backdrop';
+    backdrop.hidden = true;
+
+    const modal = document.createElement('div');
+    modal.id = 'fd-billing-recovery-modal';
+    modal.className = 'fd-billing-recovery-modal fd-modal-panel';
+    modal.setAttribute('role', 'dialog');
+    modal.setAttribute('aria-modal', 'true');
+    modal.setAttribute('aria-labelledby', 'fd-billing-recovery-title');
+
+    const header = document.createElement('div');
+    header.className = 'fd-billing-recovery-header';
+
+    const iconWrap = document.createElement('div');
+    iconWrap.className = 'fd-billing-recovery-icon';
+    iconWrap.setAttribute('aria-hidden', 'true');
+    iconWrap.innerHTML =
+      '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' +
+        '<circle cx="12" cy="12" r="10"/>' +
+        '<line x1="12" y1="8" x2="12" y2="12"/>' +
+        '<line x1="12" y1="16" x2="12.01" y2="16"/>' +
+      '</svg>';
+
+    const titleWrap = document.createElement('div');
+    titleWrap.className = 'fd-billing-recovery-title-wrap';
+    const eyebrowEl = document.createElement('span');
+    eyebrowEl.id = 'fd-billing-recovery-eyebrow';
+    eyebrowEl.className = 'fd-billing-recovery-eyebrow';
+    const titleEl = document.createElement('h2');
+    titleEl.id = 'fd-billing-recovery-title';
+    titleEl.className = 'fd-billing-recovery-title';
+    titleWrap.appendChild(eyebrowEl);
+    titleWrap.appendChild(titleEl);
+    header.appendChild(iconWrap);
+    header.appendChild(titleWrap);
+
+    const body = document.createElement('div');
+    body.className = 'fd-billing-recovery-body';
+    const msgEl = document.createElement('p');
+    msgEl.id = 'fd-billing-recovery-message';
+    msgEl.className = 'fd-billing-recovery-message';
+    body.appendChild(msgEl);
+
+    const summary = document.createElement('div');
+    summary.id = 'fd-billing-recovery-summary';
+    summary.className = 'fd-billing-recovery-summary';
+
+    const planPair = document.createElement('div');
+    planPair.className = 'fd-billing-recovery-pair';
+    const planLbl = document.createElement('span');
+    planLbl.className = 'fd-billing-recovery-k';
+    planLbl.textContent = 'Plan:';
+    const planVal = document.createElement('span');
+    planVal.id = 'fd-billing-recovery-plan';
+    planVal.className = 'fd-billing-recovery-v';
+    planPair.appendChild(planLbl);
+    planPair.appendChild(planVal);
+
+    const divider = document.createElement('span');
+    divider.id = 'fd-billing-recovery-divider';
+    divider.className = 'fd-billing-recovery-divider';
+    divider.setAttribute('aria-hidden', 'true');
+
+    const metricPair = document.createElement('div');
+    metricPair.id = 'fd-billing-recovery-metric-pair';
+    metricPair.className = 'fd-billing-recovery-pair';
+    const metricLbl = document.createElement('span');
+    metricLbl.id = 'fd-billing-recovery-metric-label';
+    metricLbl.className = 'fd-billing-recovery-k';
+    const metricVal = document.createElement('span');
+    metricVal.id = 'fd-billing-recovery-metric-value';
+    metricVal.className = 'fd-billing-recovery-v is-alert tabular-nums';
+    metricPair.appendChild(metricLbl);
+    metricPair.appendChild(metricVal);
+
+    summary.appendChild(planPair);
+    summary.appendChild(divider);
+    summary.appendChild(metricPair);
+    body.appendChild(summary);
+
+    const feedbackEl = document.createElement('div');
+    feedbackEl.id = 'fd-billing-recovery-feedback';
+    feedbackEl.className = 'fd-billing-recovery-feedback';
+    feedbackEl.setAttribute('role', 'alert');
+    feedbackEl.hidden = true;
+    body.appendChild(feedbackEl);
+
+    const footer = document.createElement('div');
+    footer.className = 'fd-billing-recovery-footer';
+
+    const dismissBtn = document.createElement('button');
+    dismissBtn.type = 'button';
+    dismissBtn.id = 'fd-billing-recovery-dismiss';
+    dismissBtn.className = 'fd-billing-recovery-btn-ghost';
+    dismissBtn.textContent = 'Dismiss';
+    dismissBtn.addEventListener('click', function () {
+      closeBillingRecoveryModal();
+    });
+
+    const plansLink = document.createElement('a');
+    plansLink.id = 'fd-billing-recovery-plans';
+    plansLink.className = 'fd-billing-recovery-btn-secondary';
+    plansLink.href = '/?billing=open';
+    plansLink.textContent = 'View Plans on Launchpad';
+
+    const portalBtn = document.createElement('button');
+    portalBtn.type = 'button';
+    portalBtn.id = 'fd-billing-recovery-portal';
+    portalBtn.className = 'fd-billing-recovery-btn-primary';
+    portalBtn.textContent = 'Open Billing Portal';
+    portalBtn.addEventListener('click', function () {
+      const fb = backdrop.querySelector('#fd-billing-recovery-feedback');
+      if (fb) {
+        fb.hidden = true;
+        fb.textContent = '';
+      }
+      _openStripePortalViaApi(portalBtn, function (errMsg) {
+        if (fb) {
+          fb.hidden = false;
+          fb.textContent = errMsg;
+        }
+      });
+    });
+
+    footer.appendChild(dismissBtn);
+    footer.appendChild(plansLink);
+    footer.appendChild(portalBtn);
+
+    modal.appendChild(header);
+    modal.appendChild(body);
+    modal.appendChild(footer);
+    backdrop.appendChild(modal);
+    document.body.appendChild(backdrop);
+
+    backdrop.addEventListener('click', function (ev) {
+      if (ev.target === backdrop) {
+        closeBillingRecoveryModal();
+      }
+    });
+
+    document.addEventListener('keydown', function (ev) {
+      if (backdrop.hidden) return;
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        closeBillingRecoveryModal();
+        return;
+      }
+      if (ev.key === 'Tab') {
+        const focusables = _getRecoveryFocusable(modal);
+        if (!focusables.length) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const active = document.activeElement;
+        if (ev.shiftKey) {
+          if (active === first || (typeof modal.contains === 'function' && !modal.contains(active))) {
+            ev.preventDefault();
+            last.focus();
+          }
+        } else if (active === last) {
+          ev.preventDefault();
+          first.focus();
+        }
+      }
+    });
+  }
+
+  const eyebrowEl = backdrop.querySelector('#fd-billing-recovery-eyebrow');
+  const titleEl = backdrop.querySelector('#fd-billing-recovery-title');
+  const msgEl = backdrop.querySelector('#fd-billing-recovery-message');
+  const summaryEl = backdrop.querySelector('#fd-billing-recovery-summary');
+  const planEl = backdrop.querySelector('#fd-billing-recovery-plan');
+  const dividerEl = backdrop.querySelector('#fd-billing-recovery-divider');
+  const metricPairEl = backdrop.querySelector('#fd-billing-recovery-metric-pair');
+  const metricLblEl = backdrop.querySelector('#fd-billing-recovery-metric-label');
+  const metricValEl = backdrop.querySelector('#fd-billing-recovery-metric-value');
+  const feedbackEl = backdrop.querySelector('#fd-billing-recovery-feedback');
+  const portalBtn = backdrop.querySelector('#fd-billing-recovery-portal');
+
+  if (eyebrowEl) eyebrowEl.textContent = copy.eyebrow;
+  if (titleEl) titleEl.textContent = copy.title;
+  if (msgEl) msgEl.textContent = copy.message;
+  if (planEl) planEl.textContent = copy.planName;
+  if (summaryEl) {
+    const hasSummary = Boolean(copy.planName || copy.metricValue);
+    summaryEl.hidden = !hasSummary;
+  }
+  if (dividerEl) dividerEl.hidden = !copy.metricValue;
+  if (metricPairEl) metricPairEl.hidden = !copy.metricValue;
+  if (metricLblEl) metricLblEl.textContent = copy.metricLabel;
+  if (metricValEl) metricValEl.textContent = copy.metricValue;
+  if (feedbackEl) {
+    feedbackEl.hidden = true;
+    feedbackEl.textContent = '';
+  }
+  if (portalBtn) {
+    portalBtn.disabled = false;
+    portalBtn.textContent = 'Open Billing Portal';
+  }
+
+  if (backdrop.hidden) {
+    backdrop._returnFocus = (opts && opts.triggerEl) || document.activeElement || null;
+  }
+  backdrop.hidden = false;
+  if (portalBtn && typeof portalBtn.focus === 'function') {
+    portalBtn.focus();
+  }
+  return backdrop;
+}
+window.openBillingRecoveryModal = openBillingRecoveryModal;
+
