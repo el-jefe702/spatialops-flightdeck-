@@ -246,7 +246,10 @@
           <div id="generative-staging-section" class="flex flex-col gap-3 pt-3 fd-hairline-t">
             <div class="flex flex-wrap items-center justify-between gap-2">
               <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Generative Asset Staging (Human Review Gate)</span>
-              <span id="gen-consent-pill" class="fd-wcag-badge is-fail">ZERO-EGRESS BLOCKED</span>
+              <div class="flex flex-wrap items-center gap-1.5">
+                <span id="gen-pending-count" hidden class="fd-wcag-badge">0 PENDING</span>
+                <span id="gen-consent-pill" class="fd-wcag-badge is-fail">ZERO-EGRESS BLOCKED</span>
+              </div>
             </div>
 
             <p id="gen-policy-notice" class="font-mono text-[10px] text-[#94A3B8]">
@@ -289,6 +292,9 @@
                 </div>
                 <span id="gen-provenance-meta" class="font-mono text-[10px] text-[#CBD5E1]"></span>
                 <div class="flex flex-wrap items-center gap-2 pt-1">
+                  <button id="btn-gen-preview-live" type="button" aria-pressed="false" class="fd-btn px-3 py-1 rounded bg-[#0F172A] fd-hairline-border font-mono text-xs text-[#7DD3FC] hover:border-[#00F2FF] hover:text-[#F8FAFC] cursor-pointer">
+                    Preview in Live Frame
+                  </button>
                   <button id="btn-gen-approve" type="button" class="fd-btn-primary px-3 py-1 font-display text-xs tracking-wide cursor-pointer">
                     Approve &amp; Freeze
                   </button>
@@ -562,10 +568,13 @@ All engagements are governed by the signed Statement of Work and client-isolated
             <h2 class="font-display text-base font-bold text-[#F8FAFC]">Live Branded Workspace Preview</h2>
             <span id="preview-slug-badge" class="font-mono text-[11px] px-2 py-0.5 rounded bg-[#0B0A10] fd-hairline-border text-[#7DD3FC]">apex-field</span>
           </div>
-          <span id="preview-mode-badge" class="fd-preview-mode-pill" role="status" aria-live="polite">
-            <span class="fd-preview-mode-dot" aria-hidden="true"></span>
-            <span id="preview-mode-label">Local SVG Mode</span>
-          </span>
+          <div class="flex flex-wrap items-center gap-1.5">
+            <span id="preview-draft-badge" hidden class="fd-wcag-badge">DRAFT PREVIEW</span>
+            <span id="preview-mode-badge" class="fd-preview-mode-pill" role="status" aria-live="polite">
+              <span class="fd-preview-mode-dot" aria-hidden="true"></span>
+              <span id="preview-mode-label">Local SVG Mode</span>
+            </span>
+          </div>
         </div>
 
         <!-- Simulated Branded FlightDeck Frame -->

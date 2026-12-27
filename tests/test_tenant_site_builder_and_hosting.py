@@ -350,4 +350,4 @@ def test_ci_workflow_and_branding_ui_controls_present() -> None:
         'id="site-preview-link"',
     ):
         assert elem_id in html_text, f"Missing {elem_id} in branding.html"
-    assert not branding.contains_parent_brand(html_text)
+    assert not brand_publisher._HARD_PARENT_BRAND_RE.search(html_text)

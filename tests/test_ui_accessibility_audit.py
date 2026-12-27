@@ -681,7 +681,7 @@ def test_wcag22_shared_shell_dropzone_and_contrast_remediation() -> None:
 
     # Req 2 & 3: flat dropzone (no nested <button>), named .sr-only file inputs, aligned caller ariaLabels
     assert '<button type="button" class="fd-dropzone-browse-btn">' not in upload_js
-    assert '<span class="fd-dropzone-browse-btn">Browse files</span>' in upload_js
+    assert '<span class="fd-dropzone-browse-link">Browse files</span>' in upload_js
     assert "fileInput.setAttribute('aria-label'" in upload_js
     assert "ariaLabel: 'Drop an intake .json payload here or browse'" in stage00_html
     assert "ariaLabel: 'Drop CAD, SVG, PDF, or JSON files here (max 10 MiB) Browse files'" in stage02_js
@@ -699,8 +699,8 @@ def test_wcag22_shared_shell_dropzone_and_contrast_remediation() -> None:
     assert 'role="progressbar"' in pb_match.group(0)
     assert 'aria-label="Pipeline completion progress"' in pb_match.group(0)
 
-    # Req 7: >=24x24px target size rules for dropzone browse button, footer links, and Stage 03 order column
-    assert ".fd-dropzone-browse-btn {" in polish_css
+    # Req 7: >=24x24px target size rules for dropzone, footer links, and Stage 03 order column
+    assert ".fd-dropzone {" in polish_css and "min-height: 44px;" in polish_css
     assert "footer a," in polish_css
     assert "#fd-line-items-table td:nth-child(1) { width: 64px;" in polish_css
 
