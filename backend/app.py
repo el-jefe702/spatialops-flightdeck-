@@ -909,6 +909,37 @@ def verify_cf_access_jwt(
     return True, "", dict(payload)
 
 
+def is_cf_access_unmapped_admin_enabled() -> bool:
+    """Return True only when the deprecated CF_ACCESS_ALLOW_UNMAPPED_ADMIN opt-in is enabled
+    and neither CF_ACCESS_IDENTITY_MAP nor CF_ACCESS_ADMIN_EMAILS is configured."""
+    raw = os.environ.get("CF_ACCESS_ALLOW_UNMAPPED_ADMIN", "false").strip().lower()
+    if raw not in {"1", "true", "yes", "on"}:
+        return False
+    if os.environ.get("CF_ACCESS_IDENTITY_MAP", "").strip():
+        return False
+    if any(a.strip() for a in os.environ.get("CF_ACCESS_ADMIN_EMAILS", "").split(",")):
+        return False
+    return True
+
+
+def log_startup_security_warnings() -> bool:
+    """Emit startup security warnings for deprecated or weakened auth settings.
+
+    Returns True if any warning was emitted.
+    """
+    if is_cf_access_unmapped_admin_enabled():
+        print(
+            "[flightdeck-api] WARNING: DEPRECATED CF_ACCESS_ALLOW_UNMAPPED_ADMIN=true is active. "
+            "Unmapped Cloudflare Access JWT identities will be granted internal_admin across all tenants and avenues. "
+            "Configure CF_ACCESS_ADMIN_EMAILS or CF_ACCESS_IDENTITY_MAP and unset CF_ACCESS_ALLOW_UNMAPPED_ADMIN "
+            "before this temporary opt-in is removed in a future release.",
+            file=sys.stderr,
+            flush=True,
+        )
+        return True
+    return False
+
+
 def _resolve_cf_jwt_principal(claims: dict[str, Any]) -> tuple[AuthPrincipal | None, str]:
     """Map verified Cloudflare Access JWT claims to a structured AuthPrincipal."""
     sub = str(claims.get("sub") or "").strip()
@@ -1008,11 +1039,14 @@ def _resolve_cf_jwt_principal(claims: dict[str, Any]) -> tuple[AuthPrincipal | N
             "",
         )
 
-    # 4. If server-side identity mapping or admin allowlist is configured, fail closed for unmapped identities.
-    if identity_map or admin_identities:
+    # 4. Fail closed by default for unmapped identities.
+    # Legacy single-operator fallback is deprecated and only permitted when
+    # CF_ACCESS_ALLOW_UNMAPPED_ADMIN=true AND neither CF_ACCESS_IDENTITY_MAP
+    # nor CF_ACCESS_ADMIN_EMAILS is configured.
+    if raw_map or admin_identities or not is_cf_access_unmapped_admin_enabled():
         return None, "Cloudflare Access identity is not mapped to an authorized tenant."
 
-    # Default internal operator/admin principal when CF Access is configured without tenant mapping
+    # Deprecated legacy single-operator opt-in fallback (CF_ACCESS_ALLOW_UNMAPPED_ADMIN=true)
     return (
         AuthPrincipal(
             user_id=user_id,
@@ -1059,11 +1093,9 @@ def resolve_request_tenant_id(
         raw_tenant = str(principal.tenant_id or "").strip()
     else:
         cf_jwt = _get_header(headers, "Cf-Access-Jwt-Assertion")
-        raw_tenant = _get_header(headers, "X-Tenant-Id") or _get_header(headers, "X-FlightDeck-Tenant-Id")
-        if cf_jwt and not raw_tenant:
-            jwt_tenant = _extract_jwt_tenant_id(cf_jwt)
-            if jwt_tenant:
-                raw_tenant = jwt_tenant
+        raw_tenant = (_extract_jwt_tenant_id(cf_jwt) or "") if cf_jwt else ""
+        if not raw_tenant:
+            raw_tenant = _get_header(headers, "X-Tenant-Id") or _get_header(headers, "X-FlightDeck-Tenant-Id")
     if not raw_tenant:
         return True, db.DEFAULT_TENANT_ID, {}
     try:
@@ -1759,7 +1791,9 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
             return
         parsed = urllib.parse.urlsplit(self.path)
         if parsed.path == "/api/auth/config":
-            self._send_json(200, auth.get_public_oidc_config(), send_body=send_body)
+            auth_cfg = auth.get_public_oidc_config()
+            auth_cfg["cf_access_allow_unmapped_admin"] = is_cf_access_unmapped_admin_enabled()
+            self._send_json(200, auth_cfg, send_body=send_body)
             return
         if parsed.path == "/api/auth/me":
             if auth_res.principal is None:
@@ -2025,9 +2059,16 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
                     entity_val = str(raw_entity).strip()
                 if not db.require_avenue_access(self, entity_val):
                     return
-                raw_mid = str(body.get("matter_id") or "").strip() or None
-                if raw_mid is not None:
-                    ok_access, _ = db.check_matter_access(self, raw_mid, allow_missing=True)
+                nested_payload = body.get("payload")
+                nested_raw_mid = nested_payload.get("matter_id") if isinstance(nested_payload, dict) else None
+                try:
+                    dispatch_mid = _validate_optional_matter_id(body.get("matter_id"))
+                    nested_mid = _validate_optional_matter_id(nested_raw_mid)
+                except ValueError as exc:
+                    self._send_json(400, {"ok": False, "error": "invalid_matter_id", "message": str(exc)})
+                    return
+                for mid in dict.fromkeys(m for m in (dispatch_mid, nested_mid) if m is not None):
+                    ok_access, _ = db.check_matter_access(self, mid, allow_missing=True)
                     if not ok_access:
                         return
                 if not principal.is_admin():
@@ -2153,6 +2194,8 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/diagnostics/replay-pending":
+                if not db.require_admin(self):
+                    return
                 from doc_helpers import validate_matter_id
                 raw_mid = body.get("matter_id") if isinstance(body, dict) else None
                 valid_mid: str | None = None
@@ -2174,15 +2217,30 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
                     if action in ("cancel", "retry"):
                         if not db.require_write(self):
                             return
-                    if action == "cancel":
-                        job = job_runner.cancel_job(job_id)
-                        if job is None:
-                            self._send_json(404, {"error": "job_not_found", "job_id": job_id})
+                        principal = db.get_handler_principal(self)
+                        job_tenant_id: str | None = None
+                        allow_all = principal.is_admin()
+                        if not allow_all:
+                            try:
+                                job_tenant_id = db.resolve_request_tenant_id(
+                                    self, body=body if isinstance(body, dict) else None
+                                )
+                            except ValueError as exc:
+                                err_code = str(exc).split(":", 1)[0]
+                                self._send_json(400, {"error": err_code, "message": str(exc)})
+                                return
+                        if action == "cancel":
+                            job = job_runner.cancel_job(
+                                job_id, tenant_id=job_tenant_id, allow_all_tenants=allow_all
+                            )
+                            if job is None:
+                                self._send_json(404, {"error": "job_not_found", "job_id": job_id})
+                                return
+                            self._send_json(200, job)
                             return
-                        self._send_json(200, job)
-                        return
-                    if action == "retry":
-                        job, err_code = job_runner.retry_job(job_id)
+                        job, err_code = job_runner.retry_job(
+                            job_id, tenant_id=job_tenant_id, allow_all_tenants=allow_all
+                        )
                         if err_code == "job_not_found":
                             self._send_json(404, {"error": "job_not_found", "job_id": job_id})
                             return
@@ -2557,6 +2615,15 @@ def handle_n8n_dispatch(headers: Any, payload: dict[str, Any]) -> tuple[int, dic
     dispatch_payload: dict[str, Any] = dict(nested_payload) if isinstance(nested_payload, dict) else {
         k: v for k, v in body.items() if k not in {"workflow", "workflow_slug", "credential_id", "webhook_credential"}
     }
+    try:
+        _validate_optional_matter_id(body.get("matter_id"))
+        _validate_optional_matter_id(dispatch_payload.get("matter_id"))
+    except ValueError as exc:
+        return 400, {
+            "ok": False,
+            "error": "invalid_matter_id",
+            "message": str(exc),
+        }
     entity = str(body.get("entity") or dispatch_payload.get("entity") or "").strip()
     avenue = str(body.get("avenue") or dispatch_payload.get("avenue") or "").strip()
 
@@ -2592,14 +2659,28 @@ def handle_n8n_dispatch(headers: Any, payload: dict[str, Any]) -> tuple[int, dic
     }
 
 
+def _validate_optional_matter_id(raw_value: Any) -> str | None:
+    """Validate an optional matter_id; treat None/empty/whitespace as omitted."""
+    if raw_value is None:
+        return None
+    if isinstance(raw_value, str):
+        stripped = raw_value.strip()
+        if not stripped:
+            return None
+        return db.validate_matter_id(stripped)
+    return db.validate_matter_id(raw_value)
+
+
 def _checkpoint_wal_truncate() -> None:
     """Checkpoint and truncate the SQLite WAL file under STATE_LOCK during shutdown."""
     if db.is_postgres_enabled():
         return
     try:
         with STATE_LOCK:
+            db.close_sqlite_pools()
             with db.get_conn() as conn:
                 conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+            db.close_sqlite_pools()
     except Exception as exc:
         print(f"[flightdeck-api] WAL checkpoint on shutdown failed: {exc}", flush=True)
 
@@ -2624,6 +2705,7 @@ def main() -> None:
     signal.signal(signal.SIGINT, _handle_shutdown_signal)
 
     print(f"[flightdeck-api] Listening on http://{host}:{port} ({db.storage_backend_name()})", flush=True)
+    log_startup_security_warnings()
     try:
         server.serve_forever()
     finally:

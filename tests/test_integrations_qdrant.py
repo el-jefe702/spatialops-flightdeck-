@@ -1206,3 +1206,192 @@ def test_stage04_commit_fieldit_with_tenant_id_writes_tenant_vault_and_blocks_sh
     assert [col for col, _ in puts] == ["tenant_acme_field_768d"]
     assert puts[0][1][0]["payload"]["tenant_id"] == "acme_field"
     assert puts[0][1][0]["payload"]["matter_id"] == mid
+
+
+def test_isolation_normalizer_handles_variants_and_avoids_false_positives() -> None:
+    assert integ._normalize_isolation_token("CLIENT_ISOLATED") == "CLIENT_ISOLATED"
+    assert integ._normalize_isolation_token("CLIENT-ISOLATED") == "CLIENT_ISOLATED"
+    assert integ._normalize_isolation_token("[CLIENT-ISOLATED]") == "CLIENT_ISOLATED"
+    assert integ._normalize_isolation_token("  [ client - isolated ]  ") == "CLIENT_ISOLATED"
+    assert integ._normalize_isolation_token("  client   isolated ") == "CLIENT_ISOLATED"
+    assert integ._normalize_isolation_token(" [isolated] ") == "ISOLATED"
+    assert integ._normalize_isolation_token(None) == ""
+    assert integ._normalize_isolation_token(False) == ""
+
+    assert integ.is_client_isolated_payload(None) is False
+    assert integ.is_client_isolated_payload({}) is False
+    assert (
+        integ.is_client_isolated_payload(
+            {
+                "classification": "INTERNAL",
+                "isolation": "STANDARD",
+                "firewall_class": "ALLOWED",
+                "isolation_tier": "SHARED",
+                "isolated": False,
+                "client_isolated": "false",
+            }
+        )
+        is False
+    )
+
+
+@pytest.mark.parametrize(
+    "isolation_fields",
+    [
+        {"classification": "CLIENT_ISOLATED"},
+        {"classification": "CLIENT-ISOLATED"},
+        {"classification": "[CLIENT-ISOLATED]"},
+        {"classification": "  [ client _ isolated ]  "},
+        {"classification": "  client-isolated  "},
+        {"classification": "client isolated"},
+        {"classification": "isolated"},
+        {"classification": "[ISOLATED]"},
+        {"isolation": "CLIENT_ISOLATED"},
+        {"isolation": "[CLIENT-ISOLATED]"},
+        {"firewall_class": "CLIENT_ISOLATED"},
+        {"firewall_class": "  [client-isolated]  "},
+        {"isolation_tier": "ISOLATED"},
+        {"isolation_tier": "  client - isolated  "},
+        {"client_isolated": True},
+    ],
+)
+def test_centralized_isolation_blocks_all_four_egress_guards_with_zero_network_calls(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    isolation_fields: dict[str, Any],
+) -> None:
+    import urllib.request
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("FLIGHTDECK_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("GMAIL_ACCESS_TOKEN", "live-gmail-token")
+    monkeypatch.setenv("GDRIVE_ACCESS_TOKEN", "live-gdrive-token")
+    monkeypatch.setenv("GEMINI_API_KEY", "live-gemini-key")
+    monkeypatch.setenv("OLLAMA_URL", "http://127.0.0.1:11434")
+    monkeypatch.setenv("QDRANT_URL", "http://127.0.0.1:6333")
+    monkeypatch.setenv("QDRANT_API_KEY", "live-qdrant-key")
+    monkeypatch.setenv("N8N_PUSH_WEBHOOK_URL", "https://n8n.defiantfungi.com/webhook/push")
+    monkeypatch.setenv("N8N_WEBHOOK_TOKEN", "live-webhook-token")
+
+    network_calls: list[str] = []
+
+    def fail_urlopen(req: Any, *args: Any, **kwargs: Any) -> Any:
+        url = getattr(req, "full_url", str(req))
+        network_calls.append(url)
+        raise AssertionError(f"Unexpected outbound HTTP call for isolated payload: {url}")
+
+    monkeypatch.setattr(urllib.request, "urlopen", fail_urlopen)
+
+    pdf_path = tmp_path / "INV-MAT-20261226-701_v1.0.pdf"
+    pdf_path.write_bytes(b"%PDF-1.4\n")
+    manifest_path = tmp_path / "MAT-20261226-701_catalog_manifest.json"
+    manifest_path.write_text("{}", encoding="utf-8")
+
+    # 1) create_gmail_draft
+    draft_payload: dict[str, Any] = {
+        "subject": "Invoice MAT-20261226-701",
+        "body": "Confidential client invoice",
+        "to": "client@example.com",
+        "entity": "SpatialOps",
+        "isolated": False,
+    }
+    draft_payload.update(isolation_fields)
+    gmail_res = integ.create_gmail_draft(draft_payload, str(pdf_path), isolated=False)
+    assert gmail_res["mode"] == "blocked_client_isolated"
+    assert gmail_res["status"] == "BLOCKED"
+
+    # 2) sync_drive_catalog
+    drive_manifest: dict[str, Any] = {
+        "matter_id": "MAT-20261226-701",
+        "entity": "SpatialOps",
+        "qdrant_firewall": "ALLOWED",
+        "isolated": False,
+    }
+    drive_manifest.update(isolation_fields)
+    drive_res = integ.sync_drive_catalog(drive_manifest, str(manifest_path), isolated=False)
+    assert drive_res["mode"] == "blocked_client_isolated"
+    assert drive_res["status"] == "BLOCKED"
+
+    # 3) push_qdrant_768d (both manifest-side and state-side isolation)
+    qdrant_manifest: dict[str, Any] = {
+        "matter_id": "MAT-20261226-701",
+        "matter_slug": "mat_701",
+        "entity": "SpatialOps",
+        "drive_path": "/INTERNAL/MAT-20261226-701/",
+        "classification": "INTERNAL",
+        "qdrant_firewall": "ALLOWED",
+        "qdrant_768d_indexing": True,
+        "isolated": False,
+        "committed_at": "2026-12-26T00:00:00Z",
+    }
+    qdrant_manifest_isolated = dict(qdrant_manifest)
+    qdrant_manifest_isolated.update(isolation_fields)
+
+    res_768_manifest = integ.push_qdrant_768d(qdrant_manifest_isolated, {"isolated": False})
+    assert res_768_manifest["status"] == "BLOCKED"
+    assert res_768_manifest["indexed"] == 0
+
+    res_768_state = integ.push_qdrant_768d(qdrant_manifest, {"isolated": False, **isolation_fields})
+    assert res_768_state["status"] == "BLOCKED"
+    assert res_768_state["indexed"] == 0
+
+    # 4) push_two_tier (both manifest-side and state-side isolation)
+    docs = [{"id": "d1", "text": "Confidential NDA engineering drawing"}]
+    res_two_tier_manifest = integ.push_two_tier(qdrant_manifest_isolated, docs, {"isolated": False})
+    assert res_two_tier_manifest["mode"] == "blocked_client_isolated"
+    assert res_two_tier_manifest["status"] == "BLOCKED"
+    assert res_two_tier_manifest["vault_chunks"] == 0
+    assert res_two_tier_manifest["kb_chunks"] == 0
+    assert res_two_tier_manifest["shared_chunks"] == 0
+
+    res_two_tier_state = integ.push_two_tier(qdrant_manifest, docs, {"isolated": False, **isolation_fields})
+    assert res_two_tier_state["mode"] == "blocked_client_isolated"
+    assert res_two_tier_state["status"] == "BLOCKED"
+    assert res_two_tier_state["vault_chunks"] == 0
+    assert res_two_tier_state["kb_chunks"] == 0
+    assert res_two_tier_state["shared_chunks"] == 0
+
+    assert network_calls == []
+
+
+def test_fieldit_tier1_local_routing_preserved_with_underscore_client_isolated(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("FLIGHTDECK_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("QDRANT_URL", "http://127.0.0.1:6333")
+    monkeypatch.setenv("QDRANT_API_KEY", "test-qdrant-key")
+
+    puts: list[tuple[str, list[dict[str, Any]]]] = []
+    gemini_calls: list[str] = []
+
+    monkeypatch.setattr(integ, "_qdrant_put", lambda u, k, c, p: puts.append((c, p)) or {"status": "ok"})
+    monkeypatch.setattr(integ, "embed_768", lambda text: ([0.25] * 768, "ollama"))
+    monkeypatch.setattr(
+        integ,
+        "embed_gemini_768",
+        lambda text: gemini_calls.append(text) or ([0.1] * 768, integ.SHARED_REQUIRED_EMBED_MODEL),
+    )
+
+    res = integ.push_two_tier(
+        {
+            "entity": "it_whitelabel",
+            "tenant_id": "acme_field",
+            "matter_id": "MAT-20261226-702",
+            "matter_slug": "mat_702",
+            "classification": "CLIENT_ISOLATED",
+            "isolation": "CLIENT_ISOLATED",
+            "isolated": False,
+            "qdrant_768d_indexing": True,
+        },
+        [{"id": "d1", "text": "FieldIT local rack notes"}],
+        {},
+    )
+
+    assert res["mode"] == "qdrant_pushed"
+    assert res["vault_collection"] == "tenant_acme_field_768d"
+    assert res["kb_collection"] is None
+    assert res["shared_collection"] is None
+    assert gemini_calls == []
+    assert [col for col, _ in puts] == ["tenant_acme_field_768d"]

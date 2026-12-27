@@ -5,6 +5,7 @@
   var DEFAULT_BG_COLOR = '#0B0A10';
   var DEFAULT_PRIMARY_COLOR = '#00F2FF';
   var HUB_ROUTE = '/';
+  var TMA_SDK_URL = '/assets/vendor/telegram-web-app.js';
   var STAGE_PARENT_ROUTES = [
     { prefix: '/stage_05_self_improvement_architect', parent: '/stage_04_drive_catalog_architect/code.html' },
     { prefix: '/stage_04_drive_catalog_architect', parent: '/stage_03_rev_invoicer_mode_1_mode_2/code.html' },
@@ -78,6 +79,96 @@
       return true;
     }
     return false;
+  }
+
+  function hasTelegramHostSignal(win, loc) {
+    var targetWin = win || globalScope;
+    var targetLoc = loc || (targetWin && targetWin.location) || null;
+
+    if (targetWin && targetWin.Telegram && targetWin.Telegram.WebApp) {
+      return true;
+    }
+    if (targetWin && targetWin.TelegramWebviewProxy) {
+      return true;
+    }
+    if (targetLoc) {
+      var hash = typeof targetLoc.hash === 'string' ? targetLoc.hash : '';
+      var search = typeof targetLoc.search === 'string' ? targetLoc.search : '';
+      if (/(?:^|[#?&])tgWebApp[A-Za-z0-9_]*/.test(hash) || /(?:^|[?&])tgWebApp[A-Za-z0-9_]*/.test(search)) {
+        return true;
+      }
+    }
+    try {
+      var storage =
+        (targetWin && targetWin.sessionStorage) ||
+        (typeof sessionStorage !== 'undefined' ? sessionStorage : null);
+      if (storage) {
+        var initParams =
+          (typeof storage.getItem === 'function' ? storage.getItem('__telegram__initParams') : null) ||
+          storage.__telegram__initParams;
+        if (initParams && String(initParams).length > 0) {
+          return true;
+        }
+      }
+    } catch (err) {
+      logTmaWarn('sessionStorage.__telegram__initParams read failed', err);
+    }
+    return false;
+  }
+
+  function ensureTelegramSdkAndInit(options) {
+    var opts = options || {};
+    var win = opts.window || globalScope;
+    var doc = opts.document || (win && win.document) || (typeof document !== 'undefined' ? document : null);
+    var loc = opts.location || (win && win.location) || null;
+    var tg =
+      opts.webApp ||
+      (win && win.Telegram && win.Telegram.WebApp ? win.Telegram.WebApp : null);
+
+    if (tg) {
+      return initFlightDeckTMA(opts);
+    }
+
+    if (!hasTelegramHostSignal(win, loc)) {
+      return { active: false, sdkInjected: false };
+    }
+
+    if (!doc || typeof doc.createElement !== 'function') {
+      return { active: false, sdkInjected: false };
+    }
+
+    var existing =
+      typeof doc.querySelector === 'function'
+        ? doc.querySelector('script[src="' + TMA_SDK_URL + '"]')
+        : null;
+    if (existing) {
+      if (typeof existing.addEventListener === 'function') {
+        existing.addEventListener(
+          'load',
+          function () {
+            initFlightDeckTMA(opts);
+          },
+          { once: true }
+        );
+      }
+      return { active: false, sdkInjected: false, sdkPending: true };
+    }
+
+    var script = doc.createElement('script');
+    script.src = TMA_SDK_URL;
+    script.async = true;
+    script.onload = function () {
+      initFlightDeckTMA(opts);
+    };
+    script.onerror = function (err) {
+      logTmaWarn('lazy-load ' + TMA_SDK_URL + ' failed', err);
+    };
+    var parentNode = doc.head || doc.documentElement || doc.body;
+    if (parentNode && typeof parentNode.appendChild === 'function') {
+      parentNode.appendChild(script);
+      return { active: false, sdkInjected: true, sdkPending: true };
+    }
+    return { active: false, sdkInjected: false };
   }
 
   function resolveParentRoute(pathname, search) {
@@ -391,7 +482,10 @@
   var api = {
     BG_COLOR: DEFAULT_BG_COLOR,
     PRIMARY_COLOR: DEFAULT_PRIMARY_COLOR,
+    TMA_SDK_URL: TMA_SDK_URL,
     isActiveTelegramContext: isActiveTelegramContext,
+    hasTelegramHostSignal: hasTelegramHostSignal,
+    ensureTelegramSdkAndInit: ensureTelegramSdkAndInit,
     readBrandToken: readBrandToken,
     resolveParentRoute: resolveParentRoute,
     syncBrandColors: syncBrandColors,
@@ -412,10 +506,10 @@
   if (typeof document !== 'undefined') {
     if (document.readyState === 'loading') {
       document.addEventListener('DOMContentLoaded', function () {
-        initFlightDeckTMA();
+        ensureTelegramSdkAndInit();
       });
     } else {
-      initFlightDeckTMA();
+      ensureTelegramSdkAndInit();
     }
   }
 })(typeof window !== 'undefined' ? window : globalThis);

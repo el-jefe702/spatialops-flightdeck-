@@ -43,7 +43,7 @@
 #let data = load_payload(default_data)
 #let b = resolve_brand(data)
 #let cfg = resolve_output_config(data, landscape: false)
-#let card_mode = lower(str(data.at("card_mode", default: "business_card")))
+#let card_mode = lower(get_str(data, "card_mode", fallback: "business_card"))
 
 // Imposition geometry per card mode
 #let imp = if card_mode == "rack_card" {
@@ -111,7 +111,7 @@
       [
         #text(font: b.heading_font, size: 10.5pt, weight: "bold", fill: primary_txt)[#b.name]
         #linebreak()
-        #text(font: b.mono_font, size: 5.5pt, fill: acc_txt, tracking: 0.05em)[#data.at("department", default: "")]
+        #text(font: b.mono_font, size: 5.5pt, fill: acc_txt, tracking: 0.05em)[#get_str(data, "department")]
       ],
       if b.logo != "" {
         box(
@@ -125,9 +125,9 @@
       },
     )
     #v(1fr)
-    #text(font: b.heading_font, size: 11.5pt, weight: "bold", fill: primary_txt)[#data.at("person_name", default: "")]
+    #text(font: b.heading_font, size: 11.5pt, weight: "bold", fill: primary_txt)[#get_str(data, "person_name")]
     #linebreak()
-    #text(font: b.body_font, size: 7.5pt, weight: "medium", fill: sub_txt)[#data.at("person_title", default: "")]
+    #text(font: b.body_font, size: 7.5pt, weight: "medium", fill: sub_txt)[#get_str(data, "person_title")]
     #v(5pt)
     #line(length: 100%, stroke: 0.6pt + if cfg.is_print { border_subtle } else { b.rule })
     #v(4pt)
@@ -135,11 +135,11 @@
       columns: (1fr, auto),
       align: (left + bottom, right + bottom),
       [
-        #text(font: b.mono_font, size: 6.4pt, fill: primary_txt)[#data.at("email", default: "")]
+        #text(font: b.mono_font, size: 6.4pt, fill: primary_txt)[#get_str(data, "email")]
         #linebreak()
-        #text(font: b.mono_font, size: 6.4pt, fill: sub_txt)[#data.at("phone", default: "") · #data.at("location", default: "")]
+        #text(font: b.mono_font, size: 6.4pt, fill: sub_txt)[#get_str(data, "phone") · #get_str(data, "location")]
       ],
-      text(font: b.mono_font, size: 5.8pt, weight: "bold", fill: acc_txt)[#data.at("website", default: "").replace("https://", "")],
+      text(font: b.mono_font, size: 5.8pt, weight: "bold", fill: acc_txt)[#get_str(data, "website").replace("https://", "")],
     )
   ]
 }
@@ -160,13 +160,13 @@
       [
         #text(font: b.mono_font, size: 5.8pt, weight: "bold", fill: b.accent, tracking: 0.06em)[#upper(b.name)]
         #v(3pt)
-        #text(font: b.heading_font, size: 9.2pt, weight: "bold", fill: b.panel)[#data.at("back_headline", default: "")]
+        #text(font: b.heading_font, size: 9.2pt, weight: "bold", fill: b.panel)[#get_str(data, "back_headline")]
         #v(4pt)
-        #text(font: b.body_font, size: 6.8pt, fill: text_secondary)[#data.at("back_subtext", default: "")]
+        #text(font: b.body_font, size: 6.8pt, fill: text_secondary)[#get_str(data, "back_subtext")]
         #v(6pt)
-        #text(font: b.mono_font, size: 6pt, weight: "bold", fill: b.panel)[#data.at("website", default: "")]
+        #text(font: b.mono_font, size: 6pt, weight: "bold", fill: b.panel)[#get_str(data, "website")]
       ],
-      qr_badge(str(data.at("qr_url", default: data.at("website", default: b.name))), size: 48pt, dark: b.panel, light: white),
+      qr_badge(get_str(data, "qr_url", fallback: get_str(data, "website", fallback: b.name)), size: 48pt, dark: b.panel, light: white),
     )
   ]
 }
@@ -191,12 +191,12 @@
     )[
       #text(font: b.mono_font, size: 6.4pt, weight: "bold", fill: if cfg.is_print { b.accent } else { b.rule }, tracking: 0.08em)[#upper(b.name)]
       #v(4pt)
-      #text(font: b.heading_font, size: if is_rack { 16pt } else { 13pt }, weight: "bold", fill: hdr_txt)[#data.at("rack_headline", default: data.at("back_headline", default: ""))]
+      #text(font: b.heading_font, size: if is_rack { 16pt } else { 13pt }, weight: "bold", fill: hdr_txt)[#get_str(data, "rack_headline", fallback: get_str(data, "back_headline"))]
       #v(3pt)
-      #text(font: b.body_font, size: 8pt, fill: hdr_sub)[#data.at("department", default: "")]
+      #text(font: b.body_font, size: 8pt, fill: hdr_sub)[#get_str(data, "department")]
     ]
     #pad(x: 13pt, y: 10pt)[
-      #let kpis = data.at("rack_kpis", default: ())
+      #let kpis = get_list(data, "rack_kpis")
       #if kpis.len() > 0 [
         #grid(
           columns: (1fr,) * kpis.len(),
@@ -209,22 +209,22 @@
             inset: 5pt,
           )[
             #align(center)[
-              #text(font: b.mono_font, size: 5.8pt, fill: text_secondary)[#item.at("k", default: "")]
+              #text(font: b.mono_font, size: 5.8pt, fill: text_secondary)[#get_str(item, "k")]
               #linebreak()
-              #text(font: b.heading_font, size: 9pt, weight: "bold", fill: b.panel)[#item.at("v", default: "")]
+              #text(font: b.heading_font, size: 9pt, weight: "bold", fill: b.panel)[#get_str(item, "v")]
             ]
           ]),
         )
         #v(8pt)
       ]
-      #text(font: b.body_font, size: 8.2pt, fill: b.text)[#data.at("back_subtext", default: "")]
+      #text(font: b.body_font, size: 8.2pt, fill: b.text)[#get_str(data, "back_subtext")]
       #v(8pt)
-      #for item in data.at("back_bullets", default: ()) [
+      #for item in get_list(data, "back_bullets") [
         #grid(
           columns: (10pt, 1fr),
           gutter: 4pt,
           text(font: b.mono_font, size: 8pt, weight: "bold", fill: b.accent)[+],
-          text(font: b.body_font, size: 8pt, fill: b.text)[#item],
+          text(font: b.body_font, size: 8pt, fill: b.text)[#(if item == none { "" } else { str(item) })],
         )
         #v(4pt)
       ]
@@ -235,13 +235,13 @@
         columns: (1fr, auto),
         align: (left + horizon, right + horizon),
         [
-          #text(font: b.heading_font, size: 9pt, weight: "bold", fill: b.panel)[#data.at("person_name", default: "")]
+          #text(font: b.heading_font, size: 9pt, weight: "bold", fill: b.panel)[#get_str(data, "person_name")]
           #linebreak()
-          #text(font: b.mono_font, size: 6.5pt, fill: text_secondary)[#data.at("email", default: "")]
+          #text(font: b.mono_font, size: 6.5pt, fill: text_secondary)[#get_str(data, "email")]
           #linebreak()
-          #text(font: b.mono_font, size: 6.5pt, fill: text_secondary)[#data.at("phone", default: "")]
+          #text(font: b.mono_font, size: 6.5pt, fill: text_secondary)[#get_str(data, "phone")]
         ],
-        qr_badge(str(data.at("qr_url", default: b.name)), size: 42pt, dark: b.panel, light: white),
+        qr_badge(get_str(data, "qr_url", fallback: b.name), size: 42pt, dark: b.panel, light: white),
       )
     ]
   ]
@@ -262,12 +262,12 @@
     #v(4pt)
     #text(font: b.body_font, size: 8pt, fill: text_secondary)[#b.tagline]
     #v(10pt)
-    #pp_callout(b, "DIRECT OPERATIONS DESK", str(data.at("email", default: "")) + " · " + str(data.at("phone", default: "")))
+    #pp_callout(b, "DIRECT OPERATIONS DESK", get_str(data, "email") + " · " + get_str(data, "phone"))
     #v(1fr)
     #align(center)[
-      #qr_badge(str(data.at("qr_url", default: b.name)), size: 62pt, dark: b.panel, light: white)
+      #qr_badge(get_str(data, "qr_url", fallback: b.name), size: 62pt, dark: b.panel, light: white)
       #v(6pt)
-      #text(font: b.mono_font, size: 6.8pt, weight: "bold", fill: b.panel)[#data.at("website", default: "")]
+      #text(font: b.mono_font, size: 6.8pt, weight: "bold", fill: b.panel)[#get_str(data, "website")]
       #linebreak()
       #text(font: b.mono_font, size: 6pt, fill: text_secondary)[#b.issuer]
     ]
@@ -283,7 +283,7 @@
     top + center,
     dy: 6pt,
     text(font: b.mono_font, size: 6pt, fill: text_secondary)[
-      #b.name · #imp.label · #side_label · #upper(cfg.mode) · #data.at("doc_code", default: "CRD-2026-01")
+      #b.name · #imp.label · #side_label · #upper(cfg.mode) · #get_str(data, "doc_code", fallback: "CRD-2026-01")
     ],
   )
   draw_cut_marks()

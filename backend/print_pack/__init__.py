@@ -23,10 +23,12 @@ except ImportError:  # pragma: no cover - package-style import fallback
     from backend import runner_utils  # type: ignore[no-redef]
     from backend import template_catalog as _template_catalog  # type: ignore[no-redef]
 from doc_helpers import (
+    ensure_within_data_dir,
     matter_dir,
     safe_join,
     safe_slug,
     strip_forbidden_markers,
+    tenant_dir,
     typst_escape,
     validate_matter_id,
 )
@@ -350,32 +352,63 @@ def handle_get_print_pack(handler: Any, path: str, send_body: bool = True) -> bo
     return False
 
 
-def _resolve_output_target(handler: Any, body: dict[str, Any]) -> tuple[str, str, str | None, str | None, str | None]:
-    """Resolve (output_dir, entity, created_at, tenant_id, tenant_slug) from request."""
+def _redact_http_item(item: dict[str, Any]) -> dict[str, Any]:
+    """Strip absolute server filesystem paths from a single print-pack HTTP response object."""
+    redacted = dict(item)
+    redacted.pop("pdf_path", None)
+    redacted.pop("meta_path", None)
+    return redacted
+
+
+def _redact_http_result(result: dict[str, Any]) -> dict[str, Any]:
+    """Strip absolute server filesystem paths from compile or batch HTTP response payloads."""
+    redacted = _redact_http_item(result)
+    items = redacted.get("items")
+    if isinstance(items, list):
+        redacted["items"] = [
+            _redact_http_item(item) if isinstance(item, dict) else item for item in items
+        ]
+    return redacted
+
+
+def _resolve_output_target(
+    handler: Any, body: dict[str, Any]
+) -> tuple[str, str, str | None, str | None, str | None] | None:
+    """Resolve (output_dir, entity, created_at, tenant_id, tenant_slug) with tenant, matter, and avenue authorization.
+
+    Returns None when an authorization/not-found response has already been sent to the handler.
+    """
     headers = getattr(handler, "headers", None)
-    header_slug = str(headers.get("X-Tenant-Slug") or "").strip().lower() if headers is not None and hasattr(headers, "get") else ""
+    header_slug = (
+        str(headers.get("X-Tenant-Slug") or "").strip().lower()
+        if headers is not None and hasattr(headers, "get")
+        else ""
+    )
     body_slug = str(body.get("tenant_slug") or "").strip().lower() if isinstance(body, dict) else ""
     tenant_slug = header_slug or body_slug or None
 
+    tenant_id = db.resolve_request_tenant_id(handler, body=body)
     raw_mid = body.get("matter_id")
     if raw_mid is not None and str(raw_mid).strip() != "":
-        tenant_id = db.resolve_request_tenant_id(handler, body=body)
         mid = validate_matter_id(raw_mid)
+        ok_access, scoped_mid = db.check_matter_access(handler, mid)
+        if not ok_access:
+            return None
+        resolved_mid = scoped_mid or mid
         with db.STATE_LOCK:
-            state = db.get_state(tenant_id, mid)
-        out_dir = matter_dir(tenant_id, mid)
+            state = db.get_state(tenant_id, resolved_mid)
         entity = str(body.get("entity") or state.get("entity") or "SpatialOps")
+        if not db.require_avenue_access(handler, entity):
+            return None
+        out_dir = matter_dir(tenant_id, resolved_mid)
         return out_dir, entity, state.get("created_at"), tenant_id, tenant_slug
 
-    has_explicit_tenant = bool(
-        (headers is not None and hasattr(headers, "get") and headers.get("X-Tenant-Id"))
-        or (isinstance(body, dict) and body.get("tenant_id"))
-    )
-    tenant_id = db.resolve_request_tenant_id(handler, body=body) if has_explicit_tenant else None
-
-    out_dir = safe_join(db.DATA_DIR, "print_pack")
-    os.makedirs(out_dir, exist_ok=True)
     entity = str(body.get("entity") or "SpatialOps")
+    if not db.require_avenue_access(handler, entity):
+        return None
+    tdir = tenant_dir(tenant_id, create=True)
+    out_dir = ensure_within_data_dir(safe_join(tdir, "print_pack"), base_dir=tdir)
+    os.makedirs(out_dir, exist_ok=True)
     return out_dir, entity, None, tenant_id, tenant_slug
 
 
@@ -384,8 +417,11 @@ def handle_post_print_pack(handler: Any, path: str, body: dict[str, Any]) -> boo
     if path not in ("/api/print-pack/compile", "/api/print-pack/batch"):
         return False
 
+    if not db.require_write(handler):
+        return True
+
     try:
-        out_dir, entity, created_at, tenant_id, tenant_slug = _resolve_output_target(handler, body)
+        target = _resolve_output_target(handler, body)
     except LookupError:
         req_mid = str(body.get("matter_id") or "").strip() or None
         handler._send_json(404, {"status": "ERROR", "error": "matter_not_found", "matter_id": req_mid})
@@ -393,6 +429,10 @@ def handle_post_print_pack(handler: Any, path: str, body: dict[str, Any]) -> boo
     except ValueError as exc:
         handler._send_json(400, {"status": "ERROR", "error": str(exc)})
         return True
+
+    if target is None:
+        return True
+    out_dir, entity, created_at, tenant_id, tenant_slug = target
 
     brand_override = body.get("brand_override")
     white_label = bool(body.get("white_label", False))
@@ -449,11 +489,18 @@ def handle_post_print_pack(handler: Any, path: str, body: dict[str, Any]) -> boo
             handler._send_json(500, {"status": "ERROR", "error": str(exc)})
             return True
 
-        handler._send_json(200, result)
+        handler._send_json(200, _redact_http_result(result))
         return True
 
     # POST /api/print-pack/batch
     items = body.get("items")
+    if isinstance(items, list):
+        for item in items:
+            if isinstance(item, dict):
+                item_entity = item.get("entity")
+                if item_entity is not None and str(item_entity).strip() != "":
+                    if not db.require_avenue_access(handler, str(item_entity)):
+                        return True
     try:
         result = compile_print_pack_batch(
             items if isinstance(items, list) else [],
@@ -473,5 +520,5 @@ def handle_post_print_pack(handler: Any, path: str, body: dict[str, Any]) -> boo
         handler._send_json(500, {"status": "ERROR", "error": str(exc)})
         return True
 
-    handler._send_json(200, result)
+    handler._send_json(200, _redact_http_result(result))
     return True

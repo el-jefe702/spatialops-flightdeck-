@@ -44,7 +44,7 @@ jobs:
 
       - name: Cache Typst CLI and brand fonts
         id: cache-typst
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.local/typst
           key: ${{ runner.os }}-typst-${{ env.TYPST_VERSION }}-${{ env.TYPST_SHA256 }}-${{ env.GOOGLE_FONTS_COMMIT }}
@@ -102,10 +102,13 @@ jobs:
       - name: Install test dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install pytest
+          python -m pip install pytest fonttools brotli
 
       - name: Run unit tests
         run: pytest -v
+
+      - name: Verify Material Symbols WOFF2 ligatures
+        run: python scripts/subset_material_symbols.py --check
 
       - name: Verify Typst PDF parity across all brands
         run: python scripts/verify_typst_parity.py
@@ -175,5 +178,75 @@ jobs:
           context: .
           file: ./Dockerfile
           push: false
+          load: true
+          tags: flightdeck-ci-test:local
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Run live Typst tests and parity check in container
+        run: |
+          docker run --rm -i \
+            --entrypoint sh \
+            -v "${{ github.workspace }}:/workspace:ro" \
+            -w /workspace \
+            -e PYTHONDONTWRITEBYTECODE=1 \
+            flightdeck-ci-test:local \
+            -es <<'EOF'
+          typst_version="$(typst --version)"
+          echo "Container Typst version: ${typst_version}"
+          case "${typst_version}" in
+            *"0.15.1"*) ;;
+            *)
+              echo "ERROR: Expected Typst 0.15.1, got: ${typst_version}" >&2
+              exit 1
+              ;;
+          esac
+
+          pip3 install --no-cache-dir --break-system-packages -r /workspace/requirements-dev.txt
+
+          pytest -v \
+            -o cache_dir=/tmp/pytest_cache \
+            --junitxml=/tmp/typst-junit.xml \
+            tests/test_doc_helpers.py \
+            tests/test_letterhead.py \
+            tests/test_lifecycle_templates.py \
+            tests/test_pdf_determinism.py \
+            tests/test_print_pack_templates.py \
+            tests/test_typst_compile_parity.py \
+            tests/test_typst_determinism.py \
+            tests/test_whitelabel_field_qa_templates.py
+
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+
+          root = ET.parse("/tmp/typst-junit.xml").getroot()
+          suites = [root] if root.tag == "testsuite" else list(root.findall("testsuite"))
+          tests = sum(int(s.attrib.get("tests", 0)) for s in suites)
+          skipped = sum(int(s.attrib.get("skipped", 0)) for s in suites)
+          failures = sum(int(s.attrib.get("failures", 0)) for s in suites)
+          errors = sum(int(s.attrib.get("errors", 0)) for s in suites)
+          print(f"Live Typst JUnit summary: tests={tests}, skipped={skipped}, failures={failures}, errors={errors}")
+          assert tests > 0, "No Typst tests were executed"
+          assert skipped == 0, f"Expected 0 skipped tests in Typst container, got {skipped}"
+          assert failures == 0 and errors == 0, f"Typst tests had failures={failures}, errors={errors}"
+          PY
+
+          python3 scripts/verify_typst_parity.py --strict-warnings > /tmp/typst-parity.json
+          cat /tmp/typst-parity.json
+          python3 - <<'PY'
+          import json
+
+          with open("/tmp/typst-parity.json", encoding="utf-8") as fh:
+              data = json.load(fh)
+          assert data.get("status") == "PASS", f"Unexpected parity status: {data.get('status')}"
+          fixture_count = int(data.get("fixture_count", 0))
+          deterministic_count = int(data.get("deterministic_count", 0))
+          assert fixture_count >= 10, f"Expected at least 10 fixtures, got {fixture_count}"
+          assert deterministic_count == fixture_count, (
+              f"Expected all {fixture_count} fixtures deterministic, got {deterministic_count}"
+          )
+          total_warnings = sum(int(f.get("warning_count", 0)) for f in (data.get("fixtures") or {}).values())
+          assert total_warnings == 0, f"Expected 0 font/compile warnings, got {total_warnings}"
+          print(f"Parity summary: {data['deterministic_count']}/{data['fixture_count']} deterministic fixtures, {total_warnings} warnings")
+          PY
+          EOF
