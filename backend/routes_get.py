@@ -623,6 +623,16 @@ def handle_get(self: Any, send_body: bool = True) -> None:
                 send_body=send_body,
             )
             return
+        ok_art, art_code, art_payload = stage_guards.check_route_artifact_preconditions(
+            "GET /api/stage05/bundle", state, tenant_id=tenant_id, matter_id=mid
+        )
+        if not ok_art:
+            self._send_json(art_code, art_payload, send_body=send_body)
+            return
+        verified_pdfs: list[dict[str, Any]] = list(art_payload.get("pdf_verifications") or [])
+        verified_pdf_by_name: dict[str, dict[str, Any]] = {
+            str(rec["name"]): rec for rec in verified_pdfs if rec.get("name")
+        }
         slug = safe_slug(mid)
         rev = str(state.get("revision") or "v1.1")
         flat_objects = doc_helpers.list_matter_objects(mid, tenant_id=tenant_id)
@@ -738,24 +748,63 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         buf = io.BytesIO()
         included: list[str] = []
         file_entries: list[dict[str, Any]] = []
+        pdf_manifest_verifications: list[dict[str, Any]] = []
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
             for item in flat_objects:
                 fname = str(item.get("name") or "")
                 if not fname or is_blocked_db_file(fname):
                     continue
-                try:
-                    data = doc_helpers.get_matter_bytes(mid, fname, tenant_id=tenant_id)
-                except ValueError:
-                    continue
-                if data is None:
-                    continue
                 arc = fname if item.get("scope") == "root" else f"deliverables/{fname}"
+                if fname.lower().endswith(".pdf"):
+                    pdf_rec = verified_pdf_by_name.get(fname)
+                    if pdf_rec is None:
+                        self._send_json(
+                            409,
+                            {
+                                "error": "PDF_INTEGRITY_FAILED",
+                                "message": f"PDF sidecar verification failed for {fname}: unverified PDF detected during bundling",
+                                "matter_id": mid,
+                                "tenant_id": tenant_id,
+                                "pdf_file": fname,
+                                "sidecar": None,
+                                "detail": f"Unverified PDF detected during bundling: {fname}",
+                                "blocking_gate": {
+                                    "stage": "05",
+                                    "verdict": "PDF_INTEGRITY_FAILED",
+                                    "required": "valid .meta.json sidecar with matching SHA-256 and metadata",
+                                    "pdf_file": fname,
+                                },
+                            },
+                            send_body=send_body,
+                        )
+                        return
+                    data = pdf_rec["data"]
+                    file_sha = str(pdf_rec["pdf_sha256"])
+                    pdf_manifest_verifications.append(
+                        {
+                            "path": arc,
+                            "sidecar": pdf_rec["sidecar"],
+                            "pdf_sha256": file_sha,
+                            "pdf_bytes": int(pdf_rec["pdf_bytes"]),
+                            "brand": pdf_rec["brand"],
+                            "typst_version": pdf_rec["typst_version"],
+                            "verified": True,
+                        }
+                    )
+                else:
+                    try:
+                        data = doc_helpers.get_matter_bytes(mid, fname, tenant_id=tenant_id)
+                    except ValueError:
+                        continue
+                    if data is None:
+                        continue
+                    file_sha = hashlib.sha256(data).hexdigest()
                 zf.writestr(arc, data)
                 included.append(arc)
                 file_entries.append(
                     {
                         "path": arc,
-                        "sha256": hashlib.sha256(data).hexdigest(),
+                        "sha256": file_sha,
                         "bytes": len(data),
                     }
                 )
@@ -782,6 +831,7 @@ def handle_get(self: Any, send_body: bool = True) -> None:
                         "frozen_release": bool(state.get("frozenRelease")),
                         "files": included,
                         "file_entries": file_entries,
+                        "pdf_verifications": pdf_manifest_verifications,
                         "site_revisions": all_site_revs,
                         "sha256_verified": True,
                         "generated_at": db.utc_now(),
