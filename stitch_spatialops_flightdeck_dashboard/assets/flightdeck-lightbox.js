@@ -27,6 +27,13 @@
       endpoint: '/api/templates/compile',
       title: 'Stage 05 QA & Determinism Certificate',
       description: 'Canonical QA verification, isolation compliance, and SHA-256 determinism record.'
+    },
+    {
+      key: 'letterhead',
+      category: 'dynamic',
+      endpoint: '/api/templates/letterhead/compile',
+      title: 'Business Letterhead PDF',
+      description: 'Branded official correspondence letterhead with isolated tenant header, metadata, and signature block.'
     }
   ];
 
@@ -109,11 +116,17 @@
   function _isTenantWhiteLabelMode() {
     try {
       if (typeof document !== 'undefined' && document.documentElement && document.documentElement.dataset) {
-        if (document.documentElement.dataset.whiteLabelTenant) return true;
+        const ds = document.documentElement.dataset;
+        if (ds.whiteLabelTenant) return true;
+        if (String(ds.tenantSlug || '').trim()) return true;
       }
-      if (typeof window !== 'undefined' && window.__FLIGHTDECK_TENANT_BRAND__) {
-        const tb = window.__FLIGHTDECK_TENANT_BRAND__;
-        if (tb.white_label_mode || tb.configured) return true;
+      if (typeof window !== 'undefined') {
+        const host = (window.location && window.location.hostname ? String(window.location.hostname) : '').trim().toLowerCase();
+        if (host.endsWith('.fieldit.app')) return true;
+        if (window.__FLIGHTDECK_TENANT_BRAND__) {
+          const tb = window.__FLIGHTDECK_TENANT_BRAND__;
+          if (tb.white_label_mode || tb.configured) return true;
+        }
       }
     } catch (err) {
       console.warn('[flightdeck-lightbox] tenant mode check failed:', err);
@@ -650,7 +663,8 @@
         if (res && res.ok && res.data && Array.isArray(res.data.templates)) {
           lbState.printPackCatalog = res.data.templates;
           if (els.ppStatusEl) {
-            els.ppStatusEl.textContent = res.data.templates.length + ' print pack templates + 6 lifecycle/dynamic templates ready.';
+            const extraCount = LIFECYCLE_TEMPLATES.length + DYNAMIC_TEMPLATES.length;
+            els.ppStatusEl.textContent = res.data.templates.length + ' print pack templates + ' + extraCount + ' lifecycle/dynamic templates ready.';
           }
         } else {
           lbState.printPackCatalog = [];
@@ -744,7 +758,9 @@
         payloadBody.payload.card_mode = els.ppCardMode.value;
       }
     } else if (tpl.category === 'dynamic') {
-      payloadBody.template = tpl.key;
+      if (tpl.endpoint === '/api/templates/compile') {
+        payloadBody.template = tpl.key;
+      }
       payloadBody.revision = state.revision || 'v1.1';
     } else {
       payloadBody.rev = state.revision || 'v1.1';
@@ -762,7 +778,8 @@
     const reqOpts = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payloadBody)
+      body: JSON.stringify(payloadBody),
+      skipOfflineQueue: true
     };
     const call = typeof apiFetch === 'function'
       ? apiFetch(tpl.endpoint, reqOpts)

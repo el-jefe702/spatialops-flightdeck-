@@ -516,9 +516,11 @@ def test_stage05_rsi_status_inline_retry_and_run_error() -> None:
     script = _DOM_HARNESS_PREFIX + """
 (async () => {
   let statusCalls = 0;
+  const statusUrls = [];
   const fetchImpl = async (url) => {
-    if (url === '/api/rsi/status') {
+    if (url === '/api/rsi/status' || url === '/api/rsi/status?refresh=1') {
       statusCalls++;
+      statusUrls.push(url);
       if (statusCalls === 1) {
         return { ok: false, status: 502, text: async () => 'Bad Gateway' };
       }
@@ -603,6 +605,7 @@ def test_stage05_rsi_status_inline_retry_and_run_error() -> None:
     hasRetry,
     hasErrorBorder,
     statusCalls,
+    statusUrls,
     recoveredScore,
     recoveredBorderCleared,
     runReenabled,
@@ -616,6 +619,7 @@ def test_stage05_rsi_status_inline_retry_and_run_error() -> None:
     assert out["hasRetry"] is True
     assert out["hasErrorBorder"] is True
     assert out["statusCalls"] == 2
+    assert out["statusUrls"] == ["/api/rsi/status", "/api/rsi/status?refresh=1"]
     assert "98 / 100" in out["recoveredScore"]
     assert out["recoveredBorderCleared"] is True
     assert out["runReenabled"] is True

@@ -34,6 +34,8 @@ const PRECACHE_URLS = [
   '/assets/flightdeck-upload.js',
   '/assets/flightdeck-stage02.js',
   '/assets/flightdeck-actions.js',
+  '/assets/flightdeck-branding.js',
+  '/assets/flightdeck-branding-ui.js',
   '/assets/flightdeck-tma.js',
   '/assets/flightdeck-tma-app.js',
   '/assets/vendor/telegram-web-app.js',
@@ -43,6 +45,7 @@ const PRECACHE_URLS = [
   '/assets/vendor/tailwind.min.css',
   '/assets/fonts/fonts.css',
   '/assets/flightdeck-polish.css',
+  '/assets/flightdeck-branding.css',
   '/assets/flightdeck-tma.css',
 
   /* PWA manifest, root icons, and shell brand marks */
@@ -73,11 +76,14 @@ const PRECACHE_URLS = [
   '/assets/fonts/font_feeb948855.woff2'
 ];
 
-const ROOT_STATIC_PATHS = new Set([
+const TENANT_BRAND_PATHS = new Set([
   '/brand.css',
   '/site.webmanifest',
+  '/favicon.svg'
+]);
+
+const ROOT_STATIC_PATHS = new Set([
   '/favicon.ico',
-  '/favicon.svg',
   '/apple-touch-icon.png',
   '/icon-192.png',
   '/icon-512.png'
@@ -284,6 +290,43 @@ self.addEventListener('fetch', function (event) {
               return cached;
             }
             throw err;
+          });
+        })
+    );
+    return;
+  }
+
+  /* Network-first for tenant-scoped brand assets with offline cache fallback */
+  if (TENANT_BRAND_PATHS.has(url.pathname)) {
+    event.respondWith(
+      fetch(request)
+        .then(function (networkResponse) {
+          if (networkResponse && (networkResponse.ok || networkResponse.status === 200) && (!networkResponse.type || networkResponse.type === 'basic')) {
+            const putPromise = cachePutSafe(url.pathname, networkResponse);
+            if (typeof event.waitUntil === 'function') {
+              event.waitUntil(putPromise);
+            }
+          }
+          return networkResponse;
+        })
+        .catch(function (err) {
+          return caches.open(STATIC_CACHE).then(function (cache) {
+            return cache.match(request).then(function (exact) {
+              if (exact) {
+                return exact;
+              }
+              return cache.match(request, { ignoreSearch: true }).then(function (cached) {
+                if (cached) {
+                  return cached;
+                }
+                return cache.match(url.pathname).then(function (byPath) {
+                  if (byPath) {
+                    return byPath;
+                  }
+                  throw err;
+                });
+              });
+            });
           });
         })
     );
