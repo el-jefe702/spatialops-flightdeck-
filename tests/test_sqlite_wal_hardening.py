@@ -353,12 +353,64 @@ def test_health_endpoint_quick_check_ok_and_503_on_failure(
     assert h_corrupt.payload["db_status"] == "error"
     assert h_corrupt.payload["error"] == "database_unhealthy"
 
-    # PRAGMA quick_check returning non-ok -> HTTP 503
+    # Default /api/health uses SELECT 1 AS ok (not PRAGMA quick_check) and returns 503 on bad result
     monkeypatch.setattr(db, "DATA_DIR", str(data_dir))
     monkeypatch.setattr(db, "DB_PATH", str(db_path))
 
+    seen_sql: list[str] = []
+
+    class _FakeSelectOneConn:
+        def __init__(self, row: Any) -> None:
+            self._row = row
+
+        def execute(self, sql: str) -> Any:
+            seen_sql.append(sql)
+            row = self._row
+
+            class _Cur:
+                def fetchone(self) -> Any:
+                    return row
+
+                def fetchall(self) -> list[tuple[str]]:
+                    raise AssertionError(f"Unexpected fetchall() for default /api/health SQL: {sql}")
+
+            return _Cur()
+
+    @contextmanager
+    def fake_empty_select_one() -> Iterator[Any]:
+        yield _FakeSelectOneConn(None)
+
+    monkeypatch.setattr(db, "get_conn", fake_empty_select_one)
+    h_empty = _FakeGetHandler("/api/health")
+    routes_get.handle_get(h_empty)
+    assert seen_sql == ["SELECT 1 AS ok"]
+    assert h_empty.status_code == 503
+    assert h_empty.payload["status"] == "degraded"
+    assert h_empty.payload["db_ok"] is False
+    assert h_empty.payload["error"] == "database_unhealthy"
+    assert "empty sqlite health check" in h_empty.payload["db_error"]
+
+    seen_sql.clear()
+
+    @contextmanager
+    def fake_zero_select_one() -> Iterator[Any]:
+        yield _FakeSelectOneConn((0,))
+
+    monkeypatch.setattr(db, "get_conn", fake_zero_select_one)
+    h_zero = _FakeGetHandler("/api/health")
+    routes_get.handle_get(h_zero)
+    assert seen_sql == ["SELECT 1 AS ok"]
+    assert h_zero.status_code == 503
+    assert h_zero.payload["db_ok"] is False
+    assert "unexpected sqlite health check" in h_zero.payload["db_error"]
+
+    # Explicit integrity=1 runs PRAGMA quick_check and returns HTTP 503 on non-ok
+    seen_integrity_sql: list[str] = []
+
     class _FakeCorruptConn:
         def execute(self, sql: str) -> Any:
+            seen_integrity_sql.append(sql)
+
             class _Cur:
                 def fetchall(self) -> list[tuple[str]]:
                     return [("*** in database main *** Page 2 is never used",)]
@@ -370,8 +422,9 @@ def test_health_endpoint_quick_check_ok_and_503_on_failure(
         yield _FakeCorruptConn()
 
     monkeypatch.setattr(db, "get_conn", fake_bad_quick_check)
-    h_bad_qc = _FakeGetHandler("/api/health")
+    h_bad_qc = _FakeGetHandler("/api/health?integrity=1")
     routes_get.handle_get(h_bad_qc)
+    assert seen_integrity_sql == ["PRAGMA quick_check;"]
     assert h_bad_qc.status_code == 503
     assert h_bad_qc.payload["db_ok"] is False
     assert "Page 2" in h_bad_qc.payload["db_error"]

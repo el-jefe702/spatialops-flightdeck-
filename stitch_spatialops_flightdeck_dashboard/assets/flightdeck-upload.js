@@ -213,7 +213,9 @@
     zone.className = 'fd-dropzone' + (compact ? ' fd-dropzone--compact' : '');
     zone.setAttribute('role', 'button');
     zone.setAttribute('tabindex', '0');
-    zone.setAttribute('aria-label', opts.ariaLabel || opts.title || 'Drop files here or press Enter to browse');
+    const defaultTitle = opts.title || ('Drop CAD, SVG, PDF, or JSON files here (max ' + formatUploadBytes(maxBytes).replace('.00 ', ' ') + ')');
+    const defaultAriaLabel = opts.ariaLabel || (compact ? 'Drop a .json payload file here or browse' : (defaultTitle + ' Browse files'));
+    zone.setAttribute('aria-label', defaultAriaLabel);
     zone.dataset.purpose = 'file-dropzone';
 
     const fileInput = opts.fileInput || document.createElement('input');
@@ -223,27 +225,30 @@
       fileInput.className = 'sr-only';
       fileInput.multiple = multiple;
       fileInput.accept = allowedExts.join(',');
+      fileInput.setAttribute('aria-label', opts.fileInputLabel || defaultAriaLabel);
       fileInput.setAttribute('aria-hidden', 'true');
       fileInput.tabIndex = -1;
     }
 
+    let hintEl = null;
     if (compact) {
       zone.innerHTML =
         '<p class="fd-dropzone-title">' +
           (opts.titleHtml || ('Drop a <span class="fd-dropzone-accent">.json</span> payload file here or <span class="fd-dropzone-browse-link">browse</span>')) +
         '</p>';
     } else {
-      const defaultTitle = opts.title || ('Drop CAD, SVG, PDF, or JSON files here (max ' + formatUploadBytes(maxBytes).replace('.00 ', ' ') + ')');
       const defaultHint = opts.hint || ('Allowed: ' + allowedExts.slice(0, 6).join(', ') + (allowedExts.length > 6 ? (' (+' + (allowedExts.length - 6) + ' more)') : ''));
       zone.innerHTML =
         '<div class="fd-dropzone-icon-badge">' + createUploadCloudSvg() + '</div>' +
         '<p class="fd-dropzone-title"></p>' +
-        '<p class="fd-dropzone-action"><button type="button" class="fd-dropzone-browse-btn">Browse files</button></p>' +
-        '<p class="fd-dropzone-hint"></p>';
+        '<p class="fd-dropzone-action"><span class="fd-dropzone-browse-btn">Browse files</span></p>';
       const titleEl = zone.querySelector('.fd-dropzone-title');
-      const hintEl = zone.querySelector('.fd-dropzone-hint');
       if (titleEl) titleEl.textContent = defaultTitle;
-      if (hintEl) hintEl.textContent = defaultHint;
+      hintEl = document.createElement('p');
+      hintEl.id = dzId + '-hint';
+      hintEl.className = 'fd-dropzone-hint';
+      hintEl.textContent = defaultHint;
+      zone.setAttribute('aria-describedby', hintEl.id);
     }
 
     const statusList = document.createElement('div');
@@ -254,6 +259,9 @@
     statusList.hidden = true;
 
     wrapper.appendChild(zone);
+    if (hintEl) {
+      wrapper.appendChild(hintEl);
+    }
     if (!opts.fileInput) {
       wrapper.appendChild(fileInput);
     }
@@ -372,8 +380,7 @@
     }
 
     zone.addEventListener('click', function (e) {
-      if (e && e.target && e.target.classList && e.target.classList.contains('fd-dropzone-browse-btn')) {
-        triggerPicker();
+      if (e && e.target && typeof e.target.closest === 'function' && e.target.closest('a[href]')) {
         return;
       }
       triggerPicker();
@@ -560,7 +567,7 @@
         multiple: false,
         allowedExtensions: ['.json'],
         maxBytes: MAX_STAGE02_UPLOAD_BYTES,
-        ariaLabel: 'Drop a JSON payload file here or browse',
+        ariaLabel: 'Drop a .json payload file here or browse',
         onFilesAccepted: function (files, helpers) {
           clearModalError();
           const f = files[0];
