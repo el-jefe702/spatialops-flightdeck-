@@ -407,17 +407,17 @@ function mountHeaderSyncPill(classBtn) {
   retryBtn.textContent = 'Retry';
   retryBtn.className = 'px-xs py-0.5 rounded bg-primary-container text-on-primary-container border border-primary font-mono text-mono-sm hover:bg-primary hover:text-on-primary transition-colors cursor-pointer shrink-0';
 
-  const reloadBtn = document.createElement('button');
-  reloadBtn.type = 'button';
-  reloadBtn.id = 'fd-sync-reload-btn';
-  reloadBtn.hidden = true;
-  reloadBtn.textContent = 'Reload';
-  reloadBtn.className = 'px-xs py-0.5 rounded bg-surface-container text-on-surface border border-outline-variant font-mono text-mono-sm hover:border-primary hover:text-primary transition-colors cursor-pointer shrink-0';
+  const reviewBtn = document.createElement('button');
+  reviewBtn.type = 'button';
+  reviewBtn.id = 'fd-sync-review-btn';
+  reviewBtn.hidden = true;
+  reviewBtn.textContent = 'Review Conflict';
+  reviewBtn.className = 'px-xs py-0.5 rounded bg-error text-on-error border border-error font-mono text-mono-sm hover:opacity-90 transition-colors cursor-pointer shrink-0';
 
   pill.appendChild(dot);
   pill.appendChild(label);
   pill.appendChild(retryBtn);
-  pill.appendChild(reloadBtn);
+  pill.appendChild(reviewBtn);
 
   (rightGroup || header).appendChild(pill);
 
@@ -429,16 +429,14 @@ function mountHeaderSyncPill(classBtn) {
     let dotClass = 'bg-success';
     let text = 'Synced';
     let showRetry = false;
-    let showReload = false;
+    let showReview = false;
 
     if (status.state === 'conflict') {
       borderClass = 'border-error text-error';
       dotClass = 'bg-error';
       text = count > 0 ? ('Conflict (' + count + ')') : 'Conflict';
-      showRetry = true;
-      showReload = true;
-      retryBtn.title = 'Force retry local edits over newer server state';
-      reloadBtn.title = 'Discard local outbox edits and reload server snapshot';
+      showReview = true;
+      reviewBtn.title = 'Inspect diverged fields before keeping local edits or accepting server state';
     } else if (status.state === 'syncing') {
       borderClass = 'border-primary text-primary';
       dotClass = 'bg-primary fd-live-dot';
@@ -461,65 +459,46 @@ function mountHeaderSyncPill(classBtn) {
     dot.className = 'w-2 h-2 rounded-full shrink-0 ' + dotClass;
     label.textContent = text;
     retryBtn.hidden = !showRetry;
-    reloadBtn.hidden = !showReload;
+    reviewBtn.hidden = !showReview;
   }
 
   retryBtn.addEventListener('click', function () {
     const mid = activeMatterId();
     const curStatus = typeof getSyncStatus === 'function' ? getSyncStatus(mid) : null;
-    const isConflict = Boolean(curStatus && curStatus.state === 'conflict');
+    if (curStatus && curStatus.state === 'conflict') {
+      if (typeof openConflictResolutionModal === 'function') {
+        openConflictResolutionModal({ matterId: mid, triggerEl: reviewBtn });
+      }
+      return;
+    }
     if (typeof flushOutbox === 'function') {
-      flushOutbox(mid, { force: isConflict, bypassBackoff: true }).then(function (res) {
+      flushOutbox(mid, { force: false, bypassBackoff: true }).then(function (res) {
         if (res && res.status === 'synced') {
-          showToast(isConflict ? 'Local edits force-synced to server' : 'Queued edits synced to server', 'ok');
+          showToast('Queued edits synced to server', 'ok');
         }
       });
     }
   });
 
-  reloadBtn.addEventListener('click', function () {
+  reviewBtn.addEventListener('click', function () {
     const mid = activeMatterId();
-    const conflict = typeof getMatterConflict === 'function' ? getMatterConflict(mid) : null;
-    if (typeof clearMatterOutbox === 'function') {
-      clearMatterOutbox(mid);
-    }
-    function applyReloadedSnapshot(remote) {
-      if (!remote || remote.matter_id !== activeMatterId()) return;
-      const merged = applyRemoteHydration({
-        matter_id: remote.matter_id,
-        nickname: remote.nickname || '',
-        intake_summary: remote.intake_summary || '',
-        entity: remote.entity || 'SpatialOps',
-        isolated: typeof remote.isolated === 'boolean' ? remote.isolated : true,
-        selectedStage: remote.selectedStage || '00',
-        frozenRelease: Boolean(remote.frozenRelease),
-        archived: Boolean(remote.archived),
-        pricing_tier: remote.pricing_tier || undefined,
-        full_value_usd: remote.full_value_usd != null ? remote.full_value_usd : undefined,
-        overhead_floor_usd: remote.overhead_floor_usd != null ? remote.overhead_floor_usd : undefined,
-        quote_usd: remote.quote_usd != null ? remote.quote_usd : undefined,
-        quote_breakdown: remote.quote_breakdown || '',
-        discovery_json: remote.discovery_json || '',
-        webhookQueueCount: remote.webhookQueueCount != null ? remote.webhookQueueCount : undefined,
-        updated_at: remote.updated_at || undefined,
-        gates: remote.gates || {}
-      });
-      const scopeInput = document.getElementById('fd-stage00-scope');
-      if (scopeInput) scopeInput.value = merged.intake_summary || '';
-      applyEntityVisuals(merged.entity);
-      if (classBtn) applyClassificationVisuals(classBtn, merged.isolated);
-      hydrateDynamicMatterDOM(merged);
-      showToast('Reloaded authoritative server state', 'ok');
-    }
-    if (conflict && conflict.serverState) {
-      applyReloadedSnapshot(conflict.serverState);
-      return;
-    }
-    const fetcher = typeof authFetch === 'function' ? authFetch : fetch;
-    fetcher('/api/state?matter_id=' + encodeURIComponent(mid))
-      .then(function (r) { return r.ok ? r.json() : null; })
-      .then(applyReloadedSnapshot)
-      .catch(function (err) { console.warn('[flightdeck]', err); });
+    if (typeof openConflictResolutionModal !== 'function') return;
+    openConflictResolutionModal({
+      matterId: mid,
+      triggerEl: reviewBtn,
+      onResolved: function (resolution) {
+        if (resolution && resolution.action === 'accept_server' && resolution.state && resolution.matterId === activeMatterId()) {
+          const merged = resolution.state;
+          const scopeInput = document.getElementById('fd-stage00-scope');
+          if (scopeInput) scopeInput.value = merged.intake_summary || '';
+          if (typeof applyEntityVisuals === 'function') applyEntityVisuals(merged.entity);
+          if (classBtn && typeof applyClassificationVisuals === 'function') {
+            applyClassificationVisuals(classBtn, merged.isolated);
+          }
+          if (typeof hydrateDynamicMatterDOM === 'function') hydrateDynamicMatterDOM(merged);
+        }
+      }
+    });
   });
 
   if (typeof subscribeSyncStatus === 'function') {
@@ -778,6 +757,10 @@ function wireHeaderShell() {
         client_company: remote.client_company || '',
         client_email: remote.client_email || '',
         client_address: remote.client_address || '',
+        payment_status: remote.payment_status || 'UNPAID',
+        payment_link_url: remote.payment_link_url || '',
+        deposit_paid_at: remote.deposit_paid_at || '',
+        paid_at: remote.paid_at || '',
         quote_totals: remote.quote_totals || null,
         discovery_json: remote.discovery_json || '',
         webhookQueueCount: remote.webhookQueueCount != null ? remote.webhookQueueCount : state.webhookQueueCount,
@@ -803,6 +786,10 @@ function wireHeaderShell() {
         client_company: remote.client_company || '',
         client_email: remote.client_email || '',
         client_address: remote.client_address || '',
+        payment_status: remote.payment_status || 'UNPAID',
+        payment_link_url: remote.payment_link_url || '',
+        deposit_paid_at: remote.deposit_paid_at || '',
+        paid_at: remote.paid_at || '',
         quote_totals: remote.quote_totals || null,
         discovery_json: remote.discovery_json || '',
         webhookQueueCount: remote.webhookQueueCount != null ? remote.webhookQueueCount : state.webhookQueueCount,
@@ -858,7 +845,8 @@ function wireHeaderShell() {
           if (!urlMid) return;
           let fallbackMid = remote.matter_id;
           try {
-            const raw = window.localStorage.getItem(STORAGE_KEY);
+            const storageKey = typeof getTenantStorageKey === 'function' ? getTenantStorageKey() : null;
+            const raw = storageKey ? window.localStorage.getItem(storageKey) : null;
             const stored = raw ? JSON.parse(raw) : null;
             if (stored && stored.matter_id && stored.matter_id !== urlMid) {
               fallbackMid = stored.matter_id;
@@ -1150,7 +1138,14 @@ function wireResponsiveHeader() {
     actionsBtn.setAttribute('aria-expanded', String(open));
     const chevron = actionsBtn.querySelector('.fd-actions-chevron');
     if (chevron) chevron.classList.toggle('rotate-180', open);
-    if (!open && restoreFocus) {
+    if (open) {
+      const firstFocusable = popover.querySelector(
+        'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+      );
+      if (firstFocusable && typeof firstFocusable.focus === 'function') {
+        firstFocusable.focus();
+      }
+    } else if (restoreFocus) {
       actionsBtn.focus();
     }
   }

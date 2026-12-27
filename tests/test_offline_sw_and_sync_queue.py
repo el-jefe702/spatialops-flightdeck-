@@ -174,7 +174,7 @@ vm.runInContext(swCode, swSandbox);
   listeners.activate({{ waitUntil(p) {{ activatePromise = p; }} }});
   await activatePromise;
 
-  const activeCacheKeys = Array.from(cacheStorage.get('flightdeck-static-v1').keys());
+  const activeCacheKeys = Array.from(cacheStorage.get('flightdeck-static-v2').keys());
   const missingStageRoutes = stageRoutePaths.filter(p => !activeCacheKeys.includes(p));
 
   // 3. /api/ must NOT be intercepted
@@ -566,7 +566,7 @@ def test_playwright_sw_precache_offline_navigation_and_sync_replay(
                 """async () => {
                     const reg = await navigator.serviceWorker.ready;
                     const cacheNames = await caches.keys();
-                    const shellCache = await caches.open('flightdeck-static-v1');
+                    const shellCache = await caches.open('flightdeck-static-v2');
                     const reqs = await shellCache.keys();
                     return {
                         activeScript: reg.active ? reg.active.scriptURL : null,
@@ -576,7 +576,7 @@ def test_playwright_sw_precache_offline_navigation_and_sync_replay(
                 }"""
             )
             assert sw_info["activeScript"] and sw_info["activeScript"].endswith("/sw.js")
-            assert "flightdeck-static-v1" in sw_info["cacheNames"]
+            assert "flightdeck-static-v2" in sw_info["cacheNames"]
             for expected_path in (
                 "/",
                 "/stage_00_intake_router_canonical_json/code.html",
