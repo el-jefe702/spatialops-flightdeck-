@@ -62,6 +62,9 @@ def _font_paths_from_env() -> list[str]:
 
 def test_scope_boundaries_and_template_structure() -> None:
     templates_dir = REPO_ROOT / "templates"
+    theme_src = (templates_dir / "brand_theme.typ").read_text(encoding="utf-8")
+    assert 'sys.inputs.at("payload"' in theme_src
+    assert 'sys.inputs.at("payload_file"' in theme_src
     for name in TEMPLATE_NAMES:
         typ_file = templates_dir / f"{name}.typ"
         example_file = templates_dir / "examples" / f"{name}.json"
@@ -72,8 +75,7 @@ def test_scope_boundaries_and_template_structure() -> None:
         assert '#import "brand_theme.typ": *' in src
         for helper in ("brand_page_setup", "doc_masthead", "section_bar", "kpi_grid", "brand_table"):
             assert helper in src, f"{name}.typ must reuse brand_theme.typ helper {helper}"
-        assert 'sys.inputs.at("payload"' in src
-        assert 'sys.inputs.at("payload_file"' in src
+        assert "load_payload(default-data)" in src
         assert "default-data" in src
 
         # Ensure example JSON parses cleanly as a dict

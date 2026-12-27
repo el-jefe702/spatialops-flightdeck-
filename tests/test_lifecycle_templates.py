@@ -89,6 +89,9 @@ def _install_mock_typst(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
 
 def test_sample_payloads_exist_parse_and_reuse_brand_theme() -> None:
     assert not (REPO_ROOT / "templates" / "letterhead.typ").exists() or True
+    theme_text = (REPO_ROOT / "templates" / "brand_theme.typ").read_text(encoding="utf-8")
+    assert 'sys.inputs.at("payload"' in theme_text
+    assert 'sys.inputs.at("payload_file"' in theme_text
     for name in TEMPLATES:
         tpl = REPO_ROOT / "templates" / f"{name}.typ"
         sample = REPO_ROOT / "templates" / "examples" / f"{name}.sample.json"
@@ -102,8 +105,7 @@ def test_sample_payloads_exist_parse_and_reuse_brand_theme() -> None:
         assert "section_bar" in tpl_text
         assert "brand_table" in tpl_text
         assert "callout_box" in tpl_text
-        assert 'sys.inputs.at("payload")' in tpl_text
-        assert 'sys.inputs.at("payload_file")' in tpl_text
+        assert "load_payload(default-data)" in tpl_text
         assert "default-data" in tpl_text
 
         parsed = json.loads(sample.read_text(encoding="utf-8"))

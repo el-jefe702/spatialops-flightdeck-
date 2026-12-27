@@ -79,15 +79,7 @@
   signoff_statement: "By signing below, both parties confirm that the discovery specifications, environment constraints, proposed architecture, and scope boundaries documented in this brief accurately represent the Stage 01 baseline required to proceed to commercial quoting (Stage 03-M1).",
 )
 
-#let raw-payload = if "payload" in sys.inputs and sys.inputs.at("payload") != "" {
-  json(bytes(sys.inputs.at("payload")))
-} else if "payload_file" in sys.inputs and sys.inputs.at("payload_file") != "" {
-  json(sys.inputs.at("payload_file"))
-} else {
-  (:)
-}
-
-#let data = default-data + raw-payload
+#let data = load_payload(default-data)
 
 #let matter_id = str(data.at("matter_id", default: default-data.matter_id))
 #let doc_title = str(data.at("title", default: default-data.title))
