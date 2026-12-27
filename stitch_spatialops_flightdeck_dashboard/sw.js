@@ -5,7 +5,7 @@
  */
 'use strict';
 
-const CACHE_VERSION = 'v1';
+const CACHE_VERSION = 'v2';
 const CACHE_PREFIX = 'flightdeck-static-';
 const CACHE_NAME = CACHE_PREFIX + CACHE_VERSION;
 const STATIC_CACHE = CACHE_NAME;

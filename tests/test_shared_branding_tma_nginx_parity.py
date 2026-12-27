@@ -30,8 +30,8 @@ def test_branding_studio_html_loads_tma_brand_css_and_core_auth() -> None:
     html = (DASHBOARD_DIR / "branding.html").read_text(encoding="utf-8")
     assert "viewport-fit=cover" in html
     assert 'href="/brand.css"' in html
-    assert '<script src="/assets/vendor/telegram-web-app.js"></script>' in html
-    assert '<script src="/assets/flightdeck-tma.js" defer></script>' in html
+    assert "telegram-web-app.js" not in html
+    assert '<script src="/assets/flightdeck-tma.js?v=3" defer></script>' in html
     assert '<script src="/assets/flightdeck-core.js' in html
     assert 'data-tma-primary-action="Save Brand Kit"' in html
 

@@ -174,7 +174,7 @@ vm.runInContext(swCode, swSandbox);
   listeners.activate({{ waitUntil(p) {{ activatePromise = p; }} }});
   await activatePromise;
 
-  const activeCacheKeys = Array.from(cacheStorage.get('flightdeck-static-v1').keys());
+  const activeCacheKeys = Array.from(cacheStorage.get('flightdeck-static-v2').keys());
   const missingStageRoutes = stageRoutePaths.filter(p => !activeCacheKeys.includes(p));
 
   // 3. /api/ must NOT be intercepted
@@ -191,11 +191,11 @@ vm.runInContext(swCode, swSandbox);
     respondWith() {{ swIntercepted = true; }}
   }});
 
-  // 5. /assets/ cache-first with ?v=2 query string hits cache without network
+  // 5. /assets/ cache-first with ?v=3 query string hits cache without network
   networkCalls = [];
   let assetPromise;
   listeners.fetch({{
-    request: {{ method: 'GET', url: 'http://localhost/assets/flightdeck-core.js?v=2', mode: 'no-cors' }},
+    request: {{ method: 'GET', url: 'http://localhost/assets/flightdeck-core.js?v=3', mode: 'no-cors' }},
     respondWith(p) {{ assetPromise = p; }}
   }});
   const assetResp = await assetPromise;
