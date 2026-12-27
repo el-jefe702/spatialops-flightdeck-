@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import http.server
 import os
+import re
+import shutil
 import signal
 import socketserver
 import stat
@@ -18,6 +20,22 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 DEPLOY_SCRIPT = REPO_ROOT / "deploy" / "server726-migrate.sh"
 ENTRYPOINT_SCRIPT = REPO_ROOT / "scripts" / "entrypoint.sh"
 DOCKERFILE = REPO_ROOT / "Dockerfile"
+DOCKER_COMPOSE = REPO_ROOT / "docker-compose.yml"
+
+REQUIRED_DEPLOY_SECRETS = {
+    "QDRANT_API_KEY": "super-secret-qdrant-key-987654",
+    "POSTGRES_PASSWORD": "super-secret-pg-pass-456789",
+    "FLIGHTDECK_APP_DB_PASSWORD": "super-secret-pg-app-pass-135790",
+    "S3_ACCESS_KEY_ID": "super-secret-s3-key-id-112233",
+    "S3_SECRET_ACCESS_KEY": "super-secret-s3-secret-445566",
+}
+
+
+def _docker_compose_available() -> bool:
+    if shutil.which("docker") is None:
+        return False
+    res = subprocess.run(["docker", "compose", "version"], capture_output=True, text=True)
+    return res.returncode == 0
 
 
 def _make_executable(path: Path, content: str) -> Path:
@@ -107,6 +125,24 @@ def test_shell_scripts_pass_syntax_checks_and_repo_url() -> None:
     assert "7200" in deploy_text
 
 
+def test_deploy_script_matches_docker_compose_required_secrets() -> None:
+    compose_text = DOCKER_COMPOSE.read_text(encoding="utf-8")
+    compose_required = set(re.findall(r"\$\{([A-Za-z_][A-Za-z0-9_]*):?\?", compose_text))
+    assert compose_required == set(REQUIRED_DEPLOY_SECRETS)
+    assert "CLOUDFLARE_TUNNEL_TOKEN" not in compose_required
+
+    deploy_text = DEPLOY_SCRIPT.read_text(encoding="utf-8")
+    match = re.search(r"REQUIRED_ENV_KEYS=\(([^)]*)\)", deploy_text, re.DOTALL)
+    assert match is not None, "REQUIRED_ENV_KEYS array missing from deploy/server726-migrate.sh"
+    deploy_required = {token.strip("\"'") for token in match.group(1).split() if token.strip()}
+    assert deploy_required == compose_required
+
+    pull_idx = deploy_text.index('git -C "${APP_DIR}" pull --ff-only')
+    compose_up_idx = deploy_text.index('docker compose up -d --build "${SERVICE_NAME}"', pull_idx)
+    between = deploy_text[pull_idx:compose_up_idx]
+    assert "ensure_env" in between, "Expected ensure_env re-check after git pull and before docker compose up"
+
+
 def test_fresh_deploy_clones_and_fails_fast_without_qdrant_api_key(tmp_path: Path) -> None:
     bare, _, _ = _init_bare_repo_with_commits(tmp_path, "#!/usr/bin/env python3\nimport sys; sys.exit(0)\n")
     app_dir = tmp_path / "target_app"
@@ -115,7 +151,9 @@ def test_fresh_deploy_clones_and_fails_fast_without_qdrant_api_key(tmp_path: Pat
     _make_executable(bin_dir / "docker", f'#!/usr/bin/env bash\necho "$@" >> "{docker_log}"\n')
 
     env = os.environ.copy()
-    env.pop("QDRANT_API_KEY", None)
+    for key in REQUIRED_DEPLOY_SECRETS:
+        env.pop(key, None)
+    env.pop("CLOUDFLARE_TUNNEL_TOKEN", None)
     env["FLIGHTDECK_REPO_URL"] = str(bare)
     env["PATH"] = f"{bin_dir}:{env['PATH']}"
 
@@ -128,7 +166,38 @@ def test_fresh_deploy_clones_and_fails_fast_without_qdrant_api_key(tmp_path: Pat
     assert res.returncode != 0
     assert (app_dir / ".git").is_dir()
     assert not (app_dir / ".env").exists()
-    assert "QDRANT_API_KEY" in res.stderr
+    for key in REQUIRED_DEPLOY_SECRETS:
+        assert key in res.stderr
+    assert not docker_log.exists()
+
+
+def test_fresh_deploy_fails_fast_listing_all_missing_partial_secrets(tmp_path: Path) -> None:
+    bare, _, _ = _init_bare_repo_with_commits(tmp_path, "#!/usr/bin/env python3\nimport sys; sys.exit(0)\n")
+    app_dir = tmp_path / "target_app"
+    bin_dir = tmp_path / "bin"
+    docker_log = tmp_path / "docker.log"
+    _make_executable(bin_dir / "docker", f'#!/usr/bin/env bash\necho "$@" >> "{docker_log}"\n')
+
+    provided_secret = REQUIRED_DEPLOY_SECRETS["QDRANT_API_KEY"]
+    env = os.environ.copy()
+    for key in REQUIRED_DEPLOY_SECRETS:
+        env.pop(key, None)
+    env["QDRANT_API_KEY"] = provided_secret
+    env["FLIGHTDECK_REPO_URL"] = str(bare)
+    env["PATH"] = f"{bin_dir}:{env['PATH']}"
+
+    res = subprocess.run(
+        ["bash", str(DEPLOY_SCRIPT), str(app_dir)],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert res.returncode != 0
+    assert not (app_dir / ".env").exists()
+    for missing_key in ("POSTGRES_PASSWORD", "S3_ACCESS_KEY_ID", "S3_SECRET_ACCESS_KEY"):
+        assert missing_key in res.stderr
+    assert provided_secret not in res.stdout
+    assert provided_secret not in res.stderr
     assert not docker_log.exists()
 
 
@@ -144,10 +213,10 @@ def test_fresh_deploy_bootstraps_env_polls_health_and_runs_smoke_test(tmp_path: 
     docker_log = tmp_path / "docker.log"
     _make_executable(bin_dir / "docker", f'#!/usr/bin/env bash\necho "$@" >> "{docker_log}"\n')
 
-    secret_val = "super-secret-qdrant-key-987654"
     with _HealthServer(fail_first_n=2) as srv:
         env = os.environ.copy()
-        env["QDRANT_API_KEY"] = secret_val
+        env.update(REQUIRED_DEPLOY_SECRETS)
+        env.pop("CLOUDFLARE_TUNNEL_TOKEN", None)
         env["FLIGHTDECK_REPO_URL"] = str(bare)
         env["FLIGHTDECK_PORT"] = str(srv.port)
         env["HEALTH_INTERVAL_SECONDS"] = "1"
@@ -162,14 +231,32 @@ def test_fresh_deploy_bootstraps_env_polls_health_and_runs_smoke_test(tmp_path: 
         )
 
     assert res.returncode == 0, f"stdout={res.stdout}\nstderr={res.stderr}"
-    assert secret_val not in res.stdout
-    assert secret_val not in res.stderr
-    env_content = (app_dir / ".env").read_text(encoding="utf-8")
+    for secret_val in REQUIRED_DEPLOY_SECRETS.values():
+        assert secret_val not in res.stdout
+        assert secret_val not in res.stderr
+
+    env_path = app_dir / ".env"
+    assert stat.S_IMODE(env_path.stat().st_mode) == 0o600
+    env_content = env_path.read_text(encoding="utf-8")
     assert "RSI_INTERVAL_SECONDS=7200" in env_content
-    assert f"QDRANT_API_KEY={secret_val}" in env_content
+    for key, secret_val in REQUIRED_DEPLOY_SECRETS.items():
+        assert f"{key}={secret_val}" in env_content
     assert len(srv.requests) >= 3
     assert all(p == "/api/health" for p in srv.requests)
     assert smoke_marker.exists()
+
+    if _docker_compose_available():
+        clean_env = os.environ.copy()
+        for key in REQUIRED_DEPLOY_SECRETS:
+            clean_env.pop(key, None)
+        clean_env.pop("CLOUDFLARE_TUNNEL_TOKEN", None)
+        compose_res = subprocess.run(
+            ["docker", "compose", "-f", str(DOCKER_COMPOSE), "--env-file", str(env_path), "config", "-q"],
+            env=clean_env,
+            capture_output=True,
+            text=True,
+        )
+        assert compose_res.returncode == 0, f"docker compose config failed: {compose_res.stderr}"
 
 
 def test_repeat_deploy_preserves_env_and_backs_up_sqlite_with_wal(tmp_path: Path) -> None:
@@ -177,12 +264,24 @@ def test_repeat_deploy_preserves_env_and_backs_up_sqlite_with_wal(tmp_path: Path
     app_dir = tmp_path / "target_app"
     subprocess.run(["git", "clone", str(bare), str(app_dir)], check=True, capture_output=True)
 
+    dotenv_secrets = {
+        "QDRANT_API_KEY": "from-dotenv-secret-123",
+        "POSTGRES_PASSWORD": "pg-dotenv-secret-456",
+        "FLIGHTDECK_APP_DB_PASSWORD": "pg-app-dotenv-secret-345",
+        "S3_ACCESS_KEY_ID": "s3-access-dotenv-789",
+        "S3_SECRET_ACCESS_KEY": "s3-secret-dotenv-012",
+    }
+
     with _HealthServer(fail_first_n=0) as srv:
         original_env = (
             "# custom operator env\n"
             f"FLIGHTDECK_PORT={srv.port}\n"
             "RSI_INTERVAL_SECONDS=3600\n"
-            'QDRANT_API_KEY="from-dotenv-secret-123"\n'
+            f'QDRANT_API_KEY="{dotenv_secrets["QDRANT_API_KEY"]}"\n'
+            f"export POSTGRES_PASSWORD='  {dotenv_secrets['POSTGRES_PASSWORD']}  '\n"
+            f'FLIGHTDECK_APP_DB_PASSWORD="{dotenv_secrets["FLIGHTDECK_APP_DB_PASSWORD"]}"\n'
+            f"  S3_ACCESS_KEY_ID=  {dotenv_secrets['S3_ACCESS_KEY_ID']}  \n"
+            f'export S3_SECRET_ACCESS_KEY="{dotenv_secrets["S3_SECRET_ACCESS_KEY"]}"\n'
         )
         (app_dir / ".env").write_text(original_env, encoding="utf-8")
         data_dir = app_dir / "data"
@@ -195,8 +294,10 @@ def test_repeat_deploy_preserves_env_and_backs_up_sqlite_with_wal(tmp_path: Path
         _make_executable(bin_dir / "docker", "#!/usr/bin/env bash\nexit 0\n")
 
         env = os.environ.copy()
-        env.pop("QDRANT_API_KEY", None)
+        for key in REQUIRED_DEPLOY_SECRETS:
+            env.pop(key, None)
         env.pop("FLIGHTDECK_PORT", None)
+        env.pop("CLOUDFLARE_TUNNEL_TOKEN", None)
         env["HEALTH_INTERVAL_SECONDS"] = "1"
         env["HEALTH_TIMEOUT_SECONDS"] = "10"
         env["PATH"] = f"{bin_dir}:{env['PATH']}"
@@ -209,8 +310,9 @@ def test_repeat_deploy_preserves_env_and_backs_up_sqlite_with_wal(tmp_path: Path
         )
 
     assert res.returncode == 0, f"stdout={res.stdout}\nstderr={res.stderr}"
-    assert "from-dotenv-secret-123" not in res.stdout
-    assert "from-dotenv-secret-123" not in res.stderr
+    for secret_val in dotenv_secrets.values():
+        assert secret_val not in res.stdout
+        assert secret_val not in res.stderr
     assert (app_dir / ".env").read_text(encoding="utf-8") == original_env
 
     backups = list((data_dir / "backups").glob("pre-deploy-*"))
@@ -219,6 +321,88 @@ def test_repeat_deploy_preserves_env_and_backs_up_sqlite_with_wal(tmp_path: Path
     assert (bdir / "flightdeck.db").read_bytes() == b"sqlite-main-bytes"
     assert (bdir / "flightdeck.db-wal").read_bytes() == b"sqlite-wal-bytes"
     assert (bdir / "flightdeck.db-shm").read_bytes() == b"sqlite-shm-bytes"
+
+
+def test_repeat_deploy_fails_fast_before_git_pull_when_secrets_missing(tmp_path: Path) -> None:
+    bare, v1_sha, v2_sha = _init_bare_repo_with_commits(
+        tmp_path,
+        smoke_script_v1="#!/usr/bin/env python3\nimport sys; sys.exit(0)\n",
+        smoke_script_v2="#!/usr/bin/env python3\nimport sys; sys.exit(0)\n",
+    )
+    assert v2_sha is not None and v1_sha != v2_sha
+
+    app_dir = tmp_path / "target_app"
+    subprocess.run(["git", "clone", str(bare), str(app_dir)], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(app_dir), "reset", "--hard", v1_sha], check=True, capture_output=True)
+
+    only_qdrant_secret = "only-qdrant-secret-value-999"
+    (app_dir / ".env").write_text(f'QDRANT_API_KEY="{only_qdrant_secret}"\n', encoding="utf-8")
+
+    bin_dir = tmp_path / "bin"
+    docker_log = tmp_path / "docker.log"
+    _make_executable(bin_dir / "docker", f'#!/usr/bin/env bash\necho "$@" >> "{docker_log}"\n')
+
+    env = os.environ.copy()
+    for key in REQUIRED_DEPLOY_SECRETS:
+        env.pop(key, None)
+    env["PATH"] = f"{bin_dir}:{env['PATH']}"
+
+    res = subprocess.run(
+        ["bash", str(DEPLOY_SCRIPT), str(app_dir)],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+
+    assert res.returncode != 0
+    for missing_key in ("POSTGRES_PASSWORD", "S3_ACCESS_KEY_ID", "S3_SECRET_ACCESS_KEY"):
+        assert missing_key in res.stderr
+    assert only_qdrant_secret not in res.stdout
+    assert only_qdrant_secret not in res.stderr
+    head_after = subprocess.check_output(["git", "-C", str(app_dir), "rev-parse", "HEAD"], text=True).strip()
+    assert head_after == v1_sha
+    assert not docker_log.exists()
+
+
+def test_repeat_deploy_accepts_secrets_split_across_dotenv_and_env(tmp_path: Path) -> None:
+    bare, _, _ = _init_bare_repo_with_commits(tmp_path, "#!/usr/bin/env python3\nimport sys; sys.exit(0)\n")
+    app_dir = tmp_path / "target_app"
+    subprocess.run(["git", "clone", str(bare), str(app_dir)], check=True, capture_output=True)
+
+    with _HealthServer(fail_first_n=0) as srv:
+        original_env = (
+            f"FLIGHTDECK_PORT={srv.port}\n"
+            f'QDRANT_API_KEY="{REQUIRED_DEPLOY_SECRETS["QDRANT_API_KEY"]}"\n'
+            f'POSTGRES_PASSWORD="{REQUIRED_DEPLOY_SECRETS["POSTGRES_PASSWORD"]}"\n'
+        )
+        (app_dir / ".env").write_text(original_env, encoding="utf-8")
+
+        bin_dir = tmp_path / "bin"
+        _make_executable(bin_dir / "docker", "#!/usr/bin/env bash\nexit 0\n")
+
+        env = os.environ.copy()
+        env.pop("QDRANT_API_KEY", None)
+        env.pop("POSTGRES_PASSWORD", None)
+        env.pop("FLIGHTDECK_PORT", None)
+        env["FLIGHTDECK_APP_DB_PASSWORD"] = REQUIRED_DEPLOY_SECRETS["FLIGHTDECK_APP_DB_PASSWORD"]
+        env["S3_ACCESS_KEY_ID"] = REQUIRED_DEPLOY_SECRETS["S3_ACCESS_KEY_ID"]
+        env["S3_SECRET_ACCESS_KEY"] = REQUIRED_DEPLOY_SECRETS["S3_SECRET_ACCESS_KEY"]
+        env["HEALTH_INTERVAL_SECONDS"] = "1"
+        env["HEALTH_TIMEOUT_SECONDS"] = "10"
+        env["PATH"] = f"{bin_dir}:{env['PATH']}"
+
+        res = subprocess.run(
+            ["bash", str(DEPLOY_SCRIPT), str(app_dir)],
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+
+    assert res.returncode == 0, f"stdout={res.stdout}\nstderr={res.stderr}"
+    for secret_val in REQUIRED_DEPLOY_SECRETS.values():
+        assert secret_val not in res.stdout
+        assert secret_val not in res.stderr
+    assert (app_dir / ".env").read_text(encoding="utf-8") == original_env
 
 
 def test_smoke_test_failure_triggers_automatic_rollback(tmp_path: Path) -> None:
@@ -261,11 +445,17 @@ exit 0
 
     with _HealthServer(fail_first_n=0) as srv:
         (app_dir / ".env").write_text(
-            f"FLIGHTDECK_PORT={srv.port}\nQDRANT_API_KEY=rollback-test-key\n",
+            f"FLIGHTDECK_PORT={srv.port}\n"
+            "QDRANT_API_KEY=rollback-test-key\n"
+            "POSTGRES_PASSWORD=rollback-pg-pass\n"
+            "FLIGHTDECK_APP_DB_PASSWORD=rollback-pg-app-pass\n"
+            "S3_ACCESS_KEY_ID=rollback-s3-key\n"
+            "S3_SECRET_ACCESS_KEY=rollback-s3-secret\n",
             encoding="utf-8",
         )
         env = os.environ.copy()
-        env.pop("QDRANT_API_KEY", None)
+        for key in REQUIRED_DEPLOY_SECRETS:
+            env.pop(key, None)
         env.pop("FLIGHTDECK_PORT", None)
         env["HEALTH_INTERVAL_SECONDS"] = "1"
         env["HEALTH_TIMEOUT_SECONDS"] = "10"

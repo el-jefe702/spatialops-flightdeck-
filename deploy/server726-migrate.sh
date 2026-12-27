@@ -59,34 +59,73 @@ read_env_value() {
   printf '%s' "${found}"
 }
 
+REQUIRED_ENV_KEYS=(
+  QDRANT_API_KEY
+  POSTGRES_PASSWORD
+  FLIGHTDECK_APP_DB_PASSWORD
+  S3_ACCESS_KEY_ID
+  S3_SECRET_ACCESS_KEY
+)
+
 ensure_env() {
   local env_file="${APP_DIR}/.env"
-  local env_key=""
-  local file_key=""
-
-  env_key="$(trim_ws "${QDRANT_API_KEY:-}")"
+  local key=""
+  local env_val=""
+  local file_val=""
+  local missing_list=""
+  local configured_list=""
+  local -a missing_keys=()
 
   if [[ ! -f "${env_file}" ]]; then
-    if [[ -z "${env_key}" ]]; then
-      err "QDRANT_API_KEY is required for initial .env bootstrap. Export QDRANT_API_KEY before running this script."
+    for key in "${REQUIRED_ENV_KEYS[@]}"; do
+      env_val="$(trim_ws "${!key:-}")"
+      if [[ -z "${env_val}" ]]; then
+        missing_keys+=("${key}")
+      fi
+    done
+
+    if (( ${#missing_keys[@]} > 0 )); then
+      missing_list="$(printf '%s, ' "${missing_keys[@]}")"
+      missing_list="${missing_list%, }"
+      err "Missing required secrets for initial .env bootstrap: ${missing_list}. Export all required variables before running this script."
       exit 1
     fi
-    umask 077
-    {
-      printf 'FLIGHTDECK_PORT=%s\n' "${FLIGHTDECK_PORT:-8726}"
-      printf 'RSI_DAEMON_ENABLED=%s\n' "${RSI_DAEMON_ENABLED:-true}"
-      printf 'RSI_INTERVAL_SECONDS=%s\n' "${RSI_INTERVAL_SECONDS:-7200}"
-      printf 'QDRANT_API_KEY=%s\n' "${env_key}"
-    } > "${env_file}"
+
+    (
+      umask 077
+      {
+        printf 'FLIGHTDECK_PORT=%s\n' "${FLIGHTDECK_PORT:-8726}"
+        printf 'RSI_DAEMON_ENABLED=%s\n' "${RSI_DAEMON_ENABLED:-true}"
+        printf 'RSI_INTERVAL_SECONDS=%s\n' "${RSI_INTERVAL_SECONDS:-7200}"
+        for key in "${REQUIRED_ENV_KEYS[@]}"; do
+          env_val="$(trim_ws "${!key:-}")"
+          printf '%s=%s\n' "${key}" "${env_val}"
+        done
+      } > "${env_file}"
+    )
     chmod 600 "${env_file}"
-    log "Created ${env_file} with RSI_INTERVAL_SECONDS=${RSI_INTERVAL_SECONDS:-7200} and configured QDRANT_API_KEY."
+    configured_list="$(printf '%s, ' "${REQUIRED_ENV_KEYS[@]}")"
+    configured_list="${configured_list%, }"
+    log "Created ${env_file} with RSI_INTERVAL_SECONDS=${RSI_INTERVAL_SECONDS:-7200} and configured required secrets (${configured_list})."
   else
-    file_key="$(read_env_value "${env_file}" "QDRANT_API_KEY")"
-    if [[ -z "${env_key}" && -z "${file_key}" ]]; then
-      err "QDRANT_API_KEY is missing or empty in both the environment and ${env_file}. Refusing to deploy."
+    for key in "${REQUIRED_ENV_KEYS[@]}"; do
+      env_val="$(trim_ws "${!key:-}")"
+      file_val="$(read_env_value "${env_file}" "${key}")"
+      if [[ -z "${env_val}" && -z "${file_val}" ]]; then
+        missing_keys+=("${key}")
+      fi
+    done
+
+    if (( ${#missing_keys[@]} > 0 )); then
+      missing_list="$(printf '%s, ' "${missing_keys[@]}")"
+      missing_list="${missing_list%, }"
+      err "Required secrets are missing or empty in both the environment and ${env_file}: ${missing_list}. Refusing to deploy."
       exit 1
     fi
-    log "Preserving existing ${env_file} (QDRANT_API_KEY verified)."
+
+    configured_list="$(printf '%s, ' "${REQUIRED_ENV_KEYS[@]}")"
+    configured_list="${configured_list%, }"
+    log "Preserving existing ${env_file} (verified required secrets: ${configured_list})."
   fi
 
   if [[ -z "${FLIGHTDECK_PORT:-}" ]]; then
@@ -256,6 +295,9 @@ fi
 if [[ -z "${DB_BACKUP_DIR}" ]]; then
   backup_sqlite "${TIMESTAMP}"
 fi
+
+# Re-verify .env secrets right before starting Compose (e.g., after git pull)
+ensure_env
 
 # Start only the spatialops-flightdeck service (uses server726's existing cloudflared tunnel)
 if ! docker compose up -d --build "${SERVICE_NAME}"; then
