@@ -871,7 +871,9 @@
           sel.appendChild(opt);
         });
       })
-      .catch(function () {});
+      .catch(function (err) {
+        console.warn('[branding] load saved tenants failed:', err);
+      });
   }
 
   function renderGenerativePanel() {
@@ -1098,6 +1100,7 @@
         showStatus('Loaded saved white-label brand kit "' + kit.slug + '".', false);
       })
       .catch(function (err) {
+        console.warn('[branding] load tenant brand kit failed:', err);
         showStatus('Failed to load tenant brand kit: ' + (err && err.message ? err.message : 'error'), true);
       });
   }
@@ -1633,7 +1636,9 @@
           renderStyleChips();
         }
       })
-      .catch(function () {})
+      .catch(function (err) {
+        console.warn('[branding] load branding presets failed:', err);
+      })
       .finally(function () {
         const params = new URLSearchParams(window.location.search);
         const slugParam = (params.get('tenant') || FB.getActiveTenantSlug() || '').trim().toLowerCase();
