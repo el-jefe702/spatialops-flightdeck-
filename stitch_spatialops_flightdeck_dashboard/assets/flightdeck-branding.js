@@ -456,7 +456,7 @@
     document.title = 'Branding Studio — ' + brandName;
     if (svgs.favicon) applyFavicon(svgs.favicon);
 
-    const studioTitle = document.querySelector('[data-brand-slot="studio-title"]');
+    const studioTitle = document.querySelector('[data-brand-slot="studio-title"], [data-brand-slot="topbar-title"]');
     if (studioTitle) {
       studioTitle.textContent = brandName.toUpperCase() + ' BRAND STUDIO';
     }

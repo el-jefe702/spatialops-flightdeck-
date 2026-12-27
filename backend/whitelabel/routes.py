@@ -228,6 +228,9 @@ def handle_get_branding(handler: Any, path: str, qs: dict[str, Any], send_body: 
         return True
 
     if resource == "generative":
+        ok, _ = _enforce_tenant_scope(handler, target_slug=slug, qs=qs, send_body=send_body)
+        if not ok:
+            return True
         if len(parts) == 4 or (len(parts) == 5 and parts[4] == "status"):
             try:
                 with STATE_LOCK:
@@ -524,6 +527,9 @@ def handle_post_branding(
 
     if resource == "generative" and len(parts) == 5:
         if not db.require_write(handler):
+            return True
+        ok, _ = _enforce_tenant_scope(handler, target_slug=slug, qs=qs, body=body)
+        if not ok:
             return True
         action = parts[4]
         actor = _resolve_actor(handler)

@@ -20,6 +20,12 @@
     'Step 5 of 5 — Review & Publish'
   ];
 
+  const DEFAULT_ASSET_STATUS = {
+    mark: 'Using generated geometric SVG emblem',
+    logo: 'Using generated SVG wordmark',
+    hero_graphic: 'Using generated schematic SVG backdrop'
+  };
+
   const DEFAULT_DOCUMENT_SCHEMAS = [
     { id: 'discovery_brief', label: 'Discovery Brief', category: 'Intake' },
     { id: 'quote_sow', label: 'Quote & Statement of Work', category: 'Commercial' },
@@ -78,7 +84,10 @@
       },
       document_schemas: DEFAULT_SELECTED_SCHEMAS.slice(),
       latestKit: null,
-      localAssetUrls: {},
+      isDirty: false,
+      lastSelectedTenant: '',
+      customAssetUrls: {},
+      clearedSlots: {},
       presets: [],
       fonts: {
         display: ['Space Grotesk', 'Inter', 'Barlow', 'Lora'],
@@ -110,6 +119,186 @@
 
   function $(id) {
     return document.getElementById(id);
+  }
+
+  function escapeSvgText(text) {
+    return String(text || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function setDirty(dirty) {
+    state.isDirty = Boolean(dirty);
+    const badge = $('brand-unsaved-badge');
+    if (badge) badge.hidden = !state.isDirty;
+  }
+
+  function setPreviewMode(isLiveApi) {
+    const lbl = $('preview-mode-label');
+    if (lbl) lbl.textContent = isLiveApi ? 'Live API Mode' : 'Local SVG Mode';
+  }
+
+  function buildProceduralSvgs(payload) {
+    const ident = (payload && payload.identity) || state.identity;
+    const theme = (payload && payload.theme) || state.theme;
+    const visuals = (payload && payload.visuals) || state.visuals;
+    const primary = /^#[0-9A-Fa-f]{6}$/.test(theme.primary || '') ? theme.primary : '#38BDF8';
+    const secondary = /^#[0-9A-Fa-f]{6}$/.test(theme.secondary || '') ? theme.secondary : '#818CF8';
+    const canvas = /^#[0-9A-Fa-f]{6}$/.test(theme.canvas || '') ? theme.canvas : '#0B0D14';
+    const surface = /^#[0-9A-Fa-f]{6}$/.test(theme.surface || '') ? theme.surface : '#111827';
+    const border = FB.mixHex ? FB.mixHex(surface, '#94A3B8', 0.22) : '#1E293B';
+    const rawName = String(ident.brand_name || 'Partner Workspace').trim() || 'Partner Workspace';
+    const safeBrand = FB.containsParentBrand(rawName) ? 'Partner Workspace' : rawName;
+    const words = safeBrand.split(/\s+/).filter(Boolean);
+    const initials = escapeSvgText(((words[0] ? words[0][0] : 'P') + (words[1] ? words[1][0] : (words[0] && words[0][1] ? words[0][1] : 'W'))).toUpperCase());
+    const upperBrand = escapeSvgText(safeBrand.toUpperCase().slice(0, 28));
+    const emblemStyle = visuals.emblem_style || 'compass-grid';
+    const backdropStyle = visuals.backdrop_style || 'coordinate-grid';
+
+    const favicon = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none">'
+      + '<rect x="1" y="1" width="22" height="22" rx="4" fill="' + canvas + '" stroke="' + primary + '" stroke-width="1.5"/>'
+      + '<circle cx="12" cy="12" r="6.5" stroke="' + primary + '" stroke-width="1.5"/>'
+      + '<path d="M12 4v16M4 12h16" stroke="' + secondary + '" stroke-width="1.2" opacity="0.8"/>'
+      + '<circle cx="12" cy="12" r="2.2" fill="' + primary + '"/>'
+      + '</svg>';
+
+    let emblemBody = '';
+    if (emblemStyle === 'hex-frame') {
+      emblemBody = '<polygon points="32,6 54,19 54,45 32,58 10,45 10,19" stroke="' + primary + '" stroke-width="2" fill="' + surface + '"/>'
+        + '<polygon points="32,14 47,23 47,41 32,50 17,41 17,23" stroke="' + secondary + '" stroke-width="1.5" fill="none"/>'
+        + '<circle cx="32" cy="32" r="5" fill="' + primary + '"/>';
+    } else if (emblemStyle === 'precision-monogram') {
+      emblemBody = '<rect x="8" y="8" width="48" height="48" rx="6" fill="' + surface + '" stroke="' + primary + '" stroke-width="2"/>'
+        + '<rect x="13" y="13" width="38" height="38" rx="3" fill="none" stroke="' + secondary + '" stroke-width="1" stroke-dasharray="3 2"/>'
+        + '<text x="32" y="38" text-anchor="middle" font-family="Space Grotesk, sans-serif" font-size="20" font-weight="700" fill="' + primary + '">' + initials + '</text>';
+    } else if (emblemStyle === 'orbital-aperture') {
+      emblemBody = '<circle cx="32" cy="32" r="24" stroke="' + primary + '" stroke-width="1.75" fill="' + surface + '"/>'
+        + '<ellipse cx="32" cy="32" rx="22" ry="9" transform="rotate(-30 32 32)" stroke="' + secondary + '" stroke-width="1.5" fill="none"/>'
+        + '<ellipse cx="32" cy="32" rx="22" ry="9" transform="rotate(30 32 32)" stroke="' + primary + '" stroke-width="1.2" opacity="0.7" fill="none"/>'
+        + '<circle cx="32" cy="32" r="4.5" fill="' + primary + '"/>';
+    } else if (emblemStyle === 'isometric-cube') {
+      emblemBody = '<polygon points="32,8 53,20 53,44 32,56 11,44 11,20" fill="' + surface + '" stroke="' + primary + '" stroke-width="1.8"/>'
+        + '<path d="M11 20L32 32L53 20M32 32V56" stroke="' + secondary + '" stroke-width="1.6" fill="none"/>'
+        + '<circle cx="32" cy="32" r="3" fill="' + primary + '"/>';
+    } else {
+      emblemBody = '<circle cx="32" cy="32" r="24" stroke="' + primary + '" stroke-width="1.5" stroke-dasharray="4 3" fill="' + surface + '"/>'
+        + '<circle cx="32" cy="32" r="15" stroke="' + primary + '" stroke-width="1.75" fill="none"/>'
+        + '<polygon points="32,12 37,32 32,52 27,32" fill="' + primary + '" fill-opacity="0.28" stroke="' + primary + '" stroke-width="1.25"/>'
+        + '<line x1="10" y1="32" x2="54" y2="32" stroke="' + secondary + '" stroke-width="1.4"/>';
+    }
+    const emblem = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">' + emblemBody + '</svg>';
+
+    const cardMotif = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 16" fill="none">'
+      + '<line x1="0" y1="8" x2="400" y2="8" stroke="' + border + '" stroke-width="1.2"/>'
+      + '<rect x="0" y="4" width="8" height="8" fill="' + primary + '"/>'
+      + '<rect x="196" y="5" width="6" height="6" fill="' + canvas + '" stroke="' + primary + '" stroke-width="1.5"/>'
+      + '<rect x="392" y="4" width="8" height="8" fill="' + canvas + '" stroke="' + secondary + '" stroke-width="1.5"/>'
+      + '</svg>';
+
+    const wordmark = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 48" fill="none">'
+      + '<rect x="6" y="10" width="28" height="28" rx="3" fill="' + surface + '" stroke="' + primary + '" stroke-width="1.6"/>'
+      + '<line x1="6" y1="24" x2="34" y2="24" stroke="' + primary + '" stroke-width="1.3"/>'
+      + '<line x1="20" y1="10" x2="20" y2="38" stroke="' + secondary + '" stroke-width="1.3"/>'
+      + '<text x="46" y="30" font-family="Space Grotesk, Inter, sans-serif" font-size="16" font-weight="700" letter-spacing="1.6" fill="#F8FAFC">' + upperBrand + '</text>'
+      + '</svg>';
+
+    let bgPattern = '';
+    if (backdropStyle === 'blueprint-datum') {
+      bgPattern = '<line x1="0" y1="60" x2="480" y2="60" stroke="' + primary + '" stroke-opacity="0.18" stroke-dasharray="6 4"/>'
+        + '<line x1="240" y1="0" x2="240" y2="180" stroke="' + secondary + '" stroke-opacity="0.18" stroke-dasharray="6 4"/>'
+        + '<circle cx="240" cy="90" r="68" stroke="' + primary + '" stroke-opacity="0.16" fill="none"/>';
+    } else if (backdropStyle === 'circuit-matrix') {
+      bgPattern = '<path d="M24 36H120L148 64H240M456 144H340L312 116H240" stroke="' + primary + '" stroke-opacity="0.2" stroke-width="1.5" fill="none"/>'
+        + '<circle cx="148" cy="64" r="3.5" fill="' + secondary + '" fill-opacity="0.45"/>'
+        + '<circle cx="312" cy="116" r="3.5" fill="' + primary + '" fill-opacity="0.45"/>';
+    } else {
+      bgPattern = '<defs><pattern id="g" width="24" height="24" patternUnits="userSpaceOnUse">'
+        + '<path d="M24 0H0V24" fill="none" stroke="' + border + '" stroke-opacity="0.45" stroke-width="1"/>'
+        + '</pattern></defs><rect width="480" height="180" fill="url(#g)"/>';
+    }
+    const heroBackdrop = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 180" fill="none">'
+      + '<rect width="480" height="180" fill="' + canvas + '"/>'
+      + bgPattern
+      + '</svg>';
+
+    return {
+      favicon: favicon,
+      emblem: emblem,
+      card_motif: cardMotif,
+      wordmark: wordmark,
+      hero_backdrop: heroBackdrop
+    };
+  }
+
+  function buildLocalBrandKit(payload) {
+    const theme = (payload && payload.theme) || state.theme;
+    const canvas = /^#[0-9A-Fa-f]{6}$/.test(theme.canvas || '') ? theme.canvas : '#0B0D14';
+    const surface = /^#[0-9A-Fa-f]{6}$/.test(theme.surface || '') ? theme.surface : '#111827';
+    const primary = /^#[0-9A-Fa-f]{6}$/.test(theme.primary || '') ? theme.primary : '#38BDF8';
+    const secondary = /^#[0-9A-Fa-f]{6}$/.test(theme.secondary || '') ? theme.secondary : '#818CF8';
+    const onPrimary = FB.bestAccessibleFg ? FB.bestAccessibleFg(primary) : '#0B0A10';
+    const border = FB.mixHex ? FB.mixHex(surface, '#94A3B8', 0.22) : '#1E293B';
+    const textPrimary = '#F8FAFC';
+    const textSecondary = '#CBD5E1';
+    const textMuted = '#94A3B8';
+
+    const pairs = [
+      { label: 'Text on Canvas', fg: textPrimary, bg: canvas, min: 4.5 },
+      { label: 'Text on Panel', fg: textPrimary, bg: surface, min: 4.5 },
+      { label: 'Primary on Canvas', fg: primary, bg: canvas, min: 3.0 },
+      { label: 'Button Label on Primary', fg: onPrimary, bg: primary, min: 4.5 }
+    ];
+    const checks = pairs.map(function (p) {
+      const ratio = FB.contrastRatio ? FB.contrastRatio(p.fg, p.bg) : 7.0;
+      const passAa = ratio >= p.min;
+      return {
+        label: p.label,
+        ratio: ratio,
+        pass_aa: passAa,
+        grade: passAa ? 'AA' : 'FAIL'
+      };
+    });
+
+    const assetUrls = {};
+    ['mark', 'logo', 'hero_graphic'].forEach(function (slot) {
+      if (!state.clearedSlots[slot] && state.customAssetUrls[slot]) {
+        assetUrls[slot] = state.customAssetUrls[slot];
+      }
+    });
+
+    return {
+      slug: (payload && payload.slug) || state.slug || 'apex-field',
+      white_label: true,
+      identity: Object.assign({}, (payload && payload.identity) || state.identity),
+      theme: Object.assign({}, theme),
+      tokens: {
+        bg_canvas: canvas,
+        bg_panel: surface,
+        border_hairline: border,
+        accent_primary: primary,
+        accent_secondary: secondary,
+        text_primary: textPrimary,
+        text_secondary: textSecondary,
+        text_muted: textMuted,
+        on_primary: onPrimary,
+        font_display: theme.font_display || 'Space Grotesk',
+        font_body: theme.font_body || 'Inter',
+        font_mono: theme.font_mono || 'JetBrains Mono'
+      },
+      visuals: {
+        emblem_style: ((payload && payload.visuals) || state.visuals).emblem_style || 'compass-grid',
+        backdrop_style: ((payload && payload.visuals) || state.visuals).backdrop_style || 'coordinate-grid',
+        asset_urls: assetUrls
+      },
+      generated_svgs: buildProceduralSvgs(payload),
+      wcag_contrast: {
+        passes_aa: checks.every(function (c) { return c.pass_aa; }),
+        checks: checks
+      }
+    };
   }
 
   function getActiveMatterParam() {
@@ -171,7 +360,7 @@
       pill.dataset.publishStatus = status;
       pill.className = 'fd-publish-pill ' + (status === 'published' ? 'is-published' : (status === 'stale' ? 'is-stale' : 'is-unpublished'));
       if (state.publish.published_at) {
-        pill.title = 'Last published: ' + state.publish.published_at + (state.publish.sha256 ? (' · SHA-256 ' + String(state.publish.sha256).slice(0, 12)) : '');
+        pill.title = 'Last published: ' + state.publish.published_at + (state.publish.sha256 ? (' Â· SHA-256 ' + String(state.publish.sha256).slice(0, 12)) : '');
       } else {
         pill.title = 'Subdomain bundle has not been published yet.';
       }
@@ -188,7 +377,7 @@
         link.hidden = false;
         link.href = subdomainUrl;
         const isLive = status === 'published' || status === 'stale';
-        link.textContent = isLive ? (subdomainUrl + ' ↗') : subdomainUrl;
+        link.textContent = isLive ? (subdomainUrl + ' â†—') : subdomainUrl;
         link.className = 'fd-subdomain-link ' + (isLive ? 'is-live' : 'is-inactive');
         link.setAttribute('aria-label', isLive ? ('Open live subdomain ' + subdomainUrl) : ('Target subdomain ' + subdomainUrl + ' (not yet published)'));
       } else {
@@ -199,15 +388,9 @@
     const btn = $('btn-publish-subdomain');
     if (btn) {
       btn.disabled = Boolean(state.publish.publishing);
-      btn.textContent = state.publish.publishing ? 'Publishing…' : 'Publish Subdomain';
+      btn.textContent = state.publish.publishing ? 'Publishingâ€¦' : 'Publish Subdomain';
     }
   }
-
-  const DEFAULT_ASSET_STATUS = {
-    mark: 'Using generated geometric SVG emblem',
-    logo: 'Using generated SVG wordmark',
-    hero_graphic: 'Using generated schematic SVG backdrop'
-  };
 
   function showStepError(msg) {
     const box = $('wizard-step-error');
@@ -592,9 +775,13 @@
     tabs.forEach(function (t) {
       const tabStep = Number(t.dataset.step);
       const active = tabStep === step;
+      const completed = tabStep < step;
       t.classList.toggle('is-active', active);
-      t.classList.toggle('is-complete', tabStep < step);
+      t.classList.toggle('is-complete', completed);
+      t.classList.toggle('is-completed', completed);
       t.setAttribute('aria-selected', String(active));
+      const badge = t.querySelector('.fd-step-badge');
+      if (badge) badge.textContent = completed ? '✓' : String(tabStep);
     });
 
     const panels = Array.from(document.querySelectorAll('[data-step-panel]'));
@@ -611,11 +798,17 @@
     if (lbl) lbl.textContent = STEP_TITLES[step] || '';
     const pctEl = $('wizard-progress-pct');
     if (pctEl) pctEl.textContent = pct + '%';
+    const indicator = $('brand-step-indicator');
+    if (indicator) indicator.textContent = 'Step ' + step + ' of 5';
 
     const backBtn = $('btn-wizard-back');
     if (backBtn) backBtn.disabled = step <= 1;
     const nextBtn = $('btn-wizard-next');
-    if (nextBtn) nextBtn.hidden = step >= 5;
+    const nextLbl = $('btn-wizard-next-label');
+    if (nextBtn) {
+      nextBtn.disabled = step >= 5;
+      if (nextLbl) nextLbl.textContent = step >= 5 ? 'Step 5 Complete' : 'Next Step →';
+    }
 
     if (step === 5) {
       renderReviewSummary();
@@ -665,6 +858,7 @@
         state.visuals.emblem_style = preset.emblem_style;
         state.visuals.backdrop_style = preset.backdrop_style;
         writeStateIntoForm();
+        setDirty(true);
         schedulePreview();
         scheduleDraftSave();
       });
@@ -686,6 +880,7 @@
         btn.addEventListener('click', function () {
           state.visuals.emblem_style = st;
           renderStyleChips();
+          setDirty(true);
           schedulePreview();
           scheduleDraftSave();
         });
@@ -705,6 +900,7 @@
         btn.addEventListener('click', function () {
           state.visuals.backdrop_style = st;
           renderStyleChips();
+          setDirty(true);
           schedulePreview();
           scheduleDraftSave();
         });
@@ -920,7 +1116,7 @@
       font_mono: theme.font_mono || 'JetBrains Mono'
     };
     const existingUrls = (state.latestKit && state.latestKit.visuals && state.latestKit.visuals.asset_urls) || {};
-    const mergedUrls = Object.assign({}, existingUrls, state.localAssetUrls);
+    const mergedUrls = Object.assign({}, existingUrls, state.customAssetUrls);
     const safeBrand = FB.containsParentBrand(ident.brand_name) ? 'Partner Workspace' : (ident.brand_name || 'Partner Workspace');
     return {
       slug: (payload && payload.slug) || state.slug || 'partner-preview',
@@ -950,8 +1146,16 @@
     const frame = $('live-preview-frame');
     const tokens = kit.tokens || {};
     const ident = kit.identity || {};
-    const svgs = kit.generated_svgs || {};
-    const assetUrls = Object.assign({}, (kit.visuals && kit.visuals.asset_urls) || {}, state.localAssetUrls);
+    const fallbackSvgs = buildProceduralSvgs(kit);
+    const svgs = Object.assign({}, fallbackSvgs, kit.generated_svgs || {});
+    const rawAssetUrls = (kit.visuals && kit.visuals.asset_urls) || {};
+    const assetUrls = {};
+    ['mark', 'logo', 'hero_graphic'].forEach(function (slot) {
+      if (!state.clearedSlots[slot]) {
+        const resolved = state.customAssetUrls[slot] || rawAssetUrls[slot];
+        if (resolved) assetUrls[slot] = resolved;
+      }
+    });
 
     if (frame) {
       frame.style.setProperty('--pv-canvas', tokens.bg_canvas || '#0B0D14');
@@ -983,27 +1187,31 @@
     setText('pv-footer-label', ident.footer_label || '');
     setText('pv-support-label', ident.support_label || '');
 
+    const toSvgDataUri = typeof FB.svgToDataUri === 'function'
+      ? FB.svgToDataUri
+      : function (svg) { return svg ? 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg) : ''; };
+
     const faviconImg = $('pv-favicon-img');
-    if (faviconImg && svgs.favicon) faviconImg.src = FB.svgToDataUri(svgs.favicon);
+    if (faviconImg) faviconImg.src = toSvgDataUri(svgs.favicon || fallbackSvgs.favicon);
 
     const emblemImg = $('pv-emblem-img');
     if (emblemImg) {
-      emblemImg.src = assetUrls.mark || assetUrls.logo || FB.svgToDataUri(svgs.emblem || '');
+      emblemImg.src = assetUrls.mark || assetUrls.logo || toSvgDataUri(svgs.emblem || fallbackSvgs.emblem);
     }
 
     const wordmarkImg = $('pv-wordmark-img');
     if (wordmarkImg) {
-      wordmarkImg.src = assetUrls.logo || FB.svgToDataUri(svgs.wordmark || '');
+      wordmarkImg.src = assetUrls.logo || toSvgDataUri(svgs.wordmark || fallbackSvgs.wordmark);
     }
 
     const motifImg = $('pv-card-motif-img');
-    if (motifImg && svgs.card_motif) {
-      motifImg.src = FB.svgToDataUri(svgs.card_motif);
+    if (motifImg) {
+      motifImg.src = toSvgDataUri(svgs.card_motif || fallbackSvgs.card_motif);
     }
 
     const heroBanner = $('pv-hero-banner');
     if (heroBanner) {
-      const bgSrc = assetUrls.hero_graphic || FB.svgToDataUri(svgs.hero_backdrop || '');
+      const bgSrc = assetUrls.hero_graphic || toSvgDataUri(svgs.hero_backdrop || fallbackSvgs.hero_backdrop);
       heroBanner.style.backgroundImage = bgSrc ? 'url("' + bgSrc + '")' : 'none';
     }
 
@@ -1116,7 +1324,7 @@
       return;
     }
     hideStatus();
-    renderLivePreview(buildLocalFallbackKit(payload));
+    renderLivePreview(buildLocalBrandKit(payload));
 
     apiFetch('/api/tenants/preview', {
       method: 'POST',
@@ -1126,31 +1334,27 @@
     })
       .then(function (res) {
         if (!res || !res.ok) {
-          renderLivePreview(buildLocalFallbackKit(payload));
+          setPreviewMode(false);
           if (res && (res.status === 401 || res.status === 403)) {
-            const authBannerShown =
-              (typeof window.hasActiveAuthBanner === 'function' && window.hasActiveAuthBanner()) ||
-              Boolean(document.getElementById('flightdeck-auth-banner'));
-            if (authBannerShown) {
-              hideStatus();
-              return;
-            }
+            hideStatus();
+            return;
           }
           if (res && res.status === 0) {
-            showStatus('Backend preview unreachable — working in local draft mode.', false);
+            showStatus('Backend preview unreachable â€” rendering local SVG preview.', false);
             return;
           }
           showStatus((res && res.data && res.data.message) || (res && res.errorMessage) || 'Preview validation failed.', true);
           return;
         }
         if (res.data && res.data.brand_kit) {
+          setPreviewMode(true);
           renderLivePreview(res.data.brand_kit);
         }
       })
       .catch(function (err) {
         console.warn('[branding] preview request failed, keeping local SVG preview:', err);
-        renderLivePreview(buildLocalFallbackKit(payload));
-        showStatus('Backend preview unreachable — working in local draft mode.', false);
+        setPreviewMode(false);
+        showStatus('Backend preview unreachable â€” rendering local SVG preview.', false);
       });
   }
 
@@ -1192,6 +1396,8 @@
         renderPublishStatus((res.data && res.data.publish) || kit, kit.slug);
         FB.saveLocalDraft(payload, kit.slug);
         FB.hydrateBrandingStudioChrome(kit);
+        setDirty(false);
+        state.lastSelectedTenant = kit.slug || state.slug;
         showStatus('Saved white-label brand kit for "' + kit.slug + '".', false);
         loadSavedTenantsList(kit.slug);
         return kit;
@@ -1235,7 +1441,7 @@
     }
     state.publish.publishing = true;
     renderPublishStatus(state.publish, slug);
-    showStatus('Publishing static subdomain bundle for "' + slug + '"…', false);
+    showStatus('Publishing static subdomain bundle for "' + slug + '"â€¦', false);
 
     return apiFetch('/api/tenants/' + encodeURIComponent(slug) + '/brand/publish', {
       method: 'POST',
@@ -1269,7 +1475,8 @@
   function resetAssetSlot(slot) {
     const input = $('upload-' + slot);
     if (input) input.value = '';
-    delete state.localAssetUrls[slot];
+    delete state.customAssetUrls[slot];
+    state.clearedSlots[slot] = true;
     if (state.visuals && state.visuals.custom_assets) {
       delete state.visuals.custom_assets[slot];
     }
@@ -1278,9 +1485,11 @@
     }
     const stEl = $('asset-status-' + slot);
     if (stEl) {
-      stEl.textContent = DEFAULT_ASSET_STATUS[slot] || 'Using generated SVG';
+      stEl.textContent = DEFAULT_ASSET_STATUS[slot] || 'Using generated procedural SVG';
     }
-    renderLivePreview(buildLocalFallbackKit(buildRequestPayload()));
+    setDirty(true);
+    renderLivePreview(state.latestKit || buildLocalBrandKit(buildRequestPayload()));
+    showStatus('Reset "' + slot + '" slot back to procedural SVG fallback.', false);
   }
 
   function uploadAsset(slot, file) {
@@ -1301,6 +1510,15 @@
     const reader = new FileReader();
     reader.onload = function () {
       const dataUrl = String(reader.result || '');
+      delete state.clearedSlots[slot];
+      state.customAssetUrls[slot] = dataUrl;
+      setDirty(true);
+      const localSt = $('asset-status-' + slot);
+      if (localSt) {
+        localSt.textContent = 'Local preview: ' + file.name + ' (' + (file.size || 0) + ' B)';
+      }
+      renderLivePreview(state.latestKit || buildLocalBrandKit(buildRequestPayload()));
+
       apiFetch('/api/tenants/' + encodeURIComponent(state.slug) + '/assets', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1314,30 +1532,30 @@
       })
         .then(function (res) {
           if (!res || !res.ok) {
-            if (res && (res.status === 0 || res.status === 401 || res.status === 403)) {
-              if (dataUrl.startsWith('data:image/')) {
-                state.localAssetUrls[slot] = dataUrl;
-                const localStEl = $('asset-status-' + slot);
-                if (localStEl) {
-                  localStEl.textContent = 'Local preview: ' + file.name + ' (sign in to save)';
-                }
-                renderLivePreview(buildLocalFallbackKit(buildRequestPayload()));
-                return;
+            if (res && (res.status === 401 || res.status === 403)) {
+              const localStEl = $('asset-status-' + slot);
+              if (localStEl) {
+                localStEl.textContent = 'Local preview: ' + file.name + ' (sign in to save)';
               }
-              showStatus('Asset upload failed due to network error.', true);
+              return;
+            }
+            if (res && res.status === 0) {
+              showStatus('Previewing "' + file.name + '" locally â€” backend unreachable for upload.', false);
               return;
             }
             showStatus((res && res.data && res.data.message) || (res && res.errorMessage) || ('Asset upload rejected for ' + slot), true);
             return;
           }
-          delete state.localAssetUrls[slot];
           if (res.data && res.data.asset) {
+            const uploadedUrl = res.data.asset.url + '?t=' + Date.now();
+            state.customAssetUrls[slot] = uploadedUrl;
+            delete state.clearedSlots[slot];
             state.visuals.custom_assets = state.visuals.custom_assets || {};
             state.visuals.custom_assets[slot] = res.data.asset;
             updateAssetSlotLabels();
             if (state.latestKit && state.latestKit.visuals) {
               state.latestKit.visuals.asset_urls = state.latestKit.visuals.asset_urls || {};
-              state.latestKit.visuals.asset_urls[slot] = res.data.asset.url + '?t=' + Date.now();
+              state.latestKit.visuals.asset_urls[slot] = uploadedUrl;
               renderLivePreview(state.latestKit);
             }
             scheduleDraftSave();
@@ -1345,17 +1563,12 @@
           showStatus('Uploaded and sanitized custom "' + slot + '" asset for "' + state.slug + '".', false);
         })
         .catch(function (err) {
-          console.warn('[branding] asset upload error:', err);
-          if (dataUrl.startsWith('data:image/')) {
-            state.localAssetUrls[slot] = dataUrl;
-            const localStEl = $('asset-status-' + slot);
-            if (localStEl) {
-              localStEl.textContent = 'Local preview: ' + file.name + ' (offline)';
-            }
-            renderLivePreview(buildLocalFallbackKit(buildRequestPayload()));
-            return;
+          console.warn('[branding] asset upload failed:', err);
+          const localStEl = $('asset-status-' + slot);
+          if (localStEl) {
+            localStEl.textContent = 'Local preview: ' + file.name + ' (offline)';
           }
-          showStatus('Asset upload failed due to network error.', true);
+          showStatus('Previewing "' + file.name + '" locally â€” upload failed due to network error.', false);
         });
     };
     reader.readAsDataURL(file);
@@ -1365,7 +1578,8 @@
     readFormIntoState();
     const inp = $('upload-' + slot);
     if (inp) inp.value = '';
-    delete state.localAssetUrls[slot];
+    delete state.customAssetUrls[slot];
+    state.clearedSlots[slot] = true;
     if (state.visuals && state.visuals.custom_assets) {
       delete state.visuals.custom_assets[slot];
     }
@@ -1515,9 +1729,9 @@
     const origLabel = pdfBtn ? pdfBtn.textContent : '';
     if (pdfBtn) {
       pdfBtn.disabled = true;
-      pdfBtn.textContent = 'Compiling PDF…';
+      pdfBtn.textContent = 'Compiling PDFâ€¦';
     }
-    showStatus('Compiling White-Label Brand Kit PDF…', false);
+    showStatus('Compiling White-Label Brand Kit PDFâ€¦', false);
 
     const mid = getActiveMatterParam();
     const compileBody = {
@@ -1579,7 +1793,7 @@
             a.remove();
           }
         }
-        const shaShort = d.pdf_sha256 ? (' · SHA-256 ' + String(d.pdf_sha256).slice(0, 12) + '…') : '';
+        const shaShort = d.pdf_sha256 ? (' Â· SHA-256 ' + String(d.pdf_sha256).slice(0, 12) + 'â€¦') : '';
         const sizeLabel = d.pdf_bytes ? (' (' + d.pdf_bytes + ' B' + shaShort + ')') : '';
         showStatus('Compiled Brand Kit PDF: ' + pdfFile + sizeLabel + '.', false);
         return d;
@@ -1605,7 +1819,7 @@
         sel.textContent = '';
         const opt0 = document.createElement('option');
         opt0.value = '';
-        opt0.textContent = 'New White-Label Tenant…';
+        opt0.textContent = 'New White-Label Tenantâ€¦';
         sel.appendChild(opt0);
 
         data.tenants.forEach(function (t) {
@@ -1654,13 +1868,13 @@
         previewImg.src = (record.preview_url || ('/api/tenants/' + encodeURIComponent(state.slug) + '/generative/drafts/' + encodeURIComponent(activeSlot) + '/preview')) + '?t=' + Date.now();
       }
       if (provBadge) {
-        provBadge.textContent = 'STAGED · ' + String(record.provider || 'gemini').toUpperCase() + ' / ' + String(record.model || state.generative.model);
+        provBadge.textContent = 'STAGED Â· ' + String(record.provider || 'gemini').toUpperCase() + ' / ' + String(record.model || state.generative.model);
       }
       if (provHash) {
-        provHash.textContent = 'SHA-256: ' + String(record.sha256 || '').slice(0, 16) + '…';
+        provHash.textContent = 'SHA-256: ' + String(record.sha256 || '').slice(0, 16) + 'â€¦';
       }
       if (provMeta) {
-        provMeta.textContent = 'Slot: ' + activeSlot + ' · ' + (record.bytes || 0) + ' B · Prompt hash: ' + String(record.prompt_hash || '').slice(0, 12) + '…';
+        provMeta.textContent = 'Slot: ' + activeSlot + ' Â· ' + (record.bytes || 0) + ' B Â· Prompt hash: ' + String(record.prompt_hash || '').slice(0, 12) + 'â€¦';
       }
       if (frozenNote) frozenNote.hidden = true;
     } else {
@@ -1668,7 +1882,7 @@
       if (frozenNote) {
         if (record && record.status === 'approved') {
           frozenNote.hidden = false;
-          frozenNote.textContent = 'Frozen asset active for "' + activeSlot + '" · SHA-256 ' + String(record.sha256 || '').slice(0, 16) + '… · Approved by ' + String(record.approved_by || 'operator');
+          frozenNote.textContent = 'Frozen asset active for "' + activeSlot + '" Â· SHA-256 ' + String(record.sha256 || '').slice(0, 16) + 'â€¦ Â· Approved by ' + String(record.approved_by || 'operator');
         } else {
           frozenNote.hidden = true;
         }
@@ -1785,7 +1999,7 @@
         }
         const stEl = $('asset-status-' + slot);
         if (stEl && res.data && res.data.asset) {
-          stEl.textContent = 'Frozen generative asset: ' + res.data.asset.filename + ' (' + res.data.asset.bytes + ' B · SHA-256 ' + String(res.data.asset.sha256 || '').slice(0, 12) + '…)';
+          stEl.textContent = 'Frozen generative asset: ' + res.data.asset.filename + ' (' + res.data.asset.bytes + ' B Â· SHA-256 ' + String(res.data.asset.sha256 || '').slice(0, 12) + 'â€¦)';
         }
         if (state.latestKit && state.latestKit.visuals && res.data && res.data.asset) {
           state.latestKit.visuals.asset_urls = state.latestKit.visuals.asset_urls || {};
@@ -1843,10 +2057,15 @@
         if (Array.isArray(kit.document_schemas)) {
           state.document_schemas = kit.document_schemas.slice();
         }
+        state.customAssetUrls = Object.assign({}, (kit.visuals && kit.visuals.asset_urls) || {});
+        state.clearedSlots = {};
+        state.lastSelectedTenant = kit.slug || '';
         FB.setActiveTenantSlug(kit.slug);
         FB.hydrateBrandingStudioChrome(kit);
         writeStateIntoForm();
+        setPreviewMode(true);
         renderLivePreview(kit);
+        setDirty(false);
         renderPublishStatus(kit.publish || kit, kit.slug);
         loadGenerativeStatus(kit.slug);
         showStatus('Loaded saved white-label brand kit "' + kit.slug + '".', false);
@@ -1861,6 +2080,7 @@
       if (!kit) return;
       const targetSlug = kit.slug || state.slug;
       if (targetSlug) {
+        setDirty(false);
         FB.setActiveTenantSlug(targetSlug);
         const mid = getActiveMatterParam();
         const matterSuffix = mid ? ('&matter_id=' + encodeURIComponent(mid)) : '';
@@ -1934,12 +2154,14 @@
       const el = $(id);
       if (el) {
         el.addEventListener('input', function () {
+          setDirty(true);
           clearStepError();
           schedulePreview();
           scheduleDraftSave();
         });
         if (el.tagName === 'SELECT') {
           el.addEventListener('change', function () {
+            setDirty(true);
             clearStepError();
             schedulePreview();
             scheduleDraftSave();
@@ -1965,6 +2187,7 @@
           text.value = picker.value.toUpperCase();
           state.theme.preset_id = '';
           renderPresetCards();
+          setDirty(true);
           schedulePreview();
           scheduleDraftSave();
         });
@@ -1974,6 +2197,7 @@
             picker.value = v.toUpperCase();
             state.theme.preset_id = '';
             renderPresetCards();
+            setDirty(true);
             schedulePreview();
             scheduleDraftSave();
           }
@@ -2053,8 +2277,8 @@
       if (btn) btn.addEventListener('click', applyAndOpenLaunchpad);
     });
 
-    $('saved-tenants-select').addEventListener('change', function (e) {
-      const val = (e.target.value || '').trim();
+    function switchSavedTenant(val) {
+      state.lastSelectedTenant = val || '';
       if (val) {
         const savedDraft = FB.loadLocalDraft(val);
         if (savedDraft) {
@@ -2062,6 +2286,7 @@
           writeStateIntoForm();
           goToStep(state.currentStep, true);
           fetchPreview();
+          setDirty(false);
           showStatus('Restored local draft for tenant "' + val + '".', false);
         } else {
           loadTenantBySlug(val);
@@ -2069,8 +2294,48 @@
       } else {
         FB.setActiveTenantSlug('');
         resetWizardState('new-tenant', 'Started new white-label tenant onboarding draft.');
+        setDirty(false);
       }
+    }
+
+    $('saved-tenants-select').addEventListener('change', function (e) {
+      const val = (e.target.value || '').trim();
+      const prev = state.lastSelectedTenant || '';
+      if (state.isDirty && typeof openConfirmModal === 'function') {
+        openConfirmModal({
+          id: 'fd-branding-unsaved-modal',
+          title: 'Discard Unsaved Changes?',
+          message: 'You have unsaved branding edits. Discard them and switch tenants?',
+          confirmLabel: 'Discard & Switch',
+          cancelLabel: 'Keep Editing',
+          tone: 'danger',
+          triggerEl: e.target
+        }).then(function (proceed) {
+          if (!proceed) {
+            e.target.value = prev;
+            return;
+          }
+          setDirty(false);
+          switchSavedTenant(val);
+        });
+        return;
+      }
+      switchSavedTenant(val);
     });
+
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('beforeunload', function (e) {
+        if (!state.isDirty) return;
+        e.preventDefault();
+        e.returnValue = '';
+      });
+
+      window.addEventListener('flightdeck:auth-retry', function () {
+        fetchPreview();
+        loadSavedTenantsList(state.slug);
+        loadGenerativeStatus(state.slug);
+      });
+    }
 
     const genConsentToggle = $('toggle-gen-consent');
     if (genConsentToggle) {
@@ -2108,7 +2373,8 @@
     renderGenerativePanel();
     renderPublishStatus(state.publish, state.slug);
     syncMatterNavLinks();
-    renderLivePreview(buildLocalFallbackKit(buildRequestPayload()));
+    renderLivePreview(buildLocalBrandKit(buildRequestPayload()));
+    setDirty(false);
 
     apiFetch('/api/branding/presets')
       .then(function (res) { return res && res.ok ? res.data : null; })
