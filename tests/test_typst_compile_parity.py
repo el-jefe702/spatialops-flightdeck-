@@ -404,8 +404,11 @@ def test_verify_typst_parity_cli_exits_0_on_match_and_nonzero_on_drift(tmp_path:
     )
     assert proc_write.returncode == 0, proc_write.stderr
     written = json.loads(baseline.read_text(encoding="utf-8"))
-    assert written["fixture_count"] == 10
-    assert written["deterministic_count"] == 10
+    assert written["synthetic_fixture_count"] == 10
+    assert written["standalone_template_count"] == 11
+    assert written["example_fixture_count"] == 16
+    assert written["fixture_count"] == 37
+    assert written["deterministic_count"] == 37
     assert written["nondeterministic"] == []
 
     # Matching baseline must exit 0
