@@ -6,24 +6,19 @@ PDF SHA-256 digest computation, and structured JSON build log persistence.
 """
 from __future__ import annotations
 
-import datetime as dt
-import hashlib
-import json
 import os
-import re
 import subprocess
 from dataclasses import dataclass, field
 from typing import Any
 
 try:
     import branding
+    import runner_utils
 except ImportError:  # pragma: no cover - package-style import fallback
     from backend import branding  # type: ignore[no-redef]
+    from backend import runner_utils  # type: ignore[no-redef]
 
 REQUIRED_TYPST_VERSION = "0.15.1"
-_VERSION_RE = re.compile(r"\b(\d+\.\d+\.\d+)\b")
-_WARNING_LINE_RE = re.compile(r"^\s*warning:\s*(.+)$", flags=re.IGNORECASE)
-_TRUTHY_VALUES = {"1", "true", "yes", "on"}
 
 
 class TypstError(RuntimeError):
@@ -91,35 +86,14 @@ class TypstCompileResult:
     strict_warnings: bool = False
 
 
-def _utc_now() -> str:
-    return dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
 def is_strict_warnings_enabled(strict_warnings: bool | None = None) -> bool:
     """Resolve strict warning-as-error mode from explicit flag or TYPST_STRICT_WARNINGS."""
-    if strict_warnings is not None:
-        return bool(strict_warnings)
-    raw = os.environ.get("TYPST_STRICT_WARNINGS", "").strip().lower()
-    return raw in _TRUTHY_VALUES
+    return runner_utils.is_strict_warnings_enabled("TYPST_STRICT_WARNINGS", strict_warnings)
 
 
-def parse_typst_warnings(stderr: str) -> list[str]:
-    """Extract structured compiler warning lines from Typst stderr output."""
-    warnings: list[str] = []
-    for raw_line in str(stderr or "").splitlines():
-        match = _WARNING_LINE_RE.match(raw_line)
-        if match:
-            warnings.append(raw_line.strip())
-    return warnings
-
-
-def sha256_file(path: str) -> str:
-    """Compute the lowercase hex SHA-256 digest of a file."""
-    hasher = hashlib.sha256()
-    with open(path, "rb") as fh:
-        for chunk in iter(lambda: fh.read(65536), b""):
-            hasher.update(chunk)
-    return hasher.hexdigest()
+parse_typst_warnings = runner_utils.parse_compiler_warnings
+sha256_file = runner_utils.sha256_file
+write_build_log = runner_utils.write_build_log
 
 
 def verify_typst_version(
@@ -154,7 +128,7 @@ def verify_typst_version(
             typst_version=version_out,
         )
 
-    match = _VERSION_RE.search(version_out)
+    match = runner_utils.VERSION_RE.search(version_out)
     detected = match.group(1) if match else ""
     if detected != expected_version:
         raise TypstVersionError(
@@ -165,17 +139,6 @@ def verify_typst_version(
             typst_version=version_out,
         )
     return version_out
-
-
-def write_build_log(log_path: str, payload: dict[str, Any]) -> str:
-    """Persist a readable JSON build log to disk."""
-    parent = os.path.dirname(os.path.abspath(log_path))
-    if parent:
-        os.makedirs(parent, exist_ok=True)
-    with open(log_path, "w", encoding="utf-8") as fh:
-        json.dump(payload, fh, indent=2)
-        fh.write("\n")
-    return log_path
 
 
 def _build_compile_cmd(
@@ -224,7 +187,7 @@ def compile_typst(
     Verify Typst version, compile `typ_path` to `pdf_path` with captured stdout/stderr,
     compute PDF SHA-256 digest, and optionally persist a JSON build log.
     """
-    ts_now = _utc_now()
+    ts_now = runner_utils.utc_now()
     canonical_entity = branding.resolve_entity_key(entity, white_label=white_label)
     strict = is_strict_warnings_enabled(strict_warnings)
 

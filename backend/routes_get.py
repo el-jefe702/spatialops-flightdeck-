@@ -96,6 +96,7 @@ def handle_get(self: Any, send_body: bool = True) -> None:
     if path == "/api/health":
         status = rsi.get_rsi_summary()
         refresh_flag = str(qs.get("refresh", ["0"])[0] or "0").strip().lower() in {"1", "true", "yes"}
+        integrity_flag = str(qs.get("integrity", ["0"])[0] or "0").strip().lower() in {"1", "true", "yes"}
         telemetry = health_diagnostics.get_health_telemetry(refresh_sync=refresh_flag)
 
         db_ok = False
@@ -108,7 +109,7 @@ def handle_get(self: Any, send_body: bool = True) -> None:
                     db_ok = True
                 else:
                     db_detail = "empty postgres health check result"
-            else:
+            elif integrity_flag:
                 with db.get_conn() as conn:
                     rows = conn.execute("PRAGMA quick_check;").fetchall()
                 results = [str(r[0]).strip().lower() for r in rows] if rows else []
@@ -116,6 +117,17 @@ def handle_get(self: Any, send_body: bool = True) -> None:
                     db_ok = True
                 else:
                     db_detail = "; ".join(str(r[0]) for r in rows) if rows else "empty quick_check result"
+            else:
+                with db.get_conn() as conn:
+                    row = conn.execute("SELECT 1 AS ok").fetchone()
+                if row is not None:
+                    ok_val = row["ok"] if isinstance(row, dict) else row[0]
+                    if int(ok_val) == 1:
+                        db_ok = True
+                    else:
+                        db_detail = f"unexpected sqlite health check result: {ok_val}"
+                else:
+                    db_detail = "empty sqlite health check result"
         except Exception as exc:
             db_detail = str(exc)
 
@@ -170,8 +182,9 @@ def handle_get(self: Any, send_body: bool = True) -> None:
     if path == "/api/rsi/status":
         if not db.require_admin(self, send_body=send_body):
             return
-        with STATE_LOCK:
-            status = rsi.get_rsi_status()
+        raw_refresh = str((qs.get("refresh") or [""])[0] or "").strip().lower()
+        force_refresh = raw_refresh in {"1", "true"}
+        status = rsi.get_rsi_status(force_refresh=force_refresh)
         self._send_json(200, status, send_body=send_body)
         return
 
@@ -379,14 +392,6 @@ def handle_get(self: Any, send_body: bool = True) -> None:
             },
             send_body=send_body,
         )
-        return
-
-    if path == "/api/rsi/status":
-        if not db.require_admin(self, send_body=send_body):
-            return
-        with STATE_LOCK:
-            status = rsi.get_rsi_status()
-        self._send_json(200, status, send_body=send_body)
         return
 
     if path == "/api/brand":
@@ -1185,6 +1190,11 @@ def handle_put_tenant_brand(self: Any, path: str, qs: dict[str, list[str]], body
 
     try:
         validated = branding.validate_brand_config(candidate, source=f"PUT /api/tenant/brand ({tenant_id})")
+        validated["logo_path"] = branding.validate_tenant_logo_path(
+            tenant_id,
+            validated.get("logo_path", ""),
+            source=f"PUT /api/tenant/brand ({tenant_id})",
+        )
     except ValueError as exc:
         self._send_json(422, {"error": "invalid_brand_config", "detail": str(exc)})
         return True
