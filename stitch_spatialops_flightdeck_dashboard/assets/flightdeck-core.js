@@ -26,6 +26,9 @@ const _inFlightEntryId = {};
 const _activeSyncing = {};
 const _retryTimers = {};
 const _syncStatusListeners = [];
+const _inFlightReadMap = {};
+const _bootSyncPromises = {};
+const _readCacheInvalidationListeners = [];
 
 function normalizeTenantId(tenantId) {
   if (tenantId == null) return '';
@@ -83,6 +86,7 @@ function setActiveTenantId(tenantId) {
   const nextTid = normalizeTenantId(tenantId);
   if (nextTid !== _activeTenantId) {
     _inMemoryState = null;
+    invalidateMatterReadCache('');
   }
   _activeTenantId = nextTid;
   return _activeTenantId;
@@ -1276,10 +1280,14 @@ function buildMatterStatePatch(source, overrides, fallbackState) {
 }
 
 function resetMatterState(patch) {
+  const prevState = loadState();
+  const prevMid = prevState && prevState.matter_id ? prevState.matter_id : '';
   const src = patch && typeof patch === 'object' ? patch : {};
   const next = Object.assign({}, defaultState(), src, {
     gates: src.gates && typeof src.gates === 'object' ? Object.assign({}, src.gates) : {}
   });
+  if (prevMid) invalidateMatterReadCache(prevMid);
+  if (next.matter_id) invalidateMatterReadCache(next.matter_id);
   [
     'pricing_tier',
     'full_value_usd',
@@ -2043,170 +2051,196 @@ function _handleBillingEntitlementStatus(res, opts) {
 }
 
 let _authBannerDismissedKey = '';
+const _byId = (id) => (typeof document !== 'undefined' && typeof document.getElementById === 'function' ? document.getElementById(id) : null);
+const _qs = (sel) => (typeof document !== 'undefined' && typeof document.querySelector === 'function' ? document.querySelector(sel) : null);
 
-function _formatConciseAuthNotice(status, data, rawMessage) {
+function _formatAuthNotificationText(status, rawMessage, data) {
   const errCode = data && typeof data.error === 'string' ? data.error.trim().toUpperCase() : '';
-  const msg = String(rawMessage || '').trim();
-  const isRawBackendAuthScheme =
-    errCode === 'CF_ACCESS_REQUIRED' ||
-    /Verified OIDC JWT|Cloudflare Access JWT|FLIGHTDECK_API_TOKEN|X-FlightDeck-Token|Telegram initData|scoped API key|Local auth opt-out/i.test(msg);
+  const cleanRaw = String(rawMessage || '').trim();
+  const isVerbose = errCode === 'CF_ACCESS_REQUIRED' || /Verified OIDC JWT|Cloudflare Access|X-FlightDeck-Token|Authorization:\s*Bearer|FLIGHTDECK_API_TOKEN|Telegram initData|scoped API key|Local auth opt-out/i.test(cleanRaw);
   if (isTelegramAuthError(status, data)) {
-    return msg && !isRawBackendAuthScheme && msg.length <= 120
-      ? msg
-      : 'Telegram session expired. Reopen the Mini App from Telegram.';
+    return cleanRaw && !isVerbose && cleanRaw.length <= 120 ? cleanRaw : 'Telegram session expired or unauthorized. Reopen FlightDeck from Telegram.';
   }
-  const isBrandingStudio = Boolean(
-    typeof document !== 'undefined' &&
-    document.body &&
-    document.body.dataset &&
-    document.body.dataset.brandingStudio
-  );
-
+  const isBranding = Boolean(typeof document !== 'undefined' && document.body && document.body.dataset && document.body.dataset.brandingStudio);
   if (status === 401) {
-    if (!msg || isRawBackendAuthScheme || msg.length > 96) {
-      return isBrandingStudio
-        ? 'Session expired. Sign in again to save brand kits; local SVG preview is active.'
-        : 'Session expired or unauthorized. Sign in again to continue.';
-    }
-    return msg;
+    return cleanRaw && cleanRaw.length <= 110 && !isVerbose ? cleanRaw : 'Session expired — sign in or enter an API token.';
   }
+  if (data && (data.error === 'FORBIDDEN_ADMIN_ONLY' || data.error === 'FORBIDDEN_TENANT_SCOPE') && cleanRaw && cleanRaw.length <= 120) return cleanRaw;
+  if (cleanRaw && cleanRaw.length <= 110 && !isVerbose) return cleanRaw;
+  return isBranding ? 'Sign in required — previewing locally with procedural SVGs.' : 'Sign in required — sign in or enter an API token.';
+}
 
-  if (status === 403) {
-    if (!msg || isRawBackendAuthScheme) {
-      return isBrandingStudio
-        ? 'Sign in required to save brand kits to the server. Local SVG preview is active.'
-        : 'Sign in required for server actions. Local read-only view is active.';
-    }
-    return msg;
+function _mountAuthNotificationSlot() {
+  if (typeof document === 'undefined' || !document.createElement) return null;
+  let slot = _byId('fd-auth-notification-slot');
+  if (slot) return slot;
+  const mk = (tag, cls, attrs, txt) => {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (attrs) Object.keys(attrs).forEach((k) => { if (k === 'id' || k === 'type' || k === 'hidden') n[k] = attrs[k]; else n.setAttribute(k, attrs[k]); });
+    if (txt) n.textContent = txt;
+    return n;
+  };
+  slot = mk('section', 'fd-auth-slot', { id: 'fd-auth-notification-slot', role: 'region', 'aria-label': 'Authentication status', hidden: true });
+  if (slot.dataset) { slot.dataset.tone = 'error'; slot.dataset.authSlot = 'true'; }
+  const bar = mk('div', 'fd-auth-bar fd-auth-banner', { id: 'flightdeck-auth-banner', role: 'status', 'aria-live': 'polite', hidden: true });
+  const copy = mk('div', 'fd-auth-bar-copy fd-auth-banner-content');
+  if (typeof document.createElementNS === 'function') {
+    const ns = (t, a) => { const n = document.createElementNS('http://www.w3.org/2000/svg', t); Object.keys(a).forEach((k) => n.setAttribute(k, a[k])); return n; };
+    const svg = ns('svg', { class: 'fd-auth-icon', viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': '2', 'aria-hidden': 'true' });
+    svg.appendChild(ns('path', { d: 'M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z' }));
+    svg.appendChild(ns('line', { x1: '12', y1: '9', x2: '12', y2: '13' }));
+    svg.appendChild(ns('line', { x1: '12', y1: '17', x2: '12.01', y2: '17' }));
+    copy.appendChild(svg);
   }
+  const msgEl = mk('span', 'fd-auth-message fd-auth-banner-msg', { id: 'flightdeck-auth-banner-msg', role: 'alert', 'aria-live': 'assertive' });
+  copy.appendChild(mk('span', 'fd-auth-status-label fd-auth-banner-tag', null, 'STATUS:'));
+  copy.appendChild(msgEl);
+  const actions = mk('div', 'fd-auth-bar-actions');
+  const toggleBtn = mk('button', 'fd-auth-btn fd-auth-btn--accent', { id: 'fd-auth-toggle-drawer', type: 'button', 'aria-expanded': 'false', 'aria-controls': 'fd-auth-signin-drawer' }, 'Sign In / Token');
+  actions.appendChild(toggleBtn);
+  const dismissBtn = mk('button', 'fd-auth-btn fd-auth-btn--ghost fd-auth-banner-dismiss', { id: 'fd-auth-dismiss-btn', type: 'button', 'aria-label': 'Dismiss authentication notice' }, 'Dismiss');
+  bar.appendChild(copy); bar.appendChild(actions); bar.appendChild(dismissBtn);
 
-  return msg || 'Authentication required.';
+  const drawer = mk('form', 'fd-auth-drawer', { id: 'fd-auth-signin-drawer', hidden: true });
+  const fieldWrap = mk('div', 'fd-auth-drawer-field');
+  const tokenInput = mk('input', 'fd-auth-token-input', { id: 'fd-auth-token-input', type: 'password', autocomplete: 'off', spellcheck: 'false', placeholder: 'Enter token or session key...' });
+  fieldWrap.appendChild(mk('label', 'fd-auth-drawer-label', { for: 'fd-auth-token-input' }, 'API TOKEN OR SESSION KEY'));
+  fieldWrap.appendChild(tokenInput);
+  const drawerActions = mk('div', 'fd-auth-drawer-actions');
+  const oidcBtn = mk('button', 'fd-auth-btn fd-auth-btn--ghost', { id: 'fd-auth-oidc-btn', type: 'button' }, 'Sign in with OIDC');
+  drawerActions.appendChild(mk('button', 'fd-auth-btn fd-auth-btn--solid', { id: 'fd-auth-submit-btn', type: 'submit' }, 'Authenticate & Retry'));
+  drawerActions.appendChild(oidcBtn);
+  drawer.appendChild(fieldWrap); drawer.appendChild(drawerActions);
+  slot.appendChild(bar); slot.appendChild(drawer);
+  slot._barEl = bar; slot._msgEl = msgEl; slot._toggleBtn = toggleBtn; slot._drawerEl = drawer; slot._tokenInput = tokenInput;
+
+  toggleBtn.addEventListener('click', () => toggleAuthDrawer());
+  dismissBtn.addEventListener('click', () => hideAuthNotification(true));
+  drawer.addEventListener('submit', (ev) => {
+    if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
+    const rawToken = String(tokenInput.value || '').trim();
+    if (!rawToken) {
+      msgEl.textContent = 'Enter an API token or session key to authenticate.';
+      if (typeof tokenInput.focus === 'function') tokenInput.focus();
+      return;
+    }
+    setAuthToken(rawToken);
+    tokenInput.value = '';
+    _authBannerDismissedKey = '';
+    hideAuthNotification(false);
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+      try {
+        const retryEvent = typeof CustomEvent === 'function' ? new CustomEvent('flightdeck:auth-retry', { detail: { hasToken: true } }) : (typeof Event === 'function' ? new Event('flightdeck:auth-retry') : null);
+        if (retryEvent) window.dispatchEvent(retryEvent);
+      } catch (err) { console.warn('[flightdeck] auth-retry event dispatch failed:', err); }
+    }
+  });
+  oidcBtn.addEventListener('click', () => {
+    initOidcAuth()
+      .then((res) => { if (res && res.config) startOidcLogin(res.config); else msgEl.textContent = 'OIDC login is not configured — enter an API token instead.'; })
+      .catch((err) => { console.warn('[flightdeck] OIDC sign-in trigger failed:', err); msgEl.textContent = 'Unable to reach OIDC configuration — enter an API token instead.'; });
+  });
+
+  const bannerHost = _qs('[data-auth-banner-slot]');
+  if (bannerHost && typeof bannerHost.appendChild === 'function') {
+    bannerHost.hidden = false; bannerHost.appendChild(slot);
+  } else {
+    const header = _qs('header');
+    if (header && header.parentNode && typeof header.parentNode.insertBefore === 'function') {
+      header.parentNode.insertBefore(slot, header.nextSibling || null);
+    } else {
+      const mainEl = _qs('main');
+      if (mainEl && typeof mainEl.insertBefore === 'function') mainEl.insertBefore(slot, mainEl.firstChild || null);
+      else if (mainEl && typeof mainEl.appendChild === 'function') mainEl.appendChild(slot);
+      else if (document.body) {
+        if (typeof document.body.insertBefore === 'function' && document.body.firstChild) document.body.insertBefore(slot, document.body.firstChild);
+        else if (typeof document.body.appendChild === 'function') document.body.appendChild(slot);
+      }
+    }
+  }
+  return slot;
 }
 
 function hasActiveAuthBanner() {
-  if (typeof document === 'undefined' || typeof document.getElementById !== 'function') {
-    return false;
-  }
-  const el = document.getElementById('flightdeck-auth-banner');
-  return Boolean(el && !el.hidden);
+  const bar = _byId('flightdeck-auth-banner');
+  const slot = _byId('fd-auth-notification-slot');
+  return bar && slot ? Boolean(!bar.hidden && !slot.hidden) : Boolean((bar && !bar.hidden) || (slot && !slot.hidden));
 }
 
-function hideAuthBanner(markDismissed) {
-  if (typeof document === 'undefined' || typeof document.getElementById !== 'function') {
-    return;
+function showAuthNotification(status, message, data) {
+  const displayText = _formatAuthNotificationText(status, message, data);
+  const authKey = String(status || 403) + ':' + displayText;
+  if (_authBannerDismissedKey && _authBannerDismissedKey === authKey) return displayText;
+  const slot = _mountAuthNotificationSlot();
+  if (!slot) return displayText;
+  const bannerHost = _qs('[data-auth-banner-slot]');
+  if (bannerHost) bannerHost.hidden = false;
+  const bar = slot._barEl || _byId('flightdeck-auth-banner');
+  if (slot.dataset) { slot.dataset.status = String(status || ''); slot.dataset.tone = 'error'; slot.dataset.authKey = authKey; }
+  if (bar && bar.dataset) { bar.dataset.status = String(status || ''); bar.dataset.authKey = authKey; }
+  const msgEl = slot._msgEl || _byId('flightdeck-auth-banner-msg');
+  if (msgEl) msgEl.textContent = displayText; else slot.textContent = displayText;
+  if (bar) bar.hidden = false;
+  slot.hidden = false;
+  return displayText;
+}
+
+function hideAuthNotification(markDismissed) {
+  const slot = _byId('fd-auth-notification-slot');
+  const bar = (slot && slot._barEl) || _byId('flightdeck-auth-banner');
+  if (markDismissed) _authBannerDismissedKey = (bar && bar.dataset && bar.dataset.authKey) || (slot && slot.dataset && slot.dataset.authKey) || 'dismissed';
+  if (bar) bar.hidden = true;
+  if (slot) {
+    slot.hidden = true;
+    const drawer = slot._drawerEl || _byId('fd-auth-signin-drawer');
+    const toggleBtn = slot._toggleBtn || _byId('fd-auth-toggle-drawer');
+    if (drawer) drawer.hidden = true;
+    if (toggleBtn) toggleBtn.setAttribute('aria-expanded', 'false');
   }
-  const el = document.getElementById('flightdeck-auth-banner');
-  if (el) {
-    if (markDismissed) {
-      _authBannerDismissedKey = (el.dataset && el.dataset.authKey) || 'dismissed';
-    }
-    el.hidden = true;
-  }
-  if (typeof document.querySelector === 'function') {
-    const slot = document.querySelector('[data-auth-banner-slot]');
-    if (slot) slot.hidden = true;
-  }
+  const bannerHost = _qs('[data-auth-banner-slot]');
+  if (bannerHost) bannerHost.hidden = true;
 }
 
 function showAuthBanner(message, status) {
-  if (typeof document === 'undefined' || !document.body) {
-    return false;
-  }
-  const canMountInline =
-    typeof document.querySelector === 'function' ||
-    typeof document.body.insertBefore === 'function';
-  if (!canMountInline) {
-    return false;
-  }
-
-  const noticeText = String(message || 'Sign in required for server actions.').trim();
-  const authKey = String(status || 403) + ':' + noticeText;
-  if (_authBannerDismissedKey && _authBannerDismissedKey === authKey) {
-    return true;
-  }
-
-  let banner = typeof document.getElementById === 'function'
-    ? document.getElementById('flightdeck-auth-banner')
-    : null;
-  if (!banner) {
-    banner = document.createElement('div');
-    banner.id = 'flightdeck-auth-banner';
-    banner.className = 'fd-auth-banner';
-    banner.setAttribute('role', 'status');
-    banner.setAttribute('aria-live', 'polite');
-
-    const content = document.createElement('div');
-    content.className = 'fd-auth-banner-content';
-
-    const tag = document.createElement('span');
-    tag.className = 'fd-auth-banner-tag';
-    tag.textContent = 'AUTH';
-
-    const divider = document.createElement('span');
-    divider.className = 'fd-auth-banner-divider';
-    divider.setAttribute('aria-hidden', 'true');
-
-    const msgSpan = document.createElement('span');
-    msgSpan.className = 'fd-auth-banner-msg';
-    msgSpan.id = 'flightdeck-auth-banner-msg';
-
-    content.appendChild(tag);
-    content.appendChild(divider);
-    content.appendChild(msgSpan);
-
-    const dismissBtn = document.createElement('button');
-    dismissBtn.type = 'button';
-    dismissBtn.className = 'fd-auth-banner-dismiss';
-    dismissBtn.setAttribute('aria-label', 'Dismiss authentication notice');
-    dismissBtn.textContent = 'Dismiss';
-    dismissBtn.addEventListener('click', function () {
-      hideAuthBanner(true);
-    });
-
-    banner.appendChild(content);
-    banner.appendChild(dismissBtn);
-
-    const slot = typeof document.querySelector === 'function'
-      ? document.querySelector('[data-auth-banner-slot]')
-      : null;
-    if (slot && typeof slot.appendChild === 'function') {
-      slot.hidden = false;
-      slot.appendChild(banner);
-    } else {
-      const mainEl = typeof document.querySelector === 'function'
-        ? document.querySelector('main')
-        : null;
-      if (mainEl && typeof mainEl.insertBefore === 'function') {
-        mainEl.insertBefore(banner, mainEl.firstChild || null);
-      } else if (mainEl && typeof mainEl.appendChild === 'function') {
-        mainEl.appendChild(banner);
-      } else if (typeof document.body.insertBefore === 'function') {
-        document.body.insertBefore(banner, document.body.firstChild || null);
-      } else {
-        document.body.appendChild(banner);
-      }
-    }
-  } else if (typeof document.querySelector === 'function') {
-    const slot = document.querySelector('[data-auth-banner-slot]');
-    if (slot) slot.hidden = false;
-  }
-
-  if (banner.dataset) {
-    banner.dataset.status = String(status || '');
-    banner.dataset.authKey = authKey;
-  }
-  const msgEl = typeof document.getElementById === 'function'
-    ? document.getElementById('flightdeck-auth-banner-msg')
-    : null;
-  if (msgEl) {
-    msgEl.textContent = noticeText;
-  }
-  banner.hidden = false;
+  if (typeof document === 'undefined' || !document.body) return false;
+  showAuthNotification(status || 403, message, null);
   return true;
 }
 
+function hideAuthBanner(markDismissed) { hideAuthNotification(markDismissed); }
+
+function toggleAuthDrawer(forceOpen) {
+  const slot = _mountAuthNotificationSlot();
+  if (!slot) return false;
+  const bar = slot._barEl || _byId('flightdeck-auth-banner');
+  const drawer = slot._drawerEl || _byId('fd-auth-signin-drawer');
+  const toggleBtn = slot._toggleBtn || _byId('fd-auth-toggle-drawer');
+  const tokenInput = slot._tokenInput || _byId('fd-auth-token-input');
+  if (!drawer) return false;
+  const nextOpen = typeof forceOpen === 'boolean' ? forceOpen : Boolean(drawer.hidden);
+  const bannerHost = _qs('[data-auth-banner-slot]');
+  if (bannerHost) bannerHost.hidden = false;
+  slot.hidden = false;
+  if (bar) bar.hidden = false;
+  drawer.hidden = !nextOpen;
+  if (toggleBtn) toggleBtn.setAttribute('aria-expanded', String(nextOpen));
+  if (nextOpen && tokenInput && typeof tokenInput.focus === 'function') tokenInput.focus();
+  return nextOpen;
+}
+
+if (typeof window !== 'undefined') {
+  Object.assign(window, { showAuthNotification, hideAuthNotification, toggleAuthDrawer, hasActiveAuthBanner, showAuthBanner, hideAuthBanner });
+}
+
 function _handleNonOidcAuthStatus(res) {
-  if (!res || res.ok) return res;
+  if (!res) return res;
+  if (res.ok) {
+    if (getAuthToken() && hasActiveAuthBanner()) {
+      hideAuthNotification(false);
+    }
+    return res;
+  }
   const status = Number(res.status) || 0;
   const data = res.data;
   const fallbackMsg = isTelegramAuthError(status, data)
@@ -2215,17 +2249,23 @@ function _handleNonOidcAuthStatus(res) {
   let errorMessage = res.errorMessage || extractApiErrorMessage(data, status, fallbackMsg);
   if (status === 401) {
     clearAuthSession();
-    errorMessage = _formatConciseAuthNotice(status, data, errorMessage);
-    if (!showAuthBanner(errorMessage, status) && typeof showToast === 'function') {
-      showToast(errorMessage, 'error');
+    if (!data || (!data.message && !data.error)) {
+      errorMessage = isTelegramAuthError(status, data)
+        ? fallbackMsg
+        : 'Session expired or API key revoked (HTTP 401). Please re-authenticate.';
     }
+    errorMessage = showAuthNotification(401, errorMessage, data);
   } else if (status === 403) {
-    errorMessage = _formatConciseAuthNotice(status, data, errorMessage);
+    if (!data || (!data.message && !data.error)) {
+      errorMessage = isTelegramAuthError(status, data)
+        ? fallbackMsg
+        : 'Permission denied for your tenant or role (HTTP 403).';
+    }
     const handledByPaywallModal = isBillingPaywallResponse(status, data) &&
       typeof window !== 'undefined' &&
       typeof window.openBillingRecoveryModal === 'function';
-    if (!handledByPaywallModal && !showAuthBanner(errorMessage, status) && typeof showToast === 'function') {
-      showToast(errorMessage, 'error');
+    if (!handledByPaywallModal) {
+      errorMessage = showAuthNotification(403, errorMessage, data);
     }
   }
   return {
@@ -2400,16 +2440,200 @@ function authFetch(url, options) {
   return fetch(url, withApiAuthHeaders(options));
 }
 
+function _parseDedupReadUrl(url) {
+  if (typeof url !== 'string' || !url) return null;
+  let clean = url.split('#')[0];
+  if (clean.indexOf('://') !== -1) {
+    const slashIdx = clean.indexOf('/', clean.indexOf('://') + 3);
+    clean = slashIdx >= 0 ? clean.slice(slashIdx) : '/';
+  }
+  const qIdx = clean.indexOf('?');
+  let path = qIdx >= 0 ? clean.slice(0, qIdx) : clean;
+  const rawQuery = qIdx >= 0 ? clean.slice(qIdx + 1) : '';
+  if (path.length > 1 && path.endsWith('/')) {
+    path = path.slice(0, -1);
+  }
+  if (path !== '/api/state' && path !== '/api/stage02/files' && path !== '/api/events') {
+    return null;
+  }
+  let query = '';
+  let matterId = '';
+  if (rawQuery) {
+    const parts = rawQuery.split('&').filter(Boolean);
+    parts.sort();
+    query = parts.join('&');
+    for (let i = 0; i < parts.length; i++) {
+      const eqIdx = parts[i].indexOf('=');
+      const k = eqIdx >= 0 ? parts[i].slice(0, eqIdx) : parts[i];
+      if (k === 'matter_id' && eqIdx >= 0) {
+        try {
+          matterId = decodeURIComponent(parts[i].slice(eqIdx + 1));
+        } catch (err) {
+          console.warn('[flightdeck] decode matter_id failed:', err);
+          matterId = parts[i].slice(eqIdx + 1);
+        }
+      }
+    }
+  }
+  return { path: path, query: query, matterId: matterId };
+}
+
+function _extractMatterIdForWrite(url, opts) {
+  if (opts && typeof opts.matterId === 'string' && opts.matterId.trim()) {
+    return opts.matterId.trim();
+  }
+  if (typeof url === 'string' && url.indexOf('matter_id=') !== -1) {
+    const qIdx = url.indexOf('?');
+    if (qIdx >= 0) {
+      const parts = url.slice(qIdx + 1).split('#')[0].split('&');
+      for (let i = 0; i < parts.length; i++) {
+        if (parts[i].indexOf('matter_id=') === 0) {
+          try {
+            return decodeURIComponent(parts[i].slice(10));
+          } catch (err) {
+            console.warn('[flightdeck] decode write matter_id failed:', err);
+            return parts[i].slice(10);
+          }
+        }
+      }
+    }
+  }
+  if (opts && typeof opts.body === 'string' && opts.body.trim().charAt(0) === '{') {
+    try {
+      const parsedBody = JSON.parse(opts.body);
+      if (parsedBody && typeof parsedBody.matter_id === 'string' && parsedBody.matter_id.trim()) {
+        return parsedBody.matter_id.trim();
+      }
+    } catch (err) {
+      console.warn('[flightdeck] parse write body matter_id skipped:', err);
+    }
+  }
+  return typeof activeMatterId === 'function' ? activeMatterId() : '';
+}
+
+function onReadCacheInvalidate(listener) {
+  if (typeof listener !== 'function') return;
+  if (_readCacheInvalidationListeners.indexOf(listener) === -1) {
+    _readCacheInvalidationListeners.push(listener);
+  }
+}
+
+function invalidateMatterReadCache(matterId, options) {
+  const opts = options && typeof options === 'object' ? options : {};
+  const tid = opts.tenantId !== undefined ? normalizeTenantId(opts.tenantId) : getActiveTenantId();
+  const mid = matterId ? String(matterId) : '';
+  const preserveRailInspector = Boolean(opts.preserveRailInspectorCache);
+
+  Object.keys(_inFlightReadMap).forEach(function (key) {
+    const entry = _inFlightReadMap[key];
+    if (!entry) {
+      delete _inFlightReadMap[key];
+      return;
+    }
+    if (!mid) {
+      delete _inFlightReadMap[key];
+      return;
+    }
+    if (entry.tenantId !== tid) return;
+    if (entry.matterId && entry.matterId !== mid) return;
+    if (preserveRailInspector && entry.path !== '/api/state') return;
+    delete _inFlightReadMap[key];
+  });
+
+  if (!mid) {
+    Object.keys(_bootSyncPromises).forEach(function (k) {
+      delete _bootSyncPromises[k];
+    });
+  }
+
+  _readCacheInvalidationListeners.forEach(function (fn) {
+    try {
+      fn(mid, {
+        tenantId: tid,
+        preserveRailInspectorCache: preserveRailInspector
+      });
+    } catch (err) {
+      console.warn('[flightdeck] read cache invalidation listener failed:', err);
+    }
+  });
+}
+
+function registerMatterBootSync(matterId, promise) {
+  const mid = matterId || (typeof activeMatterId === 'function' ? activeMatterId() : '');
+  if (!mid || !promise || typeof promise.then !== 'function') return promise;
+  const key = getActiveTenantId() + '\n' + mid;
+  const tracked = Promise.resolve(promise).then(function (res) {
+    if (_bootSyncPromises[key] === tracked) {
+      delete _bootSyncPromises[key];
+    }
+    return res;
+  }, function (err) {
+    if (_bootSyncPromises[key] === tracked) {
+      delete _bootSyncPromises[key];
+    }
+    throw err;
+  });
+  _bootSyncPromises[key] = tracked;
+  return tracked;
+}
+
+function getMatterBootSync(matterId) {
+  const mid = matterId || (typeof activeMatterId === 'function' ? activeMatterId() : '');
+  if (!mid) return null;
+  const key = getActiveTenantId() + '\n' + mid;
+  return Object.prototype.hasOwnProperty.call(_bootSyncPromises, key) ? _bootSyncPromises[key] : null;
+}
+
+function fetchMatterState(matterId, options) {
+  const mid = matterId !== undefined && matterId !== null
+    ? String(matterId)
+    : (typeof activeMatterId === 'function' ? activeMatterId() : '');
+  const url = mid ? ('/api/state?matter_id=' + encodeURIComponent(mid)) : '/api/state';
+  return apiFetch(url, options).then(function (res) {
+    return (res && res.ok && res.data) ? res.data : null;
+  });
+}
+
+if (typeof window !== 'undefined') {
+  window.invalidateMatterReadCache = invalidateMatterReadCache;
+  window.onReadCacheInvalidate = onReadCacheInvalidate;
+  window.fetchMatterState = fetchMatterState;
+  window.registerMatterBootSync = registerMatterBootSync;
+  window.getMatterBootSync = getMatterBootSync;
+}
+
 function isTelegramAuthError(status, data) {
   return (status === 401 || status === 403) &&
     Boolean(data && typeof data.error === 'string' && data.error.indexOf('TELEGRAM_') === 0);
 }
 
 function apiFetch(url, options) {
+  const rawOpts = options && typeof options === 'object' ? options : {};
+  const forceRefresh = Boolean(rawOpts.forceRefresh);
+  const preserveRailInspectorCache = Boolean(rawOpts.preserveRailInspectorCache);
   const opts = _buildAuthFetchOptions(options);
+  delete opts.forceRefresh;
+  delete opts.preserveRailInspectorCache;
+  delete opts.matterId;
   const method = (opts.method ? String(opts.method) : 'GET').toUpperCase();
   const isWrite = method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS';
   const oidcCfg = _isProtectedApiUrl(url) ? getOidcConfig() : null;
+  const dedupInfo = method === 'GET' ? _parseDedupReadUrl(url) : null;
+  const activeTid = getActiveTenantId();
+  const dedupKey = dedupInfo
+    ? (activeTid + '\n' + dedupInfo.path + (dedupInfo.query ? ('?' + dedupInfo.query) : ''))
+    : '';
+
+  if (dedupKey && !forceRefresh && Object.prototype.hasOwnProperty.call(_inFlightReadMap, dedupKey)) {
+    return _inFlightReadMap[dedupKey].promise;
+  }
+
+  let writeTargetMid = '';
+  if (isWrite) {
+    writeTargetMid = _extractMatterIdForWrite(url, rawOpts);
+    invalidateMatterReadCache(writeTargetMid, preserveRailInspectorCache ? { preserveRailInspectorCache: true } : undefined);
+  }
+
   let fetchOpts = opts;
   let queuedHeaders = null;
   let idemKey = '';
@@ -2451,30 +2675,112 @@ function apiFetch(url, options) {
     });
   }
 
-  if (!oidcCfg) {
-    if (isWrite && isBrowserOffline()) {
-      return tryQueueOffline('browser offline').then(function (queuedRes) {
-        if (queuedRes) return queuedRes;
-        return Promise.resolve()
-          .then(function () { return authFetch(url, fetchOpts); })
-          .then(_parseFetchResponse)
-          .then(_handleNonOidcAuthStatus)
-          .then(function (res) { return _handleBillingEntitlementStatus(res, opts); })
-          .catch(function (err) {
-            console.warn('[flightdeck] apiFetch offline direct fetch failed:', url, err);
-            const msg = err && err.message ? ('Network error: ' + err.message) : 'Offline · backend unreachable';
-            return { ok: false, status: 0, data: null, errorMessage: msg };
-          });
-      });
+  function executeRequest() {
+    if (!oidcCfg) {
+      if (isWrite && isBrowserOffline()) {
+        return tryQueueOffline('browser offline').then(function (queuedRes) {
+          if (queuedRes) return queuedRes;
+          return Promise.resolve()
+            .then(function () { return authFetch(url, fetchOpts); })
+            .then(_parseFetchResponse)
+            .then(_handleNonOidcAuthStatus)
+            .then(function (res) { return _handleBillingEntitlementStatus(res, opts); })
+            .catch(function (err) {
+              console.warn('[flightdeck] apiFetch offline direct fetch failed:', url, err);
+              const msg = err && err.message ? ('Network error: ' + err.message) : 'Offline · backend unreachable';
+              return { ok: false, status: 0, data: null, errorMessage: msg };
+            });
+        });
+      }
+      let rawPromise;
+      try {
+        rawPromise = Promise.resolve(authFetch(url, fetchOpts));
+      } catch (syncErr) {
+        rawPromise = Promise.reject(syncErr);
+      }
+      return rawPromise
+        .then(_parseFetchResponse)
+        .then(_handleNonOidcAuthStatus)
+        .then(function (res) { return _handleBillingEntitlementStatus(res, opts); })
+        .catch(function (err) {
+          console.warn('[flightdeck] apiFetch failed:', url, err);
+          const msg = err && err.message ? ('Network error: ' + err.message) : 'Network error · backend unreachable';
+          if (isWrite) {
+            return tryQueueOffline(err && err.message ? err.message : 'network unreachable').then(function (queuedRes) {
+              if (queuedRes) return queuedRes;
+              return {
+                ok: false,
+                status: 0,
+                data: null,
+                errorMessage: msg
+              };
+            });
+          }
+          return {
+            ok: false,
+            status: 0,
+            data: null,
+            errorMessage: msg
+          };
+        });
     }
-    return Promise.resolve()
-      .then(function () {
-        return authFetch(url, fetchOpts);
+
+    return getValidOidcAccessToken(oidcCfg, false)
+      .then(function (token) {
+        if (!token && !_hasAuthorizationHeader(fetchOpts && fetchOpts.headers)) {
+          startOidcLogin(oidcCfg);
+          return {
+            ok: false,
+            status: 401,
+            data: { error: 'OIDC_LOGIN_REQUIRED' },
+            errorMessage: 'Session expired · redirecting to OIDC login'
+          };
+        }
+        const reqOpts = _withBearerHeader(fetchOpts, token);
+        return Promise.resolve()
+          .then(function () {
+            return fetch(url, reqOpts);
+          })
+          .then(_parseFetchResponse)
+          .then(function (parsed) {
+            if (parsed.status !== 401 || _hasAuthorizationHeader(fetchOpts && fetchOpts.headers)) {
+              return parsed;
+            }
+            return getValidOidcAccessToken(oidcCfg, true).then(function (freshToken) {
+              if (!freshToken) {
+                startOidcLogin(oidcCfg);
+                return parsed;
+              }
+              const retryOpts = _withBearerHeader(fetchOpts, freshToken);
+              return Promise.resolve()
+                .then(function () {
+                  return fetch(url, retryOpts);
+                })
+                .then(_parseFetchResponse);
+            });
+          })
+          .then(function (res) { return _handleBillingEntitlementStatus(res, opts); });
       })
-      .then(_parseFetchResponse)
-      .then(_handleNonOidcAuthStatus)
-      .then(function (res) { return _handleBillingEntitlementStatus(res, opts); })
       .catch(function (err) {
+        if (err && err.oidcUnreachable) {
+          _oidcOfflineReadOnly = true;
+          if (isWrite) {
+            return {
+              ok: false,
+              status: 503,
+              data: { error: 'OIDC_UNREACHABLE_READ_ONLY' },
+              offlineReadOnly: true,
+              errorMessage: 'Identity provider unreachable · read-only cached mode active (mutations blocked)'
+            };
+          }
+          return {
+            ok: false,
+            status: 0,
+            data: null,
+            offlineReadOnly: true,
+            errorMessage: 'Identity provider unreachable · read-only cached mode active'
+          };
+        }
         console.warn('[flightdeck] apiFetch failed:', url, err);
         const msg = err && err.message ? ('Network error: ' + err.message) : 'Network error · backend unreachable';
         if (isWrite) {
@@ -2497,82 +2803,42 @@ function apiFetch(url, options) {
       });
   }
 
-  return getValidOidcAccessToken(oidcCfg, false)
-    .then(function (token) {
-      if (!token && !_hasAuthorizationHeader(fetchOpts && fetchOpts.headers)) {
-        startOidcLogin(oidcCfg);
-        return {
-          ok: false,
-          status: 401,
-          data: { error: 'OIDC_LOGIN_REQUIRED' },
-          errorMessage: 'Session expired · redirecting to OIDC login'
-        };
+  let requestPromise = executeRequest();
+
+  if (isWrite) {
+    requestPromise = requestPromise.then(function (res) {
+      if (res && res.ok) {
+        invalidateMatterReadCache(writeTargetMid, preserveRailInspectorCache ? { preserveRailInspectorCache: true } : undefined);
       }
-      const reqOpts = _withBearerHeader(fetchOpts, token);
-      return Promise.resolve()
-        .then(function () {
-          return fetch(url, reqOpts);
-        })
-        .then(_parseFetchResponse)
-        .then(function (parsed) {
-          if (parsed.status !== 401 || _hasAuthorizationHeader(fetchOpts && fetchOpts.headers)) {
-            return parsed;
-          }
-          return getValidOidcAccessToken(oidcCfg, true).then(function (freshToken) {
-            if (!freshToken) {
-              startOidcLogin(oidcCfg);
-              return parsed;
-            }
-            const retryOpts = _withBearerHeader(fetchOpts, freshToken);
-            return Promise.resolve()
-              .then(function () {
-                return fetch(url, retryOpts);
-              })
-              .then(_parseFetchResponse);
-          });
-        })
-        .then(function (res) { return _handleBillingEntitlementStatus(res, opts); });
-    })
-    .catch(function (err) {
-      if (err && err.oidcUnreachable) {
-        _oidcOfflineReadOnly = true;
-        if (isWrite) {
-          return {
-            ok: false,
-            status: 503,
-            data: { error: 'OIDC_UNREACHABLE_READ_ONLY' },
-            offlineReadOnly: true,
-            errorMessage: 'Identity provider unreachable · read-only cached mode active (mutations blocked)'
-          };
-        }
-        return {
-          ok: false,
-          status: 0,
-          data: null,
-          offlineReadOnly: true,
-          errorMessage: 'Identity provider unreachable · read-only cached mode active'
-        };
-      }
-      console.warn('[flightdeck] apiFetch failed:', url, err);
-      const msg = err && err.message ? ('Network error: ' + err.message) : 'Network error · backend unreachable';
-      if (isWrite) {
-        return tryQueueOffline(err && err.message ? err.message : 'network unreachable').then(function (queuedRes) {
-          if (queuedRes) return queuedRes;
-          return {
-            ok: false,
-            status: 0,
-            data: null,
-            errorMessage: msg
-          };
-        });
-      }
-      return {
-        ok: false,
-        status: 0,
-        data: null,
-        errorMessage: msg
-      };
+      return res;
     });
+  }
+
+  if (dedupKey) {
+    const entry = {
+      promise: null,
+      tenantId: activeTid,
+      matterId: dedupInfo.matterId,
+      path: dedupInfo.path
+    };
+    const cleanup = function () {
+      if (_inFlightReadMap[dedupKey] === entry) {
+        delete _inFlightReadMap[dedupKey];
+      }
+    };
+    const trackedPromise = requestPromise.then(function (res) {
+      cleanup();
+      return res;
+    }, function (err) {
+      cleanup();
+      throw err;
+    });
+    entry.promise = trackedPromise;
+    _inFlightReadMap[dedupKey] = entry;
+    return trackedPromise;
+  }
+
+  return requestPromise;
 }
 
 function parseIsoTimestamp(ts) {
@@ -2819,8 +3085,9 @@ function emitSyncStatusChange() {
   notifySyncStatusChange();
 }
 
-function enqueueOutboxMutation(matterId, patch, eventMessage, previousSelectedStage) {
+function enqueueOutboxMutation(matterId, patch, eventMessage, previousSelectedStage, options) {
   const mid = matterId || activeMatterId();
+  const preserveInspector = Boolean(options && options.preserveRailInspectorCache);
   const cleanPatch = {};
   if (patch && typeof patch === 'object') {
     Object.keys(patch).forEach(function (k) {
@@ -2854,6 +3121,7 @@ function enqueueOutboxMutation(matterId, patch, eventMessage, previousSelectedSt
     }
     tail.patch = mergedPatch;
     tail.queued_at = Date.now();
+    tail.preserveRailInspectorCache = Boolean(tail.preserveRailInspectorCache && preserveInspector);
   } else {
     const entry = {
       id: 'ob_' + Date.now() + '_' + (++_outboxSeq),
@@ -2864,6 +3132,7 @@ function enqueueOutboxMutation(matterId, patch, eventMessage, previousSelectedSt
     };
     if (trimmedEvent) entry.event = trimmedEvent;
     if (previousSelectedStage !== undefined) entry.previousSelectedStage = previousSelectedStage;
+    if (preserveInspector) entry.preserveRailInspectorCache = true;
     list.push(entry);
   }
 
@@ -3003,7 +3272,9 @@ function flushOutbox(matterId, options) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
       keepalive: true,
-      skipOfflineQueue: true
+      skipOfflineQueue: true,
+      matterId: mid,
+      preserveRailInspectorCache: Boolean(head.preserveRailInspectorCache)
     }).then(function (res) {
       lastResponse = res;
       delete _inFlightEntryId[mid];
@@ -3011,6 +3282,7 @@ function flushOutbox(matterId, options) {
       if (res.ok) {
         _removeOutboxEntryById(mid, head.id);
         setMatterConflict(mid, null);
+        invalidateMatterReadCache(mid, head.preserveRailInspectorCache ? { preserveRailInspectorCache: true } : undefined);
         if (res.data && res.data.updated_at) {
           setMatterUpdatedAt(mid, res.data.updated_at);
           if (mid === activeMatterId()) {
@@ -3232,12 +3504,12 @@ function flushOfflineQueue() {
   });
 }
 
-function syncRemoteState(patch, eventMessage, previousSelectedStage) {
+function syncRemoteState(patch, eventMessage, previousSelectedStage, options) {
   const current = loadState();
   const mid = (patch && patch.matter_id) || current.matter_id;
   const prevStage = previousSelectedStage !== undefined ? previousSelectedStage : current.selectedStage;
   recordMatterLocalEditAt(mid, new Date().toISOString());
-  enqueueOutboxMutation(mid, patch, eventMessage, prevStage);
+  enqueueOutboxMutation(mid, patch, eventMessage, prevStage, options);
   return flushOutbox(mid).then(function (result) {
     return result.lastResponse || {
       ok: result.status === 'synced',
@@ -3249,10 +3521,11 @@ function syncRemoteState(patch, eventMessage, previousSelectedStage) {
   });
 }
 
-function saveState(patch, eventMessage) {
+function saveState(patch, eventMessage, options) {
   const previous = loadState();
   const next = saveLocalOnly(patch);
-  syncRemoteState(patch, eventMessage, previous.selectedStage);
+  invalidateMatterReadCache(next.matter_id, options);
+  syncRemoteState(patch, eventMessage, previous.selectedStage, options);
   if (typeof refreshStepperVisuals === 'function') {
     refreshStepperVisuals(next);
   }
