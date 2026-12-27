@@ -10,7 +10,7 @@ Install the project and development tooling (`pytest`, `ruff`, `mypy`, `pre-comm
 pip install -e ".[dev]"
 ```
 
-Alternatively, install only the minimal test runner dependency from `requirements-dev.txt`:
+Alternatively, install only the minimal pinned CI test and lint dependencies from `requirements-dev.txt`:
 
 ```bash
 pip install -r requirements-dev.txt
@@ -79,7 +79,7 @@ pytest -v
 
 - Runs all test modules in `tests/` in strict mode.
 - Do not skip or ignore `tests/test_colab_webhook.py` or mask test failures.
-- Requires only Python 3.12+ and `pytest` (`python -m pip install pytest`); no external secrets (`QDRANT_API_KEY`, `GEMINI_API_KEY`, etc.) are needed.
+- Requires only Python 3.12+ and pinned CI dev dependencies (`python -m pip install -r requirements-dev.txt`); no external secrets (`QDRANT_API_KEY`, `GEMINI_API_KEY`, etc.) are needed.
 
 ### 2. Syntax & Lint Checks (`lint` job)
 
@@ -89,7 +89,7 @@ ruff check --select E9,F63,F7,F82 .
 ```
 
 - Compiles all Python source files with `py_compile`.
-- Runs Ruff in strict mode (`--select E9,F63,F7,F82`) to fail with a non-zero exit code on syntax errors, fatal Pyflakes issues, and undefined names (`python -m pip install ruff`).
+- Runs Ruff in strict mode (`--select E9,F63,F7,F82`) to fail with a non-zero exit code on syntax errors, fatal Pyflakes issues, and undefined names (`python -m pip install -r requirements-dev.txt`).
 
 ### 3. Docker Image Build (`docker-build` job)
 

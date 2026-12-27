@@ -13,6 +13,9 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW_PATH = ROOT / ".github" / "workflows" / "release.yml"
+CI_WORKFLOW_PATH = ROOT / ".github" / "workflows" / "ci.yml"
+ENCODING_WORKFLOW_PATH = ROOT / ".github" / "workflows" / "encoding-check.yml"
+REQUIREMENTS_DEV_PATH = ROOT / "requirements-dev.txt"
 DOCKERFILE_PATH = ROOT / "Dockerfile"
 COMPOSE_PATH = ROOT / "docker-compose.yml"
 SELF_REPAIR_PATH = ROOT / "scripts" / "self_repair.sh"
@@ -94,6 +97,78 @@ def test_release_workflow_permissions_pins_and_steps():
     assert "spatialops-flightdeck-${TAG}.tar.gz" in text
     assert "docker build" in text
     assert "gh release create" in text
+
+
+def _extract_workflow_jobs(text: str) -> dict[str, str]:
+    jobs_match = re.search(r"^jobs:\n(.*)$", text, re.MULTILINE | re.DOTALL)
+    assert jobs_match, "Workflow is missing a top-level jobs: section"
+    jobs_section = jobs_match.group(1)
+    headers = list(re.finditer(r"^  ([A-Za-z0-9_-]+):\s*$", jobs_section, re.MULTILINE))
+    assert headers, "Workflow defines no jobs"
+    jobs: dict[str, str] = {}
+    for idx, match in enumerate(headers):
+        start = match.end()
+        end = headers[idx + 1].start() if idx + 1 < len(headers) else len(jobs_section)
+        jobs[match.group(1)] = jobs_section[start:end]
+    return jobs
+
+
+def test_ci_and_release_workflows_triggers_timeouts_and_pip_caching():
+    # 1. All 7 jobs across all 3 workflows must define explicit timeout-minutes
+    expected_timeouts = {
+        CI_WORKFLOW_PATH: {
+            "test": 15,
+            "lint": 5,
+            "n8n-drift-check": 5,
+            "docker-build": 15,
+        },
+        ENCODING_WORKFLOW_PATH: {
+            "encoding-check": 5,
+        },
+        WORKFLOW_PATH: {
+            "build-and-verify": 20,
+            "publish-release": 10,
+        },
+    }
+    for workflow_path, expected_jobs in expected_timeouts.items():
+        wf_text = workflow_path.read_text(encoding="utf-8")
+        jobs = _extract_workflow_jobs(wf_text)
+        assert set(jobs.keys()) == set(expected_jobs.keys()), (
+            f"Unexpected job IDs in {workflow_path.name}: {sorted(jobs.keys())}"
+        )
+        for job_id, expected_minutes in expected_jobs.items():
+            m = re.search(r"^    timeout-minutes:\s*(\d+)\s*$", jobs[job_id], re.MULTILINE)
+            assert m, f"{workflow_path.name}:{job_id} is missing timeout-minutes"
+            assert int(m.group(1)) == expected_minutes
+
+    # 2. encoding-check.yml must filter push & pull_request to main and cancel superseded PR runs
+    enc_text = ENCODING_WORKFLOW_PATH.read_text(encoding="utf-8")
+    assert re.search(r"^  push:\n    branches:\n      - main\b", enc_text, re.MULTILINE)
+    assert re.search(r"^  pull_request:\n    branches:\n      - main\b", enc_text, re.MULTILINE)
+    assert re.search(
+        r"^concurrency:\n  group: \$\{\{ github\.workflow \}\}-\$\{\{ github\.ref \}\}\n"
+        r"  cancel-in-progress: \$\{\{ github\.event_name == 'pull_request' \}\}\s*$",
+        enc_text,
+        re.MULTILINE,
+    )
+
+    # 3. ci.yml must key pip cache on requirements-dev.txt + pyproject.toml and use pinned installs
+    ci_text = CI_WORKFLOW_PATH.read_text(encoding="utf-8")
+    assert 'cache-dependency-path: ".github/workflows/ci.yml"' not in ci_text
+    assert not re.search(r"pip install (?:pytest|ruff)\b", ci_text)
+    ci_jobs = _extract_workflow_jobs(ci_text)
+    for job_id in ("test", "lint"):
+        job_body = ci_jobs[job_id]
+        assert re.search(
+            r"cache-dependency-path:\s*\|\n\s+requirements-dev\.txt\n\s+pyproject\.toml\b",
+            job_body,
+        ), f"ci.yml:{job_id} must key pip cache on requirements-dev.txt and pyproject.toml"
+        assert "python -m pip install -r requirements-dev.txt" in job_body
+
+    # 4. requirements-dev.txt must pin both pytest and ruff with ==
+    req_text = REQUIREMENTS_DEV_PATH.read_text(encoding="utf-8")
+    assert re.search(r"^pytest==[0-9]+(?:\.[0-9]+)+$", req_text, re.MULTILINE)
+    assert re.search(r"^ruff==[0-9]+(?:\.[0-9]+)+$", req_text, re.MULTILINE)
 
 
 def test_docker_compose_pins_cloudflared_with_digest_and_no_latest():
