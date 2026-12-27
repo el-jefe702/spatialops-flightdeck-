@@ -80,6 +80,7 @@ class RoutePrecondition:
     require_quote_when_post_quote: bool = False
     required_predecessors: tuple[str, ...] = ()
     check_target_stage_predecessors: bool = False
+    require_pdf_sidecars: bool = False
 
 
 # Declarative precondition table covering all ten backend stage routes.
@@ -149,6 +150,7 @@ STAGE_ROUTE_PRECONDITIONS: dict[str, RoutePrecondition] = {
         block_frozen=False,
         require_quote=True,
         required_predecessors=("04",),
+        require_pdf_sidecars=True,
     ),
 }
 
@@ -328,3 +330,72 @@ def check_route_preconditions(
             )
 
     return True, 200, {}
+
+
+def _get_doc_helpers() -> Any:
+    try:
+        import doc_helpers as _dh
+    except ImportError:
+        from backend import doc_helpers as _dh  # type: ignore[no-redef]
+    return _dh
+
+
+def check_route_artifact_preconditions(
+    route_key: str,
+    state: dict[str, Any] | None,
+    *,
+    tenant_id: str,
+    matter_id: str = "",
+) -> tuple[bool, int, dict[str, Any]]:
+    """Evaluate storage-backed artifact preconditions outside ``STATE_LOCK``.
+
+    Returns ``(ok, http_status, payload)``. When ``ok`` is True, ``payload`` includes
+    ``{"pdf_verifications": [...]}`` for routes with ``require_pdf_sidecars=True`` (or
+    ``{}`` otherwise). When ``ok`` is False, returns HTTP 409 ``PDF_INTEGRITY_FAILED``
+    with structured ``blocking_gate`` metadata.
+    """
+    spec = STAGE_ROUTE_PRECONDITIONS[route_key]
+    if not spec.require_pdf_sidecars:
+        return True, 200, {}
+
+    current_state = state if isinstance(state, dict) else {}
+    mid = str(matter_id or current_state.get("matter_id") or "").strip()
+    expected_brand = str(current_state.get("entity") or "").strip() or None
+
+    dh = _get_doc_helpers()
+    ok, verified_records, failure = dh.verify_matter_pdf_sidecars(
+        mid,
+        tenant_id=tenant_id,
+        expected_brand=expected_brand,
+    )
+    if not ok:
+        fail_info = failure if isinstance(failure, dict) else {}
+        pdf_file = str(fail_info.get("pdf_file") or "")
+        sidecar = fail_info.get("sidecar")
+        detail = str(fail_info.get("detail") or "PDF sidecar verification failed")
+        fail_tid = str(fail_info.get("tenant_id") or tenant_id)
+        return (
+            False,
+            409,
+            {
+                "error": "PDF_INTEGRITY_FAILED",
+                "message": (
+                    f"PDF sidecar verification failed for {pdf_file}: {detail}"
+                    if pdf_file
+                    else f"PDF sidecar verification failed: {detail}"
+                ),
+                "matter_id": mid,
+                "tenant_id": fail_tid,
+                "pdf_file": pdf_file,
+                "sidecar": sidecar,
+                "detail": detail,
+                "blocking_gate": {
+                    "stage": spec.stage_label,
+                    "verdict": "PDF_INTEGRITY_FAILED",
+                    "required": "valid .meta.json sidecar with matching SHA-256 and metadata",
+                    "pdf_file": pdf_file,
+                },
+            },
+        )
+
+    return True, 200, {"pdf_verifications": verified_records}

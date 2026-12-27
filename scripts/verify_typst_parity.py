@@ -28,6 +28,7 @@ if str(BACKEND_DIR) not in sys.path:
 
 import branding  # noqa: E402
 import doc_helpers  # noqa: E402
+import template_catalog  # noqa: E402
 import typst_runner  # noqa: E402
 
 FIXED_TIMESTAMP_ISO = "2026-01-01T00:00:00Z"
@@ -158,16 +159,142 @@ def build_stage03m2_fixture_source(entity_label: str, white_label: bool) -> str:
     )
 
 
+def _discover_standalone_templates() -> list[dict[str, Any]]:
+    """Discover standalone templates from the canonical catalog and verify disk parity."""
+    discovered = doc_helpers.list_typst_templates(str(REPO_ROOT / "templates"))
+    discovered_names = sorted(str(t["name"]) for t in discovered)
+    catalog_names = sorted(template_catalog.CANONICAL_TEMPLATE_CATALOG.keys())
+    if discovered_names != catalog_names:
+        raise typst_runner.TypstCompileError(
+            f"Template catalog mismatch: disk={discovered_names} vs catalog={catalog_names}",
+            exit_code=1,
+        )
+    return discovered
+
+
+def _discover_example_fixtures() -> list[tuple[str, Path]]:
+    """Discover all example JSON payloads from the canonical catalog and verify none are unmapped."""
+    examples_dir = REPO_ROOT / "templates" / "examples"
+    catalog_pairs = template_catalog.iter_example_fixtures()
+    mapped_rel_paths: set[str] = set()
+    fixtures: list[tuple[str, Path]] = []
+    for tpl_name, rel_path in catalog_pairs:
+        norm_rel = rel_path.replace("\\", "/")
+        abs_path = (REPO_ROOT / norm_rel).resolve()
+        if not abs_path.is_file():
+            raise typst_runner.TypstCompileError(
+                f"Catalog example fixture not found on disk: {norm_rel}",
+                exit_code=1,
+            )
+        mapped_rel_paths.add(norm_rel)
+        fixtures.append((tpl_name, abs_path))
+
+    disk_rel_paths = {
+        f"templates/examples/{p.name}"
+        for p in sorted(examples_dir.glob("*.json"))
+        if p.is_file()
+    }
+    unmapped = sorted(disk_rel_paths - mapped_rel_paths)
+    if unmapped:
+        raise typst_runner.TypstCompileError(
+            f"Unmapped example JSON fixtures found in templates/examples/: {unmapped}",
+            exit_code=1,
+        )
+    return fixtures
+
+
+def _compile_dynamic_parity_entry(
+    *,
+    tmp_path: Path,
+    fixture_key: str,
+    template_name: str,
+    entity_label: str,
+    white_label: bool,
+    payload_file: Path | None,
+    repeat: int,
+    strict_warnings: bool,
+    creation_timestamp: int,
+    typst_version: str,
+) -> tuple[dict[str, Any], bool]:
+    """Compile a standalone template default or example fixture repeatedly and verify determinism."""
+    safe_key = doc_helpers.safe_slug(fixture_key)
+    digests: list[str] = []
+    last_result: dict[str, Any] | None = None
+
+    for run_idx in range(max(1, repeat)):
+        pdf_file = tmp_path / f"{safe_key}_run{run_idx}.pdf"
+        meta_file = tmp_path / f"{safe_key}_run{run_idx}.pdf.meta.json"
+        try:
+            res = branding.compile_dynamic_template(
+                template_name,
+                str(pdf_file),
+                entity_label,
+                payload_file=str(payload_file) if payload_file is not None else None,
+                white_label=white_label,
+                created_at=FIXED_TIMESTAMP_ISO,
+                creation_timestamp=creation_timestamp,
+                matter_id=FIXED_MATTER_ID,
+                meta_path=str(meta_file),
+                use_payload_file_input=payload_file is not None,
+            )
+        except Exception as exc:
+            raise typst_runner.TypstCompileError(
+                f"Standalone template compile failed for {fixture_key}: {exc}",
+                exit_code=1,
+                stderr=str(exc),
+                typst_version=typst_version,
+            ) from exc
+
+        warnings = list(res.get("warnings") or [])
+        if strict_warnings and warnings:
+            raise typst_runner.TypstCompileError(
+                f"Typst emitted {len(warnings)} warning(s) for {fixture_key} in strict mode",
+                exit_code=1,
+                stderr=str(res.get("stderr") or "\n".join(warnings)),
+                typst_version=typst_version,
+                warnings=warnings,
+            )
+
+        digests.append(str(res["pdf_sha256"]))
+        last_result = res
+
+    assert last_result is not None
+    deterministic = len(set(digests)) == 1
+    entry: dict[str, Any] = {
+        "entity_input": entity_label,
+        "entity_canonical": str(last_result["brand"]),
+        "white_label": bool(last_result["white_label"]),
+        "doc_type": "example_fixture" if payload_file is not None else "standalone_template_default",
+        "template_name": template_name,
+        "example_payload": (
+            f"templates/examples/{payload_file.name}" if payload_file is not None else ""
+        ),
+        "pdf_sha256": str(last_result["pdf_sha256"]),
+        "pdf_bytes": int(last_result["pdf_bytes"]),
+        "warning_count": len(last_result.get("warnings") or []),
+        "warnings": list(last_result.get("warnings") or []),
+        "deterministic": deterministic,
+        "runs": len(digests),
+    }
+    return entry, deterministic
+
+
 def run_fixture_matrix(
     *,
     repeat: int = 2,
     strict_warnings: bool = False,
     creation_timestamp: int = FIXED_CREATION_TIMESTAMP,
 ) -> dict[str, Any]:
-    """Compile all fixture documents and verify repeated-run SHA-256 determinism."""
+    """Compile all synthetic, standalone template, and example fixtures and verify SHA-256 determinism."""
     typst_version = typst_runner.verify_typst_version()
+    standalone_templates = _discover_standalone_templates()
+    example_fixtures = _discover_example_fixtures()
+
     fixtures: dict[str, dict[str, Any]] = {}
     nondeterministic: list[str] = []
+    synthetic_count = 0
+    standalone_count = 0
+    example_count = 0
 
     with tempfile.TemporaryDirectory(prefix="flightdeck_typst_parity_") as tmp_dir:
         tmp_path = Path(tmp_dir)
@@ -216,6 +343,51 @@ def run_fixture_matrix(
                     "deterministic": deterministic,
                     "runs": len(digests),
                 }
+                synthetic_count += 1
+
+        # Compile all 11 standalone templates using their built-in default data
+        for tpl in standalone_templates:
+            tpl_name = str(tpl["name"])
+            fixture_key = f"template::{tpl_name}::default"
+            entry, deterministic = _compile_dynamic_parity_entry(
+                tmp_path=tmp_path,
+                fixture_key=fixture_key,
+                template_name=tpl_name,
+                entity_label="SpatialOps",
+                white_label=False,
+                payload_file=None,
+                repeat=repeat,
+                strict_warnings=strict_warnings,
+                creation_timestamp=creation_timestamp,
+                typst_version=typst_version,
+            )
+            if not deterministic:
+                nondeterministic.append(fixture_key)
+            fixtures[fixture_key] = entry
+            standalone_count += 1
+
+        # Compile all 16 templates/examples/*.json fixtures
+        for tpl_name, example_path in example_fixtures:
+            raw_fixture = json.loads(example_path.read_text(encoding="utf-8"))
+            is_white_label = bool(isinstance(raw_fixture, dict) and raw_fixture.get("white_label", False))
+            entity_label = "FieldIT-WhiteLabel" if is_white_label else "SpatialOps"
+            fixture_key = f"example::{tpl_name}::{example_path.name}"
+            entry, deterministic = _compile_dynamic_parity_entry(
+                tmp_path=tmp_path,
+                fixture_key=fixture_key,
+                template_name=tpl_name,
+                entity_label=entity_label,
+                white_label=is_white_label,
+                payload_file=example_path,
+                repeat=repeat,
+                strict_warnings=strict_warnings,
+                creation_timestamp=creation_timestamp,
+                typst_version=typst_version,
+            )
+            if not deterministic:
+                nondeterministic.append(fixture_key)
+            fixtures[fixture_key] = entry
+            example_count += 1
 
     return {
         "schema_version": 1,
@@ -223,6 +395,9 @@ def run_fixture_matrix(
         "typst_version": typst_version,
         "creation_timestamp": creation_timestamp,
         "platform": platform.platform(),
+        "synthetic_fixture_count": synthetic_count,
+        "standalone_template_count": standalone_count,
+        "example_fixture_count": example_count,
         "fixture_count": len(fixtures),
         "deterministic_count": sum(1 for v in fixtures.values() if v["deterministic"]),
         "nondeterministic": nondeterministic,
