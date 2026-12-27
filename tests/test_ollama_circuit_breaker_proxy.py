@@ -21,6 +21,8 @@ if str(REPO_ROOT) not in sys.path:
 
 from backend import app as flightdeck_app  # noqa: E402
 from backend import colab_cad_client as cad_client  # noqa: E402
+from backend import db as flightdeck_db  # noqa: E402
+from backend import health_diagnostics  # noqa: E402
 from backend import integrations as integ  # noqa: E402
 from backend import ollama_helpers  # noqa: E402
 
@@ -31,8 +33,8 @@ class _FakeHTTPResponse:
         self.status = status
         self.headers: dict[str, str] = {}
 
-    def read(self) -> bytes:
-        return self._raw
+    def read(self, size: int = -1) -> bytes:
+        return self._raw if size < 0 else self._raw[:size]
 
     def __enter__(self) -> "_FakeHTTPResponse":
         return self
@@ -647,3 +649,282 @@ def test_embed_ollama_batch_404_fallback_in_half_open_state(
         assert seen_urls[2].endswith("/api/embeddings")
     finally:
         integ.reset_embed_circuit_breaker()
+
+
+def test_probe_ollama_trips_shared_breaker_and_respects_half_open_single_flight(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ollama_helpers.reset_ollama_circuit_breaker()
+    monkeypatch.setenv("OLLAMA_URL", "http://127.0.0.1:11434")
+    monkeypatch.setenv("OLLAMA_CIRCUIT_COOLDOWN", "15.0")
+
+    calls = {"n": 0}
+
+    def refuse_urlopen(req: urllib.request.Request, timeout: float = 0.0) -> Any:
+        calls["n"] += 1
+        raise ConnectionRefusedError("connection refused")
+
+    monkeypatch.setattr(urllib.request, "urlopen", refuse_urlopen)
+
+    try:
+        # 1. Connection refused trips shared Ollama breaker
+        res1 = health_diagnostics._probe_ollama()
+        assert res1["status"] == "offline"
+        assert calls["n"] == 1
+        assert ollama_helpers.is_ollama_circuit_open() is True
+
+        # 2. Subsequent probe during cooldown returns degraded immediately without hitting network
+        res2 = health_diagnostics._probe_ollama()
+        assert res2["status"] == "degraded"
+        assert res2["error"] == "Circuit breaker open"
+        assert calls["n"] == 1
+
+        # 3. 5xx response also trips the shared breaker
+        ollama_helpers.reset_ollama_circuit_breaker()
+        calls["n"] = 0
+
+        def http_503_urlopen(req: urllib.request.Request, timeout: float = 0.0) -> Any:
+            calls["n"] += 1
+            raise urllib.error.HTTPError(req.full_url, 503, "Service Unavailable", hdrs=None, fp=io.BytesIO(b""))
+
+        monkeypatch.setattr(urllib.request, "urlopen", http_503_urlopen)
+        res_503 = health_diagnostics._probe_ollama()
+        assert res_503["status"] == "degraded"
+        assert calls["n"] == 1
+        assert ollama_helpers.is_ollama_circuit_open() is True
+
+        # 4. After cooldown, concurrent _probe_ollama calls share the half-open single-flight gate
+        ollama_helpers.reset_ollama_circuit_breaker()
+        monkeypatch.setenv("OLLAMA_CIRCUIT_COOLDOWN", "0.05")
+        ollama_helpers.trip_ollama_circuit_breaker(ConnectionRefusedError("down"), source="test")
+        time.sleep(0.08)
+
+        probe_hits = {"n": 0}
+        probe_lock = threading.Lock()
+        barrier = threading.Barrier(8, timeout=5.0)
+
+        def slow_ok_urlopen(req: urllib.request.Request, timeout: float = 0.0) -> _FakeHTTPResponse:
+            with probe_lock:
+                probe_hits["n"] += 1
+            time.sleep(0.06)
+            return _FakeHTTPResponse({"models": [{"name": "qwen2.5:3b-instruct"}]})
+
+        monkeypatch.setattr(urllib.request, "urlopen", slow_ok_urlopen)
+
+        def _worker(_idx: int) -> dict[str, Any]:
+            barrier.wait()
+            return health_diagnostics._probe_ollama()
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            outcomes = list(pool.map(_worker, range(8)))
+
+        assert probe_hits["n"] == 1
+        assert sum(1 for o in outcomes if o["status"] == "ok") == 1
+        assert sum(1 for o in outcomes if o["error"] == "Circuit breaker open") == 7
+        assert ollama_helpers.is_ollama_circuit_open() is False
+        assert ollama_helpers._BREAKER_STATE["state"] == "closed"
+        assert ollama_helpers._BREAKER_STATE["probe_in_flight"] is False
+    finally:
+        ollama_helpers.reset_ollama_circuit_breaker()
+
+
+@pytest.mark.parametrize("bad_val", ["", "   ", "not-a-number", "nan", "inf", "-5", "0"])
+def test_health_and_cad_timeout_env_vars_fallback_without_value_error(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    bad_val: str,
+) -> None:
+    ollama_helpers.reset_ollama_circuit_breaker()
+    cad_client.reset_cad_circuit_breakers()
+    monkeypatch.setenv("FLIGHTDECK_HEALTH_PROBE_TIMEOUT", bad_val)
+    monkeypatch.setenv("FLIGHTDECK_HEALTH_PROBE_TTL", bad_val)
+    monkeypatch.setenv("COLAB_CAD_TIMEOUT", bad_val)
+    monkeypatch.setenv("GEMINI_CAD_TIMEOUT", bad_val)
+
+    assert health_diagnostics._probe_timeout() == 0.8
+    assert health_diagnostics._probe_ttl() == 10.0
+
+    # Verify generate_cad parses malformed COLAB_CAD_TIMEOUT and GEMINI_CAD_TIMEOUT cleanly
+    db_path = tmp_path / "flightdeck.db"
+    monkeypatch.setattr(flightdeck_db, "DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(flightdeck_db, "DB_PATH", str(db_path))
+    flightdeck_db.reset_init_state()
+    flightdeck_db.init_db()
+    flightdeck_db.create_matter("internal", "MAT-20261227-001", entity="SpatialOps", isolated=False, nickname="Internal")
+
+    monkeypatch.setenv("FLIGHTDECK_COLAB_URL", "https://gpu.trycloudflare.com")
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-gemini-key")
+
+    seen_timeouts: list[tuple[str, float]] = []
+
+    def fake_post(url: str, payload: dict[str, Any], headers: Any = None, timeout: float = 0.0) -> dict[str, Any]:
+        seen_timeouts.append((url, timeout))
+        if "trycloudflare.com" in url:
+            raise TimeoutError("colab offline")
+        return {"candidates": [{"content": {"parts": [{"text": "cube(10);"}]}}]}
+
+    monkeypatch.setattr(cad_client, "_post_json", fake_post)
+    try:
+        out = cad_client.generate_cad("make a cube", matter_id="MAT-20261227-001")
+        assert out["backend"] == "gemini"
+        assert len(seen_timeouts) == 2
+        assert seen_timeouts[0][1] == 15.0
+        assert seen_timeouts[1][1] == 15.0
+    finally:
+        cad_client.reset_cad_circuit_breakers()
+        ollama_helpers.reset_ollama_circuit_breaker()
+
+
+def test_ollama_hard_15s_cap_and_dual_step_monotonic_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ollama_helpers.reset_ollama_circuit_breaker()
+    monkeypatch.setenv("OLLAMA_URL", "http://127.0.0.1:11434")
+    monkeypatch.setenv("OLLAMA_MAX_TIMEOUT", "120.0")
+    monkeypatch.setenv("OLLAMA_TAGS_TIMEOUT", "45.0")
+    monkeypatch.setenv("OLLAMA_EMBED_TIMEOUT", "45.0")
+
+    try:
+        # 1. Hard 15.0s ceiling even when OLLAMA_MAX_TIMEOUT > 15.0
+        assert ollama_helpers._clamp_timeout(60.0) == 15.0
+        assert ollama_helpers._clamp_timeout(15.0) == 15.0
+        assert ollama_helpers._clamp_timeout(10.0) == 10.0
+
+        # 2. Dual-step /api/tags + /api/chat reduces second request timeout by elapsed time
+        chat_timeouts: dict[str, float] = {}
+
+        def slow_tags_then_chat(req: urllib.request.Request, timeout: float = 0.0) -> _FakeHTTPResponse:
+            if req.full_url.endswith("/api/tags"):
+                chat_timeouts["tags"] = timeout
+                time.sleep(0.15)
+                return _FakeHTTPResponse({"models": [{"name": "qwen2.5:3b-instruct"}]})
+            if req.full_url.endswith("/api/chat"):
+                chat_timeouts["chat"] = timeout
+                return _FakeHTTPResponse({"model": "qwen2.5:3b-instruct", "message": {"content": "done"}})
+            raise AssertionError(f"Unexpected URL: {req.full_url}")
+
+        monkeypatch.setattr(urllib.request, "urlopen", slow_tags_then_chat)
+        res = ollama_helpers.ollama_chat([{"role": "user", "content": "hi"}], timeout=25.0)
+        assert res["ok"] is True
+        assert chat_timeouts["tags"] <= 15.0
+        assert chat_timeouts["chat"] < 15.0 - 0.10
+
+        # 3. Dual-step /api/tags + /api/generate reduces second request timeout by elapsed time
+        ollama_helpers.reset_ollama_circuit_breaker()
+        gen_timeouts: dict[str, float] = {}
+
+        def slow_tags_then_gen(req: urllib.request.Request, timeout: float = 0.0) -> _FakeHTTPResponse:
+            if req.full_url.endswith("/api/tags"):
+                gen_timeouts["tags"] = timeout
+                time.sleep(0.15)
+                return _FakeHTTPResponse({"models": [{"name": "qwen2.5:3b-instruct"}]})
+            if req.full_url.endswith("/api/generate"):
+                gen_timeouts["generate"] = timeout
+                return _FakeHTTPResponse({"response": "ok"})
+            raise AssertionError(f"Unexpected URL: {req.full_url}")
+
+        monkeypatch.setattr(urllib.request, "urlopen", slow_tags_then_gen)
+        raw, src = ollama_helpers._ollama_generate("hi", timeout=25)
+        assert raw == "ok" and src == "ollama"
+        assert gen_timeouts["tags"] <= 15.0
+        assert gen_timeouts["generate"] < 15.0 - 0.10
+    finally:
+        ollama_helpers.reset_ollama_circuit_breaker()
+
+
+@pytest.mark.parametrize("status_code", [404, 405])
+def test_embed_ollama_batch_legacy_fallback_enforces_total_budget(
+    monkeypatch: pytest.MonkeyPatch,
+    status_code: int,
+) -> None:
+    integ.reset_embed_circuit_breaker()
+    monkeypatch.setenv("OLLAMA_URL", "http://127.0.0.1:11434")
+    monkeypatch.setenv("OLLAMA_EMBED_TIMEOUT", "3.5")
+    monkeypatch.setenv("OLLAMA_EMBED_BATCH_TIMEOUT", "0.25")
+
+    embed_calls = {"n": 0}
+
+    def slow_legacy_urlopen(req: urllib.request.Request, timeout: float = 0.0) -> _FakeHTTPResponse:
+        if req.full_url.endswith("/api/embed"):
+            raise urllib.error.HTTPError(req.full_url, status_code, "Not Supported", hdrs=None, fp=io.BytesIO(b""))
+        embed_calls["n"] += 1
+        time.sleep(0.08)
+        return _FakeHTTPResponse({"embedding": [0.3] * 768})
+
+    monkeypatch.setattr(urllib.request, "urlopen", slow_legacy_urlopen)
+
+    try:
+        chunks = [f"chunk {i}" for i in range(20)]
+        t0 = time.monotonic()
+        out = integ.embed_ollama_batch(chunks)
+        elapsed = time.monotonic() - t0
+
+        assert len(out) == 20
+        assert elapsed < 1.0
+        embedded = [item for item in out if item[1] == "ollama" and len(item[0]) == 768]
+        timed_out = [item for item in out if item == ([], "ollama_timeout")]
+        assert 1 <= len(embedded) < 20
+        assert len(embedded) + len(timed_out) == 20
+        assert embed_calls["n"] == len(embedded)
+    finally:
+        integ.reset_embed_circuit_breaker()
+
+
+def test_colab_and_gemini_cad_timeouts_clamped_and_cooldown_fast_fails(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    ollama_helpers.reset_ollama_circuit_breaker()
+    cad_client.reset_cad_circuit_breakers()
+
+    db_path = tmp_path / "flightdeck.db"
+    monkeypatch.setattr(flightdeck_db, "DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(flightdeck_db, "DB_PATH", str(db_path))
+    flightdeck_db.reset_init_state()
+    flightdeck_db.init_db()
+    flightdeck_db.create_matter("internal", "MAT-20261227-002", entity="SpatialOps", isolated=False, nickname="Internal")
+
+    monkeypatch.setenv("FLIGHTDECK_COLAB_URL", "https://gpu.trycloudflare.com")
+    monkeypatch.setenv("FLIGHTDECK_COLAB_KEY", "colab-key")
+    monkeypatch.setenv("GEMINI_API_KEY", "gemini-key")
+    monkeypatch.setenv("OLLAMA_URL", "http://127.0.0.1:11434")
+    monkeypatch.setenv("COLAB_CAD_TIMEOUT", "180.0")
+    monkeypatch.setenv("GEMINI_CAD_TIMEOUT", "60.0")
+    monkeypatch.setenv("COLAB_CAD_CIRCUIT_COOLDOWN", "15.0")
+    monkeypatch.setenv("GEMINI_CAD_CIRCUIT_COOLDOWN", "15.0")
+
+    calls: list[tuple[str, float]] = []
+
+    def fail_cloud_then_ollama(
+        url: str,
+        payload: dict[str, Any],
+        headers: Any = None,
+        timeout: float = 0.0,
+    ) -> dict[str, Any]:
+        calls.append((url, timeout))
+        if "trycloudflare.com" in url:
+            raise TimeoutError("colab hung")
+        if "generativelanguage.googleapis.com" in url:
+            raise TimeoutError("gemini hung")
+        return {"model": "qwen2.5:3b-instruct", "message": {"content": "cube([12,12,12]);"}}
+
+    monkeypatch.setattr(cad_client, "_post_json", fail_cloud_then_ollama)
+
+    try:
+        # First call attempts Colab (clamped <= 15s), fails -> attempts Gemini (clamped <= 15s), fails -> Ollama succeeds
+        out1 = cad_client.generate_cad("bracket 1", matter_id="MAT-20261227-002")
+        assert out1["backend"] == "ollama-fallback"
+        assert len(calls) == 3
+        assert "trycloudflare.com" in calls[0][0] and calls[0][1] <= 15.0
+        assert "generativelanguage.googleapis.com" in calls[1][0] and calls[1][1] <= 15.0
+        assert calls[2][0].endswith("/api/chat")
+
+        # Second call within cooldown skips Colab and Gemini immediately and goes straight to Ollama
+        calls.clear()
+        out2 = cad_client.generate_cad("bracket 2", matter_id="MAT-20261227-002")
+        assert out2["backend"] == "ollama-fallback"
+        assert len(calls) == 1
+        assert calls[0][0].endswith("/api/chat")
+    finally:
+        cad_client.reset_cad_circuit_breakers()
+        ollama_helpers.reset_ollama_circuit_breaker()
