@@ -170,21 +170,23 @@ function mountStage05RSIPanel() {
     retryBtn.className = 'self-start inline-flex items-center gap-1 px-sm py-xs rounded bg-error text-on-error border border-error font-mono text-mono-sm font-semibold hover:opacity-90 cursor-pointer transition-colors';
     retryBtn.textContent = 'Retry';
     retryBtn.addEventListener('click', function () {
-      loadRSIStatus();
+      loadRSIStatus({ refresh: true });
     });
     box.appendChild(msg);
     box.appendChild(retryBtn);
     logEl.appendChild(box);
   }
 
-  function loadRSIStatus() {
+  function loadRSIStatus(opts) {
+    const forceRefresh = Boolean(opts && opts.refresh);
+    const url = forceRefresh ? '/api/rsi/status?refresh=1' : '/api/rsi/status';
     const logEl = document.getElementById('rsi-ledger-log');
     if (logEl) {
       logEl.classList.remove('border-error');
       logEl.classList.add('border-outline-variant');
       logEl.textContent = 'Loading /api/rsi/status...';
     }
-    return apiFetch('/api/rsi/status').then(function (res) {
+    return apiFetch(url).then(function (res) {
       if (!res.ok) {
         renderRSIStatusError(res.errorMessage);
         return;
