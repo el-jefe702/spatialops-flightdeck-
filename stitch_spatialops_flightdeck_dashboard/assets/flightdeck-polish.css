@@ -2877,6 +2877,16 @@ pre {
 }
 
 .fd-dropzone {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-width: 44px;
+  min-height: 44px;
+  appearance: none;
+  font: inherit;
+  color: inherit;
   border: 2px dashed rgba(0, 242, 255, 0.45);
   border-radius: var(--fd-radius-panel, 8px);
   background: rgba(11, 10, 16, 0.72);
@@ -2890,6 +2900,12 @@ pre {
 .fd-dropzone--active {
   border-color: var(--fd-accent-cyan, #00F2FF);
   background: rgba(0, 242, 255, 0.08);
+}
+
+.fd-dropzone:focus-visible {
+  outline: 2px solid #00F2FF;
+  outline-offset: 2px;
+  border-color: var(--fd-accent-cyan, #00F2FF);
 }
 
 .fd-dropzone--compact {
@@ -2916,6 +2932,8 @@ pre {
 }
 
 .fd-dropzone-title {
+  display: block;
+  max-width: 100%;
   margin: 0;
   font-family: 'JetBrains Mono', ui-monospace, monospace;
   font-size: 12px;
@@ -2923,12 +2941,12 @@ pre {
 }
 
 .fd-dropzone-action {
+  display: block;
   margin: 4px 0 0;
   font-family: 'JetBrains Mono', ui-monospace, monospace;
   font-size: 12px;
 }
 
-.fd-dropzone-browse-btn,
 .fd-dropzone-browse-link {
   background: transparent;
   border: 0;
@@ -2937,7 +2955,6 @@ pre {
   font: inherit;
   text-decoration: underline;
   text-underline-offset: 2px;
-  cursor: pointer;
 }
 
 .fd-dropzone-accent {
@@ -2945,6 +2962,8 @@ pre {
 }
 
 .fd-dropzone-hint {
+  display: block;
+  max-width: 100%;
   margin: 6px 0 0;
   font-family: 'JetBrains Mono', ui-monospace, monospace;
   font-size: 10px;

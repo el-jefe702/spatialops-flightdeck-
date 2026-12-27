@@ -215,12 +215,10 @@
     const wrapper = document.createElement('div');
     wrapper.className = 'fd-dropzone-wrap';
 
-    const zone = document.createElement('div');
+    const zone = document.createElement('button');
+    zone.type = 'button';
     zone.id = dzId;
     zone.className = 'fd-dropzone' + (compact ? ' fd-dropzone--compact' : '');
-    zone.setAttribute('role', 'button');
-    zone.setAttribute('tabindex', '0');
-    zone.setAttribute('aria-label', opts.ariaLabel || opts.title || 'Drop files here or press Enter to browse');
     zone.dataset.purpose = 'file-dropzone';
 
     const fileInput = opts.fileInput || document.createElement('input');
@@ -236,17 +234,17 @@
 
     if (compact) {
       zone.innerHTML =
-        '<p class="fd-dropzone-title">' +
+        '<span class="fd-dropzone-title">' +
           (opts.titleHtml || ('Drop a <span class="fd-dropzone-accent">.json</span> payload file here or <span class="fd-dropzone-browse-link">browse</span>')) +
-        '</p>';
+        '</span>';
     } else {
       const defaultTitle = opts.title || ('Drop CAD, SVG, PDF, or JSON files here (max ' + formatUploadBytes(maxBytes).replace('.00 ', ' ') + ')');
       const defaultHint = opts.hint || ('Allowed: ' + allowedExts.slice(0, 6).join(', ') + (allowedExts.length > 6 ? (' (+' + (allowedExts.length - 6) + ' more)') : ''));
       zone.innerHTML =
-        '<div class="fd-dropzone-icon-badge">' + createUploadCloudSvg() + '</div>' +
-        '<p class="fd-dropzone-title"></p>' +
-        '<p class="fd-dropzone-action"><button type="button" class="fd-dropzone-browse-btn">Browse files</button></p>' +
-        '<p class="fd-dropzone-hint"></p>';
+        '<span class="fd-dropzone-icon-badge">' + createUploadCloudSvg() + '</span>' +
+        '<span class="fd-dropzone-title"></span>' +
+        '<span class="fd-dropzone-action"><span class="fd-dropzone-browse-link">Browse files</span></span>' +
+        '<span class="fd-dropzone-hint"></span>';
       const titleEl = zone.querySelector('.fd-dropzone-title');
       const hintEl = zone.querySelector('.fd-dropzone-hint');
       if (titleEl) titleEl.textContent = defaultTitle;
@@ -378,20 +376,8 @@
       }
     }
 
-    zone.addEventListener('click', function (e) {
-      if (e && e.target && e.target.classList && e.target.classList.contains('fd-dropzone-browse-btn')) {
-        triggerPicker();
-        return;
-      }
+    zone.addEventListener('click', function () {
       triggerPicker();
-    });
-
-    zone.addEventListener('keydown', function (e) {
-      if (!e) return;
-      if (e.key === 'Enter' || e.key === ' ') {
-        e.preventDefault();
-        triggerPicker();
-      }
     });
 
     if (!opts.fileInput) {
