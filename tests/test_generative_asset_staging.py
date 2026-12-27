@@ -508,6 +508,7 @@ def test_zero_new_dependencies_and_branding_html_controls_present() -> None:
     for elem_id in (
         "generative-staging-section",
         "gen-consent-pill",
+        "gen-pending-count",
         "toggle-gen-consent",
         "gen-asset-slot",
         "gen-prompt-input",
@@ -515,7 +516,39 @@ def test_zero_new_dependencies_and_branding_html_controls_present() -> None:
         "gen-draft-review",
         "gen-draft-preview-img",
         "gen-provenance-badge",
+        "btn-gen-preview-live",
         "btn-gen-approve",
         "btn-gen-reject",
+        "preview-draft-badge",
     ):
         assert f'id="{elem_id}"' in html, f"Missing {elem_id} in branding.html"
+    assert 'aria-pressed="false"' in html
+
+    css = (
+        REPO_ROOT / "stitch_spatialops_flightdeck_dashboard" / "assets" / "flightdeck-branding.css"
+    ).read_text(encoding="utf-8")
+    for selector in (
+        "#preview-draft-badge",
+        "#gen-pending-count",
+        "#btn-gen-draft:disabled",
+        "#btn-gen-approve:disabled",
+        "#btn-gen-reject:disabled",
+        "cursor: not-allowed",
+    ):
+        assert selector in css, f"Missing {selector} in flightdeck-branding.css"
+
+    js = (
+        REPO_ROOT / "stitch_spatialops_flightdeck_dashboard" / "assets" / "flightdeck-branding-ui.js"
+    ).read_text(encoding="utf-8")
+    for token in (
+        "previewDraftSlot",
+        "busyAction",
+        "preview-draft-badge",
+        "Object.assign({}, baseAssetUrls)",
+        "gen-pending-count",
+        "(Draft Pending)",
+        "setGenerativeBusy(",
+        "aria-busy",
+        ".finally(",
+    ):
+        assert token in js, f"Missing {token} in flightdeck-branding-ui.js"

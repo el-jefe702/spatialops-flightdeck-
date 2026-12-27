@@ -359,6 +359,29 @@
   object-fit: contain;
 }
 
+#preview-draft-badge,
+#gen-pending-count {
+  background: rgba(245, 158, 11, 0.16);
+  color: #FCD34D;
+  border: 1px solid rgba(252, 211, 77, 0.5);
+  font-family: var(--fd-font-mono, 'JetBrains Mono', monospace);
+}
+
+#btn-gen-preview-live[aria-pressed="true"] {
+  border-color: var(--fd-accent-cyan, #38BDF8);
+  background: var(--fd-bg-panel-hover, #1E293B);
+  color: var(--fd-accent-cyan, #38BDF8);
+}
+
+#btn-gen-draft:disabled,
+#btn-gen-approve:disabled,
+#btn-gen-reject:disabled,
+#btn-gen-preview-live:disabled,
+#gen-asset-slot:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .fd-brand-tab,
   .fd-preset-card,
