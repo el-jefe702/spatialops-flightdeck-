@@ -242,7 +242,7 @@ def test_opted_in_draft_stages_only_in_staging_and_preserves_brand_json(
     assert captured["url"] == "https://generativelanguage.googleapis.com/v1beta/models/nano-banana-3-preview:generateContent"
     assert captured["headers"]["x-goog-api-key"] == "AIzaTestSecretKey1234567890"
 
-    # Verify files exist ONLY in staging/ and db.tenant_brands / tenant assets are untouched
+    # Verify files exist ONLY in staging/ and tenant_brands / assets/ are untouched
     staging_dir = data_dir / "tenants" / "apex-field" / "staging"
     assert (staging_dir / "mark.draft.png").is_file()
     assert (staging_dir / "mark.provenance.json").is_file()
@@ -319,7 +319,7 @@ def test_approve_and_freeze_validates_freezes_sha256_and_records_approver(
     assert prov["approved_by"] == "reviewer@partner.example"
     assert prov["sha256"] == asset["sha256"]
 
-    # Frozen file exists in tenant assets dir and is sanitized
+    # Frozen file exists in tenant assets/ and is sanitized
     frozen_path = Path(tb._tenant_assets_dir("apex-field")) / "mark.svg"
     assert frozen_path.is_file()
     frozen_bytes = frozen_path.read_bytes()

@@ -9,7 +9,6 @@ from __future__ import annotations
 import contextlib
 import copy
 import datetime as dt
-import hashlib
 import json
 import logging
 import os
@@ -24,9 +23,11 @@ from collections.abc import Iterator
 try:
     import db as _db
     import doc_helpers as _doc_helpers
+    import runner_utils as _runner_utils
 except ImportError:
     from backend import db as _db  # type: ignore[no-redef]
     from backend import doc_helpers as _doc_helpers  # type: ignore[no-redef]
+    from backend import runner_utils as _runner_utils  # type: ignore[no-redef]
 
 _LOGGER = logging.getLogger(__name__)
 _EPOCH_ZERO_ISO = "1970-01-01T00:00:00Z"
@@ -164,6 +165,50 @@ def assert_no_parent_brand_marks(data: dict[str, Any], source: str = "<tenant>")
             )
 
 
+def validate_tenant_logo_path(
+    tenant_slug: str,
+    logo_path: Any,
+    source: str = "<tenant>",
+) -> str:
+    """Validate that a tenant logo_path stays strictly within the caller's tenant directory."""
+    if logo_path is None or logo_path == "":
+        return ""
+    if not isinstance(logo_path, str):
+        raise ValueError(
+            f"Invalid type for tenant logo_path in {source}: expected string, got {type(logo_path).__name__}"
+        )
+    if "\x00" in logo_path:
+        raise ValueError(f"Tenant logo_path in {source} must not contain null bytes")
+    if "\\" in logo_path:
+        raise ValueError(f"Tenant logo_path in {source} must not contain backslashes")
+    raw = logo_path.strip()
+    if not raw:
+        return ""
+    if any(ord(ch) < 32 for ch in raw):
+        raise ValueError(f"Tenant logo_path in {source} must not contain control characters")
+    if os.path.isabs(raw) or raw.startswith("/") or re.match(r"^[A-Za-z]:", raw):
+        raise ValueError(
+            f"Tenant logo_path in {source} must be a relative path within tenant '{tenant_slug}'"
+        )
+    parts = raw.split("/")
+    if any(part in ("", ".", "..") for part in parts):
+        raise ValueError(
+            f"Tenant logo_path in {source} contains forbidden path traversal or empty segment"
+        )
+    if len(parts) == 1:
+        return raw
+    if len(parts) == 2:
+        prefix, _filename = parts
+        if prefix != tenant_slug:
+            raise ValueError(
+                f"Tenant logo_path in {source} references foreign tenant '{prefix}' (expected '{tenant_slug}')"
+            )
+        return raw
+    raise ValueError(
+        f"Tenant logo_path in {source} must be '<filename>' or '{tenant_slug}/<filename>'"
+    )
+
+
 def validate_tenant_brand_config(
     subdomain_slug: str,
     data: Any,
@@ -197,6 +242,9 @@ def validate_tenant_brand_config(
             f"Tenant brand '{slug}' must use entity 'it_whitelabel', got {validated['entity']!r}"
         )
     assert_no_parent_brand_marks(validated, source=source)
+    validated["logo_path"] = validate_tenant_logo_path(
+        slug, validated.get("logo_path", ""), source=source
+    )
     return validated
 
 
@@ -316,20 +364,20 @@ def resolve_tenant_logo_path(configured_logo: str, tenant_id: str | None = None)
         return ""
     db_mod = _get_db_module()
     tid = db_mod.resolve_brand_tenant_id(tenant_id)
+    try:
+        validated_logo = validate_tenant_logo_path(tid, logo, source=f"tenant:{tid}")
+    except ValueError:
+        return ""
+    if not validated_logo:
+        return ""
+    filename = validated_logo.rsplit("/", 1)[-1]
     assets_root = get_tenant_assets_dir()
     tenant_dir = os.path.abspath(os.path.join(assets_root, tid))
     if not _is_within_dir(tenant_dir, assets_root):
         return ""
-    candidates: list[str] = []
-    if os.path.isabs(logo):
-        candidates.append(logo)
-    else:
-        norm = logo.replace("\\", "/").lstrip("/")
-        candidates.append(os.path.join(assets_root, norm))
-        candidates.append(os.path.join(tenant_dir, os.path.basename(norm)))
-    for cand in candidates:
-        if os.path.isfile(cand) and _is_within_dir(cand, tenant_dir):
-            return os.path.realpath(cand)
+    cand = os.path.join(tenant_dir, filename)
+    if os.path.isfile(cand) and _is_within_dir(cand, tenant_dir):
+        return os.path.realpath(cand)
     return ""
 
 
@@ -345,28 +393,26 @@ def _resolve_logo_path(
     if tenant_slug:
         db_mod = _get_db_module()
         slug = db_mod.validate_tenant_slug(tenant_slug)
+        try:
+            validated_logo = validate_tenant_logo_path(slug, logo, source=f"tenant:{slug}")
+        except ValueError:
+            return ""
+        if not validated_logo:
+            return ""
+        filename = validated_logo.rsplit("/", 1)[-1]
         tenant_store = _tenant_logos_dir()
-        tenant_subdir = os.path.join(tenant_store, slug)
-        candidates: list[str] = []
-        if os.path.isabs(logo):
-            candidates.append(logo)
-        else:
-            candidates.append(os.path.join(tenant_subdir, logo))
-            candidates.append(os.path.join(tenant_store, logo))
-        basename = os.path.basename(logo)
-        if basename and basename not in (".", ".."):
-            candidates.append(os.path.join(tenant_subdir, basename))
-        for cand in candidates:
-            if os.path.isfile(cand) and _is_within_dir(cand, tenant_store):
-                return os.path.realpath(cand)
-        tenant_resolved = resolve_tenant_logo_path(logo, tenant_id=slug)
+        tenant_subdir = os.path.abspath(os.path.join(tenant_store, slug))
+        if not _is_within_dir(tenant_subdir, tenant_store):
+            return ""
+        cand = os.path.join(tenant_subdir, filename)
+        if os.path.isfile(cand) and _is_within_dir(cand, tenant_subdir):
+            return os.path.realpath(cand)
+        tenant_resolved = resolve_tenant_logo_path(validated_logo, tenant_id=slug)
         if tenant_resolved:
             return tenant_resolved
         return ""
     if tenant_id is not None:
-        tenant_resolved = resolve_tenant_logo_path(logo, tenant_id=tenant_id)
-        if tenant_resolved:
-            return tenant_resolved
+        return resolve_tenant_logo_path(logo, tenant_id=tenant_id)
     root = os.path.abspath(_PROJECT_ROOT)
     templates_brand_dir = os.path.join(root, "templates", "assets", "brand")
     assets_brand_dir = os.path.join(
@@ -827,14 +873,6 @@ def list_dynamic_templates() -> list[dict[str, str]]:
     return [dict(meta) for meta in DYNAMIC_TEMPLATES.values()]
 
 
-def _sha256_file(path: str) -> str:
-    h = hashlib.sha256()
-    with open(path, "rb") as fh:
-        for chunk in iter(lambda: fh.read(65536), b""):
-            h.update(chunk)
-    return h.hexdigest()
-
-
 def _sanitize_template_value(value: Any, white_label: bool = False, key: str = "") -> Any:
     if isinstance(value, dict):
         return {
@@ -1159,7 +1197,7 @@ def compile_dynamic_template(
 
     warnings = _collect_typst_warnings(proc.stderr)
     pdf_bytes = os.path.getsize(out_pdf_abs)
-    pdf_sha256 = _sha256_file(out_pdf_abs)
+    pdf_sha256 = _runner_utils.sha256_file(out_pdf_abs)
     compiled_at = _db.utc_now()
     pdf_name = os.path.basename(out_pdf_abs)
 
