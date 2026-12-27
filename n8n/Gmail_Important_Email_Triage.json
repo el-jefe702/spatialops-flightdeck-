@@ -233,7 +233,7 @@
     {
       "type": "n8n-nodes-base.code",
       "parameters": {
-        "jsCode": "const items = $input.all();\nconst now = new Date();\nconst dateStamp = now.toISOString().slice(0, 10).replace(/-/g, '');\nconst esc = (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\n\nreturn items.map((item, idx) => {\n  const j = item.json || {};\n  const from = String(j.From || '');\n  const subject = String(j.Subject || '');\n  const snippet = String(j.snippet || '');\n  const combined = `${subject} ${snippet}`.toLowerCase();\n\n  let category = 'general_important';\n  let shouldDispatch = false;\n\n  if (/\\b(fieldit|field it|work order|service call|dispatch|ticket)\\b/.test(combined)) {\n    category = 'fieldit_ticket';\n    shouldDispatch = true;\n  } else if (/\\b(purchase order|po#|po\\s+\\d+)\\b/.test(combined)) {\n    category = 'po';\n    shouldDispatch = true;\n  } else if (/\\b(client request|quote|rfq|proposal)\\b/.test(combined)) {\n    category = 'client_request';\n    shouldDispatch = true;\n  } else if (/\\binvoice\\b/.test(combined)) {\n    category = 'invoice';\n  } else if (/\\b(urgent|action required)\\b/.test(combined)) {\n    category = 'urgent';\n  }\n\n  let avenue = 'SpatialOps, LLC';\n  if (category === 'fieldit_ticket' || /\\b(fieldit|field it)\\b/.test(combined)) {\n    avenue = 'FieldIT';\n  } else if (/\\b(slcreations|printverse|laser|3d print)\\b/.test(combined)) {\n    avenue = 'SLCreations, LLC';\n  } else if (/\\b(defiant fungi|mushroom)\\b/.test(combined)) {\n    avenue = 'Defiant Fungi';\n  }\n\n  const isolation = shouldDispatch || category === 'invoice' ? 'CLIENT_ISOLATED' : 'INTERNAL';\n\n  const dateMatch = `${subject} ${snippet}`.match(/\\b(\\d{4}-\\d{2}-\\d{2})\\b/);\n  const dispatchDate = dateMatch ? dateMatch[1] : null;\n\n  const seed = String(j.id || idx);\n  const hash = Array.from(seed).reduce((acc, ch) => (acc * 31 + ch.charCodeAt(0)) % 999, 0) + 1;\n  const seq = String(hash).padStart(3, '0');\n  const matterId = `MAT-${dateStamp}-${seq}`;\n\n  return {\n    json: {\n      matter_id: matterId,\n      avenue,\n      isolation,\n      source: 'gmail',\n      summary: `${subject}${snippet ? ' — ' + snippet.slice(0, 200) : ''}`.trim(),\n      dispatch_date: dispatchDate,\n      category,\n      should_dispatch: shouldDispatch,\n      email_id: j.id || '',\n      email_from: from,\n      email_subject: subject,\n      email_snippet: snippet,\n      email_from_html: esc(from),\n      email_subject_html: esc(subject),\n      email_snippet_html: esc(snippet)\n    }\n  };\n});"
+        "jsCode": "const items = $input.all();\nconst now = new Date();\nconst dateStamp = now.toISOString().slice(0, 10).replace(/-/g, '');\nconst esc = (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nconst isFalseFlag = (v) => v === false || v === 0 || (typeof v === 'string' && ['false', '0', 'no'].includes(v.trim().toLowerCase()));\nconst normalizeIso = (v) => typeof v === 'string' ? v.trim().replace(/^\\[|\\]$/g, '').trim().toUpperCase().replace(/[\\s-]+/g, '_') : '';\n\nreturn items.map((item, idx) => {\n  const j = item.json || {};\n  const from = String(j.From || '');\n  const subject = String(j.Subject || '');\n  const snippet = String(j.snippet || '');\n  const combined = `${subject} ${snippet}`.toLowerCase();\n\n  let category = 'general_important';\n  let shouldDispatch = false;\n\n  if (/\\b(fieldit|field it|work order|service call|dispatch|ticket)\\b/.test(combined)) {\n    category = 'fieldit_ticket';\n    shouldDispatch = true;\n  } else if (/\\b(purchase order|po#|po\\s+\\d+)\\b/.test(combined)) {\n    category = 'po';\n    shouldDispatch = true;\n  } else if (/\\b(client request|quote|rfq|proposal)\\b/.test(combined)) {\n    category = 'client_request';\n    shouldDispatch = true;\n  } else if (/\\binvoice\\b/.test(combined)) {\n    category = 'invoice';\n  } else if (/\\b(urgent|action required)\\b/.test(combined)) {\n    category = 'urgent';\n  }\n\n  let avenue = 'SpatialOps, LLC';\n  let defaultTenantId = 'spatialops';\n  if (category === 'fieldit_ticket' || /\\b(fieldit|field it)\\b/.test(combined)) {\n    avenue = 'FieldIT';\n    defaultTenantId = 'fieldit-triage';\n  } else if (/\\b(slcreations|printverse|laser|3d print)\\b/.test(combined)) {\n    avenue = 'SLCreations, LLC';\n    defaultTenantId = 'slcreations';\n  } else if (/\\b(defiant fungi|mushroom)\\b/.test(combined)) {\n    avenue = 'Defiant Fungi';\n    defaultTenantId = 'defiant-fungi';\n  }\n\n  const explicitTenant = j.tenant_id !== undefined ? j.tenant_id : j.tenantId;\n  const tenantId = explicitTenant !== undefined ? explicitTenant : defaultTenantId;\n\n  const isoClassOverride = [j.firewall_class, j.isolation_tier, j.isolation, j.classification]\n    .filter((v) => v !== undefined && v !== null && String(v).trim() !== '')\n    .some((v) => normalizeIso(v) !== 'INTERNAL');\n  const isIsolated = shouldDispatch || category === 'invoice' || avenue === 'FieldIT' || isoClassOverride;\n  const isolation = isIsolated ? 'CLIENT_ISOLATED' : 'INTERNAL';\n  const qdrantOptOut = isFalseFlag(j.qdrant_768d_indexing) || isFalseFlag(j.allow_qdrant_768d);\n  const allowQdrant = !isIsolated && !qdrantOptOut;\n\n  const dateMatch = `${subject} ${snippet}`.match(/\\b(\\d{4}-\\d{2}-\\d{2})\\b/);\n  const dispatchDate = dateMatch ? dateMatch[1] : null;\n\n  const seed = String(j.id || idx);\n  const hash = Array.from(seed).reduce((acc, ch) => (acc * 31 + ch.charCodeAt(0)) % 999, 0) + 1;\n  const seq = String(hash).padStart(3, '0');\n  const matterId = `MAT-${dateStamp}-${seq}`;\n\n  return {\n    json: {\n      tenant_id: tenantId,\n      matter_id: matterId,\n      avenue,\n      isolation,\n      isolated: isIsolated,\n      qdrant_768d_indexing: allowQdrant,\n      allow_qdrant_768d: allowQdrant,\n      qdrant_collection: allowQdrant ? 'drive_knowledge_768d' : 'BLOCKED',\n      source: 'gmail',\n      summary: `${subject}${snippet ? ' — ' + snippet.slice(0, 200) : ''}`.trim(),\n      dispatch_date: dispatchDate,\n      category,\n      should_dispatch: shouldDispatch,\n      email_id: j.id || '',\n      email_from: from,\n      email_subject: subject,\n      email_snippet: snippet,\n      email_from_html: esc(from),\n      email_subject_html: esc(subject),\n      email_snippet_html: esc(snippet)\n    },\n    pairedItem: { item: idx }\n  };\n});"
       },
       "position": [
         448,
@@ -242,6 +242,79 @@
       "name": "Classify & Build Intake Envelope",
       "id": "19119265-98b3-4baa-9a24-62b6c8ce6e59",
       "typeVersion": 2
+    },
+    {
+      "id": "exec-isolation-guard-gmail-triage",
+      "name": "Invoke Isolation Guard",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        520,
+        0
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "value": "HHsaJGvWPIAg0JIU",
+          "mode": "id",
+          "cachedResultName": "WF_Common_Isolation_Guard"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "if-isolation-guard-accepted-gmail-triage",
+      "name": "Isolation Guard Accepted?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        596,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "cond-isolation-not-rejected",
+              "leftValue": "={{ $json.rejected !== true }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            },
+            {
+              "id": "cond-isolation-tenant-valid",
+              "leftValue": "={{ $json.tenant_valid !== false }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "halt-isolation-guard-rejected-gmail-triage",
+      "name": "Halt on Isolation Guard Rejection",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        672,
+        240
+      ],
+      "parameters": {}
     },
     {
       "id": "8b66f931-281f-4e27-8628-e2f66061694b",
@@ -335,7 +408,36 @@
         [
           {
             "type": "main",
+            "node": "Invoke Isolation Guard",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Invoke Isolation Guard": {
+      "main": [
+        [
+          {
+            "type": "main",
+            "node": "Isolation Guard Accepted?",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Isolation Guard Accepted?": {
+      "main": [
+        [
+          {
+            "type": "main",
             "node": "Dispatch to WF_00?",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "type": "main",
+            "node": "Halt on Isolation Guard Rejection",
             "index": 0
           }
         ]

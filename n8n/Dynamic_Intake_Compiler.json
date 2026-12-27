@@ -109,7 +109,7 @@
       "name": "Merge Intake JSON",
       "type": "n8n-nodes-base.code",
       "parameters": {
-        "jsCode": "const SAFE_SEGMENT_RE = /^[A-Za-z0-9_-]{1,64}$/;\nconst ALLOWED_ENTITIES = new Set(['SpatialOps, LLC', 'SLCreations, LLC', 'Defiant Fungi', 'FieldIT']);\nconst INTERNAL_TENANT_IDS = new Set([\n  'spatialops',\n  'spatialops-llc',\n  'spatialops_llc',\n  'slcreations',\n  'slcreations-llc',\n  'slcreations_llc',\n  'defiant-fungi',\n  'defiant_fungi',\n  'defiantfungi',\n  'internal',\n]);\n\nreturn $input.all().map((item, index) => {\n  const t1 = $('Page 1 - Tier 1 Baseline').first()?.json ?? {};\n  const t2 = item?.json ?? {};\n  const tenantId = String(t1['Tenant ID'] ?? t1.tenant_id ?? t1.tenantId ?? t2.tenant_id ?? '').trim();\n  if (!SAFE_SEGMENT_RE.test(tenantId)) {\n    throw new Error(`Invalid Tenant ID: must match ^[A-Za-z0-9_-]{1,64}$ (got ${JSON.stringify(tenantId)})`);\n  }\n  const jobId = String(t1['Job ID'] ?? t1.job_id ?? t2.job_id ?? '').trim();\n  if (!SAFE_SEGMENT_RE.test(jobId)) {\n    throw new Error(`Invalid Job ID: must match ^[A-Za-z0-9_-]{1,64}$ (got ${JSON.stringify(jobId)})`);\n  }\n  const rawEntity = String(t1.Entity ?? t1.entity ?? '').trim();\n  if (!ALLOWED_ENTITIES.has(rawEntity)) {\n    throw new Error(`Invalid Entity \"${rawEntity}\". Allowed: SpatialOps, LLC, SLCreations, LLC, Defiant Fungi, FieldIT.`);\n  }\n  const isFieldIt = rawEntity === 'FieldIT';\n  const isExternalTenant = isFieldIt || !INTERNAL_TENANT_IDS.has(tenantId.toLowerCase());\n  const rawIsolation = String(t1['Isolation Classification'] ?? t1.Isolation ?? t1.isolation ?? '').trim().toUpperCase().replace(/-/g, '_');\n  const isolation = (!isExternalTenant && rawIsolation === 'INTERNAL') ? 'INTERNAL' : 'CLIENT_ISOLATED';\n  const compiledPdf = `/data/compiled/${tenantId}/${jobId}.pdf`;\n  if (!compiledPdf.startsWith('/data/compiled/') || compiledPdf.includes('..') || compiledPdf.includes('\\\\')) {\n    throw new Error(`Unsafe compiled PDF path rejected: ${compiledPdf}`);\n  }\n  return {\n    json: {\n      tenant_id: tenantId,\n      is_external_tenant: isExternalTenant,\n      job_id: jobId,\n      matter_id: jobId,\n      entity: rawEntity,\n      isolation_classification: isolation,\n      isolation,\n      title: t1['Project Title'],\n      tier1: t1,\n      tier2: t2,\n      compiled_pdf: compiledPdf,\n      target_url: 'http://host.docker.internal:8726/api/jobs/compile',\n      payload: {\n        tenant_id: tenantId,\n        is_external_tenant: isExternalTenant,\n        job_id: jobId,\n        matter_id: jobId,\n        entity: rawEntity,\n        isolation_classification: isolation,\n        isolation,\n        compiled_pdf: compiledPdf,\n        title: t1['Project Title'],\n        tier1: t1,\n        tier2: t2\n      }\n    },\n    pairedItem: { item: index }\n  };\n});",
+        "jsCode": "const SAFE_SEGMENT_RE = /^[A-Za-z0-9_-]{1,64}$/;\nconst ALLOWED_ENTITIES = new Set(['SpatialOps, LLC', 'SLCreations, LLC', 'Defiant Fungi', 'FieldIT']);\nconst INTERNAL_TENANT_IDS = new Set([\n  'spatialops',\n  'spatialops-llc',\n  'spatialops_llc',\n  'slcreations',\n  'slcreations-llc',\n  'slcreations_llc',\n  'defiant-fungi',\n  'defiant_fungi',\n  'defiantfungi',\n  'internal',\n]);\nconst isFalseFlag = (v) => v === false || v === 0 || (typeof v === 'string' && ['false', '0', 'no'].includes(v.trim().toLowerCase()));\n\nreturn $input.all().map((item, index) => {\n  const t1 = $('Page 1 - Tier 1 Baseline').first()?.json ?? {};\n  const t2 = item?.json ?? {};\n  const tenantId = String(t1['Tenant ID'] ?? t1.tenant_id ?? t1.tenantId ?? t2.tenant_id ?? '').trim();\n  if (!SAFE_SEGMENT_RE.test(tenantId)) {\n    throw new Error(`Invalid Tenant ID: must match ^[A-Za-z0-9_-]{1,64}$ (got ${JSON.stringify(tenantId)})`);\n  }\n  const jobId = String(t1['Job ID'] ?? t1.job_id ?? t2.job_id ?? '').trim();\n  if (!SAFE_SEGMENT_RE.test(jobId)) {\n    throw new Error(`Invalid Job ID: must match ^[A-Za-z0-9_-]{1,64}$ (got ${JSON.stringify(jobId)})`);\n  }\n  const rawEntity = String(t1.Entity ?? t1.entity ?? '').trim();\n  if (!ALLOWED_ENTITIES.has(rawEntity)) {\n    throw new Error(`Invalid Entity \"${rawEntity}\". Allowed: SpatialOps, LLC, SLCreations, LLC, Defiant Fungi, FieldIT.`);\n  }\n  const isFieldIt = rawEntity === 'FieldIT';\n  const isExternalTenant = isFieldIt || !INTERNAL_TENANT_IDS.has(tenantId.toLowerCase());\n  const rawIsolation = String(t1['Isolation Classification'] ?? t1.Isolation ?? t1.isolation ?? '').trim().toUpperCase().replace(/-/g, '_');\n  const isolation = (!isExternalTenant && rawIsolation === 'INTERNAL') ? 'INTERNAL' : 'CLIENT_ISOLATED';\n  const qdrantOptOut = isFalseFlag(t1.qdrant_768d_indexing) || isFalseFlag(t1.allow_qdrant_768d) || isFalseFlag(t2.qdrant_768d_indexing) || isFalseFlag(t2.allow_qdrant_768d);\n  const allowQdrant = isolation === 'INTERNAL' && !qdrantOptOut;\n  const compiledPdf = `/data/compiled/${tenantId}/${jobId}.pdf`;\n  if (!compiledPdf.startsWith('/data/compiled/') || compiledPdf.includes('..') || compiledPdf.includes('\\\\')) {\n    throw new Error(`Unsafe compiled PDF path rejected: ${compiledPdf}`);\n  }\n  return {\n    json: {\n      tenant_id: tenantId,\n      is_external_tenant: isExternalTenant,\n      job_id: jobId,\n      matter_id: jobId,\n      entity: rawEntity,\n      isolation_classification: isolation,\n      isolation,\n      qdrant_768d_indexing: allowQdrant,\n      allow_qdrant_768d: allowQdrant,\n      title: t1['Project Title'],\n      tier1: t1,\n      tier2: t2,\n      compiled_pdf: compiledPdf,\n      target_url: 'http://host.docker.internal:8726/api/jobs/compile',\n      payload: {\n        tenant_id: tenantId,\n        is_external_tenant: isExternalTenant,\n        job_id: jobId,\n        matter_id: jobId,\n        entity: rawEntity,\n        isolation_classification: isolation,\n        isolation,\n        qdrant_768d_indexing: allowQdrant,\n        allow_qdrant_768d: allowQdrant,\n        compiled_pdf: compiledPdf,\n        title: t1['Project Title'],\n        tier1: t1,\n        tier2: t2\n      }\n    },\n    pairedItem: { item: index }\n  };\n});",
         "mode": "runOnceForAllItems"
       },
       "position": [
@@ -265,7 +265,7 @@
       "id": "0b84c83d-9334-4a22-a800-2b6563186842",
       "type": "n8n-nodes-base.code",
       "parameters": {
-        "jsCode": "const SAFE_SEGMENT_RE = /^[A-Za-z0-9_-]{1,64}$/;\nconst INTERNAL_TENANT_IDS = new Set([\n  'spatialops',\n  'spatialops-llc',\n  'spatialops_llc',\n  'slcreations',\n  'slcreations-llc',\n  'slcreations_llc',\n  'defiant-fungi',\n  'defiant_fungi',\n  'defiantfungi',\n  'internal',\n]);\n\nreturn $input.all().map((item, index) => {\n  const t1 = item?.json ?? {};\n  const tenantId = String(t1['Tenant ID'] ?? t1.tenant_id ?? t1.tenantId ?? '').trim();\n  if (!SAFE_SEGMENT_RE.test(tenantId)) {\n    throw new Error(`Invalid Tenant ID: must match ^[A-Za-z0-9_-]{1,64}$ (got ${JSON.stringify(tenantId)})`);\n  }\n  const jobId = String(t1['Job ID'] ?? t1.job_id ?? '').trim();\n  if (!SAFE_SEGMENT_RE.test(jobId)) {\n    throw new Error(`Invalid Job ID: must match ^[A-Za-z0-9_-]{1,64}$ (got ${JSON.stringify(jobId)})`);\n  }\n  const rawEntity = String(t1.Entity ?? t1.entity ?? '').trim();\n  const isFieldIt = rawEntity.toLowerCase().replace(/[^a-z0-9]+/g, '') === 'fieldit';\n  const isExternalTenant = isFieldIt || !INTERNAL_TENANT_IDS.has(tenantId.toLowerCase());\n  const rawIso = String(t1['Isolation Classification'] ?? t1.Isolation ?? t1.isolation ?? '').trim().toUpperCase().replace(/-/g, '_');\n  const isolation = (!isExternalTenant && rawIso === 'INTERNAL') ? 'INTERNAL' : 'CLIENT_ISOLATED';\n  return {\n    json: {\n      ...t1,\n      tenant_id: tenantId,\n      is_external_tenant: isExternalTenant,\n      job_id: jobId,\n      isolation,\n      is_internal: isolation === 'INTERNAL'\n    },\n    pairedItem: { item: index }\n  };\n});",
+        "jsCode": "const SAFE_SEGMENT_RE = /^[A-Za-z0-9_-]{1,64}$/;\nconst INTERNAL_TENANT_IDS = new Set([\n  'spatialops',\n  'spatialops-llc',\n  'spatialops_llc',\n  'slcreations',\n  'slcreations-llc',\n  'slcreations_llc',\n  'defiant-fungi',\n  'defiant_fungi',\n  'defiantfungi',\n  'internal',\n]);\nconst isFalseFlag = (v) => v === false || v === 0 || (typeof v === 'string' && ['false', '0', 'no'].includes(v.trim().toLowerCase()));\nconst normalizeIso = (v) => typeof v === 'string' ? v.trim().replace(/^\\[|\\]$/g, '').trim().toUpperCase().replace(/[\\s-]+/g, '_') : '';\n\nreturn $input.all().map((item, index) => {\n  const t1 = item?.json ?? {};\n  const tenantId = String(t1['Tenant ID'] ?? t1.tenant_id ?? t1.tenantId ?? '').trim();\n  if (!SAFE_SEGMENT_RE.test(tenantId)) {\n    throw new Error(`Invalid Tenant ID: must match ^[A-Za-z0-9_-]{1,64}$ (got ${JSON.stringify(tenantId)})`);\n  }\n  const jobId = String(t1['Job ID'] ?? t1.job_id ?? '').trim();\n  if (!SAFE_SEGMENT_RE.test(jobId)) {\n    throw new Error(`Invalid Job ID: must match ^[A-Za-z0-9_-]{1,64}$ (got ${JSON.stringify(jobId)})`);\n  }\n  const rawEntity = String(t1.Entity ?? t1.entity ?? '').trim();\n  const isFieldIt = rawEntity.toLowerCase().replace(/[^a-z0-9]+/g, '') === 'fieldit';\n  const isExternalTenant = isFieldIt || !INTERNAL_TENANT_IDS.has(tenantId.toLowerCase());\n  const isoCandidates = [\n    t1['Isolation Classification'],\n    t1.Isolation,\n    t1.isolation,\n    t1.classification,\n    t1.firewall_class,\n    t1.isolation_tier,\n  ].filter((v) => v !== undefined && v !== null && String(v).trim() !== '');\n  const hasExplicitInternal = isoCandidates.length > 0 && isoCandidates.every((v) => normalizeIso(v) === 'INTERNAL');\n  const isolation = (!isExternalTenant && hasExplicitInternal) ? 'INTERNAL' : 'CLIENT_ISOLATED';\n  const qdrantOptOut = isFalseFlag(t1.qdrant_768d_indexing) || isFalseFlag(t1.allow_qdrant_768d);\n  const allowQdrant = isolation === 'INTERNAL' && !qdrantOptOut;\n  return {\n    json: {\n      ...t1,\n      tenant_id: tenantId,\n      is_external_tenant: isExternalTenant,\n      job_id: jobId,\n      entity: rawEntity,\n      isolation,\n      is_internal: isolation === 'INTERNAL',\n      qdrant_768d_indexing: allowQdrant,\n      allow_qdrant_768d: allowQdrant,\n      qdrant_collection: allowQdrant ? 'drive_knowledge_768d' : 'BLOCKED'\n    },\n    pairedItem: { item: index }\n  };\n});",
         "mode": "runOnceForAllItems"
       },
       "position": [
@@ -273,6 +273,86 @@
         304
       ],
       "name": "Normalize Tier 1 Isolation"
+    },
+    {
+      "id": "exec-isolation-guard-dynamic-intake",
+      "name": "Invoke Isolation Guard",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        460,
+        304
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "value": "HHsaJGvWPIAg0JIU",
+          "mode": "id",
+          "cachedResultName": "WF_Common_Isolation_Guard"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "if-isolation-guard-accepted-dynamic-intake",
+      "name": "Isolation Guard Accepted?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        510,
+        304
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "cond-isolation-not-rejected",
+              "leftValue": "={{ $json.rejected !== true }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            },
+            {
+              "id": "cond-isolation-tenant-valid",
+              "leftValue": "={{ $json.tenant_valid !== false }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "form-ending-tenant-rejected",
+      "name": "Form Ending - Tenant Rejected",
+      "type": "n8n-nodes-base.form",
+      "typeVersion": 1,
+      "position": [
+        560,
+        500
+      ],
+      "webhookId": "f1e2d3c4-b5a6-4789-9012-3456789abcde",
+      "parameters": {
+        "operation": "completion",
+        "respondWith": "text",
+        "completionTitle": "Tenant Isolation Rejected",
+        "completionMessage": "=Request rejected by WF_Common_Isolation_Guard ({{ $json.error || 'missing_tenant_id' }}). A valid Tenant ID is required.",
+        "options": {}
+      }
     },
     {
       "parameters": {
@@ -291,6 +371,15 @@
               "id": "tier1-internal-only",
               "operator": {
                 "type": "string",
+                "operation": "equals"
+              }
+            },
+            {
+              "rightValue": true,
+              "leftValue": "={{ $json.allow_qdrant_768d === true && $json.qdrant_768d_indexing !== false }}",
+              "id": "tier1-allow-qdrant",
+              "operator": {
+                "type": "boolean",
                 "operation": "equals"
               }
             }
@@ -487,7 +576,36 @@
       "main": [
         [
           {
+            "node": "Invoke Isolation Guard",
+            "index": 0,
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Invoke Isolation Guard": {
+      "main": [
+        [
+          {
+            "node": "Isolation Guard Accepted?",
+            "index": 0,
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Isolation Guard Accepted?": {
+      "main": [
+        [
+          {
             "node": "Isolation Gate: INTERNAL Form?",
+            "index": 0,
+            "type": "main"
+          }
+        ],
+        [
+          {
+            "node": "Form Ending - Tenant Rejected",
             "index": 0,
             "type": "main"
           }
