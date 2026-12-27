@@ -104,6 +104,35 @@
   }
 
   function tmaApiFetch(url, options) {
+    if (typeof globalScope.apiFetch === 'function') {
+      return globalScope.apiFetch(url, options).then(function (res) {
+        var parsed = res && typeof res === 'object' ? res : { ok: false, status: 0, data: null };
+        return {
+          ok: Boolean(parsed.ok),
+          status: Number(parsed.status) || 0,
+          queued: Boolean(parsed.queued),
+          idempotencyKey: parsed.idempotencyKey || '',
+          errorMessage: parsed.errorMessage || '',
+          data: parsed.data,
+          json: function () {
+            if (parsed.data !== undefined && parsed.data !== null) {
+              return Promise.resolve(parsed.data);
+            }
+            if (parsed.queued) {
+              return Promise.resolve({
+                queued: true,
+                idempotencyKey: parsed.idempotencyKey || '',
+                message: parsed.errorMessage || 'Offline · queued for sync'
+              });
+            }
+            return Promise.resolve({
+              error: parsed.errorMessage || ('HTTP ' + (Number(parsed.status) || 0)),
+              message: parsed.errorMessage || ('HTTP ' + (Number(parsed.status) || 0))
+            });
+          }
+        };
+      });
+    }
     if (typeof globalScope.authFetch === 'function') {
       return globalScope.authFetch(url, options);
     }
@@ -120,6 +149,91 @@
   function normalizeMatterId(raw) {
     var s = String(raw || '').trim();
     return MATTER_ID_RE.test(s) ? s : '';
+  }
+
+  function getTmaActiveMatterId() {
+    var mid = normalizeMatterId(state.activeMatterId);
+    if (mid) return mid;
+    if (typeof globalScope.activeMatterId === 'function') {
+      return normalizeMatterId(globalScope.activeMatterId()) || '';
+    }
+    return '';
+  }
+
+  function getTmaSyncStatus(syncStatusOverride) {
+    var mid = getTmaActiveMatterId();
+    if (!mid && syncStatusOverride && syncStatusOverride.matter_id) {
+      mid = normalizeMatterId(syncStatusOverride.matter_id);
+    }
+    if (syncStatusOverride && (!mid || syncStatusOverride.matter_id === mid)) {
+      return syncStatusOverride;
+    }
+    if (typeof globalScope.getSyncStatus === 'function') {
+      return globalScope.getSyncStatus(mid || undefined);
+    }
+    return null;
+  }
+
+  function renderConflictUi(syncStatusOverride) {
+    var banner = $('tma-conflict-banner');
+    var bannerText = $('tma-conflict-banner-text');
+    var conflictRow = $('tma-diag-conflict-row');
+    var conflictVal = $('tma-diag-conflict');
+    var statusReviewBtn = $('tma-btn-status-review-conflict');
+    var queueEl = $('tma-diag-queue');
+
+    var status = getTmaSyncStatus(syncStatusOverride);
+    var mid = (status && status.matter_id) || getTmaActiveMatterId();
+    var conflict = (status && status.conflict) || (mid && typeof globalScope.getMatterConflict === 'function' ? globalScope.getMatterConflict(mid) : null);
+    var hasConflict = Boolean(conflict || (status && status.state === 'conflict'));
+    var pendingCount = status ? (Number(status.pendingCount) || 0) : (mid && typeof globalScope.getPendingOutboxCount === 'function' ? globalScope.getPendingOutboxCount(mid) : 0);
+
+    if (banner) {
+      banner.hidden = !hasConflict;
+      banner.dataset.conflictMatterId = hasConflict ? mid : '';
+    }
+    if (bannerText && hasConflict) {
+      bannerText.textContent = (mid ? (mid + ' · ') : '') +
+        (pendingCount > 0 ? (pendingCount + ' queued edit(s) conflict with newer server state.') : 'Local edits conflict with newer server state.');
+    }
+    if (conflictRow) {
+      conflictRow.hidden = !hasConflict;
+    }
+    if (conflictVal) {
+      conflictVal.textContent = hasConflict
+        ? ('STATE_CONFLICT' + (pendingCount > 0 ? (' (' + pendingCount + ' queued)') : ''))
+        : 'None';
+    }
+    if (statusReviewBtn) {
+      statusReviewBtn.hidden = !hasConflict;
+    }
+    if (queueEl && hasConflict) {
+      queueEl.textContent = 'Conflict (' + pendingCount + ' pending) — review required';
+    }
+    return hasConflict;
+  }
+
+  function openTmaConflictModal(triggerEl) {
+    var mid = getTmaActiveMatterId();
+    if (typeof globalScope.openConflictResolutionModal !== 'function') {
+      showTmaToast('Conflict review modal unavailable', 'error');
+      return Promise.resolve({ action: 'unavailable', matterId: mid });
+    }
+    haptic('medium');
+    return globalScope.openConflictResolutionModal({
+      matterId: mid || undefined,
+      triggerEl: triggerEl || null,
+      onResolved: function (resolution) {
+        if (resolution && resolution.action === 'accept_server' && resolution.state) {
+          state.activeMatter = resolution.state;
+          state.activeMatterId = resolution.state.matter_id || state.activeMatterId;
+          state.selectedStage = normalizeStageKey(resolution.state.selectedStage || '00');
+          renderPipelineView();
+        }
+        renderConflictUi();
+        runDiagnostics();
+      }
+    });
   }
 
   function buildRouteWithMatter(route, matterId) {
@@ -343,9 +457,14 @@
 
   function loadMatters() {
     var listEl = $('tma-matters-list');
+    var countEl = $('tma-matters-count');
     return tmaApiFetch('/api/matters?limit=20')
       .then(function (r) {
-        if (!r.ok) throw new Error('HTTP ' + r.status);
+        if (!r.ok) {
+          var httpErr = new Error('HTTP ' + r.status);
+          httpErr.status = r.status;
+          throw httpErr;
+        }
         return r.json();
       })
       .then(function (data) {
@@ -368,15 +487,23 @@
         updateDesktopLinks();
         renderMattersList();
         renderMatterSelectOptions();
+        renderConflictUi();
         return list;
       })
       .catch(function (err) {
         console.warn('[tma] loadMatters failed:', err);
+        var errStatus = err && typeof err.status === 'number' ? err.status : 0;
+        var isAuthErr = errStatus === 401 || errStatus === 403 || /\bHTTP\s+(401|403)\b/.test(String((err && err.message) || ''));
+        if (countEl && !state.matters.length) {
+          countEl.textContent = isAuthErr ? 'Auth required' : 'Unavailable';
+        }
         if (listEl && !state.matters.length) {
           listEl.textContent = '';
           var msg = document.createElement('div');
           msg.className = 'tma-mono tma-muted';
-          msg.textContent = 'Unable to load matters (' + err.message + '). Check Diagnostics tab.';
+          msg.textContent = isAuthErr
+            ? 'Authentication required to load matters (' + (err && err.message ? err.message : 'HTTP 403') + '). Check Diagnostics tab.'
+            : 'Unable to load matters (' + ((err && err.message) || 'offline') + '). Check Diagnostics tab.';
           listEl.appendChild(msg);
         }
         return [];
@@ -422,6 +549,7 @@
       }
       state.files = Array.isArray(fileData && fileData.files) ? fileData.files : [];
       renderPipelineView();
+      renderConflictUi();
       return remote;
     });
   }
@@ -610,6 +738,10 @@
 
     return reqPromise
       .then(function (r) {
+        if (r && r.queued) {
+          showTmaToast(r.errorMessage || 'Offline · queued for sync', 'ok');
+          return null;
+        }
         return r.json().catch(function () { return {}; }).then(function (data) {
           if (!r.ok) {
             throw new Error((data && (data.message || data.error)) || ('HTTP ' + r.status));
@@ -643,6 +775,10 @@
       body: JSON.stringify({ matter_id: mid, source: 'telegram-mini-app' })
     })
       .then(function (r) {
+        if (r && r.queued) {
+          showTmaToast(r.errorMessage || 'Offline · queued for sync', 'ok');
+          return null;
+        }
         return r.json().catch(function () { return {}; }).then(function (data) {
           if (!r.ok) {
             throw new Error((data && (data.message || data.error)) || ('HTTP ' + r.status));
@@ -740,6 +876,10 @@
       body: JSON.stringify(payload)
     })
       .then(function (r) {
+        if (r && r.queued) {
+          showTmaToast(r.errorMessage || 'Offline · queued for sync', 'ok');
+          return null;
+        }
         return r.json().catch(function () { return {}; }).then(function (data) {
           if (!r.ok) {
             throw new Error((data && (data.message || data.error)) || ('HTTP ' + r.status));
@@ -786,16 +926,27 @@
       helpCard.hidden = state.inTelegram && hasInit;
     }
 
-    if (typeof globalScope.getPendingMutationCount === 'function') {
-      globalScope.getPendingMutationCount()
-        .then(function (cnt) {
-          if (queueEl) queueEl.textContent = cnt > 0 ? (cnt + ' pending offline') : '0 pending (Synced)';
-        })
-        .catch(function () {
-          if (queueEl) queueEl.textContent = '0 pending';
-        });
-    } else if (queueEl) {
-      queueEl.textContent = '0 pending';
+    var hasConflict = renderConflictUi();
+    if (!hasConflict) {
+      if (typeof globalScope.getPendingMutationCount === 'function') {
+        globalScope.getPendingMutationCount()
+          .then(function (cnt) {
+            var mid = getTmaActiveMatterId();
+            var outboxCnt = (mid && typeof globalScope.getPendingOutboxCount === 'function')
+              ? globalScope.getPendingOutboxCount(mid)
+              : 0;
+            var total = (Number(cnt) || 0) + (Number(outboxCnt) || 0);
+            if (!renderConflictUi() && queueEl) {
+              queueEl.textContent = total > 0 ? (total + ' pending offline') : '0 pending (Synced)';
+            }
+          })
+          .catch(function (err) {
+            console.warn('[tma] getPendingMutationCount failed:', err);
+            if (queueEl) queueEl.textContent = '0 pending';
+          });
+      } else if (queueEl) {
+        queueEl.textContent = '0 pending';
+      }
     }
 
     return Promise.all([
@@ -949,18 +1100,67 @@
       });
     }
 
+    var reviewBannerBtn = $('tma-btn-review-conflict');
+    if (reviewBannerBtn) {
+      reviewBannerBtn.addEventListener('click', function () {
+        openTmaConflictModal(reviewBannerBtn);
+      });
+    }
+
+    var reviewStatusBtn = $('tma-btn-status-review-conflict');
+    if (reviewStatusBtn) {
+      reviewStatusBtn.addEventListener('click', function () {
+        openTmaConflictModal(reviewStatusBtn);
+      });
+    }
+
     var syncBtn = $('tma-btn-sync-queue');
     if (syncBtn) {
       syncBtn.addEventListener('click', function () {
         haptic('light');
-        if (typeof globalScope.replayOfflineQueue === 'function') {
-          globalScope.replayOfflineQueue().then(function () {
+        var mid = getTmaActiveMatterId();
+        var existingConflict = mid && typeof globalScope.getMatterConflict === 'function'
+          ? globalScope.getMatterConflict(mid)
+          : null;
+        if (existingConflict) {
+          renderConflictUi();
+          openTmaConflictModal(syncBtn);
+          return;
+        }
+
+        var flushPromise = (mid && typeof globalScope.flushOutbox === 'function' && typeof globalScope.getPendingOutboxCount === 'function' && globalScope.getPendingOutboxCount(mid) > 0)
+          ? globalScope.flushOutbox(mid, { bypassBackoff: true })
+          : Promise.resolve({ status: 'synced', remaining: 0 });
+
+        var replayPromise = typeof globalScope.replayOfflineQueue === 'function'
+          ? globalScope.replayOfflineQueue()
+          : Promise.resolve({ replayed: 0, remaining: 0 });
+
+        Promise.all([flushPromise, replayPromise])
+          .then(function (results) {
+            var flushRes = results[0];
+            var activeConflict = mid && typeof globalScope.getMatterConflict === 'function'
+              ? globalScope.getMatterConflict(mid)
+              : null;
+            renderConflictUi();
+            if ((flushRes && flushRes.status === 'conflict') || activeConflict) {
+              openTmaConflictModal(syncBtn);
+              runDiagnostics();
+              return;
+            }
+            if (flushRes && (flushRes.status === 'offline' || flushRes.status === 'pending')) {
+              showTmaToast('Sync incomplete — edits remain queued offline', 'error');
+              runDiagnostics();
+              return;
+            }
             showTmaToast('Offline queue synced', 'ok');
             runDiagnostics();
+          })
+          .catch(function (err) {
+            console.warn('[tma] queue sync failed:', err);
+            showTmaToast('Queue sync failed: ' + (err && err.message ? err.message : 'network error'), 'error');
+            runDiagnostics();
           });
-        } else {
-          showTmaToast('Queue is already synced', 'ok');
-        }
       });
     }
   }
@@ -1027,6 +1227,13 @@
     }
 
     bindEvents();
+    if (typeof globalScope.subscribeSyncStatus === 'function') {
+      globalScope.subscribeSyncStatus(function (syncStatus) {
+        renderConflictUi(syncStatus);
+      });
+    } else {
+      renderConflictUi();
+    }
     renderIntakeControls();
     switchView(initialView, { skipHistory: true, silent: true });
   }
@@ -1036,6 +1243,8 @@
     switchView: switchView,
     loadMatters: loadMatters,
     runDiagnostics: runDiagnostics,
+    renderConflictUi: renderConflictUi,
+    openConflictModal: openTmaConflictModal,
     init: initTmaApp
   };
 
