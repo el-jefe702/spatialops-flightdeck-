@@ -149,7 +149,7 @@ def test_wf04_bypasses_internal_drive_and_strips_spatialops_path_for_fieldit() -
     assert cataloged["is_external_tenant"] is True
     assert cataloged["drive_search_allowed"] is False
     assert cataloged["internal_connectors_allowed"] is False
-    assert cataloged["isolation"] == "CLIENT-ISOLATED"
+    assert cataloged["isolation"] == "CLIENT_ISOLATED"
     assert cataloged["qdrant_collection"] == "BLOCKED"
     assert "SpatialOps_" not in cataloged["drive_base_path"]
     assert cataloged["drive_base_path"] == "tenants/tenant-fieldit-42/matters/MAT-20261226-020"

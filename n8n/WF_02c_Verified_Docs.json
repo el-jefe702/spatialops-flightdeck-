@@ -31,7 +31,7 @@
         300
       ],
       "parameters": {
-        "jsCode": "return $input.all().map((item, index) => {\n  const inp = item?.json ?? {};\n\n  let isLive = inp.live === true || inp.dry_run === false;\n  let brand = inp.brand || 'spatialops';\n  let entity = inp.entity || 'SpatialOps, LLC';\n  let isIsolated = (inp.isolation !== 'INTERNAL') || inp.isolated === true;\n  let isolation = isIsolated ? 'CLIENT-ISOLATED' : 'INTERNAL';\n  let matterId = inp.matter_id || inp.matterId || null;\n  let content = inp.content || inp.args || inp.rawText || '';\n\n  if (typeof content === 'string' && content) {\n    const tokens = content.split(/\\s+/);\n    for (const token of tokens) {\n      const t = token.toUpperCase();\n      if (t === 'LIVE') isLive = true;\n      if (t === 'DRY' || t === 'DRY-RUN' || t === 'DRY_RUN') isLive = false;\n      if (['SLC', 'SLCREATIONS'].includes(t)) {\n        brand = 'slcreations';\n        entity = 'SLCreations, LLC';\n      }\n      if (['SO', 'SPATIALOPS'].includes(t)) {\n        brand = 'spatialops';\n        entity = 'SpatialOps, LLC';\n      }\n      if (['DF', 'DEFIANT', 'DEFIANTFUNGI'].includes(t)) {\n        brand = 'defiantfungi';\n        entity = 'Defiant Fungi';\n      }\n      if (t === 'CLIENT_ISOLATED' || t === 'CLIENT-ISOLATED') {\n        isolation = 'CLIENT-ISOLATED';\n        isIsolated = true;\n      }\n      if (/^MAT-\\d{8}-\\d{3}$/i.test(token)) {\n        matterId = token;\n      }\n    }\n  }\n\n  const qdrantIndexing = !isIsolated && inp.qdrant_768d_indexing !== false && inp.allow_qdrant_768d !== false;\n  const cadFile = inp.cad_file || inp.stl_path || null;\n  const docEngine = {\n    mcp_server: \"http://0.0.0.0:8000\",\n    tools: [\"create_docx\", \"create_xlsx\", \"create_pptx\", \"render_cad_preview\", \"analyze_3d_mesh\", \"execute_blender_render\"],\n    cad_file: cadFile\n  };\n\n  const dryRun = !isLive;\n  const stage = 'WF_02c_Verified_Docs';\n\n  return {\n    json: {\n      ...inp,\n      ok: true,\n      stage,\n      entity,\n      brand,\n      isolation,\n      isolated: isIsolated,\n      qdrant_768d_indexing: qdrantIndexing,\n      allow_qdrant_768d: qdrantIndexing,\n      qdrant_allowed: qdrantIndexing,\n      qdrant_collection: qdrantIndexing ? 'drive_knowledge_768d' : 'BLOCKED',\n      matter_id: matterId,\n      dry_run: dryRun,\n      content,\n      doc_engine: docEngine,\n      note: \"02c-verified-doc-architect: OpenSCAD/Typst render + GenOffice & Blender 3D CAD doc package. Canonical 768-D drive_knowledge_768d gating only for INTERNAL.\"\n    },\n    pairedItem: { item: index }\n  };\n});",
+        "jsCode": "return $input.all().map((item, index) => {\n  const inp = item?.json ?? {};\n\n  let isLive = inp.live === true || inp.dry_run === false;\n  let brand = inp.brand || 'spatialops';\n  let entity = inp.entity || 'SpatialOps, LLC';\n  let isIsolated = (inp.isolation !== 'INTERNAL') || inp.isolated === true;\n  let isolation = isIsolated ? 'CLIENT_ISOLATED' : 'INTERNAL';\n  let matterId = inp.matter_id || inp.matterId || null;\n  let content = inp.content || inp.args || inp.rawText || '';\n\n  if (typeof content === 'string' && content) {\n    const tokens = content.split(/\\s+/);\n    for (const token of tokens) {\n      const t = token.toUpperCase();\n      if (t === 'LIVE') isLive = true;\n      if (t === 'DRY' || t === 'DRY-RUN' || t === 'DRY_RUN') isLive = false;\n      if (['SLC', 'SLCREATIONS'].includes(t)) {\n        brand = 'slcreations';\n        entity = 'SLCreations, LLC';\n      }\n      if (['SO', 'SPATIALOPS'].includes(t)) {\n        brand = 'spatialops';\n        entity = 'SpatialOps, LLC';\n      }\n      if (['DF', 'DEFIANT', 'DEFIANTFUNGI'].includes(t)) {\n        brand = 'defiantfungi';\n        entity = 'Defiant Fungi';\n      }\n      if (t === 'CLIENT_ISOLATED' || t === 'CLIENT-ISOLATED') {\n        isolation = 'CLIENT_ISOLATED';\n        isIsolated = true;\n      }\n      if (/^MAT-\\d{8}-\\d{3}$/i.test(token)) {\n        matterId = token;\n      }\n    }\n  }\n\n  const qdrantIndexing = !isIsolated && inp.qdrant_768d_indexing !== false && inp.allow_qdrant_768d !== false;\n  const cadFile = inp.cad_file || inp.stl_path || null;\n  const docEngine = {\n    mcp_server: \"http://0.0.0.0:8000\",\n    tools: [\"create_docx\", \"create_xlsx\", \"create_pptx\", \"render_cad_preview\", \"analyze_3d_mesh\", \"execute_blender_render\"],\n    cad_file: cadFile\n  };\n\n  const dryRun = !isLive;\n  const stage = 'WF_02c_Verified_Docs';\n\n  return {\n    json: {\n      ...inp,\n      ok: true,\n      stage,\n      entity,\n      brand,\n      isolation,\n      isolated: isIsolated,\n      qdrant_768d_indexing: qdrantIndexing,\n      allow_qdrant_768d: qdrantIndexing,\n      qdrant_allowed: qdrantIndexing,\n      qdrant_collection: qdrantIndexing ? 'drive_knowledge_768d' : 'BLOCKED',\n      matter_id: matterId,\n      dry_run: dryRun,\n      content,\n      doc_engine: docEngine,\n      note: \"02c-verified-doc-architect: OpenSCAD/Typst render + GenOffice & Blender 3D CAD doc package. Canonical 768-D drive_knowledge_768d gating only for INTERNAL.\"\n    },\n    pairedItem: { item: index }\n  };\n});",
         "mode": "runOnceForAllItems"
       },
       "id": "guard-wf_02c_verified_docs",
@@ -236,6 +236,56 @@
       "typeVersion": 1.2,
       "type": "n8n-nodes-base.executeWorkflow",
       "id": "exec-isolation-guard-wf02c"
+    },
+    {
+      "id": "if-isolation-guard-passed-wf02c",
+      "name": "Isolation Guard Passed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        520,
+        360
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-iso-pass-wf02c",
+              "leftValue": "={{ $json.rejected !== true && $json.tenant_valid === true }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "respond-tenant-rejected-400-wf02c",
+      "name": "Respond Tenant Rejected (400)",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        740,
+        560
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: false, rejected: true, tenant_valid: false, status: \"TENANT_REJECTED\", error: $json.error || \"missing_tenant_id\", http_code: 400 }) }}",
+        "options": {
+          "responseCode": 400
+        }
+      }
     }
   ],
   "connections": {
@@ -341,8 +391,26 @@
       "main": [
         [
           {
+            "node": "Isolation Guard Passed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Isolation Guard Passed?": {
+      "main": [
+        [
+          {
             "type": "main",
             "node": "Guardrail & Boundary Check",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Tenant Rejected (400)",
+            "type": "main",
             "index": 0
           }
         ]

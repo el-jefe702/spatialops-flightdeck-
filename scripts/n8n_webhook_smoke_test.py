@@ -139,7 +139,7 @@ def run_smoke_suite(
     auth_header: str = "Authorization",
     timeout: float = 20.0,
 ) -> tuple[int, int, list[str]]:
-    """Run all 6 endpoint contract checks. Returns (total_checks, passed_endpoints, failures)."""
+    """Run all 10 endpoint contract checks. Returns (total_checks, passed_endpoints, failures)."""
     failures: list[str] = []
     total_checks = 0
     passed_endpoints = 0
@@ -153,6 +153,22 @@ def run_smoke_suite(
         if not ok:
             failures.append(f"{label}{suffix}")
         return ok
+
+    def probe_missing_tenant(ep_prefix: str, path: str, payload: dict[str, Any]) -> bool:
+        code, _, parsed = send_probe(
+            base_url,
+            path,
+            body_bytes=_json_bytes(payload),
+            auth_token=auth_token,
+            auth_header=auth_header,
+            timeout=timeout,
+        )
+        data = _extract_dict(parsed)
+        return record(
+            code == 400 and data.get("ok") is False and data.get("rejected") is True,
+            f"{ep_prefix}. POST {path} rejects missing tenant_id with HTTP 400",
+            f"status={code}, ok={data.get('ok')}, rejected={data.get('rejected')}",
+        )
 
     # ------------------------------------------------------------------
     # Endpoint 1: /webhook/wf-00-intake (WF_00_Intake_Router)
@@ -168,17 +184,29 @@ def run_smoke_suite(
         f"status={code}",
     )
 
+    ep1_ok &= probe_missing_tenant(
+        "1b",
+        path1,
+        {"matter_id": "MAT-20261225-001", "summary": "missing tenant_id probe"},
+    )
+
     code, raw, parsed = send_probe(
         base_url,
         path1,
-        body_bytes=_json_bytes({"matter_id": "INVALID-MAT-123", "summary": "invalid matter_id probe"}),
+        body_bytes=_json_bytes(
+            {
+                "tenant_id": "spatialops",
+                "matter_id": "INVALID-MAT-123",
+                "summary": "invalid matter_id probe",
+            }
+        ),
         auth_token=auth_token,
         auth_header=auth_header,
         timeout=timeout,
     )
     ep1_ok &= record(
         code == 400,
-        f"1b. POST {path1} rejects non-canonical matter_id with HTTP 400",
+        f"1c. POST {path1} rejects non-canonical matter_id with HTTP 400",
         f"status={code}",
     )
 
@@ -187,6 +215,7 @@ def run_smoke_suite(
         path1,
         body_bytes=_json_bytes(
             {
+                "tenant_id": "spatialops",
                 "matter_id": "MAT-20261225-001",
                 "client": "Acme Private Client",
                 "summary": "smoke test dry-run client isolation check",
@@ -202,7 +231,7 @@ def run_smoke_suite(
         and data.get("isolation") == "CLIENT_ISOLATED"
         and data.get("allow_qdrant_768d") is False
         and bool(CANONICAL_MATTER_ID_RE.fullmatch(str(data.get("matter_id", "")))),
-        f"1c. POST {path1} classifies body.client as CLIENT_ISOLATED and blocks Qdrant",
+        f"1d. POST {path1} classifies body.client as CLIENT_ISOLATED and blocks Qdrant",
         f"status={code}, isolation={data.get('isolation')}, allow_qdrant_768d={data.get('allow_qdrant_768d')}",
     )
     if ep1_ok:
@@ -222,12 +251,19 @@ def run_smoke_suite(
         f"status={code}",
     )
 
+    ep2_ok &= probe_missing_tenant(
+        "2b",
+        path2,
+        {"matter_id": "MAT-20261225-002", "dispatch_date": "2026-12-28"},
+    )
+
     # 2026-12-26 is Saturday; omit avenue to verify default FieldIT + weekend gate
     code, raw, parsed = send_probe(
         base_url,
         path2,
         body_bytes=_json_bytes(
             {
+                "tenant_id": "fieldit-smoke",
                 "matter_id": "MAT-20261225-002",
                 "dispatch_date": "2026-12-26",
                 "summary": "smoke test Saturday weekend gate probe",
@@ -242,7 +278,7 @@ def run_smoke_suite(
         400 <= code < 500
         and data.get("status") == "REJECTED_WEEKEND_DISPATCH"
         and data.get("avenue") == "FieldIT",
-        f"2b. POST {path2} defaults avenue to FieldIT and blocks weekend dispatch with 4xx",
+        f"2c. POST {path2} defaults avenue to FieldIT and blocks weekend dispatch with 4xx",
         f"status={code}, body_status={data.get('status')}, avenue={data.get('avenue')}",
     )
 
@@ -252,6 +288,7 @@ def run_smoke_suite(
         path2,
         body_bytes=_json_bytes(
             {
+                "tenant_id": "fieldit-smoke",
                 "matter_id": "MAT-20261225-002",
                 "dispatch_date": "2026-12-28",
                 "summary": "smoke test Monday FieldIT probe",
@@ -263,9 +300,9 @@ def run_smoke_suite(
     )
     data = _extract_dict(parsed)
     ep2_ok &= record(
-        code == 200 and data.get("avenue") == "FieldIT",
-        f"2c. POST {path2} accepts weekday dispatch with canonical FieldIT avenue",
-        f"status={code}, avenue={data.get('avenue')}",
+        code == 200 and data.get("avenue") == "FieldIT" and data.get("isolation") == "CLIENT_ISOLATED",
+        f"2d. POST {path2} accepts weekday dispatch with canonical FieldIT avenue and CLIENT_ISOLATED",
+        f"status={code}, avenue={data.get('avenue')}, isolation={data.get('isolation')}",
     )
     if ep2_ok:
         passed_endpoints += 1
@@ -284,17 +321,30 @@ def run_smoke_suite(
         f"status={code}",
     )
 
+    ep3_ok &= probe_missing_tenant(
+        "3b",
+        path3,
+        {"matter_id": "MAT-20261225-003", "entity": "FieldIT", "dry_run": True},
+    )
+
     code, raw, parsed = send_probe(
         base_url,
         path3,
-        body_bytes=_json_bytes({"matter_id": "BAD-MATTER-ID", "entity": "FieldIT", "dry_run": True}),
+        body_bytes=_json_bytes(
+            {
+                "tenant_id": "fieldit-smoke",
+                "matter_id": "BAD-MATTER-ID",
+                "entity": "FieldIT",
+                "dry_run": True,
+            }
+        ),
         auth_token=auth_token,
         auth_header=auth_header,
         timeout=timeout,
     )
     ep3_ok &= record(
         code == 400,
-        f"3b. POST {path3} rejects invalid matter_id with HTTP 400",
+        f"3c. POST {path3} rejects invalid matter_id with HTTP 400",
         f"status={code}",
     )
 
@@ -303,6 +353,7 @@ def run_smoke_suite(
         path3,
         body_bytes=_json_bytes(
             {
+                "tenant_id": "fieldit-smoke",
                 "matter_id": "MAT-20261225-003",
                 "entity": "FieldIT",
                 "client": "WhiteLabel Client Co",
@@ -320,7 +371,7 @@ def run_smoke_suite(
         and data.get("entity") == "FieldIT"
         and data.get("isolation") == "CLIENT_ISOLATED"
         and data.get("dry_run") is True,
-        f"3c. POST {path3} preserves FieldIT and classifies body.client as CLIENT_ISOLATED in dry_run",
+        f"3d. POST {path3} preserves FieldIT and classifies body.client as CLIENT_ISOLATED in dry_run",
         f"status={code}, entity={data.get('entity')}, isolation={data.get('isolation')}, dry_run={data.get('dry_run')}",
     )
     if ep3_ok:
@@ -340,31 +391,37 @@ def run_smoke_suite(
         f"status={code}",
     )
 
+    ep4_ok &= probe_missing_tenant(
+        "4b",
+        path4,
+        {"matter_id": "MAT-20261225-004"},
+    )
+
     code, raw, parsed = send_probe(
         base_url,
         path4,
-        body_bytes=_json_bytes({}),
+        body_bytes=_json_bytes({"tenant_id": "spatialops"}),
         auth_token=auth_token,
         auth_header=auth_header,
         timeout=timeout,
     )
     ep4_ok &= record(
         code == 400,
-        f"4b. POST {path4} rejects missing matter_id with HTTP 400",
+        f"4c. POST {path4} rejects missing matter_id with HTTP 400",
         f"status={code}",
     )
 
     code, raw, parsed = send_probe(
         base_url,
         path4,
-        body_bytes=_json_bytes({"matter_id": "MAT-2026-BAD"}),
+        body_bytes=_json_bytes({"tenant_id": "spatialops", "matter_id": "MAT-2026-BAD"}),
         auth_token=auth_token,
         auth_header=auth_header,
         timeout=timeout,
     )
     ep4_ok &= record(
         code == 400,
-        f"4c. POST {path4} rejects non-canonical matter_id with HTTP 400",
+        f"4d. POST {path4} rejects non-canonical matter_id with HTTP 400",
         f"status={code}",
     )
     if ep4_ok:
@@ -384,32 +441,38 @@ def run_smoke_suite(
         f"status={code}",
     )
 
+    ep5_ok &= probe_missing_tenant(
+        "5b",
+        path5,
+        {"matter_id": "MAT-20261225-005", "dry_run": True},
+    )
+
     # Probe malformed JSON string inside payload so Encode Payload B's try/catch is exercised
     code, raw, parsed = send_probe(
         base_url,
         path5,
-        body_bytes=_json_bytes({"payload": "{not-valid-json"}),
+        body_bytes=_json_bytes({"tenant_id": "spatialops", "payload": "{not-valid-json"}),
         auth_token=auth_token,
         auth_header=auth_header,
         timeout=timeout,
     )
     ep5_ok &= record(
         code == 400,
-        f"5b. POST {path5} rejects malformed JSON payload with HTTP 400 (not 200 or 500)",
+        f"5c. POST {path5} rejects malformed JSON payload with HTTP 400 (not 200 or 500)",
         f"status={code}",
     )
 
     code, raw, parsed = send_probe(
         base_url,
         path5,
-        body_bytes=_json_bytes({"matter_id": "INVALID-PRINT-ID"}),
+        body_bytes=_json_bytes({"tenant_id": "spatialops", "matter_id": "INVALID-PRINT-ID"}),
         auth_token=auth_token,
         auth_header=auth_header,
         timeout=timeout,
     )
     ep5_ok &= record(
         code == 400,
-        f"5c. POST {path5} rejects invalid matter_id with HTTP 400",
+        f"5d. POST {path5} rejects invalid matter_id with HTTP 400",
         f"status={code}",
     )
 
@@ -418,8 +481,9 @@ def run_smoke_suite(
         path5,
         body_bytes=_json_bytes(
             {
+                "tenant_id": "spatialops",
                 "matter_id": "MAT-20261225-005",
-                "isolation": "CLIENT-ISOLATED",
+                "isolation": "CLIENT_ISOLATED",
                 "dry_run": True,
             }
         ),
@@ -429,7 +493,7 @@ def run_smoke_suite(
     )
     ep5_ok &= record(
         code in (200, 502),
-        f"5d. POST {path5} accepts valid MAT-YYYYMMDD-NNN payload (HTTP 200 or 502 if host runner offline, never 400)",
+        f"5e. POST {path5} accepts valid MAT-YYYYMMDD-NNN payload (HTTP 200 or 502 if host runner offline, never 400)",
         f"status={code}",
     )
     if ep5_ok:
@@ -449,17 +513,23 @@ def run_smoke_suite(
         f"status={code}",
     )
 
+    ep6_ok &= probe_missing_tenant(
+        "6b",
+        path6,
+        {"matter_id": "MAT-20261225-006", "dry_run": True},
+    )
+
     code, raw, parsed = send_probe(
         base_url,
         path6,
-        body_bytes=_json_bytes({"matter_id": "NOT-A-MATTER", "dry_run": True}),
+        body_bytes=_json_bytes({"tenant_id": "spatialops", "matter_id": "NOT-A-MATTER", "dry_run": True}),
         auth_token=auth_token,
         auth_header=auth_header,
         timeout=timeout,
     )
     ep6_ok &= record(
         code == 400,
-        f"6b. POST {path6} rejects invalid matter_id with HTTP 400",
+        f"6c. POST {path6} rejects invalid matter_id with HTTP 400",
         f"status={code}",
     )
 
@@ -468,6 +538,7 @@ def run_smoke_suite(
         path6,
         body_bytes=_json_bytes(
             {
+                "tenant_id": "spatialops",
                 "matter_id": "MAT-20261225-006",
                 "dry_run": True,
                 "client": "Isolated Audit Client",
@@ -486,7 +557,7 @@ def run_smoke_suite(
         and data.get("qdrant_allowed") is False
         and "0.0.0.0" not in mcp_server
         and bool(mcp_server),
-        f"6c. POST {path6} dry-run enforces CLIENT_ISOLATED and uses routable mcp_server URL",
+        f"6d. POST {path6} dry-run enforces CLIENT_ISOLATED and uses routable mcp_server URL",
         f"status={code}, dry_run={data.get('dry_run')}, isolation={data.get('isolation')}, mcp_server={mcp_server!r}",
     )
     if ep6_ok:
@@ -506,19 +577,49 @@ def run_smoke_suite(
         f"status={code}",
     )
 
+    ep7_ok &= probe_missing_tenant(
+        "7b",
+        path7,
+        {"matter_id": "MAT-20261225-007", "isolation": "CLIENT_ISOLATED"},
+    )
+
     code, raw, parsed = send_probe(
         base_url,
         path7,
-        body_bytes=_json_bytes({"matter_id": "MAT-20261225-007", "isolation": "CLIENT-ISOLATED"}),
+        body_bytes=_json_bytes({"tenant_id": "spatialops", "matter_id": "BAD-ID"}),
         auth_token=auth_token,
         auth_header=auth_header,
         timeout=timeout,
     )
     data = _extract_dict(parsed)
     ep7_ok &= record(
-        code == 200 and data.get("ok") is True and data.get("qdrant_allowed") is False,
-        f"7b. POST {path7} accepts authenticated request and enforces CLIENT_ISOLATED",
-        f"status={code}, ok={data.get('ok')}, qdrant_allowed={data.get('qdrant_allowed')}",
+        code == 400 and data.get("error") == "invalid_matter_id",
+        f"7c. POST {path7} rejects invalid matter_id with HTTP 400",
+        f"status={code}, error={data.get('error')}",
+    )
+
+    code, raw, parsed = send_probe(
+        base_url,
+        path7,
+        body_bytes=_json_bytes(
+            {
+                "tenant_id": "spatialops",
+                "matter_id": "MAT-20261225-007",
+                "isolation": "CLIENT_ISOLATED",
+            }
+        ),
+        auth_token=auth_token,
+        auth_header=auth_header,
+        timeout=timeout,
+    )
+    data = _extract_dict(parsed)
+    ep7_ok &= record(
+        code == 200
+        and data.get("ok") is True
+        and data.get("isolation") == "CLIENT_ISOLATED"
+        and data.get("qdrant_allowed") is False,
+        f"7d. POST {path7} accepts authenticated request and enforces CLIENT_ISOLATED",
+        f"status={code}, ok={data.get('ok')}, isolation={data.get('isolation')}, qdrant_allowed={data.get('qdrant_allowed')}",
     )
     if ep7_ok:
         passed_endpoints += 1
@@ -537,17 +638,23 @@ def run_smoke_suite(
         f"status={code}",
     )
 
+    ep8_ok &= probe_missing_tenant(
+        "8b",
+        path8,
+        {"matter_id": "MAT-20261225-008", "dry_run": True},
+    )
+
     code, raw, parsed = send_probe(
         base_url,
         path8,
-        body_bytes=_json_bytes({"matter_id": "BAD-QUOTE-ID", "dry_run": True}),
+        body_bytes=_json_bytes({"tenant_id": "spatialops", "matter_id": "BAD-QUOTE-ID", "dry_run": True}),
         auth_token=auth_token,
         auth_header=auth_header,
         timeout=timeout,
     )
     ep8_ok &= record(
         code == 400,
-        f"8b. POST {path8} rejects invalid matter_id with HTTP 400",
+        f"8c. POST {path8} rejects invalid matter_id with HTTP 400",
         f"status={code}",
     )
     if ep8_ok:
@@ -567,17 +674,23 @@ def run_smoke_suite(
         f"status={code}",
     )
 
+    ep9_ok &= probe_missing_tenant(
+        "9b",
+        path9,
+        {"matter_id": "MAT-20261225-009", "dry_run": True},
+    )
+
     code, raw, parsed = send_probe(
         base_url,
         path9,
-        body_bytes=_json_bytes({"matter_id": "BAD-CATALOG-ID", "dry_run": True}),
+        body_bytes=_json_bytes({"tenant_id": "spatialops", "matter_id": "BAD-CATALOG-ID", "dry_run": True}),
         auth_token=auth_token,
         auth_header=auth_header,
         timeout=timeout,
     )
     ep9_ok &= record(
         code == 400,
-        f"9b. POST {path9} rejects invalid matter_id with HTTP 400",
+        f"9c. POST {path9} rejects invalid matter_id with HTTP 400",
         f"status={code}",
     )
     if ep9_ok:
@@ -597,19 +710,46 @@ def run_smoke_suite(
         f"status={code}",
     )
 
+    ep10_ok &= probe_missing_tenant(
+        "10b",
+        path10,
+        {"matter_id": "MAT-20261225-010", "isolation": "CLIENT_ISOLATED"},
+    )
+
     code, raw, parsed = send_probe(
         base_url,
         path10,
-        body_bytes=_json_bytes({"matter_id": "MAT-20261225-010", "isolation": "CLIENT-ISOLATED"}),
+        body_bytes=_json_bytes({"tenant_id": "spatialops", "matter_id": "BAD-ID"}),
         auth_token=auth_token,
         auth_header=auth_header,
         timeout=timeout,
     )
     data = _extract_dict(parsed)
     ep10_ok &= record(
-        code == 200 and data.get("ok") is True,
-        f"10b. POST {path10} accepts authenticated request",
-        f"status={code}, ok={data.get('ok')}",
+        code == 400 and data.get("error") == "invalid_matter_id",
+        f"10c. POST {path10} rejects invalid matter_id with HTTP 400",
+        f"status={code}, error={data.get('error')}",
+    )
+
+    code, raw, parsed = send_probe(
+        base_url,
+        path10,
+        body_bytes=_json_bytes(
+            {
+                "tenant_id": "spatialops",
+                "matter_id": "MAT-20261225-010",
+                "isolation": "CLIENT_ISOLATED",
+            }
+        ),
+        auth_token=auth_token,
+        auth_header=auth_header,
+        timeout=timeout,
+    )
+    data = _extract_dict(parsed)
+    ep10_ok &= record(
+        code == 200 and data.get("ok") is True and data.get("isolation") == "CLIENT_ISOLATED",
+        f"10d. POST {path10} accepts authenticated request and emits CLIENT_ISOLATED",
+        f"status={code}, ok={data.get('ok')}, isolation={data.get('isolation')}",
     )
     if ep10_ok:
         passed_endpoints += 1

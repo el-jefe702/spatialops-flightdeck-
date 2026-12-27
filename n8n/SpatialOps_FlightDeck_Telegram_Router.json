@@ -22,7 +22,7 @@
     },
     {
       "parameters": {
-        "jsCode": "const msg = ($input.first()?.json ?? {}).message || {};\nconst staticData = $getWorkflowStaticData('global');\nconst defaultAllowed = ['7935209535'];\nconst allowedUserIds = new Set(\n  (Array.isArray(staticData.allowedUserIds) && staticData.allowedUserIds.length > 0\n    ? staticData.allowedUserIds\n    : defaultAllowed\n  ).map(id => String(id).trim()).filter(Boolean)\n);\nconst allowedChatIds = new Set(\n  (Array.isArray(staticData.allowedChatIds) && staticData.allowedChatIds.length > 0\n    ? staticData.allowedChatIds\n    : defaultAllowed\n  ).map(id => String(id).trim()).filter(Boolean)\n);\n\nconst userId = msg.from?.id !== undefined && msg.from?.id !== null ? String(msg.from.id).trim() : '';\nconst chatId = msg.chat?.id !== undefined && msg.chat?.id !== null ? String(msg.chat.id).trim() : '';\n\nif (!userId || !chatId || !allowedUserIds.has(userId) || !allowedChatIds.has(chatId)) {\n  return [];\n}\n\nconst rawText = (msg.text || '').trim();\nconst parts = rawText.split(/\\s+/);\nconst rawCmd = (parts[0] || '').toLowerCase();\nconst command = rawCmd.split('@')[0];\nconst args = rawText.slice(parts[0].length).trim();\nconst argParts = args ? args.split(/\\s+/) : [];\nconst matterId = (argParts[0] || '').trim();\nconst CANONICAL_MATTER_ID_RE = /^MAT-\\d{8}-\\d{3}$/;\nconst matterIdValid = CANONICAL_MATTER_ID_RE.test(matterId);\n\nconst forcedCatalogOrWo = command === '/catalog' || command === '/wo';\n\nreturn [{\n  json: {\n    chatId: msg.chat.id,\n    command,\n    args,\n    matterId,\n    matter_id: matterId,\n    matterIdValid,\n    rawText,\n    userId: msg.from.id,\n    username: msg.from?.username || '',\n    ...(command === '/reinject' && !matterIdValid ? {\n      rejectionMessage: '❌ */reinject rejected:* Invalid `matterId`. Expected canonical format `MAT-YYYYMMDD-NNN`.'\n    } : {}),\n    ...(command === '/wo' ? { avenue: 'FieldIT' } : {}),\n    ...(forcedCatalogOrWo ? {\n      isolation: 'CLIENT_ISOLATED',\n      isolated: true,\n      qdrant_768d_indexing: false,\n      allow_qdrant_768d: false\n    } : {})\n  }\n}];"
+        "jsCode": "const msg = ($input.first()?.json ?? {}).message || {};\nconst staticData = $getWorkflowStaticData('global');\nconst defaultAllowed = ['7935209535'];\nconst allowedUserIds = new Set(\n  (Array.isArray(staticData.allowedUserIds) && staticData.allowedUserIds.length > 0\n    ? staticData.allowedUserIds\n    : defaultAllowed\n  ).map(id => String(id).trim()).filter(Boolean)\n);\nconst allowedChatIds = new Set(\n  (Array.isArray(staticData.allowedChatIds) && staticData.allowedChatIds.length > 0\n    ? staticData.allowedChatIds\n    : defaultAllowed\n  ).map(id => String(id).trim()).filter(Boolean)\n);\n\nconst userId = msg.from?.id !== undefined && msg.from?.id !== null ? String(msg.from.id).trim() : '';\nconst chatId = msg.chat?.id !== undefined && msg.chat?.id !== null ? String(msg.chat.id).trim() : '';\n\nif (!userId || !chatId || !allowedUserIds.has(userId) || !allowedChatIds.has(chatId)) {\n  return [];\n}\n\nconst rawText = (msg.text || '').trim();\nconst parts = rawText.split(/\\s+/);\nconst rawCmd = (parts[0] || '').toLowerCase();\nconst command = rawCmd.split('@')[0];\nconst args = rawText.slice(parts[0].length).trim();\nconst argParts = args ? args.split(/\\s+/) : [];\nconst matterId = (argParts[0] || '').trim();\nconst CANONICAL_MATTER_ID_RE = /^MAT-\\d{8}-\\d{3}$/;\nconst matterIdValid = CANONICAL_MATTER_ID_RE.test(matterId);\n\nconst forcedCatalogOrWo = command === '/catalog' || command === '/wo';\n\nreturn [{\n  json: {\n    chatId: msg.chat.id,\n    tenant_id: 'spatialops',\n    command,\n    args,\n    matterId,\n    matter_id: matterId,\n    matterIdValid,\n    rawText,\n    userId: msg.from.id,\n    username: msg.from?.username || '',\n    ...(command === '/reinject' && !matterIdValid ? {\n      rejectionMessage: '❌ */reinject rejected:* Invalid `matterId`. Expected canonical format `MAT-YYYYMMDD-NNN`.'\n    } : {}),\n    ...(command === '/wo' ? { avenue: 'FieldIT' } : {}),\n    ...(forcedCatalogOrWo ? {\n      isolation: 'CLIENT_ISOLATED',\n      isolated: true,\n      qdrant_768d_indexing: false,\n      allow_qdrant_768d: false\n    } : {})\n  }\n}];"
       },
       "id": "b1e09d03-2303-44fc-acb0-c1cd353bdf3d",
       "typeVersion": 2,
@@ -313,7 +313,7 @@
         "url": "http://n8n:5678/webhook/wf-00-intake",
         "specifyBody": "json",
         "sendBody": true,
-        "jsonBody": "={{ JSON.stringify({ source: 'telegram', chatId: $json.chatId, args: $json.args, rawText: $json.rawText, userId: $json.userId, username: $json.username, isolation: $json.isolation, isolated: $json.isolated, qdrant_768d_indexing: $json.qdrant_768d_indexing, allow_qdrant_768d: $json.allow_qdrant_768d }) }}",
+        "jsonBody": "={{ JSON.stringify({ tenant_id: $json.tenant_id || 'spatialops', source: 'telegram', chatId: $json.chatId, args: $json.args, rawText: $json.rawText, userId: $json.userId, username: $json.username, isolation: $json.isolation, isolated: $json.isolated, qdrant_768d_indexing: $json.qdrant_768d_indexing, allow_qdrant_768d: $json.allow_qdrant_768d }) }}",
         "method": "POST",
         "genericAuthType": "httpHeaderAuth"
       },
@@ -351,7 +351,7 @@
           "timeout": 60000
         },
         "url": "http://n8n:5678/webhook/wf-00b-fieldit-wo",
-        "jsonBody": "={{ JSON.stringify({ source: 'telegram', chatId: $json.chatId, args: $json.args, rawText: $json.rawText, userId: $json.userId, username: $json.username, avenue: 'FieldIT', isolation: 'CLIENT-ISOLATED', isolated: true, qdrant_768d_indexing: false, allow_qdrant_768d: false }) }}",
+        "jsonBody": "={{ JSON.stringify({ tenant_id: $json.tenant_id || 'spatialops', source: 'telegram', chatId: $json.chatId, args: $json.args, rawText: $json.rawText, userId: $json.userId, username: $json.username, avenue: 'FieldIT', isolation: 'CLIENT_ISOLATED', isolated: true, qdrant_768d_indexing: false, allow_qdrant_768d: false }) }}",
         "specifyBody": "json",
         "authentication": "genericCredentialType",
         "method": "POST",
@@ -439,7 +439,7 @@
         },
         "specifyBody": "json",
         "method": "POST",
-        "jsonBody": "={{ JSON.stringify({ source: 'telegram', chatId: $json.chatId, matter_id: $json.matter_id || $json.matterId, args: $json.args, userId: $json.userId, isolation: $json.isolation, isolated: $json.isolated, qdrant_768d_indexing: $json.qdrant_768d_indexing, allow_qdrant_768d: $json.allow_qdrant_768d }) }}"
+        "jsonBody": "={{ JSON.stringify({ tenant_id: $json.tenant_id || 'spatialops', source: 'telegram', chatId: $json.chatId, matter_id: $json.matter_id || $json.matterId, args: $json.args, userId: $json.userId, isolation: $json.isolation, isolated: $json.isolated, qdrant_768d_indexing: $json.qdrant_768d_indexing, allow_qdrant_768d: $json.allow_qdrant_768d }) }}"
       },
       "position": [
         672,
@@ -487,7 +487,7 @@
         "options": {
           "timeout": 60000
         },
-        "jsonBody": "={{ JSON.stringify({ source: 'telegram', chatId: $json.chatId, matter_id: $json.matter_id || $json.matterId, args: $json.args, userId: $json.userId, isolation: $json.isolation, isolated: $json.isolated, qdrant_768d_indexing: $json.qdrant_768d_indexing, allow_qdrant_768d: $json.allow_qdrant_768d }) }}",
+        "jsonBody": "={{ JSON.stringify({ tenant_id: $json.tenant_id || 'spatialops', source: 'telegram', chatId: $json.chatId, matter_id: $json.matter_id || $json.matterId, args: $json.args, userId: $json.userId, isolation: $json.isolation, isolated: $json.isolated, qdrant_768d_indexing: $json.qdrant_768d_indexing, allow_qdrant_768d: $json.allow_qdrant_768d }) }}",
         "sendBody": true,
         "authentication": "genericCredentialType",
         "url": "http://n8n:5678/webhook/wf-03-quote",
@@ -538,7 +538,7 @@
         },
         "url": "http://n8n:5678/webhook/wf-02c-docs",
         "genericAuthType": "httpHeaderAuth",
-        "jsonBody": "={{ JSON.stringify({ source: 'telegram', chatId: $json.chatId, matterId: $json.matterId, args: $json.args, userId: $json.userId, isolation: $json.isolation, isolated: $json.isolated, qdrant_768d_indexing: $json.qdrant_768d_indexing, allow_qdrant_768d: $json.allow_qdrant_768d }) }}",
+        "jsonBody": "={{ JSON.stringify({ tenant_id: $json.tenant_id || 'spatialops', source: 'telegram', chatId: $json.chatId, matterId: $json.matterId, args: $json.args, userId: $json.userId, isolation: $json.isolation, isolated: $json.isolated, qdrant_768d_indexing: $json.qdrant_768d_indexing, allow_qdrant_768d: $json.allow_qdrant_768d }) }}",
         "method": "POST"
       },
       "typeVersion": 4.2,
@@ -630,7 +630,7 @@
       "parameters": {
         "url": "http://n8n:5678/webhook/wf-04-catalog",
         "authentication": "genericCredentialType",
-        "jsonBody": "={{ JSON.stringify({ source: 'telegram', chatId: $json.chatId, args: $json.args, userId: $json.userId, isolation: 'CLIENT-ISOLATED', isolated: true, qdrant_768d_indexing: false, allow_qdrant_768d: false }) }}",
+        "jsonBody": "={{ JSON.stringify({ tenant_id: $json.tenant_id || 'spatialops', source: 'telegram', chatId: $json.chatId, args: $json.args, userId: $json.userId, isolation: 'CLIENT_ISOLATED', isolated: true, qdrant_768d_indexing: false, allow_qdrant_768d: false }) }}",
         "genericAuthType": "httpHeaderAuth",
         "options": {
           "timeout": 120000
@@ -678,7 +678,7 @@
         "authentication": "genericCredentialType",
         "genericAuthType": "httpHeaderAuth",
         "url": "http://n8n:5678/webhook/wf-05-audit",
-        "jsonBody": "={{ JSON.stringify({ source: 'telegram', chatId: $json.chatId, args: $json.args, userId: $json.userId, isolation: $json.isolation, isolated: $json.isolated, qdrant_768d_indexing: $json.qdrant_768d_indexing, allow_qdrant_768d: $json.allow_qdrant_768d }) }}",
+        "jsonBody": "={{ JSON.stringify({ tenant_id: $json.tenant_id || 'spatialops', source: 'telegram', chatId: $json.chatId, args: $json.args, userId: $json.userId, isolation: $json.isolation, isolated: $json.isolated, qdrant_768d_indexing: $json.qdrant_768d_indexing, allow_qdrant_768d: $json.allow_qdrant_768d }) }}",
         "specifyBody": "json"
       },
       "position": [
@@ -936,6 +936,50 @@
         "operation": "sendMessage",
         "text": "={{ $json.rejectionMessage || '❌ */reinject rejected:* Invalid `matterId`. Expected canonical format `MAT-YYYYMMDD-NNN`.' }}"
       }
+    },
+    {
+      "id": "if-isolation-guard-passed-telegram",
+      "name": "Isolation Guard Passed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        516,
+        96
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-iso-pass-telegram",
+              "leftValue": "={{ $json.rejected !== true && $json.tenant_valid === true }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "noop-tenant-rejected-telegram",
+      "name": "Halt Tenant Rejected",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        736,
+        296
+      ],
+      "parameters": {}
     }
   ],
   "connections": {
@@ -998,7 +1042,7 @@
       "main": [
         [
           {
-            "node": "Command Router",
+            "node": "Isolation Guard Passed?",
             "type": "main",
             "index": 0
           }
@@ -1173,6 +1217,24 @@
             "index": 0,
             "type": "main",
             "node": "Reply Invalid /reinject"
+          }
+        ]
+      ]
+    },
+    "Isolation Guard Passed?": {
+      "main": [
+        [
+          {
+            "node": "Command Router",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Halt Tenant Rejected",
+            "type": "main",
+            "index": 0
           }
         ]
       ]
