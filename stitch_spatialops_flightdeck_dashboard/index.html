@@ -15,8 +15,7 @@
   <link rel="stylesheet" href="/assets/vendor/tailwind.min.css" />
   <link rel="stylesheet" href="/assets/flightdeck-polish.css" />
   <link rel="stylesheet" href="/brand.css" />
-  <script src="/assets/vendor/telegram-web-app.js"></script>
-  <script src="/assets/flightdeck-tma.js" defer></script>
+  <script src="/assets/flightdeck-tma.js?v=3" defer></script>
   <style>
     body {
       background-color: var(--fd-bg-canvas, #0B0A10);
@@ -237,15 +236,14 @@
       box-shadow: none;
     }
 
-    @media (max-width: 640px) {
-      .fd-launchpad-topbar {
-        padding-left: 0.75rem;
-        padding-right: 0.75rem;
-      }
-      #launchpad-deck {
-        padding-left: 0.75rem;
-        padding-right: 0.75rem;
-      }
+    @media (max-width: 767px) {
+      .fd-launchpad-topbar { padding: 0.375rem 0.75rem; gap: 0.375rem 0.5rem; }
+      .fd-launchpad-topbar nav[aria-label="Primary Controls"] { width: 100%; justify-content: space-between; flex-wrap: nowrap; gap: 0.5rem; }
+      .fd-launchpad-topbar #nav-pipeline-rail-link { flex: 1 1 auto; justify-content: center; }
+      #lp-more-menu .fd-health-pill { width: 100%; justify-content: flex-start; white-space: normal; padding: 0.375rem 0.625rem; border-radius: 4px; }
+      #lp-more-menu .fd-topbar-btn { width: 100%; justify-content: flex-start; border: 0; background: transparent; padding: 0.5rem 0.625rem; }
+      #lp-more-menu .fd-topbar-btn:hover { background: var(--fd-bg-panel-hover, #1E293B); }
+      #launchpad-deck { padding-left: 0.75rem; padding-right: 0.75rem; }
     }
   </style>
 </head>
@@ -256,14 +254,14 @@
 
     <!-- COMPACT SINGLE-ROW TOP HEADER BAR -->
     <header class="fd-launchpad-topbar fd-reveal-hero px-4 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-2 shrink-0" aria-label="Operations Hub Navigation">
-      <div class="flex flex-wrap items-center gap-2 font-mono text-xs min-w-0">
-        <div id="brand-hero-emblem" data-brand-slot="hero-emblem"><span class="fd-status-beacon" aria-hidden="true"></span></div>
-        <span data-brand-slot="hub_label" class="font-mono font-semibold tracking-wider uppercase text-[#F8FAFC]">726 OPERATIONS HUB</span>
-        <span class="text-[#334155]" aria-hidden="true">//</span>
-        <span id="brand-org-label" data-brand-slot="display_name" class="font-mono font-semibold tracking-wider uppercase truncate" style="color: var(--fd-accent-cyan, #00F2FF);">Operations Hub</span>
+      <div class="flex items-center gap-2 font-mono text-xs min-w-0">
+        <div id="brand-hero-emblem" data-brand-slot="hero-emblem" class="shrink-0"><span class="fd-status-beacon" aria-hidden="true"></span></div>
+        <span data-brand-slot="hub_label" class="font-headline font-semibold tracking-tight uppercase text-[#F8FAFC] truncate">OPERATIONS // FLIGHT DECK</span>
+        <span class="hidden sm:inline text-[#334155]" aria-hidden="true">//</span>
+        <span id="brand-org-label" data-brand-slot="display_name" class="hidden sm:inline font-mono font-semibold tracking-wider uppercase truncate" style="color: var(--fd-accent-cyan, #00F2FF);">Operations Hub</span>
       </div>
 
-      <nav aria-label="Primary Controls" class="flex flex-wrap items-center gap-2 font-mono text-xs min-w-0">
+      <nav id="lp-primary-nav" aria-label="Primary Controls" class="flex flex-wrap items-center gap-2 font-mono text-xs min-w-0">
         <span id="health-pill" class="fd-health-pill tabular-nums">Checking system status…</span>
         <a id="nav-pipeline-rail-link" href="/pipeline.html" class="fd-topbar-btn" title="Open 6-Stage Pipeline Command Rail (Alt+R)">
           <span>Pipeline Rail</span>
@@ -279,10 +277,10 @@
         >
           <span>Setup &amp; Billing</span>
         </button>
-        <a href="/branding.html" class="fd-topbar-btn" title="White-Label Branding Onboarding &amp; Visual Asset Studio">
+        <a id="nav-brand-studio-link" href="/branding.html" class="fd-topbar-btn" title="White-Label Branding Onboarding &amp; Visual Asset Studio">
           <span>Brand Studio</span>
         </a>
-        <div class="fd-overflow-wrap">
+        <div id="lp-more-wrap" class="fd-overflow-wrap">
           <button
             id="lp-more-menu-btn"
             type="button"
@@ -823,10 +821,10 @@
 
   </div>
 
-  <script src="/assets/flightdeck-core.js?v=2"></script>
-  <script src="/assets/flightdeck-branding.js?v=1"></script>
-  <script src="/assets/flightdeck-shell.js?v=2"></script>
-  <script src="/assets/flightdeck-actions.js?v=2"></script>
+  <script src="/assets/flightdeck-core.js?v=3"></script>
+  <script src="/assets/flightdeck-branding.js?v=3"></script>
+  <script src="/assets/flightdeck-shell.js?v=3"></script>
+  <script src="/assets/flightdeck-actions.js?v=3"></script>
   <script>
     (function () {
   'use strict';
@@ -2682,13 +2680,52 @@
     }
   });
 
-      // Compact "More" overflow menu
+  // Compact "More" overflow menu
   const lpMoreBtn = document.getElementById('lp-more-menu-btn');
   const lpMoreMenu = document.getElementById('lp-more-menu');
+  const lpPrimaryNav = document.getElementById('lp-primary-nav');
+  const lpMoreWrap = document.getElementById('lp-more-wrap');
+  const lpHealthPill = document.getElementById('health-pill');
+  const lpOnboardingBtn = document.getElementById('btn-open-onboarding-modal');
+  const lpBrandStudioLink = document.getElementById('nav-brand-studio-link');
   if (lpMoreBtn && lpMoreMenu) {
     function setLpMoreOpen(open) {
       lpMoreMenu.hidden = !open;
       lpMoreBtn.setAttribute('aria-expanded', String(open));
+    }
+    function syncLaunchpadNavOverflow(isMobile) {
+      if (!lpPrimaryNav || !lpMoreWrap) return;
+      const tmaLink = document.getElementById('fd-tma-link');
+      if (isMobile) {
+        if (lpBrandStudioLink) {
+          lpBrandStudioLink.setAttribute('role', 'menuitem');
+          lpMoreMenu.insertBefore(lpBrandStudioLink, tmaLink || lpMoreMenu.firstChild);
+        }
+        if (lpOnboardingBtn) {
+          lpOnboardingBtn.setAttribute('role', 'menuitem');
+          lpMoreMenu.insertBefore(lpOnboardingBtn, lpBrandStudioLink || tmaLink || lpMoreMenu.firstChild);
+        }
+        if (lpHealthPill) lpMoreMenu.insertBefore(lpHealthPill, lpMoreMenu.firstChild);
+      } else {
+        const railLink = document.getElementById('nav-pipeline-rail-link');
+        if (lpHealthPill) lpPrimaryNav.insertBefore(lpHealthPill, railLink || lpMoreWrap);
+        if (lpOnboardingBtn) {
+          lpOnboardingBtn.removeAttribute('role');
+          lpPrimaryNav.insertBefore(lpOnboardingBtn, lpMoreWrap);
+        }
+        if (lpBrandStudioLink) {
+          lpBrandStudioLink.removeAttribute('role');
+          lpPrimaryNav.insertBefore(lpBrandStudioLink, lpMoreWrap);
+        }
+      }
+      setLpMoreOpen(false);
+    }
+    const lpMobileMq = window.matchMedia('(max-width: 767px)');
+    syncLaunchpadNavOverflow(lpMobileMq.matches);
+    if (typeof lpMobileMq.addEventListener === 'function') {
+      lpMobileMq.addEventListener('change', (ev) => syncLaunchpadNavOverflow(ev.matches));
+    } else if (typeof lpMobileMq.addListener === 'function') {
+      lpMobileMq.addListener((ev) => syncLaunchpadNavOverflow(ev.matches));
     }
     lpMoreBtn.addEventListener('click', function (e) {
       e.stopPropagation();
@@ -2819,6 +2856,6 @@
   }
 })();
   </script>
-  <script src="/assets/flightdeck-upload.js?v=2"></script>
+  <script src="/assets/flightdeck-upload.js?v=3"></script>
 </body>
 </html>
