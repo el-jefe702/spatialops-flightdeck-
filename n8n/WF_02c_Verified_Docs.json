@@ -31,7 +31,7 @@
         300
       ],
       "parameters": {
-        "jsCode": "return $input.all().map((item, index) => {\n  const inp = item?.json ?? {};\n\n  let isLive = inp.live === true || inp.dry_run === false;\n  let brand = inp.brand || 'spatialops';\n  let entity = inp.entity || 'SpatialOps, LLC';\n  let isIsolated = (inp.isolation !== 'INTERNAL') || inp.isolated === true;\n  let isolation = isIsolated ? 'CLIENT-ISOLATED' : 'INTERNAL';\n  let matterId = inp.matter_id || inp.matterId || null;\n  let content = inp.content || inp.args || inp.rawText || '';\n\n  if (typeof content === 'string' && content) {\n    const tokens = content.split(/\\s+/);\n    for (const token of tokens) {\n      const t = token.toUpperCase();\n      if (t === 'LIVE') isLive = true;\n      if (t === 'DRY' || t === 'DRY-RUN' || t === 'DRY_RUN') isLive = false;\n      if (['SLC', 'SLCREATIONS'].includes(t)) {\n        brand = 'slcreations';\n        entity = 'SLCreations, LLC';\n      }\n      if (['SO', 'SPATIALOPS'].includes(t)) {\n        brand = 'spatialops';\n        entity = 'SpatialOps, LLC';\n      }\n      if (['DF', 'DEFIANT', 'DEFIANTFUNGI'].includes(t)) {\n        brand = 'defiantfungi';\n        entity = 'Defiant Fungi';\n      }\n      if (t === 'CLIENT_ISOLATED' || t === 'CLIENT-ISOLATED') {\n        isolation = 'CLIENT-ISOLATED';\n        isIsolated = true;\n      }\n      if (/^MAT-\\d{8}-\\d{3}$/i.test(token)) {\n        matterId = token;\n      }\n    }\n  }\n\n  const qdrantIndexing = !isIsolated && inp.qdrant_768d_indexing !== false && inp.allow_qdrant_768d !== false;\n  const cadFile = inp.cad_file || inp.stl_path || null;\n  const docEngine = {\n    mcp_server: \"http://0.0.0.0:8000\",\n    tools: [\"create_docx\", \"create_xlsx\", \"create_pptx\", \"render_cad_preview\", \"analyze_3d_mesh\", \"execute_blender_render\"],\n    cad_file: cadFile\n  };\n\n  const dryRun = !isLive;\n  const stage = 'WF_02c_Verified_Docs';\n\n  return {\n    json: {\n      ...inp,\n      ok: true,\n      stage,\n      entity,\n      brand,\n      isolation,\n      isolated: isIsolated,\n      qdrant_768d_indexing: qdrantIndexing,\n      allow_qdrant_768d: qdrantIndexing,\n      qdrant_allowed: qdrantIndexing,\n      qdrant_collection: qdrantIndexing ? 'drive_knowledge_768d' : 'BLOCKED',\n      matter_id: matterId,\n      dry_run: dryRun,\n      content,\n      doc_engine: docEngine,\n      note: \"02c-verified-doc-architect: OpenSCAD/Typst render + GenOffice & Blender 3D CAD doc package. Canonical 768-D drive_knowledge_768d gating only for INTERNAL.\"\n    },\n    pairedItem: { item: index }\n  };\n});",
+        "jsCode": "return $input.all().map((item, index) => {\n  const inp = item?.json ?? {};\n\n  let isLive = inp.live === true || inp.dry_run === false;\n  let brand = inp.brand || 'spatialops';\n  let entity = inp.entity || 'SpatialOps, LLC';\n  let isIsolated = (inp.isolation !== 'INTERNAL') || inp.isolated === true;\n  let isolation = isIsolated ? 'CLIENT_ISOLATED' : 'INTERNAL';\n  let matterId = inp.matter_id || inp.matterId || null;\n  let content = inp.content || inp.args || inp.rawText || '';\n\n  if (typeof content === 'string' && content) {\n    const tokens = content.split(/\\s+/);\n    for (const token of tokens) {\n      const t = token.toUpperCase();\n      if (t === 'LIVE') isLive = true;\n      if (t === 'DRY' || t === 'DRY-RUN' || t === 'DRY_RUN') isLive = false;\n      if (['SLC', 'SLCREATIONS'].includes(t)) {\n        brand = 'slcreations';\n        entity = 'SLCreations, LLC';\n      }\n      if (['SO', 'SPATIALOPS'].includes(t)) {\n        brand = 'spatialops';\n        entity = 'SpatialOps, LLC';\n      }\n      if (['DF', 'DEFIANT', 'DEFIANTFUNGI'].includes(t)) {\n        brand = 'defiantfungi';\n        entity = 'Defiant Fungi';\n      }\n      if (t === 'CLIENT_ISOLATED' || t === 'CLIENT-ISOLATED') {\n        isolation = 'CLIENT_ISOLATED';\n        isIsolated = true;\n      }\n      if (/^MAT-\\d{8}-\\d{3}$/i.test(token)) {\n        matterId = token;\n      }\n    }\n  }\n\n  const matterIdStr = matterId !== null && matterId !== undefined ? String(matterId).trim() : '';\n  const invalidMatterId = inp.invalid_matter_id === true || (Boolean(matterIdStr) && !/^MAT-\\d{8}-\\d{3}$/.test(matterIdStr));\n  const includeStaticSite = inp.include_static_site === true || inp.include_static_site === 'true' || inp.include_static_site === '1' || inp.include_static_site === 1;\n  const qdrantIndexing = !isIsolated && inp.qdrant_768d_indexing !== false && inp.allow_qdrant_768d !== false;\n  const cadFile = inp.cad_file || inp.stl_path || null;\n  const docEngine = {\n    mcp_server: \"http://host.docker.internal:8726\",\n    tools: [\"create_docx\", \"create_xlsx\", \"create_pptx\", \"render_cad_preview\", \"analyze_3d_mesh\", \"execute_blender_render\"],\n    cad_file: cadFile\n  };\n\n  const dryRun = !isLive;\n  const stage = 'WF_02c_Verified_Docs';\n\n  return {\n    json: {\n      ...inp,\n      ok: !invalidMatterId,\n      invalid_matter_id: invalidMatterId,\n      stage,\n      entity,\n      brand,\n      isolation,\n      isolated: isIsolated,\n      include_static_site: includeStaticSite,\n      qdrant_768d_indexing: qdrantIndexing,\n      allow_qdrant_768d: qdrantIndexing,\n      qdrant_allowed: qdrantIndexing,\n      qdrant_collection: qdrantIndexing ? 'drive_knowledge_768d' : 'BLOCKED',\n      matter_id: matterIdStr || null,\n      dry_run: dryRun,\n      content,\n      doc_engine: docEngine,\n      note: \"02c-verified-doc-architect: OpenSCAD/Typst render + GenOffice & Blender 3D CAD doc package. Canonical 768-D drive_knowledge_768d gating only for INTERNAL.\"\n    },\n    pairedItem: { item: index }\n  };\n});",
         "mode": "runOnceForAllItems"
       },
       "id": "guard-wf_02c_verified_docs",
@@ -70,7 +70,7 @@
       }
     },
     {
-      "name": "HTTP Request (POST /v1/publish)",
+      "name": "HTTP Request (POST /api/stage02c/compile)",
       "position": [
         912,
         304
@@ -89,11 +89,19 @@
             {
               "value": "application/json",
               "name": "Content-Type"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            },
+            {
+              "value": "={{ $json.tenant_id || $json.tenantId || 'internal' }}",
+              "name": "X-Tenant-Id"
             }
           ]
         },
-        "url": "http://flightdeck:8000/v1/publish",
-        "jsonBody": "={{ JSON.stringify({\n  matter_id: $json.matter_id || null,\n  entity: $json.entity || 'SpatialOps, LLC',\n  brand: $json.brand || 'spatialops',\n  isolation: $json.isolation || 'CLIENT_ISOLATED',\n  qdrant_768d_indexing: $json.qdrant_768d_indexing === true,\n  qdrant_allowed: $json.qdrant_allowed === true,\n  dry_run: false,\n  source: 'n8n:wf-02c-docs',\n  content: $json.content || $json.args || $json.rawText || '',\n  doc_engine: $json.doc_engine || null\n}) }}",
+        "url": "http://host.docker.internal:8726/api/stage02c/compile",
+        "jsonBody": "={{ JSON.stringify({\n  matter_id: $json.matter_id || null,\n  entity: $json.entity || 'SpatialOps, LLC',\n  brand: $json.brand || 'spatialops',\n  tenant_id: $json.tenant_id || $json.tenantId || 'internal',\n  include_static_site: $json.include_static_site === true,\n  isolation: $json.isolation || 'CLIENT_ISOLATED',\n  qdrant_768d_indexing: $json.qdrant_768d_indexing === true,\n  qdrant_allowed: $json.qdrant_allowed === true,\n  dry_run: false,\n  source: 'n8n:wf-02c-docs',\n  content: $json.content || $json.args || $json.rawText || '',\n  doc_engine: $json.doc_engine || null\n}) }}",
         "contentType": "json",
         "sendHeaders": true,
         "method": "POST",
@@ -338,7 +346,7 @@
         ]
       ]
     },
-    "HTTP Request (POST /v1/publish)": {
+    "HTTP Request (POST /api/stage02c/compile)": {
       "main": [
         [
           {
@@ -384,7 +392,7 @@
           {
             "index": 0,
             "type": "main",
-            "node": "HTTP Request (POST /v1/publish)"
+            "node": "HTTP Request (POST /api/stage02c/compile)"
           }
         ],
         [

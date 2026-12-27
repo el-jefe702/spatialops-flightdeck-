@@ -355,6 +355,12 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Workflow JSON file(s) or directory(ies) to lint. Defaults to ./n8n if omitted.",
     )
     parser.add_argument(
+        "--repo-root",
+        type=pathlib.Path,
+        default=None,
+        help="Optional repository root directory to also scan top-level *.json workflow files.",
+    )
+    parser.add_argument(
         "--json",
         action="store_true",
         dest="as_json",
@@ -374,6 +380,12 @@ def main(argv: list[str] | None = None) -> int:
             target_paths = [default_dir]
 
     files = collect_json_files(target_paths)
+    if args.repo_root is not None and args.repo_root.is_dir():
+        seen = {p.resolve() for p in files}
+        for root_json in sorted(p for p in args.repo_root.glob("*.json") if p.is_file()):
+            if root_json.resolve() not in seen:
+                files.append(root_json)
+                seen.add(root_json.resolve())
     if not files:
         print("n8n workflow lint: no JSON files found to check.", file=sys.stderr)
         return 1

@@ -415,7 +415,16 @@
         },
         "jsonBody": "={{ JSON.stringify({ model: 'nomic-embed-text', prompt: [String($('Page 1 - Tier 1 Baseline').first().json.Entity || ''), String($('Page 1 - Tier 1 Baseline').first().json['Project Title'] || ''), String($('Page 1 - Tier 1 Baseline').first().json['Scope Summary'] || '')].filter(Boolean).join(' - ').slice(0, 4000) }) }}",
         "url": "http://host.docker.internal:11434/api/embeddings",
-        "method": "POST"
+        "method": "POST",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        }
       },
       "id": "b62e9cfd-b4e1-44a0-ac13-d572f50f1c1f"
     },
@@ -433,7 +442,16 @@
         },
         "specifyBody": "json",
         "sendBody": true,
-        "jsonBody": "={{ JSON.stringify({ vector: $json.embedding, limit: 5, with_payload: true, filter: { must: [{ key: 'entity', match: { value: $('Page 1 - Tier 1 Baseline').first().json.Entity } }, { key: 'isolation', match: { value: 'INTERNAL' } }] } }) }}"
+        "jsonBody": "={{ JSON.stringify({ vector: $json.embedding, limit: 5, with_payload: true, filter: { must: [{ key: 'entity', match: { value: $('Page 1 - Tier 1 Baseline').first().json.Entity } }, { key: 'isolation', match: { value: 'INTERNAL' } }] } }) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        }
       },
       "retryOnFail": true,
       "id": "180f7efb-69d1-4875-9a4f-d013c8e03773",
@@ -457,7 +475,16 @@
           "timeout": 15000
         },
         "url": "http://host.docker.internal:11434/api/generate",
-        "sendBody": true
+        "sendBody": true,
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        }
       },
       "id": "2a9ff78b-f714-4f63-8193-f4714836ac88",
       "waitBetweenTries": 1000,

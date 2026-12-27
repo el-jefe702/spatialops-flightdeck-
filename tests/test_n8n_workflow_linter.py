@@ -171,7 +171,7 @@ def test_cli_exits_nonzero_on_negative_fixtures_and_zero_on_clean_exports(tmp_pa
 
 def test_repo_n8n_workflows_pass_linter() -> None:
     proc = subprocess.run(
-        [sys.executable, str(LINTER_SCRIPT), str(REPO_ROOT / "n8n")],
+        [sys.executable, str(LINTER_SCRIPT), str(REPO_ROOT / "n8n"), "--repo-root", str(REPO_ROOT)],
         capture_output=True,
         text=True,
     )
@@ -378,3 +378,30 @@ def test_flags_qdrant_scroll_or_search_without_internal_must_filter(tmp_path: Pa
     }
     good_path = _write_workflow(tmp_path, "good_qdrant.json", good_scroll)
     assert lint_n8n_workflows.lint_file(good_path) == []
+
+
+def test_cli_repo_root_catches_root_level_workflow_lint_violations(tmp_path: Path) -> None:
+    n8n_dir = tmp_path / "n8n"
+    n8n_dir.mkdir()
+    _write_workflow(
+        n8n_dir,
+        "clean.json",
+        _make_workflow(
+            js_code="return $input.all().map((item, index) => ({ json: item?.json ?? {}, pairedItem: { item: index } }));",
+            mode="runOnceForAllItems",
+        ),
+    )
+    _write_workflow(
+        tmp_path,
+        "n8n-stale-root.json",
+        _make_workflow(js_code="const raw = $input.first().json || {}; return [{ json: raw }];"),
+    )
+
+    proc = subprocess.run(
+        [sys.executable, str(LINTER_SCRIPT), str(n8n_dir), "--repo-root", str(tmp_path)],
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 1
+    assert "code-v2-unguarded-input-first-json" in proc.stderr
+    assert "n8n-stale-root.json" in proc.stderr

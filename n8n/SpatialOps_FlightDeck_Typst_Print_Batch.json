@@ -23,7 +23,16 @@
           "timeout": 30000
         },
         "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth"
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        }
       },
       "id": "5ae3e7e5-69d6-498c-b6ea-60159cd435eb",
       "name": "POST Host Print Runner",
