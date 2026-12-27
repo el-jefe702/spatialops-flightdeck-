@@ -1,7 +1,9 @@
 """Comprehensive unit and route tests for centralized stage-gate guards and default gate seeding."""
 from __future__ import annotations
 
+import hashlib
 import io
+import subprocess
 import sys
 import zipfile
 from pathlib import Path
@@ -78,19 +80,34 @@ def _assert_structured_error(payload: dict[str, Any], expected_error: str, expec
 # ---------------------------------------------------------------------------
 
 
-def test_precondition_table_covers_all_ten_stage_routes() -> None:
+def test_precondition_table_covers_all_twenty_four_guarded_routes() -> None:
     expected_routes = {
         "POST /api/matters",
+        "POST /api/matter/nickname",
+        "POST /api/matter/remove",
         "POST /api/state",
         "POST /api/matters/<id>/reinject",
+        "POST /api/stage01/voice",
+        "POST /api/stage01b/score",
+        "POST /api/stage01/discover",
+        "POST /api/stage01/lock_specs",
+        "POST /api/stage01/discovery_brief",
+        "POST /api/stage03m1/approve",
+        "POST /api/stage03m1/quote",
+        "POST /api/stage03m1/estimate",
+        "POST /api/stage03m1/quote_sow",
         "POST /api/stage02/generate",
         "POST /api/stage02/revise",
         "POST /api/stage02/save",
         "POST /api/stage02c/compile",
         "POST /api/stage03m2/invoice",
         "POST /api/stage04/commit",
+        "POST /api/stage04/handoff_signoff",
         "GET /api/stage05/bundle",
+        "POST /api/templates/letterhead/compile",
+        "POST /api/templates/compile",
     }
+    assert len(expected_routes) == 24
     assert set(stage_guards.STAGE_ROUTE_PRECONDITIONS.keys()) == expected_routes
 
 
@@ -477,3 +494,194 @@ def test_stage04_commit_records_dynamic_revision_verdict_and_unlocks_stage05_bun
     assert h_05.status_code == 200
     with zipfile.ZipFile(io.BytesIO(h_05.wfile.getvalue()), "r") as zf:
         assert "release_bundle_manifest.json" in zf.namelist()
+
+
+# ---------------------------------------------------------------------------
+# 7. Expanded Guard Coverage Across All 14 Newly Guarded Mutation Routes
+# ---------------------------------------------------------------------------
+
+
+def _install_mock_typst(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fake_run(cmd: list[str], *args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        digest = hashlib.sha256("|".join(cmd).encode("utf-8")).digest()
+        Path(cmd[-1]).write_bytes(b"%PDF-1.4\n" + digest)
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "check_output", lambda *args, **kwargs: "typst 0.15.1")
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+
+@pytest.mark.parametrize("lock_mode", ["frozen_release", "failed_hard"])
+def test_all_fourteen_newly_guarded_routes_return_409_matter_frozen(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, lock_mode: str
+) -> None:
+    data_dir = _init_temp_db(monkeypatch, tmp_path)
+    mid = "MAT-20261227-070"
+    db.create_matter(
+        "internal",
+        mid,
+        entity="SpatialOps",
+        nickname="Immutable Rig",
+        intake_summary="Original scope",
+    )
+    if lock_mode == "frozen_release":
+        db.update_state(
+            "internal",
+            {
+                "matter_id": mid,
+                "frozenRelease": True,
+                "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS", "04": "COMMITTED_V1_1"},
+            },
+            allow_quote_approval=True,
+        )
+    else:
+        db.update_state(
+            "internal",
+            {
+                "matter_id": mid,
+                "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS"},
+            },
+            allow_quote_approval=True,
+        )
+        h_fail = _DummyHandler("/api/matter/fail_hard")
+        routes_stage01.handle_post_stage01(
+            h_fail, "/api/matter/fail_hard", {"matter_id": mid, "reason": "Tolerance hard failure"}
+        )
+        assert h_fail.status_code == 200
+
+    bypass = {
+        "pilot_zero": True,
+        "bypass_quote_brake": True,
+        "skip_quote_brake": True,
+        "force": True,
+    }
+
+    # Ensure Ollama and Typst are never invoked for rejected requests
+    def _fail_if_called(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("Expensive compile/LLM call should not run on rejected route")
+
+    monkeypatch.setattr(subprocess, "run", _fail_if_called)
+
+    stage01_routes: list[tuple[str, dict[str, Any]]] = [
+        ("/api/matter/nickname", {"matter_id": mid, "content": "Attempt rename", **bypass}),
+        ("/api/matter/remove", {"matter_id": mid, **bypass}),
+        ("/api/stage01/voice", {"matter_id": mid, "transcript": "Override tolerance", **bypass}),
+        ("/api/stage01b/score", {"matter_id": mid, "margin": 95, "repeatability": 95, "speed": 95, **bypass}),
+        ("/api/stage01/discover", {"matter_id": mid, "brief": "Overwrite discovery", **bypass}),
+        ("/api/stage01/lock_specs", {"matter_id": mid, "notes": "Overwrite locked specs", **bypass}),
+        ("/api/stage03m1/approve", {"matter_id": mid, "pricing_tier": "STANDARD", "quote_usd": 999.0, **bypass}),
+        ("/api/stage03m1/quote", {"matter_id": mid, "pricing_tier": "STANDARD", **bypass}),
+        ("/api/stage03m1/estimate", {"matter_id": mid, "content": "Re-estimate locked matter", **bypass}),
+    ]
+    for route, payload in stage01_routes:
+        h = _DummyHandler(route)
+        routes_stage01.handle_post_stage01(h, route, payload)
+        assert h.status_code == 409, f"Expected 409 MATTER_FROZEN on {route} ({lock_mode}), got {h.status_code}"
+        _assert_structured_error(h.json_body, "MATTER_FROZEN", mid)
+
+    stage02c_04_routes: list[tuple[str, dict[str, Any]]] = [
+        ("/api/stage01/discovery_brief", {"matter_id": mid, **bypass}),
+        ("/api/stage03m1/quote_sow", {"matter_id": mid, **bypass}),
+        ("/api/stage04/handoff_signoff", {"matter_id": mid, **bypass}),
+        ("/api/templates/letterhead/compile", {"matter_id": mid, "title": "Frozen Letterhead", **bypass}),
+        ("/api/templates/compile", {"matter_id": mid, "template": "print_pack_datasheet", **bypass}),
+    ]
+    for route, payload in stage02c_04_routes:
+        h = _DummyHandler(route)
+        routes_stage02c_04.handle_post_stage02c_04(h, route, payload)
+        assert h.status_code == 409, f"Expected 409 MATTER_FROZEN on {route} ({lock_mode}), got {h.status_code}"
+        _assert_structured_error(h.json_body, "MATTER_FROZEN", mid)
+
+    # Matter still exists, nickname unchanged, and no PDF artifacts written to mdir
+    after = db.get_state("internal", mid)
+    assert after["nickname"] == "Immutable Rig"
+    assert after["frozenRelease"] is True
+    if lock_mode == "failed_hard":
+        assert after["gates"]["02"] == "FAILED_HARD"
+    mdir = data_dir / "tenants" / "internal" / mid
+    if mdir.exists():
+        assert not list(mdir.glob("*.pdf"))
+
+
+def test_stage04_handoff_signoff_enforces_quote_brake_and_02c_predecessor(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    data_dir = _init_temp_db(monkeypatch, tmp_path)
+    _install_mock_typst(monkeypatch)
+    mid = "MAT-20261227-080"
+    db.create_matter("internal", mid, entity="SpatialOps", nickname="Handoff Guard Rig", intake_summary="Bracket")
+    bypass = {
+        "pilot_zero": True,
+        "bypass_quote_brake": True,
+        "skip_quote_brake": True,
+        "force": True,
+    }
+
+    # 1. Stage 00 unapproved matter -> 409 QUOTE_BRAKE_ENGAGED (even with bypass keys)
+    h_unapproved = _DummyHandler("/api/stage04/handoff_signoff")
+    routes_stage02c_04.handle_post_stage02c_04(
+        h_unapproved, "/api/stage04/handoff_signoff", {"matter_id": mid, **bypass}
+    )
+    assert h_unapproved.status_code == 409
+    _assert_structured_error(h_unapproved.json_body, "QUOTE_BRAKE_ENGAGED", mid)
+    assert not (data_dir / "tenants" / "internal" / mid).exists()
+
+    # 2. 03-M1 approved, but 02c is PENDING -> 409 STAGE_PRECONDITION_FAILED (blocking_gate 02c)
+    db.update_state("internal", {"matter_id": mid, "gates": {"03-m1": "APPROVED"}}, allow_quote_approval=True)
+    h_pre02c = _DummyHandler("/api/stage04/handoff_signoff")
+    routes_stage02c_04.handle_post_stage02c_04(
+        h_pre02c, "/api/stage04/handoff_signoff", {"matter_id": mid, **bypass}
+    )
+    assert h_pre02c.status_code == 409
+    _assert_structured_error(h_pre02c.json_body, "STAGE_PRECONDITION_FAILED", mid)
+    assert h_pre02c.json_body["blocking_gate"]["stage"] == "02c"
+
+    # 3. 03-M1 approved and 02c is HOLD -> still 409 STAGE_PRECONDITION_FAILED
+    db.update_state("internal", {"matter_id": mid, "gates": {"02c": "HOLD"}})
+    h_hold = _DummyHandler("/api/stage04/handoff_signoff")
+    routes_stage02c_04.handle_post_stage02c_04(
+        h_hold, "/api/stage04/handoff_signoff", {"matter_id": mid, **bypass}
+    )
+    assert h_hold.status_code == 409
+    _assert_structured_error(h_hold.json_body, "STAGE_PRECONDITION_FAILED", mid)
+    assert h_hold.json_body["blocking_gate"]["stage"] == "02c"
+    assert h_hold.json_body["blocking_gate"]["verdict"] == "HOLD"
+
+    # 4. 03-M1 approved, 02c PASS, and Stage 04 COMMITTED (unfrozen) -> 200 PASS
+    db.update_state(
+        "internal",
+        {"matter_id": mid, "gates": {"02": "FILES_PRODUCED", "02c": "PASS", "04": "COMMITTED_V1_1"}},
+    )
+    h_ok = _DummyHandler("/api/stage04/handoff_signoff")
+    routes_stage02c_04.handle_post_stage02c_04(
+        h_ok, "/api/stage04/handoff_signoff", {"matter_id": mid}
+    )
+    assert h_ok.status_code == 200
+    assert h_ok.json_body["status"] == "PASS"
+
+
+def test_standalone_non_matter_nickname_and_letterhead_compile_still_return_200(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _init_temp_db(monkeypatch, tmp_path)
+    _install_mock_typst(monkeypatch)
+
+    # Standalone POST /api/matter/nickname without matter_id
+    h_nick = _DummyHandler("/api/matter/nickname")
+    routes_stage01.handle_post_stage01(
+        h_nick, "/api/matter/nickname", {"content": "Custom aluminum bracket for sensor mount"}
+    )
+    assert h_nick.status_code == 200
+    assert h_nick.json_body["nickname"] == "Guard Test Rig"
+    assert h_nick.json_body["state"] is None
+
+    # Standalone POST /api/templates/letterhead/compile without matter_id
+    h_lh = _DummyHandler("/api/templates/letterhead/compile")
+    routes_stage02c_04.handle_post_stage02c_04(
+        h_lh,
+        "/api/templates/letterhead/compile",
+        {"entity": "SpatialOps", "title": "Standalone Memo", "body": "No matter attached."},
+    )
+    assert h_lh.status_code == 200
+    assert h_lh.json_body["status"] == "PASS"
+    assert "matter_id" not in h_lh.json_body
