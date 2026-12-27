@@ -962,6 +962,14 @@ def get_conn() -> Iterator[sqlite3.Connection]:
         conn.close()
 
 
+@contextmanager
+def get_write_conn() -> Iterator[sqlite3.Connection]:
+    """Yield a local SQLite connection with an immediate write lock acquired before any query."""
+    with get_conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        yield conn
+
+
 def _apply_postgres_schema(dsn: str) -> None:
     import psycopg
     from psycopg.rows import dict_row
@@ -1792,8 +1800,8 @@ def generate_next_matter_id(
         ).fetchall()
     else:
         existing_rows = conn.execute(
-            "SELECT matter_id FROM matters WHERE matter_id LIKE ?",
-            (f"MAT-{date_ymd}-%",),
+            "SELECT matter_id FROM matters WHERE tenant_id = ? AND matter_id LIKE ?",
+            (tid, f"MAT-{date_ymd}-%"),
         ).fetchall()
     for row in existing_rows:
         existing_id = row["matter_id"]
@@ -1821,7 +1829,7 @@ def ensure_tenant(
             _ensure_tenant_pg(conn, tid, name=name, plan=plan, now=now)
             row = conn.execute("SELECT * FROM tenants WHERE tenant_id = %s", (tid,)).fetchone()
             return dict(row)
-    with get_conn() as conn:
+    with get_write_conn() as conn:
         conn.execute(
             "INSERT OR IGNORE INTO tenants (tenant_id, name, plan, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
             (tid, name or tid, plan, now, now),
@@ -1859,7 +1867,7 @@ def next_matter_id(
                 raise OverflowError("matter_sequence_exhausted")
         return f"MAT-{ymd}-{seq:03d}"
 
-    with get_conn() as conn:
+    with get_write_conn() as conn:
         conn.execute(
             "INSERT OR IGNORE INTO tenants (tenant_id, name, plan, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
             (tid, tid, "internal" if tid == DEFAULT_TENANT_ID else "saas", now, now),
@@ -2458,7 +2466,7 @@ def seed_demo_matter(tenant_id: str | None = None) -> dict[str, Any]:
     if is_pg:
         with pg_transaction(tid) as conn:
             return _run(conn)
-    with get_conn() as conn:
+    with get_write_conn() as conn:
         return _run(conn)
 
 
@@ -2493,7 +2501,7 @@ def clear_demo_matters(tenant_id: str | None = None) -> dict[str, Any]:
     if is_pg:
         with pg_transaction(tid) as conn:
             return _run(conn)
-    with get_conn() as conn:
+    with get_write_conn() as conn:
         return _run(conn)
 
 
@@ -2759,7 +2767,7 @@ def replace_quote_line_items(
     if is_postgres_enabled():
         with pg_transaction(tid) as conn:
             return _replace_line_items_conn(conn, matter_id, items, now, tenant_id=tid)
-    with get_conn() as conn:
+    with get_write_conn() as conn:
         return _replace_line_items_conn(conn, matter_id, items, now, tenant_id=tid)
 
 
@@ -2803,7 +2811,7 @@ def add_quote_line_item(
                 ),
             ).fetchone()
             return _row_to_line_item(row)
-    with get_conn() as conn:
+    with get_write_conn() as conn:
         max_row = conn.execute(
             "SELECT COALESCE(MAX(sort_order), -1) AS m FROM quote_line_items WHERE tenant_id = ? AND matter_id = ?",
             (tid, matter_id),
@@ -2846,7 +2854,7 @@ def update_quote_line_item(
     _ensure_initialized()
     tid = validate_tenant_id(tenant_id)
     now = utc_now()
-    ctx = pg_transaction(tid) if is_postgres_enabled() else get_conn()
+    ctx = pg_transaction(tid) if is_postgres_enabled() else get_write_conn()
     with ctx as conn:
         is_pg = not isinstance(conn, sqlite3.Connection)
         ph = "%s" if is_pg else "?"
@@ -2898,7 +2906,7 @@ def update_quote_line_item(
 def delete_quote_line_item(tenant_id: str, matter_id: str, item_id: int) -> bool:
     _ensure_initialized()
     tid = validate_tenant_id(tenant_id)
-    ctx = pg_transaction(tid) if is_postgres_enabled() else get_conn()
+    ctx = pg_transaction(tid) if is_postgres_enabled() else get_write_conn()
     with ctx as conn:
         is_pg = not isinstance(conn, sqlite3.Connection)
         ph = "%s" if is_pg else "?"
@@ -2917,7 +2925,7 @@ def reorder_quote_line_items(
     _ensure_initialized()
     tid = validate_tenant_id(tenant_id)
     now = utc_now()
-    ctx = pg_transaction(tid) if is_postgres_enabled() else get_conn()
+    ctx = pg_transaction(tid) if is_postgres_enabled() else get_write_conn()
     with ctx as conn:
         is_pg = not isinstance(conn, sqlite3.Connection)
         ph = "%s" if is_pg else "?"
@@ -2939,7 +2947,7 @@ def save_quote_bundle(
     _ensure_initialized()
     tid = validate_tenant_id(tenant_id)
     now = utc_now()
-    ctx = pg_transaction(tid) if is_postgres_enabled() else get_conn()
+    ctx = pg_transaction(tid) if is_postgres_enabled() else get_write_conn()
     event_to_log: tuple[str, str] | None = None
     with ctx as conn:
         is_pg = not isinstance(conn, sqlite3.Connection)
@@ -3797,7 +3805,7 @@ def create_tenant_api_key(
             ).fetchone()
             key_id = int(row["id"])
     else:
-        with get_conn() as conn:
+        with get_write_conn() as conn:
             cur = conn.execute(
                 """
                 INSERT INTO tenant_api_keys (
@@ -3934,7 +3942,7 @@ def revoke_tenant_api_key(
     if is_postgres_enabled():
         with pg_transaction(DEFAULT_TENANT_ID) as conn:
             return _run(conn)
-    with get_conn() as conn:
+    with get_write_conn() as conn:
         return _run(conn)
 
 
@@ -4493,16 +4501,26 @@ def apply_billing_sync_event(
     now = utc_now()
 
     def _run(conn: Any, ph: str) -> dict[str, Any]:
-        existing = conn.execute(
-            f"SELECT event_id, received_at, status FROM billing_sync_events WHERE event_id = {ph}",
-            (eid,),
-        ).fetchone()
-        if existing:
+        p4 = ", ".join([ph] * 4)
+        ev_cur = conn.execute(
+            f"""
+            INSERT INTO billing_sync_events (
+                event_id, tenant_id, event_type, payload_sha256, status, received_at
+            ) VALUES ({p4}, 'applied', {ph})
+            ON CONFLICT(event_id) DO NOTHING
+            """,
+            (eid, tid, etype, payload_sha256, now),
+        )
+        if ev_cur.rowcount == 0:
+            existing = conn.execute(
+                f"SELECT event_id, received_at, status FROM billing_sync_events WHERE event_id = {ph}",
+                (eid,),
+            ).fetchone()
             return {
                 "applied": False,
                 "deduplicated": True,
                 "event_id": eid,
-                "first_seen_at": existing["received_at"],
+                "first_seen_at": existing["received_at"] if existing else now,
             }
 
         raw_plan = (
@@ -4726,16 +4744,6 @@ def apply_billing_sync_event(
             ),
         )
 
-        p5 = ", ".join([ph] * 4)
-        conn.execute(
-            f"""
-            INSERT INTO billing_sync_events (
-                event_id, tenant_id, event_type, payload_sha256, status, received_at
-            ) VALUES ({p5}, 'applied', {ph})
-            """,
-            (eid, tid, etype, payload_sha256, now),
-        )
-
         sub_row = conn.execute(f"SELECT * FROM subscriptions WHERE tenant_id = {ph}", (tid,)).fetchone()
         plan_row = conn.execute(f"SELECT * FROM plans WHERE plan_code = {ph}", (plan_code,)).fetchone()
         return {
@@ -4750,7 +4758,7 @@ def apply_billing_sync_event(
     if is_postgres_enabled():
         with pg_transaction() as conn:
             return _run(conn, "%s")
-    with get_conn() as conn:
+    with get_write_conn() as conn:
         return _run(conn, "?")
 
 
@@ -4778,7 +4786,7 @@ def upsert_subscription(
         raise ValueError("tenant_id is required")
     _ensure_initialized()
     now = utc_now()
-    with get_conn() as conn:
+    with get_write_conn() as conn:
         existing = conn.execute(
             "SELECT * FROM subscriptions WHERE tenant_id = ?", (tid,)
         ).fetchone()
@@ -4951,7 +4959,7 @@ def record_usage_event(
             ).fetchone()
             ev_id = int(row["id"]) if row else 0
     else:
-        with get_conn() as conn:
+        with get_write_conn() as conn:
             cur = conn.execute(
                 """
                 INSERT INTO usage_events (
@@ -5065,24 +5073,25 @@ def record_stripe_webhook_event(
     now = utc_now()
 
     def _run(conn: Any, ph: str) -> dict[str, Any]:
-        existing = conn.execute(
-            f"SELECT received_at FROM stripe_webhook_events WHERE event_id = {ph}",
-            (eid,),
-        ).fetchone()
-        if existing:
-            return {
-                "accepted": False,
-                "event_id": eid,
-                "first_seen_at": existing["received_at"],
-            }
         p5 = ", ".join([ph] * 5)
-        conn.execute(
+        cur = conn.execute(
             f"""
             INSERT INTO stripe_webhook_events (event_id, event_type, tenant_id, payload_sha256, received_at)
             VALUES ({p5})
+            ON CONFLICT(event_id) DO NOTHING
             """,
             (eid, str(event_type or ""), str(tenant_id or ""), str(payload_sha256 or ""), now),
         )
+        if cur.rowcount == 0:
+            existing = conn.execute(
+                f"SELECT received_at FROM stripe_webhook_events WHERE event_id = {ph}",
+                (eid,),
+            ).fetchone()
+            return {
+                "accepted": False,
+                "event_id": eid,
+                "first_seen_at": existing["received_at"] if existing else now,
+            }
         return {
             "accepted": True,
             "event_id": eid,
@@ -5092,7 +5101,7 @@ def record_stripe_webhook_event(
     if is_postgres_enabled():
         with pg_transaction() as conn:
             return _run(conn, "%s")
-    with get_conn() as conn:
+    with get_write_conn() as conn:
         return _run(conn, "?")
 
 
