@@ -5,6 +5,7 @@ import json
 import urllib.parse
 from typing import Any
 
+import brand_publisher
 import db
 from whitelabel import asset_generator as ag
 from whitelabel import engine as tb
@@ -168,12 +169,16 @@ def handle_get_branding(handler: Any, path: str, qs: dict[str, Any], send_body: 
         try:
             with STATE_LOCK:
                 kit = tb.load_tenant_brand(slug)
+                pub_info = brand_publisher.get_tenant_publish_status(kit["slug"])
         except ValueError as exc:
             handler._send_json(400, {"error": "invalid_tenant_slug", "message": str(exc)}, send_body=send_body)
             return True
         except LookupError as exc:
             handler._send_json(404, {"error": "tenant_not_found", "message": str(exc)}, send_body=send_body)
             return True
+        kit["publish_status"] = pub_info["status"]
+        kit["subdomain_url"] = pub_info["subdomain_url"]
+        kit["publish"] = pub_info
         handler._send_json(200, kit, send_body=send_body)
         return True
 
@@ -295,10 +300,44 @@ def handle_post_branding(
         try:
             with STATE_LOCK:
                 kit = tb.save_tenant_brand(slug, body)
+                pub_info = brand_publisher.get_tenant_publish_status(kit["slug"])
         except ValueError as exc:
             handler._send_json(422, {"error": "invalid_brand_kit", "message": str(exc)})
             return True
-        handler._send_json(200, {"ok": True, "brand_kit": kit})
+        kit["publish_status"] = pub_info["status"]
+        kit["subdomain_url"] = pub_info["subdomain_url"]
+        kit["publish"] = pub_info
+        handler._send_json(
+            200,
+            {
+                "ok": True,
+                "brand_kit": kit,
+                "publish_status": pub_info["status"],
+                "subdomain_url": pub_info["subdomain_url"],
+                "publish": pub_info,
+            },
+        )
+        return True
+
+    if resource == "brand" and len(parts) == 5 and parts[4] == "publish":
+        if not db.require_write(handler):
+            return True
+        ok, _ = _enforce_tenant_scope(handler, target_slug=slug, qs=qs, body=body)
+        if not ok:
+            return True
+        try:
+            with STATE_LOCK:
+                pub_result = brand_publisher.publish_tenant_brand(slug)
+        except LookupError as exc:
+            handler._send_json(404, {"error": "tenant_not_found", "message": str(exc)})
+            return True
+        except ValueError as exc:
+            handler._send_json(422, {"error": "invalid_brand_publish", "message": str(exc)})
+            return True
+        except OSError as exc:
+            handler._send_json(500, {"error": "publish_io_error", "message": str(exc)})
+            return True
+        handler._send_json(200, {"ok": True, **pub_result})
         return True
 
     if resource == "assets" and len(parts) == 4:

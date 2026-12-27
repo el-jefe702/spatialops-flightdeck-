@@ -15,8 +15,7 @@
   <link rel="stylesheet" href="/assets/vendor/tailwind.min.css" />
   <link rel="stylesheet" href="/assets/flightdeck-polish.css" />
   <link rel="stylesheet" href="/brand.css" />
-  <script src="/assets/vendor/telegram-web-app.js"></script>
-  <script src="/assets/flightdeck-tma.js" defer></script>
+  <script src="/assets/flightdeck-tma.js?v=3" defer></script>
   <style>
     body {
       background-color: var(--fd-bg-canvas, #0B0A10);
@@ -243,15 +242,14 @@
       box-shadow: none;
     }
 
-    @media (max-width: 640px) {
-      .fd-launchpad-topbar {
-        padding-left: 0.75rem;
-        padding-right: 0.75rem;
-      }
-      #launchpad-deck {
-        padding-left: 0.75rem;
-        padding-right: 0.75rem;
-      }
+    @media (max-width: 767px) {
+      .fd-launchpad-topbar { padding: 0.375rem 0.75rem; gap: 0.375rem 0.5rem; }
+      .fd-launchpad-topbar nav[aria-label="Primary Controls"] { width: 100%; justify-content: space-between; flex-wrap: nowrap; gap: 0.5rem; }
+      .fd-launchpad-topbar #nav-pipeline-rail-link { flex: 1 1 auto; justify-content: center; }
+      #lp-more-menu .fd-health-pill { width: 100%; justify-content: flex-start; white-space: normal; padding: 0.375rem 0.625rem; border-radius: 4px; }
+      #lp-more-menu .fd-topbar-btn { width: 100%; justify-content: flex-start; border: 0; background: transparent; padding: 0.5rem 0.625rem; }
+      #lp-more-menu .fd-topbar-btn:hover { background: var(--fd-bg-panel-hover, #1E293B); }
+      #launchpad-deck { padding-left: 0.75rem; padding-right: 0.75rem; }
     }
   </style>
 </head>
@@ -262,14 +260,14 @@
 
     <!-- COMPACT SINGLE-ROW TOP HEADER BAR -->
     <header class="fd-launchpad-topbar fd-reveal-hero px-4 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-2 shrink-0" aria-label="Operations Hub Navigation">
-      <div class="flex flex-wrap items-center gap-2 font-mono text-xs min-w-0">
-        <div id="brand-hero-emblem" data-brand-slot="hero-emblem"><span class="fd-status-beacon" aria-hidden="true"></span></div>
-        <span data-brand-slot="hub_label" class="font-mono font-semibold tracking-wider uppercase text-[#F8FAFC]">726 OPERATIONS HUB</span>
-        <span class="text-[#334155]" aria-hidden="true">//</span>
-        <span id="brand-org-label" data-brand-slot="display_name" class="font-mono font-semibold tracking-wider uppercase truncate" style="color: var(--fd-accent-cyan, #00F2FF);">Operations Hub</span>
+      <div class="flex items-center gap-2 font-mono text-xs min-w-0">
+        <div id="brand-hero-emblem" data-brand-slot="hero-emblem" class="shrink-0"><span class="fd-status-beacon" aria-hidden="true"></span></div>
+        <span data-brand-slot="hub_label" class="font-headline font-semibold tracking-tight uppercase text-[#F8FAFC] truncate">OPERATIONS // FLIGHT DECK</span>
+        <span class="hidden sm:inline text-[#334155]" aria-hidden="true">//</span>
+        <span id="brand-org-label" data-brand-slot="display_name" class="hidden sm:inline font-mono font-semibold tracking-wider uppercase truncate" style="color: var(--fd-accent-cyan, #00F2FF);">Operations Hub</span>
       </div>
 
-      <nav aria-label="Primary Controls" class="flex flex-wrap items-center gap-2 font-mono text-xs min-w-0">
+      <nav id="lp-primary-nav" aria-label="Primary Controls" class="flex flex-wrap items-center gap-2 font-mono text-xs min-w-0">
         <span id="health-pill" class="fd-health-pill tabular-nums">Checking system status…</span>
         <a id="nav-pipeline-rail-link" href="/pipeline.html" class="fd-topbar-btn" title="Open 6-Stage Pipeline Command Rail (Alt+R)">
           <span>Pipeline Rail</span>
@@ -285,10 +283,10 @@
         >
           <span>Onboarding &amp; Billing</span>
         </button>
-        <a href="/branding.html" class="fd-topbar-btn" title="White-Label Branding Onboarding &amp; Visual Asset Studio">
+        <a id="nav-brand-studio-link" href="/branding.html" class="fd-topbar-btn" title="White-Label Branding Onboarding &amp; Visual Asset Studio">
           <span>Brand Studio</span>
         </a>
-        <div class="fd-overflow-wrap">
+        <div id="lp-more-wrap" class="fd-overflow-wrap">
           <button
             id="lp-more-menu-btn"
             type="button"
@@ -575,6 +573,14 @@
           </div>
           <div class="flex items-center gap-2">
             <button
+              id="billing-refresh-btn"
+              type="button"
+              hidden
+              class="font-mono text-[11px] px-2.5 py-1 rounded bg-[#0B0A10] border border-[#FFB95F]/60 text-[#FFB95F] hover:bg-[#FFB95F]/15 cursor-pointer transition-colors"
+            >
+              Refresh Status
+            </button>
+            <button
               id="billing-portal-btn"
               type="button"
               hidden
@@ -812,10 +818,10 @@
 
   </div>
 
-  <script src="/assets/flightdeck-core.js?v=2"></script>
-  <script src="/assets/flightdeck-branding.js?v=1"></script>
-  <script src="/assets/flightdeck-shell.js?v=2"></script>
-  <script src="/assets/flightdeck-actions.js?v=2"></script>
+  <script src="/assets/flightdeck-core.js?v=3"></script>
+  <script src="/assets/flightdeck-branding.js?v=3"></script>
+  <script src="/assets/flightdeck-shell.js?v=3"></script>
+  <script src="/assets/flightdeck-actions.js?v=3"></script>
   <script>
     (function () {
       'use strict';
@@ -859,6 +865,7 @@
       const billingPlanNameEl = document.getElementById('billing-plan-name');
       const billingPeriodLabel = document.getElementById('billing-period-label');
       const billingPortalBtn = document.getElementById('billing-portal-btn');
+      const billingRefreshBtn = document.getElementById('billing-refresh-btn');
       const billingFeedbackEl = document.getElementById('billing-feedback-msg');
       const billingQuotaGrid = document.getElementById('billing-quota-grid');
       const billingPlansGrid = document.getElementById('billing-plans-grid');
@@ -871,6 +878,38 @@
 
       let billingPlansCache = [];
       let billingStatusCache = null;
+      let billingPollTimer = null;
+      let billingPollSeq = 0;
+      const BILLING_CHECKOUT_POLL_DELAYS_MS = [1000, 1500, 2000, 2500, 3500, 4500];
+
+      function getBillingTenantId() {
+        return (typeof window.getRequestTenantId === 'function')
+          ? window.getRequestTenantId()
+          : ((typeof window.getActiveTenantId === 'function' && window.getActiveTenantId()) || 'internal');
+      }
+
+      function buildBillingFetchOptions(extra) {
+        const base = extra ? Object.assign({}, extra) : {};
+        const headers = Object.assign({}, base.headers || {}, {
+          'X-Tenant-Id': getBillingTenantId()
+        });
+        const token = typeof window.getAuthToken === 'function' ? window.getAuthToken() : '';
+        if (token && !headers.Authorization && !headers.authorization) {
+          headers.Authorization = 'Bearer ' + token;
+        }
+        base.headers = headers;
+        if (!base.credentials) {
+          base.credentials = 'same-origin';
+        }
+        return base;
+      }
+
+      function clearBillingPollTimer() {
+        if (billingPollTimer) {
+          clearTimeout(billingPollTimer);
+          billingPollTimer = null;
+        }
+      }
 
       function setBillingPanelHidden(hidden) {
         const isHidden = Boolean(hidden);
@@ -954,7 +993,7 @@
         setBillingFeedback('', '');
         const origin = window.location.origin || '';
         const basePath = window.location.pathname || '/';
-        fetch('/api/billing/checkout', {
+        authFetch('/api/billing/checkout', buildBillingFetchOptions({
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -963,7 +1002,7 @@
             success_url: origin + basePath + '?checkout=success&plan=' + encodeURIComponent(planId),
             cancel_url: origin + basePath + '?checkout=canceled'
           })
-        })
+        }))
           .then(function (r) {
             return r.json().then(function (data) { return { ok: r.ok, data: data }; });
           })
@@ -1013,11 +1052,11 @@
         if (options && options.flowType) {
           payload.flow_type = String(options.flowType);
         }
-        fetch('/api/billing/portal', {
+        authFetch('/api/billing/portal', buildBillingFetchOptions({
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload)
-        })
+        }))
           .then(function (r) {
             return r.json().then(function (data) { return { ok: r.ok, data: data }; });
           })
@@ -1054,6 +1093,11 @@
       if (billingPortalBtn) {
         billingPortalBtn.addEventListener('click', function () {
           openStripePortal(billingPortalBtn);
+        });
+      }
+      if (billingRefreshBtn) {
+        billingRefreshBtn.addEventListener('click', function () {
+          refreshBillingStatus();
         });
       }
 
@@ -1265,20 +1309,77 @@
         renderBillingPlans(billingPlansCache, statusData);
       }
 
+      function fetchBillingStatusAuthed() {
+        return authFetch('/api/billing/status', buildBillingFetchOptions())
+          .then(function (r) { return r.ok ? r.json() : null; })
+          .catch(function (err) {
+            console.warn('[flightdeck] billing status fetch failed:', err);
+            return null;
+          });
+      }
+
+      function scheduleCheckoutStatusPoll(seq, attemptIdx) {
+        if (seq !== billingPollSeq) return;
+        if (attemptIdx >= BILLING_CHECKOUT_POLL_DELAYS_MS.length) {
+          clearBillingPollTimer();
+          setBillingFeedback(
+            'Stripe Checkout completed, but webhook sync is still pending. Click "Refresh Status" to check again.',
+            ''
+          );
+          if (billingRefreshBtn) billingRefreshBtn.hidden = false;
+          return;
+        }
+        const delayMs = BILLING_CHECKOUT_POLL_DELAYS_MS[attemptIdx];
+        billingPollTimer = setTimeout(function () {
+          billingPollTimer = null;
+          if (seq !== billingPollSeq) return;
+          setBillingFeedback(
+            'Stripe Checkout completed — syncing verified workspace entitlements… (check ' +
+              (attemptIdx + 1) + '/' + BILLING_CHECKOUT_POLL_DELAYS_MS.length + ')',
+            'success'
+          );
+          fetchBillingStatusAuthed().then(function (statusRes) {
+            if (seq !== billingPollSeq) return;
+            if (statusRes && statusRes.ok) {
+              renderBillingStatus(statusRes);
+              if (statusRes.entitlement && statusRes.entitlement.allowed) {
+                clearBillingPollTimer();
+                if (billingRefreshBtn) billingRefreshBtn.hidden = true;
+                setBillingFeedback('Subscription active — workspace entitlements verified.', 'success');
+                return;
+              }
+            }
+            scheduleCheckoutStatusPoll(seq, attemptIdx + 1);
+          });
+        }, delayMs);
+      }
+
       function loadBillingOnboarding() {
+        clearBillingPollTimer();
+        const seq = ++billingPollSeq;
         const urlParams = new URLSearchParams(window.location.search || '');
         const checkoutFlag = urlParams.get('checkout');
+        const billingParam = urlParams.get('billing');
+        if (billingRefreshBtn) billingRefreshBtn.hidden = true;
         if (checkoutFlag === 'success') {
           setBillingPanelHidden(false);
           setBillingFeedback('Stripe Checkout completed — syncing verified workspace entitlements…', 'success');
         } else if (checkoutFlag === 'canceled') {
           setBillingPanelHidden(false);
           setBillingFeedback('Stripe Checkout was canceled. Select a FieldIT plan below whenever you are ready.', '');
+        } else if (billingParam === 'open') {
+          setBillingPanelHidden(false);
         }
         Promise.all([
-          fetch('/api/billing/plans').then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }),
-          fetch('/api/billing/status').then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; })
+          authFetch('/api/billing/plans', buildBillingFetchOptions())
+            .then(function (r) { return r.ok ? r.json() : null; })
+            .catch(function (err) {
+              console.warn('[flightdeck] billing plans fetch failed:', err);
+              return null;
+            }),
+          fetchBillingStatusAuthed()
         ]).then(function (results) {
+          if (seq !== billingPollSeq) return;
           const plansRes = results[0];
           const statusRes = results[1];
           if (plansRes && Array.isArray(plansRes.plans)) {
@@ -1286,12 +1387,23 @@
           }
           if (statusRes && statusRes.ok) {
             renderBillingStatus(statusRes);
+            if (checkoutFlag === 'success') {
+              if (statusRes.entitlement && statusRes.entitlement.allowed) {
+                if (billingRefreshBtn) billingRefreshBtn.hidden = true;
+                setBillingFeedback('Subscription active — workspace entitlements verified.', 'success');
+              } else {
+                scheduleCheckoutStatusPoll(seq, 0);
+              }
+            }
           } else {
             if (billingStatusPill) {
               billingStatusPill.textContent = 'OFFLINE CACHE';
               billingStatusPill.className = 'fd-billing-status-pill is-grace';
             }
             if (billingPlanNameEl) billingPlanNameEl.textContent = 'Local Entitlement Cache';
+            if (checkoutFlag === 'success') {
+              scheduleCheckoutStatusPoll(seq, 0);
+            }
           }
         });
       }
@@ -2406,11 +2518,32 @@
       // Compact "More" overflow menu
       const lpMoreBtn = document.getElementById('lp-more-menu-btn');
       const lpMoreMenu = document.getElementById('lp-more-menu');
+      const lpPrimaryNav = document.getElementById('lp-primary-nav');
+      const lpMoreWrap = document.getElementById('lp-more-wrap');
+      const lpHealthPill = document.getElementById('health-pill');
+      const lpOnboardingBtn = document.getElementById('btn-open-onboarding-modal');
+      const lpBrandStudioLink = document.getElementById('nav-brand-studio-link');
       if (lpMoreBtn && lpMoreMenu) {
-        function setLpMoreOpen(open) {
-          lpMoreMenu.hidden = !open;
-          lpMoreBtn.setAttribute('aria-expanded', String(open));
+        function setLpMoreOpen(open) { lpMoreMenu.hidden = !open; lpMoreBtn.setAttribute('aria-expanded', String(open)); }
+        function syncLaunchpadNavOverflow(isMobile) {
+          if (!lpPrimaryNav || !lpMoreWrap) return;
+          const tmaLink = document.getElementById('fd-tma-link');
+          if (isMobile) {
+            if (lpBrandStudioLink) { lpBrandStudioLink.setAttribute('role', 'menuitem'); lpMoreMenu.insertBefore(lpBrandStudioLink, tmaLink || lpMoreMenu.firstChild); }
+            if (lpOnboardingBtn) { lpOnboardingBtn.setAttribute('role', 'menuitem'); lpMoreMenu.insertBefore(lpOnboardingBtn, lpBrandStudioLink || tmaLink || lpMoreMenu.firstChild); }
+            if (lpHealthPill) lpMoreMenu.insertBefore(lpHealthPill, lpMoreMenu.firstChild);
+          } else {
+            const railLink = document.getElementById('nav-pipeline-rail-link');
+            if (lpHealthPill) lpPrimaryNav.insertBefore(lpHealthPill, railLink || lpMoreWrap);
+            if (lpOnboardingBtn) { lpOnboardingBtn.removeAttribute('role'); lpPrimaryNav.insertBefore(lpOnboardingBtn, lpMoreWrap); }
+            if (lpBrandStudioLink) { lpBrandStudioLink.removeAttribute('role'); lpPrimaryNav.insertBefore(lpBrandStudioLink, lpMoreWrap); }
+          }
+          setLpMoreOpen(false);
         }
+        const lpMobileMq = window.matchMedia('(max-width: 767px)');
+        syncLaunchpadNavOverflow(lpMobileMq.matches);
+        if (typeof lpMobileMq.addEventListener === 'function') lpMobileMq.addEventListener('change', (ev) => syncLaunchpadNavOverflow(ev.matches));
+        else if (typeof lpMobileMq.addListener === 'function') lpMobileMq.addListener((ev) => syncLaunchpadNavOverflow(ev.matches));
         lpMoreBtn.addEventListener('click', function (e) {
           e.stopPropagation();
           setLpMoreOpen(lpMoreMenu.hidden);
@@ -2540,6 +2673,6 @@
       }
     })();
   </script>
-  <script src="/assets/flightdeck-upload.js?v=2"></script>
+  <script src="/assets/flightdeck-upload.js?v=3"></script>
 </body>
 </html>
