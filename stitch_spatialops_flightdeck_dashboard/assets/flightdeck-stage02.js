@@ -825,7 +825,7 @@ function mountStage02DeliverableWorkbench() {
       allowedExtensions: typeof ALLOWED_STAGE02_SAVE_EXTS !== 'undefined' ? ALLOWED_STAGE02_SAVE_EXTS : undefined,
       maxBytes: typeof MAX_STAGE02_UPLOAD_BYTES !== 'undefined' ? MAX_STAGE02_UPLOAD_BYTES : 10 * 1024 * 1024,
       multiple: true,
-      ariaLabel: 'Drop Stage 02 CAD, SVG, PDF, or JSON files here or press Enter to browse',
+      ariaLabel: 'Drop CAD, SVG, PDF, or JSON files here (max 10 MiB) Browse files',
       onFilesAccepted: function (accepted, helpers) {
         uploadStage02Files(accepted, helpers);
       },

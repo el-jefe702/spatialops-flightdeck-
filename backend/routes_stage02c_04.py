@@ -13,6 +13,7 @@ import urllib.parse
 from typing import Any
 
 import auth
+import billing
 import branding
 import cad_router
 import db
@@ -1302,12 +1303,49 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             mid, inv_meta_name, json.dumps(meta_payload, indent=2), content_type="application/json; charset=utf-8", scope="root"
         )
 
+        include_payment_link = bool(body.get("include_payment_link", False))
+        payment_status = str(state.get("payment_status") or "UNPAID").strip().upper()
+        if payment_status not in db.VALID_PAYMENT_STATUSES:
+            payment_status = "UNPAID"
+        payment_link_url = str(state.get("payment_link_url") or "").strip()
+        generated_payment_link_url = ""
+        payment_link_result: dict[str, Any] = {
+            "ok": False,
+            "status": "NOT_REQUESTED",
+            "payment_link_url": payment_link_url,
+        }
+        if include_payment_link:
+            charge_amount = deposit_due if deposit_due > 0 else net_total
+            charge_kind = "deposit" if deposit_due > 0 else "full"
+            charge_label = "Deposit" if charge_kind == "deposit" else "Total"
+            _, payment_link_result = billing.create_matter_payment_link(
+                tenant_id=tenant_id,
+                matter_id=mid,
+                amount_usd=charge_amount,
+                description=f"Invoice {inv_name} ({charge_label})",
+                entity=brand["entity"],
+                white_label=white_label,
+                isolated=isolated,
+                customer_email=client_email or None,
+                payment_kind=charge_kind,
+                success_url=body.get("payment_success_url"),
+                cancel_url=body.get("payment_cancel_url"),
+            )
+            if payment_link_result.get("ok") and payment_link_result.get("payment_link_url"):
+                generated_payment_link_url = str(payment_link_result["payment_link_url"]).strip()
+                payment_link_url = generated_payment_link_url
+
         greeting = f"{client_name}," if client_name else "Hello,"
         credit_line = f"Courtesy / Tier Credit ({tier}): -${credit_val:,.2f}\n" if credit_val > 0 else f"Tier: {tier}\n"
         tax_line = "Sales Tax: $0.00 (Tax Exempt)\n" if tax_exempt else f"Sales Tax ({eff_tax_rate:g}%): ${tax_amount:,.2f}\n"
         deposit_line = (
             f"Deposit Due: ${deposit_due:,.2f} | Balance Due: ${balance_due:,.2f}\n"
             if deposit_due > 0
+            else ""
+        )
+        pay_online_line = (
+            f"Pay Online ({'Deposit' if deposit_due > 0 else 'Total'}): {generated_payment_link_url}\n"
+            if generated_payment_link_url
             else ""
         )
         draft_subject = f"[{display_name}] Invoice {inv_name} · Net Total ${net_total:,.2f}"
@@ -1319,7 +1357,8 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             f"{tax_line}"
             f"Net Total: ${net_total:,.2f}\n"
             f"{deposit_line}"
-            f"Payment Terms: {payment_terms} (Due {due_date})\n\n"
+            f"Payment Terms: {payment_terms} (Due {due_date})\n"
+            f"{pay_online_line}\n"
             f"Thank you,\n{issuer}"
         )
         if white_label:
@@ -1345,6 +1384,8 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             "net_total": net_total,
             "deposit_due": deposit_due,
             "balance_due": balance_due,
+            "payment_status": payment_status,
+            "payment_link_url": payment_link_url,
             "source_mode": source_mode,
             "isolated": isolated,
             "classification": classification,
@@ -1359,24 +1400,26 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             mid, inv_draft_name, json.dumps(draft_payload, indent=2), content_type="application/json; charset=utf-8", scope="root"
         )
 
+        state_patch: dict[str, Any] = {
+            "matter_id": mid,
+            "pricing_tier": tier,
+            "full_value_usd": full_val,
+            "quote_usd": net_total,
+            "gates": {"03-m2": "DRAFT_STAGED"},
+            "event": (
+                f"Stage 03-M2 compiled {inv_pdf_name} (Full ${full_val:,.2f}, Net ${net_total:,.2f}, "
+                f"Tax ${tax_amount:,.2f}, Due {due_date}, brand={brand['entity']}, "
+                f"sha256={result.pdf_sha256}, warnings={result.warning_count}) "
+                f"& staged PLAIN_TEXT draft"
+                + (" with Stripe payment link." if generated_payment_link_url else ".")
+            ),
+        }
+        if generated_payment_link_url:
+            state_patch["payment_link_url"] = generated_payment_link_url
+
         try:
             with STATE_LOCK:
-                state = db.update_state(
-                    tenant_id,
-                    {
-                        "matter_id": mid,
-                        "pricing_tier": tier,
-                        "full_value_usd": full_val,
-                        "quote_usd": net_total,
-                        "gates": {"03-m2": "DRAFT_STAGED"},
-                        "event": (
-                            f"Stage 03-M2 compiled {inv_pdf_name} (Full ${full_val:,.2f}, Net ${net_total:,.2f}, "
-                            f"Tax ${tax_amount:,.2f}, Due {due_date}, brand={brand['entity']}, "
-                            f"sha256={result.pdf_sha256}, warnings={result.warning_count}) "
-                            f"& staged PLAIN_TEXT draft."
-                        ),
-                    },
-                )
+                state = db.update_state(tenant_id, state_patch)
         except LookupError:
             self._send_json(404, {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": mid})
             return True
@@ -1410,8 +1453,85 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                 "warnings": result.warnings,
                 "warning_count": result.warning_count,
                 "build_log": inv_build_log_name,
+                "payment_status": state.get("payment_status") or payment_status,
+                "payment_link_url": state.get("payment_link_url") or payment_link_url,
+                "payment_link": payment_link_result,
                 "draft": draft_payload,
                 "gmail": gmail_result,
+                "state": state,
+            },
+        )
+        return True
+
+    if path == "/api/stage03m2/payment-status":
+        if not db.require_write(self):
+            return True
+        body = stage_guards.strip_untrusted_bypass_keys(body)
+        tenant_id = _resolve_tenant_or_400(self, body)
+        if tenant_id is None:
+            return True
+        ok_mid, req_mid = _validate_optional_matter_id(self, body)
+        if not ok_mid:
+            return True
+        ok_access, scoped_mid = db.check_matter_access(self, req_mid)
+        if not ok_access:
+            return True
+        next_status = str(body.get("payment_status") or "").strip().upper()
+        if next_status not in db.VALID_PAYMENT_STATUSES:
+            self._send_json(
+                400,
+                {
+                    "error": "invalid_payment_status",
+                    "payment_status": next_status,
+                    "allowed": sorted(db.VALID_PAYMENT_STATUSES),
+                },
+            )
+            return True
+        note = strip_forbidden_markers(str(body.get("note") or "")).strip()[:160]
+        try:
+            with STATE_LOCK:
+                current = db.get_state(tenant_id, scoped_mid)
+                mid = validate_matter_id(current["matter_id"])
+                now = db.utc_now()
+                deposit_paid_at = str(current.get("deposit_paid_at") or "").strip()
+                paid_at = str(current.get("paid_at") or "").strip()
+                if next_status == "DEPOSIT_PAID":
+                    deposit_paid_at = deposit_paid_at or now
+                    paid_at = ""
+                elif next_status == "PAID":
+                    paid_at = now
+                    dep_due = float((current.get("quote_totals") or {}).get("deposit_due") or 0.0)
+                    if dep_due > 0 and not deposit_paid_at:
+                        deposit_paid_at = now
+                else:
+                    deposit_paid_at = ""
+                    paid_at = ""
+                ev_msg = f"Stage 03-M2 payment status updated to {next_status}" + (f" ({note})" if note else ".")
+                state = db.update_state(
+                    tenant_id,
+                    {
+                        "matter_id": mid,
+                        "payment_status": next_status,
+                        "deposit_paid_at": deposit_paid_at,
+                        "paid_at": paid_at,
+                        "event": ev_msg,
+                    },
+                )
+        except ValueError:
+            self._send_json(400, {"error": "invalid_matter_id"})
+            return True
+        except LookupError:
+            self._send_json(404, {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": scoped_mid})
+            return True
+        self._send_json(
+            200,
+            {
+                "ok": True,
+                "matter_id": mid,
+                "payment_status": state.get("payment_status") or next_status,
+                "deposit_paid_at": state.get("deposit_paid_at") or "",
+                "paid_at": state.get("paid_at") or "",
+                "payment_link_url": state.get("payment_link_url") or "",
                 "state": state,
             },
         )
