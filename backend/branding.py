@@ -1002,6 +1002,8 @@ def compile_dynamic_template(
     payload_file: str | None = None,
     brand_override: str | None = None,
     white_label: bool = False,
+    tenant_id: str | None = None,
+    tenant_slug: str | None = None,
     created_at: Any | None = None,
     creation_timestamp: Any | None = None,
     matter_id: str | None = None,
@@ -1025,7 +1027,10 @@ def compile_dynamic_template(
         entity,
         brand_override=brand_override,
         white_label=white_label,
+        tenant_id=tenant_id,
+        tenant_slug=tenant_slug,
     )
+    resolved_tenant_slug = tenant_slug or brand.get("tenant_slug")
     build_ts_iso, build_ts_epoch = resolve_build_timestamp(
         created_at,
         override=creation_timestamp,
@@ -1057,8 +1062,13 @@ def compile_dynamic_template(
     os.makedirs(os.path.dirname(out_pdf_abs), exist_ok=True)
     out_meta_abs = os.path.abspath(meta_path or f"{out_pdf_abs}.meta.json")
 
-    needs_staging = bool(extra_assets) or (
-        loaded_payload is not None and (use_payload_file_input or bool(payload_file))
+    logo_src = brand.get("logo_path", "")
+    logo_outside_project = bool(logo_src and os.path.isfile(logo_src) and not _is_within_dir(logo_src, project_root))
+    needs_staging = (
+        bool(extra_assets)
+        or bool(resolved_tenant_slug)
+        or logo_outside_project
+        or (loaded_payload is not None and (use_payload_file_input or bool(payload_file)))
     )
 
     def _run_compile(
@@ -1084,6 +1094,8 @@ def compile_dynamic_template(
                 white_label=effective_white_label,
                 root=scoped_root,
                 logo_path_override=logo_override,
+                tenant_id=tenant_id,
+                tenant_slug=resolved_tenant_slug,
             )
         )
         cmd.extend(extra_inputs)

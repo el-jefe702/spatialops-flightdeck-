@@ -1,0 +1,181 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://flightdeck.local/schemas/quote_sow.schema.json",
+  "title": "Stage 03-M1 Commercial Quote / SOW & Acceptance Proposal",
+  "description": "Schema for quote_sow.typ covering scope tiers, itemized BOM + labor table, courtesy credits, payment terms, validity window, and acceptance sign-off.",
+  "type": "object",
+  "additionalProperties": true,
+  "properties": {
+    "matter_id": {
+      "type": "string",
+      "title": "Matter ID",
+      "maxLength": 64
+    },
+    "quote_number": {
+      "type": "string",
+      "title": "Quote Number",
+      "maxLength": 64
+    },
+    "title": {
+      "type": "string",
+      "title": "Proposal Title",
+      "default": "Commercial Quote & Statement of Work",
+      "maxLength": 160
+    },
+    "subtitle": {
+      "type": "string",
+      "title": "Subtitle",
+      "maxLength": 160
+    },
+    "rev": {
+      "type": "string",
+      "title": "Default Revision",
+      "default": "v1.0",
+      "maxLength": 24
+    },
+    "classification": {
+      "type": "string",
+      "title": "Classification",
+      "enum": ["CLIENT-ISOLATED", "CONFIDENTIAL", "INTERNAL", "WHITE-LABEL TENANT"],
+      "default": "CLIENT-ISOLATED"
+    },
+    "timestamp": {
+      "type": "string",
+      "title": "Build Timestamp",
+      "maxLength": 40
+    },
+    "status": {
+      "type": "string",
+      "title": "Default Quote Status",
+      "enum": ["DRAFT", "PENDING", "APPROVED", "ACCEPTED", "VERIFIED"],
+      "default": "DRAFT"
+    },
+    "stamp_image": {
+      "type": "string",
+      "title": "Stamp Image Path",
+      "maxLength": 256
+    },
+    "client_name": {
+      "type": "string",
+      "title": "Client Name",
+      "maxLength": 120
+    },
+    "client_contact": {
+      "type": "string",
+      "title": "Client Contact",
+      "maxLength": 120
+    },
+    "provider_rep": {
+      "type": "string",
+      "title": "Provider Representative",
+      "default": "Authorized Commercial Representative",
+      "maxLength": 120
+    },
+    "pricing_tier": {
+      "type": "string",
+      "title": "Default Pricing Tier",
+      "enum": ["STANDARD", "PARTNER_25", "ENTERPRISE", "CUSTOM"],
+      "default": "STANDARD"
+    },
+    "valid_until": {
+      "type": "string",
+      "title": "Quote Validity Window",
+      "default": "Valid 30 Days from Issue Date",
+      "maxLength": 120
+    },
+    "payment_terms": {
+      "type": "string",
+      "title": "Default Payment Terms",
+      "default": "50% mobilization deposit upon acceptance; 50% Net-15 upon final handoff.",
+      "maxLength": 400
+    },
+    "scope_summary": {
+      "type": "string",
+      "title": "Scope Summary",
+      "maxLength": 2000
+    },
+    "subtotal": {
+      "type": "string",
+      "title": "Subtotal Label",
+      "maxLength": 32
+    },
+    "credit_total": {
+      "type": "string",
+      "title": "Credit Total Label",
+      "maxLength": 32
+    },
+    "tax_label": {
+      "type": "string",
+      "title": "Tax Label",
+      "default": "Estimated Tax (0.0%)",
+      "maxLength": 64
+    },
+    "tax_amount": {
+      "type": "string",
+      "title": "Tax Amount",
+      "default": "$0.00",
+      "maxLength": 32
+    },
+    "net_total": {
+      "type": "string",
+      "title": "Net Total Label",
+      "maxLength": 32
+    },
+    "acceptance_statement": {
+      "type": "string",
+      "title": "Acceptance Statement",
+      "default": "By signing below, Client authorizes execution under the scope, schedule, and payment terms stated above.",
+      "maxLength": 1000
+    },
+    "scope_tiers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "tier": { "type": "string" },
+          "label": { "type": "string" },
+          "scope": { "type": "string" },
+          "amount": { "type": "string" },
+          "selected": { "type": "boolean" }
+        }
+      }
+    },
+    "line_items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "item": { "type": "string" },
+          "category": { "type": "string" },
+          "qty": { "type": "string" },
+          "unit_rate": { "type": "string" },
+          "line_total": { "type": "string" }
+        }
+      }
+    },
+    "credits": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "label": { "type": "string" },
+          "amount": { "type": "string" }
+        }
+      }
+    },
+    "deliverables": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "terms": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "clause": { "type": "string" },
+          "detail": { "type": "string" }
+        }
+      }
+    }
+  }
+}
