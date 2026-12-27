@@ -660,6 +660,7 @@ const localStore = {{}};
 const sessionStore = {{}};
 const fetchCalls = [];
 const toasts = [];
+const authNotices = [];
 let nextResponses = [
   {{ ok: true, status: 200, text: async () => JSON.stringify({{ authenticated: true, tenant_id: 'tenant-fieldit-ui', role: 'tenant_operator', allowed_avenues: ['FieldIT'] }}) }},
   {{ ok: false, status: 403, text: async () => JSON.stringify({{ error: 'FORBIDDEN_ADMIN_ONLY', message: 'This endpoint requires internal_admin role.' }}) }},
@@ -713,6 +714,12 @@ const sandbox = {{
 vm.createContext(sandbox);
 vm.runInContext(coreCode, sandbox, {{ filename: 'flightdeck-core.js' }});
 sandbox.showToast = (msg, tone) => {{ toasts.push({{ msg, tone }}); }};
+const origAuthNotice = sandbox.showAuthNotification;
+sandbox.showAuthNotification = (status, msg, data) => {{
+  const rendered = origAuthNotice(status, msg, data);
+  authNotices.push({{ status, msg, rendered }});
+  return rendered;
+}};
 
 (async () => {{
   sandbox.saveLocalOnly({{ matter_id: 'MAT-20261226-011', entity: 'FieldIT' }});
@@ -739,7 +746,8 @@ sandbox.showToast = (msg, tone) => {{ toasts.push({{ msg, tone }}); }};
     tokenAfter401,
     sessionAfter401,
     localStateAfter401,
-    toasts
+    toasts,
+    authNotices
   }}) + '\\n');
 }})();
 """
@@ -753,7 +761,7 @@ sandbox.showToast = (msg, tone) => {{ toasts.push({{ msg, tone }}); }};
     assert out["who"]["ok"] is True
     assert out["cachedSession"]["tenant_id"] == "tenant-fieldit-ui"
 
-    # HTTP 403 surfaces clear error message and toast without wiping token
+    # HTTP 403 surfaces clear error message in unified auth slot without wiping token or spawning .fd-toast
     assert out["res403"]["ok"] is False
     assert out["res403"]["status"] == 403
     assert "internal_admin" in out["res403"]["errorMessage"]
@@ -765,9 +773,10 @@ sandbox.showToast = (msg, tone) => {{ toasts.push({{ msg, tone }}); }};
     assert out["tokenAfter401"] == ""
     assert out["sessionAfter401"] is None
     assert out["localStateAfter401"] is None
-    assert len(out["toasts"]) == 2
-    assert out["toasts"][0]["tone"] == "error"
-    assert out["toasts"][1]["tone"] == "error"
+    assert len(out["toasts"]) == 0
+    assert len(out["authNotices"]) == 2
+    assert out["authNotices"][0]["status"] == 403
+    assert out["authNotices"][1]["status"] == 401
 
 
 # ---------------------------------------------------------------------------
