@@ -47,7 +47,7 @@ jobs:
 
       - name: Cache Typst CLI and brand fonts
         id: cache-typst
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: ~/.local/typst
           key: ${{ runner.os }}-typst-${{ env.TYPST_VERSION }}-${{ env.TYPST_SHA256 }}-${{ env.GOOGLE_FONTS_COMMIT }}
@@ -140,7 +140,10 @@ jobs:
           find . -name '*.py' -not -path './.git/*' -not -path './.venv/*' -not -path './venv/*' -print0 | xargs -0 python -m py_compile
 
       - name: Run Ruff syntax and lint checks
-        run: ruff check --select E9,F63,F7,F82 .
+        run: ruff check .
+
+      - name: Run mypy static type checks
+        run: mypy backend/ scripts/smoke_test.py
 
   n8n-drift-check:
     name: n8n Workflow Drift & Guard Check
