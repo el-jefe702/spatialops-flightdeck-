@@ -604,17 +604,60 @@ function wireStageFooters() {
 
   if (path.includes('stage_02_build_doc_executor_02b')) {
     mountStage02DeliverableWorkbench();
-    bindButtonByText('Flag Parity Drift / Hold', function () {
-      saveState({ gates: { '02': 'PARITY_HOLD' } }, 'Stage 02 flagged parity drift');
-      showToast('Parity drift flagged · build held prior to 02c QA', 'hold');
-    });
+    if (typeof refreshStage02ParityGuardUI === 'function') {
+      refreshStage02ParityGuardUI(loadState());
+    }
+    const handleParityHoldToggle = function () {
+      const held = typeof isStage02ParityHeld === 'function'
+        ? isStage02ParityHeld(loadState())
+        : String(((loadState().gates || {})['02']) || '').trim().toUpperCase() === 'PARITY_HOLD';
+      if (held) {
+        saveState({ gates: { '02': 'FILES_PRODUCED' } }, 'Stage 02 cleared parity hold');
+        showToast('Parity hold cleared · Stage 02 ready for 02c Pre-Compile QA', 'ok');
+      } else {
+        saveState({ gates: { '02': 'PARITY_HOLD' } }, 'Stage 02 flagged parity drift');
+        showToast('Parity drift flagged · build held prior to 02c QA', 'hold');
+      }
+      if (typeof refreshStage02ParityGuardUI === 'function') {
+        refreshStage02ParityGuardUI(loadState());
+      }
+    };
+    const parityToggleBtn = document.getElementById('stage02-parity-hold-toggle');
+    if (parityToggleBtn && !parityToggleBtn.dataset.fdWired) {
+      parityToggleBtn.dataset.fdWired = 'true';
+      parityToggleBtn.addEventListener('click', handleParityHoldToggle);
+    } else if (!parityToggleBtn) {
+      bindButtonByText('Flag Parity Drift / Hold', handleParityHoldToggle);
+    }
+
+    const handleSendTo02c = function (e) {
+      const held = typeof isStage02ParityHeld === 'function'
+        ? isStage02ParityHeld(loadState())
+        : String(((loadState().gates || {})['02']) || '').trim().toUpperCase() === 'PARITY_HOLD';
+      if (e && typeof e.preventDefault === 'function') {
+        e.preventDefault();
+      }
+      if (held) {
+        showToast('Parity hold active · clear parity hold before sending to 02c QA', 'hold');
+        return;
+      }
+      saveState({ selectedStage: '02c' }, 'Stage 02 sent deliverables to 02c Pre-Compile QA');
+      navigateTo(STAGE_ROUTES['02c'], 'Advancing to Stage 02c Pre-Compile QA');
+    };
+    const send02cBtn = document.getElementById('stage02-send-02c-btn');
+    if (send02cBtn && !send02cBtn.dataset.fdWired) {
+      send02cBtn.dataset.fdWired = 'true';
+      send02cBtn.addEventListener('click', handleSendTo02c);
+    } else if (!send02cBtn) {
+      bindButtonByText('Send to 02c Pre-Compile QA', handleSendTo02c);
+    }
   }
 
   if (path.includes('stage_02c_pre_compile_qa_colab_status')) {
     wireStage02cCompiler();
     bindButtonByText('Hold Build / Return to 02', function () {
-      saveState({ selectedStage: '02' }, 'Stage 02c returned build to Stage 02');
-      navigateTo(STAGE_ROUTES['02'], 'Returning to Stage 02 Build & Doc Executor');
+      saveState({ selectedStage: '02', gates: { '02c': 'HOLD' } }, 'Stage 02c held build and returned to Stage 02');
+      navigateTo(STAGE_ROUTES['02'], 'Stage 02c QA held · returning to Stage 02 Build & Doc Executor');
     });
     bindButtonByText('Approve 02c QA & Release to 03-M2', function (e) {
       const triggerBtn = e && e.currentTarget ? e.currentTarget : null;
